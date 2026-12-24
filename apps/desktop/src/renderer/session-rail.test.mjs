@@ -7333,6 +7333,21 @@ test('while Info is hidden the composer takes the model and project pickers back
   await act(async () => view.root.render(null));
 });
 
+test('beside its panel a new task’s island still shows what the user put there', async (t) => {
+  const { applyPreset, getComposerLayout, moveItem, setComposerLayout } = await import('./composer-layout.ts');
+  const view = await railPanes(t);
+  const plain = applyPreset(getComposerLayout('new-task'), 'basic', 'new-task');
+  setComposerLayout(moveItem(plain, 'model', { place: 'island-mid', beside: 0 }), 'new-task');
+  const draft = { leafId: 'island', selection: { kind: 'new', draftId: 'd-island' } };
+  const composer = () => view.cell('island').querySelector('[data-conversation="shown"]');
+  for (const rail of [false, true]) {
+    await view.render({ ...draft, rail });
+    assert.ok(composer().querySelector('.composer-island .model-trigger'), `panel ${rail}`);
+  }
+  assert.ok(view.body('island').querySelector('[data-category="info"]'), 'the panel is open');
+  assert.equal(composer().querySelector('.composer-model-line'), null, 'and has what the line would');
+  await act(async () => view.root.render(null));
+});
 test('with every section hidden the panel stays open and empty, and a right-click there brings them back', async (t) => {
   const view = await railPanes(t);
   const sections = await railSections(t, view, 'empty');

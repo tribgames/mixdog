@@ -19,9 +19,10 @@ import { storeWorkflowOptions } from '../workflow-options-cache.ts';
 import { ComposerStudioPanel } from './composer-studio.tsx';
 
 const KEY = 'mixdog.desktop.composer-layout.v1';
-const stored = () => JSON.parse(window.localStorage.getItem(KEY));
+const NEW_TASK_KEY = 'mixdog.desktop.new-task-composer-layout.v1';
+const stored = (key = KEY) => JSON.parse(window.localStorage.getItem(key));
 /** A place as it is stored, each capsule read as `goal line:1 git`. */
-const at = (place) => stored().places[place].map((capsule) => capsule.join(' '));
+const at = (place, key = KEY) => stored(key).places[place].map((capsule) => capsule.join(' '));
 const find = (selector) => document.querySelector(selector);
 const all = (selector) => [...document.querySelectorAll(selector)];
 const button = (name, within = '') => find(`${within} button[aria-label="${name}"]`);
@@ -185,6 +186,10 @@ async function drag(source, x, y) {
   await lift(source, x, y);
   await pointer('pointerup', document.body, x, y);
 }
+/** Shows the conversation or a new task: the layout of that one is arranged. */
+const scene = (name) => press(all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name));
+const look = (name) => all('.composer-studio-looks button').find((one) => one.textContent === name);
+const looksPressed = () => all('.composer-studio-looks [aria-pressed="true"]').map((one) => one.textContent);
 const ISLAND_Y = 117;
 const BELOW_Y = 198;
 const TRAY_Y = 420;
@@ -527,9 +532,7 @@ test('context has settings too, and only providers that report limits are offere
 
 test('a basic look starts the layout over and is stored by its name; the switch for the side panel stays as it was put', async (t) => {
   await renderStudio(t, { layout: (start) => moveInHiding(three(start), 'island', 'goal', 0) });
-  const look = (name) => all('.composer-studio-looks button').find((one) => one.textContent === name);
-  const pressed = () => all('.composer-studio-looks [aria-pressed="true"]').map((one) => one.textContent);
-  assert.deepEqual(pressed(), []);
+  assert.deepEqual(looksPressed(), []);
   const beside = find('[role="switch"]');
   assert.equal(beside.getAttribute('aria-checked'), 'true');
   await press(beside);
@@ -543,7 +546,7 @@ test('a basic look starts the layout over and is stored by its name; the switch 
     await press(look(name));
     assert.deepEqual([stored().preset, stored().places, stored().hiding], [preset, undefined, {}], name);
     assert.equal(presetOf(getComposerLayout()), preset);
-    assert.deepEqual(pressed(), [name]);
+    assert.deepEqual(looksPressed(), [name]);
   }
   assert.equal(stored().hideIslandBesidePanel, false);
 });
@@ -574,13 +577,85 @@ test('with several workflows it is "workflow · mode" in the preview, the tray, 
   await pointer('pointerup', document.body, 395, ISLAND_Y);
   assert.equal(said('route'), 'Review · Solo');
 
-  // A new task starts with the workflow and the mode set for new ones, whatever this conversation has.
-  const scene = (name) => all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name);
-  await press(scene('New task'));
-  assert.equal(said('route'), 'Default · Swarm');
+  // A new task starts with the workflow and the mode set for new ones, whatever this conversation has, each picked apart.
+  await scene('New task');
+  const chips = () => all('[data-zone] .composer-route-workflow').map(words);
+  assert.deepEqual(chips(), ['Default', 'Swarm']);
   await key(inPreview('route'), 'Delete');
-  assert.equal(said('route'), 'Default · Swarm', 'a picker shows though it has no place');
+  assert.deepEqual(chips(), ['Default', 'Swarm'], 'a picker shows though it has no place');
   assert.equal(inPreview('route'), null, 'and is not to be moved');
-  await press(scene('In a conversation'));
-  assert.equal(words(inTray('route')), 'WorkflowReview · Solo');
+  assert.equal(words(inTray('route')), 'WorkflowDefault · Swarm');
+  await scene('In a conversation');
+  assert.equal(said('route'), 'Review · Solo');
+});
+
+test('the switch over the preview chooses which layout every control arranges, and leaves the other alone', async (t) => {
+  await renderStudio(t, { usage: HOST_ROWS, layout: three });
+  const talk = window.localStorage.getItem(KEY);
+  await scene('New task');
+  assert.deepEqual(looksPressed(), ['Normal'], 'its default look');
+  assert.equal(all('.composer-studio-looks button').length, 2);
+  assert.equal(find('[role="switch"]'), null, 'it has no island to hide beside the panel');
+  assert.deepEqual(
+    all('.composer-studio-tray [data-studio-id]').map((chip) => chip.dataset.studioId),
+    ['others', 'usage', 'usage:codex', 'usage:claude', 'open:files', 'line:1', 'dot:1'],
+    'only what can show before the first message'
+  );
+
+  await drag(inTray('others'), 300, ISLAND_Y);
+  await press(inTray('open:files'));
+  assert.deepEqual(at('island-mid', NEW_TASK_KEY), ['others open:files']);
+  // project, route and branch stand at 0 to 120.
+  await drag(inPreview('branch'), 5, BELOW_Y);
+  assert.deepEqual(at('below-left', NEW_TASK_KEY), ['branch project route']);
+  await press(inPreview('context'));
+  await press(button('Tokens', '.composer-studio-faces'));
+  await press(all('[role="option"]').find((row) => row.textContent.includes('/')));
+  await press(button('Back'));
+  assert.equal(stored(NEW_TASK_KEY).context.tokens, 'of');
+  await narrow();
+  assert.deepEqual(
+    [ranks('island'), ranks('below')],
+    [['open:files', 'others'], ['context']],
+    'the pickers and the model never hide'
+  );
+  await alt(find('[data-studio-rank="open:files"]'), 'ArrowRight');
+  assert.deepEqual(ranks('island'), ['others', 'open:files']);
+  assert.equal(window.localStorage.getItem(KEY), talk, 'the conversation keeps its own');
+  await key(find('.composer-studio-handle'), 'End');
+
+  await scene('In a conversation');
+  assert.ok(inPreview('goal') && inTray('branch') && inTray('context') && find('[role="switch"]'));
+  const fresh = window.localStorage.getItem(NEW_TASK_KEY);
+  await key(inPreview('goal'), 'Delete');
+  await press(look('Two rows'));
+  assert.equal(stored().preset, 'two');
+  assert.equal(window.localStorage.getItem(NEW_TASK_KEY), fresh);
+
+  await scene('New task');
+  assert.deepEqual(looksPressed(), []);
+  await press(look('Normal'));
+  const { preset, places, hiding, context } = stored(NEW_TASK_KEY);
+  assert.deepEqual([preset, places, hiding, context.tokens], ['basic', undefined, {}, null], 'the default look again');
+  assert.deepEqual(looksPressed(), ['Normal']);
+  assert.equal(stored().preset, 'two');
+});
+
+test('a new task’s stored layout keeps what only a conversation has, which neither its preview nor its tray shows', async (t) => {
+  const places = { 'island-mid': [['open:terminal']], 'composer-left': [['open:browser', 'goal']] };
+  await renderStudio(t, {
+    layout: three,
+    watch: ({ localStorage }) => {
+      localStorage.setItem(NEW_TASK_KEY, JSON.stringify({ ...stored(), preset: undefined, places }));
+    },
+  });
+  assert.ok(inPreview('goal') && inTray('open:terminal'), 'a conversation has them');
+  await scene('New task');
+  for (const id of ['open:terminal', 'open:browser', 'goal'])
+    assert.equal(find(`.composer-studio-board [data-studio-id="${id}"]`), null, id);
+  assert.equal(find('[data-zone] .composer-island-capsule'), null, 'no empty capsule');
+  assert.equal(find('[data-studio-field][data-card]'), null, 'the field has one row');
+  await drag(inTray('others'), 300, ISLAND_Y);
+  assert.deepEqual(at('island-mid', NEW_TASK_KEY), ['others', 'open:terminal']);
+  assert.deepEqual(at('composer-left', NEW_TASK_KEY), ['open:browser goal'], 'they stay stored');
 });

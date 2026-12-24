@@ -219,9 +219,10 @@ class ZoneFitter {
     if (measure.forms === 0) this.read(measure, 1);
     const { room, shown } = this;
     const { layout, keep } = this.view;
+    const wraps = this.view.wraps === this.zone;
     // Nothing comes back while a segment still to come is not counted whole.
     const spare = this.content.querySelector(PENDING) ? Number.POSITIVE_INFINITY : FIT_EXPAND_MARGIN_PX;
-    const fitted = () => fitZone(layout, this.zone, { ...measure, room, keep, shown, spare });
+    const fitted = () => fitZone(layout, this.zone, { ...measure, room, keep, wraps, shown, spare });
     const fit = fitted();
     if (fit.step === 0 || measure.forms === FOLD_FORMS) return fit;
     this.read(measure, FOLD_FORMS);

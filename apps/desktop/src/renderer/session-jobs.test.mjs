@@ -136,7 +136,7 @@ test('useSessionJobs releases obsolete full snapshots behind clears and jobs sel
               command: 'npm test',
               cwd: '/repo',
               startedAt: 100,
-              finishedAt: 200,
+              finishedAt: 6_000,
               status: 'completed',
               exitCode: 0,
             },
@@ -174,6 +174,41 @@ test('useSessionJobs releases obsolete full snapshots behind clears and jobs sel
   const workerAfter = agentKindPlace(sessionId, 'worker');
   const reviewerAfter = agentKindPlace(sessionId, 'reviewer');
   assert.ok(workerAfter < reviewerAfter, 'transcriptClears resets remembered agent kind order');
+});
+
+test('a command that has just moved to the background locks the branch at once and is listed five seconds after it started', async (t) => {
+  const { root, ready } = installJobsHost(t);
+  await ready();
+  const sessionId = 'jobs-listed-session';
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
+  let jobs = null;
+  function Probe() {
+    jobs = useSessionJobs(sessionId);
+    return null;
+  }
+  defaultSessionLaneStore.apply({
+    sessionId,
+    frameSource: 'live',
+    snapshot: {
+      sessionId,
+      shellJobs: {
+        count: 2,
+        jobs: [
+          { taskId: 'new', command: 'rg x', startedAt: 999_000 },
+          { taskId: 'long', command: 'npm test', startedAt: 900_000 },
+        ],
+        finished: [],
+      },
+      items: [],
+    },
+  });
+  const listed = () => [jobs.jobRows.map((row) => row.taskId), jobs.listedShellCount, jobs.shellCount];
+  await act(async () => root.render(React.createElement(Probe)));
+  assert.deepEqual(listed(), [['long'], 1, 2]);
+  await act(async () => t.mock.timers.tick(3_999));
+  assert.deepEqual(listed(), [['long'], 1, 2]);
+  await act(async () => t.mock.timers.tick(1));
+  assert.deepEqual(listed(), [['new', 'long'], 2, 2]);
 });
 
 test('useSessionJobs promotes shellKeys from null to authoritative when a preview is replaced by a live lane with identical header fields', async (t) => {

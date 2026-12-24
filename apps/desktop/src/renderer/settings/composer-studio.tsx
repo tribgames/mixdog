@@ -1,4 +1,5 @@
-// Settings → Composer: what shows around the message field, arranged in a preview of it. Every change applies at once.
+// Settings → Composer: what shows around the message field of a conversation and of a new task, each arranged in a preview
+// of it. Every change applies at once.
 import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -13,11 +14,13 @@ import {
   applyPreset,
   type ComposerLayout,
   getComposerLayout,
+  type LayoutScene,
   moveItem,
+  NEW_TASK_KEPT,
   placeOf,
-  PRESET_IDS,
   type PresetId,
   presetOf,
+  SCENE_PRESETS,
   separatorKind,
   setComposerLayout,
   spareSeparator,
@@ -42,7 +45,6 @@ import {
   PIECE,
   Piece,
   type StudioData,
-  type StudioScene,
   TrayFace,
 } from './composer-studio-elements';
 import { StudioFaces } from './composer-studio-faces';
@@ -100,9 +102,9 @@ export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
 }
 
 function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
-  const layout = useSyncExternalStore(subscribeComposerLayout, getComposerLayout);
+  const [scene, setScene] = useState<LayoutScene>('conversation');
+  const layout = useSyncExternalStore(subscribeComposerLayout, () => getComposerLayout(scene));
   const [saved, setSaved] = useState(true);
-  const [scene, setScene] = useState<StudioScene>('conversation');
   const [width, setWidth] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
@@ -143,7 +145,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
 
   const save = (next: ComposerLayout, on?: string) => {
     mark();
-    setSaved(setComposerLayout(next));
+    setSaved(setComposerLayout(next, scene));
     if (on) setFocus({ on });
   };
   useLayoutEffect(() => {
@@ -158,7 +160,8 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     save(next, focusOf(id));
     pick(isUsage(id) && !placeOf(layout, id) && placeOf(next, id) ? id : null);
   };
-  const isListed = (id: string) => isDrawn(id, 'conversation', data);
+  // What never hides takes no turn.
+  const isListed = (id: string) => isDrawn(id, scene, data) && (talking || !NEW_TASK_KEPT.includes(id));
   const elements = useElementDrag({ root: board, stand, layout, mark, onDrop: dropped });
   const ranks = useRankDrag({ root: board, stand, layout, isListed, mark, onDrop: (next) => save(next) });
   const shown = elements.held?.layout ?? ranks.held?.layout ?? layout;
@@ -207,8 +210,9 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const spares: string[] = [spareSeparator(shown, 'line'), spareSeparator(shown, 'dot')];
   if (held && separatorKind(held) && !spares.includes(held)) spares.push(held);
   const usageIds = usages.length ? ['usage', ...usages.map((usage) => `usage:${usage.subscription}`)] : [];
+  const isOffered = (id: string) => talking || separatorKind(id) !== null || isDrawn(id, scene, data);
   const tray = [TRAY, [...usageIds, 'cost'], [...OPENERS, ...spares]].map((ids) =>
-    ids.filter((id) => !placeOf(shown, id))
+    ids.filter((id) => !placeOf(shown, id) && isOffered(id))
   );
   const chip = (id: string) => (
     <button
@@ -295,6 +299,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
             onScene={(next) => {
               mark();
               setScene(next);
+              setHidden({});
             }}
             held={held}
             picked={open}
@@ -321,24 +326,26 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
           <span className="mixdog-settings__row-title">{t('Basic look')}</span>
           {/* biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the row; only the group role is wanted */}
           <div role="group" aria-label={t('Basic look')}>
-            {PRESET_IDS.map((preset) => (
+            {SCENE_PRESETS[scene].map((preset) => (
               <button
                 key={preset}
                 type="button"
-                aria-pressed={presetOf(layout) === preset}
-                onClick={() => save(applyPreset(layout, preset))}
+                aria-pressed={presetOf(layout, scene) === preset}
+                onClick={() => save(applyPreset(layout, preset, scene))}
               >
-                <LookThumb preset={preset} />
+                <LookThumb preset={preset} talking={talking} />
                 {LOOKS[preset].name}
               </button>
             ))}
           </div>
         </div>
-        <ToggleRow
-          title={t('Hide the island while the side panel is open')}
-          checked={layout.hideIslandBesidePanel}
-          onChange={(hideIslandBesidePanel) => save({ ...layout, hideIslandBesidePanel })}
-        />
+        {talking && (
+          <ToggleRow
+            title={t('Hide the island while the side panel is open')}
+            checked={layout.hideIslandBesidePanel}
+            onChange={(hideIslandBesidePanel) => save({ ...layout, hideIslandBesidePanel })}
+          />
+        )}
       </Group>
       <div ref={stand} className="composer-studio-stand" aria-hidden="true" inert />
     </div>
@@ -352,13 +359,15 @@ const LOOKS: Record<PresetId, { name: string; below: readonly number[] }> = {
   two: { name: t('Two rows'), below: [34, 9] },
 };
 
-function LookThumb({ preset }: { preset: PresetId }) {
+function LookThumb({ preset, talking }: { preset: PresetId; talking: boolean }) {
+  // A new task has no island, and in two rows nothing at the line's right.
+  const below = talking || preset !== 'two' ? LOOKS[preset].below : LOOKS.two.below.slice(0, 1);
   return (
     <span className="composer-studio-thumb" data-look={preset} aria-hidden="true">
-      <i style={{ width: 48 }} />
+      {talking && <i style={{ width: 48 }} />}
       <i data-bar="" />
       <span>
-        {LOOKS[preset].below.map((width) => (
+        {below.map((width) => (
           <i key={width} style={{ width }} />
         ))}
       </span>

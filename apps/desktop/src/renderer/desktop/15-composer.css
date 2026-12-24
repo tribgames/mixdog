@@ -2682,16 +2682,6 @@ html:not([data-mixdog-mobile-tabs])
 .composer-route-label > svg {
   flex: none;
 }
-/* A new task's picks it, in the ink and with the chevron of the pickers beside it. */
-.composer-route-label[data-picker] {
-  color: var(--mx-text);
-}
-.composer-route-label[data-picker] > svg:first-child {
-  color: var(--mx-icon-muted);
-}
-.composer-route-label[data-picker] > :last-child {
-  margin-left: -6px;
-}
 .composer-route-label-workflow {
   color: var(--mx-text-soft);
 }

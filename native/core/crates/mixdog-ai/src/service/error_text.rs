@@ -596,7 +596,7 @@ macro_rules! base64_char {
 /// The key of a JSON field that holds a file's bytes, up to the start of its value.
 macro_rules! data_key {
     () => {
-        r#"(?i)(\w*(?:data|base64|b64|bytes)\w*\\*["']\s*:\s*\\*["'])"#
+        r#"(?i)(\w*(?:data|base64|b64|bytes|blob)\w*\\*["']\s*:\s*\\*["'])"#
     };
 }
 const INLINE_DATA: &str = "[image data]";
@@ -1375,6 +1375,7 @@ mod tests {
             for (sent, words) in [
                 (format!("Gemini 400: data:audio/wav;codecs=1;base64,{part}"), "Gemini 400: "),
                 (format!(r#"Gemini 400: {{"inlineData":{{"mimeType":"application/pdf","data":"{part}"#), r#""mimeType":"application/pdf""#),
+                (format!(r#"agy: {{"uri":"file:///a.mp4","mimeType":"video/mp4","blob":"{part}"#), r#""mimeType":"video/mp4""#),
                 (format!(r#"upstream said {{\"file_data\":\"{part}..."#), "upstream said "),
                 (format!("data:image/png;base64,{part} is not a supported image"), " is not a supported image"),
             ] {

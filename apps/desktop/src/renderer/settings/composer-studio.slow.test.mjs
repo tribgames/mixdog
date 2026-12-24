@@ -29,9 +29,10 @@ async function bothAt(page, steps) {
       const root = document.getElementById(side);
       const composer = root.querySelector('form.composer');
       const zoom = composer.currentCSSZoom;
-      const { left, width: whole } = composer.getBoundingClientRect();
+      const { left, bottom, width: whole } = composer.getBoundingClientRect();
       const zones = {};
       const boxes = {};
+      const rows = {};
       for (const [zone, places] of Object.entries(window.read(root))) {
         // The field of the preview has its row even while the layout puts nothing there.
         if (!Object.keys(places).length) continue;
@@ -42,9 +43,10 @@ async function bothAt(page, steps) {
           if (!item.getClientRects().length || !item.checkVisibility({ visibilityProperty: true })) continue;
           const box = item.getBoundingClientRect();
           boxes[item.closest('[data-item]').dataset.item] = [(box.left - left) / zoom, box.width / zoom];
+          if (zone === 'below') rows[item.closest('[data-item]').dataset.item] = (box.top - bottom) / zoom;
         }
       }
-      sides[side] = { width: Math.round(whole / zoom), zones, boxes };
+      sides[side] = { width: Math.round(whole / zoom), zones, boxes, rows };
     }
     return sides;
   }, width);
@@ -53,7 +55,12 @@ async function bothAt(page, steps) {
 for (const [name, scene] of [
   ['the default', {}],
   ['an arrangement of one’s own', { places: OWN }],
-  ['the default in a new task', { draft: true }],
+  ['a new task', { draft: true, workflows: 2 }],
+  ['a new task in two rows', { draft: true, preset: 'two' }],
+  [
+    'a new task with its model among the pickers',
+    { draft: true, places: { 'below-left': [['project', 'route', 'branch', 'model', 'context']] } },
+  ],
   ['a new task whose layout holds no picker', { draft: true, places: { 'below-right': [['model', 'context']] } }],
 ]) {
   test(`${name}: the preview is the composer at every width`, async (t) => {
@@ -70,6 +77,7 @@ for (const [name, scene] of [
         const [previewLeft, previewWidth] = studio.boxes[id];
         const off = Math.max(Math.abs(left - previewLeft), Math.abs(width - previewWidth));
         assert.ok(off < 2, `${root.width}px, ${id}: ${studio.boxes[id]} for ${root.boxes[id]}`);
+        if (id in root.rows) assert.ok(Math.abs(root.rows[id] - studio.rows[id]) < 2, `${root.width}px, row of ${id}`);
       }
       for (const { step, hidden } of Object.values(root.zones)) seen.add(step).add(hidden.length > 0);
     }

@@ -185,15 +185,29 @@ async fn prepare_with(
         left_out.raise(&request);
         return Ok(Prepared { request, carried: None });
     }
-    let learned = adapter.learn_media(&request).await;
+    let stated = inputs(&request.model);
+    let takes = |kind| if kind == MediaKind::Audio { stated.audio } else { stated.video };
+    if media::kinds_sent(&request.messages).into_iter().any(|kind| takes(kind) != Some(false)) {
+        adapter.learn_media(&request).await?;
+    } else {
+        // Files of earlier messages alone: asked for where the answer decides whether they go. Without one they stay out, and the
+        // message goes all the same.
+        let wire = adapter.media_wire(&request).await;
+        let open = |kind| match wire {
+            MediaWire::Unlearned => takes(kind) == Some(true),
+            MediaWire::Unlisted => takes(kind) != Some(false),
+            _ => false,
+        };
+        if media::kinds_of(&request.messages).into_iter().any(open) {
+            let _ = adapter.learn_media(&request).await;
+        }
+    }
     let wire = adapter.media_wire(&request).await;
     let support = adapter.media_support(&request).await.with_media(inputs(&request.model), wire);
     let supply = supply();
     let request = media::learn(request, &support, supply.as_ref()).await?;
     let (session, model) = (request.options.session_id.clone().unwrap_or_default(), request.model.clone());
-    // A refusal on what could not be learned is the failure to learn it.
-    let settled = media::settle(request, support, wire, &route_of(adapter, &model), |file| refused.why(&session, &model, file))
-        .map_err(|refusal| learned.err().unwrap_or(refusal))?;
+    let settled = media::settle(request, support, wire, &route_of(adapter, &model), |file| refused.why(&session, &model, file))?;
     for (kind, why) in settled.left_out {
         let counts = if why == media::Why::Limit { &mut left_out.limit } else { &mut left_out.unsupported };
         counts[if kind == MediaKind::Audio { 1 } else { 2 }] += 1;

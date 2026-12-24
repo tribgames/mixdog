@@ -196,6 +196,9 @@ impl p::ProviderAdapter for ProxiedAdapter {
     /// What the PC's listing states for the model. A PC that predates it states none, so its audio and video are refused here
     /// rather than handed to a core that would lose them.
     async fn media_wire(&self, request: &p::ModelRequest) -> MediaWire {
+        if !self.media.knows(self.id.as_str(), &request.model) {
+            return MediaWire::Unlisted;
+        }
         self.media.of(self.id.as_str(), &request.model).1
     }
 
@@ -206,7 +209,10 @@ impl p::ProviderAdapter for ProxiedAdapter {
             if self.media.knows(self.id.as_str(), &request.model) {
                 break;
             }
-            self.listing.ask(refresh).await.map_err(final_failure)?;
+            self.listing.ask(refresh, None).await.map_err(final_failure)?;
+        }
+        if self.media.of(self.id.as_str(), &request.model).1 == MediaWire::Unlearned {
+            self.listing.ask(false, Some(&request.model)).await.map_err(final_failure)?;
         }
         Ok(())
     }

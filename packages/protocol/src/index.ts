@@ -5317,7 +5317,7 @@ export type ProxyCacheTier = "tier3" | "env";
  * What the remote runtime asks of the PC's providers (`ModelProxyProvider`,
  * `quota-reading.mjs:93`, `loadModelProxyProviderConfig`).
  */
-export type ProxyCall = { "method": "send", provider: string, request: ProxyRequest, } | { "method": "sessionSend", provider: string, request: ProxyRequest, } | { "method": "listModels", provider: string, refresh: boolean, } | { "method": "quotaUsable", provider: string, model: string, } | { "method": "resolveWireRoute", provider: string, model: string, context: ProxyRouteContext, } | { "method": "providerConfig" };
+export type ProxyCall = { "method": "send", provider: string, request: ProxyRequest, } | { "method": "sessionSend", provider: string, request: ProxyRequest, } | { "method": "listModels", provider: string, refresh: boolean, learnMedia?: string | null, } | { "method": "quotaUsable", provider: string, model: string, } | { "method": "resolveWireRoute", provider: string, model: string, context: ProxyRouteContext, } | { "method": "providerConfig" };
 
 /**
  * Why a session's transcript cannot be reused on the route asked (`cache_tail::Cold`).
@@ -5468,7 +5468,8 @@ aliasTarget: string | null,
  */
 wire: string | { [level: string]: string } | null, picker: ProxyPicker, firstResponseBudget: ProxyBudget | null,
 /**
- * The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.
+ * The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither, `unlearned` while the PC
+ * does not know it yet.
  */
 mediaWire: string | null, };
 

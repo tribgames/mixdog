@@ -140,12 +140,53 @@ test('each zone folds through the six steps, then hides in its own order, and no
   assert.deepEqual(sweep.back, { island: sweep.full.island.shown, below: sweep.full.below.shown });
 });
 
-test("a new task's pickers stand where the layout has them, the rest at the start of below left, and none hides", async (t) => {
+test('a new task shows what it chooses and its model under the field, nothing over it, and keeps that look of its own', async (t) => {
   const page = await dockPage(t);
-  assert.deepEqual(await show(page, { draft: true }), {
-    island: { 'island-mid': '[branch]' },
-    below: { 'below-left': 'project', 'below-right': 'route | model context' },
+  const line = { island: {}, below: { 'below-left': 'project route branch', 'below-right': 'model context' } };
+  const chips = () =>
+    page.$$eval(
+      '[data-zone="below"] :is(.composer-project-context, .composer-route-workflow, .branch-chip-trigger)',
+      (nodes) => nodes.map((node) => node.textContent.trim())
+    );
+  assert.deepEqual(await show(page, { draft: true, workflows: 2 }), line);
+  assert.deepEqual(await chips(), ['mixdog', 'Default', 'Swarm', 'main']);
+  const box = () =>
+    page.evaluate(() => {
+      const composer = document.querySelector('form.composer').getBoundingClientRect();
+      const region = document.querySelector('.composer-region').getBoundingClientRect();
+      const lefts = [...document.querySelectorAll('[data-place="below-left"] .composer-item > *')].map((node) =>
+        node.getBoundingClientRect()
+      );
+      return {
+        field: composer.height,
+        above: composer.top - region.top,
+        gaps: lefts.slice(1).map((next, at) => Math.round(next.left - lefts[at].right)),
+      };
+    });
+  const plain = { field: 42, above: 0, gaps: [2, 2, 2] };
+  assert.deepEqual(await box(), plain);
+  // What only a conversation has takes no room.
+  const places = {
+    'island-mid': [['goal', 'open:terminal'], ['time']],
+    'composer-left': [['open:browser', 'shells']],
+    'below-left': [['project', 'cost', 'route', 'open:visualize', 'branch']],
+    'below-right': [['model', 'context']],
+  };
+  assert.deepEqual(await show(page, { draft: true, workflows: 2, places }), line);
+  assert.deepEqual(await box(), plain);
+  // One workflow leaves nothing to choose.
+  assert.deepEqual(await show(page, { draft: true }), line);
+  assert.deepEqual(await chips(), ['mixdog', 'Swarm', 'main']);
+
+  assert.deepEqual(await show(page, { draft: true, preset: 'two' }), {
+    island: {},
+    composer: { 'composer-left': 'model context' },
+    below: { 'below-left': 'project route branch' },
   });
+});
+
+test("a new task's pickers stand where its layout has them, the rest at the start of below left, and none hides", async (t) => {
+  const page = await dockPage(t);
   assert.deepEqual(await show(page, { draft: true, places: { 'below-right': [['model']] } }), {
     island: {},
     below: { 'below-left': 'project route branch', 'below-right': 'model' },
@@ -158,18 +199,143 @@ test("a new task's pickers stand where the layout has them, the rest at the star
       below: { 'below-left': 'project' },
     }
   );
-  await show(page, { draft: true, workflows: 2 });
-  const narrow = await page.evaluate(async () => {
-    await window.resize(210);
-    return window.read();
-  });
-  assert.deepEqual(narrow, {
-    island: { 'island-mid': '[branch]' },
-    below: { 'below-left': 'project', 'below-right': 'route' },
-  });
 });
 
-test("the workflow's name shows from the second workflow on, in every preset and a new task's picker alike", async (t) => {
+/** The controls of the line in sight, each clear of the one before it, within the composer and there to be pressed. */
+const narrowLine = (page, width) =>
+  page.evaluate(async (room) => {
+    await window.resize(room);
+    const composer = document.querySelector('form.composer').getBoundingClientRect();
+    const controls = [
+      ...document.querySelectorAll('[data-zone="below"] :is(.mx-select-trigger, .branch-chip-trigger, .model-trigger)'),
+    ].filter((node) => node.checkVisibility({ visibilityProperty: true }));
+    const boxes = controls.map((node) => node.getBoundingClientRect());
+    return {
+      shown: window.read().below,
+      rows: new Set(boxes.map((box) => Math.round(box.top + box.height / 2))).size,
+      apart: boxes.slice(1).every((box, at) => box.left >= boxes[at].right - 0.5 || box.top >= boxes[at].bottom),
+      within: boxes.every((box) => box.width > 20 && box.right <= composer.right + 0.5),
+      pressed: controls.every((node, at) =>
+        node.contains(
+          document.elementFromPoint(boxes[at].left + boxes[at].width / 2, boxes[at].top + boxes[at].height / 2)
+        )
+      ),
+    };
+  }, width);
+
+test('a new task keeps its model in every pane: what does not fit one row takes two', async (t) => {
+  const page = await dockPage(t);
+  const shown = { 'below-left': 'project route branch', 'below-right': 'model context' };
+  for (const workflows of [1, 2]) {
+    await show(page, { draft: true, workflows });
+    for (const [width, rows] of [
+      [768, 1],
+      [420, 2],
+      [380, 2],
+      [330, 2],
+      [320, 2],
+      [768, 1],
+    ]) {
+      const seen = await narrowLine(page, width);
+      assert.deepEqual(seen, { shown, rows, apart: true, within: true, pressed: true }, `${width}px`);
+    }
+  }
+});
+
+test('a new task keeps its model in every pane however the user arranged it, as long as the layout has it', async (t) => {
+  const page = await dockPage(t);
+  const pickers = ['project', 'route', 'branch'];
+  const line = { 'below-left': [pickers], 'below-right': [['model', 'context']] };
+  for (const [name, places] of Object.entries({
+    'more in the island': { ...line, 'island-mid': [['open:files', 'usage', 'others']] },
+    'more in the field': { ...line, 'composer-left': [['usage']] },
+    'more in the line': {
+      'below-left': [[...pickers, 'usage']],
+      'below-right': [['model', 'context', 'usage:claude']],
+    },
+    'no context': { ...line, 'below-right': [['model']] },
+    'the model among the pickers': { 'below-left': [['project', 'model', 'route', 'branch']] },
+    'all at the right': { 'below-right': [[...pickers, 'model', 'context']] },
+    'the model in the field': { 'below-left': [pickers], 'composer-left': [['model', 'context', 'usage']] },
+    'all in the field': { 'composer-left': [[...pickers, 'model', 'context']] },
+    'the model in the island': { 'below-left': [pickers], 'island-mid': [['usage', 'model']] },
+  })) {
+    await show(page, { draft: true, workflows: 2, places });
+    for (const width of [768, 420, 380, 330, 320]) {
+      const seen = await page.evaluate(async (room) => {
+        await window.resize(room);
+        const composer = document.querySelector('form.composer').getBoundingClientRect();
+        const model = document.querySelector('.composer-item .model-trigger');
+        const { left, right, top, width: wide, height } = model.getBoundingClientRect();
+        return {
+          pressed: model.contains(document.elementFromPoint(left + wide / 2, top + height / 2)),
+          named: wide > 80,
+          within: left >= composer.left && right <= composer.right,
+          pickers: document.querySelectorAll(
+            '.composer-item:not([data-folded]) :is(.mx-select-trigger, .branch-chip-trigger)'
+          ).length,
+        };
+      }, width);
+      assert.deepEqual(seen, { pressed: true, named: true, within: true, pickers: 4 }, `${name}, ${width}px`);
+    }
+  }
+});
+
+test('arranging the conversation leaves a new task as it was, and the reverse', async (t) => {
+  const page = await dockPage(t);
+  const fresh = await show(page, { draft: true });
+  const own = { 'island-mid': [['goal', 'model']], 'composer-left': [['shells', 'branch']] };
+  const talk = await show(page, { places: own });
+  assert.deepEqual(await page.evaluate(() => window.reshow({ draft: true })), fresh);
+  await show(page, { draft: true, places: { 'island-end': [['project', 'model']] } });
+  assert.deepEqual(await page.evaluate(() => window.reshow({})), talk);
+});
+
+test('the first message changes a new task over to the conversation in one commit: the same field, where it was', async (t) => {
+  const page = await dockPage(t);
+  const talk = (await show(page, {})).below;
+  // In a narrow pane the line gives its second row back, once: the field goes down with the dock's foot.
+  for (const [width, down] of [
+    [768, 0],
+    [600, 0],
+    [420, 32],
+    [380, 32],
+    [330, 32],
+  ]) {
+    await show(page, { draft: true, width });
+    await page.type('form.composer textarea', 'and then');
+    const seen = await page.evaluate(async () => {
+      const field = document.querySelector('form.composer textarea');
+      const place = () => {
+        const now = document.querySelector('form.composer textarea');
+        const { left, top, width, height } = now.getBoundingClientRect();
+        const kept = [now === field, document.activeElement === field, now.value, left, width, height].join();
+        return { kept, top };
+      };
+      const before = place();
+      window.firstSend();
+      const places = [place()];
+      const pickers = document.querySelectorAll('.composer-project-context, .composer-route-workflow').length;
+      const { below } = window.read();
+      for (let frames = 0; frames < 30; frames += 1) {
+        await new Promise(requestAnimationFrame);
+        places.push(place());
+      }
+      return {
+        same: places.every(({ kept }) => kept === before.kept),
+        down: [...new Set(places.map(({ top }) => top - before.top))],
+        text: field.value,
+        pickers,
+        below,
+      };
+    });
+    const { below, ...held } = seen;
+    assert.deepEqual(held, { same: true, down: [down], text: 'and then', pickers: 0 }, `${width}px`);
+    if (width === 768) assert.deepEqual(below, talk, 'the conversation has its line at once');
+  }
+});
+
+test("the workflow's name shows from the second workflow on, in every preset that has the route", async (t) => {
   const page = await dockPage(t);
   const label = () => page.$eval('[data-item="route"] .composer-route-label', (node) => node.innerText.trim());
   const own = { 'composer-left': [['route']] };
@@ -179,25 +345,10 @@ test("the workflow's name shows from the second workflow on, in every preset and
       [2, 'Default · Swarm'],
       [3, 'Default · Swarm'],
     ]) {
-      for (const draft of [false, true]) {
-        await show(page, { ...scene, workflows, draft });
-        assert.equal(await label(), words, JSON.stringify({ ...scene, workflows, draft }));
-      }
+      await show(page, { ...scene, workflows });
+      assert.equal(await label(), words, JSON.stringify({ ...scene, workflows }));
     }
   }
-  // These two leave the route out, so a new task alone shows it.
-  for (const preset of ['simple', 'basic']) {
-    await show(page, { preset, workflows: 2, draft: true });
-    assert.equal(await label(), 'Default · Swarm', preset);
-  }
-  await page.click('[data-item="route"] .composer-route-label');
-  assert.deepEqual(
-    await page.$$eval('.composer-route-choices [role="group"]', (groups) =>
-      groups.map((group) => group.getAttribute('aria-label'))
-    ),
-    ['Workflow', 'Delegation mode'],
-    'the picker offers both'
-  );
 });
 
 test('a segment outside the island opens its panel in the island’s place, and an empty island takes no room for it', async (t) => {

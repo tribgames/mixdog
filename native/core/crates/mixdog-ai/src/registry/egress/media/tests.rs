@@ -222,6 +222,9 @@ struct Provider {
     answer: Mutex<Option<Answer>>,
     attempts: Mutex<Vec<ModelRequest>>,
     codec: Codec,
+    /// Why what it takes cannot be learned, and how often that was asked.
+    unlearned: Option<ProviderError>,
+    asked: std::sync::atomic::AtomicUsize,
 }
 
 enum Answer {
@@ -280,6 +283,13 @@ impl mixdog_core_api::domain::provider::ProviderAdapter for Provider {
     fn recovers_spent(&self, _: &ModelRequest, _: &ProviderError) -> bool {
         true
     }
+    async fn media_wire(&self, _: &ModelRequest) -> MediaWire {
+        if self.unlearned.is_some() { MediaWire::Unlearned } else { MediaWire::OpenAiResponses }
+    }
+    async fn learn_media(&self, _: &ModelRequest) -> Result<(), ProviderError> {
+        self.asked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.unlearned.clone().map_or(Ok(()), Err)
+    }
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         self.attempts.lock().unwrap().push((*request).clone());
         match self.answer.lock().unwrap().take() {
@@ -291,11 +301,17 @@ impl mixdog_core_api::domain::provider::ProviderAdapter for Provider {
 }
 
 fn provider(answer: Answer) -> (Arc<Provider>, Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>) {
+    provider_with(answer, None)
+}
+
+fn provider_with(answer: Answer, unlearned: Option<ProviderError>) -> (Arc<Provider>, Arc<dyn mixdog_core_api::domain::provider::ProviderAdapter>) {
     let inner = Arc::new(Provider {
         base: crate::registry::multiwire::tests::refusing("base", 400, "x"),
         answer: Mutex::new(Some(answer)),
         attempts: Mutex::default(),
         codec: Codec,
+        unlearned,
+        asked: Default::default(),
     });
     (Arc::clone(&inner), EgressGuard::with_inputs(inner, Arc::new(|_| HEARS)))
 }
@@ -460,6 +476,27 @@ async fn after_audio_the_provider_finds_too_large_the_conversation_goes_on_witho
     switched.model = "other".into();
     let _ = guarded.attempt(Arc::new(switched)).await.unwrap();
     assert_eq!(given(&inner), ["a.wav", "b.wav", "c.wav"], "another model is sent them all");
+}
+
+/// An earlier file is asked for only where the model takes it, and a question without an answer leaves it out: no error, and the
+/// message goes.
+#[tokio::test]
+async fn an_old_file_is_asked_for_where_the_model_takes_it_and_never_fails_the_message_after_it() {
+    let mut why = ProviderError::new(ErrorKind::Transient, DeliveryState::NotSent);
+    why.message = "the listing failed".into();
+    for (inputs, questions) in [(DEAF, 0), (MediaInputs::default(), 0), (HEARS, 1)] {
+        let (inner, _) = provider_with(completes(), Some(why.clone()));
+        let guarded = EgressGuard::with_inputs(inner.clone(), Arc::new(move |_| inputs));
+        let asked = || inner.asked.load(std::sync::atomic::Ordering::Relaxed);
+        let follow_up = in_session(vec![user(vec![clip("a.wav", 1)]), reply(), user(vec![text("and now")])]);
+        let _ = guarded.attempt(Arc::clone(&follow_up)).await.unwrap();
+        assert_eq!(asked(), questions, "{inputs:?}");
+        assert_eq!(inner.attempts.lock().unwrap().last().unwrap().messages[0].content, Content::Parts(vec![text(OMITTED_AUDIO)]));
+        assert_eq!(follow_up.options.send_identity.take_stages().iter().filter(|(stage, _)| *stage == "notice").count(), 1);
+    }
+    let (inner, guarded) = provider_with(completes(), Some(why.clone()));
+    assert_eq!(guarded.attempt(in_session(vec![user(vec![clip("a.wav", 1)])])).await.err(), Some(why));
+    assert_eq!(inner.asked.load(std::sync::atomic::Ordering::Relaxed), 1);
 }
 
 /// A refusal of one file leaves the files the model took before; one that says nothing of the file stays the provider's own.

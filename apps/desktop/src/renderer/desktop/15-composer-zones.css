@@ -27,6 +27,24 @@
 .composer-zone > .composer-place:is([data-place="composer-right"], [data-place="below-right"]) {
   margin-left: auto;
 }
+/* A new task's row that holds its model with its pickers (ComposerView.wraps): what does not fit takes rows of its own,
+   a place at a time, and the one place that holds them all breaks too. */
+.composer-zone[data-wraps],
+.composer-zone[data-wraps]
+  > .composer-place:has([data-item="model"]):has([data-item="project"], [data-item="route"], [data-item="branch"]) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+.composer-zone[data-wraps] {
+  padding-block: 4px;
+}
+.composer-zone[data-wraps] > .composer-place:is([data-place="composer-right"], [data-place="below-right"]) {
+  justify-content: flex-end;
+}
+html form.composer.composer[data-card] > .composer-footer:has(> .composer-zone[data-wraps]) {
+  height: auto;
+  min-height: 44px;
+}
 [data-zone][data-measuring] .composer-separator {
   display: block;
 }
@@ -100,7 +118,37 @@
 [data-zone][data-fit~="files-word"] .branch-chip-label {
   max-width: 104px;
 }
-
+/* A new task's pickers never hide. At the last step the branch beside them asks for its icon alone and takes what the
+   others leave of the row; in less than that the names of the workflow and the mode are cut. */
+[data-zone][data-measuring~="branch-cap"] .composer-place:has(.composer-route-workflow) .branch-chip-label {
+  width: 0;
+}
+.composer-zone[data-fit~="branch-cap"]:not([data-measuring]) > .composer-place:has(.composer-route-workflow),
+[data-zone][data-fit~="branch-cap"] .composer-place:has(.composer-route-workflow) .composer-branch-context {
+  flex-shrink: 1000;
+}
+[data-zone][data-fit~="branch-cap"] .composer-place:has(.composer-route-workflow) .composer-branch-context {
+  min-width: 52px;
+}
+[data-zone][data-fit~="branch-cap"] .composer-place:has(.composer-route-workflow) .composer-project-context {
+  flex-shrink: 0;
+}
+[data-zone][data-fit~="branch-cap"]
+  .composer-place:has(.composer-route-workflow)
+  :is(.branch-chip-trigger, .composer-route-workflow > .route-select) {
+  min-width: 0;
+  flex-shrink: 1;
+}
+[data-zone][data-fit~="branch-cap"] .composer-route-workflow .mx-select-trigger {
+  max-width: 100%;
+}
+/* Where the place breaks, a row counts the icon alone too. */
+.composer-zone[data-wraps][data-fit~="branch-cap"]
+  > .composer-place:has(.composer-route-workflow):has([data-item="model"])
+  :is(.composer-branch-context, .composer-studio-item:has(.composer-branch-context)) {
+  flex: 1 1 52px;
+  max-width: max-content;
+}
 /* The row inside the field, between the + and the mic. */
 .composer-zone[data-zone="composer"] {
   min-width: 0;

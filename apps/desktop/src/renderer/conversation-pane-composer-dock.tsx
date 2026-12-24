@@ -11,8 +11,6 @@ import {
 import { createPortal } from 'react-dom';
 import { BranchChip } from './BranchChip';
 import { Composer, OrchestrationModeSelect, WorkflowSelect } from './Composer';
-import { NewTaskRoutePicker } from './composer-route-label';
-import { useMobileRemoteSurface } from './mobile-surface';
 import { useSessionRouteChoices } from './model-controls';
 import { useAgentRoom } from './agent-room-store';
 import type { ComposerPickers } from './ComposerZone';
@@ -124,32 +122,26 @@ function routeContextTokens(routeSnapshot: ConversationView): number | undefined
   return tokens > 0 ? tokens : undefined;
 }
 
-/** What a new task chooses before its first message: project, workflow with delegation, and branch. A phone's line has a
- *  chip for either of the route's two. */
-function newTaskPickers(
-  phone: boolean,
-  {
-    snapshot,
-    routeSnapshot,
-    draftMode,
-    draftId,
-    transitioning,
-    routeProject,
-    projects,
-    activeProjectPath,
-    activeProjectLabel,
-    onClearProject,
-    onSelectProject,
-    draftWorkflow,
-    onDraftWorkflow,
-    draftOrchestrationMode,
-    onDraftOrchestrationMode,
-    submission: { actions },
-  }: ConversationComposerDockProps
-): ComposerPickers {
+/** What a new task chooses before its first message: project, workflow, delegation and branch. */
+function newTaskPickers({
+  snapshot,
+  routeSnapshot,
+  draftMode,
+  draftId,
+  transitioning,
+  routeProject,
+  projects,
+  activeProjectPath,
+  activeProjectLabel,
+  onClearProject,
+  onSelectProject,
+  draftWorkflow,
+  onDraftWorkflow,
+  draftOrchestrationMode,
+  onDraftOrchestrationMode,
+  submission: { actions },
+}: ConversationComposerDockProps): ComposerPickers {
   const routeBusy = !draftMode && Boolean(routeSnapshot.busy || routeSnapshot.commandBusy);
-  const workflow = (draftWorkflow || (routeSnapshot.workflow as RecordValue | null)) ?? null;
-  const mode = draftOrchestrationMode ?? (draftMode ? null : (routeSnapshot.orchestrationMode ?? null));
   return {
     project: (
       <ProjectContextSelector
@@ -161,31 +153,23 @@ function newTaskPickers(
         onSelect={onSelectProject}
       />
     ),
-    route: phone ? (
+    route: (
       <>
         <WorkflowSelect
-          workflow={workflow}
+          workflow={(draftWorkflow || (routeSnapshot.workflow as RecordValue | null)) ?? null}
           disabled={transitioning || routeBusy}
           invokeResult={actions.composerInvokeResult}
           applySnapshot={actions.composerApplySnapshot}
           onDraftChange={onDraftWorkflow}
         />
         <OrchestrationModeSelect
-          mode={mode}
+          mode={draftOrchestrationMode ?? (draftMode ? null : routeSnapshot.orchestrationMode)}
           disabled={transitioning || routeBusy}
           invokeResult={actions.composerInvokeResult}
           applySnapshot={actions.composerApplySnapshot}
           onDraftChange={onDraftOrchestrationMode}
         />
       </>
-    ) : (
-      <NewTaskRoutePicker
-        workflow={workflow}
-        mode={mode}
-        disabled={transitioning || routeBusy}
-        onWorkflow={onDraftWorkflow}
-        onMode={onDraftOrchestrationMode}
-      />
     ),
     // Branch/worktree is picked in a new task only.
     branch: (
@@ -463,7 +447,6 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
     };
   }, [railHost, handOver]);
   const contextControls = Boolean(showProjectSelector) && !agentMode;
-  const phone = useMobileRemoteSurface();
   const railHeld = useRailHeld(panelShown);
   useDockInsetResync(onScreen, composerRailShown ? hiddenSections : null);
   const identityScope = draftMode ? `draft:${draftId || 'default'}` : selectedSessionId || sessionAddress || routeScope;
@@ -497,11 +480,12 @@ export function ConversationComposerDock(props: ConversationComposerDockProps) {
   // The panel's Info rows are the pickers while it shows them.
   let pickers: ComposerPickers | undefined;
   if (!infoInPanel && !held) {
-    if (contextControls) pickers = newTaskPickers(phone, props);
+    if (contextControls) pickers = newTaskPickers(props);
     else if (composerRailShown && !draftMode && !agentMode) pickers = branchPicker;
   }
-  // The user may keep the island whole beside the panel.
-  const islandInPanel = useComposerLayout().hideIslandBesidePanel && composerRailTaken;
+  // The panel repeats a running conversation's island, which the user may keep whole beside it; a new task's it does not.
+  const { hideIslandBesidePanel } = useComposerLayout('conversation');
+  const islandInPanel = !contextControls && hideIslandBesidePanel && composerRailTaken;
   const room = useAgentRoom(routeSessionId) !== null;
   const surface = useMemo<ComposerSurface>(
     () => ({

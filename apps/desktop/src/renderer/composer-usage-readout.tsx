@@ -179,12 +179,9 @@ export function tokensReadoutItem(tokens: string): ReadoutItem {
   };
 }
 
-/** The usage readout's total: a figure without its decimal (`40k`) keeps the room of `40.0k`. */
+/** The usage readout's total, always with its decimal (`40.0k`), so the line stays put as it grows. */
 function totalReadoutItem(total: number): ReadoutItem {
-  const tokens = formatCompactTokens(total);
-  const item = tokensReadoutItem(tokens);
-  const decimal = tokens.replace(/^(\d+)(?=[kMBT])/, '$1.0');
-  return decimal === tokens ? item : { ...item, room: { text: decimal, word: tokensReadoutItem(decimal).word } };
+  return tokensReadoutItem(formatCompactTokens(total).replace(/^(\d+)(?=[kMBT])/, '$1.0'));
 }
 
 /** The cache-hit item (`Cache hit 97.8%`) for an already formatted value. */

@@ -9,6 +9,7 @@ use std::io::SeekFrom;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::media_input::MediaItem;
 use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::BinarySource;
@@ -46,6 +47,12 @@ impl MediaRoute {
         Self { wire, support: MediaSupport::documents(false, None).with_media(request.options.media_inputs, wire) }
     }
 
+    /// All that `wire` carries, for a request whose files are settled for its model already.
+    pub fn settled(wire: MediaWire) -> Self {
+        let both = MediaInputs { audio: Some(true), video: Some(true) };
+        Self { wire, support: MediaSupport::documents(false, None).with_media(both, wire) }
+    }
+
     /// The route for a tool result's own content: only OpenAI documents an audio part there.
     pub fn in_tool_result(self) -> Self {
         if self.wire == MediaWire::OpenAiResponses { self } else { Self::default() }
@@ -61,8 +68,12 @@ impl MediaRoute {
         let name = self.support.check_media(&item).ok()?.wire;
         let url = |mime: &str| format!("data:{mime};base64,{data}");
         Some(match (self.wire, facts.format.kind) {
-            (MediaWire::None, _) => return None,
+            (MediaWire::None | MediaWire::Unlearned | MediaWire::Unlisted, _) => return None,
             (MediaWire::Gemini | MediaWire::VertexGemini, _) => json!({ "inlineData": { "mimeType": name, "data": data } }),
+            (MediaWire::AntigravityAcp | MediaWire::AntigravityAcpAudio, MediaKind::Audio) => json!({ "type": "audio", "data": data, "mimeType": name }),
+            (MediaWire::AntigravityAcp | MediaWire::AntigravityAcpAudio, MediaKind::Video) => {
+                json!({ "type": "resource", "resource": { "uri": file_uri(filename.unwrap_or("video")), "mimeType": name, "blob": data } })
+            }
             (MediaWire::OpenAiResponses, MediaKind::Audio) => json!({"type": "input_audio", "audio_url": url(name)}),
             (MediaWire::OpenRouterResponses | MediaWire::MetaResponses, MediaKind::Video) => json!({"type": "input_video", "video_url": url(name)}),
             (_, MediaKind::Video) => json!({"type": "video_url", "video_url": {"url": url(name)}}),
@@ -71,6 +82,15 @@ impl MediaRoute {
             (_, MediaKind::Audio) => json!({"type": "input_audio", "input_audio": {"data": data, "format": name}}),
         })
     }
+}
+
+/// The name of a file as the URI an embedded resource needs; it names no file on this machine.
+fn file_uri(name: &str) -> String {
+    let mut uri = url::Url::parse("file:///").expect("a file URI");
+    if let Ok(mut path) = uri.path_segments_mut() {
+        path.pop_if_empty().push(name);
+    }
+    uri.into()
 }
 
 fn is_media(filename: Option<&str>, mime_type: &str, data: &str) -> bool {

@@ -20,6 +20,7 @@ use std::task::Poll;
 use std::time::Duration;
 use std::time::SystemTime;
 
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -42,6 +43,8 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::guess_context_window;
+use crate::client_versions::compare_semver;
+use crate::client_versions::is_semver;
 use crate::oauth::CredentialIo;
 use crate::retry::classify::wording_kind;
 
@@ -488,6 +491,22 @@ pub fn initialize_supports_fork(init_result: &Value) -> bool {
 /// Returns `true` when an ACP `initialize` result advertises `session/close` support.
 pub fn initialize_supports_close(init_result: &Value) -> bool {
     initialize_supports_session_capability(init_result, "close")
+}
+
+/// The first `agy` that takes a video, as an embedded resource (its release notes). The protocol has no flag for video.
+const VIDEO_SINCE: &str = "1.5.27";
+
+/// The audio and video the program takes in a prompt, by its ACP `initialize` result.
+pub fn initialize_media_wire(init_result: &Value) -> MediaWire {
+    let takes = |kind: &str| init_result.pointer("/agentCapabilities/promptCapabilities").and_then(|caps| caps.get(kind)) == Some(&Value::Bool(true));
+    let version = init_result.pointer("/agentInfo/version").and_then(Value::as_str).filter(|version| is_semver(version));
+    if !takes("audio") {
+        MediaWire::None
+    } else if takes("embeddedContext") && version.is_some_and(|version| compare_semver(version, VIDEO_SINCE).is_ge()) {
+        MediaWire::AntigravityAcp
+    } else {
+        MediaWire::AntigravityAcpAudio
+    }
 }
 
 /// Resolves a requested `(model, effort)` pair against the session's advertised catalog.
@@ -3061,6 +3080,23 @@ mod tests {
         assert!(!initialize_supports_close(&non_objects));
         assert!(!initialize_supports_fork(&json!({})));
         assert!(!initialize_supports_close(&json!({})));
+    }
+
+    #[test]
+    fn the_programs_own_answer_tells_the_audio_and_video_it_takes() {
+        let takes = |capabilities: Value, version: Value| {
+            initialize_media_wire(&json!({ "agentInfo": { "version": version }, "agentCapabilities": { "promptCapabilities": capabilities } }))
+        };
+        let all = || json!({ "image": true, "audio": true, "embeddedContext": true });
+        for version in ["1.5.27", "1.6.4", "2.0.0"] {
+            assert_eq!(takes(all(), json!(version)), MediaWire::AntigravityAcp, "{version}");
+        }
+        for version in [json!("1.5.2"), json!("1.5.26"), json!("next"), Value::Null] {
+            assert_eq!(takes(all(), version.clone()), MediaWire::AntigravityAcpAudio, "{version}");
+        }
+        assert_eq!(takes(json!({ "audio": true }), json!("1.6.4")), MediaWire::AntigravityAcpAudio);
+        assert_eq!(takes(json!({ "audio": false, "embeddedContext": true }), json!("1.6.4")), MediaWire::None);
+        assert_eq!(initialize_media_wire(&json!({ "protocolVersion": 1, "agentInfo": { "version": "1.6.4" } })), MediaWire::None);
     }
 
     #[tokio::test]

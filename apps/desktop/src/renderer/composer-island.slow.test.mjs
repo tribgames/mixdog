@@ -396,7 +396,7 @@ test('the shell segment counts running shells only; finished ones leave a muted 
     status: 'failed',
     exitCode: 1,
     startedAt: 1,
-    finishedAt: 2,
+    finishedAt: 6_000,
   });
   await publish({ shellJobs: { count: 1, jobs: [job('count-a')], finished: [failed('count-b')] } });
   await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
@@ -432,7 +432,7 @@ test('a clean exit, like a failed one, stays past a minute while its report is c
   await publish({
     shellJobs: {
       count: 1,
-      jobs: [{ taskId: 'auto-run', command: 'npm run dev', cwd: '/w/app', startedAt: now - 1_000 }],
+      jobs: [{ taskId: 'auto-run', command: 'npm run dev', cwd: '/w/app', startedAt: now - 6_000 }],
       finished: [finished('auto-ok', 0, 'completed'), finished('auto-fail', 2, 'failed')],
     },
   });
@@ -468,7 +468,7 @@ test('a finished shell stays while its report is coming, leaves once delivered, 
     status,
     exitCode,
     startedAt: 1,
-    finishedAt: 2,
+    finishedAt: 6_000,
     ...extra,
   });
   const owed = ended('owed', 'failed', 2);
@@ -675,7 +675,7 @@ test('Stop calls stopShellJob once; a refused stop keeps the row running with a 
     shellJobs: {
       count: 0,
       jobs: [],
-      finished: [{ taskId: 'j1', command: 'npm test', status: 'cancelled', exitCode: 1, startedAt: 1, finishedAt: 2 }],
+      finished: [{ taskId: 'j1', command: 'npm test', status: 'cancelled', exitCode: 1, startedAt: 1, finishedAt: 6_000 }],
     },
   });
   await act(() => sleep(40));
@@ -3577,7 +3577,7 @@ test('pill order: agents · shells │ branch · files · git action', async (t)
     cwd: 'C:/git-order',
     files: ['a.ts'],
     pool: [poolAgent('order-a')],
-    shells: { count: 1, jobs: [{ taskId: 'order-j', command: 'npm test', startedAt: Date.now() }] },
+    shells: { count: 1, jobs: [{ taskId: 'order-j', command: 'npm test', startedAt: Date.now() - 10_000 }] },
   });
   const kinds = [...document.querySelectorAll('.composer-island-pill [data-item]')].flatMap((item) => {
     if (item.matches('.composer-separator')) return ['divider'];
@@ -3825,7 +3825,7 @@ function petSwitchPage(t) {
           publishDesktopPetAvailable: () => {},
         }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
         for (const id of Object.keys(sessions)) {
-          defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, shellJobs: { count: 1, jobs: [{ taskId: id + 'j', command: 'npm test', startedAt: Date.now() }] } } });
+          defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, shellJobs: { count: 1, jobs: [{ taskId: id + 'j', command: 'npm test', startedAt: Date.now() - 10000 }] } } });
         }
         const root = createRoot(document.getElementById('root'));
         window.__render = (id) =>
@@ -4040,7 +4040,7 @@ function fullPillPage({ dock = false, phone = false, t } = {}) {
           sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: rows }] }), subscribe: () => () => {} },
         }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
         window.__shells = (count) => defaultSessionLaneStore.apply({ sessionId: 'full', snapshot: { sessionId: 'full', shellJobs: { count,
-          jobs: Array.from({ length: count }, (_, i) => ({ taskId: 'job-' + i, command: 'npm test ' + i, startedAt: Date.now() })) } } });
+          jobs: Array.from({ length: count }, (_, i) => ({ taskId: 'job-' + i, command: 'npm test ' + i, startedAt: Date.now() - 10000 })) } } });
         window.__shells(1);
         const h = React.createElement;
         const glyph = () => h('svg', { className: 'composer-island-seg-icon', width: 14, height: 14 });

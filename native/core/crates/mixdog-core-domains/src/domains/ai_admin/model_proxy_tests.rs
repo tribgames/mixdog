@@ -858,7 +858,10 @@ async fn the_other_calls_are_answered_on_the_pc() {
             .unwrap_err();
     assert_eq!(failure.message, "The remote session cancelled the model call.");
     // A cached listing answers from the PC's catalog.
-    let w::ProxyAnswer::Models { models, .. } = ask(w::ProxyCall::ListModels { provider: "mock".into(), refresh: false }).await.unwrap() else { panic!() };
+    let w::ProxyAnswer::Models { models, .. } = ask(w::ProxyCall::ListModels { provider: "mock".into(), refresh: false, learn_media: None }).await.unwrap()
+    else {
+        panic!()
+    };
     assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["listed"]);
 }
 
@@ -1091,11 +1094,14 @@ fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
 
 // -- against Node's recording of a proxied run (record-model-proxy-pc.mjs) -------------------
 
-/// A PC provider whose endpoint takes audio, keeping each request it is given.
+/// A PC provider whose endpoint takes audio, which it knows once it was asked to learn it, keeping each request it is given.
 struct Hearing {
     inner: Arc<MockProvider>,
     given: Mutex<Vec<Arc<p::ModelRequest>>>,
     refuses: Option<p::ProviderError>,
+    learned: std::sync::atomic::AtomicBool,
+    /// Why the next try to learn it fails.
+    unanswered: Mutex<Option<p::ProviderError>>,
 }
 
 #[async_trait]
@@ -1114,7 +1120,14 @@ impl p::ProviderAdapter for Hearing {
     }
     fn release_send(&self, _: &str) {}
     async fn media_wire(&self, _: &p::ModelRequest) -> MediaWire {
-        MediaWire::OpenAiResponses
+        if self.learned.load(std::sync::atomic::Ordering::Relaxed) { MediaWire::OpenAiResponses } else { MediaWire::Unlearned }
+    }
+    async fn learn_media(&self, _: &p::ModelRequest) -> Result<(), p::ProviderError> {
+        if let Some(why) = self.unanswered.lock().unwrap().take() {
+            return Err(why);
+        }
+        self.learned.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
     }
     async fn attempt(&self, request: Arc<p::ModelRequest>) -> Result<Box<dyn p::ModelStream>, p::ProviderError> {
         self.given.lock().unwrap().push(request);
@@ -1168,7 +1181,7 @@ async fn hearing_pc(inputs: MediaInputs) -> (Loopback, Arc<Hearing>) {
 /// [`hearing_pc`] whose provider answers each request with `refuses`, when there is one.
 async fn pc_that(inputs: MediaInputs, refuses: Option<p::ProviderError>) -> (Loopback, Arc<Hearing>) {
     let inner = Arc::new(MockProvider::new([MockAttempt::Body(b"t:heard\ndone\n".to_vec())]));
-    let hearing = Arc::new(Hearing { inner, given: Mutex::default(), refuses });
+    let hearing = Arc::new(Hearing { inner, given: Mutex::default(), refuses, learned: Default::default(), unanswered: Mutex::default() });
     let mut pc = loopback([]).await;
     pc.0.providers = Arc::new(Named(mixdog_ai::registry::egress::EgressGuard::with_inputs(hearing.clone(), Arc::new(move |_| inputs))));
     // The server's listing has the PC ask its own providers first, so the model comes from one that is registered there.
@@ -1355,6 +1368,49 @@ async fn a_proxied_audio_file_reaches_the_pcs_provider_and_an_older_pc_is_not_se
     assert!(hearing.given.lock().unwrap().is_empty());
 }
 
+/// Listing the PC's models asks no program what it takes: the PC says it does not know yet, and learns it when a file goes. A
+/// failure to learn it is that send's alone.
+#[tokio::test(start_paused = true)]
+async fn a_listing_leaves_what_a_model_takes_open_until_a_file_is_sent() {
+    let (pc, hearing) = hearing_pc(HEARS).await;
+    let mut why = p::ProviderError::new(p::ErrorKind::Transient, p::DeliveryState::NotSent);
+    why.message = "the program did not answer".into();
+    *hearing.unanswered.lock().unwrap() = Some(why);
+    let server = on_the_server(pc).await;
+    let listed = server.models().unwrap().list_roster().await.unwrap();
+    assert_eq!(listed.provenance, p::Provenance::Proxied { complete: true });
+    assert!(hearing.unanswered.lock().unwrap().is_some(), "nothing was asked");
+    assert_eq!(server.media_wire(&a_voice_note()).await, MediaWire::Unlearned);
+
+    let Err(failed) = server.attempt(a_voice_note()).await else { panic!("the PC could not learn it") };
+    assert!(failed.code.is_none() && failed.message.contains("the program did not answer"), "{failed:?}");
+    assert!(hearing.given.lock().unwrap().is_empty());
+    let sent = server.attempt(a_voice_note()).await;
+    assert!(sent.is_ok(), "{:?}", sent.err());
+    assert_eq!(hearing.given.lock().unwrap().len(), 1);
+    assert_eq!(server.media_wire(&a_voice_note()).await, MediaWire::OpenAiResponses);
+
+    let listing = w::ProxyCall::ListModels { provider: "mock".into(), refresh: true, learn_media: None };
+    assert_eq!(serde_json::to_value(listing).unwrap(), json!({ "method": "listModels", "provider": "mock", "refresh": true }), "as an older PC reads it");
+}
+
+/// After a reconnect nothing has listed the PC's models: an earlier file still goes with the message after it, and one that cannot be
+/// asked for is left out without an error.
+#[tokio::test(start_paused = true)]
+async fn an_old_file_goes_through_a_pc_connected_anew_and_a_failed_listing_does_not_fail_the_message() {
+    let mut request = Arc::unwrap_or_clone(a_voice_note());
+    request.messages.push(p::Message::new(p::Role::Assistant, p::Content::Text("ok".into())));
+    request.messages.push(p::Message::new(p::Role::User, p::Content::Text("and now?".into())));
+    for lists in [true, false] {
+        let (pc, hearing) = hearing_pc(HEARS).await;
+        let server = if lists { on_the_server(pc).await } else { on_the_server(Unlisted(pc)).await };
+        let sent = server.attempt(Arc::new(request.clone())).await;
+        assert!(sent.is_ok(), "{:?}", sent.err());
+        let given = hearing.given.lock().unwrap()[0].clone();
+        assert_eq!(given.messages[0].content == request.messages[0].content, lists, "{:?}", given.messages[0].content);
+    }
+}
+
 /// The PC's registry decides again for the provider that sends, and its refusal comes back as it is.
 #[tokio::test(start_paused = true)]
 async fn the_pcs_own_refusal_of_a_proxied_audio_file_keeps_its_code() {
@@ -1363,6 +1419,39 @@ async fn the_pcs_own_refusal_of_a_proxied_audio_file_keeps_its_code() {
     assert_eq!((refused.code.as_deref(), refused.should_retry), (Some("media-model"), Some(false)));
     assert_eq!(refused.message, "note.wav was not sent to listed: listed takes no audio.");
     assert!(hearing.given.lock().unwrap().is_empty());
+}
+
+/// A PC lists its models while it learns what one takes, and the two answers come in any order.
+#[test]
+fn a_listing_that_has_yet_to_learn_a_form_takes_no_learned_one_away() {
+    let epoch = Arc::new(Epoch(tokio::sync::watch::channel(1).0));
+    let listed = ListedMedia::new(epoch.clone());
+    let row = |audio: Option<bool>, wire: Option<&str>| {
+        let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
+        (row.supports_audio_input, row.media_wire) = (audio, wire.map(str::to_owned));
+        [row]
+    };
+    let unlearned = || row(Some(true), Some("unlearned"));
+    let wire = || listed.of("mock", "m").1;
+    listed.hear("mock", &row(None, None), true, listed.ask());
+    listed.hear("mock", &unlearned(), true, listed.ask());
+    assert_eq!(wire(), MediaWire::Unlearned, "a row that knew nothing of the model learned nothing");
+
+    let (without_facts, learning, listing) = (listed.ask(), listed.ask(), listed.ask());
+    listed.hear("mock", &unlearned(), true, listing);
+    listed.hear("mock", &row(None, None), true, without_facts);
+    assert_eq!(wire(), MediaWire::Unlearned);
+    listed.hear("mock", &row(Some(true), Some("antigravityAcp")), true, learning);
+    assert_eq!(wire(), MediaWire::AntigravityAcp, "the listing was asked for later and answered first");
+    for complete in [true, false] {
+        listed.hear("mock", &unlearned(), complete, listed.ask());
+        assert_eq!(wire(), MediaWire::AntigravityAcp);
+    }
+    listed.hear("mock", &row(Some(true), Some("antigravityAcpAudio")), true, listed.ask());
+    assert_eq!(wire(), MediaWire::AntigravityAcpAudio, "another program was learned");
+    epoch.0.send_modify(|generation| *generation += 1);
+    listed.hear("mock", &unlearned(), true, listed.ask());
+    assert_eq!(wire(), MediaWire::Unlearned, "another PC");
 }
 
 /// A form this server does not know is no form: the listing still reads.
