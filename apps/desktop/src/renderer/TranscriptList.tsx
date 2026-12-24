@@ -41,7 +41,7 @@ import {
   transcriptThreadInset,
 } from './transcript-list-geometry';
 import { carriedLast } from './list-carry';
-import { takeParkedGrowthAbove } from './markdown-block-parking';
+import { drawBlocksNearReader, takeParkedGrowthAbove } from './markdown-block-parking';
 import {
   type HeightMotionHost,
   HeightMotionHostContext,
@@ -1736,8 +1736,10 @@ export function TranscriptList({
       }
       syncLayoutReadiness();
       viewportBindingRef.current?.dropOwnWrites();
-      if (element.style.visibility === 'hidden') takeEntryRows();
-      else entryRowsRef.current = null;
+      if (element.style.visibility === 'hidden') {
+        takeEntryRows();
+        drawBlocksNearReader(element);
+      } else entryRowsRef.current = null;
     } else {
       laidOutRef.current = false;
       markFlowLayoutPending();

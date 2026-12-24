@@ -1,15 +1,15 @@
 import { useMemo, useRef } from 'react';
 import { holdsWaitingAskUser } from './ask-user-record';
 import { keptFrom } from './list-carry';
-import { PARKED_ATTRIBUTE } from './markdown-block-parking';
 import type { FlowWindow } from './transcript-flow-virtualizer';
 import type { TranscriptRowModel } from './transcript-rows';
 
 // What plays on in a mounted row, and what is left undrawn in one while it is out of view.
-const PLAYS_OR_UNDRAWN = `audio, video, iframe, [${PARKED_ATTRIBUTE}], .tool-code-window[data-away]`;
+const PLAYS_OR_UNDRAWN = 'audio, video, iframe, .tool-code-window[data-away]';
 
 /** Whether the rows `win` mounts in `space` can stay mounted out of sight and be shown again as they are: none runs a
- *  clock (a room's rows do) or plays anything, and all of each is drawn. */
+ *  clock (a room's rows do) or plays anything, and all of each is drawn (a reply's own blocks return as it is shown,
+ *  markdown-block-parking.ts). */
 export function rowsStandStill(
   rows: readonly TranscriptRowModel[],
   win: Pick<FlowWindow, 'start' | 'end'>,

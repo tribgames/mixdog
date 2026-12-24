@@ -101,6 +101,15 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** By scroller: what brings back the parked blocks near its reader, per element holding some. */
+const drawsIn = new WeakMap<HTMLElement, Set<() => void>>();
+
+/** The parked blocks near the reader of `scroller` return in the commit under way: a conversation put up again with the
+ *  rows it kept may stand elsewhere in them, and the observer's report comes a frame later. */
+export function drawBlocksNearReader(scroller: HTMLElement): void {
+  for (const draw of [...(drawsIn.get(scroller) ?? [])]) draw();
+}
+
 /** A child of the reply that takes no box: a body whose parse is still to land. */
 const unshown = (element: Element) => (element as HTMLElement).hidden;
 
@@ -334,7 +343,12 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     }
   };
 
+  const drawNear = () => {
+    if (boxes.size > 0) giveBack(selectionOver(), true);
+  };
+
   const stop = () => {
+    if (scroller) drawsIn.get(scroller)?.delete(drawNear);
     observer?.disconnect();
     observer = null;
     changes?.disconnect();
@@ -354,6 +368,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       for (const id of [...boxes.keys()]) set(id, null);
       return;
     }
+    const draws = drawsIn.get(scroller) ?? new Set();
+    drawsIn.set(scroller, draws.add(drawNear));
     observer = new IntersectionObserver(onEntries, {
       root: scroller,
       rootMargin: `${REACH_VIEWPORTS * 100}% 0px`,
@@ -438,13 +454,14 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
       ) {
         return;
       }
+      stop();
       container = element;
       scroller = nextScroller;
       watch();
       // A holder back in the DOM with what was parked of it shows in its
       // first frame what is near the reader or selected; the observer's
       // report comes a frame later.
-      if (boxes.size > 0) giveBack(selectionOver(), true);
+      drawNear();
     },
     /** The holder left the DOM. What is parked of it stays, for its return
      *  (place). */
