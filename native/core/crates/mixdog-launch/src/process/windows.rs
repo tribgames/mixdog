@@ -20,6 +20,7 @@ use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Foundation::NO_ERROR;
 use windows_sys::Win32::Foundation::STILL_ACTIVE;
 use windows_sys::Win32::Foundation::UNICODE_STRING;
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::NetworkManagement::IpHelper::GetExtendedTcpTable;
 use windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCPROW_OWNER_PID;
 use windows_sys::Win32::NetworkManagement::IpHelper::MIB_TCPTABLE_OWNER_PID;
@@ -35,7 +36,9 @@ use windows_sys::Win32::System::Threading::OpenProcess;
 use windows_sys::Win32::System::Threading::PROCESS_ACCESS_RIGHTS;
 use windows_sys::Win32::System::Threading::PROCESS_NAME_WIN32;
 use windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION;
+use windows_sys::Win32::System::Threading::PROCESS_SYNCHRONIZE;
 use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 
 use super::ProcessIdentity;
 use super::ProcessInfo;
@@ -44,6 +47,7 @@ use super::ProcessInfo;
 const UNIX_EPOCH_FILETIME: u64 = 116_444_736_000_000_000;
 
 pub enum Opened {
+    /// Runs, or is ending: until the system has ended it, it holds the files it had open.
     Running(OwnedHandle),
     /// The process exists but this user may not open it.
     Denied,
@@ -70,7 +74,21 @@ pub fn open(pid: u32, access: PROCESS_ACCESS_RIGHTS) -> io::Result<Opened> {
     if unsafe { GetExitCodeProcess(handle.as_raw_handle() as HANDLE, &mut code) } == 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(if code == STILL_ACTIVE as u32 { Opened::Running(handle) } else { Opened::Gone })
+    Ok(if code == STILL_ACTIVE as u32 || is_ending(pid) { Opened::Running(handle) } else { Opened::Gone })
+}
+
+/// Whether the process `pid`, which has an exit code, is still being ended: the code is set when the end begins, and the process
+/// is signalled once its files are closed and its memory is given back. The caller holds a handle, so the pid is still its own.
+fn is_ending(pid: u32) -> bool {
+    // SAFETY: plain FFI call.
+    let raw = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if raw.is_null() {
+        return false;
+    }
+    // SAFETY: `raw` is a valid process handle owned from here on.
+    let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
+    // SAFETY: valid handle; a wait of zero length only reads its state.
+    unsafe { WaitForSingleObject(handle.as_raw_handle() as HANDLE, 0) == WAIT_TIMEOUT }
 }
 
 pub fn start_ms(handle: &OwnedHandle) -> io::Result<u64> {
@@ -206,9 +224,34 @@ pub fn pipe_open(pipe: &impl AsRawHandle) -> io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DebugActiveProcessStop(pid: u32) -> i32;
+    }
+
     #[test]
     fn an_empty_command_line_with_a_null_buffer_is_empty_text() {
         // SAFETY: a null pointer is the case under test.
         assert!(unsafe { super::wide_text(std::ptr::null(), 0) }.is_empty());
+    }
+
+    #[test]
+    #[allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "a real process whose end the test holds up")]
+    fn a_process_is_gone_once_the_system_has_ended_it_not_when_it_has_an_exit_code() {
+        // The end of a debugged process waits for its debugger, this thread.
+        const DEBUG_ONLY_THIS_PROCESS: u32 = 0x0000_0002;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new(r"C:\Windows\System32\ping.exe");
+        std::os::windows::process::CommandExt::creation_flags(&mut command, DEBUG_ONLY_THIS_PROCESS | CREATE_NO_WINDOW);
+        let mut child = command.args(["-n", "120", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        child.kill().unwrap();
+        let code = child.try_wait().unwrap();
+        let ending = super::query(child.id()).unwrap();
+        // SAFETY: plain FFI call on a process this thread debugs.
+        assert_ne!(unsafe { DebugActiveProcessStop(child.id()) }, 0);
+        child.wait().unwrap();
+        assert!(code.is_none(), "the system had not ended it");
+        assert!(ending.is_some(), "it was still there");
+        assert_eq!(super::query(child.id()).unwrap(), None);
     }
 }

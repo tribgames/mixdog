@@ -161,17 +161,25 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        // `install` reports a failure of its own when it is dropped after this.
-        let _ = self.install.end_programs();
-        // The processes the core had started end with it, a beat later; until then Windows keeps the folder they work in.
+        if let Err(error) = self.install.end_programs() {
+            eprintln!("ending the programs of {}: {error}", self.install.path().display());
+        }
+        // The processes the core had started end with it, a beat later; until then Windows keeps the folder they work in. A folder
+        // that never comes free is ended by the test runner's own limit, with the first error printed.
         let root = &self.boundary.root_dir;
-        for _ in 0..20 {
-            if std::fs::remove_dir_all(root).is_ok() || !root.exists() {
+        let mut told = false;
+        while let Err(error) = std::fs::remove_dir_all(root)
+            && root.try_exists().unwrap_or(true)
+        {
+            if !told {
+                eprintln!("{} cannot be removed: {error}", root.display());
+                told = true;
+            }
+            if std::thread::panicking() {
                 return;
             }
             std::thread::park_timeout(Duration::from_millis(150));
         }
-        assert!(std::thread::panicking(), "{} is left behind", root.display());
     }
 }
 
