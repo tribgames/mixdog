@@ -29,6 +29,8 @@ import { reportVisualizeBlockedNetwork } from './visualize-store';
 import { emptyStateHost } from './empty-state-host';
 import { rememberVisualizePage, visualizePageKey, visualizePageRecord } from './visualize-page-memory';
 import { type FrameBufferSpec, PaneContent, revokesNetwork, useFrameBuffer } from './visualize-frame-buffer';
+import { onceSized } from './visualize-frame-size';
+import { enforceVisualizeFrameCap } from './visualize-live-frames';
 
 const DOCUMENT_PAGE_BATCH = 4;
 type DocumentPages = DesktopDocumentPreviewPages['pages'];
@@ -355,21 +357,27 @@ function RemotePageFrame({
     };
   }, [frame, frameRef]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a frame's spec never changes (a new one is a new frame)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!frame) return undefined;
-    return mountRemotePage({
-      frame,
-      srcdoc: spec.srcdoc,
-      marks: spec.marks,
-      pagePath: spec.pagePath,
-      servesFetches: spec.servesFetches,
-      sourceRef,
-      loadsLate: spec.loadsLate,
-      networkAllowed: spec.networkAllowed,
-      report: (url, resource) => latest.current.report(url, resource),
-      onResourceFailure: (failure) => latest.current.onResourceFailure?.(failure),
-      onShown: () => latest.current.onShown?.(),
+    const mount = () =>
+      mountRemotePage({
+        frame,
+        srcdoc: spec.srcdoc,
+        marks: spec.marks,
+        pagePath: spec.pagePath,
+        servesFetches: spec.servesFetches,
+        sourceRef,
+        loadsLate: spec.loadsLate,
+        networkAllowed: spec.networkAllowed,
+        report: (url, resource) => latest.current.report(url, resource),
+        onResourceFailure: (failure) => latest.current.onResourceFailure?.(failure),
+        onShown: () => latest.current.onShown?.(),
+      });
+    let end = onceSized(frame, () => {
+      end = mount();
+      enforceVisualizeFrameCap();
     });
+    return () => end();
   }, [frame]);
   return (
     <iframe

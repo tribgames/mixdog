@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
 import { useMediaResume } from './media-resume';
+import { isBlankFrame, onceSized } from './visualize-frame-size';
 import { enforceVisualizeFrameCap, noteVisualizeFrame, noteVisualizePageMessage } from './visualize-live-frames';
 import { rememberVisualizePage, visualizePageFields, visualizePageRecord } from './visualize-page-memory';
 
@@ -64,7 +65,9 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     }
     ids.current += 1;
     const id = ids.current;
-    if (retires?.(front, spec)) {
+    // Out of sight, the shown frame may still wait for its page: that one never starts.
+    const waiting = frontFrame.current && isBlankFrame(frontFrame.current) && spec.doc === front.doc;
+    if (waiting || retires?.(front, spec)) {
       clearTimers();
       setFront({ ...spec, id });
       setBack(null);
@@ -116,8 +119,6 @@ export function useFrameBuffer<S extends FrameBufferSpec>(
     });
     return () => cancelAnimationFrame(handle);
   }, [frontPainted, front.id]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: a second frame is the trigger
-  useEffect(enforceVisualizeFrameCap, [back?.id]);
 
   // The shown page's scroll, as its page script reports it; the pending
   // page's `ready` says its script is there to take the restored scroll (and
@@ -234,6 +235,43 @@ const embeddedPolicy = (page: boolean, spec: { networkAllowed: boolean }) =>
 const sameFrameSource = (left: { src: string; revision: number }, right: { src: string; revision: number }): boolean =>
   left.src === right.src && left.revision === right.revision;
 
+/** One page's frame, for its whole life: shown at once, or behind the shown one (`pending`) until it takes its place. */
+function PageFrame({
+  frameRef,
+  src,
+  pending,
+  onLoad,
+  className,
+  ...frame
+}: ComponentProps<'iframe'> & {
+  frameRef: RefObject<HTMLIFrameElement | null>;
+  src: string;
+  pending: boolean;
+  onLoad(): void;
+}) {
+  useLayoutEffect(() => {
+    const element = frameRef.current;
+    // A parked session's pane has no address yet: its frame stays blank for the one that comes.
+    if (!element || !src || !isBlankFrame(element)) return undefined;
+    return onceSized(element, () => {
+      element.src = src;
+      enforceVisualizeFrameCap();
+    });
+  }, [frameRef, src]);
+  return (
+    <iframe
+      ref={frameRef}
+      {...frame}
+      className={pending ? `${className ?? ''} visualize-frame-pending`.trim() : className}
+      aria-hidden={pending || undefined}
+      tabIndex={pending ? -1 : undefined}
+      onLoad={(event) => {
+        if (!isBlankFrame(event.currentTarget)) onLoad();
+      }}
+    />
+  );
+}
+
 function BufferedFrame({
   src,
   revision,
@@ -282,24 +320,23 @@ function BufferedFrame({
   const frameProps = { title, className, sandbox, referrerPolicy, allow: 'fullscreen' };
   return (
     <div className="visualize-frame-stack">
-      <iframe
+      <PageFrame
         key={front.id}
-        ref={frontFrame}
+        frameRef={frontFrame}
         src={front.src}
+        pending={false}
         {...frameProps}
         {...embeddedPolicy(page, front)}
         onLoad={() => frontLoaded(front.id)}
       />
       {back ? (
-        <iframe
+        <PageFrame
           key={back.id}
-          ref={backFrame}
+          frameRef={backFrame}
           src={back.src}
+          pending
           {...frameProps}
           {...embeddedPolicy(page, back)}
-          className={`${className ?? ''} visualize-frame-pending`.trim()}
-          aria-hidden="true"
-          tabIndex={-1}
           onLoad={backLoaded}
         />
       ) : null}

@@ -11,11 +11,6 @@ installTestDom(null, {
   actEnvironment: false,
 });
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-globalThis.ResizeObserver = class {
-  observe() {}
-  unobserve() {}
-  disconnect() {}
-};
 window.HTMLElement.prototype.scrollIntoView = () => {};
 window.HTMLElement.prototype.attachEvent = () => {};
 window.HTMLElement.prototype.detachEvent = () => {};
@@ -302,6 +297,95 @@ test('a page that never answers is uncovered all the same', async (t) => {
   assert.ok(document.querySelector('.visualize-last-picture'));
   await panels.tick(8_000);
   assert.equal(document.querySelector('.visualize-last-picture'), null);
+});
+
+test('a page that comes back out of sight stays under its last picture until it is seen', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  await panels.show('u', ['z1'], 'z1');
+  await panels.render();
+  await panels.load('z1');
+  await panels.render({ u: 'gone' });
+  const seen = [];
+  t.mock.property(
+    globalThis,
+    'ResizeObserver',
+    class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+      observe(target) {
+        seen.push(() => this.callback([{ target, contentRect: { width: 400, height: 300 } }]));
+      }
+      disconnect() {}
+    }
+  );
+  const cover = () => document.querySelector('.visualize-last-picture');
+  await panels.render({ u: true });
+  await panels.tick(20_000);
+  assert.ok(cover());
+  assert.equal(frame('z1'), null, 'it has not started');
+  await act(async () => {
+    for (const show of seen) show();
+  });
+  assert.ok(frame('z1'));
+  await panels.tick(7_999);
+  assert.ok(cover());
+  await panels.tick(1);
+  assert.equal(cover(), null);
+});
+
+test('a new revision that waits out of sight takes the place of no other page until it loads', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  const ids = ['r1', 'r2', 'r3', 'r4'];
+  await panels.render();
+  for (const id of ids) await panels.show('u', ids, id);
+  assert.deepEqual(names(), ids);
+  const sized = [];
+  t.mock.property(
+    globalThis,
+    'ResizeObserver',
+    class {
+      constructor(callback) {
+        this.callback = callback;
+      }
+      observe(target) {
+        sized.push(() => this.callback([{ target, contentRect: { width: 400, height: 300 } }]));
+      }
+      disconnect() {}
+    }
+  );
+  const tabs = ids.map((id) => tab(id, id === 'r4' ? 1 : 0));
+  await act(async () => applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs, active: 'r4' } }));
+  assert.ok(document.querySelector('.visualize-frame-pending'));
+  assert.ok(frame('r1'));
+  await act(async () => {
+    for (const size of sized) size();
+  });
+  assert.deepEqual(names(), ['r2', 'r3', 'r4', 'r4']);
+});
+
+test('a parked page waits under its last picture for its address', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  await panels.show('u', ['p1'], 'p1');
+  await panels.render();
+  await panels.load('p1');
+  await panels.render({ u: 'gone' });
+  const at = (url) => {
+    const parked = tab('p1');
+    parked.panes[0].url = url;
+    return act(async () =>
+      applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs: [parked], active: 'p1' } })
+    );
+  };
+  await at('');
+  await panels.render({ u: true });
+  await panels.tick(5_000);
+  assert.ok(document.querySelector('.visualize-last-picture'), 'an empty frame is not the page');
+  await at('http://127.0.0.1:1/new/p1.html');
+  assert.deepEqual(
+    [...document.querySelectorAll('iframe')].map(({ src }) => src),
+    ['http://127.0.0.1:1/new/p1.html']
+  );
 });
 
 test('a comment being written comes back with its conversation', async (t) => {

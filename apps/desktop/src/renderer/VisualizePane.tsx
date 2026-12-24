@@ -75,6 +75,7 @@ import { ZoomPill } from './ZoomPill';
 import { stepSnapped } from './zoom-range';
 import { emptyStateHost } from './empty-state-host';
 import { PaneContent } from './visualize-frame-buffer';
+import { isBlankFrame, onceSized } from './visualize-frame-size';
 import { useElementWidth } from './visualize-panel-width';
 import { RemotePaneContent } from './visualize-remote-pane';
 import './visualize.css';
@@ -316,7 +317,8 @@ function visualizePaneContent({
   };
 }
 
-/** How long a page may take to come back before it is shown however far it got: a frame's own reveal gives up then too. */
+/** How long a page may take to come back before it is shown however far it got: a frame's own reveal gives up then too.
+ *  Out of sight it is not loading yet (visualize-frame-size.ts). */
 const LAST_PICTURE_MS = 8_000;
 
 /** The page as it was last seen, over its frame until that has painted at its place: the kept picture, else the card's. */
@@ -333,12 +335,20 @@ function VisualizeLastPicture({
   const picture = kept ?? card;
   const giveUp = useRef(onGiveUp);
   giveUp.current = onGiveUp;
-  useEffect(() => {
-    const timer = setTimeout(() => giveUp.current(), LAST_PICTURE_MS);
-    return () => clearTimeout(timer);
+  const cover = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!cover.current) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const unwatch = onceSized(cover.current, () => {
+      timer = setTimeout(() => giveUp.current(), LAST_PICTURE_MS);
+    });
+    return () => {
+      unwatch();
+      clearTimeout(timer);
+    };
   }, []);
   return (
-    <div className="visualize-last-picture" aria-hidden="true">
+    <div ref={cover} className="visualize-last-picture" aria-hidden="true">
       {picture ? <img src={picture} alt="" draggable={false} /> : null}
     </div>
   );
@@ -417,6 +427,7 @@ function VisualizePaneCell({
     <div
       className={`visualize-pane-cell${solo === index ? ' is-solo' : ''}${clickToSolo ? ' is-zoomable' : ''}`}
       data-visualize-pane={index}
+      inert={solo !== null && solo !== index}
       title={split ? visualizePaneTitle(shown, pane) : undefined}
       onClick={clickToSolo ? () => showSolo(index) : undefined}
       onPointerLeave={keepPicture}
@@ -850,7 +861,7 @@ function useVisualizeSoloKeys({
 }
 
 /** Whether a kept body (`kept`) rests: out of the pane's clip its pages get no frames, so what they animate unseen costs
- *  nothing. It rests once every frame mounted in it now has loaded and had its time to paint, and each later load starts
+ *  nothing. It rests once every page started in it has loaded and had its time to paint, and each later load starts
  *  that over. `restingTabs` tells the pane which do (useShownTab). */
 function useBodyRest(id: string, kept: boolean, revision: number, restingTabs: Set<string>) {
   const body = useRef<HTMLDivElement | null>(null);
@@ -867,7 +878,7 @@ function useBodyRest(id: string, kept: boolean, revision: number, restingTabs: S
       if (document.hidden) return;
       timer = setTimeout(() => {
         const frames = [...(body.current?.querySelectorAll('iframe') ?? [])];
-        if (frames.every((frame) => loadedFrames.has(frame))) setRested(true);
+        if (frames.every((frame) => isBlankFrame(frame) || loadedFrames.has(frame))) setRested(true);
       }, VISUALIZE_REST_MS);
     };
     wait();
@@ -881,7 +892,7 @@ function useBodyRest(id: string, kept: boolean, revision: number, restingTabs: S
   const onLoadCapture = useCallback(
     (event: SyntheticEvent) => {
       const frame = event.target as Element;
-      if (frame.tagName !== 'IFRAME') return;
+      if (frame.tagName !== 'IFRAME' || isBlankFrame(frame)) return;
       loadedFrames.add(frame);
       setLoads((count) => count + 1);
     },
@@ -906,8 +917,6 @@ function VisualizeTabBody({
   restingTabs,
   unload,
   panelActive,
-  solo,
-  stacked,
   bodyWidth,
   setBody,
   sourceOn,
@@ -927,8 +936,6 @@ function VisualizeTabBody({
   /** Lets go of the pages of the tab (useKeptTabs). */
   unload(id: string): void;
   panelActive: boolean;
-  solo: number | null;
-  stacked: boolean;
   bodyWidth: number;
   setBody(element: HTMLDivElement | null): void;
   sourceOn: boolean;
@@ -940,8 +947,9 @@ function VisualizeTabBody({
   showSolo(index: number | null): void;
 }) {
   const shownCount = shown.panes.length;
-  const shownSolo = live ? solo : null;
-  const shownStacked = live ? stacked : visualizePanesStacked(bodyWidth, shownCount);
+  // Kept, it is laid out as it is shown: what loads in it meanwhile finds its size.
+  const solo = useVisualizeSoloPane(sessionId, shown.id, shownCount);
+  const stacked = visualizePanesStacked(bodyWidth, solo === null ? shownCount : 1);
   const readyRevisions = useRef<Map<number, number>>(new Map());
   const reportedRevision = useRef<string | null>(null);
   const latest = useRef({
@@ -1049,7 +1057,7 @@ function VisualizeTabBody({
     <div
       ref={attach}
       onLoadCapture={onLoadCapture}
-      className={`visualize-body${shownStacked ? ' is-stacked' : ''}${shown.compare && shownCount > 2 && !shownStacked && shownSolo === null ? ' is-compare-grid' : ''}${shownSolo === null ? '' : ' is-solo'}`}
+      className={`visualize-body${stacked ? ' is-stacked' : ''}${shown.compare && shownCount > 2 && !stacked && solo === null ? ' is-compare-grid' : ''}${solo === null ? '' : ' is-solo'}`}
       data-kept={live ? undefined : resting ? 'resting' : ''}
       aria-hidden={live ? undefined : true}
       inert={live ? undefined : true}
@@ -1069,7 +1077,7 @@ function VisualizeTabBody({
           index={index}
           live={live}
           panelActive={panelActive}
-          solo={shownSolo}
+          solo={solo}
           content={content}
           showSource={showSource}
           viewerFrame={viewerFrame}
@@ -1097,8 +1105,6 @@ function VisualizeBodies({
   restingTabs,
   unload,
   panelActive,
-  solo,
-  stacked,
   bodyWidth,
   setBody,
   sourceOn,
@@ -1119,8 +1125,6 @@ function VisualizeBodies({
   restingTabs: Set<string>;
   unload(id: string): void;
   panelActive: boolean;
-  solo: number | null;
-  stacked: boolean;
   bodyWidth: number;
   setBody(element: HTMLDivElement | null): void;
   sourceOn: boolean;
@@ -1145,8 +1149,6 @@ function VisualizeBodies({
           restingTabs={restingTabs}
           unload={unload}
           panelActive={panelActive}
-          solo={solo}
-          stacked={stacked}
           bodyWidth={bodyWidth}
           setBody={setBody}
           sourceOn={sourceOn}
@@ -1315,8 +1317,6 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   const paneCount = tab?.panes.length ?? 0;
   const solo = useVisualizeSoloPane(sessionId, tabId, paneCount);
   const showSolo = (index: number | null) => setVisualizeSoloPane(sessionId, tabId, index);
-  const visiblePanes = solo === null ? paneCount : 1;
-  const stacked = tab ? visualizePanesStacked(bodyWidth, visiblePanes) : false;
 
   const ownDockExpanded = useContext(PaneDockExpandContext)?.expanded === true;
   const covered = useMainPanelCovered() && !ownDockExpanded;
@@ -1435,8 +1435,6 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             restingTabs={restingTabs}
             unload={unload}
             panelActive={active}
-            solo={solo}
-            stacked={stacked}
             bodyWidth={bodyWidth}
             setBody={setBody}
             sourceOn={extras.sourceOn}

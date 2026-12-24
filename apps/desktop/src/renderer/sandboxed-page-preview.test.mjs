@@ -271,7 +271,11 @@ test('closing the full-window viewer lets its page go, whose stopped rest is no 
   const rest = () => new Promise((_, reject) => (stop = reject));
   openSandboxedPagePreview({ html: '<p>start', rest, close: () => (closed += 1) }, 'a.html');
   const overlay = document.querySelector('[role="dialog"]');
-  const { contentWindow } = overlay.querySelector('iframe');
+  const frame = overlay.querySelector('iframe');
+  assert.equal(frame.getAttribute('src'), null, 'it starts once it is laid out');
+  await turn();
+  assert.equal(frame.getAttribute('src'), '/preview-frame');
+  const { contentWindow } = frame;
   contentWindow.postMessage = () => {};
   for (const type of ['mixdog-preview-ready', 'mixdog-preview-started']) say(contentWindow, type);
   overlay.querySelector('button').click();
