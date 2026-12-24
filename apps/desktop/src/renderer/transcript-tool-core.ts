@@ -199,8 +199,6 @@ function localizedToolActivityUnit(category: string, done: string, noun: string)
       return t('Image viewing');
     case 'Read|Read|resource':
       return t('MCP resource reading');
-    case 'Read|Read|code map':
-      return t('Code structure');
     case 'Search|Searched|pattern':
       return t('Content search');
     case 'Search|Found|glob':
@@ -269,6 +267,7 @@ const TOOL_NAMED_UNITS: Record<string, () => string> = {
   memory: () => t('Memory'),
   session: () => t('Session'),
   todo: () => t('Plan'),
+  code_graph: () => t('Code graph'),
 };
 
 function namedToolActivityUnit(
@@ -427,8 +426,6 @@ function toolActivityRowVerb(unitKey: string): string {
     case 'Read|Read|image':
     case 'Read|Read|resource':
       return t('Read file');
-    case 'Read|Read|code map':
-      return t('Code structure');
     case 'Search|Searched|pattern':
       return t('Search code');
     case 'Search|Found|glob':

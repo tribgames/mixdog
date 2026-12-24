@@ -277,8 +277,8 @@ const CASES = [
         '(no symbol matches in cwd=C:/repo)\ngraph: nodes=12'
       ),
     ],
-    'Find path, Code structure',
-    '경로 1개 찾기, 코드 구조 확인',
+    'Find path, Code graph',
+    '경로 1개 찾기, 코드 그래프',
   ],
   [
     'a patch counts each file it names, a path with spaces included',

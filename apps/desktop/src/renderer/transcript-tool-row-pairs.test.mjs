@@ -436,7 +436,7 @@ test('todo, react and a handoff read as their own rows', () => {
 
 test('a structure pass reads as its group does, and a call walk names its direction', () => {
   const row = (args) => present({ id: 'cg', name: 'code_graph', args, result: '' });
-  assert.equal(row({ mode: 'imports', files: 'src/a.ts' }).verb, 'Code structure');
+  assert.equal(row({ mode: 'imports', files: 'src/a.ts' }).verb, 'Code graph');
   assert.equal(row({ mode: 'callees', symbols: ['run'] }).subject, 'Callees · run');
 });
 

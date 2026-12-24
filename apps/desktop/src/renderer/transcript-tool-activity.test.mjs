@@ -653,7 +653,7 @@ test('desktop activity counts code_graph files on the row and lists them in the 
     result: 'ok',
     completedAt: 1,
   });
-  assert.equal(graph.title, 'Code structure');
+  assert.equal(graph.title, 'Code graph');
   assert.equal(graph.subject, 'Symbols · 2 files');
   assert.deepEqual(graph.targets, ['a.ts', 'b.ts']);
 });
@@ -958,7 +958,7 @@ test('desktop labels name the code_graph mode and its targets beside one title',
     ['outline', { files: 'src/a.ts' }, 'Outline · src/a.ts'],
   ]) {
     const row = graph(mode, args);
-    assert.deepEqual([row.title, row.category, row.subject], ['Code structure', 'Read', subject], mode);
+    assert.deepEqual([row.title, row.category, row.subject], ['Code graph', 'Read', subject], mode);
   }
 });
 
@@ -966,7 +966,7 @@ test('desktop group summaries use the canonical work-unit counts and categories'
   const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
   assert.equal(desktopToolActivitySummary([item('read', { file_path: ['a.ts', 'b.ts', 'c.ts'] })]), 'Read 3 files');
   assert.equal(desktopToolActivitySummary([item('task', { action: 'cancel', task_id: 't' })]), 'Task');
-  assert.equal(desktopToolActivitySummary([item('code_graph', { mode: 'overview', files: 'a.ts' })]), 'Code structure');
+  assert.equal(desktopToolActivitySummary([item('code_graph', { mode: 'overview', files: 'a.ts' })]), 'Code graph');
   assert.equal(
     desktopToolActivitySummary([item('agent', { type: 'result', agent: 'worker', status: 'completed' })]),
     'Agent response'

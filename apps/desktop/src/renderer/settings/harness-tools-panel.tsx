@@ -55,7 +55,7 @@ function builtinToolTitle(id: string): string | undefined {
     case 'read':
       return t('Read file');
     case 'code_graph':
-      return t('Code structure analysis');
+      return t('Code graph');
     case 'explore':
       return t('Code exploration');
     case 'apply_patch':
