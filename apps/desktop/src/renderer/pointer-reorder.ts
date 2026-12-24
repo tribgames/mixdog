@@ -118,10 +118,13 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     window.addEventListener('pointermove', followMove, true);
     window.addEventListener('pointerup', followEnd, true);
     window.addEventListener('pointercancel', followCancel, true);
+    // A release outside the window (Alt+Tab with the button down) never reaches it.
+    window.addEventListener('blur', followBlur);
     unfollow.current = () => {
       window.removeEventListener('pointermove', followMove, true);
       window.removeEventListener('pointerup', followEnd, true);
       window.removeEventListener('pointercancel', followCancel, true);
+      window.removeEventListener('blur', followBlur);
     };
   };
   // The handle is captured only now, so a press that never lifts stays a click on what it pressed.
@@ -252,6 +255,7 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
     setDrag(null);
   };
   const followCancel = useStableCallback((event: PointerEvent) => clearGesture(event));
+  const followBlur = useStableCallback(() => clearGesture());
   const followEnd = useStableCallback((event: PointerEvent) => {
     const state = gesture.current;
     if (!state || event.pointerId !== state.pointerId) return;
@@ -284,19 +288,15 @@ export function usePointerReorder<List extends HTMLElement = HTMLElement>({
       event.stopPropagation();
       clearGesture();
     };
-    // A release outside the window (Alt+Tab mid-drag) never reaches the handle.
-    const onBlur = () => clearGesture();
     // A handle taken out of the document mid-drag loses the pointer to the document itself.
     const onOrphaned = (event: PointerEvent) => {
       if (event.target === document) clearGesture(event);
     };
     // Window capture runs ahead of Settings' own Escape (document capture), which would close the page under the drag.
     window.addEventListener('keydown', onKey, true);
-    window.addEventListener('blur', onBlur);
     document.addEventListener('lostpointercapture', onOrphaned);
     return () => {
       window.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('blur', onBlur);
       document.removeEventListener('lostpointercapture', onOrphaned);
     };
   }, [dragging]);

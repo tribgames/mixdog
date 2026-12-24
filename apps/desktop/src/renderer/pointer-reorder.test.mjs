@@ -219,6 +219,10 @@ test('a press is followed off its handle: it lifts, drops, or ends there without
     assert.deepEqual(list.marks(), NO_MARKS, `${end} before the lift`);
   }
   await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+  await list.fire(list.window, new list.window.Event('blur'));
+  await list.fire(body, list.pointer('pointermove', 50));
+  assert.deepEqual(list.marks(), NO_MARKS, 'Alt+Tab before the lift');
+  await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
   await list.unmount();
   let heard = false;
   const later = new list.window.MouseEvent('pointermove', { bubbles: true, buttons: 1 });
