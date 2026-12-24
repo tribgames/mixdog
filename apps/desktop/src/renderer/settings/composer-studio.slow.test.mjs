@@ -55,7 +55,26 @@ async function bothAt(page, steps) {
 for (const [name, scene] of [
   ['the default', {}],
   ['an arrangement of one’s own', { places: OWN }],
+  [
+    'an island with a crowded side',
+    {
+      places: {
+        'island-start': [['goal'], ['agents', 'usage']],
+        'island-mid': [['files', 'git']],
+        'island-end': [['branch']],
+        'below-left': [['tokens', 'shells']],
+      },
+    },
+  ],
   ['a new task', { draft: true, workflows: 2 }],
+  [
+    'a new task with its pickers in the island',
+    {
+      draft: true,
+      workflows: 2,
+      places: { 'island-start': [['project', 'route', 'branch']], 'island-end': [['model']] },
+    },
+  ],
   ['a new task in two rows', { draft: true, preset: 'two' }],
   [
     'a new task with its model among the pickers',

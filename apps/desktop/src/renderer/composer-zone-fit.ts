@@ -21,6 +21,7 @@ const SPACING = { items: 2, capsules: 7, places: 8 };
 /** The room of a capsule's frame around its items; only the island draws one. */
 const CAPSULE = 10;
 const MEASURES_MAX = 200;
+const LAST_STEP = FOLD_FORMS - 1;
 const PET_RESERVE = '--island-pet-reserve';
 
 const ITEM = '.composer-item';
@@ -296,7 +297,18 @@ class ZoneFitter {
     if (!this.stage) return;
     this.frame.toggleAttribute('data-bare', !any);
     this.stage.toggleAttribute('data-bare', !any);
+    this.frame.removeAttribute('data-crowded');
+    if (step === LAST_STEP) this.frame.toggleAttribute('data-crowded', this.isCrowded());
     this.rest(any);
+  }
+
+  /** Whether what never hides, a branch's name included, takes more than the island's room. */
+  private isCrowded(): boolean {
+    const boxes = [...this.content.querySelectorAll('.composer-island-capsule:not([data-empty])')].map((capsule) =>
+      capsule.getBoundingClientRect()
+    );
+    const span = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
+    return span > this.room * this.scale + 1;
   }
 
   /** The pill's size at rest, which an opened panel takes; over an empty island one opens right above the composer. */
@@ -321,7 +333,7 @@ class ZoneFitter {
 /** Takes off what the fit wrote on an island: on a phone another one decides (useIslandFit). */
 export function leaveZone(island: HTMLElement): void {
   const stage = island.parentElement;
-  island.removeAttribute('data-composer-fold');
+  for (const name of ['data-composer-fold', 'data-crowded']) island.removeAttribute(name);
   for (const element of [island, stage]) element?.removeAttribute('data-bare');
   for (const name of [REST_WIDTH, REST_HEIGHT, PET_RESERVE]) stage?.style.removeProperty(name);
 }

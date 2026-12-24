@@ -309,13 +309,21 @@ html:not([data-mixdog-mobile-tabs])
 .composer-island[data-spread][data-mode="panel"][data-measuring-rest] > .composer-island-pill:not([data-tab-host]) {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
+  column-gap: 0;
   padding: 0 var(--island-pet-reserve, 0px);
 }
 .composer-island[data-spread] .composer-place {
-  min-width: 0;
+  min-width: max-content;
   display: flex;
   align-items: center;
   gap: 7px;
+}
+/* What never hides takes more than the room there is: the widest place gives way (composer-zone-fit.ts). */
+.composer-island[data-spread][data-crowded] > .composer-island-pill:not([data-tab-host], [hidden]) {
+  grid-template-columns: repeat(3, auto);
+}
+.composer-island[data-spread][data-crowded] .composer-place {
+  min-width: 0;
 }
 .composer-island[data-spread] .composer-place[data-place="island-end"] {
   justify-content: flex-end;

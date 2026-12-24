@@ -127,11 +127,7 @@
   column-gap: 8px;
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place {
-  min-width: max-content;
   gap: 18px;
-}
-.composer-studio-board[data-lifting] .composer-studio-island .composer-island .composer-island-capsule {
-  flex: none;
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place:empty {
   width: var(--studio-empty);
@@ -219,11 +215,11 @@
   border-radius: var(--mx-radius-md);
 }
 /* What holds a control that gives way in a full row (15-composer-zones.css) gives way with it. */
-.composer-zone[data-fit~="branch-cap"] .composer-studio-item:has(.composer-route-workflow) {
+[data-zone][data-fit~="branch-cap"] .composer-studio-item:has(.composer-route-workflow) {
   min-width: 0;
   flex-shrink: 1;
 }
-.composer-zone[data-fit~="branch-cap"]
+[data-zone][data-fit~="branch-cap"]
   .composer-place:has(.composer-route-workflow)
   .composer-studio-item:has(.composer-branch-context) {
   min-width: 52px;

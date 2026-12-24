@@ -140,6 +140,94 @@ test('each zone folds through the six steps, then hides in its own order, and no
   assert.deepEqual(sweep.back, { island: sweep.full.island.shown, below: sweep.full.below.shown });
 });
 
+const PICKERS = ['project', 'route', 'branch'];
+for (const [name, scene] of [
+  ['few elements', { places: { 'island-start': [['goal']], 'island-mid': [['files']], 'island-end': [['git']] } }],
+  [
+    'a crowded start',
+    {
+      places: {
+        'island-start': [['goal'], ['agents', 'usage']],
+        'island-mid': [['files', 'git']],
+        'island-end': [['branch', 'shells']],
+      },
+    },
+  ],
+  [
+    'a crowded end',
+    { places: { 'island-mid': [['files'], ['git']], 'island-end': [['usage', 'route', 'model', 'context']] } },
+  ],
+  ['no middle', { places: { 'island-start': [['goal', 'agents', 'usage', 'model']], 'island-end': [['git']] } }],
+  ['a waiting resume', { resume: true, places: { 'island-start': [['goal', 'agents']], 'island-end': [['git']] } }],
+  [
+    'the pickers of a new task at one side',
+    {
+      draft: true,
+      workflows: 2,
+      places: { 'island-start': [PICKERS], 'island-mid': [['usage']], 'island-end': [['model', 'context']] },
+    },
+  ],
+  [
+    'the pickers of a new task in the middle',
+    {
+      draft: true,
+      workflows: 2,
+      places: { 'island-start': [['usage']], 'island-mid': [PICKERS], 'island-end': [['model']] },
+    },
+  ],
+]) {
+  test(`the island, ${name}: nothing overlaps or leaves it at any width, and its middle gives way only then`, async (t) => {
+    const page = await dockPage(t);
+    await show(page, { todo: !scene.resume, width: 1100, ...scene });
+    const wrong = await page.evaluate(async () => {
+      const round = Math.round;
+      const look = () => {
+        const found = [];
+        const room = document.querySelector('form.composer').getBoundingClientRect();
+        const capsules = [...document.querySelectorAll('.composer-island-capsule')]
+          .map((node) => ({ node, place: node.parentElement.dataset.place, box: node.getBoundingClientRect() }))
+          .filter(({ box }) => box.width > 0);
+        const edges = { 'island-start': [], 'island-mid': [], 'island-end': [] };
+        capsules.forEach(({ node, place, box }, index) => {
+          edges[place].push(box.left - room.left, box.right - room.left);
+          if (box.left < room.left - 1 || box.right > room.right + 1) found.push(`${place} leaves the island`);
+          const gap = index ? box.left - capsules[index - 1].box.right : 7;
+          if (gap < 6) found.push(`${place} stands ${round(gap)}px from the one before it`);
+          let end = box.left;
+          for (const item of node.querySelectorAll('.composer-item > *')) {
+            const inner = item.getBoundingClientRect();
+            if (!inner.width) continue;
+            const id = item.closest('.composer-item').dataset.item;
+            if (inner.left < end - 0.5 || inner.right > box.right) found.push(`${id} runs over`);
+            end = inner.right;
+          }
+        });
+        const { 'island-start': start, 'island-mid': mid, 'island-end': last } = edges;
+        if (mid.length) {
+          const free = (room.width - (Math.max(...mid) - Math.min(...mid))) / 2;
+          const push = Math.max(0, Math.max(0, ...start) + 8 - free);
+          const pull = Math.max(0, room.width - Math.min(room.width, ...last) + 8 - free);
+          const off = (Math.max(...mid) + Math.min(...mid) - room.width) / 2;
+          if (Math.abs(off - (start.length ? push : 0) + (last.length ? pull : 0)) > 1.5)
+            found.push(`the middle is ${round(off)}px off`);
+        }
+        return { found, at: JSON.stringify(edges) };
+      };
+      const wrong = [];
+      const widths = Array.from({ length: 30 }, (_, index) => 1100 - index * 27).filter((width) => width >= 320);
+      for (const width of [...widths, 320, ...widths.toReversed()]) {
+        await window.resize(width);
+        const { found, at } = look();
+        await window.resize(width);
+        if (look().at !== at) found.push('it moves on its own');
+        if (found.length) wrong.push(`${width}px: ${[...new Set(found)].join(', ')}`);
+      }
+      return wrong;
+    });
+    assert.deepEqual(wrong, []);
+  });
+}
+
 test('a new task shows what it chooses and its model under the field, nothing over it, and keeps that look of its own', async (t) => {
   const page = await dockPage(t);
   const line = { island: {}, below: { 'below-left': 'project route branch', 'below-right': 'model context' } };
