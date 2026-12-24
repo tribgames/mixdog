@@ -1244,10 +1244,10 @@
               "24h"
             ]
           },
-          "uiScale": {
+          "uiSize": {
             "type": "number",
-            "minimum": 0.85,
-            "maximum": 1.5
+            "minimum": 12,
+            "maximum": 21
           },
           "codeSize": {
             "type": "integer",

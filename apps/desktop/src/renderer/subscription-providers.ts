@@ -1,5 +1,8 @@
-// The subscriptions the usage flyout lists, in its order, under the names the
-// flyout and the subscription usage view both show.
+import { PROVIDER_PREFIX, providerOrder } from './bot-order-store';
+
+// The subscriptions the usage flyout lists, in the order they have until the
+// user arranges them, under the names the flyout and the subscription usage
+// view both show.
 export const SUBSCRIPTIONS = [
   { key: 'codex', label: 'Codex', provider: 'openai-oauth' },
   { key: 'claude', label: 'Claude', provider: 'anthropic-oauth' },
@@ -23,8 +26,19 @@ export function subscriptionLabel(provider: string): string | null {
   return SUBSCRIPTIONS.find((row) => row.provider === provider)?.label ?? null;
 }
 
-/** The flyout's position of a subscription provider; any other sorts last. */
-export function subscriptionRank(provider: string): number {
+function subscriptionRank(provider: string): number {
   const index = SUBSCRIPTIONS.findIndex((row) => row.provider === provider);
   return index < 0 ? SUBSCRIPTIONS.length : index;
+}
+
+/** Subscription providers as every list of them shows them: the shared stored
+ *  order (`stored`, bot-order-store), then the ones it does not name in the order above. */
+export function subscriptionOrder(providers: readonly string[], stored: readonly string[]): string[] {
+  const ranked = [...providers].sort((left, right) => subscriptionRank(left) - subscriptionRank(right));
+  return providerOrder(PROVIDER_PREFIX, ranked, stored);
+}
+
+export function orderedSubscriptions(stored: readonly string[]): Subscription[] {
+  const byProvider = new Map<string, Subscription>(SUBSCRIPTIONS.map((row) => [row.provider, row]));
+  return subscriptionOrder([...byProvider.keys()], stored).flatMap((provider) => byProvider.get(provider) ?? []);
 }

@@ -55,7 +55,7 @@ function renderList(t, ids, options = {}) {
       document.getElementById(id).getBoundingClientRect = () => rect(ROW * index, ROW);
     });
   };
-  const pointer = (type, clientY, pointerType = 'mouse') => {
+  const pointer = (type, clientY, pointerType = 'mouse', { pointerId = 1, isPrimary = true } = {}) => {
     const event = new window.MouseEvent(type, {
       bubbles: true,
       cancelable: true,
@@ -63,8 +63,8 @@ function renderList(t, ids, options = {}) {
       button: 0,
       buttons: type === 'pointerup' ? 0 : 1,
     });
-    Object.defineProperty(event, 'pointerId', { value: 1 });
-    Object.defineProperty(event, 'pointerType', { value: pointerType });
+    for (const [key, value] of Object.entries({ pointerId, pointerType, isPrimary }))
+      Object.defineProperty(event, key, { value });
     return event;
   };
   const grip = (id) => document.querySelector(`#${id} .grip`);
@@ -118,6 +118,54 @@ test('a list that takes touch reorders from a finger', async (t) => {
   assert.deepEqual(list.moves, [[0, 1]]);
 });
 
+test("a second finger starts no drag, and neither moves, drops nor cancels the first one's", async (t) => {
+  const list = renderList(t, ['a', 'b', 'c'], { touch: true });
+  await list.render();
+  const grip = list.grip('a');
+  const first = (type, y) => list.fire(grip, list.pointer(type, y, 'touch'));
+  const second = (type, y) => list.fire(grip, list.pointer(type, y, 'touch', { pointerId: 2, isPrimary: false }));
+  await second('pointerdown', 10);
+  await second('pointermove', 50);
+  await second('pointerup', 50);
+  assert.deepEqual(list.moves, []);
+
+  await first('pointerdown', 10);
+  await first('pointermove', 30);
+  await second('pointerdown', 10);
+  for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
+    await second(type, 50);
+    assert.equal(grip.dataset.dragging, 'true', type);
+    assert.match(list.document.getElementById('a').style.transform, /translateY\(20px\)/, type);
+  }
+  await first('pointerup', 30);
+  assert.deepEqual(list.moves, [[0, 1]]);
+});
+
+test('a pointer the handle cannot capture ends its gesture, and the next press drags', async (t) => {
+  const list = renderList(t, ['a', 'b', 'c']);
+  await list.render();
+  const grip = list.grip('a');
+  const drag = async () => {
+    await list.fire(grip, list.pointer('pointerdown', 10));
+    await list.fire(grip, list.pointer('pointermove', 30));
+    await list.fire(grip, list.pointer('pointermove', 50));
+    const lifted = grip.dataset.dragging === 'true';
+    await list.fire(grip, list.pointer('pointerup', 50));
+    return lifted;
+  };
+  const { prototype } = list.window.HTMLElement;
+  const capture = prototype.setPointerCapture;
+  prototype.setPointerCapture = () => {
+    throw new list.window.DOMException('No active pointer with the given id is found.', 'NotFoundError');
+  };
+  assert.equal(await drag(), false);
+  assert.deepEqual(list.moves, [], 'a drag that never lifted drops nothing');
+
+  prototype.setPointerCapture = capture;
+  assert.equal(await drag(), true);
+  assert.deepEqual(list.moves, [[0, 2]]);
+});
+
 test('Escape cancels a drag and Alt+Arrow moves a row one place', async (t) => {
   const list = renderList(t, ['a', 'b', 'c']);
   await list.render();
@@ -159,7 +207,7 @@ test('Escape gives the pointer back, and a blurred window or a lost capture ends
   await list.fire(list.document.body, new list.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
   await start();
-  await list.fire(grip, new list.window.Event('lostpointercapture'));
+  await list.fire(grip, list.pointer('lostpointercapture', 10));
   assert.equal(grip.dataset.dragging, undefined, 'a capture the system takes away ends the drag');
   assert.equal(lifted(), '');
   await list.fire(grip, list.pointer('pointerup', 10));

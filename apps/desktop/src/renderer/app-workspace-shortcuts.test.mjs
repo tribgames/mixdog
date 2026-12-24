@@ -617,46 +617,46 @@ async function mountZoomKeys(t, actions = {}) {
     await act(async () => target.dispatchEvent(event));
     return event.defaultPrevented;
   };
-  const scale = () => getFontSettings().uiScale;
-  setFontSettings({ uiScale: 1 });
-  return { press, scale, setFontSettings, registerZoomTarget, plain, editor, browser, terminal, preview };
+  const size = () => getFontSettings().uiSize;
+  setFontSettings({ uiSize: 14 });
+  return { press, size, setFontSettings, registerZoomTarget, plain, editor, browser, terminal, preview };
 }
 
 test('Ctrl/Cmd + = - 0 step the UI size once per press', async (t) => {
-  const { press, scale, setFontSettings, plain, editor } = await mountZoomKeys(t);
+  const { press, size, setFontSettings, plain, editor } = await mountZoomKeys(t);
   assert.equal(await press(plain, '='), true);
-  assert.equal(scale(), 1.05);
+  assert.equal(size(), 14.5);
   assert.equal(await press(plain, '+', { shiftKey: true }), true);
-  assert.equal(scale(), 1.1);
+  assert.equal(size(), 15);
   assert.equal(await press(plain, '-'), true);
-  assert.equal(scale(), 1.05);
+  assert.equal(size(), 14.5);
   assert.equal(await press(plain, '0'), true);
-  assert.equal(scale(), 1);
+  assert.equal(size(), 14);
   // Layouts that type `+` on the BracketRight key, or `0` with Shift (AZERTY),
   // still step the size and never walk history.
-  setFontSettings({ uiScale: 1 });
+  setFontSettings({ uiSize: 14 });
   assert.equal(await press(plain, '+', { code: 'BracketRight' }), true);
-  assert.equal(scale(), 1.05);
+  assert.equal(size(), 14.5);
   assert.equal(await press(plain, '0', { shiftKey: true, code: 'Digit0' }), true);
-  assert.equal(scale(), 1);
+  assert.equal(size(), 14);
   // Meta works too, and the code editor does not own these keys.
   assert.equal(await press(editor, '=', { ctrlKey: false, metaKey: true }), true);
-  assert.equal(scale(), 1.05);
+  assert.equal(size(), 14.5);
 });
 
 test('the browser pane and the terminal own their zoom keys, and Alt chords are not zoom', async (t) => {
-  const { press, scale, plain, browser, terminal } = await mountZoomKeys(t);
+  const { press, size, plain, browser, terminal } = await mountZoomKeys(t);
   for (const surface of [browser, terminal]) {
     for (const key of ['=', '-', '0']) assert.equal(await press(surface, key), false, key);
   }
   // Alt chords are not zoom.
   assert.equal(await press(plain, '=', { altKey: true }), false);
-  assert.equal(scale(), 1);
+  assert.equal(size(), 14);
 });
 
 test('a zoom host that would take the key keeps it: no second scaling', async (t) => {
   let forward = 0;
-  const { press, scale, registerZoomTarget, plain, preview } = await mountZoomKeys(t, {
+  const { press, size, registerZoomTarget, plain, preview } = await mountZoomKeys(t, {
     navigateForward: () => {
       forward += 1;
     },
@@ -674,14 +674,14 @@ test('a zoom host that would take the key keeps it: no second scaling', async (t
   // Ctrl++ on German, Spanish and Italian layouts is the key that elsewhere is Ctrl+].
   await press(plain, '+', { code: 'BracketRight' });
   unregister();
-  assert.equal(scale(), 1);
+  assert.equal(size(), 14);
   assert.equal(hostZoomed, 2);
   assert.equal(forward, 0, 'no other shortcut takes the host zoom key');
 });
 
 test('while a Monaco chord is pending, the global keymap leaves Ctrl+0, Ctrl+J and Ctrl+1-9 to the editor', async (t) => {
   const { setFontSettings, getFontSettings } = await import('./appearance/font-settings.ts');
-  setFontSettings({ uiScale: 1.1 });
+  setFontSettings({ uiSize: 15.5 });
   const { calls, render, press, plain, editor } = await mountAppKeys(t);
   await render(THREE_TABS);
 
@@ -704,7 +704,7 @@ test('while a Monaco chord is pending, the global keymap leaves Ctrl+0, Ctrl+J a
     assert.equal(await press(editor, key), false, `Ctrl+${key} yields to pending Monaco chord`);
   }
   assert.equal(delivered, 5, 'all chord follow-up keys reach the editor');
-  assert.equal(getFontSettings().uiScale, 1.1, 'Ctrl+0 did not reset zoom during a chord');
+  assert.equal(getFontSettings().uiSize, 15.5, 'Ctrl+0 did not reset zoom during a chord');
   assert.deepEqual(calls, [], 'Ctrl+J and Ctrl+1-9 did not toggle panel or switch tabs during a chord');
 
   // Outside the editor, the global keymap still runs.
@@ -715,7 +715,7 @@ test('while a Monaco chord is pending, the global keymap leaves Ctrl+0, Ctrl+J a
   chordPending = false;
   calls.length = 0;
   assert.equal(await press(editor, '0'), true);
-  assert.equal(getFontSettings().uiScale, 1);
+  assert.equal(getFontSettings().uiSize, 14);
   assert.equal(await press(editor, 'j'), true);
   assert.equal(await press(editor, '2'), true);
   assert.deepEqual(calls, ['panel', 'tab:b']);
@@ -753,8 +753,8 @@ test('Settings shortcut list matches the live keymap and omits no bound key', as
   // Sweep the live keymap across modifier+key combinations so any key bound by
   // `useWorkspaceShortcuts` outside Settings fails immediately.
   const { setFontSettings, getFontSettings } = await import('./appearance/font-settings.ts');
-  const originalScale = getFontSettings().uiScale;
-  t.after(() => setFontSettings({ uiScale: originalScale }));
+  const originalSize = getFontSettings().uiSize;
+  t.after(() => setFontSettings({ uiSize: originalSize }));
 
   const fired = [];
   const tabs = [

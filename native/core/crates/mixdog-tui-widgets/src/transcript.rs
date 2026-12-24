@@ -264,11 +264,14 @@ mod tests {
 
     #[test]
     fn a_tool_denial_is_a_card_and_stays_visible() {
+        let running = json!({ "kind": "tool", "name": "read", "args": { "file_path": "a.txt" } });
+        let title = "Reading 1 file (a.txt)";
+        assert!(text(&render_item(&running, &ItemCtx::new(60)))[1].ends_with(title));
         let item =
             json!({ "kind": "tool", "name": "read", "args": { "file_path": "a.txt" }, "isError": true, "result": "Error: tool \"read\" denied by hook: nope" });
         let lines = text(&render_item(&item, &ItemCtx::new(60)));
         assert_eq!(lines.len(), 3);
-        assert!(lines[1].ends_with("Read (a.txt) \u{b7} Denied") && lines[2].ends_with("denied by hook: nope"));
+        assert!(lines[1].ends_with(&format!("{title} \u{b7} Denied")) && lines[2].ends_with("denied by hook: nope"));
         assert_eq!(text(&render_tool_hook_denial(&item, 60)), lines);
     }
 

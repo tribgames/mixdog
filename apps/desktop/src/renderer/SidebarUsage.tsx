@@ -43,7 +43,9 @@ import { useUsageResetVerification } from './use-usage-reset-verification';
 import { ProviderAccountPicker } from './ProviderAccountPicker';
 import { focusQuotaUsage } from './usage-surface-mode';
 import { prefetchQuotaUsage } from './quota-usage-cache';
-import { SUBSCRIPTIONS, type Subscription } from './subscription-providers';
+import { orderedSubscriptions, SUBSCRIPTIONS, type Subscription } from './subscription-providers';
+import { useBotOrder } from './bot-order-store';
+import { useProviderReorder } from './provider-reorder';
 import {
   quotaWindows,
   subscriptionRow,
@@ -270,12 +272,12 @@ function useCreditSwitch(api: UsageApi | undefined) {
  *  its name over the rows its members' readings and accounts list, each once. */
 function usageRowGroups(
   dashboard: Parameters<typeof subscriptionRow>[0],
-  accountPools: ReturnType<typeof useUsageAccountPools>
+  accountPools: ReturnType<typeof useUsageAccountPools>,
+  subscriptions: readonly Subscription[]
 ): UsageRowGroup[] {
   const rowGroups: UsageRowGroup[] = [];
-  for (const subscription of SUBSCRIPTIONS) {
+  for (const subscription of subscriptions) {
     const row = subscriptionRow(dashboard, subscription);
-    if (!subscriptionConnected(row)) continue;
     const accounts = accountPools.get(subscription.provider)?.accounts ?? [];
     const family = usageRowFamily(subscription.key);
     let group = rowGroups.find((candidate) => candidate.key === family.key);
@@ -343,9 +345,11 @@ export function SidebarUsage({
   const snapshot = useSyncExternalStore(subscribeUsageDashboard, getUsageDashboardSnapshot);
   const dashboard = snapshot.dashboard;
   const rowsPresent = rows(dashboard).length > 0;
-  const anyConnected = SUBSCRIPTIONS.some((subscription) =>
+  const subscriptions = orderedSubscriptions(useBotOrder()).filter((subscription) =>
     subscriptionConnected(subscriptionRow(dashboard, subscription))
   );
+  const anyConnected = subscriptions.length > 0;
+  const reorder = useProviderReorder<HTMLDivElement>(subscriptions.map((subscription) => subscription.provider));
   const resetAts = rows(dashboard)
     .flatMap((row) => quotaWindows(row))
     .map((window) => timestamp(window.resetAt))
@@ -474,7 +478,7 @@ export function SidebarUsage({
     observer.observe(content);
     return () => observer.disconnect();
   }, [awaitingFirstUsage]);
-  const rowGroups = usageRowGroups(dashboard, accountPools);
+  const rowGroups = usageRowGroups(dashboard, accountPools, subscriptions);
   return (
     <section
       className="sidebar-usage"
@@ -533,10 +537,12 @@ export function SidebarUsage({
       </header>
       <PaneSurfaceGate ready={!awaitingFirstUsage} label={t('Loading usage…')}>
         <div className="sidebar-usage-content" ref={contentRef}>
-          <div id="sidebar-usage-list" className="sidebar-usage-list">
+          <div id="sidebar-usage-list" className="sidebar-usage-list" ref={reorder.listRef}>
             {/* Flat roster: header (icon · name · soonest reset) with
-            EVERY quota window inline beneath — nothing left to drill into. */}
-            {SUBSCRIPTIONS.map((subscription) => {
+            EVERY quota window inline beneath — nothing left to drill into.
+            Only connected providers are listed, so a row here always
+            reads as connected and never as a first-load placeholder. */}
+            {subscriptions.map((subscription) => {
               const row = subscriptionRow(dashboard, subscription);
               const windows = quotaWindows(row);
               const credits = creditsOf(row);
@@ -545,17 +551,15 @@ export function SidebarUsage({
               const inUse = (account: { id: string }) => Number(account.id === pool?.selectedId);
               const listedAccounts = [...expandableAccounts(pool)].sort((a, b) => inUse(b) - inUse(a));
               const emptyUsageLabel = checking ? t('Loading usage…') : t('No usage limits to show');
-              // Only connected providers are listed, so a row here always
-              // reads as connected and never as a first-load placeholder.
-              if (!subscriptionConnected(row)) return null;
               return (
                 <div
                   className="sidebar-usage-row"
                   key={subscription.key}
                   data-usage-provider={subscription.key}
                   aria-busy={checking}
+                  {...reorder.blockProps(subscription.provider)}
                 >
-                  <span className="sidebar-usage-line">
+                  <span className="sidebar-usage-line" {...reorder.lineProps(subscription.provider)}>
                     <span className="sidebar-usage-provider-icon">
                       <ProviderIcon provider={subscription.provider} />
                     </span>

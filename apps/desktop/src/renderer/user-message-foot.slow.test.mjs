@@ -1011,7 +1011,7 @@ test('a reply footer at the largest UI size and chat text keeps every part insid
   t.after(() => browser.close());
   const page = await browser.newPage();
   await page.setViewport({ width: 900, height: 700 });
-  // Settings → Theme → UI size at its largest (150%) and Extra large chat text (chat-text-size-preference.ts).
+  // Settings → Theme → UI size at its largest (21px, scale 1.5) and Extra large chat text (chat-text-size-preference.ts).
   await page.setContent(
     `<!doctype html><html data-mixdog-theme="dark" style="--mx-ui-scale:1.5;--mx-chat-scale:1.3"><body>
       <section class="conversation transcript" style="width:310px">${markup}</section>

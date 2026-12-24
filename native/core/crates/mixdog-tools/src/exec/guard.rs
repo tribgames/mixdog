@@ -521,26 +521,54 @@ fn is_loose_quote(c: char) -> bool {
     matches!(c, '\'' | '"' | '`' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
 }
 
+/// Where a word of the loose scan ends.
+fn is_loose_separator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\')
+}
+
+/// Whether `text`, what follows a word's single `-` in a text without its quotes, is a method or field flag of `gh api`: `-i`, its
+/// only boolean short flag, any number of times, then `X`, or `f`/`F` that stands alone in the pipeline stage (`before` leads up to
+/// it) that names `api`, whatever its value, or whose value reads as a field: it starts with `$` when attached, holds `=` or `[]`
+/// (an empty array), or is cut inside a `[` by a space.
+fn is_gh_api_write_flag(before: &str, text: &str) -> bool {
+    let flag = text.trim_start_matches('i');
+    if flag.starts_with('X') {
+        return true;
+    }
+    let Some(value) = flag.strip_prefix(['f', 'F']) else { return false };
+    if value.chars().next().is_none_or(is_loose_separator) {
+        let redirects = |at: usize| before[..at].ends_with('>') || before[at + 1..].starts_with('>');
+        let stage_break = |&(at, c): &(usize, char)| matches!(c, ';' | '|' | '\n') || (c == '&' && !redirects(at));
+        let stage = before.char_indices().rev().find(stage_break).map_or(before, |(at, _)| &before[at..]);
+        if stage.split(is_loose_separator).any(|word| word.trim_start_matches('$').eq_ignore_ascii_case("api")) {
+            return true;
+        }
+    } else if value.starts_with('$') {
+        return true;
+    }
+    let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+    let value = &value[..value.find(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '<' | '>')).unwrap_or(value.len())];
+    value.contains('=') || value.contains("[]") || value.matches('[').count() > value.matches(']').count()
+}
+
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
-/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, with its line continuations
-/// (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a
-/// Windows path); words end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`. When a word of it is a `gh`
-/// program, a word that is not a flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a
-/// review, and an `api` with a method or field flag, also bundled with other short flags (`-iX`), as a deletion. A mention is
-/// read as the write: a search term, an endpoint path, a commit message or a help request asks too.
+/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed, with its line continuations (backslash or
+/// backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a Windows path);
+/// words end at [`is_loose_separator`] and are lower-cased. When a word of it is a `gh` program, a word that is not a flag and
+/// holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or
+/// field flag as a deletion; a short one is read in its original case ([`is_gh_api_write_flag`]), so another program's `-First`
+/// or `-f file` is none. A mention is read as the write: a search term, an endpoint path, a commit message or a help request
+/// asks too.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
     for text in command_texts(command) {
         let text = powershell_unicode_decoded(&ansi_c_decoded(&text));
         let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
         for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
-            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect();
-            let words: Vec<&str> = plain
-                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\'))
-                .map(|word| word.trim_start_matches('$'))
-                .filter(|word| !word.is_empty())
-                .collect();
+            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).collect();
+            let lower = plain.to_lowercase();
+            let words: Vec<&str> = lower.split(is_loose_separator).map(|word| word.trim_start_matches('$')).filter(|word| !word.is_empty()).collect();
             if !words.iter().any(|word| program_name(word) == "gh") {
                 continue;
             }
@@ -554,11 +582,14 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
             if mentions("review") {
                 kinds.push(ActionKind::Review);
             }
-            let sends = |word: &&str| match word.strip_prefix("--") {
-                Some(long) => ["method", "field", "raw-field", "input"].contains(&long),
-                None => word.strip_prefix('-').is_some_and(|short| short.chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'x' || c == 'f')),
+            let long_flag = || words.iter().any(|word| ["--method", "--field", "--raw-field", "--input"].contains(word));
+            let short_flag = || {
+                plain.match_indices('-').any(|(at, _)| {
+                    let before = plain[..at].trim_end_matches('$');
+                    (before.is_empty() || before.ends_with(is_loose_separator)) && is_gh_api_write_flag(before, &plain[at + 1..])
+                })
             };
-            if words.contains(&"api") && words.iter().any(sends) {
+            if words.contains(&"api") && (long_flag() || short_flag()) {
                 kinds.push(ActionKind::Delete);
             }
         }
@@ -566,14 +597,29 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
     kinds
 }
 
+/// Whether a stage's `words` run `gh api` with a method or field flag, whatever its endpoint: the loose scan loses the stage of a
+/// flag when a quoted argument before it holds a separator.
+fn is_gh_api_with_write_flag(words: &[String]) -> bool {
+    let Some((program, args)) = words.split_first() else { return false };
+    let Some(api) = args.iter().position(|arg| arg == "api").filter(|_| program_name(program) == "gh") else { return false };
+    args[api + 1..].iter().any(|arg| match arg.strip_prefix("--") {
+        Some(long) => ["method", "field", "raw-field", "input"].contains(&long.split('=').next().unwrap_or_default()),
+        None => arg.strip_prefix('-').is_some_and(|flags| flags.trim_start_matches('i').starts_with(['X', 'f', 'F'])),
+    })
+}
+
 /// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`), failing
 /// closed: a write the precise reading finds in any shell of `shells` the command may run in (`true`: PowerShell, `false`: a
-/// POSIX shell), unless it only asks for its help page, and every write the loose scan ([`loose_kinds`]) finds. A merge or
-/// deletion wins over a comment or a review in the same command. Best effort: words a substitution, variable, script, alias or
-/// extension produces at run time are not seen.
+/// POSIX shell), unless it only asks for its help page, a `gh api` it finds with a method or field flag, as a deletion, and every
+/// write the loose scan ([`loose_kinds`]) finds. A merge or deletion wins over a comment or a review in the same command. Best
+/// effort: words a substitution, variable, script, alias or extension produces at run time are not seen.
 pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
     let precise = shells.iter().flat_map(|&powershell| precise_writes(command, powershell)).filter(|(_, help)| !help).map(|(kind, _)| kind);
-    strictest(precise.chain(loose_kinds(command)))
+    let api = shells
+        .iter()
+        .any(|&powershell| program_stages(command, "gh", powershell).iter().any(|words| is_gh_api_with_write_flag(words)))
+        .then_some(ActionKind::Delete);
+    strictest(precise.chain(api).chain(loose_kinds(command)))
 }
 
 /// A merge or deletion over a comment or a review; otherwise the first kind.
@@ -1291,6 +1337,101 @@ mod tests {
         ] {
             for shells in shells {
                 assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
+    }
+
+    /// Only gh's own short-flag syntax makes a `gh api` a write: another program's flag that merely holds an `x` or an `f`, in
+    /// another stage or beside a quoted mention, is none, while every form of a method or field flag still asks.
+    #[test]
+    fn only_gh_short_flag_syntax_makes_a_gh_api_command_a_write() {
+        let shells: [&[bool]; 3] = [&[false], &[true], &[true, false]];
+        for command in [
+            "gh api 'repos/o/r/compare/a...b' --jq '[.commits[] | {sha: .sha[0:8], msg: (.commit.message | split(\"\\n\")[0])}]' 2>&1 | Select-Object -First 60",
+            "gh api repos/o/r/pulls | Select-Object -ExpandProperty title",
+            "gh api repos/o/r/pulls; Get-ChildItem -Filter 'a=b' -Force",
+            "gh api -i repos/o/r/pulls 2>&1 | tail -f",
+            "gh api repos/o/r/pulls | tail -f 2>&1 | sort -k=1",
+            "gh api repos/o/r/pulls | grep -f file",
+            "gh api repos/o/r/pulls > out.json && rm -f x && y=1",
+            "gh api repos/o/r/pulls > \"$out\"; rm -f \"$out\"",
+            "git clone https://github.com/o/r \"$env:TEMP\\r\"; rg \"gh api\" \"$env:TEMP\\r\" | Select-Object -First 30",
+        ] {
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
+        for flags in [
+            "-X DELETE",
+            "-XDELETE",
+            "-iX DELETE",
+            "-iXDELETE",
+            "'-X' 'DELETE'",
+            "-X=DELETE",
+            "--method DELETE",
+            "--method=DELETE",
+            "-f body=hi",
+            "-fbody=hi",
+            "-if body=hi",
+            "-ifbody=hi",
+            "-F n=1",
+            "-Fn=1",
+            "-f 'body=hi there'",
+            "-f \"body\"=hi",
+            "-f${key}=hi",
+            "-f 'labels[]'",
+            "-F 'files[my notes.txt][content]=@notes.txt'",
+            "-f \\\n  body=hi",
+            "-f `\n  body=hi",
+            "-f 2>/dev/null body=hi",
+            "-f >$null body=hi",
+            "{-f,body=hi}",
+            "-f $field",
+            "-if $field",
+            "-f$field",
+            "-f $(echo body=hi)",
+            "-f `echo body=hi`",
+            "-f `\n  $field",
+            "{-F,labels[]}",
+            "{-i,-f} body=hi",
+            "('-f') 'body=hi'",
+            "$(echo -f) body=hi",
+            "-f <# note #> body=hi",
+            "-f 2>'my log.txt' body=hi",
+            "2>&1 -f $field",
+            "--field n=1",
+            "--raw-field body=hi",
+            "--input body.json",
+            "-First=value",
+        ] {
+            for command in [
+                format!("gh api repos/o/r/issues {flags}"),
+                format!("gh api {flags} repos/o/r/issues | Select-Object -First 5"),
+                format!("bash -c \"gh api repos/o/r/issues {flags}\""),
+            ] {
+                for shells in shells {
+                    assert_eq!(gh_outbound_kind(&command, shells), Some(ActionKind::Delete), "{command:?} {shells:?}");
+                }
+            }
+        }
+        for command in [
+            "gh api graphql -f query='mutation { closeIssue(input: {issueId: 1}) { clientMutationId } }'",
+            "Start-Process gh -ArgumentList 'api', 'repos/o/r/issues', '-f', 'title=x'",
+            "Start-Process gh -ArgumentList 'api','repos/o/r/issues','-F','labels[]','x'",
+            "echo $(gh api repos/o/r/issues -F 'labels[]')",
+            "echo $'\\''; gh api repos/o/r/issues -f $field",
+            "@\"\ngh api repos/o/r/issues -f $field\n\"@ | iex",
+            "gh api repos/o/r/issues --jq '.a | .b' -f title=x",
+            "gh api repos/o/r/issues --jq '.a | .b' -f $field",
+            "gh api repos/o/r/issues --jq '.a | .b' -f \"$(echo title=x)\"",
+            "gh api repos/o/r/issues --jq '.a | .b' -f 2>/dev/null title=x",
+            "gh api repos/o/r/issues --jq '.a |\n.b' -f $field",
+            "gh api 'repos/o/r/issues?a=1&b=2' -f $field",
+            "gh api repos/o/r/issues -H 'Content-Type: application/json; charset=utf-8' -f $field",
+            "gh api repos/o/r/issues &>/dev/null -f $field",
+        ] {
+            for shells in shells {
+                assert_eq!(gh_outbound_kind(command, shells), Some(ActionKind::Delete), "{command:?} {shells:?}");
             }
         }
     }

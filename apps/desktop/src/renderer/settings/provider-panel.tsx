@@ -2,6 +2,7 @@ import { ExternalLink, Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 
 import { acpAgentGroups } from '../acp-agent-status';
+import { PROVIDER_PREFIX, providerOrder, UNCONNECTED_PROVIDER_PREFIX, useBotOrder } from '../bot-order-store';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
 import { ErrorNotice, screenNoticeProps, verificationUrlOf } from '../ErrorNotice';
@@ -20,6 +21,8 @@ import {
   useProvidersWithoutAccounts,
 } from '../ProviderAccountsList';
 import { ProviderIcon } from '../provider-display';
+import { useProviderReorder } from '../provider-reorder';
+import { subscriptionOrder } from '../subscription-providers';
 import { ActionButton, Group, ListEmpty, ResourceRow, SettingsPanelPlaceholder } from './capability-controls';
 import { ClientManagedProviders } from './client-managed-providers';
 import { QuotaAutoResumeToggle } from './quota-auto-resume-toggle';
@@ -364,6 +367,13 @@ function KeychainAlert({ issue, busy, run }: { issue: RecordValue; busy: boolean
   );
 }
 
+/** `providers` as `order` arranges their ids. */
+function arranged(providers: RecordValue[], order: (ids: string[]) => string[]): RecordValue[] {
+  const ids = order(providers.map((provider) => String(provider.id)));
+  const place = (provider: RecordValue) => ids.indexOf(String(provider.id));
+  return [...providers].sort((left, right) => place(left) - place(right));
+}
+
 /** One card PER connected provider: sharing a single card ran "OpenAI's
  *  accounts → Anthropic header" as one continuous list. Providers without an account share one compact card
  *  after them. */
@@ -379,64 +389,80 @@ function OAuthProvidersCard({
   withoutAccounts: ReadonlySet<string>;
   busy: boolean;
 }) {
+  const stored = useBotOrder();
+  const unlisted = (provider: RecordValue) => withoutAccounts.has(String(provider.id));
+  const connected = arranged(
+    providers.filter((provider) => !unlisted(provider)),
+    (ids) => subscriptionOrder(ids, stored)
+  );
+  const unconnected = arranged(providers.filter(unlisted), (ids) =>
+    providerOrder(UNCONNECTED_PROVIDER_PREFIX, ids, stored)
+  );
+  const cards = useProviderReorder<HTMLElement>(connected.map((provider) => String(provider.id)));
+  const emptyRows = useProviderReorder<HTMLDivElement>(
+    unconnected.map((provider) => String(provider.id)),
+    UNCONNECTED_PROVIDER_PREFIX
+  );
   return (
-    <section className="settings-group settings-provider-cards">
+    <section className="settings-group settings-provider-cards" ref={cards.listRef}>
       <header>
         <h3>{t('OAuth providers')}</h3>
       </header>
-      {providers
-        .filter((provider) => !withoutAccounts.has(String(provider.id)))
-        .map((provider) => (
-          <div className="settings-group-body" key={String(provider.id)}>
-            <ProviderAccountsList
-              api={api}
-              provider={String(provider.id)}
-              title={providerLabel(provider)}
-              onChange={() => void run('getProviderSetup', [{ force: true }])}
-              renderActions={(account) => (
-                <>
-                  {(!account.authenticated || account.reauthRequired) && (
-                    <OAuthControl api={api} provider={provider} disabled={busy} run={run} accountId={account.id} />
-                  )}
-                  <ActionButton
-                    danger
-                    disabled={busy}
-                    onClick={() => {
-                      confirm({
-                        title: t('Disconnect account?'),
-                        description: t('Remove the saved authentication for {{name}}.', { name: account.label }),
-                        confirmLabel: t('Disconnect'),
-                        danger: true,
-                        onConfirm: async () => {
-                          await run('forgetProviderAuth', [provider.id, account.id]);
-                          window.dispatchEvent(new window.Event(PROVIDER_ACCOUNTS_CHANGED));
-                        },
-                      });
-                    }}
-                  >
-                    {t('Disconnect')}
-                  </ActionButton>
-                </>
-              )}
-              headerAction={<OAuthControl api={api} provider={provider} disabled={busy} run={run} addAccount />}
-            />
-          </div>
-        ))}
-      {withoutAccounts.size > 0 && (
+      {connected.map((provider) => (
+        <div className="settings-group-body" key={String(provider.id)} {...cards.blockProps(String(provider.id))}>
+          <ProviderAccountsList
+            api={api}
+            provider={String(provider.id)}
+            title={providerLabel(provider)}
+            headingProps={cards.lineProps(String(provider.id))}
+            onChange={() => void run('getProviderSetup', [{ force: true }])}
+            renderActions={(account) => (
+              <>
+                {(!account.authenticated || account.reauthRequired) && (
+                  <OAuthControl api={api} provider={provider} disabled={busy} run={run} accountId={account.id} />
+                )}
+                <ActionButton
+                  danger
+                  disabled={busy}
+                  onClick={() => {
+                    confirm({
+                      title: t('Disconnect account?'),
+                      description: t('Remove the saved authentication for {{name}}.', { name: account.label }),
+                      confirmLabel: t('Disconnect'),
+                      danger: true,
+                      onConfirm: async () => {
+                        await run('forgetProviderAuth', [provider.id, account.id]);
+                        window.dispatchEvent(new window.Event(PROVIDER_ACCOUNTS_CHANGED));
+                      },
+                    });
+                  }}
+                >
+                  {t('Disconnect')}
+                </ActionButton>
+              </>
+            )}
+            headerAction={<OAuthControl api={api} provider={provider} disabled={busy} run={run} addAccount />}
+          />
+        </div>
+      ))}
+      {unconnected.length > 0 && (
         <>
           <p className="provider-accounts-sublabel">{t('Providers without a connected account')}</p>
-          <div className="settings-group-body provider-accounts-empty-card">
-            {providers
-              .filter((provider) => withoutAccounts.has(String(provider.id)))
-              .map((provider) => (
-                <div className="provider-accounts-empty-row" key={String(provider.id)}>
-                  <span className="provider-accounts-icon">
-                    <ProviderIcon provider={String(provider.id)} />
-                  </span>
-                  <b>{providerLabel(provider)}</b>
-                  <OAuthControl api={api} provider={provider} disabled={busy} run={run} addAccount />
-                </div>
-              ))}
+          <div className="settings-group-body provider-accounts-empty-card" ref={emptyRows.listRef}>
+            {unconnected.map((provider) => (
+              <div
+                className="provider-accounts-empty-row"
+                key={String(provider.id)}
+                {...emptyRows.blockProps(String(provider.id))}
+                {...emptyRows.lineProps(String(provider.id))}
+              >
+                <span className="provider-accounts-icon">
+                  <ProviderIcon provider={String(provider.id)} />
+                </span>
+                <b>{providerLabel(provider)}</b>
+                <OAuthControl api={api} provider={provider} disabled={busy} run={run} addAccount />
+              </div>
+            ))}
           </div>
         </>
       )}
@@ -453,7 +479,12 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
   const host = desktopBridge();
   const openKeyConsole = (url: string) => openExternalOn(host, url);
   const setup = record(data.providerSetup);
-  const { custom: customProviders, otherApi: otherApiProviders, oauth: oauthProviders } = providerPageGroups(setup);
+  const { custom, otherApi, oauth: oauthProviders } = providerPageGroups(setup);
+  const stored = useBotOrder();
+  const inUserOrder = (ids: string[]) => providerOrder(PROVIDER_PREFIX, ids, stored);
+  const customProviders = arranged(custom, inUserOrder);
+  const otherApiProviders = arranged(otherApi, inUserOrder);
+  const apiRows = useProviderReorder<HTMLDivElement>(otherApiProviders.map((provider) => String(provider.id)));
   const busy = Boolean(pending);
   // The one API-key row whose key form is open.
   const [openKeyId, setOpenKeyId] = useState<string | null>(null);
@@ -508,6 +539,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
     return (
       <ResourceRow
         key={id}
+        rowProps={{ ...apiRows.blockProps(id), ...apiRows.lineProps(id) }}
         title={providerLabel(provider)}
         // Where the effective key comes from (a private file when there is no OS
         // keychain, or an environment variable) is shown as the row's secondary text.
@@ -611,7 +643,7 @@ export function ProvidersPanel({ api, data, pending, run, confirm }: PanelContex
         confirm={confirm}
       />
       {hasAcpAgents && <AcpProviders api={api} data={data} pending={pending} run={run} confirm={confirm} />}
-      <Group className="settings-api-key-providers" title={t('API-key providers')}>
+      <Group className="settings-api-key-providers" title={t('API-key providers')} bodyRef={apiRows.listRef}>
         {otherApiProviders.map(renderApiProvider)}
         {otherApiProviders.length === 0 && <ListEmpty text={t('No API-key providers available.')} />}
       </Group>

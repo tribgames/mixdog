@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { DesktopSettingKey } from '../shared/contract-settings';
 import { beginBootSurface, reportBootSurfaceReady } from './boot-metrics';
+import { useBotOrder } from './bot-order-store';
 import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
 import { usagePinRowHeight, usagePinVisibleCount } from './rail-usage-pin-room';
 import { useUsageAccountPools } from './usage-account-pools';
@@ -304,14 +305,17 @@ export function useUsageRailPin(
     };
   }, [rosterWanted]);
   const liveResult = snapshot.status === 'ready';
+  const providerOrder = useBotOrder();
   const providerRows = useMemo(() => {
     if (!usagePinned) return NO_ENTRIES;
-    return usagePinEntriesWithRoster(real, liveResult ? [] : (remembered ?? setupRoster ?? []), railBars);
-  }, [usagePinned, real, liveResult, remembered, setupRoster, railBars]);
+    const roster = liveResult ? [] : (remembered ?? setupRoster ?? []);
+    return usagePinEntriesWithRoster(real, roster, railBars, providerOrder);
+  }, [usagePinned, real, liveResult, remembered, setupRoster, railBars, providerOrder]);
   const expanding = usagePinned && accountsExpanded;
   const accountPools = useUsageAccountPools(
     api,
-    providerRows.filter((entry) => !entry.pending).map((entry) => entry.provider),
+    // In the fixed order: a new one would read every roster again.
+    real.map((entry) => entry.provider),
     expanding
   );
   const wanted = useMemo(

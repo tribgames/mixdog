@@ -26,7 +26,7 @@ import {
   normalizeFontSettings,
   sanitizeFontFamily,
   setFontSettings,
-  UI_SCALE_RANGE,
+  UI_SIZE_RANGE,
 } from './appearance/font-settings';
 import { getActiveUserThemeId, listColorThemes, setActiveUserTheme } from './appearance/user-theme';
 import { BUILTIN_THEME_ID } from './appearance/theme-presets';
@@ -86,7 +86,7 @@ async function readDesktopAppearance(api: DesktopApi) {
     chatTextSize: getChatTextSize(),
     uiFont: getFontSettings().ui,
     codeFont: getFontSettings().mono,
-    uiScale: getFontSettings().uiScale,
+    uiSize: getFontSettings().uiSize,
     codeSize: getFontSettings().codeSize,
     codeLigatures: getFontSettings().ligatures,
     skinOuterTransparency: getSkinOuterTransparency(),
@@ -156,9 +156,9 @@ function assertAppearanceInput(
     throw new Error('timeFormat must be system, 12h or 24h');
   if (input.chatTextSize !== undefined && !Object.hasOwn(CHAT_TEXT_SCALES, String(input.chatTextSize)))
     throw new Error(`chatTextSize must be one of ${Object.keys(CHAT_TEXT_SCALES).join(', ')}`);
-  if (input.uiScale !== undefined && normalizeFontSettings({ uiScale: input.uiScale }).uiScale !== input.uiScale)
+  if (input.uiSize !== undefined && normalizeFontSettings({ uiSize: input.uiSize }).uiSize !== input.uiSize)
     throw new Error(
-      `uiScale must be a multiple of ${UI_SCALE_RANGE.step} from ${UI_SCALE_RANGE.min} to ${UI_SCALE_RANGE.max}`
+      `uiSize must be a multiple of ${UI_SIZE_RANGE.step} px from ${UI_SIZE_RANGE.min} to ${UI_SIZE_RANGE.max}`
     );
   if (input.codeSize !== undefined && normalizeFontSettings({ codeSize: input.codeSize }).codeSize !== input.codeSize)
     throw new Error(`codeSize must be a whole number from ${CODE_SIZE_RANGE.min} to ${CODE_SIZE_RANGE.max}`);
@@ -226,7 +226,7 @@ export function desktopSetupPreferences(
         if (getFontSettings()[key] !== family) throw new Error('Desktop font was not persisted');
       }
       const fontPatch: Partial<ReturnType<typeof getFontSettings>> = {};
-      if (input.uiScale !== undefined) fontPatch.uiScale = input.uiScale as number;
+      if (input.uiSize !== undefined) fontPatch.uiSize = input.uiSize as number;
       if (input.codeSize !== undefined) fontPatch.codeSize = input.codeSize as number;
       if (input.codeLigatures !== undefined) fontPatch.ligatures = input.codeLigatures as boolean;
       if (Object.keys(fontPatch).length) {

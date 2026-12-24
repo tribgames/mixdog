@@ -1,5 +1,5 @@
 import { Check, Pencil, RefreshCw } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useState, type HTMLAttributes, type ReactNode } from 'react';
 import { ErrorNotice, screenNoticeProps } from './ErrorNotice';
 import { t } from './i18n';
 import type { UsageApi } from './usage-dashboard-store';
@@ -30,6 +30,7 @@ export function ProviderAccountsList({
   provider,
   title,
   listOnly = false,
+  headingProps,
   renderActions,
   headerAction,
   onChange,
@@ -41,6 +42,8 @@ export function ProviderAccountsList({
   provider: string;
   title?: string;
   listOnly?: boolean;
+  /** Added to the heading line (the provider's own drag, provider-reorder.ts). */
+  headingProps?: HTMLAttributes<HTMLElement>;
   renderActions?(account: ProviderAccount): ReactNode;
   headerAction?: ReactNode;
   onChange?(): void;
@@ -80,7 +83,7 @@ export function ProviderAccountsList({
       data-account-provider={provider}
     >
       {title && (
-        <header className="provider-accounts-heading">
+        <header className="provider-accounts-heading" {...headingProps}>
           <span className="provider-accounts-icon">
             <ProviderIcon provider={provider} />
           </span>

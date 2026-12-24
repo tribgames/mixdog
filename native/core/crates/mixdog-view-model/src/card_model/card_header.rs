@@ -11,6 +11,8 @@ use super::agent_surface::agent_response_title;
 use super::agent_surface::is_agent_tool;
 use super::background_task::background_task_action_title;
 use super::background_task::background_task_result_title;
+use super::background_task::is_background_task_report;
+use super::background_task::is_live_task_status;
 use super::background_task::task_control_title;
 use super::card_detail::CardDetail;
 use super::card_input::CardBase;
@@ -42,15 +44,14 @@ fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResul
     if detail.is_agent_response {
         return agent_response_title(parsed_args, base.group_count, base.rt.as_deref().unwrap_or_default());
     }
-    if display.is_background_response
-        && let Some(meta) = &display.background_meta
-    {
-        return background_task_result_title(normalized_name, meta);
-    }
-    if display.is_background_metadata_result
-        && let Some(meta) = &display.background_meta
-    {
-        return background_task_action_title(normalized_name, meta);
+    // A call that went on in the background keeps the title it ran under; only a card about a task is titled by the task.
+    if let Some(meta) = display.background_meta.as_ref().filter(|_| is_background_task_report(normalized_name, parsed_args)) {
+        if display.is_background_response {
+            return background_task_result_title(normalized_name, meta);
+        }
+        if display.is_background_metadata_result {
+            return background_task_action_title(normalized_name, meta);
+        }
     }
     if *is_shell_surface {
         return shell_header(status.shell_status, base.group_count, parsed_args.get("verifyShell") == Some(&serde_json::Value::Bool(true)));
@@ -74,7 +75,7 @@ fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResul
         &base.name,
         &base.args,
         &HeaderOptions {
-            pending: base.header_pending,
+            pending: base.header_pending || display.background_meta.as_ref().is_some_and(|meta| is_live_task_status(&meta.status)),
             failed: status.call_failed && base.failed_count > 0.0 && base.failed_count >= base.group_count,
             ..HeaderOptions::default()
         },
@@ -90,7 +91,8 @@ pub fn derive_card_header(base: &CardBase, surface: &CardSurface, display: &Disp
     } else {
         String::new()
     };
-    let raw_summary = if detail.is_agent_response || display.is_background_response {
+    let task_response = display.is_background_response && is_background_task_report(normalized_name, parsed_args);
+    let raw_summary = if detail.is_agent_response || task_response {
         String::new()
     } else if !tool_search_summary.is_empty() {
         tool_search_summary
@@ -159,6 +161,36 @@ mod tests {
     fn a_task_control_keeps_its_verb() {
         let header = header_of("task", json!({ "action": "read", "task_id": "T1" }), json!({ "result": "background task\nstatus: running\ntask_id: T1" }));
         assert_eq!(header.label_text, "Read task");
+    }
+
+    #[test]
+    fn a_call_keeps_its_title_when_it_goes_on_in_the_background() {
+        let envelope = |status: &str, body: &str| json!({ "result": format!("background task\ntask_id: T1\nsurface: tool\nstatus: {status}\n\n{body}") });
+        for (name, args, running, ended) in [
+            ("bash", json!({ "command": "ls" }), "Running 1 command", "Ran 1 command"),
+            ("web_fetch", json!({ "url": "https://a.example" }), "Fetching 1 URL", "Fetched 1 URL"),
+            ("explore", json!({ "query": "where" }), "Exploring 1 query", "Explored 1 query"),
+            ("web_search", json!({ "query": "what" }), "Researching 1 query", "Researched 1 query"),
+            ("media", json!({ "action": "generate", "kind": "video" }), "Generating 1 video", "Generated 1 video"),
+        ] {
+            let live = header_of(name, args.clone(), json!({ "completedCount": 0 }));
+            assert_eq!(live.label_text, running);
+            for status in ["running", "queued"] {
+                let moved = header_of(name, args.clone(), envelope(status, ""));
+                assert_eq!((moved.label_text.as_str(), &moved.summary_text), (running, &live.summary_text), "{name} {status}");
+            }
+            let done = header_of(name, args, envelope("completed", "the answer"));
+            assert_eq!((done.label_text.as_str(), &done.summary_text), (ended, &live.summary_text), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_card_about_a_task_is_titled_by_the_task() {
+        let output = header_of("bash", json!({ "type": "result", "task_id": "T1", "surface": "shell" }), json!({ "result": "done" }));
+        assert_eq!((output.label_text.as_str(), output.summary_text.as_str()), ("Shell output", ""));
+        let progress =
+            header_of("web_search", json!({ "type": "progress", "task_id": "T1", "surface": "web_search", "status": "running" }), json!({ "result": "" }));
+        assert_eq!(progress.label_text, "Web Search progress");
     }
 
     #[test]

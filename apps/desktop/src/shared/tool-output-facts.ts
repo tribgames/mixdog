@@ -7,7 +7,7 @@ import { toolCallDisplayIdentity } from '../../../../packages/protocol-client/sr
 import { extractErrorCause, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { agentActionTitle, agentResponseTitle, bridgeDescribeResult, deriveToolCardModel, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { agentActionTitle, agentNameFromResult, agentResponseTitle, bridgeDescribeResult, deriveToolCardModel, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/rows/tool-result-summary.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
@@ -980,6 +980,8 @@ function agentTitleForFacts(
 ): string {
   if (normalizedName !== 'agent') return '';
   const resultText = String(item.result ?? item.rawResult ?? '');
+  // A call without arguments says no action, least of all the default one: only the agent its result names.
+  if (!Object.keys(args).length) return agentNameFromResult(resultText);
   return isAgentResponse ? agentResponseTitle(args, 1, resultText) : agentActionTitle(args, resultText);
 }
 
