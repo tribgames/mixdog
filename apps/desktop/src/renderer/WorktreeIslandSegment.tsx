@@ -42,6 +42,18 @@ function showsBranch(workspace: DesktopSessionWorkspace): boolean {
   );
 }
 
+/** A workspace that tells its folder is no git repository, unlike one that names no folder or is in the
+ *  middle of a move. */
+const outsideRepository = (workspace: DesktopSessionWorkspace) =>
+  !showsBranch(workspace) &&
+  Boolean(workspace.cwd) &&
+  workspace.repoCommonDir === null &&
+  workspace.transition?.state === 'idle';
+
+/** The branch a workspace has checked out ('' detached); undefined while it is not known. */
+export const checkedOutBranch = (workspace: DesktopSessionWorkspace | null | undefined): string | undefined =>
+  workspace && showsBranch(workspace) ? (workspace.branch ?? '') : undefined;
+
 function branchPresentation(workspace: DesktopSessionWorkspace | null) {
   if (!workspace || !showsBranch(workspace)) return null;
   return {
@@ -283,16 +295,26 @@ export function BranchIslandSegment({
     refreshKey: String(locked),
     eager: Boolean(sessionId) && (open || !(live && showsBranch(live))),
   });
-  const current = live && showsBranch(live) ? live : (menu?.workspace ?? live ?? null);
+  // A live workspace outside any repository outdates the menu read before it; a later read tells anew.
+  const liveNone = Boolean(live && outsideRepository(live));
+  const outdatedMenu = useRef<typeof menu>(null);
+  const wasNone = useRef(false);
+  if (liveNone && !wasNone.current) outdatedMenu.current = menu;
+  if (!liveNone) outdatedMenu.current = null;
+  wasNone.current = liveNone;
+  const read = menu === outdatedMenu.current ? null : menu;
+  const current = live && showsBranch(live) ? live : (read?.workspace ?? live ?? null);
+  const none = current !== null && outsideRepository(current);
   const presentation = useMemo(() => branchPresentation(current), [current]);
   // Bridged per session and project: after a move the old project's branch is gone.
   const shownKey = `${sessionId}\0${projectPath}`;
-  const workspace = presentation ?? lastShownBranches.peek(shownKey) ?? null;
+  const workspace = presentation ?? (none ? null : lastShownBranches.peek(shownKey)) ?? null;
   useLayoutEffect(() => {
     if (!sessionId) return;
     if (presentation) lastShownBranches.set(shownKey, presentation);
+    else if (none) lastShownBranches.delete(shownKey);
     else lastShownBranches.get(shownKey);
-  }, [sessionId, shownKey, presentation]);
+  }, [sessionId, shownKey, presentation, none]);
   const recovery = workspace?.recovery ?? false;
   const worktree = workspace?.worktree ?? false;
   const shown = Boolean(sessionId && workspace);
@@ -300,7 +322,7 @@ export function BranchIslandSegment({
   const commit = useDetachedCommit(workspace, detached);
   const panel = useRef<HTMLElement>(null);
   // The checkout's status beside the open tab's chip (the Git segment's own read).
-  const gitStatus = useIslandGitStatus(open || renderTrigger ? (workspace?.cwd ?? '') : '');
+  const gitStatus = useIslandGitStatus(open || renderTrigger ? (workspace?.cwd ?? '') : '', workspace?.branch);
   // Set when a close should hand focus back to the segment; the segment is
   // hidden while its tab is open, so focus moves once the tab has closed.
   const refocus = useRef(false);

@@ -21,7 +21,7 @@ import { ComposerQuotaCard, type ComposerQuotaCardModel } from './ComposerQuotaC
 import { ComposerTray } from './ComposerTray';
 import type { DesktopSessionWorkspace } from '../shared/contract';
 import type { TranscriptItem } from './desktop-types';
-import { BranchIslandSegment } from './WorktreeIslandSegment';
+import { BranchIslandSegment, checkedOutBranch } from './WorktreeIslandSegment';
 import { IslandGitSegment } from './IslandGitSegment';
 import { SessionGoalHost } from './session-goal-submission';
 import type { SessionRailCategory } from './session-rail-folds';
@@ -269,9 +269,10 @@ export function ComposerDock({
     [sessionId, workspace, reviewCwd, openChanges, onBranchFlash]
   );
   const gitCwd = workspace?.cwd || reviewCwd;
+  const gitBranch = checkedOutBranch(workspace);
   const git = useMemo(
-    () => <IslandGitSegment sessionId={sessionId} cwd={gitCwd} onViewChanges={openChanges} />,
-    [sessionId, gitCwd, openChanges]
+    () => <IslandGitSegment sessionId={sessionId} cwd={gitCwd} branch={gitBranch} onViewChanges={openChanges} />,
+    [sessionId, gitCwd, gitBranch, openChanges]
   );
 
   // The route names a session whose first lane snapshot has not arrived

@@ -11,9 +11,13 @@ export type DockGitState = {
   lastStatus?: DesktopGitStatus | null;
 };
 
-/** The checkout as last read, whether or not a read has failed since. */
-export const lastKnownGitStatus = (state: DockGitState): DesktopGitStatus | null =>
-  state.status ?? state.lastStatus ?? null;
+/** The checkout as last read, whether or not a read has failed since; with `branch` ('' a detached HEAD), only as it was
+ *  on that branch. */
+export function lastKnownGitStatus(state: DockGitState, branch?: string): DesktopGitStatus | null {
+  const status = state.status ?? state.lastStatus ?? null;
+  if (!status?.repository || branch === undefined) return status;
+  return (branch ? status.branch === branch : status.detached) ? status : null;
+}
 
 const DOCK_GIT_CACHE_MAX_ENTRIES = 64;
 const DOCK_GIT_CACHE_MAX_CHARS = 2 * 1024 * 1024;

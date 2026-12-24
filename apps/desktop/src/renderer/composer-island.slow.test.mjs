@@ -2940,7 +2940,13 @@ test('the branch segment keeps the last branch while a refused move re-reads the
   // A live snapshot dropping its workspace mid-move keeps the last one too.
   await render({ workspace: projectWorkspace({ branch: 'pr-67' }) });
   assert.equal(segment().querySelector('.composer-island-seg-text').textContent, 'pr-67');
-  await render({ workspace: projectWorkspace({ branch: null, repoCommonDir: null }) });
+  await render({
+    workspace: projectWorkspace({
+      branch: null,
+      repoCommonDir: null,
+      transition: { state: 'switching', txId: 'move' },
+    }),
+  });
   // The stub stands aside for the menu's workspace (the last read: main).
   assert.equal(segment()?.querySelector('.composer-island-seg-text').textContent, 'main');
   // Another session starts from its own state.
@@ -4808,6 +4814,48 @@ for (const phone of [false, true]) {
     assert.deepEqual(differs, [], 'widths where the undecided segment lays the pill out otherwise');
   });
 }
+
+test('on a crowded phone the slot keeps the height its session rested at until every segment is decided', async (t) => {
+  const page = await fullPillPage({ dock: true, phone: true, t });
+  const run = await page.evaluate(async () => {
+    const height = () => document.querySelector('.composer-island-slot').getBoundingClientRect().height;
+    const settle = async () => {
+      for (let i = 0; i < 4; i += 1) await window.__frame();
+    };
+    const parts = ['goal', 'branch', 'git'];
+    // A room that takes one line more with the files than without.
+    let whole = 0;
+    let without = 0;
+    for (let width = 420; width >= 150 && whole < without + 20; width -= 5) {
+      window.__render({ key: `w${width}`, session: 'crowded-less', parts });
+      await window.__room(width);
+      await settle();
+      without = height();
+      window.__render({ key: `a${width}`, session: 'crowded' });
+      await settle();
+      whole = height();
+    }
+    const heights = [];
+    window.__render({ key: 'back', session: 'crowded', pendingFiles: true });
+    heights.push(height());
+    for (let i = 0; i < 6; i += 1) {
+      await window.__frame();
+      heights.push(height());
+    }
+    window.__render({ key: 'back', session: 'crowded' });
+    await settle();
+    heights.push(height());
+    window.__render({ key: 'again', session: 'crowded', pendingFiles: true });
+    await settle();
+    heights.push(height());
+    window.__render({ key: 'again', session: 'crowded', parts });
+    await settle();
+    return { whole, without, heights: [...new Set(heights)], decided: height() };
+  });
+  assert.ok(run.whole >= run.without + 20, JSON.stringify(run));
+  assert.deepEqual(run.heights, [run.whole], 'while the files are undecided, and as they come in');
+  assert.equal(run.decided, run.without, 'decided absent, their line goes');
+});
 
 test('on a phone a branch folded to its glyph takes its name back as the room allows, though another segment is undecided', async (t) => {
   const page = await fullPillPage({ dock: true, phone: true, t });

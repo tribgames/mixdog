@@ -545,6 +545,9 @@ export function useIslandSlotPresence(
       heldHeightRef.current > 0
         ? heldHeightRef.current
         : (rememberedSlotHeight(sessionIdRef.current) ?? carriedHeightRef.current);
+    // The height the island last rested at: while a segment is undecided the slot keeps it, so that nothing above moves
+    // for a line the segment may bring back.
+    let resting = held;
     let reserving = false;
     // A reserved height is the island's resting height when the session was last shown: the room the transcript is
     // presented above while the segments read. Segments that read as before leave it as it is; an island that
@@ -643,6 +646,7 @@ export function useIslandSlotPresence(
     const collapse = () => {
       // In one step, with what takes its place: the rows go with the dock.
       slot.removeAttribute('data-strip');
+      resting = 0;
       resize(0);
       presence('closed');
     };
@@ -692,6 +696,7 @@ export function useIslandSlotPresence(
         route = nextRoute;
         stopMotion();
         placementSettling = Boolean(nextRoute);
+        resting = rememberedSlotHeight(nextRoute) ?? 0;
       }
       const content = carries(island);
       const undecided = Boolean(island.querySelector(ISLAND_UNDECIDED));
@@ -724,10 +729,12 @@ export function useIslandSlotPresence(
         // Shown first: a closed slot has no box to measure.
         presence('open');
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);
-        const target = natural();
+        const own = natural();
+        const target = undecided ? Math.max(own, resting) : own;
         resize(target, from, undefined, shifted && !snap);
         if (mode === 'pill') {
-          rememberSlotHeight(sessionIdRef.current, target);
+          resting = target;
+          if (!undecided) rememberSlotHeight(sessionIdRef.current, target);
         }
         return;
       }
@@ -771,6 +778,7 @@ export function useIslandSlotPresence(
       grace = window.setTimeout(() => {
         grace = 0;
         reserve(false);
+        resting = 0;
         rememberSlotHeight(sessionIdRef.current, 0);
         presence('closing');
         resize(0, share(), () => presence('closed'));

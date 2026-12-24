@@ -183,12 +183,13 @@ const PANELS_PAGE = `
   window.__shells(['npm test', 'npm run watch']);
   const root = createRoot(document.getElementById('dock'));
   // The session's checkout (its workspace folder), which the Git segment reads.
+  let branch = 'feature/panels';
   window.__checkout = (folder) => flushSync(() => root.render(
     React.createElement(ComposerDock, {
       sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
       goalIsland: React.createElement(SessionGoalIsland, { snapshot: { sessionId: id, goal, todo } }),
       reviewItems, reviewActive: true, reviewBusy: false,
-      reviewCwd: cwd, workspace: { ...workspace, cwd: folder }, onOpenSessionDiff: () => {},
+      reviewCwd: cwd, workspace: { ...workspace, branch, cwd: folder }, onOpenSessionDiff: () => {},
       children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
     })));
   window.__checkout(cwd);
@@ -232,6 +233,12 @@ const PANELS_PAGE = `
     void requestDockGitState(cwd);
   };
   window.__statusLatency = (latency) => { statusLatency = latency; };
+  // The folder's checkout on another branch: the session's workspace names it, Git evidence asks for its status.
+  window.__switchBranch = (next, patch) => {
+    branch = next;
+    window.__checkout(cwd);
+    window.__gitChange({ branch: next, ...patch });
+  };
   window.__statusFails = (fails) => { statusFails = fails; };
   window.__remount = () => {
     flushSync(() => root.render(null));
@@ -813,6 +820,35 @@ for (const surface of SURFACES) {
     }
   });
 }
+
+test('Git segment: another branch in the same folder never shows the commits of the branch left, though its status read fails', async (t) => {
+  const page = await islandPage(t, SURFACES[1], 'panelsJs');
+  await page.waitForSelector('.composer-island-pill .composer-island-git');
+  await page.evaluate(() =>
+    window.__watch(
+      () => window.__gitChange({ files: [], ahead: 1 }),
+      (at) => !at.files
+    )
+  );
+  const seen = await page.evaluate(async () => {
+    const git = () => Boolean(document.querySelector('.composer-island-pill .composer-island-git'));
+    const kept = git();
+    window.__statusFails(true);
+    const lost = await window.__watch(
+      () => window.__switchBranch('other', { ahead: 2 }),
+      (at) => !at.git
+    );
+    window.__remount();
+    const remounted = git();
+    window.__statusFails(false);
+    const read = await window.__watch(
+      () => window.__gitChange({}),
+      (at) => at.git
+    );
+    return { kept, lost: lost.slice(1).filter((at) => at.git).length, remounted, read: read.at(-1).git };
+  });
+  assert.deepEqual(seen, { kept: true, lost: 0, remounted: false, read: true });
+});
 
 test('Git segment: a status read that fails keeps the commit to push it showed, over a remount too', async (t) => {
   const page = await islandPage(t, SURFACES[1], 'panelsJs');

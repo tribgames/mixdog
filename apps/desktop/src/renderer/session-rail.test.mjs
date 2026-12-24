@@ -6388,6 +6388,10 @@ const worktreeWorkspace = (extra = {}) => ({
   ...extra,
 });
 
+const noRepository = () =>
+  worktreeWorkspace({ branch: null, repoCommonDir: null, baseCommit: null, mergeTarget: null });
+const noRepositoryMenu = () => ({ branches: [], occupancy: [], retainedWorktree: null });
+
 test('a session moved out of its repository shows no branch from the old one', async (t) => {
   const { BranchIslandSegment, clearBranchSegmentCache } = await import('./WorktreeIslandSegment.tsx');
   clearBranchSegmentCache();
@@ -6412,6 +6416,50 @@ test('a session moved out of its repository shows no branch from the old one', a
   await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
   assert.equal(document.querySelector('.composer-island-seg-branch'), null);
 });
+
+for (const [label, live, answer] of [
+  ['its menu read', null, async () => ({ value: { ...noRepositoryMenu(), workspace: noRepository() } })],
+  [
+    'its workspace, the menu read failing',
+    () => noRepository(),
+    async () => {
+      throw new Error('offline');
+    },
+  ],
+]) {
+  test(`a folder told to be no repository any more by ${label} loses its last known branch, for later mounts too; an unknown one keeps it`, async (t) => {
+    const { BranchIslandSegment, clearBranchSegmentCache } = await import('./WorktreeIslandSegment.tsx');
+    clearBranchSegmentCache();
+    let reply = async () => {
+      throw new Error('offline');
+    };
+    const element = (workspace) =>
+      React.createElement(BranchIslandSegment, { sessionId: LEAD, workspace, projectPath: worktreeProject });
+    const { document, root } = await mount(t, element(worktreeWorkspace()), {
+      invokeCapability: async ({ capability }) => (capability === 'getBranchMenu' ? reply() : { value: null }),
+    });
+    const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    const branch = () => document.querySelector('.composer-island-seg-branch')?.textContent ?? null;
+    const render = async (workspace) => {
+      await act(async () => root.render(element(workspace)));
+      await settle();
+    };
+    await render(null);
+    assert.equal(branch(), 'main', 'no workspace and a failed read tell nothing');
+    await act(async () => root.render(null));
+    reply = answer;
+    await render(live?.() ?? null);
+    assert.equal(branch(), null, 'the confirmed none');
+    await act(async () => root.render(null));
+    reply = async () => {
+      throw new Error('offline');
+    };
+    await render(null);
+    assert.equal(branch(), null, 'a later mount');
+    await render(worktreeWorkspace({ branch: 'again' }));
+    assert.equal(branch(), 'again');
+  });
+}
 
 test("a branch row's menu, portalled out of the panel's branch tab, works: a press in it does not close the tab", async (t) => {
   const { BranchIslandSegment, clearBranchSegmentCache } = await import('./WorktreeIslandSegment.tsx');
