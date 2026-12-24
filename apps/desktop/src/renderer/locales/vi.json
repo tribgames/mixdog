@@ -2912,6 +2912,8 @@
   "Fork model": "Mô hình nhánh",
   "Fork repo": "Fork kho lưu trữ",
   "Fork repository": "Fork kho lưu trữ",
+  "Could not fork from this message.": "Không thể rẽ nhánh từ tin nhắn này.",
+  "Fork from here": "Rẽ nhánh từ đây",
   "Fork session": "Tách phiên",
   "Fork this conversation into a new session on the current model": "Tách cuộc trò chuyện này sang phiên mới trên mô hình hiện tại",
   "Forking…": "Đang tách…",

@@ -139,6 +139,7 @@ impl StoredSessions for StoredSearchSessions {
     async fn read(&self, session_id: &str) -> Option<IngestSession> {
         let id = ThreadId::from(session_id);
         let (threads, shape_id) = (self.threads.clone(), id.clone());
+        threads.unheld(&id).await;
         let shape = self.lanes.io.submit_wait(&CancellationToken::new(), move |lane| threads.search_shape(lane, &shape_id)).await.ok()?.await.ok()?.ok()?;
         if !shape.is_current() {
             return None;

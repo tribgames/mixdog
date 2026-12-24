@@ -3032,6 +3032,8 @@
   "Fork model": "Modelo da ramificação",
   "Fork repo": "Fazer fork do repositório",
   "Fork repository": "Criar um fork do repositório",
+  "Could not fork from this message.": "Não foi possível ramificar a partir desta mensagem.",
+  "Fork from here": "Ramificar a partir daqui",
   "Fork session": "Ramificar sessão",
   "Fork this conversation into a new session on the current model": "Ramificar esta conversa em uma nova sessão no modelo atual",
   "Forking…": "Ramificando…",

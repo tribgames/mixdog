@@ -3031,6 +3031,8 @@
   "Fork model": "Modelo de la bifurcación",
   "Fork repo": "Hacer fork del repositorio",
   "Fork repository": "Bifurcar repositorio",
+  "Could not fork from this message.": "No se pudo bifurcar desde este mensaje.",
+  "Fork from here": "Bifurcar desde aquí",
   "Fork session": "Bifurcar sesión",
   "Fork this conversation into a new session on the current model": "Bifurcar esta conversación en una nueva sesión con el modelo actual",
   "Forking…": "Bifurcando…",

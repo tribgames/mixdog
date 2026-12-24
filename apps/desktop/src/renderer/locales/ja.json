@@ -2912,6 +2912,8 @@
   "Fork model": "分岐先モデル",
   "Fork repo": "リポジトリをフォーク",
   "Fork repository": "リポジトリをフォーク",
+  "Could not fork from this message.": "このメッセージから分岐できませんでした。",
+  "Fork from here": "ここから分岐",
   "Fork session": "セッションを分割",
   "Fork this conversation into a new session on the current model": "現在のモデルで新しいセッションにこの会話を分割",
   "Forking…": "分割中…",

@@ -3092,6 +3092,8 @@
   "Fork model": "Модель ответвления",
   "Fork repo": "Создать форк репозитория",
   "Fork repository": "Создать форк репозитория",
+  "Could not fork from this message.": "Не удалось ответвить от этого сообщения.",
+  "Fork from here": "Ответвить отсюда",
   "Fork session": "Ответвить сессию",
   "Fork this conversation into a new session on the current model": "Ответвить эту беседу в новую сессию на текущей модели",
   "Forking…": "Ответвление…",

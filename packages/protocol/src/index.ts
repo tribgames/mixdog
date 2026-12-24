@@ -7064,7 +7064,15 @@ threadId: ThreadId, opId: OpId,
 /**
  * Inherit into this existing empty thread (today's `inheritFrom`); absent creates a new thread.
  */
-intoThreadId?: ThreadId, route?: ModelSelection, compact?: boolean, };
+intoThreadId?: ThreadId, route?: ModelSelection, compact?: boolean,
+/**
+ * A prompt's history position: the copy ends before that prompt.
+ */
+beforePosition?: string,
+/**
+ * A reply's history position: the copy ends where that reply's turn ends.
+ */
+throughPosition?: string, };
 
 /**
  * One publication of the session's state as Node's frame publisher made it (`frame-batched-store.mjs`): the changes

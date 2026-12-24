@@ -412,7 +412,7 @@ export function createChatApi(client: ChatClient, shared: ChatShared) {
     inheritSession: async (
       sourceSessionId: string,
       selection?: DesktopModelSelection | null,
-      inherit?: { compact: boolean } | null
+      inherit?: { compact?: boolean; beforePosition?: string; throughPosition?: string } | null
     ): Promise<{ sessionId: string; snapshot: SessionSnapshot | null }> => {
       const forked = record(await service('inheritSession', [sourceSessionId, selection ?? null, inherit ?? null]));
       const sessionId = String(record(forked.thread).id);

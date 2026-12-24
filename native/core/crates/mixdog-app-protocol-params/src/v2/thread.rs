@@ -621,6 +621,12 @@ pub struct ThreadForkParams {
     pub route: Option<ModelSelection>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<bool>,
+    /// A prompt's history position: the copy ends before that prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_position: Option<String>,
+    /// A reply's history position: the copy ends where that reply's turn ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub through_position: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

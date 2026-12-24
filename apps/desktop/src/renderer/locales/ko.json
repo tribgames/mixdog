@@ -2912,6 +2912,8 @@
   "Fork model": "분할 모델",
   "Fork repo": "저장소 포크",
   "Fork repository": "저장소 포크",
+  "Could not fork from this message.": "이 메시지에서 분기하지 못했습니다.",
+  "Fork from here": "여기서 포크하기",
   "Fork session": "세션 분할",
   "Fork this conversation into a new session on the current model": "현재 모델의 새 세션으로 대화 분할하기",
   "Forking…": "분할 중…",

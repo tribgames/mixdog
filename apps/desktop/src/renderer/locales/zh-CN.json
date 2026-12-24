@@ -2912,6 +2912,8 @@
   "Fork model": "分支模型",
   "Fork repo": "复刻仓库",
   "Fork repository": "复刻仓库",
+  "Could not fork from this message.": "无法从此消息分叉。",
+  "Fork from here": "从这里分叉",
   "Fork session": "拆分会话",
   "Fork this conversation into a new session on the current model": "将此对话拆分到当前模型的新会话中",
   "Forking…": "正在拆分…",

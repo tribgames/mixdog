@@ -2972,6 +2972,8 @@
   "Fork model": "Fork-Modell",
   "Fork repo": "Repository forken",
   "Fork repository": "Repository forken",
+  "Could not fork from this message.": "Von dieser Nachricht konnte nicht abgezweigt werden.",
+  "Fork from here": "Ab hier abzweigen",
   "Fork session": "Sitzung abzweigen",
   "Fork this conversation into a new session on the current model": "Diese Unterhaltung in eine neue Sitzung mit dem aktuellen Modell abzweigen",
   "Forking…": "Wird abgezweigt…",

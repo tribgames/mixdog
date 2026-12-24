@@ -463,6 +463,7 @@ export function AgentChatRow({
   band = false,
   after,
   copyText = '',
+  replyAction,
   children,
 }: {
   /** The typing band: its name line is one fixed line (agent-chat.css). */
@@ -479,6 +480,8 @@ export function AgentChatRow({
   faceState?: AvatarMotionState;
   /** What the reply's Copy response writes (the coding transcript's response footer copy). */
   copyText?: string;
+  /** Beside the reply's Copy response (its "More actions" menu). */
+  replyAction?: ReactNode;
   children?: ReactNode;
 }) {
   useClockStyle();
@@ -491,7 +494,10 @@ export function AgentChatRow({
   const sharesTime = Boolean(time) && isValidElement(after) && after.type === AgentHandoffBlock;
   const timedAfter = sharesTime ? cloneElement(after as ReactElement<{ time?: string }>, { time }) : null;
   const copy = copyText ? (
-    <CopyControl value={copyText} label="Copy response" className="message-actions response-copy mx-chat-copy" />
+    <>
+      <CopyControl value={copyText} label="Copy response" className="message-actions response-copy mx-chat-copy" />
+      {replyAction}
+    </>
   ) : null;
   // Copy ends the time's line under the bubble; with no time line of its own it sits beside the bubble's foot.
   const footed = Boolean(copy && time && !sharesTime);

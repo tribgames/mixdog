@@ -161,7 +161,8 @@ impl OwnerOpens for SessionDirectory {
 
 impl SessionDirectory {
     /// The cards of `source` (its header) whose launching call the conversation `heir` now holds, recorded for `heir`: a
-    /// copy of a conversation keeps the cards of the work it shows launched. Each is answered as [`Self::record_owner_open`].
+    /// copy of a conversation keeps the cards of the work it shows launched. One whose row the heir shows already (a fork over
+    /// its source's stored rows) is not recorded again. Each is answered as [`Self::record_owner_open`].
     pub(crate) async fn carry_owner_opens(&self, source: &Header, heir: &ThreadId, messages: &[Value]) -> Result<(), String> {
         let launches: std::collections::HashSet<&str> = messages
             .iter()
@@ -170,7 +171,9 @@ impl SessionDirectory {
             .filter_map(|call| call.get("id").and_then(Value::as_str))
             .collect();
         for (key, entry) in entries(source) {
-            if entry.launch_call().is_some_and(|call| launches.contains(call)) {
+            if entry.launch_call().is_some_and(|call| launches.contains(call))
+                && !matches!(self.history_row(heir, &row_id(key, entry.generation)).await, Ok(Some(_)))
+            {
                 self.record_owner_open(heir, key.to_owned(), entry.row.clone()).await?;
             }
         }

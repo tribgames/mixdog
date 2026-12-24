@@ -265,11 +265,14 @@ export function RowOverflowMenu({
   label,
   items,
   tooltip,
+  className,
 }: {
   label: string;
   items: RowOverflowMenuItem[];
   /** The trigger's tooltip; "Actions" by default. */
   tooltip?: string;
+  /** Extra classes on the trigger, for a host that styles it as one of its own controls. */
+  className?: string;
 }) {
   const menuId = useId();
   const [open, setOpen] = useState(false);
@@ -353,7 +356,7 @@ export function RowOverflowMenu({
       <button
         ref={trigger}
         type="button"
-        className="row-overflow-trigger"
+        className={className ? `row-overflow-trigger ${className}` : 'row-overflow-trigger'}
         aria-label={label}
         aria-haspopup="menu"
         aria-expanded={menuOpen}

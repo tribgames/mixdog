@@ -2912,6 +2912,8 @@
   "Fork model": "分支模型",
   "Fork repo": "分支儲存庫",
   "Fork repository": "Fork 儲存庫",
+  "Could not fork from this message.": "無法從此訊息分叉。",
+  "Fork from here": "從這裡分叉",
   "Fork session": "分割工作階段",
   "Fork this conversation into a new session on the current model": "將此對話分割到目前模型的新工作階段中",
   "Forking…": "正在分割…",

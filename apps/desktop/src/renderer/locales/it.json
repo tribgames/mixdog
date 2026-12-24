@@ -3031,6 +3031,8 @@
   "Fork model": "Modello del ramo",
   "Fork repo": "Crea un fork del repository",
   "Fork repository": "Crea un fork del repository",
+  "Could not fork from this message.": "Impossibile diramare da questo messaggio.",
+  "Fork from here": "Dirama da qui",
   "Fork session": "Dirama sessione",
   "Fork this conversation into a new session on the current model": "Dirama questa conversazione in una nuova sessione sul modello corrente",
   "Forking…": "Diramazione…",

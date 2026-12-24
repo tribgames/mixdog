@@ -1573,6 +1573,7 @@ impl SessionHandle {
             "turn/takeover" => self.dispatch_takeover(req),
             // `goalControl` makes the session when there is none (`createCurrentSession('goal')`).
             "thread/goal/set" | "thread/goal/clear" | "thread/goal/control" => self.dispatch_goal(req),
+            "turn/retryFailed" => self.dispatch_retry_failed(req),
             "thread/delete" => self.dispatch_delete(req),
             "thread/window/set" => self.dispatch_window_set(req),
             "thread/rewindTargets/list" => self.dispatch_rewind_targets_list(req),
@@ -1612,9 +1613,17 @@ impl SessionHandle {
         Box::pin(self.clear(req))
     }
 
+    /// A fork is listed before its model context is stored, and that context is what the fork was made of: rows leave the
+    /// conversation only once it stands, or the model would still be told them. A new turn may write rows at once.
+    async fn made(&self, req: &CoreRequest) -> Result<(), CoreError> {
+        self.submits.enter(&req.ctx.cancel).await.map(drop).map_err(caller_cancelled)
+    }
     #[inline(never)]
     fn dispatch_rewind<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
-        Box::pin(self.rewind(req))
+        Box::pin(async move {
+            self.made(&req).await?;
+            self.rewind(req).await
+        })
     }
 
     #[inline(never)]
@@ -1624,7 +1633,10 @@ impl SessionHandle {
 
     #[inline(never)]
     fn dispatch_undo_execute<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
-        Box::pin(self.undo_execute(req))
+        Box::pin(async move {
+            self.made(&req).await?;
+            self.undo_execute(req).await
+        })
     }
 
     #[inline(never)]
@@ -1651,6 +1663,15 @@ impl SessionHandle {
     fn dispatch_goal<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
         Box::pin(async move {
             self.create_session().await?;
+            self.made(&req).await?;
+            self.to_actor(req).await
+        })
+    }
+
+    #[inline(never)]
+    fn dispatch_retry_failed<'a>(&'a self, req: CoreRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Reply, CoreError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.made(&req).await?;
             self.to_actor(req).await
         })
     }

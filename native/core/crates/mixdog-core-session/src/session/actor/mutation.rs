@@ -430,6 +430,7 @@ impl SessionActor {
             "thread/boundary/record" => self.boundary_record(&req),
             "thread/reactions/apply" => self.reactions_apply(&req),
             "thread/roomRows/commit" => self.room_rows_commit(&req),
+            "thread/inheritedContext/commit" => self.inherited_context_commit(&req),
             _ => Err(invalid("method", "a session-actor method")),
         };
         // Node's own header changes and `inheritFrom`'s carried rows (`target.messages.push`) mutate the session in memory and
@@ -460,6 +461,10 @@ impl SessionActor {
                     Answered::Released
                 };
                 self.apply_plan_answered(plan, req.op.clone(), tx, answered);
+                if req.method.as_str() == "thread/inheritedContext/commit" {
+                    // The calls it brought stand at the count kept, so the compaction that takes them counts past them.
+                    self.calls_entered = true;
+                }
                 if req.method.as_str() == "thread/header/patch" {
                     let mut keys: Vec<String> =
                         req.params.get("expect").and_then(Value::as_object).map(|expect| expect.keys().cloned().collect()).unwrap_or_default();
@@ -895,6 +900,7 @@ impl SessionActor {
             revision,
             header,
             active_input: self.run.as_ref().map(|run| run.input_item.clone()),
+            cut: None,
             _hold: None,
         })
     }
@@ -1242,6 +1248,56 @@ impl SessionActor {
         let view = self.room_view_change(&req.params)?;
         // A row's prompt joins the prompt history as it is applied.
         Ok(Plan { kind: PlanKind::Records(records, view.into_iter().collect()), value, after: None, prompt: None })
+    }
+
+    /// `thread/inheritedContext/commit {replacement, set, unset, conversationRows}`: what a fork's model is told from here on. The rows it
+    /// shows are its base's and stay as they are, so no divider is listed. Internal callers only.
+    fn inherited_context_commit(&mut self, req: &CoreRequest) -> Result<Plan, CoreError> {
+        if matches!(req.ctx.caller, Caller::Connection(_)) {
+            return Err(invalid("method", "an internal method"));
+        }
+        // As in [`Self::room_rows_commit`]: the context was fitted before it came here.
+        if self.turn_busy() || req.params.get("conversationRows").and_then(Value::as_u64) != Some(self.conversation_rows) {
+            return Err(mixdog_core_base::support::failed("inheritance", super::super::inheritance::HELD_CONVERSATION));
+        }
+        let rows = req.params.get("replacement").and_then(Value::as_array).cloned().unwrap_or_default();
+        let mut replacement = Vec::with_capacity(rows.len());
+        let mut copied_epoch = 0;
+        for mut row in rows {
+            let body = row.get_mut("body").map(Value::take).unwrap_or(Value::Null);
+            for call in body.get("toolCalls").and_then(Value::as_array).into_iter().flatten() {
+                copied_epoch = copied_epoch.max(mixdog_protocol::tool_call_ids::epoch_of(call.get("id").and_then(Value::as_str).unwrap_or_default()));
+            }
+            let iid = row.get("iid").and_then(Value::as_str).map_or_else(new_id, str::to_owned);
+            replacement.push(mixdog_store::schema::record::ReplacementEntry { iid, body });
+        }
+        let value = json!({ "added": replacement.len() });
+        let at = self.deps.clock.now_ms();
+        let mut set = match req.params.get("set") {
+            Some(Value::Object(set)) => set.clone(),
+            _ => serde_json::Map::new(),
+        };
+        set.insert("updatedAt".into(), json!(at));
+        if let Some(epoch) = self.calls_copied(copied_epoch) {
+            set.insert(mixdog_protocol::tool_call_ids::CALL_EPOCH_KEY.into(), json!(epoch));
+        }
+        let unset = unset_keys(&req.params)?;
+        self.transcript_rewritten = true;
+        // The calls that leave with the old context come back in this one.
+        self.calls_entered = false;
+        let context = Record::Compacted(mixdog_store::schema::record::CompactedRecord {
+            cid: text(&new_id(), "cid")?,
+            summary_iid: None,
+            op: None,
+            at: Some(at),
+            dropped_count: Some(0),
+            dropped: None,
+            silent: Some(true),
+            replacement: Slot::Inline(replacement),
+        });
+        let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
+        let records = [context, meta].into_iter().map(|record| (record, Class::Normal, Display::None, Vec::new())).collect();
+        Ok(Plan { kind: PlanKind::Records(records, Vec::new()), value, after: None, prompt: None })
     }
 
     /// The change a `roomView` param asks of the thread's room view (`null` clears it): none when the param is absent or the

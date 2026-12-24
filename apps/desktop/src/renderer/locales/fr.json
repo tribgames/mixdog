@@ -3032,6 +3032,8 @@
   "Fork model": "Modèle de la bifurcation",
   "Fork repo": "Forker le dépôt",
   "Fork repository": "Forker le dépôt",
+  "Could not fork from this message.": "Impossible de créer une branche à partir de ce message.",
+  "Fork from here": "Créer une branche à partir d’ici",
   "Fork session": "Bifurquer la session",
   "Fork this conversation into a new session on the current model": "Bifurquer cette conversation vers une nouvelle session sur le modèle actuel",
   "Forking…": "Bifurcation…",

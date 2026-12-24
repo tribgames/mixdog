@@ -20,6 +20,7 @@ use super::history_row;
 use super::level_bounds;
 use super::levels;
 use super::row_frame;
+use crate::compaction_view::DropMode;
 
 /// A prompt a rewind can name: its record's place in the lineage and the text the rewind hands back.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -384,6 +385,41 @@ impl SqliteStore {
     pub fn own_messages_on_lane(&self, _lane: &InLane<InteractiveIo>, session: &str, span: MessageSpan) -> Result<OwnMessages, DbError> {
         let own = [LineageLevel { session: session.to_owned(), end: None }];
         self.with_of(&levels(&own), |c| counted(c, &own, |c| own_messages_on(c, &own, span)))
+    }
+
+    /// The level and ordinal of the first live compaction after a turn of the lineage: `last` is the turn's last row, and
+    /// `turn` its id, whose run may have ended (and compacted) after that row. A silent restart of the context that takes
+    /// nothing out is none: a fork and an import start with one, the context they hold ever since.
+    pub fn compaction_after_turn_on_lane(
+        &self,
+        _lane: &InLane<InteractiveIo>,
+        lineage: &[LineageLevel],
+        cut: Option<u64>,
+        last: (usize, u64),
+        turn: Option<&str>,
+    ) -> Result<Option<(usize, u64)>, DbError> {
+        self.with_of(&levels(lineage), |c| {
+            counted(c, lineage, |c| {
+                let mut stmt = c.prepare_cached(
+                    "SELECT ordinal FROM compactions
+                     WHERE session = ?1 AND ordinal < ?4 AND (superseded_rev IS NULL OR superseded_rev >= ?5)
+                       AND ordinal > max(?2, coalesce((SELECT end_ordinal FROM turns WHERE session = ?1 AND rid = ?3), ?2))
+                       AND NOT (silent = 1 AND drop_mode = ?6)
+                     ORDER BY ordinal LIMIT 1",
+                )?;
+                for level in (0..=last.0).rev() {
+                    let after = if level == last.0 { clamp_i64(last.1) } else { -1 };
+                    let (below, floor) = level_bounds(lineage, cut, level, u64::MAX);
+                    let found = stmt
+                        .query_row(params![lineage[level].session, after, turn, clamp_i64(below), floor, DropMode::Nothing as i64], |r| r.get::<_, i64>(0))
+                        .optional()?;
+                    if let Some(ordinal) = found {
+                        return Ok(Some((level, ordinal as u64)));
+                    }
+                }
+                Ok(None)
+            })
+        })
     }
 
     /// Resolve `alias` or one of `ids` across `lineage` against all live history rows (visible and

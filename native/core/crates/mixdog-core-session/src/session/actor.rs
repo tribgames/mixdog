@@ -419,6 +419,8 @@ pub(crate) struct ForkSource {
     pub revision: HistoryRevision,
     pub header: Header,
     pub active_input: Option<mixdog_core_api::ids::ItemId>,
+    /// The row a fork stops at; `true` keeps it and the rest of its turn, `false` stops ahead of it.
+    pub cut: Option<(mixdog_core_api::ids::ItemId, bool)>,
     /// The gate held this plan and holds the thread's turns for its clear ([`Waiting::Plan`]) until this is dropped.
     pub _hold: Option<ClearHold>,
 }

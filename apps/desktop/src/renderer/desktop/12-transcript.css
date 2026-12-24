@@ -765,6 +765,24 @@ html:is([data-mixdog-skin], [data-mixdog-user-theme]) .welcome-logo {
   opacity: 1;
   pointer-events: auto;
 }
+.row-overflow:has(> .message-actions) {
+  margin-left: 0;
+}
+.message-actions.row-overflow-trigger {
+  width: 24px;
+  height: 24px;
+}
+/* The glyph of the actions beside it, over a phone's ⋯ size too. */
+.row-overflow > .message-actions.row-overflow-trigger > svg {
+  width: 14px;
+  height: 14px;
+}
+.message .response-footer .message-actions.row-overflow-trigger[aria-expanded="true"],
+.response-footer-trailing .message-actions.row-overflow-trigger[aria-expanded="true"],
+.message-actions.row-overflow-trigger[aria-expanded="true"] {
+  opacity: 1;
+  pointer-events: auto;
+}
 .message.user {
   max-width: min(82%, 64ch);
   /* Anchor the whole user block to the RIGHT edge: with the default stretch
