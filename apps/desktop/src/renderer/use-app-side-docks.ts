@@ -18,6 +18,7 @@ import {
   type WorkbenchSideViewId,
 } from './workbench-side-view-layout';
 import { paneDockOpenNow, paneDockOwnerOf, type PaneSideDockDiff } from './pane-side-dock';
+import { useSidePanelPlacement } from './pane-side-dock-hooks';
 import { usePaneSideDocks } from './pane-side-dock-state';
 import {
   isSessionSidePanelView,
@@ -28,6 +29,8 @@ import {
 } from './session-side-surface-policy';
 import { paneDockGroupsFor, paneRightGroupsFor, readRoutinesTilePreference } from './routines-tile';
 import { browserSurfaceRevealPlan } from './session-browser-policy';
+import { sessionRailRoom } from './session-rail-layout';
+import { getSessionPanelShown } from './side-panel-preferences';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useSideViewPlaces } from './use-side-view-places';
 import { useStableEvent } from './use-stable-event';
@@ -179,8 +182,17 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     (leafId: string, sessionId: string) =>
       workbenchSideLayout.layout.right.length > 0 && displayedDockEntry(leafId, sessionId).entry.open
   );
-  /** Whether the user has a view other than Visualize open in `sessionId`'s dock, in the pane showing it or, behind
-   *  another tab, the pane it comes back in. The Routines tile the app filled in by itself is none of theirs. */
+  const dockCoversSidePanel = useSidePanelPlacement() !== 'bottom';
+  /** Whether a dock opened in pane `leafId` would cover a view the user attached to the side panel. A window-wide one
+   *  follows the focus into that pane, so it counts there before the pane is focused too. */
+  const attachedViewShows = (leafId: string) =>
+    dockCoversSidePanel &&
+    Boolean(workbenchSideLayout.layout.panel?.length) &&
+    getSessionPanelShown() &&
+    sessionRailRoom(leafId) !== 'none';
+  /** Whether the user has a view other than Visualize open where `sessionId`'s dock opens, in the pane showing it or,
+   *  behind another tab, the pane it comes back in: in the dock itself, or attached to the side panel a dock covers.
+   *  The Routines tile the app filled in by itself is none of theirs. */
   const otherDockViewOpen = useStableEvent((sessionId: string) => {
     if (workbenchSideLayout.layout.right.length === 0) return false;
     const owners = paneWorkspace.leaves.map((leaf) => ({ leafId: leaf.id, sessionId: sessionOfLeaf(leaf.id) }));
@@ -190,7 +202,8 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
         ?.id ??
       '';
     const { entry } = displayedDockEntry(leafId, sessionId);
-    if (!paneDockOpenNow(entry)) return false;
+    // A session no tab holds opens in the focused pane.
+    if (!paneDockOpenNow(entry)) return attachedViewShows(leafId || paneWorkspace.focusedLeafId);
     if (entry.surface !== '') return true;
     return entry.view !== 'visualize' && !(entry.view === 'routines' && readRoutinesTilePreference() === null);
   });

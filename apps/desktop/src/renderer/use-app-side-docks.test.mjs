@@ -514,6 +514,10 @@ test("an agent's Visualize open at its turn's end leaves another view the user h
   assert.deepEqual(await turnEnd(), ['s1'], 'shown with the panel closed');
   await act(async () => surfaces.setSessionPanelView('s1', 'visualize'));
   assert.deepEqual(await turnEnd('v2'), ['s1'], 'shown with the panel on Visualize');
+  await act(async () => setVisualizePanelOnScreen('s1', true));
+  await act(async () => setVisualizePanelOnScreen('s1', false));
+  await act(async () => revealVisualizeTab('s1', 'v1'));
+  reveals.length = 0;
   await act(async () => surfaces.setSessionPanelView('s1', null));
 
   const views = {

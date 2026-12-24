@@ -4,16 +4,16 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { useSideViewSelection } from './app-shell-side-views.ts';
 import { registerSessionRailRoom } from './session-rail-layout.ts';
-import { getSessionPanelShown, setSessionPanelShown } from './side-panel-preferences.ts';
+import { getSessionPanelShown, setSessionPanelShown, setSidePanelPosition } from './side-panel-preferences.ts';
 import { sideViewHost } from './side-view-groups.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useAppSideDocks } from './use-app-side-docks.ts';
 import { useSessionPaneSurfaces } from './use-session-pane-surfaces.ts';
+import { applyVisualizeEvent, onVisualizeRevealRequested, visualizeUpdatedTabs } from './visualize-store.ts';
 
-async function launch(t, session = 's1') {
-  const leaves = [
-    { type: 'leaf', id: 'L1', tabs: [{ kind: 'session', id: session }], activeKey: `session:${session}` },
-  ];
+async function launch(t, session = 's1', behind = []) {
+  const tabs = [session, ...behind].map((id) => ({ kind: 'session', id }));
+  const leaves = [{ type: 'leaf', id: 'L1', tabs, activeKey: `session:${session}` }];
   const { root } = installTestDom(t, {
     rootId: 'root',
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'Event'],
@@ -232,3 +232,33 @@ test('a view let go in a pane stands beside the one it was let go on, and nowher
   assert.equal(left(), 'search');
   await end();
 });
+
+for (const view of ['terminal', 'files', 'usage'])
+  test(`a visual the user did not ask for never covers ${view} attached to the side panel`, async (t) => {
+    const { app, run, end } = await launch(t, 's1', ['behind']);
+    const reveals = [];
+    t.after(onVisualizeRevealRequested((id) => reveals.push(id)));
+    const turnEnd = async (sessionId) => {
+      const tabs = [{ id: 'v1', label: 'a', kind: 'html', panes: [{ target: 'a.html' }], versions: [{ n: 1 }] }];
+      const state = { sessionId, tabs, active: 'v1' };
+      await act(async () => applyVisualizeEvent({ sessionId, state, reveal: true, tab: 'v1' }));
+      return reveals.splice(0);
+    };
+    const sessions = ['s1', 'behind', 'no-tab'];
+    for (const id of sessions) assert.deepEqual(await turnEnd(id), [id], `${id}: nothing attached`);
+    await run(({ moveTo }) => moveTo(view, 'panel'));
+    for (const id of sessions) {
+      assert.deepEqual(await turnEnd(id), [], `${id}: the attached view stays`);
+      assert.deepEqual([...visualizeUpdatedTabs(id)], ['v1'], `${id}: the tab is marked`);
+    }
+    app.room = 'none';
+    for (const id of sessions) assert.deepEqual(await turnEnd(id), [id], `${id}: the pane has no room for the panel`);
+    app.room = 'free';
+    await act(async () => setSessionPanelShown(false));
+    for (const id of sessions) assert.deepEqual(await turnEnd(id), [id], `${id}: the panel is not shown`);
+    await act(async () => setSessionPanelShown(true));
+    await act(async () => setSidePanelPosition('bottom'));
+    for (const id of sessions) assert.deepEqual(await turnEnd(id), [id], `${id}: a dock below covers nothing`);
+    await act(async () => setSidePanelPosition('right'));
+    await end();
+  });
