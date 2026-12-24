@@ -34,8 +34,8 @@ test('a folder link opens the Files surface, replaces in place, persists and clo
   assert.deepEqual(restored.a.folder, entry.folder);
   assert.equal(restored.a.surface, 'files');
   assert.ok(!samePaneSideDocks(restored, { a: { ...restored.a, folder: undefined } }));
-  // A session's browser surface does not hide the revealed folder.
-  assert.equal(sessionSideDockEntryForSession(restored.a, 'sess', 'browser').surface, 'files');
+  // A session's browser surface does not hide the folder revealed beside it.
+  assert.equal(sessionSideDockEntryForSession({ ...restored.a, owner: 'sess' }, 'sess', 'browser').surface, 'files');
   // Opening a file from the tree follows the side-file rule: the editor takes the body.
   const withFile = withPaneDockFileOpened(entry, { project: 'C:/p', rel: 'src/a.ts' }, 3);
   assert.equal(withFile.surface, 'file');
