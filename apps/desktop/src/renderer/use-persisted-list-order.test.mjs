@@ -30,7 +30,7 @@ test('a row removed from the list mid-drag is no longer the dragged row once its
   await render(['a', 'b']);
   const dragged = document.getElementById('a');
   const start = new window.Event('dragstart', { bubbles: true });
-  Object.defineProperty(start, 'dataTransfer', { value: { setData() {}, effectAllowed: '' } });
+  Object.defineProperty(start, 'dataTransfer', { value: { setData() {}, setDragImage() {}, effectAllowed: '' } });
   await act(async () => dragged.dispatchEvent(start));
   assert.equal(dragged.getAttribute('data-reordering'), 'true');
 
@@ -143,4 +143,68 @@ test('a keyboard move steps over ids the list refuses and reports through onComm
   assert.deepEqual(commits, [[['hidden', 'c', 'a'], 'a']]);
   await list.key(list.document.querySelector('#c button'), { key: 'ArrowDown', altKey: true });
   assert.equal(commits.length, 1, 'nothing below the last row');
+});
+
+// The line stayed on the last row the pointer had passed, so a drag into a folder showed two landings.
+test('one line at a time: it goes where the pointer leaves, where the drop is refused and where it would change nothing', async (t) => {
+  const commits = [];
+  const list = mountKeyed(t, ['a', 'b', 'c', 'hidden', 'd'], {
+    accepts: (_source, target) => target !== 'hidden',
+    onCommit: (next, source) => commits.push([next, source]),
+  });
+  await list.render();
+  const row = (id) => list.document.getElementById(id);
+  for (const id of list.shown())
+    row(id).getBoundingClientRect = () => ({ top: 0, height: 20, bottom: 20, left: 0, right: 100, width: 100 });
+  const fire = async (target, type, { clientY = 0, relatedTarget = null } = {}) => {
+    const event = new list.window.Event(type, { bubbles: true, cancelable: true });
+    const dataTransfer = {
+      setData() {},
+      getData: () => '',
+      setDragImage() {},
+      effectAllowed: '',
+      dropEffect: '',
+    };
+    Object.assign(event, { dataTransfer, clientY, relatedTarget });
+    await act(async () => target.dispatchEvent(event));
+    return event;
+  };
+  const lines = () =>
+    [...list.document.querySelectorAll('[data-drop-position]')].map(
+      (node) => `${node.dataset.dropPosition} ${node.id}`
+    );
+  const UPPER = { clientY: 2 };
+  const LOWER = { clientY: 18 };
+
+  await fire(row('c'), 'dragstart');
+  assert.equal(list.document.querySelector('.drag-lift-item').textContent, 'c', 'the row itself is held');
+  const over = () => fire(row('a'), 'dragover', UPPER);
+  assert.equal((await over()).defaultPrevented, true);
+  assert.deepEqual(lines(), ['before a']);
+
+  await fire(row('a'), 'dragleave', { relatedTarget: row('a').firstElementChild });
+  assert.deepEqual(lines(), ['before a'], 'still inside the row');
+  await fire(row('a'), 'dragleave', { relatedTarget: list.document.body });
+  assert.deepEqual(lines(), [], 'left');
+  await over();
+  await fire(list.document.body, 'dragover');
+  assert.deepEqual(lines(), [], 'left without a dragleave');
+
+  // Beside itself, d being its neighbour past the hidden one, nothing would change.
+  for (const [id, where] of [
+    ['hidden', UPPER],
+    ['c', LOWER],
+    ['b', LOWER],
+    ['d', UPPER],
+  ]) {
+    await over();
+    const refused = await fire(row(id), 'dragover', where);
+    assert.equal(refused.defaultPrevented, false, `${id}: the no-drop cursor`);
+    assert.deepEqual(lines(), [], id);
+  }
+  await fire(row('d'), 'dragover', LOWER);
+  assert.deepEqual(lines(), ['after d']);
+  await fire(row('d'), 'drop', LOWER);
+  assert.deepEqual(commits, [[['a', 'b', 'hidden', 'd', 'c'], 'c']]);
+  assert.deepEqual(lines(), []);
 });

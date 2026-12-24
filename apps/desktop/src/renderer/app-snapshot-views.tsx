@@ -1,6 +1,7 @@
 import React, {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -29,6 +30,7 @@ import {
 } from './desktop-snapshot-store';
 import { EMPTY_SNAPSHOT, type Snapshot } from './desktop-types';
 import { todoPresent } from './session-goal-presentation';
+import { GoalIslandShowsContext } from './session-goal-submission';
 import { draftModelSelectionFromSnapshot } from './draft-pane-prefs-store';
 import { focusedDraftModelSelection } from './use-focused-draft-route';
 import { createSurfaceHoldSignal, PaneSurfaceCover } from './PaneSurfaceGate';
@@ -65,6 +67,7 @@ import {
   recordContextPrefetchOwnerReading,
   useEffectiveCompactEpoch,
 } from './session-rail-info';
+import { useHiddenSessionRailSections } from './session-rail-folds';
 import { useSessionRailOpen } from './session-rail-layout';
 import { TranscriptAssistantRow, type TranscriptAssistantRowProps } from './TranscriptAssistantRow';
 
@@ -308,12 +311,14 @@ function PaneContextPrefetch({
   children: React.ReactNode;
 }) {
   const railOpen = useSessionRailOpen(paneLeafId);
+  const contextShown = !useHiddenSessionRailSections().includes('context');
   const wantsContextPrefetch =
     !hidden &&
     !held &&
     surfaceVisible &&
     !mobileSurface &&
     railOpen &&
+    contextShown &&
     Boolean(sessionId) &&
     !roomIdOfSession(sessionId);
   const preparingContextLane = useSessionLaneSelector(
@@ -787,7 +792,13 @@ function GoalIslandBootReady({ bootKey }: { bootKey: string }) {
 
 /** Goal capsule for the composer, on its own part of the lane. */
 export function PaneGoalIsland({ sessionId, hidden }: { sessionId: string; hidden: boolean }) {
-  const snapshot = usePaneSlice(hidden ? '' : sessionId, goalIslandSlice);
+  const lane = usePaneSlice(hidden ? '' : sessionId, goalIslandSlice);
+  const shows = useContext(GoalIslandShowsContext);
+  const snapshot = useMemo(() => {
+    if (shows === 'all') return lane;
+    const finished = lane.goal?.status === 'complete' || lane.goal?.status === 'stopped';
+    return { ...lane, todo: null, goal: finished ? null : lane.goal };
+  }, [lane, shows]);
   const goalPresent = Boolean(snapshot.goal) || todoPresent(snapshot.todo);
   const moduleLoaded = useSyncExternalStore(
     subscribeSessionGoalModule,

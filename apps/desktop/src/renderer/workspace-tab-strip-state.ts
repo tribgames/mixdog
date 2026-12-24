@@ -361,12 +361,19 @@ export function useTabStripDrag({
       if (!drag) return;
       setDragScroll(true);
       if (drag.kind !== 'tab' || drag.sourceLeafId !== paneId) return;
-      event.preventDefault();
       event.stopPropagation();
+      const index = dropIndexAt(event.clientX, event.target);
+      const from = tabs.findIndex((tab) => tab.key === drag.key);
+      // Beside itself the tab stays where it is: no line, and the strip refuses the drop.
+      if (index === null || index === from || index === from + 1) {
+        setDropIndex(null);
+        return;
+      }
+      event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-      setDropIndex(dropIndexAt(event.clientX, event.target));
+      setDropIndex(index);
     },
-    [dropIndexAt, paneId]
+    [dropIndexAt, paneId, tabs]
   );
 
   const handleNativeDrop = useCallback(

@@ -23,6 +23,8 @@ import { t } from './i18n';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { useResizeGesture } from './resize-gesture';
 import { useDockIconVisibility } from './dock-icon-visibility';
+import { dropKeepsPlace } from './drag-feedback';
+import { liftNativeDrag } from './drag-lift';
 import {
   isViewId,
   type WorkbenchSide,
@@ -111,19 +113,6 @@ function dropSidePayload(
   if (payload.type === 'group') onMoveGroup(payload.id, side, targetRoot, placement);
   else onMoveView(payload.id, side, targetRoot, placement);
   activeWorkbenchSideDrag = null;
-}
-
-export function setWorkbenchSideIconDragImage(event: ReactDragEvent<HTMLButtonElement>): void {
-  const dragImage = event.currentTarget.cloneNode(true) as HTMLButtonElement;
-  const bounds = event.currentTarget.getBoundingClientRect();
-  dragImage.className = 'workbench-side-icon-drag-image';
-  dragImage.removeAttribute('aria-current');
-  dragImage.removeAttribute('data-drop-position');
-  dragImage.style.width = `${bounds.width}px`;
-  dragImage.style.height = `${bounds.height}px`;
-  document.body.append(dragImage);
-  event.dataTransfer.setDragImage(dragImage, 0, 0);
-  window.setTimeout(() => dragImage.remove(), 0);
 }
 
 export function workbenchSidePaneDropSlot(paneCenters: readonly number[], pointerY: number): number {
@@ -254,12 +243,23 @@ export function WorkbenchSideIconBar({
       onDragOver={(event) => {
         if (!acceptsDrag(event)) return;
         const target = targetAt(event.clientX, event.clientY, barDropHint(drop));
-        setDrop(target);
-        // A group let go beside itself stays put: the bar refuses it there.
-        if (target && activeWorkbenchSideDrag?.type === 'group' && activeWorkbenchSideDrag.id === target.root) {
+        const held = activeWorkbenchSideDrag;
+        // A group let go where it already stands stays put: the bar refuses it there.
+        if (
+          target &&
+          held?.type === 'group' &&
+          dropKeepsPlace(
+            renderedGroups.map((group) => group[0]),
+            held.id,
+            target.root,
+            target.placement
+          )
+        ) {
+          setDrop(null);
           event.dataTransfer.dropEffect = 'none';
           return;
         }
+        setDrop(target);
         event.preventDefault();
         event.dataTransfer.dropEffect = 'move';
       }}
@@ -294,7 +294,7 @@ export function WorkbenchSideIconBar({
             aria-label={descriptor.label}
             aria-current={active ? 'page' : undefined}
             data-tooltip={descriptor.tooltip || descriptor.label}
-            data-drop-position={drop?.root === root && source !== root ? drop.placement : undefined}
+            data-drop-position={drop?.root === root ? drop.placement : undefined}
             data-drag-handle={movable ? '' : undefined}
             data-reordering={source === root ? 'true' : undefined}
             aria-keyshortcuts={movable ? barMoveKeys[orientation].map((key) => `Alt+${key}`).join(' ') : undefined}
@@ -310,7 +310,7 @@ export function WorkbenchSideIconBar({
               event.dataTransfer.effectAllowed = 'move';
               event.dataTransfer.setData(WORKBENCH_SIDE_GROUP_MIME, root);
               event.dataTransfer.setData('text/plain', root);
-              setWorkbenchSideIconDragImage(event);
+              liftNativeDrag(event.nativeEvent, event.currentTarget);
               setSource(root);
             }}
             onDragEnd={() => {
@@ -382,16 +382,12 @@ const WorkbenchSideSection = memo(function WorkbenchSideSection({
       draggable: movable,
       onDragStart: (event) => {
         if (!movable) return;
-        const drag: WorkbenchSideDragPayload = { type: 'view', id };
-        activeWorkbenchSideDrag = drag;
+        activeWorkbenchSideDrag = { type: 'view', id };
         event.dataTransfer.effectAllowed = 'move';
         event.dataTransfer.setData(WORKBENCH_SIDE_VIEW_MIME, id);
         event.dataTransfer.setData('text/plain', id);
-        event.dataTransfer.setDragImage(event.currentTarget, 0, 0);
-        // After the browser has taken the title's picture: the view dims in place.
-        requestAnimationFrame(() => {
-          if (activeWorkbenchSideDrag === drag) sectionRef.current?.setAttribute('data-reordering', 'true');
-        });
+        liftNativeDrag(event.nativeEvent, sectionRef.current ?? event.currentTarget);
+        sectionRef.current?.setAttribute('data-reordering', 'true');
       },
       onDragEnd: () => {
         activeWorkbenchSideDrag = null;
@@ -553,7 +549,6 @@ type PaneDrop = {
   slot: number;
   top: number;
   height: number;
-  boundary: number;
 };
 
 /** Where a dragged view or group would land among the body's panes, or null
@@ -574,20 +569,12 @@ function measurePaneDrop(
   const slot = workbenchSidePaneDropSlot(centers, event.clientY);
   if (workbenchSidePaneDropIsNoop(group, payload.type, payload.id, slot)) return null;
   const edges = [bodyBounds.top, ...centers, bodyBounds.bottom];
-  const boundaries = [
-    paneBounds[0].top,
-    ...paneBounds.slice(0, -1).map((bounds, index) => (bounds.bottom + paneBounds[index + 1].top) / 2),
-    paneBounds[paneBounds.length - 1].bottom,
-  ];
-  const top = Math.max(0, edges[slot] - bodyBounds.top);
-  const height = Math.max(1, edges[slot + 1] - edges[slot]);
   return {
     targetRoot: slot === 0 ? group[0] : group[slot - 1],
     placement: slot === 0 ? 'inside-before' : 'inside-after',
     slot,
-    top,
-    height,
-    boundary: Math.max(0, Math.min(Math.max(0, height - 2), boundaries[slot] - bodyBounds.top - top)),
+    top: Math.max(0, edges[slot] - bodyBounds.top),
+    height: Math.max(1, edges[slot + 1] - edges[slot]),
   };
 }
 
@@ -981,7 +968,7 @@ export function WorkbenchSidePanel({
                 const body = panelBodyRef.current;
                 const target = payload && body ? measurePaneDrop(body, selectedGroup, payload, event) : null;
                 setPaneDrop(target);
-                // Where a drop would change nothing the body refuses it: no line, the no-drop cursor.
+                // Where a drop would change nothing the body refuses it: no mark, the no-drop cursor.
                 if (!target) {
                   event.dataTransfer.dropEffect = 'none';
                   return;
@@ -1005,15 +992,14 @@ export function WorkbenchSidePanel({
                 dropSidePayload(payload, side, paneDrop.targetRoot, paneDrop.placement, onMoveGroup, onMoveView);
                 setPaneDrop(null);
               }}
+              onDragEnd={() => setPaneDrop(null)}
             >
               {selected && paneDrop && (
                 <div
-                  className="workbench-side-pane-drop-overlay"
+                  className="pane-drop-overlay"
                   data-drop-slot={paneDrop.slot}
                   style={{ top: paneDrop.top, height: paneDrop.height }}
-                >
-                  <span style={{ top: paneDrop.boundary }} />
-                </div>
+                />
               )}
               {group.map((id, index) => {
                 const descriptor = descriptors.get(id);

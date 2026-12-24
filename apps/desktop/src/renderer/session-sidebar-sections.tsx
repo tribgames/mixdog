@@ -241,6 +241,7 @@ function AgentBotRow({
     <div
       className={`session-row agent-session-row${selected ? ' selected' : ''}${status === 'running' ? ' working' : ''}`}
       data-agent-contact={contact.agentId}
+      data-drag-frame="row"
       {...reorderProps}
       data-reordering={dragProps['data-dragging']}
       {...(onOpenMenu ? contextMenuRowProps((point) => onOpenMenu(contact, point)) : {})}

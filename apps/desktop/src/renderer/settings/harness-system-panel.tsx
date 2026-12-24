@@ -1,15 +1,5 @@
 import { ArrowRight, GripVertical } from 'lucide-react';
-import {
-  type PointerEvent as ReactPointerEvent,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
@@ -171,12 +161,11 @@ export function moveOrderId(ids: readonly string[], from: number, to: number): s
   return next;
 }
 
-export type HarnessRowDragProps = Required<Pick<HarnessAccordionRowProps, 'leading' | 'articleRef'>> &
-  Pick<HarnessAccordionRowProps, 'lifted' | 'style'>;
+export type HarnessRowDragProps = Required<Pick<HarnessAccordionRowProps, 'leading' | 'articleRef' | 'reorderMarks'>>;
 
-/** Pointer drag on a grip (works for touch too) plus Alt+Up/Down on the focused grip; a drop commits the new order,
- *  and a pointer off the list's sides refuses it. The order saves optimistically, so the grips stay live while it
- *  saves and Alt+Arrow runs on from the grip it moved; `disabled` (a category reset in flight) stops them. */
+/** Pointer drag on a grip (works for touch too) plus Alt+Up/Down on the focused grip; a drop commits the new order.
+ *  The order saves optimistically, so the grips stay live while it saves and Alt+Arrow runs on from the grip it moved;
+ *  `disabled` (a category reset in flight) stops them. */
 export function useHarnessRowReorder(
   ids: readonly string[],
   onCommit: (next: string[]) => void,
@@ -184,8 +173,6 @@ export function useHarnessRowReorder(
 ): (id: string, title: string) => HarnessRowDragProps {
   const gripsRef = useRef(new Map<string, HTMLButtonElement>());
   const refocusRef = useRef<string | null>(null);
-  const refusedRef = useRef(false);
-  const [refused, setRefused] = useState(false);
 
   useEffect(() => {
     const id = refocusRef.current;
@@ -195,35 +182,16 @@ export function useHarnessRowReorder(
   }, [ids]);
 
   const reorderable = ids.length > 1 && !disabled;
-  const { drag, listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } =
-    usePointerReorder<HTMLElement>({
-      ids,
-      disabled: !reorderable,
-      rowSelector: '.harness-block',
-      touch: true,
-      onReorder: (from, to) => {
-        const refuse = refusedRef.current;
-        refusedRef.current = false;
-        if (!refuse && from !== to) onCommit(moveOrderId(ids, from, to));
-      },
-    });
-
-  const track = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    moveDrag(event);
-    if (event.currentTarget.dataset.dragging !== 'true') return;
-    const list = listRef.current?.getBoundingClientRect();
-    const off = list !== undefined && (event.clientX < list.left || event.clientX > list.right);
-    refusedRef.current = off;
-    setRefused(off);
-  };
-
-  const lifted = drag?.moved ? drag.id : null;
-  const holding = lifted !== null && refused;
+  const { listRef, beginDrag, keyDown, rowMarks, refusedId } = usePointerReorder<HTMLElement>({
+    ids,
+    disabled: !reorderable,
+    rowSelector: '.harness-block',
+    touch: true,
+    onReorder: (from, to) => onCommit(moveOrderId(ids, from, to)),
+  });
 
   return (id, title) => ({
-    lifted: id === lifted,
-    // A refused drop keeps the other rules where they are.
-    style: holding ? undefined : rowStyle(ids.indexOf(id)),
+    reorderMarks: rowMarks(ids.indexOf(id)),
     articleRef: (node: HTMLElement | null) => {
       if (node) listRef.current = node.parentElement;
     },
@@ -240,17 +208,9 @@ export function useHarnessRowReorder(
         title={t('Move {{item}} · drag or Alt + ↑ ↓', { item: title })}
         disabled={!reorderable}
         data-drag-handle={reorderable ? 'grip touch' : undefined}
-        data-drag-invalid={lifted === id && refused ? '' : undefined}
-        onPointerDown={(event) => {
-          refusedRef.current = false;
-          setRefused(false);
-          beginDrag(event, id);
-        }}
-        onPointerMove={track}
-        onPointerUp={endDrag}
-        onPointerCancel={clearGesture}
+        data-drag-invalid={refusedId === id ? '' : undefined}
+        onPointerDown={(event) => beginDrag(event, id)}
         onKeyDown={(event) => {
-          refusedRef.current = false;
           keyDown(event, id);
           if (event.defaultPrevented) refocusRef.current = id;
         }}

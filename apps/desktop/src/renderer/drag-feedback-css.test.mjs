@@ -39,9 +39,12 @@ test('the shared drag feedback loads with desktop.css', () => {
     '[data-drag-handle~="touch"]',
     '[data-drag-invalid]',
     '[data-reordering="true"]',
-    '[data-drop-line="row"][data-drop-position]::before,\n[data-drop-line="row"][data-drop-position]::after',
+    '[data-lifted]',
+    '.drag-lift',
+    '[data-reordering-list]',
+    '[data-drop-line="row"][data-drop-position]::after',
     '[data-drop-line="row"][data-drop-position="before"]::after',
-    '[data-drop-line="row"][data-drop-position="after"]::before',
+    '[data-drop-line="row"][data-drop-position="after"]::after',
   ]) {
     assert.ok(selectors.includes(selector), `${selector} is in drag-feedback.css`);
   }
@@ -68,6 +71,38 @@ test('the insertion line, its dot and the source dim have one home', () => {
     for (const selector of selectorsOf(url))
       assert.ok(!/\[data-drop-line/.test(selector), `${name} styles data-drop-line (${selector})`);
   }
+});
+
+// The name chip was 28px high and 240px wide whatever the UI size; at 21px text it cut its name.
+test('what a drag carries is styled once, and a card with a text grows with the UI size', () => {
+  for (const url of otherSheets())
+    for (const selector of selectorsOf(url))
+      assert.ok(!/drag-lift|\[data-lifted\]|tab-ghost/.test(selector), `${url.pathname.split('/').pop()}: ${selector}`);
+  const sizes = {};
+  postcss.parse(readFileSync(shared, 'utf8')).walkRules('.drag-lift-card.drag-lift-plate', (rule) => {
+    rule.walkDecls(/width|height|padding|font-size/, (decl) => {
+      sizes[decl.prop] = decl.value;
+    });
+  });
+  assert.equal(sizes['font-size'], 'var(--mx-font-ui)');
+  assert.deepEqual(
+    Object.entries(sizes).filter(([, value]) => /px/.test(value)),
+    []
+  );
+});
+
+// The composer's cover kept a grey border and text, unlike every other place a drop is taken.
+test('the cover over the composer wears the accent: its border, and the text and icon on it', () => {
+  const values = {};
+  for (const sheet of ['15-composer.css', '23-route-editor.css'])
+    postcss.parse(readFileSync(new URL(sheet, desktop), 'utf8')).walkRules('.task-drop-overlay', (rule) => {
+      rule.walkDecls((decl) => {
+        values[decl.prop] = decl.value;
+      });
+    });
+  assert.match(values.border, /dashed/);
+  assert.equal(values['border-color'], 'var(--mx-accent)');
+  assert.equal(values.color, 'var(--mx-text-accent)');
 });
 
 // A captured handle carried grabbing over not-allowed, so two settings lists each patched the refusal back in.

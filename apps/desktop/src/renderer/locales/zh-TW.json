@@ -5906,6 +5906,7 @@
   "Session names": "工作階段名稱",
   "Session not found on this PC.": "在這台電腦上找不到該工作階段。",
   "Session order": "工作階段排序",
+  "Session panel": "工作階段面板",
   "session route not checked: the session is not loaded": "未檢查工作階段路由：工作階段未載入",
   "Session send: Sent to {{name}}": "已傳送給 {{name}}",
   "session sidebar": "工作階段側邊欄",

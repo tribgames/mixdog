@@ -1693,6 +1693,10 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   align-items: center;
   gap: 6px;
 }
+.settings-model-check > span:first-child {
+  flex: 1;
+  min-width: 0;
+}
 .settings-model-hidden span {
   opacity: 0.55;
   text-decoration: line-through;
@@ -1724,6 +1728,10 @@ html[data-mixdog-mobile-tabs] .conn-qr-row {
   display: flex;
   align-items: center;
   gap: 8px;
+}
+.ssh-check > span:first-child {
+  flex: 1;
+  min-width: 0;
 }
 .ssh-settings .conn-field > span {
   color: var(--mx-text-muted);
@@ -2110,7 +2118,7 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
 }
 .notif-device-option {
   display: grid;
-  grid-template-columns: 20px auto minmax(0, 1fr);
+  grid-template-columns: 20px auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   min-height: 36px;

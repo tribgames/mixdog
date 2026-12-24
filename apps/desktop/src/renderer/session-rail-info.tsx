@@ -40,6 +40,7 @@ import { OpenSelect } from './OpenSelect';
 import { projectIdentity } from './project-catalog-cache';
 import { RendererLruCache } from './renderer-lru-cache';
 import type { RouteSessionChoice } from './route-editor-panes';
+import { isSessionRailSectionShown } from './session-rail-folds';
 import { isSessionRailOpen } from './session-rail-layout';
 import { openOnArrow, RailPickMark, RailSection, useRailSlice } from './session-rail-parts';
 import { getSessionPanelShown } from './side-panel-preferences';
@@ -1445,7 +1446,8 @@ export function warmSessionContextStatus(
   options?: { leafId?: string; preMount?: boolean; dockOpen?: SessionDockOpen }
 ): () => void {
   if (!sessionId || roomIdOfSession(sessionId)) return NOOP_CONTEXT_WARMUP_CLEANUP;
-  if (isMobileDeviceSurface() || isMobileRemoteSurface() || !getSessionPanelShown()) {
+  const contextShown = getSessionPanelShown() && isSessionRailSectionShown('context');
+  if (isMobileDeviceSurface() || isMobileRemoteSurface() || !contextShown) {
     return NOOP_CONTEXT_WARMUP_CLEANUP;
   }
   if (!options?.preMount) {

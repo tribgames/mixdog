@@ -5906,6 +5906,7 @@
   "Session names": "Tên phiên",
   "Session not found on this PC.": "Không tìm thấy phiên trên PC này.",
   "Session order": "Thứ tự phiên",
+  "Session panel": "Bảng phiên",
   "session route not checked: the session is not loaded": "chưa kiểm tra định tuyến của phiên: phiên chưa được tải",
   "Session send: Sent to {{name}}": "Đã gửi cho {{name}}",
   "session sidebar": "thanh bên phiên",

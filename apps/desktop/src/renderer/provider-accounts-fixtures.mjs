@@ -86,12 +86,13 @@ function layoutRows(height) {
   return captures;
 }
 // jsdom ships no PointerEvent; a MouseEvent with the pointer fields React
-// reads (pointerId, pointerType, button, buttons, clientY) exercises the same handlers.
+// reads (pointerId, pointerType, isPrimary, button, buttons, clientY) exercises the same handlers.
 function pointer(type, clientY, pointerType = 'mouse') {
   const buttons = type === 'pointerup' ? 0 : 1;
   const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientY, button: 0, buttons });
   Object.defineProperty(event, 'pointerId', { value: 1 });
   Object.defineProperty(event, 'pointerType', { value: pointerType });
+  Object.defineProperty(event, 'isPrimary', { value: true });
   return event;
 }
 async function press(element, path, pointerType) {

@@ -6053,6 +6053,7 @@
   "Session names": "Nombres de sesión",
   "Session not found on this PC.": "No se encontró la sesión en este PC.",
   "Session order": "Orden de sesiones",
+  "Session panel": "Panel de sesión",
   "session route not checked: the session is not loaded": "ruta de la sesión no comprobada: la sesión no está cargada",
   "Session send: Sent to {{name}}": "Enviado a {{name}}",
   "session sidebar": "barra lateral de sesiones",

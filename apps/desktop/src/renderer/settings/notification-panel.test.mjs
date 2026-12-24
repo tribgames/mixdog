@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
+import { drawnMenuRow } from '../test-support/menu-rows.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { setCachedConnectionInfo } from './connection-info.ts';
 import { ConnectionPanel } from './connection-panel.tsx';
@@ -127,6 +128,14 @@ test('the panel starts on this PC with every group, and the device picker lists 
   assert.equal(document.querySelector('.notif-device-button b').textContent, 'Galaxy S24');
   assert.deepEqual(groupTitles(document).slice(-1), ['On this device']);
   assert.equal(combo(document, 'Notification scope').textContent, 'Bot chats only');
+});
+
+test('the device picker marks the chosen device at the row’s end', async (t) => {
+  const { document } = await mountPanel(t, makeApi());
+  await clickEl(document.querySelector('.notif-device-button'));
+  const rows = [...document.querySelectorAll('.notif-device-list [role="option"]')].map(drawnMenuRow);
+  assert.deepEqual(rows[0], ['icon', 'This PC', 'This computer', 'check']);
+  assert.equal(rows[1].at(-1), 'slot', 'the other rows keep its room');
 });
 
 test('the footer link opens Settings › Connection', async (t) => {

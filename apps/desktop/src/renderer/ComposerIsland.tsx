@@ -171,6 +171,9 @@ const ShellsSegment = memo(function ShellsSegment({
 interface ComposerIslandProps {
   /** The pane's session ('' while hidden): background jobs read its lane. */
   sessionId: string;
+  /** Beside the session panel with its Shell section hidden: of the background work only the shells show, while one
+   *  runs, for its Stop. */
+  runningShellsOnly?: boolean;
   /** The route address the island is mounted (keyed) for; its resting slot
    *  height is remembered per address. Defaults to `sessionId`. */
   routeSessionId?: string;
@@ -219,6 +222,7 @@ interface ComposerIslandProps {
 export const ComposerIsland = memo(function ComposerIsland({
   sessionId,
   routeSessionId = sessionId,
+  runningShellsOnly = false,
   goal,
   files,
   branch,
@@ -239,11 +243,14 @@ export const ComposerIsland = memo(function ComposerIsland({
     sessionId,
     expanded === 'agents'
   );
+  const agentsShown = !runningShellsOnly && agentRows.length > 0;
   // Finished shells keep the shells panel open-able until dismissed.
-  const shellTotal = shellCount + finishedShellCount;
+  const finishedShells = runningShellsOnly ? 0 : finishedShellCount;
+  const shellTotal = shellCount + finishedShells;
   // No branch or worktree switch while anything of the session still works.
   const locked = workBusy || shellCount > 0 || agentRows.some((row) => !row.finished);
   const [selectedShellJob, setSelectedShellJob] = useState<JobRow | null>(null);
+  const shellsOpenable = shellTotal > 0 || selectedShellJob !== null;
   const toggle = useCallback(
     (tab: 'agents' | 'shells' | 'resume') => setExpanded((current) => (current === tab ? '' : tab)),
     []
@@ -280,10 +287,10 @@ export const ComposerIsland = memo(function ComposerIsland({
 
   // A tab whose content went away closes; a new session starts collapsed.
   useEffect(() => {
-    if (expanded === 'agents' && agentRows.length === 0) setExpanded('');
-    if (expanded === 'shells' && shellTotal === 0 && !selectedShellJob) setExpanded('');
+    if (expanded === 'agents' && !agentsShown) setExpanded('');
+    if (expanded === 'shells' && !shellsOpenable) setExpanded('');
     if (expanded === 'resume' && !quotaResume) setExpanded('');
-  }, [expanded, quotaResume, agentRows.length, shellTotal, selectedShellJob]);
+  }, [expanded, quotaResume, agentsShown, shellsOpenable]);
   // A shell's output is open only inside the shells panel: whatever closes or leaves the panel drops it.
   useEffect(() => {
     if (expanded !== 'shells') setSelectedShellJob(null);
@@ -299,8 +306,8 @@ export const ComposerIsland = memo(function ComposerIsland({
   else if (visibleFlash) mode = 'flash';
   else if (expanded) mode = 'panel';
   const resumePanel = mode === 'panel' && expanded === 'resume' && Boolean(quotaResume);
-  const agentsPanel = mode === 'panel' && expanded === 'agents' && agentRows.length > 0;
-  const shellsPanel = mode === 'panel' && expanded === 'shells' && (shellTotal > 0 || selectedShellJob !== null);
+  const agentsPanel = mode === 'panel' && expanded === 'agents' && agentsShown;
+  const shellsPanel = mode === 'panel' && expanded === 'shells' && shellsOpenable;
   const ownPanel = resumePanel || agentsPanel || shellsPanel;
   // An own tab whose content went away shows the pill already, before the effect above closes it.
   const emptied = !ownPanel && (expanded === 'resume' || expanded === 'agents' || expanded === 'shells');
@@ -345,12 +352,10 @@ export const ComposerIsland = memo(function ComposerIsland({
                 <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
               )}
               {goal}
-              {agentRows.length > 0 && (
-                <AgentsSegment agents={agentRows} expanded={expanded === 'agents'} onToggle={toggle} />
-              )}
+              {agentsShown && <AgentsSegment agents={agentRows} expanded={expanded === 'agents'} onToggle={toggle} />}
               <ShellsSegment
                 runningCount={shellCount}
-                finishedCount={finishedShellCount}
+                finishedCount={finishedShells}
                 expanded={expanded === 'shells'}
                 onToggle={toggle}
               />

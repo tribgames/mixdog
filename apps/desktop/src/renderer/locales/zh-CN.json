@@ -5906,6 +5906,7 @@
   "Session names": "会话名称",
   "Session not found on this PC.": "在此电脑上找不到该会话。",
   "Session order": "会话排序",
+  "Session panel": "会话面板",
   "session route not checked: the session is not loaded": "未检查会话路由：会话未加载",
   "Session send: Sent to {{name}}": "已发送给 {{name}}",
   "session sidebar": "会话侧边栏",

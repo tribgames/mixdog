@@ -1,6 +1,6 @@
 // MCP server editor: transport/row helpers, the string and pair list editors
 // and the create/edit dialog.
-import { Check, Plug, Plus, X } from 'lucide-react';
+import { Plug, Plus, X } from 'lucide-react';
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { codedErrorCode } from '../../shared/coded-error';
 import { t } from '../i18n';
@@ -512,8 +512,7 @@ export function McpEditorDialog({
                 disabled={busy}
                 onClick={() => setTransport(value)}
               >
-                <Check size={12} aria-hidden="true" />
-                <span>{text}</span>
+                {text}
               </button>
             ))}
           </div>

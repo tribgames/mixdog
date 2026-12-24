@@ -4,16 +4,18 @@ import test from 'node:test';
 import React, { act } from 'react';
 import { OpenSelect } from './OpenSelect.tsx';
 import { usePointerReorder } from './pointer-reorder.ts';
+import { manualFrames } from './test-support/manual-frames.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const ROW = 20;
 
 /** Any list of ids: rows are plain divs (not <li>), each with a grip that is its handle. */
 function renderList(t, ids, options = {}) {
-  const { root, document, window } = installTestDom(t, { rootId: 'root' });
+  const frames = manualFrames();
+  const { root, document, window } = installTestDom(t, { rootId: 'root', globals: frames.globals });
   const moves = [];
   function List() {
-    const { listRef, beginDrag, moveDrag, endDrag, clearGesture, keyDown, rowStyle } = usePointerReorder({
+    const { listRef, beginDrag, keyDown, rowMarks, refusedId } = usePointerReorder({
       ids,
       onReorder: (from, to) => moves.push([from, to]),
       rowSelector: '.row',
@@ -25,15 +27,13 @@ function renderList(t, ids, options = {}) {
       ids.map((id, index) =>
         React.createElement(
           'div',
-          { key: id, id, className: 'row', style: rowStyle(index) },
+          { key: id, id, className: 'row', ...rowMarks(index) },
           React.createElement('span', {
             className: 'grip',
             tabIndex: 0,
             'data-drag-handle': '',
+            'data-drag-invalid': refusedId === id ? '' : undefined,
             onPointerDown: (event) => beginDrag(event, id),
-            onPointerMove: moveDrag,
-            onPointerUp: endDrag,
-            onPointerCancel: clearGesture,
             onKeyDown: (event) => keyDown(event, id),
           })
         )
@@ -48,17 +48,23 @@ function renderList(t, ids, options = {}) {
   window.HTMLElement.prototype.releasePointerCapture = () => {
     captures.released += 1;
   };
+  // Where the list starts, and how often each row was measured.
+  const place = { top: 0, measured: {} };
   const layout = () => {
     const list = document.getElementById('root').firstElementChild;
-    list.getBoundingClientRect = () => rect(0, ROW * ids.length);
+    list.getBoundingClientRect = () => rect(place.top, ROW * ids.length);
     ids.forEach((id, index) => {
-      document.getElementById(id).getBoundingClientRect = () => rect(ROW * index, ROW);
+      document.getElementById(id).getBoundingClientRect = () => {
+        place.measured[id] = (place.measured[id] ?? 0) + 1;
+        return rect(place.top + ROW * index, ROW);
+      };
     });
   };
-  const pointer = (type, clientY, pointerType = 'mouse', { pointerId = 1, isPrimary = true } = {}) => {
+  const pointer = (type, clientY, pointerType = 'mouse', { pointerId = 1, isPrimary = true, clientX = 50 } = {}) => {
     const event = new window.MouseEvent(type, {
       bubbles: true,
       cancelable: true,
+      clientX,
       clientY,
       button: 0,
       buttons: type === 'pointerup' ? 0 : 1,
@@ -68,8 +74,25 @@ function renderList(t, ids, options = {}) {
     return event;
   };
   const grip = (id) => document.querySelector(`#${id} .grip`);
-  const fire = (element, event) => act(async () => element.dispatchEvent(event));
+  const dispatch = (element, event) => act(async () => element.dispatchEvent(event));
+  const nextFrame = () => act(async () => void frames.run());
+  /** An event and the frame after it. */
+  const fire = async (element, event) => {
+    await dispatch(element, event);
+    await nextFrame();
+  };
   return {
+    place,
+    dispatch,
+    nextFrame,
+    /** Every mark on the page: the row held, the row the line stands at, what the pointer carries. */
+    marks: () => ({
+      dimmed: [...document.querySelectorAll('[data-reordering]')].map((row) => row.id),
+      line: [...document.querySelectorAll('[data-drop-position]')].map(
+        (row) => `${row.dataset.dropPosition} ${row.id}`
+      ),
+      card: [...document.querySelectorAll('.drag-lift .row')].map((card) => card.className),
+    }),
     moves,
     captures,
     grip,
@@ -77,6 +100,7 @@ function renderList(t, ids, options = {}) {
     pointer,
     document,
     window,
+    unmount: () => act(async () => root.render(null)),
     render: async () => {
       await act(async () => root.render(React.createElement(List)));
       layout();
@@ -84,20 +108,127 @@ function renderList(t, ids, options = {}) {
   };
 }
 
-test('any id list reorders by lifting a row past its neighbours, its handle grabbing while it drags', async (t) => {
+const NO_MARKS = { dimmed: [], line: [], card: [] };
+const CARD = ['row drag-lift-item'];
+
+test('any id list reorders: the held row follows the pointer from where it was grabbed and one line marks the landing', async (t) => {
   const list = renderList(t, ['alpha', 'beta', 'gamma']);
   await list.render();
   const grip = list.grip('alpha');
   await list.fire(grip, list.pointer('pointerdown', 10));
+  assert.deepEqual(list.marks(), NO_MARKS, 'a press alone marks nothing');
   await list.fire(grip, list.pointer('pointermove', 50));
   assert.equal(list.captures.taken, 1, 'the handle captures the pointer once the drag begins');
   assert.equal(grip.dataset.dragging, 'true', 'the handle is marked dragging for the grabbing cursor');
-  assert.match(list.document.getElementById('alpha').style.transform, /translateY\(40px\)/);
-  assert.match(list.document.getElementById('gamma').style.transform, /translateY\(-20px\)/);
+  assert.deepEqual(list.marks(), { dimmed: ['alpha'], line: ['after gamma'], card: CARD });
+  const at = () => list.document.querySelector('.drag-lift-card').style.transform;
+  assert.equal(at(), 'translate(0px, 40px)');
+  await list.fire(grip, list.pointer('pointermove', 30));
+  assert.deepEqual(list.marks().line, ['after beta'], 'the line moves with the pointer');
+  assert.equal(at(), 'translate(0px, 20px)');
+  await list.fire(grip, list.pointer('pointermove', 50));
   await list.fire(grip, list.pointer('pointerup', 50));
   assert.deepEqual(list.moves, [[0, 2]]);
   assert.equal(grip.dataset.dragging, undefined, 'the mark leaves with the drag');
-  assert.equal(list.document.getElementById('alpha').style.transform, '');
+  assert.deepEqual(list.marks(), NO_MARKS);
+});
+
+test('at its own place, off the list and where the list says no there is no line, and a release moves nothing', async (t) => {
+  const list = renderList(t, ['a', 'b', 'c'], { accepts: (_from, to) => to !== 0 });
+  await list.render();
+  const grip = list.grip('b');
+  const refused = () => grip.hasAttribute('data-drag-invalid');
+  for (const [where, y, at, invalid] of [
+    ['its own place', 32, {}, false],
+    ['beside the list', 50, { clientX: 101 }, true],
+    ['under the list', 61, {}, true],
+    ['a refused place', 10, {}, true],
+  ]) {
+    await list.fire(grip, list.pointer('pointerdown', 30));
+    await list.fire(grip, list.pointer('pointermove', 50));
+    assert.deepEqual(list.marks().line, ['after c']);
+    assert.equal(refused(), false);
+    await list.fire(grip, list.pointer('pointermove', y, 'mouse', at));
+    assert.deepEqual(list.marks(), { dimmed: ['b'], line: [], card: CARD }, where);
+    assert.equal(refused(), invalid, where);
+    await list.fire(grip, list.pointer('pointerup', y, 'mouse', at));
+    assert.deepEqual(list.moves, [], where);
+    assert.deepEqual(list.marks(), NO_MARKS, where);
+  }
+});
+
+test('a list that goes away mid-drag takes its card along', async (t) => {
+  const list = renderList(t, ['a', 'b']);
+  await list.render();
+  await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+  await list.fire(list.grip('a'), list.pointer('pointermove', 30));
+  assert.deepEqual(list.marks().card, CARD);
+  await list.unmount();
+  assert.deepEqual(list.marks(), NO_MARKS);
+});
+
+// Every move measured every row: a long list spent its frame on layout.
+test('a drag measures the rows once, again only when the list has moved, and paints once per frame', async (t) => {
+  const list = renderList(t, ['a', 'b', 'c', 'd', 'e']);
+  await list.render();
+  const grip = list.grip('a');
+  await list.fire(grip, list.pointer('pointerdown', 10));
+  await list.fire(grip, list.pointer('pointermove', 30));
+  // The line never stands at e, so nothing else has to measure it.
+  assert.equal(list.place.measured.e, 1);
+  const card = list.document.querySelector('.drag-lift-card');
+  for (const y of [35, 50, 55, 70, 30]) await list.dispatch(grip, list.pointer('pointermove', y));
+  assert.equal(card.style.transform, 'translate(0px, 20px)', 'nothing moves before the frame');
+  await list.dispatch(grip, list.pointer('pointermove', 70));
+  await list.nextFrame();
+  assert.equal(card.style.transform, 'translate(0px, 60px)');
+  assert.deepEqual(list.marks().line, ['after d']);
+  assert.equal(list.place.measured.e, 1);
+
+  // Scrolled by a row: the same point is over another one.
+  list.place.top = -ROW;
+  await list.fire(grip, list.pointer('pointermove', 30));
+  assert.deepEqual(list.marks().line, ['after c']);
+  assert.equal(list.place.measured.e, 2);
+  // The release counts where it happens, not where the last frame left the line.
+  await list.dispatch(grip, list.pointer('pointermove', 5));
+  await list.dispatch(grip, list.pointer('pointerup', 5));
+  assert.deepEqual(list.moves, [[0, 1]]);
+  assert.equal(list.place.measured.e, 2);
+});
+
+// The name line is 20px high: a quick pull was off it by its first event, which went to another element, and the page
+// selected text instead.
+test('a press is followed off its handle: it lifts, drops, or ends there without a trace', async (t) => {
+  const list = renderList(t, ['a', 'b', 'c']);
+  await list.render();
+  const { body } = list.document;
+  await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+  assert.equal(list.captures.taken, 0, 'the press alone takes no click from what is on the handle');
+  await list.fire(body, list.pointer('pointermove', 50));
+  assert.equal(list.captures.taken, 1);
+  assert.deepEqual(list.marks(), { dimmed: ['a'], line: ['after c'], card: CARD });
+  await list.fire(body, list.pointer('pointerup', 50));
+  assert.deepEqual(list.moves, [[0, 2]]);
+  assert.deepEqual(list.marks(), NO_MARKS);
+
+  for (const end of ['pointerup', 'pointercancel']) {
+    await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+    await list.fire(body, list.pointer(end, 12));
+    await list.fire(body, list.pointer('pointermove', 50));
+    assert.deepEqual(list.marks(), NO_MARKS, `${end} before the lift`);
+  }
+  await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+  await list.fire(list.window, new list.window.Event('blur'));
+  await list.fire(body, list.pointer('pointermove', 50));
+  assert.deepEqual(list.marks(), NO_MARKS, 'Alt+Tab before the lift');
+  await list.fire(list.grip('a'), list.pointer('pointerdown', 10));
+  await list.unmount();
+  let heard = false;
+  const later = new list.window.MouseEvent('pointermove', { bubbles: true, buttons: 1 });
+  Object.defineProperty(later, 'pointerId', { get: () => (heard = true) });
+  await list.fire(body, later);
+  assert.equal(heard, false, 'nothing is followed once the list is gone');
 });
 
 test('touch drags only when the list takes them', async (t) => {
@@ -135,7 +266,7 @@ test("a second finger starts no drag, and neither moves, drops nor cancels the f
   for (const type of ['pointermove', 'pointerup', 'pointercancel', 'lostpointercapture']) {
     await second(type, 50);
     assert.equal(grip.dataset.dragging, 'true', type);
-    assert.match(list.document.getElementById('a').style.transform, /translateY\(20px\)/, type);
+    assert.deepEqual(list.marks().line, ['after b'], type);
   }
   await first('pointerup', 30);
   assert.deepEqual(list.moves, [[0, 1]]);
@@ -172,8 +303,10 @@ test('Escape cancels a drag and Alt+Arrow moves a row one place', async (t) => {
   const grip = list.grip('c');
   await list.fire(grip, list.pointer('pointerdown', 50));
   await list.fire(grip, list.pointer('pointermove', 10));
+  assert.deepEqual(list.marks().line, ['before a']);
   await list.fire(list.document.body, new list.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(grip.dataset.dragging, undefined);
+  assert.deepEqual(list.marks(), NO_MARKS);
   await list.fire(grip, list.pointer('pointerup', 10));
   assert.deepEqual(list.moves, [], 'a cancelled drag commits nothing');
 
@@ -188,7 +321,6 @@ test('Escape gives the pointer back, and a blurred window or a lost capture ends
   const list = renderList(t, ['a', 'b', 'c']);
   await list.render();
   const grip = list.grip('c');
-  const lifted = () => list.document.getElementById('c').style.transform;
   const start = async () => {
     await list.fire(grip, list.pointer('pointerdown', 50));
     await list.fire(grip, list.pointer('pointermove', 10));
@@ -202,14 +334,13 @@ test('Escape gives the pointer back, and a blurred window or a lost capture ends
   await start();
   await list.fire(list.window, new list.window.Event('blur'));
   assert.equal(grip.dataset.dragging, undefined, 'Alt+Tab mid-drag drops the drag');
-  assert.equal(lifted(), '');
-  assert.equal(list.document.getElementById('a').style.transform, '', 'the neighbours settle back');
+  assert.deepEqual(list.marks(), NO_MARKS);
   await list.fire(list.document.body, new list.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
   await start();
   await list.fire(grip, list.pointer('lostpointercapture', 10));
   assert.equal(grip.dataset.dragging, undefined, 'a capture the system takes away ends the drag');
-  assert.equal(lifted(), '');
+  assert.deepEqual(list.marks(), NO_MARKS);
   await list.fire(grip, list.pointer('pointerup', 10));
   assert.deepEqual(list.moves, [], 'no cancelled drag commits');
 });

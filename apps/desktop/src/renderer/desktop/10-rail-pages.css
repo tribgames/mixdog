@@ -625,11 +625,6 @@ html:not([data-mixdog-mobile-tabs]) .utility-dock > .utility-dock-header.session
 .utility-dock .agent-activity-page .agent-pool-row:disabled {
   cursor: default;
 }
-/* The row keeps its click cursor — opening is still the primary gesture — and
-   only fades while it is being dragged into the workspace. */
-.utility-dock .agent-activity-page .agent-pool-row[data-dragging="true"] {
-  opacity: var(--mx-op-dim);
-}
 /* Work rows: the brand mark grows into the contacts' visual family (bare,
    silver); the row keeps its original two lines and trailing state. */
 .utility-dock .agent-activity-page .agent-pool-row {
@@ -1907,10 +1902,6 @@ html[data-mixdog-mobile-tabs]
   border: 1.5px solid var(--mx-accent);
   border-radius: 8px;
   pointer-events: none;
-}
-/* The floating chip that follows a dragged row. */
-.pane-native-drag-image.workspace-tab-ghost {
-  border-radius: 8px;
 }
 /* Header ⋯ (session order) takes the header action's 28px box and trailing
    centerline; the menu's group labels are inert captions. */

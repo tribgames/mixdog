@@ -14,6 +14,7 @@ import {
   useSessionRailSlot,
   useSessionRailWidth,
 } from './session-rail-layout';
+import { useSessionRailSectionMenu } from './session-rail-section-menu';
 import { SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model';
 import { usePanelWidthDrag } from './pane-side-dock-hooks';
 import { useSidePanelWidth } from './workbench-side-view-layout';
@@ -61,8 +62,9 @@ function sizeRailNeighbours(cell: HTMLElement, fit: SessionRailFit | null): void
  *  (sessionRailFit), with its resize edge and the body slot the pane's
  *  conversation draws its categories into from the top. It has no title row
  *  of its own: the tab strip's end holds its toggle (pane-dock-toggles.tsx).
- *  Covered by a dock, or with no room beside the conversation, it is not
- *  drawn and gives the conversation nothing, but its body stays as it is
+ *  A right-click in it lists its sections, so an emptied panel brings them
+ *  back. Covered by a dock, or with no room beside the conversation, it is
+ *  not drawn and gives the conversation nothing, but its body stays as it is
  *  until it shows again. */
 export function SessionRailCard({
   leafId,
@@ -149,6 +151,7 @@ export function SessionRailCard({
     widthOverride: width,
     onWidthDrag: dragRailWidth,
   });
+  const sectionMenu = useSessionRailSectionMenu(root);
   return (
     <aside
       ref={root}
@@ -181,6 +184,7 @@ export function SessionRailCard({
         {...resizeHandleProps}
       />
       <div ref={setBody} className="session-rail-body" />
+      {sectionMenu}
     </aside>
   );
 }

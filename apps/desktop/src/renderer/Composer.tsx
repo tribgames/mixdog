@@ -188,7 +188,8 @@ export type ComposerProps = {
   usageReadout?: ReactNode;
   /** Before the first message: the Project / Workflow / Delegation / Branch
    *  pickers. On a desktop they take the line under the card; a phone shows
-   *  them in a line of their own above it. */
+   *  them in a line of their own above it. Beside a session panel with its Info
+   *  section hidden: the session's branch. */
   contextBar?: ReactNode;
   /** Messages sent while the turn runs that the model has not read yet. */
   steerItems?: PendingPromptItem[];

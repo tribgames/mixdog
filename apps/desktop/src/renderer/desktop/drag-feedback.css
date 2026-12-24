@@ -1,5 +1,6 @@
 /* Drag-and-drop feedback: the one look every drag surface uses. Mark the DOM
-   with these attributes; a surface's own layer keeps only its offsets.
+   with these attributes; a surface's own layer keeps only its offsets. One
+   mark shows at a time, only while the pointer is where a drop does something.
 
    Affordance  [data-drag-handle] on what the user presses to drag. A row, tab
                or button that also drags keeps its own cursor at rest; only a
@@ -8,22 +9,35 @@
                runs ([data-dragging="true"], set by usePointerReorder; its
                pointer capture keeps that cursor off the handle). A handle that
                takes touch drags adds "touch" (data-drag-handle="grip touch"),
-               so a press drags instead of scrolling.
-   Source      [data-reordering="true"] on the item being moved: dimmed in place.
+               so a press drags instead of scrolling; "hold" lifts by a long
+               press and leaves a swipe to the page.
+   Source      [data-reordering="true"] on an item being moved: dimmed in place.
+   Card        The item itself, torn off (drag-lift.ts): liftNativeDrag for an
+               HTML5 drag, liftItem for a pointer's own. A copy of it follows
+               the pointer on .drag-lift, and its place, [data-lifted], is a
+               gap of its size. --lift-inset and --lift-radius shape the card,
+               --gap-inset the gap, where the item's own box does not fit.
    Insertion   data-drop-line="row" on each item of a vertical list (a 2px
                accent line with an 8px dot at its left end) or "column" on each
                item of a horizontal strip (the dot on top), and
                data-drop-position="before" | "after" on the item a drop lands
-               beside. usePersistedListOrder sets all three on its rows.
+               beside. usePersistedListOrder and usePointerReorder set all three
+               on their rows.
    Zone        .mx-drop-zone on an area that takes the whole drop (files, a
                folder) while the drag is over it: a 1.5px accent outline.
-   Invalid     A target that refuses what is held carries no line or zone.
-               Pointer-driven drags (usePointerReorder) mark it
-               [data-drag-invalid]: not-allowed cursor, over the grabbing one of
-               a held handle. HTML5 drags show the OS cursor, which follows
-               dropEffect and ignores CSS: refuse by leaving dragover
-               unprevented with dropEffect "none"; the target may carry
-               data-drag-invalid as its state, but that changes no cursor there. */
+   Pane        .pane-drop-overlay (pane-layout.css) over the room a split or a
+               docked view would take: that outline and a faint fill.
+               The card covers what it is over, so drag-lift.ts draws the line,
+               the zone and a folder's frame again on top of it: a new mark
+               joins its list there.
+   Invalid     A target that refuses what is held, or where a drop changes
+               nothing, carries no line or zone. Pointer-driven drags
+               (usePointerReorder) mark a refusing handle
+               [data-drag-invalid]: not-allowed cursor, over the grabbing one.
+               HTML5 drags show the OS cursor, which follows dropEffect and
+               ignores CSS: refuse by leaving dragover unprevented; the target
+               may carry data-drag-invalid as its state, but that changes no
+               cursor there. */
 
 [data-drag-handle~="grip"] {
   cursor: grab;
@@ -43,39 +57,201 @@
   opacity: var(--mx-op-dim);
 }
 
+/* The place a lifted item left: as large as it was, with nothing on it. What
+   was there is only out of sight, so it keeps the pointer and the focus. */
+[data-lifted] {
+  position: relative;
+  border-color: transparent !important;
+  outline: 0 !important;
+  background: none !important;
+  box-shadow: none !important;
+  opacity: 1;
+}
+[data-lifted] > * {
+  opacity: 0 !important;
+  transition: none !important;
+}
+[data-lifted]::before {
+  content: none !important;
+}
+[data-lifted]::after {
+  content: "" !important;
+  position: absolute !important;
+  inset: var(--gap-inset, var(--lift-inset, 0px)) !important;
+  width: auto !important;
+  height: auto !important;
+  border: 0 !important;
+  border-radius: var(--lift-radius, inherit) !important;
+  background: color-mix(in srgb, var(--mx-text) 5%, transparent) !important;
+}
+.session-rail-sec[data-lifted] {
+  --lift-radius: var(--mx-radius-lg);
+  --gap-inset: 3px 6px;
+}
+.sidebar-recent[data-lifted] {
+  --lift-inset: -4px 0 -4px -8px;
+  --lift-radius: var(--mx-radius-lg);
+  --gap-inset: -2px 0 -2px -8px;
+}
+.workspace-tab[data-lifted] {
+  --lift-inset: 5px 1px;
+  --lift-radius: var(--mx-radius-md);
+  --gap-inset: 6px 1px;
+}
+.workbench-side-icon-bar > button[data-lifted] {
+  --lift-inset: 3px;
+  --lift-radius: var(--mx-radius-md);
+  --gap-inset: 4px;
+}
+/* Rows drawn flush with both edges of their list. */
+:is(
+  .provider-accounts-list > li,
+  .sidebar-usage-row,
+  .harness-block,
+  .route-chain-row,
+  [data-provider-block]:not(.settings-group-body)
+)[data-lifted] {
+  --lift-inset: 0 -10px;
+  --lift-radius: var(--mx-radius-md);
+}
+
+/* The layer of what is held: over everything the app shows but the pane frame
+   (pane-layout.css). */
+.drag-lift {
+  position: fixed;
+  z-index: calc(var(--mx-menu-z-index) + 1);
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.drag-lift-card {
+  position: absolute;
+  top: 0;
+  left: 0;
+  will-change: transform;
+}
+.drag-lift-plate {
+  border-radius: var(--lift-radius, var(--mx-radius-md));
+  color: var(--mx-text);
+  background: var(--mx-bg-layer-1);
+  box-shadow:
+    var(--mx-popup-shadow),
+    0 0 0 1px var(--mx-border);
+}
+.drag-lift-card > .drag-lift-plate {
+  position: absolute;
+  inset: var(--lift-inset, 0px);
+}
+/* Held things that have no one picture: their name, or how many. */
+.drag-lift-card.drag-lift-plate {
+  max-width: 17em;
+  padding: 0.3em 0.75em;
+  overflow: hidden;
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drag-lift-face {
+  position: absolute;
+  inset: 0;
+  clip-path: inset(var(--lift-inset, 0px) round var(--lift-radius, var(--mx-radius-md)));
+}
+/* A tall item's card ends in a fade. */
+.drag-lift-card[data-cut] > .drag-lift-face {
+  mask-image: linear-gradient(#000 calc(100% - 64px), transparent);
+}
+.drag-lift-shell {
+  display: contents !important;
+}
+.drag-lift-shell[data-lift-container] {
+  display: block !important;
+  position: static !important;
+  width: var(--shell-width) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: var(--shell-height) !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: visible !important;
+  border: 0 !important;
+  background: none !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+.drag-lift-shell::before,
+.drag-lift-shell::after {
+  content: none !important;
+}
+.drag-lift-item {
+  position: relative !important;
+  inset: auto !important;
+  width: var(--lift-width) !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: var(--lift-height) !important;
+  min-height: 0 !important;
+  max-height: none !important;
+  margin: 0 !important;
+  border-color: transparent !important;
+  outline: 0 !important;
+  color: var(--mx-text);
+  background: none !important;
+  box-shadow: none !important;
+  opacity: 1 !important;
+  transform: none !important;
+}
+.drag-lift-item::before {
+  content: none !important;
+}
+.drag-lift-item,
+.drag-lift-item *,
+.drag-lift-item *::before,
+.drag-lift-item *::after {
+  animation: none !important;
+  transition: none !important;
+}
+.drag-lift-mark {
+  position: absolute;
+}
+
+/* Where a finger can press, the long-press lifts the item instead of selecting its name. */
+@media (any-pointer: coarse) {
+  [data-drag-handle~="hold"] {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+/* A pointer-driven drag selects no text on its way (usePointerReorder). */
+[data-reordering-list] {
+  user-select: none;
+}
+
+/* One 8px-tall pseudo carries the 2px line centred and the dot at its left
+   end, on the row's edge; the row's ::before (a hairline) stays its own. */
 [data-drop-line="row"][data-drop-position] {
   position: relative;
 }
-[data-drop-line="row"][data-drop-position]::before,
 [data-drop-line="row"][data-drop-position]::after {
   content: "";
   position: absolute;
   z-index: 2;
-  pointer-events: none;
-  background: var(--mx-accent);
-}
-[data-drop-line="row"][data-drop-position]::after {
   left: 0;
   right: 0;
-  height: 2px;
-  border-radius: 1px;
-}
-[data-drop-line="row"][data-drop-position]::before {
-  left: 0;
-  width: 8px;
   height: 8px;
-  border-radius: 50%;
+  pointer-events: none;
+  background:
+    radial-gradient(circle 4px at 4px 4px, var(--mx-accent) 98%, transparent) left / 8px 8px no-repeat,
+    linear-gradient(var(--mx-accent), var(--mx-accent)) center / 100% 2px no-repeat;
 }
 [data-drop-line="row"][data-drop-position="before"]::after {
-  top: -1px;
-}
-[data-drop-line="row"][data-drop-position="before"]::before {
   top: -4px;
 }
 [data-drop-line="row"][data-drop-position="after"]::after {
-  bottom: -1px;
-}
-[data-drop-line="row"][data-drop-position="after"]::before {
   bottom: -4px;
 }
 

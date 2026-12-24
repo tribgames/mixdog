@@ -6128,6 +6128,7 @@
   "Session names": "Названия сессий",
   "Session not found on this PC.": "Сессия не найдена на этом ПК.",
   "Session order": "Порядок сессий",
+  "Session panel": "Панель сессий",
   "session route not checked: the session is not loaded": "маршрут сеанса не проверен: сеанс не загружен",
   "Session send: Sent to {{name}}": "Отправлено: {{name}}",
   "session sidebar": "боковая панель сессий",

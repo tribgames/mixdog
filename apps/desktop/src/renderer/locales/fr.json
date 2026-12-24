@@ -6054,6 +6054,7 @@
   "Session names": "Noms des sessions",
   "Session not found on this PC.": "Session introuvable sur ce PC.",
   "Session order": "Ordre des sessions",
+  "Session panel": "Panneau de session",
   "session route not checked: the session is not loaded": "route de la session non vérifiée : la session n’est pas chargée",
   "Session send: Sent to {{name}}": "Envoyé à {{name}}",
   "session sidebar": "barre latérale des sessions",

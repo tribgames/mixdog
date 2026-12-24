@@ -209,13 +209,11 @@ function SideFileTabMenu({
       {sheet && <PhoneSheetHead title={t('File tab')} />}
       {preview && (
         <button type="button" role="menuitem" onClick={choose(onKeepOpen)}>
-          <span className="dock-header-menu-glyph" />
-          <span>{t('Keep Open')}</span>
+          <span className="dock-header-menu-label">{t('Keep Open')}</span>
         </button>
       )}
       <button type="button" role="menuitem" onClick={choose(onCloseTab)}>
-        <span className="dock-header-menu-glyph" />
-        <span>{t('Close tab')}</span>
+        <span className="dock-header-menu-label">{t('Close tab')}</span>
       </button>
     </div>,
     document.body

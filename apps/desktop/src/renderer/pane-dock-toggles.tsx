@@ -17,6 +17,7 @@ import { useDockVisibilityMenu } from './dock-icon-visibility';
 import { isMobileRemoteSurface, useMobileRemoteSurface } from './mobile-surface';
 import { useSessionPanelShown, useSidePanelPlacement } from './pane-side-dock-hooks';
 import { useSessionRailSlot } from './session-rail-layout';
+import { useSessionRailSectionItems } from './session-rail-section-menu';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -99,23 +100,26 @@ export function PaneDockToggles({
   });
   const { pressedOf, press } = useTapFeedback(activeRoot, files?.active);
   const filesLabel = t('Files');
+  // The phone has no session panel to toggle.
+  const phone = useMobileRemoteSurface();
+  const panelToggle = sessionPanel && !phone;
+  const sections = useSessionRailSectionItems();
   const { isVisible, menuProps, menu } = useDockVisibilityMenu(
     [
       ...(files ? [{ id: 'files', label: filesLabel }] : []),
       ...toggles.map(({ root, descriptor }) => ({ id: root, label: descriptor.tooltip || descriptor.label })),
     ],
-    'Utility panel'
+    'Utility panel',
+    panelToggle ? { id: 'session-panel', label: t('Session panel'), children: sections } : undefined
   );
-  // The phone has no session panel to toggle. A dock at the pane's side covers
-  // the panel and a pane too narrow for it hides it (paneDockRailLayout), so
-  // the toggle reads what is on screen; with no room it cannot show it.
+  // A dock at the pane's side covers the panel and a pane too narrow for it
+  // hides it (paneDockRailLayout), so the toggle reads what is on screen; with
+  // no room it cannot show it.
   const panelShown = useSessionPanelShown();
   const placement = useSidePanelPlacement();
   const dockCovers = dockOpen && placement !== 'bottom';
   const railCovered = useSessionRailSlot(leafId).covered === true;
   const noRoom = panelShown && !dockCovers && railCovered;
-  const phone = useMobileRemoteSurface();
-  const panelToggle = sessionPanel && !phone;
   // A touch-first device (a phone, a tablet in either layout) has no Ctrl+F: the strip opens the find bar of the
   // conversation the pane shows.
   const touch = useTouchPrimaryPointer();

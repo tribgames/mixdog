@@ -1,47 +1,13 @@
 /* Arranging model providers (provider-reorder.ts), in the usage flyout and on
-   the Providers page. A block looks the same as ever until one is lifted: then
-   the blocks it passes glide out of the way, and it rides above them on its
-   surface with the popup elevation and no transition, tracking the pointer. */
-[data-provider-block="aside"] {
-  transition: transform var(--mx-motion-base) var(--mx-ease-emphasized);
+   the Providers page: where the shared line (drag-feedback.css) stands. */
+/* Cards: midway in the group's 16px gap. */
+.settings-group-body[data-provider-block][data-drop-position="before"]::after {
+  top: -12px;
 }
-:is([data-provider-block="aside"], [data-provider-block="lifted"]) {
-  user-select: none;
+.settings-group-body[data-provider-block][data-drop-position="after"]::after {
+  bottom: -12px;
 }
-:root [data-provider-block][data-provider-block="lifted"] {
-  position: relative;
-  z-index: 2;
-  will-change: transform;
-  border-color: transparent;
-  background: var(--mx-bg-layer-1);
-  box-shadow:
-    var(--mx-popup-shadow),
-    inset 0 0 0 var(--mx-hairline) var(--mx-border);
-}
-/* A row rounds as a plate; a card keeps its own corners. */
-[data-provider-block="lifted"]:is(.sidebar-usage-row, .provider-accounts-empty-row, .settings-resource) {
-  border-radius: var(--mx-radius-md);
-}
-/* The flyout's rows stop at its 12px inset; the lifted plate takes that inset
-   in, like the hairline it replaces. */
-:root .sidebar-usage-row[data-provider-block][data-provider-block="lifted"] {
-  margin-inline: -12px;
-  padding-inline: 12px;
-  background: var(--mx-popup-bg);
-}
-.sidebar-usage-row[data-provider-block="lifted"]::before {
-  content: none;
-}
-/* Where a finger can press, the long-press lifts the block instead of selecting its name. */
-@media (any-pointer: coarse) {
-  [data-drag-handle~="hold"] {
-    -webkit-touch-callout: none;
-    -webkit-user-select: none;
-    user-select: none;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-provider-block="aside"] {
-    transition: none;
-  }
+/* The flyout's list clips at its top edge. */
+.sidebar-usage-row:first-child[data-drop-position="before"]::after {
+  top: 0;
 }

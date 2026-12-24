@@ -1736,6 +1736,9 @@ html[data-mixdog-mobile-tabs] .dock-scm-branch-action {
   pointer-events: auto;
   transition: none;
 }
+html[data-mixdog-mobile-tabs] .dock-scm-branch-action {
+  position: static;
+}
 /* EXCEPTION — the session row's action is NOT revealed here. An ordinary row
    carries exactly one: Archive, and it is built to take the unread dot's place
    only while the pointer is on that row. Resting it visible armed a one-tap

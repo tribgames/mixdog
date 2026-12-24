@@ -80,19 +80,6 @@
     8px 8px,
     2px 100%;
 }
-.workbench-side-icon-drag-image {
-  position: fixed;
-  z-index: -1;
-  top: -10000px;
-  left: -10000px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  color: var(--mx-text);
-  background: transparent;
-  pointer-events: none;
-}
 .workbench-side-panel-body {
   position: relative;
   min-width: 0;
@@ -123,20 +110,11 @@
 .workbench-side-section[data-sectioned="false"] {
   flex: 1 1 100%;
 }
-.workbench-side-pane-drop-overlay {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  right: 0;
-  pointer-events: none;
-  background: color-mix(in srgb, var(--mx-accent) 12%, transparent);
-}
-.workbench-side-pane-drop-overlay > span {
+/* Where a dragged view would sit: the pane mark (pane-layout.css), inside the body. */
+.workbench-side-panel-body > .pane-drop-overlay {
   position: absolute;
   left: 0;
   right: 0;
-  height: 2px;
-  background: var(--mx-accent);
 }
 .workbench-side-section-body {
   position: relative;

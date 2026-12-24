@@ -52,3 +52,16 @@ html[data-mixdog-mobile-tabs] {
   opacity: var(--mx-op-disabled);
   cursor: default;
 }
+/* A choice's mark (menu-check.tsx), at the row's right end. */
+.mx-menu-check {
+  width: var(--mx-menu-check-size);
+  height: var(--mx-menu-check-size);
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-left: auto;
+}
+.mx-menu-check > svg {
+  width: 100%;
+  height: 100%;
+}
