@@ -4,6 +4,12 @@ import { useReaderPane } from './transcript-list-reader-place';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { recoverCachedSessionFrame, usesVisibleSessionActivation } from './session-read-request';
 import { defaultSessionLaneStore } from './session-lane-store';
+import {
+  setRemoteLinkTimeout,
+  subscribeRemoteReturn,
+  watchRemoteLink,
+  whenRemoteLinkSettled,
+} from './remote-connection-state';
 
 /** Whether the host is restoring the session's subscription over the lane the pane shows (`restoreOwed`). */
 function useRestoreOwed(sessionId: string, enabled: boolean): boolean {
@@ -59,30 +65,54 @@ export function useSessionLaneRead({
     // The watch ends this wait: the read stops being asked for, and Retry asks
     // again, which the host answers with a new attach in place of the one that
     // never arrived. Late data still recovers the pane.
-    const timer = window.setTimeout(() => {
+    const stopTimer = setRemoteLinkTimeout(() => {
       reportSessionRead(sessionId, 'wait-expired', { hasLane });
       reportPaneEntry(sessionId, tracePane.current, visit, 'wait-expired', { hasLane });
       asking.abort();
       fail();
     }, TRANSCRIPT_READ_TIMEOUT_MS);
+    // A read refused for a link lost while it was out is asked again, as what it was, once the link is back. The timer
+    // above bounds the wait, however often it is asked.
+    const ask = (asRetry: boolean): void => {
+      const link = watchRemoteLink();
+      asking.signal.addEventListener('abort', link.stop);
+      const answered = (accepted: boolean, error?: unknown): void => {
+        link.stop();
+        if (accepted || asking.signal.aborted) return;
+        if (link.lost(error))
+          asking.signal.addEventListener(
+            'abort',
+            whenRemoteLinkSettled(() => ask(asRetry))
+          );
+        else fail();
+      };
+      void read(sessionId, { signal: asking.signal, ...(asRetry ? { retry: true } : {}) }).then(
+        (accepted) => answered(accepted),
+        (error: unknown) => answered(false, error)
+      );
+    };
     const retryRequested = retry?.sessionId === sessionId && retry !== handledRetry.current;
     if (retryRequested) handledRetry.current = retry;
     // Over a lane it shows, the pane only watches the host's own restore; it asks for nothing until Retry.
     if (retryRequested || (!hasLane && reconcileOnMount && !usesVisibleSessionActivation())) {
-      void read(sessionId, { signal: asking.signal, ...(retryRequested ? { retry: true } : {}) }).then((accepted) => {
-        if (!accepted) fail();
-      }, fail);
+      ask(retryRequested);
     } else if (!hasLane && usesVisibleSessionActivation()) {
       recoverCachedSessionFrame(sessionId);
     }
     return () => {
       current = false;
       asking.abort();
-      window.clearTimeout(timer);
+      stopTimer();
     };
   }, [hasLane, hidden, read, reconcileOnMount, retry, sessionId, visit, wait, waiting]);
+  const readUnavailable = Boolean(sessionId) && !hidden && waiting && unavailableWait === wait;
+  // A notice that stands is retried by itself on the next return.
+  useEffect(() => {
+    if (!readUnavailable) return undefined;
+    return subscribeRemoteReturn(() => setRetry({ sessionId }));
+  }, [readUnavailable, sessionId]);
   return {
-    readUnavailable: Boolean(sessionId) && !hidden && waiting && unavailableWait === wait,
+    readUnavailable,
     reportRetry: () => reportPaneEntry(sessionId, pane, visit, 'entry-retry', { hasLane }),
     retryRead: () => setRetry({ sessionId }),
   };

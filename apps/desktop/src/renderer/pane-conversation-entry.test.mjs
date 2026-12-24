@@ -179,6 +179,34 @@ test("a visit entered with no rows, whose first rows the reveal then keeps hidde
   assert.deepEqual(reads, [[id, { retry: true }]], 'Retry reads the session again');
 });
 
+test("on a phone, an entry left unshown while the page was hidden has a read's whole bound again from its return", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { setRemoteConnectionState, clearRemoteConnectionState } = await import('./remote-connection-state.ts');
+  const id = 'entry-away';
+  const view = await showPane(t, id, { stuckScroll: true });
+  const { document: doc, Event } = view.pane.dom.window;
+  const visibility = (state) =>
+    act(async () => {
+      Object.defineProperty(doc, 'visibilityState', { configurable: true, value: state });
+      doc.dispatchEvent(new Event('visibilitychange'));
+    });
+  t.after(() => clearRemoteConnectionState());
+  await act(async () => setRemoteConnectionState('connected'));
+  await act(async () => view.pane.defaultSessionLaneStore.apply({ ...laneSnapshot(id), frameSource: 'live' }));
+  await view.settle();
+  await act(async () => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS - 1));
+  await visibility('hidden');
+  await act(async () => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS * 4));
+  await view.settle();
+  await visibility('visible');
+  await act(async () => t.mock.timers.tick(TRANSCRIPT_READ_TIMEOUT_MS - 1));
+  await view.settle();
+  assert.equal(view.retry(), null);
+  await act(async () => t.mock.timers.tick(1));
+  await view.settle();
+  assert.ok(view.retry(), 'an entry that stalls in front of the reader is told');
+});
+
 test("an entry whose reader is never placed (its end pin does not land): past a read's bound the pane offers Retry, and Retry reads the session again", async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const id = 'entry-stalled';
