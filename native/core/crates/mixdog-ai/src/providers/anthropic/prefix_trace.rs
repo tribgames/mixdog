@@ -380,10 +380,17 @@ pub fn drop_setting(session: Option<&str>, send: &SendIdentity, key: &str) {
     let Some(session) = session.filter(|s| !s.is_empty()) else { return };
     let mut map = sessions();
     let Some((_, entry)) = map.iter_mut().find(|(k, _)| k == session) else { return };
-    if let Some((_, print)) = entry.sent.iter_mut().find(|(earlier, _)| earlier.same_send(send))
-        && let Some(settings) = &mut print.settings
-    {
-        settings.retain(|(name, _)| name != key);
+    if let Some((_, print)) = entry.sent.iter_mut().find(|(earlier, _)| earlier.same_send(send)) {
+        print.drop_setting(key);
+    }
+}
+
+impl Fingerprint {
+    /// Forgets the body field `key`, which does not go out.
+    pub(super) fn drop_setting(&mut self, key: &str) {
+        if let Some(settings) = &mut self.settings {
+            settings.retain(|(name, _)| name != key);
+        }
     }
 }
 

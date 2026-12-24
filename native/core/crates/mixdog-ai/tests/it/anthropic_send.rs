@@ -352,15 +352,27 @@ async fn an_account_that_cannot_serve_fast_mode_is_replayed_standard_and_remembe
 }
 
 #[tokio::test]
-async fn a_model_outside_the_fast_pool_is_replayed_standard_and_fast_mode_stays_on_for_the_others() {
+async fn a_model_outside_the_fast_pool_is_refused_once_and_fast_mode_stays_on_for_other_models_and_accounts() {
     let fast = Arc::new(FastMode::new());
-    let text = "'claude-opus-5-6' does not support the `speed` parameter. This feature is only available on supported models.";
-    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", text), reply(200, OK)]);
-    let adapter = adapter(fast_config(&fast), &endpoint);
-    assert_eq!(send(&adapter, fast_request()).await.unwrap(), "fine");
+    let text = "'claude-opus-4-8' does not support the `speed` parameter. This feature is only available on supported models.";
+    let endpoint = Endpoint::new([refusal(400, "invalid_request_error", text), reply(200, OK), reply(200, OK), reply(200, OK), reply(200, OK)]);
+    let first = adapter(fast_config(&fast), &endpoint);
+    assert_eq!(send(&first, fast_request()).await.unwrap(), "fine");
     assert_eq!(endpoint.sent().len(), 2);
     assert_eq!(speed(&endpoint.sent()[1]), None);
-    assert!(fast.available(now_ms()));
+    send(&first, fast_request()).await.unwrap();
+    assert_eq!(speed(&endpoint.sent()[2]), None, "the refusal is remembered");
+    send(&first, ask("claude-opus-4-7", "hi", RequestOptions { fast: true, ..RequestOptions::default() })).await.unwrap();
+    assert_eq!(speed(&endpoint.sent()[3]).as_deref(), Some("fast"), "another model");
+    // An API-key account is told apart by its endpoint and key.
+    let mut other = fast_config(&fast);
+    other.base_url = "https://other.example".into();
+    send(&adapter(other, &endpoint), fast_request()).await.unwrap();
+    assert_eq!(speed(&endpoint.sent()[4]).as_deref(), Some("fast"), "another account");
+    fast.clear();
+    endpoint.push(reply(200, OK));
+    send(&first, fast_request()).await.unwrap();
+    assert_eq!(speed(&endpoint.sent()[5]).as_deref(), Some("fast"), "the manual re-enable lifts it");
 }
 
 #[tokio::test]
