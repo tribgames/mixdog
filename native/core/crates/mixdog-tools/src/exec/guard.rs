@@ -526,24 +526,149 @@ fn is_loose_separator(c: char) -> bool {
     c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\')
 }
 
+/// The words of the loose scan in `text`, without quotes, backslashes and a leading `$`, in lower case, and where each stands in
+/// `text`; a backslash ends a word when `backslash_splits`.
+fn loose_words(text: &str, backslash_splits: bool) -> Vec<(std::ops::Range<usize>, String)> {
+    let mut words = Vec::new();
+    let mut start = 0;
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        if is_loose_separator(c) && (backslash_splits || c != '\\') {
+            let word: String = text[start..at].chars().filter(|c| !is_loose_quote(*c) && *c != '\\').collect::<String>().to_lowercase();
+            let word = word.trim_start_matches('$');
+            if !word.is_empty() {
+                words.push((start..at, word.to_owned()));
+            }
+            start = at + c.len_utf8();
+        }
+    }
+    words
+}
+
+/// One way to read the escapes of a text whose nesting is not known: as the shell with this `escape` character reads them once
+/// `depth` shells around it took theirs off, which in double quotes leave the one before a `'` (unless `unescapes_all`).
+#[derive(Clone, Copy)]
+struct Reading {
+    escape: char,
+    depth: u32,
+    unescapes_all: bool,
+}
+
+/// A POSIX shell's reading, on its own and inside one or two others, and PowerShell's.
+const READINGS: [Reading; 6] = [
+    Reading { escape: '\\', depth: 0, unescapes_all: false },
+    Reading { escape: '\\', depth: 1, unescapes_all: false },
+    Reading { escape: '\\', depth: 1, unescapes_all: true },
+    Reading { escape: '\\', depth: 2, unescapes_all: false },
+    Reading { escape: '\\', depth: 2, unescapes_all: true },
+    Reading { escape: '`', depth: 0, unescapes_all: false },
+];
+
+/// Reads `text`, what follows a word of a command, up to where it ends: `None` when another pipeline stage or statement of that
+/// word's nesting level began, else the quote the end lies in, if any. `enclosing` is the quote the word itself stands in, whose
+/// first one here closes it.
+fn quote_at_end(text: &str, reading: Reading, mut enclosing: Option<char>) -> Option<Option<char>> {
+    let chars: Vec<char> = text.chars().collect();
+    let powershell = reading.escape == '`';
+    // The open quotes (`$` for `$'…'`), substitutions and groups.
+    let mut open: Vec<char> = Vec::new();
+    let (mut run, mut at) = (0usize, 0);
+    while let Some(&raw) = chars.get(at) {
+        let c = match raw {
+            '\u{2018}'..='\u{201B}' if powershell => '\'',
+            '\u{201C}'..='\u{201F}' if powershell => '"',
+            other => other,
+        };
+        let previous = at.checked_sub(1).map(|before| chars[before]);
+        let escaped = if c == '"' || reading.unescapes_all { run >> reading.depth } else { run.div_ceil(1 << reading.depth) } % 2 == 1;
+        run = if c == reading.escape { run + 1 } else { 0 };
+        let top = open.last().copied();
+        let quoted = matches!(top, Some('\'' | '"' | '$'));
+        match c {
+            '\'' | '"' if quoted => {
+                if (top == Some('\'') && c == '\'') || (!escaped && (top == Some(c) || (top == Some('$') && c == '\''))) {
+                    open.pop();
+                }
+            }
+            _ if escaped => {}
+            '\'' | '"' if open.is_empty() && enclosing == Some(c) => enclosing = None,
+            '\'' if previous == Some('$') => open.push('$'),
+            '\'' | '"' => open.push(c),
+            '`' if !powershell && !matches!(top, Some('\'' | '$')) => {
+                if top == Some('`') {
+                    open.pop();
+                } else if let Some(end) = (at + 1..chars.len()).find(|&k| chars[k] == '`') {
+                    // Two that each stand before a quote are PowerShell's escapes of a quoted text.
+                    let escapes_quote = |k: usize| matches!(chars.get(k + 1), Some('\'' | '"'));
+                    if !(escapes_quote(at) && escapes_quote(end)) {
+                        open.push('`');
+                    }
+                }
+            }
+            '(' | '{' if !quoted || (top == Some('"') && previous == Some('$')) => open.push(c),
+            ')' if top == Some('(') => drop(open.pop()),
+            '}' if top == Some('{') => drop(open.pop()),
+            '#' if !quoted && previous == Some('<') => {
+                if let Some(end) = (at + 1..chars.len().saturating_sub(1)).find(|&k| chars[k] == '#' && chars[k + 1] == '>') {
+                    at = end + 1;
+                }
+            }
+            '#' if !quoted && previous.is_some_and(char::is_whitespace) => {
+                at = (at..chars.len()).find(|&k| chars[k] == '\n').unwrap_or(chars.len());
+                continue;
+            }
+            ';' | '|' | '\n' if open.is_empty() => return None,
+            '&' if open.is_empty() && previous != Some('>') && chars.get(at + 1) != Some(&'>') => return None,
+            _ => {}
+        }
+        at += 1;
+    }
+    Some(match open.last() {
+        Some('$') => Some('\''),
+        Some(&quote @ ('\'' | '"')) => Some(quote),
+        _ => None,
+    })
+}
+
+/// Whether what follows `text` belongs to the command `text`, the text after one of its words, continues. The nesting the command
+/// stands in is not known, so a separator ends it only when it does in every one of [`READINGS`].
+fn continues_command(text: &str) -> bool {
+    READINGS.iter().any(|&reading| {
+        let mut end = quote_at_end(text, reading, None);
+        // An end inside a quote says the word stood in one itself, which was closed on the way or, as `'\''`, holds quotes.
+        let nested = text.replace("'\\''", "'");
+        if end == Some(Some('\'')) && nested != text {
+            end = quote_at_end(&nested, reading, None);
+        }
+        if let Some(Some(quote)) = end {
+            end = quote_at_end(&nested, reading, Some(quote));
+        }
+        end.is_some()
+    })
+}
+
+/// Whether a flag at `at` in `text`, whose words are `words`, is one of a `gh` command that names `api`.
+fn is_flag_of_gh_api(text: &str, words: &[(std::ops::Range<usize>, String)], at: usize) -> bool {
+    let flag = text[..at].trim_end_matches(|c| is_loose_quote(c) || matches!(c, '\\' | '$')).len();
+    let api_after = |start: usize| words.iter().any(|(api, word)| word == "api" && api.start > flag && continues_command(&text[start..api.start]));
+    words
+        .iter()
+        .filter(|(word, _)| word.end <= flag)
+        .any(|(at, word)| (word == "api" || (program_name(word) == "gh" && api_after(at.end))) && continues_command(&text[at.end..flag]))
+}
+
 /// Whether `text`, what follows a word's single `-` in a text without its quotes, is a method or field flag of `gh api`: `-i`, its
-/// only boolean short flag, any number of times, then `X`, or `f`/`F` that stands alone in the pipeline stage (`before` leads up to
-/// it) that names `api`, whatever its value, or whose value reads as a field: it starts with `$` when attached, holds `=` or `[]`
-/// (an empty array), or is cut inside a `[` by a space.
-fn is_gh_api_write_flag(before: &str, text: &str) -> bool {
+/// only boolean short flag, any number of times, then `X`, or `f`/`F` whose value reads as a field (it starts with `$` when
+/// attached, holds `=` or `[]`, an empty array, or is cut inside a `[` by a space), or that stands alone or has a value the shell
+/// makes (`raw`, the flag with its quotes, holds a `$` or backtick) in the command that names `api` (`of_gh_api`).
+fn is_gh_api_write_flag(text: &str, raw: &str, of_gh_api: impl Fn() -> bool) -> bool {
     let flag = text.trim_start_matches('i');
     if flag.starts_with('X') {
         return true;
     }
     let Some(value) = flag.strip_prefix(['f', 'F']) else { return false };
-    if value.chars().next().is_none_or(is_loose_separator) {
-        let redirects = |at: usize| before[..at].ends_with('>') || before[at + 1..].starts_with('>');
-        let stage_break = |&(at, c): &(usize, char)| matches!(c, ';' | '|' | '\n') || (c == '&' && !redirects(at));
-        let stage = before.char_indices().rev().find(stage_break).map_or(before, |(at, _)| &before[at..]);
-        if stage.split(is_loose_separator).any(|word| word.trim_start_matches('$').eq_ignore_ascii_case("api")) {
-            return true;
-        }
-    } else if value.starts_with('$') {
+    let alone = value.chars().next().is_none_or(is_loose_separator);
+    let made = || raw.split(is_loose_separator).next().is_some_and(|word| word.contains(['$', '`']));
+    if (!alone && value.starts_with('$')) || ((alone || made()) && of_gh_api()) {
         return true;
     }
     let value = value.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
@@ -553,8 +678,8 @@ fn is_gh_api_write_flag(before: &str, text: &str) -> bool {
 
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
-/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed, with its line continuations (backslash or
-/// backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a Windows path);
+/// ANSI-C and PowerShell escapes decoded (and as written when that differs), its quotes ([`is_loose_quote`]) removed, with its
+/// line continuations (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a Windows path);
 /// words end at [`is_loose_separator`] and are lower-cased. When a word of it is a `gh` program, a word that is not a flag and
 /// holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or
 /// field flag as a deletion; a short one is read in its original case ([`is_gh_api_write_flag`]), so another program's `-First`
@@ -562,43 +687,47 @@ fn is_gh_api_write_flag(before: &str, text: &str) -> bool {
 /// asks too.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
-    for text in command_texts(command) {
-        let text = powershell_unicode_decoded(&ansi_c_decoded(&text));
-        let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
-        for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
-            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).collect();
-            let lower = plain.to_lowercase();
-            let words: Vec<&str> = lower.split(is_loose_separator).map(|word| word.trim_start_matches('$')).filter(|word| !word.is_empty()).collect();
-            if !words.iter().any(|word| program_name(word) == "gh") {
-                continue;
-            }
-            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && word.contains(needle));
-            if mentions("merge") || mentions("delete") {
-                kinds.push(ActionKind::Delete);
-            }
-            if mentions("comment") {
-                kinds.push(ActionKind::Comment);
-            }
-            if mentions("review") {
-                kinds.push(ActionKind::Review);
-            }
-            let long_flag = || words.iter().any(|word| ["--method", "--field", "--raw-field", "--input"].contains(word));
-            let short_flag = || {
-                plain.match_indices('-').any(|(at, _)| {
-                    let before = plain[..at].trim_end_matches('$');
-                    (before.is_empty() || before.ends_with(is_loose_separator)) && is_gh_api_write_flag(before, &plain[at + 1..])
-                })
-            };
-            if words.contains(&"api") && (long_flag() || short_flag()) {
-                kinds.push(ActionKind::Delete);
+    for raw in command_texts(command) {
+        let decoded = powershell_unicode_decoded(&ansi_c_decoded(&raw));
+        // A decoded quote is not one of the shell's: the text is read as written too.
+        let as_written = (decoded != raw).then_some(raw);
+        for text in std::iter::once(decoded).chain(as_written) {
+            let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
+            for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
+                let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).collect();
+                let words = loose_words(variant, backslash_splits);
+                if !words.iter().any(|(_, word)| program_name(word) == "gh") {
+                    continue;
+                }
+                let mentions = |needle: &str| words.iter().any(|(_, word)| !word.starts_with('-') && word.contains(needle));
+                if mentions("merge") || mentions("delete") {
+                    kinds.push(ActionKind::Delete);
+                }
+                if mentions("comment") {
+                    kinds.push(ActionKind::Comment);
+                }
+                if mentions("review") {
+                    kinds.push(ActionKind::Review);
+                }
+                let long_flag = || words.iter().any(|(_, word)| ["--method", "--field", "--raw-field", "--input"].contains(&word.as_str()));
+                let short_flag = || {
+                    // Neither text loses a `-`, so the two hold the same ones in order.
+                    plain.match_indices('-').zip(variant.match_indices('-')).any(|((at, _), (raw_at, _))| {
+                        let before = plain[..at].trim_end_matches('$');
+                        (before.is_empty() || before.ends_with(is_loose_separator))
+                            && is_gh_api_write_flag(&plain[at + 1..], &variant[raw_at + 1..], || is_flag_of_gh_api(variant, &words, raw_at))
+                    })
+                };
+                if words.iter().any(|(_, word)| word == "api") && (long_flag() || short_flag()) {
+                    kinds.push(ActionKind::Delete);
+                }
             }
         }
     }
     kinds
 }
 
-/// Whether a stage's `words` run `gh api` with a method or field flag, whatever its endpoint: the loose scan loses the stage of a
-/// flag when a quoted argument before it holds a separator.
+/// Whether a stage's `words` run `gh api` with a method or field flag, whatever its endpoint.
 fn is_gh_api_with_write_flag(words: &[String]) -> bool {
     let Some((program, args)) = words.split_first() else { return false };
     let Some(api) = args.iter().position(|arg| arg == "api").filter(|_| program_name(program) == "gh") else { return false };
@@ -1434,5 +1563,90 @@ mod tests {
                 assert_eq!(gh_outbound_kind(command, shells), Some(ActionKind::Delete), "{command:?} {shells:?}");
             }
         }
+    }
+
+    /// A `gh api` write inside another command (a substitution, a nested shell, a script text) is held whatever its arguments
+    /// before the flag hold, a quoted separator included, and also when the field or method is a variable; the flag of a later
+    /// program at the same place is not gh's.
+    #[test]
+    fn a_nested_gh_api_write_is_held_past_quoted_separators_and_with_variables() {
+        let mut wrong = Vec::new();
+        let mut expect = |command: &str, kind: Option<ActionKind>| {
+            for shells in [&[false][..], &[true], &[true, false]] {
+                if gh_outbound_kind(command, shells) != kind {
+                    wrong.push(format!("{command:?} {shells:?} is not {kind:?}"));
+                }
+            }
+        };
+        let quote = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
+        let nestings = |inner: &str| {
+            [
+                format!("url=$({inner})"),
+                format!("echo \"$({inner})\""),
+                format!("url=`{inner}`"),
+                format!("bash -c \"{}\"", quote(inner)),
+                format!("bash -c \"bash -c \\\"{}\\\"\"", quote(&quote(inner))),
+                format!("bash -c '{}'", inner.replace('\'', "'\\''")),
+                format!("pwsh -Command \"{}\"", inner.replace("\\\"", "\"\"").replace('"', "`\"")),
+                format!("$url = $({inner})"),
+                format!("echo \"it's\" # don't\necho $({inner})"),
+            ]
+        };
+        for before in [
+            "",
+            "--jq '.a | .b'",
+            "--jq \".a | .b\"",
+            "--jq ' .a | .b '",
+            "-q' .a | .b'",
+            "--jq '.a | \"x; y\" | .b'",
+            "--jq \"it's | x\"",
+            "--jq $'.a\\' | .b'",
+            "-H 'a; b' --jq '.a |\n.b'",
+            "-H \"$(echo \"a | b\")\"",
+            "-H $(echo a; echo b)",
+            "-H \\\" --jq '.a | .b'",
+            "-H \"a \\\" | b\"",
+            "\"repos/$r/issues?a=1&b=2\"",
+        ] {
+            for flag in ["-f \"$field\"", "-f $field", "-F \"$field\"", "-if $field", "-f\"title$rest\"", "-X \"$method\"", "--method $method", "--input $file"]
+            {
+                for command in nestings(&format!("gh api repos/o/r/issues {before} {flag}")) {
+                    expect(&command, Some(ActionKind::Delete));
+                }
+            }
+        }
+        for command in [
+            "x=$(gh api repos/o/r/issues -f`cat field`)",
+            "x=$(gh api repos/o/r/issues `echo a; echo b` -f $field)",
+            "x=$(gh -f $field api repos/o/r/issues)",
+            "x=$(gh api repos/o/r/issues --jq $'.a | \\x27b' -f $field)",
+            "$x = $(gh api repos/o/r/issues <# a; b #> -f $field)",
+            "$x = $(gh api repos/o/r/issues --jq “.a | .b” -f $field)",
+        ] {
+            expect(command, Some(ActionKind::Delete));
+        }
+        for read in [
+            "gh api repos/o/r/pulls | tail -f",
+            "gh api repos/o/r/pulls --jq '.a | .b' | tail -f",
+            "gh api \"repos/$r/pulls\" --jq \".a | .b\" | rg \"a|b\" -f pats",
+            "gh api repos/o/r/pulls > \"$out\"; rm -f \"$out\"",
+            "gh api repos/{owner}/{repo}/pulls | cut -d',' -f 1",
+            "gh api repos/o/r/pulls | Select-Object -First 5",
+        ] {
+            for command in nestings(read) {
+                expect(&command, None);
+            }
+        }
+        for command in [
+            "gh api repos/o/r/pulls | cut -d'\"' -f 4",
+            "gh api repos/o/r/pulls # it's a read\nrm -f out",
+            "bash -c \"gh api repos/o/r/pulls\" | tail -f",
+            "rg 'gh api repos' src | grep -f pats",
+            "echo \"don't use gh api here\"; rm -f out",
+            "gh api repos/o/r/pulls `\n  --paginate | tail -f",
+        ] {
+            expect(command, None);
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
     }
 }
