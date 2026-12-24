@@ -7,7 +7,7 @@
 //   node scripts/check-ios-simulator.mjs <App.app> [--require-ios=<major>] [--evidence=<folder>]
 //
 // Before the app is installed, Safari has to show a page of that server: until it does, the simulator cannot show any web
-// page and the app is not judged. A link that does not arrive in time fails the check; the check then goes on waiting only
+// page and the app is not judged; another simulator is then made, once. A link that does not arrive in time fails the check; the check then goes on waiting only
 // to say whether the link was late (a slow start) or never came, and asks Safari again. One failure stops neither the other
 // cold link nor the other iOS. The evidence folder gets the screenshots, the log of the app and its web processes (WebKit's
 // process launches, page loads and script calls) and the Mac's processes.
@@ -32,7 +32,8 @@ const STAYS_MS = 15_000;
 const ARRIVES_MS = 120_000;
 const LATE_MS = 180_000;
 // Only bounds a simulator that never gets ready.
-const READY_MS = 900_000;
+const READY_MS = 600_000;
+class NotReady extends Error {}
 const APP_AND_WEB = 'process == "App" OR process BEGINSWITH "com.apple.WebKit"';
 if (values.evidence) mkdirSync(values.evidence, { recursive: true });
 
@@ -106,11 +107,11 @@ function busiest() {
     .join(', ');
 }
 
-async function check(runtime, type) {
+async function check(runtime, type, label) {
   events.length = 0;
   const failures = [];
   const udid = simctl('create', `mixdog-check-${process.pid}`, type.identifier, runtime.identifier);
-  const evidence = (name) => join(values.evidence, `ios-${runtime.version}-${name}`);
+  const evidence = (name) => join(values.evidence, `${label}-${name}`);
   const shot = (name) => {
     if (!values.evidence) return;
     try {
@@ -139,10 +140,29 @@ async function check(runtime, type) {
   const webProcessLaunches = () =>
     log ? [...readFileSync(evidence('app.log'), 'utf8').matchAll(/(\w+) process \(\w+\) took ([\d.]+) seconds/gu)] : [];
 
+  /** Opens a pairing link once the system knows the app's scheme, which it may learn only after `simctl install` returns. */
+  async function openLink(device) {
+    for (const start = Date.now(); ; await sleep(250)) {
+      try {
+        simctl('openurl', udid, pairingLink(device));
+        say(`  openurl took ${((Date.now() - start) / 1000).toFixed(1)} s (load ${loadavg()[0].toFixed(1)})`);
+        return;
+      } catch (error) {
+        // iOS 27 gives 115 and iOS 26 -10814 when no app opens the scheme, so the link has not gone anywhere.
+        if (
+          !/LSApplicationWorkspaceErrorDomain, code=115|NSOSStatusErrorDomain, code=-10814/u.test(error.message) ||
+          Date.now() - start > ARRIVES_MS
+        )
+          throw error;
+        say('  the system does not know the scheme yet');
+      }
+    }
+  }
+
   /** Opens a link that has to start the app, and waits for its page. */
   async function coldLink(name, device) {
     const before = webProcessLaunches().length;
-    timed('openurl', () => simctl('openurl', udid, pairingLink(device)));
+    await openLink(device);
     const opened = Date.now();
     const seconds = () => ((Date.now() - opened) / 1000).toFixed(1);
     const launches = () =>
@@ -189,7 +209,7 @@ async function check(runtime, type) {
     try {
       await safariShows('0'.repeat(32), READY_MS);
     } catch (error) {
-      throw new Error(`the simulator never got ready, the app was not judged: ${error.message}`, { cause: error });
+      throw new NotReady(`the simulator never got ready, the app was not judged: ${error.message}`, { cause: error });
     } finally {
       processes('ready');
     }
@@ -215,7 +235,7 @@ async function check(runtime, type) {
     say('launched and stayed running');
 
     const warm = 'a'.repeat(32);
-    simctl('openurl', udid, pairingLink(warm));
+    await openLink(warm);
     const opened = await arrives(warm, 'loaded');
     assertRunning(pid, 'after a link opened it');
     if (opened.launchUrl !== pairingLink(warm)) throw new Error(`getLaunchUrl gave ${opened.launchUrl}`);
@@ -238,6 +258,7 @@ async function check(runtime, type) {
     await coldLink('cold link after install', 'c'.repeat(32));
   } catch (error) {
     shot('failed');
+    if (error instanceof NotReady) throw error;
     failures.push(error.message);
   } finally {
     log?.kill();
@@ -263,7 +284,7 @@ try {
   if (!runtimes.length) throw new Error('no iOS simulator runtime for the common iPhones is installed');
   if (values['require-ios'] && Number(runtimes[0].version.split('.')[0]) < Number(values['require-ios']))
     throw new Error(`iOS ${values['require-ios']} simulator is required, the newest installed is ${runtimes[0].name}`);
-  const checked = [...new Set([runtimes[0], runtimes.at(-1)])];
+  const checked = [...new Set([runtimes.at(-1), runtimes[0]])];
   const type = checked[0].supportedDeviceTypes.find(
     (entry) =>
       entry.productFamily === 'iPhone' &&
@@ -272,7 +293,13 @@ try {
   if (!type) throw new Error(`no iPhone runs on each of ${checked.map((runtime) => runtime.name).join(', ')}`);
   const results = [];
   for (const runtime of checked) {
-    const failures = await check(runtime, type).catch((error) => [error.message]);
+    const failures = await check(runtime, type, `ios-${runtime.version}`)
+      .catch((error) => {
+        if (!(error instanceof NotReady)) throw error;
+        say(`${runtime.name}: ${error.message}; trying another simulator`);
+        return check(runtime, type, `ios-${runtime.version}-second`);
+      })
+      .catch((error) => [error.message]);
     results.push(...failures.map((failure) => `${runtime.name}: ${failure}`));
     say(`${runtime.name}: ${failures.length ? `FAILED\n  ${failures.join('\n  ')}` : 'ok'}`);
   }
