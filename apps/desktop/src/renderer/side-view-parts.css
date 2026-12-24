@@ -1,0 +1,120 @@
+/* Side views that stand under one another, in the left sidebar and in the side panel: the gap between them and their
+   title rows. The phone combines nothing (use-app-side-docks.ts). */
+:root {
+  /* Behind both sides' plates, darker than either. */
+  --side-view-gap: #0c0c0e;
+}
+:root[data-mixdog-theme="light"] {
+  --side-view-gap: #e6e6e8;
+}
+html[data-mixdog-skin] {
+  --side-view-gap: var(--mx-skin-fill-strong);
+}
+.side-view-gap,
+.workbench-side-panel-body > .workbench-side-sash {
+  position: relative;
+  z-index: 6;
+  flex: 0 0 6px;
+  height: 6px;
+  margin-block: 0;
+  background: var(--side-view-gap);
+  box-shadow:
+    inset 0 1px 0 var(--mx-border-muted),
+    inset 0 -1px 0 var(--mx-border-muted);
+  cursor: row-resize;
+  touch-action: none;
+  user-select: none;
+}
+.side-view-gap:focus-visible {
+  outline: none;
+}
+/* Across the panel's 4px edges (session-rail.css). */
+.session-rail > .side-view-gap {
+  margin-inline: -4px;
+}
+/* The 2px line the panels' other resize edges show. */
+.side-view-gap::after,
+.workbench-side-panel-body > .workbench-side-sash::after {
+  content: "";
+  position: absolute;
+  inset: 2px 0;
+  background: transparent;
+  transition: background-color var(--mx-motion-ink);
+}
+.side-view-gap:is(:hover, :active, :focus-visible)::after,
+.workbench-side-panel-body > .workbench-side-sash:is(:hover, :active)::after {
+  background: var(--mx-focus);
+}
+
+/* A view standing with others has the smaller title row: 40px, the rows' own type. The terminal draws over its part
+   (session-terminal-surfaces.tsx), not in it. */
+.workbench-side-section[data-sectioned="true"],
+.session-terminal-tabs:has(> [data-side-view-title]) {
+  --mx-rail-panel-band: 40px;
+  --mx-rail-panel-title: var(--mx-font-item);
+}
+.side-panel-part {
+  flex: 1 1 0%;
+  border-bottom: 0;
+}
+.session-rail-body[data-side-part] {
+  flex: 1 1 0%;
+}
+.side-panel-view-place {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* A tab with no conversation of its own (a file, a pull request) gives its width up as a whole; the surfaces parked under
+   it, which make room by their own padding otherwise, keep the width they had. */
+.pane-cell:has(> .session-rail[data-sections="none"]:not([hidden]))
+  > .pane-surface-stack
+  > .pane-surface-handoff-layer {
+  right: var(--session-rail-reserve, 0px);
+}
+.pane-cell:has(> .session-rail[data-sections="none"]:not([hidden]))
+  :is(.pane-conversation-slot > .conversation-persistent-surface > .workspace, .studio-root) {
+  padding-right: 0;
+}
+/* The left sidebar's stored width is not this panel's. */
+.side-panel-part .sidebar.session-sidebar {
+  --session-sidebar-width: 100% !important;
+  --session-sidebar-min-width: 0px !important;
+}
+
+.side-view-title-icon {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+[data-side-view-title] .side-view-title-icon + * {
+  margin-left: 2px;
+}
+.side-view-take-out {
+  flex: none;
+}
+[data-side-view-title][data-menu-open] {
+  background: var(--mx-hover);
+}
+[data-side-view-title] > [role="button"]:focus-visible {
+  outline: none;
+  border-radius: var(--mx-radius-sm);
+  box-shadow: var(--mx-list-focus-ring);
+}
+:root
+  :is(.workbench-side-section[data-sectioned="true"], .session-terminal-tabs)
+  [data-side-view-title][data-side-view-title] {
+  padding-inline: 14px 10px;
+}
+/* The sidebar pages stand 8px in already. */
+:root .workbench-side-section[data-sectioned="true"] .session-sidebar [data-side-view-title][data-side-view-title] {
+  padding-inline: 6px 4px;
+}
+.session-terminal-tabs:has(> [data-side-view-title]) {
+  background: transparent;
+}
+/* The name takes the row, so what stands after it ends the row. */
+[data-side-view-title] > [role="button"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}

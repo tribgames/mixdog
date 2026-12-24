@@ -4,6 +4,7 @@ import { AgentActivityPane } from './AgentActivityPane';
 import { DesktopLoadingSurface } from './RendererRecovery';
 import type { PullRequestOpenHandler } from './PullRequestsPane';
 import { SearchPane } from './SearchPane';
+import { SideViewHeader, SideViewTitle } from './side-view-title';
 import { SourceControlDock, type SourceControlDiffRequest } from './SourceControlDock';
 import { SurfaceActiveContext } from './surface-activity';
 import { beginBootSurface, reportBootSurfaceReady, reportBootSurfaceStage } from './boot-metrics';
@@ -218,16 +219,16 @@ export const UtilityDock = memo(function UtilityDock({
         (tab === 'agents' ? (
           // The Sessions panel's header: title, then plain icon actions the
           // pane portals in (search, +, ⋯).
-          <header {...titleDragProps} className="utility-dock-header session-panel-header" data-tab={tab}>
-            <span className="session-panel-title">{dockTitle}</span>
+          <SideViewHeader {...titleDragProps} className="utility-dock-header session-panel-header" data-tab={tab}>
+            <SideViewTitle className="session-panel-title">{dockTitle}</SideViewTitle>
             <div className="session-panel-header-actions" ref={setHeaderActionSlot} />
-          </header>
+          </SideViewHeader>
         ) : (
-          <header {...titleDragProps} className="utility-dock-header" data-tab={tab}>
-            <b>{dockTitle}</b>
+          <SideViewHeader {...titleDragProps} className="utility-dock-header" data-tab={tab}>
+            <SideViewTitle as="b">{dockTitle}</SideViewTitle>
             {/* The showing pane's own title-row actions (Search's file tree). */}
             <div className="utility-dock-header-actions workbench-explorer-actions" ref={setHeaderActionSlot} />
-          </header>
+          </SideViewHeader>
         ))}
       <div
         className="stable-surface-switch utility-dock-body"

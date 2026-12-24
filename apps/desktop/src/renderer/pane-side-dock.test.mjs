@@ -2218,8 +2218,8 @@ test('a dock at the side covering the session panel: the toggle reads Show, and 
     panel: panel(),
     island: island(),
   });
-  const SHOWN = { label: 'Hide session panel', pressed: 'true', panel: true, island: false };
-  const COVERED = { label: 'Show session panel', pressed: 'false', panel: false, island: true };
+  const SHOWN = { label: 'Close side panel', pressed: 'true', panel: true, island: false };
+  const COVERED = { label: 'Open side panel', pressed: 'false', panel: false, island: true };
   for (const stored of [true, false]) {
     const dock = mountResizableDock({ cellWidth: 1400 });
     // The composer island's layout reads the window's media queries.
@@ -2292,8 +2292,8 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
       assert.ok(button.classList.contains('pane-dock-toggle'), 'a button of the strip toggles’ own kind');
       assert.equal(button.parentElement.lastElementChild, button, 'at their end');
       assert.deepEqual(state(), {
-        label: 'Hide session panel',
-        tooltip: 'Hide session panel',
+        label: 'Close side panel',
+        tooltip: 'Close side panel',
         pressed: 'true',
         icon: 'lucide-panel-right-close',
       });
@@ -2301,15 +2301,15 @@ test("the strip's last toggle hides the session panel and shows it again, on a s
       assert.equal(getSessionPanelShown(), false);
       assert.equal(document.querySelector('.session-rail'), null, 'the panel leaves');
       assert.deepEqual(state(), {
-        label: 'Show session panel',
-        tooltip: 'Show session panel',
+        label: 'Open side panel',
+        tooltip: 'Open side panel',
         pressed: 'false',
         icon: 'lucide-panel-right-open',
       });
       await act(async () => toggle().click());
       assert.equal(getSessionPanelShown(), true);
       assert.ok(document.querySelector('.session-rail'), 'the panel is back');
-      assert.equal(state().label, 'Hide session panel');
+      assert.equal(state().label, 'Close side panel');
     }
   } finally {
     setSessionPanelShown(true);
@@ -2345,7 +2345,7 @@ test("a pane too narrow for the session panel beside the conversation hides it: 
       assert.equal(island(), true, `${cellWidth}px: the composer keeps its island`);
       assert.equal(toggle().getAttribute('aria-pressed'), 'false');
       assert.equal(toggle().getAttribute('aria-disabled'), 'true', `${cellWidth}px: the toggle cannot show it`);
-      assert.equal(toggle().dataset.tooltip, 'Show session panel');
+      assert.equal(toggle().dataset.tooltip, 'Open side panel');
       await act(async () => toggle().click());
       await render();
       assert.equal(getSessionPanelShown(), true, `${cellWidth}px: the preference stays`);

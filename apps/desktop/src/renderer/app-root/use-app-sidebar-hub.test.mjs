@@ -72,6 +72,7 @@ test('useAppSidebarHub wires sidebar surface, side views descriptors, and reorde
         moveGroup: () => {},
         moveView: () => {},
       },
+      sideViewPlaces: { showInSidePanel: () => false, showSideView: () => {} },
       activeSideViews: { left: null, right: null },
       setActiveSideViews: () => {},
       browserSurfaces: new Map(),

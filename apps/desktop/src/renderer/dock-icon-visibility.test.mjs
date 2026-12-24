@@ -198,7 +198,7 @@ test('the pane strip’s menu ends with the session panel’s sections, by point
     assert.deepEqual(rows(menus()[0]), [
       ['Routines', 'check'],
       ['Room', 'check'],
-      ['Session panel', 'arrow'],
+      ['Side panel', 'arrow'],
     ]);
     assert.ok(panelRow().classList.contains('menu-separator'), 'a divider parts the panel from the icons');
     await act(async () => panelRow().click());
@@ -231,7 +231,7 @@ test('the pane strip’s menu ends with the session panel’s sections, by point
     // No icons of its own: the panel's row alone, with nothing to part it from.
     await strip({ groups: [], sessionPanel: true });
     await rightClick(toggle());
-    assert.deepEqual(rows(menus()[0]), [['Session panel', 'arrow']]);
+    assert.deepEqual(rows(menus()[0]), [['Side panel', 'arrow']]);
     assert.equal(panelRow().classList.contains('menu-separator'), false);
     await key(document.activeElement, { key: 'Escape' });
 

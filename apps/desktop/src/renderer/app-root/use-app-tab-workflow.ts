@@ -106,6 +106,7 @@ export function useAppTabWorkflow(
     setSessionSideSurface,
     paneSideDocks,
     closePaneRightRegion,
+    showTerminalInSidePanel: sideDocks.sideViewPlaces.showTerminalInSidePanel,
     sessionPaneSurfaces,
     openFileTab,
     openSession,

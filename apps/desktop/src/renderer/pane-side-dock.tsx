@@ -1,12 +1,4 @@
-import {
-  startTransition,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { startTransition, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { FolderTree } from 'lucide-react';
 import type { SideFileChrome } from './side-surface-strip';
 import { useConversationCover } from './conversation-cover';
@@ -87,9 +79,14 @@ import { t } from './i18n';
 import { syncComposerCardLayouts } from './composer-card-layout';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { sideFileKey, type PaneSideDockFile } from './side-file-tabs';
-import { SessionRailCard } from './SessionRailCard';
+import { SessionRailCard, type SidePanelPart } from './SessionRailCard';
 import { paneDockRailLayout } from './pane-side-dock-layout';
-import { sessionRailFit, useSessionRailWidth } from './session-rail-layout';
+import {
+  registerSessionRailRoom,
+  sessionRailFit,
+  type SessionRailRoom,
+  useSessionRailWidth,
+} from './session-rail-layout';
 
 export {
   PANE_SIDE_DOCK_DEFAULT_WIDTH,
@@ -325,6 +322,8 @@ type PaneSideDockProps = {
   sessionId?: string;
   /** The New Task draft this pane shows instead: its session panel shows as a session's does. */
   draftId?: string;
+  /** What stands under the session sections in the pane's side panel. */
+  panelParts?: readonly SidePanelPart[];
   /** True while the pane is handing over and this dock stays frozen on the outgoing tab. */
   handingOver?: boolean;
   /** Incoming conversation's dock open state during hand-over so its hidden composer lays out for its future rail. */
@@ -779,6 +778,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     focused,
     sessionId = '',
     draftId = '',
+    panelParts,
     handingOver = false,
     incomingRail,
     terminalSessionId = '',
@@ -812,14 +812,15 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const bodyProps = closing ? { ...props, entry: lastOpenEntry.current } : props;
   const bodyOpen = openNow || closing;
   const bodyShowing = paneDockShowing(bodyProps.entry, bodyOpen);
-  // The header's toggle shows a session's or a draft's panel at every width, never on the phone.
-  const railWanted = useSessionPanelShown() && Boolean(sessionId || draftId) && !mobileSheet;
+  // The header's toggle shows a session's or a draft's panel, or one with a view attached, at every width, never on
+  // the phone.
+  const railWanted = useSessionPanelShown() && Boolean(sessionId || draftId || panelParts?.length) && !mobileSheet;
   const railPref = useSessionRailWidth();
   const hostMounted = groups.length > 0;
   useConversationCover(openNow && focused && hostMounted, hostRef);
   const layoutAt = useRef<(width: number) => string>(String);
   const cellWidth = useDockCellWidth(hostRef, hostMounted, `${openNow}:${railWanted}`, layoutAt);
-  // Desktop placement (Settings → Side panel position); the phone sheet keeps
+  // Desktop placement (Settings → Utility panel position); the phone sheet keeps
   // its overlay grammar, so it always resolves to the right-hand layout.
   const desktopPlacement = useSidePanelPlacement();
   const placement = mobileSheet ? 'right' : desktopPlacement;
@@ -893,6 +894,8 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // The pane edge this render commits (recorded below); its layout effect
   // re-measures the transcripts it narrowed or widened in the same frame,
   // deferring until drag end while a pointer resize is active.
+  const railRoom = useRef<() => SessionRailRoom>(() => 'none');
+  useEffect(() => registerSessionRailRoom(leafId, () => railRoom.current()), [leafId]);
   const committedEdge = useRef('');
   const syncedEdge = useRef('');
   const pendingTranscriptSync = useRef(false);
@@ -940,6 +943,10 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
     });
   const layout = railLayoutFor(dockPref, diffPref);
   const railFits = (width: number) => width <= 0 || sessionRailFit({ cellWidth: width, railPref }).width > 0;
+  railRoom.current = () => {
+    if (mobileSheet || !railFits(cellWidth)) return 'none';
+    return openNow && !bottom ? 'covered' : 'free';
+  };
   // All that this render takes from the cell's width; a closed dock's own widths show nowhere.
   layoutAt.current = (width) => {
     const { dock, rail } = railLayoutFor(dockPref, diffPref, width);
@@ -1090,6 +1097,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
           width={railWidth}
           reserve={railReserve}
           covered={railCovered}
+          parts={panelParts}
           incoming={incomingRailSlot}
           onFocusPane={focused ? undefined : onFocusPane}
         />

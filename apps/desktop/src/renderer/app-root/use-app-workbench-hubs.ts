@@ -87,6 +87,7 @@ export function useAppWorkbenchHubs(
         selectWorkbenchSideView,
         closePaneRightRegion,
         focusLeaf: paneWorkspace.focusLeaf,
+        focusedLeafId: paneWorkspace.focusedLeafId,
       }),
     lastSessionStorageKey: LAST_SESSION_KEY,
   });

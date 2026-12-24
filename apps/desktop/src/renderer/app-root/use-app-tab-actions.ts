@@ -44,6 +44,8 @@ interface UseAppTabActionsOptions {
   setSessionSideSurface: (sessionId: string, surface: 'terminal' | 'browser') => void;
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
   closePaneRightRegion: ReturnType<typeof useAppSideDocks>['closePaneRightRegion'];
+  /** Terminal attached in the side panel opens there while the pane's panel can show it. */
+  showTerminalInSidePanel?: ReturnType<typeof useAppSideDocks>['sideViewPlaces']['showTerminalInSidePanel'];
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   openFileTab: (
     project: string,
@@ -71,6 +73,7 @@ export function useAppTabActions({
   setSessionSideSurface,
   paneSideDocks,
   closePaneRightRegion,
+  showTerminalInSidePanel,
   sessionPaneSurfaces,
   openFileTab,
   openSession,
@@ -148,6 +151,7 @@ export function useAppTabActions({
     if (selection?.kind === 'session') {
       const created = openSessionTerminalTab(selection.id);
       requestTerminalFocus(selection.id, created.id);
+      if (showTerminalInSidePanel?.(leafId, selection.id, selection.id)) return;
       setSessionSideSurface(selection.id, 'terminal');
       paneSideDocks.select(leafId, 'terminal');
       return;
@@ -198,6 +202,7 @@ export function useAppTabActions({
     sessionPaneSurfaces,
     sessionOwners,
     ownerSources,
+    showTerminalInSidePanel,
   });
 
   const openDiffTab = (project: string, rel: string, request: SourceControlDiffRequest) => {
@@ -365,6 +370,7 @@ interface SessionSurfaceRevealOptions {
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   sessionOwners: readonly { leafId: string; sessionId: string | null }[];
   ownerSources: () => SurfaceOwnerSources;
+  showTerminalInSidePanel: UseAppTabActionsOptions['showTerminalInSidePanel'];
 }
 
 /** User-initiated terminal reveals, silent agent terminal tab adoption, and
@@ -375,16 +381,18 @@ function useSessionSurfaceReveals({
   sessionPaneSurfaces,
   sessionOwners,
   ownerSources,
+  showTerminalInSidePanel,
 }: SessionSurfaceRevealOptions) {
-  /** User-initiated reveal: show `sessionId`'s terminal in the dock of the
+  /** User-initiated reveal: show `sessionId`'s terminal in the dock (or the side panel, attached there) of the
    *  pane currently showing its owner chain. Never parks a reveal for later. */
   const revealSessionTerminal = useStableEvent((sessionId: string) => {
     void prefetchTerminalPane().catch(() => {});
     const chain = surfaceOwnerChain(sessionId, ownerSources());
     const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
     if (!target.leafId) return;
-    sessionPaneSurfaces.showSessionSurface(target.sessionId, sessionId, 'terminal');
     moveChildSurfacePeek(sessionId, 'terminal', target.sessionId);
+    if (showTerminalInSidePanel?.(target.leafId, target.sessionId, sessionId)) return;
+    sessionPaneSurfaces.showSessionSurface(target.sessionId, sessionId, 'terminal');
     paneSideDocks.select(target.leafId, 'terminal');
   });
   useEffect(() => onTerminalRevealRequested(revealSessionTerminal), [revealSessionTerminal]);

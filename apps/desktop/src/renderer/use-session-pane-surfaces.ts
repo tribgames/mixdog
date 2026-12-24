@@ -305,6 +305,22 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
     [setSessionSideSurface, setPanelViewFront]
   );
 
+  /** The session whose terminal the side panel shows for `hostSessionId`: its own, or a child's of its owner chain. */
+  const setSessionTerminalSource = useCallback((hostSessionId: string, sourceSessionId: string) => {
+    const source =
+      hostSessionId === sourceSessionId ? null : { sessionId: sourceSessionId, surface: 'terminal' as const };
+    setSessionSurfaceSources((current) => withSessionSurfaceSource(current, hostSessionId, source));
+  }, []);
+  /** Terminal moved to the side panel: no session's dock has it open any more. */
+  const clearTerminalSurfaces = useCallback(() => {
+    setSessionSideSurfaces((current) => {
+      let next = current;
+      for (const [sessionId, surface] of current)
+        if (surface === 'terminal') next = withSessionSideSurface(next, sessionId, null);
+      return next;
+    });
+  }, []);
+
   const sourcesRef = useRef(sessionSurfaceSources);
   sourcesRef.current = sessionSurfaceSources;
   const hideBrowserSurface = useCallback((sessionId: string) => {
@@ -507,6 +523,8 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
     setSessionPanelView,
     setSessionSideSurface,
     showSessionSurface,
+    setSessionTerminalSource,
+    clearTerminalSurfaces,
     terminalSurfaces,
   };
 }

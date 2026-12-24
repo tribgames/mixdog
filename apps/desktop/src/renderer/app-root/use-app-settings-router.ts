@@ -1,4 +1,3 @@
-import type React from 'react';
 import { useCallback } from 'react';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
 import { extensionSectionForSettings, type ExtensionsSection } from '../extension-sections';
@@ -15,16 +14,12 @@ import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 
 export interface UseAppSettingsRouterOptions {
-  workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+  sideViewPlaces: Pick<ReturnType<typeof useAppSideDocks>['sideViewPlaces'], 'showSideView'>;
   setExtensionsSection: (section: ExtensionsSection) => void;
   setSettingsOpen: (open: boolean) => void;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
   mountSidebarPanel: ReturnType<typeof useAppShellPanels>['mountSidebarPanel'];
   trackSidebarPanelModule: (name: string, promise: Promise<unknown>) => void;
-  paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
-  focusedLeafIdRef: React.MutableRefObject<string>;
-  setActiveSideViews: React.Dispatch<React.SetStateAction<ReturnType<typeof useAppSideDocks>['activeSideViews']>>;
-  applySidebarOpen: (open: boolean, motion?: 'animated' | 'instant') => void;
   setSettingsSection: ReturnType<typeof useAppShellPanels>['setSettingsSection'];
 
   uiOpenRequest: Snapshot['uiOpenRequest'];
@@ -35,16 +30,12 @@ export interface UseAppSettingsRouterOptions {
 }
 
 export function useAppSettingsRouter({
-  workbenchSideLayout,
+  sideViewPlaces: { showSideView },
   setExtensionsSection,
   setSettingsOpen,
   setCommandSurface,
   mountSidebarPanel,
   trackSidebarPanelModule,
-  paneSideDocks,
-  focusedLeafIdRef,
-  setActiveSideViews,
-  applySidebarOpen,
   setSettingsSection,
   uiOpenRequest,
   sessionId,
@@ -59,29 +50,18 @@ export function useAppSettingsRouter({
         setCommandSurface(null);
         mountSidebarPanel('skills');
         trackSidebarPanelModule('skills', loadSidebarPanelModule.skills());
-        if (workbenchSideLayout.sideOf('skills') === 'right') {
-          paneSideDocks.open(focusedLeafIdRef.current, 'skills');
-          return;
-        }
-        setActiveSideViews((current) => (current.left === 'skills' ? current : { ...current, left: 'skills' }));
-        applySidebarOpen(true);
+        showSideView('skills');
         return;
       }
       const extensionSection = extensionSectionForSettings(section);
       if (extensionSection) {
         if (!desktopFeatureEnabled('extensions')) return;
-        const side = workbenchSideLayout.sideOf('extensions');
         setExtensionsSection(extensionSection);
         setSettingsOpen(false);
         setCommandSurface(null);
         mountSidebarPanel('extensions');
         trackSidebarPanelModule('extensions', loadSidebarPanelModule.extensions());
-        if (side === 'right') {
-          paneSideDocks.open(focusedLeafIdRef.current, 'extensions');
-          return;
-        }
-        setActiveSideViews((current) => (current.left === 'extensions' ? current : { ...current, left: 'extensions' }));
-        applySidebarOpen(true);
+        showSideView('extensions');
         return;
       }
       if (section === 'model' && requestOpenModelPicker()) {
@@ -95,8 +75,7 @@ export function useAppSettingsRouter({
         setCommandSurface(null);
         mountSidebarPanel('workflows');
         trackSidebarPanelModule('workflows', loadSidebarPanelModule.workflows());
-        setActiveSideViews((current) => (current.left === 'workflows' ? current : { ...current, left: 'workflows' }));
-        applySidebarOpen(true);
+        showSideView('workflows');
         return;
       }
       if (!desktopFeatureEnabled('settings')) return;
@@ -107,17 +86,13 @@ export function useAppSettingsRouter({
       setSettingsOpen(true);
     },
     [
-      applySidebarOpen,
       mountSidebarPanel,
-      paneSideDocks.open,
       trackSidebarPanelModule,
-      workbenchSideLayout.sideOf,
+      showSideView,
       setCommandSurface,
       setSettingsOpen,
       setSettingsSection,
       setExtensionsSection,
-      setActiveSideViews,
-      focusedLeafIdRef,
     ]
   );
 

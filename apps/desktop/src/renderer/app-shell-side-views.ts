@@ -11,6 +11,8 @@ import { paneActiveSelection, type PaneLeaf } from './pane-layout';
 import { isSessionSidePanelView } from './session-side-surface-policy';
 import { allowVisualizeReveal } from './visualize-store';
 import { requestTerminalFocus } from './terminal-command-request';
+import { isConversationView } from './side-view-groups';
+import { leadToSideView } from './side-view-lead';
 import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
 import { borrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 import { latestChildBrowserPage } from './child-surface-peeks';
@@ -23,6 +25,10 @@ import type { WorkbenchSideViewId, WorkbenchSide, WorkbenchSideViewPlacement } f
 
 interface SideViewRoutingActions {
   sideOf: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['sideOf'];
+  groupFor?: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['groupFor'];
+  /** A view attached in the side panel: shown there, or in its own place on the left while the panel has no room. */
+  showInSidePanel?: ReturnType<typeof useAppSideDocks>['sideViewPlaces']['showInSidePanel'];
+  showAtHome?: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['showAtHome'];
   selectDock: ReturnType<typeof useAppSideDocks>['paneSideDocks']['select'];
   activeSideViews: ReturnType<typeof useAppSideDocks>['activeSideViews'];
   setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'];
@@ -120,6 +126,9 @@ export function useSideViewPrefetch(
  *  (with the session surface the view belongs to). */
 function useSelectSideViewNow({
   sideOf,
+  groupFor,
+  showInSidePanel,
+  showAtHome,
   selectDock,
   activeSideViews,
   setActiveSideViews,
@@ -138,6 +147,9 @@ function useSelectSideViewNow({
 }: Pick<
   SideViewRoutingActions,
   | 'sideOf'
+  | 'groupFor'
+  | 'showInSidePanel'
+  | 'showAtHome'
   | 'selectDock'
   | 'activeSideViews'
   | 'setActiveSideViews'
@@ -157,7 +169,7 @@ function useSelectSideViewNow({
   return useCallback(
     (id: WorkbenchSideViewId, paneLeafId?: string) => {
       // The browser flows to the right-side branch as the pane dock's own child.
-      const side = sideOf(id);
+      let side = sideOf(id);
       if (id === 'sessions') {
         closeSidebarPanels();
       } else if (DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey)) {
@@ -165,6 +177,11 @@ function useSelectSideViewNow({
         mountSidebarPanel(panel);
         trackSidebarPanelModule(panel, loadSidebarPanelModule[panel]());
         if (panel === 'projects') void refreshProjects().catch(() => undefined);
+      }
+      if (side === 'panel') {
+        if (showInSidePanel?.(id, paneLeafId)) return;
+        side = isConversationView(id) ? 'right' : 'left';
+        if (side === 'left') showAtHome?.(id);
       }
       if (side === 'right') {
         // A pane strip passes ITS leaf; window-level entry points (commands,
@@ -206,6 +223,7 @@ function useSelectSideViewNow({
       }
       setActiveSideViews((current) => (current.left === id ? current : { ...current, left: id }));
       applySidebarOpen(true);
+      if (groupFor && groupFor(id).length > 1) leadToSideView(id);
     },
     [
       activeSideViews,
@@ -222,6 +240,9 @@ function useSelectSideViewNow({
       setSessionSideSurface,
       sidebarOpen,
       sideOf,
+      groupFor,
+      showInSidePanel,
+      showAtHome,
       trackSidebarPanelModule,
       setActiveSideViews,
     ]
@@ -230,6 +251,9 @@ function useSelectSideViewNow({
 
 export function useSideViewSelection({
   sideOf,
+  groupFor,
+  showInSidePanel,
+  showAtHome,
   selectDock,
   activeSideViews,
   setActiveSideViews,
@@ -255,6 +279,9 @@ export function useSideViewSelection({
   const defaultSearchOpenGate = useMemo(() => searchOpenGateFor(explorerProjectPath), [explorerProjectPath]);
   const selectNow = useSelectSideViewNow({
     sideOf,
+    groupFor,
+    showInSidePanel,
+    showAtHome,
     selectDock,
     activeSideViews,
     setActiveSideViews,
@@ -352,7 +379,7 @@ function useLeftRailMove(
     ) => {
       // The pane-scoped right side is a fixed set (the pure move helpers refuse
       // every cross-right move), so only the left rail actually reorders.
-      if (sideOf(sourceId) === 'right' || targetSide === 'right') return;
+      if (sideOf(sourceId) !== 'left' || targetSide === 'right') return;
       move(sourceId, targetSide, targetRoot, placement);
       const landed = placement.startsWith('inside') && targetRoot ? targetRoot : sourceId;
       setActiveSideViews((current) => (current.left === landed ? current : { ...current, left: landed }));

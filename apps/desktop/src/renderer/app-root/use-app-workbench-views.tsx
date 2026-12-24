@@ -31,6 +31,7 @@ import type { DesktopSnapshotStore } from '../desktop-snapshot-store';
 import type { Snapshot } from '../desktop-types';
 import type { UtilityDockTab } from '../UtilityDock';
 import { sidebarDiffColumnAvailable } from '../sidebar-diff-column';
+import { SideUsageSlot } from '../side-usage-slot';
 import type { SourceControlDiffRequest } from '../SourceControlDock';
 import type { PullRequestOpenHandler } from '../PullRequestsPane';
 import { useAppDockWarmup } from '../use-app-boot';
@@ -189,6 +190,7 @@ export interface UseAppWorkbenchViewsOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
   sessionPaneSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
+  sideViewPlaces: ReturnType<typeof useAppSideDocks>['sideViewPlaces'];
   closePaneRightRegion: ReturnType<typeof useAppSideDocks>['closePaneRightRegion'];
   selectWorkbenchSideView: (viewId: WorkbenchSideViewId) => void;
   moveWorkbenchSideGroup: ReturnType<typeof useSideViewReordering>['moveWorkbenchSideGroup'];
@@ -313,6 +315,7 @@ export function useAppWorkbenchViews({
   paneWorkspace,
   sessionPaneSurfaces,
   workbenchSideLayout,
+  sideViewPlaces,
   closePaneRightRegion,
   selectWorkbenchSideView,
   moveWorkbenchSideGroup,
@@ -336,7 +339,7 @@ export function useAppWorkbenchViews({
     closingDrawerFirst(closeSidebarForNavigation, dockOpenAgentSession)(sessionId, title, sessionId)
   );
   const renderWorkbenchSideView = (
-    side: WorkbenchSide,
+    side: WorkbenchSide | 'panel',
     id: WorkbenchSideViewId,
     active: boolean,
     titleDragProps: WorkbenchSideTitleDragProps,
@@ -375,6 +378,7 @@ export function useAppWorkbenchViews({
       onMoveSessionToProject: moveSessionToProject,
       onDeleteSession: deleteSession,
     };
+    if (id === 'usage') return <SideUsageSlot active={active} />;
     if (id === 'sessions') return <SessionSidebar {...sessionSidebarProps} />;
     const sidebarPanel = (body: React.ReactNode) => (
       <SessionSidebar {...sessionSidebarProps} panelActive panelTitle={sideViewDescriptors.get(id)?.label}>
@@ -465,7 +469,7 @@ export function useAppWorkbenchViews({
       );
     }
     // Session-owned surfaces render in the pane dock's persistent stack.
-    if (id === 'browser' || id === 'terminal') return null;
+    if (id === 'browser' || id === 'terminal' || id === 'files') return null;
     const tab = id as UtilityDockTab;
     // A result opened from the left drawer closes it on the phone so the
     // result is visible; the pane's own right dock is unchanged.
@@ -510,7 +514,8 @@ export function useAppWorkbenchViews({
             : (project, rel, request) => {
                 const target = cleanDiffTarget(project, rel);
                 if (!target) return;
-                if (!sidebarDiffColumnAvailable()) {
+                // The column stands beside the left sidebar; from the side panel a diff opens as the dock's do.
+                if (side === 'panel' || !sidebarDiffColumnAvailable()) {
                   closingDrawerFirst(closeDrawer, dockOpenDiff)(project, rel, request);
                   return;
                 }
@@ -562,6 +567,7 @@ export function useAppWorkbenchViews({
         paneSideDocks,
         sessionSurfaces: sessionPaneSurfaces,
         workbenchSideLayout,
+        sideViewPlaces,
         sideViewDescriptors,
         dockBodyWarm,
         closePaneRightRegion,
