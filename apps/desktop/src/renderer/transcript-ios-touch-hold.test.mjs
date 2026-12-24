@@ -20,11 +20,12 @@ const dom = (globals) =>
     ...(globals ? { globals } : {}),
   });
 
-function fakeViewport(native, height) {
+function fakeViewport(native, height, scrollHeight) {
   const viewport = {
     native,
     writes: [],
     clientHeight: height,
+    scrollHeight,
     get scrollTop() {
       return viewport.native;
     },
@@ -73,6 +74,34 @@ test('a held correction lands early only once the logical offset reaches the top
     // At the real top a landing is never held: the caller writes it natively.
     viewport.native = 400;
     assert.equal(deviation.hold(-20), false, 'a landing at the real top is not held');
+    deviation.cancel();
+  } finally {
+    restore();
+  }
+});
+
+test('a shrink that clamps a wheel up to the new end is held under the ramp, and lands early only once the wheel turns down to that end', async () => {
+  const { restore } = dom();
+  try {
+    const { createTouchScrollDeviation } = await import('./transcript-list-touch-deviation.ts');
+    const viewport = fakeViewport(1_600, 400, 2_000);
+    const deviation = createTouchScrollDeviation({
+      getViewport: () => viewport,
+      getSpacer: () => ({ style: {} }),
+      hasTouchScroll: () => true,
+      clampAtEdge: () => false,
+      markProgrammaticScroll: () => {},
+    });
+    assert.equal(deviation.hold(1_599), true, 'the ramp had gone 1 px up');
+    deviation.landAtEdge();
+    assert.deepEqual(viewport.writes, [], 'nothing is written under the ramp');
+    viewport.native = 1_590;
+    deviation.landAtEdge();
+    assert.deepEqual(viewport.writes, []);
+    deviation.hold(1_589);
+    viewport.native = 1_600;
+    deviation.landAtEdge();
+    assert.deepEqual(viewport.writes, [1_599], 'a wheel down with no travel left lands it');
     deviation.cancel();
   } finally {
     restore();
