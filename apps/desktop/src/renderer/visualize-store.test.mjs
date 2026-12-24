@@ -337,12 +337,45 @@ test('open policy: once the panel leaves the screen the pick no longer holds', (
     applyVisualizeEvent({ sessionId: 'k1', state: pickState(3, 'v2'), reveal: true, tab: 'v2' });
     assert.deepEqual(reveals, ['k1']);
     assert.equal(visualizeStateFor('k1').active, 'v2');
+    setVisualizePanelOnScreen('k1', true);
     assert.equal(visualizeUpdatedTabs('k1').has('v2'), false, 'viewing a tab clears its mark');
   });
 });
 
 test('open policy: a pick of a closed tab holds nothing', () => {
   assert.equal(visualizeUpdateShows({ tabs: pickTabs(1) }, 'v2', true, 'gone'), true);
+});
+
+test('the dot is on exactly while a tab has a change the user has not had on screen', () => {
+  withPickHarness(() => {
+    const sessionId = 'dots';
+    const marked = () => [...visualizeUpdatedTabs(sessionId)];
+    let n = 1;
+    const state = (active, ids = ['v1', 'v2']) => ({ sessionId, tabs: ids.map((id) => versioned(id, n)), active });
+    const change = (active, updated) => {
+      n += 1;
+      applyVisualizeEvent({ sessionId, state: state(active), updated });
+    };
+    applyVisualizeEvent({ sessionId, state: state('v1') });
+    change('v1', 'v1');
+    assert.deepEqual(marked(), ['v1'], 'the active tab changed while hidden');
+    change('v1', 'v1');
+    assert.deepEqual(marked(), ['v1'], 'a later change keeps the mark');
+    setVisualizePanelOnScreen(sessionId, true);
+    assert.deepEqual(marked(), [], 'the user looks at it');
+    change('v1', 'v1');
+    assert.deepEqual(marked(), [], 'it changed in front of the user');
+    change('v1', 'v2');
+    assert.deepEqual(marked(), ['v2']);
+    applyVisualizeEvent({ sessionId, state: state('v2', ['v2']) });
+    assert.deepEqual(marked(), [], 'the tab came forward as the one before it closed');
+    setVisualizePanelOnScreen(sessionId, false);
+    for (const tab of ['v1', 'v2']) applyVisualizeEvent({ sessionId, state: state(tab), reveal: true, tab });
+    assert.deepEqual(marked(), ['v1', 'v2'], 'opened in a session behind another, neither was on screen');
+    setVisualizePanelOnScreen(sessionId, true);
+    assert.deepEqual(marked(), ['v1']);
+    setVisualizePanelOnScreen(sessionId, false);
+  });
 });
 
 test('a content update lands in place: no activation, no reveal, a dot on a background tab until viewed', () => {
@@ -362,7 +395,8 @@ test('a content update lands in place: no activation, no reveal, a dot on a back
     assert.equal(visualizeStateFor('u1').active, 'v2');
     assert.equal(visualizeStateFor('u1').tabs[0].versions.at(-1).n, 2, 'the tab content is updated');
     assert.deepEqual([...visualizeUpdatedTabs('u1')], ['v1']);
-    // The active tab updating in place wears no dot.
+    // The tab on screen updating in place wears no dot.
+    setVisualizePanelOnScreen('u1', true);
     applyVisualizeEvent({ sessionId: 'u1', state: { sessionId: 'u1', tabs: tabs(3), active: 'v2' }, updated: 'v2' });
     assert.deepEqual([...visualizeUpdatedTabs('u1')], ['v1']);
     // Viewing the tab clears its dot.
@@ -377,6 +411,7 @@ test('a content update lands in place: no activation, no reveal, a dot on a back
     });
     assert.deepEqual(reveals, ['u1']);
   } finally {
+    setVisualizePanelOnScreen('u1', false);
     stop();
     globalThis.window = previous;
     restore();

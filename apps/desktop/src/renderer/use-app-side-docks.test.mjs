@@ -10,6 +10,14 @@ import { __resetMobileBackForTest } from './mobile-back.ts';
 import { useSideViewSelection } from './app-shell-side-views.ts';
 import { sideFileKey, sideFileTabDirtyKey } from './side-file-tabs.ts';
 import { paneDockEntryForSession } from './session-side-surface-policy.ts';
+import {
+  applyVisualizeEvent,
+  onVisualizeRevealRequested,
+  reopenVisualizeTargets,
+  revealVisualizeTab,
+  setVisualizePanelOnScreen,
+  visualizeUpdatedTabs,
+} from './visualize-store.ts';
 
 const dom = new JSDOM('<!doctype html><div id="root"></div>', { url: 'https://mixdog.test/' });
 dom.window.document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
@@ -475,6 +483,89 @@ test("an owned file follows its session's tab to another pane and is released wh
   } finally {
     await api.unmount();
   }
+});
+
+test("an agent's Visualize open at its turn's end leaves another view the user has open, and only marks its tab", async (t) => {
+  dom.window.document.documentElement.removeAttribute('data-mixdog-mobile-tabs');
+  const tabs = [session('s1'), session('s2')];
+  const api = await mountPanes([paneOf('L1', tabs, 'session:s1')]);
+  dom.window.mixdogDesktop = {
+    visualizeCommand: async () => undefined,
+    readActivityRailPins: () => new Promise(() => {}),
+    subscribeActivityRailPins: () => () => {},
+  };
+  const reveals = [];
+  const stop = onVisualizeRevealRequested((sessionId) => reveals.push(sessionId));
+  t.after(async () => {
+    stop();
+    dom.window.document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+    delete dom.window.mixdogDesktop;
+    await api.unmount();
+  });
+  const visual = (id) => ({ id, label: id, kind: 'html', panes: [{ target: `${id}.html` }], versions: [{ n: 1 }] });
+  const turnEnd = async (tab = 'v1') => {
+    const state = { sessionId: 's1', tabs: [visual('v1'), visual('v2')], active: tab };
+    await act(async () => applyVisualizeEvent({ sessionId: 's1', state, reveal: true, tab }));
+    return reveals.splice(0);
+  };
+  const { sessionSurfaces: surfaces } = api;
+  const dock = () => api.sideDocks.paneSideDocks;
+
+  assert.deepEqual(await turnEnd(), ['s1'], 'shown with the panel closed');
+  await act(async () => surfaces.setSessionPanelView('s1', 'visualize'));
+  assert.deepEqual(await turnEnd('v2'), ['s1'], 'shown with the panel on Visualize');
+  await act(async () => setVisualizePanelOnScreen('s1', true));
+  await act(async () => setVisualizePanelOnScreen('s1', false));
+  await act(async () => revealVisualizeTab('s1', 'v1'));
+  reveals.length = 0;
+  await act(async () => surfaces.setSessionPanelView('s1', null));
+
+  const views = {
+    browser: [() => surfaces.setSessionSideSurface('s1', 'browser'), () => surfaces.setSessionSideSurface('s1', null)],
+    changes: [() => surfaces.setSessionPanelView('s1', 'session-diff'), () => surfaces.setSessionPanelView('s1', null)],
+    file: [() => dock().openFile('L1', 'C:/p', 'a.ts'), () => dock().closeFile('L1')],
+  };
+  for (const [name, [open, close]] of Object.entries(views)) {
+    await act(async () => open());
+    assert.deepEqual(await turnEnd(), [], `${name} stays in front`);
+    assert.deepEqual([...visualizeUpdatedTabs('s1')], ['v1'], `${name}: the tab is marked`);
+    await act(async () => api.setPanes([paneOf('L1', tabs, 'session:s2')]));
+    assert.deepEqual(await turnEnd(), [], `${name} also comes back in front with its session`);
+    await act(async () => api.setPanes([paneOf('L1', tabs, 'session:s1')]));
+    await act(async () => revealVisualizeTab('s1', 'v1'));
+    assert.deepEqual(reveals.splice(0), ['s1'], `${name}: the user's own open shows`);
+    assert.deepEqual([...visualizeUpdatedTabs('s1')], []);
+    await act(async () => close());
+    await act(async () => dock().setOpen('L1', false));
+  }
+
+  await act(async () => surfaces.setSessionSideSurface('s1', 'browser'));
+  await act(async () => reopenVisualizeTargets('s1', 'gone', ['v3.html']));
+  const state = { sessionId: 's1', tabs: [visual('v1'), visual('v3')], active: 'v3' };
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state, reveal: true, tab: 'v3' }));
+  assert.deepEqual(reveals.splice(0), ['s1'], 'a card of a closed tab the user pressed shows once it opened');
+
+  assert.deepEqual(await turnEnd('v1'), []);
+  await act(async () => revealVisualizeTab('s1', 'v2'));
+  await act(async () => setVisualizePanelOnScreen('s1', true));
+  assert.deepEqual([...visualizeUpdatedTabs('s1')], ['v1'], 'the mark stays until its own tab is viewed');
+  await act(async () => setVisualizePanelOnScreen('s1', false));
+});
+
+test('a first visual marked while hidden loses its mark once the panel shows it', () => {
+  applyVisualizeEvent({
+    sessionId: 'first',
+    state: { sessionId: 'first', tabs: [{ id: 'v1', label: 'a', panes: [], versions: [{ n: 1 }] }], active: null },
+    updated: 'v1',
+  });
+  applyVisualizeEvent({
+    sessionId: 'first',
+    state: { sessionId: 'first', tabs: [{ id: 'v1', label: 'a', panes: [], versions: [{ n: 1 }] }], active: 'v1' },
+  });
+  assert.deepEqual([...visualizeUpdatedTabs('first')], ['v1']);
+  setVisualizePanelOnScreen('first', true);
+  assert.deepEqual([...visualizeUpdatedTabs('first')], []);
+  setVisualizePanelOnScreen('first', false);
 });
 
 /** Mounts the side docks with the real header selection (useSideViewSelection) over one pane. */
