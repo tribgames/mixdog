@@ -172,13 +172,13 @@ export function createSideFileGuard(deps: SideFileGuardDeps) {
     // Another tab's in this pane counts as elsewhere: one file, one editor.
     if (holder && deps.singleTabLeaf?.() && !deps.mainTabKeys().has(key)) {
       // With a single tab no main tab takes it: shown in the dock that has it,
-      // or, held behind a tab the pane no longer shows, moved to this dock.
-      if (!holder.held) deps.dockOpenFile(holder.leafId, project, rel, line, accessToken, column || undefined, request);
-      else
-        whenSideFileSettled(holder.file, () => {
-          deps.dockCloseFile(holder.leafId, key);
-          dockOpen();
-        });
+      // or, held behind a tab the pane no longer shows, moved to this dock,
+      // its editor and edits with it (side-file-editor-portals).
+      if (holder.held) {
+        deps.dockCloseFile(holder.leafId, key);
+        if (deps.isDirty(sideFileDirtyKey(holder.file))) request.preview = false;
+        dockOpen();
+      } else deps.dockOpenFile(holder.leafId, project, rel, line, accessToken, column || undefined, request);
       return;
     }
     if (holder || deps.mainTabKeys().has(key)) {

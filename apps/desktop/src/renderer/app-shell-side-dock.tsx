@@ -496,21 +496,6 @@ export function renderPaneDockStripTrailing(
 ): React.ReactNode {
   const active = leaf.tabs.find((tab) => navigationKey(tab) === leaf.activeKey);
   const panelViews = workbenchSideLayout.layout.panel ?? [];
-  if (active?.kind === 'studio') {
-    // The Studio has no dock of its own: the strip ends with the panel toggle alone.
-    return (
-      <PaneDockToggles
-        groups={[]}
-        descriptors={sideViewDescriptors}
-        activeRoot={null}
-        sessionBound={false}
-        sessionPanel
-        leafId={leaf.id}
-        onSelect={() => {}}
-        onClose={() => {}}
-      />
-    );
-  }
   if (!active) return null;
   const sessionId = active.kind === 'session' ? active.id : '';
   const paneGroups = paneRightGroupsFor(workbenchSideLayout.layout.right, sessionId);
@@ -518,8 +503,9 @@ export function renderPaneDockStripTrailing(
   const entry = sessionDockEntry(leaf, sessionId, paneSideDocks, sessionSurfaces, paneGroups);
   const dockOpen = paneGroups.length > 0 && paneDockOpenNow(entry);
   if (active.kind !== 'session' && active.kind !== 'new') {
-    // A tab with no conversation has the panel only for what is attached to it.
-    if (leaf.id !== focusedLeafId || panelViews.every(isConversationView)) return null;
+    // A tab with no conversation has the panel only for what is attached to it, Studio also for its settings.
+    const panelHere = leaf.id === focusedLeafId && !panelViews.every(isConversationView);
+    if (active.kind !== 'studio' && !panelHere) return null;
     return (
       <PaneDockToggles
         groups={[]}

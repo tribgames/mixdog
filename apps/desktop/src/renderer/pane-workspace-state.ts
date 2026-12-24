@@ -10,6 +10,8 @@ import { isMobileRemoteSurface } from './mobile-surface';
 import { composerScopeHasContent } from './composer-draft';
 import { draftHasName } from './draft-pane-prefs-store';
 import { getSessionTabMode } from './session-tab-mode';
+import { paneDockOwnerOf } from './pane-side-dock-model';
+import { sideDockHoldsUnsaved } from './pane-side-dock-state';
 import {
   activateTabInPaneLeaf,
   canSplitPaneSize,
@@ -70,10 +72,24 @@ function isSoleNewTaskPane(layout: PaneNode, leafId: string): boolean {
 
 type DraftSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
 
-/** A draft someone typed into or named: single-tab mode keeps it open behind. */
+/** A draft someone typed into, named, or edited a side file beside: single-tab mode keeps it open behind. */
 function draftHoldsWork(draft: DraftSelection): boolean {
   const draftKey = draft.draftId || 'default';
-  return composerScopeHasContent(`draft:${draftKey}`) || draftHasName(draftKey);
+  return composerScopeHasContent(`draft:${draftKey}`) || draftHasName(draftKey) || draftDockHoldsUnsaved(draft);
+}
+
+const draftDockHoldsUnsaved = (draft: DraftSelection) => sideDockHoldsUnsaved(paneDockOwnerOf(draft));
+
+/** `openTabInPaneLeaf` for a view the user opens: a lone draft whose work only its tab leads back to stays open behind. */
+function openTab(
+  root: PaneNode,
+  leafId: string,
+  selection: WorkspaceSelection,
+  replaceKey: string,
+  options: { preview?: boolean; index?: number }
+): PaneNode {
+  const keepDraft = getSessionTabMode() === 'single' ? draftHoldsWork : draftDockHoldsUnsaved;
+  return openTabInPaneLeaf(root, leafId, selection, replaceKey, { ...options, keepDraft });
 }
 
 /** Single-tab mode: the conversation in front of `leaf` (its session, or a
@@ -156,7 +172,7 @@ export function openInFocusedState(
       );
       if (owner) {
         return {
-          layout: openTabInPaneLeaf(prev.layout, owner.id, selection, '', options),
+          layout: openTab(prev.layout, owner.id, selection, '', options),
           focusedLeafId: owner.id,
         };
       }
@@ -166,7 +182,7 @@ export function openInFocusedState(
     !replaceKey &&
     isMobileRemoteSurface() &&
     agentChatSlotKey(findPaneLeaf(prev.layout, prev.focusedLeafId), selection);
-  let layout = openTabInPaneLeaf(prev.layout, prev.focusedLeafId, selection, slot || replaceKey, options);
+  let layout = openTab(prev.layout, prev.focusedLeafId, selection, slot || replaceKey, options);
   if (slot || options.front) layout = activateTabInPaneLeaf(layout, prev.focusedLeafId, navigationKey(selection));
   return withLayout(prev, layout);
 }
@@ -199,7 +215,7 @@ function openInLeafState(
     if (!removed || !findPaneLeaf(removed, leafId)) return prev;
     layout = rebalancePaneAxes(removed, collapseDirection);
   }
-  let next = openTabInPaneLeaf(layout, leafId, selection, replaceKey, { index });
+  let next = openTab(layout, leafId, selection, replaceKey, { index });
   // A replaced tab that was behind another keeps its place; the opened conversation is still what the user asked to see.
   if (replaceKey) next = activateTabInPaneLeaf(next, leafId, key);
   if (next === prev.layout && prev.focusedLeafId === leafId) return prev;
@@ -319,7 +335,7 @@ function moveTabState(
   const removed = closeTabInPaneLeaf(prev.layout, sourceLeafId, key);
   if (!removed || !findPaneLeaf(removed, targetLeafId)) return prev;
   return {
-    layout: rebalancePaneAxes(openTabInPaneLeaf(removed, targetLeafId, selection, '', { index }), collapseDirection),
+    layout: rebalancePaneAxes(openTab(removed, targetLeafId, selection, '', { index }), collapseDirection),
     focusedLeafId: targetLeafId,
   };
 }

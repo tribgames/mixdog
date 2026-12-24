@@ -388,6 +388,19 @@ test('a dock moves only to a pane tabbing its owner that has no dock for it, in 
   assert.equal(prompted({ L1: owned, L2: theirs }).length, 1);
 });
 
+test('unsaved files beside Studio, held behind a session, come back in front once that session is released', () => {
+  const unowned = withPaneDockFileOpened(closed(), fileLink, 1, { now: 1 });
+  const { files, activeFile, open, surface } = unowned;
+  const beside = { ...withPaneDockFileOpened(closed(), { project: 'C:/p', rel: 'b.ts' }, 2, { now: 2 }), owner: 's1' };
+  const docks = { L1: { ...beside, held: { '': { open, surface, diff: null, files, activeFile } } } };
+  const isDirty = (fileKey) => fileKey === sideFileKey(fileLink);
+  // s2 took s1's place: s1's clean file goes, and the unowned one is no longer behind anything.
+  const next = reconcilePaneDockOwners(docks, { L1: ['s2'] }, isDirty);
+  assert.deepEqual(next.L1.files, files);
+  assert.equal(next.L1.owner, undefined);
+  assert.deepEqual(normalizePaneSideDocks(next, ['L1'], RIGHT, false, true).L1.files, files, 'a split keeps it');
+});
+
 test("a parked owner front follows the owned entry's lifecycle and survives a restart", () => {
   const files = withPaneDockFileOpened(closed(), fileLink, 1, { now: 1 }).files;
   // s2 picked Source Control over s1's file: s1's front is parked.

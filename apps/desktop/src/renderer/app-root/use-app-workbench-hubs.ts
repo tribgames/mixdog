@@ -41,7 +41,7 @@ export function useAppWorkbenchHubs(
     setSelection,
     requestedSessionId,
   } = nav;
-  const { tabs, startTask, startProjectlessTask, activateSelection } = lifecycle.taskLifecycle;
+  const { tabs, startTask, activateSelection } = lifecycle.taskLifecycle;
   const { startProject, openSettings, renameSession, favoriteSession } = commands;
   const { sessionTitle, activeTabKey, toolProjectPath, workbenchWorkspace } = context;
   const {
@@ -54,6 +54,7 @@ export function useAppWorkbenchHubs(
     chooseFileTab,
     openTerminalTab,
     openStudioTab,
+    startTaskInPlace,
   } = tabWorkflow;
 
   const { activatePaneSurface, paneStripFor, stripTitleFor } = useAppPaneChrome({
@@ -105,8 +106,8 @@ export function useAppWorkbenchHubs(
       navigateTab,
       focusPaneTypingSurface,
       activatePaneSurface,
-      startTask,
-      startProjectlessTask,
+      startTask: startTaskInPlace,
+      startProjectlessTask: () => startTaskInPlace(undefined, true, true),
       openSettings,
       setQuickAccessMode,
       navigateEditorHistory,
@@ -185,8 +186,8 @@ function useSidebarHubWiring(
     setQuickAccessMode,
   } = shell;
   const { closeSidebarForNavigation, onboardingOpen, setOnboardingOpen } = nav;
-  const { taskLifecycle, runningAutomationNames, updateDialogOpen, updaterState, closeDesktopUpdate } = lifecycle;
-  const { openSession, renameProject, removeProject } = commands;
+  const { runningAutomationNames, updateDialogOpen, updaterState, closeDesktopUpdate } = lifecycle;
+  const { renameProject, removeProject } = commands;
   const {
     openStudioTab,
     focusStudioTab,
@@ -195,6 +196,8 @@ function useSidebarHubWiring(
     closeTab,
     pendingUnsavedClose,
     cancelPendingTabClose,
+    openSessionInPlace,
+    startTaskInPlace,
   } = tabWorkflow;
 
   return useAppSidebarHub({
@@ -208,11 +211,11 @@ function useSidebarHubWiring(
     extensionsSection,
     setExtensionsSection,
     closeSidebarForNavigation,
-    startTask: taskLifecycle.startTask,
+    startTask: startTaskInPlace,
     openStudioTab,
     focusStudioTab,
     focusConversationTab,
-    openSession,
+    openSession: openSessionInPlace,
     renameProject,
     removeProject,
     focusedLeafIdRef,

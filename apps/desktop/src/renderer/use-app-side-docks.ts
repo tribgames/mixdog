@@ -36,6 +36,7 @@ import { useSideViewPlaces } from './use-side-view-places';
 import { useStableEvent } from './use-stable-event';
 import { allowVisualizeReveal, answerOtherPanelViewOpen, suppressVisualizeReveal } from './visualize-store';
 import { clearTerminalFocusRequest, requestTerminalFocus } from './terminal-command-request';
+import { navigationKey } from './text-format';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 
@@ -150,6 +151,9 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     sessionOf: ownerOfLeaf,
     // Owned dock state follows its tab.
     paneSessions: Object.fromEntries(paneWorkspace.leaves.map((leaf) => [leaf.id, paneTabOwners(leaf.tabs)])),
+    paneTabs: Object.fromEntries(
+      paneWorkspace.leaves.map((leaf) => [leaf.id, leaf.tabs.map((tab) => navigationKey(tab))])
+    ),
   });
   const { surfacesMigrated, migrateLegacyTerminals } = sessionSurfaces;
   useEffect(() => {

@@ -7,7 +7,7 @@ import { sessionRailRoom } from './session-rail-layout';
 import { sessionSurfaceSessionFor } from './session-side-surface-policy';
 import { setSessionPanelShown } from './side-panel-preferences';
 import { isConversationView, leadingSideView, type SideViewHost, type SideViewSpot } from './side-view-groups';
-import { leadToSideView } from './side-view-lead';
+import { handBackFocus, leadToMovedSideView, leadToSideView } from './side-view-lead';
 import { requestTerminalFocus } from './terminal-command-request';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 import { useStableEvent } from './use-stable-event';
@@ -164,7 +164,7 @@ export function useSideViewPlaces({
     if (host === 'left') {
       setActiveSideViews((current) => ({ ...current, left: id }));
       applySidebarOpen(true);
-      leadToSideView(id);
+      leadToMovedSideView(id);
       return;
     }
     leaveLeft(id);
@@ -177,14 +177,25 @@ export function useSideViewPlaces({
       // The dock lets go of a child's terminal as it folds: the panel goes on with it.
       sessionSurfaces.setSessionTerminalSource(sessionId, terminalOf);
       requestTerminalFocus(sessionId);
-    } else leadToSideView(id, isConversationView(id) ? leafId : '');
+    } else leadToMovedSideView(id, isConversationView(id) ? leafId : '');
   };
   const place = useStableEvent(put);
   const moveTo = useStableEvent((id: WorkbenchSideViewId, host: SideViewHost) => put(id, endOf(host)));
+  const [handBack, setHandBack] = useState<{ leafId: string; near?: readonly WorkbenchSideViewId[] } | null>(null);
+  // After the commit that drew the new arrangement: the title that held the focus is gone by then.
+  useEffect(() => {
+    if (handBack) handBackFocus(handBack.leafId, handBack.near);
+  }, [handBack]);
   const takeOut = useStableEvent((id: WorkbenchSideViewId) => {
-    if (detach(id)) leaveLeft(id);
+    const beside = sideOf(id) === 'panel' ? (layout.panel ?? []) : groupFor(id);
+    if (!detach(id)) return;
+    leaveLeft(id);
+    setHandBack({ leafId: focusedLeafId, near: beside.filter((member) => member !== id) });
   });
-  const resetPlaces = useStableEvent(() => void reset());
+  const resetPlaces = useStableEvent(() => {
+    reset();
+    setHandBack({ leafId: focusedLeafId });
+  });
 
   return {
     showInSidePanel,

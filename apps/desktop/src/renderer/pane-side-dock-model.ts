@@ -630,8 +630,8 @@ export function paneDockHandoverTarget(
  * (side-file-editor-portals), so a rename or a move never remounts it. Only a
  * release would drop unsaved file tabs (`isDirty(fileKey)`), and that is
  * left undone: they stay exactly where they are, as does a move into a pane
- * that already holds that owner's own. When its pane closes it goes the way
- * every pane's dock entry always went.
+ * that already holds that owner's own. When its pane closes they move on
+ * (withClosedPanesUnsaved).
  */
 export function reconcilePaneDockOwners(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
@@ -649,12 +649,8 @@ export function reconcilePaneDockOwners(
   const dirty = (part: Pick<PaneSideDockEntry, 'files'>) =>
     part.files?.some((file) => isDirty(sideFileKey(file))) ?? false;
   const destinationOf = (owner: string, from: string) => paneDockHandoverTarget(next, paneSessions, owner, from);
-  /** `part` of `owner` joins `holder`: in front when that pane has nothing of
-   *  its own there, else held behind what it has. */
-  const moveTo = (owner: string, part: PaneDockHeld, holder: string) => {
-    const dest = next[holder] ?? CLOSED_ENTRY;
-    put(holder, hasPaneLocal(dest) ? withHeld(dest, { ...dest.held, [owner]: part }) : movedInto(dest, part, owner));
-  };
+  const moveTo = (owner: string, part: PaneDockHeld, holder: string) =>
+    put(holder, joined(next[holder] ?? CLOSED_ENTRY, owner, part));
   for (const leafId of Object.keys(docks)) {
     const entry = next[leafId];
     const owner = entry.owner;
@@ -666,7 +662,10 @@ export function reconcilePaneDockOwners(
       else {
         const holder = destinationOf(owner, leafId);
         if (holder || !dirty(entry)) {
-          put(leafId, withoutPaneLocal(entry));
+          const { '': unowned, ...others } = entry.held ?? {};
+          const left = withoutPaneLocal(entry);
+          // What no conversation owns stands behind nothing now.
+          put(leafId, unowned ? movedInto(withHeld(left, others), unowned, '') : left);
           if (holder) moveTo(owner, heldOf(entry), holder);
         }
       }
@@ -689,15 +688,71 @@ export function reconcilePaneDockOwners(
   return next;
 }
 
+/** `part` of `owner` joins `dest`: in front when `dest` has nothing of its own
+ *  there, else held behind what it has; its file tabs join those `owner`
+ *  already has there. */
+function joined(dest: PaneSideDockEntry, owner: string, part: PaneDockHeld): PaneSideDockEntry {
+  const own = dest.held?.[owner];
+  if (own) return withHeld(dest, { ...dest.held, [owner]: withMoreFiles(own, part) });
+  if (!hasPaneLocal(dest)) return movedInto(dest, part, owner);
+  if ((dest.owner ?? '') === owner) return withMoreFiles(dest, part);
+  return withHeld(dest, { ...dest.held, [owner]: part });
+}
+
+function withMoreFiles<T extends Pick<PaneSideDockEntry, 'files' | 'activeFile'>>(part: T, more: PaneDockHeld): T {
+  return {
+    ...part,
+    files: [...(part.files ?? []), ...(more.files ?? [])],
+    activeFile: part.activeFile ?? more.activeFile,
+  };
+}
+
+/** `part` with its unsaved file tabs alone; null without any. */
+function unsavedPart(part: PaneDockHeld, isDirty: (fileKey: string) => boolean): PaneDockHeld | null {
+  const files = (part.files ?? []).filter((file) => isDirty(sideFileKey(file)));
+  if (files.length === 0) return null;
+  const active = files.find((file) => sideFileKey(file) === part.activeFile) ?? files[files.length - 1];
+  const inFront = part.surface === PANE_DOCK_FILE_SURFACE;
+  return {
+    open: part.open && inFront,
+    surface: inFront ? PANE_DOCK_FILE_SURFACE : '',
+    diff: null,
+    files,
+    activeFile: sideFileKey(active),
+    ...(part.parked?.surface === PANE_DOCK_FILE_SURFACE ? { parked: part.parked } : {}),
+  };
+}
+
+/** The unsaved file tabs left in panes that closed go on in the pane
+ *  `heirOf` names, whoever owns them: a pane's dock drops with it, an unsaved
+ *  edit does not. Everything else those panes held drops. */
+export function withClosedPanesUnsaved(
+  docks: Readonly<Record<string, PaneSideDockEntry>>,
+  leafIds: readonly string[],
+  isDirty: (fileKey: string) => boolean,
+  heirOf: (closedLeafId: string) => string
+): Record<string, PaneSideDockEntry> {
+  let next = docks as Record<string, PaneSideDockEntry>;
+  for (const [leafId, entry] of Object.entries(docks)) {
+    if (leafIds.includes(leafId)) continue;
+    const heir = heirOf(leafId);
+    for (const [owner, part] of [[entry.owner ?? '', heldOf(entry)] as const, ...Object.entries(entry.held ?? {})]) {
+      const unsaved = heir ? unsavedPart(part, isDirty) : null;
+      if (unsaved) next = { ...next, [heir]: joined(next[heir] ?? CLOSED_ENTRY, owner, unsaved) };
+    }
+  }
+  return next;
+}
+
 /** The dirty side files of a pane's dock entry that closing a tab with owner
- *  key `owner` leaves with no editor: every part when the pane closes with
- *  the tab (its entry drops out), else what `owner` holds there (nothing else
- *  can show it; reconcilePaneDockOwners keeps it in place). A part whose
+ *  key `owner` leaves with no editor or no tab that shows them: every part
+ *  when the pane closes with the tab (its entry drops out), else what `owner`
+ *  holds there (null: another tab there still shows it). A part whose
  *  owner keeps a tab in another pane follows that tab instead, when
  *  `tabbedElsewhere` (paneDockHandoverTarget) names a pane to take it. */
 export function dirtySideFilesClosedWith(
   entry: PaneSideDockEntry | undefined,
-  owner: string,
+  owner: string | null,
   paneCloses: boolean,
   tabbedElsewhere: (owner: string) => boolean,
   isDirty: (fileKey: string) => boolean
@@ -708,9 +763,7 @@ export function dirtySideFilesClosedWith(
     ...Object.entries(entry.held ?? {}),
   ];
   return parts
-    .filter(([partOwner]) =>
-      paneCloses ? !(partOwner && tabbedElsewhere(partOwner)) : Boolean(owner) && partOwner === owner
-    )
+    .filter(([partOwner]) => (paneCloses ? !(partOwner && tabbedElsewhere(partOwner)) : partOwner === owner))
     .flatMap(([, part]) => (part.files ?? []).filter((file) => isDirty(sideFileKey(file))));
 }
 

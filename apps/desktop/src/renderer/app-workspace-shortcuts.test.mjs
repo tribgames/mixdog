@@ -119,8 +119,13 @@ test('Ctrl+T and Ctrl+` remain unclaimed', async (t) => {
   );
 });
 
-test('with a single tab Ctrl+W and Ctrl+Q close nothing, neither the tab nor, unhandled, the window', async (t) => {
-  await mountKeymap(t);
+test('with a single tab Ctrl+W and Ctrl+Q close a view that is no conversation, and else nothing, the window included', async (t) => {
+  const { root } = await mountKeymap(t);
+  const show = (kind) =>
+    act(async () => {
+      const tabs = [{ key: 'shown', title: '', selection: { kind } }];
+      root.render(React.createElement(Harness, { actions: { ...IDLE_ACTIONS, tabs, activeTabKey: 'shown' } }));
+    });
   let closes = 0;
   const onClose = () => {
     closes += 1;
@@ -135,10 +140,18 @@ test('with a single tab Ctrl+W and Ctrl+Q close nothing, neither the tab nor, un
     window.dispatchEvent(event);
     return event.defaultPrevented;
   };
+  const pressed = async (kind) => {
+    await show(kind);
+    closes = 0;
+    return [press('w'), press('q'), closes];
+  };
   setSessionTabMode('single');
-  assert.deepEqual([press('w'), press('q'), closes], [true, true, 0]);
+  for (const kind of ['session', 'new', 'project', 'studio'])
+    assert.deepEqual(await pressed(kind), [true, true, 0], kind);
+  for (const kind of ['file', 'diff', 'pull-request', 'browser', 'terminal'])
+    assert.deepEqual(await pressed(kind), [true, true, 2], kind);
   setSessionTabMode('multiple');
-  assert.deepEqual([press('w'), press('q'), closes], [true, true, 2]);
+  assert.deepEqual(await pressed('session'), [true, true, 2]);
 });
 
 async function mountAppKeys(t) {
