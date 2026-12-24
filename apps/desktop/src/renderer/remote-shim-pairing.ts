@@ -5,6 +5,7 @@ import { isInstalledMobileWebAppSurface, markDirectBrowserSurface } from './mobi
 import {
   REMOTE_PAIRING_STORAGE_KEYS,
   clearStoredRemotePairing,
+  durableRevokedKey,
   isRemoteClientCredential,
 } from './remote-pairing-recovery';
 import { browserProfile, newBrowserId } from './remote-browser-identity';
@@ -205,10 +206,9 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     if (ctx.deviceId) localStorage.setItem(DEVICE_STORAGE_KEY, ctx.deviceId);
   };
 
-  const durableRevokedKey = (): string => `${ctx.pairingKeys.token}.revoked`;
   const markDurableRevoked = (): void => {
     try {
-      localStorage.setItem(durableRevokedKey(), '1');
+      localStorage.setItem(durableRevokedKey(ctx.pairingKeys), '1');
     } catch {
       /* no storage: the durable copy is the only one left to delete */
     }
@@ -217,7 +217,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   const dropDurablePairing = async (): Promise<void> => {
     await clearDurablePairing(ctx.pairingKeys.token);
     try {
-      localStorage.removeItem(durableRevokedKey());
+      localStorage.removeItem(durableRevokedKey(ctx.pairingKeys));
     } catch {
       /* the flag stays; restore retries the delete */
     }
@@ -225,7 +225,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   /** Whether this container dropped the pairing its durable record may still hold (its delete not committed yet). */
   const pairingDropped = (): boolean => {
     try {
-      return localStorage.getItem(durableRevokedKey()) === '1';
+      return localStorage.getItem(durableRevokedKey(ctx.pairingKeys)) === '1';
     } catch {
       return false;
     }
@@ -280,7 +280,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     }
     try {
       // The committed copy is this approval now, not a revoked one.
-      localStorage.removeItem(durableRevokedKey());
+      localStorage.removeItem(durableRevokedKey(ctx.pairingKeys));
       writeLocalPairing(pairing);
       return true;
     } catch {
@@ -296,7 +296,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   const restoreDurablePairing = async (): Promise<void> => {
     let revoked = false;
     try {
-      revoked = localStorage.getItem(durableRevokedKey()) === '1';
+      revoked = localStorage.getItem(durableRevokedKey(ctx.pairingKeys)) === '1';
     } catch {
       /* no storage: nothing says the copy was dropped */
     }

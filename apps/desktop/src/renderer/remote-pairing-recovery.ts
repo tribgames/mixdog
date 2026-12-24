@@ -197,6 +197,9 @@ export function clearStoredRemotePairing(
   for (const key of Object.values(keys)) storage.removeItem(key);
 }
 
+/** Set while a dropped pairing's durable copy may still exist: that copy is never restored. */
+export const durableRevokedKey = (keys: RemotePairingKeys): string => `${keys.token}.revoked`;
+
 /** The PC's newer release, on offer until the user opens it. `open` answers false when it cannot be had. */
 export interface ReleaseOffer {
   version: string;

@@ -75,6 +75,20 @@ export function forgetHost(book: HostBook, url: string): HostBook {
   return { hosts, last: book.last === url ? '' : book.last };
 }
 
+/** Prefix of the cookie, one per PC on its relay's origin, that tells the relay page the PC was forgotten here and when.
+ *  That page's own storage holds the PC's pairing and its place in the in-app PC list, out of this app's reach; it clears
+ *  both before it uses them (apps/desktop/src/renderer/remote-forgotten-pcs.ts). */
+export const FORGOTTEN_PC_COOKIE = 'mixdog_forgotten_';
+
+export function forgottenPcCookie(host: PairedHost, now: number) {
+  return {
+    url: new URL(host.url).origin,
+    key: `${FORGOTTEN_PC_COOKIE}${host.deviceId}`,
+    value: String(now),
+    expires: new Date(now + 365 * 86_400_000).toUTCString(),
+  };
+}
+
 /** How long a launch waits for the relays to say which PCs are online. */
 export const PRESENCE_TIMEOUT_MS = 3_000;
 

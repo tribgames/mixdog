@@ -21,6 +21,7 @@ const noHooks: Hooks = {
   onAction() {},
   onCodeInput() {},
   onOpenHost() {},
+  onForgetHost() {},
 };
 
 function paint(state: (typeof PREVIEW_STATES)[number], codeValue = '') {
@@ -37,7 +38,11 @@ test('every preview state renders the real logo, a title, a subtitle slot and at
     const root = paint(state);
     const visual = root.querySelector('.mxp-vis');
     assert.ok(visual, `${state}: visual slot`);
-    assert.equal(root.querySelector('.mxp-ring, svg'), null, 'nothing decorative under the subtitle or in buttons');
+    assert.deepEqual(
+      [...root.querySelectorAll('.mxp-ring, svg')].filter((node) => !node.closest('.mxp-pc-forget')),
+      [],
+      'nothing decorative under the subtitle or in buttons'
+    );
     assert.equal(visual.querySelector('img.mxp-logo')?.getAttribute('src'), './mixdog-logo-titanium.svg', state);
     assert.equal(visual.querySelector('.mxp-ring'), null, `${state}: no ring`);
     assert.equal(
@@ -67,16 +72,17 @@ test('start: v4 copy, QR primary + keypad secondary, text-only buttons, no saved
   assert.equal(empty.querySelector('.mxp-link, .mxp-pc, .mxp-section, .mxp-back'), null);
 });
 
-test('start with saved PCs: one row per PC, last used marked, tap opens it; scan and code stay as text buttons', () => {
+test('start with saved PCs: one row per PC, last used marked, tap opens it, its trash button names it and only asks; scan and code stay as text buttons', () => {
   for (const s of [STRINGS.ko, STRINGS.en]) {
     const dom = new JSDOM('<!doctype html><div id="screen"></div>');
     const root = dom.window.document.getElementById('screen') as HTMLElement;
     const state = stateForPreview('start-with-pcs', s);
     const opened: string[] = [];
+    const asked: string[] = [];
     renderPairing(
       root,
       { view: viewFor(state, s), state, strings: s, codeValue: '' },
-      { ...noHooks, onOpenHost: (url) => opened.push(url) }
+      { ...noHooks, onOpenHost: (url) => opened.push(url), onForgetHost: (url) => asked.push(url) }
     );
     assert.equal(root.querySelector('.mxp-title')?.textContent, s.pickHeading);
     assert.ok(root.querySelector('.mxp-block.pcs'));
@@ -85,7 +91,7 @@ test('start with saved PCs: one row per PC, last used marked, tap opens it; scan
       rows.map((row) => [
         row.querySelector('.mxp-pc-name')?.textContent,
         row.querySelector('.mxp-pc-meta')?.textContent,
-        row.classList.contains('last'),
+        row.parentElement?.classList.contains('last'),
       ]),
       [
         ['Home PC', `${s.pcLast} · ${s.pcOffline}`, true],
@@ -94,6 +100,13 @@ test('start with saved PCs: one row per PC, last used marked, tap opens it; scan
     );
     rows[1].click();
     assert.deepEqual(opened, [state.pcs?.[1].url]);
+    const trash = [...root.querySelectorAll<HTMLButtonElement>('.mxp-pc-row > .mxp-pc + .mxp-pc-forget')];
+    assert.deepEqual(
+      trash.map((button) => button.getAttribute('aria-label')),
+      ['Home PC', 'Office PC'].map((name) => s.forgetPc.replace('{pc}', name))
+    );
+    trash[0].click();
+    assert.deepEqual([asked, opened.length], [[state.pcs?.[0].url], 1], 'the trash button does not open its PC');
     assert.deepEqual(
       [...root.querySelectorAll<HTMLButtonElement>('.mxp-actions button')].map((b) => [
         b.dataset.action,
@@ -106,6 +119,7 @@ test('start with saved PCs: one row per PC, last used marked, tap opens it; scan
     );
   }
   assert.equal(STRINGS.ko.pcLast, '마지막으로 사용');
+  assert.deepEqual([STRINGS.ko.forget, STRINGS.ko.forgetPc], ['지우기', '{pc} 지우기']);
 });
 
 test('saved PCs with unknown presence show no state; an update offer takes the start step over; no saved PC shows the connect screen', () => {

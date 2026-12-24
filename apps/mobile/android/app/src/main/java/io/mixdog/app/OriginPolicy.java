@@ -85,4 +85,9 @@ final class OriginPolicy {
     String origin = originOf(url);
     return origin != null && (BUNDLED.contains(origin) || saved.contains(origin));
   }
+
+  /** Whether a push from this PC is shown; an older PC sends no id, and savedIds is null until ids were ever stored. */
+  static boolean showsPushFrom(String hostId, Set<String> savedIds) {
+    return hostId.isEmpty() || savedIds == null || savedIds.contains(hostId.toLowerCase(Locale.ROOT));
+  }
 }

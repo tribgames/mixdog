@@ -5,11 +5,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.PowerManager;
 import android.view.View;
 import android.view.ViewGroup;
+import android.webkit.CookieManager;
+import android.webkit.WebHistoryItem;
 import android.webkit.WebView;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
@@ -221,7 +224,11 @@ public class MainActivity extends BridgeActivity {
     runOnUiThread(() -> {
       applyPickerThemeBacking();
       if (getBridge() == null || getBridge().getWebView() == null) return;
-      getBridge().getWebView().loadUrl(getBridge().getLocalUrl() + "/?manage=1");
+      WebView webView = getBridge().getWebView();
+      // The page Back returns to: the picker keeps Back off it once its PC is removed there.
+      WebHistoryItem behind = webView.copyBackForwardList().getCurrentItem();
+      String from = behind == null ? "" : "&from=" + Uri.encode(behind.getUrl());
+      webView.loadUrl(getBridge().getLocalUrl() + "/?manage=1" + from);
     });
   }
 
@@ -297,6 +304,8 @@ public class MainActivity extends BridgeActivity {
       if (pm != null && !pm.isInteractive()) nativeHost.onBackground();
       nativeHost.onPause();
     }
+    // The WebView writes a cookie change up to 30 s late: a forgotten-PC mark a page cleared would be back after a kill.
+    CookieManager.getInstance().flush();
     super.onPause();
   }
 

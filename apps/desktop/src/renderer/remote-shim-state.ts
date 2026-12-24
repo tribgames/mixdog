@@ -31,6 +31,7 @@ import { createSnapshotDeltaDecoder } from '../main/state-delta';
 import { newBrowserId } from './remote-browser-identity';
 import { createCompactTranscriptExpander } from './remote-compact-frames';
 import { REMOTE_CONNECTION_READY_EVENT, reportRemoteConnectionIssue } from './remote-connection-state';
+import { clearForgottenPcs } from './remote-forgotten-pcs';
 import {
   REMOTE_PAIRING_STORAGE_KEYS,
   canReuseStoredRemoteClientRegistration,
@@ -345,6 +346,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     // Before the device label is overwritten by this route: credentials from
     // before namespacing belong to the device that label names.
     migrateLegacyRemotePairing(localStorage, location.origin);
+    clearForgottenPcs();
     deviceId = readRemoteDeviceId(location.pathname, document.cookie) || localStorage.getItem(DEVICE_STORAGE_KEY) || '';
     keys = remotePairingKeys(location.origin, deviceId);
     const storedServer = localStorage.getItem(keys.server) || '';

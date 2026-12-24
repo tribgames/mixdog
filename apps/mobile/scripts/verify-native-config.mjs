@@ -114,6 +114,13 @@ check(
   nativeHost.includes('isMainFrame') && nativeHost.includes('OriginPolicy.isBundled(origin)'),
   'android main-frame / bundled-only setAllowedOrigins'
 );
+check(
+  nativeHost.includes('optJSONArray("hostIds")') &&
+    read(`${javaDir}MixdogMessagingService.java`).includes(
+      'if (!OriginPolicy.showsPushFrom(hostId, MixdogOrigins.hostIds(this))) return;'
+    ),
+  'android shows no push from a PC removed from the phone'
+);
 const webViewClientJava = read(`${javaDir}MixdogWebViewClient.java`);
 check(
   mainActivity.includes('MixdogWebViewClient') && webViewClientJava.includes('shouldOverrideUrlLoading'),

@@ -5,10 +5,11 @@ import android.content.SharedPreferences;
 import java.util.HashSet;
 import java.util.Set;
 
-/** The paired relay origins the bundled pairing screen last reported (persisted). */
+/** The paired relay origins and PC ids the bundled pairing screen last reported (persisted). */
 final class MixdogOrigins {
   private static final String PREFS = "mixdog_origins";
   private static final String SAVED = "saved";
+  private static final String HOST_IDS = "host_ids";
 
   private MixdogOrigins() {}
 
@@ -20,8 +21,19 @@ final class MixdogOrigins {
     return OriginPolicy.sanitize(prefs(context).getStringSet(SAVED, new HashSet<>()));
   }
 
-  static void save(Context context, Set<String> origins) {
-    prefs(context).edit().putStringSet(SAVED, new HashSet<>(origins)).apply();
+  /** Null when the pairing screen never reported ids. */
+  static Set<String> hostIds(Context context) {
+    return prefs(context).getStringSet(HOST_IDS, null);
+  }
+
+  /** Null hostIds (an older pairing screen) drops the stored ids: a stale list would mute a newly paired PC. On disk before
+   *  it returns: a push that comes after the app was ended reads it there. */
+  static void save(Context context, Set<String> origins, Set<String> hostIds) {
+    prefs(context)
+        .edit()
+        .putStringSet(SAVED, new HashSet<>(origins))
+        .putStringSet(HOST_IDS, hostIds)
+        .commit();
   }
 
   static boolean isAllowed(Context context, String url) {

@@ -49,7 +49,8 @@ in the WebView; every other link opens in the system browser (no wildcard
 `allowNavigation`). The native bridge is limited the same way:
 
 - The pairing screen reports the saved origins (`setAllowedOrigins`, accepted
-  from the bundled screen only); each platform persists them.
+  from the bundled screen only); each platform persists them. The saved PCs' ids
+  go along (`hostIds`): Android shows no push from a PC that is not among them.
 - Android: `MixdogNativeHost` is an AndroidX `WebMessageListener` registered with
   those origins as rules and re-checks main frame + origin on every message;
   `MixdogWebViewClient` guards top-level navigation.

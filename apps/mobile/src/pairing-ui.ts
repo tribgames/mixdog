@@ -85,6 +85,8 @@ export const STRINGS = {
     pcLast: 'Last used',
     pcOnline: 'Online',
     pcOffline: 'Offline',
+    forget: 'Forget',
+    forgetPc: 'Forget {pc}',
   },
   ko: {
     heading: 'PC에 연결',
@@ -141,6 +143,8 @@ export const STRINGS = {
     pcLast: '마지막으로 사용',
     pcOnline: '온라인',
     pcOffline: '오프라인',
+    forget: '지우기',
+    forgetPc: '{pc} 지우기',
   },
 };
 export type Strings = typeof STRINGS.en;
@@ -167,6 +171,8 @@ export interface ScreenState {
   pcs?: SavedPc[];
   /** URL of the saved PC being opened from the list: the rows wait for it. */
   opening?: string;
+  /** URL of the saved PC the user is being asked to confirm forgetting. */
+  forgetting?: string;
 }
 
 export interface SavedPc {
@@ -208,7 +214,8 @@ export interface View {
 
 /** Whether Android Back should be handled inside the bundled pairing screen
  *  rather than leaving it (back to a PC page or the launcher). */
-export function pairingBackAction(state: ScreenState): 'dismiss-update' | 'cancel' | null {
+export function pairingBackAction(state: ScreenState): 'close-forget' | 'dismiss-update' | 'cancel' | null {
+  if (state.forgetting) return 'close-forget';
   if (state.step === 'start') {
     if (state.update) return 'dismiss-update';
     return state.opening ? 'cancel' : null;
@@ -377,6 +384,8 @@ export interface Hooks {
   onCodeInput(digits: string): void;
   /** A saved PC was tapped. */
   onOpenHost(url: string): void;
+  /** A saved PC's trash button was tapped. */
+  onForgetHost(url: string): void;
 }
 
 export interface RenderInput {
@@ -479,21 +488,100 @@ function pcMetaText(pc: SavedPc, busy: boolean, s: Strings): string {
   return parts.join(' · ');
 }
 
-function pcRow(doc: Document, pc: SavedPc, input: RenderInput, hooks: Hooks): HTMLButtonElement {
-  const row = el(doc, 'button', 'mxp-step mxp-pc') as HTMLButtonElement;
-  row.type = 'button';
-  row.dataset.action = 'open-pc';
-  row.dataset.url = pc.url;
-  row.classList.toggle('last', pc.last);
+const forgetLabel = (name: string, s: Strings): string => s.forgetPc.replace('{pc}', () => name);
+
+const TRASH_ICON =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 11v6M14 11v6M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>';
+
+function pcRow(doc: Document, pc: SavedPc, input: RenderInput, hooks: Hooks): HTMLElement {
+  const opening = Boolean(input.state.opening);
   const busy = input.state.opening === pc.url;
-  row.disabled = Boolean(input.state.opening);
-  row.classList.toggle('busy', busy);
-  if (busy) row.setAttribute('aria-busy', 'true');
+  const row = el(doc, 'div', 'mxp-step mxp-pc-row');
+  row.classList.toggle('last', pc.last);
+  row.classList.toggle('waiting', opening && !busy);
+  const open = el(doc, 'button', 'mxp-pc') as HTMLButtonElement;
+  open.type = 'button';
+  open.dataset.action = 'open-pc';
+  open.dataset.url = pc.url;
+  open.disabled = opening;
+  open.classList.toggle('busy', busy);
+  if (busy) open.setAttribute('aria-busy', 'true');
   const meta = pcMetaText(pc, busy, input.strings);
-  row.append(el(doc, 'span', 'mxp-pc-name', pc.name));
-  if (meta) row.append(el(doc, 'span', 'mxp-pc-meta', meta));
-  row.addEventListener('click', () => hooks.onOpenHost(pc.url));
+  open.append(el(doc, 'span', 'mxp-pc-name', pc.name));
+  if (meta) open.append(el(doc, 'span', 'mxp-pc-meta', meta));
+  open.addEventListener('click', () => hooks.onOpenHost(pc.url));
+  const forget = el(doc, 'button', 'mxp-pc-forget') as HTMLButtonElement;
+  forget.type = 'button';
+  forget.dataset.action = 'forget-pc';
+  forget.dataset.url = pc.url;
+  forget.disabled = opening;
+  forget.setAttribute('aria-label', forgetLabel(pc.name, input.strings));
+  forget.innerHTML = TRASH_ICON;
+  forget.addEventListener('click', () => hooks.onForgetHost(pc.url));
+  row.append(open, forget);
   return row;
+}
+
+/** Ask before a saved PC is forgotten. The layer is a sibling of `root`, so a
+ *  repaint of the list under it (a late online state, an update offer) neither
+ *  closes it nor takes its focus. Returns what closes it unanswered. */
+export function openForgetDialog(
+  root: HTMLElement,
+  pc: { url: string; name: string },
+  s: Strings,
+  hooks: { onClose(): void; onForget(): void }
+): () => void {
+  const doc = root.ownerDocument;
+  const layer = el(doc, 'div', 'mxp-dialog-layer');
+  const dialog = el(doc, 'section', 'mxp-dialog');
+  const title = el(doc, 'h2', '', forgetLabel(pc.name, s));
+  title.id = 'forget-title';
+  dialog.setAttribute('role', 'alertdialog');
+  dialog.setAttribute('aria-modal', 'true');
+  dialog.setAttribute('aria-labelledby', title.id);
+  const close = (): void => {
+    doc.removeEventListener('keydown', onKeyDown);
+    layer.remove();
+    root.removeAttribute('inert');
+    hooks.onClose();
+    root.querySelector<HTMLElement>(`[data-action="forget-pc"][data-url="${pc.url}"]`)?.focus();
+  };
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') close();
+  };
+  const button = (
+    action: string,
+    className: string,
+    label: string,
+    onClick: (event: MouseEvent) => void
+  ): HTMLElement => {
+    const node = el(doc, 'button', className, label) as HTMLButtonElement;
+    node.type = 'button';
+    node.dataset.action = action;
+    node.addEventListener('click', onClick);
+    return node;
+  };
+  const cancel = button('cancel', '', s.cancel, close);
+  const footer = el(doc, 'footer');
+  footer.append(
+    cancel,
+    button('forget', 'danger', s.forget, (event) => {
+      // A double tap on a trash button lands its second tap here.
+      if (event.detail > 1) return;
+      close();
+      hooks.onForget();
+    })
+  );
+  dialog.append(title, footer);
+  layer.append(dialog);
+  layer.addEventListener('click', (event) => {
+    if (event.target === layer) close();
+  });
+  doc.addEventListener('keydown', onKeyDown);
+  root.setAttribute('inert', '');
+  root.after(layer);
+  cancel.focus();
+  return close;
 }
 
 function updateText(update: NonNullable<ScreenState['update']>, s: Strings): string {

@@ -58,6 +58,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: '最後に使用',
     pcOnline: 'オンライン',
     pcOffline: 'オフライン',
+    forget: '削除',
+    forgetPc: '{pc}を削除',
   },
   'zh-CN': {
     heading: '连接到电脑',
@@ -114,6 +116,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: '上次使用',
     pcOnline: '在线',
     pcOffline: '离线',
+    forget: '移除',
+    forgetPc: '移除 {pc}',
   },
   'zh-TW': {
     heading: '連線到電腦',
@@ -170,6 +174,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: '上次使用',
     pcOnline: '線上',
     pcOffline: '離線',
+    forget: '刪除',
+    forgetPc: '刪除 {pc}',
   },
   es: {
     heading: 'Conectar con el PC',
@@ -226,6 +232,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Último usado',
     pcOnline: 'En línea',
     pcOffline: 'Sin conexión',
+    forget: 'Eliminar',
+    forgetPc: 'Eliminar {pc}',
   },
   fr: {
     heading: 'Se connecter au PC',
@@ -282,6 +290,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Dernier utilisé',
     pcOnline: 'En ligne',
     pcOffline: 'Hors ligne',
+    forget: 'Oublier',
+    forgetPc: 'Oublier {pc}',
   },
   de: {
     heading: 'Mit dem PC verbinden',
@@ -339,6 +349,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Zuletzt verwendet',
     pcOnline: 'Online',
     pcOffline: 'Offline',
+    forget: 'Löschen',
+    forgetPc: '{pc} löschen',
   },
   it: {
     heading: 'Connettiti al PC',
@@ -395,6 +407,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Ultimo usato',
     pcOnline: 'Online',
     pcOffline: 'Offline',
+    forget: 'Dimentica',
+    forgetPc: 'Dimentica {pc}',
   },
   'pt-BR': {
     heading: 'Conectar ao PC',
@@ -451,6 +465,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Último usado',
     pcOnline: 'Online',
     pcOffline: 'Offline',
+    forget: 'Esquecer',
+    forgetPc: 'Esquecer {pc}',
   },
   ru: {
     heading: 'Подключение к ПК',
@@ -507,6 +523,8 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Последний использованный',
     pcOnline: 'В сети',
     pcOffline: 'Не в сети',
+    forget: 'Удалить',
+    forgetPc: 'Удалить {pc}',
   },
   vi: {
     heading: 'Kết nối với PC',
@@ -563,5 +581,7 @@ export const OTHER_STRINGS: Record<string, Strings> = {
     pcLast: 'Dùng gần nhất',
     pcOnline: 'Trực tuyến',
     pcOffline: 'Ngoại tuyến',
+    forget: 'Xóa',
+    forgetPc: 'Xóa {pc}',
   },
 };

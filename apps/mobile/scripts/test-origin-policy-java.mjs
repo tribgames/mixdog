@@ -24,6 +24,13 @@ ${cases.allowed.map((c) => `    eq(OriginPolicy.isAllowed(${j(c.url)}, saved), $
     List<Object> input = new ArrayList<>(); ${cases.sanitize.input.map((v) => `input.add(${typeof v === 'string' ? j(v) : 'null'});`).join(' ')}
     Set<String> expected = new HashSet<>(Arrays.asList(${cases.sanitize.output.map(j).join(', ')}));
     eq(OriginPolicy.sanitize(input), expected, "sanitize");
+    Set<String> ids = new HashSet<>(Arrays.asList("0a1b"));
+    eq(OriginPolicy.showsPushFrom("0a1b", ids), true, "push from a saved PC");
+    eq(OriginPolicy.showsPushFrom("0A1B", ids), true, "push id in another case");
+    eq(OriginPolicy.showsPushFrom("f9e8", ids), false, "push from a removed PC");
+    eq(OriginPolicy.showsPushFrom("0a1b", new HashSet<>()), false, "push after the only PC was removed");
+    eq(OriginPolicy.showsPushFrom("", ids), true, "push from a PC that sends no id");
+    eq(OriginPolicy.showsPushFrom("f9e8", null), true, "push before any ids were stored");
     if (failures > 0) System.exit(1);
     System.out.println("origin policy (java): ok");
   }

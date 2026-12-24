@@ -55,6 +55,10 @@ export function savePcName(deviceId: string, rawName: string): void {
   }
 }
 
+export function removeSavedPc(deviceId: string): void {
+  localStorage.setItem(SAVED_PCS_KEY, JSON.stringify(readSavedPcs().filter((pc) => pc.deviceId !== deviceId)));
+}
+
 export function currentDeviceId(): string {
   const fromRoute = /^\/d\/([^/]+)/u.exec(location.pathname)?.[1] ?? '';
   if (ROUTE_ID.test(fromRoute)) return fromRoute.toLowerCase();

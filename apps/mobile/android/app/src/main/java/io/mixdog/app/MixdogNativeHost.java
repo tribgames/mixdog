@@ -20,7 +20,9 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import org.json.JSONTokener;
@@ -293,7 +295,10 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
           List<String> list = new ArrayList<>();
           for (int i = 0; origins != null && i < origins.length(); i++)
             list.add(origins.optString(i));
-          MixdogOrigins.save(activity, OriginPolicy.sanitize(list));
+          JSONArray ids = args.optJSONArray("hostIds");
+          Set<String> hostIds = ids == null ? null : new HashSet<>();
+          for (int i = 0; ids != null && i < ids.length(); i++) hostIds.add(ids.optString(i));
+          MixdogOrigins.save(activity, OriginPolicy.sanitize(list), hostIds);
           return "true";
         case "getNativeCapabilities":
           return "{\"fileSave\":1,\"openExternal\":1}";
