@@ -3951,8 +3951,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let session_titles = {
         use mixdog_core_session::session::session_title::{LineTitleLog, SessionTitles, StoredTitles, TitleDeps, TitleHooks};
         let stored = Arc::new(StoredTitles::new(thread_state.clone(), thread_state.clone(), clock_agent.clone()));
-        let deps =
-            TitleDeps::new(Arc::new(summaries.title_completion()), stored, Arc::new(LineTitleLog(b.log.line_log())), Arc::new(mixdog_js::default_locale_tag));
+        let deps = TitleDeps::new(
+            Arc::new(summaries.title_completion()),
+            stored,
+            Arc::new(LineTitleLog(b.log.line_log())),
+            Arc::new(|| mixdog_core::run_host::rules_lead::response_locale().to_owned()),
+        );
         Arc::new(TitleHooks::new(SessionTitles::new(deps)))
     };
     {

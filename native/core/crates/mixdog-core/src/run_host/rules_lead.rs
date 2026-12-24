@@ -323,12 +323,36 @@ fn system_locale_id(locale: &str) -> Option<String> {
     language_prompt_of(&id).is_some().then_some(id)
 }
 
+/// The profile language of a macOS preferred language. Unlike a system locale, `zh-Hans-HK` is common there: the script decides before the region.
+fn preferred_language_id(tag: &str) -> Option<String> {
+    match parse_locale(tag) {
+        Some((language, Some(script), _)) if language == "zh" && script == "Hans" => Some("zh-Hans".to_owned()),
+        _ => system_locale_id(tag),
+    }
+}
+
+fn response_locale_from(locale: String, locale_is_set: bool, preferred: impl FnOnce() -> Vec<String>) -> String {
+    if locale_is_set {
+        return locale;
+    }
+    preferred().iter().find_map(|tag| preferred_language_id(tag)).unwrap_or(locale)
+}
+
+static RESPONSE_LOCALE: LazyLock<String> =
+    LazyLock::new(|| response_locale_from(mixdog_js::default_locale_tag(), mixdog_js::default_locale_is_set(), mixdog_js::preferred_languages));
+
+/// The locale the `system` response language stands for. macOS starts apps from Finder, the Dock and at login
+/// without a locale; the user's preferred languages answer then. Read once, as the default locale is.
+pub fn response_locale() -> &'static str {
+    &RESPONSE_LOCALE
+}
+
 struct LanguagePrompt {
     id: String,
     prompt: &'static str,
 }
 
-/// `profileLanguagePrompt`: `system_locale` is the host's `Intl.DateTimeFormat` locale.
+/// `profileLanguagePrompt`: `system_locale` is [`response_locale`].
 fn profile_language_prompt(language: &str, system_locale: &str) -> Option<LanguagePrompt> {
     if language != "system" {
         return language_prompt_of(language).map(|prompt| LanguagePrompt { id: language.to_owned(), prompt });
@@ -440,5 +464,55 @@ mod tests {
 
         let english = build_language_section(&paths, false, "en-US");
         assert!(!english.contains(natural) && !english.contains(terms), "{english}");
+    }
+
+    /// The language section, and the `(id, name)` recorded with the session.
+    fn answer(config: &Value, locale: &str) -> (String, Option<(String, String)>) {
+        let paths = LeadPaths { plugin_root: Path::new("."), data_dir: Path::new("."), config: Some(config), files: &LiveFiles };
+        (build_language_section(&paths, false, locale), build_lead_language(&paths, locale))
+    }
+
+    fn without_a_locale(preferred: &[&str]) -> String {
+        response_locale_from("en-US".to_owned(), false, || preferred.iter().map(|tag| (*tag).to_owned()).collect())
+    }
+
+    #[test]
+    fn a_process_without_a_locale_answers_in_the_preferred_language() {
+        let (section, recorded) = answer(&serde_json::json!({}), &without_a_locale(&["ko-KR", "en-KR"]));
+        assert!(section.contains("Write all user-facing text in Korean,"), "{section}");
+        assert_eq!(recorded, Some(("ko".to_owned(), "Korean".to_owned())));
+    }
+
+    #[test]
+    fn a_terminal_locale_and_a_chosen_language_stay_authoritative() {
+        let terminal = response_locale_from("en-US".to_owned(), true, || panic!("the preferred languages were read"));
+        let (section, recorded) = answer(&serde_json::json!({}), &terminal);
+        assert!(section.contains("Write all user-facing text in English,"), "{section}");
+        assert_eq!(recorded, Some(("en".to_owned(), "English".to_owned())));
+
+        let japanese = serde_json::json!({ "agent": { "profile": { "language": "ja" } } });
+        let (section, recorded) = answer(&japanese, &without_a_locale(&["ko-KR"]));
+        assert!(section.contains("Write all user-facing text in Japanese"), "{section}");
+        assert_eq!(recorded.map(|(id, _)| id).as_deref(), Some("ja"));
+    }
+
+    #[test]
+    fn the_first_preferred_language_with_a_prompt_is_used() {
+        let cases: [(&[&str], &str); 10] = [
+            (&["en-KR", "ko-KR"], "en"),
+            (&["sv-SE", "ko-KR", "en-KR"], "ko"),
+            (&["zh-Hans-CN"], "zh-Hans"),
+            (&["zh-Hans-HK"], "zh-Hans"),
+            (&["zh-Hant-TW"], "zh-Hant"),
+            (&["zh-Hant"], "zh-Hant"),
+            (&["zh-HK"], "zh-Hant"),
+            (&["zh-CN"], "zh-Hans"),
+            (&["sv-SE"], "en"),
+            (&[], "en"),
+        ];
+        for (preferred, expected) in cases {
+            let (_, recorded) = answer(&serde_json::json!({}), &without_a_locale(preferred));
+            assert_eq!(recorded.map(|(id, _)| id).as_deref(), Some(expected), "{preferred:?}");
+        }
     }
 }

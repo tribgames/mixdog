@@ -29,6 +29,6 @@ pub trait PromptSources {
     /// `normalizeInstructionFilesMode(config.instructionFiles)`, else `configuredInstructionFilesMode()`.
     fn instruction_files_mode(&self, config_mode: Option<&Value>) -> String;
 
-    /// The host's `Intl.DateTimeFormat().resolvedOptions().locale` (the `system` response language).
+    /// The locale the `system` response language stands for.
     fn system_locale(&self) -> String;
 }

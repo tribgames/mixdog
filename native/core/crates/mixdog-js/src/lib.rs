@@ -16,6 +16,7 @@ mod locale_compare;
 pub mod math;
 pub mod nodepath;
 mod number;
+mod preferred_languages;
 mod regex;
 mod regex_error;
 pub mod ssrf_guard;
@@ -27,7 +28,7 @@ pub mod uv_error;
 
 pub use array_sort::js_sort_by;
 pub use date_string::date_to_string;
-pub use default_locale::{default_locale_id, default_locale_tag};
+pub use default_locale::{default_locale_id, default_locale_is_set, default_locale_tag};
 pub use hex::{hex_digit, hex_encode};
 pub use int_prefix::{leading_digits, parse_int_prefix};
 pub use json::ordered_keys as js_object_keys;
@@ -62,6 +63,7 @@ pub use number::to_number;
 pub use number::to_number_of;
 pub use number::value_to_string;
 pub use number::{number_to_radix, parse_int_radix};
+pub use preferred_languages::preferred_languages;
 pub use regex::Caps;
 pub use regex::JsRegex;
 #[cfg(feature = "prefilter-probe")]

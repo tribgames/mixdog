@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::run_host::assemble::RunSettings;
 use crate::run_host::host_seams::ConfigSeams;
-use crate::run_host::rules_lead::{LeadPaths, build_lead_language};
+use crate::run_host::rules_lead::{LeadPaths, build_lead_language, response_locale};
 use mixdog_core_agents::agents::AgentDefinitions;
 use mixdog_core_config::config::Config;
 
@@ -375,7 +375,7 @@ impl ConfigSeams for ConfigRunSeams {
             config: Some(&whole),
             files: &mixdog_core_prompt::prompt::source_files::LiveFiles,
         };
-        build_lead_language(&paths, &mixdog_js::default_locale_tag())
+        build_lead_language(&paths, response_locale())
     }
 }
 

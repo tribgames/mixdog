@@ -21,6 +21,7 @@ use mixdog_protocol::ProcessHandle;
 use mixdog_rt::{CancellationToken, CpuInteractive, InLane, InteractiveIo, JobDropped, LaneToken, SubmitWaitError};
 
 use super::prompt_session::PromptPaths;
+use super::rules_lead::response_locale;
 use mixdog_core_prompt::prompt::probes::ProbeRequest;
 use mixdog_core_prompt::prompt::probes::StartupObservations;
 use mixdog_core_prompt::prompt::real_sources::HostFacts;
@@ -314,9 +315,8 @@ async fn read_sources<R>(
 ) -> Result<Read, String> {
     let (facts, observed, wants, reads) = (facts.clone(), observed.clone(), job.wants.clone(), job.reads.clone());
     waited(io.interactive, cancel, "source read", move |lane| {
-        let locale = mixdog_js::default_locale_tag();
         let files = FileReads::new(lane);
-        let source_facts = SourceFacts::read(lane, &files, facts.host(&locale), &observed, &wants);
+        let source_facts = SourceFacts::read(lane, &files, facts.host(response_locale()), &observed, &wants);
         reads(PromptPaths { plugin_root: &facts.plugin_root, data_dir: &facts.data_dir, files: &files });
         Read { files: files.snapshot(), facts: source_facts }
     })
@@ -333,8 +333,7 @@ async fn assemble<R: Send + 'static>(
 ) -> Result<R, String> {
     let (facts, observed, read, assembly) = (facts.clone(), observed.clone(), read.clone(), assembly.clone());
     waited(probes.assembly, cancel, "assembly", move |_lane| {
-        let locale = mixdog_js::default_locale_tag();
-        let sources = RealSources::new(&read.files, &read.facts, facts.host(&locale), &observed);
+        let sources = RealSources::new(&read.files, &read.facts, facts.host(response_locale()), &observed);
         let assembled = assembly(PromptPaths { plugin_root: &facts.plugin_root, data_dir: &facts.data_dir, files: &read.files }, &sources);
         match read.files.gap().or_else(|| read.facts.gap()) {
             Some(question) => Err(format!("the prompt composition asked {question}, which its source read did not cover")),
@@ -553,8 +552,7 @@ mod tests {
             .interactive_io
             .submit(&CancellationToken::new(), move |lane| {
                 let observed = StartupObservations::new(Arc::new(Fixed));
-                let locale = mixdog_js::default_locale_tag();
-                let host = facts.host(&locale);
+                let host = facts.host(response_locale());
                 // (agent, owner is an agent, agent mode, a role without tools)
                 let cases = [
                     (None, false, false, false),

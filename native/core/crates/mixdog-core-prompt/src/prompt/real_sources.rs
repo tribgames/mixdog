@@ -73,7 +73,7 @@ pub struct HostFacts<'a> {
     pub home_dir: &'a Path,
     /// `process.env.PATH`.
     pub path_env: &'a str,
-    /// `Intl.DateTimeFormat().resolvedOptions().locale`.
+    /// The locale the `system` response language stands for.
     pub locale: &'a str,
     /// `featureEnvOverride('MIXDOG_BOOT_INSTRUCTION_FILES') === false`.
     pub instruction_files_forced_off: bool,

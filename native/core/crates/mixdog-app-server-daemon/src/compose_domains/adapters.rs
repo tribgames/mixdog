@@ -696,7 +696,6 @@ impl mixdog_core_domains::domains::instructions::HarnessPreview for DaemonHarnes
     async fn model_rule_matches(&self, query: mixdog_app_protocol::v2::params::InstructionsPreviewModelRuleMatchesParams) -> Result<Value, String> {
         let agent = self.config.agent();
         let whole = Value::Object((*self.config.full()).clone());
-        let locale = mixdog_js::default_locale_tag();
         let setup = self.doctor.provider_setup().await.ok().flatten();
         let mut providers = std::collections::BTreeSet::new();
         let mut active_providers = std::collections::BTreeSet::new();
@@ -779,7 +778,8 @@ impl mixdog_core_domains::domains::instructions::HarnessPreview for DaemonHarnes
         let plugin_root = self.plugin_root.clone();
         let data_dir = self.data_dir.clone();
         let routes = mixdog_core_base::support::on_lane(self.interactive, &mixdog_rt::CancellationToken::new(), move |lane| {
-            let profile_language = mixdog_core::run_host::tail::profile_response_language(&plugin_root, &data_dir, &whole, &locale);
+            let locale = mixdog_core::run_host::rules_lead::response_locale();
+            let profile_language = mixdog_core::run_host::tail::profile_response_language(&plugin_root, &data_dir, &whole, locale);
             mixdog_core::run_host::tail::configured_rule_routes(lane, &agent, &data_dir, profile_language.as_deref())
         })
         .await

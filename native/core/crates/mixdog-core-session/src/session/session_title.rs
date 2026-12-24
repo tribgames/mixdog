@@ -192,7 +192,7 @@ pub struct TitleDeps {
     pub model: Arc<dyn TitleModel>,
     pub promote: Arc<dyn TitlePromote>,
     pub log: Arc<dyn TitleLog>,
-    /// `Intl.DateTimeFormat().resolvedOptions().locale`.
+    /// The locale the `system` response language stands for.
     pub locale: Arc<dyn Fn() -> String + Send + Sync>,
     /// `SESSION_TITLE_TIMEOUT_MS` unless a test shortens it.
     pub timeout_ms: u64,
