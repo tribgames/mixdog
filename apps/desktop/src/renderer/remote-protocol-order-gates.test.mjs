@@ -58,6 +58,48 @@ test("a call of one group waits in the connection's queue behind an unfinished c
   await Promise.all([first, second]);
   assert.deepEqual(log, ['rename started', 'rename done', 'projectFs/stat']);
 });
+
+test('a call that is never answered lets go of everything it registered once its deadline ends it', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const page = globalThis.window;
+  globalThis.window = globalThis;
+  t.after(() => {
+    globalThis.window = page;
+  });
+  const following = new Set();
+  const listening = new Set();
+  const signal = {
+    aborted: false,
+    addEventListener: (_type, listener) => listening.add(listener),
+    removeEventListener: (_type, listener) => listening.delete(listener),
+  };
+  const router = createProtocolRouter(
+    [{ group: 'reads', calls: { statProjectFile: () => new Promise(() => undefined) } }],
+    {
+      host: { ctx: {}, client: () => ({}), declareLane() {} },
+      started: async () => undefined,
+      synced: async () => undefined,
+      probe() {},
+      silentSince: () => false,
+      leg: {
+        live: () => true,
+        onChange: (listener) => {
+          following.add(listener);
+          return () => void following.delete(listener);
+        },
+      },
+    }
+  );
+  const ended = assert.rejects(router.call('statProjectFile', ['C:/project', 'a.txt'], undefined, signal), /timed out/);
+  await settle();
+  assert.equal(following.size, 1);
+  assert.ok(listening.size > 0);
+  t.mock.timers.tick(20_000);
+  t.mock.timers.tick(5_000);
+  await ended;
+  assert.deepEqual([following.size, listening.size], [0, 0]);
+});
+
 test('keystrokes and resizes go out once the connection is up, without waiting for the view sync', async () => {
   // One log in the order things happen: nothing the calls send may come before the marker written just ahead of the connection coming up.
   const log = [];

@@ -98,6 +98,8 @@ export interface PhoneBoot {
   /** What a send made now waits for its answer over: the page in front (visible, not frozen, not suspended) and this pairing's
    *  link ready. A pairing change, the end of this pairing's client, or a refusal of this app's version ends it. */
   sendLink(): SendLink;
+  /** Whether a relay leg carries the session: while the next one is dialed, no answer can arrive. */
+  readonly leg: Pick<SendLink, 'live' | 'onChange'>;
 }
 
 const REGISTRATION_REFUSED = new Set([401, 403, 409]);
@@ -301,6 +303,18 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   const sendLinkChanged = (): void => {
     for (const listener of [...sendLinkListeners]) listener();
   };
+  const followSendLink = (listener: () => void): (() => void) => {
+    sendLinkListeners.add(listener);
+    return () => void sendLinkListeners.delete(listener);
+  };
+  // The session goes on while no leg carries it: no answer can come until the next one does.
+  let legLost = false;
+  const setLegLost = (lost: boolean): void => {
+    markRemoteLegLost(lost);
+    if (legLost === lost) return;
+    legLost = lost;
+    sendLinkChanged();
+  };
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let suspendWhenIdle = false;
   const pendingSends = new Set<AbortSignal>();
@@ -334,6 +348,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     const retired = phone;
     phone = undefined;
     for (const listener of pairingResetListeners) listener();
+    legLost = false;
     sendLinkChanged();
     void retired?.client.close();
   };
@@ -344,7 +359,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
   let resyncAfterProbe = false;
 
   const onConnection = (next: PhoneConnection): void => {
-    markRemoteLegLost(false);
+    setLegLost(false);
     switch (next.state) {
       case 'connecting':
       case 'reconnecting':
@@ -544,11 +559,11 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
       kept: () => {
         if (generation !== pairingGeneration) return;
         holdSessions();
-        markRemoteLegLost(true);
+        setLegLost(true);
       },
       resumed: () => {
         if (generation !== pairingGeneration) return;
-        markRemoteLegLost(false);
+        setLegLost(false);
         resyncOnWake = wasHidden || wasFrozen;
         resyncAfterProbe = false;
         ctx.connectionReady = true;
@@ -786,12 +801,9 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     const generation = pairingGeneration;
     return {
       present: inFront,
-      live: () => inFront() && generation === pairingGeneration && phone?.client.status.state === 'ready',
+      live: () => inFront() && !legLost && generation === pairingGeneration && phone?.client.status.state === 'ready',
       ended: () => generation !== pairingGeneration || versionRefused || phone?.client.status.state === 'closed',
-      onChange: (listener) => {
-        sendLinkListeners.add(listener);
-        return () => void sendLinkListeners.delete(listener);
-      },
+      onChange: followSendLink,
       pending: (over) => {
         if (over.aborted || generation !== pairingGeneration || pendingSends.has(over)) return;
         pendingSends.add(over);
@@ -813,6 +825,10 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
     wakeProbe: () => probe(),
     silentSince: (since: number): boolean => phone?.link.silentSince(since) ?? false,
     sendLink,
+    leg: {
+      live: () => !legLost,
+      onChange: followSendLink,
+    },
     client: () => phone?.client,
     onCatchUp: (listener) => {
       catchUpListeners.add(listener);

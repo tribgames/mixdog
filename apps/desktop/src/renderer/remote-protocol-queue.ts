@@ -38,8 +38,6 @@ const PARALLEL_READS = new Set([
   'gitBranches',
   'gitShow',
   'gitShowDiff',
-  // Agent visualize panel: the tab list (its panes ride PANE_READS).
-  'visualizeState',
   VISUALIZE_THUMBNAIL_CALL,
   // A phone's resume reads. As unknown-method barriers each one waited for
   // every in-flight read (a 3-6s usage sweep) and then ran one at a time,
@@ -97,6 +95,9 @@ const TURN_CHANGES_CALL = 'invokeCapability:getTurnChanges';
 const TURN_CHANGES_PATCH_CALL = `${TURN_CHANGES_CALL}+patch`;
 const TURN_CHANGES_CONCURRENCY = 6;
 
+// The whole session's diff, read by the changes pane.
+const SESSION_REVIEW_CALL = 'invokeCapability:getSessionReviewDiff';
+
 // Whole-Project index walks, text greps and document page renders take seconds, occasionally minutes.
 const SLOW_READS = new Set([
   'searchWorkspaceText',
@@ -121,6 +122,7 @@ const SLOW_READS = new Set([
   // Keyed by capability at the dispatch site: a worktree diff read, and a
   // turn's recorded changes with their patch text (it can be large).
   'invokeCapability:getTurnReviewDiff',
+  SESSION_REVIEW_CALL,
   TURN_CHANGES_PATCH_CALL,
   // Review panel reads: each walks or diffs the worktree (a git process per
   // call, many per refresh), so a snapshot read must not wait behind them.
@@ -146,6 +148,11 @@ const PREVIEW_RANGE_CONCURRENCY = 4;
 // pane back. A file changed after a pane read it is announced as a new revision, which reads it again, so these and the pane's
 // ranges wait for no write.
 const PANE_READS: ReadonlySet<string> = new Set(['visualizePaneFile', 'visualizePaneAssets', 'visualizePaneInline']);
+// The panel's tab list, as free of the other calls as its panes: it waits only for the visualize commands asked before it, whose
+// result it shows.
+const TAB_LIST_CALL = 'visualizeState';
+const VISUALIZE_COMMAND_CALL = 'visualizeCommand';
+const TAB_LIST_CONCURRENCY = 2;
 // A project's page in the full-window viewer, in the panes' slots: nothing reads it again, so it waits for the writes before it.
 const PAGE_READS: ReadonlySet<string> = new Set(['previewProjectPage', 'previewProjectPageFiles']);
 // The panes of two split tabs.
@@ -306,6 +313,7 @@ export function createRemoteCallQueue(
   const paneReads = createCallLane(PANE_CONCURRENCY);
   const panePages = createCallLane(PANE_PAGE_CONCURRENCY);
   const panel = createCallLane(1);
+  const tabLists = createCallLane(TAB_LIST_CONCURRENCY);
   const localFiles = createCallLane(LOCAL_FILE_CONCURRENCY);
   const fileReads = createCallLane(FILE_READ_CONCURRENCY);
   const turnAnswers = createCallLane(BESIDE_CONCURRENCY);
@@ -326,6 +334,7 @@ export function createRemoteCallQueue(
     paneReads,
     panePages,
     panel,
+    tabLists,
     localFiles,
     fileReads,
     turnAnswers,
@@ -336,6 +345,12 @@ export function createRemoteCallQueue(
   // session's side questions, or one search scope's queries.
   const waitingSide = new Map<string, Set<() => void>>();
   const waitingSearch = new Map<string, Set<() => void>>();
+  // Settles once every visualize command asked so far has ended, whichever lane it runs in.
+  let tabCommands: Promise<void> = Promise.resolve();
+  const tabCommand = (running: Promise<void>): Promise<void> => {
+    tabCommands = Promise.allSettled([tabCommands, running]).then(() => undefined);
+    return running;
+  };
   return {
     /** `signal`: a read whose caller stopped waiting leaves its lane at once: never run if it still waits, its slot freed if it
      *  runs (a request already sent cannot be taken back; its answer is dropped). */
@@ -347,7 +362,18 @@ export function createRemoteCallQueue(
     ): Promise<void> {
       if (TERMINAL_METHODS.has(method)) return terminal.run(method, task);
       if (TURN_ANSWERS.has(method)) return turnAnswers.run(method, task);
-      if (method === VISUALIZE_PANEL_CALL) return panel.run(method, task);
+      if (method === VISUALIZE_PANEL_CALL) return tabCommand(panel.run(method, task));
+      if (method === TAB_LIST_CALL) {
+        const commands = tabCommands;
+        return tabLists.run(
+          method,
+          async () => {
+            await commands;
+            await task();
+          },
+          signal
+        );
+      }
       if (PANE_READS.has(method)) return paneReads.run(method, task, signal);
       if (PANE_PAGE_READS.has(method)) return panePages.run(method, task, signal);
       if (method === 'visualizePaneRange') return previewRanges.run(method, task, signal);
@@ -377,11 +403,13 @@ export function createRemoteCallQueue(
       if (!lane) {
         if (isRead(method) || CONVERSATION_CALLS.has(method)) return general.run(method, task, signal);
         const reads = fileReads.pending();
-        if (!reads) return general.run(method, task, signal);
-        return general.run(method, async () => {
-          await reads;
-          await task();
-        });
+        const running = reads
+          ? general.run(method, async () => {
+              await reads;
+              await task();
+            })
+          : general.run(method, task, signal);
+        return method === VISUALIZE_COMMAND_CALL ? tabCommand(running) : running;
       }
       const writes = general.writesSettled();
       return lane.run(
@@ -424,6 +452,7 @@ const isRead = (method: string): boolean =>
   DOWNLOAD_READS.has(method) ||
   PREVIEW_RANGE_READS.has(method) ||
   PANE_READS.has(method) ||
+  method === TAB_LIST_CALL ||
   PAGE_READS.has(method) ||
   PANE_PAGE_READS.has(method) ||
   LOCAL_FILE_READS.has(method) ||
@@ -579,6 +608,7 @@ function remoteCallStatName(method: string, params: unknown): string {
 function remoteCallQueueKey(method: string, statName: string): string {
   if (statName.startsWith('invokeCapability:getTurnReviewDiff')) return 'invokeCapability:getTurnReviewDiff';
   if (
+    statName === SESSION_REVIEW_CALL ||
     statName === TURN_CHANGES_CALL ||
     statName === TURN_CHANGES_PATCH_CALL ||
     statName === VISUALIZE_THUMBNAIL_CALL ||

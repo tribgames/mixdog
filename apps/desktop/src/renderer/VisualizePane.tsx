@@ -122,7 +122,7 @@ type VisualizePaneContentInput = Parameters<typeof visualizePaneContent>[0];
 
 /** An inline pane whose source the snapshot left out: drawn as usual once read. */
 function DeferredInlinePane(props: VisualizePaneContentInput) {
-  const { pane, error } = useVisualizeInlinePane(props.pane, {
+  const { pane, error, retry } = useVisualizeInlinePane(props.pane, {
     sessionId: props.sessionId,
     tabId: props.shown.id,
     revision: props.shown.revision,
@@ -131,7 +131,24 @@ function DeferredInlinePane(props: VisualizePaneContentInput) {
   if (error || !pane)
     return (
       <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
-        {error || t('Loading…')}
+        {error ? (
+          <>
+            {error}
+            <button
+              type="button"
+              className="mx-button"
+              onClick={(event) => {
+                // A split's cell shows its pane alone on a click; Retry only retries.
+                event.stopPropagation();
+                retry();
+              }}
+            >
+              {t('Retry')}
+            </button>
+          </>
+        ) : (
+          t('Loading…')
+        )}
       </div>
     );
   return <>{visualizePaneContent({ ...props, pane }).content}</>;

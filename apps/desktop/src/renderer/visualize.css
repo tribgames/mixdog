@@ -406,9 +406,9 @@ html[data-mixdog-mobile-tabs] .visualize-pane:has(> .browser-zoom-pill) > .visua
   font-weight: 600;
   color: var(--mx-danger, #d9534f);
 }
-/* A failure with a retry has no list to cap: the banner keeps the whole
-   title and button, however short a stacked pane is. */
-.visualize-resource-failures:has(> button) {
+/* A failure with a retry and no list has nothing to cap: the banner keeps the
+   whole title and button, however short a stacked pane is. */
+.visualize-resource-failures:has(> button):not(:has(> .visualize-problems)) {
   max-height: none;
 }
 /* Its retry sits under the title, at its inset, at its own width. */

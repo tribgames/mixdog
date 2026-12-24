@@ -67,8 +67,8 @@ const row = (id: string) => ({
   projectPath: null,
 });
 
-/** What the core answers `asked` with; the conversation asked for stands at `seq`. */
-function answersOf({ id, method }: Asked, seq: number, threadId = 't1'): unknown[] {
+/** What the core answers `asked` with; the conversation asked for stands at `seq`. `shown`: the conversations the page is subscribed to. */
+function answersOf({ id, method }: Asked, seq: number, threadId = 't1', shown: readonly string[] = ['t1']): unknown[] {
   const thread = row(threadId);
   if (id === undefined) return [];
   if (method === 'initialize') return [{ id, result: conformanceOptions.initializeResult }];
@@ -94,12 +94,8 @@ function answersOf({ id, method }: Asked, seq: number, threadId = 't1'): unknown
       {
         id,
         result: {
-          feedIds: ['app', 't1', 't2'],
-          positions: [
-            { epoch: 'e1', seq: 0 },
-            { epoch: 'e1', seq },
-            { epoch: 'e1', seq },
-          ],
+          feedIds: ['app', ...shown],
+          positions: [{ epoch: 'e1', seq: 0 }, ...shown.map(() => ({ epoch: 'e1', seq }))],
         },
       },
     ];
@@ -253,6 +249,7 @@ async function pacedPage(t: test.TestContext, core: (asked: Asked) => unknown[] 
   const sockets: Socket[] = [];
   let rate = FAST_BYTES_PER_SECOND;
   let answered = 0;
+  const shown = new Set<string>();
   /** All that can happen at this moment of the page's clock. */
   const turn = async (): Promise<void> => {
     await far.flow();
@@ -260,11 +257,12 @@ async function pacedPage(t: test.TestContext, core: (asked: Asked) => unknown[] 
     if (answered === far.delivered.length) return;
     while (answered < far.delivered.length) {
       const asked = far.delivered[answered++] as Asked & { params?: { threadId?: string } };
+      if (asked.method === 'thread/resume' && asked.params?.threadId) shown.add(asked.params.threadId);
       const frames =
         core(asked) ??
         (asked.method === 'thread/read'
           ? [{ id: asked.id, result: { text: randomBytes(150_000).toString('base64') } }]
-          : answersOf(asked, 20, asked.params?.threadId));
+          : answersOf(asked, 20, asked.params?.threadId, [...shown]));
       for (const frame of frames) await far.send(far.leg(), frame);
     }
     await turn();
@@ -312,6 +310,7 @@ async function pacedPage(t: test.TestContext, core: (asked: Asked) => unknown[] 
       appSynced: boot.appSynced,
       probe: boot.wakeProbe,
       silentSince: boot.silentSince,
+      leg: boot.leg,
     }
   );
   const outcomes = new Map<string, string>();
@@ -387,7 +386,29 @@ test('two legs that die in a row under one call end neither the session nor the 
   await page.pass(30_000, () => page.sockets.length === 2 && page.far.carried(page.sockets.at(-1)!));
   page.far.lose(page.sockets.at(-1)!);
   await page.pass(60_000, () => page.waiting() === 0);
+  // The leg that took the session up stays.
+  await page.pass(10_000);
   page.allAnswered(3);
+});
+
+test('a call the page left waiting for longer than its deadline is answered on the leg of its return', async (t) => {
+  const away = await pacedPage(t);
+  page.navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 14) MixdogApp/1.5.8' };
+  away.far.lose(away.sockets[0]!);
+  away.small('asked before the page left');
+  doc.visibilityState = 'hidden';
+  emit(documentListeners, 'visibilitychange');
+  await away.pass(5_000, () => away.sockets[0]!.closes.length > 0);
+  assert.deepEqual(away.sockets[0]!.closes, [[1000, 'background']]);
+  assert.equal(away.boot.leg.live(), false);
+  await away.pass(60_000);
+  assert.equal(away.waiting(), 1);
+  doc.visibilityState = 'visible';
+  emit(documentListeners, 'visibilitychange');
+  await away.pass(10_000, () => away.waiting() === 0);
+  await away.pass(10_000);
+  away.allAnswered(2);
+  assert.equal(away.boot.leg.live(), true);
 });
 
 /** The page left with `t1` at 20 and is back while the core is at 30, over a line that takes 2 s per frame. `core` gives what the core

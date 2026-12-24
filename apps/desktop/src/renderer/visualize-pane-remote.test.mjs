@@ -448,6 +448,12 @@ test('a reload that fails (a relay reconnect mid-read) keeps the shown page', as
     await settle();
     assert.deepEqual([...document.querySelectorAll('.visualize-pane-content iframe')], [revised.frame]);
     assert.equal(document.querySelector('.visualize-pane-content .visualize-empty'), null);
+    const notice = document.querySelector('.visualize-resource-failures');
+    assert.match(notice.textContent, /connection to the PC was lost/);
+    remote.source = original;
+    await click([...notice.querySelectorAll('button')].find((button) => button.textContent === 'Retry'));
+    await settle();
+    assert.equal(document.querySelector('.visualize-resource-failures'), null, 'Retry read it again');
   } finally {
     remote.source = original;
     await revised.cleanup();
@@ -1346,6 +1352,53 @@ test('a remote inline pane files its render report with the id the host issued i
       renderId: 'remote-id',
       error: undefined,
     });
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test('an inline pane whose source could not be read says why, and Retry reads it again', async (t) => {
+  const answers = [
+    async () => {
+      throw new Error('mixdog remote call timed out.');
+    },
+    async () => {
+      throw remoteConnectionInterruptedError();
+    },
+    async () => ({ kind: 'svg', source: '<svg/>' }),
+  ];
+  let reads = 0;
+  window.mixdogDesktop.visualizePaneInline = () => answers[reads++]();
+  t.after(() => delete window.mixdogDesktop.visualizePaneInline);
+  setRemoteConnectionState('connected');
+  putTab({
+    id: 'r10',
+    label: 'flow',
+    revision: 0,
+    panes: [
+      {
+        kind: 'inline',
+        label: 'flow',
+        target: 'flow',
+        url: '',
+        inline: { kind: 'svg', source: '', deferred: true },
+      },
+    ],
+  });
+  const root = await mount();
+  const shown = () => document.querySelector('.visualize-pane-content');
+  try {
+    assert.match(shown().textContent, /timed out/);
+    setRemoteConnectionState('reconnecting');
+    await click([...shown().querySelectorAll('button')].find((button) => button.textContent === 'Retry'));
+    await settle();
+    assert.equal(reads, 2);
+    assert.match(shown().textContent, /Loading/, 'a read cut off with the connection did not fail');
+    setRemoteConnectionState('connected');
+    await act(async () => window.dispatchEvent(new window.Event(REMOTE_CONNECTION_READY_EVENT)));
+    await settle();
+    assert.equal(reads, 3, 'it is made again once the connection is back');
+    assert.doesNotMatch(shown().textContent, /timed out|Retry/);
   } finally {
     await act(async () => root.unmount());
   }

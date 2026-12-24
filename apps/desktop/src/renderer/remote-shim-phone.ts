@@ -36,6 +36,7 @@ export function createPhoneApi(
     appSynced: boot.appSynced,
     probe: boot.wakeProbe,
     silentSince: boot.silentSince,
+    leg: boot.leg,
   });
 
   const fanOut = <T>(listeners: Set<(value: T) => void>, value: T): void => {

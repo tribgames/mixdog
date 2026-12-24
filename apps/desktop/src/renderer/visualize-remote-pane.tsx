@@ -717,7 +717,12 @@ export function RemotePaneContent({
       <div className="visualize-script-pane">
         {error || failures.length ? (
           <div className="visualize-resource-failures" role="status">
-            {error ? <div className="visualize-resource-failures-title">{error}</div> : null}
+            {error ? (
+              <>
+                <div className="visualize-resource-failures-title">{error}</div>
+                {retry}
+              </>
+            ) : null}
             {failures.length ? (
               <>
                 <div className="visualize-resource-failures-title">

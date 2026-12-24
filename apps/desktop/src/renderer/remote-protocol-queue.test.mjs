@@ -706,6 +706,60 @@ test('a visualize pane opens beside the slow reads and writes a phone has out, a
   assert.equal(seen.length, 7);
 });
 
+test('a session diff that runs for minutes holds neither a write, a read behind it, nor the visualize panel', async () => {
+  const connection = {};
+  const held = deferred();
+  const run = (method, params, task) => runQueued(connection, method, params, task);
+  const review = [{ capability: 'getSessionReviewDiff', args: [], sessionId: 's1' }];
+  const diffs = Array.from({ length: 4 }, () => run('invokeCapability', review, () => held.promise));
+  const seen = [];
+  const calls = ['writeProjectFile', 'getSnapshot'].map((method) =>
+    run(method, [], async () => void seen.push(method))
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(seen, ['writeProjectFile', 'getSnapshot']);
+
+  const status = run('gitStatus', ['/work'], () => held.promise);
+  const write = run('writeProjectFile', [], async () => void seen.push('write behind the status'));
+  await run('visualizeState', [{ deferInline: true }], async () => void seen.push('visualizeState'));
+  assert.deepEqual(seen.slice(2), ['visualizeState']);
+  held.resolve();
+  await Promise.all([...diffs, ...calls, status, write]);
+});
+
+for (const action of ['close', 'activate', 'version', 'reopen', 'restore', 'network']) {
+  test(`a tab list asked after a visualize ${action} is read once it ended, a session diff beside it still out`, async () => {
+    const connection = {};
+    const [diff, change] = [deferred(), deferred()];
+    const seen = [];
+    const review = [{ capability: 'getSessionReviewDiff', args: [], sessionId: 's1' }];
+    const diffs = [1, 2].map(() => runQueued(connection, 'invokeCapability', review, () => diff.promise));
+    const command = runQueued(connection, 'visualizeCommand', [{ action, sessionId: 's1', tabId: 't1' }], async () => {
+      await change.promise;
+      seen.push(action);
+    });
+    const listed = runQueued(connection, 'visualizeState', [{}], async () => void seen.push('tabs'));
+    await runQueued(connection, 'visualizePaneFile', ['s1', 't1', 0], async () => void seen.push('pane'));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(seen, ['pane']);
+    change.resolve();
+    await Promise.all([command, listed]);
+    assert.deepEqual(seen, ['pane', action, 'tabs']);
+    diff.resolve();
+    await Promise.all(diffs);
+  });
+}
+
+test('a tab list is read after a visualize command that failed', async () => {
+  const connection = {};
+  const failing = runQueued(connection, 'visualizeCommand', [{ action: 'close', sessionId: 's1', tabId: 't1' }], () => {
+    throw new Error('gone');
+  });
+  const listed = runQueued(connection, 'visualizeState', [{}], async () => 'tabs');
+  await assert.rejects(failing, /gone/);
+  assert.equal(await listed, 'tabs');
+});
+
 test('an attachment read while a large preview reads ahead: neither waits on the other forever', {
   timeout: 10_000,
 }, async () => {

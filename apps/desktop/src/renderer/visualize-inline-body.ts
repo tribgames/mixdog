@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import type { VisualizeInlineContent, VisualizePaneView, VisualizeTabView } from '../shared/visualize';
 import { registerIdleReclaim } from './idle-reclaim';
+import { onceConnected } from './remote-connection-state';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 
 type ReadInline = (sessionId: string, tabId: string, index: number) => Promise<VisualizeInlineContent>;
@@ -76,11 +77,11 @@ export function readVisualizeInlineBody(
 }
 
 /** `pane` with its inline source in place: the pane itself when nothing was
- *  left out, null while the read runs, or the read's error. */
+ *  left out, null while the read runs, or the read's error and the `retry` of it. */
 export function useVisualizeInlinePane(
   pane: VisualizePaneView,
   at: { sessionId: string; tabId: string; revision: number; index: number }
-): { pane: VisualizePaneView | null; error: string } {
+): { pane: VisualizePaneView | null; error: string; retry(): void } {
   const deferred = visualizeInlineDeferred(pane);
   const [loaded, setLoaded] = useState<{ key: string; pane: VisualizePaneView | null; error: string }>({
     key: '',
@@ -88,21 +89,26 @@ export function useVisualizeInlinePane(
     error: '',
   });
   const key = [at.sessionId, at.tabId, at.revision, at.index].join('\0');
-  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the pane's identity (key) and whether it was left out
+  const [attempt, setAttempt] = useState(0);
+  const retry = (): void => {
+    setLoaded({ key: '', pane: null, error: '' });
+    setAttempt((count) => count + 1);
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: keyed on the pane's identity (key) and whether it was left out; an attempt is a trigger
   useEffect(() => {
     if (!deferred) return undefined;
-    let alive = true;
-    readVisualizeInlineBody(pane, at).then(
-      (inline) => alive && setLoaded({ key, pane: { ...pane, inline }, error: '' }),
+    const showing = new AbortController();
+    const { signal } = showing;
+    onceConnected(() => readVisualizeInlineBody(pane, at), signal).then(
+      (inline) => signal.aborted || setLoaded({ key, pane: { ...pane, inline }, error: '' }),
       (reason: unknown) =>
-        alive && setLoaded({ key, pane: null, error: reason instanceof Error ? reason.message : String(reason) })
+        signal.aborted ||
+        setLoaded({ key, pane: null, error: reason instanceof Error ? reason.message : String(reason) })
     );
-    return () => {
-      alive = false;
-    };
-  }, [key, deferred]);
-  if (!deferred) return { pane, error: '' };
-  return loaded.key === key ? { pane: loaded.pane, error: loaded.error } : { pane: null, error: '' };
+    return () => showing.abort();
+  }, [key, deferred, attempt]);
+  if (!deferred) return { pane, error: '', retry };
+  return loaded.key === key ? { pane: loaded.pane, error: loaded.error, retry } : { pane: null, error: '', retry };
 }
 
 /** Test seam: forget every read. */
