@@ -503,7 +503,7 @@ impl MediaSupport {
         let audio = || items.iter().filter(|item| item.format.kind == MediaKind::Audio);
         let budget = self.audio.ok().and_then(|media| media.request_decoded_bytes).map(|bytes| bytes / DECODED_BYTES_PER_SECOND);
         let seconds: f64 = audio().filter_map(|item| item.seconds).sum();
-        if let (Some(limit), Some(last)) = (budget, audio().last())
+        if let (Some(limit), Some(last)) = (budget, audio().next_back())
             && seconds > limit as f64
         {
             let reason = MediaReason::TooLong { scope: MediaScope::Request, seconds, limit };
