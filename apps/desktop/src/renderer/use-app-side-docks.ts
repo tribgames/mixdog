@@ -8,7 +8,7 @@ import {
   desktopUtilityDockTabEnabled,
 } from './desktop-feature-config';
 import { OPEN_DOCK_TAB_EVENT, SET_DOCK_OPEN_EVENT, type OpenDockTabDetail } from './open-dock-tab-event';
-import { paneActiveSelection, type PaneLeaf } from './pane-layout';
+import { paneActiveSelection } from './pane-layout';
 import type { UtilityDockTab } from './UtilityDock';
 import { DEFAULT_SIDEBAR_VIEW_ORDER, type SidebarViewGroup } from './sidebar-view-layout';
 import {
@@ -19,6 +19,7 @@ import {
 } from './workbench-side-view-layout';
 import { paneDockOpenNow, paneDockOwnerOf, type PaneSideDockDiff } from './pane-side-dock';
 import { useSidePanelPlacement } from './pane-side-dock-hooks';
+import { paneDockOwners } from './pane-side-dock-model';
 import { usePaneSideDocks } from './pane-side-dock-state';
 import {
   isSessionSidePanelView,
@@ -36,17 +37,8 @@ import { useSideViewPlaces } from './use-side-view-places';
 import { useStableEvent } from './use-stable-event';
 import { allowVisualizeReveal, answerOtherPanelViewOpen, suppressVisualizeReveal } from './visualize-store';
 import { clearTerminalFocusRequest, requestTerminalFocus } from './terminal-command-request';
-import { navigationKey } from './text-format';
 import type { usePaneWorkspace } from './pane-workspace-state';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
-
-/** The owner keys of a pane's conversation tabs (sessions and New Task drafts). */
-function paneTabOwners(tabs: PaneLeaf['tabs']): string[] {
-  return tabs.flatMap((tab) => {
-    const owner = paneDockOwnerOf(tab);
-    return owner ? [owner] : [];
-  });
-}
 
 interface AppSideDockOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
@@ -150,10 +142,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     groups: paneDockGroupsFor(workbenchSideLayout.layout.right),
     sessionOf: ownerOfLeaf,
     // Owned dock state follows its tab.
-    paneSessions: Object.fromEntries(paneWorkspace.leaves.map((leaf) => [leaf.id, paneTabOwners(leaf.tabs)])),
-    paneTabs: Object.fromEntries(
-      paneWorkspace.leaves.map((leaf) => [leaf.id, leaf.tabs.map((tab) => navigationKey(tab))])
-    ),
+    paneSessions: paneDockOwners(paneWorkspace.leaves),
   });
   const { surfacesMigrated, migrateLegacyTerminals } = sessionSurfaces;
   useEffect(() => {

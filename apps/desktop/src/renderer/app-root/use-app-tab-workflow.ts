@@ -128,6 +128,8 @@ export function useAppTabWorkflow(
   });
   const {
     cancelPendingTabClose,
+    changePanes,
+    closeSessions,
     closeTab,
     confirmSideFileExit,
     discardAndClosePendingTab,
@@ -156,6 +158,7 @@ export function useAppTabWorkflow(
     lastSessionStorageKey: LAST_SESSION_KEY,
     forgetDraftName: nav.forgetDraftName,
   });
+  shell.paneDockAnswers.current.changePanes = changePanes;
   const sideFileGuard = bindAppFrameSideFileGuard({
     sideFileGuardRef,
     paneSideDocks,
@@ -202,9 +205,11 @@ export function useAppTabWorkflow(
     openDroppedPaths,
     focusPaneTypingSurface,
     navigateTab,
+    openOverShownView,
     openSessionInPlace,
     startTaskInPlace,
     cancelPendingTabClose,
+    closeSessions,
     closeTab,
     discardAndClosePendingTab,
     pendingUnsavedClose,

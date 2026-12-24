@@ -19,8 +19,7 @@ import {
   reconcilePaneDockOwners,
   ownedBy,
   sameHeld,
-  withClosedPanesUnsaved,
-  dirtySideFilesClosedWith,
+  dockParts,
   withPaneLocalOwner,
   withPaneDockFileOpened,
   withPaneDockFileActivated,
@@ -36,14 +35,17 @@ import {
 } from './pane-side-dock-model';
 
 import type { WorkbenchSideViewGroup, WorkbenchSideViewId } from './workbench-side-view-layout';
+import { getSessionTabMode } from './session-tab-mode';
 import { getSidePanelMode, sidePanelLayout, subscribeSidePanelMode } from './side-panel-preferences';
 import { getLinkPreview, subscribeLinkPreview } from './link-preview-preference';
-import { sameSideFiles, sideFileTabDirtyKey, type PaneSideDockFile } from './side-file-tabs';
+import { sameSideFiles, sideFileKey, sideFileTabDirtyKey, type PaneSideDockFile } from './side-file-tabs';
 import { takeLandedDraftPromotions } from './composer-draft';
 
-function readStoredPaneSideDocks(): unknown {
+const PANE_SIDE_DOCK_UNSAVED_KEY = 'mixdog.desktop.pane-side-dock-unsaved.v1';
+
+function readStored(key: string): unknown {
   try {
-    return JSON.parse(window.localStorage.getItem(PANE_SIDE_DOCK_KEY) || 'null');
+    return JSON.parse(window.localStorage.getItem(key) || 'null');
   } catch {
     return null;
   }
@@ -72,7 +74,6 @@ function usePaneSideDockShape({
   paneSessionsRef,
   isDirty,
   ownerOf,
-  paneTabsRef,
   setDocks,
 }: {
   leafKey: string;
@@ -84,11 +85,8 @@ function usePaneSideDockShape({
   paneSessionsRef: { current: Readonly<Record<string, readonly string[]>> | undefined };
   isDirty: (fileKey: string) => boolean;
   ownerOf: PaneDockOwnerOf;
-  /** Each pane's tab keys: a closed pane's unsaved side files go on where its tabs went. */
-  paneTabsRef: { current: Readonly<Record<string, readonly string[]>> | undefined };
   setDocks: Dispatch<SetStateAction<Record<string, PaneSideDockEntry>>>;
 }): void {
-  const committedTabsRef = useRef(paneTabsRef.current);
   // Splits, closes, and view moves re-shape the map declaratively: entries
   // follow the live pane list and the CURRENT right-side layout, so a view
   // dragged to the left sidebar can never linger as a pane's active view.
@@ -115,15 +113,10 @@ function usePaneSideDockShape({
   // biome-ignore lint/correctness/useExhaustiveDependencies: leafKey/groupsKey are the change triggers for the ref-held leaf ids and groups
   useEffect(() => {
     const follow = followOwners();
-    const leafIds = leafIdsRef.current;
-    const tabsBefore = committedTabsRef.current;
-    const tabs = paneTabsRef.current;
-    const heirOf = (closed: string) =>
-      leafIds.find((id) => tabs?.[id]?.some((key) => tabsBefore?.[closed]?.includes(key))) ?? leafIds[0] ?? '';
     setDocks((current) => {
       const next = normalizePaneSideDocks(
-        withClosedPanesUnsaved(follow(current), leafIds, isDirty, heirOf),
-        leafIds,
+        follow(current),
+        leafIdsRef.current,
         groupsRef.current,
         modeDefaultOpen(),
         true
@@ -131,9 +124,6 @@ function usePaneSideDockShape({
       return samePaneSideDocks(current, next) ? current : next;
     });
   }, [leafKey, groupsKey]);
-  useEffect(() => {
-    committedTabsRef.current = paneTabsRef.current;
-  });
   // A tab switch or a tab moving between live panes only re-homes owned
   // state: the live entries are not re-read as if from storage (that drops
   // file tabs opened with a file-scoped access token, which never survive a
@@ -163,7 +153,15 @@ function usePaneSideDockShape({
   );
 }
 
-function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>): void {
+/** The keys of every side file, or of one owner's (`paneDockOwnerOf`). */
+const dockFileKeys = (docks: Record<string, PaneSideDockEntry>, owner?: string) =>
+  Object.values(docks).flatMap((entry) =>
+    dockParts(entry).flatMap(([of, part]) =>
+      owner === undefined || of === owner ? (part.files ?? []).map((file) => sideFileKey(file)) : []
+    )
+  );
+
+function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>, isDirty: (fileKey: string) => boolean): void {
   // The retired beside-the-panel surface store is merged into this dock.
   useEffect(() => {
     for (const key of LEGACY_SIDE_SURFACE_KEYS) {
@@ -181,6 +179,18 @@ function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>): void 
       // Dock state remains active for this renderer session.
     }
   }, [docks]);
+  const storedUnsaved = useRef('');
+  // Every commit: an editor turning dirty or clean changes no dock.
+  useEffect(() => {
+    const unsaved = JSON.stringify(dockFileKeys(docks).filter(isDirty));
+    if (unsaved === storedUnsaved.current) return;
+    storedUnsaved.current = unsaved;
+    try {
+      window.localStorage.setItem(PANE_SIDE_DOCK_UNSAVED_KEY, unsaved);
+    } catch {
+      // As above.
+    }
+  });
 }
 
 /** The single writer for a pane's dock entry: it applies the caller's update
@@ -256,8 +266,7 @@ function usePaneDockViewCommands(patch: PaneSideDockPatch, ownerOf: PaneDockOwne
         // The owner's front: parked now, or kept parked across another non-owner pick.
         let parked: PaneSideDockEntry['parked'];
         if (paneDockForeign(entry, owner)) parked = { open: entry.open, surface: entry.surface };
-        else if (entry.owner && entry.owner !== owner && previous && paneLocalSurface(previous.surface))
-          parked = previous;
+        else if ((entry.owner ?? '') !== owner && previous && paneLocalSurface(previous.surface)) parked = previous;
         return parked ? { ...picked, parked } : picked;
       });
     },
@@ -480,48 +489,57 @@ function useLinkPreviewKeep(setDocks: Dispatch<SetStateAction<Record<string, Pan
   }, [setDocks]);
 }
 
-let unsavedDockReader: (owner: string) => boolean = () => false;
-
-/** Whether `owner` (`paneDockOwnerOf`) has side files with unsaved edits. */
-export const sideDockHoldsUnsaved = (owner: string): boolean => unsavedDockReader(owner);
-
 export function usePaneSideDocks({
   leafIds,
   groups,
   sessionOf,
   paneSessions,
-  paneTabs,
 }: {
   leafIds: readonly string[];
   groups: readonly WorkbenchSideViewGroup[];
   /** The session each pane shows ('' for none), read when something opens in its dock. */
   sessionOf?: (leafId: string) => string;
-  /** The session ids of each pane's tabs: owned dock state follows them
+  /** The owner keys of each pane's tabs: dock state follows them
    *  (reconcilePaneDockOwners). Absent: ownership is not reconciled. */
   paneSessions?: Readonly<Record<string, readonly string[]>>;
-  /** The keys of each pane's tabs. */
-  paneTabs?: Readonly<Record<string, readonly string[]>>;
 }) {
   const leafKey = leafIds.join('\0');
   const groupsKey = groups.map((group) => group.join(',')).join('|');
-  const [docks, setDocks] = useState<Record<string, PaneSideDockEntry>>(() =>
-    normalizePaneSideDocks(readStoredPaneSideDocks(), leafIds, groups, modeDefaultOpen())
-  );
+  const [docks, setDocks] = useState(() => {
+    const stored = normalizePaneSideDocks(readStored(PANE_SIDE_DOCK_KEY), leafIds, groups, modeDefaultOpen());
+    // Without an owner in a pane of conversations only: an older build showed it beside each of them.
+    for (const leafId of leafIds)
+      if (!stored[leafId].owner && !paneSessions?.[leafId]?.includes(''))
+        stored[leafId] = ownedBy(stored[leafId], sessionOf?.(leafId) ?? '');
+    return stored;
+  });
   const groupsRef = useRef(groups);
   groupsRef.current = groups;
   const leafIdsRef = useRef(leafIds);
   leafIdsRef.current = leafIds;
   const paneSessionsRef = useRef(paneSessions);
   paneSessionsRef.current = paneSessions;
-  const paneTabsRef = useRef(paneTabs);
-  paneTabsRef.current = paneTabs;
   const sessionsKey = paneSessions
     ? Object.entries(paneSessions)
         .map(([leafId, ids]) => `${leafId}:${ids.join(',')}`)
         .join('|')
     : '';
   const dirtyKeysRef = useRef<ReadonlySet<string>>(new Set());
-  const isDirty = useCallback((fileKey: string) => dirtyKeysRef.current.has(sideFileTabDirtyKey(fileKey)), []);
+  // Single tab: what was unsaved when the window last ran (any, where no build wrote it down) stays behind the session
+  // in its place until its editor, which brings the text back, says so itself.
+  const [restored] = useState(() => {
+    const unsaved = readStored(PANE_SIDE_DOCK_UNSAVED_KEY);
+    return new Set(getSessionTabMode() !== 'single' ? [] : Array.isArray(unsaved) ? unsaved : dockFileKeys(docks));
+  });
+  const isDirty = useCallback(
+    (fileKey: string) => {
+      const dirty = dirtyKeysRef.current.has(sideFileTabDirtyKey(fileKey));
+      if (dirty) restored.delete(fileKey);
+      return dirty || restored.has(fileKey);
+    },
+    [restored]
+  );
+  const holdsUnsaved = (owner: string) => dockFileKeys(docks, owner).some(isDirty);
   const sessionOfRef = useRef(sessionOf);
   sessionOfRef.current = sessionOf;
   const ownerOf = useCallback((leafId: string) => sessionOfRef.current?.(leafId) ?? '', []);
@@ -536,14 +554,9 @@ export function usePaneSideDocks({
     paneSessionsRef,
     isDirty,
     ownerOf,
-    paneTabsRef,
     setDocks,
   });
-  unsavedDockReader = (owner) =>
-    Object.values(docks).some(
-      (entry) => dirtySideFilesClosedWith(entry, owner, false, () => false, isDirty).length > 0
-    );
-  usePaneSideDockStorage(docks);
+  usePaneSideDockStorage(docks, isDirty);
   useLinkPreviewKeep(setDocks);
   const entryFor = useCallback((leafId: string): PaneSideDockEntry => docks[leafId] ?? CLOSED_ENTRY, [docks]);
   /** Moves every dock's file tabs `retarget` gives a new path (an Explorer rename) there. */
@@ -580,6 +593,7 @@ export function usePaneSideDocks({
   return {
     docks,
     dirtyKeysRef,
+    holdsUnsaved,
     entryFor,
     select,
     open,

@@ -152,13 +152,16 @@ export function useAppPaneChrome({
   /** The pane leaves the split; its tabs wait behind the neighbor's, and when
    *  it had focus the app follows the pane that takes it. */
   const closePane = (leafId: string) => {
-    const wasFocused = paneWorkspace.now().focusedLeafId === leafId;
-    paneWorkspace.closePaneKeepingTabs(leafId);
-    if (!wasFocused) return;
-    const { leaves, focusedLeafId } = paneWorkspace.now();
-    const focused = leaves.find((entry) => entry.id === focusedLeafId);
-    const selection = focused ? paneActiveSelection(focused) : null;
-    if (selection) activatePaneSurface(selection);
+    const close = () => paneWorkspace.closePaneKeepingTabs(leafId);
+    paneWorkspace.changePanes(close, () => {
+      const wasFocused = paneWorkspace.now().focusedLeafId === leafId;
+      close();
+      if (!wasFocused) return;
+      const { leaves, focusedLeafId } = paneWorkspace.now();
+      const focused = leaves.find((entry) => entry.id === focusedLeafId);
+      const selection = focused ? paneActiveSelection(focused) : null;
+      if (selection) activatePaneSurface(selection);
+    });
   };
 
   const paneStripFor = (leaf: PaneLeaf) => {

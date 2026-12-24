@@ -131,8 +131,11 @@ export function usePaneDropPreview(
         }
         setDropPreview(null);
         if (!intent) return;
-        commitPaneDropAction(current, intent.action);
-        focusSelectionRef.current(intent.selection);
+        const change = () => commitPaneDropAction(current, intent.action);
+        current.changePanes(change, () => {
+          change();
+          focusSelectionRef.current(intent.selection);
+        });
       }),
     []
   );

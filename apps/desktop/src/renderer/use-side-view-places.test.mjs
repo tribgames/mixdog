@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { renderPaneDockStripTrailing } from './app-shell-side-dock.tsx';
 import { useSideViewSelection } from './app-shell-side-views.ts';
 import { installFocusModality } from './focus-modality.ts';
 import { registerSessionRailRoom } from './session-rail-layout.ts';
@@ -9,15 +10,18 @@ import { getSessionPanelShown, setSessionPanelShown, setSidePanelPosition } from
 import { sideViewHost } from './side-view-groups.ts';
 import { SideViewArrangementProvider, SideViewHeader, SideViewScope, SideViewTitle } from './side-view-title.tsx';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { navigationKey } from './text-format.ts';
 import { useAppSideDocks } from './use-app-side-docks.ts';
 import { useSessionPaneSurfaces } from './use-session-pane-surfaces.ts';
+import { WorkspaceTabStrip } from './WorkspaceTabStrip.tsx';
 import { applyVisualizeEvent, onVisualizeRevealRequested, visualizeUpdatedTabs } from './visualize-store.ts';
 
-async function launch(t, session = 's1', behind = [], titles = false) {
-  const tabs = [session, ...behind].map((id) => ({ kind: 'session', id }));
-  const leaves = [{ type: 'leaf', id: 'L1', tabs, activeKey: `session:${session}` }];
+async function launch(t, session = 's1', behind = [], titles = false, view = null) {
+  const tabs = view ? [view] : [session, ...behind].map((id) => ({ kind: 'session', id }));
+  const leaves = [{ type: 'leaf', id: 'L1', tabs, activeKey: view ? navigationKey(view) : `session:${session}` }];
   const { root } = installTestDom(t, {
     rootId: 'root',
+    jsdom: { url: 'https://mixdog.test/', pretendToBeVisual: true },
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'Event'],
   });
   window.mixdogDesktop = {
@@ -89,7 +93,34 @@ async function launch(t, session = 's1', behind = [], titles = false) {
       React.createElement(
         'div',
         { 'data-pane-id': 'L1' },
-        React.createElement('button', { type: 'button', className: 'pane-dock-toggle', 'data-view': 'session-panel' })
+        view
+          ? [
+              React.createElement(WorkspaceTabStrip, {
+                key: 'strip',
+                tabs: [{ key: navigationKey(view), title: 'CHANGELOG.md', selection: view }],
+                activeKey: navigationKey(view),
+                focused: true,
+                paneId: 'L1',
+                single: view.single,
+                onSelectTab() {},
+                onCloseTab() {},
+                onReorderTab() {},
+                onNewTask() {},
+              }),
+              // The app's own rule: the button goes with the last attached view.
+              renderPaneDockStripTrailing(leaves[0], {
+                workbenchSideLayout: docks.workbenchSideLayout,
+                paneSideDocks: docks.paneSideDocks,
+                sessionSurfaces: surfaces,
+                sideViewDescriptors: new Map(),
+                focusedLeafId: 'L1',
+              }),
+            ]
+          : React.createElement('button', {
+              type: 'button',
+              className: 'pane-dock-toggle',
+              'data-view': 'session-panel',
+            })
       )
     );
   }
@@ -270,6 +301,29 @@ test('a view moved, taken out or put back from the keyboard leaves the focus on 
   uninstall();
   await end();
 });
+
+for (const single of [true, false])
+  test(`the last panel view of a ${single ? 'single' : 'strip'} file tab leaves the focus on the tab's title as its button goes too`, async (t) => {
+    const view = { kind: 'file', project: 'p', rel: 'CHANGELOG.md', single };
+    const { run, end } = await launch(t, 's1', [], true, view);
+    const uninstall = installFocusModality();
+    const button = () => document.querySelector('.pane-dock-toggle[data-view="session-panel"]');
+    await act(async () => setSessionPanelShown(true));
+    for (const leave of [({ takeOut }) => takeOut('usage'), ({ resetPlaces }) => resetPlaces()]) {
+      await run(({ place }) => place('usage', { host: 'panel', leafId: 'L1', target: null, placement: 'after' }));
+      assert.ok(button());
+      const name = document.querySelector('[data-side-view-title="usage"] .side-view-name [role="button"]');
+      name.focus();
+      await act(async () =>
+        name.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      );
+      await run(leave);
+      assert.equal(button(), null);
+      assert.ok(document.activeElement.matches('.workspace-tab-compact-current, .workspace-tab-main'));
+    }
+    uninstall();
+    await end();
+  });
 
 test('a folder link reveals in the attached Files tree, in the dock where the panel cannot show', async (t) => {
   const { app, run, end } = await launch(t);

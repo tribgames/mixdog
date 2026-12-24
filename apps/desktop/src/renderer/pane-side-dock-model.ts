@@ -1,5 +1,6 @@
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../shared/window-layout';
 import type { WorkspaceSelection } from './nav-types';
+import type { PaneLeaf } from './pane-layout';
 import {
   closeSideFileTab,
   keepSideFileTabs,
@@ -43,8 +44,8 @@ export type PaneSideDockEntry = {
   diff: PaneSideDockDiff | null;
   /** Who the file tabs, Files tree and diff in the entry belong to: the
    *  session (`paneDockOwnerOf`), or the New Task draft, that brought them
-   *  up; they show beside that tab only. Absent when the pane showed neither
-   *  (a main file tab). */
+   *  up; they show beside that tab only. Absent when the pane showed no
+   *  conversation (Studio, a main file tab): they show beside such tabs. */
   owner?: string;
   /** The other tabs' file tabs, Files tree and diff, by owner, while the
    *  owner's are in front: each kept as it stood, front included, and back in
@@ -72,6 +73,11 @@ export function paneDockOwnerOf(selection: WorkspaceSelection | null | undefined
   if (selection?.kind === 'session') return selection.id;
   if (selection?.kind === 'new') return `draft:${selection.draftId || 'default'}`;
   return '';
+}
+
+/** The owner keys of each pane's tabs. */
+export function paneDockOwners(leaves: readonly PaneLeaf[]): Record<string, string[]> {
+  return Object.fromEntries(leaves.map((leaf) => [leaf.id, leaf.tabs.map((tab) => paneDockOwnerOf(tab))]));
 }
 
 export const PANE_SIDE_DOCK_KEY = 'mixdog.desktop.pane-side-dock.v1';
@@ -343,14 +349,12 @@ function storedDockDiff(entry: Record<string, unknown> | null, storedSurface: st
 
 function storedDockParked(
   entry: Record<string, unknown> | null,
-  owner: string,
   sessionSurfaces: ReadonlySet<string>,
   held: { diff: PaneSideDockDiff | null; files: readonly PaneSideDockFile[]; folder: PaneSideDockFolder | null }
 ): PaneSideDockEntry['parked'] {
   const stored = entry?.parked && typeof entry.parked === 'object' ? (entry.parked as Record<string, unknown>) : null;
   const surface = typeof stored?.surface === 'string' ? stored.surface : null;
   const valid =
-    owner !== '' &&
     surface !== null &&
     (surface === '' ||
       sessionSurfaces.has(surface) ||
@@ -390,8 +394,8 @@ function normalizePaneSideDockEntry(raw: unknown, context: DockNormalizeContext)
     activeFile = sideFileKey(files[files.length - 1]);
   }
   const owner = entry && typeof entry.owner === 'string' ? entry.owner : '';
-  const parked = storedDockParked(entry, owner, sessionSurfaces, { diff, files, folder });
-  const held = storedDockHeld(entry, owner, live);
+  const parked = storedDockParked(entry, sessionSurfaces, { diff, files, folder });
+  const held = storedDockHeld(entry, hasPaneLocal({ diff, files, folder }) ? owner : null, live);
   return {
     open,
     view,
@@ -406,10 +410,10 @@ function normalizePaneSideDockEntry(raw: unknown, context: DockNormalizeContext)
 }
 
 /** The other owners' held file tabs, Files tree and diff; a part holding
- *  nothing, or the front owner's own, drops. Keeps the live map when nothing changed. */
+ *  nothing, or one of `owner`, whose own are in front, drops. Keeps the live map when nothing changed. */
 function storedDockHeld(
   entry: Record<string, unknown> | null,
-  owner: string,
+  owner: string | null,
   live: boolean
 ): Readonly<Record<string, PaneDockHeld>> | undefined {
   const raw = entry?.held && typeof entry.held === 'object' ? (entry.held as Record<string, unknown>) : null;
@@ -531,7 +535,7 @@ export function sameParked(a: PaneSideDockEntry['parked'], b: PaneSideDockEntry[
 export function paneDockRestored(entry: PaneSideDockEntry, session: string): PaneSideDockEntry {
   const own = entry.held?.[session] ? withPaneLocalOwner(entry, session) : entry;
   const parked = own.parked;
-  if (!session || own.owner !== session || !parked || !paneLocalSurface(parked.surface)) return own;
+  if ((own.owner ?? '') !== session || !parked || !paneLocalSurface(parked.surface)) return own;
   if (paneLocalSurface(own.surface)) return own;
   return { ...own, open: parked.open, surface: parked.surface, parked: { open: own.open, surface: own.surface } };
 }
@@ -566,9 +570,9 @@ function withHeld(entry: PaneSideDockEntry, held: Readonly<Record<string, PaneDo
 export function withPaneLocalOwner(entry: PaneSideDockEntry, owner: string): PaneSideDockEntry {
   const current = entry.owner ?? '';
   const incoming = entry.held?.[owner];
-  if (current === owner || (!incoming && !hasPaneLocal(entry))) return entry;
-  const { [owner]: _incoming, ...others } = entry.held ?? {};
   const outgoing = hasPaneLocal(entry);
+  if (incoming ? current === owner && outgoing : current === owner || !outgoing) return entry;
+  const { [owner]: _incoming, ...others } = entry.held ?? {};
   const held = outgoing ? { ...others, [current]: heldOf(entry) } : others;
   const next = outgoing ? withoutPaneLocal(withHeld(entry, {})) : withHeld(entry, {});
   return withHeld(incoming ? movedInto(next, incoming, owner) : next, held);
@@ -589,10 +593,10 @@ export function withParkedOpen(
 export const paneLocalSurface = (surface: string) =>
   surface === PANE_DOCK_DIFF_SURFACE || surface === PANE_DOCK_FILE_SURFACE || surface === PANE_DOCK_FILES_SURFACE;
 
-/** Another session's file tabs, Files tree or diff are in front of `entry`
+/** Another tab's file tabs, Files tree or diff are in front of `entry`
  *  for a pane showing `session` ('' for none). */
 export function paneDockForeign(entry: PaneSideDockEntry, session: string): boolean {
-  return paneLocalSurface(entry.surface) && Boolean(entry.owner) && entry.owner !== session;
+  return paneLocalSurface(entry.surface) && (entry.owner ?? '') !== session;
 }
 
 /** `entry` without its file tabs, Files tree, diff and owner; folded when one
@@ -606,13 +610,15 @@ function withoutPaneLocal(entry: PaneSideDockEntry): PaneSideDockEntry {
 }
 
 /** The pane now holding `owner`'s tab ('' for none), unless it already has
- *  `owner`'s own dock: the only pane `owner`'s dock parts can move to. */
+ *  `owner`'s own dock: the only pane `owner`'s dock parts can move to. What
+ *  stands beside no conversation belongs to its pane and moves to none. */
 export function paneDockHandoverTarget(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
   paneSessions: Readonly<Record<string, readonly string[]>>,
   owner: string,
   from: string
 ): string {
+  if (!owner) return '';
   const holder = Object.keys(paneSessions).find((id) => id !== from && (paneSessions[id]?.includes(owner) ?? false));
   const dest = holder ? (docks[holder] ?? CLOSED_ENTRY) : null;
   return holder && dest && (dest.owner ?? '') !== owner && !dest.held?.[owner] ? holder : '';
@@ -630,8 +636,8 @@ export function paneDockHandoverTarget(
  * (side-file-editor-portals), so a rename or a move never remounts it. Only a
  * release would drop unsaved file tabs (`isDirty(fileKey)`), and that is
  * left undone: they stay exactly where they are, as does a move into a pane
- * that already holds that owner's own. When its pane closes they move on
- * (withClosedPanesUnsaved).
+ * that already holds that owner's own. When its pane closes it goes the way
+ * every pane's dock entry always went.
  */
 export function reconcilePaneDockOwners(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
@@ -649,12 +655,16 @@ export function reconcilePaneDockOwners(
   const dirty = (part: Pick<PaneSideDockEntry, 'files'>) =>
     part.files?.some((file) => isDirty(sideFileKey(file))) ?? false;
   const destinationOf = (owner: string, from: string) => paneDockHandoverTarget(next, paneSessions, owner, from);
-  const moveTo = (owner: string, part: PaneDockHeld, holder: string) =>
-    put(holder, joined(next[holder] ?? CLOSED_ENTRY, owner, part));
+  /** `part` of `owner` joins `holder`: in front when that pane has nothing of
+   *  its own there, else held behind what it has. */
+  const moveTo = (owner: string, part: PaneDockHeld, holder: string) => {
+    const dest = next[holder] ?? CLOSED_ENTRY;
+    put(holder, hasPaneLocal(dest) ? withHeld(dest, { ...dest.held, [owner]: part }) : movedInto(dest, part, owner));
+  };
   for (const leafId of Object.keys(docks)) {
     const entry = next[leafId];
-    const owner = entry.owner;
-    if (owner && !tabbed(leafId, owner)) {
+    const owner = entry.owner ?? '';
+    if ((owner || hasPaneLocal(entry)) && !tabbed(leafId, owner)) {
       // A draft became a session in this pane: its file tabs are that session's.
       const successor = successorOf(owner);
       if (successor && tabbed(leafId, successor) && !entry.held?.[successor])
@@ -662,16 +672,13 @@ export function reconcilePaneDockOwners(
       else {
         const holder = destinationOf(owner, leafId);
         if (holder || !dirty(entry)) {
-          const { '': unowned, ...others } = entry.held ?? {};
-          const left = withoutPaneLocal(entry);
-          // What no conversation owns stands behind nothing now.
-          put(leafId, unowned ? movedInto(withHeld(left, others), unowned, '') : left);
+          put(leafId, withoutPaneLocal(entry));
           if (holder) moveTo(owner, heldOf(entry), holder);
         }
       }
     }
     for (const [heldOwner, part] of Object.entries(next[leafId].held ?? {})) {
-      if (!heldOwner || tabbed(leafId, heldOwner)) continue;
+      if (tabbed(leafId, heldOwner)) continue;
       const current = next[leafId];
       const { [heldOwner]: _part, ...rest } = current.held ?? {};
       const successor = successorOf(heldOwner);
@@ -688,83 +695,29 @@ export function reconcilePaneDockOwners(
   return next;
 }
 
-/** `part` of `owner` joins `dest`: in front when `dest` has nothing of its own
- *  there, else held behind what it has; its file tabs join those `owner`
- *  already has there. */
-function joined(dest: PaneSideDockEntry, owner: string, part: PaneDockHeld): PaneSideDockEntry {
-  const own = dest.held?.[owner];
-  if (own) return withHeld(dest, { ...dest.held, [owner]: withMoreFiles(own, part) });
-  if (!hasPaneLocal(dest)) return movedInto(dest, part, owner);
-  if ((dest.owner ?? '') === owner) return withMoreFiles(dest, part);
-  return withHeld(dest, { ...dest.held, [owner]: part });
-}
-
-function withMoreFiles<T extends Pick<PaneSideDockEntry, 'files' | 'activeFile'>>(part: T, more: PaneDockHeld): T {
-  return {
-    ...part,
-    files: [...(part.files ?? []), ...(more.files ?? [])],
-    activeFile: part.activeFile ?? more.activeFile,
-  };
-}
-
-/** `part` with its unsaved file tabs alone; null without any. */
-function unsavedPart(part: PaneDockHeld, isDirty: (fileKey: string) => boolean): PaneDockHeld | null {
-  const files = (part.files ?? []).filter((file) => isDirty(sideFileKey(file)));
-  if (files.length === 0) return null;
-  const active = files.find((file) => sideFileKey(file) === part.activeFile) ?? files[files.length - 1];
-  const inFront = part.surface === PANE_DOCK_FILE_SURFACE;
-  return {
-    open: part.open && inFront,
-    surface: inFront ? PANE_DOCK_FILE_SURFACE : '',
-    diff: null,
-    files,
-    activeFile: sideFileKey(active),
-    ...(part.parked?.surface === PANE_DOCK_FILE_SURFACE ? { parked: part.parked } : {}),
-  };
-}
-
-/** The unsaved file tabs left in panes that closed go on in the pane
- *  `heirOf` names, whoever owns them: a pane's dock drops with it, an unsaved
- *  edit does not. Everything else those panes held drops. */
-export function withClosedPanesUnsaved(
+/** The unsaved side files no tab leads to any more once the panes hold the
+ *  tabs `next` names (paneDockOwners) and the owners `closed` are gone: all in
+ *  a pane that goes, else those of `closed` and, with the last tab that has no
+ *  conversation, of none. A session another only took the place of keeps its
+ *  own, and what another pane takes over follows its tab. */
+export function unsavedWithoutPlace(
   docks: Readonly<Record<string, PaneSideDockEntry>>,
-  leafIds: readonly string[],
-  isDirty: (fileKey: string) => boolean,
-  heirOf: (closedLeafId: string) => string
-): Record<string, PaneSideDockEntry> {
-  let next = docks as Record<string, PaneSideDockEntry>;
-  for (const [leafId, entry] of Object.entries(docks)) {
-    if (leafIds.includes(leafId)) continue;
-    const heir = heirOf(leafId);
-    for (const [owner, part] of [[entry.owner ?? '', heldOf(entry)] as const, ...Object.entries(entry.held ?? {})]) {
-      const unsaved = heir ? unsavedPart(part, isDirty) : null;
-      if (unsaved) next = { ...next, [heir]: joined(next[heir] ?? CLOSED_ENTRY, owner, unsaved) };
-    }
-  }
-  return next;
-}
-
-/** The dirty side files of a pane's dock entry that closing a tab with owner
- *  key `owner` leaves with no editor or no tab that shows them: every part
- *  when the pane closes with the tab (its entry drops out), else what `owner`
- *  holds there (null: another tab there still shows it). A part whose
- *  owner keeps a tab in another pane follows that tab instead, when
- *  `tabbedElsewhere` (paneDockHandoverTarget) names a pane to take it. */
-export function dirtySideFilesClosedWith(
-  entry: PaneSideDockEntry | undefined,
-  owner: string | null,
-  paneCloses: boolean,
-  tabbedElsewhere: (owner: string) => boolean,
+  next: Readonly<Record<string, readonly string[]>>,
+  closed: readonly string[],
   isDirty: (fileKey: string) => boolean
 ): PaneSideDockFile[] {
-  if (!entry) return [];
-  const parts: Array<[string, Pick<PaneSideDockEntry, 'files'>]> = [
-    [entry.owner ?? '', entry],
-    ...Object.entries(entry.held ?? {}),
-  ];
-  return parts
-    .filter(([partOwner]) => (paneCloses ? !(partOwner && tabbedElsewhere(partOwner)) : partOwner === owner))
-    .flatMap(([, part]) => (part.files ?? []).filter((file) => isDirty(sideFileKey(file))));
+  return Object.entries(docks).flatMap(([leafId, entry]) =>
+    dockParts(entry).flatMap(([owner, part]) => {
+      const stays = next[leafId] && (owner ? !closed.includes(owner) : next[leafId].includes(''));
+      if (stays || paneDockHandoverTarget(docks, next, owner, leafId)) return [];
+      return (part.files ?? []).filter((file) => isDirty(sideFileKey(file)));
+    })
+  );
+}
+
+/** What each owner has in a pane's dock, the front owner's first. */
+export function dockParts(entry: PaneSideDockEntry): Array<[string, Pick<PaneSideDockEntry, 'files'>]> {
+  return [[entry.owner ?? '', entry], ...Object.entries(entry.held ?? {})];
 }
 
 /** `dest` taking over `entry`'s file tabs, Files tree and diff (and its front
@@ -791,7 +744,7 @@ function movedInto(dest: PaneSideDockEntry, entry: PaneDockHeld, owner: string):
     ...moved,
     open: front.open,
     surface: front.surface,
-    ...(owner ? { parked: { open: dest.open, surface: dest.surface } } : {}),
+    parked: { open: dest.open, surface: dest.surface },
   };
 }
 

@@ -106,6 +106,7 @@ function mount(t, { agents = AGENTS, sessions = SESSIONS, stored = [], pool = []
   const workspace = {
     layout: leaf,
     leaves: [leaf],
+    changePanes: (_change, run) => run(),
     openInLeaf: (leafId, selection) => opened.push(['open-in-leaf', leafId, selection.id]),
     splitLeafAt: (leafId, zone, selection) => opened.push(['split', leafId, zone, selection.id]),
   };

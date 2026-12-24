@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { usePaneWorkspace } from '../pane-workspace-state';
+import { useMemo, useRef, useState } from 'react';
+import { usePaneWorkspace, type PaneDockAnswers } from '../pane-workspace-state';
 import type { ExtensionsSection } from '../extension-sections';
 import type { WorkbenchQuickAccessMode } from '../workbench-overlays-loader';
 import { navigationKey } from '../text-format';
@@ -17,7 +17,8 @@ import { useAppEditorState } from './use-app-editor-state';
 export function useAppWorkspaceShell() {
   const { snapshotStore, connected, hydrated: snapshotHydrated, error, setError, applySnapshot } = useDesktopState();
   const snapshot = useDesktopSnapshotSelector(snapshotStore, selectDesktopSnapshot, desktopChromeSnapshotsEqual);
-  const paneWorkspace = usePaneWorkspace();
+  const paneDockAnswers = useRef<PaneDockAnswers>({});
+  const paneWorkspace = usePaneWorkspace(null, paneDockAnswers);
   const sessionPaneSurfaces = useSessionPaneSurfaces(
     paneWorkspace.leaves.flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === 'session' ? [tab.id] : [])))
   );
@@ -28,6 +29,7 @@ export function useAppWorkspaceShell() {
     sessionSurfaces: sessionPaneSurfaces,
     applySidebarOpen,
   });
+  paneDockAnswers.current.holdsUnsaved = sideDocks.paneSideDocks.holdsUnsaved;
   const [extensionsSection, setExtensionsSection] = useState<ExtensionsSection>('plugins');
   const projectCatalog = useAppProjectCatalog(snapshot);
   const { focusedPaneSelection, startupNavigationSelection, startFresh } = useStartupPaneSelection(paneWorkspace);
@@ -66,6 +68,7 @@ export function useAppWorkspaceShell() {
     applySnapshot,
     snapshot,
     paneWorkspace,
+    paneDockAnswers,
     sessionPaneSurfaces,
     shellPanels,
     sideDocks,

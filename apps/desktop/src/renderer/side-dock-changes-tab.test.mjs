@@ -409,72 +409,27 @@ test("an unsaved file's editor goes along, the same one, when its tab is dragged
   }
 });
 
-const studio = { kind: 'studio', id: 'st' };
-/** The app's own pane ✕ (single tab): every tab of L1 waits behind L2's. */
-const mergedInto = (behind) => [paneOf('L2', [session('s3'), ...behind], 'session:s3')];
-
-for (const [name, owner, behind] of [
-  // A session or a draft another session replaced leaves no tab; Studio stays open behind it.
-  ['a replaced session', session('s1'), [session('s2')]],
-  ['a draft', { kind: 'new', draftId: 'd9' }, [{ kind: 'new', draftId: 'd9' }, session('s2')]],
-  ['Studio', studio, [studio, session('s2')]],
-]) {
-  test(`unsaved edits beside ${name} outlive the pane another session took over`, async () => {
-    const { navigationKey } = await import('./text-format.ts');
-    const other = paneOf('L2', [session('s3')], 'session:s3');
-    const app = await mountApp([paneOf('L1', [owner], navigationKey(owner)), other], 'L1');
-    try {
-      await app.open('L1', 'a.ts');
-      await app.settle();
-      await app.markDirty('a.ts');
-      const editor = app.editor('L1', 'a.ts');
-      const body = editor.firstElementChild;
-      await app.show([paneOf('L1', behind, 'session:s2'), other], 'L1');
-      await app.open('L1', 'b.ts');
-      await app.settle();
-      await app.show(mergedInto(behind), 'L2');
-      await app.settle();
-      // Its owner is shown again, now in the pane that is left.
-      const tabs = [session('s3'), ...behind.filter((tab) => tab !== owner), owner];
-      await app.show([paneOf('L2', tabs, navigationKey(owner))], 'L2');
-      await app.settle();
-      assert.deepEqual(app.strip('L2'), ['a.ts']);
-      assert.strictEqual(app.editor('L2', 'a.ts'), editor);
-      assert.strictEqual(editor.firstElementChild, body, 'the same editor, edits included');
-      assert.deepEqual(app.asked, []);
-    } finally {
-      await app.unmount();
-    }
-  });
-}
-
-test('closing one of two panes whose Studio docks both hold unsaved edits keeps both files', async () => {
-  const other = { kind: 'studio', id: 'st2' };
-  const right = paneOf('L2', [other], 'studio:st2');
-  const app = await mountApp([paneOf('L1', [studio], 'studio:st'), right], 'L1');
+test('unsaved edits beside a draft go along to the pane its tab goes to, back in front there', async () => {
+  const draft = { kind: 'new', draftId: 'd9' };
+  const other = paneOf('L2', [session('s3')], 'session:s3');
+  const app = await mountApp([paneOf('L1', [draft], 'new:d9'), other], 'L1');
   try {
     await app.open('L1', 'a.ts');
-    await app.markDirty('a.ts');
-    await app.open('L2', 'b.ts');
-    await app.markDirty('b.ts');
-    await app.show([paneOf('L2', [other, studio], 'studio:st2')], 'L2');
     await app.settle();
-    assert.deepEqual(app.strip('L2').sort(), ['a.ts', 'b.ts']);
-    assert.equal(app.editors(), 2);
-  } finally {
-    await app.unmount();
-  }
-});
-
-test("a closed pane's unsaved files go on in the pane its tabs went to", async () => {
-  const [left, right] = ['s3', 's4'].map((id, index) => paneOf(`L${index + 2}`, [session(id)], `session:${id}`));
-  const app = await mountApp([left, paneOf('L1', [studio], 'studio:st'), right], 'L1');
-  try {
-    await app.open('L1', 'a.ts');
     await app.markDirty('a.ts');
-    await app.show([left, { ...right, tabs: [session('s4'), studio] }], 'L3');
+    const editor = app.editor('L1', 'a.ts');
+    const body = editor.firstElementChild;
+    await app.show([paneOf('L1', [draft, session('s2')], 'session:s2'), other], 'L1');
+    await app.open('L1', 'b.ts');
     await app.settle();
-    assert.deepEqual([app.strip('L2'), app.strip('L3')], [[], ['a.ts']]);
+    await app.show([paneOf('L2', [session('s3'), draft, session('s2')], 'session:s3')], 'L2');
+    await app.settle();
+    await app.show([paneOf('L2', [session('s3'), session('s2'), draft], 'new:d9')], 'L2');
+    await app.settle();
+    assert.deepEqual(app.strip('L2'), ['a.ts']);
+    assert.strictEqual(app.editor('L2', 'a.ts'), editor);
+    assert.strictEqual(editor.firstElementChild, body, 'the same editor, edits included');
+    assert.deepEqual(app.asked, []);
   } finally {
     await app.unmount();
   }

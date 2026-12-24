@@ -109,15 +109,15 @@ test('a bot clicked in the Sessions sidebar opens as a tab of the shared strip; 
     const workspace = usePaneWorkspace(null);
     const [tabs, setTabs] = React.useState([]);
     // The app's openSession: registers the tab and opens it in the focused pane.
-    const dockOpenAgentSession = (sessionId, title, ownerSessionId) => {
-      opened.push([sessionId, title, ownerSessionId]);
+    const openSessionInPlace = (sessionId, _force, title) => {
+      opened.push([sessionId, title]);
       const selection = { kind: 'session', id: sessionId };
       setTabs((current) => [...current, { key: navigationKey(selection), title, selection }]);
       workspace.openInFocused(selection);
     };
     const views = useAppWorkbenchViews(
       workbenchViewOptions(workspace, {
-        dockOpenAgentSession,
+        openSessionInPlace,
         selectWorkbenchSideView: (id) => selectedViews.push(id),
       })
     );
@@ -158,7 +158,7 @@ test('a bot clicked in the Sessions sidebar opens as a tab of the shared strip; 
   await act(async () => row.click());
   await settle();
 
-  assert.deepEqual(opened, [['sess_home_github-watcher', 'GitHub Watcher', 'sess_home_github-watcher']]);
+  assert.deepEqual(opened, [['sess_home_github-watcher', 'GitHub Watcher']]);
   assert.deepEqual(selectedViews, [], 'the side view stays on Sessions');
   const strip = host.querySelector('.test-strip');
   assert.equal(strip.querySelector('.mx-chat-header'), null, 'no bot-only header in the strip’s place');

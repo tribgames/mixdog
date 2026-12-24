@@ -63,6 +63,20 @@ async function mounted(
         panes.focusedLeafId = panes.leaves[0]?.id ?? '';
       }
     },
+    promoteInLeaf: (leafId, selection, tabKey) => {
+      const promoted = (entry) => entry.tabs.map((tab) => (key(tab) === tabKey ? selection : tab));
+      panes.leaves = panes.leaves.map((entry) => (entry.id === leafId ? { ...entry, tabs: promoted(entry) } : entry));
+    },
+    /** The panes `change` would leave; the change itself, and its calls, undone. */
+    after: (change) => {
+      const before = { ...panes };
+      const count = calls.length;
+      change();
+      const { leaves: left } = panes;
+      Object.assign(panes, before);
+      calls.length = count;
+      return left;
+    },
   };
   /** The app's openSession: the session's tab becomes the focused group's active one. */
   const openSession = async (id) => {
@@ -144,7 +158,7 @@ test('closing a dirty file tab queues the unsaved-close dialog instead of closin
     async ({ control, calls }) => {
       await act(async () => control.hook.closeTab('a', tabOf(a)));
       assert.deepEqual(calls, []);
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, 'file:/p:a.ts');
+      assert.equal(control.hook.pendingUnsavedClose.files[0].key, 'file:/p:a.ts');
     }
   );
 });
@@ -261,7 +275,7 @@ test('closing a session first confirms the unsaved side-dock files that would go
     await mounted({ leaves, docks, dirtyFileKeys: new Set([dirtyKey]) }, async ({ control, calls }) => {
       await act(async () => control.hook.closeTab('a', tabOf(s1)));
       assert.deepEqual(calls, []);
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, dirtyKey);
+      assert.equal(control.hook.pendingUnsavedClose.files[0].key, dirtyKey);
       await act(async () => control.hook.discardAndClosePendingTab());
       assert.deepEqual(calls[0], ['dirty', dirtyKey, false]);
       assert.ok(
@@ -292,7 +306,7 @@ test('the last tab of a split pane that another pane shows still confirms its di
     async ({ control, calls }) => {
       await act(async () => control.hook.closeTab('a', tabOf(s1)));
       assert.deepEqual(calls, []);
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, dirtyKey);
+      assert.equal(control.hook.pendingUnsavedClose.files[0].key, dirtyKey);
     }
   );
 });
@@ -314,7 +328,7 @@ test('a dock that moves to the other pane closes the last shared tab without ask
   );
 });
 
-test('answering the dirty main tab prompt still confirms the pane dirty side file', async () => {
+test('one question covers the dirty main tab and the pane dirty side file that goes with it', async () => {
   const a = file('a.ts');
   const b = file('b.ts');
   const sideFile = { project: '/p', rel: 'notes.md' };
@@ -329,14 +343,13 @@ test('answering the dirty main tab prompt still confirms the pane dirty side fil
     async ({ control, calls, refs }) => {
       refs.saveHandles.current.set(mainKey, { discard: async () => {} });
       await act(async () => control.hook.closeTab('a', tabOf(a)));
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, mainKey);
-      await act(async () => control.hook.discardAndClosePendingTab());
-      assert.equal(
-        calls.some(([kind]) => kind === 'closeTab'),
-        false
+      assert.deepEqual(
+        control.hook.pendingUnsavedClose.files.map((entry) => entry.key),
+        [mainKey, dirtyKey]
       );
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, dirtyKey);
+      assert.deepEqual(calls, []);
       await act(async () => control.hook.discardAndClosePendingTab());
+      assert.equal(control.hook.pendingUnsavedClose, null);
       assert.ok(calls.some(([kind, leafId]) => kind === 'closeTab' && leafId === 'a'));
     }
   );
@@ -393,14 +406,15 @@ test('single tab: a conversation chosen over a view closes the view, after the s
     async ({ control, panes, refs, openSession }) => {
       refs.saveHandles.current.set(mainKey, { discard: async () => {} });
       await act(async () => open(control, openSession));
-      assert.equal(control.hook.pendingUnsavedClose.tab.title, 'a.ts');
+      assert.deepEqual(
+        control.hook.pendingUnsavedClose.files.map((entry) => entry.title),
+        ['a.ts', 'notes.md']
+      );
       await act(async () => control.hook.cancelPendingTabClose());
       assert.deepEqual(tabsOf(panes), [[mainKey]], 'cancelled: the view stays, nothing opens');
       await act(async () => open(control, openSession));
       await act(async () => control.hook.discardAndClosePendingTab());
-      assert.equal(control.hook.pendingUnsavedClose.tab.key, sideKey);
-      assert.deepEqual(tabsOf(panes), [[mainKey]]);
-      await act(async () => control.hook.discardAndClosePendingTab());
+      assert.equal(control.hook.pendingUnsavedClose, null, 'one question for the main file and the side file');
       assert.deepEqual(tabsOf(panes), [['session:s2']]);
     }
   );
@@ -439,7 +453,7 @@ test('closing the last tab that shows unowned side files confirms their unsaved 
       { leaves: [leaf('a', tabs, s1)], docks, dirtyFileKeys: new Set([dirtyKey]) },
       async ({ control, calls }) => {
         await act(async () => control.hook.closeTab('a', tabOf(web)));
-        assert.equal(control.hook.pendingUnsavedClose?.tab.key, asked ? dirtyKey : undefined);
+        assert.equal(control.hook.pendingUnsavedClose?.files[0].key, asked ? dirtyKey : undefined);
         assert.equal(
           calls.some(([kind]) => kind === 'closeTab'),
           !asked

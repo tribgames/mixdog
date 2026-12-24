@@ -227,7 +227,8 @@ test('a lone new task whose side dock holds unsaved edits stays open behind what
       let workspace;
       let docks;
       function Harness() {
-        workspace = usePaneWorkspace(draft);
+        const answers = React.useRef({});
+        workspace = usePaneWorkspace(draft, answers);
         const { leaves } = workspace;
         const owners = (tabs) => tabs.map(paneDockOwnerOf).filter(Boolean);
         docks = usePaneSideDocks({
@@ -236,6 +237,7 @@ test('a lone new task whose side dock holds unsaved edits stays open behind what
           sessionOf: (leafId) => paneDockOwnerOf(paneActiveSelection(leaves.find((leaf) => leaf.id === leafId))),
           paneSessions: Object.fromEntries(leaves.map((leaf) => [leaf.id, owners(leaf.tabs)])),
         });
+        answers.current.holdsUnsaved = docks.holdsUnsaved;
         return null;
       }
       await act(async () => root.render(React.createElement(Harness)));

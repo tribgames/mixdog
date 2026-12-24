@@ -380,11 +380,11 @@ export function withSessionPanelView(
 }
 
 /** Whether the tab with owner key `viewer` owns file tabs owned by
- *  `entryOwner`: its own, unowned ones, or its New Task draft's once the draft
- *  became it (the dock re-owns them a commit later; until then they are not
- *  another tab's, so their editors are never released). */
-export function paneDockOwnedBy(entryOwner: string | undefined, viewer: string): boolean {
-  return !entryOwner || entryOwner === viewer || (Boolean(viewer) && sessionOfPromotedDraft(entryOwner) === viewer);
+ *  `entryOwner`: its own, or its New Task draft's once the draft became it
+ *  (the dock re-owns them a commit later; until then they are not another
+ *  tab's, so their editors are never released). */
+export function paneDockOwnedBy(entryOwner = '', viewer: string): boolean {
+  return entryOwner === viewer || (Boolean(entryOwner && viewer) && sessionOfPromotedDraft(entryOwner) === viewer);
 }
 
 /** The pane entry as the tab with owner key `owner` (paneDockOwnerOf) sees

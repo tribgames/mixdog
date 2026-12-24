@@ -75,7 +75,14 @@ test("Studio's panel button brings its settings back from behind an open dock, a
       {
         workbenchSideLayout: { layout: { left: [], right: [['session-diff']] } },
         paneSideDocks: {
-          entryFor: () => ({ open: true, view: null, surface: 'file', diff: null, files: [file] }),
+          entryFor: () => ({
+            open: true,
+            view: null,
+            surface: 'file',
+            diff: null,
+            files: [file],
+            ...(active.draftId ? { owner: `draft:${active.draftId}` } : {}),
+          }),
         },
         sessionSurfaces: {
           sessionSideSurfaces: new Map(),

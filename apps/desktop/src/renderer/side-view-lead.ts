@@ -8,8 +8,6 @@ type Lead = { id: WorkbenchSideViewId; leafId: string };
 
 let wanted: Lead | null = null;
 const listeners = new Set<() => void>();
-/** Every title's own answer to which view it names, while that shows. */
-const titles = new Set<() => (Lead & { element: HTMLElement }) | null>();
 
 /** Leads to `id`: now, or once the view it opens is drawn. The latest request wins. */
 export function leadToSideView(id: WorkbenchSideViewId, leafId = ''): void {
@@ -23,16 +21,19 @@ export function leadToMovedSideView(id: WorkbenchSideViewId, leafId = ''): void 
 }
 
 /** The keyboard's focus left the page with a view's title: the first of the views `near` that shows takes it (any that
- *  shows, without `near`), else the panel button of the pane `leafId`. */
+ *  shows, without `near`), else the panel button of the pane `leafId`, else that pane's own title. */
 export function handBackFocus(leafId: string, near?: readonly WorkbenchSideViewId[]): void {
-  if (focusModality() !== 'keyboard' || document.activeElement !== document.body) return;
-  const shown = [...titles]
-    .flatMap((title) => title() ?? [])
-    .filter((title) => !title.leafId || title.leafId === leafId);
-  const next = near ? near.flatMap((id) => shown.filter((title) => title.id === id))[0] : shown[0];
-  const button = () =>
-    document.querySelector<HTMLElement>(`[data-pane-id="${leafId}"] .pane-dock-toggle[data-view="session-panel"]`);
-  (next?.element ?? button())?.focus({ preventScroll: true });
+  if (focusModality() !== 'keyboard') return;
+  const pane = `[data-pane-id="${leafId}"]`;
+  const titles = near ? near.map((id) => `[data-side-view-title="${id}"]`) : ['[data-side-view-title]'];
+  const places = [
+    ...titles.map((title) => `${title} .side-view-name [role="button"]`),
+    `${pane} .pane-dock-toggle[data-view="session-panel"]`,
+    `${pane} :is(.workspace-tab-compact-current, .workspace-tab.active .workspace-tab-main)`,
+  ];
+  // One that does not show takes no focus.
+  for (const element of places.flatMap((place) => [...document.querySelectorAll<HTMLElement>(place)]))
+    if (document.activeElement === document.body) element.focus({ preventScroll: true });
 }
 
 /** Answers the requests for `id` while its title shows. */
@@ -56,16 +57,11 @@ export function useSideViewLead(
       easing: 'ease-out',
     });
   };
-  const named = useRef<() => (Lead & { element: HTMLElement }) | null>(() => null);
-  named.current = () => (active && id && target.current ? { id, leafId, element: target.current } : null);
   useEffect(() => {
     const listener = () => answer.current();
-    const title = () => named.current();
     listeners.add(listener);
-    titles.add(title);
     return () => {
       listeners.delete(listener);
-      titles.delete(title);
     };
   }, []);
   // Every commit: the one that shows the view answers a request made before it.

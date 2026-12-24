@@ -117,15 +117,14 @@ test('AppShellOverlays renders the unsaved-changes dialog for a pending tab clos
   await import('../WorkbenchOverlays.tsx');
   await render({
     pendingUnsavedClose: {
-      tab: {
-        key: 'file:/path/test.ts',
-        title: '● test.ts',
-        selection: { kind: 'file', project: '/p', rel: 'test.ts' },
-      },
+      files: [
+        { key: 'file:/path/test.ts', title: '● test.ts' },
+        { key: 'side:notes.md', title: 'notes.md' },
+      ],
     },
   });
   await settleLazy(10);
-  assert.match(document.body.textContent || '', /test\.ts/);
+  assert.match(document.body.textContent || '', /test\.ts, notes\.md/, 'one question names every file');
 });
 
 test('AppShellOverlays renders the update dialog when an update is ready', async (t) => {
