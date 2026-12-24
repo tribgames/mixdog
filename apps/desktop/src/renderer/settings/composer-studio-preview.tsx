@@ -2,6 +2,7 @@
 // narrows it.
 import { ArrowUp, Mic, Plus, X } from 'lucide-react';
 import {
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
@@ -19,6 +20,7 @@ import {
   placeOf,
   separatorKind,
   type Zone,
+  ZONES,
 } from '../composer-layout';
 import { composerView, zoneDraws, zoneHolds } from '../composer-surface-layout';
 import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
@@ -96,6 +98,8 @@ export function StudioPreview(props: PreviewProps) {
   useZoneFit(field, 'composer', view, true, onHidden);
   useZoneFit(line, 'below', view, true, onHidden);
   const twoRows = zoneHolds(view, 'composer');
+  /** How many capsules each place of the island holds. */
+  const islanded = ZONES.island.map((place) => view.layout.places[place].length);
   const faint = narrow
     ? []
     : Object.values(view.layout.places).flatMap((capsules) => capsules.flatMap((c) => idleSeparators(c)));
@@ -148,7 +152,15 @@ export function StudioPreview(props: PreviewProps) {
         {!twoRows && <i />}
       </div>
       <div className="composer-studio-dock composer-region" data-studio-dock="">
-        <div className="composer-studio-island">
+        <div
+          className="composer-studio-island"
+          style={
+            {
+              '--studio-gaps': islanded.reduce((gaps, capsules) => gaps + Math.max(0, capsules - 1), 0),
+              '--studio-bare': islanded.filter((capsules) => capsules === 0).length,
+            } as CSSProperties
+          }
+        >
           <div className="composer-island" data-mode="pill" data-zone="island" data-spread="">
             <div ref={island} className="composer-island-pill">
               {zone('island')}

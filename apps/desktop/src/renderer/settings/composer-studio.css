@@ -7,6 +7,7 @@
   --studio-target: color-mix(in srgb, var(--mx-accent) 16%, transparent);
   --studio-target-ring: 0 0 0 1.5px var(--mx-accent), 0 0 28px color-mix(in srgb, var(--mx-accent) 28%, transparent);
   --studio-slot: color-mix(in srgb, var(--mx-accent) 24%, transparent);
+  --studio-empty: min(56px, var(--studio-width) * 0.1);
   display: flex;
   flex-direction: column;
   gap: 28px;
@@ -112,36 +113,70 @@
 }
 
 /* ── What is held shows every place it can go to. ── */
+/* The island's places and capsules stand further apart than its fit counts: the stage is narrower by as much. */
+.composer-studio-board[data-lifting] .composer-studio-island {
+  --studio-apart: calc(16px + var(--studio-gaps) * 11px + var(--studio-bare) * var(--studio-empty));
+  margin-inline: calc(var(--studio-apart) / 2);
+}
+.composer-studio-board[data-lifting] .composer-studio-island > .composer-island {
+  width: calc(100% + var(--studio-apart));
+  max-width: none;
+  margin-inline: calc(var(--studio-apart) / -2);
+}
 .composer-studio-board[data-lifting] .composer-studio-island .composer-island-pill {
   column-gap: 8px;
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place {
+  min-width: max-content;
   gap: 18px;
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-island .composer-island-capsule {
   flex: none;
 }
-/* An empty side takes what the capsules leave it. */
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place:empty {
-  width: 100%;
-  max-width: min(56px, var(--studio-width) * 0.1);
+  width: var(--studio-empty);
   height: var(--island-pill-height);
   border-radius: 18px;
-}
-.composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-mid"] {
-  min-width: max-content;
-}
-.composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-mid"]:empty {
-  width: min(56px, var(--studio-width) * 0.1);
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place[data-place="island-end"] {
   justify-self: end;
 }
-.composer-studio-board[data-lifting] .composer-zone > .composer-place {
-  display: flex;
+/* In the message box a side is as wide as its elements, and wider while there is room. An empty one has the padding,
+   which the fit leaves free, and what is left besides. */
+.composer-studio-board[data-lifting] [data-zone="composer"] {
+  --studio-side: min(150px, var(--studio-width) * 0.22);
+  --studio-left: 0px;
+  --studio-right: 0px;
+  display: grid;
+  grid-template-columns:
+    minmax(max-content, calc(var(--studio-side) - var(--studio-left)))
+    minmax(max-content, calc(var(--studio-side) - var(--studio-right)));
+  justify-content: space-between;
+  padding-inline: var(--studio-left) var(--studio-right);
+}
+.composer-studio-board[data-lifting] [data-zone="composer"]:has(> .composer-place:empty) {
+  column-gap: 0;
+}
+.composer-studio-board[data-lifting] [data-zone="composer"]:has(> [data-place="composer-left"]:empty) {
+  --studio-left: var(--studio-empty);
+}
+.composer-studio-board[data-lifting] [data-zone="composer"]:has(> [data-place="composer-right"]:empty) {
+  --studio-right: var(--studio-empty);
+}
+/* A new task's pickers give way in a full row (15-composer-zones.css). */
+.composer-studio-board[data-lifting]
+  [data-zone="composer"][data-fit~="branch-cap"]:not([data-measuring]):has(.composer-route-workflow) {
+  grid-template-columns: repeat(2, fit-content(100%));
 }
 .composer-studio-board[data-lifting] [data-zone="composer"] > .composer-place {
-  min-width: min(150px, var(--studio-width) * 0.22);
+  display: flex;
+  margin-left: 0;
+}
+.composer-studio-board[data-lifting] [data-zone="composer"] > [data-place="composer-left"]:empty {
+  margin-inline: calc(-1 * var(--studio-left)) 8px;
+}
+.composer-studio-board[data-lifting] [data-zone="composer"] > [data-place="composer-right"]:empty {
+  margin-inline: 8px calc(-1 * var(--studio-right));
 }
 .composer-studio-board[data-lifting] [data-place="composer-right"] {
   justify-content: flex-end;
@@ -161,10 +196,11 @@
   background: var(--studio-place);
   box-shadow: var(--studio-place-ring);
 }
+/* As specific as the places above, whose `:is()` counts its longest. */
 .composer-studio-board[data-lifting] .composer-studio-island .composer-island .composer-island-capsule:has([data-held]),
-.composer-studio-board[data-over^="below"] .composer-studio-dock .composer-model-line,
-.composer-studio-board[data-over="composer-left"] .composer-studio-dock [data-place="composer-left"],
-.composer-studio-board[data-over="composer-right"] .composer-studio-dock [data-place="composer-right"] {
+.composer-studio-board[data-lifting][data-over^="below"] .composer-studio-dock .composer-model-line,
+.composer-studio-board[data-lifting][data-over="composer-left"] .composer-studio-dock [data-place="composer-left"],
+.composer-studio-board[data-lifting][data-over="composer-right"] .composer-studio-dock [data-place="composer-right"] {
   background: var(--studio-target);
   box-shadow: var(--studio-target-ring);
 }
@@ -249,6 +285,9 @@
 }
 .composer-studio-item[data-held] {
   background: var(--studio-slot);
+}
+.composer-studio-dock [data-zone="composer"] .composer-studio-item[data-held] {
+  border-radius: var(--mx-radius-pill);
 }
 .composer-studio-item[data-held] > * {
   visibility: hidden;
@@ -363,6 +402,16 @@
 }
 .composer-studio-chip .composer-separator {
   display: block;
+}
+/* Out of its zone an element's control has the room it asks for, and keeps none for a wider figure. */
+.composer-studio-chip .route-controls {
+  max-width: none;
+}
+.composer-studio-chip .composer-model-aside {
+  margin-left: 0;
+}
+.composer-studio-chip .composer-readout-steady::after {
+  content: none;
 }
 .composer-studio-chip .composer-separator[data-kind="line"] {
   background: var(--mx-border-strong);
