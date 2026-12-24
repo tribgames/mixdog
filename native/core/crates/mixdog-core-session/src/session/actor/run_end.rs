@@ -176,7 +176,7 @@ impl SessionActor {
         // `upsertLeadSession`: the workspace released, the lead's pool row goes idle; a worker's row takes the turn's end.
         self.deps.turn_starts.turn_settled(&self.id);
         self.side_asks.turn_ended(matches!(outcome, RunOutcome::Completed(_)));
-        self.arm_idle_prep();
+        let prep_saved = self.arm_idle_prep();
         // `completeTurn`'s `setSession(mgr.getSession(...))` (`turn-settle.mjs:38`) re-installs the session through
         // `adoptSession`, whose `syncSessionCompaction` drops the resolved buffer the pre-send checks wrote and
         // follows the saved settings: a completed turn only.
@@ -380,7 +380,7 @@ impl SessionActor {
                 let marks = std::mem::replace(&mut slot._marks, Box::new(()));
                 self.ended_drafts.insert(turn.as_str().to_owned(), (std::mem::take(&mut slot.journal), marks));
             }
-            let mut effects = Vec::new();
+            let mut effects: Vec<Effect> = prep_saved.map(Effect::ItemAck).into_iter().collect();
             if completed {
                 effects.push(Effect::ItemAck(self.ingest_when_durable()));
             }

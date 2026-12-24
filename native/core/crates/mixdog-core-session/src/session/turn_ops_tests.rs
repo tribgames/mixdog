@@ -608,6 +608,81 @@ async fn an_unwatched_thread_with_a_late_idle_summary_unloads_after_the_retained
     assert_eq!(idle_prepared(&rig), 0);
 }
 
+/// A bot's home thread after its turn, nobody watching it, whose summary is due at `due` under auto-clear's `min_percent`.
+async fn resting_bot_chat(rig: &Rig, due: std::time::Duration, min_percent: u64) -> (SessionDirectory, Arc<SessionHandle>) {
+    let directory = SessionDirectory::new(rig.deps());
+    let home = mixdog_core_api::ids::ThreadId::from(mixdog_core_base::rooms::ids::agent_home_session_id("helper").expect("a home id"));
+    directory.create_with_id(home.clone(), json!({ "cwd": "/ws" }).as_object().cloned().unwrap(), json!({})).await.expect("home thread");
+    let handle = directory.handle(&home).expect("loaded");
+    idle_prep_route(rig, json!({ "enabled": true, "idleMs": 3_600_000, "minContextPercent": min_percent }), true);
+    let start = rig.clock.0.load(std::sync::atomic::Ordering::SeqCst);
+    *super::testing::lock(&rig.compaction.idle_at) = Some(start as f64 + due.as_millis() as f64);
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && !handle.turn_busy()).then_some(())).await;
+    idle_prep_settles().await;
+    super::tests::caught_up(&handle).await;
+    (directory, handle)
+}
+
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// A bot's home thread nobody watches stays loaded until its summary is due under an hour's cache, writes it once, and
+/// unloads after it; switched off meanwhile, it unloads at its next usual delay.
+#[tokio::test(start_paused = true)]
+async fn an_unwatched_bot_chat_stays_loaded_until_its_late_idle_summary_ran() {
+    const DUE: std::time::Duration = std::time::Duration::from_secs(51 * 60);
+    for switched_off in [false, true] {
+        let rig = Rig::new();
+        let (directory, handle) = resting_bot_chat(&rig, DUE, 0).await;
+        tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT + MINUTE).await;
+        idle_prep_settles().await;
+        super::tests::caught_up(&handle).await;
+        assert!(directory.handle(&handle.id).is_some(), "the summary still to start keeps the chat");
+        if switched_off {
+            *super::testing::lock(&rig.compaction.idle_at) = None;
+            tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT).await;
+            eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+            assert_eq!(idle_prepared(&rig), 0);
+            continue;
+        }
+        tokio::time::advance(DUE - super::actor::BOT_HOME_IDLE_EVICT).await;
+        eventually_on!(&[&rig.compaction.idle_called], || (idle_prepared(&rig) == 1).then_some(())).await;
+        tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT + MINUTE).await;
+        eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+        assert_eq!(idle_prepared(&rig), 1, "one summary a rest");
+    }
+}
+
+/// A bot's chat too small for a summary is found so when its turn ends: it arms none and unloads on its usual delay.
+#[tokio::test(start_paused = true)]
+async fn a_bot_chat_too_small_for_a_summary_unloads_on_its_usual_delay() {
+    let rig = Rig::new();
+    let (directory, handle) = resting_bot_chat(&rig, 51 * MINUTE, 5).await;
+    tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT + MINUTE).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+    assert_eq!(idle_prepared(&rig), 0);
+}
+
+/// An idle deadline that comes while the host still builds the summary leaves the chat loaded, and the summary is written.
+#[tokio::test(start_paused = true)]
+async fn a_bot_chat_whose_summary_is_being_built_is_not_unloaded() {
+    let rig = Rig::new();
+    let hold = Arc::new(tokio::sync::Notify::new());
+    *super::testing::lock(&rig.compaction.idle_hold) = Some(hold.clone());
+    let (directory, handle) = resting_bot_chat(&rig, 9 * MINUTE, 0).await;
+    tokio::time::advance(9 * MINUTE).await;
+    let asked = || super::testing::lock(&rig.compaction.idle_preps).iter().any(|call| call.starts_with("asked "));
+    eventually_on!(&[&rig.compaction.idle_called], || asked().then_some(())).await;
+    tokio::time::advance(2 * MINUTE).await;
+    idle_prep_settles().await;
+    super::tests::caught_up(&handle).await;
+    assert!(directory.handle(&handle.id).is_some(), "the summary being built keeps the chat");
+    hold.notify_one();
+    eventually_on!(&[&rig.compaction.idle_called], || (idle_prepared(&rig) == 1).then_some(())).await;
+    tokio::time::advance(super::actor::BOT_HOME_IDLE_EVICT).await;
+    eventually_on!(&[&handle.cell.stepped, directory.left()], || directory.handle(&handle.id).is_none().then_some(())).await;
+}
+
 /// What a thread's background summaries spent reaches the usage log when its session ends, as a run's summary spend
 /// does, without waiting for a next run.
 #[tokio::test]

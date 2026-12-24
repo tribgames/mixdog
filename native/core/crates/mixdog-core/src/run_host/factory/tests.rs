@@ -1704,6 +1704,7 @@ struct CacheConfig {
     auto: bool,
     auto_clear: Option<Value>,
     compaction: Mutex<Value>,
+    target_tokens: u64,
 }
 
 #[async_trait]
@@ -1727,13 +1728,15 @@ impl super::super::host_seams::ConfigSeams for CacheConfig {
         let agent_owner = super::super::compaction_world::is_agent_owner(header);
         let saved = mixdog_agent::compact::settings::normalize_compaction(Some(&*lock(&self.compaction)));
         let (precompute, idle_precompute) = mixdog_agent::compact::settings::precompute_switches(&saved, agent_owner);
+        let config = json!({ "agent": { "compaction": saved } });
+        let idle_precompute = super::super::run_seams::idle_precompute(config.as_object().expect("a config"), thread, idle_precompute);
         settings.compact = Some(mixdog_agent::boundary::CompactSettings {
             auto: self.auto,
             agent_owner,
             precompute,
             idle_precompute,
             context_window: Some(100_000),
-            target_tokens: Some(2_500),
+            target_tokens: Some(self.target_tokens),
             token_calibration: 1.0,
             last_context_tokens: header.get("lastContextTokens").and_then(Value::as_u64),
             ..Default::default()
@@ -1939,7 +1942,7 @@ async fn tool_wait_turns(wait_ms: i64, opts: CacheTurns) -> (Vec<Value>, Value) 
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})) }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})), target_tokens: 2_500 }),
         true,
         None,
     )
@@ -2012,7 +2015,7 @@ async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTu
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear.clone(), compaction: Mutex::new(json!({})) }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear.clone(), compaction: Mutex::new(json!({})), target_tokens: 2_500 }),
         true,
         None,
     )
@@ -2038,7 +2041,7 @@ async fn first_turn_then_restart(gap_ms: i64, after: AfterRestart, opts: CacheTu
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})) }),
+        Arc::new(CacheConfig { auto: opts.auto, auto_clear: opts.auto_clear, compaction: Mutex::new(json!({})), target_tokens: 2_500 }),
         true,
         None,
     )
@@ -2081,7 +2084,7 @@ async fn idle_lead_turns(idle_ms: i64, base_input_tokens: u64, payload_repeats: 
         Arc::new(MockFileService::default()),
         true,
         clock.clone(),
-        Arc::new(CacheConfig { auto: true, auto_clear: Some(auto_clear), compaction: Mutex::new(json!({})) }),
+        Arc::new(CacheConfig { auto: true, auto_clear: Some(auto_clear), compaction: Mutex::new(json!({})), target_tokens: 2_500 }),
         true,
         None,
     )

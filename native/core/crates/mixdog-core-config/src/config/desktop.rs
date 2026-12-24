@@ -29,6 +29,7 @@ pub struct DesktopSettings {
     pub run_in_background: bool,
     pub notification_volume: i64,
     pub bot_handoff_limit: i64,
+    pub bot_idle_precompute: bool,
     pub session_auto_archive_days: i64,
     pub session_auto_delete_days: i64,
     pub session_auto_delete_checkpoints: bool,
@@ -148,6 +149,13 @@ pub fn bot_handoff_limit(config: &Map<String, Value>) -> i64 {
         .unwrap_or(BOT_HANDOFF_LIMIT_DEFAULT)
 }
 
+/// Whether a bot's resting chat has its compaction summary written ahead: the Bots page's switch (`desktop.botIdlePrecompute`)
+/// once it was used, else a `compaction.idlePrecompute` the user set by hand, else on.
+pub fn bot_idle_precompute(config: &Map<String, Value>) -> bool {
+    let set = |section: &Map<String, Value>, key: &str| section.get(key).and_then(Value::as_bool);
+    set(object(config, "desktop"), "botIdlePrecompute").or_else(|| set(object(object(config, "agent"), "compaction"), "idlePrecompute")).unwrap_or(true)
+}
+
 pub fn desktop_settings(config: &Map<String, Value>) -> DesktopSettings {
     let desktop = object(config, "desktop");
     let agent = object(config, "agent");
@@ -165,6 +173,7 @@ pub fn desktop_settings(config: &Map<String, Value>) -> DesktopSettings {
             .filter(|n| (0..=NOTIFICATION_VOLUME_MAX).contains(n))
             .unwrap_or(NOTIFICATION_VOLUME_DEFAULT),
         bot_handoff_limit: bot_handoff_limit(config),
+        bot_idle_precompute: bot_idle_precompute(config),
         session_auto_archive_days: retention("sessionAutoArchiveDays", SESSION_AUTO_ARCHIVE_DAY_CHOICES, SESSION_AUTO_ARCHIVE_DAYS_DEFAULT),
         session_auto_delete_days: retention("sessionAutoDeleteDays", SESSION_AUTO_DELETE_DAY_CHOICES, SESSION_AUTO_DELETE_DAYS_DEFAULT),
         session_auto_delete_checkpoints: session_auto_delete_checkpoints(config),
@@ -226,6 +235,17 @@ mod tests {
         for stored in [json!(0), json!(21), json!(-4), json!("5"), json!(2.5), json!(null)] {
             assert_eq!(bot_handoff_limit(&config(json!({ "botHandoffLimit": stored }))), 3, "{stored}");
         }
+    }
+
+    #[test]
+    fn bots_write_the_idle_summary_ahead_unless_the_switch_or_a_hand_set_value_says_no() {
+        let on = |doc: Value| bot_idle_precompute(doc.as_object().unwrap());
+        let by_hand = |value: bool| json!({ "compaction": { "idlePrecompute": value } });
+        assert!(on(json!({})), "on by default");
+        assert!(!on(json!({ "agent": by_hand(false) })), "a value set by hand is kept");
+        assert!(!on(json!({ "desktop": { "botIdlePrecompute": false } })));
+        assert!(!on(json!({ "agent": by_hand(true), "desktop": { "botIdlePrecompute": false } })), "the switch, once used, decides");
+        assert!(on(json!({ "agent": by_hand(false), "desktop": { "botIdlePrecompute": true } })));
     }
 
     #[test]

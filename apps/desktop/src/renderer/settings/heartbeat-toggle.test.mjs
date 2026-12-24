@@ -10,7 +10,10 @@ function mount(t) {
     expose: ['HTMLElement', 'Element', 'Node', 'MouseEvent', 'PointerEvent', 'Event', 'KeyboardEvent'],
     rootId: 'root',
   });
-  const api = new Proxy({}, { get: () => async () => undefined });
+  const api = new Proxy(
+    {},
+    { get: (_, name) => (String(name).startsWith('subscribe') ? () => () => undefined : async () => undefined) }
+  );
   dom.window.mixdogDesktop = api;
   const render = (data = {}, pending = '') =>
     act(async () => root.render(React.createElement(BotsPanel, { data, pending, run: async () => undefined, api })));

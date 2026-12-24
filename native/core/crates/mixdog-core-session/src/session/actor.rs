@@ -1670,6 +1670,8 @@ pub(in crate::session) enum JobDone {
     IdlePrepDue(u64),
     /// The meter answered for the idle summary of generation `.0`: `.1`, the context is worth one.
     IdlePrepChecked(u64, bool),
+    /// The meter answered at the end of a bot's turn: `.1`, its context is worth arming the idle summary of generation `.0`.
+    IdlePrepWorth(u64, bool),
     /// The claim window of the desktop request `id` ended.
     SetupUiExpired(String),
     /// `retainedRetryInput()` for a `turn/retryFailed` that passed its first gates.
@@ -3717,6 +3719,7 @@ impl SessionActor {
             JobDone::IdleClearEnded(skipped) => self.idle_clear_ended(skipped),
             JobDone::IdlePrepDue(generation) => self.idle_prep_due(generation),
             JobDone::IdlePrepChecked(generation, worth) => self.idle_prep_checked(generation, worth),
+            JobDone::IdlePrepWorth(generation, worth) => self.idle_prep_worth(generation, worth),
             JobDone::SetupUiExpired(id) => self.setup_ui_settled(&id),
             JobDone::RetryChecked { op, tx, key, retained, provenance, by_user } => self.retry_checked(op, tx, key, retained, provenance, by_user),
             JobDone::QuotaSettlementFinished => {

@@ -4207,7 +4207,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             reuses: reuses.clone(),
         })
         .with_warm_uses(warm_touches.clone())
-        .with_saved_requests(side_store.clone()),
+        .with_saved_requests(side_store.clone())
+        .following_bot_switch(&config),
     ); // the cache warmer's record: the idle auto-clear measures idleness from the last use of the prompt cache, warms included
     // A thread that unloads or closes lets go of the media meters its compaction prepared and any pinned ext-host worker state.
     side_store.on_end({

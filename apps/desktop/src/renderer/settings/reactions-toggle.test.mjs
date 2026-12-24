@@ -11,7 +11,10 @@ function mount(t) {
     expose: ['HTMLElement', 'Element', 'Node', 'MouseEvent', 'PointerEvent', 'Event', 'KeyboardEvent'],
     rootId: 'root',
   });
-  dom.window.mixdogDesktop = new Proxy({}, { get: () => async () => undefined });
+  dom.window.mixdogDesktop = new Proxy(
+    {},
+    { get: (_, name) => (String(name).startsWith('subscribe') ? () => () => undefined : async () => undefined) }
+  );
   const runs = [];
   const run = async (name, args) => runs.push([name, args]);
   const render = (data, pending = '') =>

@@ -141,6 +141,33 @@ async fn summaries_ahead_are_on_near_the_trigger_for_lead_off_for_agents_and_off
     assert!(!switched.precompute && switched.idle_precompute);
 }
 
+/// A bot's own chat has its summary written ahead while it rests by default; an ordinary thread, a room's log, a bot's seat in
+/// a room and a delegated agent do not. A value set by hand holds for every thread until the bots' switch is used, which moves
+/// the bots alone.
+#[tokio::test]
+async fn a_bots_resting_chat_is_summarized_ahead_by_default_and_follows_the_bots_switch() {
+    async fn idle(stored: Option<Value>) -> [bool; 5] {
+        let (_dir, seams) = seams(stored, HashMap::new()).await;
+        let of = |id: &str, owner: &str| {
+            let header = header(json!({ "id": id, "contextWindow": 200_000, "owner": owner }));
+            seams.run_settings(&ThreadId::from(id), &header).compact.unwrap().idle_precompute
+        };
+        [
+            of("sess_home_helper", "user"),
+            of("sess_plain", "user"),
+            of("sess_room_abc123", "user"),
+            of("sess_rmem_abc123_helper", "user"),
+            of("sess_task", "agent"),
+        ]
+    }
+    let by_hand = |value: bool| json!({ "compaction": { "idlePrecompute": value } });
+    assert_eq!(idle(None).await, [true, false, false, false, false]);
+    assert_eq!(idle(Some(json!({ "desktop": { "botIdlePrecompute": false } }))).await, [false; 5]);
+    assert_eq!(idle(Some(json!({ "agent": by_hand(false) }))).await, [false; 5]);
+    assert_eq!(idle(Some(json!({ "agent": by_hand(true) }))).await, [true; 5]);
+    assert_eq!(idle(Some(json!({ "agent": by_hand(true), "desktop": { "botIdlePrecompute": false } }))).await, [false, true, true, true, true]);
+}
+
 #[tokio::test]
 async fn a_session_with_a_window_compacts_at_that_window_and_aims_for_fifteen_percent_of_it() {
     let settings = compact_of(json!({ "provider": "anthropic", "contextWindow": 200_000, "owner": "user" }), &[]).await;
