@@ -45,8 +45,10 @@ const HARNESS = `
   const projects = ["alpha", "beta"].map((name) => ({ path: "C:/work/" + name, name, alias: null }));
   const noop = () => {};
   const none = async () => {};
-  const Sidebar = () =>
-    <SessionSidebar open sessions={sessions} sessionsReady projects={projects} selection={{ kind: "new" }}
+  // No session outside the projects, and one of them a favorite.
+  const filed = [{ ...row("a2", "C:/work/alpha", 21), favorite: true }, ...sessions.slice(0, 3)];
+  const Sidebar = ({ rows = sessions }) =>
+    <SessionSidebar open sessions={rows} sessionsReady projects={projects} selection={{ kind: "new" }}
       onNewTask={noop} onNewStudio={noop} onResumeSession={noop} onRenameSession={none} onArchiveSession={none}
       onFavoriteSession={none} onDeleteSession={none} onMoveSessionToProject={none} />;
 
@@ -85,7 +87,7 @@ const HARNESS = `
       descriptors={descriptors}
       renderView={(id, active) => <SideViewScope id={id} active={active}><SideViewHeader><SideViewTitle>{id}</SideViewTitle></SideViewHeader></SideViewScope>} /></div></SideViewArrangementProvider>;
   };
-  const Page = { sidebar: Sidebar, rows: Rows, panel: Panel }[location.hash.slice(1)];
+  const Page = { sidebar: Sidebar, filed: () => <Sidebar rows={filed} />, rows: Rows, panel: Panel }[location.hash.slice(1)];
   createRoot(document.getElementById("root")).render(<Page />);
 `;
 
@@ -215,6 +217,39 @@ test('a dragged folder is held with its rows, as it looks in the list; its place
   await page.evaluate(() => window.fire('dragend', document.querySelectorAll('#root .project-folder')[1]));
   assert.equal(await page.$('.drag-lift, [data-lifted]'), null);
 });
+
+// The empty section came in above the row while its drag began, and the app's Chromium ends a drag at once whose row is not
+// under the pointer when its dragstart returns (a newer Chrome keeps it, so the hit is what is asked here).
+for (const [empty, surface, id, section] of [
+  ['Favorites', 'sidebar', 'f0', '.sidebar-favorites'],
+  ['Recent', 'filed', 'b1', '#recent-session-list'],
+])
+  test(`with ${empty} empty a session row is still under the pointer as its drag begins, and that section comes after`, async (t) => {
+    const page = await open(t, surface, `[data-session-id="${id}"]`);
+    const shown = () => page.evaluate((selector) => !!document.querySelector(selector), section);
+    assert.equal(await shown(), false);
+    const under = await page.evaluate(async (held) => {
+      const row = document.querySelector(`[data-session-id="${held}"]`);
+      const [left, top] = window.rect(row);
+      window.fire('dragstart', row, left + 60, top + 15);
+      await null;
+      return row.contains(document.elementFromPoint(left + 60, top + 15));
+    }, id);
+    assert.equal(under, true);
+    await page.waitForSelector(section);
+    assert.equal(await page.$eval('[data-lifted]', (node) => node.dataset.sessionId), id);
+    await page.evaluate((held) => window.fire('dragend', document.querySelector(`[data-session-id="${held}"]`)), id);
+    await page.waitForFunction((selector) => !document.querySelector(selector), {}, section);
+
+    // Let go before the section came: it stays away.
+    await page.evaluate(async (held) => {
+      const row = document.querySelector(`[data-session-id="${held}"]`);
+      window.fire('dragstart', row, 60, 60);
+      window.fire('dragend', row);
+      await new Promise((done) => setTimeout(done, 50));
+    }, id);
+    assert.equal(await shown(), false);
+  });
 
 test('a tall section shows 240px and fades; a card with a text grows with the UI size', async (t) => {
   const page = await openSidebar(t);

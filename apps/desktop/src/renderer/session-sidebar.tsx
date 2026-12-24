@@ -634,7 +634,15 @@ function useSessionFolderDrop(
   // key: 'favorites', 'recent' or 'project:<key>').
   const [dragged, setDragged] = useState(NO_DRAG);
   const draggedSessionId = dragged.id;
-  const setDraggedSession = useCallback((id: string, from = '') => setDragged(id ? { id, from } : NO_DRAG), []);
+  const dragTold = useRef(0);
+  // Told once the dragstart is over: the empty sections and folders a drag brings in move the rows, and Chromium ends a
+  // drag at once whose row is not under the pointer when its dragstart returns.
+  const setDraggedSession = useCallback((id: string, from = '') => {
+    window.clearTimeout(dragTold.current);
+    if (id) dragTold.current = window.setTimeout(() => setDragged({ id, from }));
+    else setDragged(NO_DRAG);
+  }, []);
+  useEffect(() => () => window.clearTimeout(dragTold.current), []);
   const [sessionDropKey, setSessionDropKey] = useState('');
   // The native event a drop target already took, so the scroller above it
   // neither re-handles nor clears it.
