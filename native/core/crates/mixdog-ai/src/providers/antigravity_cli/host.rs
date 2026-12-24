@@ -21,6 +21,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
@@ -68,6 +69,7 @@ use super::acp_wire::TrailingNoticeHold;
 use super::acp_wire::add_usage;
 use super::acp_wire::classify_acp_error;
 use super::acp_wire::find_config_option;
+use super::acp_wire::initialize_media_wire;
 use super::acp_wire::initialize_supports_close;
 use super::acp_wire::initialize_supports_fork;
 use super::acp_wire::resolve_model_and_effort;
@@ -101,6 +103,7 @@ use super::reconcile::sha256_hex;
 use super::session_files::Throwaway;
 use crate::oauth::CredentialFile;
 use crate::oauth::CredentialIo;
+use crate::registry::egress::media::check_wire;
 use crate::transport::HttpSend;
 
 mod output;
@@ -469,6 +472,8 @@ struct LiveSession {
     supports_load: bool,
     supports_fork: bool,
     supports_close: Arc<AtomicBool>,
+    /// The audio and video this process takes, which another installed version may not.
+    media: MediaWire,
     transport_dead: Arc<AtomicBool>,
     system_hash: String,
     tools_hash: String,
@@ -983,7 +988,7 @@ impl AgyHost {
         if session.transport_dead.load(Ordering::Acquire) || session.connection.is_transport_closed() {
             return false;
         }
-        if session.system_hash != system_hash || session.tools_hash != tools_hash || session.cwd != cwd {
+        if session.system_hash != system_hash || session.tools_hash != tools_hash || session.cwd != cwd || check_wire(request, session.media).is_err() {
             return false;
         }
         if rotating && (delta.tool_results.is_empty() || !session.supports_load) {
@@ -1234,6 +1239,7 @@ impl AgyHost {
                     && s.cwd == cwd
                     && s.credential_version == params.credential_version
                     && s.supports_close.load(Ordering::Acquire)
+                    && check_wire(&params.request, s.media).is_ok()
                     && !s.connection.is_transport_closed()
             });
         // Carried on while the process stays or its conversation is loaded again: removed now, that load would find no files.
@@ -1263,13 +1269,13 @@ impl AgyHost {
                     mcp_calls: old.mcp_calls,
                     mcp_servers,
                 };
-                reused = Some((transport, old.supports_load, old.supports_fork, true));
+                reused = Some((transport, old.supports_load, old.supports_fork, true, old.media));
             } else {
                 shutdown_started(&old.connection, old.mcp_bridge).await;
             }
         }
         let changing_system = reused.is_some();
-        let (mut started, supports_load, supports_fork, supports_close) = if let Some(reused) = reused {
+        let (mut started, supports_load, supports_fork, supports_close, media) = if let Some(reused) = reused {
             reused
         } else {
             let transport =
@@ -1288,8 +1294,13 @@ impl AgyHost {
                     });
                 }
             };
+            let media = initialize_media_wire(&init);
+            if let Err(refused) = check_wire(&params.request, media) {
+                shutdown_started(&transport.connection, transport.mcp_bridge).await;
+                return Err((refused, false));
+            }
             let load = init.pointer("/agentCapabilities/loadSession").and_then(Value::as_bool) == Some(true);
-            (transport, load, initialize_supports_fork(&init), initialize_supports_close(&init))
+            (transport, load, initialize_supports_fork(&init), initialize_supports_close(&init), media)
         };
         let connection = started.connection;
         let meta = session_meta(system_prompt, !params.request.tools.is_empty());
@@ -1398,6 +1409,7 @@ impl AgyHost {
             supports_load,
             supports_fork,
             supports_close: Arc::new(AtomicBool::new(supports_close)),
+            media,
             transport_dead: Arc::new(AtomicBool::new(false)),
             system_hash: system_hash.to_owned(),
             tools_hash: tools_hash.to_owned(),
@@ -3760,7 +3772,7 @@ fn prompt_text_bytes<'a>(blocks: impl IntoIterator<Item = &'a AcpContentBlock>) 
         .into_iter()
         .map(|block| match block {
             AcpContentBlock::Text { text } => text.len() + 2,
-            AcpContentBlock::Image { .. } => 0,
+            AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => 0,
         })
         .sum()
 }
@@ -5293,7 +5305,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(steer_text.contains("Focus only on public API"));
@@ -5450,7 +5462,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             let has_image =
@@ -5569,7 +5581,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(late_text.contains("tool transport deadline"));
@@ -5675,7 +5687,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
@@ -5814,7 +5826,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
@@ -5903,7 +5915,7 @@ mod tests {
                     .iter()
                     .filter_map(|b| match b {
                         AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } => None,
+                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                     })
                     .collect();
                 assert!(replay_text.contains("critical inline result"), "inline tool result must not be dropped: {replay_text}");
@@ -5982,7 +5994,7 @@ mod tests {
                     .iter()
                     .filter_map(|b| match b {
                         AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } => None,
+                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                     })
                     .collect();
                 assert!(replay_text.contains("must not drop"), "real tool result must be replayed when MCP reply closed: {replay_text}");
@@ -6076,7 +6088,7 @@ mod tests {
                     .iter()
                     .filter_map(|b| match b {
                         AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } => None,
+                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                     })
                     .collect();
                 assert!(replay_text.contains("real result after cancel err"));
@@ -6162,7 +6174,7 @@ mod tests {
                     .iter()
                     .filter_map(|b| match b {
                         AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } => None,
+                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                     })
                     .collect();
                 assert!(replay_text.contains("real result after non-cancel"));
@@ -6297,7 +6309,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(late_text.contains("tool transport deadline"));
@@ -6425,7 +6437,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(late_text.contains("result 2"), "missing call_e2 late result: {late_text}");
@@ -6766,7 +6778,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
@@ -6781,7 +6793,7 @@ mod tests {
                 .iter()
                 .filter_map(|b| match b {
                     AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } => None,
+                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
                 })
                 .collect();
             assert!(replay3.contains("After token refresh"));
@@ -6896,6 +6908,163 @@ mod tests {
         }
         assert_eq!(transport.start_count(), 2);
         assert_eq!(second.close_calls(), ["fork-1", "first"]);
+        host.shutdown().await;
+    }
+
+    fn agy_with_media(version: &str) -> Value {
+        json!({
+            "protocolVersion": 1,
+            "agentInfo": { "name": "Antigravity ACP Server", "version": version },
+            "agentCapabilities": { "loadSession": true, "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true } },
+        })
+    }
+
+    fn media_file(name: &str, mime: &str, bytes: &[u8]) -> ContentPart {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        ContentPart::File {
+            source: mixdog_core_api::domain::provider::BinarySource::Base64(data),
+            mime_type: mime.into(),
+            filename: Some(name.into()),
+            text: None,
+        }
+    }
+
+    fn sound(name: &str, seconds: u32) -> ContentPart {
+        media_file(name, "audio/wav", &crate::media_facts::tests::wav(seconds))
+    }
+
+    /// One turn of `host`, answered "ok": what the program was given.
+    async fn turn_answered(
+        host: &mut AgyHost,
+        params: StepParams,
+        incoming: &mpsc::UnboundedSender<AcpIncoming>,
+        prompts: &mut mpsc::UnboundedReceiver<FakePromptCall>,
+    ) -> Vec<AcpContentBlock> {
+        let (tx, rx) = mpsc::channel(32);
+        let step = host.run_step(params, tx, CancellationToken::new());
+        tokio::pin!(step);
+        let call = tokio::select! {
+            () = &mut step => panic!("no prompt was sent: {:?}", collect_events(rx).await),
+            call = prompts.recv() => call.expect("prompt"),
+        };
+        incoming.send(AcpIncoming::Update { session_id: call.session_id, update: AcpNotification::TextChunk("ok".into()) }).unwrap();
+        call.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() })).unwrap();
+        step.await;
+        assert!(matches!(collect_events(rx).await.last(), Some(Ok(StreamEvent::Completed { .. }))));
+        call.blocks
+    }
+
+    #[tokio::test]
+    async fn audio_is_sent_once_to_a_session_that_goes_on_and_again_only_to_a_rebuilt_one() {
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+        let mut slots = Vec::new();
+        let mut ends = Vec::new();
+        // The first process, one that loads its session again, and one that cannot.
+        for (id, loads) in [("first", true), ("second", true), ("third", false)] {
+            let (connection, prompts) = FakeAcpConnection::new(id);
+            let mut answer = agy_with_media("1.6.4");
+            answer["agentCapabilities"]["loadSession"] = json!(loads);
+            *lock(&connection.init_result) = answer;
+            let (incoming, incoming_rx) = mpsc::unbounded_channel();
+            let (tools, mcp_rx) = mpsc::unbounded_channel();
+            slots.push(FakeSessionSlot { connection, incoming_rx, mcp_rx });
+            ends.push((incoming, prompts, tools));
+        }
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::sequence(slots));
+        let text = |words: &str| ContentPart::Text(words.into(), None);
+        let (a, b) = (sound("a.wav", 1), sound("b.wav", 2));
+        let block = |clip: &ContentPart| content_to_acp_blocks(&Content::Parts(vec![clip.clone()])).remove(0);
+        assert!(matches!(block(&a), AcpContentBlock::Media(_)));
+
+        let mut history = Vec::new();
+        let turns = [
+            (0, vec![text("listen"), a.clone(), text("what is it?")], vec![AcpContentBlock::text("listen"), block(&a), AcpContentBlock::text("what is it?")]),
+            (0, vec![text("and now?")], vec![AcpContentBlock::text("and now?")]),
+            (0, vec![b.clone()], vec![block(&b)]),
+            (1, vec![text("after a restart")], vec![AcpContentBlock::text(LOAD_NOTICE), AcpContentBlock::text("after a restart")]),
+            (2, vec![text("rebuilt")], Vec::new()),
+        ];
+        let mut running = 0;
+        for (process, parts, expected) in turns {
+            if process != running {
+                host.shutdown().await;
+                running = process;
+            }
+            history.push(Message::new(Role::User, Content::Parts(parts)));
+            let mut params = make_step_params(history.clone(), Vec::new());
+            Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+            params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+            params.gemini_dir = root.path().to_owned();
+            let (incoming, prompts, _) = &mut ends[process];
+            let given = turn_answered(&mut host, params, incoming, prompts).await;
+            if process == 2 {
+                assert_eq!(given, build_replay_checkpoint(&history));
+                let media: Vec<_> = given.iter().filter(|block| matches!(block, AcpContentBlock::Media(_))).cloned().collect();
+                assert_eq!(media, [block(&a), block(&b)], "each once, in order");
+            } else {
+                assert_eq!(given, expected);
+            }
+            let stored = serde_json::to_string(host.ledger.as_ref().expect("what the session holds")).unwrap();
+            assert!(!stored.contains("UklGR"), "{stored}");
+            history.push(Message::new(Role::Assistant, Content::Text("ok".into())));
+        }
+        host.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_does_not_take_a_file_is_given_no_prompt() {
+        let _ = mixdog_rt::testing::tokens();
+        let film = media_file("a.mp4", "video/mp4", b"\0\0\0\x10ftypisom\0\0\0\0");
+        for (answer, part, said) in [
+            (
+                json!({ "protocolVersion": 1 }),
+                sound("a.wav", 1),
+                "a.wav was not sent to gemini-2.5-pro: the connection to gemini-2.5-pro cannot carry audio files.",
+            ),
+            (agy_with_media("1.5.2"), film, "a.mp4 was not sent to gemini-2.5-pro: the connection to gemini-2.5-pro cannot carry video files."),
+        ] {
+            let (conn, mut prompts) = FakeAcpConnection::new("s");
+            *lock(&conn.init_result) = answer;
+            let (_incoming, incoming_rx) = mpsc::unbounded_channel();
+            let (_tools, mcp_rx) = mpsc::unbounded_channel();
+            let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(Arc::clone(&conn), incoming_rx, mcp_rx));
+            let (tx, rx) = mpsc::channel(16);
+            let params = make_step_params(vec![Message::new(Role::User, Content::Parts(vec![part]))], Vec::new());
+            tokio::select! {
+                () = host.run_step(params, tx, CancellationToken::new()) => {}
+                call = prompts.recv() => panic!("it was given {:?}", call.unwrap().blocks),
+            }
+            let refused = collect_events(rx).await.into_iter().find_map(Result::err).expect("refused");
+            assert_eq!((refused.message.as_str(), refused.code.as_deref(), refused.delivery), (said, Some("media-endpoint"), DeliveryState::NotSent));
+            assert!(conn.was_shut_down());
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_after_an_update_goes_to_the_new_program_with_the_whole_conversation() {
+        let _ = mixdog_rt::testing::tokens();
+        let (old, mut old_prompts) = FakeAcpConnection::new("old");
+        let (new, mut new_prompts) = FakeAcpConnection::new("new");
+        *lock(&new.init_result) = agy_with_media("1.6.4");
+        let (old_incoming, old_rx) = mpsc::unbounded_channel();
+        let (new_incoming, new_rx) = mpsc::unbounded_channel();
+        let (_old_tools, old_mcp) = mpsc::unbounded_channel();
+        let (_new_tools, new_mcp) = mpsc::unbounded_channel();
+        let transport = FakeAgyTransport::sequence(vec![
+            FakeSessionSlot { connection: Arc::clone(&old), incoming_rx: old_rx, mcp_rx: old_mcp },
+            FakeSessionSlot { connection: new, incoming_rx: new_rx, mcp_rx: new_mcp },
+        ]);
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), transport);
+        let mut history = vec![Message::new(Role::User, Content::Text("hello".into()))];
+        turn_answered(&mut host, make_step_params(history.clone(), Vec::new()), &old_incoming, &mut old_prompts).await;
+        history.push(Message::new(Role::Assistant, Content::Text("ok".into())));
+        history.push(Message::new(Role::User, Content::Parts(vec![sound("a.wav", 1)])));
+        let given = turn_answered(&mut host, make_step_params(history.clone(), Vec::new()), &new_incoming, &mut new_prompts).await;
+        assert!(old.was_shut_down());
+        assert_eq!(given, build_replay_checkpoint(&history));
+        assert!(matches!(given.last(), Some(AcpContentBlock::Media(_))));
         host.shutdown().await;
     }
 

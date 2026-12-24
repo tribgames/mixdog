@@ -10,10 +10,12 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 use std::sync::RwLock;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
@@ -36,11 +38,13 @@ use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_image_egress::route::WireBranch;
 use mixdog_protocol::ProviderId;
 use mixdog_rt::TaskClass;
+use mixdog_rt::time::Instant;
 use serde_json::Value;
 use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 use tokio::sync::mpsc;
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::catalog::CachedModelInfo;
@@ -50,9 +54,11 @@ use crate::catalog::restate_row;
 use crate::catalog::stored_row;
 use crate::oauth::CredentialFile;
 use crate::oauth::CredentialIo;
+use crate::providers::media_part::holds_media;
 use crate::transport::HttpSend;
 
 use super::acp_wire::AcpClient;
+use super::acp_wire::AcpIncoming;
 use super::acp_wire::AcpLaunchConfig;
 use super::acp_wire::AcpRpcError;
 use super::acp_wire::AcpSessionError;
@@ -64,6 +70,7 @@ use super::acp_wire::ParsedSessionConfig;
 use super::acp_wire::apply_context_window_cap;
 use super::acp_wire::classify_acp_error;
 use super::acp_wire::effort_preference;
+use super::acp_wire::initialize_media_wire;
 use super::acp_wire::is_disabled_model_entry;
 #[cfg(test)]
 use super::acp_wire::is_disabled_model_id;
@@ -78,6 +85,7 @@ use super::binary::BIN_ENV_OVERRIDE;
 use super::binary::agy_base_env;
 use super::binary::agy_bin_dir;
 use super::binary::is_valid_version;
+use super::binary::resolve_agy_binary_with_version_on_lane;
 use super::credentials::AntigravityCliGrant;
 use super::credentials::PROVIDER_ID;
 use super::credentials::account_namespace_key;
@@ -100,6 +108,13 @@ pub type ModelSpec = ModelRecord;
 pub const MODEL_CACHE_FILENAME: &str = "acp-antigravity-models.json";
 
 const MODEL_CACHE_VERSION: u64 = 2;
+
+/// How long the program has to say what it takes. `agy acp` 1.6.4 answers `initialize` in 1.1 s when its file runs for the first
+/// time and in 0.15 s after that (Windows, SSD); a slower disk or a virus scan has the rest.
+const MEDIA_ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What a program answered, or is being asked, about the audio and video it takes; a failure with the time it came.
+type MediaAnswer = watch::Receiver<Option<Result<MediaWire, (Instant, ProviderError)>>>;
 
 fn read_lock<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
     lock.read().unwrap_or_else(PoisonError::into_inner)
@@ -695,16 +710,30 @@ impl WireCodec for AntigravityCliCodec {
     }
 }
 
+/// `agy` passes a refusal of the prompt on in words alone. One of a prompt with audio or video gets the kind and the status it
+/// had, by which the file is remembered as refused.
+fn state_prompt_refusal(err: &mut ProviderError) {
+    const REFUSALS: [&str; 4] = ["invalid prompt: ", "invalid argument", "invalid_argument", "unable to process input"];
+    let said = err.message.to_ascii_lowercase();
+    if err.kind == ErrorKind::Unknown && err.status.is_none() && REFUSALS.iter().any(|words| said.contains(words)) {
+        err.kind = ErrorKind::InvalidRequest;
+        err.status = Some(400);
+        err.should_retry = Some(false);
+    }
+}
+
 /// Event stream for one [`AntigravityCliAdapter::attempt`]; dropping it cancels the in-flight step.
 struct AntigravityCliStream {
     rx: mpsc::Receiver<Result<StreamEvent, ProviderError>>,
     cancel: CancellationToken,
     delivery: DeliveryState,
+    /// Whether the request holds audio or video.
+    media: bool,
 }
 
 impl AntigravityCliStream {
-    fn new(rx: mpsc::Receiver<Result<StreamEvent, ProviderError>>, cancel: CancellationToken) -> Self {
-        Self { rx, cancel, delivery: DeliveryState::NotSent }
+    fn new(rx: mpsc::Receiver<Result<StreamEvent, ProviderError>>, cancel: CancellationToken, media: bool) -> Self {
+        Self { rx, cancel, delivery: DeliveryState::NotSent, media }
     }
 }
 
@@ -717,10 +746,15 @@ impl Drop for AntigravityCliStream {
 #[async_trait]
 impl ModelStream for AntigravityCliStream {
     async fn next(&mut self) -> Option<Result<StreamEvent, ProviderError>> {
-        let item = self.rx.recv().await?;
-        match &item {
+        let mut item = self.rx.recv().await?;
+        match &mut item {
             Ok(_) => self.delivery = DeliveryState::Accepted,
-            Err(err) => self.delivery = err.delivery,
+            Err(err) => {
+                self.delivery = err.delivery;
+                if self.media {
+                    state_prompt_refusal(err);
+                }
+            }
         }
         Some(item)
     }
@@ -817,6 +851,12 @@ fn resolve_cached_row(cache: &AccountModelCache, model: &str) -> Option<Arc<Valu
 trait CatalogBackend: Send + Sync {
     async fn prepare(&self) -> Result<PreparedAccount, ProviderError>;
     async fn probe(&self, binary: PathBuf, gemini_dir: PathBuf) -> Result<AgySessionConfig, ProviderError>;
+    async fn installed(&self) -> PathBuf {
+        PathBuf::from("agy")
+    }
+    async fn initialize(&self, _binary: PathBuf) -> Result<Value, ProviderError> {
+        Ok(json!({ "protocolVersion": 1 }))
+    }
     async fn probe_parsed(&self, binary: PathBuf, gemini_dir: PathBuf) -> Result<ParsedSessionConfig, ProviderError> {
         let config = self.probe(binary, gemini_dir).await?;
         let explicit_windows = explicit_window_ids(&config);
@@ -841,6 +881,8 @@ pub struct AntigravityCliAdapter {
     policy: RetryPolicy,
     keepalive: KeepaliveSchedule,
     codec: AntigravityCliCodec,
+    /// The audio and video the installed program takes, asked of it once for each binary.
+    media: Mutex<Option<(PathBuf, MediaAnswer)>>,
     #[cfg(test)]
     catalog_backend: Option<Arc<dyn CatalogBackend>>,
 }
@@ -885,6 +927,7 @@ impl AntigravityCliAdapter {
             policy: adapter_retry_policy(),
             keepalive: KeepaliveSchedule::SPEC,
             codec: AntigravityCliCodec,
+            media: Mutex::default(),
             #[cfg(test)]
             catalog_backend: None,
         }
@@ -966,6 +1009,46 @@ impl AntigravityCliAdapter {
         // On a task of its own: a caller that stops waiting must not cut off the removal of the probe's files.
         let probe = mixdog_rt::spawn("ai.antigravity_cli.probe", TaskClass::Work, async move { run_probe(binary, gemini_dir, &credential_file, &grant).await });
         probe.await.unwrap_or_else(|err| Err(transient_error(format!("Antigravity CLI probe ended early: {err}"), DeliveryState::NotSent)))
+    }
+
+    async fn installed_binary(&self) -> Result<PathBuf, ProviderError> {
+        #[cfg(test)]
+        if let Some(backend) = self.catalog_backend.as_ref() {
+            return Ok(backend.installed().await);
+        }
+        let resolved = resolve_agy_binary_with_version_on_lane(&self.data_dir, &self.download_http, self.credential_file.io()).await;
+        resolved.map(|(binary, _)| binary).map_err(|why| transient_error(sanitize_diagnostic(&why), DeliveryState::NotSent))
+    }
+
+    /// Asks `binary` by ACP `initialize`, which needs no sign-in, in a folder that is no account's.
+    fn ask_media(&self, binary: PathBuf) -> MediaAnswer {
+        #[cfg(test)]
+        let backend = self.catalog_backend.clone();
+        let (dir, io) = (self.data_dir.join("acp-agents").join("antigravity-cli-initialize"), self.credential_file.io());
+        let asking = async move {
+            #[cfg(test)]
+            if let Some(backend) = backend {
+                return backend.initialize(binary).await;
+            }
+            let (client, _incoming, _) = spawn_probe(binary, &dir, io).await?;
+            client.initialize(MEDIA_ANSWER_TIMEOUT).await.map_err(map_probe_rpc_error)
+        };
+        // On a task of its own: one that stops waiting must not end it for the others. The client it drops ends the process.
+        let (tell, answer) = watch::channel(None);
+        drop(mixdog_rt::spawn("ai.antigravity_cli.media", TaskClass::Work, async move {
+            let told = match mixdog_rt::time::timeout(MEDIA_ANSWER_TIMEOUT, asking).await {
+                Ok(Ok(answer)) => Ok(initialize_media_wire(&answer)),
+                Ok(Err(error)) => Err(error),
+                Err(_) => Err(transient_error(format!("it did not answer within {} seconds", MEDIA_ANSWER_TIMEOUT.as_secs()), DeliveryState::NotSent)),
+            };
+            let told = told.map_err(|mut error| {
+                error.message = format!("Nothing was sent. Antigravity CLI could not be asked whether it takes audio and video: {}", error.message);
+                error.should_retry = Some(false);
+                (Instant::now(), error)
+            });
+            let _ = tell.send(Some(told));
+        }));
+        answer
     }
 
     #[cfg(test)]
@@ -1221,12 +1304,12 @@ impl ProbeClient for AcpClient {
 
 type ProbedCatalog = (ParsedSessionConfig, HashMap<String, String>);
 
-async fn run_probe(
+/// Starts `agy acp` for a question of the app's own, outside any conversation, and tells the folder it runs in.
+async fn spawn_probe(
     binary: PathBuf,
-    gemini_dir: PathBuf,
-    credential_file: &CredentialFile,
-    grant: &AntigravityCliGrant,
-) -> Result<ProbedCatalog, ProviderError> {
+    gemini_dir: &Path,
+    io: CredentialIo,
+) -> Result<(AcpClient, mpsc::UnboundedReceiver<AcpIncoming>, PathBuf), ProviderError> {
     let probe_cfg = AgentDefConfig {
         name: PROBE_AGENT_NAME.to_owned(),
         description: PROBE_AGENT_DESCRIPTION.to_owned(),
@@ -1234,15 +1317,25 @@ async fn run_probe(
         mcp_server: None,
         body: String::new(),
     };
-    write_agent_definition_on_lane(&gemini_dir, &probe_cfg, credential_file.io())
+    write_agent_definition_on_lane(gemini_dir, &probe_cfg, io)
         .await
         .map_err(|err| transient_error(sanitize_diagnostic(&format!("failed to write probe agent definition: {err}")), DeliveryState::NotSent))?;
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::env::temp_dir());
     let env: Vec<(String, String)> = agy_base_env().into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let launch =
-        AcpLaunchConfig { binary, agent_name: PROBE_AGENT_NAME.to_owned(), gemini_dir: gemini_dir.clone(), cwd: cwd.clone(), env, extra_args: Vec::new() };
-    let (client, _incoming) = AcpClient::spawn(&launch).map_err(map_probe_rpc_error)?;
+        AcpLaunchConfig { binary, agent_name: PROBE_AGENT_NAME.to_owned(), gemini_dir: gemini_dir.to_owned(), cwd: cwd.clone(), env, extra_args: Vec::new() };
+    let (client, incoming) = AcpClient::spawn(&launch).map_err(map_probe_rpc_error)?;
+    Ok((client, incoming, cwd))
+}
+
+async fn run_probe(
+    binary: PathBuf,
+    gemini_dir: PathBuf,
+    credential_file: &CredentialFile,
+    grant: &AntigravityCliGrant,
+) -> Result<ProbedCatalog, ProviderError> {
+    let (client, _incoming, cwd) = spawn_probe(binary, &gemini_dir, credential_file.io()).await?;
     let files = ProbeFiles::begin(gemini_dir, credential_file.io()).await;
     read_catalog(&client, &cwd, files, credential_file, grant).await.map_err(map_probe_rpc_error)
 }
@@ -1383,6 +1476,39 @@ impl ProviderAdapter for AntigravityCliAdapter {
 
     fn input_excludes_cache(&self) -> Option<bool> {
         Some(true)
+    }
+
+    async fn media_wire(&self, _request: &ModelRequest) -> MediaWire {
+        let known = self.media.lock().unwrap_or_else(PoisonError::into_inner).as_ref().and_then(|(binary, answer)| match &*answer.borrow() {
+            Some(Ok(wire)) => Some((binary.clone(), *wire)),
+            _ => None,
+        });
+        match known {
+            Some((asked, wire)) if self.installed_binary().await.is_ok_and(|installed| installed == asked) => wire,
+            _ => MediaWire::Unlearned,
+        }
+    }
+
+    async fn learn_media(&self, _request: &ModelRequest) -> Result<(), ProviderError> {
+        let binary = self.installed_binary().await?;
+        // A failure stands for as long as its question may take: the check of a message and its send right after fail as one.
+        let stands = |answer: &MediaAnswer| match &*answer.borrow() {
+            Some(Ok(_)) => true,
+            Some(Err((at, _))) => at.elapsed() < MEDIA_ANSWER_TIMEOUT,
+            None => answer.has_changed().is_ok(),
+        };
+        let mut answer = {
+            let mut media = self.media.lock().unwrap_or_else(PoisonError::into_inner);
+            let known = media.as_ref().filter(|(asked, answer)| *asked == binary && stands(answer)).map(|(_, answer)| answer.clone());
+            known.unwrap_or_else(|| media.insert((binary.clone(), self.ask_media(binary))).1.clone())
+        };
+        match answer.wait_for(Option::is_some).await.as_deref() {
+            Ok(Some(Err((_, error)))) => Err(error.clone()),
+            Ok(_) => Ok(()),
+            Err(_) => {
+                Err(transient_error("Nothing was sent. The question to Antigravity CLI whether it takes audio and video ended early.", DeliveryState::NotSent))
+            }
+        }
     }
 
     async fn takes_vision(&self, request: &ModelRequest) -> bool {
@@ -1528,7 +1654,7 @@ impl ProviderAdapter for AntigravityCliAdapter {
             }
         }));
 
-        Ok(Box::new(AntigravityCliStream::new(rx, cancel)))
+        Ok(Box::new(AntigravityCliStream::new(rx, cancel, holds_media(&request.messages))))
     }
 }
 
@@ -3693,5 +3819,423 @@ mod tests {
         }
 
         adapter.pool().shutdown_all().await;
+    }
+
+    /// An installed program that answers `initialize` with `answer` once `answers` has a permit, and fails when that is closed, counting how often it is asked and
+    /// how often the account is prepared.
+    struct AskedBackend {
+        base: FakeCatalogBackend,
+        answer: Value,
+        answers: tokio::sync::Semaphore,
+        asked: std::sync::Mutex<Vec<PathBuf>>,
+        prepared: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl CatalogBackend for AskedBackend {
+        async fn prepare(&self) -> Result<PreparedAccount, ProviderError> {
+            self.prepared.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.base.prepare().await
+        }
+        async fn installed(&self) -> PathBuf {
+            PathBuf::from(self.base.version.lock().unwrap().clone())
+        }
+        async fn probe(&self, binary: PathBuf, gemini_dir: PathBuf) -> Result<AgySessionConfig, ProviderError> {
+            self.base.probe(binary, gemini_dir).await
+        }
+        async fn initialize(&self, binary: PathBuf) -> Result<Value, ProviderError> {
+            self.asked.lock().unwrap().push(binary);
+            let _permit = self.answers.acquire().await.map_err(|_| transient_error("it ended", DeliveryState::NotSent))?;
+            Ok(self.answer.clone())
+        }
+    }
+
+    /// The conversations of a program: what each prompt held, and how the next ones end (`Ok` with a line of the answer, "ok" when
+    /// none is left).
+    #[derive(Default)]
+    struct Talk {
+        given: std::sync::Mutex<Vec<Vec<Value>>>,
+        ends: std::sync::Mutex<std::collections::VecDeque<Result<String, AcpRpcError>>>,
+        /// The sessions that were loaded again.
+        loaded: std::sync::Mutex<Vec<String>>,
+    }
+
+    struct TalkingConnection {
+        answer: Value,
+        talk: Arc<Talk>,
+        incoming: mpsc::UnboundedSender<AcpIncoming>,
+    }
+
+    #[async_trait]
+    impl super::super::host::AcpConnection for TalkingConnection {
+        async fn initialize(&self, _: std::time::Duration) -> Result<Value, AcpRpcError> {
+            Ok(self.answer.clone())
+        }
+        async fn load_session(
+            &self,
+            id: &str,
+            cwd: &Path,
+            servers: Vec<Value>,
+            meta: Option<Value>,
+            timeout: std::time::Duration,
+        ) -> Result<AgySessionConfig, AcpRpcError> {
+            self.talk.loaded.lock().unwrap().push(id.to_owned());
+            self.new_session_with_meta(cwd, servers, meta, timeout).await
+        }
+        async fn new_session_with_meta(&self, _: &Path, _: Vec<Value>, _: Option<Value>, _: std::time::Duration) -> Result<AgySessionConfig, AcpRpcError> {
+            Ok(AgySessionConfig {
+                session_id: "talk".to_owned(),
+                models: vec![media_model()],
+                active_model: Some(media_model().id),
+                default_thought_level: None,
+                thought_level_option_id: None,
+                thought_levels: Vec::new(),
+                plan_name: None,
+            })
+        }
+        async fn set_model(&self, _: &str, _: &str, _: std::time::Duration) -> Result<Value, AcpRpcError> {
+            Ok(json!({}))
+        }
+        async fn set_config_option(&self, _: &str, _: &str, _: &str, _: std::time::Duration) -> Result<Value, AcpRpcError> {
+            Ok(json!({}))
+        }
+        fn prompt(&self, session_id: &str, blocks: &[super::super::reconcile::AcpContentBlock]) -> Result<super::super::host::PromptFuture, AcpRpcError> {
+            self.talk.given.lock().unwrap().push(blocks.iter().map(super::super::reconcile::AcpContentBlock::to_acp_json).collect());
+            let end = self.talk.ends.lock().unwrap().pop_front().unwrap_or_else(|| Ok("ok".to_owned()));
+            if let Ok(line) = &end {
+                let update = super::super::acp_wire::AcpNotification::TextChunk(line.clone());
+                let _ = self.incoming.send(AcpIncoming::Update { session_id: session_id.to_owned(), update });
+            }
+            let result = end.map(|_| super::super::acp_wire::PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null });
+            Ok(Box::pin(async { result }))
+        }
+        fn cancel(&self, _: &str) -> Result<(), AcpRpcError> {
+            Ok(())
+        }
+        fn respond_permission(&self, _: Value, _: super::super::acp_wire::PermissionDecision, _: &[Value]) -> Result<(), AcpRpcError> {
+            Ok(())
+        }
+        fn stderr_tail(&self) -> String {
+            String::new()
+        }
+        async fn shutdown(&self) {}
+    }
+
+    struct TalkingTransport {
+        answer: Value,
+        talk: Arc<Talk>,
+    }
+
+    #[async_trait]
+    impl super::super::host::AgyTransport for TalkingTransport {
+        async fn start_session(&self, _: &StepParams, _: &str, _: &Path) -> Result<super::super::host::StartedTransport, ProviderError> {
+            let (incoming, acp_incoming) = mpsc::unbounded_channel();
+            let (_, mcp_calls) = mpsc::unbounded_channel();
+            Ok(super::super::host::StartedTransport {
+                connection: Arc::new(TalkingConnection { answer: self.answer.clone(), talk: Arc::clone(&self.talk), incoming }),
+                acp_incoming,
+                mcp_bridge: None,
+                mcp_calls,
+                mcp_servers: Vec::new(),
+            })
+        }
+    }
+
+    fn media_model() -> AgyModelInfo {
+        AgyModelInfo {
+            id: "gemini-4-neon".to_owned(),
+            name: "Gemini 4 Neon".to_owned(),
+            efforts: Vec::new(),
+            context_window: Some(1_048_576),
+            is_default: true,
+        }
+    }
+
+    /// The provider as the registry holds it, on a program that answers `initialize` with `answer`; Gemini models hear and see,
+    /// Claude models do not.
+    struct MediaRig {
+        adapter: Arc<AntigravityCliAdapter>,
+        guarded: Arc<dyn ProviderAdapter>,
+        backend: Arc<AskedBackend>,
+        talk: Arc<Talk>,
+        home: Arc<tempfile::TempDir>,
+    }
+
+    impl MediaRig {
+        async fn new(answer: Value) -> Self {
+            Self::at(Arc::new(tempfile::tempdir().unwrap()), answer).await
+        }
+
+        /// The app started again on the same files.
+        async fn restarted(&self) -> Self {
+            Self::at(Arc::clone(&self.home), self.backend.answer.clone()).await
+        }
+
+        async fn at(home: Arc<tempfile::TempDir>, answer: Value) -> Self {
+            use mixdog_core_api::domain::media_input::MediaInputs;
+            let grant = test_grant("media@example.com");
+            let base = test_adapter(home.path().to_path_buf());
+            save_grant(&base.credential_file, &grant).await.unwrap();
+            let backend = Arc::new(AskedBackend {
+                base: FakeCatalogBackend {
+                    data_dir: home.path().to_path_buf(),
+                    io: base.credential_file.io(),
+                    account_key: account_namespace_key(&grant).unwrap(),
+                    grant,
+                    version: Arc::new(std::sync::Mutex::new("1.6.4".to_owned())),
+                    models: vec![media_model()],
+                },
+                answer: answer.clone(),
+                answers: tokio::sync::Semaphore::new(1),
+                asked: std::sync::Mutex::default(),
+                prepared: Default::default(),
+            });
+            let talk = Arc::new(Talk::default());
+            let pool = Arc::new(AgyHostPool::with_transport(AgyHostTimers::default(), Arc::new(TalkingTransport { answer, talk: Arc::clone(&talk) })));
+            let adapter = Arc::new(base.with_catalog_backend(Arc::clone(&backend) as Arc<dyn CatalogBackend>).with_pool(pool));
+            let inputs = |model: &str| {
+                let takes = Some(!model.starts_with("claude"));
+                MediaInputs { audio: takes, video: takes }
+            };
+            let guarded = crate::registry::egress::EgressGuard::with_inputs(Arc::clone(&adapter) as Arc<dyn ProviderAdapter>, Arc::new(inputs));
+            Self { adapter, guarded, backend, talk, home }
+        }
+
+        /// The answer to `messages`, each of one part, sent to `model`.
+        async fn say(&self, model: &str, messages: &[mixdog_core_api::domain::provider::ContentPart]) -> Result<String, ProviderError> {
+            use mixdog_core_api::domain::provider::{Content, Message, MessageSource, Role};
+            let messages = messages
+                .iter()
+                .map(|part| {
+                    let mut message = Message::new(Role::User, Content::Parts(vec![part.clone()]));
+                    message.source = Some(MessageSource::Prompt);
+                    message
+                })
+                .collect();
+            self.send(self.request(model, messages)).await
+        }
+
+        fn request(&self, model: &str, messages: Vec<mixdog_core_api::domain::provider::Message>) -> Arc<ModelRequest> {
+            let options = RequestOptions { session_id: Some("thread".into()), ..RequestOptions::default() };
+            Arc::new(ModelRequest { model: model.into(), messages, tools: Vec::new(), options })
+        }
+
+        async fn send(&self, request: Arc<ModelRequest>) -> Result<String, ProviderError> {
+            let mut stream = self.guarded.attempt(request).await?;
+            let mut said = String::new();
+            while let Some(event) = stream.next().await {
+                if let StreamEvent::TextDelta(text) = event? {
+                    said.push_str(&text);
+                }
+            }
+            Ok(said)
+        }
+
+        fn asked(&self) -> usize {
+            self.backend.asked.lock().unwrap().len()
+        }
+
+        /// The type of each block of the prompts given since the last look.
+        fn given(&self) -> Vec<Vec<String>> {
+            let given = std::mem::take(&mut *self.talk.given.lock().unwrap());
+            given.iter().map(|blocks| blocks.iter().map(|block| block["type"].as_str().unwrap().to_owned()).collect()).collect()
+        }
+    }
+
+    fn takes_media() -> Value {
+        json!({
+            "protocolVersion": 1,
+            "agentInfo": { "name": "Antigravity ACP Server", "version": "1.6.4" },
+            "agentCapabilities": { "promptCapabilities": { "image": true, "audio": true, "embeddedContext": true } },
+        })
+    }
+
+    fn sound_data() -> String {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(crate::media_facts::tests::wav(40))
+    }
+
+    fn sound_check() -> mixdog_core_api::domain::provider::ContentPart {
+        mixdog_core_api::domain::provider::ContentPart::File {
+            source: mixdog_core_api::domain::provider::BinarySource::Base64(sound_data()),
+            mime_type: "audio/wav".into(),
+            filename: Some("sound-check.wav".into()),
+            text: None,
+        }
+    }
+
+    fn words(text: &str) -> mixdog_core_api::domain::provider::ContentPart {
+        mixdog_core_api::domain::provider::ContentPart::Text(text.into(), None)
+    }
+
+    #[tokio::test]
+    async fn the_installed_program_is_asked_once_what_it_takes_before_any_conversation_runs() {
+        let rig = MediaRig::new(takes_media()).await;
+        assert_eq!(rig.say("gemini-4-neon", &[words("hello")]).await.unwrap(), "ok");
+        assert_eq!(rig.asked(), 0, "a message without a file needs no answer");
+        for _ in 0..2 {
+            assert_eq!(rig.say("gemini-4-neon", &[sound_check()]).await.unwrap(), "ok");
+        }
+        assert_eq!(rig.asked(), 1);
+        assert_eq!(rig.given(), [vec!["text"], vec!["audio"], vec!["audio"]]);
+        *rig.backend.base.version.lock().unwrap() = "1.6.5".to_owned();
+        rig.say("gemini-4-neon", &[sound_check()]).await.unwrap();
+        assert_eq!(rig.asked(), 2, "an update is another program");
+        rig.adapter.pool().shutdown_all().await;
+    }
+
+    fn about_gemini() -> ModelRequest {
+        ModelRequest { model: "gemini-4-neon".into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() }
+    }
+
+    #[tokio::test]
+    async fn what_the_program_takes_is_learned_without_the_account_and_once() {
+        let rig = MediaRig::new(takes_media()).await;
+        assert_eq!(rig.guarded.media_wire(&about_gemini()).await, MediaWire::Unlearned);
+        for _ in 0..3 {
+            rig.guarded.learn_media(&about_gemini()).await.unwrap();
+        }
+        assert_eq!(rig.guarded.media_wire(&about_gemini()).await, MediaWire::AntigravityAcp);
+        assert_eq!((rig.asked(), rig.backend.prepared.load(std::sync::atomic::Ordering::Relaxed)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn one_question_answers_all_that_wait_and_outlives_the_one_that_asked_it() {
+        let rig = MediaRig::new(takes_media()).await;
+        rig.backend.answers.forget_permits(1);
+        let ask = || {
+            let guarded = Arc::clone(&rig.guarded);
+            mixdog_rt::spawn("test.ask", TaskClass::Work, async move { guarded.learn_media(&about_gemini()).await })
+        };
+        let (first, second) = (ask(), ask());
+        while rig.asked() == 0 {
+            tokio::task::yield_now().await;
+        }
+        first.abort();
+        assert!(first.await.is_err_and(|ended| ended.is_cancelled()));
+        rig.backend.answers.add_permits(1);
+        second.await.unwrap().unwrap();
+        assert_eq!(rig.asked(), 1);
+        assert_eq!(rig.guarded.media_wire(&about_gemini()).await, MediaWire::AntigravityAcp);
+    }
+
+    /// An update whose program hangs: what the one before took says nothing of it, and a new file does not wait twice.
+    #[tokio::test]
+    async fn a_program_that_does_not_answer_fails_the_send_once_in_plain_words() {
+        let rig = MediaRig::new(takes_media()).await;
+        rig.guarded.learn_media(&about_gemini()).await.unwrap();
+        *rig.backend.base.version.lock().unwrap() = "1.6.5".to_owned();
+        rig.backend.answers.forget_permits(1);
+        tokio::time::pause();
+        let start = Instant::now();
+        assert!(rig.guarded.learn_media(&about_gemini()).await.is_err(), "the check of the message");
+        let failed = rig.say("gemini-4-neon", &[sound_check()]).await.expect_err("nothing answered");
+        let waited = start.elapsed();
+        assert!(waited >= MEDIA_ANSWER_TIMEOUT && waited < MEDIA_ANSWER_TIMEOUT + Duration::from_secs(1), "{waited:?}");
+        assert_eq!(
+            failed.message,
+            "Nothing was sent. Antigravity CLI could not be asked whether it takes audio and video: it did not answer within 10 seconds"
+        );
+        assert_eq!((failed.should_retry, failed.delivery), (Some(false), DeliveryState::NotSent));
+        assert!(rig.given().is_empty());
+        assert_eq!(rig.guarded.media_wire(&about_gemini()).await, MediaWire::Unlearned);
+
+        rig.backend.answers.add_permits(1);
+        tokio::time::advance(MEDIA_ANSWER_TIMEOUT).await;
+        rig.guarded.learn_media(&about_gemini()).await.unwrap();
+        assert_eq!(rig.asked(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_failure_nobody_waited_for_is_as_old_as_its_question() {
+        let rig = MediaRig::new(takes_media()).await;
+        rig.backend.answers.forget_permits(1);
+        tokio::time::pause();
+        let guarded = Arc::clone(&rig.guarded);
+        let waiter = mixdog_rt::spawn("test.ask", TaskClass::Work, async move { guarded.learn_media(&about_gemini()).await });
+        while rig.asked() == 0 {
+            tokio::task::yield_now().await;
+        }
+        waiter.abort();
+        tokio::time::sleep(MEDIA_ANSWER_TIMEOUT * 3).await;
+        rig.backend.answers.add_permits(1);
+        rig.guarded.learn_media(&about_gemini()).await.unwrap();
+        assert_eq!(rig.asked(), 2);
+    }
+
+    #[tokio::test]
+    async fn an_old_file_goes_with_the_next_message_unless_the_program_does_not_tell_what_it_takes() {
+        let rig = MediaRig::new(takes_media()).await;
+        assert_eq!(rig.say("gemini-4-neon", &[sound_check(), words("go on")]).await.unwrap(), "ok");
+        assert_eq!((rig.asked(), rig.given()), (1, vec![vec!["audio".to_owned(), "text".to_owned()]]));
+        *rig.backend.base.version.lock().unwrap() = "1.6.5".to_owned();
+        rig.backend.answers.close();
+        assert_eq!(rig.say("gemini-4-neon", &[sound_check(), words("go on")]).await.unwrap(), "ok");
+        assert_eq!((rig.asked(), rig.given()), (2, vec![vec!["text".to_owned(); 2]]));
+        rig.adapter.pool().shutdown_all().await;
+    }
+
+    /// The app starts again and the conversation goes on: its checkpoint holds the old file, so the session is loaded and given the
+    /// new text alone.
+    #[tokio::test]
+    async fn a_restarted_app_loads_the_session_that_holds_an_old_file_and_sends_only_the_new_text() {
+        use mixdog_core_api::domain::provider::{Content, Message, MessageSource, Role};
+        let mut answer = takes_media();
+        answer["agentCapabilities"]["loadSession"] = json!(true);
+        let person = |part| {
+            let mut message = Message::new(Role::User, Content::Parts(vec![part]));
+            message.source = Some(MessageSource::Prompt);
+            message
+        };
+        let mut history = vec![person(sound_check())];
+        let before = MediaRig::new(answer).await;
+        assert_eq!(before.send(before.request("gemini-4-neon", history.clone())).await.unwrap(), "ok");
+        assert_eq!(before.given(), [vec!["audio"]]);
+        before.adapter.pool().shutdown_all().await;
+
+        let after = before.restarted().await;
+        history.extend([Message::new(Role::Assistant, Content::Text("ok".into())), person(words("and now?"))]);
+        let request = after.request("gemini-4-neon", history);
+        assert_eq!(after.send(Arc::clone(&request)).await.unwrap(), "ok");
+        assert_eq!(*after.talk.loaded.lock().unwrap(), ["talk"]);
+        assert_eq!(after.talk.given.lock().unwrap()[0].last(), Some(&json!({ "type": "text", "text": "and now?" })));
+        assert_eq!(after.given(), [vec!["text", "text"]], "the notice of a loaded session, and the message");
+        assert!(!request.options.send_identity.take_stages().iter().any(|(stage, _)| *stage == "notice"));
+        after.adapter.pool().shutdown_all().await;
+    }
+
+    #[tokio::test]
+    async fn audio_is_refused_before_it_is_sent_to_a_program_or_a_model_that_does_not_take_it() {
+        let deaf_program = json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": true } } });
+        for (answer, model, code, said) in [
+            (deaf_program, "gemini-4-neon", "media-endpoint", "the connection to gemini-4-neon cannot carry audio files."),
+            (takes_media(), "claude-sonnet-5-5", "media-model", "claude-sonnet-5-5 takes no audio."),
+        ] {
+            let rig = MediaRig::new(answer).await;
+            let refused = rig.say(model, &[sound_check()]).await.expect_err("refused");
+            assert_eq!((refused.code.as_deref(), refused.delivery), (Some(code), DeliveryState::NotSent));
+            assert_eq!(refused.message, format!("sound-check.wav was not sent to {model}: {said}"));
+            assert!(rig.given().is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_the_provider_refused_is_left_out_of_the_next_message_and_its_bytes_are_in_no_error() {
+        let unreadable = format!("\n⚠ Unable to process input audio. Request: {{\"data\":\"{}", &sound_data()[..200]);
+        let turned_down = || AcpRpcError::Rpc { code: -32602, message: "Invalid prompt: prompt[1]: audio: media exceeds 20MB limit".into(), data: Value::Null };
+        for (end, code) in [
+            (Ok(unreadable), Some("media-format")),
+            (Ok("\n⚠ Request contains an invalid argument.\n".to_owned()), None),
+            (Err(turned_down()), Some("media-format")),
+        ] {
+            let rig = MediaRig::new(takes_media()).await;
+            rig.talk.ends.lock().unwrap().push_back(end);
+            let refused = rig.say("gemini-4-neon", &[sound_check()]).await.expect_err("refused");
+            assert_eq!((refused.code.as_deref(), refused.kind), (code, ErrorKind::InvalidRequest), "{}", refused.message);
+            assert!(!refused.message.contains(&sound_data()[..16]), "{}", refused.message);
+            assert_eq!(rig.say("gemini-4-neon", &[sound_check(), words("go on")]).await.unwrap(), "ok");
+            assert_eq!(rig.given(), [vec!["audio"], vec!["text", "text"]]);
+            rig.adapter.pool().shutdown_all().await;
+        }
     }
 }

@@ -1458,7 +1458,7 @@ impl ProxyRunner {
                 let route = self.wire.route(adapter.as_ref(), &model, context).await.map_err(|e| failure_out(&e, w::ProxyOutcome::Provider))?;
                 Ok(w::ProxyAnswer::Route { route })
             }
-            w::ProxyCall::ListModels { provider, refresh } => self.models_answer(&provider, refresh).await,
+            w::ProxyCall::ListModels { provider, refresh, learn_media } => self.models_answer(&provider, refresh, learn_media.as_deref()).await,
             // A 1.4.5 server (or a send no session owns) has no cache-tail judgement: serving it as 1.4.5 did is no regression.
             w::ProxyCall::Send { provider, request } => self.send(&provider, request, None, events, cancel).await,
             // A session's transcript: each POST is judged by its owner, asked over the call's own link.
@@ -1476,8 +1476,11 @@ impl ProxyRunner {
     }
 
     #[allow(clippy::result_large_err, reason = "preserve canonical ProviderError/CoreError payloads and the established domain error contract without boxing")]
-    async fn models_answer(&self, provider: &str, refresh: bool) -> Result<w::ProxyAnswer, w::ProxyFailure> {
+    async fn models_answer(&self, provider: &str, refresh: bool, learn_media: Option<&str>) -> Result<w::ProxyAnswer, w::ProxyFailure> {
         let adapter = self.adapter(provider).await?;
+        if let Some(model) = learn_media {
+            adapter.learn_media(&listing_request(model)).await.map_err(|e| failure_out(&e, w::ProxyOutcome::Provider))?;
+        }
         if refresh {
             self.catalog.refresh().await;
         }
@@ -1705,10 +1708,14 @@ pub async fn remote_send(
     }
 }
 
+/// A request that only names `model`, to ask an adapter about it.
+fn listing_request(model: &str) -> p::ModelRequest {
+    p::ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: p::RequestOptions::default() }
+}
+
 /// The form `adapter` sends `model` audio and video in, as the wire names it.
 async fn media_wire_out(adapter: &dyn p::ProviderAdapter, model: &str) -> Option<String> {
-    let request = p::ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: p::RequestOptions::default() };
-    match adapter.media_wire(&request).await {
+    match adapter.media_wire(&listing_request(model)).await {
         MediaWire::None => None,
         wire => serde_json::to_value(wire).ok()?.as_str().map(str::to_owned),
     }
@@ -1728,6 +1735,11 @@ struct Listed {
     /// The PC listed every model it has.
     complete: bool,
     models: HashMap<String, (MediaInputs, MediaWire)>,
+}
+
+/// Whether a row states the form of a model that reads audio or video: the PC knows it.
+fn is_learned((inputs, wire): &(MediaInputs, MediaWire)) -> bool {
+    *wire != MediaWire::Unlearned && (inputs.audio == Some(true) || inputs.video == Some(true))
 }
 
 /// The audio and video each model of the PC takes, as its listings state it: what the model reads and the form its endpoint
@@ -1768,7 +1780,8 @@ impl ListedMedia {
             .unwrap_or_default()
     }
 
-    /// Whether the PC connected now has said what it takes for `model`, by naming it or by a complete listing without it.
+    /// Whether the PC connected now has said what it takes for `model`, or that it has yet to learn it, by naming it or by a
+    /// complete listing without it.
     pub fn knows(&self, provider: &str, model: &str) -> bool {
         let generation = self.generation();
         self.listed().get(provider).is_some_and(|listed| listed.asked.generation == generation && (listed.complete || listed.models.contains_key(model)))
@@ -1777,18 +1790,31 @@ impl ListedMedia {
     fn hear(&self, provider: &str, models: &[w::ProxyModel], complete: bool, asked: Asked) {
         let mut listed = self.listed();
         let kept = listed.entry(provider.to_owned()).or_default();
-        if asked < kept.asked {
-            return;
-        }
-        if complete || kept.asked.generation != asked.generation {
-            *kept = Listed::default();
-        }
-        kept.asked = asked;
-        kept.complete |= complete;
-        kept.models.extend(models.iter().map(|m| {
+        let rows = models.iter().map(|m| {
             // A form this server does not know is one whose limits and formats it cannot check.
             let wire = m.media_wire.as_deref().and_then(|name| serde_json::from_value(name.into()).ok()).unwrap_or_default();
             (m.id.clone(), (MediaInputs { audio: m.supports_audio_input, video: m.supports_video_input }, wire))
+        });
+        let same_pc = kept.asked.generation == asked.generation;
+        // A PC lists while it learns: whichever answer comes last, `unlearned` never takes the place of what it has learned.
+        if asked < kept.asked {
+            for (id, row) in rows.filter(|(_, row)| same_pc && is_learned(row)) {
+                if let Some(open) = kept.models.get_mut(&id).filter(|open| open.1 == MediaWire::Unlearned) {
+                    open.1 = row.1;
+                }
+            }
+            return;
+        }
+        let before = if complete || !same_pc { std::mem::take(kept).models } else { kept.models.clone() };
+        kept.asked = asked;
+        kept.complete |= complete;
+        kept.models.extend(rows.map(|(id, mut row)| {
+            if row.1 == MediaWire::Unlearned
+                && let Some(learned) = before.get(&id).filter(|known| same_pc && is_learned(known))
+            {
+                row.1 = learned.1;
+            }
+            (id, row)
         }));
     }
 }
@@ -1814,10 +1840,10 @@ impl ProxyListing {
     }
 
     #[allow(clippy::result_large_err, reason = "preserve canonical ProviderError/CoreError payloads and the established domain error contract without boxing")]
-    pub(super) async fn ask(&self, refresh: bool) -> Result<p::ListedRoster, p::ProviderError> {
+    pub(super) async fn ask(&self, refresh: bool, learn_media: Option<&str>) -> Result<p::ListedRoster, p::ProviderError> {
         let asked = self.media.ask();
-        let call = serde_json::to_value(w::ProxyCall::ListModels { provider: self.provider.clone(), refresh })
-            .map_err(|e| transient(&e.to_string(), p::DeliveryState::NotSent))?;
+        let call = w::ProxyCall::ListModels { provider: self.provider.clone(), refresh, learn_media: learn_media.map(str::to_owned) };
+        let call = serde_json::to_value(call).map_err(|e| transient(&e.to_string(), p::DeliveryState::NotSent))?;
         let answer = ask_pc(self.transport.as_ref(), call).await.map_err(told_as_on_the_pc)?;
         match serde_json::from_value::<w::ProxyAnswer>(answer)
             .map_err(|e| transient(&format!("model proxy answered a listing wrongly: {e}"), p::DeliveryState::Ambiguous))?
@@ -1882,7 +1908,7 @@ impl p::ModelListing for ProxyListing {
     }
 
     async fn list_roster(&self) -> Result<p::ListedRoster, p::ProviderError> {
-        self.ask(true).await
+        self.ask(true, None).await
     }
 }
 

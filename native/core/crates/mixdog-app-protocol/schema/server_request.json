@@ -2827,8 +2827,14 @@
           "type": "object"
         },
         {
-          "description": "`listModels`; `refresh` re-reads the provider first (`_refreshModelCache`).",
+          "description": "`listModels`; `refresh` re-reads the provider first (`_refreshModelCache`). `learnMedia` names the model whose `mediaWire` was `unlearned` and that a file goes to now: the PC learns it before it lists. Only a PC that said so is sent it.",
           "properties": {
+            "learnMedia": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "method": {
               "enum": [
                 "listModels"

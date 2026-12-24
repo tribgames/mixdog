@@ -19,6 +19,7 @@ use std::sync::PoisonError;
 use async_trait::async_trait;
 use mixdog_core_api::domain::image_supply::ImageSupply;
 use mixdog_core_api::domain::image_supply::SupplyError;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::media_input::MediaItem;
 use mixdog_core_api::domain::media_input::MediaRefusal;
 use mixdog_core_api::domain::media_input::MediaWire;
@@ -192,6 +193,18 @@ pub(super) fn holds_media(messages: &[Message]) -> bool {
     messages.iter().any(|message| matches!(&message.content, Content::Parts(parts) if parts.iter().any(|part| MediaPart::of(part).is_some())))
 }
 
+/// The place of the message being sent: the person's last, while nothing has answered it.
+fn being_sent(messages: &[Message]) -> Option<usize> {
+    let mut prompt = Prompt::default();
+    messages.iter().enumerate().for_each(|(index, message)| prompt.pass(index, message));
+    prompt.at.filter(|_| !prompt.answered)
+}
+
+/// The kinds of the files in the message being sent.
+pub(super) fn kinds_sent(messages: &[Message]) -> HashSet<MediaKind> {
+    being_sent(messages).map(|at| kinds_of(&messages[at..=at])).unwrap_or_default()
+}
+
 fn clips_of(messages: &[Message]) -> Vec<Clip> {
     let mut clips = Vec::new();
     for (index, message) in messages.iter().enumerate() {
@@ -274,6 +287,14 @@ fn cannot_go(clip: &Clip, support: &MediaSupport, model: &str) -> Option<(&'stat
     }
 }
 
+/// Refuses a settled request whose audio or video `wire` cannot carry, for an adapter whose endpoint tells what it takes only once
+/// it is connected.
+pub(crate) fn check_wire(request: &ModelRequest, wire: MediaWire) -> Result<(), ProviderError> {
+    let support = MediaSupport::documents(false, None).with_media(MediaInputs { audio: Some(true), video: Some(true) }, wire);
+    let refused = clips_of(&request.messages).iter().find_map(|clip| cannot_go(clip, &support, &request.model));
+    refused.map_or(Ok(()), |(code, text)| Err(refusal(code, text)))
+}
+
 /// `request` with its audio and video settled for `route`, which takes `support` on `wire`. `refused` tells why the provider has
 /// refused this model a file already: one of an earlier message is left out, a new one is tried.
 pub(super) fn settle(
@@ -285,9 +306,7 @@ pub(super) fn settle(
 ) -> Result<Settled, ProviderError> {
     let messages = &request.messages;
     let mut clips = clips_of(messages);
-    let mut prompt = Prompt::default();
-    messages.iter().enumerate().for_each(|(index, message)| prompt.pass(index, message));
-    let sending = prompt.at.filter(|_| !prompt.answered);
+    let sending = being_sent(messages);
     // Only OpenAI's Responses form documents an audio part in a tool's result, and the encoders write one nowhere else.
     let in_tool_result = if wire == MediaWire::OpenAiResponses {
         support

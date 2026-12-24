@@ -3455,6 +3455,7 @@
     "request media/setMediaPin /input/model",
     "request media/startMediaJob /input/model",
     "request modelProxy/run /allowedProviders/*",
+    "request modelProxy/run /call/learnMedia",
     "request modelProxy/run /call/model",
     "request modelProxy/run /call/provider",
     "request modelProxy/run /call/request/messages/*/nativeToolSearch/provider",

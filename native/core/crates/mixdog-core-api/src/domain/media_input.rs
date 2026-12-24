@@ -56,6 +56,10 @@ pub enum MediaWire {
     /// No audio and no video.
     #[default]
     None,
+    /// Not known before `ProviderAdapter::learn_media`; nothing goes until then.
+    Unlearned,
+    /// As [`Self::Unlearned`], and what the model reads is learned with it.
+    Unlisted,
     /// OpenAI Responses, with an API key and by ChatGPT sign-in.
     OpenAiResponses,
     /// Gemini `inlineData`, on the Gemini API and by Antigravity sign-in.
@@ -72,6 +76,10 @@ pub enum MediaWire {
     StepFunChat,
     /// Any other Chat Completions endpoint: the standard `input_audio` part.
     CompatibleChat,
+    /// The prompt blocks of `agy acp`: an `audio` block, and a video as an embedded resource.
+    AntigravityAcp,
+    /// An `agy acp` that takes audio and is not known to take video.
+    AntigravityAcpAudio,
 }
 
 fn host_of(base_url: &str) -> &str {
@@ -190,19 +198,33 @@ static GEMINI_AUDIO: InlineMedia = InlineMedia {
         f("audio/webm", "audio/webm"),
     ])
 };
-static GEMINI_VIDEO: InlineMedia = InlineMedia {
-    request_bytes: Some(100 * MB),
+const GEMINI_VIDEO_FORMATS: &[InlineFormat] = &[
+    f("video/mp4", "video/mp4"),
+    f("video/mpeg", "video/mpeg"),
+    f("video/quicktime", "video/mov"),
+    f("video/x-msvideo", "video/avi"),
+    f("video/x-flv", "video/x-flv"),
+    f("video/webm", "video/webm"),
+    f("video/x-ms-wmv", "video/wmv"),
+    f("video/3gpp", "video/3gpp"),
+];
+static GEMINI_VIDEO: InlineMedia = InlineMedia { request_bytes: Some(100 * MB), ..takes(GEMINI_VIDEO_FORMATS) };
+/// agy gives the model a line of text in place of an AIFF file, and of any file past 24 MiB of base64 in one request, images
+/// included, and tells nobody.
+const ANTIGRAVITY_ACP_BYTES: Option<u64> = Some(24 * MIB);
+static ANTIGRAVITY_ACP_AUDIO: InlineMedia = InlineMedia {
+    request_bytes: ANTIGRAVITY_ACP_BYTES,
     ..takes(&[
-        f("video/mp4", "video/mp4"),
-        f("video/mpeg", "video/mpeg"),
-        f("video/quicktime", "video/mov"),
-        f("video/x-msvideo", "video/avi"),
-        f("video/x-flv", "video/x-flv"),
-        f("video/webm", "video/webm"),
-        f("video/x-ms-wmv", "video/wmv"),
-        f("video/3gpp", "video/3gpp"),
+        f("audio/wav", "audio/wav"),
+        f("audio/mpeg", "audio/mp3"),
+        f("audio/aac", "audio/aac"),
+        f("audio/ogg", "audio/ogg"),
+        f("audio/flac", "audio/flac"),
+        f("audio/mp4", "audio/m4a"),
+        f("audio/webm", "audio/webm"),
     ])
 };
+static ANTIGRAVITY_ACP_VIDEO: InlineMedia = InlineMedia { request_bytes: ANTIGRAVITY_ACP_BYTES, ..takes(GEMINI_VIDEO_FORMATS) };
 static VERTEX_AUDIO: InlineMedia = InlineMedia {
     request_bytes: Some(100 * MB),
     ..takes(&[
@@ -293,7 +315,9 @@ static STEPFUN_AUDIO: InlineMedia = takes(&[f("audio/wav", "audio/wav"), f("audi
 #[rustfmt::skip]
 pub fn carried(wire: MediaWire) -> (Option<&'static InlineMedia>, Option<&'static InlineMedia>) {
     match wire {
-        MediaWire::None                => (None, None),
+        MediaWire::None
+        | MediaWire::Unlearned
+        | MediaWire::Unlisted          => (None, None),
         MediaWire::OpenAiResponses     => (Some(&OPENAI_AUDIO), None),
         MediaWire::Gemini              => (Some(&GEMINI_AUDIO), Some(&GEMINI_VIDEO)),
         MediaWire::VertexGemini        => (Some(&VERTEX_AUDIO), Some(&VERTEX_VIDEO)),
@@ -307,6 +331,8 @@ pub fn carried(wire: MediaWire) -> (Option<&'static InlineMedia>, Option<&'stati
         MediaWire::MiMoChat            => (Some(&MIMO_AUDIO), Some(&MIMO_VIDEO)),
         MediaWire::StepFunChat         => (Some(&STEPFUN_AUDIO), None),
         MediaWire::CompatibleChat      => (Some(&STANDARD_AUDIO), None),
+        MediaWire::AntigravityAcp      => (Some(&ANTIGRAVITY_ACP_AUDIO), Some(&ANTIGRAVITY_ACP_VIDEO)),
+        MediaWire::AntigravityAcpAudio => (Some(&ANTIGRAVITY_ACP_AUDIO), None),
     }
 }
 
@@ -560,6 +586,8 @@ mod tests {
             MediaWire::MiMoChat,
             MediaWire::StepFunChat,
             MediaWire::CompatibleChat,
+            MediaWire::AntigravityAcp,
+            MediaWire::AntigravityAcpAudio,
         ];
         for wire in wires {
             let (audio, video) = carried(wire);
@@ -582,6 +610,8 @@ mod tests {
         assert_eq!(on(MediaWire::StepFunChat, BOTH).video, Err(NoMedia::Endpoint));
         assert_eq!(mimes(on(MediaWire::MetaChat, BOTH).video), ["video/mp4"]);
         assert_eq!(mimes(on(MediaWire::CompatibleChat, BOTH).audio), ["audio/wav", "audio/mpeg"]);
+        assert!(!mimes(on(MediaWire::AntigravityAcp, BOTH).audio).contains(&"audio/aiff"));
+        assert_eq!(on(MediaWire::AntigravityAcpAudio, BOTH).video, Err(NoMedia::Endpoint));
         let responses = on(MediaWire::OpenRouterResponses, BOTH);
         assert_eq!(mimes(responses.audio), ["audio/wav", "audio/mpeg"]);
         assert_eq!(mimes(responses.video), ["video/mp4", "video/mpeg", "video/quicktime", "video/webm"]);
@@ -631,6 +661,10 @@ mod tests {
         // Gemini states only a request limit, which one file cannot pass either.
         let refusal = on(MediaWire::Gemini, BOTH).check_media(&item("video/mp4", 80 * MB, None)).unwrap_err();
         assert_eq!(refusal.code(), "media-too-large");
+        let agy = on(MediaWire::AntigravityAcp, BOTH);
+        assert!(agy.check_media(&item("audio/wav", 18 * MIB - 100, None)).is_ok());
+        let refusal = agy.check_media(&item("audio/wav", 20 * MB, None)).unwrap_err();
+        assert_eq!(refusal.text("a.wav", "m"), "a.wav was not sent to m: it is 20.0 MB, and m takes at most 18.8 MB per audio file.");
     }
 
     #[test]

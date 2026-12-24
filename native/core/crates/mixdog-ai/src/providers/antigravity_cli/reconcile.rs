@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 
+use mixdog_core_api::domain::media_input::MediaWire;
 use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
@@ -20,6 +21,10 @@ use serde_json::json;
 use sha2::Digest as _;
 use sha2::Sha256;
 
+use crate::media_facts::MediaBytes;
+use crate::media_facts::MediaPart;
+use crate::providers::media_part::MediaRoute;
+
 /// Largest UTF-8 text payload sent inline inside an MCP tool reply before switching to split delivery.
 pub const MAX_INLINE_TOOL_RESULT_BYTES: usize = 8 * 1024;
 
@@ -31,8 +36,15 @@ pub(super) const TOOL_RESULT_RECORD_CLOSE: &str = "[end_result]";
 /// A content block sent over ACP `session/prompt`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AcpContentBlock {
-    Text { text: String },
-    Image { data: String, mime_type: String },
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        mime_type: String,
+    },
+    /// An audio or video file, as [`MediaRoute::part`] writes it for this wire.
+    Media(Value),
 }
 
 impl AcpContentBlock {
@@ -56,6 +68,7 @@ impl AcpContentBlock {
                 "data": data,
                 "mimeType": mime_type,
             }),
+            Self::Media(block) => block.clone(),
         }
     }
 }
@@ -331,7 +344,7 @@ pub fn format_tool_result_delivery(call_id: &str, tool_name: &str, blocks: &[Acp
     for block in blocks {
         match block {
             AcpContentBlock::Text { text } => text_parts.push(text.as_str()),
-            AcpContentBlock::Image { .. } => has_images = true,
+            AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => has_images = true,
         }
     }
 
@@ -362,7 +375,7 @@ pub fn format_late_tool_results_prompt(results: &[(String, String, Vec<AcpConten
     out
 }
 
-/// Converts a message's content into ACP prompt blocks, preserving text and base64 images.
+/// Converts a message's content into ACP prompt blocks, preserving text, base64 images, and audio and video files.
 pub fn content_to_acp_blocks(content: &Content) -> Vec<AcpContentBlock> {
     match content {
         Content::Text(text) => {
@@ -375,6 +388,12 @@ pub fn content_to_acp_blocks(content: &Content) -> Vec<AcpContentBlock> {
         Content::Parts(parts) => {
             let mut out = Vec::new();
             for part in parts {
+                if let Some(MediaPart { bytes: MediaBytes::Inline(data), name, mime, .. }) = MediaPart::of(part)
+                    && let Some(block) = MediaRoute::settled(MediaWire::AntigravityAcp).part((!name.is_empty()).then_some(name), mime, data)
+                {
+                    out.push(AcpContentBlock::Media(block));
+                    continue;
+                }
                 match part {
                     ContentPart::Text(text, _) => {
                         if !text.is_empty() {
@@ -488,13 +507,13 @@ fn wrap_tool_result_blocks(open_prefix: &str, blocks: &[AcpContentBlock]) -> Vec
         return vec![AcpContentBlock::text(format!("{open_prefix}\n{TOOL_RESULT_RECORD_CLOSE}"))];
     }
 
-    let has_images = blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { .. }));
+    let has_images = blocks.iter().any(|b| !matches!(b, AcpContentBlock::Text { .. }));
     if !has_images {
         let body = blocks
             .iter()
             .filter_map(|b| match b {
                 AcpContentBlock::Text { text } => Some(text.as_str()),
-                AcpContentBlock::Image { .. } => None,
+                AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
             })
             .collect::<Vec<_>>()
             .join("\n");
@@ -546,6 +565,10 @@ fn hash_message_into(message: &Message, hasher: &mut Sha256) {
         }
         Content::Parts(parts) => {
             for part in parts {
+                // An earlier build gave the agent a line of text for such a file: a session it left does not hold the file.
+                if MediaPart::of(part).is_some() {
+                    hasher.update(b"part:media:");
+                }
                 match part {
                     ContentPart::Text(text, _) => {
                         hasher.update(b"part:text:");
@@ -713,6 +736,63 @@ mod tests {
     fn acp_content_block_serializes_to_expected_wire_json() {
         assert_eq!(AcpContentBlock::text("hello").to_acp_json(), json!({ "type": "text", "text": "hello" }));
         assert_eq!(AcpContentBlock::image("aGVsbG8=", "image/png").to_acp_json(), json!({ "type": "image", "data": "aGVsbG8=", "mimeType": "image/png" }));
+    }
+
+    /// A one-second WAV.
+    const WAV: &str = "UklGRiwAAABXQVZFZm10IBAAAAABAAEACAAAAAgAAAABAAgAZGF0YQgAAACAgICAgICAgA==";
+    const MP4: &str = "AAAAEGZ0eXBpc29tAAAAAA==";
+
+    fn file(data: &str, mime: &str, name: &str) -> ContentPart {
+        ContentPart::File { source: BinarySource::Base64(data.into()), mime_type: mime.into(), filename: Some(name.into()), text: None }
+    }
+
+    fn heard() -> AcpContentBlock {
+        AcpContentBlock::Media(json!({ "type": "audio", "data": WAV, "mimeType": "audio/wav" }))
+    }
+
+    #[test]
+    fn audio_and_video_are_blocks_in_their_places_among_a_messages_parts() {
+        let text = |words: &str| ContentPart::Text(words.into(), None);
+        let parts = vec![text("listen"), file(WAV, "audio/wav", "a.wav"), text("and look"), file(MP4, "video/mp4", "내 clip #1.mp4")];
+        let blocks: Vec<Value> = content_to_acp_blocks(&Content::Parts(parts)).iter().map(AcpContentBlock::to_acp_json).collect();
+        let uri = "file:///%EB%82%B4%20clip%20%231.mp4";
+        assert_eq!(
+            json!(blocks),
+            json!([
+                { "type": "text", "text": "listen" },
+                { "type": "audio", "data": WAV, "mimeType": "audio/wav" },
+                { "type": "text", "text": "and look" },
+                { "type": "resource", "resource": { "uri": uri, "mimeType": "video/mp4", "blob": MP4 } },
+            ])
+        );
+    }
+
+    #[test]
+    fn a_video_without_a_name_has_a_uri_that_names_something() {
+        let film = ContentPart::File { source: BinarySource::Base64(MP4.into()), mime_type: "video/mp4".into(), filename: None, text: None };
+        let blocks = content_to_acp_blocks(&Content::Parts(vec![film]));
+        assert_eq!(blocks[0].to_acp_json()["resource"]["uri"], "file:///video");
+    }
+
+    #[test]
+    fn a_session_an_earlier_build_left_without_its_audio_is_replayed_with_it() {
+        let user = |part: ContentPart| Message::new(Role::User, Content::Parts(vec![part]));
+        let next = |first: Message| request("m", None, vec![first, msg(Role::Assistant, "ok"), msg(Role::User, "next")], vec![]);
+        // The digests the builds before audio and video stored for these two messages.
+        let ledger = |digest: &str| Ledger {
+            conversation_id: "stored".into(),
+            signature: SessionSignature::from_request(&next(msg(Role::User, ""))),
+            message_digests: vec![digest.into(), message_digest(&msg(Role::Assistant, "ok"))],
+        };
+        let sound = next(user(file(WAV, "audio/wav", "a.wav")));
+        let left = ledger("f0e49b1599840baf98a9651afe4c7584ffad15f4fb4ad3d1aececc001256634b");
+        let TurnPlan::Fresh { replay_blocks, .. } = plan_turn(Some(&left), &sound) else { panic!("the session does not hold the file") };
+        assert_eq!(replay_blocks[1..4], [AcpContentBlock::text("<user>"), heard(), AcpContentBlock::text("</user>")]);
+        assert_eq!(left.restore_prompt(&sound, &left.signature.system_hash, &left.signature.tools_hash), None);
+
+        let document = next(user(file("JVBERi0=", "application/pdf", "a.pdf")));
+        let left = ledger("37aaa3ed1a484f61e221989648f0d68a6492fc0486826d917d17c09a8e7287c9");
+        assert!(matches!(plan_turn(Some(&left), &document), TurnPlan::Resume(_)), "any other stored session goes on");
     }
 
     #[test]

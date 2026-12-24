@@ -310,11 +310,14 @@ pub enum ProxyCall {
         provider: String,
         request: Box<ProxyRequest>,
     },
-    /// `listModels`; `refresh` re-reads the provider first (`_refreshModelCache`).
+    /// `listModels`; `refresh` re-reads the provider first (`_refreshModelCache`). `learnMedia` names the model whose `mediaWire`
+    /// was `unlearned` and that a file goes to now: the PC learns it before it lists. Only a PC that said so is sent it.
     #[serde(rename_all = "camelCase")]
     ListModels {
         provider: String,
         refresh: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        learn_media: Option<String>,
     },
     #[serde(rename_all = "camelCase")]
     QuotaUsable {
@@ -525,7 +528,8 @@ pub struct ProxyModel {
     pub wire: Option<ProxyWireIds>,
     pub picker: ProxyPicker,
     pub first_response_budget: Option<ProxyBudget>,
-    /// The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.
+    /// The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither, `unlearned` while the PC
+    /// does not know it yet.
     pub media_wire: Option<String>,
 }
 
