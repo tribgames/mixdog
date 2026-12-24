@@ -252,14 +252,18 @@ async function check(runtime, type) {
 }
 
 try {
+  // iPhone Duo has iOS 27.1 and 27.2 runtimes of its own, which run no other phone.
   const runtimes = JSON.parse(simctl('list', 'runtimes', 'available', '-j'))
-    .runtimes.filter((entry) => entry.platform === 'iOS')
+    .runtimes.filter(
+      (entry) =>
+        entry.platform === 'iOS' &&
+        entry.supportedDeviceTypes.filter((type) => type.productFamily === 'iPhone').length > 1
+    )
     .sort((a, b) => b.version.localeCompare(a.version, 'en', { numeric: true }));
-  if (!runtimes.length) throw new Error('no iOS simulator runtime is installed');
+  if (!runtimes.length) throw new Error('no iOS simulator runtime for the common iPhones is installed');
   if (values['require-ios'] && Number(runtimes[0].version.split('.')[0]) < Number(values['require-ios']))
     throw new Error(`iOS ${values['require-ios']} simulator is required, the newest installed is ${runtimes[0].name}`);
   const checked = [...new Set([runtimes[0], runtimes.at(-1)])];
-  // The same phone on each iOS: the newest may list one the oldest lacks, such as a foldable.
   const type = checked[0].supportedDeviceTypes.find(
     (entry) =>
       entry.productFamily === 'iPhone' &&
