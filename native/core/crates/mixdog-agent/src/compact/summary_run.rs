@@ -14,7 +14,7 @@ use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::Usage;
 
 use super::conversation::SummaryTrimPlan;
-use super::conversation::trim_summary_history_to_target;
+use super::conversation::trim_summary_history;
 use super::estimate::MessageMeter;
 use super::execution_tail::MessageRows;
 use super::fresh::FreshContext;
@@ -1235,8 +1235,9 @@ pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[
 }
 
 /// Isolated summary on a route: one request by default, or sequential window folding on Antigravity CLI when the
-/// prompt exceeds its single-block byte cap. A history that does not fit the route's token window fails before
-/// anything is sent, unless `trim_oldest` trims older records.
+/// prompt exceeds its single-block byte cap. It reads no cached prefix, so the bodies of old reads and searches in
+/// `trim_plan` go to it cut. A history that does not fit the route's token window fails before anything is sent, unless
+/// `trim_oldest` cuts more recent ones too and then leaves out the oldest records.
 #[allow(clippy::too_many_arguments, reason = "internal isolated summary call wiring")]
 async fn generate_fresh_handoff_summary_inner(
     ctx: &FreshContext<'_>,
@@ -1270,19 +1271,18 @@ async fn generate_fresh_handoff_summary_inner(
     }
     let b = call_budgets(base, budget, window_bound, input.max_output_tokens, previous.as_deref());
     let live_trim_plan = trim_plan.and_then(|plan| plan.remap_for_live(messages.len(), source.live_input_indices.as_deref()));
-    let trim_target = b.call_budget;
-    let trimmed =
-        trim_summary_history_to_target(meter, &head, previous.as_deref(), input.active_request, trim_target, Some(b.output_budget), live_trim_plan.as_ref());
+    let trim_target = trim_oldest.then_some(b.call_budget);
+    let trimmed = trim_summary_history(meter, &head, previous.as_deref(), input.active_request, trim_target, Some(b.output_budget), live_trim_plan.as_ref());
     let active_head = trimmed.messages.as_ref();
     if trimmed.trimmed_records > 0 {
         mixdog_rt::turn_trace!(
-            "[compact] summary-input-trimmed session={} route={} trimmed_records={} before_est_tokens={} after_est_tokens={} target_est_tokens={}",
+            "[compact] summary-input-trimmed session={} route={} trimmed_records={} before_est_tokens={} after_est_tokens={} call_budget={}",
             session_label(log.session),
             route_label(log.step, input.provider_name, input.model),
             trimmed.trimmed_records,
             trimmed.before_tokens,
             trimmed.after_tokens,
-            trim_target,
+            b.call_budget,
         );
     }
     if let Some(prompt_byte_limit) = antigravity_prompt_byte_limit(input.provider_name) {
@@ -1651,8 +1651,8 @@ fn written(route: SummaryRoute, mut done: Generated, prior_spend: Vec<ForkSpend>
 /// quota, unavailable, timed out, overflowing, or returns a refused/empty/truncated
 /// isolated answer fails that route and falls to the next distinct route;
 /// cancellation and non-route failures end the compaction immediately. When no route writes a
-/// summary from the whole history, each untouched route whose window was too small is tried in
-/// order with older read/grep bodies trimmed to its budget and then its oldest records omitted.
+/// summary from every record, each untouched route whose window was too small is tried in
+/// order with more recent read/grep bodies trimmed to its budget and then its oldest records omitted.
 pub async fn summarize_on_plan(cx: &SummarizeContext<'_>, plan: &Plan) -> Result<(RouteStep, Generated), CompactError> {
     summarize_on_plan_with_trim_plan(cx, plan, None).await
 }
@@ -1754,7 +1754,7 @@ pub(crate) async fn summarize_on_plan_with_trim_plan(
         } else {
             "cold_cache"
         };
-        match isolated_on_route(cx, &route, reason, false, None, &mut route_spend, session).await {
+        match isolated_on_route(cx, &route, reason, false, trim_plan, &mut route_spend, session).await {
             Ok(done) => return Ok(written(route, done, prior_spend)),
             Err(err) if matches!(err.failure, SummaryFailure::NextRoute(_) | SummaryFailure::Overflow(_)) => {
                 prior_spend.extend(route_spend);

@@ -1,11 +1,12 @@
-//! A batch `read` result trimmed for the summary: its entries parsed by their headers, and the excerpt budget spread over
-//! the `[ok]` entries while every header, range marker and error entry is kept.
+//! A result of several parts trimmed for the summary: a batch `read`'s entries, or the `# …` sections of a search. The
+//! excerpt budget is spread over the parts that succeeded while every header, range marker and failed part is kept.
 
 use std::borrow::Cow;
 
 use mixdog_js::utf16_len;
 
 use super::head_tail_bounded;
+use super::is_error_or_absent_result_body;
 
 /// UTF-16 units reserved for the `\n… [N chars omitted]\n` separator inside a trimmed batch entry.
 const BATCH_OMISSION_MARKER_RESERVE: usize = 32;
@@ -190,7 +191,54 @@ pub(super) fn trim_batch_read_body(body: &str, max_chars: usize) -> Option<Strin
         return None;
     }
     let (batch_header, entries) = parse_batch_read_body(body)?;
+    trim_entries(&body[..batch_header.len() + 2], &entries, original_units, max_chars)
+}
 
+/// Whether a line of a search result reports what failed inside it: a failed section's body, or a warning naming the
+/// folders or files that could not be read. The rows of a result open with their path, line number or symbol.
+fn reports_failure(line: &str) -> bool {
+    is_error_or_absent_result_body(line) || line.starts_with("[warning]") || line.starts_with("... [warning]")
+}
+
+/// The parts of a search result, each opened by a `# …` line after a blank one (`fanout_sections` of grep, `fanout` and
+/// `merge` of code_graph); a result without them is one part.
+fn parse_sections(body: &str) -> Vec<BatchEntry<'_>> {
+    const BOUNDARY: &str = "\n\n# ";
+    let mut starts = vec![0];
+    starts.extend(body.match_indices(BOUNDARY).map(|(at, _)| at + 2));
+    let ends = starts.iter().skip(1).map(|start| start - 2).chain([body.len()]);
+    starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| {
+            let block = &body[start..end];
+            let (header, body) = block.split_once('\n').unwrap_or((block, ""));
+            let status = if block.lines().any(reports_failure) { BatchEntryStatus::Preserved } else { BatchEntryStatus::Ok };
+            BatchEntry { header, body, status }
+        })
+        .collect()
+}
+
+/// A search result cut to about `max_chars`: each section its share, one that reports a failure whole, or `head` and `tail`
+/// units of the whole where it has no sections or too many to share. `None` keeps it verbatim.
+pub(super) fn trim_search_body(body: &str, max_chars: usize, head: usize, tail: usize) -> Option<String> {
+    let original_units = utf16_len(body);
+    let sections = parse_sections(body);
+    let failed = sections.iter().any(|section| section.status == BatchEntryStatus::Preserved);
+    if (failed || sections.len() > 1)
+        && let Some(trimmed) = trim_entries("", &sections, original_units, max_chars)
+    {
+        return Some(trimmed);
+    }
+    if failed {
+        return None;
+    }
+    let shrunk = head_tail_bounded(body, max_chars, head, tail);
+    (utf16_len(&shrunk) < original_units).then_some(shrunk)
+}
+
+/// `entries` after `lead`, cut to about `max_chars` in all.
+fn trim_entries(lead: &str, entries: &[BatchEntry<'_>], original_units: usize, max_chars: usize) -> Option<String> {
     struct Prepared<'a> {
         header: &'a str,
         opening: Option<&'a str>,
@@ -201,8 +249,8 @@ pub(super) fn trim_batch_read_body(body: &str, max_chars: usize) -> Option<Strin
     }
 
     let mut prepared = Vec::with_capacity(entries.len());
-    // Account for batch header + "\n\n" separators between blocks.
-    let mut fixed_units = utf16_len(batch_header) + entries.len() * 2;
+    // Account for the lead + "\n\n" separators between blocks.
+    let mut fixed_units = utf16_len(lead) + entries.len().saturating_sub(1) * 2;
     let mut ok_indices: Vec<usize> = Vec::new();
 
     for (idx, entry) in entries.iter().enumerate() {
@@ -284,6 +332,6 @@ pub(super) fn trim_batch_read_body(body: &str, max_chars: usize) -> Option<Strin
         rendered_blocks.push(parts.join("\n"));
     }
 
-    let rebuilt = format!("{batch_header}\n\n{}", rendered_blocks.join("\n\n"));
+    let rebuilt = format!("{lead}{}", rendered_blocks.join("\n\n"));
     (utf16_len(&rebuilt) < original_units).then_some(rebuilt)
 }
