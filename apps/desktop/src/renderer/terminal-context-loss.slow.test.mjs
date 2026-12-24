@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import test from 'node:test';
 import { appStyles } from './test-support/app-styles.mjs';
 import { build } from './test-support/cached-build.mjs';
-import { freshPage } from './test-support/shared-chrome.mjs';
+import { freshPage, launchWithWebgl } from './test-support/shared-chrome.mjs';
 
 const xtermCss = createRequire(import.meta.url).resolve('@xterm/xterm/css/xterm.css');
 
@@ -63,7 +63,7 @@ async function openPane(t) {
     loader: { '.css': 'empty' },
     write: false,
   });
-  const page = await freshPage(t);
+  const page = await freshPage(t, { launch: launchWithWebgl });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.setViewport({ width: 1700, height: 500 });

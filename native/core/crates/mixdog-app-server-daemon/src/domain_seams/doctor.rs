@@ -947,17 +947,17 @@ mod tests {
         assert_eq!(probe_version(&runtime, &cancel), None);
         assert!(cancel.is_cancelled(), "the probe ended before its check did");
         done.store(true, std::sync::atomic::Ordering::Release);
-        let canceller = canceller.join().unwrap();
+        #[cfg(windows)]
+        canceller.join().unwrap();
+        #[cfg(unix)]
+        let identity = canceller.join().unwrap();
         assert!(ready.exists(), "the interpreter never started before cancel");
         // One that still runs goes on to its marker now, and ends.
         std::fs::remove_file(&hold).unwrap();
         #[cfg(windows)]
-        {
-            let () = canceller;
-            wait_until_unlocked(&held);
-        }
+        wait_until_unlocked(&held);
         #[cfg(unix)]
-        if let Some(identity) = canceller {
+        if let Some(identity) = identity {
             crate::verdict::wait_for_exit(identity).expect("wait for process exit");
         }
         assert!(!marker.exists(), "the interpreter kept running after the check ended");

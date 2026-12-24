@@ -38,6 +38,10 @@ export async function freshContext(t, { launch = (options) => puppeteer.launch(o
   return context;
 }
 
+/** A `launch` for pages that draw with WebGL: without a GPU, as on CI, Chrome refuses a context unless its software one is
+ *  allowed by name. */
+export const launchWithWebgl = (options) => puppeteer.launch({ ...options, args: ['--enable-unsafe-swiftshader'] });
+
 /** A page in a fresh browser context (see freshContext). */
 export async function freshPage(t, options) {
   return (await freshContext(t, options)).newPage();

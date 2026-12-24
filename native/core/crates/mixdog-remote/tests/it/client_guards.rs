@@ -83,7 +83,8 @@ async fn an_old_handshake_deadline_never_closes_the_client_that_replaced_it() {
     let runtime = runtime_for(dir.path().to_path_buf(), relay.port, Arc::new(Core(counts))).with_handshake_timeout(deadline);
     runtime.prepare().await.unwrap();
     runtime.start(true).await.unwrap();
-    runtime.watch_connected().wait_for(|up| *up).await.expect("the runtime ended");
+    // The PC's first frame: its leg is past the timer it opens with, which a clock stopped before that would never end.
+    relay.frame(|_| true).await;
 
     tokio::time::pause();
     let (_clock, held) = std::sync::mpsc::channel::<()>();
