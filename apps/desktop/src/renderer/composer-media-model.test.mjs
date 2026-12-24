@@ -210,19 +210,28 @@ test('removing the file, or a listing that now takes it, lifts the block', async
   assert.equal(composer.status(), '');
 });
 
-test('with nothing known the core decides: its refusal heads the error and the draft comes back whole', async (t) => {
-  const refusal = 'memo.mp3 was not sent to unknown: unknown is not known to take audio.';
-  const composer = await mount(t, 'media-unknown', async () => {
-    throw Object.assign(new Error(refusal), { code: 'media-model-unknown' });
+for (const [code, headline] of [
+  ['media-model-unknown', "This model isn't known to take audio or video."],
+  ['media-too-long', 'An attached audio or video file is too long for this model.'],
+  ['media-codec', ''],
+]) {
+  test(`a send the core refuses with ${code} says why and brings the draft back whole`, async (t) => {
+    const words = 'memo.mp3 was not sent to unknown: the core said so.';
+    const composer = await mount(t, `refused-${code}`, async () => {
+      throw Object.assign(new Error(words), { code });
+    });
+    await composer.render('unknown');
+    await composer.type('listen');
+    await composer.attach(mp3());
+    assert.equal(composer.status(), '');
+    let raised;
+    window.addEventListener(DESKTOP_TOAST_EVENT, (event) => (raised = event.detail), { once: true });
+    const text = await toastOf(composer.send);
+    assert.ok(text.includes(headline || words), text);
+    assert.equal(raised.text, headline || words);
+    assert.equal(raised.details, headline ? words : undefined, 'the core names the file and its limits');
+    await composer.settle(() => composer.chips().length > 0);
+    assert.equal(composer.draft(), 'listen');
+    assert.equal(composer.chips().length, 1);
   });
-  await composer.render('unknown');
-  await composer.type('listen');
-  await composer.attach(mp3());
-  assert.equal(composer.status(), '');
-  const text = await toastOf(composer.send);
-  assert.ok(text.includes(refusal), text);
-  assert.doesNotMatch(text, /Something went wrong/);
-  await composer.settle(() => composer.chips().length > 0);
-  assert.equal(composer.draft(), 'listen');
-  assert.equal(composer.chips().length, 1);
-});
+}

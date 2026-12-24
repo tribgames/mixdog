@@ -24,6 +24,7 @@ import { hasSendablePromptContent, shouldBlockPromptSubmit } from './renderer-lo
 import { registerSentAttachments, sentAttachmentData } from './attachment-menu';
 import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
+import { displayErrorMessage } from '../shared/coded-error';
 import { mediaErrorCode } from '../shared/media-error-codes';
 import { type SendWay, sendWayOptions, submitsAsSlashCommand } from './composer-send-way';
 import { requestOpenModelPicker } from './model-picker-event';
@@ -287,7 +288,7 @@ interface ComposerSubmissionOptions {
   setSubmissionRecoveryVersion: Dispatch<SetStateAction<number>>;
   clearNotice(): void;
   /** The composer's inline notice (a Stop that stopped nothing says so here). */
-  showNotice(message: string, tone?: 'info' | 'error'): void;
+  showNotice(message: string, tone?: 'info' | 'error', options?: { headline?: boolean; details?: string }): void;
   setAttachmentError(message: string): void;
   /** Shows a refusal in its own words, as an attachment error that heads its toast. */
   refuseAttachment(reason: string): void;
@@ -729,8 +730,12 @@ export function useComposerSubmission({
       } catch (error) {
         // A send that failed after the composer moved on is not reported here: it waits with the conversation it left.
         if (routeRef.current !== origin) return;
-        if (mediaErrorCode(error)) refuseAttachment(composerSubmitErrorText(error));
-        else setAttachmentError(composerSubmitErrorText(error));
+        const reason = composerSubmitErrorText(error);
+        if (mediaErrorCode(error)) {
+          // The core's own words name the file, the model and its limit.
+          const words = displayErrorMessage(error);
+          showNotice(reason, 'error', { headline: true, ...(words === reason ? {} : { details: words }) });
+        } else setAttachmentError(reason);
       } finally {
         if (showsSubmitProgress) {
           submittingRef.current = false;

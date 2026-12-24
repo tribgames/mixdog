@@ -106,13 +106,10 @@ export const MAX_OFFICE_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
 export const MAX_MEDIA_FILE_BYTES = MAX_PROMPT_FILE_BYTES;
 export const MAX_INLINE_FILE_BASE64_TOTAL = MAX_PROMPT_FILE_BASE64_TOTAL;
 export const MAX_IMAGE_FILE_BYTES = 12_000_000;
-/** What a schedule or webhook takes: everything the composer does but audio and video. */
-export const DOCUMENT_ATTACHMENT_ACCEPT =
-  'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.docx,.pptx,.xlsx,.xlsm,.doc,.xls,.ppt,' +
-  `${OFFICE_MIME_TYPES.join(',')},` +
-  'text/*,.md,.mdx,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.csv,.tsv,.js,.jsx,.mjs,.cjs,.ts,.tsx,.mts,.cts,.py,.rb,.rs,.go,.java,.kt,.swift,.cs,.cpp,.cc,.c,.h,.hh,.hpp,.sh,.zsh,.ps1,.bat,.cmd,.sql,.css,.scss,.sass,.html,.htm,.vue,.svelte,.env,.ini,.conf,.cfg,.gql,.graphql';
 export const ATTACHMENT_ACCEPT = [
-  DOCUMENT_ATTACHMENT_ACCEPT,
+  'image/png,image/jpeg,image/gif,image/webp,application/pdf,.pdf,.docx,.pptx,.xlsx,.xlsm,.doc,.xls,.ppt',
+  ...OFFICE_MIME_TYPES,
+  'text/*,.md,.mdx,.txt,.log,.json,.jsonl,.yaml,.yml,.toml,.xml,.csv,.tsv,.js,.jsx,.mjs,.cjs,.ts,.tsx,.mts,.cts,.py,.rb,.rs,.go,.java,.kt,.swift,.cs,.cpp,.cc,.c,.h,.hh,.hpp,.sh,.zsh,.ps1,.bat,.cmd,.sql,.css,.scss,.sass,.html,.htm,.vue,.svelte,.env,.ini,.conf,.cfg,.gql,.graphql',
   ...MEDIA_FORMATS.flatMap(({ mime, extensions }) => [mime, ...extensions.map((extension) => `.${extension}`)]),
 ].join(',');
 export const MAX_SUBMIT_TEXT_LENGTH = 950_000;

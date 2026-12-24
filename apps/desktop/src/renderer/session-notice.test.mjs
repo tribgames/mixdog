@@ -439,6 +439,7 @@ test('every shared session notice code renders localized Korean copy with no uni
     'provider-model-substituted': { from: 'claude-a', to: 'claude-b' },
     'provider-model-redirected': { from: 'gemini-2', to: 'gemini-3', date: '2026-12-01' },
     'provider-images-not-sent': { count: '2', model: 'gpt-5' },
+    'attachment-not-read': { file: 'plan.docx', reason: 'timeout' },
     'route-switched': { from: 'Claude 5', to: 'GPT-6', reason: 'auth_required' },
     'route-recovered': { from: 'GPT-6', to: 'Claude 5' },
     'mcp-sign-in-started': { name: 'linear' },

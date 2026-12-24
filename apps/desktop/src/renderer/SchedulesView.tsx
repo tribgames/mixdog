@@ -45,6 +45,7 @@ import './routines.css';
 import {
   AutomationAttachButton,
   AutomationAttachmentChips,
+  AutomationMediaRefusal,
   attachmentsFromRecords,
   type AutomationAttachment,
 } from './automation-attachments';
@@ -63,7 +64,7 @@ import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { CompactSwitch } from './settings/capability-controls';
 import { emptyStateHost } from './empty-state-host';
 
-type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'listProjects' | 'getTaskWorkspace'>>;
+type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'getSnapshot' | 'listProjects' | 'getTaskWorkspace'>>;
 
 const frequencyOptions = (): Array<{ value: Cadence; label: string }> => [
   { value: 'hourly', label: t('Hourly') },
@@ -397,6 +398,7 @@ function ScheduleEditor({
               />
             </div>
           </div>
+          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
           <div className="schedules-field">
             <span>{t('Project')}</span>
             <small>{t('Project used for each run.')}</small>

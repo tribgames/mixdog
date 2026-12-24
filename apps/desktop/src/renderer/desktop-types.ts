@@ -110,7 +110,7 @@ export type TranscriptItem = RecordValue & {
 
 export type TranscriptRoomRow = {
   id?: string;
-  kind: 'user' | 'speech' | 'pass' | 'cap' | 'stopped' | 'interrupted' | 'typing';
+  kind: 'user' | 'speech' | 'pass' | 'cap' | 'stopped' | 'interrupted' | 'notice' | 'typing';
   speaker?: string;
   name?: string;
   /** A typing row: nobody types, the room is choosing the next speaker (the core's hand-off band). */
@@ -122,6 +122,9 @@ export type TranscriptRoomRow = {
   /** A failed pass: every member a run of failures stands for, and why. */
   names?: string[];
   reason?: string;
+  /** What a notice, or the refused audio or video of a failed pass, is worded by. */
+  code?: string;
+  params?: Record<string, string>;
   limit?: 'rounds' | 'messages' | 'usage';
   /** A usage-limit stop: what ran out, on which model, and when it resets. */
   usage?: {

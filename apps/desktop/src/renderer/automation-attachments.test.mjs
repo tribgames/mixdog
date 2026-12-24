@@ -42,17 +42,37 @@ test('Office files are stored as kind office with the inferred OOXML MIME type',
   ]);
 });
 
-test('a schedule takes no audio or video', async () => {
-  for (const file of [
-    new File([new Uint8Array([0, 0, 0, 24])], 'clip.mp4', { type: 'video/mp4' }),
-    new File([new Uint8Array([0, 1, 2, 3])], 'memo.mp3', { type: 'audio/mpeg' }),
-  ]) {
-    const { attachments, error } = await readAutomationFiles([file], []);
-    assert.deepEqual(attachments, []);
-    assert.match(error, /is not a supported attachment/);
-  }
-  const { DOCUMENT_ATTACHMENT_ACCEPT } = await import('./composer-support.tsx');
-  assert.doesNotMatch(DOCUMENT_ATTACHMENT_ACCEPT, /audio|video|mp4/);
+test("audio and video are stored under their kind and canonical type, by the composer's table", async () => {
+  const files = [
+    new File(['ID3'], 'memo.mp3', { type: 'audio/x-mp3' }),
+    new File(['clip'], 'clip.MOV', { type: '' }),
+    new File(['voice'], 'voice.webm', { type: 'audio/webm;codecs=opus' }),
+  ];
+  const { attachments, error } = await readAutomationFiles(files, []);
+  assert.equal(error, '');
+  const base64 = (text) => Buffer.from(text).toString('base64');
+  assert.deepEqual(attachments, [
+    { kind: 'audio', name: 'memo.mp3', mimeType: 'audio/mpeg', data: base64('ID3') },
+    { kind: 'video', name: 'clip.MOV', mimeType: 'video/quicktime', data: base64('clip') },
+    { kind: 'audio', name: 'voice.webm', mimeType: 'audio/webm', data: base64('voice') },
+  ]);
+  assert.deepEqual(attachmentsFromRecords(attachments), attachments, 'a reopened automation holds them again');
+  assert.deepEqual(attachmentsFromRecords([{ kind: 'archive', name: 'a.zip', data: 'UEs=' }]), []);
+});
+
+test("an audio or video file over the limit, or a type nothing takes, is refused in the composer's words", async () => {
+  const large = Object.defineProperty(new File(['x'], 'film.mp4'), 'size', { value: 20 * 1024 * 1024 + 1 });
+  assert.deepEqual(await readAutomationFiles([large], []), {
+    attachments: [],
+    error: 'film.mp4: audio and video files must be under 20 MB.',
+  });
+  const held = { kind: 'video', name: 'a.mp4', mimeType: 'video/mp4', data: 'A'.repeat(28_000_000) };
+  assert.deepEqual(await readAutomationFiles([new File(['ID3'], 'memo.mp3')], [held]), {
+    attachments: [held],
+    error: 'Attached images, PDFs, Office files, audio and video are too large together. Keep the total under 20 MB.',
+  });
+  const { error } = await readAutomationFiles([new File([new Uint8Array([0, 1, 2, 3])], 'a.zip')], []);
+  assert.match(error, /^a\.zip: this file type can't be attached\. You can attach images .*audio, video and text/);
 });
 
 test('legacy Office files are stored as kind office with their legacy MIME types', async () => {

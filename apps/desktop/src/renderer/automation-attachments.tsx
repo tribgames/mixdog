@@ -1,29 +1,35 @@
-import { useRef } from 'react';
+import { AlertCircle } from 'lucide-react';
+import { useMemo, useRef } from 'react';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
+import { useAutomationRoute } from './automation-agent-picker';
 import {
+  attachmentFromFile,
   fileExtension,
   hasPdfHeader,
   IMAGE_MIME_BY_EXTENSION,
   officeMimeForName,
   SUPPORTED_IMAGE_TYPES,
 } from './composer-attachments';
+import { useMediaModelRefusal } from './composer-media-model';
 import {
-  DOCUMENT_ATTACHMENT_ACCEPT,
+  ATTACHMENT_ACCEPT,
+  type ComposerAttachment,
   MAX_IMAGE_FILE_BYTES,
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
 } from './composer-support';
 import { fileLooksLikeText } from './file-content';
+import { claimedMediaFormat, type MediaKind } from '../shared/media-formats';
 import { canonicalDocumentMimeType, MAX_PROMPT_FILE_BASE64_TOTAL, PDF_MIME_TYPE } from '../shared/prompt-limits';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
 
-// Shape and limits mirror the runtime's automation-attachments.mjs.
+// Shape and limits mirror the core's bots/attachments.rs (mixdog-services).
 export type AutomationAttachment = {
-  kind: 'image' | 'text' | 'pdf' | 'office';
+  kind: 'image' | 'text' | 'pdf' | 'office' | MediaKind;
   name: string;
   mimeType: string;
-  data: string; // base64 for image/pdf, plain text for text files
+  data: string; // plain text for text files, base64 for every other kind
 };
 
 const MAX_AUTOMATION_ATTACHMENTS = 8;
@@ -39,6 +45,19 @@ function attachmentDomKey(attachment: AutomationAttachment): string {
   return key;
 }
 
+const STORED_KINDS: ReadonlySet<string> = new Set<AutomationAttachment['kind']>([
+  'image',
+  'text',
+  'pdf',
+  'office',
+  'audio',
+  'video',
+]);
+
+/** The composer's kind of a stored attachment: audio and video are one kind there. */
+const composerKind = ({ kind }: AutomationAttachment): ComposerAttachment['kind'] =>
+  kind === 'audio' || kind === 'video' ? 'media' : kind;
+
 export function attachmentsFromRecords(value: unknown): AutomationAttachment[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((entry) => {
@@ -47,7 +66,7 @@ export function attachmentsFromRecords(value: unknown): AutomationAttachment[] {
     const data = typeof row?.data === 'string' ? row.data : '';
     // Older rows stored Office files as kind 'pdf' with an OOXML MIME type;
     // they keep loading unchanged.
-    if (!data || (kind !== 'image' && kind !== 'text' && kind !== 'pdf' && kind !== 'office')) return [];
+    if (!data || !STORED_KINDS.has(kind)) return [];
     return [
       {
         kind: kind as AutomationAttachment['kind'],
@@ -71,6 +90,15 @@ async function fileBase64(file: File): Promise<string> {
 
 type BinaryCheck = { kind: AutomationAttachment['kind']; mimeType: string } | { error: string };
 
+async function readDocumentFile(
+  file: File,
+  name: string,
+  ...type: [imageType: string, isPdf: boolean, officeMime: string]
+): Promise<AutomationAttachment | { error: string }> {
+  const checked = await checkBinaryFile(file, name, ...type);
+  return 'error' in checked ? checked : { ...checked, name, data: await fileBase64(file) };
+}
+
 async function checkBinaryFile(
   file: File,
   name: string,
@@ -91,6 +119,17 @@ async function checkBinaryFile(
   }
   if (file.size > MAX_OFFICE_FILE_BYTES) return { error: t('{{name}}: Office files must be under 20 MB.', { name }) };
   return { kind: 'office', mimeType: officeMime };
+}
+
+/** An audio or video file read as the composer reads it: its type, its limits and its reasons. */
+async function readMediaFile(file: File, name: string): Promise<AutomationAttachment | { error: string }> {
+  try {
+    const read = (await attachmentFromFile(file, { id: 0 })) as ComposerAttachment;
+    const kind = read.mimeType.startsWith('audio/') ? 'audio' : 'video';
+    return { kind, name, mimeType: read.mimeType, data: read.data };
+  } catch (reason) {
+    return { error: reason instanceof Error ? reason.message : String(reason) };
+  }
 }
 
 /** Read picked files into attachments, enforcing count/size caps against `existing`. */
@@ -116,19 +155,22 @@ export async function readAutomationFiles(
     const extensionImage = IMAGE_MIME_BY_EXTENSION[fileExtension(name)];
     const imageType =
       extensionImage && (!mimeKind || mimeKind === 'application/octet-stream') ? extensionImage : mimeKind;
-    if (imageType.startsWith('image/') || isPdf || officeMime) {
-      const checked = await checkBinaryFile(file, name, imageType, isPdf, officeMime);
-      if ('error' in checked) return { attachments: next, error: checked.error };
-      const data = await fileBase64(file);
-      binaryTotal += data.length;
+    const isDocument = imageType.startsWith('image/') || isPdf || officeMime !== '';
+    if (isDocument || claimedMediaFormat(name, mimeKind)) {
+      const read = isDocument
+        ? await readDocumentFile(file, name, imageType, isPdf, officeMime)
+        : await readMediaFile(file, name);
+      if ('error' in read) return { attachments: next, error: read.error };
+      binaryTotal += read.data.length;
       if (binaryTotal > MAX_PROMPT_FILE_BASE64_TOTAL) {
-        const max = Math.floor(MAX_PROMPT_FILE_BASE64_TOTAL / 1_000_000);
         return {
           attachments: next,
-          error: t('Image, PDF and Office attachments are too large together ({{max}} MB max).', { max }),
+          error: t(
+            'Attached images, PDFs, Office files, audio and video are too large together. Keep the total under 20 MB.'
+          ),
         };
       }
-      next.push({ kind: checked.kind, name, mimeType: checked.mimeType, data });
+      next.push(read);
       continue;
     }
     if (await fileLooksLikeText(file)) {
@@ -143,7 +185,10 @@ export async function readAutomationFiles(
     }
     return {
       attachments: next,
-      error: t('"{{name}}" is not a supported attachment (image, PDF, Office file, or text).', { name: file.name }),
+      error: [
+        t("{{name}}: this file type can't be attached.", { name }),
+        t('You can attach images (PNG, JPEG, GIF, WebP), PDFs, Office files, audio, video and text files.'),
+      ].join(' '),
     };
   }
   return { attachments: next, error: '' };
@@ -171,7 +216,7 @@ export function AutomationAttachButton({
         className="composer-tool"
         disabled={disabled}
         aria-label={ariaLabel}
-        data-tooltip={t('Attach images, PDFs, Office files, or text files')}
+        data-tooltip={t('Attach files')}
         data-tooltip-side="top"
         onClick={() => input.current?.click()}
       >
@@ -184,7 +229,7 @@ export function AutomationAttachButton({
         hidden
         aria-hidden="true"
         tabIndex={-1}
-        accept={DOCUMENT_ATTACHMENT_ACCEPT}
+        accept={ATTACHMENT_ACCEPT}
         onChange={(event) => {
           const files = event.currentTarget.files;
           event.currentTarget.value = '';
@@ -216,15 +261,45 @@ export function AutomationAttachmentChips({
       {attachments.map((attachment, index) => (
         <AttachmentCard
           key={attachmentDomKey(attachment)}
-          kind={composerCardKind({ kind: attachment.kind, source: 'file' })}
+          kind={composerCardKind({ kind: composerKind(attachment), source: 'file' })}
           name={attachment.name}
           imageUrl={attachment.kind === 'image' ? `data:${attachment.mimeType};base64,${attachment.data}` : undefined}
           content={attachment.kind === 'image' ? undefined : attachment.data}
-          meta={composerCardMeta(attachment)}
+          meta={composerCardMeta({ kind: composerKind(attachment), data: attachment.data })}
           removeDisabled={disabled}
           onRemove={() => onChange(attachments.filter((_, itemIndex) => itemIndex !== index))}
         />
       ))}
     </div>
+  );
+}
+
+/** Under the chips: the composer's sentence when the model the files go to is known not to take the audio or video. */
+export function AutomationMediaRefusal({
+  api,
+  attachments,
+  agent,
+  executor,
+}: {
+  api: Parameters<typeof useAutomationRoute>[0];
+  attachments: AutomationAttachment[];
+  /** The bot id. */
+  agent: string;
+  /** The sub-agent id; '' for none. */
+  executor: string;
+}) {
+  const files = useMemo(
+    () => attachments.map((attachment) => ({ ...attachment, kind: composerKind(attachment) })),
+    [attachments]
+  );
+  const hasMedia = files.some(({ kind }) => kind === 'media');
+  const route = useAutomationRoute(api, agent, executor, hasMedia);
+  const refusal = useMediaModelRefusal(files, String(route.provider || ''), String(route.model || ''));
+  if (!refusal) return null;
+  return (
+    <p className="schedules-field-error" role="status">
+      <AlertCircle size={14} aria-hidden="true" />
+      <span>{refusal}</span>
+    </p>
   );
 }

@@ -381,11 +381,12 @@ test('Office files count toward the attachment limit and the combined file budge
       },
     ])
   );
-  await harness.attach([new File(['PK'], 'more.pptx')]);
+  await harness.attach([new File(['PK'], 'more.pptx'), new File(['ID3'], 'talk.mp3')]);
   assert.equal(harness.current.attachments.length, 1);
   assert.equal(harness.current.attachmentError, '');
   assert.match(harness.current.attachmentInfo, /more\.pptx: too large to attach, so its path was added/);
-  assert.match(harness.current.draft, /C:\/o\/more\.pptx/);
+  assert.ok(harness.current.attachmentInfo.includes(mediaPathLine('talk.mp3')));
+  assert.match(harness.current.draft, /C:\/o\/more\.pptx C:\/o\/talk\.mp3/);
 
   await act(async () =>
     harness.current.replaceAttachments(
@@ -466,7 +467,10 @@ const OVERSIZED_FILES = [
   sizedFile('large.docx', '', MAX_OFFICE_FILE_BYTES + 1),
   sizedFile('large.txt', 'text/plain', MAX_INLINE_FILE_BYTES + 1),
   sizedFile('large.mp4', 'video/mp4', MAX_MEDIA_FILE_BYTES + 1),
+  sizedFile('recording', 'audio/mpeg', MAX_MEDIA_FILE_BYTES + 1),
 ];
+const mediaPathLine = (name) =>
+  `${name}: too large to attach, so only its path was added. The AI can't hear or watch it directly.`;
 
 test('oversized files on this computer go by their path, told as information and not as a failure', async (t) => {
   const harness = await mountComposer(t, {
@@ -476,9 +480,15 @@ test('oversized files on this computer go by their path, told as information and
   assert.equal(harness.current.draft, `${OVERSIZED_FILES.map(({ name }) => `C:/large/${name}`).join(' ')} `);
   assert.equal(harness.current.attachments.length, 0);
   assert.equal(harness.current.attachmentError, '');
-  for (const { name } of OVERSIZED_FILES) {
-    assert.ok(harness.current.attachmentInfo.includes(`${name}: too large to attach, so its path was added.`), name);
-  }
+  const readFromPath = (name) =>
+    `${name}: too large to attach, so its path was added. The AI reads the file from that path.`;
+  assert.deepEqual(
+    harness.current.attachmentInfo.split('\n').sort(),
+    [
+      ...['large.png', 'large.pdf', 'large.docx', 'large.txt'].map(readFromPath),
+      ...['large.mp4', 'recording'].map(mediaPathLine),
+    ].sort()
+  );
 });
 
 test('oversized files without a local path keep their size limit as the error', async (t) => {
@@ -578,7 +588,7 @@ test('paths dropped past the count, or of files too large to read, stay paths an
   assert.equal(harness.current.attachments.length, MAX_COMPOSER_ATTACHMENTS);
   assert.equal(harness.current.draft, 'C:/m/film.mp4 C:/m/8.mp3 ');
   assert.equal(harness.current.attachmentError, 'Attach up to 8 items at a time. Added as paths instead: 8.mp3.');
-  assert.match(harness.current.attachmentInfo, /^film\.mp4: too large to attach, so its path was added/);
+  assert.equal(harness.current.attachmentInfo, mediaPathLine('film.mp4'));
   assert.ok(!read.includes('C:/m/film.mp4'));
 });
 

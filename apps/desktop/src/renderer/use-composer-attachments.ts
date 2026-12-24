@@ -9,7 +9,7 @@ import {
   type SetStateAction,
 } from 'react';
 import type { RecordValue } from './desktop-types';
-import { mediaFormatOfName } from '../shared/media-formats';
+import { claimedMediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import { absolutePathsForDragPayload, localFilesFromPaths } from './file-drag';
 import {
   assertAttachable,
@@ -166,9 +166,12 @@ function overCountLine(names: string[], asPaths: boolean): string {
     : t('Attach up to {{count}} items at a time. Not attached: {{names}}.', values);
 }
 
-// Not a failure: the read tool opens these types from disk, whatever their size.
-const tooLargeLine = (name: string) =>
-  t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name });
+// Not a failure: the read tool opens documents, images and text from disk, whatever their size. Sound and video it
+// cannot play: their path only lets the AI work on the file with a program.
+const tooLargeLine = (name: string, mimeType = '') =>
+  claimedMediaFormat(name, mimeType)
+    ? t("{{name}}: too large to attach, so only its path was added. The AI can't hear or watch it directly.", { name })
+    : t('{{name}}: too large to attach, so its path was added. The AI reads the file from that path.', { name });
 
 const fileLabel = (file: File) => file.name || 'Pasted file';
 
@@ -277,7 +280,7 @@ async function ingestComposerFiles(
           : t("{{name}}: this file type can't be attached.", { name })
       );
     } else if (reason instanceof OversizedComposerFileError) {
-      if (path) ctx.setAttachmentInfo((current) => withLine(current, tooLargeLine(name)));
+      if (path) ctx.setAttachmentInfo((current) => withLine(current, tooLargeLine(name, file.type)));
       else appendRefusal(reason.message);
     } else if (reason instanceof UnreadableComposerFileError) {
       appendRefusal(
@@ -874,7 +877,8 @@ export function useComposerAttachments({
         }
         if (leftOut.count.length) refuseAttachment(overCountLine(leftOut.count, true));
         if (leftOut.size.length) {
-          setAttachmentInfo((current) => withLine(current, leftOut.size.map(tooLargeLine).join('\n')));
+          const lines = leftOut.size.map((name) => tooLargeLine(name)).join('\n');
+          setAttachmentInfo((current) => withLine(current, lines));
         }
       });
     },
