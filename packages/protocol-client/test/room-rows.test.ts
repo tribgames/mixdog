@@ -109,6 +109,19 @@ test('peer speech, pass and limit lines restore as info notices with their own t
   assert.equal(row({ type: 'roomRow', id: 's2', room: { kind: 'other' }, text: '', meta: {} }).text, 'Interrupted.');
 });
 
+test('what a member was not given restores as its name and the words of the core, with the code to word it by', () => {
+  const params = { count: '1', model: 'm', kinds: 'image' };
+  const shown = row({
+    type: 'roomRow',
+    id: 'n1',
+    room: { kind: 'notice', name: 'GH', code: 'provider-images-not-sent', params },
+    text: '1 image was not sent.',
+    meta: {},
+  });
+  assert.deepEqual([shown.kind, shown.text], ['notice', 'GH · 1 image was not sent.']);
+  assert.deepEqual(shown.room, { kind: 'notice', name: 'GH', code: 'provider-images-not-sent', params });
+});
+
 test('a user or speech row keeps well-formed attachments only: de-duplicated, bare hash id, defaults, at most 64; notices of other kinds keep none', () => {
   const A = 'a'.repeat(64);
   const B = 'b'.repeat(64);

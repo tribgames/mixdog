@@ -216,7 +216,7 @@ async fn file_part(blob: &str, raw_mime: Option<&str>, uri: &str, spiller: &Spil
         Canon::Bytes(bytes) => bytes,
     };
     let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    if inline_file_kind(&mime, &data, &filename) == FileKind::Binary {
+    if matches!(inline_file_kind(&mime, &data, &filename), FileKind::Binary | FileKind::Audio | FileKind::Video) {
         let extension = filename
             .rsplit_once('.')
             .map(|(_, e)| e)

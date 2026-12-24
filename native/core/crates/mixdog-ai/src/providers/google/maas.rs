@@ -101,6 +101,7 @@ fn engine(base: &str) -> CompatChatCodec {
         CompatProfile::plain("vertex-ai", "", CredentialKind::Keyless),
         CompatConfig { base_url: Some(format!("{base}/endpoints/openapi")), ..CompatConfig::default() },
     )
+    .without_media()
 }
 
 /// The request as the engine sends it: the model is `publisher/model`.

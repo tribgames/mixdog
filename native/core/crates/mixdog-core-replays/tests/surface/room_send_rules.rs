@@ -108,10 +108,24 @@ fn an_accepted_prompt_goes_on_as_the_checks_return_it() {
     let parts = message.prompt.as_array().expect("parts");
     assert_eq!(parts[0], json!({ "type": "text", "text": "look" }));
     assert_eq!(parts[1], json!({ "type": "image", "data": "AAAA", "mimeType": "image/png" }), "the type lower-cased, no path carried");
-    // Only a PDF or an office document is a file part; its type is returned in canonical case, parameters dropped
-    // (`canonical_prompt_file_mime`, `mixdog-app-protocol/src/boundary/validate/prompt.rs:291`).
+    // A file part is a PDF, an office document, audio or video; its type is returned under its one name, parameters dropped
+    // (`canonical_prompt_file_mime`, `mixdog-app-protocol/src/boundary/validate/prompt.rs`).
     assert_eq!(parts[2]["mimeType"], json!("application/pdf"));
     assert_eq!(parts[2]["filename"], json!("n".repeat(160)));
+}
+
+/// Every audio and video format goes on under its canonical type, counted against a file's limits.
+#[test]
+fn audio_and_video_files_are_taken_at_a_files_limits() {
+    let file = |mime: &str| json!({ "type": "file", "mimeType": mime, "data": "BBBB", "filename": "a" });
+    for format in mixdog_protocol::media::MEDIA_FORMATS {
+        let message = read(json!({ "threadId": ROOM_LOG, "prompt": [file(format.mime)] }));
+        assert_eq!(message.prompt[0], file(format.mime));
+    }
+    let alias = read(json!({ "threadId": ROOM_LOG, "prompt": [file("Audio/X-WAV")] }));
+    assert_eq!(alias.prompt[0], file("audio/wav"));
+    assert_eq!(refused(json!({ "threadId": ROOM_LOG, "prompt": vec![file("audio/wav"); 9] })), "too many prompt files.");
+    assert_eq!(refused(json!({ "threadId": ROOM_LOG, "prompt": [file("audio/midi")] })), "file type is unsupported.");
 }
 
 #[test]

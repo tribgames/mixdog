@@ -17,6 +17,7 @@ import type {
 } from '../shared/contract';
 import { t } from './i18n';
 import { describeError, ErrorMarker, ErrorNotice, errorWithKind, WordedError } from './ErrorNotice';
+import { mediaRefusalText } from './localized-error';
 import { localizeSessionNotice } from './session-notice';
 import { requestOpenModelPicker } from './model-picker-event';
 import { quotaResetLabel } from './quota-continue';
@@ -539,14 +540,20 @@ function errorRowNode(
   const failureNotices = row.failures.map(({ item }) =>
     localizeSessionNotice((item?.errorKind as { failureNotice?: unknown } | undefined)?.failureNotice)
   );
-  const latestFailureNotice = failureNotices.at(-1);
+  const lastItem = row.failures.at(-1)?.item;
+  const summary =
+    failureNotices.at(-1)?.text ||
+    mediaRefusalText(
+      (lastItem?.errorKind as { code?: unknown } | undefined)?.code,
+      String(lastItem?.detail || lastItem?.errorDetails || '')
+    ) ||
+    undefined;
   // When every failure in the group carries a coded notice without a separate raw cause,
   // wrap as WordedError so the English fallback is not exposed under "Show details".
   const displayErrors =
     failureNotices.length > 0 && failureNotices.every((entry) => entry != null && !entry.detail)
       ? failureNotices.map((entry) => new WordedError(entry?.text ?? ''))
       : errors;
-  const lastItem = row.failures.at(-1)?.item;
   const hasRetryInput =
     lastItem?.retryContinuation === true ||
     row.failures.some((failure) => turnPromptText(settledItems, settledTurnKeys, failure.turnKey));
@@ -565,7 +572,7 @@ function errorRowNode(
         className="transcript-error-notice"
         label={stopLabel ?? t('Turn failed')}
         errors={displayErrors}
-        summary={latestFailureNotice?.text}
+        summary={summary}
         reason={reason}
       />
     );
@@ -592,7 +599,7 @@ function errorRowNode(
       <ErrorNotice
         className="transcript-error-notice"
         errors={displayErrors}
-        summary={latestFailureNotice?.text}
+        summary={summary}
         reason={reason}
         collapsed
         provider={typeof providerName === 'string' ? providerName : undefined}

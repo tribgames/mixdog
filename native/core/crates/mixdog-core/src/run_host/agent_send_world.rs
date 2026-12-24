@@ -510,7 +510,7 @@ pub(super) mod tests {
     }
 
     #[derive(Default)]
-    struct Live {
+    pub(in crate::run_host) struct Live {
         running: Vec<String>,
         work: Vec<String>,
         /// Loaded with nothing to do.
@@ -652,14 +652,14 @@ pub(super) mod tests {
         }
     }
 
-    struct Rig {
-        world: AgentSendWorld,
-        routes: Arc<Routes>,
+    pub(in crate::run_host) struct Rig {
+        pub(in crate::run_host) world: AgentSendWorld,
+        pub(in crate::run_host) routes: Arc<Routes>,
         queue: Arc<Queue>,
         written: Arc<Written>,
     }
 
-    fn rig(rows: Vec<Row>, live: Live, accept: bool, records: Vec<(String, Header)>) -> Rig {
+    pub(in crate::run_host) fn rig(rows: Vec<Row>, live: Live, accept: bool, records: Vec<(String, Header)>) -> Rig {
         let (routes, written) = (Arc::new(Routes::default()), Arc::new(Written::default()));
         let queue = Arc::new(Queue { accept, ended: false, submitted: Mutex::default(), sizes: Mutex::default() });
         let live = Arc::new(live);

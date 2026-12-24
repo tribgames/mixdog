@@ -409,17 +409,22 @@ pub async fn read_session_attachment(
     Ok((meta, bytes))
 }
 
-fn extension_of_type(mime_type: &str) -> &'static str {
-    match mime_type {
-        "image/png" => ".png",
-        "image/jpeg" => ".jpg",
-        "image/gif" => ".gif",
-        "image/webp" => ".webp",
-        "application/pdf" => ".pdf",
-        "text/plain" => ".txt",
-        "text/markdown" => ".md",
-        _ => "",
-    }
+/// The extension, with its dot, a nameless attachment of this media type previews under; empty for a type not known here.
+pub(crate) fn extension_of_type(mime_type: &str) -> String {
+    let extension = match js_to_lowercase(mime_type).as_str() {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        other => match mixdog_protocol::media::media_format(other) {
+            Some(media) => media.extension(),
+            None => return String::new(),
+        },
+    };
+    format!(".{extension}")
 }
 
 /// `sanitizedFileName` (ipc-validation.ts): no separators or reserved characters, at most 120 UTF-16 units.
@@ -454,12 +459,7 @@ fn extension_of(name: &str) -> &str {
 /// A file name that previews by its extension: the attachment's own name, or its media type's extension when the name has none.
 pub fn attachment_view_name(meta: &SessionAttachment) -> String {
     let name = sanitized_file_name(&meta.name);
-    if extension_of(&name).is_empty() {
-        let extension = extension_of_type(&js_to_lowercase(&meta.mime_type));
-        format!("{name}{extension}")
-    } else {
-        name
-    }
+    if extension_of(&name).is_empty() { format!("{name}{}", extension_of_type(&meta.mime_type)) } else { name }
 }
 
 /// Writes the attachment to `<temp>/mixdog-attachments/<id16>-<name>` (the same temp convention as an opened data: attachment)

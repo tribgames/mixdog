@@ -91,6 +91,8 @@ export function normalizedProviderModels(value: unknown): DesktopModelOption[] {
           ? { providerName: row.providerName.trim() }
           : {}),
         ...(row.supportsVision === true ? { supportsVision: true } : {}),
+        ...(typeof row.supportsAudioInput === 'boolean' ? { supportsAudioInput: row.supportsAudioInput } : {}),
+        ...(typeof row.supportsVideoInput === 'boolean' ? { supportsVideoInput: row.supportsVideoInput } : {}),
         effortOptions,
         fastCapable,
         fastPreferred: fastCapable && (row.fastPreferred === true || row.savedFast === true),

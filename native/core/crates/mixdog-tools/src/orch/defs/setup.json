@@ -1016,7 +1016,10 @@
                   "enum": [
                     "image",
                     "text",
-                    "pdf"
+                    "pdf",
+                    "office",
+                    "audio",
+                    "video"
                   ]
                 },
                 "name": {
@@ -1028,7 +1031,7 @@
                 },
                 "data": {
                   "type": "string",
-                  "description": "Plain text or base64 (image/PDF)."
+                  "description": "Plain text, or base64 for every other kind."
                 }
               },
               "required": [

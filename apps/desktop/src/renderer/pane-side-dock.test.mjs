@@ -2170,7 +2170,7 @@ async function stripAndPanel(selection, { entry = closed(), closePaneRightRegion
         reviewBusy: false,
         reviewSessionId: selection.id ?? '',
         reviewCwd: 'C:/work/app',
-        islandHidden: place.taken,
+        hiddenInPanel: place.taken ? [] : null,
       },
       React.createElement('form', { className: 'composer' })
     );

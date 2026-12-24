@@ -2,6 +2,11 @@
 
 use super::*;
 
+/// Whether a `turn/start` was refused for the message itself (empty, or an attachment its model does not take).
+pub(in crate::session) fn refused_prompt(error: &CoreError) -> bool {
+    matches!(error, CoreError::DomainError { code: Some(code), .. } if code.as_ref() == super::super::actor::SUBMIT_REFUSED || code.starts_with("media-"))
+}
+
 impl DirInner {
     /// Joined to its tree before the count moves: a preparation that reads the count after this finds the link, until the
     /// session's catalog row holds it ([`Self::unlink_created`]). Whether the session was linked.
@@ -176,6 +181,13 @@ impl SessionDirectory {
             self.inner.deps.new_route.adopt(&id, pick.as_ref()).await
         }
         .map_err(|message| mixdog_core_base::support::failed("route", message))?;
+        // A first prompt the route does not take is refused while nothing of the thread exists.
+        if !control && let Some(input) = &params.initial_input {
+            let named = |key: &str| route.get(key).and_then(Value::as_str).unwrap_or_default();
+            let sent = json!({ "input": input });
+            let admitted = super::super::handle::admit_prompt(&*self.inner.deps.prompt_intake, &id, named("provider"), named("model"), &sent);
+            super::super::handle::cancellable(&req.ctx.cancel, admitted).await??;
+        }
         // The route keys only a created record carries (`presetName`, the wire id, the preset's chain …);
         // the route's own fields are seated once the thread exists.
         let created = super::super::new_route::create_keys(&route).map_err(|message| mixdog_core_base::support::failed("route", message))?;
@@ -376,7 +388,7 @@ impl SessionDirectory {
                 ctx: req.ctx.clone(),
             })
             .await;
-        if matches!(&started, Err(CoreError::DomainError { code: Some(code), .. }) if code.as_ref() == super::super::actor::SUBMIT_REFUSED) {
+        if started.as_ref().is_err_and(refused_prompt) {
             let _ = super::super::delete::delete_session(&self.inner, handle.id.as_str(), None).await;
         }
         Ok(match started? {

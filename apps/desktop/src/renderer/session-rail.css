@@ -132,6 +132,15 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .pane-cell {
   height: 1px;
   background: var(--mx-border-muted);
 }
+/* The line that marks where a dragged section lands (drag-feedback.css) runs over that hairline. */
+.session-rail-sec[data-drop-position]::after {
+  right: var(--session-rail-inset);
+  left: var(--session-rail-inset);
+}
+/* The body clips at its top edge. */
+.session-rail-sec:first-child[data-drop-position="before"]::after {
+  top: 0;
+}
 /* The head's press area is a row inset in the panel, as the left rail's rows
    are in the rail: its hover wash never meets the panel's own edge. It is the
    left rail's heading (.sidebar-heading-toggle): the name from the rows' own

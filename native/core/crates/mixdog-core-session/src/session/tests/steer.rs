@@ -157,6 +157,66 @@ async fn queued_prompts_are_taken_one_by_one_at_the_next_boundary() {
     assert!(handle.cell.view.load_full().state.queued.as_ref().is_some_and(Vec::is_empty));
 }
 
+/// A message only the model picked for the next turn takes is not steered into the turn still running on the old one, nor is what the
+/// person sent after it: both wait, and run in the order they were sent. What was sent before it goes in.
+#[tokio::test(start_paused = true)]
+async fn a_message_only_the_next_model_takes_waits_for_the_next_turn_and_keeps_its_place() {
+    use crate::session::thread_state::SessionThreads;
+    use mixdog_core_ports::ports::threads::ThreadState;
+    let rig = Rig::new();
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let seen: Arc<Mutex<Vec<(String, Vec<Value>)>>> = Arc::default();
+    let (open, out) = (gate.clone(), seen.clone());
+    rig.set_script(Arc::new(move |run| {
+        let (open, out) = (open.clone(), out.clone());
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let prompt = serde_json::to_string(&run.input.prompt).unwrap();
+            let mut taken = Vec::new();
+            if prompt.contains("build") {
+                open.notified().await;
+                for stage in [DrainStage::PreSend, DrainStage::Terminal] {
+                    let peeked = run.port.peek_steers(drain(stage)).await.expect("peek").len();
+                    let steers = run.port.take_steers(drain(stage)).await.expect("take");
+                    assert_eq!(peeked, steers.len());
+                    taken.extend(steers.into_iter().map(|steer| steer.content));
+                }
+            }
+            lock(&out).push((prompt, taken));
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.prompt_intake = Arc::new(crate::session::testing::TakesFilesOn("hears"));
+    let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+    let handle = start_thread(&directory).await;
+    turn(&handle, "build", "op-1").await;
+    turn(&handle, "before", "op-2").await;
+    let pick = json!({ "provider": "p", "model": "hears" });
+    SessionThreads::new(directory.clone())
+        .patch_header(&handle.id, serde_json::Map::from_iter([("pendingRoute".to_owned(), pick)]), Vec::new())
+        .await
+        .expect("picked");
+    let listen =
+        json!([{ "type": "text", "text": "listen" }, { "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "audio/wav", "filename": "a.wav" }]);
+    let params = json!({ "threadId": handle.id, "opId": "op-3", "input": { "prompt": listen } });
+    let first = handle.request(request("turn/start", params.clone(), "op-3")).await.expect("queued for the picked model");
+    turn(&handle, "after", "op-4").await;
+    let again = handle.request(request("turn/start", params, "op-3")).await.expect("the same send again");
+    let (Reply::Value(first), Reply::Value(again)) = (first, again) else { panic!("values") };
+    assert_eq!(first, again);
+    eventually_on!(&[&handle.cell.stepped], || {
+        let queued = rig.store.records(&handle.id).into_iter().filter(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_)));
+        (queued.count() == 3).then_some(())
+    })
+    .await;
+    gate.notify_one();
+    eventually_on!(&[&handle.cell.stepped], || (lock(&seen).len() == 3 && idle(&handle)).then_some(())).await;
+    let seen = lock(&seen).clone();
+    assert_eq!(seen[0].1, [json!("before")], "the running turn takes only what its model takes");
+    assert!(seen[1].0.contains("a.wav") && seen[2].0.contains("after"), "{seen:?}");
+}
+
 /// Regression (#417 live check): a message a person sent while a turn ran, whose text reads like runtime context, is taken at
 /// the next boundary together with a completion and is stored as their own bubble, listed among their prompts: the record that
 /// they typed it decides, never its text. The model reads it as their words, after the tool result before it, not inside it.

@@ -308,6 +308,17 @@ pub fn is_background_task_response_args(normalized_name: &str, args: &Value) -> 
     kind == "result" || kind == "completion" || (DONE_STATUS.is_match(&status) && truthy(field(args, "task_id")))
 }
 
+/// `isLiveTaskStatus`: the task is still running or waits to.
+pub fn is_live_task_status(status: &str) -> bool {
+    LIVE_STATUS.is_match(status)
+}
+
+/// `isBackgroundTaskReport`: the card is about a background task, by its own arguments: a task tool's call, or a report
+/// naming the task. The envelope in a call's result only says that the call went on in the background.
+pub fn is_background_task_report(normalized_name: &str, args: &Value) -> bool {
+    js_to_lowercase(normalized_name) == "task" || truthy(first_truthy(args, &["task_id", "taskId"])) || is_background_task_response_args(normalized_name, args)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -381,5 +392,13 @@ mod tests {
         assert!(is_background_task_response_args("task", &json!({ "status": "completed", "task_id": "T" })));
         assert!(!is_background_task_response_args("task", &json!({ "status": "running", "type": "result" })));
         assert!(!is_background_task_response_args("read", &json!({ "type": "result" })));
+    }
+
+    #[test]
+    fn a_report_names_its_task_in_the_arguments() {
+        assert!(is_background_task_report("task", &json!({})));
+        assert!(is_background_task_report("bash", &json!({ "task_id": "T", "status": "running" })));
+        assert!(is_background_task_report("bash", &json!({ "type": "result" })));
+        assert!(!is_background_task_report("bash", &json!({ "command": "ls" })));
     }
 }

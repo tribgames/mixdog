@@ -256,7 +256,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) .jump-to-latest {
 .pane-dock-dot.is-finished {
   background: var(--mx-success);
 }
-/* In the phone ⋯ menu the dot ends the Terminal row. */
+/* In the phone ⋯ menu the dot follows the Terminal row's name. */
 .dock-scm-context-menu .pane-dock-dot {
   position: static;
   flex: none;

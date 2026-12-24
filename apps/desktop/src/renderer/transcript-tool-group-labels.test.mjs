@@ -46,7 +46,7 @@ const EXPLORE = { query: ['q1', 'q2', 'q3'] };
 // What the runtime's glob writes when its patterns match no file.
 const EMPTY_GLOB = '(no files found) pattern="*.zz" path=.; .: path exists (dir)';
 const CASES = [
-  ['explore reads like every other group', [finished('explore', EXPLORE)], 'Explore 3 questions', '3개 항목 탐색'],
+  ['explore reads like every other group', [finished('explore', EXPLORE)], 'Explore code 3 times', '3개 항목 탐색'],
   [
     'git and shell commands',
     [finished('git', { command: ['git status', 'git diff'] }), finished('shell', { command: 'npm test' })],
@@ -64,27 +64,27 @@ const CASES = [
     '파일 3개 읽기',
   ],
   [
-    'agent and task calls keep one tense per state',
+    'agent and task calls keep one name per state, whatever their action',
     [
       finished('agent', { type: 'spawn', agent: 'worker', prompt: 'p' }, 'a1'),
       finished('agent', { type: 'spawn', agent: 'worker', prompt: 'q' }, 'a2'),
       finished('task', { action: 'cancel', task_id: 't1' }),
       finished('task', { action: 'read', task_id: 't1' }),
     ],
-    'Call 2 agents, Cancel task, Check task',
-    '에이전트 2회 호출, 작업 취소, 작업 상태 확인',
+    'Agent ×2, Task ×2',
+    '에이전트 2회, 작업 2회',
   ],
   [
     'stopping an agent is not calling it',
     [finished('agent', { type: 'cancel', task_id: 'task_agent_1' })],
-    'Agent cancellations',
-    '에이전트 취소',
+    'Agent',
+    '에이전트',
   ],
   [
     'closing a finished agent ends it, it does not cancel it',
     [finished('agent', { type: 'close', tag: 'worker-a' })],
-    'Ended agents',
-    '에이전트 종료',
+    'Agent',
+    '에이전트',
   ],
   [
     'git worktree operations',
@@ -104,8 +104,8 @@ const CASES = [
   [
     'session create is not a project check',
     [finished('session', { action: 'create', project: 'mixdog', title: 'UI 테스트', worktree: { mode: 'branch' } })],
-    'Session creation',
-    '세션 생성',
+    'Session',
+    '세션',
   ],
   [
     'session send, report, rename and status',
@@ -115,8 +115,8 @@ const CASES = [
       finished('session', { action: 'rename', title: 'T' }),
       finished('session', { action: 'status' }),
     ],
-    'Session message, Result delivery, Session management, Session status',
-    '세션 메시지, 결과 전달, 세션 관리, 세션 상태',
+    'Session ×4',
+    '세션 4회',
   ],
   [
     'a unit without a count phrase shows its count as ×N, in Korean N회 like the other labels',
@@ -124,8 +124,8 @@ const CASES = [
       finished('session', { action: 'create', title: 'a' }, 's1'),
       finished('session', { action: 'create', title: 'b' }, 's2'),
     ],
-    'Session creation ×2',
-    '세션 생성 2회',
+    'Session ×2',
+    '세션 2회',
   ],
   [
     'repeated worktree operations count in 회',
@@ -164,7 +164,7 @@ const CASES = [
       failed('grep', { pattern: 'x' }, 's'),
     ],
     'Edit 1 file, Find files for 6 patterns, Run Git command, Search code',
-    '파일 1개 편집, 패턴 6개로 파일 찾기, Git 커맨드 1회 실행, 패턴 1개 검색',
+    '파일 1개 편집, 패턴 6개로 파일 찾기, Git 커맨드 1회 실행, 코드 검색 1회',
   ],
   [
     'a change keeps counting a file whose edit failed',
@@ -180,7 +180,7 @@ const CASES = [
   [
     'a stopped change keeps the line it ran under',
     [stopped('tidy', { action: 'fix', apply: true }, 't')],
-    'Tidy code',
+    'Code Tidy',
     '코드 정리',
   ],
   [
@@ -192,8 +192,8 @@ const CASES = [
   [
     'one todo call is one plan update, whatever steps it carries',
     [finished('todo', { op: 'set', items: ['a', 'b', 'c', 'd', 'e', 'f', 'g'] })],
-    'Plan updates',
-    '계획 업데이트',
+    'Plan',
+    '계획',
   ],
   [
     'goal, reaction, handoff and a terminal run are their own units',
@@ -203,14 +203,14 @@ const CASES = [
       finished('handoff_user', { handoff: { kind: 'takeover', surface: 'computer', need: 'sign_in' } }),
       finished('terminal', { action: 'run', command: 'npm run dev' }),
     ],
-    'Goal, Reaction, Hand off to user, Terminal commands',
-    '목표, 반응, 사용자에게 넘기기, 터미널 커맨드',
+    'Goal, Reaction, Hand off to user, Terminal',
+    '목표, 반응, 사용자에게 넘기기, 터미널',
   ],
   [
     'closing a session and listing worktrees are not a project check',
     [finished('session', { action: 'close' }), finished('session', { action: 'list-worktrees' })],
-    'Session management, Worktree management',
-    '세션 관리, 워크트리 관리',
+    'Session ×2',
+    '세션 2회',
   ],
   [
     'a stopped edit keeps its line, even without an error flag',
@@ -221,8 +221,8 @@ const CASES = [
   [
     'a cancel action that did its work is not a stop',
     [answered('task', { action: 'cancel', task_id: 't1' }, 'Cancelled')],
-    'Cancel task',
-    '작업 취소',
+    'Task',
+    '작업',
   ],
   [
     'a failure and a stop of the same unit add nothing to the line',
@@ -264,8 +264,8 @@ const CASES = [
   [
     'an interrupted cancel action keeps its line',
     [answered('task', { action: 'cancel', task_id: 't1' }, 'Interrupted by process restart')],
-    'Cancel task',
-    '작업 취소',
+    'Task',
+    '작업',
   ],
   [
     'a path lookup and a symbol search that matched nothing keep their lines',
@@ -277,8 +277,8 @@ const CASES = [
         '(no symbol matches in cwd=C:/repo)\ngraph: nodes=12'
       ),
     ],
-    'Find path, Find symbol',
-    '경로 1개 찾기, 심볼 1개 찾기',
+    'Find path, Code structure',
+    '경로 1개 찾기, 코드 구조 확인',
   ],
   [
     'a patch counts each file it names, a path with spaces included',
@@ -299,8 +299,8 @@ const CASES = [
       finished('tidy', { action: 'scan', paths: ['.'] }),
       finished('tidy', { action: 'check' }),
     ],
-    'Plan view, Tidy scan, Tidy check',
-    '계획 보기, 정리 검사, 정리 확인',
+    'Plan, Code Tidy ×2',
+    '계획, 코드 정리 2회',
   ],
   [
     'a web search reads the same running and finished',
@@ -316,8 +316,8 @@ const CASES = [
       finished('agent', { type: 'result', agent: 'worker', status: 'completed' }, 'a2'),
       finished('session', { action: 'report', prompt: 'two' }, 'r2'),
     ],
-    'Call agent, Result delivery ×2, Agent response',
-    '에이전트 호출, 결과 전달 2회, 에이전트 응답',
+    'Agent, Session ×2, Agent response',
+    '에이전트, 세션 2회, 에이전트 응답',
   ],
 ];
 
@@ -517,7 +517,7 @@ test('a provisional lookup leaves known counts in place until its own patterns a
     const preview = ['a', 'b'].map((id) => ({ ...running('glob', { path: 'src' }, id), provisional: true }));
     const full = preview.map(({ id }) => running('glob', { pattern: ['a', 'b', 'c', 'd', 'e'] }, id));
     const shell = running('shell', { command: 'pwd' });
-    assert.equal(await show([...preview, shell]), '파일 찾기, 커맨드 1회 실행');
+    assert.equal(await show([...preview, shell]), '패턴 1개로 파일 찾기, 커맨드 1회 실행');
     assert.equal(await show([full[0], preview[1], shell]), '패턴 5개로 파일 찾기, 커맨드 1회 실행');
     assert.equal(await show([...full, shell]), '패턴 10개로 파일 찾기, 커맨드 1회 실행');
     const pending = { ...running('glob', {}, 'c'), provisional: true };
@@ -558,8 +558,8 @@ test('an opened session report reads its sent text in the body of an agent respo
   try {
     await i18n.changeLanguage('ko');
     const report = await open(answered('session', REPORT_ARGS, RECEIPT, 'report'));
-    assert.equal(report.label, '결과 전달');
-    assert.equal(report.header, '에이전트결과 전달');
+    assert.equal(report.label, '세션');
+    assert.equal(report.header, '세션결과 전달');
     assert.match(report.body.textContent, /콘솔 오류는 없습니다\./);
     assert.doesNotMatch(report.body.textContent, /report|sendIds|프롬프트|인수/);
     assert.equal(report.body.querySelector('dl'), null);
@@ -577,12 +577,12 @@ test('an opened session report reads its sent text in the body of an agent respo
 test('a session report shows its text while it runs and once it is sent, and its error when it was not', () => {
   for (const item of [running('session', REPORT_ARGS), answered('session', REPORT_ARGS, RECEIPT)]) {
     const row = desktopToolActivityItemPresentation(item);
-    assert.deepEqual([row.verb, row.subject, row.tone], ['Agent', 'Result delivery', 'neutral']);
+    assert.deepEqual([row.verb, row.subject, row.tone], ['Session', 'Result delivery', 'neutral']);
     assert.deepEqual([row.outputText, row.resultLabel, row.fields], [REPORT, '', []]);
   }
   const error = 'Error: this session has no send to report on';
   const unsent = desktopToolActivityItemPresentation({ ...answered('session', REPORT_ARGS, error), isError: true });
-  assert.deepEqual([unsent.verb, unsent.subject, unsent.tone], ['Agent', 'Result delivery', 'error']);
+  assert.deepEqual([unsent.verb, unsent.subject, unsent.tone], ['Session', 'Result delivery', 'error']);
   assert.equal(unsent.resultLabel, 'this session has no send to report on');
   assert.match(unsent.outputText, /no send to report on/);
   assert.deepEqual(
@@ -599,13 +599,13 @@ test('the other session actions keep their rows beside a report', () => {
     assert.match(outputText, /"ok": true/, action);
     return [verb, subject, fields.map((field) => field.key)];
   };
-  assert.deepEqual(row('send', { prompt: 'hi' }), ['Session message', 'Send', ['prompt']]);
-  assert.deepEqual(row('create', { title: 'UI', prompt: 'hi' }), ['Session creation', 'UI', ['prompt']]);
-  assert.deepEqual(row('status'), ['Session status', '', []]);
-  assert.deepEqual(row('rename', { title: 'T' }), ['Session management', 'Rename session: T', []]);
-  assert.deepEqual(row('close'), ['Session management', 'Close', []]);
-  assert.deepEqual(row('fork'), ['Session management', 'Fork into new session', []]);
-  assert.deepEqual(row('cancel'), ['Session management', 'Cancel', []]);
+  assert.deepEqual(row('send', { prompt: 'hi' }), ['Session', 'Send', ['prompt']]);
+  assert.deepEqual(row('create', { title: 'UI', prompt: 'hi' }), ['Session', 'Create · UI', ['prompt']]);
+  assert.deepEqual(row('status'), ['Session', 'Status', []]);
+  assert.deepEqual(row('rename', { title: 'T' }), ['Session', 'Rename session: T', []]);
+  assert.deepEqual(row('close'), ['Session', 'Close', []]);
+  assert.deepEqual(row('fork'), ['Session', 'Fork into new session', []]);
+  assert.deepEqual(row('cancel'), ['Session', 'Cancel', []]);
 });
 
 test('a running explore group copies as its one summary line', async () => {
@@ -623,7 +623,7 @@ test('a running explore group copies as its one summary line', async () => {
       );
     });
     const header = document.querySelector('.tool-activity-header');
-    assert.equal(header.querySelector('.tool-activity-title b').textContent, 'Explore 3 questions');
+    assert.equal(header.querySelector('.tool-activity-title b').textContent, 'Explore code 3 times');
     // Every other piece of the header (the screen-reader status, the elapsed
     // time) is a flex item of its own: copied, each became a line.
     const extras = [...header.querySelectorAll('.sr-only, .tool-working')];

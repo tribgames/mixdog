@@ -1,8 +1,9 @@
-import { Check, ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { wrappedNavigationIndex } from './list-navigation';
+import { MenuCheck } from './menu-check';
 import { closeOnUserScroll } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
@@ -133,13 +134,11 @@ export function AccountPolicyMenu({
                 data-account-policy={value}
                 onClick={() => choose(value)}
               >
-                <span className="provider-accounts-policy-check" aria-hidden="true">
-                  {value === policy && <Check size={14} />}
-                </span>
                 <span className="provider-accounts-policy-copy">
                   <b>{title}</b>
                   <small>{description}</small>
                 </span>
+                <MenuCheck checked={value === policy} />
               </button>
             ))}
           </div>,

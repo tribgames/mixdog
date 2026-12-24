@@ -781,6 +781,18 @@ test('the add dialog probes the URL, offers Connect for OAuth servers and saves 
   });
   try {
     await chooseHttp();
+    assert.deepEqual(
+      [...document.querySelectorAll('.extensions-mcp-transport button')].map((tab) => [
+        tab.textContent,
+        tab.getAttribute('aria-pressed'),
+        tab.querySelectorAll('svg').length,
+      ]),
+      [
+        ['stdio', 'false', 0],
+        ['Streamable HTTP', 'true', 0],
+      ],
+      'the pressed tab itself shows the transport, with no check'
+    );
     document.querySelector('[name="mcp-name"]').value = 'cloudflare';
     const url = document.querySelector('[name="mcp-url"]');
     holdTimers(t);

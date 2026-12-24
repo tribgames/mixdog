@@ -21,7 +21,8 @@ use mixdog_agent::compact::estimate::{IMAGE_TOKEN_ALLOWANCE, MediaMeter, PartMet
 use mixdog_agent::compact::pressure::{ImageDescriptor, ImageIdentities, clean_image_mime, image_descriptor as json_image_descriptor, image_identity};
 use mixdog_agent::compact::triggers::ToolMediaMeter;
 use mixdog_agent::message::AgentMessage;
-use mixdog_agent::text_only::MediaText;
+use mixdog_agent::text_only::{MediaText, UnreadFile};
+use mixdog_ai::media_facts::{MediaBytes, MediaPart, learn_stored, media_tokens};
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
 use mixdog_core_api::domain::ext::{DocumentText, ExtError, PdfIntake};
 use mixdog_core_api::domain::provider::{
@@ -139,21 +140,24 @@ struct Memo {
     office: HashMap<String, Option<String>>,
     /// Each legacy Office file's conversion, by [`file_key`].
     legacy: HashMap<String, Legacy>,
-    pdf: HashMap<String, String>,
+    /// Each PDF's text, with the reason when it is only the unreadable text.
+    pdf: HashMap<String, (String, Option<&'static str>)>,
     /// What the store recorded of each reference read so far, and the counts of each inline PDF by its payload's hash
     /// (`None`: nothing recorded).
     facts: HashMap<String, Option<StoredFacts>>,
     /// Each stored text attachment's part as its row holds it: a gone blob prices as the stored part's JSON
     /// (`rawJsonFallbackFromPart` stringifies the part itself, `sizeBytes` and all).
     stored_parts: HashMap<String, Value>,
+    /// The documents the last lowering could not read ([`MediaText::take_unread`]).
+    unread: Vec<UnreadFile>,
 }
 
 /// What a legacy Office attachment became for the model (`packageLegacyOfficePart` of `attachments/store.mjs`): the package
-/// LibreOffice saved it as, or the converter's message as the text that stands for the file. The stored attachment is untouched.
+/// LibreOffice saved it as, or the converter's message, which stands for the file. The stored attachment is untouched.
 #[derive(Clone)]
 enum Legacy {
     Package(FileInfo),
-    Text(String),
+    Failed(String),
 }
 
 enum Lookup {
@@ -202,6 +206,8 @@ pub struct MediaLowering {
     /// The route's provider: Node keeps one providerReplay per message (a route change strips the
     /// previous provider's), so only this provider's envelopes are the replayed blocks.
     provider: ProviderId,
+    /// The route's model, whose rate prices audio and video; empty when the caller knows none.
+    model: String,
     memo: Mutex<Memo>,
 }
 
@@ -288,7 +294,13 @@ impl MediaLowering {
         no_documents: bool,
         provider: ProviderId,
     ) -> Self {
-        Self { thread, docs, reader, facts, no_documents, provider, memo: Mutex::new(Memo::default()) }
+        Self { thread, docs, reader, facts, no_documents, provider, model: String::new(), memo: Mutex::new(Memo::default()) }
+    }
+
+    #[must_use]
+    pub fn with_model(mut self, model: &str) -> Self {
+        model.clone_into(&mut self.model);
+        self
     }
 
     fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
@@ -306,7 +318,7 @@ impl MediaLowering {
         match converted {
             None => Lookup::Cold,
             Some(Legacy::Package(package)) => Lookup::Info(package),
-            Some(Legacy::Text(text)) => Lookup::Text(text),
+            Some(Legacy::Failed(message)) => Lookup::Text(legacy_failure_text(&file, &message)),
         }
     }
 
@@ -328,7 +340,7 @@ impl MediaLowering {
                 filename: package.filename,
                 data: package.data_base64,
             }),
-            Err(ExtError::Failed { message, .. }) => Legacy::Text(legacy_failure_text(file, &message)),
+            Err(ExtError::Failed { message, .. }) => Legacy::Failed(message),
             Err(other) => return Err(failure(format!("legacy Office conversion failed: {other:?}"))),
         };
         capped_insert(&mut self.memo().legacy, key, converted);
@@ -344,7 +356,7 @@ impl MediaLowering {
             Legacy::Package(package) => {
                 ContentPart::File { source: BinarySource::Base64(package.data), mime_type: package.mime, filename: Some(package.filename), text: None }
             }
-            Legacy::Text(text) => ContentPart::Text(text, None),
+            Legacy::Failed(message) => ContentPart::Text(legacy_failure_text(&file, &message), None),
         })
     }
 
@@ -423,19 +435,23 @@ impl MediaLowering {
     /// read. The bound is Node's PDF intake deadline (`PDF_INTAKE_TIMEOUT_MS`), which Node's intake of a submission ends
     /// the submission at for the first PDF that reaches it: all the turn's PDFs share it, so none adds its own, and the
     /// text is kept (memo) so every attempt sends the same words.
-    async fn pdf(&self, file: &FileInfo, budget: &mut Option<Scope<'static>>) -> Result<String, Box<ProviderError>> {
+    async fn pdf(&self, file: &FileInfo, budget: &mut Option<Scope<'static>>) -> Result<(String, Option<&'static str>), Box<ProviderError>> {
         // An inline part and the reference stored for it share one entry in Node (the bytes'
         // hash); here the key is the reference or the payload's own hash.
         if let Some(hit) = self.memo().pdf.get(&file.key) {
             return Ok(hit.clone());
         }
         let scope = *budget.get_or_insert_with(intake_bound);
-        let text = match scope.run(self.docs.pdf_text(&self.thread, &file.data)).await {
-            Scoped::Done(extracted) => extracted.map_err(|e| failure(format!("pdf text extraction failed: {e:?}")))?,
-            _ => PDF_UNREADABLE_TEXT.to_owned(),
+        let read = match scope.run(self.docs.pdf_text(&self.thread, &file.data)).await {
+            Scoped::Done(extracted) => {
+                let text = extracted.map_err(|e| failure(format!("pdf text extraction failed: {e:?}")))?;
+                let unread = (text == PDF_UNREADABLE_TEXT).then_some(UnreadFile::UNREADABLE);
+                (text, unread)
+            }
+            _ => (PDF_UNREADABLE_TEXT.to_owned(), Some(UnreadFile::TIMEOUT)),
         };
-        capped_insert(&mut self.memo().pdf, file.key.clone(), text.clone());
-        Ok(text)
+        capped_insert(&mut self.memo().pdf, file.key.clone(), read.clone());
+        Ok(read)
     }
 
     /// `documentSourceText`: the text of a document whose source is not base64 bytes.
@@ -475,7 +491,17 @@ impl MediaLowering {
         reference.and_then(|r| self.stored_facts(r)).map_or(0, |f| f.size_bytes.div_ceil(3) * 4)
     }
 
-    /// Reads and extracts every file part of `messages` into the memo.
+    /// Learns what a stored audio or video file is, which leaves its bytes unkept; one that is gone is remembered as gone.
+    async fn learn_clip(&self, media: &MediaPart<'_>) -> Result<(), String> {
+        if let MediaBytes::Stored(reference) = media.bytes
+            && !learn_stored(self.reader.as_ref(), reference, media.mime, media.name).await?
+        {
+            capped_insert(&mut self.memo().resolved, reference.to_owned(), Resolved::Gone);
+        }
+        Ok(())
+    }
+
+    /// Reads and extracts every file part of `messages` into the memo, but the audio and video.
     async fn warm(&self, messages: &[Message]) -> Result<(), Box<ProviderError>> {
         let mut budget = None;
         for message in messages {
@@ -483,6 +509,10 @@ impl MediaLowering {
             for part in parts {
                 if let Some(reference) = is_image_ref(part).or_else(|| is_pdf_ref(part)) {
                     self.prime(reference, None).await;
+                }
+                if let Some(media) = MediaPart::of(part) {
+                    self.learn_clip(&media).await.map_err(failure)?;
+                    continue;
                 }
                 self.resolve(part).await?;
                 if let Lookup::Info(file) = self.raw(part)
@@ -533,11 +563,18 @@ impl MediaLowering {
     /// `preparePdfTextForProvider`: the messages with each file part that has a text form replaced by it.
     async fn lower(&self, messages: Vec<Message>, how: Lowered) -> Result<Vec<Message>, Box<ProviderError>> {
         self.warm(&messages).await?;
+        self.memo().unread.clear();
         let mut budget = None;
         let mut out = Vec::with_capacity(messages.len());
         for mut message in messages {
             if let Content::Parts(parts) = &mut message.content {
                 for part in parts.iter_mut() {
+                    // An audio or video file stays what it is: the provider boundary refuses it or leaves it out.
+                    let media = MediaPart::of(part);
+                    if media.is_some_and(|media| !self.is_gone(&media)) {
+                        continue;
+                    }
+                    self.note_unread(part);
                     // A legacy Office file is the package it was converted to (or its failure text) on every route, as
                     // Node's intake replaced the part; the stored attachment the user sees is untouched.
                     if let Some(converted) = self.converted_part(part) {
@@ -548,7 +585,13 @@ impl MediaLowering {
                         // A stored image is no document: it goes on as the reference it is, for the route's image preparation.
                         Lookup::Info(_) if is_image_ref(part).is_some() => None,
                         Lookup::Info(file) => match inline_file_kind(&file.mime, &file.data, &file.filename) {
-                            FileKind::Pdf if how.pdf => Some(format!("--- {} ---\n{}", file_label(&file), self.pdf(&file, &mut budget).await?)),
+                            FileKind::Pdf if how.pdf => {
+                                let (text, unread) = self.pdf(&file, &mut budget).await?;
+                                if let Some(reason) = unread {
+                                    self.memo().unread.push(UnreadFile::new(Some(&file.filename), &file.mime, reason, ""));
+                                }
+                                Some(format!("--- {} ---\n{text}", file_label(&file)))
+                            }
                             FileKind::Pdf => None,
                             kind if how.no_documents || (how.route_files && kind == FileKind::Office) => self.text_form(part)?,
                             _ => None,
@@ -566,6 +609,35 @@ impl MediaLowering {
         }
         Ok(out)
     }
+
+    fn is_gone(&self, media: &MediaPart<'_>) -> bool {
+        matches!(media.bytes, MediaBytes::Stored(reference) if matches!(self.memo().resolved.get(reference), Some(Resolved::Gone)))
+    }
+
+    /// Notes a stored file that is gone, a legacy Office file that could not be converted and an Office file that gave no text.
+    fn note_unread(&self, part: &ContentPart) {
+        let ContentPart::File { filename, mime_type, .. } = part else { return };
+        let raw = self.raw(part);
+        let (reason, detail) = {
+            let memo = self.memo();
+            match &raw {
+                Lookup::Gone if is_image_ref(part).is_none() => (UnreadFile::MISSING, String::new()),
+                Lookup::Info(file) => {
+                    let package = match memo.legacy.get(&file_key(file)) {
+                        Some(Legacy::Package(package)) => package,
+                        _ => file,
+                    };
+                    match (memo.legacy.get(&file_key(file)), memo.office.get(&file_key(package))) {
+                        (Some(Legacy::Failed(message)), _) => (UnreadFile::CONVERSION, message.clone()),
+                        (_, Some(None)) => (UnreadFile::UNREADABLE, String::new()),
+                        _ => return,
+                    }
+                }
+                _ => return,
+            }
+        };
+        self.memo().unread.push(UnreadFile::new(filename.as_deref(), mime_type, reason, &detail));
+    }
 }
 
 #[async_trait]
@@ -579,7 +651,14 @@ impl MediaText for MediaLowering {
         self.lower(messages, Lowered { pdf: !support.native_pdf || no_documents, no_documents, route_files: true }).await
     }
 
+    fn take_unread(&self) -> Vec<UnreadFile> {
+        std::mem::take(&mut self.memo().unread)
+    }
+
     fn text_form(&self, part: &ContentPart) -> Result<Option<String>, Box<ProviderError>> {
+        if MediaPart::of(part).is_some_and(|media| matches!(media.bytes, MediaBytes::Stored(_)) && !self.is_gone(&media)) {
+            return Ok(None);
+        }
         match self.lookup(part) {
             Lookup::NotFile => Ok(None),
             Lookup::Gone => Ok(Some(unavailable_text(part))),
@@ -673,14 +752,17 @@ fn inline_pdf_payload(part: &ContentPart) -> Option<&str> {
 
 #[async_trait]
 impl MediaMeter for MediaLowering {
-    /// Reads the facts of every stored image or PDF the messages carry into the memo, and the counts of every inline PDF.
+    /// Reads the facts of every stored image or PDF the messages carry into the memo, and the counts of every inline PDF, and
+    /// learns the length of every stored audio and video file.
     async fn prepare(&self, messages: &[AgentMessage]) -> Result<(), String> {
         let mut references: Vec<String> = Vec::new();
+        let mut clips: Vec<MediaPart<'_>> = Vec::new();
         let mut inline: Vec<&str> = Vec::new();
         let mut texts: Vec<&ContentPart> = Vec::new();
         for message in messages {
             if let Content::Parts(parts) = &message.message.content {
                 references.extend(parts.iter().filter_map(|part| is_image_ref(part).or_else(|| is_pdf_ref(part))).map(str::to_owned));
+                clips.extend(parts.iter().filter_map(MediaPart::of));
                 inline.extend(parts.iter().filter_map(inline_pdf_payload));
                 texts.extend(parts.iter().filter(|part| stored_text_ref(part).is_some()));
                 // The row's parts, one per typed part (`message_of` reads them in order), envelope or not.
@@ -695,6 +777,9 @@ impl MediaMeter for MediaLowering {
         }
         for reference in references {
             self.prime(&reference, None).await;
+        }
+        for clip in clips {
+            self.learn_clip(&clip).await?;
         }
         // One payload hashed at a time, under the key `lookup` gives the part.
         for data in inline {
@@ -751,6 +836,12 @@ impl MediaMeter for MediaLowering {
                 if let Some(reference) = is_pdf_ref(part) {
                     let f = self.stored_facts(reference).unwrap_or_default();
                     return PartMeter { text: String::new(), tokens: pdf_allowance(f.size_bytes, f.page_count, f.text_chars, true) };
+                }
+                if let Some(media) = MediaPart::of(part)
+                    && !self.is_gone(&media)
+                    && let Some(item) = media.item()
+                {
+                    return PartMeter { text: String::new(), tokens: media_tokens(self.provider.as_str(), &self.model, &item) };
                 }
                 match self.lookup(part) {
                     Lookup::Info(file) => {
@@ -878,8 +969,8 @@ mod tests {
         async fn office_text(&self, _: &ThreadId, filename: &str, _: &str) -> Result<Option<String>, ExtError> {
             Ok((filename != "broken.docx").then(|| "EXTRACTED".to_owned()))
         }
-        async fn pdf_text(&self, _: &ThreadId, _: &str) -> Result<String, ExtError> {
-            Ok("PDFTEXT".to_owned())
+        async fn pdf_text(&self, _: &ThreadId, data: &str) -> Result<String, ExtError> {
+            Ok(if data == b64("%PDF-1.4 torn") { PDF_UNREADABLE_TEXT.to_owned() } else { "PDFTEXT".to_owned() })
         }
         async fn pdf_counts(&self, _: &ThreadId, data: &str) -> Result<PdfIntake, ExtError> {
             use mixdog_core_api::domain::ext::PdfCounts;
@@ -962,6 +1053,85 @@ mod tests {
 
     fn reference(r: &str, mime: &str, filename: Option<&str>) -> ContentPart {
         ContentPart::File { source: BinarySource::AttachmentRef(r.into()), mime_type: mime.into(), filename: filename.map(str::to_owned), text: None }
+    }
+
+    /// A document whose text the model does not get is told with its name and the reason; one that was read is not.
+    #[tokio::test]
+    async fn a_document_that_could_not_be_read_is_noted_with_its_reason_and_a_read_one_is_not() {
+        let l = lowering(false);
+        let documents = vec![
+            file("%PDF-1.4 torn", "application/pdf", Some("torn.pdf")),
+            file("PK", DOCX, Some("broken.docx")),
+            file("old", "application/msword", Some("old.doc")),
+            reference("nowhere", "application/pdf", Some("lost.pdf")),
+            file("%PDF-1.4 fine", "application/pdf", Some("fine.pdf")),
+            file("PK", DOCX, Some("fine.docx")),
+            file("plain", "text/plain", Some("notes.txt")),
+            file("zip", "application/zip", Some("all.zip")),
+        ];
+        let send = || vec![Message::new(Role::User, Content::Parts(documents.clone()))];
+        let support = MediaSupport::documents(false, None);
+        for _ in 0..2 {
+            l.prepare_for_route(send(), support).await.unwrap();
+        }
+        let unread = l.take_unread();
+        let told: Vec<(&str, &str)> = unread.iter().map(|file| (file.name.as_str(), file.reason)).collect();
+        assert_eq!(told, [("torn.pdf", "unreadable"), ("broken.docx", "unreadable"), ("old.doc", "conversion"), ("lost.pdf", "missing")]);
+        assert!(unread[2].detail.contains("document engine"), "{}", unread[2].detail);
+        assert!(l.take_unread().is_empty(), "handed over once");
+    }
+
+    /// A clip is no document: it stays a file part for the provider boundary, on a route of any kind.
+    #[tokio::test]
+    async fn an_audio_file_is_never_lowered_to_text() {
+        let clip = file("sound", "audio/mpeg", Some("a.mp3"));
+        for no_documents in [false, true] {
+            let l = lowering(no_documents);
+            let send = || vec![Message::new(Role::User, Content::Parts(vec![clip.clone()]))];
+            let routed = l.prepare_for_route(send(), MediaSupport::documents(false, Some(!no_documents))).await.unwrap();
+            assert_eq!(routed, send());
+            assert_eq!(l.prepare_pdf_text(send()).await.unwrap(), send());
+        }
+    }
+
+    /// A stored clip is read once, for what it is, and goes on as its reference: the provider boundary reads what it sends.
+    #[tokio::test]
+    async fn a_stored_clip_is_not_read_again_to_build_a_request() {
+        struct Counted(std::sync::atomic::AtomicUsize);
+        #[async_trait]
+        impl AttachmentReader for Counted {
+            async fn read(&self, _: &str) -> Result<Vec<u8>, ReadError> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(b"ID3 sound".to_vec())
+            }
+        }
+        let store = Arc::new(Counted(Default::default()));
+        let clip = reference("read-once", "audio/mpeg", Some("a.mp3"));
+        let send = || vec![Message::new(Role::User, Content::Parts(vec![clip.clone()]))];
+        for _ in 0..3 {
+            let l = MediaLowering::new(ThreadId::from("t".to_owned()), Arc::new(Docs), store.clone(), Arc::new(Facts), false, ProviderId::from("gemini"));
+            assert_eq!(l.prepare_for_route(send(), MediaSupport::documents(true, None)).await.unwrap(), send());
+            assert_eq!(l.prepare_pdf_text(send()).await.unwrap(), send());
+            assert_eq!(l.text_form(&clip).unwrap(), None);
+        }
+        assert_eq!(store.0.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Audio and video count by their length at the model's rate, a stored clip once it was read; a gone one as its stand-in.
+    #[tokio::test]
+    async fn a_clip_is_priced_by_its_length() {
+        let mut wav = b"RIFF\x2c\x03\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x08\0\0\0\x08\0\0\0\x01\0\x08\0data\x20\x03\0\0".to_vec();
+        wav.resize(44 + 800, 128);
+        let store = Store(vec![("clip", wav)]);
+        let l = MediaLowering::new(ThreadId::from("t".to_owned()), Arc::new(Docs), Arc::new(store), Arc::new(Facts), false, ProviderId::from("gemini"))
+            .with_model("gemini-4-pro");
+        let clip = reference("clip", "audio/wav", Some("a.wav"));
+        let gone = reference("no-clip", "audio/wav", Some("b.wav"));
+        let mut message = AgentMessage::user("");
+        message.message.content = Content::Parts(vec![clip.clone(), gone.clone()]);
+        l.prepare(&[message]).await.unwrap();
+        assert_eq!((l.part(&clip).tokens, l.part(&clip).text), (2_500, String::new()), "100 seconds at 25 tokens");
+        assert_eq!((l.part(&gone).tokens, l.part(&gone).text.as_str()), (0, "[attachment unavailable: b.wav]"));
     }
 
     #[tokio::test]
@@ -1296,10 +1466,8 @@ mod tests {
         let docx = file("PKdocx", DOCX, Some("a.docx"));
         // An Office file named by its extension under a generic label is Office too.
         let xlsx = file("PKxlsx", "application/octet-stream", Some("a.xlsx"));
-        let prepared = l
-            .prepare_for_route(vec![Message::new(Role::User, Content::Parts(vec![docx, xlsx]))], MediaSupport { native_pdf: true, native_documents: None })
-            .await
-            .unwrap();
+        let prepared =
+            l.prepare_for_route(vec![Message::new(Role::User, Content::Parts(vec![docx, xlsx]))], MediaSupport::documents(true, None)).await.unwrap();
         let Content::Parts(parts) = &prepared[0].content else { panic!("parts") };
         assert_eq!(parts[0], ContentPart::Text(format!("--- a.docx ({DOCX}, 6 bytes) ---\nEXTRACTED"), None));
         assert_eq!(parts[1], ContentPart::Text("--- a.xlsx (application/octet-stream, 6 bytes) ---\nEXTRACTED".to_owned(), None));

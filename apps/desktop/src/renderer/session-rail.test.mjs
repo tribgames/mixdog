@@ -1411,7 +1411,7 @@ test('a model picker request while the panel is shown is answered by its Model r
 
 test('the island is not drawn while the panel is shown, the composer is', async (t) => {
   const { ComposerDock } = await import('./ComposerDock.tsx');
-  const element = (islandHidden) =>
+  const element = (panel) =>
     React.createElement(
       ComposerDock,
       {
@@ -1424,7 +1424,7 @@ test('the island is not drawn while the panel is shown, the composer is', async 
         reviewBusy: false,
         reviewSessionId: 'dock',
         reviewCwd: 'C:/work/app',
-        islandHidden,
+        hiddenInPanel: panel ? [] : null,
       },
       React.createElement('form', { className: 'composer' })
     );
@@ -1477,7 +1477,7 @@ test('a docked card keeps what was typed into it while the session panel takes t
       React.createElement('input', { className: 'probe-code', value: code, readOnly: true })
     );
   }
-  const element = (islandHidden) =>
+  const element = (panel) =>
     React.createElement(
       ComposerDock,
       {
@@ -1490,7 +1490,7 @@ test('a docked card keeps what was typed into it while the session panel takes t
         reviewSessionId: 'dock',
         reviewCwd: 'C:/work/app',
         approval: React.createElement(Card),
-        islandHidden,
+        hiddenInPanel: panel ? [] : null,
       },
       React.createElement('form', { className: 'composer' })
     );
@@ -7146,6 +7146,235 @@ test("a draft beside a session: each pane's panel draws its own conversation, ne
   await act(async () => view.root.render(null));
 });
 
+const HIDDEN_SECTIONS_KEY = 'mixdog.desktop.session-rail-hidden.v1';
+const SECTION_NAMES = ['Info', 'Context', 'Goal', 'To-do', 'Agents', 'Shell', 'Outputs', 'Changes', 'Git'];
+/** The panel's section list: what the panel shows, the open menu's rows, and a pick in it. */
+async function railSections(t, view, leafId) {
+  const store = await import('./session-rail-folds.ts');
+  t.after(() => {
+    for (const id of store.SESSION_RAIL_CATEGORIES)
+      if (!store.isSessionRailSectionShown(id)) store.toggleSessionRailSection(id);
+    const last = store.SESSION_RAIL_CATEGORIES.at(-1);
+    for (const id of store.SESSION_RAIL_CATEGORIES) store.moveSessionRailCategory(id, last, false);
+  });
+  const menu = () => view.document.querySelector('.dock-scm-context-menu[role="menu"]');
+  const rightClick = async (target, init) => {
+    const event = new window.MouseEvent('contextmenu', {
+      button: 2,
+      clientX: 30,
+      clientY: 40,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    await act(async () => target.dispatchEvent(event));
+    return event;
+  };
+  return {
+    store,
+    menu,
+    rightClick,
+    shown: () => [...view.body(leafId).querySelectorAll('[data-category]')].map((section) => section.dataset.category),
+    rows: () =>
+      [...menu().querySelectorAll('[role="menuitemcheckbox"]')].map((row) => [
+        row.textContent,
+        row.getAttribute('aria-checked') === 'true',
+      ]),
+    choose: async (name) => {
+      await act(async () => menuItemNamed(view.document, name).click());
+      await view.settle();
+    },
+  };
+}
+
+/** The session's lane holds a context reading, which its Context section shows. */
+async function giveContextReading(t, sessionId) {
+  const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
+  store.setShownSessionIds([sessionId]);
+  t.after(() => store.setShownSessionIds([]));
+  store.apply({
+    sessionId,
+    snapshot: {
+      sessionId,
+      contextTokens: 200000,
+      stats: { currentContextTokens: 80000, currentContextSource: 'last_api_request' },
+    },
+    frameSource: 'live',
+  });
+}
+
+test('a right-click on a section title or the empty panel lists every section; unchecking hides one at once, checking puts it back in its place', async (t) => {
+  const view = await railPanes(t);
+  await giveContextReading(t, 'pick-session');
+  await view.render({ leafId: 'pick', selection: { kind: 'session', id: 'pick-session' } });
+  const sections = await railSections(t, view, 'pick');
+  await act(async () => sections.store.moveSessionRailCategory('context', 'info', false));
+  const before = sections.shown();
+  assert.deepEqual(before.slice(0, 2), ['context', 'info']);
+  assert.ok(!before.includes('goal'), 'the session has no goal');
+
+  const title = view.body('pick').querySelector('[data-category="context"] .session-rail-tg');
+  const click = await sections.rightClick(title);
+  assert.equal(click.defaultPrevented, true);
+  assert.deepEqual(
+    sections.rows(),
+    ['Context', 'Info', ...SECTION_NAMES.slice(2)].map((name) => [name, true]),
+    'every section in the user’s order, the ones with nothing to show too'
+  );
+  await sections.choose('Context');
+  assert.equal(sections.menu(), null, 'a choice closes the menu');
+  assert.deepEqual(
+    sections.shown(),
+    before.filter((id) => id !== 'context')
+  );
+  assert.equal(window.localStorage.getItem(HIDDEN_SECTIONS_KEY), '["context"]');
+
+  await sections.rightClick(view.body('pick'));
+  assert.deepEqual(sections.rows().slice(0, 2), [
+    ['Context', false],
+    ['Info', true],
+  ]);
+  await sections.choose('Context');
+  assert.deepEqual(sections.shown(), before, 'back in its place');
+  await act(async () => view.root.render(null));
+});
+
+test('the context-menu key opens the section list from a section title and gives focus back', async (t) => {
+  const view = await railPanes(t);
+  await view.render({ leafId: 'keys', selection: { kind: 'session', id: 'keys-session' } });
+  const sections = await railSections(t, view, 'keys');
+  const title = view.body('keys').querySelector('[data-category="info"] .session-rail-tg');
+  const key = async (target, init) => {
+    const event = new window.KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init });
+    await act(async () => target.dispatchEvent(event));
+    return event;
+  };
+  for (const init of [{ key: 'ContextMenu' }, { key: 'F10', shiftKey: true }]) {
+    title.focus();
+    const event = await key(title, init);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(view.document.activeElement.dataset.actionId, 'info', 'focus lands on the first section');
+    await key(view.document.activeElement, { key: 'ArrowDown' });
+    assert.equal(view.document.activeElement.dataset.actionId, 'context');
+    await key(view.document.activeElement, { key: 'Escape' });
+    assert.equal(sections.menu(), null);
+    assert.equal(view.document.activeElement, title);
+  }
+  await act(async () => view.root.render(null));
+});
+
+test('a menu of the section’s own, a link, a field and selected text keep their right-click', async (t) => {
+  const view = await railPanes(t);
+  await view.render({ leafId: 'own', selection: { kind: 'session', id: 'own-session' } });
+  const sections = await railSections(t, view, 'own');
+  const body = view.body('own');
+  const add = (html) => {
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    body.append(host);
+    t.after(() => host.remove());
+    return host.firstElementChild;
+  };
+  const file = add('<span>report.md</span>');
+  file.addEventListener('contextmenu', (event) => event.preventDefault());
+  await sections.rightClick(file);
+  assert.equal(sections.menu(), null, 'a row that opened its own menu');
+  for (const html of ['<a href="https://mixdog.test/x">link</a>', '<input value="goal">', '<textarea></textarea>']) {
+    const event = await sections.rightClick(add(html));
+    assert.equal(sections.menu(), null, html);
+    assert.equal(event.defaultPrevented, false, `${html}: the window’s own menu`);
+  }
+  const text = add('<p>selected words</p>');
+  const range = { getClientRects: () => [{ left: 20, top: 30, right: 60, bottom: 50 }] };
+  t.mock.method(window, 'getSelection', () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => range }));
+  const onText = await sections.rightClick(text);
+  assert.equal(sections.menu(), null, 'on the selected text: Copy stays reachable');
+  assert.equal(onText.defaultPrevented, false);
+  await sections.rightClick(text, { clientX: 200 });
+  assert.ok(sections.menu(), 'beside the selection');
+  await act(async () => view.root.render(null));
+});
+
+test('while Info is hidden the composer takes the model and project pickers back; shown again, the panel does', async (t) => {
+  const view = await railPanes(t);
+  const sections = await railSections(t, view, 'pickers');
+  const composer = () => view.cell('pickers').querySelector('[data-conversation="shown"]');
+  const pickers = () => ({
+    model: Boolean(composer().querySelector('.model-trigger')),
+    project: Boolean(composer().querySelector('.composer-project-context')),
+  });
+  const toggleInfo = async () => {
+    await sections.rightClick(view.body('pickers'));
+    await sections.choose('Info');
+  };
+  await view.render({ leafId: 'pickers', selection: { kind: 'new', draftId: 'd-pickers' } });
+  assert.deepEqual(pickers(), { model: false, project: false });
+  await act(async () => sections.store.toggleSessionRailSection('context'));
+  assert.equal(composer().querySelector('.composer-model-line'), null, 'a draft has no context to give back');
+  await act(async () => sections.store.toggleSessionRailSection('context'));
+  await toggleInfo();
+  assert.deepEqual(sections.shown(), [], 'a draft’s panel holds nothing else');
+  assert.deepEqual(pickers(), { model: true, project: true });
+  await toggleInfo();
+  assert.deepEqual(sections.shown(), ['info']);
+  assert.deepEqual(pickers(), { model: false, project: false });
+
+  await view.render({ leafId: 'pickers', selection: { kind: 'session', id: 'pickers-session' } });
+  assert.equal(pickers().model, false);
+  await toggleInfo();
+  assert.ok(!sections.shown().includes('info'));
+  assert.equal(pickers().model, true, 'the session’s model pill');
+  let answered;
+  await act(async () => {
+    answered = requestOpenModelPicker();
+  });
+  assert.equal(answered, true, 'the pill answers a picker request');
+  assert.ok(!sections.shown().includes('info'), 'and Info stays hidden');
+  await act(async () => view.root.render(null));
+});
+
+test('with every section hidden the panel stays open and empty, and a right-click there brings them back', async (t) => {
+  const view = await railPanes(t);
+  const sections = await railSections(t, view, 'empty');
+  window.localStorage.setItem(HIDDEN_SECTIONS_KEY, JSON.stringify(sections.store.SESSION_RAIL_CATEGORIES.slice(1)));
+  await view.render({ leafId: 'empty', selection: { kind: 'session', id: 'empty-session' } });
+  await sections.rightClick(view.body('empty'));
+  await sections.choose('Info');
+  assert.deepEqual(sections.shown(), []);
+  const aside = view.cell('empty').querySelector('.session-rail');
+  assert.equal(aside.hidden, false, 'the panel stays open');
+  assert.equal(aside.style.width, '400px');
+  await sections.rightClick(view.body('empty'));
+  assert.deepEqual(
+    sections.rows(),
+    SECTION_NAMES.map((name) => [name, false])
+  );
+  await sections.choose('Info');
+  assert.deepEqual(sections.shown(), ['info']);
+  await act(async () => view.root.render(null));
+});
+
+test('a hidden section reads nothing: the context breakdown is asked for only while Context is shown', async (t) => {
+  const view = await railPanes(t);
+  const sections = await railSections(t, view, 'idle');
+  const { invokeCapability } = window.mixdogDesktop;
+  const asked = [];
+  window.mixdogDesktop.invokeCapability = (request) => {
+    asked.push(request.capability);
+    return invokeCapability(request);
+  };
+  sections.store.toggleSessionRailSection('context');
+  await giveContextReading(t, 'idle-session');
+  await view.render({ leafId: 'idle', selection: { kind: 'session', id: 'idle-session' } });
+  assert.ok(sections.shown().includes('info'));
+  assert.ok(!asked.includes('contextStatus'), 'hidden: no read');
+  await sections.rightClick(view.body('idle'));
+  await sections.choose('Context');
+  assert.ok(sections.shown().includes('context'));
+  assert.ok(asked.includes('contextStatus'), 'shown: its breakdown is read');
+  await act(async () => view.root.render(null));
+});
+
 test('a panel a dock covers runs nothing: no observer or read while covered; shown again it reads what it missed, its rows where its reader left them', async (t) => {
   const view = await railPanes(t);
   const { defaultSessionLaneStore: store } = await import('./session-lane-store.ts');
@@ -7863,6 +8092,13 @@ test('warmSessionContextStatus respects rail visibility and deduplicates with ta
   setSessionPanelShown(false);
   warmSessionContextStatus('hidden-rail-session', { leafId });
   assert.equal(asked.length, 0, 'hidden session rail skips context warmup');
+
+  setSessionPanelShown(true);
+  const { toggleSessionRailSection } = await import('./session-rail-folds.ts');
+  toggleSessionRailSection('context');
+  warmSessionContextStatus('hidden-context-section', { leafId });
+  assert.equal(asked.length, 0, 'a hidden Context section skips context warmup');
+  toggleSessionRailSection('context');
 
   // 1. Known lane measurement at click warmup -> targeted prefetch shares the exact single IPC.
   setSessionPanelShown(true);

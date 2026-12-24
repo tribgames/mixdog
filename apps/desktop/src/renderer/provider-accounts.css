@@ -90,15 +90,13 @@
 }
 .row-overflow-menu.provider-accounts-policy-menu > button {
   align-items: flex-start;
-  padding: 8px 10px 9px 8px;
+  padding: 8px 10px 9px;
 }
 .row-overflow-menu.provider-accounts-policy-menu > button[aria-checked="true"] {
   background: var(--mx-hover);
 }
-.provider-accounts-policy-check {
-  width: 18px;
-  flex: 0 0 18px;
-  padding-top: 2px;
+.provider-accounts-policy-menu .mx-menu-check {
+  margin-top: 2px;
   color: var(--mx-text-accent);
 }
 .provider-accounts-policy-copy {
@@ -161,33 +159,9 @@
 .provider-accounts-list > li + li {
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
-/* Pointer reorder: displaced rows glide; the lifted row rides above them with
-   a raised plate and no transition so it tracks the pointer 1:1. */
-.provider-accounts.is-dragging .provider-accounts-list > li {
-  transition: transform var(--mx-motion-base) var(--mx-ease-emphasized);
-}
-.provider-accounts.is-dragging .provider-accounts-list > li.is-lifted {
-  z-index: 2;
-  transition: none;
-  /* Own compositor layer: the shadowed plate moves without repainting
-     itself every frame. */
-  will-change: transform;
-  border-top-color: transparent;
-  border-radius: var(--mx-radius-md);
-  box-shadow:
-    var(--mx-popup-shadow),
-    inset 0 0 0 var(--mx-hairline) var(--mx-border);
-}
-.provider-accounts.is-dragging .provider-accounts-list > li.is-lifted + li {
-  border-top-color: transparent;
-}
-.provider-accounts.is-dragging,
-.provider-accounts.is-dragging * {
-  user-select: none;
-}
-.provider-accounts.is-dragging .provider-account-select,
-.provider-accounts.is-dragging .provider-account-name,
-.provider-accounts.is-dragging .settings-resource-actions {
+/* While an account is dragged the controls under the pointer do not answer. */
+.provider-accounts-list[data-reordering-list]
+  :is(.provider-account-select, .provider-account-name, .settings-resource-actions) {
   pointer-events: none;
 }
 .provider-account-copy {

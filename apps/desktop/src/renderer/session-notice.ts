@@ -59,6 +59,63 @@ function localizedNoticeReason(reason: string | undefined): string | null {
   }
 }
 
+const LEFT_OUT_PARAMS = new Set(['count', 'model', 'scope', 'kinds', 'reason', 'image', 'audio', 'video']);
+
+/** What a request left out, as "images (2), audio (1)"; '' when a kind is not known here. */
+function leftOutFiles(params: Record<string, string>): string {
+  const names: Record<string, string> = { image: t('images'), audio: t('audio'), video: t('video') };
+  const kinds = (params.kinds || '').split(',');
+  if (!kinds.every((kind) => Object.hasOwn(names, kind))) return '';
+  return kinds.map((kind) => (params[kind] ? `${names[kind]} (${params[kind]})` : names[kind])).join(', ');
+}
+
+/** Images, audio and video a request left out for its model; null for what is not known here: the notice's own text then
+ *  says it. */
+function leftOutText(params: Record<string, string>): string | null {
+  if (Object.keys(params).some((name) => !LEFT_OUT_PARAMS.has(name))) return null;
+  const model = params.model || '';
+  // An older core names only the count and the model, of images in the message sent.
+  const { scope = 'message', kinds = 'image', reason = 'unsupported' } = params;
+  if (scope === 'message' && kinds === 'image' && reason === 'unsupported') {
+    const count = params.count || '1';
+    return count === '1'
+      ? t('1 image in this message was not sent to {{model}} because it does not support images.', { model })
+      : t('{{count}} images in this message were not sent to {{model}} because it does not support images.', {
+          count,
+          model,
+        });
+  }
+  const files = scope === 'history' ? leftOutFiles(params) : '';
+  if (files && reason === 'unsupported') {
+    return t(
+      'Files from earlier in this conversation are not sent to {{model}} because it does not support them: {{files}}.',
+      { model, files }
+    );
+  }
+  if (files && reason === 'limit') {
+    return t(
+      'Files from earlier in this conversation are not sent to {{model}} because the request would be too large: {{files}}.',
+      { model, files }
+    );
+  }
+  return null;
+}
+
+function unreadAttachmentText(file: string, reason: string | undefined): string | null {
+  switch (reason) {
+    case 'missing':
+      return t('The model was not given the content of {{file}}: its stored copy is gone.', { file });
+    case 'unreadable':
+      return t('The model was not given the content of {{file}}: no text could be read from it.', { file });
+    case 'timeout':
+      return t('The model was not given the content of {{file}}: reading it took too long.', { file });
+    case 'conversion':
+      return t('The model was not given the content of {{file}}: it could not be converted.', { file });
+    default:
+      return null;
+  }
+}
+
 export function sessionNoticeText(notice: SessionNotice): string | null {
   const { code, params } = notice;
   const agent = params.agent || '';
@@ -189,16 +246,10 @@ export function sessionNoticeText(notice: SessionNotice): string | null {
         to: params.to || '',
         date: params.date || '',
       });
-    case 'provider-images-not-sent': {
-      const count = params.count || '1';
-      const model = params.model || '';
-      return count === '1'
-        ? t('1 image in this message was not sent to {{model}} because it does not support images.', { model })
-        : t('{{count}} images in this message were not sent to {{model}} because it does not support images.', {
-            count,
-            model,
-          });
-    }
+    case 'provider-images-not-sent':
+      return leftOutText(params);
+    case 'attachment-not-read':
+      return unreadAttachmentText(params.file || '', params.reason);
     case 'route-switched':
       return t('{{from}} {{reason}} — switched to {{to}}.', {
         from: params.from || '',

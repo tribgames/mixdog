@@ -137,12 +137,12 @@ test('the live heading counts arrivals while each row tracks its own input, star
     assert.equal(await show(finish(second)), 'Read 2 files');
     assert.equal(await show(edit), 'Read 2 files, Edit 1 file');
     const patch = document.querySelector('.tool-activity-item:last-child');
-    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Preparing edits');
+    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Edit file');
     assert.equal(patch.querySelector('.tool-working-elapsed').textContent, '12s');
     assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
     const ready = { ...edit, meta: { ...edit.meta, ext: { provisional: true, inputReadyAt: now } } };
     assert.equal(await show(ready), 'Read 2 files, Edit 1 file');
-    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Editing');
+    assert.equal(patch.querySelector('.tool-activity-item-title b').textContent, 'Edit file');
     assert.equal(patch.querySelector('.tool-working-elapsed'), null);
     assert.equal(header.querySelector('.tool-working-elapsed').textContent, '40s');
     assert.equal(await show(finish(ready)), 'Read 2 files, Edit 1 file');

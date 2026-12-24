@@ -1,6 +1,5 @@
 import { ChevronRight, X } from 'lucide-react';
 import {
-  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -15,6 +14,7 @@ import { createPortal } from 'react-dom';
 import { ErrorNotice } from '../ErrorNotice';
 import { t } from '../i18n';
 import { registerMobileBack } from '../mobile-back';
+import type { ReorderRowMarks } from '../pointer-reorder';
 import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
 import { acquireTitleBarDim } from '../titlebar-dim';
@@ -141,9 +141,8 @@ export interface HarnessAccordionRowProps {
   trailing?: ReactNode;
   leading?: ReactNode;
   articleRef?: Ref<HTMLElement>;
-  /** Pointer reorder (usePointerReorder): the row being dragged, and the slide its neighbours take. */
-  lifted?: boolean;
-  style?: CSSProperties;
+  /** Pointer reorder (usePointerReorder): the held row and where it would land. */
+  reorderMarks?: ReorderRowMarks;
   triggerLabel?: string;
   className?: string;
   children?: ReactNode;
@@ -164,8 +163,7 @@ export function HarnessAccordionRow({
   trailing,
   leading,
   articleRef,
-  lifted = false,
-  style,
+  reorderMarks,
   triggerLabel,
   className = '',
   children,
@@ -198,8 +196,8 @@ export function HarnessAccordionRow({
   return (
     <article
       ref={articleRef}
-      style={style}
-      className={`harness-block${disabled ? ' is-disabled' : ''}${lifted ? ' is-lifted' : ''}${className ? ` ${className}` : ''}`}
+      {...reorderMarks}
+      className={`harness-block${disabled ? ' is-disabled' : ''}${className ? ` ${className}` : ''}`}
     >
       <div className="harness-row">
         {leading}

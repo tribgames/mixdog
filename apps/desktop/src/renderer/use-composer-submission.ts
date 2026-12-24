@@ -24,11 +24,13 @@ import { hasSendablePromptContent, shouldBlockPromptSubmit } from './renderer-lo
 import { registerSentAttachments, sentAttachmentData } from './attachment-menu';
 import { t } from './i18n';
 import { composerSubmitErrorText } from './composer-submit-error';
+import type { useComposerMediaRefusal } from './composer-media-model';
+import { mediaErrorCode } from '../shared/media-error-codes';
 import { type SendWay, sendWayOptions, submitsAsSlashCommand } from './composer-send-way';
 import { requestOpenModelPicker } from './model-picker-event';
 import { consumeReplyQuotes, draftWithReplyQuotes, replyQuotesFor, restoreReplyQuotes } from './reply-quotes';
 import { registerSentImages } from './transcript-metrics';
-import { MAX_SUBMIT_TEXT_LENGTH, attachmentUnread, type ComposerAttachment } from './composer-support';
+import { MAX_SUBMIT_TEXT_LENGTH, attachmentUnread, isFileKind, type ComposerAttachment } from './composer-support';
 import {
   consumeVisualizeFeedback,
   visualizeFeedbackFor,
@@ -135,14 +137,14 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
     }
   }
   const imageAttachments = used.filter((attachment) => attachment.kind === 'image');
-  const pdfAttachments = used.filter((attachment) => attachment.kind === 'pdf' || attachment.kind === 'office');
+  const fileAttachments = used.filter((attachment) => isFileKind(attachment.kind));
   const contentParts: Exclude<DesktopPromptContent, string> = [];
   if (expandedText) contentParts.push({ type: 'text', text: expandedText });
   for (const attachment of imageAttachments) {
     if (attachment.metadataText) contentParts.push({ type: 'text', text: attachment.metadataText });
     contentParts.push({ type: 'image', data: attachment.data, mimeType: attachment.mimeType, pasteId: attachment.id });
   }
-  for (const attachment of pdfAttachments) {
+  for (const attachment of fileAttachments) {
     contentParts.push({
       type: 'file',
       data: attachment.data,
@@ -150,7 +152,7 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
       filename: attachment.name,
     });
   }
-  const content: DesktopPromptContent = imageAttachments.length || pdfAttachments.length ? contentParts : expandedText;
+  const content: DesktopPromptContent = imageAttachments.length || fileAttachments.length ? contentParts : expandedText;
   return { expandedText, used, pastedImages, pastedTexts, imageAttachments, content };
 }
 
@@ -286,7 +288,7 @@ interface ComposerSubmissionOptions {
   setSubmissionRecoveryVersion: Dispatch<SetStateAction<number>>;
   clearNotice(): void;
   /** The composer's inline notice (a Stop that stopped nothing says so here). */
-  showNotice(message: string, tone?: 'info' | 'error'): void;
+  showNotice(message: string, tone?: 'info' | 'error', options?: { headline?: boolean; details?: string }): void;
   setAttachmentError(message: string): void;
   removeAttachments(ids: Set<number>): void;
   mergeRestoredAttachments(restored: ComposerAttachment[], restoredText: string): string;
@@ -317,6 +319,8 @@ interface ComposerSubmissionOptions {
   plainText?: boolean;
   /** The composer's route has no model: a message send opens the model picker. */
   modelMissing?: boolean;
+  /** The attached audio or video held back: a message send says why and keeps the draft. */
+  mediaBlock?: Pick<ReturnType<typeof useComposerMediaRefusal>, 'refusal' | 'tell' | 'refuse'>;
 }
 
 export function useComposerSubmission({
@@ -357,10 +361,12 @@ export function useComposerSubmission({
   identityScope = '',
   plainText = false,
   modelMissing = false,
+  mediaBlock,
   chipEdits,
   landedDraft,
   tagged,
 }: ComposerSubmissionOptions) {
+  const { refusal: mediaRefusal, tell: tellMediaRefusal, refuse: refuseMedia } = mediaBlock ?? {};
   // A send is working out its retry key (it awaits chip digests).
   const keyingRef = useRef(false);
   // The conversation this composer sends into now: the one it shows, its
@@ -526,6 +532,10 @@ export function useComposerSubmission({
       // draft. An unanswered request (no picker on this surface) falls through
       // so the runtime's model-required error surfaces.
       if (!slashCommand && modelMissing && requestOpenModelPicker()) return;
+      if (!slashCommand && mediaRefusal) {
+        tellMediaRefusal?.();
+        return;
+      }
       reportComposerAction({
         kind: 'composer-action',
         action: 'submit',
@@ -716,7 +726,9 @@ export function useComposerSubmission({
         }
       } catch (error) {
         // A send that failed after the composer moved on is not reported here: it waits with the conversation it left.
-        if (routeRef.current === origin) setAttachmentError(composerSubmitErrorText(error));
+        if (routeRef.current !== origin) return;
+        if (refuseMedia && mediaErrorCode(error)) refuseMedia(error, submittedAttachments);
+        else setAttachmentError(composerSubmitErrorText(error));
       } finally {
         if (showsSubmitProgress) {
           submittingRef.current = false;
@@ -757,6 +769,9 @@ export function useComposerSubmission({
       sessionId,
       plainText,
       modelMissing,
+      mediaRefusal,
+      tellMediaRefusal,
+      refuseMedia,
     ]
   );
 

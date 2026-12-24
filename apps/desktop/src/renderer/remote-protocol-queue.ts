@@ -161,9 +161,9 @@ const PANE_CONCURRENCY = 6;
 const PANE_PAGE_READS: ReadonlySet<string> = new Set(['visualizePanePages']);
 const PANE_PAGE_CONCURRENCY = 3;
 
-// A local file read whole for an attachment (remote-protocol-attachments.ts): its ranges wait for the same byte budget as
-// previews, so it holds no general slot and fences no preview range while it waits.
-const LOCAL_FILE_READS: ReadonlySet<string> = new Set(['readLocalFile']);
+// A local file read whole for an attachment, or a file of a schedule or webhook opened (remote-protocol-attachments.ts): its ranges
+// wait for the same byte budget as previews, so it holds no general slot and fences no preview range while it waits.
+const LOCAL_FILE_READS: ReadonlySet<string> = new Set(['readLocalFile', 'readStoredFile']);
 const LOCAL_FILE_CONCURRENCY = 2;
 
 // A file read whole into the editor, a conversation's pictures and the icons of its sites: seconds on a slow link, in slots of

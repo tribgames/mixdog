@@ -1,9 +1,10 @@
-import { Check, ChevronDown, GitBranch, GitMerge, Plus } from 'lucide-react';
+import { ChevronDown, GitBranch, GitMerge, Plus } from 'lucide-react';
 import type { CSSProperties, HTMLAttributes, RefObject } from 'react';
 import { createPortal } from 'react-dom';
 
 import { useMobileBack } from './mobile-back';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 
 import type { DesktopBranchOccupancy, DesktopGitBranch, DesktopGitStatus } from '../shared/contract';
 import { commitImmediateOverlay } from './immediate-overlay';
@@ -272,11 +273,7 @@ export function SourceControlBranchPicker({
                                 else checkoutOrOpen(branch);
                               }}
                             >
-                              {branch.current ? (
-                                <Check size={14} aria-hidden="true" />
-                              ) : (
-                                <GitBranch size={14} aria-hidden="true" />
-                              )}
+                              <GitBranch size={14} aria-hidden="true" />
                               <span>{branch.name}</span>
                               {holder || external ? (
                                 <small className="dock-scm-branch-mark">{holder ? t('In use') : t('External')}</small>
@@ -285,6 +282,7 @@ export function SourceControlBranchPicker({
                                   <small>{branch.lastCommitRelative || branch.upstream}</small>
                                 )
                               )}
+                              <MenuCheck checked={branch.current} />
                             </button>
                             {!branch.remote && (
                               <>

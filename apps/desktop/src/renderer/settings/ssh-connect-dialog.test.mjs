@@ -964,6 +964,12 @@ test('per-server settings: folder, key file and auto-reconnect are saved for the
   assert.equal(reconnect.getAttribute('role'), 'switch', 'auto-reconnect is the shared switch, not a check box');
   assert.equal(reconnect.getAttribute('aria-label'), 'Reconnect automatically when the connection drops');
   assert.ok(reconnect.closest('.compact-switch'));
+  assert.equal(
+    reconnect.closest('.ssh-check').firstElementChild.textContent,
+    'Reconnect automatically when the connection drops',
+    'the switch stands right of its label'
+  );
+  assert.equal(reconnect.closest('.ssh-check').lastElementChild.contains(reconnect), true);
   assert.equal(folder.value, '/srv/app');
   assert.equal(reconnect.checked, false);
   await typeInto(folder, '~/work');

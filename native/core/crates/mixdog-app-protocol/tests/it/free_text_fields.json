@@ -817,6 +817,14 @@
      "fields": []
     }
    },
+   "channel/getChannelSetup": {
+    "/options": {
+     "source": "native/core/crates/mixdog-services/src/channels/stored_files.rs asked",
+     "fields": [
+      "/attachments"
+     ]
+    }
+   },
    "channel/setWebhookConfig": {
     "/patch": {
      "source": "native/core/crates/mixdog-services/src/channels/ports.rs WebhookPatch::from_params",
@@ -844,6 +852,12 @@
       "/owner",
       "/executorAgentId"
      ]
+    },
+    "/options": {
+     "source": "native/core/crates/mixdog-services/src/channels/stored_files.rs asked",
+     "fields": [
+      "/attachments"
+     ]
     }
    },
    "channel/saveWebhook": {
@@ -859,6 +873,12 @@
       "/attachments/*",
       "/owner",
       "/executorAgentId"
+     ]
+    },
+    "/options": {
+     "source": "native/core/crates/mixdog-services/src/channels/stored_files.rs asked",
+     "fields": [
+      "/attachments"
      ]
     }
    },
@@ -2942,6 +2962,7 @@
     "answer model/proxy/execute /result/failure/quotaScope",
     "answer model/proxy/execute /result/failure/transport/fault",
     "answer model/proxy/execute /result/models/*/defaultReasoningLevel",
+    "answer model/proxy/execute /result/models/*/mediaWire",
     "answer model/proxy/execute /result/models/*/mode",
     "answer model/proxy/execute /result/models/*/picker/defaultModelParameters/*",
     "answer model/proxy/execute /result/models/*/picker/modelParameterOptions/*/kind",
@@ -3037,12 +3058,15 @@
     "request channel/call /args/entry/attachments/*",
     "request channel/call /args/entry/owner",
     "request channel/call /args/entry/parser",
+    "request channel/getChannelSetup /options/attachments",
     "request channel/retryRoutineDelivery /kind",
     "request channel/saveSchedule /entry/attachments/*",
     "request channel/saveSchedule /entry/owner",
+    "request channel/saveSchedule /options/attachments",
     "request channel/saveWebhook /entry/attachments/*",
     "request channel/saveWebhook /entry/owner",
     "request channel/saveWebhook /entry/parser",
+    "request channel/saveWebhook /options/attachments",
     "request computer/userControl /action",
     "request computer/userControl /reason",
     "request config/batchWrite /edits/*/mode",

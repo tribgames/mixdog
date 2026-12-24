@@ -1314,18 +1314,24 @@ export function startNewBranch({
   }
 }
 
-/** The session panel's Branch popup: a body portal under its row and as wide
- *  as it, placed again as the window or the row changes. A press or a user
- *  scroll outside it (its row aside) closes it. "Inside" is its React tree,
- *  body-portalled row menus included (they mark the press on its way through
- *  React), and the dialogs it opens over itself. */
+const CHIP_TAB_WIDTH = 320;
+
+/** The branch tab hosted outside the island as a popup in a body portal: under
+ *  the session panel's Branch row and as wide as it, or over a composer chip at
+ *  its own width; placed again as the window or the anchor changes. A press or a
+ *  user scroll outside it (its anchor aside) closes it. "Inside" is its React
+ *  tree, body-portalled row menus included (they mark the press on its way
+ *  through React), and the dialogs it opens over itself. */
 export function BranchTabHost({
   anchor,
+  chip = false,
   sheet = false,
   onClose,
   children,
 }: {
   anchor: RefObject<HTMLElement | null>;
+  /** The anchor is a chip under the composer, not a row. */
+  chip?: boolean;
   /** A phone's bottom sheet (usePhoneSheet) in place of the popup under the row. */
   sheet?: boolean;
   onClose(): void;
@@ -1338,8 +1344,8 @@ export function BranchTabHost({
   const { style } = useAnchoredPlacement({
     anchor,
     panel: host,
-    width: 'anchor',
-    side: 'below',
+    width: chip ? CHIP_TAB_WIDTH : 'anchor',
+    side: chip ? 'above' : 'below',
     align: 'start',
   });
   useEffect(() => {

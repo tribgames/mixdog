@@ -33,9 +33,27 @@ const SIMPLE_PREFIXES: [&str; 10] =
     ["anthropic/", "openai/", "gemini/", "google/", "xai/", "azure_ai/", "deepseek/", "openrouter/anthropic/", "openrouter/openai/", "vertex_ai/"];
 const BEDROCK_PREFIXES: [&str; 2] = ["anthropic.", "bedrock/anthropic."];
 
-const CAPABILITY_FLAGS: [&str; 6] =
-    ["supportsVision", "supportsFunctionCalling", "supportsWebSearch", "supportsPromptCaching", "supportsFastMode", "supportsReasoning"];
-const GUESSED_FLAGS: [&str; 5] = ["supportsVision", "supportsFunctionCalling", "supportsWebSearch", "supportsPromptCaching", "supportsReasoning"];
+const CAPABILITY_FLAGS: [&str; 8] = [
+    "supportsVision",
+    "supportsAudioInput",
+    "supportsVideoInput",
+    "supportsFunctionCalling",
+    "supportsWebSearch",
+    "supportsPromptCaching",
+    "supportsFastMode",
+    "supportsReasoning",
+];
+const GUESSED_FLAGS: [&str; 7] = [
+    "supportsVision",
+    "supportsAudioInput",
+    "supportsVideoInput",
+    "supportsFunctionCalling",
+    "supportsWebSearch",
+    "supportsPromptCaching",
+    "supportsReasoning",
+];
+/// The audio and video flags, whose `false` is a statement too: a signed-in account's list outranks the catalogue both ways.
+const MEDIA_FLAGS: [&str; 2] = ["supportsAudioInput", "supportsVideoInput"];
 const PRICING_FIELDS: [&str; 17] = [
     "inputCostPerM",
     "outputCostPerM",
@@ -118,6 +136,8 @@ pub fn normalize(entry: &Value) -> Option<Obj> {
         m.insert("regionalUplift".into(), e["regional_endpoint_uplift_multiplier"].clone());
     }
     put(&mut m, "supportsVision", capability(e.get("supports_vision")));
+    put(&mut m, "supportsAudioInput", capability(e.get("supports_audio_input")));
+    put(&mut m, "supportsVideoInput", capability(e.get("supports_video_input")));
     put(&mut m, "supportsFunctionCalling", capability(e.get("supports_function_calling")));
     let web = if e.get("supports_web_search") == Some(&Value::Bool(true)) || e.get("supports_websearch") == Some(&Value::Bool(true)) {
         Some(Value::Bool(true))
@@ -372,8 +392,11 @@ fn models_dev_metadata(row: &Value) -> Obj {
     raw.insert("reasoning_options".into(), options);
     put(&mut raw, "reasoning_content_field", row.pointer("/interleaved/field").filter(|v| truthy(Some(v))).cloned());
     put(&mut raw, "supports_function_calling", capability(row.get("tool_call")));
-    let vision = row.pointer("/modalities/input").and_then(Value::as_array).map(|a| Value::Bool(a.iter().any(|m| m.as_str() == Some("image"))));
-    put(&mut raw, "supports_vision", vision);
+    let input = row.pointer("/modalities/input").and_then(Value::as_array);
+    let reads = |modality: &str| input.map(|a| Value::Bool(a.iter().any(|m| m.as_str() == Some(modality))));
+    put(&mut raw, "supports_vision", reads("image"));
+    put(&mut raw, "supports_audio_input", reads("audio"));
+    put(&mut raw, "supports_video_input", reads("video"));
     put(&mut raw, "supports_prompt_caching", nn(cost_or_empty.get("cache_read")).then_some(Value::Bool(true)));
     let mut out = normalize(&Value::Object(raw)).expect("an object");
     out.extend(models_dev_pricing(Some(cost_or_empty)));
@@ -405,6 +428,9 @@ pub fn roster_row_metadata(provider: &str, row: &Value, stated: bool) -> Obj {
     m.insert("contextWindow".into(), num(window));
     m.insert("outputTokens".into(), output);
     put(&mut m, "supportsVision", flag("supportsVision"));
+    for key in MEDIA_FLAGS {
+        put(&mut m, key, capability(row.get(key)));
+    }
     put(&mut m, "supportsFunctionCalling", flag("supportsFunctionCalling"));
     put(&mut m, "supportsWebSearch", flag("supportsWebSearch"));
     put(&mut m, "supportsPromptCaching", flag("supportsPromptCaching"));
@@ -672,7 +698,15 @@ impl Lookup<'_> {
         } else {
             let row = if gemini { self.rosters.exact_row(source_provider, original_id) } else { self.rosters.row(source_provider, original_id) };
             // A saved row states its ladder only for a listing of its own id, the one that loads it with the roster.
-            row.map(|row| roster_row_metadata(provider, &row, listed.is_some() && states_efforts_of(&row, original_id)))
+            row.map(|row| {
+                let mut saved = roster_row_metadata(provider, &row, listed.is_some() && states_efforts_of(&row, original_id));
+                // A saved row does not tell the provider's word from the catalogue's of its day. Beside a fresh row it says
+                // nothing, or an old `false` of the catalogue would be saved again for ever.
+                if listed.is_some() {
+                    MEDIA_FLAGS.iter().for_each(|key| put(&mut saved, key, None));
+                }
+                saved
+            })
         };
         let seed = source.as_ref().and_then(|s| registry::seed_row(s, original_id));
         let acp_fallback = registry::is_acp_antigravity(provider)

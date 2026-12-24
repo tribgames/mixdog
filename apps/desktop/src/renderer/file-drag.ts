@@ -1,5 +1,6 @@
 import type { DesktopApi, DesktopLocalPathEntry } from '../shared/contract';
 import { localFileMimeTypeForPath } from '../shared/local-files';
+import { MAX_PROMPT_FILE_BYTES } from '../shared/prompt-limits';
 import { rangeBytes } from './remote-file-range';
 
 export const MIXDOG_PROJECT_PATHS_MIME = 'application/x-mixdog-project-paths';
@@ -113,10 +114,13 @@ export function droppedLocalPaths(transfer: DataTransfer): string[] {
   return [...new Set([...custom, ...native])].slice(0, 100);
 }
 
+/** `onLeftOut` is told of each file kept to its path because `limit` files were read or it is too large to read;
+ *  without it, one that is too large is an error as any failed read. */
 export async function localFilesFromPaths(
   api: DesktopApi,
   paths: string[],
-  limit = 8
+  limit = 8,
+  onLeftOut?: (entry: DesktopLocalPathEntry, limit: 'count' | 'size') => void
 ): Promise<{
   files: File[];
   directories: DesktopLocalPathEntry[];
@@ -151,6 +155,12 @@ export async function localFilesFromPaths(
     }
     if (files.length >= limit) {
       unattachedPaths.push(entry.absolutePath);
+      onLeftOut?.(entry, 'count');
+      continue;
+    }
+    if (onLeftOut && entry.size > MAX_PROMPT_FILE_BYTES) {
+      unattachedPaths.push(entry.absolutePath);
+      onLeftOut(entry, 'size');
       continue;
     }
     try {

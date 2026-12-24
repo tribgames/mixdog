@@ -8,7 +8,7 @@ import { readResolvedEffort } from './model-route-utils';
 import { readEffortAuto } from './route-auto-effort';
 import { invokeOrHeld } from './section-capabilities';
 
-const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v4';
+const MODEL_CATALOG_STORAGE_KEY = 'mixdog.desktop-model-catalog.v5';
 const MODEL_CATALOG_LIMIT = 1_000;
 const NATIVE_ANTIGRAVITY_PROVIDER = 'acp-antigravity';
 
@@ -93,6 +93,8 @@ function modelOption(value: unknown): DesktopModelOption | null {
     ...(typeof option.latest === 'boolean' ? { latest: option.latest } : {}),
     ...(typeof option.description === 'string' ? { description: option.description } : {}),
     ...(option.supportsVision === true ? { supportsVision: true } : {}),
+    ...(typeof option.supportsAudioInput === 'boolean' ? { supportsAudioInput: option.supportsAudioInput } : {}),
+    ...(typeof option.supportsVideoInput === 'boolean' ? { supportsVideoInput: option.supportsVideoInput } : {}),
     effortOptions: effortOptions(option.effortOptions),
     fastCapable: option.fastCapable === true,
     fastEfforts: stringArray(option.fastEfforts),

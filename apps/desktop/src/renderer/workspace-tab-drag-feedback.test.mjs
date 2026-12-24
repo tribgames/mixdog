@@ -1,5 +1,5 @@
-// The tab strip's drag feedback: the dragged tab (or the whole group) dims in
-// place, and the keyboard moves a tab one place as a drag would.
+// The tab strip's drag feedback: the dragged tab (or the whole group) is lifted
+// off its place, and the keyboard moves a tab one place as a drag would.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -67,23 +67,52 @@ function drag(type, node) {
   return act(async () => node.dispatchEvent(event));
 }
 
-test('a dragged tab dims in place until its drag ends', async (t) => {
+test('a dragged tab is held itself until its drag ends', async (t) => {
   const { tab } = await mount(t);
   await drag('dragstart', tab('b'));
+  assert.equal(document.querySelector('.drag-lift-item').dataset.tabKey, 'session:b');
+  assert.equal(tab('b').hasAttribute('data-lifted'), true);
   assert.equal(tab('b').dataset.reordering, 'true');
   assert.equal(tab('a').dataset.reordering, undefined);
   await drag('dragend', tab('b'));
   assert.equal(tab('b').dataset.reordering, undefined);
+  assert.equal(document.querySelector('.drag-lift, [data-lifted]'), null);
 });
 
-test('a group dragged by its strip dims the whole tab run', async (t) => {
+test('a group dragged by its strip is lifted with every tab', async (t) => {
   const { host } = await mount(t);
   const strip = host.querySelector('.workspace-tabs');
   await drag('dragstart', strip);
   assert.equal(strip.dataset.reordering, 'true');
   assert.equal(host.querySelectorAll('.workspace-tab[data-reordering]').length, 0);
+  assert.equal(document.querySelectorAll('.drag-lift-item > .workspace-tab').length, tabs.length);
   await drag('dragend', strip);
   assert.equal(strip.dataset.reordering, undefined);
+});
+
+test('a dragged tab shows no line at its own place, on either side of it', async (t) => {
+  const { host, tab } = await mount(t);
+  tabs.forEach(({ selection }, index) => {
+    const left = index * 100;
+    tab(selection.id).getBoundingClientRect = () => ({ left, right: left + 100, width: 100, top: 0, bottom: 30 });
+  });
+  let refused = false;
+  const over = async (clientX) => {
+    const event = new window.Event('dragover', { bubbles: true, cancelable: true });
+    Object.assign(event, { clientX, dataTransfer: { dropEffect: 'none', effectAllowed: 'move', types: [] } });
+    await act(async () => host.querySelector('.workspace-tabs').dispatchEvent(event));
+    refused = !event.defaultPrevented;
+    return host.querySelectorAll('.drop-target-left, .drop-target-right').length;
+  };
+  await drag('dragstart', tab('b'));
+  assert.ok((await over(10)) > 0, 'before a it would move');
+  assert.equal(refused, false);
+  for (const x of [90, 110, 190, 210]) {
+    assert.equal(await over(x), 0, `${x}px: it would stay`);
+    assert.equal(refused, true, `${x}px: the no-drop cursor`);
+  }
+  assert.ok((await over(290)) > 0, 'after c it would move');
+  await drag('dragend', tab('b'));
 });
 
 test('Ctrl+Shift+PageUp/PageDown moves the focused tab one place at the drop index a drag would use', async (t) => {

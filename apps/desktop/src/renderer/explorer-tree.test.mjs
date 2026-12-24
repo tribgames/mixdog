@@ -887,3 +887,38 @@ test('a row drag stays with the tree and its marks end with the drag, wherever t
   await act(async () => window.dispatchEvent(new window.Event('dragend')));
   assert.equal(document.querySelector('[data-reordering], .mx-drop-zone, [data-drag-invalid]'), null);
 });
+
+test('a folder frame goes when the drag leaves the tree from a row, and several files travel as their count', async (t) => {
+  const view = fixture(t, {
+    listings: {
+      '': [
+        { name: 'docs', dir: true },
+        { name: 'src', dir: true },
+        { name: 'notes.md', dir: false },
+      ],
+    },
+  });
+  await view.render();
+  const cards = () => [...document.querySelectorAll('.drag-lift-card')].map((card) => card.textContent);
+  const gaps = () => [...document.querySelectorAll('[data-lifted]')].map(labelOf);
+  const framed = () => [...document.querySelectorAll('.mx-drop-zone')].length;
+
+  await drag(rowFor('src'), 'dragstart');
+  assert.deepEqual([cards(), gaps()], [['src'], ['src']], 'one row is lifted itself');
+  await drag(rowFor('docs'), 'dragover');
+  await drag(rowFor('docs'), 'dragleave', { relatedTarget: rowFor('notes.md') });
+  assert.equal(framed(), 1, 'on its way to another row');
+  await drag(rowFor('docs'), 'dragleave', { relatedTarget: document.body });
+  assert.equal(framed(), 0, 'gone beside the tree');
+  await drag(rowFor('src'), 'dragend');
+
+  const { default: i18next } = await import('./i18n.ts');
+  t.mock.method(i18next, 't', (key, options) => (key === '{{count}} items' ? `${options.count}개 항목` : key));
+  await act(async () =>
+    rowFor('notes.md').dispatchEvent(new window.MouseEvent('click', { bubbles: true, ctrlKey: true }))
+  );
+  await drag(rowFor('notes.md'), 'dragstart');
+  assert.deepEqual([cards(), gaps()], [['2개 항목'], []], 'several have no one picture');
+  await drag(rowFor('notes.md'), 'dragend');
+  assert.deepEqual(cards(), []);
+});

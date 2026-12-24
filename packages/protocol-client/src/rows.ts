@@ -1466,6 +1466,7 @@ function roomRowText(room: Obj, body: string): string {
   const names = Array.isArray(room.names) ? room.names.join(', ') : '';
   const who = names || text(room.name) || text(room.speaker) || 'agent';
   if (room.kind === 'user' || room.kind === 'speech') return body;
+  if (room.kind === 'notice') return `${who} · ${body}`;
   if (room.kind === 'pass') return room.failed ? `${who} · no reply` : `${who} · pass`;
   if (room.kind === 'cap' && room.usage) return 'Paused: the usage limit was reached.';
   if (room.kind === 'cap') return 'Stopped at the room limit. Continue to run another batch.';

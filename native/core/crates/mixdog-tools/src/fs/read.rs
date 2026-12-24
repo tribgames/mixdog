@@ -30,6 +30,7 @@ use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::JsonValue;
+use mixdog_protocol::media::probe_media;
 use sha2::{Digest, Sha256};
 
 use super::common::*;
@@ -45,9 +46,9 @@ mod window;
 
 use document::{Document, IMAGE_SIGNATURE_BYTES, document_kind, image_ext, image_inline_refusal, is_notebook, sniffed_image};
 use window::{
-    BufferedPrefix, CLIP_TAIL_BYTES, Collector, OwnedNonUtf16, ReadText, Utf16Scan, WindowFacts, binary_preview, buffered_utf16_window_with_prefix,
-    buffered_window, char_starts, cut_of, decode_for_read, decode_non_utf16_owned, hash_utf16_text, invalid_utf8_note, render_read_line, scan_utf16,
-    smart_stream_summary, stream_window, utf16_bom,
+    BufferedPrefix, CLIP_TAIL_BYTES, Collector, HUGE_MEDIA_TAIL, OwnedNonUtf16, ReadText, Utf16Scan, WindowFacts, binary_preview,
+    buffered_utf16_window_with_prefix, buffered_window, char_starts, cut_of, decode_for_read, decode_non_utf16_owned, hash_utf16_text, huge_media_notice,
+    invalid_utf8_note, media_notice, render_read_line, scan_utf16, smart_stream_summary, stream_window, utf16_bom,
 };
 pub(super) use window::{clip_line, content_hash_of};
 
@@ -710,8 +711,10 @@ fn decode_and_render_bytes(
     }
     match decode_non_utf16_owned(bytes) {
         OwnedNonUtf16::Binary(bytes) => {
-            let start = (e.offset as usize).min(bytes.len());
-            let out = binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64);
+            let out = media_notice(&shown, probe_media(std::io::Cursor::new(&bytes), "", &shown), bytes.len() as u64).unwrap_or_else(|| {
+                let start = (e.offset as usize).min(bytes.len());
+                binary_preview(&shown, &bytes[start..], e.offset, bytes.len() as u64)
+            });
             let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
             DecodedOutcome::Binary { out, meta, bytes_hash }
         }
@@ -2615,11 +2618,18 @@ impl ReadTool {
             );
             return Err(fail(ToolErrorCode::TooLarge { limit: MAX_FILE_BYTES, actual: stat.len }, text));
         }
+        let observe = |meta: SnapshotMeta| version.map(|v| Observed { path: key_path.clone(), version: v, meta });
+        if probe_media(std::io::Cursor::new(&head), "", shown).is_some() {
+            let tail = read_range(ctx, abs, shown, stat.len.saturating_sub(HUGE_MEDIA_TAIL), HUGE_MEDIA_TAIL).await?;
+            if let Some(text) = huge_media_notice(shown, &head, &tail, stat.len) {
+                let meta = SnapshotMeta { ranges: Some(Vec::new()), ..SnapshotMeta::new("read_hex") };
+                return Ok(Body { observed: observe(meta), ..Body::text(text) });
+            }
+        }
         if !e.ranged {
             return Ok(Body::text(format!("Error: file size {} bytes exceeds {MAX_FILE_BYTES}-byte cap.", stat.len)));
         }
         let tail = if stat.len > head.len() as u64 && stat.len > 4096 { read_range(ctx, abs, shown, stat.len - 4096, 4096).await? } else { Vec::new() };
-        let observe = |meta: SnapshotMeta| version.map(|v| Observed { path: key_path.clone(), version: v, meta });
         if head.contains(&0) || tail.contains(&0) {
             let preview = if e.offset == 0 {
                 head[..head.len().min(BINARY_PREVIEW_BYTES)].to_vec()

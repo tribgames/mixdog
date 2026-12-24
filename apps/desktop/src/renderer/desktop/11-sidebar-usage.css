@@ -70,8 +70,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.row-overflow-menu.usage-menu .row-overflow-check {
-  margin-top: -1px;
+.row-overflow-menu.usage-menu .mx-menu-check {
+  margin-top: 2px;
+}
+.row-overflow-menu.usage-menu > button > .row-overflow-submenu {
+  margin-top: 3px;
 }
 .row-overflow-menu.usage-menu > button[role="menuitemradio"][aria-checked="true"] {
   font-weight: var(--mx-weight-semibold);

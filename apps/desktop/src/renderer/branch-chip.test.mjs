@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { drawnMenuRow } from './test-support/menu-rows.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 const { overrideConfirmAction, overridePromptAction } = await import('./app-confirm.tsx');
 
@@ -1369,6 +1370,11 @@ test('source-control picker marks occupied branches and routes the click', async
   await act(async () => mains[1].click());
   assert.deepEqual(opened, ['other']);
   assert.deepEqual(checkouts, []);
+  assert.deepEqual(mains.map(drawnMenuRow), [
+    ['icon', 'main', 'check'],
+    ['icon', 'feat/ssh-remote', 'In use', 'slot'],
+    ['icon', 'ext-branch', 'External', 'slot'],
+  ]);
 });
 
 const DAY = 86_400_000;

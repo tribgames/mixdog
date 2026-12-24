@@ -25,6 +25,9 @@ pub mod leak;
 mod leak_tests;
 pub mod listing_row;
 pub mod local;
+pub mod media_part;
+#[cfg(test)]
+mod media_wire_tests;
 pub mod openai;
 pub(crate) mod own_call_ids;
 pub(crate) mod rejections;

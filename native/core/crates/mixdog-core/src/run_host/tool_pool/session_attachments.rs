@@ -1,9 +1,13 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
 
 use async_trait::async_trait;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_js::js_trim;
@@ -13,14 +17,16 @@ use mixdog_rt::LaneToken;
 use mixdog_services::task_reports::collect::Options;
 use mixdog_services::task_reports::collect::OutsideReads;
 use mixdog_services::task_reports::collect::admit_named;
+use mixdog_services::task_reports::collect::attachment_reference;
 use mixdog_services::task_reports::collect::handoff_paths;
 use mixdog_services::task_reports::collect::resolve_handoff_attachments;
 use mixdog_services::task_reports::collect::session_roots;
-use mixdog_services::task_reports::collect::store_attachment;
 use mixdog_store::blobs::BlobStore;
 use mixdog_store::schema::bounded::Digest;
 use mixdog_store::schema::record::Header;
 use serde_json::Value;
+
+use crate::run_host::recipient_media::HELD_BYTES;
 
 /// `rt.session.messages` of the calling session: its model messages, the prompt of the turn the call runs in included
 /// (Node commits the user turn to the session before the provider call, `precommitUserTurn`).
@@ -84,7 +90,8 @@ impl HandoffAttachments {
 
     /// `resolveHandoffAttachments(refs, { messages, roots: sessionRoots(session, callerCwd), cwd: callerCwd, surface })
     /// .parts` for the calling session; a named file outside its folders is read only where the session's `read` opens
-    /// it unasked. `Err` is the text Node throws.
+    /// it unasked. A file read here is not stored yet: its part holds its bytes ([`HELD_BYTES`]) until the recipient is known
+    /// to take it (`RecipientCheck::admit`). `Err` is the text Node throws.
     pub async fn resolve(&self, thread: &ThreadId, refs: &Value, cwd: &str, surface: &str) -> Result<Vec<Value>, String> {
         if refs.is_null() {
             return Ok(Vec::new());
@@ -92,19 +99,29 @@ impl HandoffAttachments {
         let messages = Value::Array(self.messages.messages(thread).await?);
         let (candidates, outside) = self.judged(thread, cwd, handoff_paths(refs, &messages)).await;
         let (data_dir, scopes, cwd, refs, surface) = (self.data_dir.clone(), self.scopes.clone(), cwd.to_owned(), refs.clone(), surface.to_owned());
-        let found = self
-            .lane
+        self.lane
             .submit(&CancellationToken::new(), move |lane| {
                 let options = Options { cwd, roots: session_roots(&candidates), scopes };
                 let blobs = BlobStore::new(&data_dir);
                 // `readAttachmentBuffer(id).length`: the stored bytes, verified against their address.
                 let stored_len = |id: &str| blobs.read(lane, &Digest::try_from(format!("sha256:{id}")).ok()?).ok().map(|bytes| bytes.len() as u64);
-                resolve_handoff_attachments(lane, &refs, &messages, &options, &outside, &surface, &stored_len, &|bytes| store_attachment(&blobs, lane, bytes))
+                let held: RefCell<HashMap<String, String>> = RefCell::default();
+                let hold = |bytes: &[u8]| {
+                    let reference = attachment_reference(bytes)?;
+                    held.borrow_mut().insert(reference.clone(), STANDARD.encode(bytes));
+                    Ok(reference)
+                };
+                let mut parts = resolve_handoff_attachments(lane, &refs, &messages, &options, &outside, &surface, &stored_len, &hold)?.parts;
+                for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+                    if let Some(data) = part.get("attachmentRef").and_then(Value::as_str).and_then(|id| held.borrow().get(id).cloned()) {
+                        part.insert(HELD_BYTES.into(), Value::String(data));
+                    }
+                }
+                Ok(parts)
             })
             .map_err(|error| format!("{error:?}"))?
             .await
-            .map_err(|error| format!("{error:?}"))??;
-        Ok(found.parts)
+            .map_err(|error| format!("{error:?}"))?
     }
 
     /// Where the calling session's file `raw`, named from `cwd` as `what`, is read ([`admit_named`] against its folders).
@@ -155,6 +172,7 @@ impl crate::run_host::late::Bound for LateAttachments {
 
 #[cfg(test)]
 mod tests {
+    use mixdog_services::task_reports::collect::store_attachment;
     use serde_json::json;
 
     use super::*;
@@ -181,7 +199,7 @@ mod tests {
                 mixdog_statefile::create_private_dir_all(lane, &a).unwrap();
                 mixdog_statefile::create_private_dir_all(lane, &b).unwrap();
                 mixdog_statefile::append_file(lane, &a.join("notes.md"), b"# notes\nhello\n").unwrap();
-                mixdog_statefile::append_file(lane, &a.join("shot.png"), &[0x89, b'P', b'N', b'G']).unwrap();
+                mixdog_statefile::append_file(lane, &a.join("shot.png"), PNG).unwrap();
                 mixdog_statefile::append_file(lane, &b.join("outside.md"), b"outside\n").unwrap();
                 mixdog_statefile::append_file(lane, &b.join(".npmrc"), b"//registry/:_authToken=x\n").unwrap();
                 mixdog_statefile::append_file(lane, &a.join(".npmrc"), b"//registry/:_authToken=x\n").unwrap();
@@ -192,6 +210,8 @@ mod tests {
         job.await.unwrap();
         (dir, root, other)
     }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
     /// A file the project holds under a folder named `~`; the home folder holds none of that name.
     const TILDE_NOTE: &str = "mixdog-handoff-tilde-3f9c.md";
@@ -238,30 +258,33 @@ mod tests {
         }
     }
 
-    /// A file of the caller's folder is stored and comes back as the reference part Node's `referencePart` builds; the
-    /// stored bytes are the file's, under their content address in the attachment store.
+    /// A file of the caller's folder comes back as the reference part Node's `referencePart` builds, holding its bytes; it is
+    /// stored only once the recipient is known to take it.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_file_in_the_callers_folder_becomes_a_stored_reference_part() {
+    async fn a_file_in_the_callers_folder_becomes_a_reference_part_that_holds_its_bytes() {
         let (dir, root, _) = tree().await;
         let data = dir.path().join("data");
         let attachments = resolver(data.clone(), Vec::new());
         let cwd = root.to_string_lossy().into_owned();
         let parts = attachments.resolve(&ThreadId::from("sess_a"), &json!(["notes.md", "shot.png"]), &cwd, "session").await.unwrap();
         let notes = mixdog_store::blobs::digest_of(b"# notes\nhello\n").as_str().trim_start_matches("sha256:").to_owned();
-        let shot = mixdog_store::blobs::digest_of(&[0x89, b'P', b'N', b'G']).as_str().trim_start_matches("sha256:").to_owned();
+        let shot = mixdog_store::blobs::digest_of(PNG).as_str().trim_start_matches("sha256:").to_owned();
         assert_eq!(
             parts,
             vec![
-                json!({ "type": "text", "textKind": "file", "attachmentRef": notes, "sizeBytes": 14, "mimeType": "text/markdown", "filename": "notes.md" }),
-                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 4, "mimeType": "image/png", "filename": "shot.png" }),
+                json!({ "type": "text", "textKind": "file", "attachmentRef": notes, "sizeBytes": 14, "mimeType": "text/markdown", "filename": "notes.md", "data": STANDARD.encode(b"# notes\nhello\n") }),
+                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 8, "mimeType": "image/png", "filename": "shot.png", "data": STANDARD.encode(PNG) }),
             ]
         );
-        let stored = data.join(mixdog_store::schema::blob::BLOB_DIR).join(&notes[..2]).join(&notes);
-        assert_eq!(mixdog_statefile::read_content(&stored).unwrap().unwrap(), b"# notes\nhello\n");
-        // What the forwarded prompt carries (`handoffContent`): the text, then the parts as they are.
+        assert!(!data.join(mixdog_store::schema::blob::BLOB_DIR).exists(), "nothing is stored");
+        // What the forwarded prompt carries (`handoffContent`): the text, then the references alone.
         let content = mixdog_agent::agent_tool::flow::handoff::handoff_content("look", &parts);
         assert_eq!(content[0], json!({ "type": "text", "text": "look" }));
-        assert_eq!(content.as_array().unwrap()[1..], parts[..]);
+        let mut references = parts;
+        for part in &mut references {
+            part.as_object_mut().unwrap().shift_remove(HELD_BYTES);
+        }
+        assert_eq!(content.as_array().unwrap()[1..], references[..]);
     }
 
     /// Where the session's `read` runs unasked, a file beside its folders is attached; where it would ask first, that

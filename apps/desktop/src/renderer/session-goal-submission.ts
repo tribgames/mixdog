@@ -3,11 +3,28 @@ import type { GoalSnapshot } from './desktop-types';
 
 export const GoalSubmissionContext = createContext('');
 
+/** What the island's Goal segment shows: the goal and the to-do list, or, beside the session panel with its Goal
+ *  section hidden, only a goal not finished yet. */
+export type GoalIslandShows = 'all' | 'unfinished';
+export const GoalIslandShowsContext = createContext<GoalIslandShows>('all');
+
 // Kept outside SessionGoalIsland so the composer island can provide the
 // submission scope while the Goal module loads only for a session that has a
 // Goal. It adds no element: the Goal is a direct segment of the island pill.
-export function SessionGoalHost({ children, submissionId = '' }: { children?: ReactNode; submissionId?: string }) {
-  return createElement(GoalSubmissionContext.Provider, { value: submissionId }, children);
+export function SessionGoalHost({
+  children,
+  submissionId = '',
+  shows = 'all',
+}: {
+  children?: ReactNode;
+  submissionId?: string;
+  shows?: GoalIslandShows;
+}) {
+  return createElement(
+    GoalSubmissionContext.Provider,
+    { value: submissionId },
+    createElement(GoalIslandShowsContext.Provider, { value: shows }, children)
+  );
 }
 
 // Clock/transport publications are not a new goal. Only an actual change to

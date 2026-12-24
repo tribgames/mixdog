@@ -4,6 +4,7 @@ import type { DockAction } from './pane-dock-chrome';
 
 import { type DiffStyle, readDiffStyle, writeDiffStyle } from './desktop-types';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { useMobileRemoteSurface } from './mobile-surface';
@@ -109,7 +110,8 @@ export function DiffHeaderControls({ viewMode, onViewModeChange, splitAvailable 
                   action.onSelect();
                 }}
               >
-                {action.label}
+                <span>{action.label}</span>
+                <MenuCheck checked={action.checked} />
               </button>
             ))}
           </div>

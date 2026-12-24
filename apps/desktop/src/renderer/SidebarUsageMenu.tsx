@@ -1,9 +1,10 @@
-import { Check, ChevronRight, MoreHorizontal } from 'lucide-react';
+import { ChevronRight, MoreHorizontal } from 'lucide-react';
 import { type ComponentProps, type KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { closeOnUserScroll, useMenuDismiss } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
@@ -46,9 +47,6 @@ function RadioItem({
       {...item}
       onClick={onSelect}
     >
-      <span className="row-overflow-check" aria-hidden="true">
-        {checked && <Check size={14} />}
-      </span>
       {hint && twoLine ? (
         <span className="row-overflow-label mx-menu-item-copy">
           <span>{label}</span>
@@ -57,6 +55,7 @@ function RadioItem({
       ) : (
         <span className="row-overflow-label">{label}</span>
       )}
+      <MenuCheck checked={checked} size={16} />
     </button>
   );
 }
@@ -68,10 +67,8 @@ function CheckItem({
 }: { checked: boolean; label: string } & Omit<ComponentProps<'button'>, 'type' | 'role' | 'children'>) {
   return (
     <button type="button" role="menuitemcheckbox" aria-checked={checked} {...button}>
-      <span className="row-overflow-check" aria-hidden="true">
-        {checked && <Check size={14} />}
-      </span>
       <span className="row-overflow-label">{label}</span>
+      <MenuCheck checked={checked} size={16} />
     </button>
   );
 }
@@ -312,7 +309,6 @@ export function SidebarUsageMenu({
                 {/* biome-ignore lint/a11y/useSemanticElements: <hr> default border/margin would change the styling. */}
                 <div className="usage-menu-separator" role="separator" />
                 <button type="button" role="menuitem" data-usage-limits {...submenu.trigger('limits')}>
-                  <span className="row-overflow-check" aria-hidden="true" />
                   <span className="row-overflow-label">{t('Visible limits')}</span>
                   <ChevronRight className="row-overflow-submenu" size={14} aria-hidden="true" />
                 </button>

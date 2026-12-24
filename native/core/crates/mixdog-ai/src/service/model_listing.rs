@@ -68,6 +68,12 @@ pub fn listing_value(record: &ModelRecord) -> Value {
             put(key, json!(true));
         }
     }
+    // Unlike the flags above, a stated "no" is kept apart from an unstated one.
+    for (key, stated) in [("supportsAudioInput", record.audio.stated()), ("supportsVideoInput", record.video.stated())] {
+        if let Some(on) = stated {
+            put(key, json!(on));
+        }
+    }
     if !record.reasoning_efforts.is_empty() {
         put("reasoningLevels", json!(record.reasoning_efforts));
     }
@@ -202,5 +208,33 @@ mod tests {
         ] {
             assert!(listing.get(key).is_none(), "{key}");
         }
+    }
+
+    /// The listing row is also what a roster file keeps: both answers survive it, and a row saved without them is unknown.
+    #[test]
+    fn audio_and_video_survive_a_saved_row_and_the_picker_row_in_all_three_states() {
+        for (audio, video) in [(Some(true), Some(false)), (Some(false), None), (None, None)] {
+            let mut record = full();
+            (record.audio, record.video) = (Capability::of(audio), Capability::of(video));
+            let listing = listing_value(&record);
+            let read = crate::providers::listing_row::record(listing.as_object().unwrap().clone());
+            assert_eq!((read.supports_audio, read.supports_video), (audio, video));
+            let row = provider_model_cache_row("custom-gw", &listing, false);
+            let shown = |key: &str| row.get(key).and_then(Value::as_bool);
+            assert_eq!((shown("supportsAudioInput"), shown("supportsVideoInput")), (audio, video));
+        }
+    }
+
+    #[test]
+    fn a_catalogue_record_saved_before_audio_and_video_reads_as_unknown() {
+        let mut record = full();
+        (record.audio, record.video) = (Capability::Yes, Capability::No);
+        let mut saved = serde_json::to_value(&record).unwrap();
+        assert_eq!(serde_json::from_value::<ModelRecord>(saved.clone()).unwrap(), record);
+        let fields = saved.as_object_mut().unwrap();
+        fields.shift_remove("audio");
+        fields.shift_remove("video");
+        let old: ModelRecord = serde_json::from_value(saved).unwrap();
+        assert_eq!((old.audio, old.video), (Capability::Unknown, Capability::Unknown));
     }
 }

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { drawnMenuRow } from './test-support/menu-rows.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const ANDROID_PHONE =
@@ -30,7 +31,7 @@ function install(userAgent) {
 }
 
 /** The pane strip over `groups`, with the pane's conversation offering its find bar. */
-async function mountStrip({ userAgent = ANDROID_PHONE, groups, sessionId = '', coarse = false }) {
+async function mountStrip({ userAgent = ANDROID_PHONE, groups, sessionId = '', coarse = false, sessionPanel = false }) {
   const installed = install(userAgent);
   const { document, window } = installed;
   window.matchMedia = (query) => ({
@@ -56,6 +57,7 @@ async function mountStrip({ userAgent = ANDROID_PHONE, groups, sessionId = '', c
           activeRoot,
           sessionBound: true,
           sessionId,
+          sessionPanel,
           leafId: LEAF,
           onSelect: (id) => calls.push(['select', id]),
           onClose: () => calls.push(['close']),
@@ -107,6 +109,14 @@ test('the phone header shows find, Visualize and ⋯; the other panels open and 
       ['Browser', 'false'],
       ['Terminal', 'true'],
     ]);
+    assert.deepEqual(
+      ['browser', 'terminal'].map((id) => drawnMenuRow(view.item(id))),
+      [
+        ['icon', 'Browser', 'slot'],
+        ['icon', 'Terminal', 'check'],
+      ],
+      'the open panel is checked at the row’s end, beside its icon'
+    );
     await view.click(view.item('terminal'));
     assert.deepEqual(view.calls.at(-1), ['close']);
   } finally {
@@ -135,6 +145,22 @@ test('a panel the user hid stays out of ⋯, a session without Visualize has no 
     assert.deepEqual(bare.strip(), ['Find in conversation', 'Visualize']);
   } finally {
     await bare.dispose();
+  }
+});
+
+test('the phone has no session panel, so its icon menu offers none of its sections', async () => {
+  const view = await mountStrip({ groups: ALL, sessionPanel: true });
+  try {
+    const strip = view.document.querySelector('.pane-dock-toggles');
+    await act(async () =>
+      strip.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }))
+    );
+    assert.deepEqual(
+      view.menuItems().map(([label]) => label),
+      ['Visualize', 'Browser', 'Terminal']
+    );
+  } finally {
+    await view.dispose();
   }
 });
 

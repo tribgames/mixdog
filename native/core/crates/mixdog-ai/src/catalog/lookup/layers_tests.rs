@@ -84,6 +84,42 @@ fn a_models_dev_row_gives_limits_prices_in_dollars_per_million_and_a_clean_displ
     );
 }
 
+fn media_of(meta: &serde_json::Map<String, Value>) -> (Option<bool>, Option<bool>) {
+    let stated = |key: &str| meta.get(key).and_then(Value::as_bool);
+    (stated("supportsAudioInput"), stated("supportsVideoInput"))
+}
+
+#[test]
+fn both_catalogues_state_audio_and_video_input_and_a_silent_row_stays_unknown() {
+    let litellm = json!({
+        "openai/heard": { "mode": "chat", "supports_audio_input": true, "supports_video_input": false },
+        "openai/quiet": { "mode": "chat", "supports_vision": true }
+    });
+    let models_dev = json!({ "google": { "models": {
+        "gemini-4-neon": { "modalities": { "input": ["text", "image", "video", "audio"] } },
+        "seeing": { "modalities": { "input": ["text", "video"] } }
+    } } });
+    let tables = Tables::new(litellm, models_dev, Vec::new());
+    let media = |model: &str, provider: &str| media_of(&tables.lookup().lookup(model, provider, None).expect("known"));
+    assert_eq!(media("heard", "openai"), (Some(true), Some(false)));
+    assert_eq!(media("quiet", "openai"), (None, None), "vision says nothing of either");
+    assert_eq!(media("seeing", "gemini"), (Some(false), Some(true)));
+    assert_eq!(media("gemini-4-neon", "antigravity-oauth"), (Some(true), Some(true)), "a row Google serves takes the Gemini model's");
+}
+
+/// The signed-in account's saved list outranks the catalogue at a send, `false` included; once a fresh row that states nothing
+/// is at hand, the saved one no longer speaks, so a catalogue that changed its mind is heard.
+#[test]
+fn a_saved_roster_row_states_audio_until_a_fresh_row_is_there() {
+    let models_dev = json!({ "openai": { "models": { "gpt-a": { "modalities": { "input": ["text", "audio"] } } } } });
+    let tables = Tables::new(json!({}), models_dev, vec![json!({ "id": "gpt-a", "supportsAudioInput": false })]);
+    let lookup = tables.lookup();
+    assert_eq!(media_of(&lookup.lookup("gpt-a", "openai-oauth", None).unwrap()).0, Some(false));
+    let fresh = |row: Value| enrich_model(&lookup, &row)["supportsAudioInput"].clone();
+    assert_eq!(fresh(json!({ "id": "gpt-a", "provider": "openai-oauth" })), json!(true));
+    assert_eq!(fresh(json!({ "id": "gpt-a", "provider": "openai-oauth", "supportsAudioInput": false })), json!(false));
+}
+
 #[test]
 fn a_model_no_table_knows_has_no_metadata() {
     let tables = Tables::new(litellm_table(), models_dev_table(), Vec::new());

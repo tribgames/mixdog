@@ -1,4 +1,4 @@
-import { codedErrorCode, errorParams } from '../shared/coded-error';
+import { codedErrorCode, displayErrorMessage, errorParams } from '../shared/coded-error';
 import { PROJECT_UNAVAILABLE, SELECTED_FILE_GRANT_UNAVAILABLE } from '../shared/file-error-codes';
 import {
   MCP_API_KEY_REQUIRED,
@@ -40,6 +40,7 @@ import {
   MCP_SESSION_UNAVAILABLE,
   MCP_UNKNOWN_CONNECTOR,
 } from '../shared/mcp-error-codes';
+import { isMediaCode, mediaErrorCode } from '../shared/media-error-codes';
 import {
   MEMORY_RUNTIME_CREATING,
   MEMORY_RUNTIME_FAILED,
@@ -50,6 +51,7 @@ import {
   MEMORY_RUNTIME_UNSUPPORTED_PATH,
 } from '../shared/memory-error-codes';
 import { REMOTE_DESKTOP_ONLY } from '../shared/remote-error-codes';
+import { CORE_TAKES_NO_REFERENCE_CODE } from '../shared/core-lanes/blob-ref-fields';
 import { RELAY_PAYLOAD_TOO_LARGE_CODE } from '../shared/remote-payload-limit';
 import { ROOM_MEMBER_SWITCHED_OFF } from '../shared/room-error-codes';
 import {
@@ -182,10 +184,40 @@ function localizeMediaCatalogCode(error: unknown): string {
   }
 }
 
+/** Why the core did not send a message's audio or video, by the code of its refusal; a media code not known here keeps
+ *  the core's own `words`. '' for any other code. */
+export function mediaRefusalText(code: unknown, words: string): string {
+  switch (code) {
+    case 'media-model':
+      return t("This model can't take the attached audio or video.");
+    case 'media-model-unknown':
+      return t("This model isn't known to take audio or video.");
+    case 'media-endpoint':
+      return t("This model's connection can't carry the attached audio or video.");
+    case 'media-format':
+      return t("This model can't take the format of the attached audio or video.");
+    case 'media-too-large':
+      return t('An attached audio or video file is too large for this model.');
+    case 'media-request-too-large':
+      return t('The audio and video are too large together for this model.');
+    case 'media-too-long':
+      return t('An attached audio or video file is too long for this model.');
+    case 'media-request-too-long':
+      return t('The audio or video is too long in total for this model.');
+    default:
+      return isMediaCode(code) ? words : '';
+  }
+}
+
 /** Localized sentence for any structured coded error (MCP, schedule, room, file, remote, memory, voice, media catalog). */
 export function localizeCodedError(error: unknown): string {
   if (error && typeof error === 'object' && (error as { code?: unknown }).code === RELAY_PAYLOAD_TOO_LARGE_CODE) {
     return t('This message or file is too large to send over the relay.');
+  }
+  if ((error as { code?: unknown } | null | undefined)?.code === CORE_TAKES_NO_REFERENCE_CODE) {
+    return t(
+      "The connected Mixdog is an older version that can't take a file this large. Update it, or use a smaller file."
+    );
   }
   const media = localizeMediaCatalogCode(error);
   if (media) return media;
@@ -193,6 +225,7 @@ export function localizeCodedError(error: unknown): string {
   if (!code) return '';
   const mcp = localizeMcpErrorCode(code);
   if (mcp) return mcp;
+  if (mediaErrorCode(error)) return mediaRefusalText(code, displayErrorMessage(error));
   const params = errorParams(error);
   const name = params?.name;
   switch (code) {

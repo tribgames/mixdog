@@ -1485,6 +1485,7 @@
     "ChannelGetChannelSetupParams": {
       "description": "Params of `channel/getChannelSetup`.",
       "properties": {
+        "options": true,
         "threadId": {
           "type": [
             "string",
@@ -1583,6 +1584,7 @@
         "opId": {
           "type": "string"
         },
+        "options": true,
         "threadId": {
           "type": [
             "string",
@@ -1603,6 +1605,7 @@
         "opId": {
           "type": "string"
         },
+        "options": true,
         "threadId": {
           "type": [
             "string",

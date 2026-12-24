@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::ports::{ChannelSettings, ProbeError, ProbeResponse, PublicBase, WebhookPatch, WebhookProbe, WebhookSettings};
 use super::runtime::ChannelRuntime;
-use crate::bots::attachments::normalize_attachments;
+use crate::bots::attachments::normalize_on_lane;
 use crate::bots::ids::{MIXY_AGENT_ID, agent_home_session_id};
 use crate::bots::owned::never_cancelled;
 use crate::bots::{OwnedOutcome, OwnerProblem, RoutineKind, RoutineRuntime, ScheduleRunOpts, Skip, WebhookRun};
@@ -70,6 +70,8 @@ pub struct AdminDeps {
     pub base: Arc<dyn PublicBase>,
     pub probe: Arc<dyn WebhookProbe>,
     pub clock: Arc<dyn Clock>,
+    /// Where a save decodes its attachments.
+    pub interactive: mixdog_rt::InteractiveIo,
     /// The zone a schedule without one runs in.
     pub local_tz: Tz,
     /// `envFlag('MIXDOG_DISABLE_CHANNEL_START')`: the runtime is never started on its own.
@@ -602,7 +604,7 @@ impl ChannelAdmin {
             when_at,
             timezone: timezone.clone(),
             cwd: truthy(entry.get("cwd")).then(|| trimmed(entry.get("cwd"))),
-            attachments: normalize_attachments(entry.get("attachments").unwrap_or(&Value::Null))?,
+            attachments: normalize_on_lane(self.d.interactive, entry.get("attachments")).await?,
             delivery: Some("app".into()),
             prompt: body,
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),
@@ -678,7 +680,7 @@ impl ChannelAdmin {
             parser: Some(parser),
             secret: Some(secret.clone()),
             cwd: truthy(entry.get("cwd")).then(|| trimmed(entry.get("cwd"))),
-            attachments: normalize_attachments(entry.get("attachments").unwrap_or(&Value::Null))?,
+            attachments: normalize_on_lane(self.d.interactive, entry.get("attachments")).await?,
             delivery: Some("app".into()),
             instructions: body.clone(),
             enabled: entry.get("enabled") != Some(&Value::Bool(false)),

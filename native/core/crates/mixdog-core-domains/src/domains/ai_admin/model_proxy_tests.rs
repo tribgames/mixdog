@@ -738,16 +738,24 @@ fn a_pc_lost_mid_call_leaves_the_delivery_unknown() {
 }
 
 async fn catalog(models: &[(&str, &str)]) -> Arc<mixdog_ai::catalog::CatalogService> {
-    use mixdog_ai::catalog::{CatalogService, CatalogSnapshot, ModelRecord, ModelsDevSource};
-    let tokens = mixdog_rt::testing::tokens();
+    use mixdog_ai::catalog::{CatalogSnapshot, ModelRecord};
     let mut snapshot = CatalogSnapshot::default();
     for (provider, id) in models {
         snapshot.models.entry((*provider).into()).or_default().push(ModelRecord::new((*provider).into(), *id));
     }
+    catalog_asking(snapshot, Vec::new()).await
+}
+
+async fn catalog_asking(
+    snapshot: mixdog_ai::catalog::CatalogSnapshot,
+    sources: Vec<mixdog_ai::catalog::ModelSource>,
+) -> Arc<mixdog_ai::catalog::CatalogService> {
+    use mixdog_ai::catalog::{CatalogService, ModelsDevSource};
+    let tokens = mixdog_rt::testing::tokens();
     let dir = tempfile::tempdir().unwrap();
     let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
     let metadata = ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
-    Arc::new(CatalogService::cold_start(snapshot, Vec::new(), metadata).await)
+    Arc::new(CatalogService::cold_start(snapshot, sources, metadata).await)
 }
 pub(in crate::domains::ai_admin) async fn loopback(attempts: impl IntoIterator<Item = MockAttempt>) -> Loopback {
     loopback_on(Arc::new(MockProvider::new(attempts))).await
@@ -886,7 +894,7 @@ async fn an_empty_pc_listing_keeps_its_completeness_through_the_ssh_catalog() {
         let source = ModelSource::new("mock".into(), Arc::new(EmptyListing(complete)));
         let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
         pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
+        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
         let listing = remote.listing().await.unwrap();
         assert!(listing.rows.is_empty());
         assert_eq!(listing.complete, complete);
@@ -927,7 +935,7 @@ async fn a_failed_pc_listing_is_told_on_the_server_as_on_the_pc() {
         let source = ModelSource::new("mock".into(), Arc::new(Failing(error.clone())));
         let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
         pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
+        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
         let listing = remote.listing().await.expect("the PC answers its outcome");
         assert!(listing.rows.is_empty() && !listing.complete, "the PC listed nothing");
         let refused = listing.reason.expect("the PC's reason crosses with its rows");
@@ -974,7 +982,7 @@ async fn a_stale_pc_roster_carries_its_reason_to_the_server() {
         let source = ModelSource::new("mock".into(), Arc::new(Refused(kept.clone())));
         let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
         pc.0.catalog = Arc::new(CatalogService::cold_start(Default::default(), vec![source], metadata).await);
-        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into())));
+        let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(pc), "mock".into(), Arc::default())));
         let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io());
         let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
         server.refresh().await;
@@ -1005,7 +1013,7 @@ async fn a_listing_with_no_pc_connected_is_told() {
     let dir = tempfile::tempdir().unwrap();
     let tokens = mixdog_rt::testing::tokens();
     let io = mixdog_ai::oauth::CredentialIo { read: tokens.interactive_io, write: tokens.durability_io };
-    let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(NoPc), "mock".into())));
+    let remote = ModelSource::new("mock".into(), Arc::new(ProxyListing::new(Arc::new(NoPc), "mock".into(), Arc::default())));
     let metadata = mixdog_ai::catalog::ModelsDevSource::new(Arc::new(Offline), dir.path().to_path_buf(), io);
     let server = CatalogService::cold_start(Default::default(), vec![remote], metadata).await;
     server.refresh().await;
@@ -1082,3 +1090,146 @@ fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
 }
 
 // -- against Node's recording of a proxied run (record-model-proxy-pc.mjs) -------------------
+
+/// A PC provider whose endpoint takes audio, keeping each request it is given.
+struct Hearing {
+    inner: Arc<MockProvider>,
+    given: Mutex<Vec<Arc<p::ModelRequest>>>,
+}
+
+#[async_trait]
+impl p::ProviderAdapter for Hearing {
+    fn id(&self) -> &mixdog_protocol::ProviderId {
+        self.inner.id()
+    }
+    fn codec(&self) -> &dyn p::WireCodec {
+        self.inner.codec()
+    }
+    fn retry_policy(&self) -> &mixdog_core_api::domain::retry::RetryPolicy {
+        self.inner.retry_policy()
+    }
+    fn keepalive(&self) -> &mixdog_core_api::domain::keepalive::KeepaliveSchedule {
+        self.inner.keepalive()
+    }
+    fn release_send(&self, _: &str) {}
+    async fn media_wire(&self, _: &p::ModelRequest) -> MediaWire {
+        MediaWire::OpenAiResponses
+    }
+    async fn attempt(&self, request: Arc<p::ModelRequest>) -> Result<Box<dyn p::ModelStream>, p::ProviderError> {
+        self.given.lock().unwrap().push(request);
+        self.inner.attempt(Arc::new(hi())).await
+    }
+}
+
+/// The PC provider's own listing.
+struct ListsAHearingModel;
+
+#[async_trait]
+impl p::ModelListing for ListsAHearingModel {
+    async fn list_models(&self) -> Result<Vec<p::ModelRecord>, p::ProviderError> {
+        let mut listed = p::ModelRecord::new("listed");
+        listed.supports_audio = Some(true);
+        Ok(vec![listed])
+    }
+}
+
+struct Named(Arc<dyn p::ProviderAdapter>);
+
+#[async_trait]
+impl ProviderLookup for Named {
+    async fn adapter(&self, _: &str) -> Option<Arc<dyn p::ProviderAdapter>> {
+        Some(self.0.clone())
+    }
+}
+
+/// A PC that predates the audio and video form of a listed model.
+struct Older(Loopback);
+
+#[async_trait]
+impl ModelProxyTransport for Older {
+    async fn execute(&self, call: Value, events: &mut (dyn FnMut(Value) + Send), cancel: &CancellationToken) -> Result<Value, ProxyError> {
+        let mut answer = self.0.execute(call, events, cancel).await?;
+        for model in answer.get_mut("models").and_then(Value::as_array_mut).into_iter().flatten() {
+            model.as_object_mut().unwrap().remove("mediaWire");
+        }
+        Ok(answer)
+    }
+}
+
+/// A PC that lists `listed` as a model that hears, and whose own registry says `inputs` of it.
+async fn hearing_pc(inputs: MediaInputs) -> (Loopback, Arc<Hearing>) {
+    let hearing = Arc::new(Hearing { inner: Arc::new(MockProvider::new([MockAttempt::Body(b"t:heard\ndone\n".to_vec())])), given: Mutex::default() });
+    let mut pc = loopback([]).await;
+    pc.0.providers = Arc::new(Named(mixdog_ai::registry::egress::EgressGuard::with_inputs(hearing.clone(), Arc::new(move |_| inputs))));
+    // The server's listing has the PC ask its own providers first, so the model comes from one that is registered there.
+    let source = mixdog_ai::catalog::ModelSource::new("mock".into(), Arc::new(ListsAHearingModel));
+    pc.0.catalog = catalog_asking(Default::default(), vec![source]).await;
+    (pc, hearing)
+}
+
+/// The server's provider for `pc` as its registry hands it out, once the PC's models are listed.
+async fn on_the_server(pc: impl ModelProxyTransport + 'static) -> Arc<dyn p::ProviderAdapter> {
+    use mixdog_ai::registry::providers::ProviderBuilder as _;
+    let builder = Arc::new(crate::domains::ai_admin::model_proxy_adapter::ProxiedBuilder::new(Arc::new(pc), Arc::new(NoStore)));
+    let adapter = builder.build("mock", &json!({})).await.unwrap();
+    adapter.models().unwrap().list_models().await.unwrap();
+    mixdog_ai::registry::egress::EgressGuard::with_inputs(adapter, Arc::new(move |model| builder.media_inputs("mock", model)))
+}
+
+fn a_voice_note() -> Arc<p::ModelRequest> {
+    use base64::Engine as _;
+    let mut wav = b"RIFF\x2c\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x08\0\0\0\x08\0\0\0\x01\0\x08\0data\x08\0\0\0".to_vec();
+    wav.extend([128; 8]);
+    let file = p::ContentPart::File {
+        source: p::BinarySource::Base64(base64::engine::general_purpose::STANDARD.encode(wav)),
+        mime_type: "audio/wav".into(),
+        filename: Some("note.wav".into()),
+        text: None,
+    };
+    let mut request = hi();
+    request.model = "listed".into();
+    request.messages = vec![p::Message::new(p::Role::User, p::Content::Parts(vec![p::ContentPart::Text("listen".into(), None), file]))];
+    Arc::new(request)
+}
+
+const HEARS: MediaInputs = MediaInputs { audio: Some(true), video: Some(false) };
+
+#[tokio::test(start_paused = true)]
+async fn a_proxied_audio_file_reaches_the_pcs_provider_and_an_older_pc_is_not_sent_one() {
+    let (pc, hearing) = hearing_pc(HEARS).await;
+    let sent = on_the_server(pc).await.attempt(a_voice_note()).await;
+    assert!(sent.is_ok(), "{:?}", sent.err());
+    let given = hearing.given.lock().unwrap().clone();
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0].messages[0].content, a_voice_note().messages[0].content);
+
+    let (pc, hearing) = hearing_pc(HEARS).await;
+    let server = on_the_server(Older(pc)).await;
+    let Err(refused) = server.attempt(a_voice_note()).await else { panic!("an older PC states no form for the file") };
+    assert_eq!((refused.code.as_deref(), refused.delivery, refused.should_retry), (Some("media-endpoint"), p::DeliveryState::NotSent, Some(false)));
+    assert_eq!(refused.message, "note.wav was not sent to listed: the connection to listed cannot carry audio files.");
+    assert!(hearing.given.lock().unwrap().is_empty());
+}
+
+/// The PC's registry decides again for the provider that sends, and its refusal comes back as it is.
+#[tokio::test(start_paused = true)]
+async fn the_pcs_own_refusal_of_a_proxied_audio_file_keeps_its_code() {
+    let (pc, hearing) = hearing_pc(MediaInputs { audio: Some(false), video: None }).await;
+    let Err(refused) = on_the_server(pc).await.attempt(a_voice_note()).await else { panic!("the PC refuses it") };
+    assert_eq!((refused.code.as_deref(), refused.should_retry), (Some("media-model"), Some(false)));
+    assert_eq!(refused.message, "note.wav was not sent to listed: listed takes no audio.");
+    assert!(hearing.given.lock().unwrap().is_empty());
+}
+
+/// A form this server does not know is no form: the listing still reads.
+#[test]
+fn an_unknown_media_form_of_a_newer_pc_is_none() {
+    let mut row = catalog_model_out(&mixdog_ai::catalog::ModelRecord::new("mock".into(), "m"));
+    (row.supports_audio_input, row.media_wire) = (Some(true), Some("somethingLater".into()));
+    let listed = ListedMedia::default();
+    listed.hear("mock", &[row.clone()], true);
+    assert_eq!(listed.of("mock", "m"), (MediaInputs { audio: Some(true), video: None }, MediaWire::None));
+    row.media_wire = Some("openAiResponses".into());
+    listed.hear("mock", &[row], true);
+    assert_eq!(listed.of("mock", "m").1, MediaWire::OpenAiResponses);
+}

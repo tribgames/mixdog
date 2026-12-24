@@ -325,6 +325,10 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
         _ => {}
     }
     let max = options.max.unwrap_or(240.0);
+    // A refused audio or video file: the sentence already names the file, the model and the reason.
+    if error.code.starts_with("media-") {
+        return cap_text(&one_line(&error.message), max.max(PRESENTED_LIMIT));
+    }
     if re!(
         r"^(?:\S[^:]{0,40} quota/rate limit hit: |Provider usage limit reached|Out of credits or at spend limit|Not included in your plan|Access denied by the provider|Provider is rate-limited|Every model in the fallback chain failed|Fallback chain stopped before)"
     )
@@ -583,7 +587,53 @@ fn err_text_json(value: &Value) -> String {
     }
 }
 
-/// Diagnostic text made safe to show: control sequences, credentials and image data removed.
+/// A character of base64 as an answer repeats it: plain, URL-safe, or escaped by JSON or a URL.
+macro_rules! base64_char {
+    () => {
+        r"(?:[A-Za-z0-9+/=_-]|\\+/|\\+u00(?:2[Bb]|2[Ff]|3[Dd])|%(?:2[Bb]|2[Ff]|3[Dd]))"
+    };
+}
+/// The key of a JSON field that holds a file's bytes, up to the start of its value.
+macro_rules! data_key {
+    () => {
+        r#"(?i)(\w*(?:data|base64|b64|bytes)\w*\\*["']\s*:\s*\\*["'])"#
+    };
+}
+const INLINE_DATA: &str = "[image data]";
+
+/// Whether a run of [`base64_char`]s reads as a file's bytes and as no name, path or word: capitals, small letters and digits mixed, or
+/// a pattern of a few characters.
+fn is_data(run: &str) -> bool {
+    let has = |of: fn(&char) -> bool| run.chars().any(|c| of(&c));
+    let is_path = run.matches('/').count() * 16 > run.len();
+    let distinct: std::collections::HashSet<char> = run.chars().collect();
+    (2..=4).contains(&distinct.len()) || has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase) && has(char::is_ascii_digit) && !is_path
+}
+
+/// `text` without the bytes of a file (an image, a document, audio, video) that a provider's answer repeats from the request, whole
+/// or cut off anywhere. The words around them stay.
+pub(crate) fn without_inline_data(text: &str) -> String {
+    let text =
+        re!(concat!(r#"(?i)data:[^,\s"']{0,200}; ?base64,"#, base64_char!(), r"*(?:(?:\s|\\+[rn])+", base64_char!(), "{32,})*")).replace_all(text, INLINE_DATA);
+    let text = re!(concat!(data_key!(), base64_char!(), r"+(\s*(?:…|\.\.\.|$))")).replace_all(&text, "${1}[image data]${2}");
+    let text = re!(concat!(data_key!(), "(", base64_char!(), "{32,})")).replace_all(&text, |found: &regex::Captures<'_>| {
+        if found[2].len() >= 256 || is_data(&found[2]) { format!("{}{INLINE_DATA}", &found[1]) } else { found[0].to_owned() }
+    });
+    let text = re!(concat!(base64_char!(), "{256,}")).replace_all(
+        &text,
+        |found: &regex::Captures<'_>| {
+            if is_data(&found[0]) { INLINE_DATA.to_owned() } else { found[0].to_owned() }
+        },
+    );
+    re!(concat!(r#"(["'`]?)("#, base64_char!(), r"{16,})(\s*(?:…|\.\.\.|$))"))
+        .replace_all(&text, |found: &regex::Captures<'_>| {
+            let quoted = !found[1].is_empty();
+            if (quoted || found[2].len() >= 64) && is_data(&found[2]) { format!("{}{INLINE_DATA}{}", &found[1], &found[3]) } else { found[0].to_owned() }
+        })
+        .into_owned()
+}
+
+/// Diagnostic text made safe to show: control sequences, credentials and the bytes of images and other media removed.
 pub fn safe_error_details(value: &str) -> String {
     let text = re!(r"\x1b\[[0-?]*[ -/]*[@-~]").replace_all(value, "").into_owned();
     let text = re!(r"\r\n?").replace_all(&text, "\n").into_owned();
@@ -599,8 +649,7 @@ pub fn safe_error_details(value: &str) -> String {
     let text = re!(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b")
         .replace_all(&text, "[redacted]")
         .into_owned();
-    let text = re!(r"data:[A-Za-z0-9_.+/-]+;base64,[A-Za-z0-9+/=\s]+").replace_all(&text, "[image data]").into_owned();
-    let text = re!(r#"(["']data["']\s*:\s*["'])[A-Za-z0-9+/=]{256,}(["'])"#).replace_all(&text, "${1}[image data]${2}").into_owned();
+    let text = without_inline_data(&text);
     let text = js_trim(&text);
     if utf16_len(text) > DETAILS_LIMIT {
         return format!("{}\n…", slice_utf16(text, DETAILS_LIMIT));
@@ -1288,6 +1337,10 @@ mod tests {
         }
         let bare = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
         assert_eq!(provider_error_text(&bare, "agent"), "The provider request failed.");
+        let mut refused = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotProcessed);
+        (refused.status, refused.code) = (Some(400), Some("media-model".into()));
+        refused.message = "quota.wav was refused by m: the provider does not take it for this model.".into();
+        assert_eq!(present_error_text(&ErrorView::from(&refused), &PresentOptions::default()), refused.message);
         let ambiguous = ProviderError::new(ErrorKind::Unknown, DeliveryState::Ambiguous);
         assert_eq!(provider_error_text(&ambiguous, "agent"), "The provider request failed while in progress.");
         let overloaded = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
@@ -1295,6 +1348,55 @@ mod tests {
         let mut worded = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
         worded.message = "terminated".into();
         assert_eq!(provider_error_text(&worded, "agent"), "terminated");
+    }
+
+    /// Audio and video leave an error text as an image does, in the forms the wires send them.
+    #[test]
+    fn no_audio_or_video_bytes_stay_in_an_error_text() {
+        let bytes = "QUJD".repeat(100);
+        for sent in [
+            format!(r#"{{"audio_url":"data:audio/wav;base64,{bytes}"}}"#),
+            format!(r#"{{"url":"data:video/x-ms-wmv;base64,{bytes}"}}"#),
+            format!(r#"{{"data":"{bytes}","format":"wav"}}"#),
+            format!(r#"{{"mimeType":"video/mp4","data":"{bytes}"}}"#),
+        ] {
+            for shown in [safe_error_details(&sent), without_inline_data(&sent)] {
+                assert!(!shown.contains("QUJD") && shown.contains("[image data]"), "{shown}");
+            }
+        }
+    }
+
+    /// An excerpt ends anywhere in the bytes it repeats, and a gateway may escape them; the provider's own words stay.
+    #[test]
+    fn a_cut_off_or_escaped_echo_leaves_no_file_bytes_and_keeps_the_words() {
+        let bytes = "UklGRiQAAABXQVZFZm10IBAAAAABAAEA".repeat(4);
+        for cut in [1, 9, 40, bytes.len()] {
+            let part = &bytes[..cut];
+            for (sent, words) in [
+                (format!("Gemini 400: data:audio/wav;codecs=1;base64,{part}"), "Gemini 400: "),
+                (format!(r#"Gemini 400: {{"inlineData":{{"mimeType":"application/pdf","data":"{part}"#), r#""mimeType":"application/pdf""#),
+                (format!(r#"upstream said {{\"file_data\":\"{part}..."#), "upstream said "),
+                (format!("data:image/png;base64,{part} is not a supported image"), " is not a supported image"),
+            ] {
+                let shown = without_inline_data(&sent);
+                assert!(!shown.contains(part) || cut == 1, "{shown}");
+                assert!(shown.contains(INLINE_DATA) && shown.contains(words), "{shown}");
+            }
+        }
+        for (sent, shown) in [
+            (format!("Base64 decoding failed for \"{}", &bytes[..40]), "Base64 decoding failed for \"[image data]"),
+            (r#"{"url":"data:audio\/wav;base64,UklGR\/iQAAAB\u002BXQVZF","n":1}"#.to_owned(), r#"{"url":"[image data]","n":1}"#),
+        ] {
+            assert_eq!(without_inline_data(&sent), shown);
+        }
+        for words in [
+            r#"{"error":{"code":"unsupported_value","data":"none","message":"Audio input is not supported."}}"#,
+            "model 'gpt-4o-audio-preview-2025-06-03",
+            "request id req_011CSHoEeqs5C35K2UUqR7Fy",
+            "could not open /home/Someone/projects/2025/reports/quarter-3/attachments/originals/listening",
+        ] {
+            assert_eq!(without_inline_data(words), words);
+        }
     }
 
     #[test]

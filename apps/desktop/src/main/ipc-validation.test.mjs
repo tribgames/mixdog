@@ -609,6 +609,15 @@ test('save-as sources accept only http(s) and data URLs', async () => {
     ).extension,
     'docx'
   );
+  for (const [mime, file, extension] of [
+    ['audio/aac', 'memo.aac', 'aac'],
+    ['video/x-msvideo', 'clip.avi', 'avi'],
+    ['video/3gpp', 'clip.3gp', '3gp'],
+    ['audio/ogg', 'noext', 'ogg'],
+    ['video/quicktime', 'noext', 'mov'],
+  ]) {
+    assert.equal(requiredAttachmentFile(`data:${mime};base64,aGk=`, file).extension, extension);
+  }
   // Anything else off the allowlist is rejected.
   for (const [mime, file] of [
     ['application/octet-stream', 'x.cpl'],
@@ -683,6 +692,22 @@ test('prompt content validates image and file parts and keeps their canonical fo
   assert.throws(
     () => requiredPromptContent([{ type: 'image', data: 'not base64!', mimeType: 'image/png' }]),
     /image data is invalid/
+  );
+  for (const [given, canonical] of [
+    ['audio/x-wav', 'audio/wav'],
+    ['audio/mpeg', 'audio/mpeg'],
+    ['audio/webm;codecs=opus', 'audio/webm'],
+    ['VIDEO/MP4', 'video/mp4'],
+    ['video/quicktime', 'video/quicktime'],
+    ['video/avi', 'video/x-msvideo'],
+  ]) {
+    assert.deepEqual(requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType: given, filename: 'clip' }]), [
+      { type: 'file', data: 'QUJD', mimeType: canonical, filename: 'clip' },
+    ]);
+  }
+  assert.throws(
+    () => requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType: 'video/mp2t' }]),
+    /file type is unsupported/
   );
   assert.throws(
     () => requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType: 'x/unknown' }]),

@@ -567,11 +567,15 @@ pub struct FirstResponseBudget {
     pub semantic_ms: i64,
 }
 
-/// The document capabilities of one route (`providerTakesNativePdf`, `provider.nativeDocuments`).
+/// What one route takes beside text and images: documents (`providerTakesNativePdf`, `provider.nativeDocuments`), and audio and
+/// video files inline. An adapter answers for its documents ([`Self::documents`]); the registry adds the audio and video of the
+/// model and the wire ([`Self::with_media`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaSupport {
     pub native_pdf: bool,
     pub native_documents: Option<bool>,
+    pub audio: super::media_input::InlineSupport,
+    pub video: super::media_input::InlineSupport,
 }
 
 /// How a logical send ended when it did not succeed.
@@ -1622,6 +1626,10 @@ pub struct RequestOptions {
     /// The provider account the route is pinned to: the send goes out on that account alone, never another and never
     /// changing the provider's selected account. `None`: the provider's own account policy picks.
     pub account_pin: Option<String>,
+    /// What the request's model reads beside text and images: the registry sets it on every attempt from the source
+    /// [`ProviderAdapter::media_support`] answers from, so the codec writes the audio and video that answer takes and no
+    /// other. Unset, a codec writes none.
+    pub media_inputs: super::media_input::MediaInputs,
 }
 /// The session's saved provider-native state (Node `session.providerState`).
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -2510,6 +2518,11 @@ pub trait WireCodec: Send + Sync {
         let _ = request;
         mixdog_image_egress::route::WireBranch::Unknown
     }
+    /// The form this codec's endpoint takes an audio or video file in, for `request`. A codec that has not declared one takes
+    /// neither.
+    fn media_wire(&self, _request: &ModelRequest) -> super::media_input::MediaWire {
+        super::media_input::MediaWire::None
+    }
     fn encode(&self, request: &ModelRequest) -> Result<WireRequest, ProviderError>;
     /// The decoder for one response to `request`. Provider state flows through
     /// it: a codec whose route continues a conversation reads
@@ -2649,8 +2662,16 @@ pub trait ProviderAdapter: Send + Sync {
     /// What the route `request` goes to takes as a document: Node asks the engine that sends it (a gateway's Messages
     /// engine declares its own `nativePdf` / `nativeDocuments`, apart from the provider's flags for its Chat and
     /// Responses wires). The provider's own flags by default; a wrapper forwards its inner provider's.
+    ///
+    /// Audio and video are answered only by a provider the registry handed out, which knows the model's inputs; any other says
+    /// it takes none.
     async fn media_support(&self, _request: &ModelRequest) -> MediaSupport {
-        MediaSupport { native_pdf: self.native_pdf(), native_documents: self.native_documents() }
+        MediaSupport::documents(self.native_pdf(), self.native_documents())
+    }
+    /// The form the endpoint `request` goes to takes audio and video in. By default the one the adapter's codec declares; an
+    /// adapter that picks its wire per request answers for the wire it picked, and a wrapper forwards its inner provider's.
+    async fn media_wire(&self, request: &ModelRequest) -> super::media_input::MediaWire {
+        self.codec().media_wire(request)
     }
     /// Whether the route `request` goes to takes an image at all. A model without vision gets the fixed omitted text for a
     /// stored image and its blob is never read (Node's `degradeMediaParts` lowers the part, not the file), so a blob that is
@@ -2890,6 +2911,9 @@ pub struct ModelRecord {
     /// One of `reasoning_levels`.
     pub default_reasoning_level: Option<String>,
     pub supports_images: Option<bool>,
+    /// Whether the model reads audio and video files, where the listing says.
+    pub supports_audio: Option<bool>,
+    pub supports_video: Option<bool>,
     /// Listed by the provider but not offered in pickers (Codex `visibility: hide`).
     pub hidden: bool,
     /// The kind of model the listing states (`chat`, `embedding`, …); the
@@ -2941,6 +2965,8 @@ impl ModelRecord {
             reasoning_levels: Vec::new(),
             default_reasoning_level: None,
             supports_images: None,
+            supports_audio: None,
+            supports_video: None,
             hidden: false,
             mode: None,
             created: None,

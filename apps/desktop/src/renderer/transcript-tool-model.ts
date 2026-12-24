@@ -983,7 +983,7 @@ export function desktopToolActivityItemPresentation(
   const { name, originalName, normalizedName, args, model, facts } = presentationCall(wireItem, item, nowMs);
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
-  const title = desktopToolActivityUnitLabel(name, item.args, Boolean(facts.described));
+  const title = desktopToolActivityUnitLabel(name, item.args);
   const subject = describe?.described.length
     ? describe.described.join(', ')
     : presentationSubject(
@@ -1097,15 +1097,7 @@ export function desktopToolActivityItemPresentation(
     if (diffPatch) diffCounts = patchLineCounts(diffPatch);
     else diffCounts = digest?.counts ?? (gitPatchCounts ? facts.patchCounts : null);
   }
-  const callVerb =
-    model.pending && category === 'Patch' && item.inputStreaming === true
-      ? t('Preparing edits')
-      : desktopToolActivityRowVerb(
-          name,
-          item.args,
-          Boolean(facts.described),
-          model.pending && item.inputReadyAt != null
-        );
+  const callVerb = desktopToolActivityRowVerb(name, item.args);
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(

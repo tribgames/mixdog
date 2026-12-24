@@ -1508,9 +1508,6 @@ ul.composer-island-jobs > .composer-island-row {
   min-width: 0;
   flex: 1 1 auto;
 }
-.composer-island-agents .agent-pool-row[data-dragging="true"] {
-  opacity: var(--mx-op-dim);
-}
 /* The name takes all the room the columns after it leave; cut only past it. */
 .composer-island-agents .agent-pool-heading {
   display: flex;

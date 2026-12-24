@@ -572,9 +572,6 @@
   padding: 0 8px;
   font-size: var(--mx-font-meta);
 }
-.settings-model-check > .settings-model-reset {
-  margin-left: auto;
-}
 .settings-model-form .mx-segmented {
   flex-wrap: wrap;
   align-self: start;

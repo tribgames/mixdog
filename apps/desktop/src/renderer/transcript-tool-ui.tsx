@@ -121,9 +121,6 @@ import {
 } from './transcript-tool-model';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { classifyToolCategory, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
-// biome-ignore format: @ts-expect-error must precede the specifier
-// @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { deriveToolCardModel, deriveToolOutcomeTone, splitLineDeltaTokens } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 
 interface DetailLinePart {
@@ -1493,8 +1490,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
   const callFailedCount = Math.max(0, Number(item.callErrorCount || 0));
   const exitFailedCount = Math.max(0, Number(item.exitErrorCount || 0));
   const denied = isHookApprovalDenialToolItem(item);
-  const surface = formatToolSurface(item.name, item.args);
-  const category = classifyToolCategory(item.name, surface.args);
+  const category = desktopToolActivityCategory(item.name, item.args);
   const rawResult = item.result ?? item.rawResult;
   const count = Math.max(1, Math.round(Number(item.count || 1)));
   const model = useMemo(

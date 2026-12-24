@@ -41,6 +41,11 @@ pub trait ImageSupply: Send + Sync {
     async fn stored(&self, reference: &str) -> Result<Manifest, SupplyError>;
     /// The verified stored bytes of the original or of the rendition `choice` names.
     async fn bytes(&self, manifest: &Manifest, choice: Choice) -> Result<Arc<[u8]>, SupplyError>;
+    /// The bytes of a stored audio or video file, as base64.
+    async fn clip(&self, reference: &str) -> Result<String, SupplyError> {
+        let _ = reference;
+        Err(SupplyError::Unavailable("the attachment store is not ready".to_owned()))
+    }
 }
 
 /// Why one occurrence could not be prepared.

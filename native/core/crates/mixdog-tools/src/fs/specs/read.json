@@ -9,7 +9,7 @@
     "openWorldHint": false,
     "compressible": false
   },
-  "description": "Read file windows/images (never whole large files). ~50 KB per file, ~100 KB per call. Missing paths reported, never substituted. Dirs: list. Binaries: bounded hex (offset=bytes). Text lines are `N<TAB>text`; the prefix is not file content.",
+  "description": "Read file windows/images (never whole large files). ~50 KB per file, ~100 KB per call. Missing paths reported, never substituted. Dirs: list. Binaries: bounded hex (offset=bytes). Audio/video: format, length, size only. Text lines are `N<TAB>text`; the prefix is not file content.",
   "inputSchema": {
     "type": "object",
     "properties": {

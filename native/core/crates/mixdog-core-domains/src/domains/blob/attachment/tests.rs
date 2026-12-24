@@ -71,6 +71,8 @@ fn view_names_are_what_the_desktop_computed() {
         ("a.", "text/plain", "a.txt"),
         ("..", "text/plain", "download.txt"),
         ("-a-", "text/plain", "a-.txt"),
+        ("memo", "audio/x-m4a", "memo.m4a"),
+        ("clip", "video/x-matroska", "clip.mkv"),
     ];
     for (name, mime, expected) in cases {
         assert_eq!(view_name(name, mime), expected, "{name:?} {mime}");

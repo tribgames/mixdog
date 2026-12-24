@@ -9,12 +9,14 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_protocol::JsonValue;
 use mixdog_protocol::ProviderId;
 
 use super::overlay::Overlay;
 use super::overlay::Reader;
 use super::overlay::put_u32;
+use super::record::Capability;
 use super::record::MetadataSource;
 use super::record::ModelRecord;
 
@@ -808,7 +810,7 @@ impl ModelsDev {
         self.provider_npm.get(provider)?.as_deref()
     }
 
-    /// The package, family and output modalities of `id` as `provider` lists it, else as the first provider (in
+    /// The package, family, output modalities and audio/video input of `id` as `provider` lists it, else as the first provider (in
     /// id order) that lists the model: a gateway serves other providers' models under their own ids. Read from the
     /// projected row; a model's own package wins over its provider's.
     pub fn find(&self, provider: &ProviderId, id: &str) -> Option<ModelRecord> {
@@ -822,6 +824,11 @@ impl ModelsDev {
         record.family = row.get("family").and_then(JsonValue::as_str).map(str::to_owned);
         record.npm = row.get("npm").and_then(JsonValue::as_str).or_else(|| self.provider_npm.get(provider)?.as_deref()).map(str::to_owned);
         record.output_modalities = strings(row.pointer("/modalities/output"));
+        if let Some(input) = row.pointer("/modalities/input").and_then(JsonValue::as_array) {
+            let inputs = MediaInputs::of_modalities(input.iter().filter_map(JsonValue::as_str));
+            record.audio = Capability::of(inputs.audio);
+            record.video = Capability::of(inputs.video);
+        }
         Some(record)
     }
 }

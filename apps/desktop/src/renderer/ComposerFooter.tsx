@@ -129,7 +129,7 @@ export const ComposerModelLine = memo(function ComposerModelLine({
 }: ComposerModelControlProps & {
   usageReadout?: ReactNode;
   /** Before the first message: the Project / Workflow / Delegation / Branch
-   *  pickers, in the readout's place. */
+   *  pickers, or the branch a session panel hides, in the readout's place. */
   pickers?: ReactNode;
   /** A group room: its members each use their own model, so the line shows
    *  neither the model picker nor the context gauge. */
