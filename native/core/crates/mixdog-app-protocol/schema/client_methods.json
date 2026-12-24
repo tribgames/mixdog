@@ -14740,6 +14740,13 @@
             "null"
           ]
         },
+        "mediaWire": {
+          "description": "The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "mode": {
           "description": "The kind of model the listing states (`chat`, `embedding`, ...).",
           "type": [

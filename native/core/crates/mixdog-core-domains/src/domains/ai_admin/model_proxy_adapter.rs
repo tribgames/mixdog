@@ -17,6 +17,7 @@ use mixdog_ai::registry::providers::ProviderBuilder;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_app_protocol::v2::model_proxy as w;
 use mixdog_core_api::domain::keepalive::{KeepaliveSchedule, TransportKind};
+use mixdog_core_api::domain::media_input::{MediaInputs, MediaWire};
 use mixdog_core_api::domain::provider as p;
 use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_protocol::ProviderId;
@@ -24,18 +25,19 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::model_proxy::{ProxyListing, ask_pc, budget_in, pc_left, remote_send, transient};
+use super::model_proxy::{ListedMedia, ProxyListing, ask_pc, budget_in, pc_left, remote_send, transient};
 
 /// The registry's builder in the client mode: every name the PC reports is a [`ProxiedAdapter`] with the traits the PC
 /// reported for it (`createModelProxyProvider(name, cfg)`).
 pub struct ProxiedBuilder {
     transport: Arc<dyn ModelProxyTransport>,
     attachments: Arc<dyn AttachmentReader>,
+    media: Arc<ListedMedia>,
 }
 
 impl ProxiedBuilder {
     pub fn new(transport: Arc<dyn ModelProxyTransport>, attachments: Arc<dyn AttachmentReader>) -> Self {
-        Self { transport, attachments }
+        Self { transport, attachments, media: Arc::default() }
     }
 }
 
@@ -44,7 +46,7 @@ impl ProviderBuilder for ProxiedBuilder {
     async fn build(&self, name: &str, config: &Value) -> Result<Arc<dyn p::ProviderAdapter>, String> {
         let traits =
             config.get("modelProxy").cloned().map(serde_json::from_value::<w::ProxyTraits>).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
-        Ok(Arc::new(ProxiedAdapter::new(name, traits, self.transport.clone(), self.attachments.clone())))
+        Ok(Arc::new(ProxiedAdapter::listing_to(self.media.clone(), name, traits, self.transport.clone(), self.attachments.clone())))
     }
 
     /// A custom provider's keys are the PC's roster.
@@ -61,6 +63,10 @@ impl ProviderBuilder for ProxiedBuilder {
     async fn oauth_credentials_usable(&self, _: &str) -> Result<bool, String> {
         Ok(false)
     }
+
+    fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
+        self.media.of(name, model).0
+    }
 }
 
 /// One PC provider, as this server sends to it.
@@ -70,6 +76,7 @@ pub struct ProxiedAdapter {
     transport: Arc<dyn ModelProxyTransport>,
     attachments: Arc<dyn AttachmentReader>,
     listing: ProxyListing,
+    media: Arc<ListedMedia>,
     routing: ProxyRouting,
     /// Node's ModelProxyProvider has no `retryPolicy`: the loop reads a provider's without a profile.
     policy: RetryPolicy,
@@ -79,10 +86,22 @@ pub struct ProxiedAdapter {
 
 impl ProxiedAdapter {
     pub fn new(name: &str, traits: w::ProxyTraits, transport: Arc<dyn ModelProxyTransport>, attachments: Arc<dyn AttachmentReader>) -> Self {
+        Self::listing_to(Arc::default(), name, traits, transport, attachments)
+    }
+
+    /// The stand-in whose listings are kept in `media`.
+    fn listing_to(
+        media: Arc<ListedMedia>,
+        name: &str,
+        traits: w::ProxyTraits,
+        transport: Arc<dyn ModelProxyTransport>,
+        attachments: Arc<dyn AttachmentReader>,
+    ) -> Self {
         Self {
             id: ProviderId::from(name),
             traits,
-            listing: ProxyListing::new(transport.clone(), name.to_owned()),
+            listing: ProxyListing::new(transport.clone(), name.to_owned(), media.clone()),
+            media,
             routing: ProxyRouting { transport: transport.clone(), provider: name.to_owned(), single: Mutex::default() },
             transport,
             attachments,
@@ -170,6 +189,12 @@ impl p::ProviderAdapter for ProxiedAdapter {
 
     async fn takes_vision(&self, _: &p::ModelRequest) -> bool {
         self.traits.takes_images != Some(false)
+    }
+
+    /// What the PC's listing states for the model. A PC that predates it states none, so its audio and video are refused here
+    /// rather than handed to a core that would lose them.
+    async fn media_wire(&self, request: &p::ModelRequest) -> MediaWire {
+        self.media.of(self.id.as_str(), &request.model).1
     }
 
     /// The PC catalog's figure for `model`, else the PC adapter's own (`firstResponseBudget`).

@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use futures::FutureExt;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::{
     DeliveryState, ModelListing, ModelRequest, ModelStream, ProviderAdapter, ProviderError, RequestOptions, SendEnd, StreamEvent, TransportFault, Usage,
     WireCodec, WireRouting,
@@ -27,6 +28,8 @@ use mixdog_protocol::ProviderId;
 use serde_json::Value;
 
 use super::accounting::{Completed, Facts, Outcome, Recorded, SendAccounting, SendIdentity, UsagePricing, UsageSink, random_uuid, wall_ms};
+use super::egress::InputsOf;
+use crate::providers::media_part::holds_media;
 
 #[derive(Default)]
 struct Journal {
@@ -385,11 +388,27 @@ pub struct AccountedAdapter {
     name: String,
     deps: Arc<AccountingDeps>,
     groups: Groups,
+    inputs: InputsOf,
 }
 
 impl AccountedAdapter {
     pub fn wrap(inner: Arc<dyn ProviderAdapter>, name: &str, deps: Arc<AccountingDeps>) -> Arc<dyn ProviderAdapter> {
-        Arc::new(Self { inner, name: name.to_owned(), deps, groups: Groups::default() })
+        Self::with_inputs(inner, name, deps, Arc::new(|_| MediaInputs::default()))
+    }
+
+    /// [`Self::wrap`] that tells each attempt what its model reads ([`RequestOptions::media_inputs`]).
+    pub fn with_inputs(inner: Arc<dyn ProviderAdapter>, name: &str, deps: Arc<AccountingDeps>, inputs: InputsOf) -> Arc<dyn ProviderAdapter> {
+        Arc::new(Self { inner, name: name.to_owned(), deps, groups: Groups::default(), inputs })
+    }
+
+    /// Only a request that holds audio or video is copied for it.
+    fn told_inputs(&self, request: Arc<ModelRequest>) -> Arc<ModelRequest> {
+        if !holds_media(&request.messages) {
+            return request;
+        }
+        let mut request = Arc::unwrap_or_clone(request);
+        request.options.media_inputs = (self.inputs)(&request.model);
+        Arc::new(request)
     }
 
     /// The accounting this attempt belongs to: its group's, while a group is open, else a new send's.
@@ -413,6 +432,7 @@ impl AccountedAdapter {
     /// One request of the inner provider (an attempt, or its re-issue of a spent send) under the send's accounting.
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn accounted(&self, request: Arc<ModelRequest>, reissue: bool) -> Result<Box<dyn ModelStream>, ProviderError> {
+        let request = self.told_inputs(request);
         let accounting = self.open(&request)?;
         let group = request.options.send_group.clone().map(|id| (id, Arc::clone(&self.groups)));
         let sent = request.options.send_identity.clone();

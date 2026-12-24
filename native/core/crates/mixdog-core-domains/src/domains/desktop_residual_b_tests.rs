@@ -169,6 +169,12 @@ fn an_attachment_takes_an_inert_extension_or_is_refused() {
     assert_eq!(required_attachment_file(&url("image/png", hello), &json!("shot.exe")).unwrap().2, "png");
     assert_eq!(required_attachment_file(&url("text/x-custom", hello), &Value::Null).unwrap().2, "txt");
     assert_eq!(required_attachment_file(&url("application/ld+json", hello), &json!("a.bat")).unwrap().2, "txt");
+    assert_eq!(required_attachment_file(&url("audio/x-wav", hello), &json!("memo")).unwrap().2, "wav");
+    assert_eq!(required_attachment_file(&url("video/quicktime", hello), &json!("clip.exe")).unwrap().2, "mov");
+    for extension in ["aac", "opus", "oga", "aiff", "avi", "mpeg", "3gp", "m4v"] {
+        let name = json!(format!("file.{extension}"));
+        assert_eq!(required_attachment_file(&url("application/octet-stream", hello), &name).unwrap().2, extension);
+    }
     for (mime, name) in [("application/x-msdownload", "a.exe"), ("application/octet-stream", "a.bin"), ("text/html", "a.html")] {
         let result = required_attachment_file(&url(mime, hello), &json!(name));
         // `text/html` is a text kind, so it is written as `.txt`; the rest cannot be opened.

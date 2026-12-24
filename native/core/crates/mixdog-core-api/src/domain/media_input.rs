@@ -49,7 +49,9 @@ impl MediaInputs {
 }
 
 /// The endpoint form an inline audio or video file is written in. An adapter declares it for the request it is given.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+/// The model proxy carries it by name.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MediaWire {
     /// No audio and no video.
     #[default]
@@ -296,7 +298,7 @@ pub fn carried(wire: MediaWire) -> (Option<&'static InlineMedia>, Option<&'stati
         MediaWire::Gemini              => (Some(&GEMINI_AUDIO), Some(&GEMINI_VIDEO)),
         MediaWire::VertexGemini        => (Some(&VERTEX_AUDIO), Some(&VERTEX_VIDEO)),
         MediaWire::OpenRouterChat      => (Some(&OPENROUTER_AUDIO), Some(&OPENROUTER_VIDEO)),
-        MediaWire::OpenRouterResponses => (Some(&STANDARD_AUDIO), None),
+        MediaWire::OpenRouterResponses => (Some(&STANDARD_AUDIO), Some(&OPENROUTER_VIDEO)),
         MediaWire::QwenChat            => (Some(&QWEN_AUDIO), Some(&QWEN_VIDEO)),
         MediaWire::MiniMaxChat         => (None, Some(&MINIMAX_VIDEO)),
         MediaWire::MetaChat
@@ -580,6 +582,9 @@ mod tests {
         assert_eq!(on(MediaWire::StepFunChat, BOTH).video, Err(NoMedia::Endpoint));
         assert_eq!(mimes(on(MediaWire::MetaChat, BOTH).video), ["video/mp4"]);
         assert_eq!(mimes(on(MediaWire::CompatibleChat, BOTH).audio), ["audio/wav", "audio/mpeg"]);
+        let responses = on(MediaWire::OpenRouterResponses, BOTH);
+        assert_eq!(mimes(responses.audio), ["audio/wav", "audio/mpeg"]);
+        assert_eq!(mimes(responses.video), ["video/mp4", "video/mpeg", "video/quicktime", "video/webm"]);
     }
 
     #[test]

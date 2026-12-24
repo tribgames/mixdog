@@ -137,6 +137,15 @@ fn every_name_of_the_table_belongs_to_one_format() {
 }
 
 #[test]
+fn a_format_saves_under_its_own_extension_and_sound_may_keep_its_containers() {
+    let format = |mime| media_format(mime).unwrap();
+    assert_eq!((format("audio/mpeg").extension(), format("audio/3gpp").extension(), format("video/quicktime").extension()), ("mp3", "3gp", "mov"));
+    assert!(format("audio/webm").names("WebM") && format("audio/3gpp").names("3gp") && format("audio/mp4").names("mp4"));
+    assert!(!format("video/mp4").names("m4a") && !format("audio/wav").names("mp3") && !format("audio/wav").names(""));
+    assert_eq!((format("audio/mpeg").description().as_str(), format("video/ogg").description().as_str()), ("MP3 audio", "OGG video"));
+}
+
+#[test]
 fn each_container_states_its_format_and_length() {
     assert_probe(&wav(2), "a.wav", "audio/wav", 2.0);
     assert_probe(&aiff(), "a.aiff", "audio/aiff", 2.0);

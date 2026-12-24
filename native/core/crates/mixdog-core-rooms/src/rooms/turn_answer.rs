@@ -159,6 +159,17 @@ pub fn tool_summaries(snapshot: &Value, started_at: f64) -> Vec<(String, String)
         .collect()
 }
 
+/// The notices of a member's turn that tell what its model was not given: the member's own session shows them, and the room is
+/// where the user reads the member.
+pub fn unsent_notices(snapshot: &Value) -> Vec<&Value> {
+    let items = items(snapshot);
+    let start = items.iter().rposition(|item| kind(item) == Some("user")).map_or(0, |user| user + 1);
+    let unsent = |item: &&Value| {
+        kind(item) == Some("notice") && matches!(item.get("code").and_then(Value::as_str), Some("provider-images-not-sent" | "attachment-not-read"))
+    };
+    items[start..].iter().filter(unsent).collect()
+}
+
 /// `spokenText(answer, waiting)`: a pass never shows its marker. While the user waits, what the
 /// member wrote before "(pass)" is its answer; otherwise the turn is a pass.
 pub fn spoken_text(answer: &SessionAnswer, waiting: bool) -> String {

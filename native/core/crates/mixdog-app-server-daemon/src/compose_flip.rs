@@ -4104,15 +4104,19 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         // `MediaLowering` is the one meter and the image identities of a thread on a provider (compaction's own, `compaction_world.rs`).
         lowering: Arc::new({
             let (docs, reader, facts, route_traits) = (documents.clone(), attachments.clone(), attachment_facts.clone(), route_traits.clone());
+            let routes = routes.clone() as Arc<dyn mixdog_core_ports::ports::route::LiveRoute>;
             move |thread: &mixdog_core_api::ids::ThreadId, provider: &str| {
-                let lowering = Arc::new(mixdog_core::run_host::media::MediaLowering::new(
-                    thread.clone(),
-                    docs.clone(),
-                    reader.clone(),
-                    facts.clone(),
-                    route_traits.no_documents(provider),
-                    mixdog_protocol::ProviderId::from(provider),
-                ));
+                let lowering = Arc::new(
+                    mixdog_core::run_host::media::MediaLowering::new(
+                        thread.clone(),
+                        docs.clone(),
+                        reader.clone(),
+                        facts.clone(),
+                        route_traits.no_documents(provider),
+                        mixdog_protocol::ProviderId::from(provider),
+                    )
+                    .with_model(routes.route(thread).get("model").and_then(serde_json::Value::as_str).unwrap_or_default()),
+                );
                 (
                     lowering.clone() as Arc<dyn mixdog_agent::compact::estimate::MediaMeter>,
                     lowering as Arc<dyn mixdog_agent::compact::pressure::ImageIdentities>,
@@ -4413,13 +4417,23 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let new_place = late_new_place.clone();
             let gateway_usage = gateway_usage.clone();
             let sensitive = sensitive.clone();
-            // A turn's PDFs meet Node's intake limits before the message is accepted (`preparePromptSubmissionForProvider`).
+            // A turn's PDFs meet Node's intake limits (`preparePromptSubmissionForProvider`), and its audio and video what the
+            // route's model takes, before the message is accepted.
             let prompt_intake: Arc<dyn mixdog_core_session::session::PromptIntake> = Arc::new(mixdog_core::run_host::prompt_intake::PdfPromptIntake {
                 reader: attachments.clone(),
                 docs: documents.clone(),
                 native_pdf: {
                     let routes = route_traits.clone();
                     Arc::new(move |provider: &str| routes.native_pdf(provider))
+                },
+                media_support: {
+                    let routes = route_traits.clone();
+                    Arc::new(
+                        move |provider: &str, model: &str| -> futures::future::BoxFuture<'static, Option<mixdog_core_api::domain::provider::MediaSupport>> {
+                            let (routes, provider, model) = (routes.clone(), provider.to_owned(), model.to_owned());
+                            Box::pin(async move { routes.media_support(&provider, &model).await })
+                        },
+                    )
                 },
             });
             let live_workspace: Arc<dyn mixdog_core_session::session::worktree::LiveWorkspace> = late_live_workspace.clone();
@@ -5719,6 +5733,23 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(mixdog_core_session::session::isolated_workers::ScmIsolationPort::new(isolated_workers).with_turn_review(turn_review.clone()));
     let default_cwd = startup_cwd.to_string_lossy().into_owned();
     let session_completions = Arc::new(mixdog_core_session::session::agent_registry::flow::SessionCompletions::new(directory.clone()));
+    let agent_models: Arc<dyn mixdog_agent::agent_tool::model_select::ModelCatalog> = Arc::new(mixdog_acp::routes::AgentModelCatalog {
+        inner: Arc::new(mixdog_core::run_host::agent_board::ModelListCatalog {
+            models: model_list.clone(),
+            registry: registry.clone(),
+            bots: route_bots.clone(),
+            agent_state: Arc::new(|_| None),
+        }),
+        agents: acp_agents.clone(),
+        settings: model_settings(&config),
+    });
+    let recipient_media: Arc<dyn mixdog_core::run_host::recipient_media::RecipientCheck> = Arc::new(mixdog_core::run_host::recipient_media::RecipientMedia {
+        media: Arc::new(mixdog_core::run_host::recipient_media::RegisteredMedia(provider_facts.clone())),
+        config: Arc::new(config.clone()),
+        bots: route_bots.clone(),
+        blobs: blobs.clone(),
+        io: b.tokens.interactive_io,
+    });
     let assembled = mixdog_agent::agent_tool::assemble(mixdog_agent::agent_tool::AgentParts {
         board: job_board.clone(),
         clock: clock_agent.clone(),
@@ -5768,23 +5799,26 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             default_cwd.clone(),
             late_attachments.clone(),
         )),
-        catalog: Some(Arc::new(mixdog_acp::routes::AgentModelCatalog {
-            inner: Arc::new(mixdog_core::run_host::agent_board::ModelListCatalog {
-                models: model_list.clone(),
-                registry: registry.clone(),
-                bots: route_bots.clone(),
-                agent_state: Arc::new(|_| None),
-            }),
-            agents: acp_agents.clone(),
-            settings: model_settings(&config),
-        })),
+        catalog: Some(agent_models.clone()),
         scopes: directory.clone(),
         errors: Arc::new(mixdog_agent::agent_tool::error_text::PlainErrorText),
         default_cwd,
         mcp_scope_id: None,
         isolation: Some(isolation_port),
     });
-    late_agent_port.bind(assembled.port()).map_err(|_| ComposeError::AlreadyBound("agent port"))?;
+    late_agent_port
+        .bind(Arc::new(mixdog_core::run_host::recipient_media::MediaCheckedAgents {
+            inner: assembled.port(),
+            routes: Arc::new(mixdog_core::run_host::recipient_media::LiveWorkerRoutes {
+                catalog: agent_models,
+                scopes: directory.clone(),
+                registry: agent_registry.clone(),
+                sessions: agent_send_world.clone(),
+                check: recipient_media.clone(),
+            }),
+            check: recipient_media.clone(),
+        }))
+        .map_err(|_| ComposeError::AlreadyBound("agent port"))?;
     late_worker_wakes.bind(Arc::new(assembled.send.clone())).map_err(|_| ComposeError::AlreadyBound("worker wakes"))?;
     let agent_runtime = assembled.runtime.clone();
     // The routine sessions of the channel stack (`LateRoutineSessions`): the spawn flow is the agents the executor runs.
@@ -5991,6 +6025,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     let config = config.clone();
                     Arc::new(move || config.bot_handoff_limit() as u32)
                 },
+                media: recipient_media,
             }))
             .map_err(ComposeError::AlreadyBound)?;
         late_bot_sources

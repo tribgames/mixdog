@@ -5466,7 +5466,11 @@ aliasTarget: string | null,
 /**
  * The wire id(s) the picker id is sent under.
  */
-wire: string | { [level: string]: string } | null, picker: ProxyPicker, firstResponseBudget: ProxyBudget | null, };
+wire: string | { [level: string]: string } | null, picker: ProxyPicker, firstResponseBudget: ProxyBudget | null,
+/**
+ * The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.
+ */
+mediaWire: string | null, };
 
 /**
  * One display-only transcript notice (`StreamEvent::Notice`).

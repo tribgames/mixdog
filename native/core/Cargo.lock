@@ -7236,6 +7236,7 @@ dependencies = [
  "libc",
  "mixdog-fsio",
  "mixdog-js",
+ "mixdog-protocol",
  "mixdog-rt",
  "mixdog-termtext",
  "mixdog-tui-style",

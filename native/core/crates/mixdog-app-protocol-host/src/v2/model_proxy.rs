@@ -525,6 +525,8 @@ pub struct ProxyModel {
     pub wire: Option<ProxyWireIds>,
     pub picker: ProxyPicker,
     pub first_response_budget: Option<ProxyBudget>,
+    /// The form the PC's endpoint takes the model's audio and video in; none from a PC that sends neither.
+    pub media_wire: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

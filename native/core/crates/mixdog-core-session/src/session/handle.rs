@@ -671,10 +671,22 @@ impl SessionHandle {
         let in_order = warned(id, TurnStage::Starting, Some("submit-order"), self.submits.enter(&cancel)).await.0.map_err(caller_cancelled)?;
         warned(id, TurnStage::Starting, Some("prompt"), self.take_in_prompt(&mut req, &cancel)).await.0?;
         // The attachments' intake comes first: the refusal is the submit's answer.
-        let provider = self.header_snapshot().get("provider").and_then(Value::as_str).unwrap_or_default().to_owned();
-        self.start_wait(&cancel, "attachments", self.deps.prompt_intake.admit(&self.id, &provider, &req.params))
-            .await?
-            .map_err(|message| mixdog_core_base::support::failed("session", message))?;
+        let (provider, model) = {
+            let header = self.header_snapshot();
+            // A pick held for the next turn is the route this message goes on.
+            let route = header.get("pendingRoute").filter(|pick| pick.get("model").and_then(Value::as_str).is_some_and(|model| !model.is_empty()));
+            let named = |key: &str| {
+                let own = route.and_then(|pick| pick.get(key)).and_then(Value::as_str).filter(|name| !name.is_empty());
+                own.or_else(|| header.get(key).and_then(Value::as_str)).unwrap_or_default().to_owned()
+            };
+            (named("provider"), named("model"))
+        };
+        self.start_wait(&cancel, "attachments", self.deps.prompt_intake.admit(&self.id, &provider, &model, &req.params)).await?.map_err(
+            |refusal| match refusal.code {
+                Some(code) => mixdog_core_base::support::coded("session", code, refusal.message),
+                None => mixdog_core_base::support::failed("session", refusal.message),
+            },
+        )?;
         let mut named = super::staged_originals::named_originals(&req.params);
         named.sort();
         named.dedup();

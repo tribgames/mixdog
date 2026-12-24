@@ -6,12 +6,27 @@ pub mod staged_originals;
 pub mod user_facts;
 pub mod user_text;
 
+/// Why a submission's attachments refuse it, as the submit's answer.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct IntakeRefusal {
+    /// The reason a client words or shows by; `None` for the refusals that are their text alone.
+    pub code: Option<&'static str>,
+    pub message: String,
+}
+
+impl From<String> for IntakeRefusal {
+    fn from(message: String) -> Self {
+        Self { code: None, message }
+    }
+}
+
 /// What a turn submission's attachments meet before the message is accepted (`session-turns.mjs` `submitAdmitted`:
-/// `preparePromptSubmissionForProvider`): `Err` is the text the submit is refused with (a PDF over 20 MiB, one the
-/// parser rejects, one over 100 pages for a route that sends PDFs natively). `provider` is the thread's route.
+/// `preparePromptSubmissionForProvider`): `Err` is what the submit is refused with (a PDF over 20 MiB, one the
+/// parser rejects, one over 100 pages for a route that sends PDFs natively, an audio or video file the model does not take).
+/// `provider` and `model` are the route the turn goes on.
 #[async_trait::async_trait]
 pub trait PromptIntake: Send + Sync {
-    async fn admit(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, params: &serde_json::Value) -> Result<(), String>;
+    async fn admit(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, model: &str, params: &serde_json::Value) -> Result<(), IntakeRefusal>;
 }
 
 /// An intake that takes every message (a composition without a document inspector).
@@ -19,7 +34,7 @@ pub struct AdmitAll;
 
 #[async_trait::async_trait]
 impl PromptIntake for AdmitAll {
-    async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, _: &serde_json::Value) -> Result<(), String> {
+    async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, _: &str, _: &serde_json::Value) -> Result<(), IntakeRefusal> {
         Ok(())
     }
 }

@@ -108,7 +108,7 @@ pub fn codec(base_url: &str) -> Arc<dyn WireCodec> {
 pub fn codec_with(base_url: &str, extra_headers: Vec<(String, String)>) -> Arc<dyn WireCodec> {
     let profile = CompatProfile::plain(PROVIDER_ID, "http://127.0.0.1/v1", CredentialKind::Keyless);
     let config = CompatConfig { base_url: Some(base_url.to_owned()), extra_headers, ..CompatConfig::for_profile(&profile) };
-    Arc::new(CompatChatCodec::new(profile, config))
+    Arc::new(CompatChatCodec::new(profile, config).without_media())
 }
 
 /// Where the managed llama.cpp server listens once it is up (`ensureLocalProviderServer`'s `{ baseURL, apiKey }`).

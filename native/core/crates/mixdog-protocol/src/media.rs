@@ -69,6 +69,31 @@ pub const MEDIA_FORMATS: &[MediaFormat] = &[
     video("video/ogg", "OGG video", &["ogv"], &[]),
 ];
 
+impl MediaFormat {
+    /// The video format of the same container, whose extensions an audio file may carry (`talk.webm`).
+    fn container_twin(&self) -> Option<&'static Self> {
+        let subtype = self.mime.strip_prefix("audio/")?;
+        MEDIA_FORMATS.iter().find(|other| other.mime.strip_prefix("video/") == Some(subtype))
+    }
+
+    /// The extension to save under, without the dot.
+    pub fn extension(&self) -> &'static str {
+        self.extensions.first().or_else(|| self.container_twin()?.extensions.first()).copied().unwrap_or("bin")
+    }
+
+    /// The format and its kind, as a message names a file of it: `MP3 audio`.
+    pub fn description(&self) -> String {
+        let kind = self.kind.name();
+        if self.label.ends_with(kind) { self.label.to_owned() } else { format!("{} {kind}", self.label) }
+    }
+
+    /// Whether a file of this format may keep `extension` (without the dot, any case).
+    pub fn names(&self, extension: &str) -> bool {
+        let known = |format: &Self| format.extensions.iter().any(|own| own.eq_ignore_ascii_case(extension));
+        known(self) || self.container_twin().is_some_and(known)
+    }
+}
+
 /// The format of a MIME type, canonical or an alias, in any case and with any parameters (`audio/webm;codecs=opus`).
 pub fn media_format(mime: &str) -> Option<&'static MediaFormat> {
     let mime = mime.split(';').next().unwrap_or("").trim();

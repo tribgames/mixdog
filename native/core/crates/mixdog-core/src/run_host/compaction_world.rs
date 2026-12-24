@@ -12,6 +12,7 @@ use mixdog_agent::env::{Clock, CompactError, SeatedRoute, SummarySpendLog};
 use mixdog_agent::message::AgentMessage;
 use mixdog_ai::service::model_proxy_inline::AttachmentReader;
 use mixdog_core_api::domain::ext::DocumentText;
+use mixdog_core_api::domain::provider::{MediaSupport, ModelRequest, RequestOptions};
 use mixdog_core_api::ids::ThreadId;
 use mixdog_protocol::ProviderId;
 use mixdog_services::memory::sensitive::SensitiveStore;
@@ -49,6 +50,14 @@ impl RegisteredRouteTraits {
     /// kind. A name nothing registered declares nothing.
     pub fn no_documents(&self, provider: &str) -> bool {
         self.facts.registered(&provider.to_lowercase()).is_some_and(|adapter| adapter.native_documents() == Some(false))
+    }
+
+    /// What a registered provider takes of audio and video for `model`; `None` for a route an agent serves, which decides for
+    /// itself.
+    pub async fn media_support(&self, provider: &str, model: &str) -> Option<MediaSupport> {
+        let adapter = self.facts.registered(&provider.to_lowercase())?;
+        let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        Some(adapter.media_support(&request).await)
     }
 }
 
@@ -1088,14 +1097,17 @@ impl CompactionWorld for ProcessCompactionWorld {
         let s = &self.services;
         let provider = route_provider(header);
         // One store view serves the priced media, the tool-result media and the references.
-        let media = Arc::new(MediaLowering::new(
-            thread.clone(),
-            s.docs.clone(),
-            s.reader.clone(),
-            s.attachment_facts.clone(),
-            s.routes.no_documents(provider),
-            ProviderId::from(provider),
-        ));
+        let media = Arc::new(
+            MediaLowering::new(
+                thread.clone(),
+                s.docs.clone(),
+                s.reader.clone(),
+                s.attachment_facts.clone(),
+                s.routes.no_documents(provider),
+                ProviderId::from(provider),
+            )
+            .with_model(header.get("model").and_then(Value::as_str).unwrap_or_default()),
+        );
         CompactionFacts {
             media: media.clone(),
             tool_media: media.clone(),

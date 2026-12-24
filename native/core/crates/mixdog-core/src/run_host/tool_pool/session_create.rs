@@ -566,6 +566,10 @@ impl SessionSend {
         let task_origin =
             if owned { json!({ "agentId": agent_id, "sessionId": caller, "requestId": request_id, "title": title, "notify": notify }) } else { Value::Null };
         let route = self.task_route(args).await?;
+        let recipient: Vec<_> = crate::run_host::recipient_media::ModelRoute::of(&Value::Object(route.clone())).into_iter().collect();
+        if let Some(refusal) = self.media.refusal(&recipient, &call.attachment_parts).await {
+            return Err(format!("session: {refusal}"));
+        }
         let explicit = matches!(location, Location::Worktree(_));
         let in_worktree = explicit
             || (location == Location::Default && place.project.is_some() && attended && self.create.new_task_default().await.as_deref() == Some("worktree"));

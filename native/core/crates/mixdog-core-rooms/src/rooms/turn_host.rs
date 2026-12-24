@@ -68,6 +68,8 @@ pub struct Failure {
     pub id: String,
     pub name: String,
     pub reason: String,
+    /// The refusal's code where it is one a client shows by its own text (`media-…`), else empty.
+    pub code: String,
 }
 
 #[derive(Default)]

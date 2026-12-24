@@ -181,7 +181,7 @@ mod tests {
                 mixdog_statefile::create_private_dir_all(lane, &a).unwrap();
                 mixdog_statefile::create_private_dir_all(lane, &b).unwrap();
                 mixdog_statefile::append_file(lane, &a.join("notes.md"), b"# notes\nhello\n").unwrap();
-                mixdog_statefile::append_file(lane, &a.join("shot.png"), &[0x89, b'P', b'N', b'G']).unwrap();
+                mixdog_statefile::append_file(lane, &a.join("shot.png"), PNG).unwrap();
                 mixdog_statefile::append_file(lane, &b.join("outside.md"), b"outside\n").unwrap();
                 mixdog_statefile::append_file(lane, &b.join(".npmrc"), b"//registry/:_authToken=x\n").unwrap();
                 mixdog_statefile::append_file(lane, &a.join(".npmrc"), b"//registry/:_authToken=x\n").unwrap();
@@ -192,6 +192,8 @@ mod tests {
         job.await.unwrap();
         (dir, root, other)
     }
+
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
     /// A file the project holds under a folder named `~`; the home folder holds none of that name.
     const TILDE_NOTE: &str = "mixdog-handoff-tilde-3f9c.md";
@@ -248,12 +250,12 @@ mod tests {
         let cwd = root.to_string_lossy().into_owned();
         let parts = attachments.resolve(&ThreadId::from("sess_a"), &json!(["notes.md", "shot.png"]), &cwd, "session").await.unwrap();
         let notes = mixdog_store::blobs::digest_of(b"# notes\nhello\n").as_str().trim_start_matches("sha256:").to_owned();
-        let shot = mixdog_store::blobs::digest_of(&[0x89, b'P', b'N', b'G']).as_str().trim_start_matches("sha256:").to_owned();
+        let shot = mixdog_store::blobs::digest_of(PNG).as_str().trim_start_matches("sha256:").to_owned();
         assert_eq!(
             parts,
             vec![
                 json!({ "type": "text", "textKind": "file", "attachmentRef": notes, "sizeBytes": 14, "mimeType": "text/markdown", "filename": "notes.md" }),
-                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 4, "mimeType": "image/png", "filename": "shot.png" }),
+                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 8, "mimeType": "image/png", "filename": "shot.png" }),
             ]
         );
         let stored = data.join(mixdog_store::schema::blob::BLOB_DIR).join(&notes[..2]).join(&notes);

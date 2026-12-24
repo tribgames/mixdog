@@ -2,6 +2,7 @@
 //! toOpenAIMessages`, `openai-compat-chat-send.mjs`).
 
 use crate::providers::file_text::{FileKind, file_fallback_text, file_kind};
+use crate::providers::media_part::MediaRoute;
 use mixdog_core_api::domain::provider::{
     BinarySource, CacheTier, Content, ContentPart, DeliveryState, DocumentSource, ErrorKind, ImageSource, Message, MessageSource, ModelRequest, ProviderError,
     Role, ToolDefinition,
@@ -40,7 +41,10 @@ fn pdf_not_prepared(label: &str) -> ProviderError {
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn lower_part(part: &ContentPart, cache_control: bool) -> Result<Option<JsonValue>, ProviderError> {
+fn lower_part(part: &ContentPart, cache_control: bool, media: &MediaRoute) -> Result<Option<JsonValue>, ProviderError> {
+    let file = |filename: Option<&str>, mime_type: &str, data: &str| {
+        media.part(filename, mime_type, data).unwrap_or_else(|| text_part(file_fallback_text(filename, mime_type, data)))
+    };
     Ok(match part {
         ContentPart::Text(text, extra) => (!text.is_empty()).then(|| {
             let mut part = text_part(text);
@@ -61,7 +65,7 @@ fn lower_part(part: &ContentPart, cache_control: bool) -> Result<Option<JsonValu
                 BinarySource::Base64(data) if file_kind(mime_type, data, filename.as_deref()) == FileKind::Pdf => {
                     return Err(pdf_not_prepared(&name));
                 }
-                BinarySource::Base64(data) => Some(text_part(file_fallback_text(filename.as_deref(), mime_type, data))),
+                BinarySource::Base64(data) => Some(file(filename.as_deref(), mime_type, data)),
                 BinarySource::AttachmentRef(_) => Some(text_part(format!("[attachment unavailable: {name}]"))),
             }
         }
@@ -71,7 +75,7 @@ fn lower_part(part: &ContentPart, cache_control: bool) -> Result<Option<JsonValu
                 if file_kind(media_type, data, title.as_deref()) == FileKind::Pdf {
                     return Err(pdf_not_prepared(&name));
                 }
-                Some(text_part(file_fallback_text(title.as_deref(), media_type, data)))
+                Some(file(title.as_deref(), media_type, data))
             }
             DocumentSource::Text { media_type, data } => {
                 let name = label(title.as_deref(), media_type.as_deref().unwrap_or("text"));
@@ -83,10 +87,10 @@ fn lower_part(part: &ContentPart, cache_control: bool) -> Result<Option<JsonValu
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn lower_parts(parts: &[ContentPart], cache_control: bool) -> Result<Vec<JsonValue>, ProviderError> {
+fn lower_parts(parts: &[ContentPart], cache_control: bool, media: &MediaRoute) -> Result<Vec<JsonValue>, ProviderError> {
     let mut out = Vec::with_capacity(parts.len());
     for part in parts {
-        if let Some(lowered) = lower_part(part, cache_control)? {
+        if let Some(lowered) = lower_part(part, cache_control, media)? {
             out.push(lowered);
         }
     }
@@ -100,11 +104,12 @@ fn joined_text(parts: &[JsonValue]) -> String {
 /// User parts keep their media. Compatible system parts keep their block
 /// boundaries when multipart or explicitly marked; other roles take text.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn content_value(role: Role, content: &Content, cache_control: bool) -> Result<JsonValue, ProviderError> {
+fn content_value(role: Role, content: &Content, cache_control: bool, media: &MediaRoute) -> Result<JsonValue, ProviderError> {
     match content {
         Content::Text(text) => Ok(JsonValue::String(text.to_string())),
         Content::Parts(parts) => {
-            let mut lowered = lower_parts(parts, cache_control)?;
+            let media = if role == Role::User { *media } else { MediaRoute::default() };
+            let mut lowered = lower_parts(parts, cache_control, &media)?;
             if cache_control && role == Role::System {
                 lowered.retain(|part| part["type"] == "text");
                 if lowered.len() > 1 || lowered.iter().any(|part| part.get("cache_control").is_some()) {
@@ -133,7 +138,7 @@ fn split_tool_content(content: &Content, omit_file_ids: bool) -> Result<(String,
                 if omit_file_ids && matches!(part, ContentPart::Image(ImageSource::FileId(_))) {
                     continue;
                 }
-                if let Some(part) = lower_part(part, false)? {
+                if let Some(part) = lower_part(part, false, &MediaRoute::default())? {
                     lowered.push(part);
                 }
             }
@@ -221,6 +226,7 @@ fn lower_messages_with_meta(
     owner: &ProviderId,
     messages: &[Message],
     cache_control: bool,
+    media: &MediaRoute,
 ) -> Result<(Vec<JsonValue>, Vec<LoweredMeta>), ProviderError> {
     let ids = wire_tool_call_ids(messages);
     let wire_id = |id: &str| -> String { ids.get(id).cloned().unwrap_or_else(|| id.to_owned()) };
@@ -247,7 +253,7 @@ fn lower_messages_with_meta(
         let mut msg = JsonObject::new();
         msg.insert("role".into(), role_name(message.role, dialect).into());
         if message.role == Role::Assistant && !message.tool_calls.is_empty() {
-            let content = content_value(Role::Assistant, &message.content, false)?;
+            let content = content_value(Role::Assistant, &message.content, false, media)?;
             msg.insert(
                 "content".into(),
                 match content {
@@ -268,7 +274,7 @@ fn lower_messages_with_meta(
                 .collect();
             msg.insert("tool_calls".into(), JsonValue::Array(calls));
         } else {
-            msg.insert("content".into(), content_value(message.role, &message.content, cache_control)?);
+            msg.insert("content".into(), content_value(message.role, &message.content, cache_control, media)?);
         }
         if message.role == Role::Assistant {
             attach_reasoning(dialect, owner, message, &mut msg);
@@ -296,7 +302,7 @@ fn lower_messages_with_meta(
 #[cfg(test)]
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 fn lower_messages(dialect: &ChatDialect, owner: &ProviderId, messages: &[Message], cache_control: bool) -> Result<Vec<JsonValue>, ProviderError> {
-    lower_messages_with_meta(dialect, owner, messages, cache_control).map(|(messages, _)| messages)
+    lower_messages_with_meta(dialect, owner, messages, cache_control, &MediaRoute::default()).map(|(messages, _)| messages)
 }
 
 fn apply_receipts(out: &mut [JsonValue], messages: &[Message], wire_id: impl Fn(&str) -> String) {
@@ -435,6 +441,7 @@ fn apply_auto_cache_control(
     model: &str,
     messages: &mut [JsonValue],
     meta: &[LoweredMeta],
+    media: &MediaRoute,
 ) -> Result<(), ProviderError> {
     if has_wire_cache_control(messages) || !supports_auto_cache_control(model) {
         return Ok(());
@@ -446,7 +453,7 @@ fn apply_auto_cache_control(
         if is_one_shot_messages(prefix_source, &request.tools) {
             return Ok(());
         }
-        let (prefix, prefix_meta) = lower_messages_with_meta(dialect, owner, prefix_source, true)?;
+        let (prefix, prefix_meta) = lower_messages_with_meta(dialect, owner, prefix_source, true, media)?;
         if has_wire_cache_control(&prefix) {
             return Ok(());
         }
@@ -475,13 +482,14 @@ pub(super) fn build_body(
     info: Option<&CompatModelInfo>,
     tools: &[ToolDefinition],
     cache_control: CacheControl,
+    media: &MediaRoute,
 ) -> Result<JsonObject, ProviderError> {
     let mut body = JsonObject::new();
     let model = if request.model.is_empty() { profile.default_model } else { request.model.as_str() };
     body.insert("model".into(), model.into());
-    let (mut messages, meta) = lower_messages_with_meta(&profile.chat, owner, &request.messages, cache_control.forward)?;
+    let (mut messages, meta) = lower_messages_with_meta(&profile.chat, owner, &request.messages, cache_control.forward, media)?;
     if cache_control.auto {
-        apply_auto_cache_control(&profile.chat, owner, request, model, &mut messages, &meta)?;
+        apply_auto_cache_control(&profile.chat, owner, request, model, &mut messages, &meta, media)?;
     }
     body.insert("messages".into(), JsonValue::Array(messages));
     options::apply_max_tokens(&profile.chat, request, &mut body);
@@ -502,7 +510,7 @@ pub fn system_texts(dialect: &ChatDialect, messages: &[Message]) -> Result<Vec<S
     let mut texts = Vec::new();
     for message in messages.iter().filter(|m| role_name(m.role, dialect) == "system") {
         // A non-user role's content is always text.
-        if let JsonValue::String(text) = content_value(message.role, &message.content, false)? {
+        if let JsonValue::String(text) = content_value(message.role, &message.content, false, &MediaRoute::default())? {
             texts.push(text);
         }
     }
@@ -542,6 +550,7 @@ mod tests {
             tool_search_replay: ToolSearchReplay::Downgrade,
             phase: false,
             system_in_input: false,
+            media: super::MediaRoute::default(),
         };
         let check = |messages: &[Message], start_index: usize, source: Option<&str>, output: &str| {
             let expected: Vec<_> = source.into_iter().map(|text| ("call_source", text)).chain([("call_hit", output)]).collect();

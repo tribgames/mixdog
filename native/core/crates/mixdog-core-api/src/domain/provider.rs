@@ -1626,6 +1626,10 @@ pub struct RequestOptions {
     /// The provider account the route is pinned to: the send goes out on that account alone, never another and never
     /// changing the provider's selected account. `None`: the provider's own account policy picks.
     pub account_pin: Option<String>,
+    /// What the request's model reads beside text and images: the registry sets it on every attempt from the source
+    /// [`ProviderAdapter::media_support`] answers from, so the codec writes the audio and video that answer takes and no
+    /// other. Unset, a codec writes none.
+    pub media_inputs: super::media_input::MediaInputs,
 }
 /// The session's saved provider-native state (Node `session.providerState`).
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]

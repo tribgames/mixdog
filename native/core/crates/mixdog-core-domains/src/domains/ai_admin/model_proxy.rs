@@ -19,6 +19,7 @@ use mixdog_core_api::domain::cache_tail::{
     WireManifest, Zone,
 };
 use mixdog_core_api::domain::keepalive::TransportKind;
+use mixdog_core_api::domain::media_input::{MediaInputs, MediaWire};
 use mixdog_core_api::domain::provider as p;
 use mixdog_core_api::ids::{ThreadId, TurnId};
 use serde_json::Value;
@@ -380,6 +381,8 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         // The remote adapter's exclusions are the remote PC's to record.
         on_tool_excluded: None,
         send_identity: Default::default(),
+        // This PC's registry states it on every attempt, from its own listing of the provider that takes the request.
+        media_inputs: Default::default(),
     })
 }
 
@@ -835,6 +838,7 @@ pub fn model_out(m: &p::ModelRecord) -> w::ProxyModel {
         wire: m.wire.as_ref().map(wire_out),
         picker: picker_out(&m.picker),
         first_response_budget: None,
+        media_wire: None,
     }
 }
 
@@ -877,6 +881,7 @@ pub fn catalog_model_out(m: &mixdog_ai::catalog::ModelRecord) -> w::ProxyModel {
         wire: m.wire.as_ref().map(wire_out),
         picker: picker_out(&m.picker),
         first_response_budget: None,
+        media_wire: None,
     }
 }
 
@@ -1489,8 +1494,16 @@ impl ProxyRunner {
         };
         // The listing's outcome as this PC holds it: its rows, whether they are its whole answer, and the reason its latest
         // answered listing stated (one still running past its deadline has answered nothing yet).
+        let mut listed = Vec::with_capacity(models.len());
+        for m in models {
+            let mut row = w::ProxyModel { first_response_budget: budget(&m.id), ..catalog_model_out(m) };
+            if row.supports_audio_input == Some(true) || row.supports_video_input == Some(true) {
+                row.media_wire = media_wire_out(adapter.as_ref(), &m.id).await;
+            }
+            listed.push(row);
+        }
         Ok(w::ProxyAnswer::Models {
-            models: models.iter().map(|m| w::ProxyModel { first_response_budget: budget(&m.id), ..catalog_model_out(m) }).collect(),
+            models: listed,
             complete: Some(matches!(status, Some(mixdog_ai::catalog::ProviderStatus::Ok))),
             reason: status.and_then(mixdog_ai::catalog::ProviderStatus::reason).filter(|reason| reason.answered).map(reason_out),
         })
@@ -1691,6 +1704,40 @@ pub async fn remote_send(
     }
 }
 
+/// The form `adapter` sends `model` audio and video in, as the wire names it.
+async fn media_wire_out(adapter: &dyn p::ProviderAdapter, model: &str) -> Option<String> {
+    let request = p::ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: p::RequestOptions::default() };
+    match adapter.media_wire(&request).await {
+        MediaWire::None => None,
+        wire => serde_json::to_value(wire).ok()?.as_str().map(str::to_owned),
+    }
+}
+
+/// The audio and video each model of the PC takes, as its listings state it: what the model reads and the form its endpoint
+/// takes. One table for all the stand-ins of a registry, so a provider built anew keeps what was listed.
+#[derive(Default)]
+pub struct ListedMedia(Mutex<HashMap<String, HashMap<String, (MediaInputs, MediaWire)>>>);
+
+impl ListedMedia {
+    pub fn of(&self, provider: &str, model: &str) -> (MediaInputs, MediaWire) {
+        let listed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        listed.get(provider).and_then(|models| models.get(model)).copied().unwrap_or_default()
+    }
+
+    fn hear(&self, provider: &str, models: &[w::ProxyModel], complete: bool) {
+        let mut listed = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let kept = listed.entry(provider.to_owned()).or_default();
+        if complete {
+            kept.clear();
+        }
+        kept.extend(models.iter().map(|m| {
+            // A form this server does not know is one whose limits and formats it cannot check.
+            let wire = m.media_wire.as_deref().and_then(|name| serde_json::from_value(name.into()).ok()).unwrap_or_default();
+            (m.id.clone(), (MediaInputs { audio: m.supports_audio_input, video: m.supports_video_input }, wire))
+        }));
+    }
+}
+
 /// The PC's model listing as the remote catalog sees it (`ModelProxyProvider.listModels` /
 /// `_refreshModelCache`, model-proxy-provider.mjs:159-165). Each listing replaces the first-response budgets the PC
 /// reported per model (Node's adopted `modelInfo`).
@@ -1698,11 +1745,12 @@ pub struct ProxyListing {
     transport: Arc<dyn ModelProxyTransport>,
     provider: String,
     budgets: Mutex<HashMap<String, p::FirstResponseBudget>>,
+    media: Arc<ListedMedia>,
 }
 
 impl ProxyListing {
-    pub fn new(transport: Arc<dyn ModelProxyTransport>, provider: String) -> Self {
-        Self { transport, provider, budgets: Mutex::default() }
+    pub fn new(transport: Arc<dyn ModelProxyTransport>, provider: String, media: Arc<ListedMedia>) -> Self {
+        Self { transport, provider, budgets: Mutex::default(), media }
     }
 
     /// The budget the PC's catalog states for `model`, as the last listing reported it.
@@ -1720,6 +1768,7 @@ impl ProxyListing {
         {
             w::ProxyAnswer::Models { models, complete, reason } => {
                 let complete = complete == Some(true);
+                self.media.hear(&self.provider, &models, complete);
                 let mut budgets = self.budgets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 if complete {
                     budgets.clear();

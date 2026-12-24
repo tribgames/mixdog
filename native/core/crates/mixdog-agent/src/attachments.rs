@@ -14,6 +14,8 @@ use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ProviderError;
 
+use crate::text_only::UnreadFile;
+
 #[async_trait]
 pub trait AttachmentText: Send + Sync {
     /// The text a stored text-attachment reference stands for in a request, or `None` when
@@ -39,11 +41,13 @@ fn is_reference(part: &ContentPart) -> bool {
 
 /// The messages with every stored file reference replaced, in place, by what [`AttachmentText::media_of`] answers for it. A stored
 /// image is not resolved here and never replaced by text: it reaches the provider boundary as the reference it is, where the
-/// route it actually takes decides, from the store's recorded verdict, what bytes (if any) it can carry.
+/// route it actually takes decides, from the store's recorded verdict, what bytes (if any) it can carry. A file whose stored copy
+/// is gone is added to `unread`.
 pub async fn resolve_media_attachments(
     mut messages: Vec<Message>,
     resolver: &dyn AttachmentText,
     native_pdf: bool,
+    unread: &mut Vec<UnreadFile>,
 ) -> Result<Vec<Message>, Box<ProviderError>> {
     for message in &mut messages {
         let Content::Parts(parts) = &mut message.content else { continue };
@@ -54,6 +58,9 @@ pub async fn resolve_media_attachments(
             if matches!(part, ContentPart::File { source: BinarySource::AttachmentRef(_), text: None, .. })
                 && let Some(resolved) = resolver.media_of(part, native_pdf).await?
             {
+                if let (ContentPart::File { filename, mime_type, .. }, ContentPart::Text(..)) = (&*part, &resolved) {
+                    unread.push(UnreadFile::new(filename.as_deref(), mime_type, UnreadFile::MISSING, ""));
+                }
                 *part = resolved;
             }
         }

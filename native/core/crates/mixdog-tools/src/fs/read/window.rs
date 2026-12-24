@@ -3,6 +3,9 @@
 
 use std::fmt::Write as _;
 
+use mixdog_protocol::media::MediaFacts;
+use mixdog_protocol::media::MediaKind;
+
 use super::*;
 
 pub(super) fn binary_preview(shown: &str, bytes: &[u8], offset: u64, size: u64) -> String {
@@ -18,6 +21,71 @@ pub(super) fn binary_preview(shown: &str, bytes: &[u8], offset: u64, size: u64) 
     let slice = &bytes[..bytes.len().min(BINARY_PREVIEW_BYTES)];
     let hex = slice.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
     format!("{shown}\nbinary, {size} byte{plural}, offset {offset} (showing {} bytes)\n{hex}", slice.len())
+}
+
+/// What an audio or video file is, in place of its bytes; `None` for a file that is neither.
+pub(super) fn media_notice(shown: &str, facts: Option<MediaFacts>, size: u64) -> Option<String> {
+    let MediaFacts { format, seconds } = facts?;
+    let length = seconds.map_or_else(
+        || "length unknown".to_owned(),
+        |seconds| {
+            let seconds = seconds.round() as u64;
+            format!("{}:{:02} long", seconds / 60, seconds % 60)
+        },
+    );
+    let taken_in = match format.kind {
+        MediaKind::Audio => "heard",
+        MediaKind::Video => "seen",
+    };
+    let plural = if size == 1 { "" } else { "s" };
+    Some(format!("{shown}\n{}, {length}, {size} byte{plural}. It must be attached to a message to be {taken_in}; read does not play it.", format.description()))
+}
+
+/// How much of the end of a file past the buffered cap its length is looked for in.
+pub(super) const HUGE_MEDIA_TAIL: u64 = 64 * 1024;
+
+/// A file of `len` bytes of which only the start and the end are at hand; a read between them fails.
+struct Ends<'a> {
+    head: &'a [u8],
+    tail: &'a [u8],
+    len: u64,
+    at: u64,
+}
+
+impl std::io::Read for Ends<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let tail_at = self.len.saturating_sub(self.tail.len() as u64);
+        let left = if self.at >= self.len {
+            &[][..]
+        } else if self.at >= tail_at {
+            &self.tail[(self.at - tail_at) as usize..]
+        } else {
+            self.head.get(self.at as usize..).filter(|left| !left.is_empty()).ok_or(std::io::ErrorKind::UnexpectedEof)?
+        };
+        let count = left.len().min(buffer.len());
+        buffer[..count].copy_from_slice(&left[..count]);
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
+impl std::io::Seek for Ends<'_> {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.at = match to {
+            std::io::SeekFrom::Start(at) => at,
+            std::io::SeekFrom::End(by) => self.len.saturating_add_signed(by),
+            std::io::SeekFrom::Current(by) => self.at.saturating_add_signed(by),
+        };
+        Ok(self.at)
+    }
+}
+
+/// [`media_notice`] of a file too large to hold, from its two ends.
+pub(super) fn huge_media_notice(shown: &str, head: &[u8], tail: &[u8], len: u64) -> Option<String> {
+    let whole = probe_media(Ends { head, tail, len, at: 0 }, "", shown);
+    // A length measured over the head alone would be the head's.
+    let facts = whole.or_else(|| Some(MediaFacts { seconds: None, ..probe_media(std::io::Cursor::new(head), "", shown)? }));
+    media_notice(shown, facts, len)
 }
 
 fn empty_file_notice(file_size: u64) -> String {

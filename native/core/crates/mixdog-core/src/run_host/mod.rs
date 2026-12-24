@@ -101,6 +101,7 @@ pub mod prompt_rebuild;
 pub mod prompt_session;
 pub mod quiet_watch;
 pub mod read_snapshots;
+pub mod recipient_media;
 pub mod request_snapshot;
 pub mod result_reuse;
 #[cfg(test)]

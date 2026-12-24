@@ -48,6 +48,7 @@ use serde_json::Map;
 
 use super::accounted::{AccountedAdapter, AccountingDeps};
 use super::egress::EgressGuard;
+use super::egress::InputsOf;
 use crate::accounts::CredentialState;
 use crate::catalog::AdapterRows;
 use crate::catalog::CachedModelInfo;
@@ -320,12 +321,13 @@ impl ProviderRegistry {
     /// The adapter as it is registered and handed out: accounted when the registry accounts, and always under the egress
     /// guard, so no caller of a registered provider can send it an image its wire does not take.
     fn accounted(&self, name: &str, adapter: Arc<dyn ProviderAdapter>) -> Arc<dyn ProviderAdapter> {
+        let (builder, provider) = (Arc::clone(&self.builder), name.to_owned());
+        let inputs: InputsOf = Arc::new(move |model| builder.media_inputs(&provider, model));
         let adapter = match &self.accounting {
-            Some(deps) => AccountedAdapter::wrap(adapter, name, Arc::clone(deps)),
+            Some(deps) => AccountedAdapter::with_inputs(adapter, name, Arc::clone(deps), Arc::clone(&inputs)),
             None => adapter,
         };
-        let (builder, name) = (Arc::clone(&self.builder), name.to_owned());
-        EgressGuard::with_inputs(adapter, Arc::new(move |model| builder.media_inputs(&name, model)))
+        EgressGuard::with_inputs(adapter, inputs)
     }
 
     fn state(&self) -> MutexGuard<'_, State> {

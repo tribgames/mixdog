@@ -589,9 +589,12 @@ async fn a_message_the_intake_refuses_answers_its_text() {
     struct Refuse;
     #[async_trait::async_trait]
     impl super::PromptIntake for Refuse {
-        async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, params: &Value) -> Result<(), String> {
+        async fn admit(&self, _: &mixdog_core_api::ids::ThreadId, _: &str, model: &str, params: &Value) -> Result<(), super::IntakeRefusal> {
+            if params["input"]["prompt"] == "listen" {
+                return Err(super::IntakeRefusal { code: Some("media-model"), message: format!("a.wav was not sent to {model}: {model} takes no audio.") });
+            }
             assert_eq!(params["opId"], "op-refused");
-            Err("PDF exceeds the 20 MiB input limit".into())
+            Err("PDF exceeds the 20 MiB input limit".to_owned().into())
         }
     }
     let rig = Rig::new();
@@ -616,6 +619,14 @@ async fn a_message_the_intake_refuses_answers_its_text() {
     let refused = handle.request(request("turn/start", params, Some(1))).await.expect_err("refused");
     let CoreError::DomainError { message, code, .. } = refused else { panic!("a domain error: {refused:?}") };
     assert_eq!((message.as_deref(), code), (Some("PDF exceeds the 20 MiB input limit"), None));
+    let params = json!({ "threadId": handle.id, "opId": "op-refused", "input": { "prompt": "listen" } });
+    let refused = handle.request(request("turn/start", params, Some(2))).await.expect_err("refused");
+    let CoreError::DomainError { message, code, .. } = refused else { panic!("a domain error: {refused:?}") };
+    assert_eq!(code.as_deref(), Some("media-model"), "the client shows a coded refusal by its own text");
+    assert!(message.as_deref().is_some_and(|text| text.starts_with("a.wav was not sent to ")), "{message:?}");
+    // The same refusal reaches a room, which submits for its member.
+    let refused = directory.accept_chained_turn(&handle.id, &json!("listen"), "sub-1", 0, &[], &serde_json::Map::new(), "").await.err();
+    assert!(matches!(refused, Some(CoreError::DomainError { code: Some(code), .. }) if &*code == "media-model"));
     assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "no turn ran");
     super::tests::caught_up(&handle).await;
     assert!(missing_marks(&handle).is_empty(), "a refused send did not go, so it records nothing of its image going smaller");

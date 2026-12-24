@@ -22,6 +22,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use crate::providers::file_text::{FileKind, file_fallback_text, file_kind};
+use crate::providers::media_part::MediaRoute;
 
 use super::redirect::ignores_sampling;
 use super::tool_accept;
@@ -50,6 +51,8 @@ pub struct Dialect {
     pub default_tool_mode: Option<&'static str>,
     /// The direct Gemini API drops `temperature` for the models that ignore it (`omitIgnoredSampling`).
     pub omit_ignored_sampling: bool,
+    /// The audio and video this request can carry.
+    pub media: MediaRoute,
 }
 
 pub(super) fn invalid(message: impl Into<String>) -> ProviderError {
@@ -72,15 +75,15 @@ fn text_of(content: &Content) -> String {
     }
 }
 
-fn file_part(filename: Option<&str>, mime_type: &str, data: &str) -> Value {
+fn file_part(filename: Option<&str>, mime_type: &str, data: &str, media: &MediaRoute) -> Value {
     match file_kind(mime_type, data, filename) {
         FileKind::Pdf => json!({ "inlineData": { "mimeType": "application/pdf", "data": data } }),
-        _ => json!({ "text": file_fallback_text(filename, mime_type, data) }),
+        _ => media.part(filename, mime_type, data).unwrap_or_else(|| json!({ "text": file_fallback_text(filename, mime_type, data) })),
     }
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn media_part(part: &ContentPart) -> Result<Option<Value>, ProviderError> {
+fn media_part(part: &ContentPart, media: &MediaRoute) -> Result<Option<Value>, ProviderError> {
     Ok(Some(match part {
         ContentPart::Text(text, _) => json!({ "text": text }),
         // The media type is the one the image's bytes have (`prepare_images`, before the request is built).
@@ -90,15 +93,16 @@ fn media_part(part: &ContentPart) -> Result<Option<Value>, ProviderError> {
         ContentPart::Image(ImageSource::Url(uri)) | ContentPart::Image(ImageSource::FileId(uri)) => {
             json!({ "fileData": { "fileUri": uri } })
         }
-        // Only a PDF rides as `inlineData`; any other file is its text or its description (`normalizeContentForGeminiParts`).
+        // A PDF and the audio and video `media` takes ride as `inlineData`; any other file is its text or its description
+        // (`normalizeContentForGeminiParts`).
         ContentPart::File { source: mixdog_core_api::domain::provider::BinarySource::Base64(data), mime_type, filename, .. } => {
-            file_part(filename.as_deref(), mime_type, data)
+            file_part(filename.as_deref(), mime_type, data, media)
         }
         ContentPart::File { source: mixdog_core_api::domain::provider::BinarySource::AttachmentRef(_), .. } => {
             return Err(invalid("an attachment reference must be resolved before the request is encoded"));
         }
         ContentPart::Document { source, title } => match source {
-            DocumentSource::Base64 { media_type, data } => file_part(title.as_deref(), media_type, data),
+            DocumentSource::Base64 { media_type, data } => file_part(title.as_deref(), media_type, data, media),
             DocumentSource::Text { data, .. } => json!({ "text": data }),
             DocumentSource::Content(value) => json!({ "text": value.to_string() }),
         },
@@ -106,7 +110,7 @@ fn media_part(part: &ContentPart) -> Result<Option<Value>, ProviderError> {
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn content_parts(content: &Content) -> Result<Vec<Value>, ProviderError> {
+fn content_parts(content: &Content, media: &MediaRoute) -> Result<Vec<Value>, ProviderError> {
     match content {
         Content::Text(text) if text.is_empty() => Ok(Vec::new()),
         Content::Text(text) => Ok(vec![json!({ "text": text })]),
@@ -118,7 +122,7 @@ fn content_parts(content: &Content) -> Result<Vec<Value>, ProviderError> {
                 {
                     continue;
                 }
-                out.extend(media_part(part)?);
+                out.extend(media_part(part, media)?);
             }
             Ok(out)
         }
@@ -301,14 +305,14 @@ fn rebuilt_model_parts(message: &Message, model: &str, traits: &dyn ModelTraits)
     let mut parts = if message.tool_calls.is_empty() {
         match text_parts() {
             Some(parts) => parts,
-            None => content_parts(&message.content)?,
+            None => content_parts(&message.content, &MediaRoute::default())?,
         }
     } else {
         let mut parts = if metadata { metadata_thought_parts(message) } else { Vec::new() };
         if !matches!(&message.content, Content::Text(text) if text.is_empty()) {
             match text_parts() {
                 Some(text) => parts.extend(text),
-                None => parts.extend(content_parts(&message.content)?),
+                None => parts.extend(content_parts(&message.content, &MediaRoute::default())?),
             }
         }
         parts
@@ -491,7 +495,7 @@ fn tool_result_parts(
         Content::Parts(parts) => {
             let mut out = Vec::new();
             for part in parts.iter().filter(|p| !matches!(p, ContentPart::Text(_, _))) {
-                out.extend(media_part(part)?);
+                out.extend(media_part(part, &MediaRoute::default())?);
             }
             out
         }
@@ -564,7 +568,7 @@ fn contents(request: &ModelRequest, dialect: &Dialect, traits: &dyn ModelTraits)
                 None => model_content(message, dialect, &request.model, traits)?,
             },
             _ => {
-                let parts = content_parts(&message.content)?;
+                let parts = content_parts(&message.content, &dialect.media)?;
                 (!parts.is_empty()).then(|| json!({ "role": "user", "parts": parts }))
             }
         };
@@ -832,6 +836,7 @@ mod tests {
             family_gated: false,
             default_tool_mode: None,
             omit_ignored_sampling: false,
+            media: MediaRoute::default(),
         }
     }
 

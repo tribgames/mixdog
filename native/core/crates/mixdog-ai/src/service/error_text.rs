@@ -325,6 +325,10 @@ pub fn present_error_text(error: &ErrorView, options: &PresentOptions) -> String
         _ => {}
     }
     let max = options.max.unwrap_or(240.0);
+    // A refused audio or video file: the sentence already names the file, the model and the reason.
+    if error.code.starts_with("media-") {
+        return cap_text(&one_line(&error.message), max.max(PRESENTED_LIMIT));
+    }
     if re!(
         r"^(?:\S[^:]{0,40} quota/rate limit hit: |Provider usage limit reached|Out of credits or at spend limit|Not included in your plan|Access denied by the provider|Provider is rate-limited|Every model in the fallback chain failed|Fallback chain stopped before)"
     )
@@ -583,7 +587,13 @@ fn err_text_json(value: &Value) -> String {
     }
 }
 
-/// Diagnostic text made safe to show: control sequences, credentials and image data removed.
+/// `text` without the bytes of an image, audio or video file that a provider's answer repeats from the request.
+pub(crate) fn without_inline_data(text: &str) -> String {
+    let text = re!(r"data:[A-Za-z0-9_.+/-]+;base64,[A-Za-z0-9+/=\s]+").replace_all(text, "[image data]");
+    re!(r#"(["']data["']\s*:\s*["'])[A-Za-z0-9+/=]{256,}(["'])"#).replace_all(&text, "${1}[image data]${2}").into_owned()
+}
+
+/// Diagnostic text made safe to show: control sequences, credentials and the bytes of images and other media removed.
 pub fn safe_error_details(value: &str) -> String {
     let text = re!(r"\x1b\[[0-?]*[ -/]*[@-~]").replace_all(value, "").into_owned();
     let text = re!(r"\r\n?").replace_all(&text, "\n").into_owned();
@@ -599,8 +609,7 @@ pub fn safe_error_details(value: &str) -> String {
     let text = re!(r"\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b")
         .replace_all(&text, "[redacted]")
         .into_owned();
-    let text = re!(r"data:[A-Za-z0-9_.+/-]+;base64,[A-Za-z0-9+/=\s]+").replace_all(&text, "[image data]").into_owned();
-    let text = re!(r#"(["']data["']\s*:\s*["'])[A-Za-z0-9+/=]{256,}(["'])"#).replace_all(&text, "${1}[image data]${2}").into_owned();
+    let text = without_inline_data(&text);
     let text = js_trim(&text);
     if utf16_len(text) > DETAILS_LIMIT {
         return format!("{}\n…", slice_utf16(text, DETAILS_LIMIT));
@@ -1288,6 +1297,10 @@ mod tests {
         }
         let bare = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
         assert_eq!(provider_error_text(&bare, "agent"), "The provider request failed.");
+        let mut refused = ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotProcessed);
+        (refused.status, refused.code) = (Some(400), Some("media-model".into()));
+        refused.message = "quota.wav was refused by m: the provider does not take it for this model.".into();
+        assert_eq!(present_error_text(&ErrorView::from(&refused), &PresentOptions::default()), refused.message);
         let ambiguous = ProviderError::new(ErrorKind::Unknown, DeliveryState::Ambiguous);
         assert_eq!(provider_error_text(&ambiguous, "agent"), "The provider request failed while in progress.");
         let overloaded = ProviderError::new(ErrorKind::Overloaded, DeliveryState::NotSent);
@@ -1295,6 +1308,22 @@ mod tests {
         let mut worded = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
         worded.message = "terminated".into();
         assert_eq!(provider_error_text(&worded, "agent"), "terminated");
+    }
+
+    /// Audio and video leave an error text as an image does, in the forms the wires send them.
+    #[test]
+    fn no_audio_or_video_bytes_stay_in_an_error_text() {
+        let bytes = "QUJD".repeat(100);
+        for sent in [
+            format!(r#"{{"audio_url":"data:audio/wav;base64,{bytes}"}}"#),
+            format!(r#"{{"url":"data:video/x-ms-wmv;base64,{bytes}"}}"#),
+            format!(r#"{{"data":"{bytes}","format":"wav"}}"#),
+            format!(r#"{{"mimeType":"video/mp4","data":"{bytes}"}}"#),
+        ] {
+            for shown in [safe_error_details(&sent), without_inline_data(&sent)] {
+                assert!(!shown.contains("QUJD") && shown.contains("[image data]"), "{shown}");
+            }
+        }
     }
 
     #[test]

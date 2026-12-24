@@ -1499,9 +1499,10 @@ impl GatewayAdapter {
         request: Arc<ModelRequest>,
         lowered_count: usize,
     ) -> Result<Arc<ModelRequest>, ProviderError> {
-        // A reroute is a new route: the images are prepared again for the wire this attempt actually takes.
-        let request = crate::registry::egress::prepare(engine, lowered(request, lowered_count)).await?;
-        Ok(self.with_ceiling(wire, request))
+        // A reroute is a new route: the images, audio and video are settled again for the wire this attempt actually takes.
+        let inputs = request.options.media_inputs;
+        let prepared = crate::registry::egress::prepare(engine, lowered(request, lowered_count), inputs).await?;
+        Ok(self.with_ceiling(wire, prepared.request))
     }
 
     /// One attempt on `wire`, with the send's own headers.

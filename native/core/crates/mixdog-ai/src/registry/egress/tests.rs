@@ -410,10 +410,22 @@ async fn a_route_without_vision_never_touches_the_store_even_for_missing_or_refu
                 "tone": "warn",
                 "message": "2 image(s) of this message were not sent to m: m takes no images.",
                 "code": "provider-images-not-sent",
-                "params": { "count": "2", "model": "m" },
+                "params": { "count": "2", "model": "m", "scope": "message", "kinds": "image", "reason": "unsupported", "image": "2" },
             }))
         )]
     );
+}
+
+/// The notice that `count` earlier images are not sent to `m`.
+fn images_of_history(count: usize) -> (&'static str, Option<Value>) {
+    let count = count.to_string();
+    let payload = json!({
+        "tone": "warn",
+        "message": format!("{count} image(s) from earlier in this conversation are not sent to m: m does not take them here. The conversation keeps them."),
+        "code": "provider-images-not-sent",
+        "params": { "count": count, "model": "m", "scope": "history", "kinds": "image", "reason": "unsupported", "image": count },
+    });
+    ("notice", Some(payload))
 }
 
 /// The notices the send of `request` raised and nobody took yet.
@@ -446,7 +458,7 @@ async fn an_earlier_tool_results_screenshot_goes_to_a_model_that_reads_no_image_
     let sent = recording.seen.lock().unwrap().last().cloned().expect("the request went out");
     assert_eq!(sent.messages[2].content, Content::Parts(vec![ContentPart::Text("screenshot".into(), None), ContentPart::Text(OMITTED_IMAGE.into(), None)]));
     assert_eq!(sent.messages[1].assistant_blocks.as_ref().unwrap()[1], json!({ "type": "text", "text": OMITTED_IMAGE }));
-    assert!(notices(&request).is_empty(), "no image of the person's message was left out");
+    assert_eq!(notices(&request), [images_of_history(2)], "the tool's image and the reply's recorded one");
     assert_eq!(request.messages[2].content, Content::Parts(screenshot));
     *recording.route.lock().unwrap() = (WireBranch::CompatChat, Vision::Yes);
     let _ = provider.attempt(request).await;
@@ -476,7 +488,7 @@ async fn a_new_messages_images_go_as_the_omission_text_with_one_notice_naming_ho
                 "tone": "warn",
                 "message": "2 image(s) of this message were not sent to m: m takes no images.",
                 "code": "provider-images-not-sent",
-                "params": { "count": "2", "model": "m" },
+                "params": { "count": "2", "model": "m", "scope": "message", "kinds": "image", "reason": "unsupported", "image": "2" },
             }))
         )]
     );
@@ -491,7 +503,7 @@ async fn a_new_messages_images_go_as_the_omission_text_with_one_notice_naming_ho
     let answered = Arc::new(answered);
     let _ = provider.attempt(answered.clone()).await;
     assert_eq!(recording.seen.lock().unwrap().last().unwrap().messages[0].content, sent.messages[0].content);
-    assert!(notices(&answered).is_empty(), "an earlier message's images are left out without a notice");
+    assert_eq!(notices(&answered), [images_of_history(2)]);
 }
 
 #[tokio::test]

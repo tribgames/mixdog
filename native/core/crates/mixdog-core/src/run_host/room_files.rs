@@ -59,6 +59,10 @@ impl SessionFiles {
         let held = self.directory.model_context(&ThreadId::from(session_id)).read().await.map_err(|error| error.to_string())?;
         let messages = Value::Array(held.into_iter().map(|(_, message)| message).collect());
         let found = collect_from(self.lane, &self.data_dir, &self.scopes, &folders, &messages, "", since).await?;
+        let omitted = found.get("omitted").and_then(Value::as_u64).unwrap_or(0);
+        if omitted > 0 {
+            (self.log)(&format!("{omitted} more files of {session_id}'s turn were left out: at most 8 go with one message"));
+        }
         Ok(found.get("files").and_then(Value::as_array).cloned().unwrap_or_default())
     }
 }
@@ -256,11 +260,17 @@ fn attachment_record(kind: &str, name: String, mime: String, size: Value) -> Map
     info
 }
 
-/// `attachmentsForIntake(prompt, options)`: one record per stored image, file and pasted or attached text.
+/// Whether a materialized part is a file of the message: a stored one, a plain long text aside.
+fn is_file_part(part: &Value) -> bool {
+    reference_of(part).is_some() && (part.get("type").and_then(Value::as_str) != Some("text") || truthy(part.get("textKind")))
+}
+
+/// `attachmentsForIntake(prompt, options)`: one record per stored image, file and pasted or attached text; more than
+/// [`MAX_MESSAGE_ATTACHMENTS`] are refused.
 fn intake_attachments<L: WriteLane + IoLane>(store: &Store<'_, L>, prompt: &[Value], images: &[&Value], texts: &[&Value]) -> Result<Vec<Value>, String> {
     let mut found: Vec<(String, Map<String, Value>)> = Vec::new();
     let mut add = |reference: &str, info: Map<String, Value>| {
-        if !found.iter().any(|(r, _)| r == reference) && found.len() < MAX_MESSAGE_ATTACHMENTS {
+        if !found.iter().any(|(r, _)| r == reference) {
             found.push((reference.to_owned(), info));
         }
     };
@@ -300,6 +310,11 @@ fn intake_attachments<L: WriteLane + IoLane>(store: &Store<'_, L>, prompt: &[Val
         let fallback = if raw.get("source").and_then(Value::as_str) == Some("file") { "attachment.txt" } else { "pasted-text.txt" };
         let size = blob_size(store, reference, raw.get("sizeBytes"))?;
         add(reference, attachment_record("text", named(raw, fallback), first_text(&[raw.get("mimeType")], "text/plain", 100), size));
+    }
+    let parts = prompt.iter().filter(|part| is_file_part(part)).count();
+    let count = found.len().max(parts);
+    if count > MAX_MESSAGE_ATTACHMENTS {
+        return Err(format!("a message can carry at most {MAX_MESSAGE_ATTACHMENTS} files, and this one has {count}"));
     }
     Ok(found
         .into_iter()
@@ -415,11 +430,7 @@ impl SessionFiles {
         .await??;
         self.check_pdfs(room_id, &mut intake.prompt, &staged).await?;
         self.commit_staged(staged).await?;
-        let parts: Vec<Value> = intake
-            .prompt
-            .into_iter()
-            .filter(|part| reference_of(part).is_some() && (part.get("type").and_then(Value::as_str) != Some("text") || truthy(part.get("textKind"))))
-            .collect();
+        let parts: Vec<Value> = intake.prompt.into_iter().filter(is_file_part).collect();
         rest.insert("parts".into(), Value::Array(parts));
         rest.insert("attachments".into(), Value::Array(intake.attachments));
         rest.insert("images".into(), Value::Array(intake.images));
@@ -649,10 +660,9 @@ pub(crate) mod tests {
             );
         }
     }
-    /// A 65th file is no refusal: Node lists the first 64 attachments of a message (`store.mjs:638,664`) and keeps every
-    /// file it stored on the row's parts.
+    /// A message of more files than a turn's prompt takes is refused whole, not cut.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_message_lists_its_first_64_attachments_and_keeps_every_file() {
+    async fn a_message_of_65_files_is_refused_and_one_of_64_keeps_them_all() {
         let dir = tempfile::tempdir().unwrap();
         let rig = Rig::new();
         let lane = mixdog_rt::testing::tokens().durability_io;
@@ -665,13 +675,25 @@ pub(crate) mod tests {
             Arc::new(|_: &str| {}),
         );
         let more: Vec<Value> = (0..64u32).map(|n| json!({ "type": "file", "data": b64(&n.to_be_bytes()), "filename": format!("f{n}.bin") })).collect();
-        let row = files.take_in("room01", upload_row("t".into(), more, None)).await.unwrap();
-        assert_eq!(row["parts"].as_array().unwrap().len(), 65);
-        assert_eq!(row["attachments"].as_array().unwrap().len(), MAX_MESSAGE_ATTACHMENTS);
+        let row = files.take_in("room01", upload_row("t".into(), more.clone(), None)).await;
+        assert_eq!(row, Err("a message can carry at most 64 files, and this one has 65".to_owned()));
         let held: Vec<String> = mixdog_testkit::tree(dir.path()).into_iter().map(|(path, _)| path).collect();
-        let image = vault_import_of(bytes(PNG)).await;
-        assert!(image.iter().all(|path| held.contains(path)), "the image is the vault's import: {held:?}");
-        assert_eq!(held.len(), 64 + image.len(), "every file of the accepted message is stored");
+        assert_eq!(held, vault_import_of(bytes(PNG)).await, "nothing of the refused message is stored but its image's import");
+        let row = files.take_in("room01", upload_row("t".into(), more[..63].to_vec(), None)).await.unwrap();
+        assert_eq!((row["parts"].as_array().unwrap().len(), row["attachments"].as_array().unwrap().len()), (64, 64));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_uploaded_audio_file_goes_to_the_members_as_a_file_of_its_canonical_type() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = Rig::new();
+        let lane = mixdog_rt::testing::tokens().durability_io;
+        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let files = SessionFiles::new(directory, lane, dir.path().to_path_buf(), Vec::new(), Arc::new(NoDocuments), Arc::new(|_: &str| {}));
+        let memo = json!({ "type": "file", "data": b64(b"RIFF\x04\0\0\0WAVE"), "mimeType": "audio/x-wav", "filename": "memo.wav" });
+        let row = files.take_in("room01", upload_row("t".into(), vec![memo], None)).await.unwrap();
+        let part = &row["parts"][1];
+        assert_eq!((&part["type"], &part["mimeType"], &part["filename"]), (&json!("file"), &json!("audio/wav"), &json!("memo.wav")));
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_uploaded_file_and_image_become_attachment_records_by_their_stored_reference() {
