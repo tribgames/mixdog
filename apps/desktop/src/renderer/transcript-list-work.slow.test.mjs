@@ -178,6 +178,77 @@ test('rows that come in above a view near the end leave it where the reader scro
   );
 });
 
+test('a view shown again at its end mounts the rows it paints, and those past it once it has painted', async (t) => {
+  const page = await openedList(t, 5_000);
+  const got = await page.evaluate(async (views) => {
+    const { settle, frame, set, atReveal, mounted, view, rowOf, reach } = window.fixture;
+    const look = () => {
+      const box = view().getBoundingClientRect();
+      const rows = mounted().map((key) => rowOf(key).getBoundingClientRect());
+      return {
+        rows: rows.length,
+        inView: rows.filter(({ top, bottom }) => bottom > box.top && top < box.bottom).length,
+        above: Math.round(box.top - rows[0].top),
+        tallest: Math.round(Math.max(...rows.map(({ height }) => height))),
+        rendered: window.work.rendered,
+      };
+    };
+    const before = look();
+    set({ active: false });
+    await frame();
+    window.work.reset();
+    const shown = atReveal(look);
+    set({ active: true, visit: 1 });
+    const revealed = await shown;
+    await settle();
+    return { before, revealed, after: look(), reach: reach(views) };
+  }, STEP);
+  t.diagnostic(JSON.stringify(got));
+  const { before, revealed, after, reach } = got;
+  assert.equal(revealed.inView, before.inView, 'the view is full as it is shown');
+  assert.ok(revealed.above <= 300 + revealed.tallest, `${revealed.above} px of rows above the view are mounted with it`);
+  assert.ok(revealed.rendered <= revealed.rows * 2, `${revealed.rows} rows are rendered ${revealed.rendered} times`);
+  assert.equal(after.rows, before.rows, 'the rows past the view are mounted again');
+  assert.deepEqual(reach, { up: 0, down: 0 }, 'px of the view one step would paint without rows');
+});
+
+test('a view that stays covered asks for no frame, and mounts the rows past it once it is shown', async (t) => {
+  const page = await openedList(t, 5_000);
+  const got = await page.evaluate(async () => {
+    const { settle, frame, set, atReveal, mounted, view } = window.fixture;
+    const request = window.requestAnimationFrame;
+    // The frames asked for while 20 go by, the page's own among them.
+    const asked = async () => {
+      let count = 0;
+      window.requestAnimationFrame = (callback) => {
+        count += 1;
+        return request.call(window, callback);
+      };
+      for (let at = 0; at < 20; at += 1) await new Promise((resolve) => request.call(window, resolve));
+      window.requestAnimationFrame = request;
+      return count;
+    };
+    const before = mounted().length;
+    const atRest = await asked();
+    set({ active: false });
+    await frame();
+    set({ active: true, visit: 1, provisional: true });
+    await settle();
+    const covered = { asked: await asked(), hidden: view().style.visibility === 'hidden', rows: mounted().length };
+    const shown = atReveal(() => mounted().length);
+    set({ provisional: false });
+    const revealed = await shown;
+    await settle();
+    return { before, atRest, covered, revealed, after: mounted().length };
+  });
+  t.diagnostic(JSON.stringify(got));
+  assert.ok(got.covered.hidden, 'a stored preview stays covered');
+  assert.equal(got.covered.asked, got.atRest, 'frames asked for under the cover, against a view at rest');
+  assert.ok(got.covered.rows < got.before, 'the rows past the view wait for it to be shown');
+  assert.ok(got.revealed < got.before, 'and are not mounted with it');
+  assert.equal(got.after, got.before, 'they are mounted once it has painted');
+});
+
 test('one row that grows out of view, or a view hidden and shown again, mounts and lets go of no row', async (t) => {
   const page = await openedList(t, 5_000);
   const got = await page.evaluate(async () => {

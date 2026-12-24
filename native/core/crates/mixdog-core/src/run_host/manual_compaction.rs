@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use mixdog_agent::cancel::Cancel;
 use mixdog_agent::compact::blob_reads::BlobReads;
 use mixdog_agent::compact::estimate::MessageMeter;
-use mixdog_agent::compact::prep::SwapPoint;
+use mixdog_agent::compact::prep::{PrepLimits, SwapPoint};
 use mixdog_agent::compact::pressure::{
     Archived, CommitInput, CompactionPlan, Route, StatusInput, SummaryFacts, TRANSCRIPT_MOVED_ERROR, TranscriptSigner, UsageSnapshotArgs, commit_compaction,
     compaction_plan, failed_compaction, invalidate_provider_context_baseline, provider_token_ratio, record_context_usage_snapshot, usage_totals,
@@ -502,12 +502,19 @@ async fn take_prepared(
     thread: &ThreadId,
     header: &Header,
     messages: &[AgentMessage],
-    budget_tokens: u64,
+    plan: &CompactionPlan,
     cancel: &Cancel,
 ) -> Option<mixdog_agent::compact::prep::PreparedSummary> {
     let (provider, model) = route_of(header);
     let tail_tokens = |tail: &[AgentMessage]| compactor.estimate_tokens(tail);
-    let point = SwapPoint { session: thread.as_str(), messages, provider: &provider, model: &model, budget_tokens, tail_tokens: &tail_tokens };
+    let point = SwapPoint {
+        session: thread.as_str(),
+        messages,
+        provider: &provider,
+        model: &model,
+        limits: PrepLimits { trigger_tokens: plan.trigger_tokens as u64, budget_tokens: plan.budget as u64, token_calibration: plan.token_calibration },
+        tail_tokens: &tail_tokens,
+    };
     tokio::select! {
         biased;
         () = cancel.cancelled() => None,
@@ -603,7 +610,7 @@ impl HostManualCompaction {
         // `runFreshContextCompact`'s `signal.throwIfAborted()` and the summary send's signal: the session's abort ends the pass,
         // and dropping the pass's future (cancel-safe) ends the summary request in flight.
         let prepared = match compactor.summary_prep().filter(|_| trigger == "auto_clear") {
-            Some(prep) => take_prepared(&prep, compactor.as_ref(), thread, &snapshot.header, &messages, plan.budget as u64, cancel).await,
+            Some(prep) => take_prepared(&prep, compactor.as_ref(), thread, &snapshot.header, &messages, &plan, cancel).await,
             None => None,
         };
         let (compacted, swapped) = tokio::select! {

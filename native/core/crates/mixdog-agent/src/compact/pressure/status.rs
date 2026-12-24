@@ -1166,6 +1166,8 @@ pub struct CompactionPlan {
     pub pressure_tokens: f64,
     pub before_tokens: f64,
     pub reserve_tokens: f64,
+    /// What `budget`, an estimate, is multiplied by to compare it with the provider's counts.
+    pub token_calibration: f64,
 }
 
 fn plan_pressure_tokens(input: &StatusInput<'_>) -> f64 {
@@ -1240,6 +1242,7 @@ pub fn compaction_plan(input: &StatusInput<'_>, auto_mode: bool, force: bool) ->
         pressure_tokens,
         before_tokens,
         reserve_tokens,
+        token_calibration: aligned.as_ref().map_or(1.0, policy_calibration),
     }))
 }
 

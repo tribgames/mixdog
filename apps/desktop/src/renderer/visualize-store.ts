@@ -91,6 +91,8 @@ function clearHold(sessionId: string): void {
 const listeners = new Set<Listener>();
 const revealListeners = new Set<RevealListener>();
 const emptiedListeners = new Set<RevealListener>();
+/** Whether the user has another view open where the session's panel would come forward; the app shell answers. */
+let otherPanelViewOpen: (sessionId: string) => boolean = () => false;
 /** Reveals asked for before the app shell subscribed (a reloaded renderer
  *  hydrates before its effects run); delivered to the first listener. */
 const pendingReveals = new Set<string>();
@@ -134,7 +136,7 @@ const USER_OPEN_TTL_MS = 15_000;
  *  request: when main's open of exactly that tab arrives, a panel the user
  *  keeps closed at that moment stays closed (the tab is only made or updated). */
 const previewOpens = new Map<string, UserOpen[]>();
-/** Tabs opened or updated behind the user's pick, per session. */
+/** Tabs with a change the user has not had on screen, per session. */
 let updatedTabs = new Map<string, ReadonlySet<string>>();
 const NO_UPDATES: ReadonlySet<string> = new Set();
 interface PanelMemory {
@@ -780,6 +782,7 @@ function replaceStates(next: Map<string, VisualizeSessionState>, alsoPrune?: Ite
     for (const sessionId of alsoPrune) pruneOnce(sessionId, next.get(sessionId));
   }
   emit();
+  settleUpdatedTabs();
   for (const [sessionId, state] of before) {
     if (state.tabs.length && !next.get(sessionId)?.tabs.length) {
       notifyEmptied(sessionId);
@@ -808,13 +811,25 @@ export function openVisualizePageLink(sessionId: string, url: string, external =
   void window.mixdogDesktop?.openExternal?.(url)?.catch(() => {});
 }
 
-function markUpdatedTab(
-  sessionId: string,
-  shown: VisualizeSessionState | undefined,
-  updated: string | undefined
-): void {
-  if (updated && shown?.tabs.some((tab) => tab.id === updated))
-    setUpdated(sessionId, updated, shown.active !== updated);
+/** `tabId` of `state`, as now applied, changed: it wears the dot unless the user has it on screen. The phone's closed panel leaves its selected
+ *  tab unmarked. */
+function markUpdatedTab(state: VisualizeSessionState, tabId: string | undefined): void {
+  const { sessionId } = state;
+  if (!tabId || !state.tabs.some((tab) => tab.id === tabId)) return;
+  const seen = state.active === tabId && (onScreen.has(sessionId) || isMobileRemoteSurface());
+  setUpdated(sessionId, tabId, !seen);
+}
+
+/** Drops the dots of tabs that are gone or that came forward in a panel on screen. */
+function settleUpdatedTabs(): void {
+  for (const [sessionId, marked] of updatedTabs) {
+    const state = states.get(sessionId);
+    if (!state) continue;
+    for (const tabId of marked) {
+      const viewed = state.active === tabId && onScreen.has(sessionId);
+      if (viewed || !state.tabs.some((tab) => tab.id === tabId)) setUpdated(sessionId, tabId, false);
+    }
+  }
 }
 
 /** Apply one main-process event (exported for tests). */
@@ -857,10 +872,10 @@ export function applyVisualizeEvent(event: DesktopVisualizeEvent): void {
   if (event.reveal) showUpdatedTab(sessionId, event.tab || state?.active || '', state);
   else if (state) {
     // A file-change update lands in place: nothing is activated or revealed;
-    // a tab that is not the active one wears the dot until it is viewed.
+    // a tab that is not on screen wears the dot until it is viewed.
     const shown = keptLocalActive(state);
     setState(shown);
-    markUpdatedTab(sessionId, shown, event.updated);
+    markUpdatedTab(shown, event.updated);
   }
   if (released || held) emit();
 }
@@ -939,6 +954,14 @@ function panelClosedByUser(sessionId: string): boolean {
   return visualizeRevealSuppressed(sessionId) && !onScreen.has(sessionId);
 }
 
+/** The app shell answers `otherPanelViewOpen` while it is mounted. */
+export function answerOtherPanelViewOpen(answer: (sessionId: string) => boolean): () => void {
+  otherPanelViewOpen = answer;
+  return () => {
+    if (otherPanelViewOpen === answer) otherPanelViewOpen = () => false;
+  };
+}
+
 function showUpdatedTab(sessionId: string, tabId: string, incoming?: VisualizeSessionState): void {
   const base = incoming ?? states.get(sessionId);
   if (!base) return;
@@ -947,41 +970,46 @@ function showUpdatedTab(sessionId: string, tabId: string, incoming?: VisualizeSe
   // A turn preview's open: whether the user keeps the panel closed is asked
   // now, at its reveal, so a close made while it was pending holds.
   const preview = user ? null : takePreviewOpen(sessionId, opened);
-  if (preview?.silent) {
-    // A preview behind the turn's own opens: the panel stays on what it
-    // shows (the agent's tab); the preview's tab only wears the dot.
+  const behind = !user && !phonePanelClosed(sessionId) && otherPanelViewOpen(sessionId);
+  if (preview?.silent || behind) {
+    // A preview behind the turn's own opens, or any open the user did not ask
+    // for while another view is open in the panel's place: the panel stays on
+    // what it shows; the tab wears the dot.
     const local = states.get(sessionId)?.active ?? evictedSessions.get(sessionId)?.active;
     const active = local && base.tabs.some((tab) => tab.id === local) ? local : base.active;
-    setState(base.active === active ? base : { ...base, active });
+    const kept = base.active === active ? base : { ...base, active };
+    setState(kept);
     if (active && base.active !== active) sendActivate(sessionId, active);
-    if (tabId && tabId !== active && base.tabs.some((tab) => tab.id === tabId)) setUpdated(sessionId, tabId, true);
+    markUpdatedTab(kept, tabId);
     return;
   }
   if (!user && (phonePanelClosed(sessionId) || (preview && panelClosedByUser(sessionId)))) {
     const kept = keptLocalActive(base);
     setState(kept);
-    if (tabId && kept.tabs.some((tab) => tab.id === tabId)) setUpdated(sessionId, tabId, kept.active !== tabId);
+    markUpdatedTab(kept, tabId);
     return;
   }
   const pick = userPicks.get(sessionId);
   if (pick && !visualizeUpdateShows(base, tabId, onScreen.has(sessionId), pick)) {
-    setState(base.active === pick ? base : { ...base, active: pick });
+    const kept = base.active === pick ? base : { ...base, active: pick };
+    setState(kept);
     if (base.active !== pick) sendActivate(sessionId, pick);
-    if (tabId) setUpdated(sessionId, tabId, true);
+    markUpdatedTab(kept, tabId);
     return;
   }
   userPicks.delete(sessionId);
   const shown = base.tabs.some((tab) => tab.id === tabId) ? tabId : base.active;
-  setState(shown && base.active !== shown ? { ...base, active: shown } : base);
+  const next = shown && base.active !== shown ? { ...base, active: shown } : base;
+  setState(next);
   if (shown) {
     if (base.active !== shown) sendActivate(sessionId, shown);
-    setUpdated(sessionId, shown, false);
+    markUpdatedTab(next, shown);
   }
   allowVisualizeReveal(sessionId);
   requestReveal(sessionId);
 }
 
-/** Tabs opened or updated behind the user's pick (the strip marks them). */
+/** Tabs with a change the user has not had on screen (the strip and Outputs mark them). */
 export function visualizeUpdatedTabs(sessionId: string): ReadonlySet<string> {
   return updatedTabs.get(sessionId) ?? NO_UPDATES;
 }
@@ -1011,6 +1039,8 @@ export function setVisualizePanelOnScreen(sessionId: string, shown: boolean): vo
       evicted.retries = 0;
       rehydrateEvicted();
     }
+    const viewed = states.get(sessionId)?.active ?? evicted?.active;
+    if (viewed) setUpdated(sessionId, viewed, false);
   } else {
     onScreen.delete(sessionId);
     userPicks.delete(sessionId);
