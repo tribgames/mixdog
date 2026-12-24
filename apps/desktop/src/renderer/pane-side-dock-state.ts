@@ -525,11 +525,11 @@ export function usePaneSideDocks({
         .join('|')
     : '';
   const dirtyKeysRef = useRef<ReadonlySet<string>>(new Set());
-  // Single tab: what was unsaved when the window last ran (any, where no build wrote it down) stays behind the session
-  // in its place until its editor, which brings the text back, says so itself.
+  // Single tab: what was unsaved when the window last ran stays behind the session in its place until its editor, which
+  // brings the text back from its backup, says so itself.
   const [restored] = useState(() => {
     const unsaved = readStored(PANE_SIDE_DOCK_UNSAVED_KEY);
-    return new Set(getSessionTabMode() !== 'single' ? [] : Array.isArray(unsaved) ? unsaved : dockFileKeys(docks));
+    return new Set(getSessionTabMode() === 'single' && Array.isArray(unsaved) ? unsaved : []);
   });
   const isDirty = useCallback(
     (fileKey: string) => {
@@ -540,6 +540,10 @@ export function usePaneSideDocks({
     [restored]
   );
   const holdsUnsaved = (owner: string) => dockFileKeys(docks, owner).some(isDirty);
+  /** `owner` goes for good: what no editor has loaded since the start no longer waits behind it (its backup stays). */
+  const releaseRestored = (owner: string) => {
+    for (const fileKey of dockFileKeys(docks, owner)) restored.delete(fileKey);
+  };
   const sessionOfRef = useRef(sessionOf);
   sessionOfRef.current = sessionOf;
   const ownerOf = useCallback((leafId: string) => sessionOfRef.current?.(leafId) ?? '', []);
@@ -594,6 +598,7 @@ export function usePaneSideDocks({
     docks,
     dirtyKeysRef,
     holdsUnsaved,
+    releaseRestored,
     entryFor,
     select,
     open,

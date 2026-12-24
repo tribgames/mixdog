@@ -93,7 +93,7 @@ export function usePaneTabClose({
 }: {
   paneWorkspace: PaneWorkspace;
   /** The pane docks: dirty side files are confirmed before their place goes. */
-  paneSideDocks: { docks: Readonly<Record<string, PaneSideDockEntry>> };
+  paneSideDocks: { docks: Readonly<Record<string, PaneSideDockEntry>>; releaseRestored(owner: string): void };
   dirtyFileKeys: ReadonlySet<string>;
   editorSaveHandles: MutableRefObject<Map<string, EditorSaveHandle>>;
   handleFileDirty(key: string, dirty: boolean): void;
@@ -259,7 +259,10 @@ export function usePaneTabClose({
       () => {
         for (const id of sessionIds) paneWorkspace.closeTabByKey(navigationKey({ kind: 'session', id }));
       },
-      run,
+      () => {
+        for (const id of sessionIds) paneSideDocks.releaseRestored(id);
+        run();
+      },
       sessionIds
     );
 

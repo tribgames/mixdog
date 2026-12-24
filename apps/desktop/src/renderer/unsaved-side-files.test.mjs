@@ -228,6 +228,55 @@ test('a restart keeps the tabs of unsaved side files behind another session, bef
   await second.quit();
 });
 
+test('after a restart, archiving a session whose unsaved side file no editor has loaded asks nothing and leaves nothing held', async (t) => {
+  install(t, 'single');
+  const first = await launch();
+  await first.show(session('s1'));
+  await first.open('a.ts');
+  await first.show(session('s2'));
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+  await first.quit();
+
+  const { app, run, show, asked, quit } = await launch();
+  let ran = 0;
+  await run(() => app.close.closeSessions(['s1'], () => ran++));
+  assert.deepEqual([asked(), ran], [null, 1]);
+  await show(session('s3'));
+  assert.equal(app.docks.holdsUnsaved('s1'), false);
+  assert.equal(app.docks.entryFor(app.workspace.focusedLeafId).held, undefined);
+  await quit();
+});
+
+test('side files stored by v1.5.9, which wrote down none as unsaved, are not taken for unsaved', async (t) => {
+  install(t, 'single');
+  const first = await launch();
+  await first.show(session('s1'));
+  await first.open('a.ts', false);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 150)));
+  await first.quit();
+  window.localStorage.removeItem('mixdog.desktop.pane-side-dock-unsaved.v1');
+
+  const { app, show, seen, quit } = await launch();
+  assert.deepEqual(seen(), ['a.ts']);
+  assert.equal(app.docks.holdsUnsaved('s1'), false);
+  await show(session('s2'));
+  await show(session('s1'));
+  assert.deepEqual(seen(), [], 'released like any clean file');
+  await quit();
+});
+
+test('several tabs: the close shortcut on the only New task asks nothing, since it stays open', async (t) => {
+  install(t, 'multiple');
+  const { app, open, seen, closeTab, asked, tabs, quit } = await launch();
+  const draft = paneActiveSelection(app.workspace.focusedLeaf);
+  assert.equal(draft.kind, 'new');
+  await open('a.ts');
+  const before = tabs();
+  await closeTab(draft);
+  assert.deepEqual([asked(), tabs(), seen()], [null, before, ['a.ts']]);
+  await quit();
+});
+
 test('what v1.5.9 stored without an owner goes to the session it showed beside', async (t) => {
   install(t, 'single');
   const first = await launch();

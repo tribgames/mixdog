@@ -708,7 +708,7 @@ export function unsavedWithoutPlace(
 ): PaneSideDockFile[] {
   return Object.entries(docks).flatMap(([leafId, entry]) =>
     dockParts(entry).flatMap(([owner, part]) => {
-      const stays = next[leafId] && (owner ? !closed.includes(owner) : next[leafId].includes(''));
+      const stays = next[leafId] && (next[leafId].includes(owner) || (owner !== '' && !closed.includes(owner)));
       if (stays || paneDockHandoverTarget(docks, next, owner, leafId)) return [];
       return (part.files ?? []).filter((file) => isDirty(sideFileKey(file)));
     })
