@@ -233,6 +233,11 @@ pub(super) fn alive(header: &Header, prefix: &dyn SentPrefix) -> bool {
     lost(header, prefix).is_none()
 }
 
+/// [`alive`] between the requests of one running turn: time, which the start of the turn judged, moves nothing there.
+pub(super) fn stands_in_turn(header: &Header) -> bool {
+    was_sent(header) && safe(header) && !compaction_unsent(header)
+}
+
 /// Whether this build cannot serve the stored list at all, so it is rebuilt whatever its cache is worth: a list of another
 /// exposure than the route's (its calls would not resolve), a bridge without its two tools (no deferred tool could be
 /// reached), and a tool the build lacks whose entry holds no schema to list it with.

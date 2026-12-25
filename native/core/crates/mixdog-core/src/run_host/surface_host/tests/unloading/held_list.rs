@@ -431,6 +431,37 @@ async fn a_servers_changed_schema_waits_for_the_cache_and_is_told_once() {
     }
 }
 
+/// What a turn leads with is decided as it starts: neither the seven days nor the cache's end moves it between two requests.
+#[tokio::test]
+async fn time_that_runs_out_inside_a_turn_waits_for_the_next() {
+    type Lapse = fn(&Core);
+    let limit: Lapse = |core| core.cache.now.store(8 * 24 * 3_600_000, Ordering::SeqCst);
+    let expiry: Lapse = |core| core.cache.lapsed.store(true, Ordering::SeqCst);
+    for route in ROUTES {
+        // `renewed`: the cache was gone as the turn started, as a model's that caches nothing always is.
+        for (case, run_out, renewed) in [("limit", limit, false), ("expiry", expiry, false), ("no cache", expiry, true)] {
+            let new = updated(&sent_by_v1(route, json!({})).await);
+            new.turn().await;
+            if renewed {
+                run_out(&new);
+            }
+            let thread = ThreadId::from(THREAD);
+            let boundary = async || {
+                let migrated = new.host.migrate_exposure_with_pending(&thread, false).await.expect("the request boundary");
+                new.host.refresh_mcp(&thread).await.expect("the request boundary");
+                (migrated.is_some(), new.request().await)
+            };
+            new.host.reconcile(&thread, true).await.expect("the turn start");
+            let (_, sent) = boundary().await;
+            assert_eq!(sent.contains("load_tool of v2"), renewed, "{route:?} {case}: {sent}");
+            run_out(&new);
+            *new.servers.0.lock().expect("servers") = vec![def("mcp__srv__echo", "v3", true)];
+            assert_eq!(boundary().await, (false, sent), "{route:?} {case}");
+            assert!(new.turn().await.0.contains("mcp__srv__echo of v3"), "{route:?} {case}: the next turn");
+        }
+    }
+}
+
 /// `readonly` narrows what runs at once and the list later; a restart in between changes nothing of that.
 #[tokio::test]
 async fn read_only_mode_refuses_at_once_and_keeps_the_sent_list() {

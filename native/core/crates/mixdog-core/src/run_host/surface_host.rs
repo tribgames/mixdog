@@ -369,7 +369,10 @@ pub struct LeadSurfaceHost {
     creating: std::sync::Mutex<HashMap<String, u64>>,
     /// Thread id to the inputs its last MCP reconcile left (`RECONCILE_STATE`); in this process only, as Node's is.
     mcp_state: std::sync::Mutex<HashMap<String, McpFoldState>>,
-    /// Thread id to the reconciles under way for it ([`Work`]), while any is. Locked before `applied` and `mcp_state`.
+    /// The threads whose running turn found their front lost as it started, until its first request boundary: what that turn
+    /// may still write anew. In every other boundary the front stands ([`sent_list::stands_in_turn`]).
+    renewing: std::sync::Mutex<HashSet<String>>,
+    /// Thread id to the reconciles under way for it ([`Work`]), while any is. Locked before `applied`, `mcp_state` and `renewing`.
     working: std::sync::Mutex<HashMap<String, Working>>,
 }
 
@@ -626,6 +629,7 @@ impl LeadSurfaceHost {
             file_write,
             applied: std::sync::Mutex::default(),
             mcp_state: std::sync::Mutex::default(),
+            renewing: std::sync::Mutex::default(),
             creating: std::sync::Mutex::default(),
             working: std::sync::Mutex::default(),
         })
@@ -666,6 +670,22 @@ impl LeadSurfaceHost {
         self.remember(work, || {
             self.applied.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(work.thread.as_str().to_owned(), key);
         });
+    }
+
+    /// Notes whether the turn that starts found the front of its thread lost.
+    fn note_renewing(&self, work: &Work<'_>, lost: bool) {
+        self.remember(work, || {
+            let mut renewing = self.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if lost {
+                renewing.insert(work.thread.as_str().to_owned());
+            } else {
+                renewing.remove(work.thread.as_str());
+            }
+        });
+    }
+
+    fn take_renewing(&self, thread: &ThreadId) -> bool {
+        self.renewing.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str())
     }
 
     /// `note_applied` of the key a reconcile brought the surface to, if it brought it to one.
@@ -1455,6 +1475,7 @@ impl TurnSettings for LeadSurfaceHost {
         let work = self.work(thread);
         // `applied?.gates === gates`: a thread already brought to the live gate list is not staged again.
         let header = s.threads.header(thread).await.map_err(|error| port(thread, error)).map_err(described)?;
+        self.note_renewing(&work, !self.alive(&header));
         // The connector switches the turn's surface and its calls are judged by, as saved.
         s.connectors.refresh(&connector_policy_agent(&header), None).await;
         let snap = s.feature_denied.snapshot(Some(&header)).await?;
@@ -1549,13 +1570,14 @@ impl TurnSettings for LeadSurfaceHost {
     }
 
     async fn migrate_exposure_with_pending(&self, thread: &ThreadId, unanswered: bool) -> Result<Option<Header>, String> {
+        let renewing = self.take_renewing(thread);
         if unanswered {
             return Ok(None);
         }
         let s = &self.sources;
         loop {
             let header = s.threads.shared_header(thread).await.map_err(|error| port(thread, error)).map_err(|error| format!("{error:?}"))?;
-            let Some(next) = self.migrate_exposure_of(&header, false)? else {
+            let Some(next) = self.migrate_exposure_of(&header, renewing)? else {
                 return Ok(None);
             };
             let change = header_diff(&header, &next);
@@ -1731,7 +1753,7 @@ impl LeadSurfaceHost {
 
     /// `reconcileDeferredMcpToolCatalog` behind its `RECONCILE_STATE` cache: a reconcile whose inputs equal those the
     /// last one left behind is skipped outright. The state to remember once the result is written, `None` for a skip.
-    fn reconcile_cached(&self, thread: &ThreadId, surface: &ToolSurface, session: &mut Value, live: &[Value]) -> Option<Value> {
+    fn reconcile_cached(&self, thread: &ThreadId, surface: &ToolSurface, session: &mut Value, live: &[Value], turn_start: bool) -> Option<Value> {
         if !session.get("tools").is_some_and(Value::is_array) {
             return None;
         }
@@ -1739,7 +1761,7 @@ impl LeadSurfaceHost {
         if self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(thread.as_str()).is_some_and(|cached| cached.value == current) {
             return Some(current);
         }
-        let hold = session.as_object().is_some_and(|header| self.alive(header));
+        let hold = session.as_object().is_some_and(|header| if turn_start { self.alive(header) } else { sent_list::stands_in_turn(header) });
         surface.reconcile_mcp_catalog(session, live, hold);
         Some(Self::mcp_state_of(session, live))
     }
@@ -1753,13 +1775,13 @@ impl LeadSurfaceHost {
         }
     }
 
-    fn migrate_exposure_of(&self, header: &Header, unanswered: bool) -> Result<Option<Header>, String> {
+    fn migrate_exposure_of(&self, header: &Header, renewing: bool) -> Result<Option<Header>, String> {
         let s = &self.sources;
-        if unanswered || !header_exposure_migration_needed_with(header, None, || load_tool_def(s.tool_host.as_ref())) {
+        if !header_exposure_migration_needed_with(header, None, || load_tool_def(s.tool_host.as_ref())) {
             return Ok(None);
         }
         // A bridge only worded otherwise by an earlier build still works: it waits as the rest of the list does.
-        if self.alive(header) && !sent_list::unservable(header, s.tool_host.as_ref()) {
+        if !renewing && sent_list::stands_in_turn(header) && !sent_list::unservable(header, s.tool_host.as_ref()) {
             return Ok(None);
         }
         let mode = header.get("deferredSurfaceMode").and_then(Value::as_str).filter(|mode| !mode.is_empty()).unwrap_or("lead").to_owned();
@@ -1810,7 +1832,7 @@ impl LeadSurfaceHost {
                 // Node returns here (`turn-prepare.mjs:53-57`): the reconcile of a first turn is the request boundary's.
                 None
             } else {
-                self.reconcile_cached(thread, surface, session, live)
+                self.reconcile_cached(thread, surface, session, live, first_turn)
             }
         })
     }
@@ -1985,6 +2007,7 @@ impl NewThreadTools for LeadSurfaceHost {
         }
         self.applied.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str());
         self.mcp_state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(thread.as_str());
+        self.take_renewing(thread);
     }
 }
 
