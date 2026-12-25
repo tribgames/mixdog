@@ -308,8 +308,9 @@
    the rail's OPEN width (not just the 232px floor), anchored to the fixed
    left edge, so collapse/expand is a pure right-edge clip with zero rewrap
    between the open width and the floor (a rewrap makes the left edge jump
-   unlike the right). The ≤760px drawer keeps the floor-based minimum above because its
-   width is viewport-capped below the resizable open width. */
+   unlike the right). The ≤760px phone drawer keeps the floor-based minimum above because its
+   width is viewport-capped below the resizable open width; the PC's sheet there takes the floor away
+   (shell-overrides.css). */
 @media (min-width: 761px) {
   .sidebar.session-sidebar > .session-panel-header,
   .sidebar.session-sidebar > .session-sidebar-sessions,

@@ -46,6 +46,10 @@
     border-radius: 0 var(--mx-radius-sheet) var(--mx-radius-sheet) 0;
     box-shadow: 24px 0 24px var(--mx-alpha-dark-24);
   }
+  /* The sheet is narrower than the sidebar's floor: what it holds takes the sheet's own width. */
+  :root:not([data-mixdog-mobile-tabs]) .sidebar-drawer-frame > .workbench-side-panel .sidebar.session-sidebar {
+    --session-sidebar-min-width: 0px !important;
+  }
   /* The sheet width is fixed here; a drag would only rewrite the stored
      wide-band width out of sight. */
   .sidebar-drawer-frame > .workbench-side-panel > .workbench-side-panel-resize {
