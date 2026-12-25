@@ -11,20 +11,28 @@ import {
   renameSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { STALE_TEMP_MS } from '../../../scripts/lib/stale-temp.mjs';
 
 const packageRequire = createRequire(new URL('../package.json', import.meta.url));
 const modules = realpathSync(fileURLToPath(new URL('../node_modules', import.meta.url)));
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 // Every install rewrites the lock file npm keeps in node_modules, whichever dependency of jsdom it changed.
 function bundlePath() {
   const { mtimeMs, size } = statSync(join(modules, '.package-lock.json'));
   const recipe = readFileSync(fileURLToPath(import.meta.url));
-  const key = createHash('sha256').update(`${modules} ${mtimeMs} ${size} `).update(recipe).digest('hex').slice(0, 16);
+  const key = createHash('sha256')
+    .update(`${process.version} ${modules} ${mtimeMs} ${size} `)
+    .update(recipe)
+    .digest('hex')
+    .slice(0, 16);
   // As test-tsx.mjs: a shared or read-only dependency junction can use a checkout-owned cache.
   const root = process.env.MIXDOG_TEST_TSX_CACHE_DIR
     ? resolve(process.env.MIXDOG_TEST_TSX_CACHE_DIR)
@@ -78,16 +86,27 @@ async function buildBundle(file) {
     await esbuild.stop();
     for (const left of [temporary, temporaryUtils]) rmSync(left, { force: true });
   }
+  // Checkouts with other packages or another Node share the folder: only what no run has taken for days goes.
   for (const name of readdirSync(dirname(file))) {
     const other = join(dirname(file), name);
-    if (name.endsWith('.cjs') && other !== file && other !== utilsPath(file)) rmSync(other, { force: true });
+    const taken = statSync(other, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+    if (Date.now() - taken > STALE_TEMP_MS) rmSync(other, { force: true });
   }
+}
+
+// Whether the bundle is there; one last taken a day ago or more is marked as taken now.
+function takeBundle(file) {
+  if (!existsSync(file)) return false;
+  if (Date.now() - statSync(file).mtimeMs < DAY_MS) return true;
+  const now = new Date();
+  for (const path of [file, utilsPath(file)]) utimesSync(path, now, now);
+  return true;
 }
 
 /** What to load for each jsdom specifier; empty when no bundle was made. */
 export function jsdomBundleUrls() {
   const file = bundlePath();
-  if (!existsSync(file)) return new Map();
+  if (!takeBundle(file)) return new Map();
   // Node keys a CommonJS module by its real path: imported by a path through a node_modules junction, it stays empty.
   const real = realpathSync(file);
   return new Map([
@@ -98,5 +117,5 @@ export function jsdomBundleUrls() {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const file = bundlePath();
-  if (!existsSync(file)) await buildBundle(file);
+  if (!takeBundle(file)) await buildBundle(file);
 }

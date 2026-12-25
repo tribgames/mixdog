@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,18 +46,24 @@ test('test processes get the jsdom bundle once it is made, and it is jsdom', (t)
   run('scripts/test-jsdom.mjs');
   assert.deepEqual(probe(), { ...packaged, bundled: true });
 
-  // One bundle is kept: that of the installed packages.
-  const bundles = () => readdirSync(join(cache, 'jsdom')).sort();
-  const made = bundles();
-  assert.equal(made.length, 2);
-  rmSync(
-    join(
-      cache,
-      'jsdom',
-      made.find((name) => !name.includes('.utils.'))
-    )
-  );
-  writeFileSync(join(cache, 'jsdom', '0123456789abcdef.cjs'), '');
-  run('scripts/test-jsdom.mjs');
-  assert.deepEqual(bundles(), made);
+  // A bundle made by another Node is not taken, and neither checkout's build removes the other's.
+  const folder = join(cache, 'jsdom');
+  const bundles = () => readdirSync(folder).sort();
+  const own = bundles();
+  assert.equal(own.length, 2);
+  const otherNode = `data:text/javascript,Object.defineProperty(process,'version',{value:'v0.0.1'})`;
+  run('--import', otherNode, 'scripts/test-jsdom.mjs');
+  const both = bundles();
+  assert.equal(both.length, 4);
+  assert.ok(own.every((name) => both.includes(name)));
+
+  // A bundle no run has taken for days goes with the next build; taking one keeps it.
+  const old = new Date(Date.now() - 4 * 24 * 60 * 60 * 1000);
+  for (const name of both) utimesSync(join(folder, name), old, old);
+  assert.equal(probe().bundled, true);
+  run('--import', otherNode.replace('v0.0.1', 'v0.0.2'), 'scripts/test-jsdom.mjs');
+  const left = bundles();
+  assert.equal(left.length, 4);
+  assert.ok(own.every((name) => left.includes(name)));
+  assert.ok(both.some((name) => !left.includes(name)));
 });
