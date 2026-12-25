@@ -5,7 +5,7 @@
 //!
 //! - `sessionId = opts.usageSessionId || opts.sessionId || opts.session.id`;
 //! - `sourceType = session.sourceType || opts.sourceType || opts.requestKind || ''`;
-//! - the owner = `session.ownerSessionId || session.parentSessionId`, else the one the request states;
+//! - the owner = `session.ownerSessionId || session.parentSessionId`, else that of the session the request states ([`spend_owner`]);
 //! - the route-fallback primary = `session.routeFallbackPrimary` while `session.provider` is the
 //!   provider the send goes to.
 
@@ -27,6 +27,16 @@ use super::process::{ProcessServices, SessionHeaders};
 /// The text of a header field when it is a non-empty string (JS truthiness of a string).
 fn text(header: &Header, key: &str) -> Option<String> {
     header.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+fn owner_of(header: &Header) -> Option<String> {
+    text(header, "ownerSessionId").or_else(|| text(header, "parentSessionId"))
+}
+
+/// The session that owns what `session` had others spend: its own owner when another session runs it, as that one owns
+/// every agent it spawned, else itself.
+pub fn spend_owner(sessions: &dyn SessionHeaders, session: &str) -> String {
+    sessions.header(session).as_deref().and_then(owner_of).unwrap_or_else(|| session.to_owned())
 }
 
 /// The scope of a send, read from the header of the session it runs for.
@@ -63,9 +73,10 @@ impl SendScope for HeaderScope {
                 .or_else(|| options.source_type.clone().filter(|s| !s.is_empty()))
                 .or_else(|| options.request_kind.clone().filter(|s| !s.is_empty()))
                 .unwrap_or_default(),
-            owner_session_id: from_header("ownerSessionId")
-                .or_else(|| from_header("parentSessionId"))
-                .or_else(|| options.usage_owner_session_id.clone().filter(|s| !s.is_empty())),
+            owner_session_id: header.and_then(owner_of).or_else(|| {
+                let stated = options.usage_owner_session_id.as_deref().filter(|s| !s.is_empty())?;
+                Some(spend_owner(self.sessions.as_ref(), stated))
+            }),
             primary,
         }
     }

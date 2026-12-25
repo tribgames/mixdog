@@ -178,6 +178,9 @@ impl SearchHost for MixedHost {
     fn session_id(&self, thread: &ThreadId) -> Option<String> {
         Some(thread.as_str().to_owned())
     }
+    fn spend_owner(&self, session: &str) -> String {
+        if session == "thread-acp" { "lead-1".into() } else { session.to_owned() }
+    }
 }
 
 struct ScriptedAcpBackend {
@@ -444,7 +447,7 @@ async fn acp_search_normalizes_results_accounts_ledger_and_reports_usage_delta()
     let rows = ledger.0.lock().unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].provider, "acp-antigravity");
-    assert_eq!(rows[0].source_type, "native-web-search");
+    assert_eq!((rows[0].source_type.as_str(), rows[0].owner_session_id.as_deref()), ("native-web-search", Some("lead-1")));
     assert_eq!(rows[0].output, 45.0);
     assert_eq!(rows[0].cache_read, 30.0);
     drop(rows);

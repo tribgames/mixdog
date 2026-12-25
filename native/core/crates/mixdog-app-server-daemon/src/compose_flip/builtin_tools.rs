@@ -27,6 +27,7 @@ pub(super) struct BuiltinToolInputs<'a> {
     pub routes: &'a Arc<mixdog_core_session::session::route_cell::SessionRoutes>,
     pub provider_facts: &'a Arc<dyn mixdog_core_domains::domains::ai_admin::chain::RouteFacts>,
     pub broker: &'a Arc<mixdog_ai::broker::ModelBroker>,
+    pub sessions: &'a Arc<dyn mixdog_core::run_host::process::SessionHeaders>,
     pub usage_sink: &'a Arc<dyn mixdog_ai::registry::accounting::UsageSink>,
     pub account_store: &'a mixdog_ai::accounts::AccountStore,
     pub agy_ephemeral_deps: crate::acp_tools::NativeAgyEphemeralDeps,
@@ -52,6 +53,7 @@ pub(super) fn push_builtin_tools(
         routes,
         provider_facts,
         broker,
+        sessions,
         usage_sink,
         account_store,
         agy_ephemeral_deps,
@@ -104,6 +106,10 @@ pub(super) fn push_builtin_tools(
         config: config.clone(),
         catalog: b.catalog.clone(),
         facts: provider_facts.clone(),
+        spend_owner: {
+            let sessions = sessions.clone();
+            Arc::new(move |session| mixdog_core::run_host::accounting_scope::spend_owner(sessions.as_ref(), session))
+        },
     });
     let search_usage = mixdog_tools::web::NativeSearchUsageSinks::new();
     let search_sender = mixdog_tools::web::ProviderSearchSender::with_acp(

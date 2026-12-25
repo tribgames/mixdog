@@ -21,6 +21,8 @@ pub struct RegistrySearchHost {
     pub catalog: Arc<CatalogService>,
     /// What a route's provider is: readied, and who sends on it.
     pub facts: Arc<dyn RouteFacts>,
+    /// The session that owns what the one named had others spend.
+    pub spend_owner: Arc<dyn Fn(&str) -> String + Send + Sync>,
 }
 
 impl RegistrySearchHost {
@@ -90,6 +92,10 @@ impl SearchHost for RegistrySearchHost {
     /// A conversation's session id is its thread id (`TurnScope.caller_session_id`).
     fn session_id(&self, thread: &ThreadId) -> Option<String> {
         Some(thread.as_str().to_owned())
+    }
+
+    fn spend_owner(&self, session: &str) -> String {
+        (self.spend_owner)(session)
     }
 
     fn default_search_fallback(&self, main_provider: &str, main_model: &str) -> DefaultSearchFallback {

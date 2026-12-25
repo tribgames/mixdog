@@ -394,14 +394,17 @@ async fn a_codex_requests_spend_is_scoped_to_its_thread_and_a_sessionless_one_st
     super::assemble::apply_identity(&mut options, &"agent-1".into(), &header, None);
     assert_eq!(options.usage_session_id.as_deref(), Some("other"));
 
-    // An explorer's requests, and a web search's, are their caller's: their own session has no header, so they state it.
+    // An explorer's requests, and a web search's, state their caller: their own session has no header. A caller that is
+    // itself an agent gives them its owner's, as an agent it spawned gets, for it may have no row of its own.
     let got = of(RequestOptions {
         usage_session_id: Some("agent-1:explore".into()),
         usage_owner_session_id: Some("agent-1".into()),
         source_type: Some("explore".into()),
         ..RequestOptions::default()
     });
-    assert_eq!((got.session_id.as_deref(), got.source_type.as_str(), got.owner_session_id.as_deref()), (Some("agent-1:explore"), "explore", Some("agent-1")));
+    assert_eq!((got.session_id.as_deref(), got.source_type.as_str(), got.owner_session_id.as_deref()), (Some("agent-1:explore"), "explore", Some("lead-1")));
+    let got = of(RequestOptions { usage_owner_session_id: Some("lead-1".into()), ..RequestOptions::default() });
+    assert_eq!(got.owner_session_id.as_deref(), Some("lead-1"));
 
     // A one-shot (the heartbeat) builds no identity: no session, so none is recorded.
     let got = of(RequestOptions { request_kind: Some("heartbeat".into()), ..RequestOptions::default() });

@@ -79,6 +79,11 @@ pub trait SearchHost: Send + Sync {
     /// `getSession()?.id`: the session the asking turn runs in.
     fn session_id(&self, thread: &ThreadId) -> Option<String>;
 
+    /// The session whose agents' spend a search of `session` is.
+    fn spend_owner(&self, session: &str) -> String {
+        session.to_owned()
+    }
+
     /// Same-product stand-in route (or failure reason) using already-known
     /// readiness when the default ("follow Main") route's Main model cannot
     /// run native web search itself. Never probes or runs readiness work.

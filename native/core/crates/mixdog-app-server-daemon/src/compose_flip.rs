@@ -3834,6 +3834,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             routes: &routes,
             provider_facts: &provider_facts,
             broker: &broker,
+            sessions: &process.sessions,
             usage_sink: &usage_sink,
             account_store: &account_store,
             agy_ephemeral_deps,

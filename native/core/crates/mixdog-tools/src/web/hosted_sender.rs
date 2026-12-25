@@ -316,7 +316,9 @@ impl HostedSearchSender for ProviderSearchSender {
             Ok(reply) => reply.input_excludes_cache,
             Err(error) => error.input_excludes_cache,
         };
-        let identity = search_identity(provider, &candidate.model, &session_id, owner.clone(), !excludes_cache, started_at);
+        // No send scope reads the asking session's header here, as it does for a request of the broker.
+        let spend_owner = owner.as_deref().map(|session| self.host.spend_owner(session));
+        let identity = search_identity(provider, &candidate.model, &session_id, spend_owner, !excludes_cache, started_at);
         let accounting = self.accounting(identity);
         match sent {
             Ok(reply) => {
