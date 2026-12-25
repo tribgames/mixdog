@@ -27,7 +27,6 @@ const STUBS = {
   './focus-modality.ts': { installFocusModality: noop },
   './motion-visibility.ts': { installMotionVisibility: noop },
   './decorative-motion-sync.ts': { installDecorativeMotionSync: noop },
-  './chat-text-size-preference.ts': { installChatTextSize: noop },
   './scrollbar-metrics.ts': { installScrollbarMetrics: noop },
   './boot-metrics.ts': { markBootStage() {} },
   './font-warmup.ts': { scheduleFontWarmup() {} },

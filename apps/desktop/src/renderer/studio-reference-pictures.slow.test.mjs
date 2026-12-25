@@ -29,7 +29,12 @@ const PICK = async () => {
 
 /** The lightness (WCAG) of what the page shows in `box`, darkest and lightest. */
 async function lightness(page, { x, y, width, height }) {
-  const base64 = await page.screenshot({ encoding: 'base64', clip: { x, y, width, height } });
+  const base64 = await page.screenshot({
+    encoding: 'base64',
+    clip: { x, y, width, height },
+    // Otherwise the page is resized for the shot, which can then show a frame without the tiles.
+    captureBeyondViewport: false,
+  });
   return page.evaluate(async (base64) => {
     const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${base64}`)).blob());
     const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });

@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build, noPaneChunks } from './test-support/cached-build.mjs';
 
 const require = createRequire(import.meta.url);
 const rendererDir = fileURLToPath(new URL('.', import.meta.url));
@@ -24,7 +24,8 @@ test('tab creation keeps fitting runs anchored and still reveals genuine overflo
   try {
     const bundle = await build({
       entryPoints: [fileURLToPath(new URL('../../scripts/tab-motion-probe/entry.tsx', import.meta.url))],
-      outfile: join(scratch, 'entry.js'),
+      outfile: 'entry.js',
+      write: false,
       bundle: true,
       format: 'iife',
       platform: 'browser',
@@ -33,33 +34,11 @@ test('tab creation keeps fitting runs anchored and still reveals genuine overflo
       // that throw "React is not defined" as soon as the probe mounts.
       jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"production"' },
-      // Surface prefetch is unrelated to tab layout. Keep this isolated
-      // fixture from loading editors or connecting to the user's daemon. The
-      // tab strip reaches the pane chunks through the session-open intent's
-      // transcript rows (MarkdownLink, ReviewPane), so every pane export is stubbed.
-      plugins: [
-        {
-          name: 'isolated-surface-prefetch',
-          setup(builder) {
-            builder.onResolve({ filter: /^\.\/lazy-widgets$/ }, () => ({
-              path: 'surface-prefetch',
-              namespace: 'fixture',
-            }));
-            builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-              contents: [
-                'const pane = () => null;',
-                'const prefetch = async () => {};',
-                'export const DiffView = pane;',
-                'export const prefetchEditorPane = prefetch;',
-                'export const prefetchSurfaceForSelection = () => {}, scheduleEditorPanePrefetch = () => {};',
-                'export const cancelEditorPanePrefetch = () => {};',
-              ].join('\n'),
-            }));
-          },
-        },
-      ],
+      // The tab strip reaches the panes' chunks through the transcript rows of the session-open intent; no editor loads
+      // here, and nothing connects to the user's daemon.
+      plugins: [noPaneChunks],
     });
-    assert.equal(bundle.errors.length, 0);
+    await writeFile(join(scratch, 'entry.js'), bundle.outputFiles.find(({ path }) => path.endsWith('.js')).contents);
     const links = ['font-faces.css', 'styles.css', 'desktop.css', 'pane-layout.css']
       .map((name) => `<link rel="stylesheet" href="${pathToFileURL(join(rendererDir, name)).href}">`)
       .join('\n');
