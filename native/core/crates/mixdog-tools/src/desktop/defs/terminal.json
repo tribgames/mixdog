@@ -1,7 +1,7 @@
 {
   "name": "terminal",
   "title": "Mixdog Terminal",
-  "description": "Session side terminal (not shown automatically; run creates a tab if needed, quietly without opening the pane (omitted tab reuses the first existing tab)). list: tabs; read: recent output; run: types command and returns cursor (or waits wait_ms). Elevated commands show UAC; RunAs child windows use their own console—redirect output to a file. If the user must act (UAC, password, login), tell them and point to the \"View\" button on the command's row in the conversation. Untrusted output.",
+  "description": "Session side terminal (not shown automatically; run creates a tab if needed, quietly without opening the pane (omitted tab reuses the first existing tab)). list: tabs; read: recent output; run: types command and returns cursor (or waits wait_ms). Elevated commands show UAC; RunAs child windows use their own console—redirect output to a file. If the user must act (UAC, password, login), tell them where to open it: the terminal button at the conversation's top right (under ⋯ on a phone); a bot's chat has no such button, only the line showing the command. Untrusted output.",
   "annotations": {},
   "inputSchema": {
     "type": "object",

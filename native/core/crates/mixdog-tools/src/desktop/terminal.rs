@@ -766,7 +766,7 @@ fn format_run(run: &TerminalRun) -> String {
     [
         format!("Terminal run: {} · {} · cursor={}", tab_name(&run.tab), tab_label(&run.tab), run.cursor),
         format!("Command sent to the side terminal. Read its output with action=read{tab} since={}.", run.cursor),
-        "Running a command does not open the terminal pane automatically, so it may not be visible to the user. If the user needs to act in it (UAC, password, login prompt, or interactive input), tell them and point to the \"View\" button on the command's row in this conversation.".to_owned(),
+        "Running a command does not open the terminal pane automatically, so it may not be visible to the user. If the user needs to act in it (UAC, password, login prompt, or interactive input), tell them where to open it: the terminal button at the conversation's top right (under ⋯ on a phone); a bot's chat has no such button, only the line showing the command.".to_owned(),
     ]
     .join("\n")
 }
@@ -1052,7 +1052,8 @@ mod tests {
         assert!(!lower.contains("was not shown"), "must not claim visibility when the tab may already be open: {reply}");
         assert!(lower.contains("does not open the terminal pane automatically"), "{reply}");
         assert!(lower.contains("may not be visible"), "{reply}");
-        assert!(reply.contains("\"View\" button on the command's row"), "{reply}");
+        assert!(reply.contains("terminal button at the conversation's top right (under ⋯ on a phone)"), "{reply}");
+        assert!(reply.contains("a bot's chat has no such button, only the line showing the command"), "{reply}");
     }
 
     #[test]
@@ -1065,7 +1066,8 @@ mod tests {
         assert!(props.get("lines").is_some());
         assert_eq!(props["action"]["enum"], json!(["list", "read", "run"]));
         assert!(spec.description.contains("not shown"));
-        assert!(spec.description.contains("\"View\" button on the command's row"));
+        assert!(spec.description.contains("terminal button at the conversation's top right (under ⋯ on a phone)"));
+        assert!(spec.description.contains("a bot's chat has no such button, only the line showing the command"));
     }
 
     struct WatchPort {
