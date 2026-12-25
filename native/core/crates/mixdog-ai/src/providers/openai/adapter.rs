@@ -69,7 +69,7 @@ use super::decoder::ResponsesDecoder;
 use super::delta;
 use super::delta::Chain;
 use super::effort::EffortProjection;
-use super::effort_retry::{EffortUpdateSupport, SentUpdates};
+use super::effort_retry::{RefusingModels, SentUpdates, rejects_reasoning_context};
 use super::hedge;
 use super::models::OpenAiModels;
 use super::persistent;
@@ -220,12 +220,13 @@ impl Default for Sources {
 }
 
 /// The values no request carries: clock, request ids, live turn-state tokens,
-/// and route/model effort rejections. Shared across adapters in a process.
+/// and route/model refusals. Shared across adapters in a process.
 #[derive(Default)]
 pub struct SessionContext {
     states: Mutex<TurnStates>,
     sources: Sources,
-    effort_updates: EffortUpdateSupport,
+    effort_updates: RefusingModels,
+    reasoning_context: RefusingModels,
 }
 
 impl SessionContext {
@@ -367,6 +368,10 @@ impl WireContext for SessionContext {
         let anchor = budget.anchor(current.persistent_start.unwrap_or(start), now);
         current.persistent_start = Some(anchor);
         anchor
+    }
+
+    fn reasoning_context_refused(&self, route: Route, model: &str) -> bool {
+        self.reasoning_context.is_rejected(route.id(), model)
     }
 
     fn request_id(&self) -> String {
@@ -649,6 +654,7 @@ impl OpenAiAdapter {
         mut wire: WireRequest,
         speed: &'static str,
         known_tools: std::collections::HashSet<String>,
+        sent_context: Option<&str>,
     ) -> Result<Opened, ProviderError> {
         let packed = self.compressed(&mut wire).await;
         let exchange = openai_http_response(codec.route() != Route::ApiKey, self.http_response_ms);
@@ -680,9 +686,8 @@ impl OpenAiAdapter {
         if response.is_success() {
             let token = header(&response.headers, TURN_STATE_HEADER).map(str::to_owned);
             self.remember_turn_state(request, token.as_deref());
-            return Ok(Opened::Stream(
-                ResponsesStream::new(Source::Http(response.body), codec.responses_decoder_with_tools(known_tools)).with_attempt(identity.clone(), attempt),
-            ));
+            let decoder = codec.responses_decoder_with_tools(known_tools).traced(self.id.as_str(), request, sent_context);
+            return Ok(Opened::Stream(ResponsesStream::new(Source::Http(response.body), decoder).with_attempt(identity.clone(), attempt)));
         }
         Ok(Opened::Rejected(read_failure(response).await?))
     }
@@ -732,7 +737,11 @@ impl OpenAiAdapter {
         let authenticated = checkout.auth.clone();
         let mut stream = ResponsesStream::socket_anchored(
             checkout,
-            self.codec.responses_decoder_with_tools(ws.known_tools.clone()),
+            self.codec.responses_decoder_with_tools(ws.known_tools.clone()).traced(
+                self.id.as_str(),
+                request,
+                ws.asks_all_turns.then_some(super::profile::ALL_TURNS),
+            ),
             request.options.send_identity.clone(),
             attempt,
             anchor,
@@ -1060,6 +1069,7 @@ impl OpenAiAdapter {
             effort_reissued: false,
             summary_reissued: false,
             refresh: Arc::clone(refresh),
+            sent_all_turns: false,
             closing: std::collections::VecDeque::new(),
             deadline_renewed: false,
             calls_exposed: false,
@@ -1091,6 +1101,15 @@ enum EncodedWire {
     Ws(super::codec::WsEncoded),
 }
 
+impl EncodedWire {
+    fn asks_all_turns(&self) -> bool {
+        match self {
+            Self::Http(http) => http.asks_all_turns,
+            Self::Ws(ws) => ws.asks_all_turns,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Wire {
     Ws,
@@ -1103,13 +1122,15 @@ struct Failed {
     effort_rejected: bool,
     /// The endpoint refused the reasoning summary the request asked for.
     summary_refused: bool,
+    /// The endpoint refused the `reasoning.context` the request carried.
+    context_refused: bool,
     /// The refusal names a part of the request other than a tool result it sent.
     names_other: bool,
 }
 
 impl From<ProviderError> for Failed {
     fn from(error: ProviderError) -> Self {
-        Self { error, bare_compact_upgrade: false, effort_rejected: false, summary_refused: false, names_other: false }
+        Self { error, bare_compact_upgrade: false, effort_rejected: false, summary_refused: false, context_refused: false, names_other: false }
     }
 }
 
@@ -1162,6 +1183,8 @@ struct ResponsesSend {
     effort_reissued: bool,
     /// The send went again without the reasoning summary the endpoint refused.
     summary_reissued: bool,
+    /// The request that opened the stream carried `reasoning.context`.
+    sent_all_turns: bool,
     /// The send's one catalog refresh, spent by a refusal before the stream opened or by one inside it.
     refresh: Arc<RefreshOnce>,
     /// The events that end the turn in place of a stream: a persistent deadline that ran out.
@@ -1199,14 +1222,8 @@ impl ResponsesSend {
 
     /// A failure inside the stream: the credential renewal, the catalog refresh or the reconnect ladder takes it; `Err` is
     /// the send's answer.
-    async fn recover_from(
-        &mut self,
-        mut error: ProviderError,
-        effort_rejected: bool,
-        summary_refused: bool,
-        names_other: bool,
-        rejected_key: Option<Attempt>,
-    ) -> Result<(), ProviderError> {
+    async fn recover_from(&mut self, failed: Failed, rejected_key: Option<Attempt>) -> Result<(), ProviderError> {
+        let Failed { mut error, .. } = failed;
         error.unsafe_to_retry |= self.output_exposed;
         if persistent::ends_turn(&error) {
             self.end_at_deadline(error);
@@ -1249,12 +1266,12 @@ impl ResponsesSend {
             self.adapter.trace_compact_refresh(&self.request, &error);
             return self.resend_after_refresh().await;
         }
-        self.resume(Some(Failed { error, bare_compact_upgrade: false, effort_rejected, summary_refused, names_other }), false).await
+        self.resume(Some(Failed { error, ..failed }), false).await
     }
 
     async fn resume(&mut self, mut failed: Option<Failed>, mut fresh: bool) -> Result<(), ProviderError> {
         loop {
-            if let Some(Failed { mut error, bare_compact_upgrade, effort_rejected, summary_refused, names_other }) = failed.take() {
+            if let Some(Failed { mut error, bare_compact_upgrade, effort_rejected, summary_refused, context_refused, names_other }) = failed.take() {
                 self.may_have_submitted |= error.delivery != DeliveryState::NotSent;
                 error.unsafe_to_retry |= self.output_exposed;
                 if persistent::ends_turn(&error) {
@@ -1266,7 +1283,12 @@ impl ResponsesSend {
                     // would send the request again without its renewal.
                     return Err(error);
                 }
-                if effort_rejected {
+                if context_refused {
+                    mixdog_rt::turn_trace!("{} refused", super::decoder::reasoning_context_trace(self.adapter.id.as_str(), &self.request));
+                    self.adapter.context.reasoning_context.mark_rejected(self.adapter.codec.route().id(), &self.request.model);
+                    self.begin_anew(error)?;
+                    fresh = true;
+                } else if effort_rejected {
                     self.reissue_without_effort_updates(error)?;
                     fresh = true;
                 } else if summary_refused && !std::mem::replace(&mut self.summary_reissued, true) {
@@ -1289,6 +1311,7 @@ impl ResponsesSend {
             match self.adapter.exchange(self.wire_kind, &self.request, wire, fresh, &mut self.auth).await {
                 Ok(stream) => {
                     self.may_have_submitted = true;
+                    self.sent_all_turns = self.wire.as_ref().is_some_and(EncodedWire::asks_all_turns);
                     self.stream = Some(stream);
                     return Ok(());
                 }
@@ -1499,9 +1522,11 @@ impl ModelStream for ResponsesSend {
                     let effort_rejected = stream.updates.rejected(&error, param);
                     let names_other = stream.updates.names_other(param);
                     let summary_refused = self.adapter.codec.summary_refusals().note(&error, param, &self.request.model);
+                    let context_refused = self.sent_all_turns && rejects_reasoning_context(&error, param);
                     let rejected_key = stream.credential.take();
                     self.stream = None;
-                    if let Err(error) = self.recover_from(error, effort_rejected, summary_refused, names_other, rejected_key).await {
+                    let failed = Failed { error, bare_compact_upgrade: false, effort_rejected, summary_refused, context_refused, names_other };
+                    if let Err(error) = self.recover_from(failed, rejected_key).await {
                         self.wire = None;
                         return Some(Err(error));
                     }
@@ -2285,7 +2310,7 @@ mod idle_tests {
             let identity = SendIdentity::default();
             let began = tokio::time::Instant::now();
             let opened = adapter
-                .open_http(&adapter.codec, &request(&identity), wire, "", std::collections::HashSet::new())
+                .open_http(&adapter.codec, &request(&identity), wire, "", std::collections::HashSet::new(), None)
                 .await
                 .expect("the plain request is answered");
             assert!(matches!(opened, Opened::Stream(_)), "{label}: the plain request succeeded");
@@ -2587,6 +2612,7 @@ impl OpenAiAdapter {
         let param = body.as_ref().and_then(|b| b.get("error").unwrap_or(b).get("param")).and_then(Value::as_str);
         let effort_rejected = !handshake && request.options.effort_projection.is_some() && rejected.status == Some(400) && http_updates.rejected(&err, param);
         let summary_refused = !handshake && rejected.status == Some(400) && self.codec.summary_refusals().note(&err, param, &request.model);
+        let context_refused = !handshake && rejected.status == Some(400) && wire.asks_all_turns() && rejects_reasoning_context(&err, param);
         // A refused upgrade refuses no tool results.
         let names_other = match wire {
             EncodedWire::Http(_) => http_updates.names_other(param),
@@ -2617,7 +2643,7 @@ impl OpenAiAdapter {
             err.delivery = DeliveryState::NotSent;
         }
         let bare_compact_upgrade = compact && err.status == Some(403) && super::error::classify_compact_403(rejected, &mut err) && handshake;
-        Failed { error: err, bare_compact_upgrade, effort_rejected, summary_refused, names_other }
+        Failed { error: err, bare_compact_upgrade, effort_rejected, summary_refused, context_refused, names_other }
     }
 
     async fn exchange(
@@ -2653,7 +2679,8 @@ impl OpenAiAdapter {
                 }
                 EncodedWire::Http(http) => {
                     let authorized = self.authorize(http.wire.clone(), &credential);
-                    self.open_http(codec, request, authorized, speed_tier(http.service_tier), http.known_tools.clone()).await?
+                    let sent_context = http.asks_all_turns.then_some(super::profile::ALL_TURNS);
+                    self.open_http(codec, request, authorized, speed_tier(http.service_tier), http.known_tools.clone(), sent_context).await?
                 }
             };
             let rejected = match opened {

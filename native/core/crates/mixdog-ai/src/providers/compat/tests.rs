@@ -686,6 +686,18 @@ mod responses_heads {
             .collect();
         assert!(!owners.is_empty() && owners.iter().all(|o| o == "xai-responses"), "{owners:?}");
     }
+
+    #[test]
+    fn the_reasoning_mode_a_gateways_response_names_is_in_the_turns_trace() {
+        let codec = CompatResponsesCodec::new(CompatProfile::xai(), CompatConfig::default(), TransportKind::Http1);
+        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+        let mut decoder = codec.decoder(&base_request("m"));
+        decoder
+            .feed(b"data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"reasoning\":{\"context\":\"current_turn\"},\"output\":[]}}\n\n")
+            .unwrap();
+        let lines: Vec<String> = lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).collect();
+        assert_eq!(lines, ["[responses] session=- turn=- provider=xai model=m kind=- phase=reasoning-context sent=- effective=current_turn"]);
+    }
 }
 
 // Liveness: no content timer, half-open links end by keepalive (SPEC §4.9)

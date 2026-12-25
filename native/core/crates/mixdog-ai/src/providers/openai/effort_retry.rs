@@ -1,5 +1,5 @@
-//! Identify rejected mid-conversation effort updates and remember the
-//! first-party models that don't support them.
+//! Identify the refusals a request is sent again for without what was refused (a mid-conversation effort update,
+//! `reasoning.context`), and remember the first-party models that refused it.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -102,14 +102,19 @@ pub fn without_effort_updates(sent: &WireRequest, response: &ErrorResponse) -> O
     Some(WireRequest { body: serde_json::to_vec(&body).ok()?, ..sent.clone() })
 }
 
-/// Models that rejected an effort update: no updates for them for the rest of
-/// the process.
+/// Whether `error` refuses `reasoning.context` itself.
+pub(super) fn rejects_reasoning_context(error: &ProviderError, param: Option<&str>) -> bool {
+    error.status.is_none_or(|status| status == 400)
+        && (param == Some("reasoning.context") || ["reasoning.context", super::profile::ALL_TURNS].iter().any(|part| error.message.contains(part)))
+}
+
+/// Models that refused one optional field: it is not sent to them for the rest of the process.
 #[derive(Default, Debug)]
-pub struct EffortUpdateSupport {
+pub struct RefusingModels {
     rejected: Mutex<HashSet<(String, String)>>,
 }
 
-impl EffortUpdateSupport {
+impl RefusingModels {
     pub fn mark_rejected(&self, route: &str, model: &str) {
         if let Ok(mut set) = self.rejected.lock() {
             set.insert(Self::key(route, model));

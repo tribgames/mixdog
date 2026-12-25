@@ -217,6 +217,7 @@ impl CompatResponsesCodec {
                 default_effort: None,
                 effort_aliases: vec![(Self::requested_effort(request), effort)],
                 persistent: false,
+                all_turns: false,
             });
         }
         profile
@@ -457,7 +458,8 @@ impl CompatResponsesCodec {
         let framing = if self.is_socket() { Framing::WebSocket } else { Framing::Sse };
         // `streamCompatResponses`: `<provider>:responses` over HTTP/SSE; the socket is the xAI WebSocket (`_wsErrLabel`).
         let label = if self.is_socket() { "xAI WS".to_owned() } else { format!("{}:responses", self.profile.id) };
-        let decoder = profile.decoder_for(request, framing, Arc::new(ClockOnly)).with_label(label).with_known_tools(known);
+        let decoder =
+            profile.decoder_for(request, framing, Arc::new(ClockOnly)).with_label(label).with_known_tools(known).traced(self.profile.id, request, None);
         // Over HTTP/SSE a compatible route is folded by Node's compatible events collector; its socket by the WebSocket one.
         if self.is_socket() { decoder } else { decoder.compat_events() }
     }

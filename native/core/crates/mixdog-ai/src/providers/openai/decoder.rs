@@ -16,6 +16,7 @@ use mixdog_core_api::domain::provider::DeliveryState;
 use mixdog_core_api::domain::provider::ErrorKind;
 use mixdog_core_api::domain::provider::Exposure;
 use mixdog_core_api::domain::provider::ItemKind;
+use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::Phase;
 use mixdog_core_api::domain::provider::ProgressKind;
 use mixdog_core_api::domain::provider::ProviderError;
@@ -132,6 +133,18 @@ pub struct StateReport {
     pub resumed_response_id: Option<String>,
 }
 
+/// The start of every trace line about `reasoning.context`: the turn, the route and the model.
+pub(super) fn reasoning_context_trace(provider: &str, request: &ModelRequest) -> String {
+    let options = &request.options;
+    format!(
+        "[responses] session={} turn={} provider={provider} model={} kind={} phase=reasoning-context",
+        options.session_id.as_deref().unwrap_or("-"),
+        options.thread.as_ref().and_then(|thread| thread.turn.as_ref()).map_or("-", |turn| turn.as_str()),
+        request.model,
+        options.request_kind.as_deref().unwrap_or("-"),
+    )
+}
+
 pub struct ResponsesDecoder {
     state: Option<StateReport>,
     framing: Framing,
@@ -145,6 +158,10 @@ pub struct ResponsesDecoder {
     /// empty one suffices) returns it, so the outcome does not depend on how the network cut the stream.
     pending_error: Option<ProviderError>,
     failure_param: Option<String>,
+    /// `reasoning.context` as the response reports it: the mode the model really used.
+    reasoning_context: Option<String>,
+    /// The start of the trace line that names it ([`Self::traced`]).
+    trace: Option<String>,
     /// A whole protocol record was handled ([`WireDecoder::payload_seen`]).
     payload: bool,
     /// A `response.*` record was handled ([`WireDecoder::response_began`]).
@@ -492,6 +509,8 @@ impl ResponsesDecoder {
             terminal: false,
             pending_error: None,
             failure_param: None,
+            reasoning_context: None,
+            trace: None,
             payload: false,
             began: false,
             exposure: Exposure::default(),
@@ -597,6 +616,12 @@ impl ResponsesDecoder {
 
     pub(super) fn failure_param(&self) -> Option<&str> {
         self.failure_param.as_deref()
+    }
+
+    /// Write the `reasoning.context` the completed response names to the turn's trace; `sent` is the request's.
+    pub(crate) fn traced(mut self, provider: &str, request: &ModelRequest, sent: Option<&str>) -> Self {
+        self.trace = Some(format!("{} sent={}", reasoning_context_trace(provider, request), sent.unwrap_or("-")));
+        self
     }
 
     fn wire_error(&mut self, status_event: &Value, error: Option<&Value>, fallback: &str) -> ProviderError {
@@ -750,6 +775,9 @@ impl ResponsesDecoder {
             self.payload = true;
         }
         self.began |= str_of(event, "type").starts_with("response.");
+        if let Some(context) = event.pointer("/response/reasoning/context").and_then(Value::as_str) {
+            self.reasoning_context = Some(context.to_owned());
+        }
         match str_of(event, "type") {
             "response.created" => {
                 if let Some(id) = event.get("response").map(|r| str_of(r, "id")).filter(|i| !i.is_empty()) {
@@ -1363,6 +1391,9 @@ impl ResponsesDecoder {
         } else {
             stop
         };
+        if let Some(trace) = &self.trace {
+            mixdog_rt::turn_trace!("{trace} effective={}", self.reasoning_context.as_deref().unwrap_or("-"));
+        }
         self.terminal = true;
         out.push(StreamEvent::Completed { stop, pricing_model: None, request_ms: None });
     }

@@ -36,6 +36,7 @@ use crate::providers::compat::schema::ToolExclusion;
 use std::sync::Arc;
 
 const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
+pub(super) const ALL_TURNS: &str = "all_turns";
 
 /// One top-level body key. [`ResponsesProfile::order`] lists the keys in
 /// wire order; a listed key is still omitted when its value does not apply.
@@ -173,6 +174,8 @@ pub struct ReasoningSpec {
     /// The model is known to take persistent reasoning: only then does `persistent` go out as a deadline with the
     /// hosted clock; otherwise it runs at `default_effort`.
     pub persistent: bool,
+    /// Adds `context: "all_turns"`: the model reads its reasoning of earlier turns too.
+    pub all_turns: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -511,19 +514,14 @@ pub fn build_body(profile: &ResponsesProfile, inputs: &BuildInputs<'_>) -> Built
         &mut |exclusion| excluded.push(exclusion),
         &|tool| custom && is_freeform(tool),
     );
-    let summary = profile.reasoning.as_ref().is_some_and(|spec| spec.summary);
-    let persistent = profile.reasoning.as_ref().is_some_and(|spec| spec.persistent);
-    let mut reasoning = match (inputs.effort, profile.reasoning.as_ref()) {
-        (Some(projection), spec) => {
-            let effort = match spec {
-                Some(spec) if projection.initial_effort == crate::effort::PERSISTENT_EFFORT => wire_effort(spec, Some(&projection.initial_effort)),
-                _ => Some(projection.initial_effort.clone()),
-            };
-            effort.map(|e| effort_field(&e, summary, persistent))
-        }
-        (None, Some(spec)) => wire_effort(spec, options.effort.as_deref()).map(|e| effort_field(&e, summary, persistent)),
+    let spec = profile.reasoning.as_ref();
+    let effort = match (inputs.effort, spec) {
+        (Some(projection), Some(spec)) if projection.initial_effort == crate::effort::PERSISTENT_EFFORT => wire_effort(spec, Some(&projection.initial_effort)),
+        (Some(projection), _) => Some(projection.initial_effort.clone()),
+        (None, Some(spec)) => wire_effort(spec, options.effort.as_deref()),
         (None, None) => None,
     };
+    let mut reasoning = effort.map(|effort| reasoning_field(&effort, spec));
     let mut tools: Vec<Value> = crate::providers::hosted::responses_tools(options);
     // Persistent reasoning reads the time from the hosted clock, which every request of the deadline must carry.
     if reasoning.as_ref().is_some_and(|r| r.pointer("/experimental/persistent").is_some()) {
@@ -654,15 +652,18 @@ fn wire_tool_choice(choice: Option<&str>) -> Value {
 
 /// `reasoning` for a wire effort. Persistent reasoning, on a model known to take it, names its deadline and leaves
 /// `effort` unset.
-fn effort_field(effort: &str, summary: bool, persistent: bool) -> Value {
+fn reasoning_field(effort: &str, spec: Option<&ReasoningSpec>) -> Value {
     let mut map = Map::new();
-    if persistent && effort == crate::effort::PERSISTENT_EFFORT {
+    if spec.is_some_and(|spec| spec.persistent) && effort == crate::effort::PERSISTENT_EFFORT {
         map.insert("experimental".into(), json!({"persistent": {"deadline": super::persistent::DEADLINE}}));
     } else {
         map.insert("effort".into(), json!(effort));
     }
-    if summary {
+    if spec.is_some_and(|spec| spec.summary) {
         map.insert("summary".into(), json!("auto"));
+    }
+    if spec.is_some_and(|spec| spec.all_turns) {
+        map.insert("context".into(), json!(ALL_TURNS));
     }
     Value::Object(map)
 }

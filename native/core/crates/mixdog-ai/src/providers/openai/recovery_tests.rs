@@ -491,6 +491,126 @@ async fn an_unverified_organisation_gets_its_answer_without_a_summary() {
     }
 }
 
+/// Every `gpt-6.1` model is documented to take `reasoning.context`; no other model is.
+struct AllTurns;
+
+impl ModelFactsSource for AllTurns {
+    fn facts(&self, model: &str) -> ModelFacts {
+        ModelFacts { reasoning: Some(true), all_turns_reasoning: model.starts_with("gpt-6.1"), ..ModelFacts::default() }
+    }
+}
+
+fn all_turns_adapter(route: &str, transport: TransportKind, dial: Arc<ScriptedDial>, http: Arc<Http>) -> OpenAiAdapter {
+    let context = context(None);
+    let facts = Arc::new(AllTurns);
+    let config = if route == "openai" {
+        OpenAiConfig::api_key(true, facts, context.clone())
+    } else {
+        let identity = super::super::config::CodexIdentity {
+            installation_id: "fixture-installation".into(),
+            user_agent: "fixture".into(),
+            version: "1".into(),
+            beta_features: String::new(),
+        };
+        OpenAiConfig::codex(false, identity, facts, context.clone())
+    };
+    OpenAiAdapter::new(
+        ProviderId::from(route),
+        OpenAiCodec::new(config, transport),
+        AdapterLinks {
+            http,
+            dial,
+            context,
+            credentials: Arc::new(Keys::default()),
+            compress_lane: mixdog_rt::testing::tokens().cpu_bulk,
+            listing: ListingLookup::new(),
+        },
+    )
+    .with_mode(if transport == TransportKind::Http1 { TransportMode::Auto } else { TransportMode::WsDelta })
+}
+
+fn frames_of(dial: &ScriptedDial) -> Vec<Value> {
+    dial.wire().into_iter().filter_map(|entry| if let SocketWire::Frame(text) = entry { Some(serde_json::from_str(&text).unwrap()) } else { None }).collect()
+}
+
+fn with_context() -> Value {
+    json!({"effort": "low", "summary": "auto", "context": "all_turns"})
+}
+
+fn without_context() -> Value {
+    json!({"effort": "low", "summary": "auto"})
+}
+
+/// The user sees the answer and no error; the field is refused once for the model, and never sent again.
+#[tokio::test]
+async fn a_refused_reasoning_context_is_left_out_and_remembered_on_either_transport() {
+    let refusals = [
+        json!({"error": {"type": "invalid_request_error", "code": "unsupported_parameter", "param": "reasoning.context", "message": "Unsupported parameter."}}),
+        json!({"error": {"message": "Unknown parameter: 'reasoning.context'."}}),
+    ];
+    for refusal in &refusals {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().extend([(400, refusal.to_string()), (200, sse(&[DONE])), (200, sse(&[DONE])), (200, sse(&[DONE]))]);
+        let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
+        for model in ["gpt-6.1-sol", "gpt-6.1-sol", "gpt-6.1-terra"] {
+            assert!(result(&adapter, with_effort(model)).await.1.is_none(), "{refusal}");
+        }
+        let sent: Vec<Value> = http.requests.lock().unwrap().iter().map(|body| body["reasoning"].clone()).collect();
+        assert_eq!(sent, [with_context(), without_context(), without_context(), with_context()], "another model is asked itself");
+    }
+    let refused = json!({"type": "error", "status": 400, "error": refusals[0]["error"]}).to_string();
+    let dial = ScriptedDial::with(vec![socket(&[&refused]), socket(&[DONE])]);
+    let adapter = all_turns_adapter("openai", TransportKind::WebSocket, dial.clone(), Arc::new(Http::default()));
+    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+    let sent = frames_of(&dial);
+    assert_eq!(sent.iter().map(|frame| frame["reasoning"].clone()).collect::<Vec<_>>(), [with_context(), without_context()]);
+    assert_eq!(sent[0]["input"], sent[1]["input"]);
+}
+
+#[tokio::test]
+async fn an_unrelated_400_is_the_answer_and_leaves_the_reasoning_context_alone() {
+    let http = Arc::new(Http::default());
+    let unrelated = json!({"error": {"code": "invalid_value", "param": "reasoning.effort", "message": "Invalid value for the context of this request."}});
+    http.replies.lock().unwrap().extend([(400, unrelated.to_string()), (200, sse(&[DONE]))]);
+    let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
+    assert_eq!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.and_then(|error| error.status), Some(400));
+    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+    assert!(http.requests.lock().unwrap().iter().all(|body| body["reasoning"] == with_context()));
+}
+
+/// The public API states the field for the model and the sign-in route never sends it; each records what its response names.
+#[tokio::test]
+async fn the_mode_the_response_names_is_in_the_turns_trace_of_every_route() {
+    const USED: &str = r#"{"type":"response.completed","response":{"id":"r","reasoning":{"effort":"low","context":"current_turn"},"output":[]}}"#;
+    for (route, sent, body) in [("openai", "all_turns", with_context()), ("openai-oauth", "-", without_context())] {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().extend([(200, sse(&[USED])), (200, sse(&[DONE]))]);
+        let adapter = all_turns_adapter(route, TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
+        let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+        for _ in 0..2 {
+            assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+        }
+        let lines: Vec<String> =
+            lines.lock().unwrap().iter().map(|(_, _, line)| line.clone()).filter(|line| line.contains("phase=reasoning-context")).collect();
+        let line = |effective: &str| {
+            format!("[responses] session=scope turn=- provider={route} model=gpt-6.1-sol kind=- phase=reasoning-context sent={sent} effective={effective}")
+        };
+        assert_eq!(lines, [line("current_turn"), line("-")]);
+        assert!(http.requests.lock().unwrap().iter().all(|request| request["reasoning"] == body), "{route}");
+    }
+}
+
+#[tokio::test]
+async fn the_sign_in_routes_socket_mode_is_traced_and_its_frame_names_none() {
+    const USED: &str = r#"{"type":"response.completed","response":{"id":"r","reasoning":{"context":"all_turns"},"output":[]}}"#;
+    let dial = ScriptedDial::with(vec![socket(&[USED])]);
+    let adapter = all_turns_adapter("openai-oauth", TransportKind::WebSocket, dial.clone(), Arc::new(Http::default()));
+    let (lines, _guard) = mixdog_rt::node_log::capture_trace();
+    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+    assert!(lines.lock().unwrap().iter().any(|(_, _, line)| line.ends_with("phase=reasoning-context sent=- effective=all_turns")));
+    assert_eq!(frames_of(&dial).iter().map(|frame| frame["reasoning"].clone()).collect::<Vec<_>>(), [without_context()]);
+}
+
 /// The refusal the conversation is repaired for, by its code on either transport.
 #[tokio::test]
 async fn refused_encrypted_reasoning_is_a_replay_refusal() {

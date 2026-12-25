@@ -34,6 +34,14 @@ impl Route {
             Self::Codex => "wss://chatgpt.com/backend-api/codex/responses",
         }
     }
+
+    /// The provider id of the route.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::ApiKey => "openai",
+            Self::Codex => "openai-oauth",
+        }
+    }
 }
 
 /// How a model on the public API takes its prompt-cache lifetime.
@@ -72,6 +80,8 @@ pub struct ModelFacts {
     pub access_programs: Option<Value>,
     /// Public API only: the model is known to take persistent reasoning (its catalog row, or its documentation, names it).
     pub persistent_reasoning: bool,
+    /// Public API only: the model's documentation names `reasoning.context: "all_turns"` and does not state it as the default.
+    pub all_turns_reasoning: bool,
 }
 
 /// Whether `model` takes top-level `instructions` after the input ([`ModelFacts::instructions_after_input`]): GPT 6.2 and
@@ -139,6 +149,10 @@ pub trait WireContext: Send + Sync {
     fn now_unix_ms(&self) -> u64;
     fn persistent_start(&self, request: &mixdog_core_api::domain::provider::ModelRequest, budget: CodexPersistent, now: u64) -> u64 {
         budget.anchor(request.options.thread.as_ref().and_then(|t| t.turn_started_at_ms).unwrap_or(now), now)
+    }
+    /// Whether `route` refused `reasoning.context` for `model`.
+    fn reasoning_context_refused(&self, _route: Route, _model: &str) -> bool {
+        false
     }
     /// The `x-codex-turn-state` token of the logical turn `turn_id` in
     /// `scope`, if an earlier response of this turn issued one.
@@ -235,6 +249,12 @@ impl OpenAiConfig {
     /// Whether a request for `model` asks for a reasoning summary, as far as the route's refusals go.
     pub(super) fn asks_summary(&self, model: &str) -> bool {
         !self.summary_refusals.covers(model)
+    }
+
+    /// Whether a request for `model` carries `reasoning.context: "all_turns"`: on the public API only.
+    pub(super) fn asks_all_turns(&self, model: &str, facts: &ModelFacts) -> bool {
+        let route = self.route();
+        route == Route::ApiKey && facts.all_turns_reasoning && !self.context.reasoning_context_refused(route, model)
     }
 
     pub fn route(&self) -> Route {

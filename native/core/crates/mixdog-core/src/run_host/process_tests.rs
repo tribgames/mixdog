@@ -293,6 +293,21 @@ async fn reasoning_summaries_follow_the_cached_codex_row() {
     assert_eq!(facts.facts("gpt-6-luna").codex_reasoning_summaries, None);
     assert_eq!(facts.facts("gpt-6-terra").codex_reasoning_summaries, None);
 }
+/// The documentation names GPT-6.1 Sol; the GPT-5.6 family reads its earlier reasoning by default.
+#[tokio::test]
+async fn earlier_turns_reasoning_is_asked_of_gpt_6_1_sol_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), Vec::new()).await);
+    for model in ["gpt-6.1-sol", "gpt-6.1-sol-2026-07-01"] {
+        assert!(facts.facts(model).all_turns_reasoning, "{model}");
+    }
+    for model in
+        ["gpt-5.5", "gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-sol", "gpt-6.1-terra", "gpt-6.2-sol", "ft:gpt-6.1-sol:acme::a1b2"]
+    {
+        assert!(!facts.facts(model).all_turns_reasoning, "{model}");
+    }
+}
+
 /// GPT 6.2 and later take top-level instructions after the input; a dated snapshot and a fine-tune read as their model.
 #[tokio::test]
 async fn instructions_go_after_the_input_from_gpt_6_2_on() {

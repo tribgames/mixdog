@@ -265,7 +265,17 @@ impl OpenAiCodec {
             headers: self.headers(request, built.service_tier, None),
             body: Vec::new(),
         };
-        WsEncoded { handshake, body: Some(built.map), service_tier: built.service_tier, known_tools, tool_names, renewable, recipe: Box::new(recipe) }
+        let asks_all_turns = asks_all_turns(&built.map);
+        WsEncoded {
+            handshake,
+            body: Some(built.map),
+            service_tier: built.service_tier,
+            known_tools,
+            tool_names,
+            renewable,
+            asks_all_turns,
+            recipe: Box::new(recipe),
+        }
     }
 
     pub(super) fn rebuild_ws_body(&self, request: &ModelRequest, recipe: &WsBodyRecipe) -> Map<String, Value> {
@@ -281,6 +291,7 @@ impl OpenAiCodec {
         let tool_names = map_rejection_tool_names(&built.map);
         let sent_updates = SentUpdates::of(built.map.get("input"));
         let renewable = super::persistent::renewable(&built.map);
+        let asks_all_turns = asks_all_turns(&built.map);
         let body = serde_json::to_vec(&Value::Object(built.map)).expect("a JSON object with string keys always serializes");
         let wire = WireRequest {
             transport: TransportKind::Http1,
@@ -289,7 +300,7 @@ impl OpenAiCodec {
             headers: self.headers(request, built.service_tier, built.cache_key.as_deref()),
             body,
         };
-        Ok(HttpEncoded { wire, service_tier: built.service_tier, known_tools, tool_names, sent_updates, renewable })
+        Ok(HttpEncoded { wire, service_tier: built.service_tier, known_tools, tool_names, sent_updates, renewable, asks_all_turns })
     }
 
     /// [`WireCodec::encode`] with the conversation's mid-turn effort updates.
@@ -317,6 +328,10 @@ impl OpenAiCodec {
     }
 }
 
+fn asks_all_turns(body: &Map<String, Value>) -> bool {
+    body.get("reasoning").is_some_and(|reasoning| reasoning.get("context").is_some())
+}
+
 pub(super) fn map_rejection_tool_names(body: &Map<String, Value>) -> Vec<Option<String>> {
     let name = |tool: &Value| tool.get("name").or_else(|| tool.pointer("/function/name")).and_then(Value::as_str).filter(|n| !n.is_empty()).map(str::to_owned);
     body.get("tools").and_then(Value::as_array).map_or_else(Vec::new, |tools| tools.iter().map(name).collect())
@@ -330,6 +345,8 @@ pub(super) struct HttpEncoded {
     pub(super) sent_updates: SentUpdates,
     /// Whether a refusal of late tool results is answered by renewing this request ([`super::persistent::renewable`]).
     pub(super) renewable: bool,
+    /// The request carries `reasoning.context`.
+    pub(super) asks_all_turns: bool,
 }
 
 pub(super) struct WsEncoded {
@@ -339,6 +356,7 @@ pub(super) struct WsEncoded {
     pub(super) known_tools: HashSet<String>,
     pub(super) tool_names: Vec<Option<String>>,
     pub(super) renewable: bool,
+    pub(super) asks_all_turns: bool,
     recipe: Box<WsBodyRecipe>,
 }
 

@@ -516,8 +516,13 @@ fn effort_updates_ride_as_items_and_the_initial_effort_leads() {
     let effort = EffortProjection::from_session("low", [(0, "low".to_owned()), (2, "high".to_owned()), (3, "high".to_owned())], &wire).unwrap();
     assert_eq!(effort.updates.len(), 1, "an unchanged effort is not an update");
     let mut profile = gateway("custom", false);
-    profile.reasoning =
-        Some(mixdog_ai::providers::openai::profile::ReasoningSpec { summary: false, default_effort: None, effort_aliases: vec![], persistent: false });
+    profile.reasoning = Some(mixdog_ai::providers::openai::profile::ReasoningSpec {
+        summary: false,
+        default_effort: None,
+        effort_aliases: vec![],
+        persistent: false,
+        all_turns: false,
+    });
     let req = request("m", history, vec![], None);
     let body = body_of(&profile, &BuildInputs { effort: Some(&effort), ..BuildInputs::new(&req) });
     assert_eq!(body["reasoning"], json!({"effort": "low"}));
@@ -574,7 +579,7 @@ fn frames_buffered_behind_a_terminal_frame_finish_the_turn_once() {
 
 // effort-update rejection
 
-use mixdog_ai::providers::openai::effort_retry::EffortUpdateSupport;
+use mixdog_ai::providers::openai::effort_retry::RefusingModels;
 use mixdog_ai::providers::openai::effort_retry::without_effort_updates;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::ErrorResponse;
@@ -630,7 +635,7 @@ fn only_a_structured_pointer_at_an_update_item_counts() {
 
 #[test]
 fn a_rejecting_model_is_remembered_per_route() {
-    let support = EffortUpdateSupport::default();
+    let support = RefusingModels::default();
     assert!(!support.is_rejected("openai", "gpt-6"));
     support.mark_rejected("openai", "gpt-6");
     assert!(support.is_rejected("openai", "gpt-6"));

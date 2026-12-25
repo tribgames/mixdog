@@ -86,6 +86,7 @@ pub fn build_with(config: &OpenAiConfig, request: &ModelRequest, effort: Option<
 pub(super) struct WsBodyRecipe {
     facts: ModelFacts,
     asks_summary: bool,
+    all_turns: bool,
     now_ms: u64,
     disable_reasoning_replay: bool,
     oauth_send_max_output_tokens: bool,
@@ -99,6 +100,7 @@ pub(super) struct WsBodyRecipe {
 struct ResolvedBuild<'a> {
     facts: &'a ModelFacts,
     asks_summary: bool,
+    all_turns: bool,
     now_ms: u64,
     disable_reasoning_replay: bool,
     oauth_send_max_output_tokens: bool,
@@ -143,6 +145,7 @@ fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &Reso
             effort_aliases: vec![("ultra".to_owned(), "max".to_owned())],
             // Only the public API takes persistent reasoning as a request setting.
             persistent: !codex && facts.persistent_reasoning,
+            all_turns: resolved.all_turns,
         }),
         store: config.store,
         stream: true,
@@ -207,6 +210,7 @@ pub(super) fn build_with_tool_outputs(
         &ResolvedBuild {
             facts: &facts,
             asks_summary,
+            all_turns: config.asks_all_turns(&request.model, &facts),
             now_ms: now,
             disable_reasoning_replay,
             oauth_send_max_output_tokens,
@@ -229,6 +233,8 @@ pub(super) fn build_counted(config: &OpenAiConfig, request: &ModelRequest) -> Ma
     let resolved = ResolvedBuild {
         facts: &facts,
         asks_summary: config.asks_summary(&request.model),
+        // The count sends no `reasoning`.
+        all_turns: false,
         now_ms: config.context.now_unix_ms(),
         disable_reasoning_replay: false,
         oauth_send_max_output_tokens: false,
@@ -248,6 +254,7 @@ pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest
     let route = config.route();
     let facts = config.facts.facts(&request.model);
     let asks_summary = config.asks_summary(&request.model);
+    let all_turns = config.asks_all_turns(&request.model, &facts);
     let caps = Capabilities::resolve(route, &facts, asks_summary);
     let codex = route == Route::Codex;
     let disable_reasoning_replay = caps.reasoning && config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY");
@@ -271,6 +278,7 @@ pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest
         &ResolvedBuild {
             facts: &facts,
             asks_summary,
+            all_turns,
             now_ms: now,
             disable_reasoning_replay,
             oauth_send_max_output_tokens,
@@ -291,6 +299,7 @@ pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest
     let recipe = WsBodyRecipe {
         facts: facts.clone(),
         asks_summary,
+        all_turns,
         now_ms: now,
         disable_reasoning_replay,
         oauth_send_max_output_tokens,
@@ -312,6 +321,7 @@ pub(super) fn rebuild_ws_body(config: &OpenAiConfig, request: &ModelRequest, rec
         &ResolvedBuild {
             facts: &recipe.facts,
             asks_summary: recipe.asks_summary,
+            all_turns: recipe.all_turns,
             now_ms: recipe.now_ms,
             disable_reasoning_replay: recipe.disable_reasoning_replay,
             oauth_send_max_output_tokens: recipe.oauth_send_max_output_tokens,
