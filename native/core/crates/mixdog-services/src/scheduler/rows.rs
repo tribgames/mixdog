@@ -57,13 +57,16 @@ fn pass_elapsed(s: &mut Schedule, now: Ts) {
     }
 }
 
-/// An interval saved with the timing `old` has keeps its rhythm; a new timing counts from its first run.
+/// An interval saved with the timing `old` has keeps its rhythm and what was put off; a new timing counts from its first run.
 fn set_rhythm(row: &mut Schedule, old: Option<&Schedule>, now: Ts) {
     if row.interval().is_none() {
         return;
     }
     let same = old.filter(|o| o.interval() == row.interval());
     row.last_scheduled_at = same.and_then(|o| o.last_scheduled_at);
+    if let Some(o) = same {
+        (row.last_fired_at, row.deferred_until, row.skipped_until) = (o.last_fired_at, o.deferred_until, o.skipped_until);
+    }
     row.next_fire_at = row.interval_due();
     if !same.is_some_and(|o| o.enabled) {
         pass_elapsed(row, now);
