@@ -5,7 +5,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 
 const used = { provider: 'anthropic-oauth', model: 'claude-opus-5' };
 
-test('send with no model opens the picker, keeps the draft and does not submit', async () => {
+test('send with no model opens the picker and keeps the draft, refused by the composer or by the core', async () => {
   const { restore, document } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',
     jsdom: { url: 'https://mixdog.test/' },
@@ -15,13 +15,14 @@ test('send with no model opens the picker, keeps the draft and does not submit',
     const { createRoot } = await import('react-dom/client');
     const { useComposerSubmission } = await import('./use-composer-submission.ts');
     const { OPEN_MODEL_PICKER_EVENT } = await import('./model-picker-event.ts');
-    for (const [label, modelMissing, answered, expectSubmit] of [
-      ['no model, picker answers', true, true, 0],
-      ['model chosen', false, true, 1],
+    const refusal = 'No model selected. Choose a model first.';
+    for (const [label, modelMissing, refused, expectSubmit] of [
+      ['no model', true, false, 0],
+      ['model chosen', false, false, 1],
+      ['the core holds no model', false, true, 1],
     ]) {
-      const calls = { submit: 0, picker: 0, drafts: [] };
+      const calls = { submit: 0, picker: 0, drafts: [], recovered: 0, notices: [] };
       const onPicker = (event) => {
-        if (!answered) return;
         calls.picker += 1;
         event.preventDefault();
       };
@@ -44,9 +45,9 @@ test('send with no model opens the picker, keeps the draft and does not submit',
           historyNavigation: { current: { index: -1, seed: '' } },
           setDraft: (update) => calls.drafts.push(update),
           setSubmitting() {},
-          setSubmissionRecoveryVersion() {},
+          setSubmissionRecoveryVersion: () => (calls.recovered += 1),
           clearNotice() {},
-          setAttachmentError() {},
+          setAttachmentError: (text) => text && calls.notices.push(text),
           removeAttachments() {},
           mergeRestoredAttachments: (_restored, text) => text,
           restoredAttachments: (_value, text) => ({ attachments: [], text }),
@@ -54,7 +55,8 @@ test('send with no model opens the picker, keeps the draft and does not submit',
           rememberPrompt() {},
           submit: async () => {
             calls.submit += 1;
-            return { accepted: true };
+            if (refused) throw new Error(refusal);
+            return true;
           },
           abort: async () => ({}),
           modelMissing,
@@ -67,7 +69,9 @@ test('send with no model opens the picker, keeps the draft and does not submit',
         await send('', 'form-submit');
       });
       assert.equal(calls.submit, expectSubmit, label);
-      assert.equal(calls.picker, modelMissing ? 1 : 0, label);
+      assert.equal(calls.picker, modelMissing || refused ? 1 : 0, label);
+      assert.equal(calls.recovered, refused ? 1 : 0, label);
+      assert.deepEqual(calls.notices, [], label);
       if (modelMissing) assert.deepEqual(calls.drafts, [], 'the draft is left untouched');
       window.removeEventListener(OPEN_MODEL_PICKER_EVENT, onPicker);
       await act(async () => root.unmount());

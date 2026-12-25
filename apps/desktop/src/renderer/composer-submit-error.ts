@@ -12,6 +12,11 @@ export function localizedInvocationError(message: string): string {
     : message;
 }
 
+/** The core refused a new task because neither the message nor the host names a model. */
+export function refusedWithoutModel(error: unknown): boolean {
+  return displayErrorMessage(error).includes('No model selected. Choose a model first.');
+}
+
 /** The text a refused send shows: a coded refusal is translated by its code
  *  (desktop and phone alike, the code survives both transports); any other
  *  message is shown as it came. */
