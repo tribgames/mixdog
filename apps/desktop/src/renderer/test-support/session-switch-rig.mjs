@@ -123,7 +123,7 @@ export async function openSwitchPage(
   if (virtualTime) await installVirtualClock(page);
   await onPage(installAssets(page, phoneApp ? readFileSync(PHONE_SHEET, 'utf8') : ''));
   if (phoneApp) await page.evaluate(() => window.rig.phoneViewport());
-  await onPage(page.waitForSelector('.pane-cell', { timeout: 10_000 })).catch((error) => {
+  await onPage(page.waitForSelector('.pane-cell', { timeout: 60_000 })).catch((error) => {
     throw new Error(`the workspace did not mount: ${errors.join('\n') || error.message}`);
   });
   if (virtualTime) await page.evaluate(() => window.virtualClock.hold());

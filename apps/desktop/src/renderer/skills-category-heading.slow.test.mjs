@@ -23,6 +23,7 @@ const workerStub = {
 const PLUGIN_NAME = 'An extremely long plugin display name that does not fit the rail';
 
 const harness = `
+  import './process-shim';
   import { createRoot } from 'react-dom/client';
   import { SkillsPanel } from './settings/extension-panels';
   const skill = (name, sourceKey) => ({

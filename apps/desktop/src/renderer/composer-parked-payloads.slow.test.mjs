@@ -36,7 +36,7 @@ const { buildSubmissionContent, useComposerSubmission } = await import('./use-co
 const { minimapRows } = await import('./file-thumbnail-art.tsx');
 const { pdfPages } = await import('./attachment-card.tsx');
 const { AttachmentChips } = await import('./composer-surfaces.tsx');
-const { sha256Hex } = await import('./sha256.ts');
+const { sha256Hex } = await import('../shared/sha256.ts');
 
 /** One profile's payloads, shared by every store (window) opened on it. `gate` holds every owner listing. */
 function memoryBackend({ failPut = false, gate } = {}) {
