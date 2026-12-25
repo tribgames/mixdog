@@ -102,6 +102,8 @@ export function createBrowserHostPages(options: {
     isBackgroundBusy: base.isBackgroundBusy,
     isShown: (guest) => base.display.isShown(guest),
     apart: views.apart,
+    home: views.home,
+    wholeWindow: views.wholeWindow,
     // A page with a queued or running command, or a download of its session,
     // is still in use: a stand-in is not tidied away under it.
     isPageBusy: (sessionId) =>
