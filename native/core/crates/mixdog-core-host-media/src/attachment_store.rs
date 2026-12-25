@@ -70,23 +70,26 @@ pub fn stored_path(blobs: &BlobStore, reference: &str) -> Option<PathBuf> {
 /// What the attachment store records of a stored file: the size of its blob on disk
 /// (`attachmentBlobSize`, a `stat`) and, for a PDF, the page and text-layer counts Node's intake
 /// (`preparePromptSubmissionForProvider`) records on the part: the extension host's inspector over
-/// the same bytes, counted once per blob (a reference names its bytes). Image sizes stay `None`. A
-/// blob that is not there, or a reference off the pattern, has no facts. An inline PDF is counted
-/// the same way, once per payload.
+/// the same bytes, counted once per blob (a reference names its bytes), and for an image the size its
+/// header states (`drawn`). A blob that is not there, or a reference off the pattern, has no facts. An
+/// inline PDF is counted the same way, once per payload.
 pub struct StoreFacts {
     blobs: BlobStore,
     interactive: InteractiveIo,
     docs: Option<Arc<dyn DocumentText>>,
     counted: Mutex<HashMap<String, Option<PdfCounts>>>,
+    drawn: Mutex<HashMap<String, Option<(f64, f64)>>>,
 }
 
 /// The extension host queues work by thread; the store's counting is no session's.
 const COUNTING_THREAD: &str = "attachment-facts";
 const COUNTED_CAP: usize = 1024;
+/// What of a stored file is read for its image header.
+const IMAGE_HEAD_BYTES: usize = 256 * 1024;
 
 impl StoreFacts {
     pub fn new(blobs: BlobStore, tokens: &LaneTokens) -> Self {
-        Self { blobs, interactive: tokens.interactive_io, docs: None, counted: Mutex::new(HashMap::new()) }
+        Self { blobs, interactive: tokens.interactive_io, docs: None, counted: Mutex::default(), drawn: Mutex::default() }
     }
 
     /// Counts each stored PDF's pages and text layer with `docs`.
@@ -105,6 +108,24 @@ impl StoreFacts {
             Some(bytes.starts_with(b"%PDF-").then(|| STANDARD.encode(&bytes)))
         })
         .await
+    }
+
+    /// The pixel size the header of a stored image states, read once per blob; `None` for any other blob.
+    async fn drawn(&self, reference: &str, path: PathBuf) -> Option<(f64, f64)> {
+        if let Some(known) = self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(reference) {
+            return *known;
+        }
+        let head = on_lane(self.interactive, &CancellationToken::new(), move |lane| mixdog_statefile::read_range(lane, &path, 0, IMAGE_HEAD_BYTES))
+            .await
+            .ok()?
+            .ok()?;
+        let size = mixdog_imaging::drawn_size(&head).map(|(width, height)| (f64::from(width), f64::from(height)));
+        let mut drawn = self.drawn.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if drawn.len() >= COUNTED_CAP {
+            drawn.clear();
+        }
+        drawn.insert(reference.to_owned(), size);
+        size
     }
 
     /// The counts of the PDF `key` names (a reference, or an inline payload's hash), counted once: `payload` is its
@@ -151,7 +172,8 @@ impl AttachmentFacts for StoreFacts {
             .await
             .ok()?
             .ok()?;
-        Some(facts_of(size, self.pdf_counts(reference, path).await))
+        let drawn = self.drawn(reference, path.clone()).await;
+        Some(StoredFacts { drawn, ..facts_of(size, self.pdf_counts(reference, path).await) })
     }
 
     /// The same inspector over the inline payload, counted once per payload as a stored PDF is per blob.

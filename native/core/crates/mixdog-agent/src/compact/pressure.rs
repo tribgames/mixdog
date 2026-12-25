@@ -208,15 +208,18 @@ pub struct ImageDescriptor {
     pub width: Option<f64>,
     pub height: Option<f64>,
     pub detail: String,
+    /// The size a stored image has in its file. It is no part of the signatures: the ones on record were taken without it.
+    pub stored_size: Option<(f64, f64)>,
 }
 
 impl ImageDescriptor {
+    fn size(&self) -> Option<(f64, f64)> {
+        self.width.zip(self.height).filter(|(w, h)| *w != 0.0 && *h != 0.0).or(self.stored_size)
+    }
+
     /// `imageDescriptorAllowance`: pixels bill as `w*h/750`, capped at the vision ceiling.
     fn allowance(&self) -> u64 {
-        match (self.width, self.height) {
-            (Some(w), Some(h)) if w != 0.0 && h != 0.0 => IMAGE_TOKEN_ALLOWANCE.min((w * h / 750.0).ceil() as u64),
-            _ => IMAGE_TOKEN_ALLOWANCE,
-        }
+        self.size().map_or(IMAGE_TOKEN_ALLOWANCE, |(w, h)| IMAGE_TOKEN_ALLOWANCE.min((w * h / 750.0).ceil() as u64))
     }
 
     fn json(&self) -> Value {

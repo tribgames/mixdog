@@ -4,6 +4,7 @@
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message::Source;
 use mixdog_agent::message::ToolKind;
+use mixdog_core_api::domain::provider::BinarySource;
 use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ProviderReplay;
@@ -180,6 +181,9 @@ fn content_row(content: &Content) -> Value {
                 .iter()
                 .map(|p| match p {
                     ContentPart::Text(t, _) => serde_json::json!({"type": "text", "text": t}),
+                    ContentPart::File { source: BinarySource::AttachmentRef(id), mime_type, .. } => {
+                        serde_json::json!({"type": "image", "attachmentRef": id, "mimeType": mime_type})
+                    }
                     other => panic!("unsupported part {other:?}"),
                 })
                 .collect(),

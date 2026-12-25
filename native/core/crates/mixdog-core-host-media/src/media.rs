@@ -54,6 +54,8 @@ pub struct StoredFacts {
     /// An image's pixel size.
     pub width: Option<f64>,
     pub height: Option<f64>,
+    /// The pixel size a stored image's own header states.
+    pub drawn: Option<(f64, f64)>,
 }
 
 /// Facts of the stored attachments, by the reference's 64 hex digits. The synchronous meters read
@@ -857,7 +859,8 @@ impl MediaMeter for MediaLowering {
             _ => {
                 if let Some(reference) = is_image_ref(part) {
                     let f = self.stored_facts(reference).unwrap_or_default();
-                    return PartMeter { text: String::new(), tokens: image_allowance(f.width, f.height) };
+                    let (width, height) = f.width.zip(f.height).or(f.drawn).unzip();
+                    return PartMeter { text: String::new(), tokens: image_allowance(width, height) };
                 }
                 if let Some(reference) = is_pdf_ref(part) {
                     let f = self.stored_facts(reference).unwrap_or_default();
@@ -943,7 +946,7 @@ impl ImageIdentities for MediaLowering {
     /// The images of a message: its content parts, and for an assistant message the native
     /// blocks it replays (`assistantBlocks`, `providerReplay.items`).
     fn images(&self, message: &AgentMessage) -> Vec<ImageDescriptor> {
-        let plain = |identity: String| ImageDescriptor { identity, width: None, height: None, detail: "auto".to_owned() };
+        let plain = |identity: String| ImageDescriptor { identity, width: None, height: None, detail: "auto".to_owned(), stored_size: None };
         let mut out: Vec<ImageDescriptor> = Vec::new();
         if let Content::Parts(parts) = &message.message.content {
             for part in parts.iter().filter(|part| !self.is_omitted_image(part)) {
@@ -968,6 +971,7 @@ impl ImageIdentities for MediaLowering {
                                 width: f.width.filter(|w| *w > 0.0),
                                 height: f.height.filter(|h| *h > 0.0),
                                 detail: "auto".to_owned(),
+                                stored_size: f.drawn,
                             });
                         }
                     }
@@ -1029,6 +1033,7 @@ mod tests {
                 "scan" => Some(StoredFacts { size_bytes: 5_000_000, page_count: Some(37), text_chars: None, ..Default::default() }),
                 "typed" => Some(StoredFacts { size_bytes: 90_000, page_count: Some(3), text_chars: Some(4_001), ..Default::default() }),
                 "shot" => Some(StoredFacts { size_bytes: 300, width: Some(100.0), height: Some(50.0), ..Default::default() }),
+                "capture" => Some(StoredFacts { size_bytes: 300, drawn: Some((1_400.0, 500.0)), ..Default::default() }),
                 _ => None,
             }
         }
@@ -1053,6 +1058,20 @@ mod tests {
         assert_eq!(l.part(&image(Some(50), Some(30))).tokens, 2);
         assert_eq!(l.part(&image(Some(1280), Some(720))).tokens, 1_229);
         assert_eq!(l.part(&image(None, None)).tokens, 1_568);
+    }
+
+    /// A stored image is priced by the size its header states. The size is no part of its signature: a session on record was signed
+    /// without it.
+    #[tokio::test]
+    async fn a_stored_image_is_priced_by_the_size_in_its_header() {
+        let l = lowering(false);
+        let mut message = AgentMessage::user("");
+        let capture = reference("capture", "image/png", None);
+        message.message.content = Content::Parts(vec![capture.clone()]);
+        l.prepare(std::slice::from_ref(&message)).await.unwrap();
+        assert_eq!(l.part(&capture).tokens, 934);
+        let images = l.images(&message);
+        assert_eq!(images.iter().map(|i| (i.width, i.height, i.stored_size)).collect::<Vec<_>>(), vec![(None, None, Some((1_400.0, 500.0)))]);
     }
 
     /// A route that reads no image is sent the omission text for each: what is counted is that text, and again the image once

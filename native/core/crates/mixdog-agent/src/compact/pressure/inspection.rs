@@ -26,8 +26,10 @@ use super::composition::FixedContent;
 use super::composition::FixedPart;
 use super::composition::prompt_category;
 use super::composition::tool_category;
+use super::composition::with_loaded;
 use super::num;
 use super::reasoning::Reasoning;
+use super::reasoning::ReasoningSource;
 use super::reasoning::carried;
 use super::status::CALIBRATION_MAX;
 use super::status::CALIBRATION_MIN;
@@ -275,12 +277,14 @@ enum Source {
     Measured,
     /// The provider's own figure of the entry.
     Reported,
+    /// An estimate that is in the provider's tokens already: a reading is not to scale it.
+    Sealed,
 }
 
 impl Source {
     fn name(self) -> Option<&'static str> {
         match self {
-            Self::Estimate | Self::Measured => None,
+            Self::Estimate | Self::Measured | Self::Sealed => None,
             Self::Reported => Some("provider"),
             Self::Counted => Some("tokenizer"),
             Self::CountedStored => Some("tokenizer_approx"),
@@ -490,16 +494,15 @@ fn attachments_of(message: &AgentMessage, input: &StatusInput<'_>) -> Vec<Attach
         .iter()
         .map(|image| Attachment {
             kind: "image",
-            label: match (image.width, image.height) {
-                (Some(w), Some(h)) if w != 0.0 && h != 0.0 => format!("{}×{}", mixdog_js::number_to_string(w), mixdog_js::number_to_string(h)),
-                _ => String::new(),
-            },
+            label: image.size().map_or_else(String::new, |(w, h)| format!("{}×{}", mixdog_js::number_to_string(w), mixdog_js::number_to_string(h))),
             tokens: image.allowance() as f64,
         })
         .collect();
     if let Content::Parts(parts) = &message.message.content {
         for part in parts {
             let mime = match part {
+                // A stored picture is a file part too, listed above.
+                ContentPart::File { mime_type, .. } if mime_type.trim().to_lowercase().starts_with("image/") => continue,
                 ContentPart::File { mime_type, text: None, .. } => mime_type.clone(),
                 ContentPart::Document { source: DocumentSource::Base64 { media_type, .. }, .. } => media_type.clone(),
                 ContentPart::Document { source: DocumentSource::Text { media_type, .. }, .. } => media_type.clone().unwrap_or_default(),
@@ -710,7 +713,11 @@ fn reasoning_draft(index: usize, reasoning: Reasoning) -> Draft {
         Some(index),
         Preview::Reasoning(reasoning.blocks),
     )
-    .priced_by(if reasoning.reported { Source::Reported } else { Source::Estimate })
+    .priced_by(match reasoning.source {
+        ReasoningSource::Reported => Source::Reported,
+        ReasoningSource::Sealed => Source::Sealed,
+        ReasoningSource::Text => Source::Estimate,
+    })
 }
 
 fn tool_result_draft(
@@ -964,10 +971,11 @@ fn take_provider_counts(drafts: &mut [Draft], fixed: &[FixedPart]) {
 }
 
 /// `calibrateDrafts(drafts, coverage)`: the drafts the provider's count covers redistributed to sum to it. A draft that is
-/// a count already (an attachment's allowance, counted text, reported reasoning) keeps it; the rest share what the count
-/// leaves.
+/// a count already (an attachment's allowance, counted text, reported reasoning) or an estimate in the provider's tokens
+/// (sealed reasoning) keeps it; the rest share what the count leaves.
 fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
-    let fixed_draft = |d: &Draft| d.attachment || matches!(d.source, Source::Counted | Source::Measured | Source::Reported);
+    let in_provider_tokens = |d: &Draft| matches!(d.source, Source::Counted | Source::Measured | Source::Reported | Source::Sealed);
+    let fixed_draft = |d: &Draft| d.attachment || in_provider_tokens(d);
     let raw_total: f64 = drafts.iter().map(|d| d.tokens).sum();
     for draft in drafts.iter_mut() {
         draft.estimated = draft.tokens;
@@ -985,7 +993,7 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     let ratio = (coverage.tokens - fixed) / scalable_raw;
     // Beside counted text the estimates are what is left of the request, a small part of it: whether the reading
     // describes this request is judged on the whole, and the estimates past its coverage follow the whole too.
-    let counted = drafts.iter().any(|d| matches!(d.source, Source::Counted | Source::Measured | Source::Reported));
+    let counted = drafts.iter().any(in_provider_tokens);
     let judged = if counted { coverage.tokens / (fixed + scalable_raw) } else { ratio };
     // The reading is the request's size whatever its parts are taken to weigh: above it they are its shares, and no count
     // among them can be right.
@@ -1089,7 +1097,7 @@ fn build(
     let covered = coverage.map_or(usize::MAX, |coverage| coverage.count);
     let counted: std::collections::HashSet<usize> = drafts
         .iter()
-        .filter(|d| !matches!(d.source, Source::Estimate | Source::Measured | Source::Reported))
+        .filter(|d| !matches!(d.source, Source::Estimate | Source::Measured | Source::Reported | Source::Sealed))
         .filter_map(|d| d.message_index)
         .filter(|index| *index < covered)
         .collect();
@@ -1140,7 +1148,7 @@ fn build(
             let priced: Vec<Source> = measured.iter().filter(|d| d.tokens > 0.0).map(|d| d.source).collect();
             let source = match priced.first() {
                 Some(first) if priced.iter().all(|s| s == first) => first.category_name(),
-                Some(_) if priced.iter().any(|s| *s != Source::Estimate) => Some("mixed"),
+                Some(_) if priced.iter().any(|s| s.category_name().is_some()) => Some("mixed"),
                 _ => None,
             };
             if let Some(source) = source {
@@ -1208,6 +1216,8 @@ impl Inspections {
             let live = truthy(input.session.get("id")) && input.active;
             let messages: &[AgentMessage] = if live { input.messages } else { &[] };
             let tools = if live { input.request_tools } else { RequestTools::default() };
+            let defined = with_loaded(input);
+            let listed = if live { RequestTools { native: tools.native, defined: &defined } } else { RequestTools::default() };
             let identity =
                 json!([status.get("sessionId"), status.get("provider"), status.get("model"), input.signer.exact(messages), tool_schema_signature(&tools)]);
             let revision = sha256_hex(mixdog_js::json_stringify(&identity).as_bytes());
@@ -1220,7 +1230,7 @@ impl Inspections {
             }
             held(&|r| r.complete && r.revision == revision && r.coverage_key == key).unwrap_or_else(|| {
                 let facts = BuildFacts { status: &status, annotations_of, counter, fixed };
-                Arc::new(build(input, &facts, messages, &tools, revision, coverage.as_ref(), key))
+                Arc::new(build(input, &facts, messages, &listed, revision, coverage.as_ref(), key))
             })
         });
         let mut readings = self.readings.lock().unwrap_or_else(PoisonError::into_inner);

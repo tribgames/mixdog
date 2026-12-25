@@ -1,6 +1,9 @@
 //! What the request of a session is made of: its fixed parts (the prompt's sections and the tools), each under its own
 //! category with its count where one is known, and the figure of every category the gauge shows.
 
+use std::borrow::Cow;
+use std::collections::HashSet;
+
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_js::token_estimate::estimate_tokens;
@@ -82,11 +85,53 @@ pub(super) fn tool_category(name: &str, annotations: &ToolAnnotations) -> &'stat
     }
 }
 
+/// The tools whose definitions the request puts into the context: the defined ones, and those a tool search of the transcript
+/// loaded, which reach it where the search answered. Anthropic is sent every definition a search may name and leaves the
+/// deferred ones nothing referenced out; the OpenAI family is sent them in the search's answer.
+pub(super) fn with_loaded<'a>(input: &StatusInput<'a>) -> Cow<'a, [ToolDefinition]> {
+    let family = |provider: &str| match provider {
+        "anthropic" | "anthropic-oauth" => Some("anthropic"),
+        "openai" | "openai-oauth" => Some("openai"),
+        _ => None,
+    };
+    let defined = input.request_tools.defined;
+    let Some(own) = family(input.route.provider) else { return Cow::Borrowed(defined) };
+    let searches: Vec<&Value> = input
+        .messages
+        .iter()
+        .filter_map(|message| message.message.native_tool_search.as_ref())
+        .filter(|search| {
+            let source = search.get("provider").and_then(Value::as_str).unwrap_or_default();
+            source.is_empty() || family(source) == Some(own)
+        })
+        .collect();
+    let list = |key: &'static str| searches.iter().filter_map(move |search| search.get(key).and_then(Value::as_array)).flatten();
+    let referenced: HashSet<&str> = list("toolReferences").filter_map(Value::as_str).map(mixdog_js::js_trim).collect();
+    if referenced.is_empty() {
+        return Cow::Borrowed(defined);
+    }
+    let mut tools: Vec<ToolDefinition> = defined.to_vec();
+    for tool in tools.iter_mut().filter(|tool| referenced.contains(mixdog_js::js_trim(&tool.name))) {
+        tool.defer_loading = false;
+    }
+    if own == "openai" {
+        for spec in list("openaiTools") {
+            let text = |key: &str| spec.get(key).and_then(Value::as_str).unwrap_or_default().to_owned();
+            let name = text("name");
+            if name.is_empty() || tools.iter().any(|tool| tool.name == name) {
+                continue;
+            }
+            let input_schema = spec.get("parameters").or_else(|| spec.get("format")).cloned().unwrap_or(Value::Null);
+            tools.push(ToolDefinition { name, description: text("description"), input_schema, defer_loading: false, freeform: None });
+        }
+    }
+    Cow::Owned(tools)
+}
 /// The fixed parts of the request, one per category and kind. Text is counted by `counter` where the model's vocabulary is
-/// published. Deferred tools are no part: the API leaves them out of the context.
+/// published. Deferred tools nothing loaded are no part: the API leaves them out of the context.
 pub fn fixed_parts(input: &StatusInput<'_>, annotations_of: &dyn Fn(&str) -> ToolAnnotations, counter: Option<&TextCounter<'_>>) -> Vec<FixedPart> {
     let mut parts = text_parts(input, counter);
-    parts.extend(tool_parts(&input.request_tools, annotations_of));
+    parts.extend(tool_parts(&RequestTools { native: input.request_tools.native, defined: &with_loaded(input) }, annotations_of));
     parts.sort_by_key(|part| FIXED_CATEGORIES.iter().position(|category| *category == part.category));
     parts
 }

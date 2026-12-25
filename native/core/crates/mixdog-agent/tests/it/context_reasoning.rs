@@ -1,12 +1,16 @@
-//! What the context breakdown says of the reasoning a request carries.
+//! What the context breakdown says of the reasoning, the pictures and the loaded tools a request carries.
 
 use crate::compact_status_rules::NoImages;
 use crate::compact_status_rules::TextOnly;
 use crate::compact_support::NoVars;
 use crate::compact_support::Rows;
+use mixdog_agent::compact::estimate::MediaMeter;
 use mixdog_agent::compact::estimate::MessageMeter;
+use mixdog_agent::compact::estimate::PartMeter;
 use mixdog_agent::compact::pressure::CountSource;
 use mixdog_agent::compact::pressure::Header;
+use mixdog_agent::compact::pressure::ImageDescriptor;
+use mixdog_agent::compact::pressure::ImageIdentities;
 use mixdog_agent::compact::pressure::Inspections;
 use mixdog_agent::compact::pressure::Route;
 use mixdog_agent::compact::pressure::StatusInput;
@@ -18,6 +22,8 @@ use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::compact::tool_schema::ToolAnnotations;
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message_row::message_of;
+use mixdog_core_api::domain::provider::Content;
+use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_protocol::ProviderId;
 use serde_json::Value;
@@ -56,22 +62,33 @@ fn result(id: &str) -> Value {
 /// The status, with its inspection, of a session whose provider read `reading` tokens for all of `rows`. `counted`: the
 /// provider's count of a category's fixed parts.
 fn shown(rows: &[Value], tools: &[ToolDefinition], reading: u64, counted: &[(&str, f64)]) -> Value {
+    shown_with((PROVIDER, MODEL), rows, tools, reading, counted, (&TextOnly, &NoImages))
+}
+
+fn shown_with(
+    (provider, model): (&str, &str),
+    rows: &[Value],
+    tools: &[ToolDefinition],
+    reading: u64,
+    counted: &[(&str, f64)],
+    (media, images): (&dyn MediaMeter, &dyn ImageIdentities),
+) -> Value {
     let messages: Vec<AgentMessage> = rows.iter().map(|row| message_of(row).expect("a message")).collect();
-    let owner = ProviderId::from(PROVIDER);
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let signer = TranscriptSigner { meter: &meter, images: &NoImages, rows: &Rows };
+    let owner = ProviderId::from(provider);
+    let meter = MessageMeter { media, replay_owner: &owner };
+    let signer = TranscriptSigner { meter: &meter, images, rows: &Rows };
     let session: Header = json!({
-        "id": "s1", "provider": PROVIDER, "model": MODEL, "contextWindow": 500_000,
+        "id": "s1", "provider": provider, "model": model, "contextWindow": 500_000,
         "contextPressureBaselineTokens": reading, "contextPressureBaselineMessageCount": messages.len(),
         "contextPressureBaselinePrefixSignature": signer.exact(&messages),
-        "contextPressureBaselineProvider": PROVIDER, "contextPressureBaselineModel": MODEL,
+        "contextPressureBaselineProvider": provider, "contextPressureBaselineModel": model,
     })
     .as_object()
     .expect("an object")
     .clone();
     let input = StatusInput {
         session: &session,
-        route: Route { provider: PROVIDER, model: MODEL, context_window: Value::Null, model_window: None },
+        route: Route { provider, model, context_window: Value::Null, model_window: None },
         cwd: Value::Null,
         mode: Value::Null,
         messages: &messages,
@@ -138,7 +155,7 @@ fn reasoning_nobody_measured_is_estimated_from_what_the_request_carries_of_it() 
     let rows = |first: Value| [json!({ "role": "user", "content": "fix the parser" }), first, result("c1")];
     let status = shown(&rows(turn("c1", 7_780, None)), &[], 4_000, &[]);
     let (tokens, source) = category(&status, "reasoning");
-    assert!(tokens > 1_000.0, "a signature of 7,780 characters is no small thing: {tokens}");
+    assert_eq!(tokens, 1_928.0, "0.28 tokens a character of the signature less its 250 a block");
     assert_eq!(source, None, "an estimate names no source");
     assert_eq!(total(&status), 4_000.0);
 
@@ -146,4 +163,88 @@ fn reasoning_nobody_measured_is_estimated_from_what_the_request_carries_of_it() 
     let mut foreign = turn("c1", 7_780, Some(1_689));
     foreign["providerMetadata"]["servedBy"] = json!({ "provider": "some-gateway", "model": MODEL });
     assert_eq!(category(&shown(&rows(foreign), &[], 4_000, &[]), "reasoning"), (0.0, None));
+}
+
+/// Every stored picture is 1,400 by 500 pixels: 934 tokens.
+struct Pictures;
+
+impl MediaMeter for Pictures {
+    fn part(&self, _: &ContentPart) -> PartMeter {
+        PartMeter { text: String::new(), tokens: 934 }
+    }
+}
+
+impl ImageIdentities for Pictures {
+    fn images(&self, message: &AgentMessage) -> Vec<ImageDescriptor> {
+        let Content::Parts(parts) = &message.message.content else { return Vec::new() };
+        let stored = |part: &&ContentPart| matches!(part, ContentPart::File { .. });
+        let picture = |_| ImageDescriptor { identity: "shot".into(), width: None, height: None, detail: "auto".into(), stored_size: Some((1_400.0, 500.0)) };
+        parts.iter().filter(stored).map(picture).collect()
+    }
+}
+
+#[test]
+fn a_stored_picture_is_counted_once_and_by_its_own_size() {
+    let picture = |text: &str| json!([{ "type": "text", "text": text }, { "type": "image", "attachmentRef": "ab", "mimeType": "image/png" }]);
+    let captures = json!({ "role": "tool", "toolCallId": "c1", "toolKind": "normal", "content": picture("the capture") });
+    let rows = [json!({ "role": "user", "content": picture("what is wrong here?") }), turn("c1", 960, Some(20)), captures];
+    let status = shown_with((PROVIDER, MODEL), &rows, &[], 4_000, &[], (&Pictures, &Pictures));
+    assert_eq!(category(&status, "attachments").0, 2.0 * 934.0);
+    for row in status["inspection"]["categories"].as_array().expect("categories") {
+        assert!(row["tokens"].as_f64().is_some_and(|tokens| tokens >= 0.0), "{row}");
+    }
+    assert!(category(&status, "user").0 > 0.0 && category(&status, "toolResults").0 > 0.0);
+    assert_eq!(total(&status), 4_000.0);
+    let entries = status["inspection"]["entries"].as_array().expect("entries");
+    assert!(entries.iter().any(|entry| entry["kind"] == "attachment" && entry["label"] == "1400×500"), "{entries:?}");
+}
+
+#[test]
+fn a_deferred_tool_a_search_loaded_is_counted_in_its_own_row() {
+    let tool = |name: &str, defer_loading: bool| ToolDefinition {
+        name: name.into(),
+        description: "Reads and writes the scene the editor holds. ".repeat(40),
+        input_schema: json!({ "type": "object", "properties": {} }),
+        defer_loading,
+        freeform: None,
+    };
+    let tools = [tool("read", false), tool("mcp__unity__scene", true), tool("mcp__unity__other", true)];
+    let search = |provider: &str| {
+        let mut row = result("c1");
+        row["nativeToolSearch"] = json!({ "provider": provider, "toolReferences": ["mcp__unity__scene"], "summary": "loaded" });
+        [json!({ "role": "user", "content": "open the scene" }), turn("c1", 960, Some(20)), row]
+    };
+    let status = shown(&search(PROVIDER), &tools, 6_000, &[]);
+    let (loaded, always) = (category(&status, "mcp").0, category(&status, "tools").0);
+    assert!(loaded > 100.0 && loaded <= always * 1.05, "one definition of the two that are sent: {loaded} beside {always}");
+    let estimated = |key: &str| row_of(&status, "/composition", key).0;
+    assert!(estimated("mcp") > 100.0 && estimated("mcp") <= estimated("tools") * 1.05, "the other is in neither reading");
+    let entry = |name: &str| status["inspection"]["entries"].as_array().unwrap().iter().find(|entry| entry["label"] == name).cloned().unwrap();
+    assert_ne!(entry("mcp__unity__scene")["state"], "deferred");
+    assert_eq!((entry("mcp__unity__other")["state"].clone(), entry("mcp__unity__other")["tokens"].clone()), (json!("deferred"), json!(0)));
+
+    // A search of another provider is not sent as a reference: it loaded nothing here.
+    assert_eq!(category(&shown(&search("openai-oauth"), &tools, 6_000, &[]), "mcp"), (0.0, None));
+}
+
+/// The OpenAI family is sent a loaded definition in the search's answer, no part of the request's own tools.
+#[test]
+fn a_tool_a_search_of_an_openai_session_loaded_is_counted_with_the_tools() {
+    let parameters = json!({ "type": "object", "properties": { "url": { "type": "string", "description": "The page to open. ".repeat(60) } } });
+    let mut search = result("c1");
+    search["nativeToolSearch"] = json!({ "provider": "openai-oauth", "toolReferences": ["browser"], "summary": "loaded", "openaiTools": [
+        { "type": "function", "name": "browser", "description": "Drives a page.", "defer_loading": true, "parameters": parameters },
+    ] });
+    let sealed = json!({
+        "role": "assistant", "content": "", "toolCalls": [{ "id": "c1", "name": "load_tool", "arguments": { "names": ["browser"] } }],
+        "providerReplay": { "version": 1, "provider": "openai-responses", "items": [{ "type": "reasoning", "encrypted_content": "A".repeat(5_000) }] },
+        "providerMetadata": { "servedBy": { "provider": "openai-oauth", "model": "gpt-6.3" } },
+    });
+    let rows = [json!({ "role": "user", "content": "open the page" }), sealed, search];
+    let status = shown_with(("openai-oauth", "gpt-6.3"), &rows, &[], 2_000, &[], (&TextOnly, &NoImages));
+    let entry = |name: &str| status["inspection"]["entries"].as_array().unwrap().iter().find(|entry| entry["label"] == name).cloned();
+    let loaded = entry("browser").expect("the loaded tool is listed");
+    assert!(loaded["category"] == "tools" && loaded["tokens"].as_f64().is_some_and(|tokens| tokens > 200.0), "{loaded}");
+    // 5,000 characters of a sealed GPT turn are 50 tokens, not the 1,458 of its length alone.
+    assert_eq!(category(&status, "reasoning"), (50.0, None));
 }
