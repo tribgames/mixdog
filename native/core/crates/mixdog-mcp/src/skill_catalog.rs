@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 
 use arc_swap::ArcSwap;
+use arc_swap::ArcSwapOption;
 use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use mixdog_rt::LaneToken;
@@ -104,6 +105,8 @@ pub struct SkillCatalog {
     settings: Arc<dyn SkillSettingsSource>,
     changes: watch::Receiver<u64>,
     cache: ArcSwap<Option<Cached>>,
+    /// The list last collected, kept while a change since makes the next read collect again ([`Self::last_builtin_at`]).
+    last: ArcSwapOption<Vec<Arc<Skill>>>,
     /// What the watcher watches, re-registered with every collection (set once at composition).
     watching: OnceLock<(Arc<SkillsWatch>, SkillWatchTargets)>,
     /// Held by the collection a miss runs: a read that misses meanwhile waits for it and takes what it collected.
@@ -152,6 +155,7 @@ impl SkillCatalog {
             settings,
             changes: watch.subscribe(),
             cache: ArcSwap::from_pointee(None),
+            last: ArcSwapOption::empty(),
             watching: OnceLock::new(),
             collecting: tokio::sync::Mutex::new(()),
         })
@@ -228,6 +232,7 @@ impl SkillCatalog {
             })
             .await?;
         let skills = Arc::new(collected.into_iter().map(Arc::new).collect::<Vec<_>>());
+        self.last.store(Some(Arc::clone(&skills)));
         if watch_complete {
             let _ = self.cache.compare_and_swap(&before, Arc::new(Some(Cached { generation, skills: Arc::clone(&skills) })));
         }
@@ -241,6 +246,21 @@ impl SkillCatalog {
             return Some(Vec::new());
         }
         self.fresh().map(|every| self.in_use(&every))
+    }
+
+    /// The names of the built-in skills a load the model makes at `cwd` may deliver, from the list last collected under the current
+    /// settings, without a wait: one left to the user too, which loads once the user invoked it in the conversation. Unlike
+    /// [`cached`](Self::cached) it still answers after a change or where a root could not be watched: a skill call's card cannot
+    /// wait for the next collection. `None` until the first one.
+    pub fn last_builtin_at(&self, cwd: &Path) -> Option<Vec<String>> {
+        if skills_disabled_by_env() {
+            return Some(Vec::new());
+        }
+        let every = self.last.load_full()?;
+        let settings = self.settings.current();
+        let in_use = settings.gate.in_use_where(&every, |s| settings.scopes.skill_allowed_for_cwd(s, cwd));
+        let loads = |s: &&&Arc<Skill>| s.source == SkillSource::Builtin && settings.gate.refusal(s).is_none() && settings.scopes.skill_allowed_for_cwd(s, cwd);
+        Some(in_use.iter().filter(loads).map(|s| s.name.clone()).collect())
     }
 
     /// Runs `job` on the maintenance lane, waiting for room when the lane is full. A job the

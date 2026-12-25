@@ -770,3 +770,36 @@ async fn a_later_loader_keeps_its_receipt_and_only_registers_new_or_changed_sche
         }
     }
 }
+
+/// A loader whose result carries schemas is told settled, while the rest of its batch still runs, with the summary its record
+/// gets: the transcript tells a built-in skill's load by that text, so no other text may reach it first.
+#[tokio::test]
+async fn a_loaders_early_result_is_the_summary_its_record_gets() {
+    let mut spec = Echo::tool().spec().clone();
+    spec.name = "Skill".into();
+    let skill = Arc::new(Loader(
+        spec,
+        json!({"nativeToolSearch": {
+            "provider": "openai", "toolReferences": ["linked"],
+            "openaiTools": [{"type":"function","name":"linked","description":"d"}],
+            "summary": "Loaded built-in skill: pdf"
+        }})
+        .to_string(),
+    ));
+    let h = Harness::new(vec![
+        turn(vec![call("s1", "Skill", json!({"name":"pdf"})), call("e1", "echo", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    let tools: Vec<Arc<dyn Tool>> = vec![skill, Echo::tool()];
+    finish(h.run(config(), tools, vec![AgentMessage::user("go")])).await;
+    let told = h.observer.events().into_iter().find_map(|event| match event {
+        RunEvent::EarlyResult(message) if message.tool_call_id() == Some("s1") => Some(message),
+        _ => None,
+    });
+    let told = told.expect("the load is told as it settles").message;
+    assert_eq!(told.content, Content::Text("Loaded built-in skill: pdf".into()));
+    let requests = h.provider.requests();
+    let committed = requests.last().unwrap().messages.iter().find(|m| m.tool_call_id.as_deref() == Some("s1")).unwrap();
+    assert_eq!(committed.content, told.content);
+    assert_eq!(committed.native_tool_search.as_ref().unwrap()["openaiTools"][0]["name"], "linked");
+}

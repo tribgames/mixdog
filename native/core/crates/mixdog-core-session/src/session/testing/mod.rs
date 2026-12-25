@@ -3021,13 +3021,19 @@ impl Drop for Ended {
     }
 }
 
-/// The built-in skills the rig reports.
+/// The built-in skills the rig reports, and the ones it reports from the next turn's start on.
 #[derive(Default)]
-pub struct TestBuiltinSkills(pub Mutex<Option<std::collections::HashSet<String>>>);
+pub struct TestBuiltinSkills(pub Mutex<Option<std::collections::HashSet<String>>>, pub Mutex<Option<std::collections::HashSet<String>>>);
 
 impl super::BuiltinSkills for TestBuiltinSkills {
-    fn names(&self) -> Option<std::collections::HashSet<String>> {
+    fn names(&self, _: &std::path::Path) -> Option<std::collections::HashSet<String>> {
         lock(&self.0).clone()
+    }
+
+    fn refresh(&self) {
+        if let Some(read) = lock(&self.1).take() {
+            *lock(&self.0) = Some(read);
+        }
     }
 }
 

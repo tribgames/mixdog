@@ -41,8 +41,11 @@ fn a_stalled_turns_open_calls_each_get_one_result() {
     .into_iter()
     .map(Arc::new)
     .collect();
-    let early = [AgentMessage::tool_text("early", "settled", ToolKind::Normal)];
-    let results = stalled_results(&turn, &early);
+    let mut settled = AgentMessage::tool_text("early", "settled", ToolKind::Normal);
+    let native = json!({ "provider": "openai", "toolReferences": ["office"], "openaiTools": [{ "type": "function", "name": "office" }] });
+    settled.message.native_tool_search = Some(native.clone());
+    let early = [settled];
+    let results = stalled_results(&turn, &early, Default::default());
     let told: Vec<(Option<&str>, String, Option<ToolKind>)> = results.iter().map(|r| (r.tool_call_id(), r.text(), r.tool_kind)).collect();
     assert_eq!(
         told,
@@ -52,7 +55,10 @@ fn a_stalled_turns_open_calls_each_get_one_result() {
         ]
     );
     assert!(results.iter().all(|result| result.role() == Role::Tool));
-    assert!(stalled_results(&turn[..1], &early).is_empty(), "a turn with no call gets no row");
+    assert!(stalled_results(&turn[..1], &early, Default::default()).is_empty(), "a turn with no call gets no row");
+    assert_eq!(results[0].message.native_tool_search.as_ref(), Some(&native), "a definition the context does not hold is kept");
+    let held = mixdog_agent::native_search::NativeDefinitions::held(&early);
+    assert_eq!(stalled_results(&turn, &early, held)[0].message.native_tool_search, None, "one it holds is not brought again");
 }
 
 /// What a stop before the model was asked leaves of the prompt, by its reason (`finalizeInterruptedTurn` over a turn

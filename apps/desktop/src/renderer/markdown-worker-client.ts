@@ -162,8 +162,7 @@ export function preloadMarkdownMath(): Promise<void> {
  *  while 8192 take ~10 ms (p95 15-20 ms), already most of a 16.7 ms frame. */
 export const SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS = 4096;
 
-/** A main-thread parse slower than this hands longer text to the async queue. */
-export const SYNC_MARKDOWN_PARSE_BUDGET_MS = 8;
+export { SYNC_MARKDOWN_PARSE_BUDGET_MS } from './live-parse-budget';
 
 /** Frame allowance for synchronous settled-reply parsing on session open: lets
  *  multiple visible tail replies parse in the first commit while keeping each

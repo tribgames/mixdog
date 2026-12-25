@@ -462,6 +462,9 @@ fn restored_calls(calls: &[Value], meta: &Row, provisional: Option<&Map<String, 
         if let Some(ready) = prov.and_then(|entry| entry.get("inputReadyAt")).and_then(Value::as_i64) {
             row.insert("inputReadyAt".into(), Value::from(ready));
         }
+        if prov.is_some_and(|entry| entry.contains_key(crate::session::live_end::SKILL_SHOWN)) {
+            row.insert(crate::session::live_end::SKILL_SHOWN.into(), Value::Bool(true));
+        }
         if let Some(at) = at {
             row.insert("completedAt".into(), num_value(at));
         }

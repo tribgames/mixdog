@@ -60,11 +60,18 @@ fn call_args(call: &Value) -> Option<Value> {
     })
 }
 
+/// Whether the core took the skill `call` of `message` loads for no built-in one as the call was made (`skillShown`).
+fn skill_shown(message: &Value, call: &Value) -> bool {
+    let marks = message.pointer("/meta/transcript/provisionalToolCalls");
+    let mark = call.get("id").and_then(Value::as_str).and_then(|id| marks?.get(id)?.get("skillShown"));
+    mark == Some(&Value::Bool(true))
+}
+
 /// A call the transcript draws a card for (`restoredToolCallItems` and
 /// `isTranscriptHiddenToolItem`): control tools, task waits, built-in skill loads, and
-/// skill calls without a result (pending or interrupted without a tool record) show no card,
-/// judged from the normalized call identity (`call_tool` unwrapped).
-fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
+/// skill calls without a result (pending or interrupted without a tool record) not marked [`skill_shown`]
+/// show no card, judged from the normalized call identity (`call_tool` unwrapped).
+fn call_shown(message: &Value, call: &Value, results: &HashMap<String, String>) -> bool {
     let name = call_name(call);
     let args = call_args(call);
     let (target_name, target_args) = crate::tool_visibility::call_display_identity(&name, args.as_ref());
@@ -74,15 +81,16 @@ fn call_shown(call: &Value, results: &HashMap<String, String>) -> bool {
     if is_task_wait(&target_name, target_args.as_ref()) {
         return false;
     }
-    let Some(result) = call.get("id").and_then(Value::as_str).and_then(|id| results.get(id)) else {
-        return !crate::tool_visibility::is_skill_tool_name(&target_name);
-    };
-    !is_hidden_tool_item(&target_name, result)
+    let result = call.get("id").and_then(Value::as_str).and_then(|id| results.get(id)).filter(|result| !js_trim(result).is_empty());
+    match result {
+        Some(result) => !is_hidden_tool_item(&target_name, result),
+        None => !crate::tool_visibility::is_skill_tool_name(&target_name) || skill_shown(message, call),
+    }
 }
 
 /// The message's reply text row, its tool cards, or the failed ends and switches it records.
 fn assistant_shown(message: &Value, results: &HashMap<String, String>) -> bool {
-    !js_trim(&content_text(message)).is_empty() || calls(message).iter().any(|call| call_shown(call, results))
+    !js_trim(&content_text(message)).is_empty() || calls(message).iter().any(|call| call_shown(message, call, results))
 }
 
 /// The ends and switches `restoreTranscriptRange` adds for any role.
@@ -173,6 +181,20 @@ mod tests {
         assert_eq!(messages_shown(&[assistant_call("s4", "skill_view"), tool_result("s4", "Error: skill not found")], &mut text), vec![true, false]);
         // Non-skill pending call stays shown.
         assert_eq!(messages_shown(&[assistant_call("r1", "read")], &mut text), vec![true]);
+    }
+
+    #[test]
+    fn a_skill_call_marked_shown_as_it_was_made_shows_without_a_result() {
+        let mut text = UserText::new(&NoParts);
+        let marked = |id: &str| {
+            let mut message = assistant_call("s1", "Skill");
+            message["meta"] = json!({ "transcript": { "provisionalToolCalls": { id: { "itemId": "call:s1", "skillShown": true } } } });
+            message
+        };
+        assert_eq!(messages_shown(&[marked("s1")], &mut text), vec![true]);
+        assert_eq!(messages_shown(&[marked("other")], &mut text), vec![false]);
+        assert_eq!(messages_shown(&[marked("s1"), tool_result("s1", "Loaded skill: notes")], &mut text), vec![true, false]);
+        assert_eq!(messages_shown(&[marked("s1"), tool_result("s1", "Loaded built-in skill: docx")], &mut text), vec![false, false], "the result decides");
     }
 
     #[test]

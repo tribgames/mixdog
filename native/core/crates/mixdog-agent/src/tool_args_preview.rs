@@ -23,6 +23,7 @@ fn subject_of(name: &str) -> &'static [&'static [&'static str]] {
     const GLOB: &[&[&str]] = &[&["pattern", "glob"], &["path"]];
     const FIND: &[&[&str]] = &[&["query", "fuzzy"], &["path"]];
     const COMMAND: &[&[&str]] = &[&["command", "cmd"]];
+    const SKILL: &[&[&str]] = &[&["name", "skill", "skill_name"]];
     let name = canonical(name);
     if is_command(&name) {
         return COMMAND;
@@ -33,6 +34,7 @@ fn subject_of(name: &str) -> &'static [&'static [&'static str]] {
         "grep" => GREP,
         "glob" => GLOB,
         "find" => FIND,
+        "skill" | "skill_view" | "use_skill" | "skill_execute" => SKILL,
         _ => &[],
     }
 }
@@ -428,6 +430,7 @@ mod tests {
         let edit = r#"{"path": "a.rs", "old_string": "let token = 1;", "new_string": "let token = 2;"}"#;
         assert_eq!(read("edit", &[edit]).0, json!({ "path": "a.rs" }));
         assert_eq!(read("grep", &[r#"{"pattern": "fn main", "path": "src", "context": 3}"#]).0, json!({ "pattern": "fn main", "path": "src" }));
+        assert_eq!(read("Skill", &[r#"{"name": "docx", "args": "private"}"#]).0, json!({ "name": "docx" }));
         assert!(ArgsPreview::new("deploy").is_none());
         assert!(ArgsPreview::new("apply_patch").is_none(), "a patch is all body");
     }

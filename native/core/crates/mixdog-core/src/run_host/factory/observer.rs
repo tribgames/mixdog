@@ -698,8 +698,8 @@ fn observe_tool_call(
 }
 
 /// Builds a provisional live `ThreadItem::ToolCall` for a streamed call (`ToolCallStart` or `ToolCallDone`).
-/// Hidden control tools, skills, and `task wait` calls (including `mcp__*__` and `call_tool` envelopes)
-/// are excluded so they never flash a card that disappears.
+/// Hidden control tools and `task wait` calls (including `mcp__*__` and `call_tool` envelopes) and a skill call that names no
+/// skill yet are excluded so they never flash a card that disappears.
 fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, provisional_start: bool, replaces: Option<&str>) -> Option<ThreadItem> {
     let call_id = call.id.as_str();
     let name = call.name.trim();
@@ -707,7 +707,12 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
         return None;
     }
     let bare = normalized_bare_tool_name(name);
-    if mixdog_protocol::tool_visibility::is_hidden_control_tool_name(&bare) || mixdog_protocol::tool_visibility::is_skill_tool_name(&bare) {
+    // A skill call names its skill only with its arguments: the session then tells the card of a user's skill from a built-in
+    // one's load, which has none (`skill_card`).
+    let skill = mixdog_protocol::tool_visibility::is_skill_tool_name(&bare);
+    if mixdog_protocol::tool_visibility::is_hidden_control_tool_name(&bare)
+        || (skill && (provisional_start || !mixdog_protocol::tool_visibility::is_skill_tool_name(name)))
+    {
         return None;
     }
     if provisional_start && matches!(bare.as_str(), "task" | "call_tool") {
@@ -734,7 +739,7 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
                 _ => None,
             };
             if mixdog_protocol::tool_visibility::is_hidden_control_tool_name(&target_bare)
-                || mixdog_protocol::tool_visibility::is_skill_tool_name(&target_bare)
+                || (mixdog_protocol::tool_visibility::is_skill_tool_name(&target_bare) && !mixdog_protocol::tool_visibility::is_skill_tool_name(target))
                 || mixdog_protocol::tool_visibility::is_task_wait(&target_bare, inner.as_ref())
                 || (target_bare == "task" && !names_task_action(inner.as_ref()))
             {
@@ -880,6 +885,22 @@ mod provisional_tool_tests {
             "input-wrapped mcp call_tool task wait must be suppressed"
         );
         assert!(provisional_tool_item(&call("call_tool", json!({ "name": "read", "arguments": {} })), false, None).is_some());
+    }
+
+    /// A completed skill call reaches the session, which tells a user's skill from a built-in one, with the skill's name only.
+    #[test]
+    fn a_completed_skill_call_reaches_the_session_with_the_skill_it_names() {
+        let call = |name: &str, arguments: Value| ToolCall { id: "c1".into(), name: name.into(), arguments, native_type: None };
+        for (item, want) in [
+            (call("Skill", json!({ "name": "mine", "note": "body" })), json!({ "name": "mine" })),
+            (call("skill_view", json!({ "skill": "mine" })), json!({ "skill": "mine" })),
+        ] {
+            let Some(ThreadItem::ToolCall { input, .. }) = provisional_tool_item(&item, false, None) else { panic!("told: {item:?}") };
+            assert_eq!(input, want);
+        }
+        let bridged = call("call_tool", json!({ "name": "Skill", "arguments": { "name": "mine" } }));
+        let Some(ThreadItem::ToolCall { input, .. }) = provisional_tool_item(&bridged, false, None) else { panic!("told") };
+        assert_eq!(mixdog_protocol::tool_visibility::call_display_identity("call_tool", Some(&input)), ("Skill".to_owned(), Some(json!({ "name": "mine" }))));
     }
 
     #[test]

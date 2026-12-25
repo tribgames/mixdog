@@ -31,7 +31,7 @@ use crate::limits;
 use crate::message::AgentMessage;
 use crate::message::Source;
 use crate::message::ToolKind;
-use crate::native_search::{NativeDefinitions, parse_native_tool_search};
+use crate::native_search::NativeDefinitions;
 use crate::run::AgentError;
 use crate::run::Run;
 use crate::tools::CallEnv;
@@ -1482,35 +1482,26 @@ impl Run {
     }
 
     /// Budgets of the batch's executed results, then the cache writes: the error kind, native
-    /// tool-search payloads, offload, inline-image compaction, and the reusable text bodies
+    /// tool-search definitions, offload, inline-image compaction, and the reusable text bodies
     /// handed to the cache only if still complete after offloading.
     async fn finalize_results(&mut self, calls: &[ToolCall], results: &mut BatchResults, response: u64) {
         let BatchResults { staged, executed, tool_ms, intervals, writes, outputs, hits } = results;
         let indices: Vec<usize> = (0..calls.len()).filter(|i| executed[*i] && staged[*i].is_some()).collect();
         classify_error_results(calls, staged, outputs, &indices);
-        self.adopt_native_tool_search(calls, staged, &indices);
+        self.keep_new_native_definitions(staged, &indices);
         self.offload_results(calls, staged, hits, &indices, response).await;
         self.trace_and_cache(calls, staged, tool_ms, intervals, (&mut writes[..], &outputs[..], &hits[..]), indices).await;
     }
 
-    /// A loading tool's native tool-search payload becomes the message's, and its summary the result.
-    fn adopt_native_tool_search(&self, calls: &[ToolCall], staged: &mut [Option<AgentMessage>], indices: &[usize]) {
+    /// A loading tool's native tool-search payload keeps only the definitions the transcript does not hold already.
+    fn keep_new_native_definitions(&self, staged: &mut [Option<AgentMessage>], indices: &[usize]) {
         let mut definitions = None;
         for i in indices {
             if let Some(m) = staged[*i].as_mut()
-                && let Content::Text(text) = &m.message.content
-                && let Some(native) = parse_native_tool_search(&calls[*i].name, text)
-                && let Some(summary) = native.get("summary").and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned)
+                && let Some(native) = m.message.native_tool_search.take()
             {
-                let definitions = definitions.get_or_insert_with(|| {
-                    let mut seen = NativeDefinitions::default();
-                    for payload in self.messages.iter().filter_map(|row| row.message.native_tool_search.as_ref()) {
-                        seen.record(payload);
-                    }
-                    seen
-                });
+                let definitions = definitions.get_or_insert_with(|| NativeDefinitions::held(self.messages.iter()));
                 m.message.native_tool_search = definitions.take_new(native);
-                m.message.content = Content::Text(summary.into());
             }
         }
     }
@@ -1684,6 +1675,7 @@ pub(crate) fn early_result(call_id: &str, result: &Executed) -> AgentMessage {
     }
     let mut early = AgentMessage::tool_text(call_id, result.message.text(), ToolKind::Normal);
     early.tool_kind = None;
+    early.message.native_tool_search.clone_from(&result.message.message.native_tool_search);
     early.tool_timing = result.message.tool_timing;
     early
 }

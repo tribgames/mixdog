@@ -1,15 +1,17 @@
-//! `parseNativeToolSearchPayload` (`session/loop/tool-helpers.mjs`) as `finalizeBatchResults`
-//! applies it (`session/tool-batch/finalize.mjs`): a tool result of the tool-loading tools that
+//! `parseNativeToolSearchPayload` (`session/loop/tool-helpers.mjs`): a tool result of the tool-loading tools that
 //! carries `{"nativeToolSearch": ...}` becomes the message's `native_tool_search` (what the OpenAI
 //! and Anthropic codecs lower into the deferred tool definitions), and its summary replaces the
 //! result text.
 
 use std::collections::HashMap;
 
+use mixdog_core_api::domain::provider::Content;
 use mixdog_js::js_trim;
 use mixdog_js::value_to_string;
 use serde_json::Value;
 use serde_json::json;
+
+use crate::message::AgentMessage;
 
 /// The tools whose result may carry a native tool-search payload.
 const LOADING_TOOLS: [&str; 4] = ["load_tool", "tool_search", "Skill", "skill_view"];
@@ -20,6 +22,15 @@ const LOADING_TOOLS: [&str; 4] = ["load_tool", "tool_search", "Skill", "skill_vi
 pub struct NativeDefinitions(HashMap<(String, String), Vec<Value>>);
 
 impl NativeDefinitions {
+    /// The definitions the payloads of `rows` brought, in order.
+    pub fn held<'a>(rows: impl IntoIterator<Item = &'a AgentMessage>) -> Self {
+        let mut held = Self::default();
+        for payload in rows.into_iter().filter_map(|row| row.message.native_tool_search.as_ref()) {
+            held.record(payload);
+        }
+        held
+    }
+
     pub fn record(&mut self, payload: &Value) {
         self.collect(payload);
     }
@@ -155,4 +166,15 @@ pub fn parse_native_tool_search(tool: &str, result: &str) -> Option<Value> {
     }
     let summary = lines.join("\n");
     Some(json!({ "provider": provider, "toolReferences": references, "openaiTools": tools, "summary": summary }))
+}
+
+/// A loading tool's native payload becomes its result message's, and its summary the result text. Done as the call settles:
+/// the early notice, an interrupted turn's record and the committed row all state one text, and what that text decides of the
+/// call's card (a built-in skill's has none) is the same for each.
+pub(crate) fn adopt(tool: &str, message: &mut AgentMessage) {
+    let Content::Text(text) = &message.message.content else { return };
+    let Some(native) = parse_native_tool_search(tool, text) else { return };
+    let Some(summary) = native.get("summary").and_then(Value::as_str).filter(|summary| !summary.is_empty()).map(str::to_owned) else { return };
+    message.message.content = Content::Text(summary.into());
+    message.message.native_tool_search = Some(native);
 }

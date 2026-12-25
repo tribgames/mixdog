@@ -96,6 +96,52 @@ async fn reads_that_miss_together_run_one_collection_and_share_its_skills() {
     assert_eq!(collections.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
+struct Settings(mixdog_mcp::skills::SkillGate);
+
+impl mixdog_mcp::skill_catalog::SkillSettingsSource for Settings {
+    fn current(&self) -> mixdog_mcp::skill_catalog::SkillSettings {
+        mixdog_mcp::skill_catalog::SkillSettings { gate: self.0.clone(), ..Default::default() }
+    }
+}
+
+/// The names of the skills whose load shows no card, read from the kept list: a built-in the model's load may deliver, one left
+/// to the user included (it loads once the user invoked it), not one turned off or replaced by the user's own skill of the name.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kept_list_names_the_built_in_skills_a_load_delivers() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let (global, builtin) = (base.join("skills"), base.join("builtin"));
+    for (root, name) in [(&builtin, "docx"), (&builtin, "off"), (&builtin, "mine-only"), (&builtin, "replaced"), (&global, "replaced"), (&global, "notes")] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: d\n---\nbody\n")).unwrap();
+    }
+    let mut gate = mixdog_mcp::skills::SkillGate::default();
+    gate.disabled.insert("builtin:off".into());
+    gate.user_only.insert("builtin:mine-only".into(), true);
+    let watch = Arc::new(SkillsWatch::new());
+    let roots = {
+        let (global, builtin) = (global.clone(), builtin.clone());
+        Arc::new(move |_: &mixdog_rt::InLane<mixdog_rt::MaintenanceIo>| {
+            use mixdog_mcp::skills::{SkillRoot, SkillSource};
+            vec![
+                SkillRoot { dir: global.clone(), source: SkillSource::Global, plugin: None },
+                SkillRoot { dir: builtin.clone(), source: SkillSource::Builtin, plugin: None },
+            ]
+        })
+    };
+    let catalog =
+        mixdog_mcp::skill_catalog::SkillCatalog::new(base.clone(), mixdog_rt::testing::tokens().maintenance_io, roots, Arc::new(Settings(gate)), &watch);
+    let deep = vec![global, builtin];
+    catalog.watch_roots(watch.clone(), Arc::new(move |_| mixdog_mcp::skills_watch::WatchTargets { deep: deep.clone(), ..Default::default() }));
+    watch.attach(Arc::new(FolderWatcher::new(watch.sink()).unwrap()));
+    assert_eq!(catalog.last_builtin_at(&base), None, "nothing is read yet");
+    catalog.skills().await.unwrap();
+    let kept = Some(vec!["docx".to_owned(), "mine-only".to_owned()]);
+    assert_eq!(catalog.last_builtin_at(&base), kept);
+    catalog.invalidate();
+    assert_eq!(catalog.last_builtin_at(&base), kept, "a list to collect again still answers");
+}
+
 /// The skill list follows outside edits: a skills root that does not exist when the list is first read, then a skill
 /// created, edited and deleted by hand, with nothing but the watcher telling the catalog.
 #[tokio::test(flavor = "multi_thread")]

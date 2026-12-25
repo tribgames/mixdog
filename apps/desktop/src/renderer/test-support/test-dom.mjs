@@ -1,9 +1,12 @@
 import { createRequire } from 'node:module';
 import { act } from 'react';
+import { pageParseBudget } from '../live-parse-budget';
 
 // react-dom decides at load time whether a DOM exists, and jsdom is expensive to parse when a file only
 // imports non-DOM helpers or skips DOM tests, so both load lazily on first use.
 const require = createRequire(import.meta.url);
+// These tests render again before a frame is drawn, on a machine whose speed is no reader's.
+pageParseBudget.frameMs = Number.POSITIVE_INFINITY;
 let cachedJsdom;
 function getJsdom() {
   cachedJsdom ??= require('jsdom').JSDOM;
