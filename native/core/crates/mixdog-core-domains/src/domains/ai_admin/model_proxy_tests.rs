@@ -301,6 +301,7 @@ fn variant_name(event: &p::StreamEvent) -> &'static str {
         E::TextDelta(_) => "TextDelta",
         E::ReasoningDelta(_) => "ReasoningDelta",
         E::ProgressDelta(_) => "ProgressDelta",
+        E::ThinkingTokens(_) => "ThinkingTokens",
         E::ReasoningReplay(_) => "ReasoningReplay",
         E::ToolCallStart { .. } => "ToolCallStart",
         E::ToolCallIdRenamed { .. } => "ToolCallIdRenamed",
@@ -330,8 +331,9 @@ fn variant_name(event: &p::StreamEvent) -> &'static str {
     }
 }
 
-const STREAM_EVENT_VARIANTS: [&str; 30] = [
+const STREAM_EVENT_VARIANTS: [&str; 31] = [
     "ProgressDelta",
+    "ThinkingTokens",
     "AccountRouting",
     "AccountStage",
     "WireRerouted",
@@ -375,6 +377,7 @@ fn stream_event_samples() -> Vec<p::StreamEvent> {
         p::StreamEvent::TextDelta("a".into()),
         p::StreamEvent::ReasoningDelta("b".into()),
         p::StreamEvent::ProgressDelta("reading".into()),
+        p::StreamEvent::ThinkingTokens(1_250),
         p::StreamEvent::ReasoningReplay(p::ProviderReplay { owner: "openai".into(), items: json!([{ "id": "rs1" }]) }),
         p::StreamEvent::ToolCallStart { id: "c1".into(), name: "read".into() },
         p::StreamEvent::ToolCallIdRenamed { from: "call_0000000000000001".into(), to: "c1".into() },

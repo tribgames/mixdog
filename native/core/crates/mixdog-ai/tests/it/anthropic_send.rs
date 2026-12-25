@@ -491,6 +491,32 @@ async fn a_refused_context_management_is_replayed_once_without_it_and_without_it
     assert!(!claude_floors::enabled(Feature::ContextManagement, "anthropic", model));
 }
 
+/// A refused thinking count, named or not, costs one replay without it; no later request of that model asks again, and a
+/// refusal of a request that did not ask is not the count's.
+#[tokio::test]
+async fn a_refused_thinking_count_is_replayed_once_without_its_beta_and_never_asked_for_again() {
+    let named = "Unexpected value(s) `thinking-token-count-2026-05-13` for the `anthropic-beta` header";
+    for (model, refused) in [("claude-sonnet-5-21", named), ("claude-sonnet-5-22", "invalid beta flag")] {
+        let endpoint = Endpoint::new([
+            refusal(400, "invalid_request_error", refused),
+            reply(200, OK),
+            reply(200, OK),
+            refusal(400, "invalid_request_error", "invalid beta flag"),
+        ]);
+        let adapter = adapter(config(display_caps()), &endpoint);
+        assert_eq!(send(&adapter, ask(model, "hi", RequestOptions::default())).await.expect("the turn is served"), "fine");
+        send(&adapter, ask(model, "again", RequestOptions::default())).await.unwrap();
+        assert!(send(&adapter, ask(model, "once more", RequestOptions::default())).await.is_err(), "another beta's refusal surfaces");
+        let sent = endpoint.sent();
+        assert_eq!(sent.len(), 4, "{refused}");
+        let asked: Vec<bool> = sent.iter().map(|request| header(request, "anthropic-beta").unwrap().contains("thinking-token-count")).collect();
+        assert_eq!(asked, [true, false, false, false], "{refused}");
+        assert_eq!(plain_body(&sent[0]), plain_body(&sent[1]), "the count is the header's alone");
+        assert!(!claude_floors::enabled(Feature::ThinkingTokenCount, "anthropic", model));
+        assert!(claude_floors::enabled(Feature::ThinkingTokenCount, "anthropic-oauth", model), "the other route is its own record");
+    }
+}
+
 #[tokio::test]
 async fn a_floor_refusal_is_replayed_once_per_feature_and_the_next_refusal_surfaces() {
     let model = "claude-sonnet-5-7";

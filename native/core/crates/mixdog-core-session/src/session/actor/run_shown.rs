@@ -229,7 +229,7 @@ impl SessionActor {
         let now = self.deps.clock.now_ms();
         let output = self.run.as_mut().and_then(|run| {
             run.live.usage(report.usage.output_tokens, now);
-            run.live_output.call_ended(now)
+            run.live_output.call_ended(report.usage.output_tokens, now)
         });
         self.publish_live(output);
         let usage = super::super::live_rows::usage_delta(self.id.as_str(), &report, now);
@@ -369,6 +369,11 @@ impl SessionActor {
                     run.live.output(now);
                     run.live_output.streamed(units, now)
                 });
+                self.publish_live(output);
+            }
+            super::super::run::CallMark::ThinkingTokens(tokens) => {
+                let now = self.deps.clock.now_ms();
+                let output = self.run.as_mut().and_then(|run| run.live_output.hidden_thinking(tokens, now));
                 self.publish_live(output);
             }
             super::super::run::CallMark::Attempt => {

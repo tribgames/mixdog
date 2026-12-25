@@ -187,6 +187,8 @@ pub(crate) fn skill_card(name: &str, args: Option<&Value>, skills: &dyn BuiltinS
 #[derive(Debug, Default)]
 pub(crate) struct LiveCounts {
     output_tokens: u64,
+    /// What the calls no bill covers put out, by the live count, in tokens.
+    unbilled_tokens: u64,
     reply_units: u64,
     reasoning_units: u64,
     tool_cards: u64,
@@ -250,6 +252,11 @@ impl LiveCounts {
     pub(crate) fn usage(&mut self, output_tokens: u64, now: i64) {
         self.output_tokens += output_tokens;
         self.output(now);
+    }
+
+    /// The run ended with `tokens` of output, by the live count, that no bill covers.
+    pub(crate) fn unbilled(&mut self, tokens: u64) {
+        self.unbilled_tokens = tokens;
     }
 
     /// Output that is not thinking (text, a tool call or its arguments) ended the open thinking segment at `now`.
@@ -381,10 +388,10 @@ impl LiveCounts {
         }
     }
 
-    /// `finalOutputTokens`: the spinner's tokens, or the estimate of the text and thinking when it is larger
-    /// (`Math.round(length / 4)`, half up).
+    /// `finalOutputTokens`: what the calls were billed and the live count of what no bill covers, or the estimate of the text
+    /// and thinking when it is larger (`Math.round(length / 4)`, half up).
     fn final_output_tokens(&self) -> u64 {
-        self.output_tokens.max((self.reply_units + self.reasoning_units + 2) / 4)
+        (self.output_tokens + self.unbilled_tokens).max((self.reply_units + self.reasoning_units + 2) / 4)
     }
 }
 

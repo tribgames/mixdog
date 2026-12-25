@@ -281,15 +281,14 @@ impl WireCodec for AnthropicCodec {
 }
 
 /// The Messages body of Claude on Vertex AI (`_sendClaude`, vertex-ai.mjs:449-466): the request as the API-key route
-/// builds it for the provider `vertex-ai` with beta headers off (no fast mode, no server-side fallback), and whether the
-/// body defers a tool (the one request feature whose beta Vertex takes under its own name). `model` is the Vertex model
-/// id, which the catalog is asked about.
+/// builds it for the provider `vertex-ai` with beta headers off (no fast mode, no server-side fallback), and the features it
+/// uses, of which the route names the betas Vertex takes. `model` is the Vertex model id, which the catalog is asked about.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 pub(crate) fn vertex_body(
     caps: &super::caps::CapsLookup,
     request: &ModelRequest,
     model: &str,
-) -> Result<(serde_json::Map<String, Value>, bool), ProviderError> {
+) -> Result<(serde_json::Map<String, Value>, super::betas::BetaFeatures), ProviderError> {
     let mut sent = request.clone();
     model.clone_into(&mut sent.model);
     sent.options.fast = false;
@@ -311,7 +310,7 @@ pub(crate) fn vertex_body(
         message_slots: std::env::var("ANTHROPIC_MSG_SLOTS").ok(),
     };
     let built = build_body_map(&cfg, &sent)?;
-    Ok((built.map, built.betas.tool_search))
+    Ok((built.map, built.betas))
 }
 
 fn set_beta_header(headers: &mut Vec<(String, String)>, betas: &[String]) {

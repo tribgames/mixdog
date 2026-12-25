@@ -466,6 +466,7 @@ impl CacheWarmSend for AnthropicAdapter {
         self.drop_refused_speed(&warm.model, &mut plain, &secret);
         plain.write(None);
         let wire = plain.wire;
+        let counted = super::codec::beta_names(&wire).iter().any(|beta| beta == super::betas::THINKING_TOKEN_COUNT);
         let manifest = plain.manifest;
         // Admitted inside the POST, after the warmer's own lane and account checks: a warm never compacts, and on a cold,
         // unproven or rewritten tail at that moment it is not sent.
@@ -478,7 +479,7 @@ impl CacheWarmSend for AnthropicAdapter {
                 let (mut response, _, write) = self.dispatch(Route::Aux, self.request_with(wire, &secret), Some(&admit)).await?;
                 if !response.is_success() {
                     drop(write);
-                    return Err(self.warm_failure(response, &secret).await);
+                    return Err(self.warm_failure(response, &secret, counted.then_some(warm_ref.model.as_str())).await);
                 }
                 if write.is_some() {
                     response.body = Box::new(WarmCacheBody { body: response.body, evidence: WarmCacheEvidence::default(), write });
@@ -1855,6 +1856,9 @@ impl AnthropicAdapter {
         if feature == Feature::ContextManagement && !super::codec::beta_names(wire).iter().any(|beta| beta == super::betas::CONTEXT_MANAGEMENT) {
             return false;
         }
+        if feature == Feature::ThinkingTokenCount && !super::codec::beta_names(wire).iter().any(|beta| beta == super::betas::THINKING_TOKEN_COUNT) {
+            return false;
+        }
         if replayed.contains(&feature) {
             return false;
         }
@@ -2001,11 +2005,17 @@ impl AnthropicAdapter {
         }
     }
 
-    /// A refused warm's error, worded as `anthropicQuotaError` words it for both routes.
-    async fn warm_failure(&self, response: HttpResponse, secret: &Secret) -> ProviderError {
+    /// A refused warm's error, worded as `anthropicQuotaError` words it for both routes. `counted`: the model of a warm that
+    /// asked for the thinking count, which a refusal of that beta switches off as it does for a turn.
+    async fn warm_failure(&self, response: HttpResponse, secret: &Secret, counted: Option<&str>) -> ProviderError {
         match response.read_all().await {
             Ok(rejected) => {
                 let rejected = scrub_refusal(rejected, secret);
+                if let Some(model) = counted
+                    && claude_floors::rejection(rejected.status, &String::from_utf8_lossy(&rejected.body)) == Some(Feature::ThinkingTokenCount)
+                {
+                    claude_floors::mark_unsupported(Feature::ThinkingTokenCount, self.state_key(), model);
+                }
                 let mut error = self.codec.classify(&rejected);
                 error.message = super::errors::quota_error_text(&rejected, &[&secret.key]);
                 error

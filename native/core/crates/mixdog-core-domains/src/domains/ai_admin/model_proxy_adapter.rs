@@ -323,6 +323,7 @@ fn folds(event: &p::StreamEvent) -> bool {
         E::TextDelta(_)
         | E::ReasoningDelta(_)
         | E::ProgressDelta(_)
+        | E::ThinkingTokens(_)
         | E::ToolCallStart { .. }
         | E::ToolCallIdRenamed { .. }
         | E::ToolCallArgsDelta { .. }

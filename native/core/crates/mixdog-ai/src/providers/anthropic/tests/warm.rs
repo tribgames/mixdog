@@ -502,6 +502,34 @@ async fn a_refused_warm_reaches_the_gate_with_the_providers_status_and_the_trans
     }
 }
 
+/// A warm asks for what a turn asks for, so a refused thinking count is off for the turns after it too.
+#[tokio::test]
+async fn a_warm_refused_the_thinking_count_leaves_it_out_of_the_next_request() {
+    let http = Arc::new(WarmHttp::default());
+    http.script.lock().unwrap().push_back(Reply::Status {
+        status: 400,
+        headers: Vec::new(),
+        body: r#"{"type":"error","error":{"type":"invalid_request_error","message":"Unexpected value(s) `thinking-token-count-2026-05-13` for the `anthropic-beta` header"}}"#.into(),
+    });
+    let store = MemoryStore::signed_in();
+    let adapter = AnthropicAdapter::oauth(
+        AnthropicConfig::new(Arc::new(|_: &str| Some(sonnet_caps()))),
+        http.clone(),
+        Arc::new(OAuthSession::new(store.file.clone(), http.clone())),
+        false,
+        cpu_bulk(),
+    );
+    let mut asked = request(base_messages(), RequestOptions::default());
+    asked.model = "claude-sonnet-5-24".into();
+    let counts = |wire: &WireRequest| wire.headers.iter().any(|(_, value)| value.contains("thinking-token-count"));
+    assert!(counts(&adapter.codec().encode(&asked).unwrap()));
+    let refusals = Refusals::default();
+    let ctx = WarmContext { gate: &refusals, target: &target("anthropic", ""), deadlines: Deadlines::DEFAULT, report: &|_| {} };
+    adapter.send_cache_warm(&asked, &ctx, &CancellationToken::new(), &mut |_| {}).await.unwrap_err();
+    assert!(counts(&http.sent.lock().unwrap()[0]));
+    assert!(!counts(&adapter.codec().encode(&asked).unwrap()));
+}
+
 #[tokio::test]
 async fn an_sse_error_before_any_usage_fails_with_no_usage_and_its_wire_status() {
     let http = Arc::new(WarmHttp::default());

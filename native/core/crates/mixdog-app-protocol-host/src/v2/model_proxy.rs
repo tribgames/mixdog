@@ -742,6 +742,12 @@ pub enum ProxyEvent {
     ProgressDelta {
         text: String,
     },
+    /// The provider's live count of the attempt's thinking no text shows, a running total (`StreamEvent::ThinkingTokens`).
+    #[serde(rename_all = "camelCase")]
+    ThinkingTokens {
+        #[cfg_attr(feature = "codegen", ts(type = "number"))]
+        tokens: u64,
+    },
     #[serde(rename_all = "camelCase")]
     ReasoningReplay {
         replay: ProxyReplay,

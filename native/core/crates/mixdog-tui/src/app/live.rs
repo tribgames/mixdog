@@ -377,8 +377,8 @@ mod tests {
     use crate::app::clock::Clock;
     use crate::mouse::MouseHost;
 
-    /// The row counts the core's live output figure, which a call's billed usage corrects down as well as up; a core that
-    /// publishes none leaves the finished calls' usage.
+    /// The row counts the core's live output figure, whatever the finished calls' usage reads beside it; a core that
+    /// publishes none leaves that usage.
     #[test]
     fn the_spinner_counts_the_cores_live_output_figure() {
         let state = |spinner: Value| json!({ "spinner": spinner });

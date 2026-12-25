@@ -15,8 +15,10 @@ use serde_json::json;
 use super::maas::VertexModel;
 use super::serving::claude_needs_interleaved_beta;
 use super::serving::claude_pricing_model;
+use crate::claude_floors;
 use crate::providers::anthropic::AnthropicDecoder;
 use crate::providers::anthropic::CapsLookup;
+use crate::providers::anthropic::THINKING_TOKEN_COUNT;
 use crate::providers::anthropic::errors::classify_response;
 use crate::providers::anthropic::vertex_body;
 
@@ -34,7 +36,7 @@ fn path_id(id: &str) -> String {
 /// The HTTP request of a Claude send to the location base `base`.
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 pub fn wire(caps: &CapsLookup, request: &ModelRequest, model: &VertexModel, base: &str) -> Result<WireRequest, ProviderError> {
-    let (mut body, tool_search) = vertex_body(caps, request, &model.id)?;
+    let (mut body, features) = vertex_body(caps, request, &model.id)?;
     body.shift_remove("model");
     body.insert("anthropic_version".into(), json!(VERTEX_ANTHROPIC_VERSION));
     // `vertexClaudeBetas`: interleaved thinking only for a manual budget with tools on a model that documents it.
@@ -44,8 +46,11 @@ pub fn wire(caps: &CapsLookup, request: &ModelRequest, model: &VertexModel, base
     if manual && tools && claude_needs_interleaved_beta(&model.id) {
         betas.push(INTERLEAVED_THINKING_BETA);
     }
-    if tool_search {
+    if features.tool_search {
         betas.push(TOOL_SEARCH_BETA);
+    }
+    if features.thinking_token_count {
+        betas.push(THINKING_TOKEN_COUNT);
     }
     if !betas.is_empty() {
         body.insert("anthropic_beta".into(), json!(betas));
@@ -63,6 +68,19 @@ pub fn wire(caps: &CapsLookup, request: &ModelRequest, model: &VertexModel, base
         headers: vec![("Content-Type".into(), "application/json".into())],
         body,
     })
+}
+
+/// Whether `response` refused `wire` for the thinking count it asks for: the count is then off for the model on this route,
+/// and the request is to be built again without it.
+pub fn refused_thinking_count(response: &ErrorResponse, wire: &WireRequest, model: &VertexModel) -> bool {
+    use claude_floors::Feature::ThinkingTokenCount;
+    let refused = claude_floors::rejection(response.status, &String::from_utf8_lossy(&response.body)) == Some(ThinkingTokenCount)
+        && serde_json::from_slice::<Value>(&wire.body)
+            .is_ok_and(|body| body["anthropic_beta"].as_array().is_some_and(|betas| betas.iter().any(|beta| beta == THINKING_TOKEN_COUNT)));
+    if refused {
+        claude_floors::mark_unsupported(ThinkingTokenCount, "vertex-ai", &model.id);
+    }
+    refused
 }
 
 /// A refused Claude send: Vertex's error body read as Anthropic's (`applyAnthropicErrorContract` over the body text).
@@ -150,6 +168,6 @@ mod tests {
         };
         let asked = body("claude-opus-5-5");
         assert_eq!(asked["thinking"], json!({ "type": "adaptive", "display": "summarized" }));
-        assert!(asked.get("anthropic_beta").is_none(), "progress updates need a header this route does not send");
+        assert_eq!(asked["anthropic_beta"], json!([THINKING_TOKEN_COUNT]), "progress updates need a header this route does not send");
     }
 }

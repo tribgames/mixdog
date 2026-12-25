@@ -315,7 +315,7 @@ async fn hidden_thinking_runs_the_clock_and_the_live_count_keeps_its_estimate() 
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
             run.port.call_mark(CallMark::Thinking).await.expect("shown");
-            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("shown");
+            run.port.call_mark(CallMark::ToolArgs(ascii(400))).await.expect("shown");
             run.port.usage(billed_output(1, 60)).await.expect("the call's usage");
             RunOutcome::Completed(Default::default())
         })
@@ -330,6 +330,11 @@ async fn hidden_thinking_runs_the_clock_and_the_live_count_keeps_its_estimate() 
     assert!(!totals.is_empty() && totals.iter().all(Value::is_number), "the clock's total is published: {totals:?}");
     assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100)], "a bill below the estimate lowers nothing");
     assert_eq!(spinner_values(&rig, handle.id.as_str(), "outputTokens").last(), Some(&json!(60)), "the turn's billed output is still told");
+}
+
+/// What `chars` ASCII characters of streamed output count.
+fn ascii(chars: usize) -> u64 {
+    mixdog_js::token_estimate::token_units(&"a".repeat(chars))
 }
 
 /// A usage report of one call billed `output_tokens`.
@@ -352,11 +357,10 @@ fn billed_output(iteration: u32, output_tokens: u64) -> crate::session::UsageRep
     }
 }
 
-/// The live count is what the turn's calls streamed (reasoning, text and tool-call arguments, in UTF-16 units) / 4, rounded:
-/// a bill above the estimate does not jump it and one below does not lower it, while the billed output stays the turn's
-/// `outputTokens`.
+/// The live count is what the turn's calls streamed (reasoning, text and tool-call arguments), priced by its script, until a
+/// call's bill: a higher one raises it, a lower one takes nothing back.
 #[tokio::test(start_paused = true)]
-async fn the_live_count_estimates_what_streamed_and_no_bill_moves_it() {
+async fn the_live_count_estimates_what_streamed_and_takes_a_higher_bill() {
     use super::super::run::CallMark;
     let rig = Rig::new();
     rig.set_script(Arc::new(move |run| {
@@ -365,12 +369,10 @@ async fn the_live_count_estimates_what_streamed_and_no_bill_moves_it() {
             let reasoning = ItemId::from("r1".to_owned());
             let item = ThreadItem::Reasoning { id: reasoning.clone(), summary: Vec::new(), content: Vec::new(), meta: Default::default() };
             run.port.item_started(item).await.expect("started");
-            run.port.reasoning_delta(reasoning, "a".repeat(400)).await.expect("reasoning streams");
-            // An emoji is two UTF-16 units.
-            run.port.delta(ItemId::from("reply"), "\u{1F600}".repeat(100)).await.expect("text streams");
-            run.port.call_mark(CallMark::ToolArgs(398)).await.expect("tool arguments stream");
+            run.port.reasoning_delta(reasoning, "한".repeat(400)).await.expect("reasoning streams");
+            run.port.delta(ItemId::from("reply"), "a".repeat(400)).await.expect("text streams");
             run.port.usage(billed_output(1, 742)).await.expect("a bill above the estimate");
-            run.port.call_mark(CallMark::ToolArgs(2)).await.expect("the next call streams");
+            run.port.call_mark(CallMark::ToolArgs(ascii(400))).await.expect("the next call streams");
             run.port.usage(billed_output(2, 1)).await.expect("a bill below it");
             RunOutcome::Completed(Default::default())
         })
@@ -379,8 +381,57 @@ async fn the_live_count_estimates_what_streamed_and_no_bill_moves_it() {
     let handle = start_thread(&directory).await;
     turn(&handle, "reason, answer, call a tool", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(250)], "998 units, then 1000, round to 250");
+    assert_eq!(
+        spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"),
+        [json!(600), json!(742), json!(842)],
+        "400 Hangul syllables, the first bill, the second call's estimate"
+    );
     assert_eq!(spinner_values(&rig, handle.id.as_str(), "outputTokens").last(), Some(&json!(743)));
+}
+
+/// The provider's count of thinking it does not show raises the figure while the model thinks, and the finished row reads
+/// what the live one reached: the bill, and the live count of a last call that ended without one.
+#[tokio::test(start_paused = true)]
+async fn hidden_thinking_raises_the_live_count_and_the_finished_row_follows_it() {
+    use super::super::run::CallMark;
+    let rig = Rig::new();
+    let clock = rig.clock.clone();
+    rig.set_script(Arc::new(move |run| {
+        let clock = clock.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let mut at = 1_000;
+            for tokens in [150, 900, 3_000] {
+                run.port.call_mark(CallMark::ThinkingTokens(tokens)).await.expect("shown");
+                run.port.writes_landed().await.expect("taken");
+                at += 1_000;
+                clock.0.store(at, std::sync::atomic::Ordering::SeqCst);
+            }
+            run.port.delta(ItemId::from("reply"), "a".repeat(400)).await.expect("text streams");
+            run.port.usage(billed_output(1, 3_752)).await.expect("the call's usage");
+            run.port.writes_landed().await.expect("taken");
+            clock.0.store(at + 1_000, std::sync::atomic::Ordering::SeqCst);
+            run.port.call_mark(CallMark::ThinkingTokens(500)).await.expect("shown");
+            run.port.writes_landed().await.expect("taken");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    rig.clock.0.store(1_000, std::sync::atomic::Ordering::SeqCst);
+    turn(&handle, "think unseen", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let live = spinner_values(&rig, handle.id.as_str(), "liveOutputTokens");
+    assert_eq!(live, [json!(150), json!(900), json!(3_000), json!(3_100), json!(3_752), json!(4_252)]);
+    let finished = |record: mixdog_store::schema::record::Record| match record {
+        mixdog_store::schema::record::Record::Item(row) => match row.body {
+            mixdog_store::schema::blob::Slot::Inline(body) if body["kind"] == "turndone" => Some(body["outputTokens"].clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let rows: Vec<Value> = rig.store.records(&handle.id).into_iter().filter_map(|(_, record)| finished(record)).collect();
+    assert_eq!(rows, [json!(4_252)]);
 }
 
 /// A failed attempt that is replayed is counted once: the figure holds while the replay streams what was already counted,
@@ -392,10 +443,10 @@ async fn a_retried_attempt_is_counted_once_and_the_count_never_drops() {
     rig.set_script(Arc::new(move |run| {
         Box::pin(async move {
             run.port.input_durable().await.expect("input durable");
-            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("the first attempt streams");
+            run.port.call_mark(CallMark::ToolArgs(ascii(400))).await.expect("the first attempt streams");
             run.port.call_mark(CallMark::AttemptDiscarded(0)).await.expect("it fails and is not kept");
-            run.port.call_mark(CallMark::ToolArgs(400)).await.expect("the replay streams it again");
-            run.port.call_mark(CallMark::ToolArgs(40)).await.expect("and more");
+            run.port.call_mark(CallMark::ToolArgs(ascii(400))).await.expect("the replay streams it again");
+            run.port.call_mark(CallMark::ToolArgs(ascii(40))).await.expect("and more");
             run.port.usage(billed_output(1, 110)).await.expect("the call's usage");
             RunOutcome::Completed(Default::default())
         })
@@ -404,7 +455,7 @@ async fn a_retried_attempt_is_counted_once_and_the_count_never_drops() {
     let handle = start_thread(&directory).await;
     turn(&handle, "call a tool, retried", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(110)], "440 units, the replayed 400 once");
+    assert_eq!(spinner_values(&rig, handle.id.as_str(), "liveOutputTokens"), [json!(100), json!(110)], "440 characters, the replayed 400 once");
 }
 
 /// The marks of `marks`, each at its time, then the turn ends: the thinking figures the spinner published.

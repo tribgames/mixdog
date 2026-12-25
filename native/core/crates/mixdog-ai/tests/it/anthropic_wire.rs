@@ -550,6 +550,35 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
     assert_ne!(body_of(&plain)["thinking"]["display"], "updates");
 }
 
+/// The live count of thinking is asked for on both routes from the first model that withholds its thinking's text, under
+/// every effort that keeps the thinking; never of an older model, a gateway, a route without beta headers or a turn that
+/// thinks nothing.
+#[test]
+fn the_live_count_of_thinking_is_asked_for_where_the_api_takes_it() {
+    const COUNT: &str = "thinking-token-count-2026-05-13";
+    let caps = adaptive(&["low", "high"]);
+    let asked = |codec: &AnthropicCodec, model: &str, effort: Option<&str>| {
+        let options = RequestOptions { effort: effort.map(str::to_owned), ..RequestOptions::default() };
+        beta(&wire(codec, &request(model, vec![text(Role::User, "hi")], Vec::new(), options))).contains(COUNT)
+    };
+    for flavor in [Flavor::ApiKey, Flavor::OAuth] {
+        let codec = codec(flavor, Some(caps.clone()));
+        for model in ["claude-opus-4-7", "claude-sonnet-5", "claude-opus-5-6"] {
+            for effort in [None, Some("low"), Some("high")] {
+                assert!(asked(&codec, model, effort), "{flavor:?} {model} {effort:?}");
+            }
+        }
+        assert!(!asked(&codec, "claude-sonnet-4-6", Some("high")), "{flavor:?}");
+        assert!(!asked(&codec, "claude-opus-4-8", Some("none")), "{flavor:?}: the turn thinks nothing");
+    }
+    let mut gateway = caps_for(Some(caps.clone()));
+    gateway.base_url = "https://gateway.example".into();
+    assert!(!asked(&AnthropicCodec::new(Flavor::ApiKey, gateway), "claude-opus-5-6", None));
+    let mut betas_off = caps_for(Some(caps));
+    betas_off.disable_beta_headers = true;
+    assert!(!asked(&AnthropicCodec::new(Flavor::ApiKey, betas_off), "claude-opus-5-6", None));
+}
+
 #[test]
 fn an_effort_of_none_turns_thinking_off_where_the_model_can_be_told_to() {
     let mut caps = adaptive(&["low", "high"]);

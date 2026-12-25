@@ -729,6 +729,15 @@ fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCa
     supports_display.then_some("summarized")
 }
 
+/// Whether the request asks for the live count of its thinking: on the routes that take the beta, for a model that can withhold
+/// its thinking's text. It follows nothing that changes between the requests of a conversation, whose beta set stays the same.
+fn counts_thinking(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
+    (cfg.first_party || cfg.floors == "vertex-ai")
+        && !cfg.custom_endpoint
+        && claude_floors::claude_generation(&request.model).is_some_and(|g| g >= claude_floors::DISPLAY_FLOOR)
+        && claude_floors::enabled(claude_floors::Feature::ThinkingTokenCount, cfg.floors, &request.model)
+}
+
 /// The turn asks for no thinking and its model can be sent that; the later models refuse `disabled` and keep thinking.
 fn thinking_disabled(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
     let off = request.options.effort.as_deref().is_some_and(|effort| matches!(effort.trim().to_lowercase().as_str(), "none" | "off"));
@@ -949,6 +958,7 @@ pub(crate) fn build_body_map(cfg: &BodyConfig<'_>, request: &ModelRequest) -> Re
             context_management: keep_thinking || (cfg.flavor == Flavor::OAuth && context_management_allowed),
             effort: reasoning.effort_beta,
             thinking_display_updates: reasoning.display_updates,
+            thinking_token_count: thinking_active && counts_thinking(cfg, request),
             turn_scoped_system,
             mid_conversation_effort: updates.is_some(),
         },

@@ -396,7 +396,7 @@ impl SessionActor {
                     // `onTextDelta` / `onReasoningDelta`: the text joins the call's live figure after it is appended.
                     if matches!(method, "item/agentMessage/delta" | "item/reasoning/textDelta") {
                         figure = run.live_call.text(&text, now);
-                        output = run.live_output.streamed(mixdog_js::utf16_len(&text) as u64, now);
+                        output = run.live_output.streamed(mixdog_js::token_estimate::token_units(&text), now);
                     }
                 }
                 let note = Note { method, params, positioned: None, figures: false };

@@ -375,6 +375,9 @@ impl RunObserver for PortObserver {
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ToolArgs(units)));
             }
+            RunEvent::ThinkingTokens(tokens) => {
+                let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingTokens(tokens)));
+            }
             RunEvent::AttemptCallsCut => {
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::AttemptCallsCut));
             }

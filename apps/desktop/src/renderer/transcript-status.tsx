@@ -742,9 +742,9 @@ export function personWaitMs(activity: unknown, nowMs: number): number {
   return Math.max(0, closed) + (since > 0 ? Math.max(0, nowMs - since) : 0);
 }
 
-/** The turn's output so far: the core's one live count (`liveOutputTokens`: an estimate of everything the turn's calls
- *  streamed, which no bill moves), or, from a core without it, what its finished model requests used (`outputTokens`) and the
- *  estimate of the one streaming now (`liveCall.outputTokens`). `exact`: the core's count, which goes down only when a
+/** The turn's output so far: the core's one live count (`liveOutputTokens`: what the turn's calls streamed and thought, or
+ *  were billed when that is higher), or, from a core without it, what its finished model requests used (`outputTokens`) and
+ *  the estimate of the one streaming now (`liveCall.outputTokens`). `exact`: the core's count, which goes down only when a
  *  compaction starts it over. */
 function liveOutputTokens(activity: unknown): { tokens: number; exact: boolean } {
   const record = asRecord(activity);

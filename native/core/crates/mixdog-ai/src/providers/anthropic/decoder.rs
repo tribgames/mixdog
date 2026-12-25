@@ -18,6 +18,8 @@ use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::Usage;
 use mixdog_core_api::domain::provider::UsdTicks;
 use mixdog_core_api::domain::provider::WireDecoder;
+use mixdog_js::token_estimate::UNITS_PER_TOKEN;
+use mixdog_js::token_estimate::token_units;
 use mixdog_protocol::ProviderId;
 use serde_json::Map;
 use serde_json::Value;
@@ -173,6 +175,33 @@ pub(super) struct ReceiptSnapshot {
     pub(super) blocks: Vec<Value>,
 }
 
+/// The thinking the provider counts and no text shows: each block's `estimated_tokens` (the tokens since its last estimate)
+/// less the text the same block streamed, which is priced where it is shown.
+#[derive(Default)]
+struct HiddenThinking {
+    /// The block that streams now; its count and its text, in token units.
+    block: u64,
+    counted: u64,
+    shown: u64,
+    /// What the blocks before it hid, in token units.
+    earlier: u64,
+    told: u64,
+}
+
+impl HiddenThinking {
+    /// `estimate` more tokens and `text` of block `index`: the attempt's total in tokens, when they changed it.
+    fn stream(&mut self, index: u64, estimate: u64, text: &str) -> Option<u64> {
+        if self.block != index {
+            self.earlier = self.earlier.saturating_add(self.counted.saturating_sub(self.shown));
+            (self.block, self.counted, self.shown) = (index, 0, 0);
+        }
+        self.counted = self.counted.saturating_add(estimate.saturating_mul(UNITS_PER_TOKEN));
+        self.shown += token_units(text);
+        let hidden = self.earlier.saturating_add(self.counted.saturating_sub(self.shown)) / UNITS_PER_TOKEN;
+        (hidden != std::mem::replace(&mut self.told, hidden)).then_some(hidden)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct UsageAcc {
     input: u64,
@@ -315,6 +344,7 @@ pub(crate) struct AnthropicDecoder {
     update_shown_last: bool,
     /// The open update's text while all of it so far may be [`INTERRUPTED_UPDATE`].
     held_update: String,
+    hidden_thinking: HiddenThinking,
     /// Metadata for message-thread confirmation over the single copy of `blocks`.
     receipt: ReceiptMeta,
 }
@@ -450,6 +480,7 @@ impl AnthropicDecoder {
             text_relayed: false,
             update_shown_last: false,
             held_update: String::new(),
+            hidden_thinking: HiddenThinking::default(),
             receipt: ReceiptMeta::default(),
         }
     }
@@ -708,7 +739,7 @@ impl AnthropicDecoder {
             }
             "thinking" => {
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None });
-                // Omitted-thinking displays stream no thinking_delta until the signature: the opening is the only sign.
+                // Thinking that shows no text may stream nothing until the signature: the opening can be the only sign.
                 out.push(StreamEvent::Progress(ProgressKind::Reasoning));
                 let has_thinking = block.get("thinking").is_some();
                 let has_signature = block.get("signature").is_some();
@@ -835,26 +866,44 @@ impl AnthropicDecoder {
             }
             "thinking_delta" => {
                 let piece = str_of("thinking");
-                if let Some(Block::Thinking { thinking, has_thinking, .. }) = self.blocks.get_mut(&index) {
-                    thinking.push_str(piece);
-                    *has_thinking = true;
-                } else {
-                    self.receipt.opaque = true;
-                    // A signature may arrive before any thinking text seeded the slot.
-                    self.blocks.insert(
-                        index,
-                        Block::Thinking { thinking: piece.to_owned(), signature: String::new(), has_thinking: true, has_signature: false, extras: Map::new() },
-                    );
-                }
-                if !piece.is_empty() {
-                    if self.relays_updates {
-                        self.relay_update(index, piece, out);
-                    } else {
-                        // Emitted thinking is an exposure boundary like text: the
-                        // consumer has seen output a replay would repeat.
-                        self.exposure.text_emitted = true;
-                        out.push(StreamEvent::ReasoningDelta(piece.to_owned()));
+                let estimate = delta.get("estimated_tokens").and_then(Value::as_u64).unwrap_or(0);
+                match self.blocks.get_mut(&index) {
+                    Some(Block::Thinking { thinking, has_thinking, .. }) => {
+                        thinking.push_str(piece);
+                        *has_thinking |= delta.get("thinking").is_some();
                     }
+                    // A redacted block has no text: the event is its estimate alone.
+                    Some(Block::Redacted { .. }) if piece.is_empty() => {}
+                    _ => {
+                        self.receipt.opaque = true;
+                        // A signature may arrive before any thinking text seeded the slot.
+                        self.blocks.insert(
+                            index,
+                            Block::Thinking {
+                                thinking: piece.to_owned(),
+                                signature: String::new(),
+                                has_thinking: true,
+                                has_signature: false,
+                                extras: Map::new(),
+                            },
+                        );
+                    }
+                }
+                // Ahead of the text it leaves out, so the two never count together.
+                if let Some(hidden) = self.hidden_thinking.stream(index, estimate, piece) {
+                    out.push(StreamEvent::ThinkingTokens(hidden));
+                }
+                if piece.is_empty() {
+                    if estimate > 0 {
+                        out.push(StreamEvent::Progress(ProgressKind::Reasoning));
+                    }
+                } else if self.relays_updates {
+                    self.relay_update(index, piece, out);
+                } else {
+                    // Emitted thinking is an exposure boundary like text: the
+                    // consumer has seen output a replay would repeat.
+                    self.exposure.text_emitted = true;
+                    out.push(StreamEvent::ReasoningDelta(piece.to_owned()));
                 }
             }
             "signature_delta" => {
@@ -1289,6 +1338,56 @@ mod tests {
         let reasoning: Vec<&str> = plain.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(text) = e { Some(text.as_str()) } else { None }).collect();
         assert_eq!(reasoning, ["Reading ", "the file.", "Now the tests."]);
         assert!(!plain.iter().any(|e| matches!(e, StreamEvent::ProgressDelta(_))));
+    }
+
+    /// The provider's live count is told as a running total of what no text shows: a block's own text is taken off it before
+    /// that text is relayed, a block with no estimate adds nothing, and the blocks sent back hold none of it, a redacted one
+    /// included.
+    #[test]
+    fn the_live_count_of_hidden_thinking_leaves_out_the_text_its_block_shows() {
+        let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
+        let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
+        let events = decode(&[
+            message_start(),
+            start(0, json!({ "type": "thinking", "thinking": "", "signature": "" })),
+            delta(0, json!({ "type": "thinking_delta", "thinking": "", "estimated_tokens": 150 })),
+            delta(0, json!({ "type": "thinking_delta", "thinking": "", "estimated_tokens": null })),
+            delta(0, json!({ "type": "thinking_delta", "thinking": "", "estimated_tokens": 100 })),
+            delta(0, json!({ "type": "thinking_delta", "thinking": "a".repeat(160) })),
+            delta(0, json!({ "type": "signature_delta", "signature": "sig" })),
+            json!({ "type": "content_block_stop", "index": 0 }),
+            start(1, json!({ "type": "redacted_thinking", "data": "sealed" })),
+            delta(1, json!({ "type": "thinking_delta", "estimated_tokens": 50 })),
+            json!({ "type": "content_block_stop", "index": 1 }),
+            start(2, json!({ "type": "thinking", "thinking": "", "signature": "" })),
+            delta(2, json!({ "type": "thinking_delta", "thinking": "no estimate" })),
+            delta(2, json!({ "type": "signature_delta", "signature": "sig-2" })),
+            json!({ "type": "content_block_stop", "index": 2 }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": { "output_tokens": 400 } }),
+            json!({ "type": "message_stop" }),
+        ])
+        .expect("decoded");
+        let told: Vec<StreamEvent> = events.iter().filter(|e| matches!(e, StreamEvent::ThinkingTokens(_) | StreamEvent::ReasoningDelta(_))).cloned().collect();
+        assert_eq!(
+            told,
+            [
+                StreamEvent::ThinkingTokens(150),
+                StreamEvent::ThinkingTokens(250),
+                StreamEvent::ThinkingTokens(210),
+                StreamEvent::ReasoningDelta("a".repeat(160)),
+                StreamEvent::ThinkingTokens(260),
+                StreamEvent::ReasoningDelta("no estimate".into()),
+            ]
+        );
+        let replay = events.iter().find_map(|e| if let StreamEvent::ReasoningReplay(replay) = e { Some(replay.items.clone()) } else { None });
+        assert_eq!(
+            replay,
+            Some(json!([
+                { "type": "thinking", "thinking": "a".repeat(160), "signature": "sig" },
+                { "type": "redacted_thinking", "data": "sealed" },
+                { "type": "thinking", "thinking": "no estimate", "signature": "sig-2" },
+            ]))
+        );
     }
 
     /// A response cut short can end with an update holding the API's own notice: it is not shown as the model's words, and

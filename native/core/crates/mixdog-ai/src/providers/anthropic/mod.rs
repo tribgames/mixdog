@@ -47,6 +47,7 @@ pub use adapter::Credentials;
 pub use adapter::gzip_latched;
 #[cfg(any(test, feature = "test-support"))]
 pub use adapter::reset_gzip_latch;
+pub(crate) use betas::THINKING_TOKEN_COUNT;
 pub use body::CacheStrategy;
 pub use body::CacheTtl;
 pub use body::anthropic_tool_exclusion;

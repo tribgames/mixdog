@@ -1822,6 +1822,10 @@ pub enum StreamEvent {
     /// `thinking.display: "updates"`, where reasoning itself streams no text). Shown live like text; it stays in its
     /// thinking block and is no part of the turn's content.
     ProgressDelta(String),
+    /// The tokens the attempt's thinking came to so far beyond what the text it streamed is worth, by the provider's own live
+    /// count: a running total, which goes down when a counted block's text arrives after all. Not the bill, and never part of
+    /// the turn's content. Folds into nothing.
+    ThinkingTokens(u64),
     /// Opaque signature or encrypted reasoning kept for replay.
     ReasoningReplay(ProviderReplay),
     ToolCallStart {

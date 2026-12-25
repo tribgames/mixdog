@@ -127,6 +127,15 @@ fn structured_token_floor<U: Copy + Into<u16>>(s: &[U]) -> f64 {
     if json_like >= lines.div_ceil(2) || structural as f64 / non_ws as f64 >= 0.12 { non_ws as f64 * 0.5 + (length - non_ws) as f64 * 0.25 } else { 0.0 }
 }
 
+/// The units [`token_units`] counts in: every script's weight is a whole number of them, so sums of pieces are exact.
+pub const UNITS_PER_TOKEN: u64 = 20;
+
+/// The weighted code-point sum of `text` alone, in [`UNITS_PER_TOKEN`]ths of a token: the price of text that arrives in
+/// pieces, whose units add up to the whole text's. The floors of [`estimate_tokens`] read the text as a whole and are left out.
+pub fn token_units(text: &str) -> u64 {
+    text.chars().map(|c| (code_point_weight(c as u32, 0.25) * UNITS_PER_TOKEN as f64).round() as u64).sum()
+}
+
 /// The estimate: the max of the weighted code-point sum, the length/4 floor and the dense and
 /// structured floors.
 pub fn estimate_tokens(text: &str) -> u64 {
@@ -221,5 +230,16 @@ mod tests {
         assert_eq!(estimate_tokens_with_chars_per_token("abc한글", 3.0), 4);
         // The default density adds each character's weight in text order: 10.000000000000002, rounded up.
         assert_eq!(estimate_tokens("→a😀→ж한aกกก"), 11);
+    }
+
+    #[test]
+    fn the_units_of_pieces_add_up_to_the_whole_text_priced_by_its_script() {
+        assert_eq!(token_units(""), 0);
+        assert_eq!(token_units(&"a".repeat(400)), 100 * UNITS_PER_TOKEN);
+        assert_eq!(token_units(&"한".repeat(100)), 150 * UNITS_PER_TOKEN, "Hangul 1.5 each");
+        let text = "가나다 abc 漢字 かな é → 😀 ж";
+        let pieces: u64 = text.chars().map(|c| token_units(&c.to_string())).sum();
+        assert_eq!(pieces, token_units(text));
+        assert_eq!(token_units(text).div_ceil(UNITS_PER_TOKEN), estimate_tokens(text), "no floor applies to this text");
     }
 }

@@ -398,14 +398,17 @@ pub enum CallMark {
     /// `true`: the model's thinking streams as progress updates, shown as text, which end no thinking; `false`: the updates
     /// ended, and output that follows ends the thinking.
     ThinkingUpdates(bool),
-    /// A fragment of a tool call's arguments streamed, its length in UTF-16 units: output the live count estimates.
+    /// A fragment of a tool call's arguments streamed, in `mixdog_js::token_estimate::token_units`: output the live count
+    /// estimates.
     ToolArgs(u64),
+    /// The provider's live count of the attempt's thinking no text shows, in tokens: a running total.
+    ThinkingTokens(u64),
     /// An attempt of the model call starts: a thinking block it streams counts from here.
     Attempt,
     /// The attempt was cut in its calls, and the text it said before them is committed next: their cards wait for the retry.
     AttemptCallsCut,
     /// The attempt failed and will not be kept: what it streamed is streamed again or not at all, save the text it kept
-    /// (its length in UTF-16 units).
+    /// (in `mixdog_js::token_estimate::token_units`).
     AttemptDiscarded(u64),
 }
 

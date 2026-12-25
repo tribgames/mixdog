@@ -506,11 +506,14 @@ pub enum RunEvent {
         id: String,
         preview: serde_json::Value,
     },
-    /// A fragment of a tool call's arguments streamed ([`StreamEvent::ToolCallArgsDelta`]), its length in UTF-16 units: output
-    /// the turn's live count estimates. Display only.
+    /// A fragment of a tool call's arguments streamed ([`StreamEvent::ToolCallArgsDelta`]), priced by its script
+    /// (`mixdog_js::token_estimate::token_units`): output the turn's live count estimates. Display only.
     ToolArgsStreamed(u64),
+    /// The provider's live count of the attempt's thinking no text shows ([`StreamEvent::ThinkingTokens`]). Display only.
+    ThinkingTokens(u64),
     /// A failed attempt of a model call is not kept: what it streamed is streamed again or not at all, save `kept_units`
-    /// (UTF-16 units) of text its recovery committed. Raised once its recovery is decided, before the next attempt.
+    /// (`mixdog_js::token_estimate::token_units`) of text its recovery committed. Raised once its recovery is decided, before
+    /// the next attempt.
     AttemptDiscarded {
         kept_units: u64,
     },

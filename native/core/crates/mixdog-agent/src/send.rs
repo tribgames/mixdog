@@ -1214,6 +1214,7 @@ impl Run {
                 shown.reasoning = true;
                 self.emit(RunEvent::ProgressDelta(text.clone()));
             }
+            StreamEvent::ThinkingTokens(tokens) => self.emit(RunEvent::ThinkingTokens(*tokens)),
             StreamEvent::Progress(mixdog_core_api::domain::provider::ProgressKind::Reasoning) => shown.reasoning_marked = true,
             // Informational only: never progress, never death.
             StreamEvent::ProviderKeepalive => {
@@ -1260,7 +1261,7 @@ impl Run {
             }
             StreamEvent::ToolCallArgsDelta { id, delta } => {
                 if !delta.is_empty() {
-                    self.emit(RunEvent::ToolArgsStreamed(mixdog_js::utf16_len(delta) as u64));
+                    self.emit(RunEvent::ToolArgsStreamed(mixdog_js::token_estimate::token_units(delta)));
                 }
                 if let Some((call_id, preview)) = record_in_flight_args_delta(&mut cards.in_flight, id, delta) {
                     self.emit(RunEvent::ToolCallArgsPreview { id: call_id, preview });
@@ -1689,7 +1690,7 @@ impl Run {
             }
             message.turn_reminder = self.last_reminder.clone();
             self.push(message).await?;
-            self.attempt_kept_units = mixdog_js::utf16_len(&text) as u64;
+            self.attempt_kept_units = mixdog_js::token_estimate::token_units(&text);
             self.record_segment(&text, true);
             if partial.tool_calls.is_empty() && !mixdog_js::js_trim(&text).is_empty() {
                 self.compaction_guard.record_progress();

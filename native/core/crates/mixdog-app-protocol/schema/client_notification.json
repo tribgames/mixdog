@@ -878,6 +878,27 @@
           "type": "object"
         },
         {
+          "description": "The provider's live count of the attempt's thinking no text shows, a running total (`StreamEvent::ThinkingTokens`).",
+          "properties": {
+            "tokens": {
+              "format": "uint64",
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "type": {
+              "enum": [
+                "thinkingTokens"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "tokens",
+            "type"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "replay": {
               "$ref": "#/definitions/ProxyReplay"

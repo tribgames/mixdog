@@ -47,6 +47,7 @@ use super::auth::RequestAuth;
 use super::cache::layer::Ask;
 use super::cache::layer::ExplicitCache;
 use super::cache::policy::CacheRequest;
+use super::claude;
 use super::codec::Attach;
 use super::codec::GoogleCodec;
 use super::codec::Target;
@@ -1261,12 +1262,23 @@ impl GoogleAdapter {
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
     async fn exchange_claude(&self, request: &Arc<ModelRequest>, model: &VertexModel) -> Result<Exchanged, ProviderError> {
-        let (mut response, mut attempt) = self.dispatch(request, &self.claude_fitted(request, model, false).await?).await?;
-        let global = response.status == 404 && self.codec.falls_back_to_global(request);
-        if global {
-            (response, attempt) = self.dispatch(request, &self.claude_fitted(request, model, true).await?).await?;
+        let mut global = false;
+        loop {
+            let wire = self.claude_fitted(request, model, global).await?;
+            let (response, attempt) = self.dispatch(request, &wire).await?;
+            if response.status == 404 && !global && self.codec.falls_back_to_global(request) {
+                global = true;
+                continue;
+            }
+            if response.status == 400 {
+                let refused = self.scrubbed(response.read_all().await?);
+                if claude::refused_thinking_count(&refused, &wire, model) {
+                    continue;
+                }
+                return Err(self.codec.classify_for(&refused, request, global));
+            }
+            return Ok(Exchanged { response, queue: VecDeque::new(), global, attempt, cached: None, wire: None });
         }
-        Ok(Exchanged { response, queue: VecDeque::new(), global, attempt, cached: None, wire: None })
     }
 
     #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]

@@ -549,7 +549,8 @@ pub struct Run {
     pub(crate) first_turn_usage: Option<Usage>,
     pub(crate) response: Option<ModelResponse>,
     pub(crate) last_streamed_chars: usize,
-    /// What a failed attempt's recovery committed of its text (UTF-16 units): the rest of what it streamed is not kept.
+    /// What a failed attempt's recovery committed of its text (`mixdog_js::token_estimate::token_units`): the rest of what it
+    /// streamed is not kept.
     pub(crate) attempt_kept_units: u64,
     pub(crate) context_overflow_retry_used: bool,
     pub(crate) size_refusal_retry_used: bool,

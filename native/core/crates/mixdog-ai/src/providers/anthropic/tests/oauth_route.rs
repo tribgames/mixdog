@@ -242,6 +242,19 @@ async fn refused_progress_updates_fall_back_to_the_reasoning_summary_for_this_ro
     assert!(claude_floors::enabled(Feature::ProgressUpdates, "anthropic", model));
 }
 
+#[tokio::test]
+async fn a_refused_thinking_count_is_replayed_once_without_its_beta_on_the_subscription_route() {
+    let model = "claude-sonnet-5-23";
+    let refused = refusal_body("invalid_request_error", "Unexpected value(s) `thinking-token-count-2026-05-13` for the `anthropic-beta` header");
+    let (adapter, http, _store) =
+        subscription(caps_config(display_caps()), vec![Scripted::body(400, &refused), Scripted::body(200, OK), Scripted::body(200, OK)]);
+    for _ in 0..2 {
+        assert_eq!(text_of(&adapter, ask(model, RequestOptions::default())).await.expect("the turn is served"), "fine");
+    }
+    let asked: Vec<bool> = http.sent().iter().map(|sent| find(&sent.headers, "anthropic-beta").unwrap().contains("thinking-token-count")).collect();
+    assert_eq!(asked, [true, false, false]);
+}
+
 /// The updates, the summary and no display are each asked for once; the refusal of the last one surfaces.
 #[tokio::test]
 async fn a_floor_refusal_after_its_replays_surfaces_on_the_subscription_route() {

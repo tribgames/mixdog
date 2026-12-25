@@ -132,6 +132,7 @@ impl ResponseBuilder {
             | StreamEvent::WireRerouted(_)
             | StreamEvent::OutputStarted
             | StreamEvent::Progress(_)
+            | StreamEvent::ThinkingTokens(_)
             | StreamEvent::ChunkProgress(_) => {}
         }
     }
