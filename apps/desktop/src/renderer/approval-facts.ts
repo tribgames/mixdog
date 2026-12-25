@@ -89,7 +89,7 @@ function setupParts({ action, automationKind, ...sent }: Record<string, unknown>
 /** Groups that say nothing of what stands in them. */
 const WRAPPER_KEYS = new Set([
   ...['properties', 'settings', 'options', 'config', 'configuration', 'attributes', 'fields'],
-  ...['params', 'parameters', 'args', 'arguments', 'input', 'data', 'body', 'payload', 'request'],
+  ...['params', 'parameters', 'args', 'arguments', 'input'],
 ]);
 
 const tally = (labels: string[]) => {

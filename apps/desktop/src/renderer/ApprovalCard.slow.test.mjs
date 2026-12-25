@@ -619,7 +619,7 @@ test('what a command, an address or an edit leaves out of the call stands under 
       { name: 'web_fetch', args: { url: 'https://api.example.com/orders', method: 'DELETE', body: { all: true } } },
       [
         ['Method', 'DELETE'],
-        ['All', 'On'],
+        ['Body › All', 'On'],
       ],
     ],
     [
@@ -638,7 +638,7 @@ test('what a command, an address or an edit leaves out of the call stands under 
           ],
         },
       },
-      [['Lines', '3, 5']],
+      [['Edits 1 › Lines', '3, 5']],
     ],
     [
       {
@@ -673,16 +673,16 @@ test('on a PC and on a phone no secret a call carries is anywhere in its card, t
   for (const [request, names] of [
     [
       { name: 'web_fetch', args: { url: 'https://a.test', headers: { Authorization: 'Bearer sk-1', Cookie: 'sk-2' } } },
-      ['Authorization', 'Cookie'],
+      ['Headers › Authorization', 'Headers › Cookie'],
     ],
-    [{ name: 'mcp__repo__set', args: { config: { deep: { api_key: 'sk-3' } }, note: 'x' } }, ['API key']],
+    [{ name: 'mcp__repo__set', args: { config: { deep: { api_key: 'sk-3' } }, note: 'x' } }, ['Deep › API key']],
     [
       { name: 'office', args: { action: 'export', path: 'a.pdf', password: 'sk-4', ownerPassword: 'sk-5' } },
       ['Password', 'Owner Password'],
     ],
     [
       { name: 'edit', args: { file_path: 'a.ts', old_string: 'a', new_string: 'b', auth: { token: 'sk-6' } } },
-      ['Token'],
+      ['Auth › Token'],
     ],
   ]) {
     for (const phone of [false, true]) {

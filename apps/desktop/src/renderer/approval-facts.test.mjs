@@ -132,7 +132,7 @@ test('what only mentions a secret is shown: a switch, a count, a reference, the 
         { name: 'DEV', value: 'sk-2' },
       ],
       cookies: [{ name: 'sid', value: 'sk-3', domain: 'a.test', httpOnly: true }],
-      access: { api_key: { key: 'sk-4' } },
+      access: { api_key: { key: 'sk-4' }, tokens: { id: 'sk-5', name: 'sk-6' } },
     }),
     [
       ['Require Password', 'Off'],
@@ -148,6 +148,8 @@ test('what only mentions a secret is shown: a switch, a count, a reference, the 
       ['Cookies › Domain', 'a.test'],
       ['Cookies › Http Only', 'On'],
       ['Access › API key › Key', MASK],
+      ['Access › Tokens › Id', MASK],
+      ['Access › Tokens › Name', MASK],
     ]
   );
   const office = { path: 'a.pptx', tokens: { colors: { primary: '#112233' } }, password: 'pw-1' };
@@ -159,6 +161,9 @@ test('what only mentions a secret is shown: a switch, a count, a reference, the 
       ['Password', MASK],
     ]
   );
+  const { path: _path, ...pathless } = office;
+  const { detail } = approvalCardModel({ id: 'b', kind: 'approval', name: 'office', args: pathless });
+  assert.deepEqual(JSON.parse(detail), { tokens: office.tokens, password: MASK });
 });
 
 test('an empty group, list or text is said to be empty', () => {

@@ -1192,8 +1192,8 @@ export function toolActivityMaskSecrets(args: unknown, tool = ''): unknown {
     !SECRET_REFERENCE_ARG.test(key) &&
     // A document's design tokens: its colours and fonts.
     !(tool === 'office' && key === 'tokens');
-  const mask = (value: unknown, key: string, within: string): unknown => {
-    if (Array.isArray(value)) return value.map((item) => mask(item, key, within));
+  const mask = (value: unknown, key: string, within: string, listed = false): unknown => {
+    if (Array.isArray(value)) return value.map((item) => mask(item, key, within, true));
     const secret = isSecret(key) ? key : within;
     const record = asRecord(value);
     if (!record) {
@@ -1203,7 +1203,7 @@ export function toolActivityMaskSecrets(args: unknown, tool = ''): unknown {
     const pair = [record.name, record.key].find((name) => typeof name === 'string' && isSecret(name));
     return Object.fromEntries(
       Object.entries(record).map(([name, item]) => {
-        const tells = SECRET_ENTRY_NAMES.has(name) || (name === 'key' && 'value' in record);
+        const tells = listed && (SECRET_ENTRY_NAMES.has(name) || (name === 'key' && 'value' in record));
         if (tells && typeof item === 'string') return [name, item];
         return [name, mask(item, name === 'value' && pair ? String(pair) : name, secret)];
       })

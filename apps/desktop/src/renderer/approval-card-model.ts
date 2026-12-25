@@ -74,7 +74,7 @@ function savedLoginSwitchCard(approval: Approval, kind: string): { text: string;
   const rest = { ...(settings.length ? { desktop: Object.fromEntries(settings) } : {}), ...others };
   return {
     text: t('The agent wants to turn on: {{settings}}', { settings: [...named.values()].join(', ') }),
-    sends: Object.keys(rest).length ? sentJson({ action, ...rest }) : { text: '' },
+    sends: Object.keys(rest).length ? sentJson({ action, ...rest }, 'setup') : { text: '' },
   };
 }
 
@@ -86,13 +86,13 @@ const PRIMARY_ARG_KEYS = ['command', 'cmd', 'script', 'patch', 'file_path', 'pat
  *  leaves out. */
 type SentDetail = { text: string; sent?: Record<string, unknown>; rest?: Record<string, unknown> };
 
-const sentJson = (value: unknown): SentDetail => {
-  const text = textOf(toolActivityMaskSecrets(value)).trim();
+const sentJson = (value: unknown, tool: string): SentDetail => {
+  const text = textOf(toolActivityMaskSecrets(value, tool)).trim();
   const sent = Array.isArray(value) ? null : asRecord(value);
   return sent && Object.keys(sent).length ? { text, sent } : { text };
 };
 
-function approvalDetail(args: unknown, reason: string): SentDetail {
+function approvalDetail(args: unknown, reason: string, tool: string): SentDetail {
   const record = asRecord(args);
   const key = PRIMARY_ARG_KEYS.find((name) => typeof record?.[name] === 'string' && String(record[name]).trim());
   if (record && key) {
@@ -102,9 +102,9 @@ function approvalDetail(args: unknown, reason: string): SentDetail {
   // An external agent's call carries its title, which is already the card's sentence.
   if (record && typeof record.title === 'string' && record.title.trim() === reason) {
     const { title: _shown, ...rest } = record;
-    return Object.keys(rest).length ? sentJson(rest) : { text: '' };
+    return Object.keys(rest).length ? sentJson(rest, tool) : { text: '' };
   }
-  return sentJson(args);
+  return sentJson(args, tool);
 }
 
 const folderKey = (args: Record<string, unknown> | null) => ['cwd', 'workdir'].find((key) => args?.[key]);
@@ -511,7 +511,7 @@ export function approvalCardModel(approval: Approval) {
   const signIn = signInRequest(kind, kind === 'secret' ? secret : takeover);
   let sends: SentDetail = { text: '' };
   if (switchCard) sends = switchCard.sends;
-  else if (kind === 'approval' && !office) sends = approvalDetail(approval.args, text);
+  else if (kind === 'approval' && !office) sends = approvalDetail(approval.args, text, ownTool(approval));
   // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
   else if (details.command) {
     const { command: _words, ...rest } = args ?? {};
