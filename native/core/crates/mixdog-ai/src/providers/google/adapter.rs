@@ -1506,14 +1506,12 @@ impl GoogleStream {
     }
 
     fn require_answer(&mut self, request: &ModelRequest) {
-        if request.options.may_end_empty {
-            return;
-        }
-        self.answer_required = true;
+        let may_end_empty = request.options.may_end_empty;
+        self.answer_required = !may_end_empty;
         self.after_tool_result = request.messages.iter().rev().find(|m| m.role != Role::System).is_some_and(|m| m.role == Role::Tool);
         // The turn-wide check above judges the first hop; each continued hop is judged on its own answer.
         if let Decoder::Gemini(decoder) = &mut self.decoder {
-            decoder.judge_hops(self.after_tool_result);
+            decoder.judge_hops(self.after_tool_result || may_end_empty);
         }
     }
 

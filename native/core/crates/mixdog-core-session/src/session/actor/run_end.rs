@@ -388,8 +388,8 @@ impl SessionActor {
             let record = Record::Run(RunRecord { rid: id(turn.as_str()), phase, attribution: None, attempt: None, end: None, at: Some(at), op: None, detail });
             // The settle's stamps are accepted before the record that ends the turn: Node writes the session record before it
             // reports the turn finished, so a list read after `turn/completed` already shows the stamped activity.
-            let mut set = turn_end_stamps(&turn, phase, at);
-            if quiet && let Some(cursor) = self.read_past(committed_messages, true) {
+            let mut set = turn_end_stamps(&turn, phase, at, quiet);
+            if quiet && let Some(cursor) = self.read_past(committed_messages) {
                 set.insert(super::super::thread_settings::READ_STATE.into(), cursor);
             }
             let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
@@ -673,9 +673,11 @@ impl SessionActor {
     }
 }
 
-/// The header stamps a turn's end accepts before its run record.
-fn turn_end_stamps(turn: &TurnId, phase: RunPhase, at: i64) -> serde_json::Map<String, Value> {
+/// The header stamps a turn's end accepts before its run record. The last quiet end and the last other one are told apart, so
+/// a client that marks a session whose work ended leaves out one with nothing to read, and only that one.
+fn turn_end_stamps(turn: &TurnId, phase: RunPhase, at: i64, quiet: bool) -> serde_json::Map<String, Value> {
     let mut set = serde_json::Map::new();
+    set.insert(if quiet { "quietEndedAt" } else { "newsEndedAt" }.into(), json!(at));
     if phase == RunPhase::Completed {
         // `ask-turn-settle.mjs:132-139`: the completed turn stamps the record's activity,
         // and from this turn on an owner close of the session is recorded on it
@@ -712,10 +714,15 @@ mod turn_end_stamps_tests {
     fn each_outcome_stamps_its_own_fields() {
         let turn = TurnId::from("turn-1".to_owned());
         assert_eq!(
-            Value::Object(turn_end_stamps(&turn, RunPhase::Completed, 7)),
-            json!({ "updatedAt": 7, "lastUsedAt": 7, "closeProvenance": 1, "lastTurnCompletedAt": 7, "turnCoverage": "turn-1" })
+            Value::Object(turn_end_stamps(&turn, RunPhase::Completed, 7, false)),
+            json!({ "newsEndedAt": 7, "updatedAt": 7, "lastUsedAt": 7, "closeProvenance": 1, "lastTurnCompletedAt": 7, "turnCoverage": "turn-1" })
         );
-        assert_eq!(Value::Object(turn_end_stamps(&turn, RunPhase::Interrupted, 7)), json!({ "turnCoverage": "turn-1", "updatedAt": 7, "lastUsedAt": 7 }));
-        assert_eq!(Value::Object(turn_end_stamps(&turn, RunPhase::Failed, 7)), json!({ "turnCoverage": "turn-1" }));
+        assert_eq!(
+            Value::Object(turn_end_stamps(&turn, RunPhase::Interrupted, 7, false)),
+            json!({ "newsEndedAt": 7, "turnCoverage": "turn-1", "updatedAt": 7, "lastUsedAt": 7 })
+        );
+        assert_eq!(Value::Object(turn_end_stamps(&turn, RunPhase::Failed, 7, false)), json!({ "newsEndedAt": 7, "turnCoverage": "turn-1" }));
+        let quiet = turn_end_stamps(&turn, RunPhase::Completed, 7, true);
+        assert_eq!((quiet.get("quietEndedAt"), quiet.get("newsEndedAt")), (Some(&json!(7)), None));
     }
 }

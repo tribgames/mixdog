@@ -155,6 +155,9 @@ export interface DesktopSessionSummary {
   readMessageCount?: number;
   /** Monotonic cursor revision; advances for completion-only reads too. */
   readRevision?: number;
+  /** When the last turn ended that left nothing to read, and when the last other one did. */
+  quietEndedAt?: number;
+  newsEndedAt?: number;
   cwd: string;
   classification: DesktopSessionClassification;
   projectPath: string | null;

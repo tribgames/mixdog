@@ -298,6 +298,15 @@ async fn a_turn_only_notices_started_may_end_without_an_answer() {
             assert!(h.provider.requests()[0].options.may_end_empty, "no wire asks again for an answer");
         }
     }
+    // What it wrote to the user beside a call is an answer; a call alone, or with thinking, is none.
+    let calls = |said: Vec<StreamEvent>| turn(said.into_iter().map(Step::Event).chain([call("c1", "echo", json!({})), done(StopReason::ToolUse)]).collect());
+    for (said, quiet) in
+        [(vec![], true), (vec![StreamEvent::ReasoningDelta("hm".into())], true), (vec![StreamEvent::TextDelta("the build broke".into())], false)]
+    {
+        let h = Harness::new(vec![calls(said), empty(), empty(), empty(), empty()]);
+        let output = finish(started(&h, &check_in, false)).await;
+        assert_eq!(output.termination == Some(Termination::Quiet), quiet, "{:?}", output.termination);
+    }
     let h = Harness::new(vec![empty(), empty(), empty(), empty()]);
     assert_eq!(finish(started(&h, &ended, true)).await.termination, Some(Termination::Empty), "an agent owes the report of its task");
     let stops = [Some(StopReason::ContentFilter), Some(StopReason::ToolUse), Some(StopReason::Other("reasoning_deadline_exceeded".into())), None];

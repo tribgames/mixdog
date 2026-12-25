@@ -463,7 +463,7 @@ impl SessionActor {
     fn read_notice(&mut self, input: &Value) {
         use mixdog_agent::notice_turn::{NoticeTurn, owes_report};
         if NoticeTurn::started_by([input], owes_report(&self.projected.header)).is_some()
-            && let Some(cursor) = self.read_past(1, false)
+            && let Some(cursor) = self.read_past(1)
         {
             let set = serde_json::Map::from_iter([(super::super::thread_settings::READ_STATE.to_owned(), cursor)]);
             self.accept_header(Some(HeaderChange { set, ..Default::default() }));
@@ -471,14 +471,14 @@ impl SessionActor {
     }
 
     /// The session's read cursor moved over `rows` counted messages that hold nothing to read: what was read stays read, and
-    /// what was unread stays so by as many. `told`: whoever took the end of the turn for news is told that it was read. `None`
-    /// for a session nobody has read, and for one whose row lists the messages that arrived, which such rows are not.
-    pub(super) fn read_past(&self, rows: u64, told: bool) -> Option<Value> {
+    /// what was unread stays so by as many. Nobody read anything, so its revision stays. `None` for a session nobody has read, and
+    /// for one whose row lists the messages that arrived, which such rows are not.
+    pub(super) fn read_past(&self, rows: u64) -> Option<Value> {
         use super::super::thread_settings;
         if mixdog_store::agent_mode::wants_incoming_tail(self.id.as_str()) {
             return None;
         }
-        thread_settings::read_past(self.projected.header.get(thread_settings::READ_STATE)?.as_object()?, rows, told).map(Value::Object)
+        thread_settings::read_past(self.projected.header.get(thread_settings::READ_STATE)?.as_object()?, rows).map(Value::Object)
     }
 
     /// A person took part in the work of the newest admitted turn, `turn` (a typed steer it took): from now on that work, and

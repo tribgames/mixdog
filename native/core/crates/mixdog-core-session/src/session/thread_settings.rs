@@ -373,13 +373,10 @@ pub fn mark_read(stored: Option<&Map<String, Value>>, count: i64, consumed_unrea
     ReadMark { store: Some(cursor), changed: true }
 }
 
-/// `cursor` moved over `rows` messages that were added with nothing in them to read; `told`: as a read of its own.
-pub(super) fn read_past(cursor: &Map<String, Value>, rows: u64, told: bool) -> Option<Map<String, Value>> {
+/// `cursor` moved over `rows` messages that were added with nothing in them to read.
+pub(super) fn read_past(cursor: &Map<String, Value>, rows: u64) -> Option<Map<String, Value>> {
     let mut next = cursor.clone();
     next.insert("messageCount".into(), whole((number(cursor, "messageCount") + rows as f64).min(MAX_READ_COUNT as f64)));
-    if told {
-        next.insert("revision".into(), whole((number(cursor, "revision") + 1.0).min(MAX_SAFE)));
-    }
     (next != *cursor).then_some(next)
 }
 

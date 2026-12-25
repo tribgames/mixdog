@@ -279,6 +279,24 @@ async fn an_unusable_continued_hop_is_re_asked() {
     }
 }
 
+/// A request nobody waits an answer to: a continued hop may end empty, and one that broke off is asked again all the same.
+#[tokio::test(start_paused = true)]
+async fn a_continued_hop_nobody_waits_for_may_end_empty_and_is_re_asked_when_malformed() {
+    let empty_stop = json!({"candidates": [{"content": {"parts": [{"text": ""}]}, "finishReason": "STOP"}]});
+    let malformed = json!({"candidates": [{"finishReason": "MALFORMED_FUNCTION_CALL"}]});
+    for (second, answer, sent) in [(empty_stop, "one ", 2), (malformed, "one two", 3)] {
+        let http = Arc::new(Script::default());
+        http.answer(200, [sse(&hop("one ", Some("tok-1"), 10, 2))]);
+        http.answer(200, [sse(&second)]);
+        http.answer(200, [sse(&hop("two", None, 12, 3))]);
+        let mut unasked = request();
+        unasked.options.may_end_empty = true;
+        let mut stream = adapter(http.clone()).attempt(Arc::new(unasked)).await.expect("the first hop answers");
+        let (text, _, completed) = drain(stream.as_mut()).await;
+        assert_eq!((text.as_str(), completed, http.sent.lock().unwrap().len()), (answer, true, sent), "{second}");
+    }
+}
+
 /// An empty `STOP` that answers a tool result is the model's answer on a continued hop too; one that survives every
 /// re-ask otherwise is a terminal failure, not an answer.
 #[tokio::test(start_paused = true)]

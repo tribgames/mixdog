@@ -7636,7 +7636,15 @@ classification: JsonValue, projectPath?: string, status?: ThreadStatus, parentTh
 /**
  * Inherit source (`inheritedFromSessionId` today).
  */
-forkedFromId?: ThreadId, agentSession?: boolean, activityAt?: number, incomingTail?: number[], compactCount?: number, readMessageCount?: number, readRevision?: number, working?: boolean, leadWorking?: boolean, agentWorking?: boolean, awaitingApproval?: boolean, awaitingQuestion?: boolean, archived?: boolean, favorite?: boolean, agentHome?: string, agentDeleted?: boolean, taskAgent?: string, handedBy?: Array<string>, taskFrom?: string, readWith?: ThreadId, sessionMode?: string,
+forkedFromId?: ThreadId, agentSession?: boolean, activityAt?: number, incomingTail?: number[], compactCount?: number, readMessageCount?: number, readRevision?: number,
+/**
+ * When the last turn ended that left nothing to read, nobody having asked it anything.
+ */
+quietEndedAt?: number,
+/**
+ * When the last other turn ended.
+ */
+newsEndedAt?: number, working?: boolean, leadWorking?: boolean, agentWorking?: boolean, awaitingApproval?: boolean, awaitingQuestion?: boolean, archived?: boolean, favorite?: boolean, agentHome?: string, agentDeleted?: boolean, taskAgent?: string, handedBy?: Array<string>, taskFrom?: string, readWith?: ThreadId, sessionMode?: string,
 /**
  * Today's `DesktopAgentRoomSummary`.
  */

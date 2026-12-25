@@ -1124,7 +1124,7 @@ fn run_stop_reply(
 fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
     const COMPACTION_CONFIG: [&str; 9] =
         ["auto", "model", "summaryModel", "timeoutMs", "memoryTimeoutMs", "bufferTokens", "mainBufferTokens", "reservedTokens", "boundaryTokens"];
-    const NOT_CARRIED: [&str; 49] = [
+    const NOT_CARRIED: [&str; 51] = [
         "offloadInheriting",
         "offloadInheritingBoot",
         "bp3Cursor",
@@ -1139,6 +1139,8 @@ fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
         "lastOutputTokens",
         "lastProviderSendAt",
         "lastTurnCompletedAt",
+        "newsEndedAt",
+        "quietEndedAt",
         "lastPromptTokens",
         "lastProviderCachedPrefixTokens",
         "lastProviderCacheObservation",

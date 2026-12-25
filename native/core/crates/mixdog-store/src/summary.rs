@@ -329,9 +329,9 @@ pub fn catalog_row_of<H: HeaderFields + ?Sized>(session: &str, log_id: &str, bas
             _ => Value::Null,
         },
     );
-    // The desktop's sidebar metadata, which the session's own header holds here (`favoriteAt`, `readState`, `retiredAt`); the
+    // The desktop's sidebar metadata, which the session's own header holds here (`favoriteAt`, `readState`, `retiredAt`, the turns' ends); the
     // list row carries each only once set, for the roster projection of `thread/list`.
-    for k in ["favoriteAt", "retiredAt"] {
+    for k in ["favoriteAt", "retiredAt", "quietEndedAt", "newsEndedAt"] {
         if positive(get(h, k), 0.0) > 0.0 {
             s.insert(k.into(), num(positive(get(h, k), 0.0)));
         }

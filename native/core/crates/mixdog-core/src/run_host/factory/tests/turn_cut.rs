@@ -979,13 +979,17 @@ async fn a_check_ins_turn_may_end_without_a_word() {
         eventually_on_awaiting(
             || format!("check-in {ended}'s end"),
             &[turn.handle.stepped()],
-            || (quiet_ends() == ended && turn.handle.header_snapshot()["readState"]["revision"] == json!(ended + 1) && !turn.handle.turn_busy()).then_some(()),
+            || {
+                (quiet_ends() == ended && turn.handle.header_snapshot()["readState"]["messageCount"] == json!(messages()) && !turn.handle.turn_busy())
+                    .then_some(())
+            },
         )
         .await;
         assert_eq!(lock(&turn.provider.requests).len(), sent);
         let header = turn.handle.header_snapshot();
         assert_eq!((&header["lastHandoff"], &header["lastHandoffTurn"]), (&json!("the server runs"), &result));
-        assert_eq!(header["readState"]["messageCount"], json!(messages()), "nothing to read");
+        assert_eq!(header["readState"]["revision"], json!(1), "nobody read it: what the user has not looked at stays marked");
+        assert_eq!(header["quietEndedAt"], header["lastTurnCompletedAt"]);
         assert_eq!(stored(&|body| body["role"] == "assistant" && body["content"] == "" && body.get("toolCalls").is_none()), 0, "no blank message");
         // As the notifier asks: again while the answer is pending.
         let told = async {
