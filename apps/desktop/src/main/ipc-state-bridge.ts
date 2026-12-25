@@ -16,6 +16,8 @@ interface DesktopStateBridgeOptions {
   host: DesktopService;
   handle: Handle;
   updater?: DesktopUpdater;
+  /** The only events the window is told, when it is not told all. */
+  pushes?: ReadonlySet<string>;
 }
 
 /** Window events still carried by the host preload. */
@@ -25,7 +27,8 @@ export class DesktopStateBridge {
   private readonly unregisterNotices: () => void;
   private disposed = false;
 
-  constructor({ window, host, handle, updater }: DesktopStateBridgeOptions) {
+  constructor({ window, host, handle, updater, pushes }: DesktopStateBridgeOptions) {
+    const told = (channel: string): boolean => pushes?.has(channel) ?? true;
     const send = (channel: string, value: unknown): boolean => {
       if (window.isDestroyed() || window.webContents.isDestroyed()) return false;
       window.webContents.send(channel, value);
@@ -42,14 +45,22 @@ export class DesktopStateBridge {
       await updater.install(confirmed === true);
       return updater.getState();
     });
-    this.unsubscribeUpdater = updater?.subscribe((state) => send(DESKTOP_IPC.updaterState, state)) ?? (() => {});
+    this.unsubscribeUpdater =
+      (told(DESKTOP_IPC.updaterState) && updater?.subscribe((state) => send(DESKTOP_IPC.updaterState, state))) ||
+      (() => {});
     // Other desktop feeds reach direct windows on their own core connection; import progress still uses the host preload.
     this.unsubscribeDesktopEvents =
-      host.subscribeDesktopEvents?.(({ name, value }) => {
-        if (name === CONVERSATION_IMPORT_PROGRESS_EVENT) send(DESKTOP_IPC.conversationImportProgress, value);
-      }) ?? (() => {});
+      (told(DESKTOP_IPC.conversationImportProgress) &&
+        host.subscribeDesktopEvents?.(({ name, value }) => {
+          if (name === CONVERSATION_IMPORT_PROGRESS_EVENT) send(DESKTOP_IPC.conversationImportProgress, value);
+        })) ||
+      (() => {});
     // The service's notices (held by its client until a window listens) and
     // this process's own (its secure storage).
+    if (!told(DESKTOP_IPC.desktopNotice)) {
+      this.unregisterNotices = () => {};
+      return;
+    }
     const unsubscribeServiceNotices =
       host.subscribeDesktopNotices?.((notice) => send(DESKTOP_IPC.desktopNotice, notice)) ?? (() => {});
     const unregisterOwnNotices = registerDesktopNoticeSink((notice) => send(DESKTOP_IPC.desktopNotice, notice));

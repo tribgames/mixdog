@@ -1,0 +1,646 @@
+// The parts of the app that stand in windows of their own: one window per part, from the pointer that takes it out to its
+// return. The windows themselves are windows.ts's; this is their life, and what the main window is told of it.
+import type { Rectangle } from 'electron';
+
+import {
+  type SeparateBegun,
+  type SeparateCarry,
+  type SeparateEvent,
+  type SeparateHandover,
+  type SeparateMessage,
+  type SeparatePart,
+  type SeparatePlace,
+  type SeparatePoint,
+  type SeparateSelfEvent,
+  type SeparateWindowInfo,
+  separateKey,
+} from '../../shared/separate-window';
+import { rendererRecoveryDecision } from '../renderer-recovery';
+import { carriedSize, openingBounds, restingBounds, type SeparateBounds, type SeparateScreens } from './bounds';
+
+/** One separate window, as its life needs it. */
+export interface SeparateWindow {
+  readonly contentsId: number;
+  /** Its frame has painted. */
+  readonly painted: Promise<void>;
+  bounds(): Rectangle;
+  setBounds(bounds: Rectangle): void;
+  show(options: { active: boolean }): void;
+  hide(): void;
+  focus(): void;
+  /** Above every other window while the pointer holds it. */
+  hold(held: boolean): void;
+  /** Lets the window under it show through. */
+  veil(on: boolean): void;
+  raise(): void;
+  toggleMaximize(): void;
+  send(event: SeparateSelfEvent): void;
+  reload(): void;
+  destroy(): void;
+}
+
+/** The app's main window, as separate windows see it. */
+export interface SeparateMainWindow {
+  /** On a screen, not minimised. */
+  visible(): boolean;
+  bounds(): Rectangle;
+  contentBounds(): Rectangle;
+  zoom(): number;
+  raise(): void;
+  /** To the front with the keyboard, whatever it was. */
+  focus(): void;
+  send(event: SeparateEvent): void;
+  /** A picture of `rect` (CSS px of its page), or null. */
+  capture(rect: Rectangle): Promise<string | null>;
+}
+
+export interface SeparateWindowsDeps {
+  main(): SeparateMainWindow | null;
+  create(part: SeparatePart, bounds: Rectangle, events: SeparateWindowEvents): SeparateWindow;
+  bounds: SeparateBounds;
+  screens: SeparateScreens;
+  cursor(): SeparatePoint;
+  /** False where the system lets no app place its windows (native Wayland). */
+  placeable: boolean;
+  diagnose(event: string, fields: Record<string, unknown>): void;
+}
+
+/** What the system does to a separate window. */
+export interface SeparateWindowEvents {
+  /** The window's own X (or Alt+F4, the taskbar's close). */
+  close(): void;
+  /** Moved by its title bar, by hand; `end` once it is let go. */
+  moved(phase: 'move' | 'end'): void;
+  resized(): void;
+  crashed(reason: string): void;
+}
+
+/** For main's own parts of a window (browser pages, terminals): `closed` comes while the window still stands. */
+export interface SeparateChange {
+  type: 'opened' | 'resized' | 'closed';
+  part: SeparatePart;
+  contentsId: number;
+}
+
+/** How often the frame under a pointer is put where the pointer is: once a frame of a 120 Hz screen. */
+const FOLLOW_MS = 8;
+/** A content that hangs does not keep its window's X from working. */
+const COLLECT_MS = 1_000;
+
+interface Entry {
+  readonly key: string;
+  readonly part: SeparatePart;
+  readonly window: SeparateWindow;
+  phase: 'prepared' | 'carried' | 'open' | 'ending';
+  /** What the content starts from: as given by the main window, later as last collected. */
+  handover: Promise<SeparateHandover>;
+  picture: Promise<string | null>;
+  /** Gives a page that was prepared what it starts from. */
+  settle(): void;
+  /** The main window was told that the part has left it. */
+  announced: Promise<void>;
+  live: boolean;
+  crashes: number[];
+  /** When it was asked for, for the diagnostics. */
+  askedAt: number;
+  shownAt: number;
+  ended: Promise<void>;
+  finish(): void;
+}
+
+interface Carry {
+  entry: Entry;
+  grip: SeparatePoint;
+  size: { width: number; height: number };
+  timer: ReturnType<typeof setInterval>;
+  /** Moved by its own title bar, not taken out of the main window. */
+  own?: true;
+  /** Where a touch or a pen is, which moves no cursor. */
+  pointer: SeparatePoint | null;
+  at: SeparatePoint | null;
+}
+
+export function createSeparateWindows(deps: SeparateWindowsDeps) {
+  const entries = new Map<string, Entry>();
+  let prepared: Entry | null = null;
+  let carry: Carry | null = null;
+  /** Taken out where no window can be placed: it comes off at `drop`. */
+  let waiting: { id: number; carry: SeparateCarry; handover: Promise<SeparateHandover> } | null = null;
+  /** The handovers still on their way from the main window, by the id of the request they belong to. */
+  const awaited = new Map<number, (handover: SeparateHandover) => void>();
+  const collecting = new Map<number, (handover: SeparateHandover) => void>();
+  let collectIds = 0;
+  /** The window held over the main one, and where. */
+  let over: { entry: Entry; point: SeparatePoint } | null = null;
+  const watchers = new Set<(change: SeparateChange) => void>();
+
+  const changed = (entry: Entry, type: SeparateChange['type']): void => {
+    for (const watcher of [...watchers]) watcher({ type, part: entry.part, contentsId: entry.window.contentsId });
+  };
+  const add = (entry: Entry): void => {
+    entries.set(entry.key, entry);
+    changed(entry, 'opened');
+  };
+
+  const tell = (event: SeparateEvent): void => deps.main()?.send(event);
+
+  const awaitHandover = (id: number): Promise<SeparateHandover> =>
+    new Promise((resolve) => {
+      awaited.set(id, resolve);
+    });
+
+  function make(part: SeparatePart, bounds: Rectangle): Entry {
+    let finish!: () => void;
+    const ended = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    let settle!: () => void;
+    const taken = new Promise<void>((resolve) => {
+      settle = resolve;
+    });
+    const entry: Entry = {
+      key: separateKey(part),
+      part,
+      window: deps.create(part, bounds, {
+        close: () => {
+          if (part.kind === 'settings') end(entry.key);
+          else void putBack(entry.key, null);
+        },
+        moved: (phase) => movedByHand(entry, phase),
+        resized: () => {
+          remember(entry);
+          if (entries.get(entry.key) === entry) changed(entry, 'resized');
+        },
+        crashed: (reason) => crashed(entry, reason),
+      }),
+      phase: 'prepared',
+      handover: taken.then(() => entry.handover),
+      picture: taken.then(() => entry.picture),
+      settle,
+      announced: Promise.resolve(),
+      live: false,
+      crashes: [],
+      askedAt: Date.now(),
+      shownAt: 0,
+      ended,
+      finish,
+    };
+    return entry;
+  }
+
+  /** The prepared frame of this part, or a new one. */
+  function take(part: SeparatePart, bounds: Rectangle): Entry {
+    const ready = prepared?.key === separateKey(part) ? prepared : null;
+    if (ready) prepared = null;
+    dropPrepared();
+    if (!ready) return make(part, bounds);
+    ready.askedAt = Date.now();
+    ready.window.setBounds(bounds);
+    return ready;
+  }
+
+  function dropPrepared(): void {
+    prepared?.window.destroy();
+    prepared = null;
+  }
+
+  function show(entry: Entry, active: boolean): void {
+    void entry.window.painted.then(() => {
+      if (entry.phase === 'ending' || entry.shownAt) return;
+      entry.window.show({ active });
+      entry.shownAt = Date.now();
+      deps.diagnose('separate-window-shown', { kind: entry.part.kind, durationMs: entry.shownAt - entry.askedAt });
+    });
+  }
+
+  function remember(entry: Entry): void {
+    if (entry.phase === 'open') deps.bounds.remember(entry.part.kind, entry.window.bounds());
+  }
+
+  function place(part: SeparatePart): Rectangle {
+    const main = deps.main()?.bounds() ?? { x: 0, y: 0, width: 0, height: 0 };
+    return openingBounds(part.kind, { main, last: deps.bounds.last(part.kind), open: entries.size }, deps.screens);
+  }
+
+  // ── held over the main window ──
+
+  function pointInMain(point: SeparatePoint): SeparatePoint | null {
+    const main = deps.main();
+    if (!main?.visible()) return null;
+    const area = main.contentBounds();
+    const x = point.x - area.x;
+    const y = point.y - area.y;
+    if (x < 0 || y < 0 || x >= area.width || y >= area.height) return null;
+    const zoom = main.zoom();
+    return { x: Math.round(x / zoom), y: Math.round(y / zoom) };
+  }
+
+  function hold(entry: Entry, at: SeparatePoint | null): void {
+    const point = at && entry.part.kind !== 'settings' ? pointInMain(at) : null;
+    const was = over;
+    if (!point) {
+      if (!was) return;
+      over = null;
+      was.entry.window.veil(false);
+      tell({ type: 'held', key: was.entry.key, part: was.entry.part, point: null });
+      return;
+    }
+    if (was?.entry === entry && was.point.x === point.x && was.point.y === point.y) return;
+    if (was?.entry !== entry) {
+      if (was) hold(was.entry, null);
+      // The place it can go to is seen under it, whatever stood over the main window.
+      deps.main()?.raise();
+      entry.window.raise();
+      entry.window.veil(true);
+    }
+    over = { entry, point };
+    tell({ type: 'held', key: entry.key, part: entry.part, point });
+  }
+
+  function movedByHand(entry: Entry, phase: 'move' | 'end'): void {
+    if (entry.phase !== 'open') return;
+    if (phase === 'move') {
+      hold(entry, deps.cursor());
+      return;
+    }
+    const point = over?.entry === entry ? over.point : null;
+    hold(entry, null);
+    remember(entry);
+    if (point) tell({ type: 'dropped', key: entry.key, part: entry.part, point });
+  }
+
+  /** The page of a window moves it by its title bar, where the system would not say when it is let go. */
+  function grab(entry: Entry): void {
+    if (entry.phase !== 'open' || carry || !deps.placeable) return;
+    const at = deps.cursor();
+    const { x, y, width, height } = entry.window.bounds();
+    const grip = { x: at.x - x, y: at.y - y };
+    carry = {
+      entry,
+      own: true,
+      grip,
+      size: { width, height },
+      timer: setInterval(follow, FOLLOW_MS),
+      pointer: null,
+      at,
+    };
+  }
+
+  function ungrab(entry: Entry): void {
+    if (!carry?.own || carry.entry !== entry) return;
+    const point = over?.entry === entry ? over.point : null;
+    rest(false);
+    if (point) tell({ type: 'dropped', key: entry.key, part: entry.part, point });
+  }
+
+  /** A part on its way back is back first. */
+  async function ending(key: string): Promise<void> {
+    const entry = entries.get(key);
+    if (entry?.phase === 'ending') await entry.ended;
+  }
+
+  // ── under the pointer ──
+
+  const under = (at: SeparatePoint, held: Pick<Carry, 'grip' | 'size'>): Rectangle => ({
+    x: Math.round(at.x - held.grip.x),
+    y: Math.round(at.y - held.grip.y),
+    ...held.size,
+  });
+
+  function follow(): void {
+    if (!carry) return;
+    const at = carry.pointer ?? deps.cursor();
+    if (carry.at?.x === at.x && carry.at.y === at.y) return;
+    carry.at = at;
+    carry.entry.window.setBounds(under(at, carry));
+    hold(carry.entry, at);
+  }
+
+  /** The pointer is off the window; where the window goes is its caller's. */
+  function letGo(): Entry | null {
+    if (!carry) return null;
+    const { entry, timer } = carry;
+    clearInterval(timer);
+    carry = null;
+    hold(entry, null);
+    entry.window.hold(false);
+    return entry;
+  }
+
+  /** The window stays where the pointer left it. */
+  function rest(active: boolean): void {
+    const entry = letGo();
+    if (!entry) return;
+    entry.phase = 'open';
+    entry.window.setBounds(restingBounds(entry.window.bounds(), deps.screens));
+    remember(entry);
+    if (active) void entry.window.painted.then(() => entry.phase === 'open' && entry.window.focus());
+  }
+
+  async function begin(id: number, request: SeparateCarry): Promise<SeparateBegun> {
+    rest(false);
+    waiting = null;
+    const key = separateKey(request.part);
+    const handover = awaitHandover(id);
+    await ending(key);
+    const there = entries.get(key);
+    if (there) {
+      dropPrepared();
+      there.window.focus();
+      return 'open';
+    }
+    if (!deps.placeable) {
+      waiting = { id, carry: request, handover };
+      return 'on-release';
+    }
+    const zoom = deps.main()?.zoom() ?? 1;
+    const asked = request.size && { width: request.size.width * zoom, height: request.size.height * zoom };
+    const held = {
+      grip: { x: request.grip.x * zoom, y: request.grip.y * zoom },
+      size: carriedSize(request.part.kind, asked, deps.bounds.last(request.part.kind)),
+    };
+    const at = deps.cursor();
+    const entry = take(request.part, under(at, held));
+    add(entry);
+    entry.phase = 'carried';
+    entry.handover = handover;
+    const { from } = request;
+    entry.picture = from ? (deps.main()?.capture(from) ?? Promise.resolve(null)) : Promise.resolve(null);
+    // The main window lets go of the part once its picture is taken.
+    entry.settle();
+    entry.announced = entry.picture.then(() => tell({ type: 'opened', key, part: entry.part }));
+    carry = { entry, ...held, timer: setInterval(follow, FOLLOW_MS), pointer: null, at: null };
+    entry.window.hold(true);
+    show(entry, false);
+    follow();
+    await entry.announced;
+    return 'carried';
+  }
+
+  function drop(to: SeparatePlace | null): void {
+    if (waiting) {
+      const { carry: request, handover } = waiting;
+      waiting = null;
+      if (to) {
+        void handover.then((value) => {
+          const { part } = request;
+          const key = separateKey(part);
+          tell({ type: 'opened', key, part });
+          tell({ type: 'putBack', key, part, handover: value, place: to });
+        });
+      } else start(request.part, handover);
+      return;
+    }
+    if (!carry || carry.own) return;
+    if (!to) {
+      rest(true);
+      return;
+    }
+    const entry = letGo();
+    if (!entry) return;
+    entry.phase = 'open';
+    void putBack(entry.key, to);
+  }
+
+  function cancel(): void {
+    dropPrepared();
+    waiting = null;
+    if (carry?.own) return;
+    const entry = letGo();
+    if (!entry) return;
+    entry.phase = 'ending';
+    entry.window.hide();
+    void Promise.all([entry.handover, entry.announced]).then(([handover]) => {
+      gone(entry);
+      tell({ type: 'putBack', key: entry.key, part: entry.part, handover, place: null, canceled: true });
+    });
+  }
+
+  // ── opened and ended ──
+
+  function start(part: SeparatePart, handover: Promise<SeparateHandover>): Entry {
+    const entry = take(part, place(part));
+    add(entry);
+    entry.phase = 'open';
+    entry.handover = handover;
+    entry.picture = Promise.resolve(null);
+    entry.settle();
+    show(entry, true);
+    tell({ type: 'opened', key: entry.key, part });
+    return entry;
+  }
+
+  async function open(id: number, part: SeparatePart, given: boolean): Promise<void> {
+    const handover = given ? awaitHandover(id) : null;
+    await ending(separateKey(part));
+    const shown = entries.get(separateKey(part));
+    if (!shown) {
+      start(part, handover ?? Promise.resolve({}));
+      return;
+    }
+    dropPrepared();
+    if (part.kind === 'settings') shown.window.setBounds(place(part));
+    shown.window.focus();
+    if (!handover) return;
+    if (shown.live) shown.window.send({ type: 'handover', handover: await handover });
+    else shown.handover = handover;
+  }
+
+  function gone(entry: Entry): void {
+    if (entries.get(entry.key) === entry) {
+      changed(entry, 'closed');
+      entries.delete(entry.key);
+    }
+    entry.window.destroy();
+    entry.finish();
+  }
+
+  /** What the content would leave with now; as last known where it cannot say. */
+  async function collect(entry: Entry): Promise<SeparateHandover> {
+    if (!entry.live) return entry.handover;
+    const id = ++collectIds;
+    const answer = await new Promise<SeparateHandover | null>((resolve) => {
+      const limit = setTimeout(() => resolve(null), COLLECT_MS);
+      collecting.set(id, (handover) => {
+        clearTimeout(limit);
+        resolve(handover);
+      });
+      entry.window.send({ type: 'collect', id });
+    });
+    collecting.delete(id);
+    if (!answer) return entry.handover;
+    entry.handover = Promise.resolve(answer);
+    return answer;
+  }
+
+  async function putBack(key: string, to: SeparatePlace | null): Promise<void> {
+    if (carry?.entry.key === key) rest(false);
+    const entry = entries.get(key);
+    if (!entry || entry.phase !== 'open') return;
+    remember(entry);
+    entry.phase = 'ending';
+    if (over?.entry === entry) hold(entry, null);
+    const [handover] = await Promise.all([collect(entry), entry.announced]);
+    gone(entry);
+    tell({ type: 'putBack', key, part: entry.part, handover, place: to });
+    giveFocusBack();
+  }
+
+  /** The system gives the keyboard of a closed window to whichever window lies under it, of any app. */
+  function giveFocusBack(): void {
+    const main = deps.main();
+    if (main?.visible()) main.focus();
+  }
+
+  function end(key: string): void {
+    if (carry?.entry.key === key) letGo();
+    const entry = entries.get(key);
+    if (!entry || entry.phase === 'ending') return;
+    remember(entry);
+    entry.phase = 'ending';
+    void entry.announced.then(() => {
+      gone(entry);
+      tell({ type: 'closed', key, part: entry.part });
+      giveFocusBack();
+    });
+  }
+
+  /** The content starts again in the same frame, from what it last had. */
+  function crashed(entry: Entry, reason: string): void {
+    if (prepared === entry) {
+      dropPrepared();
+      return;
+    }
+    if (entry.phase === 'ending') return;
+    const { failures, action } = rendererRecoveryDecision(entry.crashes, reason);
+    entry.crashes = failures;
+    entry.live = false;
+    deps.diagnose('separate-window-crashed', { kind: entry.part.kind, reason, recovery: action });
+    if (action === 'reload') entry.window.reload();
+    else if (entry.part.kind === 'settings') end(entry.key);
+    else {
+      rest(false);
+      void putBack(entry.key, null);
+    }
+  }
+
+  const ofContents = (contentsId: number): Entry | null => {
+    for (const entry of entries.values()) if (entry.window.contentsId === contentsId) return entry;
+    return prepared?.window.contentsId === contentsId ? prepared : null;
+  };
+
+  return {
+    prepare(part: SeparatePart): void {
+      const key = separateKey(part);
+      if (entries.has(key) || prepared?.key === key || !deps.main()) return;
+      dropPrepared();
+      prepared = make(part, place(part));
+    },
+    begin,
+    move(screen: SeparatePoint): void {
+      if (carry) carry.pointer = screen;
+    },
+    drop,
+    cancel,
+    open,
+    handover(id: number, handover: SeparateHandover): void {
+      awaited.get(id)?.(handover);
+      awaited.delete(id);
+    },
+    focus(key: string): void {
+      entries.get(key)?.window.focus();
+    },
+    putBack,
+    end,
+    list: (): SeparateWindowInfo[] =>
+      [...entries.values()].filter(({ phase }) => phase !== 'ending').map(({ key, part }) => ({ key, part })),
+
+    /** The page whose window holds the first part that `matches`. */
+    holder: (matches: (part: SeparatePart) => boolean): number | null =>
+      [...entries.values()].find((entry) => matches(entry.part))?.window.contentsId ?? null,
+    watch(watcher: (change: SeparateChange) => void): () => void {
+      watchers.add(watcher);
+      return () => {
+        watchers.delete(watcher);
+      };
+    },
+
+    /** The window of a part, as its own page asks for it. */
+    own: {
+      handover: async (contentsId: number): Promise<SeparateHandover> => (await ofContents(contentsId)?.handover) ?? {},
+      picture: async (contentsId: number): Promise<string | null> => (await ofContents(contentsId)?.picture) ?? null,
+      live(contentsId: number): void {
+        const entry = ofContents(contentsId);
+        if (!entry || entry.live) return;
+        entry.live = true;
+        entry.picture = Promise.resolve(null);
+        deps.diagnose('separate-window-live', { kind: entry.part.kind, durationMs: Date.now() - entry.askedAt });
+      },
+      collected(contentsId: number, id: number, handover: SeparateHandover): void {
+        if (ofContents(contentsId)) collecting.get(id)?.(handover);
+      },
+      tell(contentsId: number, message: SeparateMessage): void {
+        const entry = ofContents(contentsId);
+        if (!entry) return;
+        if (message.raise) deps.main()?.focus();
+        tell({ type: 'message', key: entry.key, part: entry.part, message });
+      },
+      putBack(contentsId: number): void {
+        const entry = ofContents(contentsId);
+        if (entry) void putBack(entry.key, null);
+      },
+      end(contentsId: number): void {
+        const entry = ofContents(contentsId);
+        if (entry) end(entry.key);
+      },
+      toggleMaximize(contentsId: number): void {
+        ofContents(contentsId)?.window.toggleMaximize();
+      },
+      grab(contentsId: number): void {
+        const entry = ofContents(contentsId);
+        if (entry) grab(entry);
+      },
+      letGo(contentsId: number): void {
+        const entry = ofContents(contentsId);
+        if (entry) ungrab(entry);
+      },
+      /** The page starts over and keeps what its content has (another language). */
+      async reload(contentsId: number): Promise<void> {
+        const entry = ofContents(contentsId);
+        if (entry?.phase !== 'open') return;
+        await collect(entry);
+        if (entry.phase !== 'open') return;
+        entry.live = false;
+        entry.window.reload();
+      },
+    },
+
+    /** The main window's page starts over or ended: nobody holds a window any more, and no handover arrives. */
+    mainLeft(): void {
+      dropPrepared();
+      waiting = null;
+      rest(false);
+      for (const settle of awaited.values()) settle({});
+      awaited.clear();
+    },
+    /** The main window went to the tray: settings are its own, the other parts stay. */
+    mainHidden(): void {
+      end('settings');
+    },
+    /** The main window is gone, or the app quits: its parts go with it, and are in it again when it is made anew. */
+    dispose(): void {
+      dropPrepared();
+      waiting = null;
+      letGo();
+      for (const entry of [...entries.values()]) {
+        remember(entry);
+        entry.phase = 'ending';
+        gone(entry);
+      }
+      awaited.clear();
+      collecting.clear();
+    },
+  };
+}
+
+export type SeparateWindows = ReturnType<typeof createSeparateWindows>;

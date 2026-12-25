@@ -280,6 +280,8 @@ interface PetContext {
   petOwner: PetAppWindow | null;
   /** The app layout last sent to the app window (JSON; '' for none yet). */
   sentAppLayout: string;
+  /** The settings in windows of their own. */
+  settings: Set<PetWebContents>;
   /** The live window is flipped: at the screen's top, its bubble, quick
    *  message and menu open below the bot (windowAt). */
   flipped: boolean;
@@ -568,6 +570,7 @@ async function pushView(s: PetContext) {
 function pushConfig(s: PetContext) {
   const owner = appWindow(s);
   if (owner && !owner.webContents.isDestroyed()) owner.webContents.send(DESKTOP_PET_IPC.config, config(s));
+  for (const contents of s.settings) if (!contents.isDestroyed()) contents.send(DESKTOP_PET_IPC.config, config(s));
 }
 
 // Windows: resizing a transparent window flashes its old frame at the new bounds.
@@ -1284,6 +1287,22 @@ function listenAppWindow(s: PetContext, window: PetAppWindow): () => void {
   ipc.on(DESKTOP_PET_IPC.theme, onTheme);
   ipc.on(DESKTOP_PET_IPC.layers, onLayers);
   ipc.on(DESKTOP_PET_IPC.available, onAvailable);
+  const stopSettings = handleSettings(s, ipc);
+  return () => {
+    if (contents.isDestroyed()) return;
+    contents.removeListener('did-navigate', onReload);
+    contents.removeListener('render-process-gone', onReload);
+    ipc.removeListener(DESKTOP_PET_IPC.publish, publish);
+    ipc.removeListener(DESKTOP_PET_IPC.composer, onComposer);
+    ipc.removeListener(DESKTOP_PET_IPC.theme, onTheme);
+    ipc.removeListener(DESKTOP_PET_IPC.layers, onLayers);
+    ipc.removeListener(DESKTOP_PET_IPC.available, onAvailable);
+    stopSettings();
+  };
+}
+
+/** Reads and writes of the setting, from one page. Returns the undo. */
+function handleSettings(s: PetContext, ipc: PetWebContents['ipc']): () => void {
   ipc.handle(DESKTOP_PET_IPC.getConfig, () => enqueue(s, () => config(s)));
   ipc.handle(DESKTOP_PET_IPC.setEnabled, (_event, on) => {
     if (typeof on !== 'boolean') throw new TypeError('enabled must be a boolean.');
@@ -1296,14 +1315,6 @@ function listenAppWindow(s: PetContext, window: PetAppWindow): () => void {
   });
   ipc.handle(DESKTOP_PET_IPC.resetPosition, () => enqueue(s, () => reset(s)));
   return () => {
-    if (contents.isDestroyed()) return;
-    contents.removeListener('did-navigate', onReload);
-    contents.removeListener('render-process-gone', onReload);
-    ipc.removeListener(DESKTOP_PET_IPC.publish, publish);
-    ipc.removeListener(DESKTOP_PET_IPC.composer, onComposer);
-    ipc.removeListener(DESKTOP_PET_IPC.theme, onTheme);
-    ipc.removeListener(DESKTOP_PET_IPC.layers, onLayers);
-    ipc.removeListener(DESKTOP_PET_IPC.available, onAvailable);
     ipc.removeHandler(DESKTOP_PET_IPC.getConfig);
     ipc.removeHandler(DESKTOP_PET_IPC.setEnabled);
     ipc.removeHandler(DESKTOP_PET_IPC.setOption);
@@ -1378,6 +1389,7 @@ export function createDesktopPet(deps: DesktopPetDeps) {
     sentEdges: '',
     petOwner: null,
     sentAppLayout: '',
+    settings: new Set(),
     flipped: false,
   };
   // The settings come from the core before any other step runs.
@@ -1418,6 +1430,15 @@ export function createDesktopPet(deps: DesktopPetDeps) {
     window: () => (live(s.pet) ? s.pet : null),
     /** This app window publishes Mixy's chat and reads/writes the setting. */
     attachAppWindow: (window: PetAppWindow) => attachAppWindow(s, window),
+    /** The settings in a window of their own read and write it too, until the returned undo. */
+    attachSettings(contents: PetWebContents): () => void {
+      const stop = handleSettings(s, contents.ipc);
+      s.settings.add(contents);
+      return () => {
+        s.settings.delete(contents);
+        if (!contents.isDestroyed()) stop();
+      };
+    },
     /** Quit: the window goes, the listeners go. */
     dispose() {
       s.disposed = true;
