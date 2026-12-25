@@ -31,6 +31,7 @@ import {
   openSessionTerminalTab,
   renameSessionTerminalTab,
   selectSessionTerminalTab,
+  sessionTerminalTabsAway,
   subscribeSessionTerminalTabs,
   takePendingTerminalInput,
   type SessionTerminalTab,
@@ -311,6 +312,7 @@ export function SessionTerminalTabs({
   expanded = false,
   onToggleExpanded,
   place,
+  onClose,
 }: {
   sessionId: string;
   cwd: string | null;
@@ -321,6 +323,8 @@ export function SessionTerminalTabs({
   expanded?: boolean;
   onToggleExpanded?(): void;
   place?: SessionTerminalPlace;
+  /** In a window of its own: ends the panel, whose tabs then keep the folders they have. */
+  onClose?(): void;
 }) {
   const attached = place?.attachedLeafId !== undefined;
   const state = useSyncExternalStore(subscribeSessionTerminalTabs, () => getSessionTerminalTabs(sessionId));
@@ -338,6 +342,7 @@ export function SessionTerminalTabs({
   const hasUnboundTab = state.tabs.some((tab) => !tab.cwd);
   // biome-ignore lint/correctness/useExhaustiveDependencies: hasTabs/hasUnboundTab bind newly opened tabs to the session execution root without reselecting.
   useEffect(() => {
+    if (onClose) return;
     followSessionTerminalRoot(sessionId, cwd, followedRoot.current !== null && followedRoot.current !== cwd);
     followedRoot.current = cwd;
   }, [sessionId, cwd, hasTabs, hasUnboundTab]);
@@ -345,6 +350,18 @@ export function SessionTerminalTabs({
   useEffect(() => {
     if (active && !getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId, '', cwd ?? '');
   }, [active, sessionId, cwd]);
+  const closePanel = onClose ?? (() => requestPaneDockClose('terminal', sessionId));
+  // The dock closes with its last tab; the attached terminal stays, on a new one.
+  const leaveEmpty = () => {
+    if (attached) openSessionTerminalTab(sessionId, '', cwd ?? '');
+    else closePanel();
+  };
+  const hadTabs = useRef(hasTabs);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the last tab going to another window is the trigger.
+  useEffect(() => {
+    if (hadTabs.current && !hasTabs && active && !onClose && sessionTerminalTabsAway(sessionId)) leaveEmpty();
+    hadTabs.current = hasTabs;
+  }, [hasTabs]);
   const [shells, setShells] = useShellProfiles();
   const profiles = shells.status === 'ready' ? shells.profiles : null;
   useEffect(() => {
@@ -376,14 +393,15 @@ export function SessionTerminalTabs({
   const tabTitles = terminalTabTitles(state.tabs, profiles, knownDefaultLabel);
   const closeTab = (id: string) => {
     if (!closeSessionTerminalTab(sessionId, id)) return;
-    if (!getSessionTerminalTabs(sessionId).tabs.length) {
-      // The dock closes with its last tab; the attached terminal stays, on a new one.
-      if (attached) openSessionTerminalTab(sessionId, '', cwd ?? '');
-      else requestPaneDockClose('terminal', sessionId);
-    }
+    const last = !getSessionTerminalTabs(sessionId).tabs.length;
+    // A window of its own goes with the panel: only once the shell is ended.
+    if (last && !onClose) leaveEmpty();
     // Dispose after the pane has unmounted so its cleanup cannot re-persist
     // the disposed terminal's view state.
-    setTimeout(() => void disposeTerminalPane(id), 0);
+    setTimeout(() => {
+      const ended = disposeTerminalPane(id);
+      if (last && onClose) void ended.finally(onClose);
+    }, 0);
     forgetTerminalRun(sessionId, id);
   };
   const tabIds = state.tabs.map((tab) => tab.id);
@@ -529,7 +547,7 @@ export function SessionTerminalTabs({
         </SideViewArrangementProvider>
       ) : (
         <DockHeaderRow
-          onClose={() => requestPaneDockClose('terminal', sessionId)}
+          onClose={closePanel}
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}
           expandLabel={t('Expand terminal')}
