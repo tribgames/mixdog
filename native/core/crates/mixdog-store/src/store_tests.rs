@@ -1869,29 +1869,6 @@ async fn coalesced_projections_write_the_newest_header() {
     assert_eq!((summary["title"].as_str(), summary["messageCount"].as_u64()), (Some("Second"), Some(2)));
 }
 
-/// While a session is on a turn only notices started, its row lists the replies that arrived, so what the turn adds without a
-/// reply reads as no news; any other session's row lists none.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_notice_turns_session_lists_only_replies_as_arrived() {
-    let env = Env::new();
-    let w = env.create("s1", None).await;
-    let said = |iid: &str, text: &str| {
-        rec(json!({"k":"item","iid":iid,"form":"message","role":"assistant","model":true,"visible":true,"refs":[],
-            "body":{"inline":{"role":"assistant","content":text}}}))
-    };
-    let mark = |change: serde_json::Value| rec(json!({"k":"meta","change":{"inline":change}}));
-    let (w, _) = env.commit(w, vec![user("a", "one"), said("b", "two")]).await;
-    let (w, _) = env.commit(w, vec![mark(json!({"set":{"noticeTurn":true},"unset":[]})), user("c", "notice"), said("d", "")]).await;
-    row_counts(&env, "s1").await;
-    let row = |text: String| serde_json::from_str::<serde_json::Value>(&text).unwrap();
-    let quiet = row(env.store.summary("s1").await.unwrap().unwrap());
-    assert_eq!((&quiet["messageCount"], &quiet["incomingTail"]), (&json!(4), &json!([2])));
-    let (_w, _) = env.commit(w, vec![mark(json!({"set":{},"unset":["noticeTurn"]}))]).await;
-    row_counts(&env, "s1").await;
-    let plain = row(env.store.summary("s1").await.unwrap().unwrap());
-    assert!(plain.get("incomingTail").is_none(), "{plain}");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deep_fork_chain_costs_the_same_as_a_shallow_one() {
     let env = Env::new();

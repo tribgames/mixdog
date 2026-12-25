@@ -444,7 +444,7 @@ async fn a_failing_resend_after_a_cache_reset_persists_no_state() {
     }
 }
 #[tokio::test]
-async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result() {
+async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result_or_nobody_asked() {
     let wire = "data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"STOP\"}]}\n\n";
     let (_, err) = collect(&gemini_adapter(Scripted::new(vec![respond(200, wire)])), fixture_request("gemini-2.5-pro")).await;
     let err = err.expect("empty answer");
@@ -457,6 +457,12 @@ async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result() {
     after_tool.messages.push(result);
     let (events, err) = collect(&gemini_adapter(Scripted::new(vec![respond(200, wire)])), after_tool).await;
     assert!(err.is_none());
+    assert_eq!(fold(&events).3, Some(StopReason::EndTurn));
+
+    let mut unasked = fixture_request("gemini-2.5-pro");
+    unasked.options.may_end_empty = true;
+    let (events, err) = collect(&gemini_adapter(Scripted::new(vec![respond(200, wire)])), unasked).await;
+    assert!(err.is_none(), "nobody waits for an answer: {err:?}");
     assert_eq!(fold(&events).3, Some(StopReason::EndTurn));
 }
 fn vertex_at(place: VertexPlace, http: &Arc<Scripted>) -> super::adapter::GoogleAdapter {

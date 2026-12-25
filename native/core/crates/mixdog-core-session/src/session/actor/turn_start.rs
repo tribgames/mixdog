@@ -459,21 +459,26 @@ impl SessionActor {
         self.accept_header(Some(HeaderChange { set, ..Default::default() }));
     }
 
-    /// Marks the session while its newest turn is one only notices started, so nothing the turn adds but a reply reads as unread
-    /// ([`mixdog_agent::notice_turn::NOTICE_TURN`]).
-    fn mark_notice_turn(&mut self, input: &Value) {
-        use mixdog_agent::notice_turn::{NOTICE_TURN, NoticeTurn, owes_report};
-        let notices = NoticeTurn::started_by([input], owes_report(&self.projected.header)).is_some();
-        if notices == self.projected.header.contains_key(NOTICE_TURN) {
-            return;
+    /// The input row of a turn only notices started is nobody's words: whoever had read the session up to it has read it too.
+    fn read_notice(&mut self, input: &Value) {
+        use mixdog_agent::notice_turn::{NoticeTurn, owes_report};
+        if NoticeTurn::started_by([input], owes_report(&self.projected.header)).is_some()
+            && let Some(cursor) = self.read_past(1, false)
+        {
+            let set = serde_json::Map::from_iter([(super::super::thread_settings::READ_STATE.to_owned(), cursor)]);
+            self.accept_header(Some(HeaderChange { set, ..Default::default() }));
         }
-        let mut change = HeaderChange::default();
-        if notices {
-            change.set.insert(NOTICE_TURN.into(), json!(true));
-        } else {
-            change.unset.push(NOTICE_TURN.into());
+    }
+
+    /// The session's read cursor moved over `rows` counted messages that hold nothing to read: what was read stays read, and
+    /// what was unread stays so by as many. `told`: whoever took the end of the turn for news is told that it was read. `None`
+    /// for a session nobody has read, and for one whose row lists the messages that arrived, which such rows are not.
+    pub(super) fn read_past(&self, rows: u64, told: bool) -> Option<Value> {
+        use super::super::thread_settings;
+        if mixdog_store::agent_mode::wants_incoming_tail(self.id.as_str()) {
+            return None;
         }
-        self.accept_header(Some(change));
+        thread_settings::read_past(self.projected.header.get(thread_settings::READ_STATE)?.as_object()?, rows, told).map(Value::Object)
     }
 
     /// A person took part in the work of the newest admitted turn, `turn` (a typed steer it took): from now on that work, and
@@ -667,7 +672,7 @@ impl SessionActor {
         // admitted after it inherits it.
         let requester = requester_of(&input_body, wake, super::super::reads::turn_requester(&self.projected.header).1);
         self.store_requester(turn.as_str(), requester);
-        self.mark_notice_turn(&input_body);
+        self.read_notice(&input_body);
         self.goal_retried_by_user = false;
         let started = Record::Run(RunRecord {
             rid: id(turn.as_str()),

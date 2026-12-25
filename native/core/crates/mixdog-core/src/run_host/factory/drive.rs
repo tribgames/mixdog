@@ -1480,8 +1480,8 @@ impl RunEnd {
         }
         let mut transcript = output.transcript.clone();
         let quiet = output.termination == Some(Termination::Quiet);
-        let closing = if quiet { Some(mixdog_agent::response::closing_message()) } else { mixdog_agent::response::intermediate_message(&terminal) };
-        if let Some(mut message) = closing {
+        // A quiet end leaves no row, whatever it reasoned.
+        if let Some(mut message) = mixdog_agent::response::intermediate_message(&terminal).filter(|_| !quiet) {
             message.message_id = Some(sink.message_id());
             message.turn_reminder.clone_from(&output.last_reminder);
             *lock(&sink.terminal) = Some((output.iterations, output.tool_calls_total));

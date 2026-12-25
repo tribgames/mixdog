@@ -111,6 +111,7 @@ impl SessionActor {
         for listener in self.cell.turn_listeners() {
             listener.turn_ending(&turn_outcome);
         }
+        let committed_messages = self.cell.run.load().as_ref().map_or(0, |active| active.unsaved_messages.load(SeqCst));
         self.cell.publish_run(None);
         // askSession's `_evictTerminalSessionRuntime`, once the turn has unwound.
         self.cell.progress.send_modify(|progress| progress.evict_terminal());
@@ -328,6 +329,19 @@ impl SessionActor {
                     };
                     self.close_done(&turn, done);
                 }
+                // A quiet end has no reply to record the completion on: the message its last request ended with has it, so the
+                // turn does not read as still open and a later message is kept out of what was sent.
+                if quiet && let Some(mut last) = slot.last_model.clone() {
+                    if let Slot::Inline(body) = &mut last.body {
+                        mixdog_agent::interrupt::mark_sent_request_tail(body);
+                    }
+                    let elapsed = (ended_at - slot.started_at - slot.paused.total).max(0);
+                    let mut completion = json!({ "status": "done", "verb": slot.verb, "elapsedMs": elapsed });
+                    if let Some(checkpoint) = slot.transcript.get("checkpointId") {
+                        completion["checkpointId"] = checkpoint.clone();
+                    }
+                    self.amend_last_with(&last, completion);
+                }
                 self.settle_goal(settle);
             }
         }
@@ -374,11 +388,11 @@ impl SessionActor {
             let record = Record::Run(RunRecord { rid: id(turn.as_str()), phase, attribution: None, attempt: None, end: None, at: Some(at), op: None, detail });
             // The settle's stamps are accepted before the record that ends the turn: Node writes the session record before it
             // reports the turn finished, so a list read after `turn/completed` already shows the stamped activity.
-            let set = turn_end_stamps(&turn, phase, at);
-            // Only a turn that ended quietly added nothing to read: any other end is news again.
-            let marked = !quiet && self.projected.header.contains_key(mixdog_agent::notice_turn::NOTICE_TURN);
-            let unset = marked.then(|| mixdog_agent::notice_turn::NOTICE_TURN.to_owned()).into_iter().collect();
-            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
+            let mut set = turn_end_stamps(&turn, phase, at);
+            if quiet && let Some(cursor) = self.read_past(committed_messages, true) {
+                set.insert(super::super::thread_settings::READ_STATE.into(), cursor);
+            }
+            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
             self.coverage = Some(self.accept_record_entry(meta, Class::Control, Display::None, Vec::new(), Vec::new()));
             // `clearTurnCheckpoint` once the terminal save landed: the draft goes with nothing left to recover. Until it goes,
             // a value marked meanwhile is taken out of it, as while the run streamed.
@@ -413,8 +427,8 @@ impl SessionActor {
     /// `attachFailedTurnCompletion(session.messages, completion)` (`ask-turn-failure.mjs:176-177`,
     /// `ask-turn-settle.mjs:85-96`): a failed turn's end is recorded on the last message of the conversation, its
     /// tool result, last reply or the prompt itself, as `meta.transcript.completion` (an amend of that row's body), so
-    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`). Not for a system
-    /// message.
+    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`). A quiet end is
+    /// recorded there too. Not for a system message.
     fn amend_last_with(&mut self, last: &ItemRecord, completion: Value) {
         if let Slot::Inline(body) = &last.body
             && body.pointer("/meta/backgroundPending").and_then(Value::as_bool) == Some(true)
@@ -593,7 +607,7 @@ impl SessionActor {
             &facts,
             done.route_meta,
             done.status,
-            reply.as_ref().and_then(|(answer, _)| answer.as_deref()).filter(|_| !done.quiet),
+            reply.as_ref().and_then(|(answer, _)| answer.as_deref()),
             &serde_json::Map::new(),
             done.changes,
             &new_id(),

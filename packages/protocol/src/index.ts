@@ -5554,6 +5554,10 @@ maxOutputTokensAtMost?: number | null, fast: boolean, toolChoice: string | null,
  */
 forkedTransportScope: boolean,
 /**
+ * Nobody waits for an answer: an empty one is not asked for again. A peer that predates this field asks again.
+ */
+mayEndEmpty: boolean,
+/**
  * The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.
  */
 accountPin?: string | null, };

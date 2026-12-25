@@ -4,8 +4,6 @@
 use mixdog_protocol::JsonValue;
 use mixdog_tools::exec::checked_in_job;
 
-pub use mixdog_store::agent_mode::NOTICE_TURN;
-
 /// Such a turn, and which notices keep it one.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NoticeTurn {

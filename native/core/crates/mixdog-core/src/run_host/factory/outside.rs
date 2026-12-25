@@ -1912,22 +1912,11 @@ async fn finish_outside_turn(completion: OutsideCompletion, outcome: RunOutcome)
     } else {
         outcome
     };
-    let outcome = match outcome {
-        RunOutcome::Completed(result) if result.termination == Some(Termination::Quiet) => {
-            let body = row_of(&mixdog_agent::response::closing_message());
-            let row = ItemCommit { iid: new_item_id(), role: Some("assistant".into()), model: true, visible: true, body, prompt: None };
-            match end_port.commit_final_item(row).await {
-                Ok(()) => RunOutcome::Completed(result),
-                Err(error) => write_failed(error, final_reply_save_failed),
-            }
-        }
-        outcome => outcome,
-    };
     hints.finish().await;
     // The guard state that outlives one turn lives on the session record, as the loop leaves it, and so does the turn's
     // result as its owner gets it: the last text the turn committed, empty when it committed none, so an earlier turn's
     // rows are not read in its place. A turn that did not finish leaves none, so the stored readers fall back to the rows. One
-    // that ended quietly is closed by a row of its own, and the result before it stands.
+    // that ended quietly leaves the result before it.
     let mut set = outliving(&calls, guards.as_ref());
     let mut unset = Vec::new();
     match &outcome {

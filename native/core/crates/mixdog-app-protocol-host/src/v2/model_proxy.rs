@@ -264,6 +264,9 @@ pub struct ProxyOptions {
     /// releases it when the request ends.
     #[serde(default)]
     pub forked_transport_scope: bool,
+    /// Nobody waits for an answer: an empty one is not asked for again. A peer that predates this field asks again.
+    #[serde(default)]
+    pub may_end_empty: bool,
     /// The account of this PC's roster the session's route is pinned to; a peer that predates it sends none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_pin: Option<String>,

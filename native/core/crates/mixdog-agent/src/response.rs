@@ -208,7 +208,7 @@ pub enum Termination {
     Truncated,
     Empty,
     /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and the model ended it with nothing to
-    /// say. [`closing_message`] closes it, and the last answer before it stands.
+    /// say. It leaves no message, and the last answer before it stands.
     Quiet,
 }
 
@@ -278,16 +278,6 @@ pub fn intermediate_message(response: &ModelResponse) -> Option<AgentMessage> {
     echo(&mut message, response, keep_blocks);
     message.stop_reason = response.stop.clone();
     Some(message)
-}
-
-/// The row that closes a turn which ended quietly: the model's empty reply. The transcript shows no row of it, and a request
-/// after it keeps what the turn left apart from the message that follows. It names its completion, which a blank reply is not
-/// given, so the turn does not read as still open.
-pub fn closing_message() -> AgentMessage {
-    let mut message = AgentMessage::assistant(String::new(), Vec::new());
-    message.stop_reason = Some(StopReason::EndTurn);
-    message.transcript_meta = Some(serde_json::json!({ "completion": { "status": "done" } }));
-    message
 }
 
 /// The tool-call assistant turn. Its call list stays authoritative.

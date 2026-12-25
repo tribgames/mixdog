@@ -303,8 +303,8 @@ pub(super) fn upsert_edge(
         write_auto_delete_checkpoints(tx, &head.session, &head.log_id, &head.header)?;
         return Ok((0, None));
     }
-    let with_incoming = crate::agent_mode::wants_incoming_tail(&head.session, &head.header);
-    let stats = crate::message_index::read_stats(tx, &head.session, with_incoming)?.into_stats(with_incoming);
+    let with_incoming = crate::agent_mode::wants_incoming_tail(&head.session);
+    let stats = crate::message_index::read_stats(tx, &head.session, with_incoming)?.into_stats(&head.session);
     let mut row = crate::summary::catalog_row(head, &stats, now_ms());
     resolve_archive(&mut row, archive);
     let before = if watch { stored_row(tx, &row.id)? } else { None };
