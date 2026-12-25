@@ -36,7 +36,7 @@ import { focusedDraftModelSelection } from './use-focused-draft-route';
 import { createSurfaceHoldSignal, PaneSurfaceCover } from './PaneSurfaceGate';
 import { DesktopLoadingSurface } from './RendererRecovery';
 import { SessionUnavailableCover } from './session-unavailable-cover';
-import { PANE_SWITCH_COVER_DELAY_MS, usePanePresentation } from './pane-presentation';
+import { usePanePresentation } from './pane-presentation';
 import { defaultSessionLaneStore, useSessionLane, useSessionLaneSelector } from './session-lane-store';
 import { useSessionLaneRead } from './use-session-lane-read';
 import { useReturnHold } from './conversation-return-hold';
@@ -112,6 +112,9 @@ type DraftConversationProps = Omit<
   React.ComponentProps<typeof Conversation>,
   'snapshot' | 'routeSnapshot' | 'transcriptPending'
 >;
+
+/** The loading spinner's delay (18-surface-states.css): a switch not presentable by then shows its loading state. */
+const PANE_SWITCH_COVER_DELAY_MS = 400;
 
 const subscribeLaneLiveness = (listener: () => void): (() => void) =>
   defaultSessionLaneStore.subscribeApprovals(listener);

@@ -10,9 +10,8 @@ const { window, root } = installTestDom(null, {
   jsdom: { pretendToBeVisual: true },
 });
 const { Stands } = await import('./content.tsx');
-const { useCoverHeld } = await import('./cover.ts');
+const { COVER_MAX_MS, useCoverHeld } = await import('./cover.ts');
 const { PaneSurfaceCover, PaneSurfaceGate } = await import('../PaneSurfaceGate.tsx');
-const { PANE_SWITCH_COVER_DELAY_MS } = await import('../pane-presentation.ts');
 
 const h = React.createElement;
 const covered = () => window.document.getElementById('separate-cover') !== null;
@@ -64,7 +63,15 @@ for (const [name, element] of [
   });
 
 test('one that takes long shows that it loads', async (t) => {
+  const { setTimeout: later } = window;
+  const long = [];
+  window.setTimeout = (run, ms) => (ms === COVER_MAX_MS ? long.push(run) : later(run, ms));
+  t.after(() => {
+    window.setTimeout = later;
+  });
   await show(t, h(Part, { title: false }));
-  await after(PANE_SWITCH_COVER_DELAY_MS + 60);
+  await after(80);
+  assert.equal(covered(), true);
+  long[0]();
   assert.equal(covered(), false);
 });

@@ -1,7 +1,8 @@
 // The picture of its part that covers the page of a separate window (separate.html) until the part itself can be looked at.
 import { useLayoutEffect } from 'react';
 
-import { PANE_SWITCH_COVER_DELAY_MS } from '../pane-presentation';
+/** The longest loading cover of a pane itself (TERMINAL_COVER_MAX_MS). */
+export const COVER_MAX_MS = 2_000;
 
 let holds = 0;
 let look: (() => void) | null = null;
@@ -32,7 +33,7 @@ export function liftCover(): () => void {
     stop();
     cover.remove();
   };
-  const timer = window.setTimeout(lift, PANE_SWITCH_COVER_DELAY_MS);
+  const timer = window.setTimeout(lift, COVER_MAX_MS);
   look = () => {
     window.cancelAnimationFrame(frame);
     // What releases a hold may take another in the same commit.
