@@ -230,8 +230,8 @@ export interface VisualizeTabView {
    *  holds of `thumbnailVersion` (`visualizePictureId`), which a card on
    *  screen asks for. Absent from older hosts. */
   thumbnailId?: string;
-  /** `thumbnail` was drawn without the outside network the page may use, since that did not answer: shown meanwhile,
-   *  never saved. */
+  /** `thumbnail` (or the picture `thumbnailId` names) was drawn without the outside network the page may use, since that
+   *  did not answer: shown meanwhile, never saved. Each question for such a picture draws another one. */
   thumbnailOffline?: true;
   /** The agent's annotation marks on the displayed panes (main draws them in
    *  the desktop window; a paired device draws them from here). */
@@ -664,7 +664,7 @@ function remoteVisualizeTab(tab: VisualizeHostState['tabs'][number]): VisualizeS
     ...((thumbnail || thumbnailId) && Number.isInteger(tab.thumbnailVersion)
       ? { thumbnailVersion: tab.thumbnailVersion }
       : {}),
-    ...(thumbnail && tab.thumbnailOffline === true ? { thumbnailOffline: true as const } : {}),
+    ...((thumbnail || thumbnailId) && tab.thumbnailOffline === true ? { thumbnailOffline: true as const } : {}),
     ...(annotations.length ? { annotations } : {}),
     ...(tab.turnWork === true ? { turnWork: true as const } : {}),
   };

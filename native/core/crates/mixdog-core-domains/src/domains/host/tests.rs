@@ -271,6 +271,7 @@ async fn a_tabs_versions_and_the_name_of_its_picture_reach_the_devices() {
         "liveUnkept": true,
         "thumbnailVersion": 0,
         "thumbnailId": "90:AAAA",
+        "thumbnailOffline": true,
     });
     let mut tab = json!({ "id": "v1", "label": "Page", "remoteLabel": "Page", "revision": 2, "cwd": "/work", "panes": [] });
     tab.as_object_mut().unwrap().extend(sent.as_object().unwrap().clone());

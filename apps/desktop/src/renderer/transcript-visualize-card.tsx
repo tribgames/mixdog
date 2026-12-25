@@ -237,9 +237,9 @@ function VisualizeTile({
   // stays on placeholder until its own live picture (version 0) exists.
   const tabId = tab?.id ?? '';
   const liveUrl = visualizeCardLiveThumbnail(tab, version);
-  const heldId = visualizeCardHeldPicture(tab, version);
-  const line = call.tabId && (!unkeptLive || heldId) ? visualizeCardThumbnailLine(call, version) : '';
-  const asks = Boolean(tabId && (version || heldId)) && (!liveUrl || tab?.thumbnailOffline === true);
+  const { held, id: heldId } = visualizeCardHeldPicture(tab, version);
+  const line = call.tabId && (!unkeptLive || held) ? visualizeCardThumbnailLine(call, version) : '';
+  const asks = Boolean(tabId && (version || held)) && (!liveUrl || tab?.thumbnailOffline === true);
   const tile = useRef<HTMLButtonElement>(null);
   const seen = useTileSeen(tile, asks ? `${line}|${heldId}` : '');
   const picture = useThumbnailPicture(

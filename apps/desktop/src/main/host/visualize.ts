@@ -55,31 +55,29 @@ async function inlinePiece(control: VisualizeControl, input: unknown): Promise<{
 /** What the core keeps of a session's tabs (`VisualizePanes`) is each tab's cwd and each pane's kind, path and root, and
  *  whether history is empty; the rest goes on to the paired devices. So the wire state leaves out what is large and pulled
  *  from the desktop once it is shown: card thumbnails (60 KiB per tab; a card on a device's screen asks for the one
- *  `thumbnailId` names) and inline sources (`deferred`, as a paired device's snapshot has them); and problems and
- *  annotations (up to 120 per tab). What stays is bounded: per session at most 8 tabs of up to 3 panes and 20 versions of
- *  20 turns, and 50 history items. */
+ *  `thumbnailId` names, or, for as long as that is `thumbnailOffline`, once) and inline sources (`deferred`, as a paired
+ *  device's snapshot has them); and problems and annotations (up to 120 per tab). What stays is bounded: per session at
+ *  most 8 tabs of up to 3 panes and 20 versions of 20 turns, and 50 history items. */
 function visualizeWireState(state: VisualizeHostState): VisualizeHostState {
   return {
     ...state,
-    tabs: state.tabs.map(
-      ({ thumbnail, thumbnailOffline: _thumbnailOffline, problems: _problems, annotations: _annotations, ...tab }) => ({
-        ...tab,
-        ...(thumbnail ? { thumbnailId: visualizePictureId(thumbnail) } : {}),
-        panes: tab.panes.map((pane) =>
-          pane.inline
-            ? {
-                ...pane,
-                inline: {
-                  kind: pane.inline.kind,
-                  source: '',
-                  ...(pane.inline.title ? { title: pane.inline.title } : {}),
-                  deferred: true as const,
-                },
-              }
-            : pane
-        ),
-      })
-    ),
+    tabs: state.tabs.map(({ thumbnail, problems: _problems, annotations: _annotations, ...tab }) => ({
+      ...tab,
+      ...(thumbnail ? { thumbnailId: visualizePictureId(thumbnail) } : {}),
+      panes: tab.panes.map((pane) =>
+        pane.inline
+          ? {
+              ...pane,
+              inline: {
+                kind: pane.inline.kind,
+                source: '',
+                ...(pane.inline.title ? { title: pane.inline.title } : {}),
+                deferred: true as const,
+              },
+            }
+          : pane
+      ),
+    })),
   };
 }
 

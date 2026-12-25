@@ -8852,7 +8852,11 @@ thumbnail?: string, thumbnailVersion?: number,
 /**
  * In place of `thumbnail`: names the picture the desktop holds of `thumbnail_version`.
  */
-thumbnailId?: string, annotations?: Array<VisualizeAnnotation>,
+thumbnailId?: string,
+/**
+ * That picture was drawn without the outside network the page may use. Always `true` when present.
+ */
+thumbnailOffline?: true, annotations?: Array<VisualizeAnnotation>,
 /**
  * The running turn's own tab, shown at the user's request while the turn still writes it. Always `true` when
  * present.

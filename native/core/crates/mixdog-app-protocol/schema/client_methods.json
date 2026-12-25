@@ -26369,6 +26369,13 @@
             "null"
           ]
         },
+        "thumbnailOffline": {
+          "description": "That picture was drawn without the outside network the page may use. Always `true` when present.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "thumbnailVersion": {
           "format": "uint32",
           "minimum": 0.0,

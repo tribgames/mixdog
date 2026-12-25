@@ -182,6 +182,10 @@ pub struct VisualizeHostTab {
     /// In place of `thumbnail`: names the picture the desktop holds of `thumbnail_version`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thumbnail_id: Option<String>,
+    /// That picture was drawn without the outside network the page may use. Always `true` when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "true"))]
+    pub thumbnail_offline: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub annotations: Option<Vec<VisualizeAnnotation>>,
     /// The running turn's own tab, shown at the user's request while the turn still writes it. Always `true` when

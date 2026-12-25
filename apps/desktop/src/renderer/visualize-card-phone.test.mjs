@@ -72,7 +72,7 @@ async function phone(t, sessionId) {
     visualizeCommand: async ({ action, tabId, version }) => {
       assert.deepEqual([action, tabId], ['thumbnail', 'v1']);
       asked.push(version);
-      return pictures.has(version) ? { thumbnail: pictures.get(version) } : null;
+      return pictures.get(version) ?? null;
     },
   };
   const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
@@ -95,7 +95,8 @@ async function phone(t, sessionId) {
     asked,
     /** The PC publishes the tab; `held`: the picture it answers for that tab's version. */
     async publish(tab, change = (value) => value) {
-      if (tab.thumbnail) pictures.set(tab.thumbnailVersion, tab.thumbnail);
+      const { thumbnail, thumbnailVersion, thumbnailOffline } = tab;
+      if (thumbnail) pictures.set(thumbnailVersion, { thumbnail, ...(thumbnailOffline ? { thumbnailOffline } : {}) });
       await host.publish({ sessionId, state: { sessionId, active: 'v1', tabs: [tab] } });
       const event = remoteVisualizeEvent(change(JSON.parse(JSON.stringify(sent.at(-1)))));
       await act(async () => applyVisualizeEvent(event));
@@ -158,6 +159,34 @@ test('a picture the PC drew again of the same version replaces the phone’s cop
   await page.publish(pcTab({ ...tab, thumbnail: image('again'), revision: 2 }));
   assert.deepEqual(page.asked, [1, 1]);
 });
+
+for (const [name, tab, version] of [
+  ['a kept version', { version: null, versions: versions(1), thumbnailVersion: 1 }, 1],
+  ['the live files', { thumbnailVersion: 0 }, 0],
+]) {
+  test(`a picture of ${name} drawn without its network is asked for once, until the PC has a whole one`, async (t) => {
+    const page = await phone(t, `phone-offline-${version}`);
+    await page.mount();
+    await page.scroll(true);
+    // The PC draws it again for each question, and a page that moves never comes out the same.
+    for (let frame = 1; frame <= 4; frame += 1) {
+      await page.publish(pcTab({ ...tab, thumbnail: image(`frame ${frame}`), thumbnailOffline: true }));
+    }
+    assert.deepEqual(page.asked, [version]);
+    assert.deepEqual(page.shown(), [version ? '1' : undefined, image('frame 1')]);
+    await page.unmount();
+    await page.mount();
+    assert.deepEqual(page.asked, [version, version], 'a card mounted again asks again');
+    assert.equal(page.shown()[1], image('frame 4'));
+
+    await page.publish(pcTab({ ...tab, thumbnail: image('whole') }));
+    assert.equal(page.shown()[1], image('whole'));
+    await page.unmount();
+    await page.mount();
+    assert.equal(page.shown()[1], image('whole'));
+    assert.deepEqual(page.asked, [version, version, version]);
+  });
+}
 
 test('a tab without versions, and live files not kept as one, show their own picture', async (t) => {
   const page = await phone(t, 'phone-live');
