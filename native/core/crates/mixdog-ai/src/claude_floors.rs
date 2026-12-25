@@ -107,6 +107,16 @@ pub fn threads_support_model(model: &str) -> bool {
     by_floor(model, &MESSAGE_THREADS)
 }
 
+/// Whether an adaptive model takes `thinking: {type: "disabled"}` (the documented list: none after Opus 5, Sonnet 5 and
+/// Haiku 5.5, and no Fable or Mythos). An id it cannot read keeps its thinking.
+pub fn accepts_disabled_thinking(model: &str) -> bool {
+    family_version(model).is_some_and(|(family, major, minor)| match family.as_str() {
+        "opus" | "sonnet" => !version_at_least((major, minor), (5, 1)),
+        "haiku" => !version_at_least((major, minor), (5, 6)),
+        _ => false,
+    })
+}
+
 /// A floor feature a model can reject (`anthropic-capability-fallback.mjs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Feature {

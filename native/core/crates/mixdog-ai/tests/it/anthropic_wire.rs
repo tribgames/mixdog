@@ -551,6 +551,26 @@ fn an_adaptive_model_sends_adaptive_thinking_and_the_effort_it_takes() {
 }
 
 #[test]
+fn an_effort_of_none_turns_thinking_off_where_the_model_can_be_told_to() {
+    let mut caps = adaptive(&["low", "high"]);
+    caps.thinking_display_updates = true;
+    let asked = |model: &str, effort: &str| {
+        let options = RequestOptions { effort: Some(effort.into()), ..RequestOptions::default() };
+        wire(&codec(Flavor::ApiKey, Some(caps.clone())), &request(model, vec![text(Role::User, "hi")], Vec::new(), options))
+    };
+    for (model, effort) in [("claude-opus-4-8", "none"), ("claude-opus-5", "off"), ("claude-sonnet-5", "none"), ("claude-haiku-5-5", "none")] {
+        let sent = asked(model, effort);
+        let body = body_of(&sent);
+        assert_eq!(body["thinking"], json!({ "type": "disabled" }), "{model}");
+        assert!(body.get("output_config").is_none() && body.get("context_management").is_none(), "{model}");
+        assert!(!beta(&sent).contains("thinking-display-updates"), "{model}");
+    }
+    for model in ["claude-opus-5-5", "claude-sonnet-5-6", "claude-fable-5"] {
+        assert_eq!(body_of(&asked(model, "none"))["thinking"]["type"], "adaptive", "{model} refuses to be told");
+    }
+}
+
+#[test]
 fn an_effort_the_model_does_not_list_is_lowered_to_the_highest_it_takes() {
     let up_to_high = adaptive(&["low", "medium", "high"]);
     assert_eq!(with_effort(up_to_high.clone(), Some("xhigh"), None).0["output_config"]["effort"], "high");
