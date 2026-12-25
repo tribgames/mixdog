@@ -47,14 +47,13 @@ const STEPS = [
     id: 'profile',
     label: () => t('Profile'),
     title: () => t('Make it yours'),
-    subtitle: () => t('Set what to call you, your development experience, and which language to answer in.'),
+    subtitle: null,
   },
   {
     id: 'appearance',
     label: () => t('Theme'),
     title: () => t('Pick how the app looks'),
-    subtitle: () =>
-      t('Follow your system, choose dark or light, or pick a picture skin. You can change it later in Settings.'),
+    subtitle: () => t('Pick a dark or light theme, or a picture skin.'),
   },
   {
     id: 'providers',
@@ -283,7 +282,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
           {!isFinal && (
             <div className="onboarding-hero">
               <h1 id="onboarding-title">{meta.title()}</h1>
-              <p>{meta.subtitle()}</p>
+              {meta.subtitle && <p>{meta.subtitle()}</p>}
             </div>
           )}
           <div className="onboarding-top-actions">
@@ -338,7 +337,7 @@ export function OnboardingWizard({ api, onDone }: { api: DesktopApi; onDone(): v
                   />
                 )}
                 {meta.id === 'git' && <GitStep api={api} gitReady={gitReady} />}
-                {isFinal && <CompleteStep title={meta.title()} note={meta.subtitle()} starred={starred} />}
+                {meta.id === 'star' && <CompleteStep title={meta.title()} note={meta.subtitle()} starred={starred} />}
               </div>
               {error && <ErrorNotice {...screenNoticeProps(error)} />}
             </div>
@@ -988,7 +987,6 @@ function ProfileStep({
         <label>
           <span>
             <b>{t('Profile: Title')}</b>
-            <small>{t('How you are addressed.')}</small>
           </span>
           <input
             name="title"

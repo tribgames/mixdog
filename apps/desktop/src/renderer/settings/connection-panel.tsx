@@ -210,10 +210,7 @@ function ConnectionTimingsGroup({ timeline }: { timeline: ConnectionTimeline }) 
       .catch(() => setCopiedId(null));
   };
   return (
-    <Group
-      title={t('Connection timings')}
-      description={t('Recent startup and reconnect phase timings on this device.')}
-    >
+    <Group title={t('Connection timings')}>
       {timelines.length === 0 ? (
         <p className="conn-timelines-empty">{t('No connection timings recorded yet.')}</p>
       ) : (
@@ -588,7 +585,6 @@ function ConnectionDialogs({
       {dialog?.kind === 'rename-self' && settings && (
         <RenameDialog
           title={t('This PC’s name')}
-          description={t('Phones, browsers and other PCs show this name.')}
           helper={t('Leave empty to go back to the default name ({{defaultName}}).', {
             defaultName: settings.defaultName,
           })}

@@ -363,7 +363,6 @@ export function ConnectDeviceDialog({
     return (
       <ConnDialog
         title={t('Connected')}
-        description={t('You can disconnect it from the list at any time.')}
         viewKey="allowed"
         onEscape={onClose}
         footer={
@@ -391,7 +390,6 @@ export function ConnectDeviceDialog({
   return (
     <ConnDialog
       title={t('Connect a device')}
-      description={t('Choose the kind of device to connect.')}
       viewKey="connect"
       onEscape={onClose}
       footer={
@@ -583,7 +581,7 @@ export function RenameDialog({
   onClose,
 }: {
   title: string;
-  description: string;
+  description?: string;
   helper?: string;
   initial: string;
   allowEmpty: boolean;

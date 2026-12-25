@@ -228,7 +228,7 @@ export function SkillEditorDialog({
           />
         </ExtensionField>
       ) : null}
-      <ExtensionField label={t('Name')} note={t('Shown in skill lists and menus.')}>
+      <ExtensionField label={t('Name')}>
         <input
           name="skill-name"
           defaultValue={name}
@@ -240,10 +240,7 @@ export function SkillEditorDialog({
           pattern="[a-z0-9]+(?:-[a-z0-9]+)*"
         />
       </ExtensionField>
-      <ExtensionField
-        label={t('Description')}
-        note={t('One sentence on what this skill does. Shown in the skill list.')}
-      >
+      <ExtensionField label={t('Description')} note={t('Say what it does in one sentence.')}>
         <input
           name="skill-description"
           defaultValue={readOnly ? skillDisplayDescription(skill || {}) : String(skill?.description || '')}
@@ -299,11 +296,7 @@ export function SkillEditorDialog({
         <ExtensionNote>{t('Tool links are saved locally without changing the imported skill.')}</ExtensionNote>
         <ErrorNotice errors={Array.isArray(skill?.dependencyIssues) ? skill.dependencyIssues.map(String) : []} />
       </ExtensionField>
-      <ExtensionField
-        className="workflows-md-field extensions-instructions-field"
-        label={t('Instructions')}
-        note={t('Instructions that define how this skill works.')}
-      >
+      <ExtensionField className="workflows-md-field extensions-instructions-field" label={t('Instructions')}>
         <textarea
           name="skill-instructions"
           defaultValue={instructions || (editing ? '' : '# Instructions\n\nDescribe how to use this skill.')}

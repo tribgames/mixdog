@@ -404,7 +404,6 @@ function WebhookEditor({
         >
           <label className="schedules-field">
             <span>{t('Name')}</span>
-            <small>{t('Used in the endpoint URL and webhook lists.')}</small>
             <input
               name="webhook-name"
               defaultValue={draft.name}
@@ -450,7 +449,6 @@ function WebhookEditor({
           <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
           <div className="schedules-field">
             <span>{t('Project')}</span>
-            <small>{t('Project used for each run.')}</small>
             <div className="schedules-frequency">
               <OpenSelect
                 ariaLabel={t('Webhook project')}
@@ -463,7 +461,6 @@ function WebhookEditor({
           </div>
           <div className="schedules-field">
             <span>{t('Executor')}</span>
-            <small>{t('A sub-agent does the work first and the bot relays its result.')}</small>
             <div className="schedules-frequency">
               <ExecutorAgentPicker
                 api={api}
@@ -479,7 +476,6 @@ function WebhookEditor({
           </div>
           <div className="schedules-field">
             <span>{t('Payload format')}</span>
-            <small>{t('How the request body is interpreted.')}</small>
             <div className="schedules-frequency">
               <OpenSelect
                 ariaLabel={t('Webhook payload format')}

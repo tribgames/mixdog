@@ -190,10 +190,7 @@ function renderComposerAddMenuPanel({
           }}
         >
           <CapabilityIcon name="attach-files" />
-          <span>
-            <b>{t('Attach files')}</b>
-            <small>{t('Add images or documents to this message.')}</small>
-          </span>
+          <span>{t('Attach files')}</span>
         </button>
         {clipboardImage && (
           <button

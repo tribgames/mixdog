@@ -349,7 +349,7 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
     { item: 'history', label: itemLabel('history'), icon: <History size={18} /> },
   ];
 
-  let description = t('Select data to import into the built-in browser');
+  let description = '';
   if (busy) description = t('Importing browser data…');
   else if (finished) description = errors.length ? t('Some data could not be imported') : t('Browser data imported');
 
@@ -365,13 +365,13 @@ export function BrowserImportDialog({ open, onClose, layer = 'pane' }: BrowserIm
         role="dialog"
         aria-modal="true"
         aria-labelledby="browser-import-title"
-        aria-describedby="browser-import-description"
+        aria-describedby={description ? 'browser-import-description' : undefined}
         data-settings-nested-dialog
       >
         <header>
           <div>
             <h2 id="browser-import-title">{t('Import from browser')}</h2>
-            <p id="browser-import-description">{description}</p>
+            {description && <p id="browser-import-description">{description}</p>}
           </div>
           {!busy && (
             <button

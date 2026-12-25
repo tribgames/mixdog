@@ -159,7 +159,7 @@ export function ThemeFilesGroup() {
           setActiveUserTheme(value === BUILTIN_THEME_ID ? null : value);
         }}
       />
-      <SkinRow title={t('Theme files')} description={t('Export the current or built-in theme to edit.')}>
+      <SkinRow title={t('Theme files')}>
         <div className="appearance-actions">
           <ActionButton onClick={() => fileInput.current?.click()}>{t('Import theme file')}</ActionButton>
           <ActionButton onClick={exportFile}>{t('Export theme file')}</ActionButton>
@@ -301,7 +301,7 @@ export function FontsGroup() {
   const uiPx = `${fonts.uiSize}px`;
   const codePx = `${fonts.codeSize}px`;
   return (
-    <Group title={t('Fonts')} description={t('Choose an installed font; missing characters use built-in.')}>
+    <Group title={t('Fonts')}>
       <SkinRow title={t('UI font')}>
         <FontField label={t('UI font')} value={fonts.ui} fonts={installed} onCommit={(ui) => setFontSettings({ ui })} />
       </SkinRow>
@@ -313,7 +313,7 @@ export function FontsGroup() {
           onCommit={(mono) => setFontSettings({ mono })}
         />
       </SkinRow>
-      <SkinRow title={t('UI size')} description={t('Scales app text (Ctrl/⌘ +, −, 0 to reset).')}>
+      <SkinRow title={t('UI size')} description={t('Ctrl/⌘ +, −, 0')}>
         <div className="skin-slider">
           <input
             type="range"

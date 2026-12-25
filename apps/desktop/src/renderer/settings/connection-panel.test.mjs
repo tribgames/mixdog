@@ -561,7 +561,6 @@ test('Connect a device: the phone view shows the install QR, the code and the ap
   await click(buttonNamed(document, 'Connect a device'));
   const dialog = document.querySelector('.conn-dialog');
   assert.equal(dialog.querySelector('h3').textContent, 'Connect a device');
-  assert.equal(dialog.querySelector('header p').textContent, 'Choose the kind of device to connect.');
   assert.deepEqual(
     [...dialog.querySelectorAll('[role="tab"]')].map((tab) => [tab.textContent, tab.getAttribute('aria-selected')]),
     [

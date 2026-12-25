@@ -549,7 +549,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
           editTarget.path === null ? <FileText size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />
         }
         title={editTarget.title}
-        tagline={editTarget.path ?? t('Used for every project.')}
+        tagline={editTarget.path ?? undefined}
         onClose={closeEdit}
         onSubmit={(event) => {
           event.preventDefault();

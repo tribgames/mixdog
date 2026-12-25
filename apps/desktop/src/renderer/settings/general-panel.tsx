@@ -335,8 +335,6 @@ function SessionTabModeChoice({ pending }: Pick<PanelContext, 'pending'>) {
   return (
     <SelectRow
       title={t('Session tabs')}
-      description={t('Show every open session as a tab, or only the current session.')}
-      showDescription
       value={mode}
       disabled={Boolean(pending)}
       options={[
@@ -528,7 +526,6 @@ export function WorkPanel({ data, pending, run }: PanelContext) {
     <Group title={t('Tools and instructions')}>
       <ToggleRow
         title={t('Web search')}
-        description={t('Expose web search and web fetch tools to new sessions.')}
         checked={webSearchModule.enabled !== false}
         disabled={busy}
         onChange={(enabled) => void run('setWebSearchEnabled', [enabled])}

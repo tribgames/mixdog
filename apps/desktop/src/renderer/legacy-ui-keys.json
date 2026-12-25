@@ -64,7 +64,6 @@
   "Commented",
   "Commit messages",
   "Committing with an empty summary writes the message from the included changes (maintenance model), then commits.",
-  "Compact automatically as the active context reaches its limit.",
   "Conflicted",
   "Context composition",
   "Context mix",

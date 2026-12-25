@@ -148,7 +148,7 @@ function McpPairListEditor({
   onChange,
 }: {
   label: string;
-  description: string;
+  description?: string;
   values: PairRow[];
   keyPlaceholder: string;
   valuePlaceholder: string;
@@ -158,7 +158,7 @@ function McpPairListEditor({
   return (
     <fieldset className="extensions-mcp-list">
       <legend>{label}</legend>
-      <small>{description}</small>
+      {description && <small>{description}</small>}
       <PairRows
         values={values}
         keyPlaceholder={keyPlaceholder}
@@ -488,12 +488,7 @@ export function McpEditorDialog({
           pattern="[a-z0-9_.-]+"
         />
       </ExtensionField>
-      <ExtensionField
-        as="div"
-        className="extensions-mcp-transport-field"
-        label={t('Transport')}
-        note={t('How the app connects to this MCP server.')}
-      >
+      <ExtensionField as="div" className="extensions-mcp-transport-field" label={t('Transport')}>
         {autoDetect && <ExtensionNote>{t('Auto-detect')}</ExtensionNote>}
         {!autoDetect && (
           // biome-ignore lint/a11y/useSemanticElements: a div button group; <fieldset> would change the element tag.
@@ -521,7 +516,7 @@ export function McpEditorDialog({
       {transport === 'stdio' ? (
         // Keyed so a transport switch remounts the fields: the stdio and HTTP inputs sit at the same positions.
         <Fragment key="stdio">
-          <ExtensionField label={t('Command')} note={t('Executable used to start the stdio server.')}>
+          <ExtensionField label={t('Command')}>
             <input
               name="mcp-command"
               defaultValue={String(config.command || '')}
@@ -540,7 +535,6 @@ export function McpEditorDialog({
           />
           <McpPairListEditor
             label={t('Environment')}
-            description={t('Environment variables passed to the server.')}
             values={env}
             keyPlaceholder={t('Key')}
             valuePlaceholder={t('Value')}
@@ -555,7 +549,7 @@ export function McpEditorDialog({
             busy={busy}
             onChange={setEnvVars}
           />
-          <ExtensionField label={t('Working directory')} note={t('Optional directory used when starting the server.')}>
+          <ExtensionField label={t('Working directory')} note={t('Optional')}>
             <input
               name="mcp-cwd"
               defaultValue={String(config.cwd || '')}
@@ -568,7 +562,7 @@ export function McpEditorDialog({
       ) : (
         !autoDetect && (
           <Fragment key="http">
-            <ExtensionField label={t('URL')} note={t('Streamable HTTP server endpoint.')}>
+            <ExtensionField label={t('URL')}>
               <input
                 name="mcp-url"
                 type="url"
@@ -627,7 +621,6 @@ export function McpEditorDialog({
             </ExtensionField>
             <McpPairListEditor
               label={t('Headers')}
-              description={t('HTTP request headers.')}
               values={headers}
               keyPlaceholder={t('Key')}
               valuePlaceholder={t('Value')}

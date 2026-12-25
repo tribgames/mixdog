@@ -304,7 +304,6 @@ function ContextPanel({ data, pending, run }: PanelContext) {
       <Group title={t('Session names')}>
         <ToggleRow
           title={t('Let AI rename sessions')}
-          description={t('Allow the assistant to give a session a descriptive title.')}
           checked={sessionTitles.aiSessionTitles !== false}
           disabled={busy}
           onChange={(enabled) => void run('setAiSessionTitles', [enabled])}
@@ -313,7 +312,6 @@ function ContextPanel({ data, pending, run }: PanelContext) {
       <Group title={t('Compaction')}>
         <ToggleRow
           title={t('Auto-compact')}
-          description={t('Compact automatically as the active context reaches its limit.')}
           checked={compaction.auto !== false}
           disabled={busy}
           onChange={(enabled) => void run('setCompactionSettings', [{ auto: enabled }])}
@@ -454,7 +452,7 @@ function DesktopPowerGroup() {
     );
   };
   return (
-    <Group title={t('Power')} description={t('Prevent sleep while agents work so long runs don’t stall.')}>
+    <Group title={t('Power')}>
       <ToggleRow
         title={t('Keep system awake while working')}
         checked={keepAwake}

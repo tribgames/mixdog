@@ -40,6 +40,11 @@
   gap: 12px;
 }
 
+/* A title alone centres on the taller close button. */
+.browser-import-dialog header:not(:has(p)) {
+  align-items: center;
+}
+
 .browser-import-dialog header > div {
   display: flex;
   min-width: 0;

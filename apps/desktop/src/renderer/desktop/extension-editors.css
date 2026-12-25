@@ -22,14 +22,12 @@
   align-items: center;
   column-gap: 16px;
 }
-.extensions-mcp-transport-field > span,
-.extensions-mcp-transport-field > small {
+.extensions-mcp-transport-field > span {
   grid-column: 1;
 }
 .extensions-mcp-transport-field > .extensions-mcp-transport,
 .extensions-mcp-transport-field > .extensions-note {
   grid-column: 2;
-  grid-row: 1 / span 2;
 }
 @media (max-width: 560px) {
   .extensions-mcp-transport-field {
@@ -38,7 +36,6 @@
   .extensions-mcp-transport-field > .extensions-mcp-transport,
   .extensions-mcp-transport-field > .extensions-note {
     grid-column: 1;
-    grid-row: auto;
     justify-self: stretch;
   }
   .extensions-mcp-transport {

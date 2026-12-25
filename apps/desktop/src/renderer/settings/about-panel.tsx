@@ -82,7 +82,6 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
       <ResourceRow
         title={t('GitHub')}
         className="settings-about-row"
-        description={t('Source, releases, and discussions — a star helps Mixdog grow.')}
         actions={
           <>
             <ActionButton disabled={busy || starred} onClick={star}>
@@ -97,13 +96,11 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
       <ResourceRow
         title={t('Sponsor')}
         className="settings-about-row"
-        description={t('Help make Mixdog better.')}
         actions={<ActionButton onClick={() => open(SPONSOR_URL)}>{`${t('Sponsor')} ↗`}</ActionButton>}
       />
       <ResourceRow
         title={t('Report an issue')}
         className="settings-about-row"
-        description={t('Bug reports and feature requests.')}
         actions={
           <ActionButton disabled={busy} onClick={() => open(MIXDOG_ISSUES_URL)}>
             {t('Issues ↗')}
@@ -113,7 +110,6 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
       <ResourceRow
         title={t('Feedback')}
         className="settings-about-row"
-        description={t('Send a bug report or suggestion to the Mixdog team.')}
         actions={
           <ActionButton disabled={busy} onClick={() => setFeedbackOpen(true)}>
             {t('Give feedback')}
@@ -123,7 +119,6 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
       <ResourceRow
         title={t('Changelog')}
         className="settings-about-row"
-        description={t('See what changed in each version.')}
         actions={
           <ActionButton disabled={busy} onClick={openChangelog}>
             {t('View changelog')}

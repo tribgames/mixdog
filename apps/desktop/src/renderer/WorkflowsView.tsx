@@ -259,7 +259,7 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
                 type="button"
                 className="schedules-row utilities-row sidebar-resource-row workflows-agent-summary-row workflows-default-agent-summary-row"
                 style={{ order: defaultAgentOrder.orderedIds.indexOf('web-search') }}
-                title={t('Use when running the web_search tool.')}
+                data-tooltip={t('Agent settings')}
                 disabled={busy}
                 aria-label={t('Edit Web Search')}
                 onClick={() =>

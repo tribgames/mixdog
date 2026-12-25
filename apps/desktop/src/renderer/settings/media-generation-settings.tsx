@@ -270,7 +270,6 @@ function GeneratorRow({ kind, data }: { kind: MediaKind; data: MediaGenerationDa
               data.pinsReady
                 ? {
                     label: t('Auto (last used)'),
-                    description: t('Uses the generator last used.'),
                     selected: !pin,
                     onSelect: () => void data.save(kind, null),
                   }

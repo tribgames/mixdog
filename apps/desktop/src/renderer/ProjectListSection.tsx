@@ -114,18 +114,12 @@ export function ProjectListSection({
       )}
       {onMemoryControl && (
         <div className="schedules-list projects-list projects-common-instructions">
-          <button
-            type="button"
-            className="schedules-row utilities-row projects-row"
-            data-tooltip={t('Used for every project.')}
-            onClick={() => openEditor(null)}
-          >
+          <button type="button" className="schedules-row utilities-row projects-row" onClick={() => openEditor(null)}>
             <span className="sidebar-resource-icon" aria-hidden="true">
               <FileText size={16} />
             </span>
             <span className="schedules-row-copy utilities-row-copy">
               <b>{t('Common Memory')}</b>
-              <small>{t('Used for every project.')}</small>
             </span>
             <ChevronRight className="utilities-row-chevron" size={16} aria-hidden="true" />
           </button>

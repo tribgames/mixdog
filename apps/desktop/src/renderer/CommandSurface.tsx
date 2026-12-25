@@ -159,7 +159,6 @@ export function CommandSurface({
         role="dialog"
         aria-modal={open ? 'true' : 'false'}
         aria-labelledby="command-surface-title"
-        aria-describedby="command-surface-description"
         tabIndex={-1}
         aria-busy={loading || refreshing || Boolean(pending)}
       >
@@ -193,9 +192,6 @@ export function CommandSurface({
           <div className="mixdog-settings__body">
             <PaneSurfaceGate ready={!loading || paintsFromSnapshot} label={t('Loading {{title}}…', { title })}>
               <div className="command-surface-content">
-                <p id="command-surface-description" className="sr-only">
-                  {t('{{title}} for the active session.', { title })}
-                </p>
                 {surface === 'stats' && error && (
                   <ErrorNotice
                     error={error}

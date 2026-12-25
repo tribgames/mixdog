@@ -245,7 +245,7 @@ export function SkinPanel(_props: Partial<PanelContext>) {
               ))}
             </div>
           </SkinRow>
-          <SkinRow title={t('Background photo')} description={t('Turn off to keep the colors and hide the picture.')}>
+          <SkinRow title={t('Background photo')}>
             <CompactSwitch
               label={t('Background photo')}
               checked={state.photo}

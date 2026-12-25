@@ -164,7 +164,6 @@ test('the button opens the catalog itself: Auto first, grouped by provider, a si
     );
     const rows = optionRows();
     assert.equal(name(rows[0]), 'Auto (last used)');
-    assert.match(rows[0].textContent, /Uses the generator last used\./);
     assert.equal(rows[0].getAttribute('aria-checked'), 'true');
     const labels = rows.map(name);
     assert.ok(

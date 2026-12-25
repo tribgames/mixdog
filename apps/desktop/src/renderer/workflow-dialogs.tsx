@@ -216,7 +216,6 @@ export function WorkflowEditorDialog({
         >
           <label className="schedules-field">
             <span>{t('Name')}</span>
-            <small>{t('Shown in workflow lists and the composer.')}</small>
             <input
               name="workflow-name"
               defaultValue={String(pack?.name || '')}
@@ -230,7 +229,6 @@ export function WorkflowEditorDialog({
           </label>
           <label className="schedules-field">
             <span>{t('Description')}</span>
-            <small>{t('Shown in workflow lists and included in the prompt.')}</small>
             <input
               name="workflow-description"
               defaultValue={String(pack?.description || '')}
@@ -349,7 +347,6 @@ export function AgentEditorDialog({
         >
           <label className="schedules-field">
             <span>{t('Name')}</span>
-            <small>{t('Shown in agent lists and delegation menus.')}</small>
             <input
               name="agent-name"
               defaultValue={String(agent?.name || '')}
@@ -363,7 +360,6 @@ export function AgentEditorDialog({
           </label>
           <label className="schedules-field">
             <span>{t('When to use')}</span>
-            <small>{t('When to delegate to this agent.')}</small>
             <input
               name="agent-description"
               defaultValue={String(agent?.description || '')}

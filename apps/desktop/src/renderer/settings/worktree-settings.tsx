@@ -76,8 +76,6 @@ export function WorktreeSettings({ active = true }: { active?: boolean }) {
       <Group title={t('Create')}>
         <SelectRow
           title={t('New task default')}
-          description={t('Work in the project folder or a separate worktree.')}
-          showDescription
           value={settings.newTaskDefault}
           options={[
             { value: 'branch', label: t('Current branch') },

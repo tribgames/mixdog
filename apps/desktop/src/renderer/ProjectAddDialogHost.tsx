@@ -85,7 +85,7 @@ function projectAddDialog({
         </>
       }
     >
-      <ExtensionField label={t('Name')} note={t('Shown in the Projects list.')}>
+      <ExtensionField label={t('Name')}>
         <input
           name="project-name"
           value={addName}
@@ -97,7 +97,7 @@ function projectAddDialog({
           onChange={(event) => setAddName(event.currentTarget.value)}
         />
       </ExtensionField>
-      <ExtensionField as="div" label={t('Folder')} note={t('Folder opened for this project.')}>
+      <ExtensionField as="div" label={t('Folder')}>
         <div className="projects-folder-row">
           <code>
             <bdi>{addPath || t('No folder selected')}</bdi>

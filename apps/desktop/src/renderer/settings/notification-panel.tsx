@@ -310,7 +310,7 @@ function TestNotificationRow({ api, deviceId }: { api: NotificationsApi; deviceI
   };
   return (
     <>
-      <Row title={t('Send test notification')} description={t('Send a test notification with current settings.')}>
+      <Row title={t('Send test notification')}>
         <ActionButton disabled={busy || !api.sendTestNotification} onClick={send}>
           {t('Send')}
         </ActionButton>
@@ -324,13 +324,9 @@ function TestNotificationRow({ api, deviceId }: { api: NotificationsApi; deviceI
   );
 }
 
-const EVENT_ROWS: ReadonlyArray<{ event: NotificationEvent; title: () => string; description?: () => string }> = [
+const EVENT_ROWS: ReadonlyArray<{ event: NotificationEvent; title: () => string }> = [
   { event: 'finished', title: () => t('When a reply finishes') },
-  {
-    event: 'question',
-    title: () => t('When a question arrives'),
-    description: () => t('The agent stopped to wait for your answer.'),
-  },
+  { event: 'question', title: () => t('When a question arrives') },
   { event: 'approval', title: () => t('When an approval is requested') },
   { event: 'error', title: () => t('When a turn stops on an error') },
 ];
@@ -370,13 +366,11 @@ function DeviceSettings({
           onChange={(scope) => save({ scope: scope as NotificationScope })}
         />
       </Group>
-      <Group title={t('What to notify')} description={t('You are notified of these in the conversations above.')}>
-        {EVENT_ROWS.map(({ event, title, description }) => (
+      <Group title={t('What to notify')}>
+        {EVENT_ROWS.map(({ event, title }) => (
           <ToggleRow
             key={event}
             title={title()}
-            description={description?.()}
-            showDescription
             checked={prefs.events[event]}
             onChange={(value) => save({ events: { [event]: value } })}
           />
