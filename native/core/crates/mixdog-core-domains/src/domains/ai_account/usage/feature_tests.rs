@@ -36,6 +36,7 @@ fn only_a_registered_oauth_provider_refreshes_the_reading() {
 fn the_title_run_is_internal_and_the_users_own_conversation_is_not() {
     assert_eq!(internal_kind("session-title"), "session-title");
     assert_eq!(internal_kind(" Session-Title "), "session-title");
+    assert_eq!(internal_kind("effort-judge"), "effort-judge");
     assert_eq!(internal_kind(""), "");
 }
 

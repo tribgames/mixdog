@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 
 use super::tool_exposure::{TOOL_BRIDGE_GUIDANCE, is_tool_bridge_enabled};
 
-/// `SKILL_TRIGGER_LISTING_MAX`.
+/// The characters a deferred tool's or MCP server's line shows; the skill list has its own limit.
 const TRIGGER_LISTING_MAX: usize = 100;
 
 // The native deferred-pool manifest and the static bridge guidance occupy the same slot: one

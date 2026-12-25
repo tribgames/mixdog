@@ -16,4 +16,5 @@ mod session_files;
 pub use adapter::AntigravityCliAdapter;
 pub use credentials::AntigravityCliLogin;
 pub use credentials::PROVIDER_ID;
-pub use session_files::ProbeLeftovers;
+pub use session_files::SessionFiles;
+pub use session_files::StoredSession;

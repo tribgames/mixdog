@@ -10,8 +10,9 @@ import { CopyControl } from './transcript-primitives';
 import { buildContextMap } from '../../../../packages/protocol-client/src/rows/context-inspection.mjs';
 import { emptyStateHost } from './empty-state-host';
 
-/** `tokenizer`: counted with the model's own vocabulary. Anything else, or none, is an estimate. */
-type TokenSource = 'tokenizer' | 'tokenizer_approx' | 'mixed';
+/** `provider`: the provider's own count. `tokenizer`: counted with the model's own vocabulary. Anything else, or none, is
+ *  an estimate. */
+type TokenSource = 'provider' | 'tokenizer' | 'tokenizer_approx' | 'mixed';
 type Category = {
   key: string;
   label: string;
@@ -20,7 +21,7 @@ type Category = {
   tokenSource?: TokenSource;
   count: number;
 };
-type Entry = {
+export type Entry = {
   id: string;
   category: string;
   label: string;
@@ -34,6 +35,8 @@ type Entry = {
   ordinal?: number;
   name?: string;
   toolResults?: { name: string; tokens: number }[];
+  /** Joined the conversation after the measured request: no figure of the measured total holds it. */
+  pending?: boolean;
 };
 type Calibration = {
   source: 'provider' | 'estimate';
@@ -48,7 +51,22 @@ export type ContextInspection = {
   entries: Entry[];
   estimatedTokens: number;
   calibration?: Calibration;
+  /** The core still counts parts of this reading (command-surface-lifecycle.ts asks for them once). */
+  counting?: boolean;
 };
+
+type RowOrder = <T>(rows: T[], keyOf: (row: T) => string) => T[];
+
+/** Keeps rows where a reading first showed them: figures that arrive for it later move none. */
+function useRowOrder(revision: string): RowOrder {
+  const shown = useRef({ revision, places: new Map<string, number>() });
+  if (shown.current.revision !== revision) shown.current = { revision, places: new Map() };
+  const { places } = shown.current;
+  return (rows, keyOf) => {
+    for (const row of rows) if (!places.has(keyOf(row))) places.set(keyOf(row), places.size);
+    return [...rows].sort((a, b) => (places.get(keyOf(a)) ?? 0) - (places.get(keyOf(b)) ?? 0));
+  };
+}
 
 const GROUP_LABELS: Record<string, string> = {
   user: 'User',
@@ -86,21 +104,30 @@ export function contextPreviewMarkdown(text: string, kind?: string): string {
   return `${fence}json\n${text}\n${fence}`;
 }
 
-/** A count is printed as it is; an estimate carries the approximation mark. */
-export function shownTokens(row: { tokens: number; tokenSource?: string }): string {
-  return row.tokenSource === 'tokenizer' ? uiNumber(row.tokens) : `≈${uiNumber(row.tokens)}`;
+export function isCounted(row: { tokenSource?: string }): boolean {
+  return row.tokenSource === 'provider' || row.tokenSource === 'tokenizer';
 }
 
-/** The total of rows, a count only when every row that costs anything is one. */
-function shownTotal(rows: readonly { tokens: number; tokenSource?: string }[]): string {
-  const counted =
-    rows.some((row) => row.tokenSource === 'tokenizer') &&
-    rows.every((row) => row.tokens <= 0 || row.tokenSource === 'tokenizer');
+/** A count is printed as it is; an estimate carries the approximation mark. */
+export function shownTokens(row: { tokens: number; tokenSource?: string }): string {
+  return isCounted(row) ? uiNumber(row.tokens) : `≈${uiNumber(row.tokens)}`;
+}
+
+/** What an entry takes of the context; one that takes none of what the figures measure has none. */
+function entryFigure(entry: Entry): string {
+  return entry.pending || entry.state === 'deferred' ? '—' : shownTokens(entry);
+}
+
+/** The total of a group's entries, a count only when every entry that costs anything is one. */
+function groupFigure(entries: readonly Entry[]): string {
+  const rows = entries.filter((entry) => !entry.pending);
+  if (!rows.length || rows[0].group === 'deferred') return '—';
+  const counted = rows.some(isCounted) && rows.every((row) => row.tokens <= 0 || isCounted(row));
   return shownTokens({ tokens: sumTokens(rows), tokenSource: counted ? 'tokenizer' : undefined });
 }
 
-function sumTokens(rows: readonly { tokens: number }[]): number {
-  return rows.reduce((sum, row) => sum + row.tokens, 0);
+function sumTokens(rows: readonly { tokens: number; pending?: boolean }[]): number {
+  return rows.reduce((sum, row) => (row.pending ? sum : sum + row.tokens), 0);
 }
 
 const ROLE_LABELS: Record<string, string> = {
@@ -148,7 +175,7 @@ function entryPreviewContents({
           <ChevronLeft size={16} />
         </button>
         <h3>{entry ? entryLabel(entry) : ''}</h3>
-        <span>{entry ? shownTokens(entry) : ''}</span>
+        <span>{entry ? entryFigure(entry) : ''}</span>
       </header>
       {preview.truncated ? (
         <p className="context-inspector-note context-detail-note">{t('Preview limited to 32,000 characters.')}</p>
@@ -187,6 +214,7 @@ function groupedEntries(entries: Entry[]): [string, Entry[]][] {
 function entryListContents({
   category,
   entries,
+  inOrder,
   expanded,
   setExpanded,
   tokenTitle,
@@ -195,13 +223,14 @@ function entryListContents({
 }: {
   category: Category;
   entries: Entry[];
+  inOrder: RowOrder;
   expanded: Record<string, boolean>;
   setExpanded: Dispatch<SetStateAction<Record<string, boolean>>>;
-  tokenTitle(entry: { tokens: number; estimatedTokens?: number }): string | undefined;
+  tokenTitle(entry: { tokens: number; estimatedTokens?: number; pending?: boolean }): string | undefined;
   onPreview?(entry: Entry): void;
   onClose(): void;
 }) {
-  const ordered = groupedEntries(entries);
+  const ordered = inOrder(groupedEntries(entries), ([key]) => `group:${category.key}:${key}`);
   const grouped = ordered.length > 1;
   const row = (entry: Entry) => (
     <button
@@ -217,7 +246,7 @@ function entryListContents({
         {entry.state === 'deferred' ? <small className="context-entry-badge">{t('Deferred')}</small> : null}
         {entry.toolResults?.length ? <small className="context-entry-tools">{toolResultLine(entry)}</small> : null}
       </span>
-      <strong>{entry.state === 'deferred' ? '—' : shownTokens(entry)}</strong>
+      <strong>{entryFigure(entry)}</strong>
     </button>
   );
   return (
@@ -248,7 +277,7 @@ function entryListContents({
                   <ChevronRight size={14} aria-hidden="true" />
                   <span>{groupLabel(key)}</span>
                   <small>{t('{{count}} items', { count: rows.length })}</small>
-                  <strong>{key === 'deferred' ? '—' : shownTotal(rows)}</strong>
+                  <strong>{groupFigure(rows)}</strong>
                 </button>
                 {open ? rows.map(row) : null}
               </div>
@@ -318,7 +347,8 @@ export function ContextInspector({
 }: {
   inspection: ContextInspection;
   windowTokens: number;
-  /** The provider-measured usage the header shows; what exceeds the categories is listed as unattributed. */
+  /** The provider-measured usage the header shows, which the categories are within; what exceeds them is listed as
+   *  unattributed. */
   measuredUsage?: number | null;
   request?: ContextRequest;
 }) {
@@ -327,11 +357,15 @@ export function ContextInspector({
   const [hovered, setHovered] = useState('');
   const [bubble, setBubble] = useState<{ x: number; y: number; flip: boolean; text: string } | null>(null);
   const { preview, openPreview, closePreview } = useEntryPreview(inspection, request);
-  const rankedCategories = rankContextCategories(inspection.categories.filter((row) => row.key !== 'host'));
+  const inOrder = useRowOrder(inspection.revision);
+  const rankedCategories = inOrder(
+    rankContextCategories(inspection.categories.filter((row) => row.key !== 'host')),
+    (row) => `category:${row.key}`
+  );
   if (category && !rankedCategories.some((row) => row.key === category)) setCategory('');
   const categorizedTokens = sumTokens(rankedCategories);
   const unattributed = measuredUsage != null && measuredUsage > categorizedTokens;
-  const measuredTokens = unattributed ? measuredUsage : Math.max(categorizedTokens, inspection.estimatedTokens);
+  const measuredTokens = measuredUsage ?? Math.max(categorizedTokens, inspection.estimatedTokens);
   const uncategorizedTokens = Math.max(0, measuredTokens - categorizedTokens);
   const mapCategories =
     uncategorizedTokens > 0 ? [...rankedCategories, { key: 'used', tokens: uncategorizedTokens }] : rankedCategories;
@@ -343,8 +377,8 @@ export function ContextInspector({
   };
   const calibration = inspection.calibration;
   const calibrated = calibration?.source === 'provider';
-  const tokenTitle = (entry: { tokens: number; estimatedTokens?: number }) =>
-    calibrated && entry.estimatedTokens !== undefined && entry.estimatedTokens !== entry.tokens
+  const tokenTitle = (entry: { tokens: number; estimatedTokens?: number; pending?: boolean }) =>
+    entry.estimatedTokens !== undefined && (entry.pending || (calibrated && entry.estimatedTokens !== entry.tokens))
       ? t('Raw estimate: ≈{{tokens}}', { tokens: uiNumber(entry.estimatedTokens) })
       : undefined;
   const entries = inspection.entries.filter((entry) => entry.category === category);
@@ -405,7 +439,7 @@ export function ContextInspector({
     t('Each block represents approximately {{tokens}} tokens.', {
       tokens: uiNumber(Math.ceil(map.blockTokens)),
     }),
-    t('Category estimates are not provider measurements.'),
+    rankedCategories.every(isCounted) ? '' : t('Category estimates are not provider measurements.'),
     map.overflow ? t('Estimated content exceeds the context window.') : '',
   ]
     .filter(Boolean)
@@ -431,6 +465,7 @@ export function ContextInspector({
           : entryListContents({
               category: selected,
               entries,
+              inOrder,
               expanded,
               setExpanded,
               tokenTitle,

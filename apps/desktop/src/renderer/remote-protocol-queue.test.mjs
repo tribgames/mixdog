@@ -727,6 +727,24 @@ test('a session diff that runs for minutes holds neither a write, a read behind 
   await Promise.all([...diffs, ...calls, status, write]);
 });
 
+test('the counts an open context dialog waits for hold no other call, its own next reading included', async () => {
+  const connection = {};
+  const held = deferred();
+  const context = (options) => [{ capability: 'contextStatus', args: [options], sessionId: 's1' }];
+  const counted = runQueued(
+    connection,
+    'invokeCapability',
+    context({ inspect: true, whenCounted: true }),
+    () => held.promise
+  );
+  const seen = [];
+  await runQueued(connection, 'writeProjectFile', [], async () => void seen.push('write'));
+  await runQueued(connection, 'invokeCapability', context({ inspect: true }), async () => void seen.push('reading'));
+  assert.deepEqual(seen, ['write', 'reading']);
+  held.resolve('counted');
+  assert.equal(await counted, 'counted');
+});
+
 for (const action of ['close', 'activate', 'version', 'reopen', 'restore', 'network']) {
   test(`a tab list asked after a visualize ${action} is read once it ended, a session diff beside it still out`, async () => {
     const connection = {};

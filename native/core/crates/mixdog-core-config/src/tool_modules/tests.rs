@@ -11,13 +11,26 @@ use crate::config::ConfigLanes;
 struct MockHost {
     external: Mutex<External>,
     prepare_error: Mutex<Option<String>>,
+    /// Told once a preparation runs, which then waits for the second.
+    prepare_hold: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
     calls: Mutex<Vec<Value>>,
     tick: watch::Sender<u64>,
+    /// The external judge's stored secret, and whether its last judgment failed.
+    key: Mutex<Option<String>>,
+    failed: std::sync::atomic::AtomicBool,
 }
 
 impl MockHost {
     fn new(external: External) -> Arc<Self> {
-        Arc::new(Self { external: Mutex::new(external), prepare_error: Mutex::default(), calls: Mutex::default(), tick: watch::channel(0).0 })
+        Arc::new(Self {
+            external: Mutex::new(external),
+            prepare_error: Mutex::default(),
+            prepare_hold: Mutex::default(),
+            calls: Mutex::default(),
+            tick: watch::channel(0).0,
+            key: Mutex::default(),
+            failed: Default::default(),
+        })
     }
 
     fn record(&self, call: Value) {
@@ -40,6 +53,11 @@ impl ToolModulesHost for MockHost {
             Some(engines) => json!(["prepare", name, { "engines": engines }]),
             None => json!(["prepare", name]),
         });
+        let hold = self.prepare_hold.lock().unwrap().take();
+        if let Some((reached, release)) = hold {
+            reached.notify_one();
+            release.notified().await;
+        }
         if let Some(error) = self.prepare_error.lock().unwrap().clone() {
             return Err(error);
         }
@@ -55,7 +73,28 @@ impl ToolModulesHost for MockHost {
     }
 
     async fn shutdown_effort_judge(&self) {
-        // Node's call goes to the real judge client, which the recorder does not observe.
+        self.record(json!(["shutdownJudge"]));
+    }
+
+    fn stop_effort_judge_installs(&self) {
+        self.record(json!(["stopInstalls"]));
+    }
+
+    async fn effort_judge_secret(&self) -> Option<String> {
+        self.key.lock().unwrap().clone()
+    }
+
+    async fn set_effort_judge_secret(&self, secret: Option<&str>) -> Result<(), String> {
+        *self.key.lock().unwrap() = secret.map(str::to_owned);
+        Ok(())
+    }
+
+    fn effort_judge_failed(&self) -> bool {
+        self.failed.load(Ordering::SeqCst)
+    }
+
+    fn forget_effort_judge_failure(&self) {
+        self.failed.store(false, Ordering::SeqCst);
     }
 
     fn invalidate_context_status_cache(&self) {
@@ -263,6 +302,163 @@ async fn fresh_config_reports_auto_effort_inactive_with_high_base_and_explicit_e
     assert!(builtin_feature_active(&config.agent(), "autoEffort", &|_| None, true));
     assert_eq!(enabled["autoEffort"]["enabled"], true);
     assert_eq!(enabled["autoEffortBase"], "medium");
+    cancel.cancel();
+}
+
+/// Nothing chosen: the built-in model judges, and its platform and install rules hold as before.
+#[tokio::test]
+async fn the_built_in_judge_is_the_default_and_keeps_its_platform_and_install_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut unsupported = plain_external();
+    unsupported.onnx_supported = false;
+    let (modules, host, _, config, cancel) = service(&dir, None, unsupported, Arc::new(|_| None)).await;
+    let judge = modules.settings().await["autoEffortJudge"].clone();
+    assert_eq!(
+        judge,
+        json!({ "kind": "local", "source": "model", "route": null, "address": "https://api.typesafe.ai", "model": "jev-latest", "keySaved": false, "failed": false })
+    );
+    assert_eq!(modules.settings().await["autoEffort"]["supported"], false);
+    assert_eq!(modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap_err().to_string(), EFFORT_JUDGE_UNSUPPORTED);
+    host.external.lock().unwrap().onnx_supported = true;
+    modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap();
+    assert_eq!(*host.calls.lock().unwrap(), [json!(["prepare", "autoEffort"])]);
+    assert!(config.agent().get("autoEffortJudge").is_none());
+    cancel.cancel();
+}
+
+/// With an external judge Auto effort is there without ONNX Runtime and downloads nothing.
+#[tokio::test]
+async fn an_external_judge_needs_neither_onnx_nor_the_judge_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut external = plain_external();
+    external.onnx_supported = false;
+    external.effort_judge = EffortJudgeState { available: false, installing: false, ready: false, last_error: json!("load failed"), info: json!({}) };
+    let (modules, host, _, config, cancel) = service(&dir, None, external, Arc::new(|_| None)).await;
+    let chosen = modules.set_auto_effort_judge(&json!({ "kind": "external" }), None).await.unwrap();
+    assert_eq!((&chosen["autoEffort"]["supported"], &chosen["autoEffort"]["enabled"]), (&json!(true), &json!(false)));
+    assert_eq!(*host.calls.lock().unwrap(), [json!(["stopInstalls"]), json!(["shutdownJudge"])], "the built-in model's download ends and it is unloaded");
+    host.calls.lock().unwrap().clear();
+
+    for installed in [modules.set_builtin_tool_enabled("autoEffort", true).await.unwrap(), modules.install_builtin_feature("autoEffort", None).await.unwrap()] {
+        let auto = &installed["autoEffort"];
+        assert_eq!((&auto["enabled"], &auto["installed"], &auto["ready"], &auto["lastError"]), (&json!(true), &json!(true), &json!(true), &json!("")));
+    }
+    assert!(host.calls.lock().unwrap().is_empty(), "nothing is downloaded: {:?}", host.calls.lock().unwrap());
+    assert!(builtin_feature_active(&config.agent(), "autoEffort", &|_| None, false));
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn the_judges_key_goes_to_the_secret_store_and_nowhere_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, publisher, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    let patch = json!({ "kind": "external", "source": "api", "address": " https://judge.test/v ", "model": "m" });
+    let value = modules.set_auto_effort_judge(&patch, Some(" sk-judge ")).await.unwrap();
+    assert_eq!(host.key.lock().unwrap().as_deref(), Some("https://judge.test sk-judge"));
+    assert_eq!((&value["autoEffortJudge"]["keySaved"], &value["autoEffortJudge"]["address"]), (&json!(true), &json!("https://judge.test/v")));
+    assert!(!value.to_string().contains("sk-judge"));
+    assert!(!std::fs::read_to_string(dir.path().join("mixdog-config.json")).unwrap().contains("sk-judge"));
+    assert!(!format!("{:?}", publisher.published()).contains("sk-judge"));
+    assert_eq!(config.agent()["autoEffortJudge"], json!({ "kind": "external", "source": "api", "address": "https://judge.test/v", "model": "m" }));
+
+    // Another settings writer keeps the choice.
+    let before = config.agent();
+    let mut after = before.clone();
+    after.insert("reactions".into(), json!(false));
+    crate::config::settings::save_and_adopt(&config, &before, &after).await.unwrap();
+    assert_eq!(config.agent()["autoEffortJudge"], before["autoEffortJudge"]);
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_judges_key_is_gone_once_the_address_names_another_service_whoever_changes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, _, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    let saved = |value: &Value| value["autoEffortJudge"]["keySaved"] == json!(true);
+    let patch = |address: &str| json!({ "kind": "external", "source": "api", "address": address });
+
+    for other in ["https://b.test", "https://a.test:8443", ""] {
+        assert!(saved(&modules.set_auto_effort_judge(&patch("https://a.test/v1"), Some("sk-a")).await.unwrap()));
+        assert!(saved(&modules.set_auto_effort_judge(&patch("https://a.test:443/v2"), None).await.unwrap()), "the same service keeps its key");
+        assert!(!saved(&modules.set_auto_effort_judge(&patch(other), None).await.unwrap()), "{other}");
+        assert!(host.key.lock().unwrap().is_none(), "the old key is removed: {other}");
+        assert!(!saved(&modules.set_auto_effort_judge(&patch("https://a.test/v1"), None).await.unwrap()), "it is entered again");
+    }
+
+    // Another writer of the settings, while the built-in judge is chosen too.
+    modules.set_auto_effort_judge(&patch("https://a.test"), Some("sk-a")).await.unwrap();
+    config
+        .update_agent(|agent| {
+            agent.insert("autoEffortJudge".into(), json!({ "kind": "local", "source": "api", "address": "https://b.test" }));
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(!saved(&modules.refresh().await));
+    assert!(host.key.lock().unwrap().is_none());
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_judge_is_reached_over_plain_http_on_this_computer_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, _, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    for refused in ["http://judge.test", "http://192.168.0.9:8000", "http://localhost.evil.test"] {
+        let error = modules.set_auto_effort_judge(&json!({ "address": refused }), Some("sk")).await.unwrap_err();
+        assert!(error.to_string().contains("https"), "{error}");
+    }
+    assert!(host.key.lock().unwrap().is_none() && config.agent().get("autoEffortJudge").is_none());
+    for allowed in ["http://localhost:8000", "http://127.0.0.1:8000/v", "http://[::1]:8000", "https://judge.test"] {
+        modules.set_auto_effort_judge(&json!({ "address": allowed }), None).await.unwrap();
+    }
+    cancel.cancel();
+}
+
+/// The download the switch ended reports a failure; Auto effort is on all the same, with the judge that was chosen.
+#[tokio::test]
+async fn a_judge_chosen_while_the_built_in_model_downloads_leaves_auto_effort_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, _, _, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    *host.prepare_error.lock().unwrap() = Some("cancelled".into());
+    assert!(modules.set_builtin_tool_enabled("autoEffort", true).await.is_err());
+    let (reached, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    *host.prepare_hold.lock().unwrap() = Some((reached.clone(), release.clone()));
+    let enabling = tokio::spawn({
+        let modules = modules.clone();
+        async move { modules.set_builtin_tool_enabled("autoEffort", true).await }
+    });
+    reached.notified().await;
+    modules.set_auto_effort_judge(&json!({ "kind": "external" }), None).await.unwrap();
+    release.notify_one();
+    assert_eq!(enabling.await.unwrap().unwrap()["autoEffort"]["enabled"], true);
+    cancel.cancel();
+}
+
+#[tokio::test]
+async fn a_judge_choice_is_checked_before_anything_is_stored_and_a_new_judge_starts_without_a_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (modules, host, _, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
+    for bad in [
+        json!({ "kind": "other" }),
+        json!({ "address": "file:///etc" }),
+        json!({ "address": "https://user:pw@judge.test" }),
+        json!({ "address": "https://judge.test/?key=1" }),
+        json!({ "route": { "provider": "p" } }),
+        json!({ "apiKey": "sk" }),
+        json!("external"),
+    ] {
+        assert!(modules.set_auto_effort_judge(&bad, Some("sk-judge")).await.is_err(), "{bad}");
+    }
+    assert!(host.key.lock().unwrap().is_none() && config.agent().get("autoEffortJudge").is_none());
+
+    modules.set_auto_effort_judge(&json!({ "kind": "external" }), None).await.unwrap();
+    let route = json!({ "provider": "openai", "model": "gpt-mini", "effort": "low", "fallbacks": [{ "provider": "p", "model": "x" }] });
+    host.failed.store(true, std::sync::atomic::Ordering::SeqCst);
+    let routed = modules.set_auto_effort_judge(&json!({ "route": route }), None).await.unwrap();
+    assert_eq!(routed["autoEffortJudge"]["route"], json!({ "provider": "openai", "model": "gpt-mini", "effort": "low" }));
+    assert_eq!(routed["autoEffortJudge"]["failed"], true);
+    let switched = modules.set_auto_effort_judge(&json!({ "source": "api" }), None).await.unwrap();
+    assert_eq!(switched["autoEffortJudge"]["failed"], false);
     cancel.cancel();
 }
 

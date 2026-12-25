@@ -170,6 +170,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     renewClientId: () => (ctx.deviceKeys ? claimClientId(true).then(() => undefined) : renewBrowserId()),
     acceptApproval: (credential, material) => adoptApproval(credential, material),
     verifyConnection: () => verifyApprovedConnection(),
+    pcList: () => ctx.pcList,
   });
 
   /** localStorage's sign that a device key was made for the pairing of

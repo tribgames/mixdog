@@ -151,6 +151,34 @@ test('restore removes file tokens whose bytes are unavailable but keeps restored
   );
 });
 
+test('a message handed back keeps where its files were picked, and any file sent whole', () => {
+  const log = { type: 'file', filename: 'server.log', mimeType: 'text/plain', data: 'eHg=' };
+  const backup = { type: 'file', filename: 'backup.zip', mimeType: 'application/zip', data: 'UEs=' };
+  const { attachments } = restoreAttachmentsFromRecord(
+    {
+      pastedImages: { 1: { id: 1, content: 'iVBO', mediaType: 'image/png', sourcePath: 'C:/a.png' } },
+      pastedTexts: { 2: { id: 2, text: 'hi', source: 'file', filename: 'b.txt', sourcePath: 'C:/b.txt' } },
+      content: [
+        { type: 'file', filename: 'c.pdf', mimeType: 'application/pdf', data: 'JVBERg==', sourcePath: 'C:/c.pdf' },
+        log,
+        backup,
+      ],
+    },
+    '[File #2: b.txt] [PDF #3: c.pdf] [File #4: server.log] [File #5: backup.zip]',
+    { reservedIds: new Set(), sequence: { current: 1 } }
+  );
+  assert.deepEqual(
+    attachments.map(({ sourcePath, data }) => [sourcePath, data]),
+    [
+      ['C:/a.png', 'iVBO'],
+      ['C:/b.txt', 'hi'],
+      ['C:/c.pdf', 'JVBERg=='],
+      [undefined, log.data],
+      [undefined, backup.data],
+    ]
+  );
+});
+
 test('restored drafts fold attachment tokens into chip-only cards and sending restores them', () => {
   const attachments = [
     { id: 3, name: 'a.docx', kind: 'office', mimeType: 'application/pdf', data: 'UEs=', token: '[File #3: a.docx]' },

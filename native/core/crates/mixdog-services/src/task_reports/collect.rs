@@ -500,8 +500,17 @@ fn conversation_attachments(messages: &Value) -> Vec<Shown> {
     found
 }
 
+/// Where the user picked the attachment `shown`, as the newest message that shows it says.
+fn shown_source(messages: &Value, shown: &Shown) -> Option<String> {
+    let user = messages.as_array().into_iter().flatten().rev().filter(|message| message["role"] == "user");
+    user.filter_map(|message| message["content"].as_array())
+        .flatten()
+        .find(|part| part["attachmentRef"] == shown.id && part["filename"] == shown.name && part["sourcePath"].is_string())
+        .and_then(|part| part["sourcePath"].as_str().map(str::to_owned))
+}
+
 /// `referencePart`: a stored reference part of one attachment, as a desktop prompt carries it.
-fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64) -> Value {
+fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64, source: Option<&str>) -> Value {
     let mut part = Map::new();
     part.insert("type".into(), json!(kind));
     if kind == "text" {
@@ -511,6 +520,9 @@ fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64
     part.insert("sizeBytes".into(), json!(size));
     part.insert("mimeType".into(), json!(mime));
     part.insert("filename".into(), json!(name));
+    if let Some(source) = source {
+        part.insert("sourcePath".into(), json!(source));
+    }
     Value::Object(part)
 }
 
@@ -852,18 +864,20 @@ pub fn resolve_handoff_attachments<L: IoLane>(
         if by_id && shown.is_none() {
             return Err(refused(format!("attachment {reference} is not in this conversation")));
         }
-        let (id, kind, name, mime, size) = match shown {
+        let (id, kind, name, mime, size, source) = match shown {
             Some(shown) => {
                 let size = stored_len(&shown.id).ok_or_else(|| refused(format!("attachment \"{reference}\" is no longer stored")))?;
-                (shown.id.clone(), shown.kind, shown.name.clone(), shown.mime.clone(), size)
+                (shown.id.clone(), shown.kind, shown.name.clone(), shown.mime.clone(), size, shown_source(messages, shown))
             }
             None => {
                 let file = read_contained(lane, reference, options, Reach::Named(outside)).map_err(|why| refused(unshown(why, reference, &known)))?;
                 let Some(typ) = file.typ else {
-                    return Err(refused(format!("attachment \"{reference}\" is not an image, PDF, Office, audio, video or text file")));
+                    return Err(refused(format!(
+                        "attachment \"{reference}\" is not an image, PDF, Office, audio, video or text file; give its path in the message instead"
+                    )));
                 };
                 let Some(bytes) = file.bytes else {
-                    return Err(refused(format!("attachment \"{reference}\" is larger than the attachment limit")));
+                    return Err(refused(format!("attachment \"{reference}\" is larger than the attachment limit; give its path in the message instead")));
                 };
                 if let Some(why) = file.problem {
                     return Err(refused(format!("attachment \"{reference}\" {why}")));
@@ -872,13 +886,14 @@ pub fn resolve_handoff_attachments<L: IoLane>(
                     return Err(refused(format!("attachment \"{reference}\" is not a PNG, JPEG, GIF or WebP image")));
                 }
                 // The store's own refusal (an empty file) is thrown as it is, without the surface.
-                (store(&bytes)?, typ.kind, file.name, typ.mime.to_owned(), bytes.len() as u64)
+                let source = file.path.to_string_lossy().into_owned();
+                (store(&bytes)?, typ.kind, file.name, typ.mime.to_owned(), bytes.len() as u64, Some(source))
             }
         };
         if !budget.take(kind, size) {
             return Err(refused(format!("attachment \"{name}\" exceeds the attachment size limits")));
         }
-        out.parts.push(reference_part(kind, &id, &mime, &name, size));
+        out.parts.push(reference_part(kind, &id, &mime, &name, size, source.as_deref()));
         out.records.push(json!({ "id": id, "attachmentRef": id, "kind": kind, "name": name, "mimeType": mime, "size": size }));
     }
     Ok(out)
@@ -988,7 +1003,21 @@ mod tests {
             "agent: attachment \"a.png\" is named as an image, but its content is not a PNG, JPEG, GIF or WebP image"
         );
         assert_eq!(refused("a.mp3", b"<html>not found</html>"), "agent: attachment \"a.mp3\" is named as MP3 audio, but its content is not audio or video");
-        assert_eq!(refused("a.zip", b"PK\x03\x04"), "agent: attachment \"a.zip\" is not an image, PDF, Office, audio, video or text file");
+        assert_eq!(
+            refused("a.zip", b"PK\x03\x04"),
+            "agent: attachment \"a.zip\" is not an image, PDF, Office, audio, video or text file; give its path in the message instead"
+        );
+    }
+
+    #[test]
+    fn a_handed_over_file_says_where_it_is_and_a_shown_one_where_the_user_picked_it() {
+        let parts = handed(vec![("notes.md", b"hello\n".to_vec())], Value::Null, json!(["notes.md"])).unwrap();
+        let source = Path::new(parts[0]["sourcePath"].as_str().expect("its path"));
+        assert!(source.is_absolute() && source.ends_with("notes.md"), "{}", source.display());
+        let id = "a".repeat(64);
+        let picked = json!({ "type": "file", "attachmentRef": id, "filename": "plan.pdf", "mimeType": "application/pdf", "sourcePath": "/home/me/plan.pdf" });
+        let shown = json!([{ "role": "user", "content": [picked] }]);
+        assert_eq!(handed(Vec::new(), shown, json!(["plan.pdf"])).unwrap()[0]["sourcePath"], "/home/me/plan.pdf");
     }
 
     #[cfg(unix)]

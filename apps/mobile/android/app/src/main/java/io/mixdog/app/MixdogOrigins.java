@@ -10,6 +10,7 @@ final class MixdogOrigins {
   private static final String PREFS = "mixdog_origins";
   private static final String SAVED = "saved";
   private static final String HOST_IDS = "host_ids";
+  private static final String PENDING_LAUNCH = "pending_launch";
 
   private MixdogOrigins() {}
 
@@ -34,6 +35,17 @@ final class MixdogOrigins {
         .putStringSet(SAVED, new HashSet<>(origins))
         .putStringSet(HOST_IDS, hostIds)
         .commit();
+  }
+
+  /** The PC a launch opened by itself that has not connected since; empty for none. */
+  static String pendingLaunch(Context context) {
+    return prefs(context).getString(PENDING_LAUNCH, "");
+  }
+
+  /** On disk before it returns: the next launch reads it after the app was ended at any point. */
+  static void setPendingLaunch(Context context, String hostId) {
+    if (hostId.equals(pendingLaunch(context))) return;
+    prefs(context).edit().putString(PENDING_LAUNCH, hostId).commit();
   }
 
   static boolean isAllowed(Context context, String url) {

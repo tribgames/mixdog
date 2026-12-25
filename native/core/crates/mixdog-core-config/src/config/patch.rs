@@ -272,6 +272,7 @@ pub fn stored_form(config: &Doc) -> Doc {
         "builtins",
         "instructionFiles",
         "autoEffortBase",
+        "autoEffortJudge",
     ] {
         let source = if matches!(key, "autoClear" | "compaction" | "shell" | "modules") { &routes } else { config };
         if key == "shell" {

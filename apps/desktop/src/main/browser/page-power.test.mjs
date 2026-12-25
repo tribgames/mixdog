@@ -1,36 +1,59 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { beginEdit, BrowserGuestStateStore } from './host-state.ts';
+import { markGuestDetaching, watchGuestTeardown } from './guest-teardown.ts';
 import { createBrowserLocalPrompts } from './local-prompts.ts';
-import { createBrowserPagePower, reclaimIdleUserSessions } from './page-power.ts';
+import { createBrowserPagePower, FRAME_REST_DELAY_MS, reclaimIdleUserSessions } from './page-power.ts';
 import { createRefUpload } from './ref-upload.ts';
+import { browserRenderCheckpoint } from './render-checkpoint.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import { BACKGROUND_PAGE_IDLE_MS, IDLE_RELEASE_MS } from './tab-policy.ts';
 
 function guest(id) {
-  return {
+  return Object.assign(new EventEmitter(), {
     id,
     log: [],
     destroyed: false,
+    crashed: false,
+    view: { rate: 60, painting: true },
     isDestroyed() {
       return this.destroyed;
     },
-    isOffscreen: () => true,
+    isCrashed() {
+      return this.crashed;
+    },
+    isOffscreen() {
+      if (this.destroyed) throw new TypeError('Object has been destroyed');
+      return true;
+    },
     setBackgroundThrottling(allowed) {
       this.log.push(`throttle:${allowed}`);
     },
     startPainting() {
+      this.view.painting = true;
       this.log.push('start');
     },
     stopPainting() {
+      this.view.painting = false;
       this.log.push('stop');
+    },
+    isPainting() {
+      return this.view.painting;
     },
     invalidate() {
       this.log.push('invalidate');
     },
-  };
+    setFrameRate(rate) {
+      this.view.rate = rate;
+      this.log.push(`rate:${rate}`);
+    },
+    getFrameRate() {
+      return this.view.rate;
+    },
+  });
 }
 
 test('a page is throttled and stops painting when no panel displays it, and restores on show', () => {
@@ -81,6 +104,192 @@ test('a page handed to the user keeps running unthrottled with no panel showing 
   release();
   assert.equal(power.isActive(page), false);
   assert.equal(page.log.includes('throttle:true', 3), true);
+});
+
+test('an unused page rests its frame clock and gets the full rate back before it paints again', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const displayed = new Set();
+  const power = createBrowserPagePower({ isDisplayed: (g) => displayed.has(g) });
+  const page = guest(1);
+  power.track(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS - 1);
+  power.drive(page)();
+  t.mock.timers.tick(FRAME_REST_DELAY_MS - 1);
+  assert.equal(page.view.rate, 60, 'the pause between two commands keeps the full rate');
+  t.mock.timers.tick(1);
+  assert.ok(page.view.rate <= 15, `an unused page still runs at ${page.view.rate} frames a second`);
+
+  const show = () => {
+    displayed.add(page);
+    power.refresh(page);
+    return () => {
+      displayed.delete(page);
+      power.refresh(page);
+    };
+  };
+  for (const use of [() => power.drive(page), show]) {
+    page.log.length = 0;
+    const release = use();
+    assert.deepEqual(page.log, ['throttle:false', 'rate:60', 'start', 'invalidate']);
+    t.mock.timers.tick(FRAME_REST_DELAY_MS * 2);
+    assert.equal(page.view.rate, 60, 'a page in use never rests');
+    release();
+    t.mock.timers.tick(FRAME_REST_DELAY_MS);
+    assert.ok(page.view.rate <= 15);
+  }
+
+  const release = power.hold(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS * 2);
+  assert.deepEqual(page.view, { rate: 60, painting: false }, 'a held page runs at the full rate, unpainted');
+  release();
+  page.destroyed = true;
+  page.log.length = 0;
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  assert.deepEqual(page.log, [], 'a destroyed page is left alone');
+});
+
+test('a page woken from its rest draws the two frames of a render checkpoint within its limit', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  const restingInterval = 1000 / page.view.rate;
+  power.drive(page);
+  const fullInterval = 1000 / page.view.rate;
+  const limits = [];
+  new Function('document', 'setTimeout', 'requestAnimationFrame', `return ${browserRenderCheckpoint()}`)(
+    { hidden: false },
+    (_finish, ms) => limits.push(ms),
+    () => 1
+  );
+  assert.equal(limits.length, 1);
+  assert.ok(
+    restingInterval + fullInterval < limits[0],
+    `${restingInterval} + ${fullInterval} ms does not fit the checkpoint's ${limits[0]} ms`
+  );
+});
+
+test('a navigation that commits a view made before the page was used or released takes the current state', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  const restingView = { ...page.view };
+  const release = power.drive(page);
+  const drivenView = { ...page.view };
+  page.view = restingView;
+  page.emit('did-navigate');
+  assert.deepEqual(page.view, { rate: 60, painting: true });
+  release();
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  page.view = drivenView;
+  page.emit('did-navigate');
+  assert.equal(page.view.painting, false);
+  assert.ok(page.view.rate <= 15);
+  page.log.length = 0;
+  page.emit('did-navigate');
+  assert.deepEqual(page.log, [], 'a view already in line is left alone');
+});
+
+test('a destroyed page is let go: its rest timer and listeners end with it', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const cleared = t.mock.method(globalThis, 'clearTimeout');
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  cleared.mock.resetCalls();
+  page.destroyed = true;
+  page.emit('destroyed');
+  assert.equal(cleared.mock.calls.filter((call) => call.arguments[0]).length, 1, 'the rest timer is cleared');
+  assert.deepEqual(page.eventNames(), []);
+
+  const gone = guest(2);
+  gone.destroyed = true;
+  power.track(gone);
+  assert.deepEqual([gone.log, gone.eventNames()], [[], []], 'a page destroyed before it was tracked');
+});
+
+test('a closing page gets no native call and arms no rest', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  watchGuestTeardown(page);
+  power.track(page);
+  const release = power.drive(page);
+  page.log.length = 0;
+  page.emit('close');
+  const armed = t.mock.method(globalThis, 'setTimeout');
+  release();
+  power.drive(page)();
+  assert.equal(armed.mock.callCount(), 0);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  assert.deepEqual(page.log, []);
+});
+
+test('a page that survives its debugger detaching takes the change next turn', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  page.log.length = 0;
+  markGuestDetaching(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  assert.deepEqual(page.log, [], 'a rest that falls due waits the turn out');
+  await new Promise(setImmediate);
+  assert.deepEqual(page.log, ['rate:15']);
+  page.log.length = 0;
+  markGuestDetaching(page);
+  const release = power.drive(page);
+  assert.deepEqual(page.log, []);
+  await new Promise(setImmediate);
+  assert.deepEqual(page.log, ['throttle:false', 'rate:60', 'start', 'invalidate']);
+  release();
+});
+
+test('a crashed page is left alone until its reload, which takes the current state', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  page.log.length = 0;
+  page.crashed = true;
+  page.emit('render-process-gone', {}, { reason: 'crashed' });
+  const release = power.drive(page);
+  assert.deepEqual(page.log, []);
+  page.crashed = false;
+  page.emit('did-navigate');
+  assert.deepEqual(page.log, ['throttle:false', 'rate:60', 'start', 'invalidate']);
+  page.crashed = true;
+  const releasedAt = Date.now();
+  release();
+  assert.ok(power.lastActiveAt(page) >= releasedAt, 'the end of its last use still counts');
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  assert.equal(page.log.length, 4);
+  page.crashed = false;
+  page.emit('did-navigate');
+  assert.deepEqual(page.log.slice(4), ['throttle:true', 'stop']);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  assert.deepEqual(page.log.slice(6), ['rate:15']);
+});
+
+test('an error page that commits a view made before a rest or a wake takes the current state', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const power = createBrowserPagePower({ isDisplayed: () => false });
+  const page = guest(1);
+  power.track(page);
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  const release = power.drive(page);
+  page.view = { rate: 15, painting: false };
+  page.emit('did-fail-load', {}, -105, 'NAME_NOT_RESOLVED', 'https://example.test/', true);
+  assert.deepEqual(page.view, { rate: 60, painting: true });
+  release();
+  t.mock.timers.tick(FRAME_REST_DELAY_MS);
+  page.view = { rate: 60, painting: true };
+  page.emit('did-fail-load', {}, -105, 'NAME_NOT_RESOLVED', 'https://example.test/', true);
+  assert.deepEqual(page.view, { rate: 15, painting: false });
 });
 
 function harness(options = {}) {

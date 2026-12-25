@@ -566,7 +566,9 @@ mod tests {
                 crate::session::RunOutcome::Completed(Box::new(result))
             })
         }));
-        let directory = Arc::new(SessionDirectory::new(rig.deps()));
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.prompt_intake = Arc::new(crate::session::testing::PlacesFiles);
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
         let handle = start_thread(&directory).await;
         let released = Arc::new(Released(Mutex::default()));
         let turns = SessionTurns::new(directory.clone(), released.clone());
@@ -594,7 +596,8 @@ mod tests {
         assert_eq!((skill.as_deref(), kind, context.as_deref()), (Some("skills"), TurnKind::Spawn, Some("{\"k\":1}")));
         assert_eq!(
             body["content"],
-            json!([{ "type": "text", "text": "do it" }, { "type": "image", "attachmentRef": "a".repeat(64), "sizeBytes": 5, "mimeType": "image/png", "filename": "x.png" }])
+            json!([{ "type": "text", "text": "do it" }, { "type": "image", "attachmentRef": "a".repeat(64), "sizeBytes": 5, "mimeType": "image/png", "filename": "x.png", "reference": "[kept on disk]" }]),
+            "its files are placed as a sent prompt's are"
         );
         assert_eq!(body["meta"]["transcript"]["submissionIds"], json!(["sub-1"]));
         assert_eq!(turns.message_count(handle.id.as_str()).await, 2);
@@ -2026,6 +2029,12 @@ impl SessionTurns {
         // After `entryForSession` (`:108`), and again before the turn is submitted (`:116`, after
         // the transcript length is read).
         self.admitted(thread.as_str(), epoch)?;
+        // The worker's prompt does not pass `turn/start`, whose input is its text alone: its files are placed here.
+        let mut content = handoff_content(&request.prompt, &request.attachments);
+        if content.is_array() {
+            let placed = self.directory.deps().prompt_intake.place(&thread, content);
+            content = stages.pass(TurnStage::Starting, placed).await.map_err(TurnError::new)?;
+        }
         let submission = request.hooks.submission_id.clone();
         let op = OpId::from(format!("agent-turn:{}", if submission.is_empty() { uuid::Uuid::new_v4().to_string() } else { submission.clone() }));
         let input = TurnInput {
@@ -2044,7 +2053,7 @@ impl SessionTurns {
         let (done, outcome) = oneshot::channel();
         let wake = request.kind == mixdog_agent::agent_tool::flow::seams::TurnKind::Wake;
         let waiting = AgentStart {
-            content: handoff_content(&request.prompt, &request.attachments),
+            content,
             turn: AgentTurn {
                 kind: request.kind,
                 hooks,

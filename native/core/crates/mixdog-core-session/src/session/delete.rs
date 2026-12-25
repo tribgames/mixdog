@@ -42,7 +42,8 @@ pub struct PurgeHooks {
     pub cache_warm: Arc<dyn PurgeHook>,
     /// `read-cache.mjs:317`: the read snapshots in memory and `read-snapshots/<scope>.json`.
     pub read_cache: Arc<dyn PurgeHook>,
-    /// `session-close.mjs:282` `closeProviderConnections(id, 'session-deleted')`.
+    /// `session-close.mjs:282` `closeProviderConnections(id, 'session-deleted')`, then the files a provider's own program
+    /// kept of the session.
     pub provider_connections: Arc<dyn PurgeHook>,
     /// `boot/providers.mjs:54` `forgetConversationConnectorAccounts`.
     pub connector_accounts: Arc<dyn PurgeHook>,
@@ -574,7 +575,7 @@ fn after_delete(deps: &super::SessionDeps, id: &str) {
 
 /// `knownSessionCwds`' list-row part: `cwd`, `workspace.cwd`, `workspace.projectPath`, each a
 /// non-empty string, once.
-pub(crate) fn row_cwds(row: &serde_json::Value) -> Vec<String> {
+pub fn row_cwds(row: &serde_json::Value) -> Vec<String> {
     let mut cwds: Vec<String> = Vec::new();
     for value in [row.get("cwd"), row.pointer("/workspace/cwd"), row.pointer("/workspace/projectPath")] {
         if let Some(cwd) = value.and_then(serde_json::Value::as_str).filter(|cwd| !cwd.is_empty())

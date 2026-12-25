@@ -66,10 +66,19 @@ pub trait AttachmentFiles: Send + Sync {
     /// `attachmentFilePath`: the bare blob path, the fallback when the named copy cannot be made.
     /// A reference that names no blob is an error, as it is a throw in Node.
     fn blob_path(&self, reference: &str) -> Result<String, InvalidReference>;
+    /// Whether `path` was found to be where the file `reference` names was picked, whatever it holds by now.
+    async fn is_origin(&self, reference: &str, path: &str) -> bool {
+        let _ = (reference, path);
+        false
+    }
+    /// Remembers that the file `reference` names was picked at `path`, which held its bytes.
+    async fn note_origin(&self, reference: &str, path: &str) {
+        let _ = (reference, path);
+    }
 }
 
 /// `sizeLabel`.
-fn size_label(bytes: u64) -> String {
+pub(crate) fn size_label(bytes: u64) -> String {
     const MB: f64 = 1024.0 * 1024.0;
     if bytes as f64 >= MB {
         format!("{:.1} MB", bytes as f64 / MB)
@@ -81,7 +90,7 @@ fn size_label(bytes: u64) -> String {
 }
 
 /// `quotedName`.
-fn quoted_name(name: &str, fallback: &str) -> String {
+pub(crate) fn quoted_name(name: &str, fallback: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String = base.chars().filter(|c| !matches!(c, '"' | '\r' | '\n')).collect();
     let base = mixdog_js::js_trim(&cleaned);
@@ -104,31 +113,39 @@ fn text_layer_label(pages: u64, text_pages: Option<u64>) -> String {
     }
 }
 
-struct Info {
-    filename: String,
-    mime_type: String,
-    size_bytes: u64,
-    page_count: u64,
-    text_pages: Option<u64>,
+pub(crate) struct Info {
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: u64,
+    pub page_count: u64,
+    pub text_pages: Option<u64>,
 }
 
-/// `pdfReferenceText`.
-fn pdf_reference_text(info: &Info, path: &str) -> String {
+/// The text that stands for a file the model reads from `path`: what it is, where it is, how to read it.
+pub(crate) fn kept_on_disk(head: &str, path: &str, how: &str) -> String {
+    format!("[{head}\nPath: {path}\n{how}]")
+}
+
+/// `pdfReferenceText`: what a PDF is and how to read it, for [`kept_on_disk`].
+pub(crate) fn pdf_words(info: &Info) -> (String, String) {
     let plural = if info.page_count == 1 { "" } else { "s" };
     let pages = if info.page_count > 0 { format!("{} page{plural}, ", info.page_count) } else { String::new() };
-    [
+    (
         format!(
-            "[Attachment kept on disk, not inlined: {} (PDF, {pages}{}, {})",
+            "Attachment kept on disk, not inlined: {} (PDF, {pages}{}, {})",
             quoted_name(&info.filename, "document.pdf"),
             text_layer_label(info.page_count, info.text_pages),
             size_label(info.size_bytes)
         ),
-        format!("Path: {path}"),
         format!(
-            "Read only what the request needs: read this path with pages, e.g. pages=\"1-5\" (up to {READ_PDF_MAX_PAGES_PER_CALL} pages per call). Pages with a text layer come back as text; scanned pages come back as page images, or as OCR text when the model is text-only.]"
+            "Read only what the request needs: read this path with pages, e.g. pages=\"1-5\" (up to {READ_PDF_MAX_PAGES_PER_CALL} pages per call). Pages with a text layer come back as text; scanned pages come back as page images, or as OCR text when the model is text-only."
         ),
-    ]
-    .join("\n")
+    )
+}
+
+fn pdf_reference_text(info: &Info, path: &str) -> String {
+    let (head, how) = pdf_words(info);
+    kept_on_disk(&head, path, &how)
 }
 
 /// `imageReferenceText`.
@@ -454,26 +471,31 @@ impl ReferencedMedia {
     /// whose named copy cannot be made is left out. `None` when nothing is left to name. The part's
     /// object is `{kind: "files", files: [...]}`, as Node stores it.
     pub async fn attached_files_note(&self, records: &[AttachedFile], pasted: &std::collections::HashSet<String>) -> Option<ContentPart> {
-        use serde_json::{Value, json};
-        let mut files: Vec<Value> = Vec::new();
-        let mut lines: Vec<String> = Vec::new();
-        for record in records {
-            if pasted.contains(&record.attachment_ref) {
-                continue;
+        let mut files = Vec::new();
+        for record in records.iter().filter(|record| !pasted.contains(&record.attachment_ref)) {
+            if let Ok(path) = self.files.named_file(&record.attachment_ref, &record.name, &record.mime_type, record.original.as_ref()).await {
+                files.push((record.clone(), path));
             }
-            let Ok(path) = self.files.named_file(&record.attachment_ref, &record.name, &record.mime_type, record.original.as_ref()).await else { continue };
-            files.push(json!({ "attachmentRef": record.attachment_ref, "name": record.name, "mimeType": record.mime_type, "sizeBytes": record.size_bytes, "path": path }));
-            lines.push(format!("- {path}"));
         }
-        if files.is_empty() {
-            return None;
-        }
-        let text = ["[Attached files on this PC:".to_owned()].into_iter().chain(lines).chain(["]".to_owned()]).collect::<Vec<_>>().join("\n");
-        let mut meta = serde_json::Map::new();
-        meta.insert("kind".into(), json!("files"));
-        meta.insert("files".into(), Value::Array(files));
-        Some(ContentPart::Text(text, Some(meta)))
+        files_note(&files)
     }
+}
+
+/// The text part that names each file and its path on this PC, `None` for none.
+pub(crate) fn files_note(files: &[(AttachedFile, String)]) -> Option<ContentPart> {
+    use serde_json::json;
+    if files.is_empty() {
+        return None;
+    }
+    let lines: Vec<String> = files.iter().map(|(_, path)| format!("- {path}\n")).collect();
+    let entries: Vec<serde_json::Value> = files
+        .iter()
+        .map(|(file, path)| json!({ "attachmentRef": file.attachment_ref, "name": file.name, "mimeType": file.mime_type, "sizeBytes": file.size_bytes, "path": path }))
+        .collect();
+    let mut meta = serde_json::Map::new();
+    meta.insert("kind".into(), json!("files"));
+    meta.insert("files".into(), json!(entries));
+    Some(ContentPart::Text(format!("[Attached files on this PC:\n{}]", lines.concat()), Some(meta)))
 }
 
 #[cfg(test)]

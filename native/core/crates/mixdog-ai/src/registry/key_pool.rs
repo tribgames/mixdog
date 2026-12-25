@@ -32,6 +32,8 @@ use std::task::Poll;
 use std::task::Waker;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::input_count::CountOn;
+use mixdog_core_api::domain::input_count::InputCount;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::provider::AccountRouting;
 use mixdog_core_api::domain::provider::AccountStage;
@@ -832,6 +834,9 @@ impl ProviderAdapter for KeyPoolAdapter {
     fn cache_warm(&self) -> Option<&dyn mixdog_core_api::domain::cache_warm::CacheWarmSend> {
         self.pool.primary.cache_warm().map(|_| self as &dyn mixdog_core_api::domain::cache_warm::CacheWarmSend)
     }
+    fn input_count(&self) -> Option<&dyn InputCount> {
+        self.pool.primary.input_count().map(|_| self as &dyn InputCount)
+    }
     /// A walk that ends before any event is the attempt's own refusal; otherwise the events follow.
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         let Some(rotation) = self.pool.engines.rotation() else {
@@ -851,15 +856,7 @@ impl ProviderAdapter for KeyPoolAdapter {
             no_replay: false,
             served: None,
         }));
-        let context = SendContext {
-            session_id: request.options.session_id.clone(),
-            // `sessionAccountId`'s history read: the newest message this provider's pool routed.
-            bound_hint: request.messages.iter().rev().find_map(|m| {
-                let routing = m.account_routing.as_ref().filter(|r| r.provider == self.pool.provider)?;
-                Some(routing.session_account_id.clone().unwrap_or_else(|| routing.account_id.clone()))
-            }),
-            ..self.quota_context(&request.model, request.options.account_pin.as_deref()).await
-        };
+        let context = self.send_context(&request).await;
         let pool = self.pool.clone();
         let home = self.pool.engines.home().await;
         let sender = KeySend { pool: pool.clone(), request, queue: queue.clone(), home };
@@ -921,6 +918,19 @@ impl KeyPoolAdapter {
             account_pin: account_pin.map(str::to_owned),
         }
     }
+
+    /// The context the roster is walked in for `request`'s send.
+    async fn send_context(&self, request: &ModelRequest) -> SendContext {
+        SendContext {
+            session_id: request.options.session_id.clone(),
+            // `sessionAccountId`'s history read: the newest message this provider's pool routed.
+            bound_hint: request.messages.iter().rev().find_map(|m| {
+                let routing = m.account_routing.as_ref().filter(|r| r.provider == self.pool.provider)?;
+                Some(routing.session_account_id.clone().unwrap_or_else(|| routing.account_id.clone()))
+            }),
+            ..self.quota_context(&request.model, request.options.account_pin.as_deref()).await
+        }
+    }
 }
 
 /// `identity`, keyed by the roster row `row` when its credential names no account.
@@ -954,6 +964,38 @@ impl mixdog_core_api::domain::cache_warm::CacheWarmSend for KeyPoolAdapter {
         let Some(warm) = engine.cache_warm() else { return Err(WarmFailure::new("provider has no cache-warm mode")) };
         let request = self.pool.history_for(&Arc::new(request.clone()), &account, &home);
         warm.send_cache_warm(&request, ctx, cancel, on_usage).await
+    }
+}
+
+/// Counts go out on the account the session's own next send goes out on.
+#[async_trait]
+impl InputCount for KeyPoolAdapter {
+    fn counts(&self, model: &str) -> bool {
+        self.pool.primary.input_count().is_some_and(|count| count.counts(model))
+    }
+
+    async fn count_on(&self, send: &ModelRequest) -> Result<CountOn, ProviderError> {
+        let account = match self.pool.engines.rotation() {
+            Some(rotation) => {
+                let context = self.send_context(send).await;
+                rotation.kept_account_id(&self.pool.provider, &context).await.map_err(|error| pool_error(error.into()))?
+            }
+            None if self.pool.pin_off_roster(&send.model, send.options.account_pin.as_deref()).await.is_some() => None,
+            None => Some(self.pool.engines.home().await),
+        };
+        Ok(match account {
+            Some(account) => CountOn::Account(self.pool.engines.pinned(&account).await?),
+            None => CountOn::Nowhere,
+        })
+    }
+
+    async fn count_input(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
+        if let CountOn::Account(engine) = self.count_on(request).await?
+            && let Some(count) = engine.input_count()
+        {
+            return count.count_input(request).await;
+        }
+        Err(ProviderError::new(ErrorKind::InvalidRequest, DeliveryState::NotSent))
     }
 }
 

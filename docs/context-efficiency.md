@@ -222,16 +222,14 @@ Implementation: [tool execution, reuse and body deduplication](../native/core/cr
 ## 10. Auto reasoning effort
 
 The layers above reduce what the model reads; this one reduces what it
-spends thinking. A small local judge rates each message and each step after
-a tool batch as easy, normal, hard or very hard, and auto sets the effort
-for that request from `low` to `xhigh` instead of running everything at one
-fixed level. The judge runs on the CPU in about 0.1 s and sends nothing over
-the network.
+spends thinking. A small local judge rates each message as easy, normal, hard
+or very hard, and auto sets the effort for that turn from `low` to `xhigh`
+instead of running everything at one fixed level. The built-in judge runs on
+the CPU in about 0.1 s and sends nothing over the network.
 
 Effort changes only on models that accept them mid-conversation without
-invalidating the prompt cache, and each step's judgment is stored in the
-transcript so later requests rebuild the same cached history. If the judge is
-missing, slow, or fails, the request keeps the default effort.
+invalidating the prompt cache. If the judge is missing, slow, or fails, the
+message keeps the default effort.
 
 With the previous judge, against a fixed `high` effort on the same tasks, GPT-6.1 Sol produced 46%
 fewer output tokens on five hard tasks and 26% fewer on eight Terminal-Bench

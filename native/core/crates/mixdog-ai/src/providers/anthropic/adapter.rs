@@ -12,6 +12,7 @@
 mod stream;
 
 use crate::transport::deadlines::ANTHROPIC_MODELS;
+use crate::transport::deadlines::INPUT_COUNT;
 use crate::transport::deadlines::MODEL_STREAM;
 use std::io::Write;
 use std::sync::Arc;
@@ -52,6 +53,7 @@ impl Admit<'_> {
 
 use mixdog_core_api::domain::cache_warm::CacheWarmSend;
 use mixdog_core_api::domain::cache_warm::cache_warm_request;
+use mixdog_core_api::domain::input_count::InputCount;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -73,6 +75,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::claude_floors;
 use crate::claude_floors::Feature;
+use crate::input_count::counted_body;
+use crate::input_count::counted_tokens;
 use crate::providers::connect::rewrite::Attempt;
 use crate::providers::connect::rewrite::Credential;
 use crate::providers::connect::rewrite::RewriteCodec;
@@ -575,6 +579,10 @@ impl ProviderAdapter for AnthropicAdapter {
         if self.engine.is_some() { None } else { Some(self) }
     }
 
+    fn input_count(&self) -> Option<&dyn InputCount> {
+        (self.engine.is_none() && self.codec.config().official_origin()).then_some(self as &dyn InputCount)
+    }
+
     /// The API-key route's `[<provider name>] retry attempt <n> after <message>, delay <ms>ms` (anthropic-api-transport.mjs:203-206,
     /// `label: this.name`, anthropic.mjs:411). The OAuth route writes a line of its own shape (anthropic-oauth-request.mjs:146).
     fn retry_line(&self, _model: &str) -> Option<mixdog_core_api::domain::provider::RetryLine> {
@@ -614,6 +622,32 @@ impl ProviderAdapter for AnthropicAdapter {
 
     async fn attempt(&self, request: Arc<ModelRequest>) -> Result<Box<dyn ModelStream>, ProviderError> {
         self.attempt_model(request, false, false).await
+    }
+}
+
+/// `POST /v1/messages/count_tokens`: free, on a request limit of its own.
+#[async_trait]
+impl InputCount for AnthropicAdapter {
+    async fn count_input(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
+        let plain = self.codec.encode_plain_map(request)?;
+        let secret = self.credentials.current().await?;
+        let mut headers = plain.headers;
+        if self.codec.flavor() == Flavor::OAuth {
+            let user_agent = self.codec.resolve_cli_user_agent().await;
+            layer_extra_headers(&mut headers, &[("user-agent".to_owned(), user_agent)]);
+        }
+        let wire = WireRequest {
+            transport: TransportKind::Http1,
+            method: "POST".to_owned(),
+            url: format!("{}/count_tokens", plain.url),
+            headers,
+            body: counted_body(&plain.map, &["model", "messages", "system", "tools"]),
+        };
+        let response = self.driver.aux().send(self.request_with(wire, &secret), INPUT_COUNT).await?;
+        if !(200..300).contains(&response.status) {
+            return Err(self.failure(response, &secret).await);
+        }
+        counted_tokens(&response.read_all().await?.body, "input_tokens")
     }
 }
 

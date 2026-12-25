@@ -89,7 +89,7 @@ export function forgottenPcCookie(host: PairedHost, now: number) {
   };
 }
 
-/** How long a launch waits for the relays to say which PCs are online. */
+/** How long the saved-PC list waits for a relay to say which PCs are online. */
 export const PRESENCE_TIMEOUT_MS = 3_000;
 
 /** Which saved hosts have their PC connected to the relay right now, by host
@@ -126,17 +126,6 @@ export async function fetchHostPresence(
     })
   );
   return online;
-}
-
-/** The PC to open at launch, or '' for the saved-PC list. A single saved PC
- *  opens at once, as always (no network wait). With more than one, the last
- *  PC opens unless its relay says it is offline — then the list is the first
- *  screen, so an offline PC never holds the app on an endless load while
- *  another one is up. A relay that cannot answer keeps the last PC. */
-export async function launchTarget(book: HostBook, presence: () => Promise<Map<string, boolean>>): Promise<string> {
-  if (!book.last) return '';
-  if (book.hosts.length < 2) return book.last;
-  return (await presence()).get(book.last) === false ? '' : book.last;
 }
 
 /** Tolerant load: anything unexpected in storage yields an empty book. */

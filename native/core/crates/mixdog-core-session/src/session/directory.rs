@@ -2293,6 +2293,11 @@ impl SessionDirectory {
         self.inner.loaded(id).is_some_and(|handle| !handle.cell.closed.load(std::sync::atomic::Ordering::SeqCst))
     }
 
+    /// [`Self::is_open`], and no close has marked the session's record: the mark lands before the close stops its work.
+    pub fn is_live(&self, id: &ThreadId) -> bool {
+        self.is_open(id) && self.inner.loaded(id).is_some_and(|handle| handle.cell.header.load().get("closed") != Some(&Value::Bool(true)))
+    }
+
     /// Folder-release hook that ends loaded sessions' HEAD watches under a removed project or worktree.
     pub fn head_release(&self) -> Arc<dyn mixdog_workspace::release::FolderRelease> {
         Arc::new(SessionHeadRelease(Self::over(self.inner.clone())))

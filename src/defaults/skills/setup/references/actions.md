@@ -322,10 +322,12 @@ markers are read with `status desktop`.
   (Office fonts only), so system Git and LibreOffice must already be present.
 - Memory installation downloads the embedding model; an offline or failed
   download fails the install.
-- Auto Effort is on by default where supported; it picks each turn's
-  reasoning effort with a local judge model downloaded in the background.
-  Enabling or installing it fails on unsupported machines; `status features`
-  reports `supported`, `installing` (judge download running) and `ready`.
+- Auto Effort picks each turn's reasoning effort with a local judge model
+  downloaded in the background, or with an external judge the user chose in
+  Extensions → Built-in → Auto reasoning, which downloads nothing. With the
+  local judge, enabling or installing it fails on unsupported machines;
+  `status features` reports `supported`, `installing` (judge download running)
+  and `ready`.
 - Visualize (on by default) and Media generation are toggle-only through
   `set_builtin_enabled`; `install_builtin` does not accept them.
 - Terminal follows the live Desktop terminal bridge and has no toggle.

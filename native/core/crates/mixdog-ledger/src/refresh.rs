@@ -10,6 +10,8 @@ use mixdog_rt::MaintenanceIo;
 use rusqlite::params;
 
 use crate::append::UNPRICED_APPENDED;
+use crate::append::UNPRICED_FRESH;
+use crate::append::unpriced_key;
 use crate::db::Connection;
 use crate::error::LedgerError;
 use crate::error::Result;
@@ -68,25 +70,39 @@ pub struct Pending {
 }
 
 impl Pending {
-    /// These records and the `newer` ones, read after [`Self::latest`].
+    /// These records and the `newer` ones, those this check did not examine.
     fn with(self, newer: Self) -> Self {
-        Self { count: self.count + newer.count, latest: newer.latest.or(self.latest), ..newer }
+        Self { count: self.count + newer.count, latest: newer.latest.max(self.latest), ..newer }
+    }
+
+    /// Whether the `newer` records are as many as were appended since this check.
+    pub(crate) fn finds_all(self, newer: Self) -> bool {
+        newer.count + newer.later - self.later == newer.appended - self.appended
     }
 }
 
-/// The unpriced records timed after `after`, or all of them. The unpriced routes first (`CROSS JOIN` keeps that order),
-/// then their records through `usage_events_route_time`: only the unpriced records asked for are read. Driven from the
-/// records, the read scanned the covering time index whole, every record of the ledger (1.08M records, 64 unpriced routes
-/// and 9,274 unpriced records on one ledger: a cold start read most of the file for it).
-pub(crate) fn unpriced_records(conn: &Connection, now: i64, after: Option<i64>) -> Result<Pending> {
-    Ok(conn.query_row(
-        "SELECT COUNT(*) FILTER (WHERE e.ts<=?1),MAX(e.ts) FILTER (WHERE e.ts<=?1),COUNT(*) FILTER (WHERE e.ts>?1),
-                (SELECT CAST(value AS INTEGER) FROM metadata WHERE key=?3)
-         FROM usage_routes r CROSS JOIN usage_events e ON e.route=r.id
-         WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL AND e.ts>?2",
-        params![now, after.unwrap_or(i64::MIN), UNPRICED_APPENDED],
-        |r| Ok(Pending { count: r.get(0)?, latest: r.get(1)?, later: r.get(2)?, appended: r.get::<_, Option<i64>>(3)?.unwrap_or(0) }),
-    )?)
+/// The unpriced records the check `after` did not examine ([`UNPRICED_FRESH`]), or all of them. For all, the unpriced routes
+/// first (`CROSS JOIN` keeps that order), then their records through `usage_events_route_time`: only unpriced records are
+/// read. Driven from the records, the read scanned the covering time index whole, every record of the ledger (1.08M records,
+/// 64 unpriced routes and 9,274 unpriced records on one ledger: a cold start read most of the file for it).
+pub(crate) fn unpriced_records(conn: &Connection, now: i64, after: Option<Pending>) -> Result<Pending> {
+    let (with, from) = match after {
+        Some(_) => (UNPRICED_FRESH, "fresh f CROSS JOIN usage_events e ON e.id=f.id CROSS JOIN usage_routes r ON r.id=e.route"),
+        None => ("", "usage_routes r CROSS JOIN usage_events e ON e.route=r.id"),
+    };
+    let sql = format!(
+        "{with}
+         SELECT COUNT(*) FILTER (WHERE e.ts<=?1),MAX(e.ts) FILTER (WHERE e.ts<=?1),COUNT(*) FILTER (WHERE e.ts>?1),
+                (SELECT CAST(value AS INTEGER) FROM metadata WHERE key='{UNPRICED_APPENDED}')
+         FROM {from}
+         WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL"
+    );
+    let pending =
+        |r: &rusqlite::Row<'_>| Ok(Pending { count: r.get(0)?, latest: r.get(1)?, later: r.get(2)?, appended: r.get::<_, Option<i64>>(3)?.unwrap_or(0) });
+    Ok(match after {
+        Some(last) => conn.query_row(&sql, params![now, last.latest.unwrap_or(i64::MIN), unpriced_key(last.appended)], pending)?,
+        None => conn.query_row(&sql, params![now], pending)?,
+    })
 }
 
 /// What a refresh did.
@@ -118,7 +134,7 @@ fn elsewhere(stamp: &str) -> String {
 /// What a refresh has to examine.
 struct Due {
     pending: Pending,
-    /// The check it goes on from: every unpriced record up to its latest was examined.
+    /// The check it goes on from: every unpriced record it counts up to its latest was examined.
     after: Option<Pending>,
     /// How many records are to be examined.
     records: i64,
@@ -259,9 +275,11 @@ impl UsageRefresher {
             self.keep(writer, Checked { revision, pending, stamp, elsewhere, recalled: false }).await;
             return Ok(Refresh::Skipped);
         }
-        let since_ts = after.and_then(|checked| checked.latest);
-        let options = RepairOptions { through_ts: bound, since_ts, only_unpriced: true, ..RepairOptions::default() };
-        let candidates = reader.repair_candidates(options.clone()).await?;
+        let options = RepairOptions { through_ts: bound, only_unpriced: true, ..RepairOptions::default() };
+        let candidates = match after {
+            Some(last) => reader.repair_candidates_after(options.clone(), last).await?,
+            None => reader.repair_candidates(options.clone()).await?,
+        };
         let (report, changes) = {
             let pricer = self.pricer.clone();
             let plan_options = options.clone();
@@ -332,15 +350,16 @@ impl UsageRefresher {
     }
 }
 
-/// The records newer than the ones `last` counted, and what other connections had committed once they were read.
+/// The records `last` did not examine, and what other connections had committed once they were read.
 async fn newer(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, last: Pending, now: i64) -> Result<(Pending, String)> {
-    let newer = reader.unpriced_after(now, last.latest).await?;
+    let newer = reader.unpriced_after(now, last).await?;
     Ok((newer, elsewhere(&writer.commit_stamp().await?)))
 }
 
-/// Counts what was appended since the last check. When the records timed after it are as many as the counter says were
-/// appended, they are the appended ones and nothing older is new. The count before them then holds, unless another
-/// connection committed since: a repricing or a deletion made there shows only in a count of every record.
+/// Counts what was appended since the last check. When the records found after it are as many as the counter says were
+/// appended, none is missing: an earlier release counts a record without keeping its id, and only the last ids are kept. The
+/// count before them then holds, unless another connection committed since: a repricing or a deletion made there shows only
+/// in a count of every record.
 async fn due(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, previous: Option<&Checked>, committed: String, now: i64) -> Result<Due> {
     let every = |pending: Pending, elsewhere: String| Due { pending, after: None, records: pending.count, elsewhere };
     let Some(checked) = previous else {
@@ -349,12 +368,12 @@ async fn due(writer: &Arc<UsageWriter>, reader: &Arc<UsageReader>, previous: Opt
     let last = checked.pending;
     let (newer, elsewhere) = newer(writer, reader, last, now).await?;
     let pending = last.with(newer);
-    let nothing_older = newer.count + newer.later - last.later == newer.appended - last.appended;
-    if nothing_older && !checked.recalled && checked.elsewhere == elsewhere {
+    let none_missing = last.finds_all(newer);
+    if none_missing && !checked.recalled && checked.elsewhere == elsewhere {
         return Ok(Due { pending, after: Some(last), records: newer.count, elsewhere });
     }
     let whole = reader.unpriced_pending(now).await?;
-    if nothing_older && pending == whole {
+    if none_missing && pending == whole {
         return Ok(Due { pending, after: Some(last), records: newer.count, elsewhere });
     }
     // Records were only taken away: the ones left were examined.

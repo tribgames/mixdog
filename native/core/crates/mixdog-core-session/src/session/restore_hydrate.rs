@@ -23,6 +23,9 @@ use super::prompt_submission::reference_of;
 use super::user_facts::AttachmentStore;
 use super::user_facts::BlobError;
 
+/// Where a file was picked: a prompt handed back is sent again with it.
+const SOURCE_PATH: &str = "sourcePath";
+
 /// The blob's bytes; `None` when it is permanently unreadable.
 fn read(store: &AttachmentStore, lane: &InLane<InteractiveIo>, reference: &str) -> Result<Option<Vec<u8>>, CoreError> {
     match store.read_blob(lane, reference) {
@@ -101,7 +104,11 @@ fn hydrate_files(store: &AttachmentStore, lane: &InLane<InteractiveIo>, parts: &
                 }
             },
         };
-        out.push(serde_json::json!({ "type": "file", "data": data, "mimeType": mime_type, "filename": filename }));
+        let mut file = serde_json::json!({ "type": "file", "data": data, "mimeType": mime_type, "filename": filename });
+        if let Some(source) = text(part, SOURCE_PATH) {
+            file[SOURCE_PATH] = Value::String(source);
+        }
+        out.push(file);
     }
     Ok(out)
 }
@@ -198,7 +205,7 @@ fn restorable_texts(text_refs: &[&Value], row_text: &str) -> BTreeMap<u64, Value
         if let Some(size) = part.get("sizeBytes") {
             entry.insert("sizeBytes".into(), size.clone());
         }
-        for key in ["filename", "mimeType"] {
+        for key in ["filename", "mimeType", SOURCE_PATH] {
             if let Some(value) = truthy_text(part, key) {
                 entry.insert(key.into(), Value::from(value));
             }
@@ -241,8 +248,10 @@ fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64
         if let Some(size) = part.get("sizeBytes") {
             entry.insert("sizeBytes".into(), size.clone());
         }
-        if let Some(filename) = truthy_text(part, "filename") {
-            entry.insert("filename".into(), Value::from(filename));
+        for key in ["filename", SOURCE_PATH] {
+            if let Some(value) = truthy_text(part, key) {
+                entry.insert(key.into(), Value::from(value));
+            }
         }
         // The place the image was sent at: the entries are keyed by id, which lists them numerically.
         entry.insert("order".into(), Value::from(index));
@@ -299,9 +308,9 @@ mod rewind_tests {
             json!({ "type": "text", "text": "look " }),
             json!({ "type": "text", "textKind": "paste", "attachmentRef": reference('a'), "sizeBytes": 12 }),
             json!({ "type": "file", "attachmentRef": reference('f'), "mimeType": "application/pdf", "filename": "r.pdf" }),
-            json!({ "type": "text", "textKind": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown" }),
+            json!({ "type": "text", "textKind": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" }),
             json!({ "type": "image", "attachmentRef": reference('c'), "sizeBytes": 9, "mimeType": "image/jpeg", "pasteId": 7 }),
-            json!({ "type": "image", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png" }),
+            json!({ "type": "image", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png" }),
             json!({ "type": "image", "attachmentRef": "short" }),
             json!({ "type": "text", "textKind": "paste", "text": "inline, no reference" }),
         ];
@@ -310,7 +319,7 @@ mod rewind_tests {
         assert_eq!(
             texts,
             Some(json!({
-                "2": { "id": 2, "source": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown" },
+                "2": { "id": 2, "source": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" },
                 "3": { "id": 3, "source": "paste", "attachmentRef": reference('a'), "sizeBytes": 12 },
             }))
         );
@@ -319,7 +328,7 @@ mod rewind_tests {
             images,
             Some(json!({
                 "7": { "id": 7, "type": "image", "mediaType": "image/jpeg", "attachmentRef": reference('c'), "sizeBytes": 9, "order": 0 },
-                "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "order": 1 },
+                "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png", "order": 1 },
             }))
         );
         // No token, no entry; an image without an id takes the next id nothing uses.

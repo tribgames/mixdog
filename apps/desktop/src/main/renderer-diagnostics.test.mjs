@@ -233,6 +233,34 @@ test('coalesced diagnostics bursts preserve all lines across rotation and respec
   }
 });
 
+test('transcript reads and tab changes fill a bounded log of their own and never push the boot lines out', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'mixdog-diag-reads-'));
+  const filePath = join(dir, 'desktop-diagnostics.jsonl');
+  try {
+    const maxBytes = 4 * 1024;
+    const diagnostics = createDesktopDiagnostics(filePath, { appVersion: '1.1.1', packaged: true }, { maxBytes });
+    diagnostics.write('desktop-start', { totalMs: 1 });
+    const payload = 'x'.repeat(600);
+    for (let seq = 0; seq < 40; seq += 1) {
+      diagnostics.write(seq % 2 ? 'renderer-transcript-read' : 'renderer-view-observed', { seq, payload });
+    }
+    diagnostics.writeSync('will-quit');
+    await diagnostics.flush();
+    const events = (await readFile(filePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line).event);
+    assert.deepEqual(events, ['desktop-start', 'will-quit']);
+    const reads = await readFile(diagnostics.readsFilePath, 'utf8');
+    assert.equal(JSON.parse(reads.trim().split('\n').at(-1)).seq, 39, 'the queued reads are written on quit too');
+    for (let seq = 40; seq < 60; seq += 1) diagnostics.write('renderer-transcript-read', { seq, payload });
+    await diagnostics.flush();
+    assert.ok(Buffer.byteLength(await readFile(diagnostics.readsFilePath, 'utf8')) <= maxBytes);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('writeSync lands queued lines and its own before returning, so a force-killed quit keeps them', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-diag-sync-'));
   const filePath = join(dir, 'nested', 'desktop-diagnostics.jsonl');

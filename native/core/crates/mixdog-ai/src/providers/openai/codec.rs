@@ -232,6 +232,17 @@ impl OpenAiCodec {
         Metadata::of(request, &identity.installation_id, now, false).frame(frame, now, turn_state)
     }
 
+    /// `POST /v1/responses/input_tokens`: the public API's free count of a request. The subscription route has none.
+    pub(super) fn count_wire(&self, request: &ModelRequest) -> WireRequest {
+        WireRequest {
+            transport: TransportKind::Http1,
+            method: "POST".into(),
+            url: format!("{}/input_tokens", Route::ApiKey.http_url()),
+            headers: vec![("Content-Type".into(), "application/json".into())],
+            body: crate::input_count::counted_body(&super::body::build_counted(&self.config, request), &["model", "instructions", "input", "tools"]),
+        }
+    }
+
     /// Pre-built WebSocket handshake and `response.create` body map (without `type`/`client_metadata`)
     /// so the adapter can select a delta frame directly without serializing and reparsing the whole body.
     pub(super) fn encode_ws_with(&self, request: &ModelRequest, effort: Option<&EffortProjection>) -> WsEncoded {

@@ -44,6 +44,8 @@ use super::acp_wire::write_agent_definition_on_lane;
 use super::binary;
 use super::credentials;
 use super::reconcile::AcpContentBlock;
+use super::session_files::CLI_FOLDER;
+use super::session_files::ProcessFiles;
 
 pub const IMAGE_MODEL_ID: &str = "antigravity-image";
 pub const IMAGE_MODEL_LABEL: &str = "Antigravity Image";
@@ -228,7 +230,7 @@ impl EphemeralFiles {
             let _ = mixdog_fsio::remove_dir_all(proof, &dir);
         }
         if let Some(session) = self.session {
-            remove_session_files(proof, &session.gemini_dir, &session.session_id);
+            remove_session_files(proof, &session.gemini_dir, CLI_FOLDER, &session.session_id);
         }
     }
 
@@ -547,6 +549,7 @@ struct EphemeralAgent<'a> {
     client: AcpClient,
     incoming: tokio::sync::mpsc::UnboundedReceiver<AcpIncoming>,
     launch: AcpLaunchConfig,
+    files: Arc<ProcessFiles>,
     cancel: &'a CancellationToken,
 }
 
@@ -600,7 +603,7 @@ impl<'a> EphemeralAgent<'a> {
             extra_args: Vec::new(),
         };
         let (client, incoming) = AcpClient::spawn(&launch).map_err(map_rpc_error)?;
-        Ok(Self { client, incoming, launch, cancel })
+        Ok(Self { client, incoming, launch, files: ProcessFiles::new(&runtime.gemini_dir, Some(io)), cancel })
     }
 
     async fn initialize(&self, guard: &mut TempDirGuard) -> Result<AgySessionConfig, AgyEphemeralError> {
@@ -615,6 +618,10 @@ impl<'a> EphemeralAgent<'a> {
             res = self.client.new_session(&self.launch.cwd, Vec::new(), SESSION_TIMEOUT) => res.map_err(map_rpc_error)?,
         };
         guard.set_session(&self.launch.gemini_dir, &session_cfg.session_id);
+        self.files
+            .claim(&session_cfg.session_id)
+            .await
+            .map_err(|err| AgyEphemeralError::Unavailable(format!("Antigravity CLI could not claim its conversation's files: {err}")))?;
         Ok(session_cfg)
     }
 
@@ -1933,12 +1940,22 @@ fn session_brain_dir(gemini_dir: &Path, session_id: &str) -> Option<PathBuf> {
     Some(gemini_dir.join("antigravity-cli").join("brain").join(trimmed))
 }
 
-/// Removes everything `agy` keeps for a session: its brain folder, its conversation store and its annotation.
-fn remove_session_files(proof: &impl WriteProof, gemini_dir: &Path, session_id: &str) {
-    if let Some(brain_dir) = session_brain_dir(gemini_dir, session_id) {
-        remove_safe_brain_dir_with_proof(proof, gemini_dir, &brain_dir);
+/// Removes everything the program keeps for a session in its own folder `folder` of `gemini_dir`. Where a process still has
+/// the conversation store open Windows refuses, and nothing beside it is touched.
+pub(super) fn remove_session_files(proof: &impl WriteProof, gemini_dir: &Path, folder: &str, session_id: &str) {
+    if !is_single_normal_component(session_id) {
+        return;
     }
-    remove_ephemeral_conversation_files_with_proof(proof, gemini_dir, session_id);
+    let [store, beside @ .., brain] = session_paths(&gemini_dir.join(folder), session_id);
+    if is_linked(proof, gemini_dir, &store) || mixdog_fsio::remove_file(proof, &store).is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
+        return;
+    }
+    for path in beside {
+        if !is_linked(proof, gemini_dir, &path) {
+            let _ = mixdog_fsio::remove_file(proof, &path);
+        }
+    }
+    remove_safe_brain_dir_with_proof(proof, gemini_dir, &brain);
 }
 
 /// Whether `path` or a folder above it, up to the one `gemini_dir` is in, is a link (a symlink or a Windows junction), or
@@ -1967,18 +1984,14 @@ fn remove_safe_brain_dir_with_proof(proof: &impl WriteProof, gemini_dir: &Path, 
     }
 }
 
-fn remove_ephemeral_conversation_files_with_proof(proof: &impl WriteProof, gemini_dir: &Path, session_id: &str) {
-    if !is_single_normal_component(session_id) {
-        return;
-    }
-    let app_dir = gemini_dir.join("antigravity-cli");
-    let conv_dir = app_dir.join("conversations");
-    let store = ["", "-wal", "-shm", ".checkpoints"].map(|suffix| conv_dir.join(format!("{session_id}.db{suffix}")));
-    for path in store.into_iter().chain([app_dir.join("annotations").join(format!("{session_id}.pbtxt"))]) {
-        if !is_linked(proof, gemini_dir, &path) {
-            let _ = mixdog_fsio::remove_file(proof, &path);
-        }
-    }
+/// Everything the program whose own folder is `app_dir` keeps for a session: its conversation store first, its brain folder
+/// last.
+pub(super) fn session_paths(app_dir: &Path, session_id: &str) -> [PathBuf; 8] {
+    let (conversations, annotations, brain) = (app_dir.join("conversations"), app_dir.join("annotations"), app_dir.join("brain"));
+    let [store, wal, shm, journal, checkpoints] =
+        ["", "-wal", "-shm", "-journal", ".checkpoints"].map(|suffix| conversations.join(format!("{session_id}.db{suffix}")));
+    let (meta, annotation) = (conversations.join(format!("{session_id}.meta")), annotations.join(format!("{session_id}.pbtxt")));
+    [store, wal, shm, journal, checkpoints, meta, annotation, brain.join(session_id)]
 }
 
 #[allow(clippy::too_many_arguments)]

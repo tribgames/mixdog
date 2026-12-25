@@ -61,6 +61,7 @@ function internalKindLabel(kind: string): string {
   if (kind === 'cache-warm') return t('Cache warm-up');
   if (kind === 'exec') return t('Heartbeat or exec run');
   if (kind === 'session-title') return t('Session title');
+  if (kind === 'effort-judge') return t('Judge model');
   return t('Background task');
 }
 

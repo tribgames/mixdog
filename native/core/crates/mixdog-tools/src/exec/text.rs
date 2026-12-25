@@ -29,11 +29,18 @@ fn last_visible_frame<'a>(frames: impl DoubleEndedIterator<Item = &'a str>) -> S
     frames.rev().find(|frame| !frame.is_empty()).unwrap_or("").to_owned()
 }
 
+/// The frames of one line that a later one overwrote.
+pub fn count_hidden_frames(line: &str) -> usize {
+    if line.contains('\r') { line.split('\r').filter(|frame| !frame.is_empty()).count().saturating_sub(1) } else { 0 }
+}
+
 /// `\r` folding for output that arrives in chunks: the line still open at a chunk's end keeps its
 /// state, so a progress bar redrawn across deliveries shows its latest frame once.
 #[derive(Default, Clone)]
 pub struct CarriageReturnFolder {
     open: String,
+    /// The overwritten frames dropped since this was last taken.
+    pub redraws: usize,
 }
 
 impl CarriageReturnFolder {
@@ -47,8 +54,10 @@ impl CarriageReturnFolder {
             let visible = if redraw {
                 if index == 0 {
                     let joined = format!("{}{line}", self.open);
+                    self.redraws += count_hidden_frames(&joined);
                     last_visible_frame(joined.split('\r'))
                 } else {
+                    self.redraws += count_hidden_frames(line);
                     last_visible_frame(line.split('\r'))
                 }
             } else {

@@ -220,6 +220,12 @@ pub trait Attachments: Send + Sync {
         None
     }
 
+    /// The store's own file at `path`, made again where it is gone; `None` for any other path, and where it can never be read
+    /// again.
+    async fn file_at(&self, _path: &str) -> Option<String> {
+        None
+    }
+
     /// Keeps `image`, a picture the agent showed, as Mixdog keeps a picture its own media generation made; `None` where
     /// nothing keeps one, or it could not be kept.
     async fn keep_image(&self, _image: ShownImage) -> Option<KeptImage> {
@@ -391,17 +397,20 @@ fn file_uri(path: &str) -> String {
     format!("{}{}", if path.starts_with('/') { "file://" } else { "file:///" }, uri_path(&path))
 }
 
-/// The block an attached file reaches the agent as, together with its stored path when linked from outside `cwd`. A
+/// The block an attached file reaches the agent as, together with the path it is linked by, which may be outside `cwd`:
+/// where the attachment is stored, or the store's file the core sends it by (its copy, or what it was converted to). A
 /// file that is text is in the prompt: an embedded resource where the agent takes one (`embedded`), else a text block
-/// under the file's name. Any other file (a PDF, a document), and a text too long for the prompt, is a link to where
-/// the attachment is stored, which the agent reads with a tool of its own: every agent takes a link, and none is sent
-/// bytes it may drop. `None` for a file that can be neither read nor linked.
+/// under the file's name. Any other file (a PDF, a document), one the core sends by its path (`reference`) and a text too
+/// long for the prompt is a link, which the agent reads with a tool of its own: every agent takes a link, and none is sent
+/// bytes it may drop. A link says where the user picked the file (`sourcePath`), which grants nothing there. `None` for a
+/// file that can be neither read nor linked.
 async fn file_block(part: &Value, embedded: bool, attachments: &dyn Attachments, max_embedded_bytes: usize) -> (Option<Value>, Option<String>) {
     let field = |key: &str| part.get(key).and_then(Value::as_str).filter(|text| !text.is_empty());
     let reference = field("attachmentRef");
     let name = file_name(part);
     let stored = reference.and_then(|reference| attachments.path(reference));
     let bytes = match (field("data"), reference) {
+        _ if field("reference").is_some() => None,
         (Some(data), _) => base64::engine::general_purpose::STANDARD.decode(data).ok(),
         (None, Some(reference)) => attachments.bytes(reference).await,
         (None, None) => None,
@@ -409,7 +418,13 @@ async fn file_block(part: &Value, embedded: bool, attachments: &dyn Attachments,
     let text = bytes.and_then(|bytes| String::from_utf8(bytes).ok()).filter(|text| !text.contains('\0'));
     let mime = field("mimeType").or_else(|| field("mediaType"));
     let in_prompt = text.filter(|text| text.len() <= max_embedded_bytes || stored.is_none());
-    match (in_prompt, stored) {
+    let sent_by = match field("reference").and_then(|sent| sent.lines().find_map(|line| line.strip_prefix("Path: "))) {
+        Some(path) => attachments.file_at(path).await,
+        None => None,
+    };
+    let converted = sent_by.as_deref().filter(|path| reference.is_some_and(|reference| !path.contains(reference)));
+    let converted = converted.and_then(|path| path.rsplit(['/', '\\']).next()).map(str::to_owned);
+    match (in_prompt, sent_by.or(stored)) {
         (Some(text), stored) => {
             let block = if embedded {
                 let uri = stored.as_deref().map_or_else(|| format!("attachment:///{}", uri_path(name)), file_uri);
@@ -420,9 +435,15 @@ async fn file_block(part: &Value, embedded: bool, attachments: &dyn Attachments,
             (Some(block), stored)
         }
         (None, Some(stored)) => {
-            let mut link = json!({ "type": "resource_link", "uri": file_uri(&stored), "name": name });
-            if let Some(mime) = mime {
+            let mut link = json!({ "type": "resource_link", "uri": file_uri(&stored), "name": converted.as_deref().unwrap_or(name) });
+            if let Some(mime) = mime.filter(|_| converted.is_none()) {
                 link["mimeType"] = json!(mime);
+            }
+            let what = if converted.is_some() { format!("\"{name}\", converted") } else { "A copy of the file as attached".to_owned() };
+            if let Some(picked) = field("sourcePath") {
+                link["description"] = json!(format!("{what}; the user's own file is {picked}"));
+            } else if converted.is_some() {
+                link["description"] = json!(what);
             }
             (Some(link), Some(stored))
         }
@@ -2314,6 +2335,67 @@ mod output_tracking_tests {
             }
             assert!(flag.load(Ordering::SeqCst), "{kind} must mark output_produced");
         }
+    }
+
+    /// A file the core sends by its path is a link to its stored copy, its text not put into the prompt; where it was picked
+    /// is said and not opened to the agent. One not sent by its path is as before.
+    #[tokio::test]
+    async fn a_file_sent_by_its_path_is_a_link_to_its_stored_copy() {
+        struct Stored;
+        #[async_trait]
+        impl Attachments for Stored {
+            async fn bytes(&self, _: &str) -> Option<Vec<u8>> {
+                Some(b"hello".to_vec())
+            }
+            fn path(&self, reference: &str) -> Option<String> {
+                Some(format!("/data/blobs/{reference}"))
+            }
+        }
+        let part = json!({ "type": "text", "textKind": "file", "attachmentRef": "ab", "mimeType": "text/plain", "filename": "my log.txt", "sourcePath": "/logs/my log.txt" });
+        let blocks = async |part: Value| prompt_blocks(&json!({ "role": "user", "content": [part] }), (false, false), &Stored).await;
+        assert_eq!(blocks(part.clone()).await.0, [json!({ "type": "text", "text": "[Attached file: my log.txt]\nhello" })]);
+        let mut kept = part;
+        kept["reference"] = json!("[kept on disk]");
+        let (linked, _, attached) = blocks(kept).await;
+        assert_eq!(
+            linked,
+            [
+                json!({ "type": "resource_link", "uri": "file:///data/blobs/ab", "name": "my log.txt", "mimeType": "text/plain", "description": "A copy of the file as attached; the user's own file is /logs/my log.txt" })
+            ]
+        );
+        assert_eq!(attached, ["/data/blobs/ab"], "the agent may read the copy, not a path a message names");
+    }
+
+    /// The agent reads the file the message names: the package a legacy Office file was converted to, not the file itself.
+    #[tokio::test]
+    async fn a_file_sent_by_its_converted_copy_links_that_copy() {
+        struct Stored;
+        #[async_trait]
+        impl Attachments for Stored {
+            async fn bytes(&self, _: &str) -> Option<Vec<u8>> {
+                None
+            }
+            fn path(&self, reference: &str) -> Option<String> {
+                Some(format!("/data/blobs/{reference}"))
+            }
+            async fn file_at(&self, path: &str) -> Option<String> {
+                path.starts_with("/data/files/").then(|| path.to_owned())
+            }
+        }
+        let blocks = async |name: &str, path: &str| {
+            let reference = format!("[Attachment kept on disk\nPath: {path}\nread it]");
+            let part = json!({ "type": "file", "attachmentRef": "ab", "mimeType": "application/msword", "filename": name, "reference": reference });
+            let (linked, _, attached) = prompt_blocks(&json!({ "role": "user", "content": [part] }), (false, false), &Stored).await;
+            (linked, attached)
+        };
+        let (linked, attached) = blocks("old.doc", "/data/files/cd/old.docx").await;
+        assert_eq!(
+            linked,
+            [json!({ "type": "resource_link", "uri": "file:///data/files/cd/old.docx", "name": "old.docx", "description": "\"old.doc\", converted" })]
+        );
+        assert_eq!(attached, ["/data/files/cd/old.docx"]);
+        let (linked, attached) = blocks("old.doc", "/etc/passwd").await;
+        assert_eq!((&linked[0]["uri"], attached), (&json!("file:///data/blobs/ab"), vec!["/data/blobs/ab".to_owned()]), "only the store's own files");
     }
 
     struct TriggerConversation(Option<u64>);

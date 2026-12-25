@@ -138,6 +138,41 @@ pub struct AutoEffortModule {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum AutoEffortJudgeKind {
+    /// The built-in model.
+    Local,
+    External,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum AutoEffortJudgeSource {
+    /// A connected model.
+    Model,
+    /// A System One API.
+    Api,
+}
+
+/// Who judges a message's difficulty. The API key is never here, only whether one is stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub struct AutoEffortJudge {
+    pub kind: AutoEffortJudgeKind,
+    pub source: AutoEffortJudgeSource,
+    /// The connected model's route; `null` until one is chosen.
+    pub route: Option<serde_json::Value>,
+    pub address: String,
+    pub model: String,
+    pub key_saved: bool,
+    /// The last external judgment failed and its message ran at the base effort.
+    pub failed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 pub enum GpuVendor {
     #[serde(rename = "NVIDIA")]
     Nvidia,
@@ -555,6 +590,9 @@ pub struct ToolModuleSettings {
     pub media: InstallableModule,
     pub local_provider: LocalProviderModule,
     pub auto_effort: AutoEffortModule,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(optional))]
+    pub auto_effort_judge: Option<AutoEffortJudge>,
 }
 
 impl Section for ToolModuleSettings {

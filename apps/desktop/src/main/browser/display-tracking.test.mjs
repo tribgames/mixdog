@@ -10,14 +10,24 @@ function fakeGuest(offscreen = false) {
   guest.log = [];
   guest.throttled = undefined;
   guest.isDestroyed = () => false;
+  guest.isCrashed = () => false;
   guest.isOffscreen = () => offscreen;
   guest.setBackgroundThrottling = (value) => {
     guest.throttled = value;
     guest.log.push(`throttle:${value}`);
   };
   if (offscreen) {
-    guest.startPainting = () => guest.log.push('start');
-    guest.stopPainting = () => guest.log.push('stop');
+    let painting = true;
+    guest.startPainting = () => {
+      painting = true;
+      guest.log.push('start');
+    };
+    guest.stopPainting = () => {
+      painting = false;
+      guest.log.push('stop');
+    };
+    guest.isPainting = () => painting;
+    guest.getFrameRate = () => 60;
     guest.invalidate = () => guest.log.push('invalidate');
   }
   return guest;

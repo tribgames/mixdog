@@ -26,6 +26,7 @@ pub mod ext;
 pub mod fs;
 pub mod image_overlay;
 pub mod image_supply;
+pub mod input_count;
 pub mod keepalive;
 pub mod login;
 pub mod login_page;

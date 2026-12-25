@@ -978,15 +978,17 @@ async fn a_search_of_several_patterns_shows_the_rows_of_its_listing() {
 }
 
 #[tokio::test]
-async fn a_search_answer_too_long_to_reach_the_model_whole_shows_no_row() {
+async fn a_long_search_answer_cut_to_a_grouped_page_shows_only_the_rows_it_prints() {
     let row = "m".repeat(100);
     let text: String = (1..=300).map(|i| format!("{i}{row}\n")).collect();
     let s = session(&[("a.txt", text.as_str())], true);
     let (failed, found) = s.grep(json!({ "pattern": "m{100}", "path": "a.txt", "context": 0 })).await;
-    assert!(!failed && found.encode_utf16().count() > super::super::view::GREP_INLINE_MAX, "{}", found.len());
+    assert!(!failed && found.contains(&format!("\n5\t5{row}")) && !found.contains("\n150\t"), "{found}");
     let (failed, refused) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [150, 150], "text": "x" }] })).await;
-    assert!(failed, "a preview of the answer leaves the row out: {refused}");
+    assert!(failed, "the page leaves the row out: {refused}");
     assert_eq!(s.disk("a.txt"), text, "nothing was applied");
+    let (failed, out) = s.edit(json!({ "file_path": "a.txt", "edits": [{ "lines": [5, 5], "text": "x" }] })).await;
+    assert!(!failed && s.disk("a.txt").lines().nth(4) == Some("x"), "the page shows the row: {out}");
 }
 
 #[tokio::test]

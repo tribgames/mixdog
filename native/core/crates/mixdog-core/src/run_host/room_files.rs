@@ -371,7 +371,7 @@ impl SessionFiles {
                 continue;
             };
             let (bytes, size) = self.pdf_bytes(part, reference, staged).await?;
-            let facts = pdf_intake_facts(self.docs.as_ref(), &thread, &base64::engine::general_purpose::STANDARD.encode(&bytes), size, false).await?;
+            let facts = pdf_intake_facts(self.docs.as_ref(), &thread, &base64::engine::general_purpose::STANDARD.encode(&bytes), size).await?;
             part["pageCount"] = json!(facts.page_count.unwrap_or(0));
             part["textPages"] = json!(facts.text_pages.unwrap_or(0));
             part["textChars"] = json!(facts.text_chars.unwrap_or(0));

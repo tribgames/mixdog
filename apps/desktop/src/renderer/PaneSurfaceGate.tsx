@@ -358,8 +358,12 @@ export function DesktopBootGate({
     return onFirstConversationPaint(releaseStartupReads);
   }, [handoffComplete, timedOut]);
   useEffect(() => {
-    if (remote && handoffComplete) connectionTimeline()?.coverHidden();
+    if (remote && handoffComplete) connectionTimeline()?.coverHidden(conversationPaintAwaited());
   }, [handoffComplete, remote]);
+  useEffect(
+    () => (remote ? onFirstConversationPaint(() => connectionTimeline()?.conversationPainted()) : undefined),
+    [remote]
+  );
 
   const gateRef = useRef<HTMLDivElement>(null);
   const [brandSettled, setBrandSettled] = useState(false);

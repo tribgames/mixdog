@@ -2019,9 +2019,9 @@ test("Context's kinds divide the head's reading in their estimated proportions, 
   assert.equal(section().querySelector('.session-rail-sm').textContent, '480k / 500k · 96.0%');
   // A reading twice the estimates: non-zero kinds scale proportionally, sorted descending, without zero or free rows.
   assert.deepEqual(rows(), [
-    ['messages', '440k', '88.0%'],
-    ['system', '20k', '4.0%'],
-    ['tools', '20k', '4.0%'],
+    ['messages', '~440k', '88.0%'],
+    ['system', '~20k', '4.0%'],
+    ['tools', '~20k', '4.0%'],
   ]);
   assert.deepEqual(
     [...section().querySelectorAll('[role="meter"] b')].map((part) => part.dataset.contextKey),
@@ -2031,11 +2031,52 @@ test("Context's kinds divide the head's reading in their estimated proportions, 
   // A reading half the estimates: the same proportions of the smaller figure, sorted descending.
   await act(async () => root.render(element(120000)));
   assert.deepEqual(rows(), [
-    ['messages', '110k', '22.0%'],
-    ['system', '5.0k', '1.0%'],
-    ['tools', '5.0k', '1.0%'],
+    ['messages', '~110k', '22.0%'],
+    ['system', '~5.0k', '1.0%'],
+    ['tools', '~5.0k', '1.0%'],
   ]);
   assert.ok(Math.abs(filled() - 24) < 0.01, `the bar is filled to the reading: ${filled()}`);
+});
+
+test('Context marks the estimated kinds of a reading and prints the counted ones as they are', async (t) => {
+  const { ContextSection } = await import('./session-rail-info.tsx');
+  const row = (key, tokens, countedTokens = 0) => ({ key, tokens, countedTokens });
+  const { document } = await mount(
+    t,
+    React.createElement(ContextSection, {
+      open: true,
+      onToggle() {},
+      snapshot: {
+        sessionId: 'sess_counted',
+        contextTokens: 500000,
+        stats: { currentContextTokens: 120000, currentContextSource: 'last_api_request' },
+      },
+      onViewDetails() {},
+    }),
+    {
+      invokeCapability: async () => ({
+        value: {
+          measurement: { source: 'last_api_request', tokens: 120000 },
+          composition: [
+            row('system', 12000, 12000),
+            row('skills', 3000, 3000),
+            row('messages', 60000),
+            row('reasoning', 20000),
+          ],
+        },
+      }),
+    }
+  );
+  const kinds = [...document.querySelectorAll('[data-category="context"] .session-rail-part')];
+  assert.deepEqual(
+    kinds.map((kind) => [kind.dataset.contextKey, kind.querySelector('.session-rail-num').textContent]),
+    [
+      ['messages', '~79k'],
+      ['reasoning', '~26k'],
+      ['system', '12k'],
+      ['skills', '3.0k'],
+    ]
+  );
 });
 
 test('After a compaction, until a request measures it, Context shows the figure the compaction left, marked as an estimate', async (t) => {
@@ -2068,9 +2109,9 @@ test('After a compaction, until a request measures it, Context shows the figure 
       row.querySelector('.session-rail-num').textContent,
     ]),
     [
-      ['messages', '110k'],
-      ['system', '5.0k'],
-      ['tools', '5.0k'],
+      ['messages', '~110k'],
+      ['system', '~5.0k'],
+      ['tools', '~5.0k'],
     ]
   );
 });
@@ -2245,18 +2286,18 @@ test('Context reads its rows again with each reading of a running turn, and keep
   });
   const section = () => document.querySelector('[data-category="context"]');
   const messages = () => section().querySelector('.session-rail-part[data-context-key="messages"] .session-rail-num');
-  assert.equal(messages().textContent, '70k');
+  assert.equal(messages().textContent, '~70k');
   await act(async () => root.render(element(reading(120000))));
   assert.equal(reads, 2, 'a new reading of the running turn reads the rows again');
   assert.equal(section().querySelector('.session-rail-sm').textContent, '120k / 200k · 60.0%');
-  assert.equal(messages().textContent, '110k');
+  assert.equal(messages().textContent, '~110k');
   // A compaction voids the reading until the next request measures the compacted window.
   await act(async () => root.render(element({ currentContextTokens: null, currentContextSource: 'pending' })));
   assert.ok(section(), 'the category stays while the compacted window awaits its measurement');
   assert.equal(reads, 3, 'the compaction reads the rows again');
   // With no reading the head shows what the rows are estimated to hold, marked as an estimate.
   assert.equal(section().querySelector('.session-rail-sm').textContent, '~14k / 200k · 7.0%');
-  assert.equal(messages().textContent, '4.0k');
+  assert.equal(messages().textContent, '~4.0k');
 });
 
 test("After a compaction, Context keeps the first request's reading when the compaction's own status answers after it", async (t) => {
@@ -2352,7 +2393,7 @@ test('Context mounted on an unmeasured window shows its rows and their estimated
   assert.deepEqual(asked, [{ capability: 'contextStatus', sessionId: 'compacted-rail' }]);
   assert.equal(
     section.querySelector('.session-rail-part[data-context-key="messages"] .session-rail-num').textContent,
-    '9.6k'
+    '~9.6k'
   );
 });
 
@@ -2431,7 +2472,7 @@ test('Context ties breakdown to reading, avoids cross-session guesses, and dedup
   assert.equal(drawn().length, 3, 'the rows stay while the new reading is read');
   assert.deepEqual(
     drawn().sort(),
-    ['10k', '15k', '50k'],
+    ['~10k', '~15k', '~50k'],
     'the last proportions (10:3:2) divide the new reading of 75k'
   );
   assert.ok(document.querySelector('[data-category="context"] .session-rail-meter-held'), 'the bar keeps its kinds');
@@ -2480,7 +2521,7 @@ test('Context ties breakdown to reading, avoids cross-session guesses, and dedup
     document.querySelector(
       '[data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num'
     )?.textContent,
-    '50k'
+    '~50k'
   );
 
   // Expanding a collapsed Context section later must fetch fresh instead of serving a stale entry prefetch.
@@ -2597,7 +2638,7 @@ test('Context ties breakdown to reading, avoids cross-session guesses, and dedup
     document.querySelector(
       '[data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num'
     )?.textContent,
-    '40k',
+    '~40k',
     'late stale in-flight prefetch cannot overwrite the fresh reading breakdown'
   );
 
@@ -2689,7 +2730,7 @@ test('Context keeps cached breakdown drawn when usage advances across remount or
   await act(async () => root.render(element(75000)));
   assert.deepEqual(
     drawn().sort(),
-    ['10k', '15k', '50k'],
+    ['~10k', '~15k', '~50k'],
     'usage advancing before revalidation settles keeps cached proportions drawn over the new reading'
   );
   assert.ok(
@@ -2702,7 +2743,7 @@ test('Context keeps cached breakdown drawn when usage advances across remount or
   await act(async () => root.render(element(90000)));
   assert.deepEqual(
     drawn().sort(),
-    ['12k', '18k', '60k'],
+    ['~12k', '~18k', '~60k'],
     'remounting into a newer reading keeps cached proportions drawn while fresh status loads'
   );
   assert.ok(document.querySelector('[data-category="context"] .session-rail-meter-held'));
@@ -2741,7 +2782,7 @@ test('Context keeps cached breakdown drawn when usage advances across remount or
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['6.0k', '6.0k']);
+  assert.deepEqual(drawn().sort(), ['~6.0k', '~6.0k']);
   assert.equal(
     document.querySelector('[data-category="context"] .session-rail-context')?.getAttribute('aria-busy'),
     null
@@ -2749,7 +2790,7 @@ test('Context keeps cached breakdown drawn when usage advances across remount or
 
   // An ordinary post-compaction advance keeps rows drawn as refreshing and replaces them when the fresh IPC settles.
   await act(async () => root.render(element(24000, 'last_api_request')));
-  assert.deepEqual(drawn().sort(), ['12k', '12k']);
+  assert.deepEqual(drawn().sort(), ['~12k', '~12k']);
   assert.equal(
     document.querySelector('[data-category="context"] .session-rail-context')?.getAttribute('data-refreshing'),
     'true'
@@ -2762,7 +2803,7 @@ test('Context keeps cached breakdown drawn when usage advances across remount or
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['20k', '4.0k']);
+  assert.deepEqual(drawn().sort(), ['~20k', '~4.0k']);
   assert.equal(
     document.querySelector('[data-category="context"] .session-rail-context')?.getAttribute('data-refreshing'),
     null
@@ -2824,7 +2865,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['10k', '140k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~140k']);
   // Switch away, then compact in the background (catalog advances compactCount 0 -> 1).
   await act(async () => root.render(null));
   publishSessionGlances([{ id: bgSid, title: 'A', preview: '', working: false, compactCount: 1 }]);
@@ -2850,7 +2891,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['10k', '10k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~10k']);
   // Catalog catching up to compactCount: 2 already reflected in the status neither clears rows nor refetches.
   const askedBeforeCatchup = asked.length;
   await act(async () => {
@@ -2861,7 +2902,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     askedBeforeCatchup,
     'catalog catch-up to an already-reflected compactCount does not refetch'
   );
-  assert.deepEqual(drawn().sort(), ['10k', '10k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~10k']);
 
   // 2. Switching sessions in the same mount never leaks the previous session's settled breakdown.
   const coldSid = 'same-mount-cold-session';
@@ -2883,7 +2924,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn(), ['50k']);
+  assert.deepEqual(drawn(), ['~50k']);
 
   // 3. Equal token count with a newer updatedAt refreshes while keeping rows drawn; a route change clears old rows.
   const routeSid = 'same-count-updated-and-route';
@@ -2911,7 +2952,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['10k', '40k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~40k']);
   const askedBeforeTimestamp = asked.length;
   await act(async () =>
     root.render(
@@ -2924,7 +2965,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     )
   );
   assert.equal(asked.length, askedBeforeTimestamp + 1, 'same token count with newer updatedAt triggers revalidation');
-  assert.deepEqual(drawn().sort(), ['10k', '40k'], 'compatible same-route rows stay drawn during refresh');
+  assert.deepEqual(drawn().sort(), ['~10k', '~40k'], 'compatible same-route rows stay drawn during refresh');
   assert.equal(contextBox()?.getAttribute('data-refreshing'), 'true');
   await act(async () => {
     resolvers.shift()({
@@ -2940,7 +2981,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['45k', '5.0k']);
+  assert.deepEqual(drawn().sort(), ['~45k', '~5.0k']);
   assert.equal(contextBox()?.getAttribute('data-refreshing'), null);
 
   // Route change even at the exact same token count does not carry over the old route's breakdown.
@@ -2971,7 +3012,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn(), ['50k']);
+  assert.deepEqual(drawn(), ['~50k']);
 
   // 4. Prefetch measurement identity: matching updatedAt/route deduplicates to 1 IPC; mismatched updatedAt or route revalidates.
   await act(async () => root.render(null));
@@ -3004,7 +3045,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     )
   );
   assert.equal(asked.length, askedBeforeMatch + 1, 'matching prefetch measurement and route consumes in 1 IPC');
-  assert.deepEqual(drawn().sort(), ['10k', '30k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~30k']);
 
   await act(async () => root.render(null));
   const staleTsSid = 'prefetch-identity-ts-mismatch';
@@ -3036,7 +3077,11 @@ test('Context fences background compaction, session switches, timestamp updates,
     )
   );
   assert.equal(asked.length, askedBeforeStaleTs + 2, 'mismatched prefetch updatedAt triggers correcting IPC');
-  assert.deepEqual(drawn().sort(), ['10k', '30k'], 'same-route prefetch stays drawn provisionally while revalidating');
+  assert.deepEqual(
+    drawn().sort(),
+    ['~10k', '~30k'],
+    'same-route prefetch stays drawn provisionally while revalidating'
+  );
   assert.equal(contextBox()?.getAttribute('data-refreshing'), 'true');
   await act(async () => {
     resolvers.shift()({
@@ -3052,7 +3097,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn(), ['40k']);
+  assert.deepEqual(drawn(), ['~40k']);
 
   await act(async () => root.render(null));
   const staleRouteSid = 'prefetch-identity-route-mismatch';
@@ -3099,7 +3144,7 @@ test('Context fences background compaction, session switches, timestamp updates,
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn(), ['40k']);
+  assert.deepEqual(drawn(), ['~40k']);
 });
 
 test('Context handles unavailable null-reading refreshes, consecutive advances, catalog catch-up during refresh, direct reply identity, and header compaction fencing', async (t) => {
@@ -3155,7 +3200,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['10k', '20k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~20k']);
   const askedBeforeUnavailRefresh = asked.length;
   await act(async () =>
     root.render(
@@ -3170,7 +3215,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
   assert.equal(asked.length, askedBeforeUnavailRefresh + 1);
   assert.deepEqual(
     drawn().sort(),
-    ['10k', '20k'],
+    ['~10k', '~20k'],
     'unavailable null-reading refresh keeps rows drawn without blinking'
   );
   assert.ok(document.querySelector('[data-category="context"] .session-rail-meter-held'));
@@ -3187,7 +3232,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['10k', '30k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~30k']);
   assert.equal(contextBox()?.getAttribute('data-refreshing'), null);
 
   // 2. Structured unavailable prefetch with an older timestamp must revalidate instead of settling as exact.
@@ -3223,7 +3268,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
     askedBeforeUnavailPrefetch + 2,
     'older unavailable prefetch timestamp triggers a fresh IPC instead of consuming as exact'
   );
-  assert.deepEqual(drawn().sort(), ['10k', '20k']);
+  assert.deepEqual(drawn().sort(), ['~10k', '~20k']);
   assert.equal(contextBox()?.getAttribute('data-refreshing'), 'true');
   await act(async () => {
     pending.shift().resolve({
@@ -3237,7 +3282,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn(), ['35k']);
+  assert.deepEqual(drawn(), ['~35k']);
   assert.equal(contextBox()?.getAttribute('data-refreshing'), null);
 
   // 3. Second usage advance after a mismatched prefetch keeps compatible proportions drawn (no blink to 0 rows).
@@ -3284,7 +3329,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
   );
   assert.deepEqual(
     drawn().sort(),
-    ['13k', '38k'],
+    ['~13k', '~38k'],
     'second advance before revalidation settles retains compatible proportions over the new 50k reading'
   );
   assert.equal(contextBox()?.getAttribute('data-refreshing'), 'true');
@@ -3304,7 +3349,7 @@ test('Context handles unavailable null-reading refreshes, consecutive advances, 
     });
     await Promise.resolve();
   });
-  assert.deepEqual(drawn().sort(), ['45k', '5.0k']);
+  assert.deepEqual(drawn().sort(), ['~45k', '~5.0k']);
   assert.equal(contextBox()?.getAttribute('data-refreshing'), null);
 
   // 4. Catalog compactCount catch-up during an in-flight refresh never strands the refresh in aria-busy.
@@ -6244,7 +6289,7 @@ test('Context prefetch scopes leases/waiters per request, caches null replies, a
     document.querySelector(
       '[data-category="context"] .session-rail-part[data-context-key="messages"] .session-rail-num'
     )?.textContent,
-    '12k'
+    '~12k'
   );
 
   // 5. Concurrent split-pane mounts share an in-flight prefetch without duplicate IPC, and an existing pane's

@@ -434,7 +434,13 @@ test('a URL the policy blocks closes the tab its command opened', async () => {
 test('a reveal waits for a panel to show the page, and gives up when none does', async () => {
   const sessions = new BrowserSessionRegistry();
   const display = createBrowserDisplayTracking(sessions);
-  const guest = { ...page(3), once() {}, setBackgroundThrottling() {}, isOffscreen: () => false };
+  const guest = {
+    ...page(3),
+    once() {},
+    setBackgroundThrottling() {},
+    isOffscreen: () => false,
+    isCrashed: () => false,
+  };
   display.track(guest);
   const waiting = display.waitUntilShown(guest, 1_000);
   display.setPanelActive(guest, true);

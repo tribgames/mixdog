@@ -16,7 +16,7 @@ use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::Usage;
-use mixdog_core_api::domain::retry::RetryDecider;
+use mixdog_core_api::domain::retry::{Decision, JitterSamples, RetryDecider, RetryPolicy, RetryState, Verdict};
 use tokio_util::sync::CancellationToken;
 
 use crate::compact::summary_run::SummaryCall;
@@ -86,6 +86,15 @@ impl RunObserver for DiscardObserver {
     }
 }
 
+/// Every failure is final.
+struct SingleAttempt;
+
+impl RetryDecider for SingleAttempt {
+    fn verdict(&self, _: &ProviderError, state: &RetryState, _: &RetryPolicy, _: JitterSamples) -> Decision {
+        Decision { verdict: Verdict::Surface, next: state.clone() }
+    }
+}
+
 /// A run outside any session: the host's clock, jitter, retry wait and decider,
 /// with steering, compaction, routing fallback, hooks and sinks off.
 pub(crate) fn isolated_env(host: &RunEnv) -> RunEnv {
@@ -139,19 +148,21 @@ pub struct CallShape {
     /// `false` surfaces an overload at once instead of retrying it (Node `retry529: false`).
     pub retry_529: bool,
     pub prompt_cache: PromptCache,
+    /// The request is submitted once and its first failure surfaces.
+    pub single_attempt: bool,
 }
 
 impl CallShape {
     /// The isolated compaction summary: kind `compaction`, effort `low`, 529 retry enabled, and no prompt cache.
     pub fn compaction() -> Self {
-        Self { request_kind: Some("compaction".to_owned()), effort: "low".to_owned(), retry_529: true, prompt_cache: PromptCache::Off }
+        Self { request_kind: Some("compaction".to_owned()), effort: "low".to_owned(), retry_529: true, prompt_cache: PromptCache::Off, single_attempt: false }
     }
 
     /// The room supervisor's step (`room-supervisor-completion.mjs`): no request kind, the route's
     /// own effort trimmed (`low` when it names none), no 529 retry and no prompt cache.
     pub fn room_supervisor(route_effort: Option<&str>) -> Self {
         let effort = route_effort.map(str::trim).filter(|e| !e.is_empty()).unwrap_or("low");
-        Self { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off }
+        Self { request_kind: None, effort: effort.to_owned(), retry_529: false, prompt_cache: PromptCache::Off, single_attempt: false }
     }
 }
 
@@ -253,6 +264,7 @@ impl OneShot {
             },
             max_output_tokens_override: call.max_output_tokens,
             max_output_tokens_at_most: call.max_output_tokens_at_most,
+            single_attempt: call.shape.single_attempt,
             ..self.options.clone()
         }
     }
@@ -265,8 +277,12 @@ impl OneShot {
         let mut config = RunConfig::new(self.tool_env.thread_id.clone(), self.tool_env.turn_id.clone(), call.model.clone());
         config.options = self.independent_options(call);
         config.retry_529 = call.shape.retry_529;
+        let mut env = self.env.clone();
+        if call.shape.single_attempt {
+            env.decider = Arc::new(SingleAttempt);
+        }
         let mut run = Run::new(
-            self.env.clone(),
+            env,
             self.cancel.clone(),
             Arc::clone(&self.provider),
             ToolSet::new(Vec::new()),

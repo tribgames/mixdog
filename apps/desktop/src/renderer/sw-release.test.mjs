@@ -9,7 +9,7 @@ const ROUTE = `${WORKER_ORIGIN}/d/device/`;
 const UPDATED = 'mixdog:shell-updated';
 const UNAVAILABLE = 'mixdog:shell-unavailable';
 
-const APP_VERSIONS = { a: '1.5.8', b: '1.5.9', c: '1.6.0' };
+const APP_VERSIONS = { a: '1.5.8', b: '1.5.9', c: '1.6.0', a2: '1.5.8', a3: '1.5.8' };
 const updateTo = (name) => ({ type: UPDATED, version: name, appVersion: APP_VERSIONS[name] });
 
 /** A document as the build stamps it: listed modules, linked styles, one catalog per language, desktop-only hints. */
@@ -35,6 +35,9 @@ const release = (name) => ({
 const A = release('a');
 const B = release('b');
 const C = release('c');
+/** Redeploys of a's app version. */
+const A2 = release('a2');
+const A3 = release('a3');
 
 function basic(body, init) {
   const response = new Response(body, init);
@@ -160,6 +163,80 @@ test('a launch during the download takes the network, and offline still opens th
 
   server.online = false;
   assert.equal((await launch(load(caches, server))).body, A.body);
+});
+
+const stalledAssets = (path) => (path.startsWith('/assets/') ? new Promise(() => {}) : undefined);
+/** Lets a launch whose files never arrive note what the relay answered. */
+const noted = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+test('a redeploy of the same version opens the stored page at once until its files are here, then the new one', async () => {
+  const caches = memoryCacheStorage();
+  await store(caches, A);
+  const server = relay(A2);
+  server.before = stalledAssets;
+  for (let n = 0; n < 2; n += 1) {
+    assert.equal((await launch(load(caches, server))).body, A.body, `launch ${n}`);
+    await noted();
+  }
+  const newer = page('newer');
+  const worker = load(caches, server, [newer]);
+  await Promise.race([check(worker, newer, 'a2'), noted()]);
+  assert.deepEqual(newer.messages, [], 'the older page is no update to the new one');
+
+  server.before = async () => undefined;
+  const last = await launch(worker);
+  assert.equal(last.body, A.body);
+  await last.stored;
+  const paths = await storedPaths(caches);
+  assert.ok(
+    [...A.files, ...A2.files].every((file) => paths.includes(file)),
+    'the page now open keeps its own files'
+  );
+  server.before = () => new Promise(() => {});
+  assert.equal((await launch(load(caches, server))).body, A2.body);
+});
+
+test('a redeploy whose files keep failing keeps no old page: the relay’s opens after a few launches', async () => {
+  const caches = memoryCacheStorage();
+  await store(caches, A);
+  const server = relay(A2);
+  server.before = async (path) => {
+    if (path.endsWith('-style-12345678.css')) throw new TypeError('Failed to fetch');
+  };
+  const opened = [];
+  for (let n = 0; n < 6; n += 1) {
+    // A further redeploy gives the old page no further launches.
+    if (n === 2) server.served = A3;
+    const next = await launch(load(caches, server));
+    await next.stored;
+    opened.push(next.body === A.body);
+  }
+  assert.deepEqual(opened, [true, true, true, true, false, false]);
+  server.online = false;
+  assert.equal((await launch(load(caches, server))).body, A.body, 'offline it still opens');
+});
+
+test('a version change after a redeploy ends the old page’s launches at once', async () => {
+  const caches = memoryCacheStorage();
+  await store(caches, A);
+  const server = relay(A2);
+  server.before = stalledAssets;
+  await launch(load(caches, server));
+  await noted();
+  server.served = B;
+  await launch(load(caches, server));
+  await noted();
+  assert.equal((await launch(load(caches, server))).body, B.body);
+});
+
+test('a page opened from the device says so to its own timing; the relay’s does not', async () => {
+  const caches = memoryCacheStorage();
+  const server = relay(A);
+  const open = () => load(caches, server).shellFirst({ url: ROUTE, mode: 'navigate' });
+  const first = await open();
+  assert.equal(first.response.headers.get('server-timing'), null);
+  await first.maintenance;
+  assert.equal((await open()).response.headers.get('server-timing'), 'mixdog-stored');
 });
 
 test('files that cannot be fetched leave the old release whole and are taken up at the next check', async () => {

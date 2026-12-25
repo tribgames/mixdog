@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
-import { ContextBody } from './ContextBody.tsx';
+import { ContextBody, contextMix } from './ContextBody.tsx';
 import { t } from './i18n.ts';
 
 function render(measurement, categories) {
@@ -39,8 +39,8 @@ test('measured bar keeps its actual total while colors express estimated categor
   assert.equal(bar.querySelector('[data-context-key="system"]').style.width, '75%');
   assert.equal(bar.querySelector('[data-context-key="messages"]').style.width, '25%');
   assert.equal(bar.title, t('Measured total; category colors show estimated proportions.'));
-  assert.equal(dom.querySelector('button[data-context-key="system"] strong').textContent, '≈3,000');
-  assert.equal(dom.querySelector('button[data-context-key="messages"] strong').textContent, '≈1,000');
+  assert.equal(dom.querySelector('button[data-context-key="system"] strong').textContent, '≈1,500');
+  assert.equal(dom.querySelector('button[data-context-key="messages"] strong').textContent, '≈500');
 });
 
 test('unknown measurements do not acquire a colored reading from estimates', () => {
@@ -57,4 +57,66 @@ test('measured totals without a breakdown retain a plain fill rather than invent
   assert.equal(bar.querySelector('span').style.width, '20%');
   assert.equal(bar.querySelectorAll('b').length, 0);
   assert.equal(bar.title, t('Last measured input'));
+});
+
+test('a bar whose categories are all counted claims no estimate', () => {
+  const counted = [
+    { ...categories[0], tokenSource: 'provider' },
+    { ...categories[1], tokenSource: 'tokenizer' },
+  ];
+  const dom = render({ source: 'last_api_request', tokens: 4000 }, counted);
+  const bar = dom.querySelector('.context-main-bar');
+  assert.equal(bar.title, t('Last measured input'));
+  assert.equal(bar.querySelector('[data-context-key="system"]').title, 'System prompt · 75%');
+  assert.equal(dom.querySelector('button[data-context-key="system"] strong').textContent, '3,000');
+});
+
+const row = (key, tokens, countedTokens = 0) => ({ key, tokens, countedTokens });
+const shown = (mix) =>
+  Object.fromEntries(
+    mix.categories.filter((row) => row.tokens > 0).map((row) => [row.key, [row.tokens, row.estimated]])
+  );
+
+test('counted categories keep their count and the estimates divide only what is left of the measured total', () => {
+  const status = {
+    composition: [row('system', 900, 900), row('tools', 500, 300), row('skills', 50, 50), row('messages', 600)],
+  };
+  assert.deepEqual(shown(contextMix(status, 10000, 2850)), {
+    system: [900, false],
+    tools: [700, true],
+    skills: [50, false],
+    messages: [1200, true],
+  });
+});
+
+test('the conversation is what the counted parts leave of a measured total, a real figure when nothing else is estimated', () => {
+  const status = { composition: [row('system', 900, 900), row('skills', 50, 50), row('messages', 600)] };
+  assert.deepEqual(shown(contextMix(status, 10000, 4000)), {
+    system: [900, false],
+    skills: [50, false],
+    messages: [3050, false],
+  });
+  assert.deepEqual(
+    shown(contextMix(status, 10000, 4000, false, false)).messages,
+    [3050, true],
+    'the total is an estimate'
+  );
+});
+
+test('counts above the measured total describe another request, so every category is an estimate of it', () => {
+  const status = { composition: [row('system', 900, 900), row('messages', 300)] };
+  const mix = shown(contextMix(status, 10000, 400));
+  assert.deepEqual(mix, { system: [300, true], messages: [100, true] });
+});
+
+test('a core that states no composition still shows its categories, all as estimates', () => {
+  const status = {
+    messages: { semantic: { system: { tokens: 100 }, chat: { tokens: 300 } } },
+    request: { toolSchemaBreakdown: { code: { tokens: 100 } } },
+  };
+  assert.deepEqual(shown(contextMix(status, 10000, 1000)), {
+    system: [200, true],
+    tools: [200, true],
+    messages: [600, true],
+  });
 });

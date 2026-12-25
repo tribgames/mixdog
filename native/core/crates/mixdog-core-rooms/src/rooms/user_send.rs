@@ -110,6 +110,13 @@ fn part_data(part: &Map<String, Value>, maximum: usize, refusal: &str) -> Result
     }
 }
 
+/// Where a window of this PC picked the file; the boundary took it off every other caller's request.
+fn keep_source(part: &Map<String, Value>, sent: &mut Value) {
+    if let Some(source) = part.get("sourcePath").and_then(Value::as_str).filter(|source| !source.is_empty()) {
+        sent["sourcePath"] = json!(source);
+    }
+}
+
 /// `requiredPromptContent` (`ipc-validation.ts:1152-1222`): the prompt as it goes on.
 fn required_prompt_content(value: Option<&Value>) -> Result<Value, RoomError> {
     if let Some(Value::String(text)) = value {
@@ -152,7 +159,9 @@ fn required_prompt_content(value: Option<&Value>) -> Result<Value, RoomError> {
                     return Err(invalid("prompt images are too large."));
                 }
                 has_content = true;
-                content.push(json!({ "type": "image", "data": data, "mimeType": mime }));
+                let mut image = json!({ "type": "image", "data": data, "mimeType": mime });
+                keep_source(part, &mut image);
+                content.push(image);
             }
             Some("file") => {
                 files += 1;
@@ -160,7 +169,7 @@ fn required_prompt_content(value: Option<&Value>) -> Result<Value, RoomError> {
                     return Err(invalid("too many prompt files."));
                 }
                 let mime = required_string(part.get("mimeType"), "file mime type", MAX_PROMPT_FILE_MIME_LENGTH)?;
-                let mime = canonical_prompt_file_mime(&mime).ok_or_else(|| invalid("file type is unsupported."))?;
+                let mime = canonical_prompt_file_mime(&mime).map_or(mime, Into::into);
                 let data = part_data(part, MAX_PROMPT_FILE_BASE64_LENGTH, "file data is invalid.")?;
                 file_length += data.len();
                 if file_length > MAX_PROMPT_FILE_BASE64_TOTAL {
@@ -172,6 +181,7 @@ fn required_prompt_content(value: Option<&Value>) -> Result<Value, RoomError> {
                 if !filename.is_empty() {
                     file["filename"] = json!(filename);
                 }
+                keep_source(part, &mut file);
                 content.push(file);
             }
             _ => return Err(invalid("prompt part type is unsupported.")),

@@ -40,6 +40,10 @@ impl ConfigAutoEffort {
         Self { config, env }
     }
 
+    pub(super) fn config(&self) -> &Config {
+        &self.config
+    }
+
     /// `autoEffortMode(config)`: `off`, `observe` or `on`.
     pub fn mode(&self) -> &'static str {
         auto_effort_mode((self.env)("MIXDOG_AUTO_EFFORT").as_deref(), &self.config.agent(), &|name| (self.env)(name))
@@ -86,6 +90,7 @@ impl AutoEffortSource for ConfigAutoEffort {
 /// What the judge reads for a turn (`judgeTurn({ request, prev, prevRequest })`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TurnJudgeInput {
+    pub session_id: String,
     pub request: String,
     /// The last non-empty assistant text of the session.
     pub prev: String,
@@ -96,8 +101,14 @@ pub struct TurnJudgeInput {
 /// `judgeTurn`'s answer: the distribution over the four levels, or why the judge cannot answer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum JudgeAnswer {
-    Probs { probs: Vec<f64>, ms: u64 },
+    Probs {
+        probs: Vec<f64>,
+        ms: u64,
+    },
     Skipped(String),
+    /// The judge the user chose gave no judgment: the message runs at the base effort. Holds a category, never what the
+    /// judge or the network said.
+    Failed(String),
 }
 
 /// The effort judge for a turn (`judgeTurn`). Owner: the effort-judge service (WP-SVC).
@@ -428,7 +439,8 @@ impl TurnAutoEffort {
     /// The judged effort of the turn's first request, or `None` when Auto effort does not apply.
     /// When the judge is not installed (`model-missing`), returns `None` so the route's own effort
     /// runs unchanged. When a late judge skips for another reason, falls back to the session's last
-    /// Auto-judged level, and without one returns `None` as well.
+    /// Auto-judged level, and without one returns `None` as well. A chosen external judge that failed
+    /// leaves the message at the base.
     pub async fn resolve(&self, turn: &TurnAutoEffortInput<'_>) -> Option<AutoEffortDecision> {
         let mode = self.auto.route_mode(turn.header);
         if mode == "off" || turn.injected {
@@ -459,13 +471,28 @@ impl TurnAutoEffort {
             self.warn_empty_ladder(provider, model, base);
             return None;
         }
+        let at_base =
+            || AutoEffortDecision { base, effort: base, step: 0, level: None, confidence: 0.0, applied: mode == "on", mode, request: request.to_owned() };
+        if ladder_of(&options).len() == 1 {
+            record.insert("skipped".into(), json!("single-effort"));
+            record.insert("effort".into(), json!(base));
+            self.diagnostics.record(record);
+            return Some(at_base());
+        }
         let input = TurnJudgeInput {
+            session_id: turn.session_id.to_owned(),
             request: request.to_owned(),
             prev: last_text(turn.messages, "assistant", turn.content_text),
             prev_request: last_text(turn.messages, "user", turn.content_text),
         };
         let (probs, ms) = match self.judge.judge(input).await {
             JudgeAnswer::Probs { probs, ms } => (probs, ms),
+            JudgeAnswer::Failed(why) => {
+                record.insert("skipped".into(), json!(why));
+                record.insert("effort".into(), json!(base));
+                self.diagnostics.record(record);
+                return Some(at_base());
+            }
             JudgeAnswer::Skipped(why) => {
                 record.insert("skipped".into(), json!(why));
                 // Never downgrade a skipped turn below `base` using a stale prior judged level;
@@ -611,7 +638,7 @@ mod turn_auto_effort_tests {
         }
     }
 
-    struct StubRoute;
+    struct StubRoute(&'static [&'static str]);
 
     #[async_trait]
     impl EffortConfiguration for StubRoute {
@@ -623,7 +650,7 @@ mod turn_auto_effort_tests {
     #[async_trait]
     impl LadderSources for StubRoute {
         fn cached_row(&self, _: &str, _: &str) -> Option<Map<String, Value>> {
-            json!({ "reasoningLevels": ["low", "medium", "high"] }).as_object().cloned()
+            json!({ "reasoningLevels": self.0 }).as_object().cloned()
         }
         async fn rejected(&self, _: &str, _: &str) -> Option<mixdog_ai::effort::RejectionEntry> {
             None
@@ -647,6 +674,10 @@ mod turn_auto_effort_tests {
     }
 
     async fn harness(agent_config: Value, answer: JudgeAnswer) -> (TurnAutoEffort, Arc<StubJudge>, Arc<StubDiagnostics>) {
+        harness_on(&["low", "medium", "high"], agent_config, answer).await
+    }
+
+    async fn harness_on(levels: &'static [&'static str], agent_config: Value, answer: JudgeAnswer) -> (TurnAutoEffort, Arc<StubJudge>, Arc<StubDiagnostics>) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("config.json");
         std::fs::write(&path, serde_json::to_string(&json!({ "agent": agent_config })).unwrap()).unwrap();
@@ -663,12 +694,37 @@ mod turn_auto_effort_tests {
         let auto = TurnAutoEffort::new(
             Arc::new(ConfigAutoEffort::new(cfg, Arc::new(|_| None))),
             judge.clone(),
-            Arc::new(StubRoute),
-            Arc::new(StubRoute),
+            Arc::new(StubRoute(levels)),
+            Arc::new(StubRoute(levels)),
             diagnostics.clone(),
             Arc::new(|| "2026-01-01T00:00:00Z".to_owned()),
         );
         (auto, judge, diagnostics)
+    }
+
+    #[tokio::test]
+    async fn a_failed_external_judgment_sends_the_message_at_the_base_and_not_at_an_earlier_level() {
+        let config = json!({ "modules": { "autoEffort": { "enabled": true } }, "autoEffortBase": "medium" });
+        let (auto, _, diagnostics) = harness(config, JudgeAnswer::Failed("http-401".into())).await;
+        let header = json!({ "provider": "openai", "model": "gpt-5", "effort": "low", "effortAuto": true }).as_object().cloned().unwrap();
+        let prior = [json!({
+            "role": "user",
+            "content": "earlier",
+            "meta": { "effortConfiguration": { "provider": "openai", "model": "gpt-5", "mode": "responses", "initialEffort": "high", "effort": "high", "judged": true } }
+        })];
+        let cancel = CancellationToken::new();
+        assert_eq!(auto.first_request_effort("s1", &header, &prior, "next", false, &cancel).await, Some(("medium", false)));
+        assert_eq!(diagnostics.0.lock().unwrap()[0]["skipped"], "http-401");
+    }
+
+    #[tokio::test]
+    async fn a_model_with_one_selectable_effort_is_never_judged() {
+        let judged = JudgeAnswer::Probs { probs: vec![1.0, 0.0, 0.0, 0.0], ms: 1 };
+        let (auto, judge, _) = harness_on(&["high"], json!({ "modules": { "autoEffort": { "enabled": true } } }), judged).await;
+        let header = json!({ "provider": "openai", "model": "gpt-5", "effortAuto": true }).as_object().cloned().unwrap();
+        let cancel = CancellationToken::new();
+        assert_eq!(auto.first_request_effort("s1", &header, &[], "hard problem", false, &cancel).await, Some(("high", false)));
+        assert_eq!(judge.calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

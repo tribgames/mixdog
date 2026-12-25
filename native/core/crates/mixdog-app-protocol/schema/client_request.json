@@ -2450,6 +2450,33 @@
       ],
       "type": "object"
     },
+    "ConfigSetAutoEffortJudgeParams": {
+      "additionalProperties": false,
+      "description": "Params of `config/setAutoEffortJudge`: the changed fields of the judge choice, and an API key to store.",
+      "properties": {
+        "judge": true,
+        "opId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "judge",
+        "opId"
+      ],
+      "type": "object"
+    },
     "ConfigSetAutoUpdateParams": {
       "additionalProperties": false,
       "description": "Params of `config/setAutoUpdate`.",
@@ -7973,6 +8000,13 @@
             "null"
           ]
         },
+        "sourcePath": {
+          "description": "Where the file was picked, on the PC the core runs on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "type": [
             "string",
@@ -9799,6 +9833,9 @@
                 "null"
               ]
             },
+            "attachmentReference": {
+              "description": "The files a core-made note names: the model reads its text, the transcript does not show it."
+            },
             "filename": {
               "type": [
                 "string",
@@ -9811,9 +9848,23 @@
                 "null"
               ]
             },
+            "reference": {
+              "description": "The core's own text the model gets in the content's place; a client's is replaced.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "sourcePath": {
+              "description": "Where the file was picked, on the PC the core runs on.",
+              "type": [
+                "string",
                 "null"
               ]
             },
@@ -9880,6 +9931,13 @@
                 "null"
               ]
             },
+            "sourcePath": {
+              "description": "Where the image was picked, on the PC the core runs on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "enum": [
                 "image"
@@ -9916,9 +9974,23 @@
             "mimeType": {
               "type": "string"
             },
+            "reference": {
+              "description": "The core's own text the model gets in the content's place; a client's is replaced.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "sourcePath": {
+              "description": "Where the file was picked, on the PC the core runs on.",
+              "type": [
+                "string",
                 "null"
               ]
             },
@@ -20687,6 +20759,29 @@
         },
         "params": {
           "$ref": "#/definitions/ConfigSetAutoEffortBaseParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Today's session configure action `setAutoEffortJudge`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "config/setAutoEffortJudge"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/ConfigSetAutoEffortJudgeParams"
         }
       },
       "required": [

@@ -124,7 +124,9 @@ fn steer_entry_of(input: &SteerInput) -> mixdog_agent::env::SteerEntry {
 fn steer_row_body(input: &SteerInput, stage: DrainStage, now_ms: i64) -> Option<Value> {
     let merged = mixdog_agent::steer::normalize(&steer_entry_of(input))?;
     let (message, _) = mixdog_agent::steer::inject(merged, stage, now_ms, || uuid::Uuid::new_v4().to_string());
-    Some(mixdog_agent::message_row::row_of(&message))
+    let mut row = mixdog_agent::message_row::row_of(&message);
+    mixdog_agent::message_row::keep_file_fields(&mut row, &input.content);
+    Some(row)
 }
 
 fn cut_gone_card(body: &mut Value, card: Option<String>, exists: impl FnOnce(&str) -> bool) {
@@ -703,5 +705,32 @@ impl SessionActor {
             self.accept_record(Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new(), header_ack);
         }
         self.outbox.end_unit();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_file_steered_into_a_running_turn_keeps_where_it_was_picked() {
+        let file = json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "application/pdf", "filename": "a.pdf", "sourcePath": "/p/a.pdf", "sizeBytes": 9 });
+        let input = SteerInput {
+            queued_ids: Vec::new(),
+            content: json!([{ "type": "text", "text": "see" }, file]),
+            text: None,
+            mode: mixdog_agent::env::SteerMode::Prompt,
+            execution: None,
+            submitted_at: None,
+            message_id: None,
+            originals_missing: 0,
+            transcript_meta: None,
+            redelivery: false,
+        };
+        let row = steer_row_body(&input, DrainStage::PreSend, 1).expect("a row");
+        let kept = row["content"].as_array().expect("parts").iter().find(|part| part["type"] == "file").expect("the file");
+        assert_eq!((&kept["sourcePath"], &kept["sizeBytes"]), (&json!("/p/a.pdf"), &json!(9)));
     }
 }

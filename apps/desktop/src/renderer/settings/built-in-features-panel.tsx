@@ -49,6 +49,7 @@ import {
 } from './desktop-status-cache';
 import { useTidyEngineStatus, type TidyEngineSnapshot, type TidyInstallProgress } from './tidy-status';
 import { useAutoEffortStatus } from './auto-effort-status';
+import { AutoEffortJudgeRows, type SaveJudge } from './auto-effort-judge';
 import { TidyEngines } from './tidy-engines';
 import { VoiceVocabularySection } from './voice-vocabulary';
 import {
@@ -282,14 +283,20 @@ function FeatureControl({
 
 const AUTO_EFFORT_BASES = ['low', 'medium', 'high'];
 
-function AutoEffortBaseSetting({
-  value,
+function AutoEffortSettings({
+  api,
+  base,
+  judge,
   disabled,
-  onChange,
+  onBase,
+  onJudge,
 }: {
-  value: unknown;
+  api: PanelContext['api'];
+  base: unknown;
+  judge: RecordValue | null;
   disabled: boolean;
-  onChange(level: string): void;
+  onBase(level: string): void;
+  onJudge: SaveJudge;
 }) {
   const title = t('Auto reasoning base');
   return (
@@ -304,17 +311,18 @@ function AutoEffortBaseSetting({
             <OpenSelect
               className="extensions-select"
               ariaLabel={title}
-              value={AUTO_EFFORT_BASES.includes(String(value)) ? String(value) : 'high'}
+              value={AUTO_EFFORT_BASES.includes(String(base)) ? String(base) : 'high'}
               disabled={disabled}
               options={[
                 { value: 'low', label: t('Low') },
                 { value: 'medium', label: t('Medium') },
                 { value: 'high', label: t('High') },
               ]}
-              onChange={onChange}
+              onChange={onBase}
             />
           }
         />
+        {judge ? <AutoEffortJudgeRows api={api} judge={judge} disabled={disabled} onSave={onJudge} /> : null}
       </ExtensionItemList>
     </ExtensionSection>
   );
@@ -339,6 +347,8 @@ function FeatureDetailDialog({
   media,
   autoEffortBase,
   onAutoEffortBase,
+  autoEffortJudge,
+  onAutoEffortJudge,
   voiceVocabulary,
   onVoiceVocabulary,
 }: {
@@ -346,6 +356,8 @@ function FeatureDetailDialog({
   media: MediaGenerationData;
   autoEffortBase: unknown;
   onAutoEffortBase(level: string): void;
+  autoEffortJudge: RecordValue | null;
+  onAutoEffortJudge: SaveJudge;
   voiceVocabulary: unknown;
   /** Resolves whether the terms were saved. */
   onVoiceVocabulary(terms: string[]): Promise<boolean>;
@@ -397,13 +409,16 @@ function FeatureDetailDialog({
         <ComputerReadinessSection rows={computerReadiness.rows} api={api} refresh={computerReadiness.refresh} />
       ) : null}
       {ready && feature.id === 'autoEffort' && !state.supported ? (
-        <ExtensionNote>{t('Auto effort is not supported on Intel Macs.')}</ExtensionNote>
+        <ExtensionNote>{t('The default judge model is not supported on Intel Macs.')}</ExtensionNote>
       ) : null}
-      {ready && installed && feature.id === 'autoEffort' && state.supported ? (
-        <AutoEffortBaseSetting
-          value={autoEffortBase}
+      {ready && feature.id === 'autoEffort' && (autoEffortJudge || (installed && state.supported)) ? (
+        <AutoEffortSettings
+          api={api}
+          base={autoEffortBase}
+          judge={autoEffortJudge}
           disabled={state.busy || Boolean(state.statusError)}
-          onChange={onAutoEffortBase}
+          onBase={onAutoEffortBase}
+          onJudge={onAutoEffortJudge}
         />
       ) : null}
       {ready && feature.id === 'git' && state.info.localGitAvailable === false
@@ -823,7 +838,7 @@ export function BuiltInFeaturesPanel({
   const stateOf = (feature: BuiltInFeatureDefinition): FeatureState => {
     // Local Provider runs where the runtime pins a llama.cpp build (Windows
     // CUDA, Apple Silicon Metal); its catalog says so for this host.
-    // Auto effort needs onnxruntime-node, which has no Intel Mac binding.
+    // Auto effort's own judge needs onnxruntime-node, which has no Intel Mac binding.
     const supported =
       (feature.id !== 'localProvider' || localProvider.platformSupported !== false) &&
       (feature.id !== 'autoEffort' || autoEffort.supported !== false);
@@ -903,6 +918,9 @@ export function BuiltInFeaturesPanel({
       case 'voice':
         info = record(voice.info);
         break;
+      case 'autoEffort':
+        info = { ...record(module.info), external: record(toolModules.autoEffortJudge).kind === 'external' };
+        break;
       default:
         info = record(module.info);
     }
@@ -925,6 +943,15 @@ export function BuiltInFeaturesPanel({
         tidy.status?.engines.some((engine) => engine.core && engine.installable && engine.source === 'missing'),
     };
   };
+  // Absent on a host that offers only the built-in judge.
+  const autoEffortJudge = toolModules.autoEffortJudge ? record(toolModules.autoEffortJudge) : null;
+  const saveAutoEffortJudge: SaveJudge = async (patch, key) => {
+    const result = await run<RecordValue>('setAutoEffortJudge', key ? [patch, key] : [patch]);
+    if (result === undefined) return false;
+    rememberModuleAnswer(result);
+    publishAutoEffort(result);
+    return true;
+  };
   const open = openId ? BUILT_IN_FEATURES.find((feature) => feature.id === openId) : undefined;
   const detail = open ? (
     <FeatureDetailDialog
@@ -945,6 +972,8 @@ export function BuiltInFeaturesPanel({
       media={media}
       autoEffortBase={toolModules.autoEffortBase}
       onAutoEffortBase={(level) => void run('setAutoEffortBase', [level])}
+      autoEffortJudge={autoEffortJudge}
+      onAutoEffortJudge={saveAutoEffortJudge}
       voiceVocabulary={voice.vocabulary}
       onVoiceVocabulary={(terms) =>
         run('setVoiceVocabulary', [terms], 'built-in-voice').then((answer) => {

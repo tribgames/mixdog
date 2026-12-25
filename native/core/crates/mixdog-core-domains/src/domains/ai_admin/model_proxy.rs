@@ -384,6 +384,7 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         send_identity: Default::default(),
         // This PC's registry states it on every attempt, from its own listing of the provider that takes the request.
         media_inputs: Default::default(),
+        single_attempt: false,
     })
 }
 

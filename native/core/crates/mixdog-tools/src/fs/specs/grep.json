@@ -42,7 +42,7 @@
             }
           }
         ],
-        "description": "File/dir or JSON array (never a list inside one string); omit for project root. Each path x pattern is a section sharing ~48 KB evenly."
+        "description": "File/dir or JSON array (never a list inside one string); omit for project root. Each path x pattern is a section; a long answer is cut to the first lines per file, with cursors."
       },
       "glob": {
         "type": "string",

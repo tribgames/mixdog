@@ -56,6 +56,9 @@ fn digest_text(hash: impl IntoIterator<Item = u8>) -> String {
     text
 }
 
+const ATTACHMENTS_DIR: &str = "prompt-attachments";
+const COPIES_DIR: &str = "files";
+
 /// The blob store's directory under data dir `data_dir`. One component at a time: the paths a failed read names carry
 /// the platform's separator, as Node's `path.join` writes them.
 pub(crate) fn blob_root(data_dir: &Path) -> PathBuf {
@@ -91,6 +94,43 @@ impl BlobStore {
     pub fn path(&self, digest: &Digest) -> PathBuf {
         let h = hex(digest);
         self.root.join(&h[..2]).join(h)
+    }
+
+    /// Where copies of attachments under their own names live: `<D>/prompt-attachments/files/<reference>/<name>`.
+    pub fn copies_dir(&self) -> PathBuf {
+        let data_dir = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
+        data_dir.join(ATTACHMENTS_DIR).join(COPIES_DIR)
+    }
+
+    /// The file `path` names when it is a copy under [`Self::copies_dir`], made again from its blob when it is gone; `None`
+    /// when the blob is gone too. A copy that is there keeps what was done to it, and any other path is answered as it is.
+    pub fn kept_copy<L: IoLane>(&self, lane: &InLane<L>, path: &str) -> Option<String> {
+        let own = || Some(path.to_owned());
+        let parts: Vec<&str> = path.rsplitn(5, ['/', '\\']).collect();
+        let [name, reference, COPIES_DIR, ATTACHMENTS_DIR, _] = parts[..] else { return own() };
+        let Some(digest) = digest_of_reference(reference) else { return own() };
+        let target = self.copies_dir().join(reference).join(name);
+        if Path::new(path).is_file() {
+            return own();
+        }
+        if !target.is_file() {
+            match self.read(lane, &digest) {
+                // A copy that cannot be written leaves the path as it is: reading it says what is wrong.
+                Ok(bytes) if crate::fsio::publish_file_with(&target, &bytes, Access::Inherit).is_err() => return own(),
+                Ok(_) => {}
+                Err(BlobError::Missing { .. } | BlobError::Corrupt { .. }) => return None,
+                Err(_) => return own(),
+            }
+        }
+        Some(target.to_string_lossy().into_owned())
+    }
+
+    /// [`Self::kept_copy`] for the store's own files alone, its blobs and their copies; `None` for any other path.
+    pub fn own_file<L: IoLane>(&self, lane: &InLane<L>, path: &str) -> Option<String> {
+        let kept = self.kept_copy(lane, path)?;
+        let copies = self.copies_dir();
+        let within = [copies.as_path(), &self.root].into_iter().find_map(|dir| Path::new(&kept).strip_prefix(dir).ok())?;
+        within.components().all(|part| matches!(part, std::path::Component::Normal(_))).then_some(kept)
     }
 
     /// [`Self::put_unlaned`] creating the file with `access` ([`crate::fsio::publish_file_with`], which needs no write

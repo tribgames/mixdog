@@ -3,6 +3,7 @@ import type { DesktopCapability, DesktopCapabilityRequest, DesktopCapabilityResu
 import { readGlobalCapabilities } from './global-capability-reads';
 import type { CommandSurface as CommandSurfaceName } from './slash-commands';
 import { commandSurfaceCacheKey, commandSurfaceSessionId } from './command-surface-state';
+import { record } from './record-utils';
 import {
   beginSurfaceCacheRead,
   getStatsDataCache,
@@ -50,6 +51,17 @@ async function readSurfaceCapability(
     };
   }
   return api.invokeCapability(request);
+}
+
+const inspectionOf = (data: Record<string, unknown>): Record<string, unknown> =>
+  record(record(data.contextStatus).inspection);
+
+/** Adds what arrived behind the reading `shown` to its cache entry, unless that was cleared or holds another reading. */
+function addToCachedReading(cacheKey: string, shown: Record<string, unknown>, late: Record<string, unknown>): void {
+  const kept = readSurfaceDataCache(cacheKey);
+  if (kept && inspectionOf(kept).revision === inspectionOf(shown).revision) {
+    writeSurfaceDataCache(cacheKey, { ...kept, ...late });
+  }
 }
 
 interface UseCommandSurfaceLifecycleOptions {
@@ -169,11 +181,21 @@ export function useCommandSurfaceLifecycle({
         if (usageAt >= 0) {
           void reads[usageAt]?.then((usage) => {
             if (loadSequence.current !== request) return;
-            if (readSurfaceDataCache(cacheKey) === next) {
-              writeSurfaceDataCache(cacheKey, { ...next, getSessionUsage: usage.value });
-            }
+            addToCachedReading(cacheKey, next, { getSessionUsage: usage.value });
             setData((current) => ({ ...current, getSessionUsage: usage.value }));
           });
+        }
+        // The core answers this read once it has counted what `next` still estimates; without the answer the estimates stay.
+        if (surface === 'context' && inspectionOf(next).counting === true) {
+          void readSurfaceCapability(api, capabilityRequest('contextStatus', [{ inspect: true, whenCounted: true }]))
+            .then(({ value }) => {
+              const counted = { contextStatus: value };
+              if (loadSequence.current !== request || inspectionOf(counted).revision !== inspectionOf(next).revision)
+                return;
+              addToCachedReading(cacheKey, next, counted);
+              setData((current) => ({ ...current, ...counted }));
+            })
+            .catch(() => undefined);
         }
       }
     } catch (reason) {
@@ -215,7 +237,8 @@ export function useCommandSurfaceLifecycle({
 
   // The context surface is the snapshot it opened with. Following live state
   // frames re-read the gauge dozens of times per streaming turn, which moved
-  // the list under the reader and cut off the entry preview mid-read. Closing and reopening takes a new reading.
+  // the list under the reader and cut off the entry preview mid-read. Closing and reopening takes a new reading;
+  // `load` itself fills in, once, the counts the core still had to make for this one.
 
   const run = useCallback(
     async (capability: DesktopCapability, args: unknown[] = []) => {

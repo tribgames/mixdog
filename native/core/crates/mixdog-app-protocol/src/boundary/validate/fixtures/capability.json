@@ -10652,6 +10652,47 @@
     "expected": "context revision requires an entry id."
   },
   {
+    "case": "context inspection once counted",
+    "method": "thread/contextStatus",
+    "params": {
+      "threadId": "thread-1",
+      "options": {
+        "inspect": true,
+        "whenCounted": true
+      }
+    },
+    "path": null,
+    "expected": null
+  },
+  {
+    "case": "context whenCounted false",
+    "method": "thread/contextStatus",
+    "params": {
+      "threadId": "thread-1",
+      "options": {
+        "inspect": true,
+        "whenCounted": false
+      }
+    },
+    "path": "/options/whenCounted",
+    "expected": "context whenCounted must be true and takes no entry id."
+  },
+  {
+    "case": "context whenCounted of an entry",
+    "method": "thread/contextStatus",
+    "params": {
+      "threadId": "thread-1",
+      "options": {
+        "inspect": true,
+        "entryId": "e",
+        "revision": "r",
+        "whenCounted": true
+      }
+    },
+    "path": "/options/whenCounted",
+    "expected": "context whenCounted must be true and takes no entry id."
+  },
+  {
     "case": "skills status plain",
     "method": "skills/skillsStatus",
     "params": {
