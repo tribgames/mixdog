@@ -103,7 +103,8 @@ function read(sessionId: string, entry: Held): void {
 }
 
 /** The session's cost from the usage ledger, read again while `live` when a request of the session moved its totals, or a
- *  turn or a command began or ended: an aborted turn and a compaction are billed and move no total. */
+ *  turn or a command began or ended (an aborted turn and a compaction are billed and move no total), and when a reader
+ *  becomes active. */
 export function useSessionCost(sessionId: string, snapshot: Snapshot, live = true): SessionCost | null {
   const active = useSurfaceActive() && live;
   const cue = JSON.stringify([record(snapshot.stats).usageReadout ?? null, atWork(snapshot)]);
@@ -122,6 +123,12 @@ export function useSessionCost(sessionId: string, snapshot: Snapshot, live = tru
     () => (sessionId && held.get(sessionId)?.cost) || null,
     () => null
   );
+  // Before the cue's effect, which reads: no reader heard what ran while none was active, so the held figure is not current.
+  useEffect(() => {
+    if (!sessionId || !active) return;
+    const entry = heldFor(sessionId);
+    if (entry.answered === entry.moves) entry.moves += 1;
+  }, [sessionId, active]);
   useEffect(() => {
     if (!sessionId || !active) return;
     const entry = heldFor(sessionId);

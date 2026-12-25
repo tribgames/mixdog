@@ -80,4 +80,23 @@ test('readers of one session share a read, asked again when a request of it move
     await act(async () => t.mock.timers.tick(4_000));
     assert.deepEqual([shown.a, reads - before], [cost, 2]);
   }
+
+  // Work that ran while no reader was active, or none was there, is told by no total either.
+  const away = [
+    async () => {
+      await render(50, false);
+      await render(50, false, { busy: true });
+      await render(50, false);
+    },
+    () => act(async () => root.render(null)),
+  ];
+  for (const leave of away) {
+    await leave();
+    await act(async () => t.mock.timers.tick(4_000));
+    cost += 1;
+    const before = reads;
+    await render(50);
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.deepEqual([shown.a, shown.b, reads - before], [cost, cost, 1]);
+  }
 });
