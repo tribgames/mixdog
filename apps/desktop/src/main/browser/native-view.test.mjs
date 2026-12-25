@@ -73,9 +73,13 @@ class Window extends EventEmitter {
   setContentSize(width, height) {
     this.size = [width, height];
   }
-  setBounds({ width, height }) {
+  at = [0, 0];
+  setBounds({ x, y, width, height }) {
+    this.at = [x, y];
     this.size = [width, height];
   }
+  getBounds = () => ({ x: this.at[0], y: this.at[1], width: this.size[0], height: this.size[1] });
+  getContentBounds = () => this.getBounds();
   showInactive() {
     this.set({ visible: true }, 'show');
   }
@@ -89,17 +93,20 @@ class Window extends EventEmitter {
     this.emit('closed');
   }
 }
-globalThis.__nativeViewElectron = { Window, View };
+/** Two monitors: the app stands on the one, a parked page is nearest to the other. */
+const screen = { getDisplayMatching: ({ x }) => ({ scaleFactor: x < 0 ? 1 : 1.5 }) };
+globalThis.__nativeViewElectron = { Window, View, screen };
 registerHooks({
   resolve: (specifier, context, next) =>
     specifier === 'electron'
       ? {
-          url: 'data:text/javascript,const e=globalThis.__nativeViewElectron;export const BaseWindow=e.Window;export const BrowserWindow=e.Window;export const WebContentsView=e.View;',
+          url: 'data:text/javascript,const e=globalThis.__nativeViewElectron;export const BaseWindow=e.Window;export const BrowserWindow=e.Window;export const WebContentsView=e.View;export const screen=e.screen;',
           shortCircuit: true,
         }
       : next(specifier, context),
 });
 const { createBrowserNativeViews } = await import('./native-view.ts');
+const { browserPageGeometry } = await import('./page-geometry.ts');
 const { browserPageView, createBrowserPageWindow } = await import('./page-window.ts');
 const { overPageWindow } = await import('./over-page-view.ts');
 
@@ -302,4 +309,17 @@ test('the views over the page go with the document that opened them', () => {
     assert.deepEqual(main.contentView.children, []);
     assert.ok(opened.every((contents) => contents.isDestroyed()));
   }
+});
+
+test('a page draws at the scale of the display its window is on', () => {
+  const { guest, views, stand } = fixture();
+  const { viewport } = browserPageGeometry(true);
+  assert.equal(viewport(guest).pixels.width, viewport(guest).width, 'parked');
+  views.present('main', RECT);
+  assert.deepEqual(viewport(guest).pixels, { width: 750, height: 600 });
+  views.present('main', null);
+  assert.deepEqual(viewport(guest).pixels, { width: 500, height: 400 });
+  stand('apart');
+  views.present('apart', WIDE);
+  assert.deepEqual(viewport(guest).pixels, { width: 1350, height: 1050 });
 });

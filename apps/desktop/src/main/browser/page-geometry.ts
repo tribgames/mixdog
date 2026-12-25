@@ -1,6 +1,6 @@
 import { screen, type WebContents } from 'electron';
 import { browserFramePixels } from './frame-pixels';
-import { browserPageWindow } from './page-window';
+import { browserPageHolder, browserPageView, browserPageWindow } from './page-window';
 
 export function browserPageSize(guest: WebContents): { width: number; height: number } | undefined {
   const [width, height] = browserPageWindow(guest)?.getContentSize() ?? [];
@@ -18,11 +18,17 @@ export function browserPageGeometry(sharedTextureRendering: boolean) {
     },
     viewport: (guest: WebContents) => {
       const owner = browserPageWindow(guest);
-      if (!owner || guest.isDestroyed()) {
+      const holder = browserPageHolder(guest);
+      if (!owner || !holder || guest.isDestroyed()) {
         throw new Error('Browser page changed during capture.');
       }
       const [width, height] = owner.getContentSize();
-      const pixels = browserFramePixels(owner, guest.isOffscreen(), sharedTextureRendering, screen);
+      const view = browserPageView(guest);
+      const drawn = view && {
+        getBounds: () => holder.getBounds(),
+        getContentBounds: () => view.getBounds(),
+      };
+      const pixels = browserFramePixels(drawn ?? owner, guest.isOffscreen(), sharedTextureRendering, screen);
       return { width, height, zoom: guest.getZoomFactor(), pixels };
     },
   };

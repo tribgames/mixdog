@@ -1,7 +1,7 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import { browserEditingKey } from '../../shared/browser-input-policy';
 import { agentInputInFlight } from './agent-input';
-import { browserPageView, browserPageWindow } from './page-window';
+import { browserPageView, browserPageWindow, holdBrowserPage } from './page-window';
 import { placeOverPage } from './over-page-view';
 import type { OverPagePlace } from '../../shared/browser-over-page';
 
@@ -100,6 +100,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       const { width, height } = view.getBounds();
       shell.contentView.removeChildView(view);
       owner.contentView.addChildView(view);
+      holdBrowserPage(guest, null);
       owner.setContentSize(width, height);
       view.setBounds({ x: 0, y: 0, width, height });
     }
@@ -124,6 +125,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       (holder ?? owner).contentView.removeChildView(view);
       // Under what floats over the page.
       shell.contentView.addChildView(view, 0);
+      holdBrowserPage(guest, shell);
     }
     view.setBounds(bounds);
     // The page's window keeps its page size for display reads and restores.

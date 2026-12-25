@@ -5,6 +5,8 @@ import { watchGuestTeardown } from './guest-teardown';
 interface PageHost {
   window: BaseWindow;
   view: WebContentsView | null;
+  /** The app's window that has the view meanwhile. */
+  holder?: BaseWindow | null;
 }
 
 const hosts = new WeakMap<WebContents, PageHost>();
@@ -66,4 +68,16 @@ export function browserPageWindow(guest: WebContents): BaseWindow | null {
 /** The view a hosted page draws in; null for a page that is its window. */
 export function browserPageView(guest: WebContents): WebContentsView | null {
   return hosts.get(guest)?.view ?? null;
+}
+
+/** The app's window that has the page's view now; null: its own has it again. */
+export function holdBrowserPage(guest: WebContents, holder: BaseWindow | null): void {
+  const host = hosts.get(guest);
+  if (host) host.holder = holder;
+}
+
+/** The window the page is drawn in, on whose display its pixels are counted. */
+export function browserPageHolder(guest: WebContents): BaseWindow | null {
+  const holder = hosts.get(guest)?.holder;
+  return holder && !holder.isDestroyed() ? holder : browserPageWindow(guest);
 }
