@@ -8,7 +8,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build, noPaneChunks } from './test-support/cached-build.mjs';
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 
 const require = createRequire(import.meta.url);
 const rendererDir = fileURLToPath(new URL('.', import.meta.url));
@@ -34,9 +34,8 @@ test('tab creation keeps fitting runs anchored and still reveals genuine overflo
       // that throw "React is not defined" as soon as the probe mounts.
       jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"production"' },
-      // The tab strip reaches the panes' chunks through the transcript rows of the session-open intent; no editor loads
-      // here, and nothing connects to the user's daemon.
-      plugins: [noPaneChunks],
+      // The strip reaches Monaco, xterm and the diagram libraries through lazy chunks it never opens here: 28 of 32 MB.
+      plugins: [noLazyChunks],
     });
     await writeFile(join(scratch, 'entry.js'), bundle.outputFiles.find(({ path }) => path.endsWith('.js')).contents);
     const links = ['font-faces.css', 'styles.css', 'desktop.css', 'pane-layout.css']

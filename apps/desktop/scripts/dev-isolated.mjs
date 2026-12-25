@@ -2124,10 +2124,16 @@ function waitForLockReleaseOrHolderExit(
     };
 
     if (Number.isFinite(remainingMs) && remainingMs > 0) {
-      timer = setTimeout(
-        () => finish(rejectWait, new Error(`Timed out waiting for lock ${file} held by PID ${holder.pid}.`)),
-        remainingMs
-      );
+      timer = setTimeout(async () => {
+        // On a busy PC this deadline can run before the notice of an exit or release that already happened.
+        if (!isSameProcess(holder.pid, holder.created, { alive, getCreated })) {
+          finish(resolveWait, 'holder-exited');
+          return;
+        }
+        const current = await readJson(file).catch(() => null);
+        if (!lockStillMatches(current, holder)) finish(resolveWait, 'lock-released');
+        else finish(rejectWait, new Error(`Timed out waiting for lock ${file} held by PID ${holder.pid}.`));
+      }, remainingMs);
     } else if (Number.isFinite(remainingMs) && remainingMs <= 0) {
       finish(rejectWait, new Error(`Timed out waiting for lock ${file} held by PID ${holder.pid}.`));
       return;

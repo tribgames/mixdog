@@ -299,8 +299,9 @@ test('withEnsureLock reclaims reused-PID stale lock immediately and never spins 
   const reclaimed = await withEnsureLock(root, 'reused-pid', async () => 'acquired-after-reclaim');
   assert.equal(reclaimed, 'acquired-after-reclaim');
 
-  // Same live holder (matching pid + created) with a refused /wait port: waits on exit event (or fails cleanly), never spins.
-  const waiter = spawn(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 150)'], { stdio: 'ignore' });
+  // Same live holder (matching pid + created) with a refused /wait port: waits on the exit event, never spins.
+  const waiter = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+  t.after(() => waiter.kill('SIGKILL'));
   const waiterCreated = getProcessCreationTimeMs(waiter.pid);
   const liveLockFile = join(root, 'locks', 'refused-wait.lock');
   await writeFile(
@@ -314,7 +315,14 @@ test('withEnsureLock reclaims reused-PID stale lock immediately and never spins 
     })
   );
   const afterWaiterExit = await withEnsureLock(root, 'refused-wait', async () => 'acquired-after-exit', {
-    timeoutMs: 5_000,
+    // The holder ends once its exit is being watched, however long the PC took to get here.
+    watchExit: (pid, onExit) => {
+      try {
+        return watchProcessExit(pid, onExit);
+      } finally {
+        waiter.kill('SIGKILL');
+      }
+    },
   });
   assert.equal(afterWaiterExit, 'acquired-after-exit');
   assert.equal(isPidAlive(waiter.pid), false);
@@ -350,6 +358,29 @@ test('withEnsureLock reclaims reused-PID stale lock immediately and never spins 
     true,
     'holder process stayed alive while lock release unblocked waiter'
   );
+});
+
+test('withEnsureLock at its deadline reclaims a holder whose exit notice has not arrived yet', async (t) => {
+  const root = await tempRoot(t);
+  await mkdir(join(root, 'locks'), { recursive: true });
+  await writeFile(
+    join(root, 'locks', 'late-notice.lock'),
+    JSON.stringify({ pid: 4321, created: 7, token: 'gone', startedAt: new Date().toISOString() })
+  );
+  let holderAlive = true;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const result = await withEnsureLock(root, 'late-notice', async () => 'acquired-at-deadline', {
+    timeoutMs: 5_000,
+    platform: 'win32',
+    alive: () => holderAlive,
+    getCreated: () => 7,
+    watchExit: () => {
+      holderAlive = false;
+      t.mock.timers.tick(5_000);
+      return { cancel() {} };
+    },
+  });
+  assert.equal(result, 'acquired-at-deadline');
 });
 
 test('withEnsureLock unlinks lockfile before /wait wakes and flushes reply cleanly', async (t) => {
