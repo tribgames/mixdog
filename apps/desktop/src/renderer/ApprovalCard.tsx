@@ -51,6 +51,7 @@ import {
   noteApprovalDecision,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
+  spelled,
 } from './approval-prompt';
 import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
@@ -72,6 +73,8 @@ import {
   actionQuestion,
   approvalCardRows,
   connectorChangeText,
+  leftOutFacts,
+  workFolder,
 } from './approval-card-model';
 import { useRemoteHostImageUrl } from './local-image-preview';
 import { isRemoteHostRenderer } from './remote-ui-projection';
@@ -570,11 +573,6 @@ function cardIcon(model: ApprovalModel): ReactNode {
   return model.toolId.startsWith('mcp__') ? <Plug /> : <SquareTerminal />;
 }
 
-const workFolder = (approval: Approval): string => {
-  const args = asRecord(approval.args);
-  return String(args?.cwd || args?.workdir || '');
-};
-
 /** The app or service at the head's right end; a command's or an edit's folder, where it has one, says where instead. */
 function cardService(approval: Approval, model: ApprovalModel): string {
   const here = ['command', 'edit'].includes(toolKind(model.callName)) && !model.agentLabel;
@@ -632,7 +630,7 @@ function outboundTarget(model: ApprovalModel): ReactNode {
     return (
       <ul className="approval-lines">
         {details.messages.split('\n').map((line) => (
-          <li key={line}>{line}</li>
+          <li key={line}>{spelled(line)}</li>
         ))}
         {details.more && (
           <li key="more" data-quiet="">
@@ -780,37 +778,61 @@ function officeFacts(args: Record<string, unknown> | null | undefined): Approval
 
 type EditFile = { path: string; added: number; removed: number; lines: string[] };
 
-/** A file edit's change as the call carries it: a patch's files, or one file
- *  from its replacements or its new content; null when nothing says. */
-function editFiles(tool: string, args: Record<string, unknown> | null): EditFile[] | null {
+/** The files a patch changes. The patch tool's own form marks its files and moves with `***`; every other line of it is
+ *  the change, one of dashes or pluses too. */
+function patchFiles(patch: string): EditFile[] {
+  const own = /^\*\*\* (?:Add|Update|Delete) File: /m.test(patch);
+  const files: EditFile[] = [];
+  for (const line of patch.split('\n')) {
+    const named = (own ? /^\*\*\* (?:Add|Update|Delete) File: (.+)$/ : /^\+\+\+ (?:b\/)?(.+)$/).exec(line);
+    if (named) files.push({ path: named[1].trim(), added: 0, removed: 0, lines: [] });
+    const file = files[files.length - 1];
+    if (!file) continue;
+    if (own && /^\*\*\* (?:Delete File|Move to): /.test(line)) file.lines.push(line);
+    if (named || (own ? /^\*\*\*|^@@/ : /^(?:---|\*\*\*|@@|diff |index )/).test(line)) continue;
+    if (line.startsWith('+')) file.added += 1;
+    else if (line.startsWith('-')) file.removed += 1;
+    else continue;
+    file.lines.push(line);
+  }
+  return files;
+}
+
+/** A file edit's change as the call carries it, a patch's files or one file from its replacements or its new content,
+ *  and the arguments that change does not show; null when nothing says. */
+function fileEdit(
+  tool: string,
+  args: Record<string, unknown> | null
+): { files: EditFile[]; rest: Record<string, unknown> } | null {
   if (!args || toolKind(tool) !== 'edit') return null;
   const text = (value: unknown) => (typeof value === 'string' ? value : '');
-  const patch = text(args.patch) || text(args.diff) || text(args.input);
-  if (patch) {
-    const files: EditFile[] = [];
-    for (const line of patch.split('\n')) {
-      const named = /^(?:\*\*\* (?:Add|Update|Delete) File: |\+\+\+ (?:b\/)?)(.+)$/.exec(line);
-      if (named) {
-        files.push({ path: named[1].trim(), added: 0, removed: 0, lines: [] });
-        continue;
-      }
-      const file = files[files.length - 1];
-      if (!file || /^(?:---|\*\*\*|@@|diff |index )/.test(line)) continue;
-      if (line.startsWith('+')) file.added += 1;
-      else if (line.startsWith('-')) file.removed += 1;
-      else continue;
-      file.lines.push(line);
-    }
-    return files.length ? files : null;
+  const first = (...keys: string[]) => keys.find((key) => text(args[key])) ?? '';
+  const without = (record: Record<string, unknown>, shown: string[]) =>
+    Object.fromEntries(Object.entries(record).filter(([key]) => !shown.includes(key)));
+  const patchKey = first('patch', 'diff', 'input');
+  if (patchKey) {
+    const files = patchFiles(text(args[patchKey]));
+    return files.length ? { files, rest: without(args, [patchKey]) } : null;
   }
-  const path = text(args.file_path) || text(args.path) || text(args.notebook_path);
-  const pairs = Array.isArray(args.edits)
-    ? // An `edit` by lines names the lines it replaces, not their text: only its new `text` shows.
-      args.edits
-        .map(asRecord)
-        .map((edit) => [text(edit?.old_string), text(edit?.new_string) || text(edit?.text)] as const)
-    : [[text(args.old_string), text(args.new_string || args.new_source)] as const];
+  const pathKey = first('file_path', 'path', 'notebook_path');
+  const path = text(args[pathKey]);
+  const newKey = first('new_string', 'new_source') || 'new_string';
   const content = text(args.content);
+  let shown = ['old_string', newKey];
+  if (content) shown = ['content'];
+  else if (Array.isArray(args.edits)) shown = ['edits'];
+  const rest = without(args, [pathKey, ...shown]);
+  let pairs = [[text(args.old_string), text(args[newKey])]];
+  if (!content && Array.isArray(args.edits)) {
+    // An `edit` by lines names the lines it replaces, not their text: its new `text` shows, and the lines stand in `rest`.
+    const edits = args.edits.map((edit): Record<string, unknown> => asRecord(edit) ?? { edit });
+    const textKey = (edit: Record<string, unknown>) => (text(edit.new_string) ? 'new_string' : 'text');
+    pairs = edits.map((edit) => [text(edit.old_string), text(edit[textKey(edit)])]);
+    for (const [index, edit] of edits.entries()) {
+      const unsaid = without(edit, ['old_string', textKey(edit), 'new_string']);
+      if (Object.keys(unsaid).length) rest[`edits ${index + 1}`] = unsaid;
+    }
+  }
   const lines = content
     ? content.split('\n').map((line) => `+${line}`)
     : pairs.flatMap(([before, after]) => [
@@ -818,14 +840,8 @@ function editFiles(tool: string, args: Record<string, unknown> | null): EditFile
         ...(after ? after.split('\n').map((line) => `+${line}`) : []),
       ]);
   if (!path || !lines.length) return null;
-  return [
-    {
-      path,
-      added: lines.filter((line) => line.startsWith('+')).length,
-      removed: lines.filter((line) => line.startsWith('-')).length,
-      lines,
-    },
-  ];
+  const added = lines.filter((line) => line.startsWith('+')).length;
+  return { files: [{ path, added, removed: lines.length - added, lines }], rest };
 }
 
 function EditCounts({ file }: { file: EditFile }) {
@@ -846,13 +862,13 @@ function EditDiff({ files }: { files: EditFile[] }) {
           <Fragment key={file.path}>
             {files.length > 1 && (
               <div className="approval-diff-file">
-                <span className="approval-file">{file.path}</span> <EditCounts file={file} />
+                <span className="approval-file">{spelled(file.path)}</span> <EditCounts file={file} />
               </div>
             )}
             {file.lines.map((line, index) => (
               // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are positional and never reorder
               <div key={index} className="approval-diff-line" data-sign={line[0]}>
-                {line}
+                {spelled(line)}
               </div>
             ))}
           </Fragment>
@@ -868,8 +884,8 @@ function EditFileName({ file }: { file: EditFile }) {
   return (
     <p className="approval-file-row">
       <span className="approval-file">
-        <span>{file.path.slice(0, cut)}</span>
-        {file.path.slice(cut)}
+        <span>{spelled(file.path.slice(0, cut))}</span>
+        {spelled(file.path.slice(cut))}
       </span>{' '}
       <EditCounts file={file} />
     </p>
@@ -1079,7 +1095,7 @@ function cardButtons(
   });
   const clickHint = (button: ApprovalButton): ApprovalButton =>
     clickOnly ? { ...button, hint: t('Allowing takes a click; Enter does not allow.') } : button;
-  const denyButton = denyRow && denyRow !== primary ? [{ ...toButton(denyRow), deny: true }] : [];
+  const denyButton = denyRow && (threeChoices || denyRow !== primary) ? [{ ...toButton(denyRow), deny: true }] : [];
   if (threeChoices) {
     const once = rows.find(
       (row) => typeof row.decision === 'object' && row.decision.approved === true && !isAlways(row)
@@ -1303,7 +1319,8 @@ function ToolApprovalCard({
   let requester = handsOver || handoff?.agentId || ownChat ? '' : chain;
   if (!requester && sessionLink && !handoffChip) requester = owner?.name ?? '';
 
-  const edits = model.kind === 'approval' ? editFiles(model.callName.toLowerCase(), args) : null;
+  const edit = model.kind === 'approval' ? fileEdit(model.callName.toLowerCase(), args) : null;
+  const edits = edit?.files;
   const command = !edits && !model.facts && Boolean(model.detail);
   const cardText = model.connector ? connectorChangeText(agentName, model.connector) : model.text;
   // The runtime's reason says what the request grants: always shown. Without one, a command, an edit or an app's
@@ -1312,14 +1329,15 @@ function ToolApprovalCard({
   const sentence =
     model.kind !== 'outbound' && model.kind !== 'secret' && !model.office && !edits && !model.detail ? cardText : '';
   // A command's or an edit's folder and the reason, on one quiet line.
-  const quiet = command || edits ? [workFolder(approval), reason].filter(Boolean).join(' · ') : '';
-  let note = quiet || sentence ? '' : reason;
+  const quiet = command || edits ? [workFolder(approval), reason].filter(Boolean) : [];
+  let note = quiet.length || sentence ? '' : reason;
   // Only the command itself says what an unknown change is.
   if (model.action === 'remote_write') note = t('What this command changes could not be confirmed.');
   const facts: ApprovalFact[] = [
     ...outboundFacts(model),
     ...(model.requestAccount ? [{ label: t('Account'), value: model.requestAccount }] : []),
     ...(model.office ? officeFacts(args) : []),
+    ...(model.facts ?? (edit ? leftOutFacts(approval, edit.rest) : model.leftOut)),
   ];
   const where = cardWhere(approval, model);
   const pageSnapshot =
@@ -1359,20 +1377,24 @@ function ToolApprovalCard({
     >
       {command && (
         <ApprovalWords form="mono">
-          <pre className="approval-detail">{unbrokenOptions(model.detail)}</pre>
+          <pre className="approval-detail">{unbrokenOptions(spelled(model.detail))}</pre>
         </ApprovalWords>
       )}
       <ApprovalTop visual={visual}>
         {where && <ApprovalWhere {...where} />}
-        {quiet && <p className="approval-quiet">{quiet}</p>}
-        {sentence && <p className="approval-text">{sentence}</p>}
-        {outboundTarget(model)}
-        {!model.facts && facts.length > 0 && <ApprovalFacts facts={facts} />}
-        {model.facts && (
-          <ApprovalWords form="facts">
-            <ApprovalFacts facts={[...facts, ...model.facts]} />
-          </ApprovalWords>
+        {quiet.length > 0 && (
+          <p className="approval-quiet">
+            {quiet.map((part, index) => (
+              <Fragment key={part}>
+                {index > 0 && ' · '}
+                <span>{spelled(part)}</span>
+              </Fragment>
+            ))}
+          </p>
         )}
+        {sentence && <p className="approval-text">{spelled(sentence)}</p>}
+        {outboundTarget(model)}
+        {facts.length > 0 && <ApprovalFacts facts={facts} />}
         {edits?.length === 1 && <EditFileName file={edits[0]} />}
       </ApprovalTop>
       {model.facts && <ApprovalRaw text={model.detail} />}
@@ -1395,7 +1417,7 @@ function ToolApprovalCard({
           entry={entry}
         />
       )}
-      {note && <p className="approval-note">{note}</p>}
+      {note && <p className="approval-note">{spelled(note)}</p>}
       {model.action === 'delete' && !model.unverified && (
         <p className="approval-note" data-danger="">
           {t('Skips the trash and cannot be undone')}

@@ -605,6 +605,109 @@ test('a permission request reads like every card (Deny · Always allow · Allow 
   }
 });
 
+test('what a command, an address or an edit leaves out of the call stands under it, each value by its key', async () => {
+  const kind = 'approval';
+  for (const [request, shown] of [
+    [
+      { name: 'shell', args: { command: 'npm ci', cwd: 'D:\\work', timeout_ms: 90000, background: true } },
+      [
+        ['Timeout', '1m 30s'],
+        ['Background', 'On'],
+      ],
+    ],
+    [
+      { name: 'web_fetch', args: { url: 'https://api.example.com/orders', method: 'DELETE', body: { all: true } } },
+      [
+        ['Method', 'DELETE'],
+        ['Body › All', 'On'],
+      ],
+    ],
+    [
+      { name: 'edit', args: { file_path: 'a.ts', old_string: 'a', new_string: 'b', replace_all: true } },
+      [['Replace all', 'On']],
+    ],
+    [{ name: 'edit', args: { file_path: 'a.ts', op: 'delete' } }, [['Op', 'delete']]],
+    [
+      {
+        name: 'edit',
+        args: {
+          file_path: 'a.ts',
+          edits: [
+            { lines: [3, 5], text: 'b' },
+            { old_string: 'c', new_string: 'd' },
+          ],
+        },
+      },
+      [['Edits 1 › Lines', '3, 5']],
+    ],
+    [
+      {
+        name: 'other',
+        agent: { label: 'Agent' },
+        reason: 'Read it',
+        args: { path: 'a.ts', mode: 'read', title: 'Read it' },
+      },
+      [['Mode', 'read']],
+    ],
+    [{ name: 'shell', args: { command: 'npm ci', cwd: 'D:\\work' } }, []],
+  ]) {
+    const ui = await mount(card({ id: `lo-${JSON.stringify(request)}`, kind, ...request }).element);
+    try {
+      assert.deepEqual(
+        [...ui.doc.querySelectorAll('.approval-fields > div')].map((row) =>
+          [...row.children].map((cell) => cell.textContent)
+        ),
+        shown,
+        JSON.stringify(request)
+      );
+    } finally {
+      await ui.done();
+    }
+  }
+});
+
+test('a patch that deletes or moves a file, or changes lines of dashes, says so in its diff', async () => {
+  const patch = [
+    '*** Begin Patch',
+    '*** Delete File: old.ts',
+    '*** Update File: a.md',
+    '*** Move to: b.md',
+    '@@',
+    '---',
+    '+++ b/fake.ts',
+    '*** End Patch',
+  ].join('\n');
+  const ui = await mount(card({ id: 'pd1', name: 'apply_patch', kind: 'approval', args: { patch } }).element);
+  try {
+    assert.deepEqual(
+      [...ui.doc.querySelectorAll('.approval-diff > *')].map((line) => line.textContent),
+      ['old.ts +0', '*** Delete File: old.ts', 'a.md +1−1', '*** Move to: b.md', '---', '+++ b/fake.ts']
+    );
+  } finally {
+    await ui.done();
+  }
+});
+
+test('a card that offers no allow still offers 거부, by a click and by Esc', async () => {
+  for (const [id, request] of [
+    ['na1', permissionRequest([])],
+    ['na2', { id: 'na2', name: 'shell', kind: 'approval', lastingOnly: true, args: { command: 'npm ci' } }],
+  ]) {
+    for (const way of ['click', 'Escape']) {
+      const c = card({ ...request, id: `${id}-${way}` });
+      const ui = await mount(c.element);
+      try {
+        assert.deepEqual(ui.rows(), ['Deny'], id);
+        await settle();
+        if (way === 'click') await ui.click(ui.button('Deny'));
+        else await ui.key('Escape', {}, ui.doc.body);
+        assert.deepEqual(c.decisions, [{ approved: false }], `${id} ${way}`);
+      } finally {
+        await ui.done();
+      }
+    }
+  }
+});
 test('a permission request with only an always option never lets Enter grant it', async () => {
   const c = card(permissionRequest([{ id: 'o2', kind: 'allow_always', label: 'Always' }]));
   const ui = await mount(c.element);

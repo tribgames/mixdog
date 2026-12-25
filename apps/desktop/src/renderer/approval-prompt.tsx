@@ -41,8 +41,8 @@ export const noteApprovalDecision = () => {
   lastDecisionAt = Date.now();
 };
 /** Milliseconds left of a card's settling since it mounted at `mountedAt`. */
-const settleLeft = (mountedAt: number) =>
-  Math.max(0, KEY_SETTLE_MS - (Date.now() - Math.max(mountedAt, lastDecisionAt)));
+const settleLeft = (mountedAt: number, decidedAt = lastDecisionAt) =>
+  Math.max(0, KEY_SETTLE_MS - (Date.now() - Math.max(mountedAt, decidedAt)));
 
 export interface ApprovalButton {
   label: string;
@@ -491,11 +491,27 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
 
   // The one dispatch path of an accepted decision (click, pane Enter, Esc):
   // it restarts every other card's settle window before the answer goes out.
+  const ownDecision = useRef(0);
   const press = (button: ApprovalButton) => {
     if (button.disabled || busy) return;
     noteApprovalDecision();
+    ownDecision.current = lastDecisionAt;
     if (button.deny && onDeny) return onDeny('');
     button.onClick?.();
+  };
+  // A press meant for the previous card answers nothing here: one that began while this card settles, or, for a held
+  // Space, before it was there.
+  const earlyPointer = useRef(false);
+  const freshSpace = useRef(false);
+  const notePointer = () => {
+    const decidedAt = lastDecisionAt === ownDecision.current ? 0 : lastDecisionAt;
+    earlyPointer.current = settleLeft(mountedAt.current, decidedAt) > 0;
+  };
+  const guardSpace = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key !== ' ') return;
+    if (event.type === 'keydown' && !event.repeat) freshSpace.current = settleLeft(mountedAt.current) === 0;
+    if (!freshSpace.current) event.preventDefault();
+    if (event.type === 'keyup') freshSpace.current = false;
   };
   const enterPresses = enterAllows && !primaryIsAlways && focus !== 'card';
   const state = { press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, fieldKeys: focus === 'card' };
@@ -534,22 +550,22 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
               {pageIcon ? <img className="approval-favicon" src={pageIcon} alt="" /> : icon}
             </span>
           )}
-          <span>{title}</span>
+          <span>{spelled(title)}</span>
         </h3>
         <span className="composer-island-phead-meta approval-who">
           {service && (
             <span className="approval-service" title={tooltip}>
-              {service}
+              {spelled(service)}
             </span>
           )}
           {requester && (
             <span className="approval-asker" title={requester}>
-              {requester}
+              {spelled(requester)}
             </span>
           )}
           {target && (
             <span className="approval-asker" data-session="" title={target.name}>
-              {target.name}
+              {spelled(target.name)}
             </span>
           )}
           {sessionLink && (
@@ -590,6 +606,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                 const filled = button.tone && !pointerOnly && buttons.length > 1;
                 const blockKey = (event: KeyboardEvent<HTMLButtonElement>) => {
                   if (pointerOnly && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
+                  else guardSpace(event);
                 };
                 return (
                   <button
@@ -608,7 +625,11 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                     onKeyDown={blockKey}
                     // Space clicks as its keyup's default action.
                     onKeyUp={blockKey}
-                    onClick={() => press(button)}
+                    onPointerDown={notePointer}
+                    // A click no pointer made (a key's, assistive technology's) has detail 0.
+                    onClick={(event) => {
+                      if (!(earlyPointer.current && event.detail > 0)) press(button);
+                    }}
                   >
                     <span className="approval-button-label">{button.label}</span>
                   </button>
@@ -631,11 +652,13 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   );
 }
 
-export type ApprovalWordsForm = 'mono' | 'text' | 'diff' | 'facts';
+export type ApprovalWordsForm = 'mono' | 'text' | 'diff';
 
 /** The most lines a request's exact words show (15-approval-prompt.css), and the fewest a short pane leaves of them. */
 const WORD_LINES = 13;
 const FLOOR_LINES = 3;
+/** The least a thumb shrinks to. */
+const THUMB_HEIGHT = 24;
 
 /** How much of the line at the box's bottom edge that edge would cut. */
 function cutLine(box: HTMLElement, line: number): number {
@@ -648,20 +671,46 @@ function cutLine(box: HTMLElement, line: number): number {
   return (box.clientHeight - start) % line;
 }
 
-/** A box that scrolls in place under a thin thumb; while it does, the keyboard's arrows move it. */
+/** Unscrolled, a command, a text or a change ends on a whole line: at its full height the box ends there, in a pane that
+ *  leaves it less the rest of the line is hidden (the box must stay free to grow with the pane). */
+function endOnLine(box: HTMLElement, line: number, open: boolean): void {
+  const resting = open || box.scrollTop < 1;
+  if (resting) box.style.maxHeight = '';
+  const cut = resting && line > 0 && box.scrollHeight > box.clientHeight + 1 ? cutLine(box, line) : 0;
+  const full = box.clientHeight >= WORD_LINES * line - 1;
+  if (full && cut >= 1) box.style.maxHeight = `${box.clientHeight - cut}px`;
+  box.style.clipPath = !full && cut >= 1 ? `inset(0 0 ${cut}px)` : '';
+}
+
+/** Scrolls the card's body, and nothing around it, until `node` is in view. */
+function showInBody(node: HTMLElement): void {
+  const body = node.closest<HTMLElement>('.approval-body > .approval-scroll');
+  if (!body) return;
+  const below = node.getBoundingClientRect().bottom - body.getBoundingClientRect().bottom;
+  const inset = Number.parseFloat(window.getComputedStyle(body).paddingBottom) || 0;
+  if (below + inset > 0) body.scrollTop += below + inset;
+}
+
+/** A box that scrolls in place under a thin thumb; while it does, the keyboard's arrows move it. Words that do not fit it
+ *  say so with "Show more", which shows them whole and goes to their end. */
 function ApprovalScroll({
   className,
   form,
+  whole = false,
   children,
 }: {
   className: string;
   /** What the request's exact words are; the card's body has none. */
   form?: ApprovalWordsForm;
+  /** Shown whole from the start: a press brought these words up. */
+  whole?: boolean;
   children: ReactNode;
 }) {
   const [scrolls, setScrolls] = useState(false);
+  const [open, setOpen] = useState(whole);
   const boxRef = useRef<HTMLElement | null>(null);
   const barRef = useRef<HTMLElement | null>(null);
+  const moreRef = useRef<HTMLButtonElement | null>(null);
   // Every render: what the box holds may have changed, and with it what is watched.
   useLayoutEffect(() => {
     const box = boxRef.current;
@@ -669,59 +718,90 @@ function ApprovalScroll({
     if (!box || !bar) return;
     const measure = () => {
       const line = Number.parseFloat(window.getComputedStyle(box).lineHeight) || 0;
-      if (form && form !== 'facts' && box.scrollTop < 1) {
-        // Unscrolled, a command, a text or a change ends on a whole line: at its full height the box ends there, in a
-        // pane that leaves it less the rest of the line is hidden (the box must stay free to grow with the pane).
-        box.style.maxHeight = '';
-        const cut = line > 0 && box.scrollHeight > box.clientHeight + 1 ? cutLine(box, line) : 0;
-        const full = box.clientHeight >= WORD_LINES * line - 1;
-        if (full && cut >= 1) box.style.maxHeight = `${box.clientHeight - cut}px`;
-        box.style.clipPath = !full && cut >= 1 ? `inset(0 0 ${cut}px)` : '';
-      }
-      const over = box.scrollHeight > box.clientHeight + 1;
-      setScrolls(over);
+      if (form) endOnLine(box, line, open);
+      const where = form ? null : box.querySelector<HTMLElement>('.approval-where');
+      if (where)
+        bar.parentElement?.style.setProperty('--approval-where-end', `${where.offsetTop + where.offsetHeight}px`);
+      const over = box.scrollHeight - box.clientHeight;
+      setScrolls(over > 1);
       box.parentElement?.toggleAttribute('data-tall', box.scrollHeight > FLOOR_LINES * line + 1);
-      if (!over) return;
-      bar.style.height = `${(box.clientHeight * box.clientHeight) / box.scrollHeight}px`;
-      bar.style.top = `${box.offsetTop + (box.scrollTop / box.scrollHeight) * box.clientHeight}px`;
+      if (over <= 1) return;
+      const height = Math.max(THUMB_HEIGHT, (box.clientHeight * box.clientHeight) / box.scrollHeight);
+      bar.style.height = `${height}px`;
+      bar.style.top = `${box.offsetTop + (box.scrollTop / over) * (box.clientHeight - height)}px`;
     };
+    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    const watch = () => {
+      for (const child of box.children) sizes?.observe(child);
+    };
+    // Words that come to be cut add their "Show more" without a render of the body around them.
+    const parts = new window.MutationObserver(() => {
+      watch();
+      measure();
+    });
     measure();
     box.addEventListener('scroll', measure, { passive: true });
-    const sizes = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
     sizes?.observe(box);
-    for (const child of box.children) sizes?.observe(child);
+    watch();
+    parts.observe(box, { childList: true });
     return () => {
       box.removeEventListener('scroll', measure);
       sizes?.disconnect();
+      parts.disconnect();
     };
   });
+  useLayoutEffect(() => {
+    if (open && moreRef.current) showInBody(moreRef.current);
+  }, [open]);
   return (
-    <div className={className} data-form={form}>
-      <section
-        ref={boxRef}
-        className="approval-scroll"
-        aria-label={scrolls ? t('Details') : undefined}
-        tabIndex={scrolls && form !== 'text' ? 0 : undefined}
-      >
-        {children}
-      </section>
-      <i ref={barRef} className="approval-sbar" data-shown={scrolls || undefined} aria-hidden="true" />
-    </div>
+    <>
+      <div className={className} data-form={form} data-open={open || undefined}>
+        <section
+          ref={boxRef}
+          className="approval-scroll"
+          aria-label={scrolls ? t('Details') : undefined}
+          tabIndex={scrolls && form !== 'text' ? 0 : undefined}
+        >
+          {children}
+        </section>
+        <i ref={barRef} className="approval-sbar" data-shown={scrolls || undefined} aria-hidden="true" />
+      </div>
+      {form && !whole && (scrolls || open) && <MoreButton ref={moreRef} open={open} onToggle={() => setOpen(!open)} />}
+    </>
   );
 }
 
-/** The exact command, text or change, whole: thirteen lines, then it scrolls in place. */
+function MoreButton({
+  ref,
+  open,
+  onToggle,
+}: {
+  ref?: RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  onToggle(): void;
+}) {
+  return (
+    <button ref={ref} type="button" className="approval-more" aria-expanded={open} onClick={onToggle}>
+      {open ? t('Show less') : t('Show more')}
+      <ChevronDown aria-hidden="true" />
+    </button>
+  );
+}
+
+/** The exact command, text or change: thirteen lines, then it scrolls in place, or stands whole after "Show more". */
 export function ApprovalWords({
   form,
   className = '',
+  whole,
   children,
 }: {
   form: ApprovalWordsForm;
   className?: string;
+  whole?: boolean;
   children: ReactNode;
 }) {
   return (
-    <ApprovalScroll className={`approval-words ${className}`.trim()} form={form}>
+    <ApprovalScroll className={`approval-words ${className}`.trim()} form={form} whole={whole}>
       {children}
     </ApprovalScroll>
   );
@@ -733,17 +813,18 @@ export function ApprovalRaw({ text }: { text: string }) {
   return (
     <>
       {open && (
-        <ApprovalWords form="mono">
-          <pre className="approval-detail">{text}</pre>
+        <ApprovalWords form="mono" whole>
+          <pre className="approval-detail">{spelled(text)}</pre>
         </ApprovalWords>
       )}
-      <button type="button" className="approval-more" aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? t('Show less') : t('Show more')}
-        <ChevronDown aria-hidden="true" />
-      </button>
+      <MoreButton open={open} onToggle={() => setOpen(!open)} />
     </>
   );
 }
+
+/** Text a page or an agent wrote, a mark that would turn how it reads (a right-to-left override) spelled out instead. */
+export const spelled = (text: string): string =>
+  text.replace(/[\u202a-\u202e\u2066-\u2069]/g, (mark) => `\\u{${mark.charCodeAt(0).toString(16).toUpperCase()}}`);
 
 /** What the request is about, with its picture beside it while there is width. */
 export function ApprovalTop({ visual, children }: { visual?: ReactNode; children?: ReactNode }) {
@@ -757,15 +838,17 @@ export function ApprovalTop({ visual, children }: { visual?: ReactNode; children
   );
 }
 
-/** Where it happens: the page's or the window's name, and its whole address. */
+/** Where it happens: the page's or the window's name, one line of it, and its whole address. */
 export function ApprovalWhere({ name, address }: { name: string; address?: string }) {
   return (
     <p className="approval-where">
-      <span className="approval-where-name">{name}</span>
+      <span className="approval-where-name" title={spelled(name)}>
+        {spelled(name)}
+      </span>
       {address && (
         <>
           {' '}
-          <span className="approval-where-address">{address}</span>
+          <span className="approval-where-address">{spelled(address)}</span>
         </>
       )}
     </p>
@@ -788,8 +871,8 @@ export function ApprovalTarget({
 }) {
   return (
     <p className={`approval-target ${className}`.trim()} data-warn={warn || undefined} title={title}>
-      <b>{main}</b>
-      {sub && <small> {sub}</small>}
+      <b>{spelled(main)}</b>
+      {sub && <small> {spelled(sub)}</small>}
     </p>
   );
 }
@@ -810,8 +893,8 @@ export function ApprovalFacts({ facts }: { facts: readonly ApprovalFact[] }) {
       {facts.map((fact, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: a request's facts are positional and never reorder
         <div key={index} data-sentence={fact.label ? undefined : ''}>
-          {fact.label && <dt title={fact.label}>{fact.label}</dt>}
-          <dd title={fact.title}>{fact.code ? <code>{fact.value}</code> : fact.value}</dd>
+          {fact.label && <dt>{spelled(fact.label)}</dt>}
+          <dd title={fact.title}>{fact.code ? <code>{spelled(fact.value)}</code> : spelled(fact.value)}</dd>
         </div>
       ))}
     </dl>

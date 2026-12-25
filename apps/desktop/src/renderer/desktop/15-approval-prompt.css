@@ -1,7 +1,8 @@
 /* The approval card (approval-prompt.tsx; design/mockups/approval-panel): an island panel of its own, on the panels'
    own head, foot and buttons (15-composer.css), its body with no box in it. Docked, the composer island is its frame;
    elsewhere (a request held in the transcript, a separate window) it wears the island's. Nothing in it is cut to fit:
-   addresses, paths and accounts wrap, and only the exact words of a request scroll, in place, past thirteen lines. */
+   addresses, paths and accounts wrap (a page's own title alone gives way), and only the exact words of a request scroll,
+   in place, past thirteen lines, "Show more" under them. */
 .approval-prompt {
   --island-panel-inset: 14px;
   --composer-island-rule: var(--mx-border-muted);
@@ -268,6 +269,30 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
 }
+/* Parts that share a line each read by themselves: no title turns the address beside it, no name the warning. */
+.approval-where > *,
+.approval-quiet > *,
+.approval-target > *,
+.approval-file,
+.approval-file > *,
+.approval-count {
+  unicode-bidi: isolate;
+}
+/* The address stands whole, on a line of its own where both do not fit; a page's title gives way to it. */
+.approval-where {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 4px;
+}
+.approval-where > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.approval-where-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .approval-prompt[data-step="refused"] .approval-site-line {
   font-size: inherit;
   line-height: inherit;
@@ -297,18 +322,16 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 }
 .approval-fields {
   display: grid;
-  grid-template-columns: fit-content(calc(104px * var(--mx-content-scale, 1))) minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   gap: 5px 14px;
 }
 .approval-fields > div {
   display: contents;
 }
 .approval-fields dt {
-  overflow: hidden;
+  min-width: 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .approval-fields dd {
   min-width: 0;
@@ -413,15 +436,15 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
   line-height: var(--mx-line-meta);
 }
 
-/* the exact command, text or change, whole: thirteen lines, then it scrolls in place */
-.approval-words > .approval-scroll {
+/* the exact command, text or change: thirteen lines, then it scrolls in place, or stands whole after "Show more" */
+.approval-words:not([data-open]) > .approval-scroll {
   max-height: calc(13 * var(--approval-line));
 }
 .approval-words > .approval-sbar {
   right: calc(5px - var(--island-panel-inset));
 }
 /* A short pane takes from the words first, down to three lines. */
-.approval-body > .approval-scroll > .approval-words[data-tall] {
+.approval-body > .approval-scroll > .approval-words[data-tall]:not([data-open]) {
   min-height: calc(3 * var(--approval-line));
   flex: 0 1 auto;
 }

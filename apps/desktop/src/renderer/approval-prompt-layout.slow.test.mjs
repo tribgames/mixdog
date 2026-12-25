@@ -173,7 +173,7 @@ const PAGE = `
         h('div', { key: 'm', className: 'composer-model-line' }, 'model line'),
       ],
     }))));
-  // A card with a page: its picture and twelve facts.
+  // A card with a page: its picture and eighteen facts.
   window.__renderSplit = () => flushSync(() => root.render(h(React.Fragment, null,
     h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
     h(ComposerDock, {
@@ -191,7 +191,7 @@ const PAGE = `
       onDeny: () => {},
     }, h(ApprovalTop, { visual: h('button', { className: 'approval-page-snapshot', style: { aspectRatio: '16 / 10' } }) },
       h(ApprovalWhere, { name: 'Shop · Sign up', address: 'shop.example.com/join' }),
-      h(ApprovalWords, { form: 'facts' }, h(ApprovalFacts, { facts: Array.from({ length: 12 }, (_, i) => ({ label: 'Field ' + i, value: 'Value ' + i })) })))),
+      h(ApprovalFacts, { facts: Array.from({ length: 18 }, (_, i) => ({ label: 'Field ' + i, value: 'Value ' + i })) }))),
     children: h('form', { className: 'composer', style: { height: '96px' } }),
   }))));
   const boxOf = (selector) => {
@@ -199,41 +199,13 @@ const PAGE = `
     return { top, bottom, left, right, width, height };
   };
   window.__splitMeasure = () => {
-    const scroll = document.querySelector('.approval-words > .approval-scroll');
     return {
       card: boxOf('.approval-prompt'),
       about: boxOf('.approval-about'),
       picture: boxOf('.approval-page-snapshot'),
       foot: boxOf('.approval-prompt > .composer-island-panel-foot'),
-      scrolls: scroll.scrollHeight > scroll.clientHeight,
-      thumb: getComputedStyle(document.querySelector('.approval-words > .approval-sbar')).opacity,
+      last: boxOf('.approval-fields > :last-child > dd'),
     };
-  };
-  window.__renderAddress = (name, address) => flushSync(() => root.render(h(React.Fragment, null,
-    h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
-    h(ComposerDock, {
-      sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
-      reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
-      approval: h(ApprovalPrompt, {
-        title: 'Submit this form?',
-        buttons: [
-          { label: 'Deny', deny: true },
-          { label: 'Always allow', always: true },
-          { label: 'Allow just once', tone: 'primary' },
-        ],
-        focus: 'primary',
-        enterAllows: true,
-        onDeny: () => {},
-      }, h(ApprovalTop, null, h(ApprovalWhere, { name, address }))),
-      children: h('form', { className: 'composer', style: { height: '96px' } }),
-    }))));
-  window.__addressMeasure = () => {
-    const body = document.querySelector('.approval-body > .approval-scroll');
-    const parts = ['.approval-where-name', '.approval-where-address'].map((selector) => {
-      const node = document.querySelector(selector);
-      return { text: node.textContent, clip: getComputedStyle(node).overflow, rects: [...node.getClientRects()].map((r) => [r.left, r.right]) };
-    });
-    return { card: boxOf('.approval-prompt'), overflow: body.scrollWidth - body.clientWidth, parts };
   };
   // The real sign-in card at each step, docked under a transcript.
   const SIGN_INS = {
@@ -264,6 +236,72 @@ const PAGE = `
     if (step === 'refused') flushSync(() => tellBrowser({ sessionId: 'sess', id, opened: true, refusedProvider: 'Google' }));
     if (step.startsWith('accounts-')) flushSync(() => tellBrowser({ sessionId: 'sess', id, opened: true, inView: true }));
     if (step === 'accounts-by-hand') flushSync(() => [...document.querySelectorAll('.approval-account input')].at(-1).click());
+  };
+  // The real card over any request, docked under a transcript.
+  let cards = 0;
+  window.__pressed = [];
+  window.__renderCard = (approval, onPress = () => {}) => {
+    cards += 1;
+    const id = 'card-' + cards;
+    flushSync(() => root.render(h('section', { className: 'conversation', style: { display: 'flex', flexDirection: 'column', width: '100%', height: '100vh', position: 'relative' } },
+      h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
+      h(ComposerDock, {
+        sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
+        reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
+        approval: h(ApprovalCard, { key: id, approval: { id, sessionId: 'sess', ...approval }, hostSessionId: 'sess',
+          resolve: async (decision) => { window.__pressed.push([id, decision.approved]); onPress(); return true; } }),
+        children: h('form', { className: 'composer', style: { height: '96px' } }),
+      }))));
+    return id;
+  };
+  // A card whose answer brings the next one up in its place.
+  window.__renderQueue = (approval) => window.__renderCard(approval, () => window.__renderCard(approval));
+  window.__cardMeasure = () => {
+    const box = (node) => {
+      const { left, right, top, bottom, width, height } = node.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    };
+    const one = (selector) => document.querySelector('.approval-prompt ' + selector);
+    const body = box(one('.approval-body > .approval-scroll'));
+    const island = box(document.querySelector('.composer-island'));
+    const foot = box(one('.composer-island-panel-foot'));
+    const view = { top: Math.max(body.top, island.top, 0), bottom: Math.min(body.bottom, island.bottom, foot.top, innerHeight) };
+    const seen = (at) => at.height > 0 && at.top >= view.top - 0.5 && at.bottom <= view.bottom + 0.5;
+    const glyph = (node, end) => {
+      const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+      let text = texts.nextNode();
+      if (end) for (let next = text; next; next = texts.nextNode()) if (next.data.trim()) text = next;
+      const range = document.createRange();
+      range.setStart(text, end ? text.length - 1 : 0);
+      range.setEnd(text, end ? text.length : 1);
+      return box(range);
+    };
+    const part = (selector) => {
+      const node = one(selector);
+      return node && { ...box(node), seen: seen(box(node)), first: glyph(node, false), last: glyph(node, true), cut: node.scrollWidth > node.clientWidth + 1 };
+    };
+    const words = one('.approval-words > .approval-scroll');
+    const more = one('.approval-body .approval-more');
+    let end = null;
+    if (words) {
+      const field = words.querySelector('textarea');
+      const last = field ? box(field) : glyph(words, true);
+      const inset = Number((/^inset\\(0px 0px ([\\d.]+)px/.exec(getComputedStyle(words).clipPath) || [])[1] || 0);
+      end = {
+        whole: last.bottom <= box(words).bottom - inset + 0.5,
+        seen: last.bottom <= Math.min(box(words).bottom - inset, view.bottom) + 0.5 && last.bottom > view.top,
+      };
+    }
+    return {
+      view,
+      buttons: [...document.querySelectorAll('.approval-buttons > .approval-button')].map((node) => ({ label: node.textContent, seen: box(node).top >= island.top && box(node).bottom <= Math.min(island.bottom, innerHeight) + 0.5 })),
+      fit: document.querySelector('.composer-island-slot').getAttribute('data-approval-fit') ?? '',
+      words: words && { height: words.clientHeight, over: words.scrollHeight - words.clientHeight, thumb: box(one('.approval-words > .approval-sbar')), box: box(words), end },
+      more: more && { label: more.textContent, open: more.getAttribute('aria-expanded'), seen: seen(box(more)), ...box(more) },
+      where: part('.approval-where-name'),
+      address: part('.approval-where-address'),
+      quiet: [...document.querySelectorAll('.approval-quiet > *')].map((node) => ({ first: glyph(node, false), last: glyph(node, true) })),
+    };
   };
   window.__signInMeasure = () => {
     const box = (node) => {
@@ -489,12 +527,13 @@ async function buildScript() {
 
 let sharedTab = null;
 
-async function page(_t, { phone = false } = {}) {
+async function page(_t, { phone = false, touch = false } = {}) {
   const { script, browser } = await sharedBrowser();
   sharedTab ??= await browser.newPage();
   const tab = sharedTab;
   await tab.bringToFront();
-  await tab.setViewport({ width: 800, height: 600 });
+  // A later viewport of the same touch keeps the page; another one loads it again, empty.
+  await tab.setViewport({ width: 800, height: 600, hasTouch: touch });
   const shell = phone ? '<html data-mixdog-mobile-tabs><head><style>' : '<html><head><style>';
   const root = phone
     ? '<section class="conversation" id="root" style="display:flex;flex-direction:column;height:100vh"></section>'
@@ -575,7 +614,7 @@ test('a narrow pane (split view, side panel open) wraps the buttons inside the c
   assert.equal(m.cardOverflow, 0);
 });
 
-test('a card with a page: its facts on the left, the picture beside them at the right end, thirteen lines of facts before they scroll', async (t) => {
+test('a card with a page: its facts on the left, the picture beside them at the right end, every fact shown', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1400, height: 900 });
   await tab.evaluate(() => window.__renderSplit());
@@ -586,7 +625,7 @@ test('a card with a page: its facts on the left, the picture beside them at the 
   assert.ok(near(m.picture.right, m.card.right - 14), `${at}: on the panel's right inset`);
   assert.ok(near(m.picture.top, m.about.top), `${at}: from one top edge`);
   assert.ok(m.picture.bottom < m.foot.top, `${at}: the picture whole above the foot`);
-  assert.ok(m.scrolls && m.thumb === '1', `${at}: twelve facts scroll in place, under the thumb`);
+  assert.ok(m.last.bottom <= m.foot.top, `${at}: the last fact too, nothing to scroll for`);
 });
 
 test('phone: a card with a page shows the facts, then its picture across the card', async (t) => {
@@ -1137,31 +1176,217 @@ test('the sign-in card in the dark and the light theme: its text turns with the 
   assert.ok(ink.dark > 0.5 && ink.light < 0.1, JSON.stringify(ink));
 });
 
-test('a long page title and a long page address both stand whole in the body, wrapped, at desktop and phone widths', async (t) => {
-  const tab = await page(t);
-  const longTitle =
-    'Exclusive Limited-Time Checkout Confirmation Offer With Extra Promotional Banner Text To Spoof A Long Page Title That Never Ends';
-  const realAddress = 'secure-checkout.payments-bank.example/confirm/order-42/with/a/very/long/path/segment';
-  for (const [width, height] of [
-    [1200, 800],
-    [375, 667],
-    [340, 600],
-  ]) {
-    await tab.setViewport({ width, height });
-    await tab.evaluate((args) => window.__renderAddress(...args), [longTitle, realAddress]);
-    await idle(tab);
-    const m = await tab.evaluate(() => window.__addressMeasure());
-    const at = `${width}×${height} ${JSON.stringify(m)}`;
-    assert.deepEqual(
-      m.parts.map((part) => part.text),
-      [longTitle, realAddress],
-      `${at}: the real address stands beside the page's own title`
-    );
-    assert.ok(m.overflow <= 0, `${at}: nothing runs past the body`);
-    for (const part of m.parts) {
-      assert.equal(part.clip, 'visible', `${at}: never cut`);
-      for (const [left, right] of part.rects)
-        assert.ok(left >= m.card.left && right <= m.card.right, `${at}: every line inside the card`);
+// A pane with room, a tight one, a phone, and a phone with its keyboard up.
+const PANES = [
+  { phone: false, width: 1160, height: 740 },
+  { phone: false, width: 1160, height: 330 },
+  { phone: true, width: 390, height: 844 },
+  { phone: true, width: 390, height: 400 },
+];
+const lines = (count, text) => Array.from({ length: count }, (_, index) => `${text} ${index + 1}`).join('\n');
+const shell = (command, args = {}) => ({
+  kind: 'approval',
+  name: 'shell',
+  args: { command, ...args },
+  remember: ['once', 'session'],
+});
+const WORDS = {
+  command: shell(lines(30, 'Remove-Item D:\\work\\old\\folder')),
+  change: {
+    kind: 'approval',
+    name: 'apply_patch',
+    args: {
+      patch: `*** Update File: a.ts\n${lines(4, '-const before =')}\n*** Update File: b.ts\n${lines(26, '+const after =')}`,
+    },
+    remember: ['once'],
+  },
+  message: {
+    kind: 'outbound',
+    name: 'mcp__gmail__send',
+    remember: ['once'],
+    outbound: {
+      category: 'email',
+      target: 'kim@example.com',
+      account: 'me@example.com',
+      payload: lines(40, 'A line of the message'),
+      editable: ['body'],
+      details: { to: 'kim@example.com', subject: 'Report' },
+    },
+  },
+};
+async function inPane(t, { phone, width, height }) {
+  const tab = await page(t, { phone, touch: phone });
+  await tab.setViewport({ width, height, hasTouch: phone });
+  return {
+    tab,
+    show: async (approval) => {
+      await tab.evaluate((request) => window.__renderCard(request), approval);
+      await idle(tab);
+      return tab.evaluate(() => window.__cardMeasure());
+    },
+    measure: async () => {
+      await idle(tab);
+      return tab.evaluate(() => window.__cardMeasure());
+    },
+  };
+}
+
+test('scrolled to its end, a command, a change and a message show their last line whole', async (t) => {
+  for (const pane of PANES) {
+    const { tab, show, measure } = await inPane(t, pane);
+    for (const [kind, approval] of Object.entries(WORDS)) {
+      const at = `${kind} ${pane.width}×${pane.height}`;
+      const before = await show(approval);
+      assert.ok(before.words.over > 0 && !before.words.end.whole, `${at}: cut at first ${JSON.stringify(before)}`);
+      await tab.evaluate(() => {
+        const words = document.querySelector('.approval-words > .approval-scroll');
+        words.scrollTop = words.scrollHeight;
+      });
+      const after = await measure();
+      assert.ok(after.words.end.whole, `${at}: the last line stands whole ${JSON.stringify(after)}`);
     }
   }
+});
+
+test('a cut command says so in place: Show more stands under it, and one press shows its end', async (t) => {
+  for (const pane of PANES) {
+    const { tab, show, measure } = await inPane(t, pane);
+    const at = `${pane.width}×${pane.height}`;
+    const cut = await show(WORDS.command);
+    assert.equal(cut.more?.label, 'Show more', `${at}: ${JSON.stringify(cut)}`);
+    assert.ok(cut.more.seen && cut.more.top >= cut.words.box.bottom, `${at}: under the words, in view`);
+    assert.ok(
+      cut.buttons.every((button) => button.seen),
+      `${at}: the answers in view`
+    );
+    await tab.click('.approval-more');
+    const open = await measure();
+    assert.ok(open.words.end.whole && open.words.end.seen, `${at}: its end is in view ${JSON.stringify(open)}`);
+    assert.deepEqual([open.more.label, open.more.open], ['Show less', 'true'], at);
+    assert.ok(
+      open.buttons.every((button) => button.seen),
+      `${at}: the answers still in view`
+    );
+    await tab.click('.approval-more');
+    const again = await measure();
+    assert.deepEqual([again.more.label, again.words.height], ['Show more', cut.words.height], `${at}: and back`);
+    // Pressed half-way down words that end on no whole line by themselves (a second file's row stands apart).
+    await show(WORDS.change);
+    await tab.evaluate(() => {
+      document.querySelector('.approval-words > .approval-scroll').scrollTop = 90;
+    });
+    await tab.evaluate(() => document.querySelector('.approval-more').click());
+    const change = await measure();
+    assert.ok(change.words.over <= 1 && change.words.end.seen, `${at}: a change too ${JSON.stringify(change)}`);
+    const short = await show(shell('npm ci'));
+    assert.equal(short.more, null, `${at}: nothing cut, nothing to press`);
+    const long = await show(shell(lines(600, 'echo')));
+    assert.ok(long.words.thumb.height >= 24, `${at}: the thumb keeps a height to see`);
+    await tab.evaluate(() => {
+      const words = document.querySelector('.approval-words > .approval-scroll');
+      words.scrollTop = words.scrollHeight;
+    });
+    const end = await measure();
+    assert.ok(near(end.words.thumb.bottom, end.words.box.bottom), `${at}: and ends where the words end`);
+  }
+});
+
+const pageRequest = (pageTitle, origin) => ({
+  kind: 'secret',
+  name: 'ask_user',
+  secret: { surface: 'browser', form: 'secret', field: 'API key', requestId: 'r', pageTitle, origin },
+});
+const ADDRESS = 'secure-checkout.payments-bank.example';
+
+test('the page address stands whole and in view under any title: a long title gives way, to one line', async (t) => {
+  const title = 'Exclusive Limited-Time Checkout Confirmation Offer With Extra Banner Text. '.repeat(6);
+  for (const pane of [...PANES, { phone: true, width: 340, height: 360 }]) {
+    const { show } = await inPane(t, pane);
+    for (const host of [ADDRESS, `${'a-long-part-of-the-host.'.repeat(4)}payments-bank.example`]) {
+      const m = await show(pageRequest(title, `https://${host}`));
+      const at = `${pane.width}×${pane.height} ${JSON.stringify(m)}`;
+      assert.ok(m.address.seen && !m.address.cut, `${at}: the address, whole`);
+      assert.ok(m.where.cut && m.where.height < 30, `${at}: the title is what is cut`);
+      assert.ok(m.address.left >= 0 && m.address.right <= pane.width, `${at}: inside the pane`);
+    }
+    const short = await show(pageRequest('Shop', `https://${ADDRESS}`));
+    assert.ok(near(short.where.top, short.address.top) && !short.where.cut, 'a short title shares the line');
+  }
+});
+
+test('a right-to-left override in a title or a folder turns neither the address nor the reason beside it', async (t) => {
+  const { show } = await inPane(t, PANES[0]);
+  const reads = (part, at) =>
+    assert.ok(
+      part.first.left < part.last.left && near(part.first.top, part.last.top),
+      `${at}: ${JSON.stringify(part)}`
+    );
+  for (const mark of ['\u202e', '\u2067', '\u2069\u202e', '\u202b\u2069\u2069\u202e']) {
+    const at = JSON.stringify([...mark].map((char) => char.charCodeAt(0).toString(16)));
+    const m = await show(pageRequest(`Bank ${mark}moc.knab`, `https://${ADDRESS}`));
+    reads(m.address, `${at} the address`);
+    const command = {
+      ...shell('npm ci', { cwd: `D:\\work${mark}` }),
+      reason: 'Deletes files that cannot be brought back',
+    };
+    const { quiet } = await show(command);
+    reads(quiet[1], `${at} the reason`);
+    assert.ok(quiet[0].first.left < quiet[1].first.left, `${at}: the folder, then the reason`);
+  }
+});
+
+test('the second press of a double click or a double Space answers no card that came up under it; a new press does', async (t) => {
+  for (const pane of [PANES[0], PANES[2]]) {
+    const { tab, measure } = await inPane(t, pane);
+    const ways = {
+      Space: async () => {
+        await tab.keyboard.press('Space');
+        await tab.keyboard.press('Space');
+      },
+      double: async () => {
+        const { x, y } = await tab.evaluate(() => {
+          const at = [...document.querySelectorAll('.approval-button')].at(-1).getBoundingClientRect();
+          return { x: at.x + at.width / 2, y: at.y + at.height / 2 };
+        });
+        if (!pane.phone) return tab.mouse.click(x, y, { count: 2 });
+        await tab.touchscreen.tap(x, y);
+        await tab.touchscreen.tap(x, y);
+      },
+    };
+    for (const [way, press] of Object.entries(ways)) {
+      const at = `${way} ${pane.width}×${pane.height}`;
+      await tab.evaluate((request) => {
+        window.__pressed = [];
+        document.activeElement?.blur();
+        window.__renderQueue(request);
+      }, shell('npm ci'));
+      await idle(tab);
+      await keysOpen(tab);
+      await tab.evaluate(() => [...document.querySelectorAll('.approval-button')].at(-1).focus());
+      await press();
+      await measure();
+      const once = await tab.evaluate(() => window.__pressed);
+      assert.equal(once.length, 1, `${at}: one answer, for the card it was meant for ${JSON.stringify(once)}`);
+      await keysOpen(tab);
+      await tab.evaluate(() => [...document.querySelectorAll('.approval-button')].at(-1).focus());
+      await press();
+      await measure();
+      assert.equal((await tab.evaluate(() => window.__pressed)).length, 2, `${at}: the next card takes a new press`);
+    }
+  }
+});
+
+test('a Space held since before the card appeared presses nothing as it repeats or lets go', async (t) => {
+  const { tab, measure } = await inPane(t, PANES[0]);
+  await tab.keyboard.down('Space');
+  await tab.evaluate((request) => window.__renderCard(request), shell('npm ci'));
+  await idle(tab);
+  await keysOpen(tab);
+  for (let round = 0; round < 5; round += 1) await tab.keyboard.down('Space');
+  await tab.keyboard.up('Space');
+  await measure();
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), []);
+  await tab.keyboard.press('Space');
+  await measure();
+  assert.equal((await tab.evaluate(() => window.__pressed)).length, 1, 'a new Space on the focused allow answers');
 });

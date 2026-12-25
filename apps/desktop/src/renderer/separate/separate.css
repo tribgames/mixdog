@@ -18,12 +18,13 @@
 .separate-approval > .approval-prompt {
   flex: 0 1 auto;
 }
-/* A short window takes from the card's body, down to three lines of it; then the frame scrolls. */
+/* A short window takes from the card's body, down to three lines of it and its page's whole address; then the frame
+   scrolls. */
 .separate-approval > .approval-prompt > .approval-body {
   flex: none;
 }
 .separate-approval > .approval-prompt > .approval-body[data-tall] {
-  min-height: calc(3 * var(--mx-line-ui));
+  min-height: max(calc(3 * var(--mx-line-ui)), var(--approval-where-end, 0px));
   flex: 0 1 auto;
 }
 .separate-failure {
