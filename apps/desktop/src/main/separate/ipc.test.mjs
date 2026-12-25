@@ -147,3 +147,14 @@ test('a separate window has a handler only for the channels of its part', () => 
     limited.handle(channel, () => {});
   assert.deepEqual(handled, [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile]);
 });
+
+test('a browser taken out may import from another browser: every channel its dialog uses is answered', () => {
+  const { channels, pushes } = SEPARATE_RIGHTS.browser;
+  for (const channel of [
+    DESKTOP_IPC.browserProfileImportSources,
+    DESKTOP_IPC.browserProfileImportStart,
+    DESKTOP_IPC.browserCookieAutoImportStatus,
+  ])
+    assert.ok(channels.has(channel), channel);
+  assert.ok(pushes.has(DESKTOP_IPC.browserProfileImportProgress));
+});

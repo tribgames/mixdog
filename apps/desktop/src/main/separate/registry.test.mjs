@@ -404,3 +404,16 @@ test('the tab taken out alone is shown by its window, the others by their conver
   assert.equal(windows.panelHolder('browser', 's1', 'a'), 1);
   assert.equal(windows.panelHolder('browser', 's1'), 1);
 });
+
+test('a window is told nothing until its page stands, nor while its page starts over', async () => {
+  const { windows, made, live } = setup();
+  const told = () => windows.listeners(({ sessionId }) => sessionId === 's1');
+  await windows.open(1, { kind: 'browser', sessionId: 's1' }, false);
+  assert.deepEqual(told(), []);
+  live(made[0]);
+  assert.deepEqual(told(), [1]);
+  made[0].events.crashed('crashed');
+  assert.deepEqual(told(), []);
+  windows.own.live(1);
+  assert.deepEqual(told(), [1]);
+});

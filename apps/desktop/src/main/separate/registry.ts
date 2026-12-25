@@ -594,6 +594,8 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       .filter(({ phase, part }) => phase !== 'ending' && matches(part))
       .map(({ window }) => window.contentsId);
   const holder = (matches: (part: SeparatePart) => boolean): number | null => holders(matches)[0] ?? null;
+  const listeners = (matches: (part: SeparatePart) => boolean): number[] =>
+    holders(matches).filter((contentsId) => ofContents(contentsId)?.live);
 
   /** The main window's pointer holds nothing any more; a window pressed at its own title bar is held by its own page. */
   function mainLetsGo(): void {
@@ -634,7 +636,8 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
     /** The page whose window holds the first part that `matches`. */
     holder,
-    holders,
+    /** The pages that stand, of every part that `matches`: one still loading hears nothing and is told at its `live`. */
+    listeners,
     /** The page that shows a panel of the session (its tab `tabId`): that of the panel's own window, else of its
      *  conversation's; null for the main window's. */
     panelHolder: (kind: SeparatePanelKind, sessionId: string, tabId?: string): number | null =>
