@@ -10,7 +10,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { app, BrowserWindow, ipcMain } from 'electron';
 
 import { offscreenWindowOptions } from '../guest-lifecycle';
-import { BrowserGuestStateStore } from '../guest-state';
+import { BrowserGuestStateStore } from '../host-state';
 import { createBrowserPageLists } from '../page-lists';
 import { createBrowserPageWindow } from '../page-window';
 import { createBrowserPartition } from '../partition';

@@ -83,13 +83,13 @@ export const MarkdownSessionContext = createContext('');
 /** Id of the settled assistant row being rendered ('' elsewhere): a paired
  *  device downloads a reply's linked file by naming this row. */
 export const MarkdownTranscriptItemContext = createContext('');
-/** Project-relative folder of the document being rendered ('' for chat):
+/** Project-relative folder of the document being rendered (null for chat):
  *  relative links and images resolve against it instead of the Project root. */
-export const MarkdownDocumentDirContext = createContext('');
+export const MarkdownDocumentDirContext = createContext<string | null>(null);
 
 /** A relative local path re-based onto the document's folder; absolute paths
  *  and chat (no folder) pass through unchanged. */
-export function documentRelativePath(directory: string, path: string): string {
+export function documentRelativePath(directory: string | null, path: string): string {
   if (!directory || directory === '.' || !path) return path;
   const decoded = localMarkdownPath(path);
   if (!decoded || /^[a-z]:\//i.test(decoded) || decoded.startsWith('/')) return path;
@@ -360,7 +360,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   const documentDir = useContext(MarkdownDocumentDirContext);
   const itemId = useContext(MarkdownTranscriptItemContext);
   const [press] = useState(createLinkPressIntent);
-  const resolutionKey = `${projectPath}\0${documentDir}\0${target}`;
+  const resolutionKey = `${projectPath}\0${documentDir ?? ''}\0${target}`;
   const local = isLocalMarkdownLink(target);
   const authored = parseLocalFileLocation(target);
   const location = local ? { ...authored, path: documentRelativePath(documentDir, authored.path) } : authored;
@@ -587,7 +587,8 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     }
   };
   const opensEitherWay = (): boolean => {
-    if (!local || network || kind === 'unknown') return false;
+    // A document's links go on reading where the document is open.
+    if (!local || network || documentDir !== null || kind === 'unknown') return false;
     if (kind === 'folder') return foldersLeave;
     if (webPage) {
       return (

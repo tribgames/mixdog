@@ -912,6 +912,7 @@ test('browser host shutdown flushes pending encrypted thumbnails before disposin
     remoteTabs: { dispose() {} },
     userReclaimTimer: setInterval(() => {}, 60_000),
     stopFollowingScale() {},
+    lists: { dispose() {} },
     presentationReads: { dispose() {} },
     stopSessionAutosave() {},
     sessionStore: { save: async () => 0 },
