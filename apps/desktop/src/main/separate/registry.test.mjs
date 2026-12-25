@@ -1,0 +1,261 @@
+import assert from 'node:assert/strict';
+import test, { mock } from 'node:test';
+
+import { createSeparateWindows } from './registry.ts';
+
+mock.timers.enable({ apis: ['setInterval'] });
+
+const area = { x: 0, y: 0, width: 1920, height: 1040 };
+const MAIN = { x: 100, y: 100, width: 1000, height: 700 };
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+function setup({ placeable = true } = {}) {
+  const made = [];
+  const told = [];
+  const kept = new Map();
+  const cursor = { x: 0, y: 0 };
+  const shown = { visible: true, raised: 0, focused: 0 };
+  const changes = [];
+  const windows = createSeparateWindows({
+    main: () => ({
+      visible: () => shown.visible,
+      bounds: () => MAIN,
+      contentBounds: () => MAIN,
+      zoom: () => 1,
+      raise: () => {
+        shown.raised += 1;
+      },
+      focus: () => {
+        shown.focused += 1;
+      },
+      send: (event) => told.push(event),
+      capture: async () => 'data:picture',
+    }),
+    create: (part, bounds, events) => {
+      const window = {
+        part,
+        events,
+        contentsId: made.length + 1,
+        painted: Promise.resolve(),
+        rect: bounds,
+        log: [],
+        sent: [],
+        alive: true,
+        bounds: () => window.rect,
+        setBounds: (next) => {
+          window.rect = next;
+        },
+        show: ({ active }) => window.log.push(active ? 'show' : 'show inactive'),
+        hide: () => window.log.push('hide'),
+        focus: () => window.log.push('focus'),
+        hold: (held) => window.log.push(`hold ${held}`),
+        veil: (on) => window.log.push(`veil ${on}`),
+        raise: () => window.log.push('raise'),
+        toggleMaximize: () => window.log.push('maximize'),
+        send: (event) => window.sent.push(event),
+        reload: () => window.log.push('reload'),
+        destroy: () => {
+          window.alive = false;
+        },
+      };
+      made.push(window);
+      return window;
+    },
+    bounds: { last: (kind) => kept.get(kind), remember: (kind, rect) => kept.set(kind, rect), flush: async () => {} },
+    screens: { workAreaFor: () => area },
+    cursor: () => ({ ...cursor }),
+    placeable,
+    diagnose: () => {},
+  });
+  windows.watch(({ type, contentsId }) => changes.push([type, contentsId, made[contentsId - 1].alive]));
+  return {
+    windows,
+    made,
+    told,
+    kept,
+    shown,
+    changes,
+    types: () => told.map(({ type }) => type),
+    point(x, y) {
+      cursor.x = x;
+      cursor.y = y;
+      mock.timers.tick(8);
+    },
+    /** The page of a window stands, with `handover` to give when it is asked. */
+    live(window, handover = {}) {
+      windows.own.live(window.contentsId);
+      const { send } = window;
+      window.send = (event) => {
+        send(event);
+        if (event.type === 'collect') windows.own.collected(window.contentsId, event.id, handover);
+      };
+    },
+  };
+}
+
+const terminal = { kind: 'terminal', sessionId: 's1' };
+const carry = {
+  part: terminal,
+  grip: { x: 50, y: 10 },
+  size: { width: 600, height: 400 },
+  from: { x: 0, y: 0, width: 600, height: 400 },
+};
+
+test('a carried part stands under the pointer, rests where it is let go and goes back with what its page has', async () => {
+  const { windows, made, told, types, kept, changes, shown, point, live } = setup();
+  windows.handover(1, {});
+  const begun = windows.begin(7, carry);
+  windows.handover(7, { scroll: 3 });
+  assert.equal(await begun, 'carried');
+  const [window] = made;
+  assert.deepEqual(await windows.own.handover(1), { scroll: 3 });
+  assert.equal(await windows.own.picture(1), 'data:picture');
+  point(1500, 300);
+  assert.deepEqual(window.rect, { x: 1450, y: 290, width: 600, height: 400 });
+  windows.drop(null);
+  await settled();
+  assert.deepEqual(window.log, ['hold true', 'show inactive', 'hold false', 'focus']);
+  assert.deepEqual(kept.get('terminal'), window.rect);
+  live(window, { scroll: 9 });
+  windows.own.putBack(1);
+  await settled();
+  assert.deepEqual(types(), ['opened', 'putBack']);
+  assert.deepEqual(told[1].handover, { scroll: 9 });
+  assert.equal(window.alive, false);
+  assert.equal(shown.focused, 1);
+  assert.deepEqual(windows.list(), []);
+  // Main's own parts hear of the end while the window still stands.
+  assert.deepEqual(changes, [
+    ['opened', 1, true],
+    ['closed', 1, true],
+  ]);
+});
+
+test('over the main window a held part is told with its point there, and a drop on a place puts it back there', async () => {
+  const { windows, made, told, point } = setup();
+  const begun = windows.begin(1, carry);
+  windows.handover(1, {});
+  await begun;
+  point(400, 300);
+  assert.deepEqual(told.at(-1), { type: 'held', key: 'terminal:s1', part: terminal, point: { x: 300, y: 200 } });
+  assert.equal(made[0].log.at(-1), 'veil true');
+  point(1500, 300);
+  assert.equal(told.at(-1).point, null);
+  windows.drop({ zone: 'dock' });
+  await settled();
+  assert.deepEqual(told.at(-1).place, { zone: 'dock' });
+  assert.equal(made[0].alive, false);
+});
+
+test('a canceled carry is as if it had not begun', async () => {
+  const { windows, made, told } = setup();
+  const begun = windows.begin(1, carry);
+  windows.handover(1, { text: 'unsent' });
+  await begun;
+  windows.cancel();
+  await settled();
+  assert.equal(made[0].alive, false);
+  assert.deepEqual(told.at(-1), {
+    type: 'putBack',
+    key: 'terminal:s1',
+    part: terminal,
+    handover: { text: 'unsent' },
+    place: null,
+    canceled: true,
+  });
+});
+
+test('one part has one window: a second opening comes to the front and gives its page the new handover', async () => {
+  const { windows, made, types, live } = setup();
+  const settings = { kind: 'settings' };
+  void windows.open(1, settings, true);
+  windows.handover(1, { section: 'general' });
+  await settled();
+  live(made[0]);
+  const again = windows.open(2, settings, true);
+  windows.handover(2, { section: 'composer' });
+  await again;
+  assert.equal(made.length, 1);
+  assert.equal(made[0].log.at(-1), 'focus');
+  assert.deepEqual(made[0].sent.at(-1), { type: 'handover', handover: { section: 'composer' } });
+  assert.deepEqual(types(), ['opened']);
+  // Settings have no place in the main window: their X ends them.
+  made[0].events.close();
+  await settled();
+  assert.deepEqual(types(), ['opened', 'closed']);
+});
+
+test('a prepared window is the one that opens, its page waits for what it is given, and it goes when nothing opens', async () => {
+  const { windows, made } = setup();
+  windows.prepare(terminal);
+  const waiting = windows.own.handover(1);
+  void windows.open(1, terminal, true);
+  windows.handover(1, { scroll: 1 });
+  assert.deepEqual(await waiting, { scroll: 1 });
+  assert.equal(made.length, 1);
+  windows.prepare({ kind: 'studio' });
+  windows.cancel();
+  assert.equal(made[1].alive, false);
+  assert.equal(made[0].alive, true);
+});
+
+test("the main window's reload keeps the windows, its hiding ends settings alone, its end ends all", async () => {
+  const { windows, made } = setup();
+  await windows.open(1, terminal, false);
+  await windows.open(2, { kind: 'settings' }, false);
+  windows.mainLeft();
+  assert.deepEqual(
+    windows.list().map(({ key }) => key),
+    ['terminal:s1', 'settings']
+  );
+  windows.mainHidden();
+  await settled();
+  assert.deepEqual(
+    made.map(({ alive }) => alive),
+    [true, false]
+  );
+  windows.dispose();
+  assert.equal(made[0].alive, false);
+});
+
+test('a page that crashes starts again in its frame; one that keeps crashing gives its part back', async () => {
+  const { windows, made, told } = setup();
+  void windows.open(1, terminal, true);
+  windows.handover(1, { scroll: 2 });
+  await settled();
+  const [window] = made;
+  window.events.crashed('crashed');
+  assert.equal(window.log.at(-1), 'reload');
+  for (let times = 0; times < 5 && window.alive; times += 1) {
+    window.events.crashed('crashed');
+    await settled();
+  }
+  assert.equal(window.alive, false);
+  assert.deepEqual(told.at(-1).handover, { scroll: 2 });
+});
+
+test('where no window can be placed the part comes off when it is let go', async () => {
+  const { windows, made, types } = setup({ placeable: false });
+  assert.equal(await windows.begin(1, carry), 'on-release');
+  windows.handover(1, {});
+  assert.equal(made.length, 0);
+  windows.drop(null);
+  await settled();
+  assert.equal(made.length, 1);
+  assert.deepEqual(types(), ['opened']);
+});
+
+test('a window that went without being asked is not in the way of the next one', async () => {
+  const { windows, made, told, types } = setup();
+  const settings = { kind: 'settings' };
+  await windows.open(1, settings, false);
+  await windows.open(2, terminal, true);
+  windows.handover(2, { scroll: 4 });
+  for (const window of made) window.events.lost();
+  await settled();
+  assert.deepEqual(windows.list(), []);
+  assert.deepEqual(types(), ['opened', 'opened', 'closed', 'putBack']);
+  assert.deepEqual(told.at(-1).handover, { scroll: 4 });
+  await windows.open(3, settings, false);
+  assert.equal(made.length, 3);
+});

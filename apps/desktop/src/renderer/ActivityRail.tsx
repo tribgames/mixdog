@@ -35,6 +35,7 @@ import { SideViewScope, useSideViewArrangement, useSideViewMenu } from './side-v
 import { RemotePcSwitcher } from './RemotePcSwitcher';
 import { usePlainBrowserChrome } from './titlebar';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
+import { prepareSettingsWindow } from './separate/settings-window';
 
 /** One mouse-wheel notch in pixel units. */
 const WHEEL_NOTCH_PIXELS = 100;
@@ -501,6 +502,7 @@ export const ActivityRail = memo(function ActivityRail({
           aria-label={t('Open settings')}
           aria-current={settingsOpen ? 'page' : undefined}
           data-tooltip={t('Settings')}
+          onPointerDown={(event) => event.button === 0 && prepareSettingsWindow()}
           onClick={() => onOpenSettings()}
         >
           <span className="codicon codicon-settings-gear" aria-hidden="true" />
