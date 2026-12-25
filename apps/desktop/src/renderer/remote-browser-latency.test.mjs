@@ -265,6 +265,77 @@ for (const ordered of [true, false]) {
   });
 }
 
+/** The connection's calls against a PC 200 ms away that runs input as it arrives; a tab is shown once its control arrives. */
+function tabbedWorld() {
+  const ctx = {};
+  const arrived = [];
+  const call = (method, params, name) =>
+    runQueued(
+      ctx,
+      method,
+      params,
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            arrived.push(name);
+            setTimeout(resolve, 200);
+          }, 200);
+        })
+    );
+  let seq = 0;
+  const run = async (ms) => {
+    for (let at = 0; at < ms; at += 4) {
+      mock.timers.tick(4);
+      await settle();
+    }
+  };
+  return {
+    arrived,
+    call,
+    run,
+    tab: (id) => void call('browserRemoteControl', [SESSION, { type: 'select-tab', tabId: id }], `tab ${id}`),
+    ordered: (name) =>
+      void call('browserRemoteControl', [SESSION, { type: name }, { v: 1, stream: 'q', run: 1, seq: ++seq }], name),
+  };
+}
+
+test('400 ms: a page control and a login asked after a tab reach that tab, and a later tab does not pass them', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const w = tabbedWorld();
+  w.ordered('stop');
+  w.tab(2);
+  w.tab(3);
+  w.ordered('reload');
+  w.ordered('back');
+  void w.call('browserCredentialFill', [SESSION, 'c'], 'fill');
+  w.tab(4);
+  await w.run(2_400);
+  assert.deepEqual(w.arrived, ['stop', 'tab 2', 'tab 3', 'reload', 'back', 'fill', 'tab 4']);
+});
+
+test('400 ms: controls with no tab among them follow each other without waiting for an answer', async (t) => {
+  mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(() => mock.timers.reset());
+  const w = tabbedWorld();
+  for (const name of ['back', 'forward', 'reload']) w.ordered(name);
+  w.tab(2);
+  await w.run(208);
+  assert.deepEqual(w.arrived, ['back', 'forward', 'reload', 'tab 2']);
+});
+
+for (const release of ['browserRemoteTabClose', 'browserReleasePage']) {
+  test(`400 ms: no renewal asked before it reaches a page that ${release} let go`, async (t) => {
+    mock.timers.enable({ apis: ['setTimeout'] });
+    t.after(() => mock.timers.reset());
+    const w = tabbedWorld();
+    for (const name of ['renewal', 'renewal']) void w.call('browserRemoteStream', ['main-browser-a', {}], name);
+    void w.call(release, ['main-browser-a'], 'release');
+    await w.run(1_600);
+    assert.deepEqual(w.arrived, ['renewal', 'renewal', 'release']);
+  });
+}
+
 test('what a page that is gone was still owed is dropped, and typing held for its field keeps its place', async (t) => {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
   t.after(() => mock.timers.reset());

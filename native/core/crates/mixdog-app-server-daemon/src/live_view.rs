@@ -210,6 +210,8 @@ struct Inner {
     host: OnceLock<LiveHost>,
     streams: OnceLock<Arc<BrowserStreams>>,
     timer_seq: AtomicU64,
+    /// The phones' page input, which keeps its order for the pages they stream.
+    input: OnceLock<Arc<mixdog_exthost::InputGateSlot>>,
     /// The phone's whole-PC screen, bound once it is composed.
     screens: OnceLock<Arc<dyn PhoneScreens>>,
     /// Which phones are away, bound by [`LiveViewService::follow_presence`].
@@ -556,9 +558,11 @@ impl StreamsDeps for StreamsAdapter {
     fn on_drop(&self, client: &str, session: &str) {
         let Some(inner) = self.0.upgrade() else { return };
         inner.relay().viewer_left(client, session);
-        if let Some(connection) = client_connection(client)
-            && !inner.streams().subscribes_any(client)
-        {
+        let Some(connection) = client_connection(client) else { return };
+        if let Some(input) = inner.input.get() {
+            input.stream_ended(connection, session);
+        }
+        if !inner.streams().subscribes_any(client) {
             lock(&inner.state).closed.remove(&connection.0);
         }
     }
@@ -928,6 +932,7 @@ impl LiveViewService {
             host: OnceLock::new(),
             streams: OnceLock::new(),
             timer_seq: AtomicU64::new(0),
+            input: OnceLock::new(),
             screens: OnceLock::new(),
             presence: OnceLock::new(),
             #[cfg(windows)]
@@ -1016,16 +1021,26 @@ impl DomainService for LiveViewService {
 }
 
 /// The live view's answer to "does the data channel own this phone's input": bound into the browser service, which refuses a phone's
-/// page input while it does (`relayInputAllowed`).
-pub struct LiveInputGate(pub std::sync::Weak<LiveViewService>);
+/// page input while it does (`relayInputAllowed`), and to which pages it streams, whose input it keeps the order of.
+struct LiveInputGate(Weak<Inner>);
 
 impl mixdog_exthost::RelayInputGate for LiveInputGate {
     fn allowed(&self, connection: ConnectionId, session: &str) -> bool {
-        self.0.upgrade().is_none_or(|live| live.inner.relay().relay_input_allowed(&connection.0.to_string(), session))
+        self.0.upgrade().is_none_or(|inner| inner.relay().relay_input_allowed(&connection.0.to_string(), session))
+    }
+
+    fn streams(&self, connection: ConnectionId, session: &str) -> bool {
+        self.0.upgrade().is_some_and(|inner| inner.subscribed(connection.0, session))
     }
 }
 
 impl LiveViewService {
+    /// Binds the phones' page input (once): it asks this view from here on and is told of each stream that ends.
+    pub fn bind_input(&self, input: Arc<mixdog_exthost::InputGateSlot>) {
+        input.bind(Arc::new(LiveInputGate(Arc::downgrade(&self.inner))));
+        let _ = self.inner.input.set(input);
+    }
+
     /// The device behind `connection` was unpaired: the connection's browser streams end now, their frames in flight and resends
     /// with them, and so its WebRTC views (`on_drop`). Node's unpair asks this of its streams (`remote-relay.ts:619`, `dropClient`).
     /// Called once the connection is revoked: its streams end first, so the desktop is told at the unpair as Node tells it, then it
