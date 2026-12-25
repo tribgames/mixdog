@@ -32,7 +32,8 @@ const fire = (type, init = {}) => {
   window.document.body.dispatchEvent(event);
   return event;
 };
-const soon = () => new Promise((resolve) => setTimeout(resolve, 5));
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const soon = () => wait(5);
 
 test('a drag that begins here lasts until its end, out of the window and back, and the other windows know', async () => {
   fire('dragstart');
@@ -78,6 +79,38 @@ test('a drag from elsewhere counts while it is over this window, first over the 
   channel.onmessage({ data: [2, true] });
   assert.equal(appDragging(), true, 'one held in another window of the app');
   channel.onmessage({ data: [2, false] });
+  assert.equal(appDragging(), false);
+});
+
+test('a drag that leaves the page, or is given up there, before the app saw it is over by itself', async () => {
+  page('over');
+  page('out');
+  assert.equal(appDragging(), true, 'it may be on its way into the app');
+  await wait(150);
+  assert.equal(appDragging(), false);
+
+  // Into the app: the page tells of its leaving late.
+  page('over');
+  fire('dragenter');
+  page('out');
+  await wait(150);
+  assert.equal(appDragging(), true);
+  fire('drop');
+
+  // Or early, and back over the page.
+  page('over');
+  page('out');
+  fire('dragenter');
+  await wait(150);
+  assert.equal(appDragging(), true);
+  fire('dragleave', { relatedTarget: null });
+  assert.equal(appDragging(), false);
+  page('over');
+  page('out');
+  page('over');
+  await wait(150);
+  assert.equal(appDragging(), true);
+  fire('pointermove');
   assert.equal(appDragging(), false);
 });
 

@@ -214,7 +214,7 @@ async function run(): Promise<unknown> {
   const before = await facts();
 
   /** Whether the page itself is in its pane as something is dragged. */
-  async function dragsOver(): Promise<Record<string, Array<string | null>>> {
+  async function dragsOver(): Promise<Record<string, unknown>> {
     const shown = () => drawn(main, page);
     const gone = () => until('the page out of the way', async () => (await shown()) === null).then(() => null);
     const back = (after: string) => until(`the page back after ${after}`, shown);
@@ -229,6 +229,12 @@ async function run(): Promise<unknown> {
     const fromApp: Array<string | null> = [await gone()];
     await fire('dragend');
     fromApp.push(await back('a tab dragged'));
+
+    // Gone again before the window has any event of it: let go over a page that does not take it, which it leaves.
+    await drag(page, 'dragEnter');
+    await drag(page, 'drop');
+    await pause(400);
+    const givenUp = await back('a drag given up over the page');
 
     await drag(page, 'dragEnter');
     const fromElsewhere: Array<string | null> = [await gone()];
@@ -266,7 +272,7 @@ async function run(): Promise<unknown> {
     await mouse('mouseReleased', 75, 0);
     await page.debugger.sendCommand('Input.setInterceptDrags', { enabled: false });
     await inPage(page, `document.getElementById('own').remove()`);
-    return { fromApp, fromElsewhere, own };
+    return { fromApp, givenUp, fromElsewhere, own };
   }
 
   // Its fullscreen fills the window that shows it, never the hidden one it draws in.
@@ -281,6 +287,7 @@ async function run(): Promise<unknown> {
     );
   };
   const filled = await fill();
+  let escaped = 0;
   // A page that takes no part in it gives the window back all the same.
   if (native) {
     await inPage(page, 'document.exitFullscreen = () => new Promise(() => {}); void 0');
@@ -294,8 +301,14 @@ async function run(): Promise<unknown> {
     await inPage(page, 'delete document.exitFullscreen; document.exitFullscreen()');
     await until('its own fullscreen over', () => inPage(page, '!document.fullscreenElement'));
     await fill();
-  }
-  await inPage(page, 'document.exitFullscreen()');
+    // Escape in a page that hangs.
+    await inPage(page, 'setTimeout(() => { for (const end = Date.now() + 2000; Date.now() < end; ); }, 20); void 0');
+    await pause(100);
+    const pressed = Date.now();
+    for (const type of ['keyDown', 'keyUp'] as const) page.sendInputEvent({ type, keyCode: 'Escape' });
+    await until('the window back after Escape', () => !main.isFullScreen());
+    escaped = Date.now() - pressed;
+  } else await inPage(page, 'document.exitFullscreen()');
   await pause(300);
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
   await until(
@@ -376,7 +389,7 @@ async function run(): Promise<unknown> {
     );
   }
   await until('the field focused', () => inPage(page, `document.activeElement.id === 'field'`));
-  if (native) page.sendInputEvent({ type: 'char', keyCode: 'Z' });
+  if (native) for (const type of ['keyDown', 'char', 'keyUp'] as const) page.sendInputEvent({ type, keyCode: 'Z' });
   else
     await inPage(
       apart.webContents,
@@ -473,6 +486,7 @@ async function run(): Promise<unknown> {
     ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     ownShown,
     filled,
+    escaped,
     drags,
     worked: answers.length > 1 && answers.every((answer) => answer.includes('moves')),
     answered: answered.text,

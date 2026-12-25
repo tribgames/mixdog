@@ -69,9 +69,11 @@ for (const native of [false, true]) {
     assert.deepEqual(seen.reloaded, { drawn: 'moves', fits: true }, 'the main window started over');
     assert.equal(seen.filled, true, 'a page the window itself presents fills the display with it');
     if (native) {
-      const { fromApp, fromElsewhere, own } = seen.drags;
+      const { fromApp, givenUp, fromElsewhere, own } = seen.drags;
       assert.deepEqual(fromApp, [null, 'moves'], 'a tab dragged takes the page out until it is let go');
       assert.deepEqual(fromElsewhere, [null, null, 'moves'], 'and so does what comes from outside, first over the page');
+      assert.equal(givenUp, 'moves', 'or goes again from there');
+      assert.ok(seen.escaped < 1000, `Escape gives the window back from a page that hangs: ${seen.escaped} ms`);
       assert.deepEqual(own, ['moves', 'moves'], 'the page keeps what it drags itself');
     }
     assert.equal(seen.ownShown, false, 'its own window stays hidden after its fullscreen');

@@ -33,6 +33,21 @@ test('a window hears of its page’s own drags and of those from elsewhere, not 
     ['one', 'end'],
     ['other', 'over'],
   ]);
+  say(other, inner, 'out');
+  // Into a frame and back: it is over the next before it left the last.
+  say(one, top, 'over');
+  say(one, inner, 'over');
+  say(one, top, 'over');
+  say(one, inner, 'out');
+  assert.deepEqual(heard(), [
+    ['other', 'out'],
+    ['one', 'over'],
+    ['one', 'over'],
+    ['one', 'over'],
+  ]);
+  say(one, top, 'out');
+  say(one, top, 'out');
+  assert.deepEqual(heard(), [['one', 'out']]);
   // Its frame went with the drag.
   say(one, top, 'own');
   top.gone = true;

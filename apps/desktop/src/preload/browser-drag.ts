@@ -20,7 +20,14 @@ export function watchPageDrags(ipc: Pick<IpcRenderer, 'send'>): void {
     if (own) tell('end');
     own = false;
   });
-  on(['dragenter'], (event) => {
-    if (!own && !event.relatedTarget) tell('over');
+  // Every one of them: a drag back out of a frame is new to the host, but not to this document.
+  on(['dragenter'], () => {
+    if (!own) tell('over');
+  });
+  on(['dragleave'], (event) => {
+    if (!own && !event.relatedTarget) tell('out');
+  });
+  on(['drop'], () => {
+    if (!own) tell('out');
   });
 }

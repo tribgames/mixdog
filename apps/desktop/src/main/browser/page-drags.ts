@@ -12,12 +12,18 @@ export function watchBrowserPageDrags(host: {
 }): () => void {
   /** Where the page's own drag began. Over its other frames, and other pages, it stays a page's. */
   let own: WebFrameMain | null = null;
+  /** Where one from elsewhere is. It enters the next frame before it leaves the last. */
+  let over: WebFrameMain | null = null;
   const hear = ({ sender: guest, senderFrame: frame }: IpcMainEvent, drag: BrowserPageDrag): void => {
     if (!frame || guest.session !== host.partition()) return;
     if (drag === 'own') own = frame;
     else if (drag === 'end') {
       if (own === frame) own = null;
+    } else if (drag === 'out') {
+      if (over !== frame) return;
+      over = null;
     } else if (drag !== 'over' || (own && !own.isDestroyed()) || agentInputInFlight(guest)) return;
+    else over = frame;
     host.tell(guest, drag);
   };
   host.ipc.on(BROWSER_DRAG_CHANNEL, hear);

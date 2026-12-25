@@ -5,10 +5,16 @@ import { isElectronRenderer } from './remote-ui-projection';
 // system, gets the drag events meant for the app, and takes the drop. Known in every window of the app, for a drag goes
 // from one to the other.
 
+/** A drag that goes on from the page into the app leaves the one and enters the other at once, but is told of here by two
+ *  ways: how long the slower one may take. */
+const OUT_DELAY_MS = 100;
+
 /** What a pointer holds in this window without a drag of the system's (separate/carry.ts, drag-lift.ts). */
 const held = new Set<symbol>();
 /** A drag of the system's: one that began in this window, or came into it from outside the app or an unknown window. */
 let dragged: 'here' | 'came' | null = null;
+/** One from outside is over a page shown here, and was not over this document since. */
+let overPage = false;
 /** A page shown here is dragging something of its own, which it can only take back while it is shown. */
 let pageDrags = false;
 /** The other windows something is dragged from. */
@@ -19,7 +25,7 @@ const self = Math.random();
 let told = false;
 let was = false;
 
-export const appDragging = (): boolean => held.size > 0 || dragged !== null || elsewhere.size > 0;
+export const appDragging = (): boolean => held.size > 0 || dragged !== null || overPage || elsewhere.size > 0;
 
 export function onAppDrag(changed: () => void): () => void {
   listeners.add(changed);
@@ -54,8 +60,11 @@ function watch(): void {
     for (const type of types) window.addEventListener(type, hear, true);
   };
   let begins: ReturnType<typeof setTimeout> | undefined;
+  let leaves: ReturnType<typeof setTimeout> | undefined;
   const drag = (next: typeof dragged) => {
     clearTimeout(begins);
+    clearTimeout(leaves);
+    overPage = false;
     dragged = next;
     settle();
   };
@@ -80,9 +89,15 @@ function watch(): void {
     drag(null);
   });
   window.mixdogDesktop?.onBrowserPageDrag?.((change: BrowserPageDrag) => {
+    if (change === 'own' || change === 'end') {
+      pageDrags = change === 'own';
+      return;
+    }
+    clearTimeout(leaves);
     if (change === 'over') {
-      if (!dragged) drag('came');
-    } else pageDrags = change === 'own';
+      overPage = !dragged;
+      settle();
+    } else if (overPage) leaves = setTimeout(() => drag(dragged), OUT_DELAY_MS);
   });
   if (!window.BroadcastChannel || !isElectronRenderer()) return;
   channel = new window.BroadcastChannel('mixdog:drag');
