@@ -12,6 +12,8 @@ import { createPageSurfaceState, type Size } from './page-surface-state';
 import { createPageSurfaceFrame } from './page-surface-frame';
 import { createPageSurfaceControl, zoomGuest } from './page-surface-control';
 
+/** A session id here names who shows its pages (part-views): the session's panel, or a part of it in a window of its
+ *  own. */
 export interface BrowserPageSurfaceHost {
   ensureGuest(sessionId: string, options: { reveal: false; user?: boolean }): Promise<WebContents>;
   state: BrowserGuestStateStore;
@@ -41,6 +43,8 @@ export interface BrowserPageSurfaceHost {
   captureTexture?(guest: WebContents, documentId: string, pixels: Size): BrowserDisplayTexture | undefined;
   releaseCapture?(guest: WebContents): void;
   currentGuest?(sessionId: string): WebContents | null;
+  /** False while another window has the page: this pane's size and zoom are remembered, not applied. */
+  sizes?(sessionId: string, guest: WebContents): boolean;
   /** The user pressed or typed in this page, so it is theirs from now on. */
   userTouched?(sessionId: string, guest: WebContents): void;
   /** The page the session's agent last drove and the turn it did so in. */
@@ -56,6 +60,8 @@ export interface BrowserPageSurfaceHost {
   remoteDriven?(guest: WebContents): boolean;
   tabs?: {
     list(sessionId: string): DesktopBrowserTab[];
+    /** What the pane is given to show; `list` when absent. */
+    shown?(sessionId: string): DesktopBrowserTab[];
     select(sessionId: string, tabId: string, follow?: 'agent' | 'resume'): void;
     create(sessionId: string, requestId?: string): void;
     close(sessionId: string, tabId: string): void;
@@ -88,6 +94,20 @@ export function createBrowserPageSurface(host: BrowserPageSurfaceHost) {
       }
       if (zoom !== undefined) zoomGuest(host, state, guest, zoom);
     },
+    /** The pages stand in this pane again, which may have the same page and size as before they left. */
+    returned(sessionId: string, guests: readonly WebContents[]): void {
+      presentedGuests.delete(sessionId);
+      for (const guest of guests) {
+        if (guest.isDestroyed() || host.remoteDriven?.(guest)) continue;
+        const size = paneSizes.get(sessionId);
+        const zoom = paneZooms.get(sessionId);
+        if (size) {
+          invalidateGeometry(guest);
+          resizeGuest(guest, size);
+        }
+        if (zoom !== undefined) zoomGuest(host, state, guest, zoom);
+      }
+    },
     beginViewportChange(guest: WebContents): () => void {
       viewportChanges.set(guest, (viewportChanges.get(guest) ?? 0) + 1);
       invalidateGeometry(guest);
@@ -110,7 +130,7 @@ export function createBrowserPageSurface(host: BrowserPageSurfaceHost) {
       bumpScale();
       for (const [sessionId, guest] of presentedGuests) {
         const size = paneSizes.get(sessionId);
-        if (!size || guest.isDestroyed() || !guest.isOffscreen()) continue;
+        if (!size || guest.isDestroyed() || !guest.isOffscreen() || host.sizes?.(sessionId, guest) === false) continue;
         invalidateGeometry(guest);
         resizeGuest(guest, size);
       }

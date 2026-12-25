@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+let ids = 0;
+class Contents extends EventEmitter {
+  id = ++ids;
+  destroyed = false;
+  isDestroyed = () => this.destroyed;
+  isOffscreen = () => false;
+  isFocused = () => false;
+  getZoomFactor = () => 1;
+  focus() {}
+  close() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.emit('destroyed');
+  }
+}
+class View {
+  webContents = new Contents();
+  setBackgroundColor() {}
+  setBounds(bounds) {
+    this.bounds = bounds;
+  }
+  getBounds() {
+    return this.bounds;
+  }
+}
+class Window extends EventEmitter {
+  webContents = new Contents();
+  visible = false;
+  minimized = false;
+  destroyed = false;
+  size = [800, 600];
+  constructor() {
+    super();
+    const children = [];
+    this.contentView = {
+      children,
+      // A view has one parent: one still in another window is a mistake Electron answers with a crash or a stray view.
+      addChildView(view) {
+        assert.equal(view.parent ?? null, null, 'the view is still in another window');
+        view.parent = this;
+        children.push(view);
+      },
+      removeChildView(view) {
+        assert.equal(view.parent, this);
+        view.parent = null;
+        children.splice(children.indexOf(view), 1);
+      },
+    };
+  }
+  isDestroyed = () => this.destroyed;
+  isVisible = () => this.visible;
+  isMinimized = () => this.minimized;
+  getContentSize = () => this.size;
+  setContentSize(width, height) {
+    this.size = [width, height];
+  }
+  setBounds({ width, height }) {
+    this.size = [width, height];
+  }
+  showInactive() {
+    this.set({ visible: true }, 'show');
+  }
+  set(state, event) {
+    Object.assign(this, state);
+    this.emit(event);
+  }
+  destroy() {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.emit('closed');
+  }
+}
+globalThis.__nativeViewElectron = { Window, View };
+registerHooks({
+  resolve: (specifier, context, next) =>
+    specifier === 'electron'
+      ? {
+          url: 'data:text/javascript,const e=globalThis.__nativeViewElectron;export const BaseWindow=e.Window;export const BrowserWindow=e.Window;export const WebContentsView=e.View;',
+          shortCircuit: true,
+        }
+      : next(specifier, context),
+});
+const { createBrowserNativeViews } = await import('./native-view.ts');
+const { browserPageView, createBrowserPageWindow } = await import('./page-window.ts');
+
+const RECT = { x: 10, y: 20, width: 500, height: 400 };
+const WIDE = { x: 0, y: 60, width: 900, height: 700 };
+
+/** The main window's panel and one window of its own, over real page windows. */
+function fixture() {
+  const [main, apart] = [new Window(), new Window()];
+  for (const window of [main, apart]) window.visible = true;
+  const { guest, window: own } = createBrowserPageWindow({}, true);
+  let holder = 'main';
+  const views = createBrowserNativeViews({
+    shell: main,
+    shellOf: (viewer) => (viewer === 'main' ? main : apart.destroyed ? null : apart),
+    currentGuest: () => guest,
+    has: (viewer) => viewer === holder,
+    humanInput() {},
+  });
+  views.watch(guest);
+  const view = browserPageView(guest);
+  const where = () => {
+    const places = Object.entries({ main, apart, own }).filter(([, window]) =>
+      window.contentView.children.includes(view)
+    );
+    assert.equal(places.length, 1, 'a page is in one window at any time');
+    return places[0][0];
+  };
+  return {
+    ...{ main, apart, own, guest, view, views, where },
+    stand(next) {
+      holder = next;
+      views.moved();
+    },
+  };
+}
+
+test('a page goes to a window of its own and back as the same view, whatever the main window does meanwhile', () => {
+  const { main, apart, guest, view, views, where, stand } = fixture();
+  assert.equal(views.present('main', RECT), true);
+  assert.equal(where(), 'main');
+
+  stand('apart');
+  assert.equal(where(), 'own', 'it runs on between the two');
+  assert.equal(views.present('apart', WIDE), true);
+  assert.equal(where(), 'apart');
+  assert.deepEqual(view.bounds, WIDE);
+
+  // The main window's pane still asks for it until it folds, and is hidden, shown, reloaded and folded.
+  assert.equal(views.present('main', RECT), false);
+  main.set({ visible: false }, 'hide');
+  main.set({ visible: true }, 'show');
+  main.webContents.emit('did-start-navigation', {}, 'app://', false, true);
+  views.present('main', null);
+  assert.equal(where(), 'apart');
+  assert.deepEqual(view.bounds, WIDE);
+
+  // Held at another size; minimised, it draws on in its own window.
+  views.present('apart', { ...WIDE, width: 640 });
+  assert.equal(view.bounds.width, 640);
+  apart.set({ minimized: true }, 'minimize');
+  assert.equal(where(), 'own');
+  assert.equal(view.bounds.width, 640);
+  apart.set({ minimized: false }, 'restore');
+  assert.equal(where(), 'apart');
+
+  // The way back, before its window goes.
+  stand('main');
+  views.present('apart', null);
+  assert.equal(where(), 'own');
+  apart.destroy();
+  assert.equal(views.present('main', RECT), true);
+  assert.equal(where(), 'main');
+  assert.deepEqual(view.bounds, RECT);
+  assert.equal(guest.isDestroyed(), false);
+});
+
+test('a carry given up puts the page back where the panel that never folded still wants it', () => {
+  const { view, views, where, stand } = fixture();
+  views.present('main', RECT);
+  stand('apart');
+  views.present('apart', WIDE);
+  views.present('apart', null);
+  stand('main');
+  assert.equal(where(), 'main');
+  assert.deepEqual(view.bounds, RECT);
+});
+
+test('a separate window whose page starts over parks its own page and no other', () => {
+  const { main, apart, views, where, stand } = fixture();
+  stand('apart');
+  views.present('apart', WIDE);
+  main.webContents.emit('render-process-gone');
+  assert.equal(where(), 'apart');
+  apart.webContents.emit('render-process-gone');
+  assert.equal(where(), 'own');
+  assert.equal(views.present('apart', WIDE), true);
+  assert.equal(where(), 'apart');
+});

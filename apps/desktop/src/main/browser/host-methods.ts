@@ -12,7 +12,7 @@ import type { createBrowserGuestLifecycle } from './guest-lifecycle';
 import type { BrowserGuestStateStore } from './host-state';
 import { isPageInputControl, pageInputGuard } from './remote-input';
 import { browserLocalInputOptions } from './host-policy';
-import type { BrowserHost } from './host-types';
+import type { BrowserHost, BrowserHostFoundation } from './host-types';
 import type { createBrowserHostPageIdentity } from './host-page-identity';
 import type { createBrowserHostPresentation } from './host-presentation';
 import type { createBrowserNativeViews } from './native-view';
@@ -32,6 +32,8 @@ type CommandQueue = ReturnType<typeof createBrowserCommandQueue>;
 
 export function createBrowserHostDisplayMethods(options: {
   sessions: BrowserSessionRegistry;
+  /** Who shows a session's pages; a session shows its own when absent. */
+  views?: Pick<BrowserHostFoundation['views'], 'isGone' | 'sessionOf' | 'currentGuest'>;
   displayTextures: ReturnType<typeof createBrowserDisplayTextures>;
   presentationReads: Presentation['presentationReads'];
   pageSurface: Presentation['pageSurface'];
@@ -49,8 +51,35 @@ export function createBrowserHostDisplayMethods(options: {
   | 'setGuestActive'
   | 'configureGuestViewport'
   | 'browserPageIdentity'
-> {
+> & {
+  /** The window of a part closes: it shows none of its pages any more. */
+  partClosed(viewer: string): void;
+} {
   const { sessions, nativeViews, display } = options;
+  const views = options.views ?? {
+    isGone: () => false,
+    sessionOf: (viewer: string) => viewer,
+    currentGuest: (viewer: string) => sessions.currentGuest(viewer),
+  };
+  /** The pages each viewer has mounted, with whether it draws their pixels. */
+  const mounted = new Map<string, Map<WebContents, boolean>>();
+  /** Several windows may show the page: it runs, and paints, for as long as one of them does. */
+  const refreshShown = (guest: WebContents): boolean => {
+    const uses = [...mounted.values()].flatMap((pages) => pages.get(guest) ?? []);
+    const painted = uses.includes(true);
+    options.displayTextures.setPanelActive(guest, painted);
+    display.setPanelActive(guest, uses.length > 0, painted);
+    return painted;
+  };
+  const mount = (viewer: string, guest: WebContents, pixels: boolean | null): boolean => {
+    const pages = mounted.get(viewer) ?? new Map<WebContents, boolean>();
+    for (const page of pages.keys()) if (page.isDestroyed()) pages.delete(page);
+    if (pixels === null) pages.delete(guest);
+    else pages.set(guest, pixels);
+    if (pages.size) mounted.set(viewer, pages);
+    else mounted.delete(viewer);
+    return refreshShown(guest);
+  };
   return {
     browserPageFrame(sessionId, previousFrameId = '', texture = false) {
       const owner = browserSessionId(sessionId);
@@ -64,34 +93,44 @@ export function createBrowserHostDisplayMethods(options: {
     browserPresentNative(sessionId, rect) {
       if (!nativeViews) return { enabled: false, shown: false };
       const owner = browserSessionId(sessionId);
+      if (views.isGone(owner)) return { enabled: true, shown: false };
+      const guest = rect ? views.currentGuest(owner) : null;
       const shown = nativeViews.present(owner, rect);
-      display.setNativeShown(owner, shown ? sessions.currentGuest(owner) : null);
+      display.setNativeShown(owner, shown ? guest : null);
       return { enabled: true, shown };
     },
     setGuestActive(sessionId, webContentsId, active, pixels = active) {
       const owner = browserSessionId(sessionId);
-      let guest = sessions.guestForSession(owner, webContentsId);
+      // Its pages went back as its window closed (partClosed).
+      if (views.isGone(owner)) return;
+      const session = views.sessionOf(owner);
+      let guest = sessions.guestForSession(session, webContentsId);
       if (!guest) {
-        sessions.bindVisibleGuest(owner, webContentsId, active);
-        guest = sessions.guestForSession(owner, webContentsId);
+        sessions.bindVisibleGuest(session, webContentsId, active);
+        guest = sessions.guestForSession(session, webContentsId);
       }
       if (!guest) return;
       const hasPixels = active && pixels;
       // Restore a shown page before repainting it; a hidden one throttles.
-      options.displayTextures.setPanelActive(guest, hasPixels);
-      display.setPanelActive(guest, active, hasPixels);
+      const painted = mount(owner, guest, active ? hasPixels : null);
       if (!hasPixels) {
         // Only local display reads; an old tab's final report must not
         // cancel a read already serving the newly selected page.
-        if (guest === sessions.currentGuest(owner)) options.presentationReads.release(owner);
-        options.pageSurface.releasePixels(owner, guest);
+        if (guest === views.currentGuest(owner)) options.presentationReads.release(owner);
+        if (!painted) options.pageSurface.releasePixels(owner, guest);
       }
       // A late display report must never undo a newer tab selection.
-      if (hasPixels && guest === sessions.currentGuest(owner)) guest.invalidate();
+      if (hasPixels && guest === views.currentGuest(owner)) guest.invalidate();
+    },
+    partClosed(viewer) {
+      const pages = mounted.get(viewer);
+      mounted.delete(viewer);
+      for (const guest of pages?.keys() ?? []) if (!guest.isDestroyed()) refreshShown(guest);
+      display.setNativeShown(viewer, null);
     },
     async configureGuestViewport(sessionId, webContentsId, config) {
       const owner = browserSessionId(sessionId);
-      const guest = sessions.guestForSession(owner, webContentsId);
+      const guest = sessions.guestForSession(views.sessionOf(owner), webContentsId);
       if (!guest || guest.id !== webContentsId) {
         throw new Error('Browser guest is unavailable.');
       }
@@ -111,6 +150,8 @@ export function createBrowserRemoteHostMethods(options: {
   display: Display;
   sessions: BrowserSessionRegistry;
   state: BrowserGuestStateStore;
+  /** Who shows the page (part-views). */
+  viewerOf?: (guest: WebContents) => string | undefined;
   queue: Pick<CommandQueue, 'executeSerialized' | 'executeLocal' | 'interruptForLocal'>;
   /** Present when the core drives the browser through the engine lane: paired-client
    *  input shares the same page lease takeover as local PC input. */
@@ -132,8 +173,10 @@ export function createBrowserRemoteHostMethods(options: {
     }
     // A dialog answer takes the pane's own path: bound to the shown
     // document and prompt, and never queued behind the command it blocks.
-    if (control.type === 'answer-dialog') return options.host().browserPageControl(owner, control);
     const guest = options.sessions.currentGuest(owner);
+    if (control.type === 'answer-dialog') {
+      return options.host().browserPageControl((guest && options.viewerOf?.(guest)) ?? owner, control);
+    }
     if (!guest || guest.isDestroyed()) {
       return options.queue.executeSerialized({ action: 'remote_control', session_id: owner }, undefined, (signal) =>
         remote.remoteBrowserControl(owner, control, signal)

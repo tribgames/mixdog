@@ -81,7 +81,7 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
       surfaceWidth: pane.width,
       surfaceHeight: pane.height,
       ...(texture ? { textureId: texture.id } : {}),
-      ...(host.tabs ? { tabs: host.tabs.list(sessionId) } : {}),
+      ...(host.tabs ? { tabs: (host.tabs.shown ?? host.tabs.list)(sessionId) } : {}),
       ...host.prompts?.describe(guest),
     };
   }
@@ -313,7 +313,7 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
       // Give them the pane's geometry before asking for their first pixels;
       // the renderer cannot report a resize until that first frame arrives.
       const size = paneSizes.get(sessionId);
-      if (size) resizeGuest(guest, size);
+      if (size && host.sizes?.(sessionId, guest) !== false) resizeGuest(guest, size);
       presentedGuests.set(sessionId, guest);
     }
     const blocked = () => Boolean(host.state.for(guest).pendingDialog || host.dialogOwner?.(guest));

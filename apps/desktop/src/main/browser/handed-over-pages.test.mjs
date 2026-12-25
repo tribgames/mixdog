@@ -176,6 +176,7 @@ const { BrowserSessionRegistry } = await import('./session-registry.ts');
 const { createTabTargeting } = await import('./tabs-target.ts');
 const { BACKGROUND_PAGE_IDLE_MS } = await import('./tab-policy.ts');
 const { DESKTOP_IPC } = await import('../../shared/contract.ts');
+const { createBrowserPartViews } = await import('./part-views.ts');
 const { createBrowserHostPages } = await import('./host-pages.ts');
 const { createBrowserHostPresentation } = await import('./host-presentation.ts');
 const { createBrowserLocalPageControl } = await import('./local-page-control.ts');
@@ -529,6 +530,7 @@ test('scrolling the page is only looking, in the pane, a native view or on a pho
     ...{ partition: unused, ensurePartitionReady() {}, settle: unused, displayTextures: unused, leave: unused },
     ...{ pageIdentity: unused, linkedSignIns: unused, urls: unused },
     ...{ isBackgroundBusy: () => false, isForegroundBusy: () => false },
+    views: createBrowserPartViews({ sessions, pageId: (guest) => state.pageId(guest), mainWindow: window }),
   };
   const { lifecycle, retainGuest } = createBrowserHostPages({
     ...{ window, base },

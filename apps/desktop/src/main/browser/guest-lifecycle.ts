@@ -27,6 +27,10 @@ interface BrowserGuestLifecycleHost {
   urlPolicy: BrowserUrlPolicy;
   /** A background page mid-command must not be reclaimed as idle. */
   isBackgroundBusy(sessionId: string, name: string): boolean;
+  /** Whether a window on this PC shows the page. */
+  isShown?(guest: WebContents): boolean;
+  /** The window of its own a page of the session stands in, if any (part-views). */
+  apart?(sessionId: string, tabId?: string): { whole: boolean; raise(): void } | null;
   /** Whether work is still running against the session's visible page. */
   isPageBusy?(sessionId: string): boolean;
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */

@@ -62,10 +62,13 @@ export function createBrowserDisplayTracking(sessions: DisplaySessions) {
       power.refresh(guest);
       shownChanged();
     },
-    setNativeShown(sessionId: string, guest: WebContents | null): void {
-      if (guest) nativeShownGuests.set(sessionId, guest);
-      else nativeShownGuests.delete(sessionId);
-      refreshSession(sessionId);
+    /** `viewer`: the session's panel, or a part of it in a window of its own (part-views). */
+    setNativeShown(viewer: string, guest: WebContents | null): void {
+      const previous = nativeShownGuests.get(viewer);
+      if (guest) nativeShownGuests.set(viewer, guest);
+      else nativeShownGuests.delete(viewer);
+      if (previous && previous !== guest) power.refresh(previous);
+      if (guest) power.refresh(guest);
       shownChanged();
     },
     isShown,
