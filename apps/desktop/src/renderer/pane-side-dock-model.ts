@@ -593,6 +593,23 @@ export function withParkedOpen(
 export const paneLocalSurface = (surface: string) =>
   surface === PANE_DOCK_DIFF_SURFACE || surface === PANE_DOCK_FILE_SURFACE || surface === PANE_DOCK_FILES_SURFACE;
 
+/** What `owner` has in the entry, in front or held; null for nothing. */
+export function paneDockPart(entry: PaneSideDockEntry, owner: string): PaneDockHeld | null {
+  if ((entry.owner ?? '') === owner && hasPaneLocal(entry)) return heldOf(entry);
+  return entry.held?.[owner] ?? null;
+}
+
+/** `entry` with `part` as all that `owner` has in it. */
+export function withPaneDockPart(
+  entry: PaneSideDockEntry,
+  owner: string,
+  part: PaneDockHeld | null
+): PaneSideDockEntry {
+  const { [owner]: _held, ...others } = entry.held ?? {};
+  const bare = withHeld((entry.owner ?? '') === owner ? withoutPaneLocal(entry) : entry, others);
+  return part && hasPaneLocal(part) ? movedInto(withPaneLocalOwner(bare, owner), part, owner) : bare;
+}
+
 /** Another tab's file tabs, Files tree or diff are in front of `entry`
  *  for a pane showing `session` ('' for none). */
 export function paneDockForeign(entry: PaneSideDockEntry, session: string): boolean {

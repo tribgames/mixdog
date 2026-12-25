@@ -15,6 +15,7 @@ const { standInSurface } = await import('./surfaces.ts');
 const { outParts, panelWindow, resetOutParts, useTabsHere } = await import('./out-parts.ts');
 const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
 const { closeWindowsOf } = await import('./out-parts.ts');
+const { closeSessionTerminalTab, openSessionTerminalTab } = await import('../session-terminal-tabs.ts');
 const { navigationKey } = await import('../text-format.ts');
 
 const KINDS = ['conversation', 'studio', 'browser', 'terminal', 'visualize'];
@@ -42,6 +43,7 @@ function Page({ seen, sessions }) {
   seen.side = useSeparateWindows({
     shell: {
       paneWorkspace: workspace,
+      editorState: { handleFileDirty: (...call) => seen.clean.push(call) },
       sessionPaneSurfaces: {
         sessionSideSurfaces: surfaces,
         sessionPanelViews: new Map(),
@@ -52,7 +54,16 @@ function Page({ seen, sessions }) {
         showSessionSurface: (host, id, surface) => seen.guests.push([host, id, surface]),
       },
       sideDocks: {
-        paneSideDocks: { setOpen: (...call) => seen.docks.push(call), select() {} },
+        paneSideDocks: {
+          setOpen: (...call) => seen.docks.push(call),
+          select() {},
+          partOf: () => seen.dock?.dock ?? null,
+          setPart: (...call) => seen.parts.push(call),
+        },
+        displayedDockEntry: () => ({
+          entry: { open: Boolean(seen.dock), surface: seen.dock?.surface ?? '', view: null },
+        }),
+        closePaneRightRegion: (leafId) => seen.closed.push(leafId),
         sideViewPlaces: { takeOut() {}, showTerminalInSidePanel: () => false },
         workbenchSideLayout: { sideOf: () => 'right' },
       },
@@ -116,7 +127,18 @@ async function open(t, layout, { mode = 'multiple', kinds = KINDS, sessions = ['
   }
   resetOutParts();
   window.mixdogDesktop = { separate: windows.api };
-  const seen = { shown: [], docks: [], guests: [], views: [], waiting: [], restored: [], windows };
+  const seen = {
+    shown: [],
+    docks: [],
+    guests: [],
+    views: [],
+    waiting: [],
+    restored: [],
+    parts: [],
+    closed: [],
+    clean: [],
+    windows,
+  };
   const drop = KINDS.map((kind) =>
     standInSurface(
       kind,
@@ -314,27 +336,91 @@ test('a panel whose conversation is out too returns beside the one shown', async
   assert.deepEqual(seen.guests, [['b', 'a', 'terminal']]);
 });
 
-test('Visualize whose conversation is out too shows again with it', async (t) => {
+test('Visualize whose conversation is out too goes into the window of that', async (t) => {
   const seen = await open(t, leaf('1', session('a'), session('b')));
   await act(async () => seen.windows.api.open({ kind: 'visualize', sessionId: 'a' }));
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
   await settle();
+  seen.windows.handovers.set('visualize:a', { scroll: 7 });
   await act(async () => seen.windows.api.putBack('visualize:a'));
   await settle();
   assert.deepEqual(seen.shape(), ['session:b']);
-  assert.deepEqual(seen.views, [['a', 'visualize']]);
-  assert.deepEqual(seen.waiting, [['a', 'visualize']]);
+  assert.deepEqual(seen.asked('open').at(-1), [
+    'open',
+    'conversation:a',
+    { joins: { part: { kind: 'visualize', sessionId: 'a' }, handover: { scroll: 7 } } },
+  ]);
+  assert.equal(panelWindow('visualize', 'a'), 'conversation:a');
 });
 
-test("a panel asked for in its conversation's window stands beside the one shown, Visualize in its own", async (t) => {
+test('a conversation takes its open panels along, and they stand beside it again as its window left them', async (t) => {
   const seen = await open(t, leaf('1', session('a'), session('b')));
+  seen.dock = {
+    surface: 'terminal',
+    dock: { open: false, surface: '', diff: null, files: [{ project: 'p', rel: 'x.ts' }] },
+  };
+  const terminal = openSessionTerminalTab('a');
+  t.after(() => closeSessionTerminalTab('a', terminal.id));
+  await act(async () => tabMenuItem(session('a')).onSelect());
+  await settle();
+  const { panels } = seen.windows.handovers.get('conversation:a');
+  assert.equal(panels.open, 'terminal');
+  assert.deepEqual(panels.dock.files, [{ project: 'p', rel: 'x.ts' }]);
+  assert.deepEqual(
+    panels.held.map(({ part }) => part.kind),
+    ['terminal', 'browser']
+  );
+  assert.equal(panelWindow('terminal', 'a'), 'conversation:a', 'asked for here, it is shown there');
+  assert.deepEqual(seen.clean, [['side-file:file:p:x.ts', false]]);
+  seen.restored.length = 0;
+  seen.windows.handovers.set('conversation:a', { panels: { open: null, dock: null, held: [panels.held[0]] } });
+  await act(async () => seen.windows.api.putBack('conversation:a'));
+  await settle();
+  assert.deepEqual(seen.restored.sort(), ['browser', 'conversation', 'terminal']);
+  assert.deepEqual(seen.parts, [['1', 'a', null]]);
+  assert.deepEqual(seen.closed, ['1']);
+});
+
+test('a panel that has its own window stays in it as its conversation leaves', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const terminal = openSessionTerminalTab('a');
+  t.after(() => closeSessionTerminalTab('a', terminal.id));
+  await act(async () => seen.windows.api.open({ kind: 'terminal', sessionId: 'a' }));
+  await settle();
+  await act(async () => tabMenuItem(session('a')).onSelect());
+  await settle();
+  assert.deepEqual(
+    seen.windows.handovers.get('conversation:a').panels.held.filter(({ part }) => part.kind === 'terminal'),
+    []
+  );
+  assert.equal(panelWindow('terminal', 'a'), 'terminal:a');
+  assert.deepEqual(JSON.parse(window.localStorage.getItem('mixdog.desktop.panels-away.v1')), { a: ['terminal'] });
+  await act(async () =>
+    seen.windows.emit({
+      type: 'message',
+      key: 'conversation:a',
+      part: { kind: 'conversation', sessionId: 'a' },
+      message: { name: 'take-panel', detail: 'terminal:a' },
+    })
+  );
+  await settle();
+  assert.equal(seen.asked('open').at(-1)[2].joins.part.kind, 'terminal');
+  assert.equal(panelWindow('terminal', 'a'), 'conversation:a');
+});
+
+test('a panel asked for in the window of its conversation comes to the front where it stands', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'terminal', sessionId: 'a' }));
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
   await settle();
   await act(async () => seen.side.showPanelOfOut('terminal', 'a'));
-  assert.deepEqual(seen.guests, [['b', 'a', 'terminal']]);
-  await act(async () => seen.side.showPanelOfOut('visualize', 'a'));
+  assert.deepEqual(seen.asked('focus').at(-1), ['focus', 'terminal:a']);
+  await act(async () => seen.windows.api.putBack('terminal:a'));
   await settle();
-  assert.equal(panelWindow('visualize', 'a'), 'visualize:a');
+  assert.equal(seen.guests.length, 1, 'beside the conversation shown here');
+  await act(async () => seen.side.showPanelOfOut('terminal', 'a'));
+  assert.equal(seen.guests.length, 2);
+  assert.equal(panelWindow('terminal', 'a'), null);
 });
 
 test('what needs the conversation here waits until it is back, and is dropped with its window', async (t) => {
@@ -359,16 +445,17 @@ test('what needs the conversation here waits until it is back, and is dropped wi
 
 test('a part gives back what it left with wherever it does not get or keep a window', async (t) => {
   const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
+  const back = () => seen.restored.filter((kind) => kind === 'conversation').length;
   const hand = pointer(seen.tab('session:a'));
   await hand.down(50, 20);
   await hand.to(50, 90);
   await hand.escape();
-  assert.deepEqual(seen.restored, ['conversation'], 'canceled');
+  assert.equal(back(), 1, 'canceled');
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
   await settle();
   await act(async () => seen.windows.api.close('conversation:a'));
   await settle();
-  assert.equal(seen.restored.length, 2, 'closed');
+  assert.equal(back(), 2, 'closed');
   seen.windows.api.begin = async () => {
     throw new Error('no window');
   };
@@ -376,20 +463,20 @@ test('a part gives back what it left with wherever it does not get or keep a win
   await other.down(50, 20);
   await other.to(50, 90);
   await settle();
-  assert.equal(seen.restored.length, 3, 'a window that was not made');
+  assert.equal(back(), 3, 'a window that was not made');
   seen.windows.api.open = async () => {
     throw new Error('no window');
   };
   await act(async () => tabMenuItem(session('b')).onSelect());
   await settle();
-  assert.equal(seen.restored.length, 4, 'nor by the menu');
+  assert.equal(back(), 4, 'nor by the menu');
   seen.windows.api.begin = async () => 'on-release';
   const third = pointer(seen.tab('session:b'));
   await third.down(50, 20);
   await third.to(50, 90);
   await third.escape();
   await settle();
-  assert.equal(seen.restored.length, 5, 'canceled before the system let it go');
+  assert.equal(back(), 5, 'canceled before the system let it go');
   assert.deepEqual(seen.shape(), ['session:b']);
 });
 
