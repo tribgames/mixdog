@@ -29,6 +29,7 @@ use mixdog_js::slice_utf16;
 use mixdog_js::utf16_len;
 pub use model::Account;
 pub use model::Block;
+pub use model::PeakUse;
 pub use model::Policy;
 pub use model::Pool;
 pub use model::REMAINING;
@@ -114,6 +115,21 @@ fn clock_ms(clock: &dyn Pace) -> i64 {
 /// were already in use.
 fn lifted_by_credits(usage: &Option<Usage>, block: &Block) -> bool {
     block.blocked_quota == Some(true) && block.blocked_with_credits != Some(true) && policy::block_covered_by_credits(usage, block)
+}
+
+/// Whether a meter's `reset` is the one `block` was refused until.
+fn resets_with(block: &Block, reset: i64) -> bool {
+    (reset - block.blocked_until).abs() <= RESET_MATCH_MS
+}
+
+/// The most `usage` reads as used on the windows that may have refused `block`: those of the refused cycle, or with none
+/// of them in the reading, every gating window whose cycle still runs.
+fn refused_use(usage: &Option<Usage>, block: &Block, now: i64) -> Option<f64> {
+    let windows = policy::block_evidence_windows(usage, block);
+    let measured = || windows.iter().filter_map(|w| Some((w.reset_at.filter(|r| *r != 0), w.used_pct?)));
+    let refused = |reset: Option<i64>| reset.is_some_and(|r| resets_with(block, r));
+    let named = measured().any(|(reset, _)| refused(reset));
+    measured().filter(|(reset, _)| if named { refused(*reset) } else { reset.is_none_or(|r| r > now) }).map(|(_, used)| used).reduce(f64::max)
 }
 
 /// A custom provider (`custom-<id>`) pools its API keys in the same roster.
@@ -778,23 +794,35 @@ impl AccountStore {
             let kept: Vec<Block> = row
                 .blocks()
                 .into_iter()
-                .filter(|block| {
-                    if credits_open && lifted_by_credits(&usage, block) {
-                        return false;
+                .filter_map(|mut block| {
+                    if credits_open && lifted_by_credits(&usage, &block) {
+                        return None;
                     }
-                    let measured: Vec<&Window> = policy::block_evidence_windows(&usage, block).into_iter().filter(|w| w.used_pct.is_some()).collect();
-                    // A refusal that named its reset is lifted only by a reading of a later cycle: within the cycle it
-                    // ran out, the meter lags it and reads just under 100%. A window still reading the refused cycle (its
-                    // reset is the named one) holds it even when another gating window resets later.
-                    if block.blocked_reset == Some(true) && block.blocked_until > now {
+                    let measured: Vec<&Window> = policy::block_evidence_windows(&usage, &block).into_iter().filter(|w| w.used_pct.is_some()).collect();
+                    // Some measured window and every one below 100%.
+                    let room = !measured.is_empty() && measured.iter().all(|w| w.used_pct.is_some_and(|p| p < 100.0));
+                    // Within the cycle a refusal ran out, the meter lags it and reads just under 100%. Use only grows inside a
+                    // cycle, so there only a reading below the peak since the refusal (a refill) lifts it, or with no reading
+                    // known before, one with nothing used. A window still reading the refused cycle holds it even when another
+                    // gating window resets later. A block stored without a peak is an older build's: room lifts it.
+                    if block.blocked_reset == Some(true)
+                        && block.blocked_until > now
+                        && let Some(peak) = block.peak().map(|peak| peak.used_pct)
+                    {
                         let resets = || measured.iter().filter_map(|w| w.reset_at);
-                        let refused_cycle = resets().any(|reset| (reset - block.blocked_until).abs() <= RESET_MATCH_MS);
-                        if refused_cycle || !resets().any(|reset| reset > block.blocked_until + RESET_MATCH_MS) {
-                            return true;
+                        let later_cycle = !resets().any(|reset| resets_with(&block, reset)) && resets().any(|reset| reset > block.blocked_until);
+                        if !later_cycle {
+                            let used = refused_use(&usage, &block, now);
+                            let refilled = used.is_some_and(|used| peak.map_or(used <= 0.0, |peak| used < peak));
+                            if room && refilled {
+                                return None;
+                            }
+                            let used_pct = peak.into_iter().chain(used).reduce(f64::max);
+                            block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct });
+                            return Some(block);
                         }
                     }
-                    // Lifted: some measured window and every one below 100%.
-                    measured.is_empty() || !measured.iter().all(|w| w.used_pct.is_some_and(|p| p < 100.0))
+                    (!room).then_some(block)
                 })
                 .collect();
             row.set_blocks(kept);
@@ -845,7 +873,7 @@ impl AccountStore {
             let now = clock_ms(&*clock);
             let limit = js_trim(&options.limit).to_owned();
             let with_credits = options.quota && options.credit_measured && uses_credits && row.has_credits == Some(true);
-            let block = Block {
+            let mut block = Block {
                 blocked_until: if options.reset { until } else { until.min(now + MAX_BLOCK_MS) },
                 blocked_model: (!scope.is_empty()).then(|| scope.clone()),
                 blocked_limit: (!limit.is_empty()).then_some(limit),
@@ -853,7 +881,11 @@ impl AccountStore {
                 blocked_quota: options.quota.then_some(true),
                 blocked_with_credits: with_credits.then_some(true),
                 blocked_reset: options.reset.then_some(true),
+                blocked_peak: None,
             };
+            if options.reset {
+                block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct: refused_use(&row.usage, &block, now) });
+            }
             let mut blocks: Vec<Block> =
                 row.blocks().into_iter().filter(|b| b.blocked_until > now && b.blocked_model.as_deref().unwrap_or("") != scope).collect();
             blocks.push(block);

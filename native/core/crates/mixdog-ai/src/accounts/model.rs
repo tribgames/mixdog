@@ -68,6 +68,18 @@ pub struct Usage {
     pub checked_at: i64,
 }
 
+/// The most the windows behind a refusal have read as used since it. Bound to its block by the deadline: an older build
+/// keeps a row's unknown fields beside a newer block of its own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeakUse {
+    #[serde(deserialize_with = "ms")]
+    pub until: i64,
+    /// `None`: no reading of them is known yet.
+    #[serde(default)]
+    pub used_pct: Option<f64>,
+}
+
 /// One refusal window. `blocked_source` is `retry-after` when the server
 /// scheduled it; `blocked_quota` marks quota evidence; `blocked_with_credits`
 /// records that the refusal happened while credit use was on and the reading
@@ -88,9 +100,18 @@ pub struct Block {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_with_credits: Option<bool>,
     /// The refusal named its quota reset and `blocked_until` is that reset: the window it ran out stays out until then,
-    /// whatever a meter of the same window reads before it.
+    /// unless a reading shows it refilled ([`Self::peak`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reset: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_peak: Option<PeakUse>,
+}
+
+impl Block {
+    /// The peak recorded for this very block; `None` for one a build without peaks recorded.
+    pub fn peak(&self) -> Option<&PeakUse> {
+        self.blocked_peak.as_ref().filter(|peak| peak.until == self.blocked_until)
+    }
 }
 
 /// One account row. The latest block's fields sit on the row; earlier blocks
@@ -120,6 +141,8 @@ pub struct Account {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_reset: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_peak: Option<PeakUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked_buckets: Option<Vec<Block>>,
     /// The user's own ceiling on every percentage window of the account: a window at or past it serves no model it
     /// gates. `None`: no cap.
@@ -146,6 +169,7 @@ impl Account {
                 blocked_quota: self.blocked_quota,
                 blocked_with_credits: self.blocked_with_credits,
                 blocked_reset: self.blocked_reset,
+                blocked_peak: self.blocked_peak.clone(),
             });
         }
         blocks
@@ -159,6 +183,7 @@ impl Account {
         self.blocked_quota = None;
         self.blocked_with_credits = None;
         self.blocked_reset = None;
+        self.blocked_peak = None;
         self.blocked_buckets = None;
     }
 
@@ -172,6 +197,7 @@ impl Account {
         self.blocked_quota = latest.blocked_quota;
         self.blocked_with_credits = latest.blocked_with_credits;
         self.blocked_reset = latest.blocked_reset;
+        self.blocked_peak = latest.blocked_peak;
         if !blocks.is_empty() {
             self.blocked_buckets = Some(blocks);
         }

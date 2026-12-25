@@ -154,16 +154,17 @@ async fn blocks_cap_replace_per_model_and_a_free_reading_lifts_them() {
     s.record_usage(PROVIDER, ID_A, vec![free(100.0)]).await.unwrap();
     assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 2, "a full meter lifts nothing");
     s.record_usage(PROVIDER, ID_A, vec![free(99.74)]).await.unwrap();
+    assert!(s.accounts(PROVIDER).await.unwrap()[0].blocks().is_empty(), "a meter that fell below what it read since the refusal lifts both");
+    s.block(PROVIDER, ID_A, far, "m1", BlockOptions::default()).await.unwrap();
+    s.block(PROVIDER, ID_A, far, "", BlockOptions { reset: true, quota: true, server_scheduled: true, ..BlockOptions::default() }).await.unwrap();
+    s.record_usage(PROVIDER, ID_A, vec![free(99.74)]).await.unwrap();
     let row = &s.accounts(PROVIDER).await.unwrap()[0];
     assert_eq!(row.blocks().len(), 1, "a meter under 100% lifts the inferred block");
     assert_eq!((row.blocks()[0].blocked_until, row.blocks()[0].blocked_reset), (far, Some(true)), "a refusal's named reset outlasts the lagging meter");
-    s.record_usage(PROVIDER, ID_A, vec![free(10.0)]).await.unwrap();
-    let row = &s.accounts(PROVIDER).await.unwrap()[0];
-    assert_eq!(row.blocks().len(), 1, "a reading that names no later cycle leaves the reset block");
-    let cycle = |reset_at| vec![QuotaWindowInput { label: "5H".into(), used_pct: Some(10.0), reset_at: Some(reset_at), ..QuotaWindowInput::default() }];
-    s.record_usage(PROVIDER, ID_A, cycle(far + 30_000)).await.unwrap();
+    let cycle = |used, reset_at| vec![QuotaWindowInput { reset_at: Some(reset_at), ..free(used) }];
+    s.record_usage(PROVIDER, ID_A, cycle(99.74, far + 30_000)).await.unwrap();
     assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 1, "the same cycle read seconds apart keeps it");
-    s.record_usage(PROVIDER, ID_A, cycle(far + MAX_BLOCK_MS)).await.unwrap();
+    s.record_usage(PROVIDER, ID_A, cycle(10.0, far + MAX_BLOCK_MS)).await.unwrap();
     let row = &s.accounts(PROVIDER).await.unwrap()[0];
     assert!(row.blocks().is_empty(), "a free reading of a later cycle lifts it");
     assert_eq!(row.usage.as_ref().unwrap().windows[0].used_pct, Some(10.0));
@@ -173,7 +174,7 @@ async fn blocks_cap_replace_per_model_and_a_free_reading_lifts_them() {
     assert!(row.usage.is_none() && row.blocks().is_empty(), "a hand-pick clears the reset block too");
 }
 #[tokio::test]
-async fn a_named_reset_holds_until_the_refused_window_reads_a_later_cycle_not_another_window() {
+async fn a_named_reset_holds_while_the_refused_window_reads_no_lower_and_not_another_window() {
     let dir = tempfile::tempdir().unwrap();
     let s = store(&dir);
     s.register(PROVIDER, ID_A, "A", false).await.unwrap();
@@ -187,10 +188,165 @@ async fn a_named_reset_holds_until_the_refused_window_reads_a_later_cycle_not_an
             QuotaWindowInput { label: "7D".into(), used_pct: Some(40.0), reset_at: Some(reset_7d), ..QuotaWindowInput::default() },
         ]
     };
-    s.record_usage(PROVIDER, ID_A, reading(reset_5h + 30_000, 99.74)).await.unwrap();
-    assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 1, "the lagging refused 5H window holds it though 7D resets later");
-    s.record_usage(PROVIDER, ID_A, reading(reset_5h + 5 * 3_600_000, 10.0)).await.unwrap();
-    assert!(s.accounts(PROVIDER).await.unwrap()[0].blocks().is_empty(), "a free 5H reading of a later cycle lifts it");
+    for used in [99.74, 99.74, 99.8] {
+        s.record_usage(PROVIDER, ID_A, reading(reset_5h + 30_000, used)).await.unwrap();
+        assert_eq!(s.accounts(PROVIDER).await.unwrap()[0].blocks().len(), 1, "the lagging refused 5H window holds it though 7D resets later");
+    }
+    s.record_usage(PROVIDER, ID_A, reading(reset_5h + 5 * 3_600_000, 99.9)).await.unwrap();
+    assert!(s.accounts(PROVIDER).await.unwrap()[0].blocks().is_empty(), "a 5H reading of a later cycle lifts it, however much of that cycle is used");
+}
+
+const AGY: &str = "acp-antigravity";
+const NEON: &str = "gemini-4-neon";
+
+fn at(text: &str) -> i64 {
+    mixdog_js::time::date_parse(text) as i64
+}
+
+fn store_at(dir: &tempfile::TempDir, now: i64) -> AccountStore {
+    store(dir).with_clock(Arc::new(crate::oauth::pace::FakePace { now: std::sync::atomic::AtomicU64::new(now as u64), ..Default::default() }))
+}
+
+/// The Gemini pair as Antigravity states it: `(used, reset)` of 5H and 7D.
+fn gemini(five: (f64, Option<i64>), seven: (f64, Option<i64>)) -> Vec<QuotaWindowInput> {
+    [("5H", five), ("7D", seven)]
+        .map(|(label, (used, reset_at))| QuotaWindowInput {
+            label: label.into(),
+            used_pct: Some(used),
+            reset_at,
+            models: Some(vec!["gemini".into()]),
+            ..QuotaWindowInput::default()
+        })
+        .into()
+}
+
+fn named_reset() -> BlockOptions {
+    BlockOptions { reset: true, quota: true, server_scheduled: true, ..BlockOptions::default() }
+}
+
+async fn held(s: &AccountStore, id: &str) -> bool {
+    let pool = s.pool(AGY).await.unwrap();
+    let row = pool.account(id).unwrap();
+    let exhausted = policy::account_exhausted(row, s.now_ms(), NEON, false);
+    assert_eq!(policy::account_exhausted(row, s.now_ms(), "gemini-4-hydrogen", false), exhausted, "the Gemini models share the meters");
+    assert_eq!(policy::account_limit(row, s.now_ms(), false).is_some(), exhausted, "the surfaces show what a send meets");
+    assert_eq!(policy::account_holds(row, s.now_ms(), false).is_empty(), !exhausted);
+    exhausted
+}
+
+/// Two accounts as 1.5.9 stored them: refused with a named reset, their quota refilled inside the cycle, so the 7D reset
+/// did not move.
+#[tokio::test]
+async fn a_block_an_older_build_stored_goes_at_the_first_reading_with_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = store_at(&dir, at("2026-12-25T00:00:00Z"));
+    let block = |id: &str, until: &str| serde_json::json!({ "id": id, "blockedUntil": at(until), "blockedModel": NEON, "blockedSource": "retry-after", "blockedQuota": true, "blockedReset": true });
+    let roster = serde_json::json!({ "version": 1, "providers": { AGY: { "selectedId": ID_A, "accounts": [
+        block(ID_A, "2026-12-28T03:46:33Z"),
+        block(ID_B, "2026-12-26T13:29:38Z"),
+    ] } } });
+    std::fs::write(s.roster_path(), roster.to_string()).unwrap();
+    let (reset_a, reset_b) = (at("2026-12-28T03:46:32Z"), at("2026-12-26T13:29:42Z"));
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (100.0, Some(reset_a)))).await.unwrap();
+    assert!(held(&s, ID_A).await, "a full window still holds it");
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (0.0, Some(reset_a)))).await.unwrap();
+    s.record_usage(AGY, ID_B, gemini((0.0, Some(at("2026-12-25T05:00:00Z"))), (0.0, Some(reset_b)))).await.unwrap();
+    assert!(!held(&s, ID_A).await && !held(&s, ID_B).await);
+    assert!(!std::fs::read_to_string(s.roster_path()).unwrap().contains("blocked"), "nothing of the block stays stored");
+}
+
+#[tokio::test]
+async fn a_refill_inside_the_running_cycle_frees_the_account_and_a_lagging_meter_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = at("2026-12-25T00:00:00Z");
+    let s = store_at(&dir, now);
+    s.register(AGY, ID_A, "A", false).await.unwrap();
+    let (reset_5h, reset_7d) = (now + 3_600_000, now + 3 * 86_400_000);
+    let read = |windows| s.record_usage(AGY, ID_A, windows);
+    let lagging = || gemini((40.0, Some(reset_5h)), (99.74, Some(reset_7d - 1_000)));
+
+    // Known at the refusal, and the same height again after it.
+    read(lagging()).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    read(lagging()).await.unwrap();
+    assert!(held(&s, ID_A).await);
+    // Raised by a later reading, across a restart; the 5H window filling up and rolling over is not the 7D's refill.
+    read(gemini((100.0, Some(reset_5h)), (99.8, Some(reset_7d)))).await.unwrap();
+    let s = store_at(&dir, now);
+    let read = |windows| s.record_usage(AGY, ID_A, windows);
+    read(gemini((0.0, None), (99.8, Some(reset_7d)))).await.unwrap();
+    assert!(held(&s, ID_A).await);
+    read(gemini((0.0, None), (0.0, Some(reset_7d)))).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+
+    // Refilled with no window started: no reset time at all.
+    read(lagging()).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    read(gemini((0.0, None), (0.0, None))).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+
+    // A block lifted by mistake: the refusal records it again, and the reading that lifted it lifts it no more.
+    read(lagging()).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    let lower = || gemini((40.0, Some(reset_5h)), (60.0, Some(reset_7d)));
+    read(lower()).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    for _ in 0..2 {
+        read(lower()).await.unwrap();
+        assert!(held(&s, ID_A).await);
+    }
+}
+
+#[tokio::test]
+async fn a_block_recorded_with_no_reading_of_its_cycle_waits_for_one_to_fall_from() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = at("2026-12-25T00:00:00Z");
+    let s = store_at(&dir, now);
+    s.register(AGY, ID_A, "A", false).await.unwrap();
+    let reset_7d = now + 3 * 86_400_000;
+    let read = |used| s.record_usage(AGY, ID_A, gemini((0.0, None), (used, Some(reset_7d))));
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    read(99.74).await.unwrap();
+    assert!(held(&s, ID_A).await, "no reading known is not an older build's block");
+    read(12.0).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+
+    // Refilled before the first reading: a window that ran out in this cycle cannot read unused.
+    s.clear_quota_state(AGY, ID_A).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    read(0.0).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+    // A meter that reads unused through a refusal does not lift the block again.
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    read(0.0).await.unwrap();
+    assert!(held(&s, ID_A).await);
+
+    // The reading known at the refusal is of the cycle before: no height of this one.
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (100.0, Some(now - 1_000)))).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (99.74, Some(reset_7d)))).await.unwrap();
+    assert!(held(&s, ID_A).await);
+}
+
+/// An older build keeps the row's unknown fields when it records a block of its own: the height beside it is another
+/// block's.
+#[tokio::test]
+async fn a_height_left_beside_an_older_builds_block_is_not_that_blocks() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = at("2026-12-25T00:00:00Z");
+    let s = store_at(&dir, now);
+    s.register(AGY, ID_A, "A", false).await.unwrap();
+    let reset_7d = now + 3 * 86_400_000;
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (5.5, Some(now + 3_600_000)))).await.unwrap();
+    s.block(AGY, ID_A, now + 3_600_000, NEON, named_reset()).await.unwrap();
+    let mut roster: Value = serde_json::from_str(&std::fs::read_to_string(s.roster_path()).unwrap()).unwrap();
+    let row = &mut roster["providers"][AGY]["accounts"][0];
+    assert_eq!(row["blockedPeak"], serde_json::json!({ "until": now + 3_600_000, "usedPct": 5.5 }));
+    row["blockedUntil"] = reset_7d.into();
+    std::fs::write(s.roster_path(), roster.to_string()).unwrap();
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (8.0, Some(reset_7d)))).await.unwrap();
+    assert!(!held(&s, ID_A).await);
 }
 #[tokio::test]
 async fn a_withdrawn_go_cap_frees_the_full_meter_it_measured_but_not_an_independent_refusal() {
