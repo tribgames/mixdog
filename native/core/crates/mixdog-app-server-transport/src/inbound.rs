@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use mixdog_app_protocol::JsonRpcMessage;
 use mixdog_app_protocol::limits::CloseCode;
 use mixdog_app_protocol::media::MediaFrameError;
 use mixdog_app_protocol::media::MediaFrameHeader;
@@ -10,6 +9,7 @@ use mixdog_app_protocol::rpc::InboundText;
 use mixdog_app_protocol::rpc::decode_inbound_text;
 use tokio::sync::mpsc;
 
+use crate::connection::Arrived;
 use crate::socket::Incoming;
 use crate::socket::SocketRead;
 use crate::writer::Closing;
@@ -24,7 +24,7 @@ enum Step {
     Stop,
 }
 
-pub(crate) async fn read_loop<R: SocketRead>(shared: Arc<Shared>, mut socket: R, inbound: mpsc::Sender<JsonRpcMessage>) {
+pub(crate) async fn read_loop<R: SocketRead>(shared: Arc<Shared>, mut socket: R, inbound: mpsc::Sender<Arrived>) {
     loop {
         let incoming = tokio::select! {
             () = shared.abort.cancelled() => break,
@@ -45,7 +45,19 @@ pub(crate) async fn read_loop<R: SocketRead>(shared: Arc<Shared>, mut socket: R,
     shared.begin_close(Closing::Peer, false);
 }
 
-async fn handle(shared: &Shared, inbound: &mpsc::Sender<JsonRpcMessage>, incoming: Incoming) -> Step {
+/// Puts a frame in its place behind the ones not handled yet.
+async fn queue(shared: &Shared, inbound: &mpsc::Sender<Arrived>, arrived: Arrived) -> Step {
+    tokio::select! {
+        sent = inbound.send(arrived) => match sent {
+            Ok(()) => Step::Continue,
+            // The server dropped the connection's inbound queue.
+            Err(_) => Step::Fault(CloseCode::Normal),
+        },
+        () = shared.abort.cancelled() => Step::Stop,
+    }
+}
+
+async fn handle(shared: &Shared, inbound: &mpsc::Sender<Arrived>, incoming: Incoming) -> Step {
     match incoming {
         Incoming::Activity => Step::Continue,
         Incoming::Close => {
@@ -56,16 +68,7 @@ async fn handle(shared: &Shared, inbound: &mpsc::Sender<JsonRpcMessage>, incomin
         // Frames after a close began are discarded; the peer is only finishing the handshake.
         Incoming::Text(_) | Incoming::Binary(_) if shared.is_closing() => Step::Continue,
         Incoming::Text(text) => match decode_inbound_text(&text, shared.limits.max_inbound) {
-            InboundText::Message(message) => {
-                tokio::select! {
-                    sent = inbound.send(message) => match sent {
-                        Ok(()) => Step::Continue,
-                        // The server dropped the connection's inbound queue.
-                        Err(_) => Step::Fault(CloseCode::Normal),
-                    },
-                    () = shared.abort.cancelled() => Step::Stop,
-                }
-            }
+            InboundText::Message(message) => queue(shared, inbound, Arrived::Message(message)).await,
             other => match other.close_code() {
                 Some(code) => Step::Fault(code),
                 None => Step::Continue,
@@ -77,8 +80,8 @@ async fn handle(shared: &Shared, inbound: &mpsc::Sender<JsonRpcMessage>, incomin
             };
             match MediaFrameHeader::decode(&frame, shared.limits.max_media) {
                 Ok(_) => {
-                    sink.frame(shared.id(), frame);
-                    Step::Continue
+                    let sink = Arc::clone(sink);
+                    queue(shared, inbound, Arrived::Media(sink, frame)).await
                 }
                 Err(MediaFrameError::PayloadTooLarge) => Step::Fault(CloseCode::FrameTooBig),
                 Err(_) => Step::Fault(CloseCode::InvalidFrame),
