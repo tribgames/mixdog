@@ -82,7 +82,7 @@ async fn set_worktree_settings_stores_only_what_differs_from_the_defaults() {
 }
 /// Input audit #150: a paired phone writes only the config keys Node's relay methods wrote. Each write below is one the
 /// desktop makes (it succeeds from a local connection); from a relay connection it is refused before anything is applied:
-/// the file and every value stay as they were. The writes Node's relay made pass.
+/// the file and every value stay as they were. The writes Node's relay made, and the Markdown default view, pass.
 #[tokio::test]
 async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -119,14 +119,15 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
     }
     for edit in [
         json!({ "path": "desktop.keepAwake", "value": true }),
+        json!({ "path": "desktop.editor.markdownDefaultView", "value": "source", "announce": "desktop" }),
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
         json!({ "path": "quotaAutoResume", "value": false }),
         json!({ "path": "notifications.devices.dev1", "value": { "scope": "off" }, "mode": "mergePatch" }),
         json!({ "path": "notifications.overrides", "value": { "target": { "kind": "session", "id": "s1" }, "setting": { "mode": "always" } }, "mode": "setConversation" }),
     ] {
-        let params = json!({ "opId": "op-2", "path": edit["path"], "value": edit["value"], "mode": edit.get("mode") });
-        value_write(&config, &params, true).await.unwrap_or_else(|error| panic!("{edit}: Node's relay wrote it: {error:?}"));
+        let params = json!({ "opId": "op-2", "path": edit["path"], "value": edit["value"], "mode": edit.get("mode"), "announce": edit.get("announce") });
+        value_write(&config, &params, true).await.unwrap_or_else(|error| panic!("{edit}: a phone's own write failed: {error:?}"));
     }
 }
 

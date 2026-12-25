@@ -571,6 +571,8 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     readActivityRailPins: () => call('readActivityRailPins'),
     updateActivityRailPins: (pins) => call('updateActivityRailPins', [pins]),
     subscribeActivityRailPins: (listener) => listenOn(ctx.activityRailPinsListeners, listener),
+    readMarkdownDefaultView: () => call('readMarkdownDefaultView'),
+    writeMarkdownDefaultView: (view) => call('writeMarkdownDefaultView', [view]),
     notifyProviderModelsChanged: (origin) => fire('notifyProviderModelsChanged', [origin]),
     subscribeProviderModelsChanged: (listener) => listenOn(ctx.providerModelsListeners, listener),
     subscribeDesktopNotices: (listener) => listenOn(ctx.desktopNoticeListeners, listener),

@@ -2,6 +2,7 @@ import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-
 import { normalizeActivityRailPins, storedPinsState, type ActivityRailPinsState } from '../shared/activity-rail-pins';
 import { normalizeDesktopFeedback } from '../shared/contract-feedback';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../shared/desktop-settings';
+import { markdownDefaultViewSetting } from '../shared/editor-settings';
 import { readHostDisplayPreferences } from '../shared/host-display-preferences';
 import {
   activeOverrides,
@@ -190,6 +191,14 @@ const calls: Record<string, NodeCall> = {
     storedPinsState(record(await configTree(host, 'desktop')).activityRailPins),
   // remote-methods.ts:915: a phone's update never initializes; only its first argument reaches the store.
   updateActivityRailPins: ([pins], host) => updatePins(pins, host),
+  readMarkdownDefaultView: call(async (_args, host) =>
+    markdownDefaultViewSetting(record(record(await answeredConfigTree(host, 'desktop')).editor).markdownDefaultView)
+  ),
+  writeMarkdownDefaultView: call(async ([view], host) => {
+    const path = 'desktop.editor.markdownDefaultView';
+    const saved = record(await request(host, 'config/value/write', { path, value: view, announce: 'desktop' }));
+    return markdownDefaultViewSetting(Array.isArray(saved.values) ? saved.values[0] : view);
+  }),
 
   // ── this PC's window (hostWindowRemoteMethods, :1053-1084) ──
   readHostDisplayPreferences: call((_args, host) => {
