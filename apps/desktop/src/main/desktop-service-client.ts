@@ -9,6 +9,7 @@ import type {
   DesktopCapabilityReadRequest,
   DesktopCapabilityReadResult,
   DesktopCapabilityResult,
+  DesktopInheritOptions,
   DesktopInheritResult,
   DesktopModelCatalogOptions,
   DesktopModelOption,
@@ -323,7 +324,7 @@ export class DesktopServiceClient implements DesktopService {
   async inheritSession(
     sourceSessionId: string,
     route?: DesktopModelSelection | null,
-    options?: { compact?: boolean; beforePosition?: string; throughPosition?: string } | null
+    options?: DesktopInheritOptions | null
   ): Promise<DesktopInheritResult> {
     return (await this.options.sessionLane.chat()).inheritSession(sourceSessionId, route ?? null, options ?? null);
   }

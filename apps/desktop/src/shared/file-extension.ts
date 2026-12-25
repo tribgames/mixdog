@@ -5,5 +5,5 @@ export function fileExtension(path: string): string {
       .at(-1) || '';
   const dot = name.lastIndexOf('.');
   if (dot < 0 || dot === name.length - 1) return '';
-  return name.slice(dot + 1).toLocaleLowerCase();
+  return name.slice(dot + 1).toLowerCase();
 }

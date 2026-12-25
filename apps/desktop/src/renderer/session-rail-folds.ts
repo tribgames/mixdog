@@ -54,19 +54,6 @@ export function sessionRailOrder(stored: unknown): SessionRailCategory[] {
   return order;
 }
 
-/** `moved` placed before or after `target`. */
-function movedSessionRailOrder(
-  order: readonly SessionRailCategory[],
-  moved: SessionRailCategory,
-  target: SessionRailCategory,
-  after: boolean
-): SessionRailCategory[] {
-  if (moved === target) return [...order];
-  const rest = order.filter((id) => id !== moved);
-  rest.splice(rest.indexOf(target) + (after ? 1 : 0), 0, moved);
-  return rest;
-}
-
 function storedText(key: string): string | null {
   try {
     return window.localStorage.getItem(key);
@@ -131,14 +118,13 @@ function deviceChoice<T>(key: string, parse: (stored: unknown) => T) {
 
 const railOrder = deviceChoice(SESSION_RAIL_ORDER_KEY, sessionRailOrder);
 
+/** `moved` placed before or after `target`. */
 export function moveSessionRailCategory(moved: SessionRailCategory, target: SessionRailCategory, after: boolean): void {
-  setSessionRailOrder(movedSessionRailOrder(railOrder.now(), moved, target, after));
-}
-
-function setSessionRailOrder(order: readonly SessionRailCategory[]): void {
-  const next = sessionRailOrder(order);
-  if (next.every((id, index) => id === railOrder.now()[index])) return;
-  railOrder.set(next);
+  if (moved === target) return;
+  const order = railOrder.now();
+  const next = order.filter((id) => id !== moved);
+  next.splice(next.indexOf(target) + (after ? 1 : 0), 0, moved);
+  if (next.some((id, index) => id !== order[index])) railOrder.set(next);
 }
 
 export function useSessionRailOrder(): readonly SessionRailCategory[] {

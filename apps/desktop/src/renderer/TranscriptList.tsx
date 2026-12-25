@@ -757,9 +757,7 @@ export function TranscriptList({
       const readerAbove =
         readerHolds() &&
         (logicalTop < referenceBottom - AT_BOTTOM_EPSILON ||
-          (endTopRef.current !== null &&
-            logicalTop < endTopRef.current - 0.5 &&
-            logicalTop < logicalMaxTop - 0.5));
+          (endTopRef.current !== null && logicalTop < endTopRef.current - 0.5 && logicalTop < logicalMaxTop - 0.5));
       if (readerAbove || wheelOwnsLanding) {
         if (!readerAboveRef.current) {
           readerAboveRef.current = true;
@@ -2227,8 +2225,7 @@ export function TranscriptList({
       if (!followingRef.current && deviation.amount() === 0 && leaveEndRoom()) h.applySpacers();
       const end = () => Math.max(0, root.scrollHeight + Math.max(0, deviation.amount()) - root.clientHeight);
       if (followingRef.current) {
-        const above =
-          h.readerHolds() && !h.pendingPlace && (deviation.amount() !== 0 || top < end() - 0.5);
+        const above = h.readerHolds() && !h.pendingPlace && (deviation.amount() !== 0 || top < end() - 0.5);
         if (readerAboveRef.current && !above) anchorRef.current = [];
         readerAboveRef.current = above;
         // What was held for a view back at its end has landed there: no pin has put it at that end yet.

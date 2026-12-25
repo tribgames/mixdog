@@ -67,6 +67,15 @@ test('sound and video follow the shared table: what the page plays in Mixdog, th
   }
 });
 
+test('an uppercase extension is known under a Turkish locale, whose lower case of I has no dot', (t) => {
+  const { toLocaleLowerCase } = String.prototype;
+  t.mock.method(String.prototype, 'toLocaleLowerCase', function (locale = 'tr') {
+    return toLocaleLowerCase.call(this, locale);
+  });
+  assert.equal(localFileMimeTypeForPath('clip.AIFF'), 'audio/aiff');
+  assert.deepEqual(filePreviewTypeForPath('image.GIF'), { kind: 'image', mime: 'image/gif' });
+});
+
 test('SVG opens in the editor image preview, including uppercase extensions', () => {
   for (const path of ['output/chart.svg', 'C:\\Project\\Chart.SVG']) {
     assert.equal(localFileOpener(path), 'os');

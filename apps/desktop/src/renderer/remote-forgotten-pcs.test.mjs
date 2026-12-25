@@ -91,11 +91,18 @@ async function openPage(t, { deviceId, hash = '', forgotten = [], usedAt = LAST_
   for (const id of forgotten) forget(id);
   const { installPhoneShim } = await import('./remote-shim-boot.ts');
   installPhoneShim([]);
+  const durable = async (id) => (await loadDurablePairing(remotePairingKeys(ORIGIN, id).token))?.token;
   return {
     requests,
     dials,
     held: (id) => localStorage.getItem(remotePairingKeys(ORIGIN, id).token),
-    durable: async (id) => (await loadDurablePairing(remotePairingKeys(ORIGIN, id).token))?.token,
+    durable,
+    /** The durable token of a PC being cleared: undefined once it is gone. */
+    durableLeft: async (id) => {
+      let left = await durable(id);
+      for (let i = 0; i < 200 && left; i += 1) left = await durable(id);
+      return left;
+    },
     offered: async () => (await (await import('./remote-saved-pcs.ts')).loadWebSwitcherPcs()).map((pc) => pc.id),
     viewKeys: () => [...viewKeys],
     views: () => [...indexedDB.databases.get('mixdog-remote-stored-view').get('views').keys()],
@@ -107,9 +114,7 @@ test('a forgotten PC is not offered by another PC of its relay, whose own pairin
   const page = await openPage(t, { deviceId: OFFICE, forgotten: [HOME] });
   assert.deepEqual(await page.offered(), [OFFICE]);
   assert.deepEqual([page.held(HOME), page.held(OFFICE)], [null, token(OFFICE)]);
-  let durable = token(HOME);
-  for (let i = 0; i < 200 && durable; i += 1) durable = await page.durable(HOME);
-  assert.deepEqual([durable, await page.durable(OFFICE)], [undefined, token(OFFICE)]);
+  assert.deepEqual([await page.durableLeft(HOME), await page.durable(OFFICE)], [undefined, token(OFFICE)]);
   assert.equal(document.cookie, '', 'done once');
   await settle(() => page.dials.length > 0);
   assert.match(page.dials[0], new RegExp(token(OFFICE)), 'the other PC connects as it did');
@@ -163,8 +168,6 @@ test('the mark of a PC paired again since never clears it, though the app hands 
 
   page.forget(OFFICE);
   (await import('./remote-forgotten-pcs.ts')).clearForgottenPcs();
-  let office = token(OFFICE);
-  for (let i = 0; i < 200 && office; i += 1) office = await page.durable(OFFICE);
-  assert.deepEqual([page.held(OFFICE), office], [null, undefined]);
+  assert.deepEqual([page.held(OFFICE), await page.durableLeft(OFFICE)], [null, undefined]);
   assert.deepEqual([page.held(HOME), await page.durable(HOME)], [again.token, again.token]);
 });

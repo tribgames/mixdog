@@ -36,6 +36,8 @@ import {
   updateTabSelectionInPaneLeaf,
   setPaneSplitRatio,
   splitPaneLeaf,
+  type DraftSelection,
+  type KeepDraft,
   type PaneDirection,
   type PaneLeaf,
   type PaneNode,
@@ -69,9 +71,6 @@ function isSoleNewTaskPane(layout: PaneNode, leafId: string): boolean {
 // The workspace commands as pure state transitions; usePaneWorkspace applies
 // each through setState.
 
-type DraftSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
-type KeepDraft = (draft: DraftSelection) => boolean;
-
 /** A draft someone typed into or named: single-tab mode keeps it open behind. */
 function draftHoldsWork(draft: DraftSelection): boolean {
   const draftKey = draft.draftId || 'default';
@@ -87,13 +86,13 @@ function draftHoldsWork(draft: DraftSelection): boolean {
 function singleTabFrontConversation(
   leaf: PaneLeaf,
   selection: WorkspaceSelection,
-  draftHasContent: (draft: DraftSelection) => boolean = draftHoldsWork
+  keepDraft: KeepDraft = draftHoldsWork
 ): string {
   if (selection.kind !== 'session' && selection.kind !== 'new') return '';
   const key = navigationKey(selection);
   if (leaf.tabs.some((tab) => navigationKey(tab) === key)) return '';
   const replaceable = (tab: WorkspaceSelection | null | undefined): tab is WorkspaceSelection =>
-    tab?.kind === 'session' || (tab?.kind === 'new' && !draftHasContent(tab));
+    tab?.kind === 'session' || (tab?.kind === 'new' && !keepDraft(tab));
   const active = paneActiveSelection(leaf);
   if (replaceable(active)) return navigationKey(active);
   // Something else is in front (Studio, a pull request): the conversation behind it is still the pane's one.
@@ -108,12 +107,12 @@ export function singleTabReplaceKey(
   leaves: readonly PaneLeaf[],
   focusedLeafId: string,
   selection: WorkspaceSelection,
-  draftHasContent: (draft: DraftSelection) => boolean = draftHoldsWork
+  keepDraft: KeepDraft = draftHoldsWork
 ): string {
   const key = navigationKey(selection);
   if (leaves.some((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === key))) return '';
   const focused = leaves.find((leaf) => leaf.id === focusedLeafId);
-  return focused ? singleTabFrontConversation(focused, selection, draftHasContent) : '';
+  return focused ? singleTabFrontConversation(focused, selection, keepDraft) : '';
 }
 
 /** The tab a conversation opened in the focused pane replaces under the

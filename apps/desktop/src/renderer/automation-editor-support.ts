@@ -1,10 +1,10 @@
 // Pieces the Schedules and Webhooks panels share: they edit the same
 // automation shape (who runs it, project) in the same dialog grammar.
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useState } from 'react';
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { isTaskWorkspaceFolder } from '../shared/task-workspace';
 import { t } from './i18n';
-import { isStoredViewShown, subscribeRemoteConnectionState } from './remote-connection-state';
+import { useStoredViewShown } from './RemoteConnectionBanner';
 import { reportRendererFailure } from './RendererRecovery';
 
 const AUTOMATION_NO_PROJECT = '__none__';
@@ -14,7 +14,7 @@ const AUTOMATION_NO_PROJECT = '__none__';
 export function useTaskWorkspace(api: Partial<Pick<DesktopApi, 'getTaskWorkspace'>> | undefined, active: boolean) {
   const [taskWorkspace, setTaskWorkspace] = useState('');
   // The PC makes the folder as it answers: not asked over a phone's stored view.
-  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const storedView = useStoredViewShown();
   useEffect(() => {
     if (!active || storedView || !api?.getTaskWorkspace) return undefined;
     let live = true;

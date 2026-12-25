@@ -125,6 +125,9 @@ export function useUndoLocked(sessionId: string, pendingUndo: DesktopPendingUndo
   return Boolean(pending && (!pending.receipt || pending.phase === 'needsAttention')) || local.running === true;
 }
 
+/** Where a fork ends: before a prompt, or through a reply. */
+type ForkPoint = { beforePosition: string } | { throughPosition: string };
+
 /** A prompt a fork can stop ahead of: any that opened a turn, whoever sent it. */
 export function isForkTarget(item: TranscriptItem): boolean {
   return (
@@ -801,7 +804,7 @@ type MessageUndo = {
   open(target: UndoTarget, anchor: HTMLElement | null): void;
   /** Fork a new session: before a prompt (`restore`: it goes to the new session's composer), or through a reply. Absent
    *  where the host cannot. */
-  fork?(at: { beforePosition: string } | { throughPosition: string }, restore?: boolean): void;
+  fork?(at: ForkPoint, restore?: boolean): void;
   /** Quote a reply into this pane's composer, as its selection menu quotes a passage. Absent where the pane has none. */
   quote?(text: string): void;
   retry(): void;
@@ -875,7 +878,7 @@ export function MessageUndoProvider({
   const forking = useRef(false);
   /** A new session holding the conversation up to the pressed message, opened at once. */
   const fork = useCallback(
-    (at: { beforePosition: string } | { throughPosition: string }, restore = false) => {
+    (at: ForkPoint, restore = false) => {
       const inherit = window.mixdogDesktop?.inheritSession;
       if (!sessionId || !inherit || forking.current) return;
       forking.current = true;

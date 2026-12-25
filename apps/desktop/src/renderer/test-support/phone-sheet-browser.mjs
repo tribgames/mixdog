@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import { build } from './cached-build.mjs';
+import { build, noLazyChunks } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../../src/runtime/shared/browser-launch.mjs';
 import { PREVIEW_FRAME_PATH, sendPreviewFrame } from '../../../../relay/lib/relay-preview-frame.mjs';
@@ -14,15 +14,6 @@ const BODY = `<div id="root"><div class="app-shell"><div class="pane-side-dock" 
   <div class="workbench-side-section-body"></div></section></div></div></aside></div></div></div></div><div id="viewer"></div>`;
 const VIEWPORT =
   'width=device-width, initial-scale=1.0, minimum-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
-
-const noLazyChunks = {
-  name: 'no-lazy-chunks',
-  setup(builder) {
-    builder.onResolve({ filter: /.*/ }, (args) =>
-      args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
-    );
-  },
-};
 
 export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 

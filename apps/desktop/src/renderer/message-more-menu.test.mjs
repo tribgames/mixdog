@@ -23,7 +23,10 @@ globalThis.CSS ??= { escape: (value) => value };
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { TranscriptRow } = await import('./transcript-row.tsx');
-const { MessageUndoProvider } = await import('./message-undo.tsx');
+const { MessageUndoProvider, useSessionUndo } = await import('./message-undo.tsx');
+const { stashedComposerDraft, takeStashedComposerAttachments } = await import('./composer-draft.ts');
+const { publishAgentModeSessions } = await import('./agent-chat-mode.ts');
+const { OPEN_IMPORTED_SESSION_EVENT } = await import('./import-conversation-events.ts');
 const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
 const { ReplyQuoteBlocks } = await import('./ReplyQuoteBlocks.tsx');
 const {
@@ -233,4 +236,109 @@ test('a reply’s row is not drawn again as its pane renders or a quote short of
   await element.render();
   await act(async () => void addReplyQuote('sess_menu', 'one'));
   assert.equal(drawn, 0);
+});
+
+/** What the core answers for a prompt sent with a picture and a pasted block. */
+const restoredPrompt = {
+  text: 'Fix the chart colours [Image #1] [Pasted text #2]',
+  pastedImages: { 1: { id: 1, type: 'image', mediaType: 'image/png', content: 'AAAA', order: 0 } },
+  pastedTexts: { 2: { id: 2, text: 'red, green' } },
+};
+
+test('a prompt offers the fork in its More actions menu, forks ahead of itself and goes to the new composer whole', async (t) => {
+  const asked = [];
+  window.mixdogDesktop = {
+    inheritSession: async (...args) => {
+      asked.push(args);
+      return { sessionId: 'heir', snapshot: null, restoredPrompt };
+    },
+  };
+  const opened = [];
+  const onOpen = (event) => opened.push([event.detail.sessionId, stashedComposerDraft('heir')]);
+  window.addEventListener(OPEN_IMPORTED_SESSION_EVENT, onOpen);
+  t.after(() => window.removeEventListener(OPEN_IMPORTED_SESSION_EVENT, onOpen));
+  const element = await mounted(t, row(prompt()), { sessionId: 'source' });
+  assert.equal(entry('fork'), null, 'no fork button of its own on the message');
+  await openMenu(element);
+  assert.equal(entry('fork').textContent, 'Fork from here');
+  await act(async () => entry('fork').click());
+  assert.deepEqual(asked, [['source', null, { beforePosition: 'pos-m1' }]]);
+  assert.deepEqual(opened, [['heir', 'Fix the chart colours']], 'the prompt waits before the session opens');
+  assert.deepEqual(
+    takeStashedComposerAttachments('heir').map(({ kind, data }) => [kind, data]),
+    [
+      ['image', 'AAAA'],
+      ['text', 'red, green'],
+    ]
+  );
+});
+
+test('a prompt the reader did not write is not put in the composer', async (t) => {
+  window.mixdogDesktop = {
+    inheritSession: async () => ({ sessionId: 'heir-of-routine', snapshot: null, restoredPrompt }),
+  };
+  const item = { ...prompt(), routineTrigger: { id: 'r1' } };
+  setHistoryPositions(item, 'pos-r1', 'pos-r1');
+  const element = await mounted(t, row(item), { sessionId: 'routine-source' });
+  await openMenu(element);
+  await act(async () => entry('fork').click());
+  assert.equal(stashedComposerDraft('heir-of-routine'), '');
+});
+
+test('a reply that ends its turn forks through itself', async (t) => {
+  const asked = [];
+  window.mixdogDesktop = {
+    inheritSession: async (...args) => {
+      asked.push(args);
+      return { sessionId: 'heir', snapshot: null };
+    },
+  };
+  const element = await mounted(t, replyRow(), { sessionId: 'reply-source' });
+  await openMenu(element);
+  await act(async () => entry('fork').click());
+  assert.deepEqual(asked, [['reply-source', null, { throughPosition: 'pos-a1' }]]);
+});
+
+test('a bot’s chat, which is its only one, offers no fork', async (t) => {
+  window.mixdogDesktop = { inheritSession: async () => assert.fail('forked') };
+  publishAgentModeSessions([{ id: 'sess_run', sessionMode: 'agent' }]);
+  t.after(() => publishAgentModeSessions([]));
+  const rows = () => React.createElement(React.Fragment, null, row(prompt()), replyRow());
+  const menus = (element) => element.querySelectorAll('button[aria-label="More actions"]').length;
+  assert.equal(menus(await mounted(t, rows(), { sessionId: 'sess_task' })), 2);
+  for (const chat of ['sess_home_lead', 'sess_room_room01', 'sess_run']) {
+    const element = await mounted(t, rows(), { sessionId: chat });
+    assert.equal(menus(element), 1, `${chat}: the reply’s alone`);
+    await openMenu(element);
+    assert.ok(document.querySelector('[data-action-id="quote"]'), chat);
+    assert.equal(entry('fork'), null, chat);
+    await openMenu(element);
+  }
+});
+
+test('a failed fork’s error goes when the next fork is asked for', async (t) => {
+  const replies = [];
+  window.mixdogDesktop = {
+    inheritSession: () => new Promise((resolve, reject) => replies.push({ resolve, reject })),
+  };
+  function Failure() {
+    return React.createElement('output', null, useSessionUndo('failing').failure?.line);
+  }
+  const element = await mounted(
+    t,
+    React.createElement(React.Fragment, null, row(prompt()), React.createElement(Failure)),
+    { sessionId: 'failing' }
+  );
+  const fork = async () => {
+    await openMenu(element);
+    await act(async () => entry('fork').click());
+  };
+  const shown = () => element.querySelector('output').textContent;
+  await fork();
+  await act(async () => replies[0].reject(new Error('disk full')));
+  assert.equal(shown(), 'Could not fork from this message. disk full');
+  await fork();
+  assert.equal(shown(), '', 'cleared while the next fork runs');
+  await act(async () => replies[1].resolve({ sessionId: 'heir', snapshot: null }));
+  assert.equal(shown(), '');
 });

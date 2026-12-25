@@ -295,13 +295,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   /** localStorage came back without this container's credential: take the
    *  durable copy, if one was committed, and put it back. */
   const restoreDurablePairing = async (): Promise<void> => {
-    let revoked = false;
-    try {
-      revoked = localStorage.getItem(durableRevokedKey(ctx.pairingKeys)) === '1';
-    } catch {
-      /* no storage: nothing says the copy was dropped */
-    }
-    if (revoked) {
+    if (pairingDropped()) {
       // This container dropped that credential; its delete failed last time.
       await dropDurablePairing().catch(() => undefined);
       return;

@@ -1,5 +1,4 @@
 // Per-pane dock state: the dock map, its persistence and the commands that open, close and reorder what a pane dock holds.
-// pane id across restarts.
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
   PANE_SIDE_DOCK_KEY,

@@ -123,6 +123,26 @@ async function readStoredImage(host: PhoneProtocolHost, ref: string): Promise<st
   return mime ? `data:${mime};base64,${btoa(bytes)}` : null;
 }
 
+/** The `size` bytes of one file by `method`, several ranges at a time, in order; each range keeps the call alive. */
+function readRanges<T>(
+  host: PhoneProtocolHost,
+  size: number,
+  method: string,
+  file: Record<string, unknown>
+): Promise<T[]> {
+  return host.client().bulkReads.pages(
+    0,
+    size,
+    LOCAL_PAGE_BYTES,
+    async (offset, length) => {
+      const page = (await rpc(host, method, { ...file, offset, length })) as T;
+      host.transferProgress?.();
+      return page;
+    },
+    { signal: host.signal }
+  );
+}
+
 /** `readLocalFileAbs` (local-files.ts): the core checks the file as Node did and holds it open; its bytes come several ranges at a time
  *  from that one open file, joined in order, so the join is one version of it. */
 async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<unknown> {
@@ -131,20 +151,9 @@ async function readLocalFile(host: PhoneProtocolHost, path: unknown): Promise<un
     paged: true,
   })) as { transferId: string; version: string; size: number };
   try {
+    const read = { transferId, version };
     const pages = file.size
-      ? await host.client().bulkReads.pages(
-          0,
-          file.size,
-          LOCAL_PAGE_BYTES,
-          async (offset, length) => {
-            const page = (await rpc(host, 'transfer/readRange', { transferId, version, offset, length })) as {
-              data: string | Uint8Array;
-            };
-            host.transferProgress?.();
-            return page;
-          },
-          { signal: host.signal }
-        )
+      ? await readRanges<{ data: string | Uint8Array }>(host, file.size, 'transfer/readRange', read)
       : [];
     return { ...file, data: joinPages(pages.map((page) => page.data)) };
   } finally {
@@ -157,19 +166,8 @@ async function readStoredFile(host: PhoneProtocolHost, ref: unknown, size: unkno
   if (typeof ref !== 'string' || !ATTACHMENT_REF.test(ref)) return null;
   if (!size) return '';
   try {
-    const pages = await host.client().bulkReads.pages(
-      0,
-      Number(size),
-      LOCAL_PAGE_BYTES,
-      async (offset, length) => {
-        const page = (await rpc(host, 'blob/read', { digest: `sha256:${ref}`, offset, length })) as {
-          bytesB64: string | Uint8Array;
-        };
-        host.transferProgress?.();
-        return page;
-      },
-      { signal: host.signal }
-    );
+    const blob = { digest: `sha256:${ref}` };
+    const pages = await readRanges<{ bytesB64: string | Uint8Array }>(host, Number(size), 'blob/read', blob);
     const joined = joinPages(pages.map((page) => page.bytesB64));
     return typeof joined === 'string' ? joined : btoa(binaryText(joined));
   } catch (error) {

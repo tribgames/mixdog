@@ -121,7 +121,7 @@ export function isOsDocumentExtension(extension: string): boolean {
   return OS_DOCUMENT_EXTENSIONS.has(
     String(extension || '')
       .replace(/^\./, '')
-      .toLocaleLowerCase()
+      .toLowerCase()
   );
 }
 

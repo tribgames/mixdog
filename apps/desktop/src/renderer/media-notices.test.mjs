@@ -20,8 +20,8 @@ const { sessionNoticeText } = await import('./session-notice.ts');
 const { TranscriptRow } = await import('./transcript-row.tsx');
 const { transcriptRowNode } = await import('./conversation-support.tsx');
 
-const LANGUAGES = SUPPORTED_UI_LANGUAGES.map(({ value }) => value);
-for (const language of LANGUAGES.filter((value) => value !== 'en')) {
+const TRANSLATED = SUPPORTED_UI_LANGUAGES.map(({ value }) => value).filter((value) => value !== 'en');
+for (const language of TRANSLATED) {
   const catalog = JSON.parse(readFileSync(new URL(`./locales/${language}.json`, import.meta.url), 'utf8'));
   i18n.addResourceBundle(language, 'translation', catalog);
 }
@@ -42,9 +42,9 @@ const FILE_CODES = [
   'media-pdf-unreadable',
 ];
 
-async function inEvery(languages, check) {
+async function inEveryTranslation(check) {
   try {
-    for (const language of languages) {
+    for (const language of TRANSLATED) {
       await i18n.changeLanguage(language);
       await check(language);
     }
@@ -98,37 +98,31 @@ test('a document that could not be read is named with the reason', () => {
 });
 
 test('every media notice and refusal is worded in every language', () =>
-  inEvery(
-    LANGUAGES.filter((value) => value !== 'en'),
-    (language) => {
-      const texts = [
-        ...CORE_CODES.map((code) => mediaRefusalText(code, 'core words')),
-        ...['unsupported', 'limit'].map((reason) => sessionNoticeText(notSent({ ...MIXED, reason }))),
-        ...['missing', 'unreadable', 'timeout', 'conversion'].map((reason) =>
-          sessionNoticeText({ code: 'attachment-not-read', params: { file: 'plan.docx', reason } })
-        ),
-      ];
-      assert.equal(CORE_CODES.length, 8);
-      assert.equal(new Set(texts).size, texts.length, `${language}: each says its own reason`);
-      for (const text of texts) {
-        assert.ok(text && text !== 'core words', `${language}: ${text}`);
-        assert.doesNotMatch(text, /\{\{|\bwas not given\b|\bnot sent to\b|\bThis model\b/, `${language}: ${text}`);
-      }
+  inEveryTranslation((language) => {
+    const texts = [
+      ...CORE_CODES.map((code) => mediaRefusalText(code, 'core words')),
+      ...['unsupported', 'limit'].map((reason) => sessionNoticeText(notSent({ ...MIXED, reason }))),
+      ...['missing', 'unreadable', 'timeout', 'conversion'].map((reason) =>
+        sessionNoticeText({ code: 'attachment-not-read', params: { file: 'plan.docx', reason } })
+      ),
+    ];
+    assert.equal(CORE_CODES.length, 8);
+    assert.equal(new Set(texts).size, texts.length, `${language}: each says its own reason`);
+    for (const text of texts) {
+      assert.ok(text && text !== 'core words', `${language}: ${text}`);
+      assert.doesNotMatch(text, /\{\{|\bwas not given\b|\bnot sent to\b|\bThis model\b/, `${language}: ${text}`);
     }
-  ));
+  }));
 
 test('a file the core refused is worded in every language, by its reason', () => {
   const named = new Set(INTAKE.flatMap((source) => source.match(/media-(?:file|pdf)-[a-z]+/g)));
   assert.deepEqual([...named].sort(), FILE_CODES, 'the reasons the core gives');
   const english = FILE_CODES.map((code) => mediaRefusalText(code, 'core words'));
   assert.ok(!english.includes('core words'), english.join('\n'));
-  return inEvery(
-    LANGUAGES.filter((value) => value !== 'en'),
-    (language) => {
-      const texts = FILE_CODES.map((code) => mediaRefusalText(code, 'core words'));
-      assert.equal(new Set([...texts, ...english]).size, 2 * FILE_CODES.length, `${language}: ${texts.join('\n')}`);
-    }
-  );
+  return inEveryTranslation((language) => {
+    const texts = FILE_CODES.map((code) => mediaRefusalText(code, 'core words'));
+    assert.equal(new Set([...texts, ...english]).size, 2 * FILE_CODES.length, `${language}: ${texts.join('\n')}`);
+  });
 });
 
 test('a refusal is worded by its code; a code this build does not know shows the words of the core', () => {

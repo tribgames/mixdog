@@ -73,7 +73,6 @@ test('the insertion line, its dot and the source dim have one home', () => {
   }
 });
 
-// The name chip was 28px high and 240px wide whatever the UI size; at 21px text it cut its name.
 test('what a drag carries is styled once, and a card with a text grows with the UI size', () => {
   for (const url of otherSheets())
     for (const selector of selectorsOf(url))
@@ -91,7 +90,6 @@ test('what a drag carries is styled once, and a card with a text grows with the 
   );
 });
 
-// The composer's cover kept a grey border and text, unlike every other place a drop is taken.
 test('the cover over the composer wears the accent: its border, and the text and icon on it', () => {
   const values = {};
   for (const sheet of ['15-composer.css', '23-route-editor.css'])

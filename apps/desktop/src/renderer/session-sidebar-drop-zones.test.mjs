@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import React, { act } from 'react';
+import { fire, startDrag } from './test-support/session-drag.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const A = { path: 'C:\\Work\\Alpha', name: 'Alpha', alias: null };
@@ -51,19 +52,6 @@ async function mount(t, sessions = [row('star', { favorite: true }), row('free')
   return { document, window, favorited, moves };
 }
 
-const dataTransfer = () => ({ setData() {}, getData: () => '', setDragImage() {}, effectAllowed: '', dropEffect: '' });
-const fire = (window, target, type, init = {}) => {
-  const event = new window.Event(type, { bubbles: true, cancelable: true });
-  Object.assign(event, { dataTransfer: dataTransfer(), clientX: 5, clientY: 5, relatedTarget: null, ...init });
-  target.dispatchEvent(event);
-  return event;
-};
-/** A session row's drag begins; the sections and folders take it once its dragstart is over. */
-const startDrag = (window, target) =>
-  act(async () => {
-    fire(window, target, 'dragstart');
-    await new Promise((resolve) => setTimeout(resolve));
-  });
 const rect = (top, bottom) => ({ top, bottom, left: 0, right: 300, width: 300, height: bottom - top });
 const recentRow = (document, id) => document.querySelector(`.recent-session-list [data-session-id="${id}"]`);
 const favoriteRow = (document, id) => document.querySelector(`.favorite-session-list [data-session-id="${id}"]`);

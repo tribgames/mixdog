@@ -118,8 +118,7 @@ export function createTouchScrollDeviation({
     if (amount < 0) {
       return (
         element.scrollTop + amount < 0 ||
-        (element.scrollTop > heldAt &&
-          element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX)
+        (element.scrollTop > heldAt && element.scrollTop >= element.scrollHeight - element.clientHeight - TOP_EDGE_PX)
       );
     }
     return false;
@@ -192,9 +191,7 @@ export function useTouchScrollDeviation({
   hasTouchScrollRef: MutableRefObject<() => boolean>;
   touchHoldsRef: MutableRefObject<() => boolean>;
   domTop: MutableRefObject<number | null>;
-  markProgrammaticScrollRef: MutableRefObject<
-    ((top: number, intended?: number, from?: number) => void) | undefined
-  >;
+  markProgrammaticScrollRef: MutableRefObject<((top: number, intended?: number, from?: number) => void) | undefined>;
 }): TouchScrollDeviation {
   const deviation = useMemo(
     () =>

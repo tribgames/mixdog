@@ -71,17 +71,18 @@ export function reportConnectionTimings(
   const flush = async (): Promise<void> => {
     while (waiting.length > 0 && env.live()) {
       const [record] = waiting;
+      const start = record.path !== 'return';
       const paint = timeline.firstPaint();
       // A start's line waits for its conversation, unless a later wait finished without it.
-      if (record.path !== 'return' && paint.awaited && waiting.length === 1) return;
-      if (record.path !== 'return' && !launchAsked) {
+      if (start && paint.awaited && waiting.length === 1) return;
+      if (start && !launchAsked) {
         launchAsked = true;
         launch = await env.launchTimes().catch(() => null);
         continue;
       }
       waiting.shift();
-      env.send(reportText(record, env, pageSource(), paint.wallMs, record.path === 'return' ? null : launch));
-      if (record.path !== 'return') launch = null;
+      env.send(reportText(record, env, pageSource(), paint.wallMs, start ? launch : null));
+      if (start) launch = null;
     }
   };
   let flushing = Promise.resolve();

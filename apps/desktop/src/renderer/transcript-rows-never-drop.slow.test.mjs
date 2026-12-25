@@ -571,7 +571,11 @@ for (const [name, sequence, spacings = SPACINGS] of [
   ['the session is idle before the end comes, after a text', 'text stored idle end', LATE],
   ['the session is idle before the end comes, after a call', 'tool idle end', LATE],
   ['the session is idle, then a report comes and wakes the next', 'text stored idle report wake text stored end', LATE],
-  ['the session is idle with the answer still to be stored, and a report comes first', 'text idle report stored end', LATE],
+  [
+    'the session is idle with the answer still to be stored, and a report comes first',
+    'text idle report stored end',
+    LATE,
+  ],
 ])
   test(`one turn ends and ${name}: no row comes down, however close the steps are`, async (t) => {
     const p = await openSwitchPage(browser, { virtualTime: true });

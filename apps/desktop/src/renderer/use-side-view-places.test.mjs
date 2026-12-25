@@ -16,7 +16,8 @@ import { useSessionPaneSurfaces } from './use-session-pane-surfaces.ts';
 import { WorkspaceTabStrip } from './WorkspaceTabStrip.tsx';
 import { applyVisualizeEvent, onVisualizeRevealRequested, visualizeUpdatedTabs } from './visualize-store.ts';
 
-async function launch(t, session = 's1', behind = [], titles = false, view = null) {
+/** `behind`: sessions in the pane's other tabs. `titles`: draws each view's title row. `view`: the pane's one tab instead. */
+async function launch(t, { session = 's1', behind = [], titles = false, view = null } = {}) {
   const tabs = view ? [view] : [session, ...behind].map((id) => ({ kind: 'session', id }));
   const leaves = [{ type: 'leaf', id: 'L1', tabs, activeKey: view ? navigationKey(view) : `session:${session}` }];
   const { root } = installTestDom(t, {
@@ -40,7 +41,7 @@ async function launch(t, session = 's1', behind = [], titles = false, view = nul
     };
     const surfaces = useSessionPaneSurfaces();
     const docks = useAppSideDocks({
-      paneWorkspace: { leaves: leaves, focusedLeafId: 'L1' },
+      paneWorkspace: { leaves, focusedLeafId: 'L1' },
       sessionSurfaces: surfaces,
       applySidebarOpen,
     });
@@ -133,12 +134,11 @@ async function launch(t, session = 's1', behind = [], titles = false, view = nul
     dockTerminal: () => app.surfaces.sessionSideSurfaces.get(session) ?? null,
     /** The dock covers or shows something in the pane, for its session or another that comes to it. */
     dockOpen: (id = session) => app.docks.sessionDockOpen('L1', id),
-    end: () => act(async () => root.unmount()),
   };
 }
 
 test('the terminal moved to the side panel leaves the docks, and opens there after that', async (t) => {
-  const { app, run, layout, dockTerminal, end } = await launch(t);
+  const { app, run, layout, dockTerminal } = await launch(t);
   await run((_places, { select }) => select('terminal', 'L1'));
   assert.equal(dockTerminal(), 'terminal');
   await run(({ moveTo }) => moveTo('terminal', 'panel'));
@@ -154,16 +154,14 @@ test('the terminal moved to the side panel leaves the docks, and opens there aft
     await run((_places, { select }) => select('terminal', 'L1'));
     assert.equal(dockTerminal(), 'terminal', `the panel is ${room}: the terminal opens in the dock`);
   }
-  await end();
 });
 
 test("a child session shows its terminal in its owner's panel", async (t) => {
-  const { run, app, dockTerminal, end } = await launch(t);
+  const { run, app, dockTerminal } = await launch(t);
   await run(({ moveTo }) => moveTo('terminal', 'panel'));
   await run(({ showTerminalInSidePanel }) => showTerminalInSidePanel('L1', 's1', 'child'));
   assert.equal(app.surfaces.sessionSurfaceSources.get('s1')?.sessionId, 'child');
   assert.equal(dockTerminal(), null);
-  await end();
 });
 
 for (const [session, view] of [
@@ -172,7 +170,7 @@ for (const [session, view] of [
   ['sess_home_lead', 'routines'],
 ])
   test(`the terminal moved out of a dock with ${view} under it is what shows: the dock folds whole`, async (t) => {
-    const { app, run, dockOpen, end } = await launch(t, session);
+    const { app, run, dockOpen } = await launch(t, { session });
     await run((_places, { select }) => select(view, 'L1'));
     assert.equal(dockOpen(), true);
     await run((_places, { select }) => select('terminal', 'L1'));
@@ -180,21 +178,19 @@ for (const [session, view] of [
     await run(({ moveTo }) => moveTo('terminal', 'panel'));
     assert.equal(dockOpen(), false);
     assert.equal(getSessionPanelShown(), true);
-    await end();
   });
 
 test("moved with a child's terminal in the dock, the panel goes on with that one", async (t) => {
-  const { app, run, dockOpen, end } = await launch(t);
+  const { app, run, dockOpen } = await launch(t);
   await run((_places, { surfaces }) => surfaces.showSessionSurface('s1', 'child', 'terminal'));
   app.room = 'covered';
   await run(({ moveTo }) => moveTo('terminal', 'panel'));
   assert.equal(app.surfaces.sessionSurfaceSources.get('s1')?.sessionId, 'child');
   assert.equal(dockOpen(), false);
-  await end();
 });
 
 test('a session not on screen has its dock folded too, unless that showed another view than the moved terminal', async (t) => {
-  const { run, dockOpen, end } = await launch(t);
+  const { run, dockOpen } = await launch(t);
   await run((_places, { surfaces }) => {
     for (const [id, view, options] of [
       ['under', 'session-diff'],
@@ -206,21 +202,19 @@ test('a session not on screen has its dock folded too, unless that showed anothe
   });
   await run(({ moveTo }) => moveTo('terminal', 'panel'));
   assert.deepEqual([dockOpen('under'), dockOpen('front')], [false, true]);
-  await end();
 });
 
 test('Files moved out of a dock with the terminal under it is what shows', async (t) => {
-  const { app, run, dockOpen, end } = await launch(t);
+  const { app, run, dockOpen } = await launch(t);
   await run((_places, { select }) => select('terminal', 'L1'));
   await run(({ openFolder }) => openFolder('L1', 'C:/p', 'src'));
   app.room = 'covered';
   await run(({ moveTo }) => moveTo('files', 'panel'));
   assert.equal(dockOpen(), false);
-  await end();
 });
 
 test('a left view moved right leaves the left on what stood with it, and is taken out to its own place', async (t) => {
-  const { run, layout, left, end } = await launch(t);
+  const { run, layout, left } = await launch(t);
   await run(({ moveTo }) => moveTo('usage', 'left'));
   assert.deepEqual(layout().left[0], ['sessions', 'usage']);
   assert.equal(left(), 'usage');
@@ -229,11 +223,10 @@ test('a left view moved right leaves the left on what stood with it, and is take
   assert.equal(left(), 'sessions');
   await run(({ takeOut }) => takeOut('usage'));
   assert.equal(sideViewHost(layout(), 'usage'), null);
-  await end();
 });
 
 test('a view attached in a panel with no room opens on the left, and goes back once another view is picked', async (t) => {
-  const { app, run, layout, left, end } = await launch(t);
+  const { app, run, layout, left } = await launch(t);
   await run(({ moveTo }) => moveTo('search', 'panel'));
   app.room = 'none';
   await run((_places, { select }) => select('search'));
@@ -242,22 +235,20 @@ test('a view attached in a panel with no room opens on the left, and goes back o
   assert.equal(layout().panel, undefined);
   await run((_places, { select }) => select('agents'));
   assert.deepEqual(layout().panel, ['search']);
-  await end();
 });
 
 test('a covered panel is uncovered for a window-wide view', async (t) => {
-  const { app, run, dockTerminal, end } = await launch(t);
+  const { app, run, dockTerminal } = await launch(t);
   await run(({ moveTo }) => moveTo('search', 'panel'));
   await run((_places, { select }) => select('terminal', 'L1'));
   app.room = 'covered';
   await run((_places, { select }) => select('search'));
   assert.equal(dockTerminal(), null);
   assert.equal(app.sidebarOpen, false);
-  await end();
 });
 
 test('a view moved, taken out or put back from the keyboard leaves the focus on a side view, or on the panel button', async (t) => {
-  const { app, run, end } = await launch(t, 's1', [], true);
+  const { app, run } = await launch(t, { titles: true });
   const uninstall = installFocusModality();
   const titleIn = (host, id) => document.querySelector(`[data-host="${host}"] [data-side-view-title="${id}"]`);
   const nameOf = (row) => row.querySelector('.side-view-name [role="button"]');
@@ -299,13 +290,12 @@ test('a view moved, taken out or put back from the keyboard leaves the focus on 
   await act(async () => titleIn('left', 'usage').querySelector('.side-view-take-out').click());
   assert.equal(focused(), document.body);
   uninstall();
-  await end();
 });
 
 for (const single of [true, false])
   test(`the last panel view of a ${single ? 'single' : 'strip'} file tab leaves the focus on the tab's title as its button goes too`, async (t) => {
     const view = { kind: 'file', project: 'p', rel: 'CHANGELOG.md', single };
-    const { run, end } = await launch(t, 's1', [], true, view);
+    const { run } = await launch(t, { titles: true, view });
     const uninstall = installFocusModality();
     const button = () => document.querySelector('.pane-dock-toggle[data-view="session-panel"]');
     await act(async () => setSessionPanelShown(true));
@@ -322,11 +312,10 @@ for (const single of [true, false])
       assert.ok(document.activeElement.matches('.workspace-tab-compact-current, .workspace-tab-main'));
     }
     uninstall();
-    await end();
   });
 
 test('a folder link reveals in the attached Files tree, in the dock where the panel cannot show', async (t) => {
-  const { app, run, end } = await launch(t);
+  const { app, run } = await launch(t);
   await run(({ openFolder }) => openFolder('L1', 'C:/p', 'src'));
   assert.equal(app.docks.paneSideDocks.entryFor('L1').surface, 'files');
   await run(({ moveTo }) => moveTo('files', 'panel'));
@@ -339,11 +328,10 @@ test('a folder link reveals in the attached Files tree, in the dock where the pa
   app.room = 'covered';
   await run(({ openFolder }) => openFolder('L1', 'C:/p', 'src'));
   assert.equal(app.docks.paneSideDocks.entryFor('L1').surface, 'files');
-  await end();
 });
 
 test('a view let go in a pane stands beside the one it was let go on, and nowhere in a panel with no room', async (t) => {
-  const { app, run, layout, left, end } = await launch(t);
+  const { app, run, layout, left } = await launch(t);
   const spot = (host, target, placement) => ({ host, leafId: host === 'panel' ? 'L1' : '', target, placement });
   const { canPlace } = app.docks.sideViewPlaces;
   await run(({ place }) => place('search', spot('panel', null, 'after')));
@@ -357,12 +345,11 @@ test('a view let go in a pane stands beside the one it was let go on, and nowher
   await run(({ place }) => place('search', spot('left', 'sessions', 'before')));
   assert.deepEqual(layout().left[0], ['search', 'sessions']);
   assert.equal(left(), 'search');
-  await end();
 });
 
 for (const view of ['terminal', 'files', 'usage'])
   test(`a visual the user did not ask for never covers ${view} attached to the side panel`, async (t) => {
-    const { app, run, end } = await launch(t, 's1', ['behind']);
+    const { app, run } = await launch(t, { behind: ['behind'] });
     const reveals = [];
     t.after(onVisualizeRevealRequested((id) => reveals.push(id)));
     const turnEnd = async (sessionId) => {
@@ -387,5 +374,4 @@ for (const view of ['terminal', 'files', 'usage'])
     await act(async () => setSidePanelPosition('bottom'));
     for (const id of sessions) assert.deepEqual(await turnEnd(id), [id], `${id}: a dock below covers nothing`);
     await act(async () => setSidePanelPosition('right'));
-    await end();
   });

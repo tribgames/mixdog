@@ -373,7 +373,8 @@ function heldListings() {
   return {
     asked,
     of: (rel, project = 'C:/demo') => asked.filter((read) => read.rel === rel && read.project === project),
-    answer: (read, ...names) => act(async () => read.resolve(names.map((name) => ({ name, dir: !name.includes('.') })))),
+    answer: (read, ...names) =>
+      act(async () => read.resolve(names.map((name) => ({ name, dir: !name.includes('.') })))),
     refuse: (read) => act(async () => read.reject(new Error('EACCES: not readable'))),
   };
 }
@@ -384,7 +385,10 @@ test('of a watched listing and a Refresh of one folder, only the one asked last 
   const held = heldListings();
   await change('modified', 'src/a.ts', 'top.ts');
   await click(refresh);
-  for (const [rel, ...folders] of [['src', 'deep'], ['', 'docs', 'src']]) {
+  for (const [rel, ...folders] of [
+    ['src', 'deep'],
+    ['', 'docs', 'src'],
+  ]) {
     const [watched, refreshed] = held.of(rel);
     await held.answer(refreshed, ...folders, `new-${rel}.ts`);
     await held.answer(watched, ...folders, `old-${rel}.ts`);
@@ -417,7 +421,10 @@ test('an expanded folder’s late first listing does not replace a newer Refresh
   const [srcOpened, srcRefreshed] = held.of('src');
   await held.answer(srcRefreshed, 'new.ts');
   await held.answer(srcOpened, 'old.ts');
-  assert.deepEqual(rowNames().filter((name) => name.endsWith('.ts')), ['new.ts']);
+  assert.deepEqual(
+    rowNames().filter((name) => name.endsWith('.ts')),
+    ['new.ts']
+  );
 
   const [docsOpened, docsRefreshed] = held.of('docs');
   await held.refuse(docsRefreshed);

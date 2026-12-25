@@ -4,17 +4,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { appStyles } from './test-support/app-styles.mjs';
-import { build } from './test-support/cached-build.mjs';
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
-
-const noLazyChunks = {
-  name: 'no-lazy-chunks',
-  setup(builder) {
-    builder.onResolve({ filter: /.*/ }, (args) =>
-      args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
-    );
-  },
-};
 
 const HARNESS = `
   import "./process-shim";
@@ -244,8 +235,8 @@ test('a dragged folder is held with its rows, as it looks in the list; its place
   assert.equal(await page.$('.drag-lift, [data-lifted]'), null);
 });
 
-// The empty section came in above the row while its drag began, and the app's Chromium ends a drag at once whose row is not
-// under the pointer when its dragstart returns (a newer Chrome keeps it, so the hit is what is asked here).
+// The app's Chromium ends a drag at once whose row is not under the pointer when its dragstart returns; a newer Chrome
+// keeps it, so the hit is what is asked here.
 for (const [empty, surface, id, section] of [
   ['Favorites', 'sidebar', 'f0', '.sidebar-favorites'],
   ['Recent', 'filed', 'b1', '#recent-session-list'],
@@ -303,7 +294,6 @@ test('a tall section shows 240px and fades; a card with a text grows with the UI
   assert.ok(large >= small * 1.4, `${small}px, then ${large}px`);
 });
 
-// Without the list around it such a row had no columns: its parts stood one under another and were cut off.
 test('a row that shares its columns with its list looks on the card as it did there', async (t) => {
   const page = await open(t, 'rows', '.sidebar-usage-reset-line');
   const differs = await page.evaluate(() =>
@@ -351,7 +341,6 @@ test('a press on the name of a view takes no focus; the Tab key reaches it', asy
   assert.equal(await focused(), 'projects');
 });
 
-// The copy was drawn as the mark set off for its next place, and stayed behind there.
 test('the line over the card rests where a side view cuts the part it goes to in two', async (t) => {
   const page = await open(t, 'panel', '[data-side-view-title="sessions"]');
   await page.evaluate(() =>

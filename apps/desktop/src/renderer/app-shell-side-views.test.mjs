@@ -23,6 +23,9 @@ test('useSideViewSelection routes right-side views to paneSideDocks.select and l
 
   const actions = {
     sideOf: (id) => (id === 'browser' || id === 'terminal' ? 'right' : 'left'),
+    groupFor: (id) => [id],
+    showInSidePanel: () => false,
+    showAtHome() {},
     selectDock: (leafId, viewId) => {
       selectedPaneLeafId = leafId;
       selectedDockViewId = viewId;
@@ -117,6 +120,9 @@ test("a room log's Browser toggle shows the member page routed into it, not an e
   const leaves = [{ id: 'leaf-r', tabs: [{ kind: 'session', id: room }], activeKey: `session:${room}` }];
   const actions = {
     sideOf: () => 'right',
+    groupFor: (id) => [id],
+    showInSidePanel: () => false,
+    showAtHome() {},
     selectDock: () => {},
     activeSideViews: { left: 'sessions', right: 'browser' },
     setActiveSideViews: () => {},
@@ -176,6 +182,9 @@ async function mountRoomToggle(t, room) {
     shell.surfaces = useSessionPaneSurfaces();
     shell.select = useSideViewSelection({
       sideOf: () => 'right',
+      groupFor: (id) => [id],
+      showInSidePanel: () => false,
+      showAtHome() {},
       selectDock: () => {},
       activeSideViews: { left: 'sessions', right: 'browser' },
       setActiveSideViews: () => {},
@@ -291,6 +300,9 @@ async function mountPhoneSelection(module, waits = () => true, dockOpenGate = un
   const focusedLeafIdRef = { current: 'leaf-1' };
   const actions = {
     sideOf: (id) => (['browser', 'terminal', 'visualize', 'session-diff'].includes(id) ? 'right' : 'left'),
+    groupFor: (id) => [id],
+    showInSidePanel: () => false,
+    showAtHome() {},
     selectDock: (leafId, viewId) => docked.push(`${leafId}:${viewId}`),
     activeSideViews: { left: 'sessions', right: 'browser' },
     setActiveSideViews: (update) => docked.push(`left:${update({ left: 'sessions', right: 'browser' }).left}`),

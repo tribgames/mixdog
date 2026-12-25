@@ -711,10 +711,13 @@ test('prompt content validates image and file parts and keeps their canonical fo
     () => requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType: 'video/mp2t' }]),
     /file type is unsupported/
   );
-  assert.throws(
-    () => requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType: 'x/unknown' }]),
-    /file type is unsupported/
-  );
+  for (const mimeType of ['x/unknown', 'constructor', '__proto__']) {
+    assert.throws(
+      () => requiredPromptContent([{ type: 'file', data: 'QUJD', mimeType }]),
+      /file type is unsupported/,
+      mimeType
+    );
+  }
   assert.throws(
     () => requiredPromptContent([{ type: 'file', data: '', mimeType: 'application/pdf' }]),
     /file data is invalid/

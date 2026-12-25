@@ -74,7 +74,7 @@ const ENTRY = `
         h('nav', { className: 'activity-rail' }),
         h(WorkbenchSidePanel, {
           side: 'left', open: sidebarOpen, groups: [['sessions']], activeRoot: 'sessions', descriptors, hiddenKey: '',
-          onSelect() {}, onMoveGroup() {}, onMoveView() {},
+          onSelect() {},
           renderView: (id, active) => h(SessionSidebar, {
             open: active, sessions, sessionsReady: true, selection: { kind: 'new' }, onNewTask() {},
             onResumeSession: (id) => window.opened.push(id),

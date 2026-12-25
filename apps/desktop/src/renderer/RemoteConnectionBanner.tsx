@@ -45,10 +45,15 @@ export function useRemoteConnectionLine(): RemoteConnectionLineView {
   );
 }
 
+/** `isStoredViewShown`, followed. */
+export function useStoredViewShown(): boolean {
+  return useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+}
+
 /** The link is down: nothing can be sent until it is back. A stored view blocks from its own first frame, ahead of the line. */
 export function useRemoteSendBlocked(): boolean {
   const { phase } = useRemoteConnectionLine();
-  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const storedView = useStoredViewShown();
   return storedView || phase === 'connecting' || phase === 'failed';
 }
 
@@ -125,7 +130,7 @@ function useRemoteOutage(): RemoteConnectionLineView {
     setOverlay('shown');
   }, [overlay, recovery]);
   // What stands from the last visit says so from its first frame, not once the wait has grown long.
-  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const storedView = useStoredViewShown();
   const down = storedView || (recovery === 'lost' && (overlay === 'shown' || overlay === 'due'));
   const [failed, setFailed] = useState(false);
   useEffect(() => {

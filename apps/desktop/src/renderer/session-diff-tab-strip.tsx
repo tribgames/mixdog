@@ -135,15 +135,20 @@ export function SessionDiffTabStrip({
         ))}
     </div>
   );
-  const items =
-    menu &&
-    tabCloseItems({ ids, id: menu.id, activeId: focusRow?.path }, (closing, show) =>
-      changesShown ? onCloseChanges() : onCloseDiffTabs(closing, show)
-    );
   return (
     <>
       {list}
-      <ScmContextMenu state={menu && items && { ...menu, items }} onClose={closeMenu} />
+      <ScmContextMenu
+        state={
+          menu && {
+            ...menu,
+            items: tabCloseItems({ ids, id: menu.id, activeId: focusRow?.path }, (closing, show) =>
+              changesShown ? onCloseChanges() : onCloseDiffTabs(closing, show)
+            ),
+          }
+        }
+        onClose={closeMenu}
+      />
     </>
   );
 }

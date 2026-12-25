@@ -1265,8 +1265,6 @@ function sideDock(leaf, focused, presentedLeaf) {
       onSelect={noop}
       onClose={noop}
       onCloseDiff={noop}
-      onMoveGroup={noop}
-      onMoveView={noop}
       onFocusPane={noop}
       openFileTab={noop}
       renderView={(_id, active) => (active ? dockView() : null)}

@@ -146,7 +146,7 @@ const gone = (sessionId: string): DesktopSessionStateUpdate => ({
 
 export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
   let generation = 0;
-  let vault: { generation: number; scope: string; store: StoredViewVault } | null = null;
+  let vault: { scope: string; store: StoredViewVault } | null = null;
   /** What the phone's record holds, as last read or written. */
   let held: StoredView | null = null;
   let saved: { rows: unknown; snapshot: unknown; sessionId: string } | null = null;
@@ -167,7 +167,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     // No native bridge, no key: a browser page stores nothing.
     if (!pairing || !ctx.deviceId || !nativeAppInfo()?.call) return null;
     const scope = [ctx.serverBase, ctx.deviceId, pairing.serverPublicKey, pairing.pairingSecret].join('\n');
-    if (vault?.generation === generation && vault.scope === scope) return vault.store;
+    if (vault?.scope === scope) return vault.store;
     const made = generation;
     const store = createStoredViewVault({
       recordKey: ctx.pairingKeys.token,
@@ -175,7 +175,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       scope,
       current: () => generation === made,
     });
-    vault = { generation: made, scope, store };
+    vault = { scope, store };
     return store;
   };
 
@@ -272,6 +272,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     },
     forget() {
       generation += 1;
+      vault = null;
       if (timer !== null) window.clearTimeout(timer);
       timer = null;
       const shownSession = isStoredViewShown() ? held?.sessionId : undefined;

@@ -111,10 +111,6 @@ const START_NOTE =
   /^(?:started in the background|moved to background (?:at timeout|on new user input) after \d+s|moved to background after (?:the \d+s hold|\d+s because a notification arrived \(delivered to you now\)))$/;
 const STILL_RUNNING = '; still running. Its result is delivered automatically when it finishes.';
 const NOT_AN_ERROR = ' — still running, not an error';
-const startNoteLine = (body) =>
-  START_NOTE.test(body.split('\n', 1)[0]) ? body.replace(/^[^\n]*/, (line) => line + STILL_RUNNING) : null;
-const progressLine = (body) =>
-  body.replace(/^\[progress\] [^\n]*/, (line) => (line.endsWith(NOT_AN_ERROR) ? line : line + NOT_AN_ERROR));
 
 // A start note as its card shows it, with the sentences the model's text leaves out. Any other text, a command's own output
 // among them, comes back as it is.
@@ -133,14 +129,14 @@ export function shownTaskStart(text) {
   }
   if (lines[0] !== 'background task' || !lines.includes('status: running')) return text;
   const at = lines.findIndex((line) => START_NOTE.test(line));
-  if (at < 0) {
-    const told = body !== null && lines.includes('surface: tool') ? startNoteLine(body) : null;
-    if (told === null) return text;
-    body = told;
+  if (at >= 0) {
+    lines[at] += STILL_RUNNING;
+    if (body !== null)
+      body = body.replace(/^\[progress\] [^\n]*/, (line) => (line.endsWith(NOT_AN_ERROR) ? line : line + NOT_AN_ERROR));
     return shown();
   }
-  lines[at] += STILL_RUNNING;
-  if (body !== null) body = progressLine(body);
+  if (body === null || !lines.includes('surface: tool') || !START_NOTE.test(body.split('\n', 1)[0])) return text;
+  body = body.replace(/^[^\n]*/, (line) => line + STILL_RUNNING);
   return shown();
 }
 

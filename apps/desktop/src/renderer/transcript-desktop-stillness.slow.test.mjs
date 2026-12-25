@@ -126,7 +126,10 @@ async function assertHeld(p, notches) {
     const tops = await drawnAt(p, [700, 1180, ...DRAG, ...DRAG.toReversed(), 1180]);
     const most = Math.max(...tops.map((top) => Math.abs(top - at)));
     const where = `${up}px up, ${under} rows begin in view`;
-    assert.ok(most < 1, `${where}: the line moved ${most.toFixed(1)}px (${tops.map((top) => (top - at).toFixed(1)).join(' ')})`);
+    assert.ok(
+      most < 1,
+      `${where}: the line moved ${most.toFixed(1)}px (${tops.map((top) => (top - at).toFixed(1)).join(' ')})`
+    );
   }
 }
 
@@ -143,7 +146,9 @@ test('what a scroll misses its place by, landing on a whole device pixel, does n
 test('a prompt begun at the top of the view stands still, no line of a reply above it left to hold', async (t) => {
   const p = await reading(t, 1.25);
   const up = await p.run(() => {
-    const prompt = [...document.querySelectorAll('.transcript-virtual-row')].findLast((row) => row.querySelector('.message-body')?.textContent.startsWith('Prompt'));
+    const prompt = [...document.querySelectorAll('.transcript-virtual-row')].findLast((row) =>
+      row.querySelector('.message-body')?.textContent.startsWith('Prompt')
+    );
     return document.querySelector('.transcript').getBoundingClientRect().top - prompt.getBoundingClientRect().top + 11;
   });
   await assertHeld(p, [up]);
@@ -151,7 +156,9 @@ test('a prompt begun at the top of the view stands still, no line of a reply abo
 
 test('a line of code stands still as the lines above it wrap anew', async (t) => {
   const code = (turn) =>
-    Array.from({ length: 30 }, (_, n) => `  const value${n} = compute(${turn}, ${n}); // ${words(1 + (n % 6))}`).join('\n');
+    Array.from({ length: 30 }, (_, n) => `  const value${n} = compute(${turn}, ${n}); // ${words(1 + (n % 6))}`).join(
+      '\n'
+    );
   const replies = [1, 2, 3].map((turn) => ['```ts', code(turn), '```'].join('\n'));
   await assertHeld(await reading(t, 1, replies), [450, 200, 660, 410]);
 });

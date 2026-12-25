@@ -237,9 +237,7 @@ test('a rail page with nothing in it centres its empty state in the page', async
   }
 });
 
-// The usage panel kept "No usage limits to show" and its button right under the
-// title, and other panes' lone notices sat at the top or a few pixels off:
-// every surface below, in its real shell, with nothing or a failure to show.
+// Every surface with a lone notice, in its real shell, with nothing or a failure to show.
 const GALLERY = `
   import './process-shim';
   import { createRoot } from 'react-dom/client';
@@ -306,7 +304,7 @@ const GALLERY = `
 
   const side = (edge, id, body) => (
     <WorkbenchSidePanel side={edge} open embedded hideTabs groups={[[id]]} activeRoot={id}
-      onSelect={noop} onMoveGroup={noop} onMoveView={noop}
+      onSelect={noop}
       descriptors={new Map([[id, { id, label: id, icon: () => null }]])} renderView={() => body} />
   );
   const sidebar = (body) => side('left', 'page',
