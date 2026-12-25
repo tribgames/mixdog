@@ -77,7 +77,14 @@ lookups disabled. The Claude Code baseline uses its standard shipped loop.
 - Initial context: **67% smaller** (median input tokens of the first request, 4.7K vs 14.4K)
 - Model requests: **33% fewer** (6,266 vs 9,284 across 445 trials)
 - Final context: **46% smaller** (median tokens at task end, 18.5K vs 34.3K)
-- Speed: matched — **415s vs 437s** full-trial wall time per trial
+- Speed: similar — **415s vs 437s** full-trial wall time per trial
+
+95% confidence intervals, bootstrapped over the 89 paired tasks with each
+task's trials kept together: score difference −4.9 to +6.1 points, so the runs
+do not tell which side solves more; cost of a typical task (geometric mean)
+29% to 42% lower with Mixdog. The single-pass GPT-6.1 Sol runs above differ by
+−10.3 to +5.8 points over the 87 tasks scored on both sides, equally
+inconclusive.
 
 Both sides are full `k=5` runs: 445 Mixdog trials paired against 445 Codex CLI
 trials. Pairing is per task — each side's five trials are ordered pass-first
