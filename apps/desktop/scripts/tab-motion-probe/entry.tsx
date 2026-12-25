@@ -4,7 +4,23 @@ import { WorkspaceTabStrip } from '../../src/renderer/WorkspaceTabStrip';
 import type { WorkspaceTab } from '../../src/renderer/nav-types';
 
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-const idle = () => new Promise<void>((resolve) => setTimeout(resolve, 240));
+
+/** Runs until the strip stands still: the reported size measured, the entering mark dropped, every transition ended. */
+async function settle(host: HTMLElement, onFrame = () => {}) {
+  const nextFrame = async () => {
+    await frame();
+    onFrame();
+  };
+  const moving = () =>
+    host.querySelector('.workspace-tab.entering, [data-geometry-snap]') !== null ||
+    host.getAnimations({ subtree: true }).some(({ effect }) => effect?.getComputedTiming().endTime !== Infinity);
+  // A size change reaches the strip's ResizeObserver after the first frame's callbacks.
+  await nextFrame();
+  do await nextFrame();
+  while (moving());
+  // The reveal a last change asked for runs one frame later.
+  await nextFrame();
+}
 
 async function exercise(width: number, initialCount: number, additions = 1) {
   const host = document.createElement('div');
@@ -48,7 +64,7 @@ async function exercise(width: number, initialCount: number, additions = 1) {
     );
   try {
     render();
-    await idle();
+    await settle(host);
     const strip = host.querySelector<HTMLElement>('.workspace-tabs');
     if (!strip) throw new Error('The desktop tab strip did not mount');
     const sample = () => {
@@ -71,24 +87,20 @@ async function exercise(width: number, initialCount: number, additions = 1) {
       samples.push(sample());
       await frame();
     }
-    const until = performance.now() + 240;
-    while (performance.now() < until) {
-      await frame();
-      samples.push(sample());
-    }
+    await settle(host, () => samples.push(sample()));
     const settled = sample();
     // Real overflow must still reveal either end, then return to a stationary
     // origin when a wider pane makes every tab fit again.
     activeKey = tabs[0].key;
     render();
-    await idle();
+    await settle(host);
     const selectedFirst = sample();
     activeKey = tabs.at(-1)!.key;
     render();
-    await idle();
+    await settle(host);
     const selectedLast = sample();
     host.style.width = '1280px';
-    await idle();
+    await settle(host);
     const expanded = sample();
     return { width, initialCount, additions, samples, settled, selectedFirst, selectedLast, expanded };
   } finally {
