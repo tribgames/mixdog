@@ -115,7 +115,7 @@ fn format_tokens(value: Option<f64>) -> String {
     if n <= 0.0 {
         return "0".to_owned();
     }
-    if n >= 1_000_000.0 {
+    if n >= mixdog_js::math::ROUNDS_TO_A_MILLION {
         return format!("{}m", to_fixed(n / 1_000_000.0, if n >= 10_000_000.0 { 0 } else { 1 }));
     }
     if n >= 10_000.0 {
@@ -480,6 +480,7 @@ mod tests {
         assert_eq!(format_tokens(Some(999.4)), "999");
         assert_eq!(format_tokens(Some(1500.0)), "1.5k");
         assert_eq!(format_tokens(Some(12_400.0)), "12k");
+        assert_eq!([999_499.0, 999_500.0, 999_950.0].map(|n| format_tokens(Some(n))), ["999k", "1.0m", "1.0m"]);
         assert_eq!(format_tokens(Some(1_250_000.0)), "1.3m");
         assert_eq!(format_tokens(Some(12_000_000.0)), "12m");
     }

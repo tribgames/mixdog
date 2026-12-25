@@ -775,6 +775,9 @@ pub fn to_fixed(x: f64, digits: usize) -> String {
     text
 }
 
+/// From here a count rounds to 1,000 thousand: written in thousands or millions, it reads in millions.
+pub const ROUNDS_TO_A_MILLION: f64 = 999_500.0;
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -6,7 +6,7 @@
 //! `?.`), so a value of an unexpected type gives the figure Node gives. A figure that Node leaves `undefined` is left out of
 //! the detail, as `JSON.stringify` leaves it out.
 
-use mixdog_js::math::{ceil, max, min, round, to_fixed};
+use mixdog_js::math::{ROUNDS_TO_A_MILLION, ceil, max, min, round, to_fixed};
 use mixdog_js::{js_to_lowercase, json_number, number_to_string, to_number, to_number_of, value_to_string};
 use mixdog_view_model::display::context_measurement::{context_measurement_label, context_measurement_stats, measured_context_usage};
 use serde_json::{Map, Value, json};
@@ -94,7 +94,7 @@ fn fmt_number(number: f64) -> String {
     if !number.is_finite() || number <= 0.0 {
         return "0".to_owned();
     }
-    if number >= 1_000_000.0 {
+    if number >= ROUNDS_TO_A_MILLION {
         return format!("{}m", to_fixed(number / 1_000_000.0, 1));
     }
     if number >= 10_000.0 {
@@ -599,4 +599,14 @@ pub fn build_context_panel_model(input: &ContextModelInput) -> ContextPanelModel
         map.insert("speed".to_owned(), json!({ "outputTokensPerSecond": speed }));
     }
     ContextPanelModel { rows: context_rows(&metrics), detail }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_count_that_rounds_to_a_thousand_thousand_reads_in_millions() {
+        assert_eq!([999_499.0, 999_500.0, 999_950.0, 1_000_000.0].map(fmt_number), ["999k", "1.0m", "1.0m", "1.0m"]);
+    }
 }

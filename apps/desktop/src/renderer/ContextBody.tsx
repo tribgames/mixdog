@@ -31,10 +31,13 @@ import { agentRouteProvider } from './provider-display';
 
 type Row = Record<string, unknown>;
 
+/** From here a count rounds to 1,000 thousand: it reads in millions. As `ROUNDS_TO_A_MILLION` of `mixdog-js`. */
+const ROUNDS_TO_A_MILLION = 999_500;
+
 export function compactTokens(value: unknown): string {
   const number = nonNegativeNumber(value);
   if (number <= 0) return '0';
-  if (number >= 1_000_000) return `${(number / 1_000_000).toFixed(number >= 10_000_000 ? 0 : 1)}m`;
+  if (number >= ROUNDS_TO_A_MILLION) return `${(number / 1_000_000).toFixed(number >= 10_000_000 ? 0 : 1)}m`;
   if (number >= 10_000) return `${Math.round(number / 1_000)}k`;
   if (number >= 1_000) return `${(number / 1_000).toFixed(1)}k`;
   return `${Math.round(number)}`;

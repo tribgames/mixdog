@@ -3,7 +3,7 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
-import { ContextBody, contextMix } from './ContextBody.tsx';
+import { compactTokens, ContextBody, contextMix } from './ContextBody.tsx';
 import { t } from './i18n.ts';
 
 function render(measurement, categories) {
@@ -119,4 +119,8 @@ test('a core that states no composition still shows its categories, all as estim
     tools: [200, true],
     messages: [600, true],
   });
+});
+
+test('a count that rounds to a thousand thousand reads in millions', () => {
+  assert.deepEqual([999_499, 999_500, 999_950, 1_000_000].map(compactTokens), ['999k', '1.0m', '1.0m', '1.0m']);
 });

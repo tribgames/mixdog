@@ -124,7 +124,7 @@ fn compact_number(n: f64) -> String {
     if !n.is_finite() {
         return String::new();
     }
-    if n.abs() >= 1_000_000.0 {
+    if n.abs() >= math::ROUNDS_TO_A_MILLION {
         return format!("{}M", math::to_fixed(n / 1_000_000.0, usize::from(n < 10_000_000.0)));
     }
     if n.abs() >= 1_000.0 {
@@ -927,6 +927,11 @@ mod tests {
 
     fn clock_text(_at: f64) -> String {
         "07:59".into()
+    }
+
+    #[test]
+    fn a_count_that_rounds_to_a_thousand_thousand_reads_in_millions() {
+        assert_eq!([999_499.0, 999_500.0, 999_950.0].map(compact_number), ["999K", "1.0M", "1.0M"]);
     }
 
     #[test]

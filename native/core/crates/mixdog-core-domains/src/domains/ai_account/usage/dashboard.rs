@@ -46,7 +46,7 @@ pub fn compact_number(value: f64) -> String {
         return String::new();
     }
     let abs = value.abs();
-    if abs >= 1_000_000.0 {
+    if abs >= mixdog_js::math::ROUNDS_TO_A_MILLION {
         format!("{}M", to_fixed(value / 1_000_000.0, if value >= 10_000_000.0 { 0 } else { 1 }))
     } else if abs >= 1_000.0 {
         format!("{}K", to_fixed(value / 1_000.0, if value >= 10_000.0 { 0 } else { 1 }))
