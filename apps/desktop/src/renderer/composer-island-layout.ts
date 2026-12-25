@@ -122,6 +122,19 @@ export const REST_WIDTH = '--island-rest-width';
  *  its floor and its slot's height (15-composer.css). */
 export const REST_HEIGHT = '--island-rest-pill-height';
 
+/** Over an island with nothing in it a panel opens right above the composer; undone by what it returns. */
+export function restOnNothing(stage: HTMLElement): () => void {
+  const gap = Number.parseFloat(window.getComputedStyle(stage).getPropertyValue('--island-stage-gap')) || 0;
+  const taken = [REST_WIDTH, REST_HEIGHT].map((name) => [name, stage.style.getPropertyValue(name)]);
+  stage.style.removeProperty(REST_WIDTH);
+  stage.style.setProperty(REST_HEIGHT, `${-gap}px`);
+  stage.toggleAttribute('data-bare', true);
+  return () => {
+    stage.toggleAttribute('data-bare', false);
+    for (const [name, value] of taken) stage.style.setProperty(name, value);
+  };
+}
+
 function applyFit(island: HTMLElement, fit: number): void {
   setAttribute(island, 'data-fit', fitTokens(fit));
 }
@@ -328,7 +341,7 @@ export function withoutGlides<T>(_island: Element, read: () => T): T {
 export const ISLAND_COLLAPSE_GRACE_MS = 500;
 /** What the island carries; the stylesheet's empty-island rule tests the same. */
 const ISLAND_CONTENT =
-  '.composer-island-seg, .session-goal-island, .composer-island-approval, .composer-island-flash, .composer-island-quota, .turn-review-bar';
+  '.composer-island-seg, .session-goal-island, .composer-island-approval, .composer-island-flash, .composer-island-quota, .composer-island-panel, .turn-review-bar';
 /** Any element may stand in an arranged pill (one with nothing to tell draws nothing, or an empty form)... */
 const ZONE_CONTENT =
   '.composer-island-approval, .composer-island-flash, .composer-item > :not(:empty):not([hidden]):not([data-island-pending])';

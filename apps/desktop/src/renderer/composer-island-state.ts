@@ -4,10 +4,15 @@ import {
   type Dispatch,
   type ReactNode,
   type SetStateAction,
+  useCallback,
   useContext,
+  useMemo,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+
+/** The panel of its own that a composer's element opens (composer-panels/registry.ts), by the element pressed. */
+export type ComposerPanelTab = `panel:${string}`;
 
 /** The island's expandable tabs. Only one is open at a time; the files
  *  segment opens the pane's side dock instead, and is a tab only where the
@@ -21,7 +26,50 @@ export type ComposerIslandTab =
   | 'files-menu'
   | 'branch'
   | 'git'
-  | 'resume';
+  | 'resume'
+  | ComposerPanelTab;
+
+export const panelTab = (element: string): ComposerPanelTab => `panel:${element}`;
+/** The element whose panel the tab is; '' for the island's own tabs. */
+export const panelElement = (tab: ComposerIslandTab): string => (tab.startsWith('panel:') ? tab.slice(6) : '');
+
+export type IslandTabState = [ComposerIslandTab, Dispatch<SetStateAction<ComposerIslandTab>>];
+const IslandTabsContext = createContext<IslandTabState | null>(null);
+
+/** The open tab of one composer, shared by its island and by the elements that open a panel over it from any zone. Another
+ *  `scope` (a conversation) starts with none open. `offered` is false where there is no island to open one over. */
+export function ComposerIslandTabs({
+  scope,
+  offered = true,
+  children,
+}: {
+  scope: string;
+  offered?: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState<{ scope: string; tab: ComposerIslandTab }>({ scope, tab: '' });
+  const setExpanded = useCallback(
+    (next: SetStateAction<ComposerIslandTab>) =>
+      setOpen((current) => {
+        const shown = current.scope === scope ? current.tab : '';
+        const tab = typeof next === 'function' ? next(shown) : next;
+        return tab === shown ? current : { scope, tab };
+      }),
+    [scope]
+  );
+  const expanded = open.scope === scope ? open.tab : '';
+  const value = useMemo<IslandTabState>(() => [expanded, setExpanded], [expanded, setExpanded]);
+  return createElement(IslandTabsContext.Provider, { value: offered ? value : null }, children);
+}
+
+/** Null where nothing shares one (an element on its own, a composer without an island). */
+export const useSharedIslandTabs = (): IslandTabState | null => useContext(IslandTabsContext);
+
+/** An island standing alone keeps its own. */
+export function useIslandTabs(): IslandTabState {
+  const own = useState<ComposerIslandTab>('');
+  return useSharedIslandTabs() ?? own;
+}
 
 /** What the island draws: its pill of segments, the open tab, or a card or notice in the place of both. */
 export type ComposerIslandMode = 'pill' | 'panel' | 'approval' | 'flash';
@@ -45,11 +93,13 @@ export function IslandTab({ children }: { children: ReactNode }): ReactNode {
 }
 
 /** Whether a press belongs to the open tab: one in the island, or on the segment that opened it, which closes it by
- *  itself, wherever that one stands. */
+ *  itself, wherever that one stands. An element of this composer with a panel of its own closes or replaces it too. */
 export function pressInIsland(target: EventTarget | null, island: Element | null | undefined): boolean {
   if (!(target instanceof Node)) return false;
   if (island?.contains(target)) return true;
   const element = target.nodeType === Node.ELEMENT_NODE ? (target as Element) : target.parentElement;
+  const trigger = element?.closest('[data-panel-trigger]');
+  if (trigger) return trigger.closest('.composer-region') === (island?.closest('.composer-region') ?? null);
   const segment = element?.closest('.composer-zone :is(.composer-island-seg, .session-goal-trigger)');
   return Boolean(
     segment && (segment.matches('[aria-expanded="true"]') || segment.querySelector('[aria-expanded="true"]'))

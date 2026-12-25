@@ -43,8 +43,7 @@ const workspaceFolder = (snapshot: Snapshot | null) =>
   !snapshot || snapshot.transcriptPreview ? null : (snapshot.workspace?.cwd ?? '');
 const turnEndedAtOf = (snapshot: Snapshot | null) => Number(lastTurnEndOf(snapshot)?.at) || 0;
 
-/** The pull request of the conversation's branch and how its checks stand; a click opens it on GitHub, as the Pull Requests
- *  view does where the app has no tab for it. */
+/** The pull request of the conversation's branch and how its checks stand. */
 export function PullElement({ compact, sessionId, projectPath }: ComposerElementProps) {
   const workspace = useSessionLaneSelector(sessionId, workspaceFolder);
   const cwd = sessionId && workspace === null ? '' : workspace || projectPath;
@@ -58,7 +57,7 @@ export function PullElement({ compact, sessionId, projectPath }: ComposerElement
       compact={compact}
       title={`${title} · ${checks?.full ?? t('No checks reported')}`}
       icon={compact ? undefined : GitPullRequest}
-      onClick={() => void window.mixdogDesktop?.openExternal?.(pull.url)?.catch(() => undefined)}
+      panel="pull"
     >
       {compact && (
         <CompactIcon size={14} className="composer-island-seg-icon" data-tone={checks?.tone} aria-hidden="true" />

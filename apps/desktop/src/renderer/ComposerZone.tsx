@@ -1,8 +1,8 @@
 import { memo, type ReactNode, useRef } from 'react';
 import { ComposerModelPicker, type ComposerModelControlProps, ServerAccountBadge } from './ComposerFooter';
-import { useComposerElementActions } from './composer-element-actions';
 import { COMPOSER_EXTRA_ELEMENTS } from './composer-extra-elements';
 import { isElement, isUsage, type Place, placeOf, usageFaceOf, type Zone, ZONES } from './composer-layout';
+import { useComposerPanelTrigger } from './composer-panels/trigger';
 import { ComposerRouteLabel, routeLabelParts } from './composer-route-label';
 import { type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
 import { ReadoutPartContext } from './composer-usage-readout';
@@ -33,11 +33,13 @@ const sheetAlign = (place: Place) => (place.endsWith('left') || place === 'islan
 /** The usage of one provider, or of the one the model in use belongs to. */
 function UsageElement({ id, view, inUse }: { id: string; view: ComposerView; inUse: ModelInUse }) {
   const usage = useProviderUsage(id === 'usage' ? null : id.slice('usage:'.length), inUse);
-  const actions = useComposerElementActions();
+  const trigger = useComposerPanelTrigger(id);
   if (!usage) return null;
+  const face = <UsageFaceView usage={usage} face={usageFaceOf(view.layout, usage.subscription)} />;
+  if (!trigger) return <span className="composer-usage-element">{face}</span>;
   return (
-    <button type="button" className="composer-usage-element" title={t('Open usage')} onClick={actions?.openUsage}>
-      <UsageFaceView usage={usage} face={usageFaceOf(view.layout, usage.subscription)} />
+    <button type="button" className="composer-usage-element" title={t('Usage')} {...trigger}>
+      {face}
     </button>
   );
 }

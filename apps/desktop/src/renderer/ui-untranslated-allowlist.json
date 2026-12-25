@@ -251,6 +251,7 @@
       "Shell": "established developer term in Spanish UI",
       "Plugin": "established software term in Spanish UI",
       "Diff": "established Git term in Spanish UI",
+      "Pull request": "established Git term in Spanish UI",
       "Pull requests": "established Git term in Spanish UI",
       "Rebase": "established Git term in Spanish UI",
       "Base": "same spelling in Spanish",
@@ -332,6 +333,7 @@
       "Diff": "established Git term in French UI",
       "Description": "same spelling in French",
       "Tag": "established Git term in French UI",
+      "Pull request": "established Git term in French UI",
       "Pull requests": "established Git term in French UI",
       "Page {{page}}": "same spelling in French",
       "Instructions": "same spelling in French",
@@ -405,6 +407,7 @@
       "Sponsors": "same spelling in French"
     },
     "it": {
+      "Pull request": "established Git term in Italian UI",
       "link": "established web loanword in Italian UI",
       "Workflow": "established software term in Italian UI",
       "Browser": "established web loanword in Italian UI",
@@ -506,6 +509,7 @@
       "Shell": "established developer term in Portuguese UI",
       "Plugin": "established software term in Portuguese UI",
       "Diff": "established Git term in Portuguese UI",
+      "Pull request": "established Git term in Portuguese UI",
       "Pull requests": "established Git term in Portuguese UI",
       "Rebase": "established Git term in Portuguese UI",
       "Base": "same spelling in Portuguese",
@@ -562,6 +566,7 @@
       "{{count}} cookies": "established web term in Portuguese UI"
     },
     "vi": {
+      "Pull request": "established GitHub term in Vietnamese UI",
       "Tab {{value0}}": "established software term for a tab in Vietnamese UI",
       "video": "established loanword in Vietnamese UI",
       "Video": "established loanword in Vietnamese UI",

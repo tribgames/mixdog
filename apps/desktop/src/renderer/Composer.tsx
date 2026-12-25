@@ -103,6 +103,7 @@ import {
 import { ComposerContextChips } from './composer-context-chips';
 import { useKeptRoom } from './composer-kept-room';
 import { placeOf, type Zone } from './composer-layout';
+import { ComposerPanelContent } from './composer-panels/host';
 import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
 import { useComposerLayout, useComposerView } from './composer-zones';
 import { useMobileRemoteSurface } from './mobile-surface';
@@ -1408,6 +1409,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       {roomAhead && <div className="composer-room-ahead" data-line={zoneDraws(talk, 'below') ? '' : undefined} />}
       {keeps.kept && <div ref={keeps.room} />}
       {!look && <ComposerIslandItems view={view} {...zoneSource} />}
+      <ComposerPanelContent
+        sessionId={sessionId ?? ''}
+        projectPath={projectScope}
+        projectLabel={projectLabel}
+        provider={provider}
+        model={model}
+        account={account}
+      />
       {(!agentMode || mediaRefusal) && (
         <ComposerTray scope={identityScope}>
           {mediaRefusal && (

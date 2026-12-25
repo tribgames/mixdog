@@ -34,7 +34,6 @@ export const STUDIO_NARROW_PANE = 760;
 export const TILE_SIZES = [3, 4, 5, 6] as const;
 export const TILE_SIZE_KEY = 'mixdog.studio-tile-size';
 export const RATIO_CACHE_KEY = 'mixdog.studio-tile-ratios';
-export const DISMISSED_JOBS_KEY = 'mixdog.studio-dismissed-jobs';
 let videoPosterFallbackTail: Promise<void> = Promise.resolve();
 
 export function scheduleVideoPosterFallback<T>(task: () => Promise<T>): Promise<T> {

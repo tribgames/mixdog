@@ -9,6 +9,8 @@ import {
 } from './composer-element-actions';
 import { type ComposerElementProps, ElementCount, ElementSegment } from './composer-element-parts';
 import { PullElement } from './composer-element-pull';
+import { ScheduleElement } from './composer-element-schedule';
+import { StudioElement } from './composer-element-studio';
 import { TimeElement } from './composer-element-time';
 import { costReadoutItem } from './composer-usage-readout';
 import { useConversationRuns } from './conversation-run-store';
@@ -18,37 +20,29 @@ import { usePaneKey } from './pane-key-context';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from './routines-tile';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { usageMoney } from './usage-format';
-import { revealVisualizeTab, useVisualizeState } from './visualize-store';
+import { useVisualizeState } from './visualize-store';
 
-/** How many outputs the conversation shows; a click opens the one last in front, in the Visualize view. */
+/** How many outputs the conversation shows. */
 function OutputsElement({ compact, sessionId }: ComposerElementProps) {
-  const { tabs, active } = useVisualizeState(sessionId);
-  const count = tabs.length;
-  const shown = tabs.find((tab) => tab.id === active) ?? tabs[count - 1];
-  if (!shown) return null;
+  const count = useVisualizeState(sessionId).tabs.length;
+  if (count === 0) return null;
   const text = t('Outputs {{count}}', { count });
   return (
-    <ElementSegment
-      compact={compact}
-      title={text}
-      icon={Package}
-      onClick={() => revealVisualizeTab(sessionId, shown.id)}
-    >
+    <ElementSegment compact={compact} title={text} icon={Package} panel="outputs">
       <ElementCount text={text} count={count} compact={compact} />
     </ElementSegment>
   );
 }
 
-/** The other conversations at work, and those that wait for the user; a click shows the Sessions list. */
+/** The other conversations at work, and those that wait for the user. */
 function OthersElement({ compact, sessionId }: ComposerElementProps) {
   const { listed, working } = useConversationRuns();
   const held = useHeldWorkingIds(working);
   const { needsUser, asking, waiting } = useSessionAttentionIndex();
-  const actions = useComposerElementActions();
   const others = [...listed].filter((id) => id !== sessionId);
   const needing = others.filter((id) => needsUser.has(id));
   const running = others.filter((id) => !needsUser.has(id) && (held.has(id) || waiting.has(id))).length;
-  if (!actions || (running === 0 && needing.length === 0)) return null;
+  if (running === 0 && needing.length === 0) return null;
   const runningText = running > 0 ? t('Running {{count}}', { count: running }) : '';
   let needingText = '';
   if (needing.some((id) => asking.has(id))) needingText = t('Needs you {{needs}}', { needs: needing.length });
@@ -58,7 +52,7 @@ function OthersElement({ compact, sessionId }: ComposerElementProps) {
       compact={compact}
       title={[t('Other conversations'), runningText, needingText].filter(Boolean).join(' · ')}
       icon={MessagesSquare}
-      onClick={actions.openSessions}
+      panel="others"
     >
       {runningText && <ElementCount text={runningText} count={running} compact={compact} />}
       {needingText && <ElementCount text={needingText} count={needing.length} compact={compact} tone="warning" />}
@@ -69,20 +63,19 @@ function OthersElement({ compact, sessionId }: ComposerElementProps) {
 function ProjectElement({ compact, sessionId, projectLabel }: ComposerElementProps) {
   if (!sessionId || !projectLabel) return null;
   return (
-    <ElementSegment compact={compact} title={projectLabel} icon={Folder}>
+    <ElementSegment compact={compact} title={projectLabel} icon={Folder} panel="project">
       {!compact && <span className="composer-island-seg-text">{projectLabel}</span>}
     </ElementSegment>
   );
 }
 
-/** The conversation's estimated cost, as the session panel's Usage row words it; a click opens Usage, as the readout does. */
+/** The conversation's estimated cost, as the session panel's Usage row words it. */
 function CostElement({ compact, sessionId }: ComposerElementProps) {
   const usd = Number(usePaneSlice(sessionId, usageSlice).stats?.costUsd);
-  const actions = useComposerElementActions();
-  if (!actions || !(usd > 0)) return null;
+  if (!(usd > 0)) return null;
   const { text, label } = costReadoutItem(usageMoney(usd));
   return (
-    <ElementSegment compact={compact} title={label} onClick={actions.openUsage}>
+    <ElementSegment compact={compact} title={label} panel="cost">
       {text}
     </ElementSegment>
   );
@@ -132,6 +125,8 @@ export const COMPOSER_EXTRA_ELEMENTS = {
   outputs: OutputsElement,
   time: TimeElement,
   others: OthersElement,
+  schedule: ScheduleElement,
+  studio: StudioElement,
   project: ProjectElement,
   pull: PullElement,
   cost: CostElement,

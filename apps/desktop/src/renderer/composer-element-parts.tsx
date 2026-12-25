@@ -1,5 +1,6 @@
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useComposerPanelTrigger } from './composer-panels/trigger';
 import { splitCountPhrase } from './island-marks';
 import './composer-extra-elements.css';
 
@@ -16,12 +17,13 @@ export interface ComposerElementProps {
 }
 
 /** One element: an island segment there, a readout of the footer's look anywhere else (composer-extra-elements.css). A
- *  button where it opens something, plain text otherwise. */
+ *  button where it opens something, its panel or what `onClick` does, plain text otherwise. */
 export function ElementSegment({
   compact,
   title,
   icon: Icon,
   role = 'img',
+  panel,
   onClick,
   onPrefetch,
   children,
@@ -31,11 +33,14 @@ export function ElementSegment({
   title: string;
   icon?: LucideIcon;
   role?: 'img' | 'timer';
+  /** The element whose panel a press opens. */
+  panel?: string;
   onClick?(): void;
   /** Runs when the pointer or the focus reaches it. */
   onPrefetch?(): void;
   children?: ReactNode;
 }) {
+  const trigger = useComposerPanelTrigger(panel);
   const shared = {
     className: 'composer-island-seg composer-element',
     'data-compact': compact || undefined,
@@ -48,6 +53,13 @@ export function ElementSegment({
       {children}
     </>
   );
+  if (trigger) {
+    return (
+      <button type="button" {...shared} {...trigger}>
+        {content}
+      </button>
+    );
+  }
   if (!onClick) {
     return (
       <span {...shared} role={role}>

@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { type ComposerPanelTrigger, useComposerPanelTrigger } from './composer-panels/trigger';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { useSurfaceActive } from './surface-activity';
@@ -398,6 +399,7 @@ function ReadoutItems({ items }: { items: ReadoutItem[] }): ReactNode {
 export function FittedReadout({
   variants,
   onClick,
+  trigger,
   title,
   className = '',
   gap = ITEM_GAP,
@@ -405,6 +407,8 @@ export function FittedReadout({
 }: {
   variants: ReadoutItem[][];
   onClick?(): void;
+  /** In place of `onClick`: the panel a press opens. */
+  trigger?: ComposerPanelTrigger | null;
   title: string;
   className?: string;
   /** The room between items and around a `·`, in px (--readout-gap): a word space where the line is read as text. */
@@ -520,7 +524,7 @@ export function FittedReadout({
   const classes = `composer-usage-readout ${className}`.trim();
   const style = gap === ITEM_GAP ? undefined : ({ '--readout-gap': `${gap}px` } as CSSProperties);
   const items = <ReadoutItems items={variants[Math.max(index, 0)]} />;
-  if (!onClick) {
+  if (!onClick && !trigger) {
     return (
       // biome-ignore lint/a11y/useSemanticElements: fieldset default border/padding/margin would change the line.
       <span
@@ -544,6 +548,7 @@ export function FittedReadout({
       hidden={index < 0}
       onClick={onClick}
       title={title}
+      {...trigger}
     >
       {items}
     </button>
@@ -555,17 +560,19 @@ export function FittedReadout({
 export function ComposerReadout({
   variants,
   onClick,
+  trigger,
   title,
 }: {
   variants: ReadoutItem[][];
   onClick(): void;
+  trigger?: ComposerPanelTrigger | null;
   title: string;
 }) {
   const inZone = useContext(ReadoutPartContext) !== null;
-  if (!inZone) return <FittedReadout variants={variants} onClick={onClick} title={title} />;
+  if (!inZone) return <FittedReadout variants={variants} onClick={onClick} trigger={trigger} title={title} />;
   if (!variants.length) return null;
   return (
-    <button type="button" className="composer-usage-readout" onClick={onClick} title={title}>
+    <button type="button" className="composer-usage-readout" onClick={onClick} title={title} {...trigger}>
       <span className="composer-words">
         <ReadoutItems items={variants[0]} />
       </span>
@@ -576,11 +583,22 @@ export function ComposerReadout({
   );
 }
 
-/** Muted icon + value items; a click opens the Usage view. */
+/** The element each part is; the phone's whole line opens as its first. */
+const PART_ELEMENTS: Record<keyof ReadoutParts, string> = { total: 'tokens', speed: 'speed', hit: 'cache' };
+
+/** Muted icon + value items; a press opens the usage panel over the island, or the Usage view where there is no island. */
 export function ComposerUsageReadout({ snapshot, onOpenUsage }: { snapshot: Snapshot; onOpenUsage(): void }) {
   const part = useContext(ReadoutPartContext);
+  const trigger = useComposerPanelTrigger(PART_ELEMENTS[part ?? 'total']);
   const liveSpeed = liveTokensPerSecond(snapshot.spinner);
   const parts = composerReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed);
   const variants = readoutVariants(part ? { [part]: parts[part] } : parts);
-  return <ComposerReadout variants={variants} onClick={onOpenUsage} title={t('Open usage')} />;
+  return (
+    <ComposerReadout
+      variants={variants}
+      onClick={onOpenUsage}
+      trigger={trigger}
+      title={trigger ? t('Usage') : t('Open usage')}
+    />
+  );
 }

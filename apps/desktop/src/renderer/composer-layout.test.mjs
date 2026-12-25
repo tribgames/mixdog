@@ -9,6 +9,7 @@ const { restore } = installTestDom(null, {
 after(restore);
 
 const {
+  appearsIn,
   applyPreset,
   capsulesWithout,
   DEFAULT_CONTEXT_FACE,
@@ -460,6 +461,27 @@ test('ids this version does not know are kept through reading, editing and stori
   setComposerLayout(moveItem(read, 'git', { place: 'island-mid', capsule: 0, index: 1 }));
   assert.deepEqual(stored().places['island-mid'], [['goal', 'git', 'line:1', 'weather'], ['moon']]);
   assert.deepEqual(stored().hiding.island, ['moon', 'goal']);
+});
+
+test('a layout stored before schedules and Studio had elements reads as it was, and takes them where they are put', () => {
+  const places = { 'island-mid': [['goal', 'others']], 'below-left': [['time', 'cost']] };
+  store({ places, hiding: { island: ['others', 'goal'] } });
+  const read = getComposerLayout();
+  assert.deepEqual([at(read, 'island-mid'), at(read, 'below-left')], [['goal others'], ['time cost']]);
+  assert.deepEqual(hidingOrder(read, 'island'), ['others', 'goal']);
+  let own = moveItem(read, 'schedule', { place: 'island-end', beside: 0 });
+  own = moveItem(own, 'studio', { place: 'below-left', capsule: 0, index: 1 });
+  setComposerLayout(own);
+  const next = getComposerLayout();
+  assert.deepEqual([at(next, 'island-end'), at(next, 'below-left')], [['schedule'], ['time studio cost']]);
+  assert.deepEqual(hidingOrder(next, 'below'), ['cost', 'time', 'studio']);
+  assert.deepEqual(hidingOrder(next, 'island'), ['schedule', 'others', 'goal']);
+  assert.deepEqual(stored().places['island-end'], [['schedule']]);
+  for (const id of ['schedule', 'studio']) {
+    assert.ok(appearsIn(id, 'new-task'), id);
+    for (const preset of PRESET_IDS)
+      assert.equal(placeOf(applyPreset(read, preset), id), null, `${preset} has no ${id}`);
+  }
 });
 
 test('broken data reads as the nearest sound layout', () => {

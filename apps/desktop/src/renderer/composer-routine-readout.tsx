@@ -138,7 +138,7 @@ function openRoutinesTab(sessionId: string) {
 }
 
 /** A re-render each minute while the window is visible, for the relative time. */
-function useMinuteTick(enabled: boolean) {
+export function useMinuteTick(enabled: boolean) {
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!enabled) return undefined;

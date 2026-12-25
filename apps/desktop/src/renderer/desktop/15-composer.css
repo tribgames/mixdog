@@ -206,6 +206,7 @@
     .composer-island-approval,
     .composer-island-flash,
     .composer-island-quota,
+    .composer-island-panel,
     .turn-review-bar
   )
 ) {
@@ -2634,7 +2635,7 @@ html:not([data-mixdog-mobile-tabs])
   background: var(--mx-danger);
 }
 /* Hover answers like the model trigger beside it: a wash and the text colour. */
-:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible) {
+:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

@@ -6,6 +6,7 @@ import {
   CircleCheck,
   CircleDollarSign,
   CircleGauge,
+  Clock,
   Cpu,
   DatabaseZap,
   FileDiff,
@@ -19,11 +20,14 @@ import {
   type LucideIcon,
   MessagesSquare,
   Package,
+  Palette,
   SquareTerminal,
   Timer,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { ElementCount, ElementSegment } from '../composer-element-parts';
+import { ScheduleValue } from '../composer-element-schedule';
+import { StudioValue } from '../composer-element-studio';
 import {
   appearsIn,
   type ComposerLayout,
@@ -92,6 +96,7 @@ const READOUT = usageReadoutParts({
   speedMs: 1_000_000,
 });
 
+const MINUTE = 60_000;
 const noop = () => undefined;
 
 function Mark({ icon: Icon }: { icon: LucideIcon }) {
@@ -251,6 +256,18 @@ const ELEMENTS: Record<Exclude<ElementId, `usage:${string}` | 'usage' | 'context
         />
       </>
     )),
+  },
+  schedule: {
+    name: () => t('Schedules'),
+    note: () => t('When the next schedule runs'),
+    mark: <Mark icon={Clock} />,
+    ...extra(Clock, (compact) => <ScheduleValue compact={compact} nextAt={Date.now() + 40 * MINUTE} />),
+  },
+  studio: {
+    name: () => t('Studio'),
+    note: () => t('What Studio is generating'),
+    mark: <Mark icon={Palette} />,
+    ...extra(Palette, (compact) => <StudioValue compact={compact} generating={2} />),
   },
   project: {
     name: () => t('Project'),

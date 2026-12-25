@@ -7,6 +7,7 @@ import {
   layOutFold,
   REST_HEIGHT,
   REST_WIDTH,
+  restOnNothing,
   rootFitKey,
   sameFoldFit,
 } from './composer-island-layout';
@@ -310,9 +311,7 @@ class ZoneFitter {
   private rest(any: boolean): void {
     const stage = this.stage as HTMLElement;
     if (!any) {
-      const gap = Number.parseFloat(window.getComputedStyle(stage).getPropertyValue('--island-stage-gap')) || 0;
-      stage.style.removeProperty(REST_WIDTH);
-      stage.style.setProperty(REST_HEIGHT, `${-gap}px`);
+      restOnNothing(stage);
       return;
     }
     const drawn = this.frame.hasAttribute('data-spread')

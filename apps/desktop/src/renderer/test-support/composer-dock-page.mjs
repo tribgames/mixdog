@@ -282,6 +282,8 @@ export async function dockPage(t, { phone } = {}) {
     bundle: true,
     write: false,
     format: 'iife',
+    // The dock's import graph reaches main/remote-access-window.ts, whose electron import is dynamic and never runs here.
+    external: ['electron'],
     jsx: 'automatic',
     banner: { js: 'globalThis.process = { env: {}, platform: "win32", versions: {} };' },
     define: { 'process.env.NODE_ENV': '"development"' },

@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { ApprovalOpenSessionContext } from './approval-prompt';
 import { deferredModule, useDeferredModule } from './deferred-module';
-import { IslandSegmentPending } from './composer-island-state';
+import { ComposerIslandTabs, IslandSegmentPending } from './composer-island-state';
 import {
   ComposerIsland,
   type ComposerIslandFlash,
@@ -338,5 +338,11 @@ export function ComposerDock({
       {children}
     </div>
   );
-  return <ComposerItemSlots>{region}</ComposerItemSlots>;
+  return (
+    <ComposerItemSlots>
+      <ComposerIslandTabs scope={reviewSessionId} offered={islandMounted || awaitingLane}>
+        {region}
+      </ComposerIslandTabs>
+    </ComposerItemSlots>
+  );
 }

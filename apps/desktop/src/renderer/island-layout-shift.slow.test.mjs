@@ -392,7 +392,9 @@ function sharedBrowser() {
         jsx: 'automatic',
         logLevel: 'silent',
         plugins,
-        loader: { ...loader, '.jpg': 'dataurl' },
+        // The dock's import graph reaches main/remote-access-window.ts, whose electron import is dynamic and never runs here.
+        external: ['electron'],
+        loader: { ...loader, '.jpg': 'dataurl', '.webm': 'empty' },
       });
     const [script, panels, styles] = await Promise.all([
       bundle(PAGE, 'tsx'),

@@ -64,9 +64,12 @@ export function routineOwners(setup: RecordValue): Set<string> {
 }
 
 /** The schedules `agentId` owns. */
-export function routineRows(schedules: readonly RecordValue[], agentId: string): RoutineRow[] {
+export const routineRows = (schedules: readonly RecordValue[], agentId: string): RoutineRow[] =>
+  scheduleRows(schedules.filter(ownedBy(agentId)));
+
+/** Every schedule given, whoever owns it. */
+export function scheduleRows(schedules: readonly RecordValue[]): RoutineRow[] {
   return schedules
-    .filter(ownedBy(agentId))
     .map((row) => {
       const cwd = typeof row.cwd === 'string' ? row.cwd : '';
       const enabled = row.enabled !== false;

@@ -7,7 +7,16 @@ import type { DesktopSessionSummary } from '../shared/contract';
 
 type ConversationRow = Pick<
   DesktopSessionSummary,
-  'id' | 'archived' | 'agentSession' | 'agentHome' | 'classification' | 'leadWorking' | 'agentWorking'
+  | 'id'
+  | 'archived'
+  | 'agentSession'
+  | 'agentHome'
+  | 'classification'
+  | 'leadWorking'
+  | 'agentWorking'
+  | 'working'
+  | 'sourceType'
+  | 'sourceName'
 >;
 
 export interface ConversationRuns {
@@ -15,9 +24,11 @@ export interface ConversationRuns {
   listed: ReadonlySet<string>;
   /** Those of them at work. */
   working: ReadonlySet<string>;
+  /** The names of the schedules a session of theirs runs for now. */
+  schedules: ReadonlySet<string>;
 }
 
-let runs: ConversationRuns = { listed: new Set(), working: new Set() };
+let runs: ConversationRuns = { listed: new Set(), working: new Set(), schedules: new Set() };
 const listeners = new Set<() => void>();
 
 const isListed = (row: ConversationRow) =>
@@ -44,8 +55,12 @@ export function publishConversationRuns(rows: readonly ConversationRow[]): void 
     runs.working,
     conversations.filter((row) => row.leadWorking === true || row.agentWorking === true).map((row) => row.id)
   );
-  if (listed === runs.listed && working === runs.working) return;
-  runs = { listed, working };
+  const started = rows.flatMap((row) =>
+    row.working === true && row.sourceType === 'schedule' && row.sourceName ? [row.sourceName] : []
+  );
+  const schedules = kept(runs.schedules, [...new Set(started)]);
+  if (listed === runs.listed && working === runs.working && schedules === runs.schedules) return;
+  runs = { listed, working, schedules };
   for (const listener of [...listeners]) listener();
 }
 

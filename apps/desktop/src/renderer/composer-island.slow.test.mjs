@@ -2041,7 +2041,16 @@ function bundleRealPage(contents) {
     write: false,
     format: 'iife',
     jsx: 'automatic',
-    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
+    // The dock's import graph reaches main/remote-access-window.ts, whose electron import is dynamic and never runs here.
+    external: ['electron'],
+    loader: {
+      '.woff': 'dataurl',
+      '.woff2': 'dataurl',
+      '.ttf': 'dataurl',
+      '.svg': 'dataurl',
+      '.jpg': 'empty',
+      '.webm': 'empty',
+    },
   });
 }
 
