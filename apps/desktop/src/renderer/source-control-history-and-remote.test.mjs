@@ -278,6 +278,7 @@ test('a commit says when it was made in the language of the app; an entry withou
   const entries = [
     commitEntry({ hash: 'a', when: '3 minutes ago', authoredAt: new Date(Date.now() - 180_500).toISOString() }),
     commitEntry({ hash: 'b', when: '4 minutes ago', authoredAt: '' }),
+    commitEntry({ hash: 'c', when: '3 years ago', authoredAt: new Date(2021, 9, 9, 12).toISOString() }),
   ];
   const rowProps = () => ({
     remoteName: 'origin',
@@ -300,6 +301,7 @@ test('a commit says when it was made in the language of the app; an entry withou
     )
   );
   const rows = [...host.querySelectorAll('.dock-scm-commit-row')];
+  assert.match(rows.pop().querySelector('small').textContent, /^Tester · 2021년 10월 9일/);
   assert.deepEqual(
     rows.map((row) => row.querySelector('small').textContent),
     ['Tester · 3분 전', 'Tester · 4 minutes ago']

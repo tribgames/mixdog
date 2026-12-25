@@ -8,6 +8,7 @@ import { timeFormatOptions } from './time-format-preference';
 
 const when = (at: number) =>
   new Date(at).toLocaleString(uiFormatLocale(), {
+    ...(new Date(at).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
     month: 'short',
     day: 'numeric',
     hour: '2-digit',
