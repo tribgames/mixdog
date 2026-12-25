@@ -17,6 +17,8 @@ import { PaneDockToggles } from './pane-dock-toggles.tsx';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core.ts';
 import { TerminalPeekLines } from './terminal-peek-line.tsx';
 import { ToolActivityGroup } from './TranscriptView.tsx';
+import { itemRows, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
+import { mountTranscriptPane } from './test-support/transcript-pane.mjs';
 
 const run = (id, command, result) => ({
   kind: 'tool',
@@ -58,7 +60,7 @@ test('only a run whose reply names its terminal leaves a card; a pending call le
     { id: 'g', command: 'ls', terminalId: 'session-terminal:sess-1' },
   ]);
   assert.deepEqual(
-    desktopToolActivityTerminalRuns([run('h', 'cargo test', coreReply)]),
+    desktopToolActivityTerminalRuns([run('h', 'cargo test', coreReply)], ''),
     [],
     'without a session a tab reply names no terminal, so no run is recorded'
   );
@@ -359,3 +361,75 @@ test("a deleted session's transcript shown again records its runs again, and the
       await unsubscribe();
     }
   }));
+
+const CORE_REPLY =
+  'Terminal run: tab 2 · 2 pwsh running C:\\work · cursor=42\nCommand sent to the side terminal. Read its output with action=read tab=2 since=42.';
+const RUN_ARGS = { action: 'run', command: './set-password.ps1', wait_ms: 2000 };
+const CORE_CALLS = [
+  ['called directly', 'terminal', RUN_ARGS],
+  ['through call_tool', 'call_tool', { name: 'terminal', arguments: RUN_ARGS }],
+];
+/** The rows a transcript makes of the core's `terminal` card: a running or finished live one, or the restored one. */
+const coreRows = (name, input, { live, done }) =>
+  mergeToolRows(
+    itemRows({
+      type: 'toolCall',
+      id: `run-${name}`,
+      name,
+      input,
+      run: {
+        callId: 'call-1',
+        startedAt: 10,
+        ...(done ? { result: CORE_REPLY, completedCount: 1, completedAt: 20 } : {}),
+        ...(live ? { live: true } : {}),
+      },
+      meta: { at: 10, status: done ? 'completed' : 'inProgress' },
+    })
+  );
+
+for (const [how, name, input] of CORE_CALLS) {
+  test(`a bot chat shows the line of a terminal run ${how}, live and restored, and it opens the run's tab`, async (t) => {
+    const revealed = [];
+    t.after(onTerminalRevealRequested((sessionId) => revealed.push(sessionId)));
+    t.after(() => releaseSessionTerminalTabs('s1'));
+    const view = await mountTranscriptPane(t, { agentMode: true });
+    const before = [
+      { kind: 'user', id: 'u', text: 'go', at: 1 },
+      { kind: 'assistant', id: 'a0', text: 'first', at: 5 },
+    ];
+    const after = [
+      { kind: 'assistant', id: 'a1', text: 'second', at: 30 },
+      { kind: 'turndone', id: 'd', status: 'done', elapsedMs: 30, at: 31, finalAssistantId: 'a1' },
+    ];
+    const lines = () => [...view.document.querySelectorAll('.transcript-terminal-peek')];
+    await view.render({ items: [...before, ...coreRows(name, input, { live: true, done: false })], busy: true });
+    assert.equal(lines().length, 0, 'a call still running has no tab yet');
+    await view.render({ items: [...before, ...coreRows(name, input, { live: true, done: true })], busy: true });
+    assert.deepEqual(
+      lines().map((line) => line.textContent),
+      ['Terminal·./set-password.ps1·View']
+    );
+    await view.render({ items: [...before, ...coreRows(name, input, { live: false, done: true }), ...after] });
+    assert.equal(lines().length, 1);
+    await act(async () => lines()[0].dispatchEvent(new view.dom.window.MouseEvent('click', { bubbles: true })));
+    assert.deepEqual(revealed, ['s1']);
+    assert.equal(activeSessionTerminalId('s1'), 'session-terminal:s1:2');
+  });
+
+  test(`a conversation's tool group ends the row of a terminal run ${how} with "View"`, () =>
+    withPeekDom(async ({ dom, root, sid }) => {
+      const revealed = [];
+      const unsubscribe = await subscribeReveal(revealed);
+      const items = coreRows(name, input, { live: true, done: true });
+      try {
+        await act(async () => root.render(React.createElement(ToolActivityGroup, { items, disclosureScope: sid })));
+        await openGroup(dom);
+        const view = dom.window.document.querySelector('.tool-activity-item-view');
+        await act(async () => view.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true })));
+        assert.deepEqual(revealed, [sid]);
+        assert.equal(activeSessionTerminalId(sid), `session-terminal:${sid}:2`);
+      } finally {
+        await unsubscribe();
+      }
+    }));
+}
