@@ -129,9 +129,10 @@ impl InspectorState {
         *self = Self { request: self.request + 1, ..Self::default() };
     }
 
+    /// What the list shows: the categories that hold something, or the entries of the open one.
     fn choices<'a>(&self, props: &InspectorProps<'a>) -> Vec<&'a Value> {
         if self.category.is_empty() {
-            items(field(Some(props.inspection), "categories")).iter().collect()
+            items(field(Some(props.inspection), "categories")).iter().filter(|category| to_number_of(field(Some(*category), "tokens")) > 0.0).collect()
         } else {
             items(field(Some(props.inspection), "entries"))
                 .iter()
@@ -481,6 +482,24 @@ mod tests {
         assert_eq!(state.preview().map(|preview| preview.text.as_str()), Some("Loading preview\u{2026}"));
         state.finish_inspect(1, InspectOutcome::Answer(Some(json!({ "text": "hello", "truncated": true }))));
         assert_eq!(state.preview(), Some(&Preview { text: "hello".to_owned(), truncated: true }));
+    }
+
+    #[test]
+    fn a_category_that_holds_nothing_is_no_row_and_none_can_be_selected() {
+        let value = json!({ "revision": "r1", "entries": [], "categories": [
+            { "key": "mcp", "label": "MCP tools", "tokens": 0, "count": 117 },
+            { "key": "memory", "label": "Memory files", "tokens": 35, "count": 1 },
+            { "key": "reasoning", "label": "Reasoning tokens", "tokens": 0, "count": 0 },
+        ] });
+        let props = props(&value);
+        let mut state = InspectorState::new();
+        let mut grid = mixdog_term::frame::Grid::new(40, 12);
+        paint_context_inspector(&mut Painter::new(&mut grid), 0, 0, &props, &state);
+        let text = (0..12).map(|row| grid.row_text(row)).collect::<Vec<_>>().join("\n");
+        assert!(text.contains("Memory files") && !text.contains("MCP tools") && !text.contains("Reasoning tokens"), "{text}");
+        press(&mut state, "\x1b[B", &props);
+        press(&mut state, "\r", &props);
+        assert_eq!(state.category(), "memory");
     }
 
     #[test]
