@@ -8,6 +8,7 @@ import { SessionTerminalTabs } from '../SessionTerminalTabs';
 import {
   getSessionTerminalTabs,
   giveTerminalTabs,
+  openSessionTerminalTab,
   returnTerminalTabs,
   subscribeSessionTerminalTabs,
   takeTerminalTabs,
@@ -16,7 +17,7 @@ import { setTerminalCarry, type TerminalCarry } from '../terminal-carry';
 import { requestTerminalFocus } from '../terminal-command-request';
 import { registerTerminalPathOpener, type TerminalPathRequest } from '../terminal-links';
 import { askMainWindow } from './conversation-requests';
-import type { SeparateSurface, SeparateSurfaceProps } from './surface';
+import type { SeparateReturn, SeparateSurface, SeparateSurfaceProps } from './surface';
 
 type TerminalPart = SeparatePart & { kind: 'terminal' };
 
@@ -54,11 +55,12 @@ function receive({ carries }: TerminalHandover): void {
   }
 }
 
-function restore(part: TerminalPart, handover: SeparateHandover): void {
+function restore(part: TerminalPart, handover: SeparateHandover, how: SeparateReturn = 'shown'): void {
   const { activeId, held } = handover as TerminalHandover;
   receive(handover);
-  returnTerminalTabs(separateKey(part), held);
-  if (activeId) requestTerminalFocus(part.sessionId, activeId);
+  const shown = how === 'shown';
+  returnTerminalTabs(separateKey(part), held, shown);
+  if (shown && activeId) requestTerminalFocus(part.sessionId, activeId);
 }
 
 /** A file its terminals link to opens in the main window, which has the editor. */
@@ -87,6 +89,7 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
     receive(handover);
     void takeTerminalTabs(separateKey(part), sessionId, { ids: part.tabIds, activeId, onReleased: onClose }).then(
       () => {
+        if (!getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId);
         requestTerminalFocus(sessionId, getSessionTerminalTabs(sessionId).activeId);
         setTaken(true);
       }

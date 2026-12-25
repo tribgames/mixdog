@@ -173,22 +173,7 @@ test('a panel in a window of its own is served there: its events, page script, c
       await service.execute({ sessionId: 's1', cwd, action: 'open', input });
       await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
       windows.push(apart.window);
-      // It reads the tabs before it mounts their frames: from then on a page cannot leave its lease there either.
-      const [state] = service.snapshot();
-      const { url } = state.tabs[0].panes[0];
-      apart.pane.url = url;
-      apart.nested.url = `${url}#nested`;
-      let stopped = 0;
-      apart.window.webContents.emit('will-frame-navigate', {
-        isMainFrame: false,
-        frame: apart.pane,
-        initiator: apart.pane,
-        url: 'https://elsewhere.test/',
-        preventDefault: () => {
-          stopped += 1;
-        },
-      });
-      assert.equal(stopped, 1);
+      service.guardWindow(apart.window.webContents);
 
       service.openRequested({ sessionId: 's1', openUrl: 'https://elsewhere.test/' });
       assert.equal(fake.events.at(-1).openUrl, 'https://elsewhere.test/');
@@ -207,6 +192,51 @@ test('a panel in a window of its own is served there: its events, page script, c
       );
       await service.captureRect({ x: 0, y: 0, width: 10, height: 10 }, apart.window.webContents);
       assert.deepEqual([fake.captures.length, apart.captures.length], [0, 1], 'the window that asks is pictured');
+    },
+    { separateWindows: () => windows }
+  );
+});
+
+/** A page that leaves for a `blob:` of its own as it loads; whether it was held back. */
+function redirectsAtOnce({ window, pane }, url) {
+  pane.url = url;
+  let stopped = false;
+  window.webContents.emit('will-frame-navigate', {
+    isMainFrame: false,
+    frame: pane,
+    initiator: pane,
+    url: `blob:${new URL(url).origin}/8a0c`,
+    preventDefault: () => {
+      stopped = true;
+    },
+  });
+  return stopped;
+}
+
+test('a page that redirects at once is held in every window, before that has asked for anything', () => {
+  const windows = [];
+  return withDesktopService(
+    async ({ cwd, fake, service }) => {
+      assert.equal(fake.window.webContents.listenerCount('will-frame-navigate'), 1, 'as the host is made');
+      const input = { targets: [join(cwd, 'site', 'index.html')] };
+      await service.execute({ sessionId: 's1', cwd, action: 'open', input });
+      await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
+      const { url } = fake.events.at(-1).state.tabs[0].panes[0];
+      // The frame as main makes it: its page has the tabs from the window they left.
+      const apart = fakeWindow();
+      windows.push(apart.window);
+      service.guardWindow(apart.window.webContents);
+      // Its zoom keys work before anything was sent to it.
+      apart.window.webContents.focusedFrame = apart.pane;
+      const key = { type: 'keyDown', key: '+', control: true };
+      apart.window.webContents.emit('before-input-event', { preventDefault() {} }, key);
+      assert.deepEqual(apart.events, [{ sessionId: '', zoom: 'in' }]);
+
+      assert.equal(redirectsAtOnce(apart, url), true);
+
+      assert.equal(redirectsAtOnce(fake, url), true, 'the main window');
+      assert.equal(apart.window.webContents.listenerCount('did-frame-finish-load'), 1);
+
     },
     { separateWindows: () => windows }
   );

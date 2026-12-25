@@ -43,7 +43,7 @@ import {
 } from './session-side-surface-policy';
 import { useSessionTerminalSurfaces } from './session-terminal-surfaces';
 import { forgetPanelTabOrders } from './separate/tab-slide';
-import { type OutPart, outParts, panelWindow, useOutParts } from './separate/out-parts';
+import { type OutPart, opensHere, outParts, useOutParts } from './separate/out-parts';
 import { useStableEvent } from './use-stable-event';
 import {
   readRoutinesTilePreference,
@@ -304,7 +304,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
    *  dock showed gives way. */
   const setSessionSideSurface = useCallback(
     (sessionId: string, surface: SessionSideSurface | null) => {
-      if (surface && panelWindow(surface, borrowedOwner(sessionId, surface))) return;
+      if (surface && !opensHere(surface, borrowedOwner(sessionId, surface))) return;
       if (surface === 'browser') browserAutoRevealSuppressed.current.delete(sessionId);
       setPanelViewFront(sessionId, false);
       setSessionSurfaceSources((current) => withSessionSurfaceSource(current, sessionId, null));
@@ -322,7 +322,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
         setSessionSideSurface(hostSessionId, surface);
         return;
       }
-      if (panelWindow(surface, sourceSessionId)) return;
+      if (!opensHere(surface, sourceSessionId)) return;
       setPanelViewFront(hostSessionId, false);
       setSessionSurfaceSources((current) =>
         withSessionSurfaceSource(current, hostSessionId, { sessionId: sourceSessionId, surface })
@@ -386,7 +386,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
       view: SessionSidePanelView | null,
       options?: { agent?: boolean; front?: boolean; fold?: boolean }
     ) => {
-      if (view === 'visualize' && panelWindow('visualize', sessionId)) return;
+      if (view === 'visualize' && !opensHere('visualize', sessionId)) return;
       const tileOpen = options?.agent ? null : routinesTileOpenAfter(sessionId, view);
       if (tileOpen !== null) {
         writeRoutinesTileOpen(tileOpen);

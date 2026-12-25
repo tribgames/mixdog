@@ -104,7 +104,7 @@ const carry = {
   from: { x: 0, y: 0, width: 600, height: 400 },
 };
 
-test('a carried part stands under the pointer, rests where it is let go and goes back with what its page has', async () => {
+test('a carried part stands under the pointer, rests where it is let go, and its X leaves the main window what its page has', async () => {
   const { windows, made, told, types, kept, changes, shown, point, live } = setup();
   windows.handover(1, {});
   const begun = windows.begin(7, carry);
@@ -120,9 +120,9 @@ test('a carried part stands under the pointer, rests where it is let go and goes
   assert.deepEqual(window.log, ['hold true', 'show inactive', 'hold false', 'focus']);
   assert.deepEqual(kept.get('terminal'), window.rect);
   live(window, { scroll: 9 });
-  windows.own.putBack(1);
+  window.events.close();
   await settled();
-  assert.deepEqual(types(), ['opened', 'putBack']);
+  assert.deepEqual(types(), ['opened', 'closed']);
   assert.deepEqual(told[1].handover, { scroll: 9 });
   assert.equal(window.alive, false);
   assert.equal(shown.focused, 1);
@@ -168,8 +168,22 @@ test('a canceled carry is as if it had not begun', async () => {
   });
 });
 
+test('a part that is gone leaves nothing, not even while its window is closing', async () => {
+  const { windows, made, told, live } = setup();
+  await windows.open(1, terminal, false);
+  live(made[0], { scroll: 9 });
+  await windows.end('terminal:s1');
+  assert.deepEqual(told.at(-1), { type: 'closed', key: 'terminal:s1', part: terminal });
+  await windows.open(2, terminal, false);
+  live(made[1], { scroll: 9 });
+  windows.own.end(made[1].contentsId);
+  await windows.end('terminal:s1');
+  await settled();
+  assert.deepEqual(told.at(-1), { type: 'closed', key: 'terminal:s1', part: terminal });
+});
+
 test('one part has one window: a second opening comes to the front and gives its page the new handover', async () => {
-  const { windows, made, types, live } = setup();
+  const { windows, made, told, types, live } = setup();
   const settings = { kind: 'settings' };
   void windows.open(1, settings, true);
   windows.handover(1, { section: 'general' });
@@ -182,10 +196,11 @@ test('one part has one window: a second opening comes to the front and gives its
   assert.equal(made[0].log.at(-1), 'focus');
   assert.deepEqual(made[0].sent.at(-1), { type: 'handover', handover: { section: 'composer' } });
   assert.deepEqual(types(), ['opened']);
-  // Settings have no place in the main window: their X ends them.
+  // Settings leave nothing to keep.
   made[0].events.close();
   await settled();
   assert.deepEqual(types(), ['opened', 'closed']);
+  assert.equal(told.at(-1).handover, undefined);
 });
 
 test('a prepared window is the one that opens, its page waits for what it is given, and it goes when nothing opens', async () => {

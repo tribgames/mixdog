@@ -26,7 +26,14 @@ export function fakeSeparateWindows() {
     emit({ type: 'putBack', key, part, handover: handovers.get(key) ?? {}, place, ...more });
   };
   const note = (...call) => calls.push(call);
+  /** The window's own X. */
+  const shut = (key) => {
+    const part = windows.get(key);
+    windows.delete(key);
+    emit({ type: 'closed', key, part, handover: handovers.get(key) ?? {} });
+  };
   return {
+    shut,
     calls,
     windows,
     handovers,
@@ -141,6 +148,12 @@ export function installPointerPage(window) {
         await send('pointermove', window.document.body, at, 1);
       },
       up: () => send('pointerup', window.document.body, at, 0),
+      lose: () => send('lostpointercapture', window.document.body, at, 0),
+      /** Back over the page after its release was missed. */
+      async back(...point) {
+        at = point;
+        await send('pointermove', window.document.body, at, 0);
+      },
       escape: () =>
         act(async () => {
           window.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));

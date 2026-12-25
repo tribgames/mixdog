@@ -410,6 +410,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const {
     attachments,
     attachmentsRef,
+    unlanded,
     pendingLoads,
     pendingLoadCount,
     attachmentErrorCount,
@@ -431,6 +432,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     updatePastedText,
     replaceAttachments,
     attachFiles,
+    attachLocalPaths,
     restoredAttachments,
     mergeRestoredAttachments,
     resetAttachments,
@@ -875,6 +877,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     takeRetry: (retry) => {
       submissionRetryRef.current = retry;
     },
+    unlanded,
+    held: transitioning || undoLocked,
+    attachFiles,
+    attachLocalPaths,
   });
   const { isHeld, afterLanding } = useLaneLanding(held, laneUnavailable, identityScope, activeIdentityScope);
   const sendNowRef = useRef(sendNow);
@@ -1176,7 +1182,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         held={routeEffort}
       />
       <ComposerTray scope={identityScope}>
-        {btw.card && <BtwCard card={btw.card} onClose={btw.close} onRetry={btw.retry} onFollowUp={btw.followUp} />}
+        {btw.card && (
+          <BtwCard
+            card={btw.card}
+            onClose={btw.close}
+            onRetry={btw.retry}
+            onFollowUp={btw.followUp}
+            reply={btw.reply()}
+            onReply={btw.setReply}
+          />
+        )}
       </ComposerTray>
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}

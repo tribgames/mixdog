@@ -205,7 +205,7 @@ export function attachmentPolicyError(
   return attachmentPolicy(currentAttachments, attachment).error;
 }
 
-async function base64Payload(file: Blob, failure: string): Promise<string> {
+export async function base64Payload(file: Blob, failure: string): Promise<string> {
   const dataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new UnreadableComposerFileError(failure));
@@ -406,6 +406,21 @@ async function stageOriginalImage(file: File, displayName: string): Promise<Pend
   }
 }
 
+const originalFiles = new WeakMap<Promise<unknown>, File>();
+
+/** `stageOriginalImage` of `file` as a chip carries it (`pendingOriginal`). */
+export function pendingOriginalOf(
+  file: File,
+  displayName = composerFileDisplayName(file)
+): Promise<PendingOriginalResult> {
+  const pending = stageOriginalImage(file, displayName);
+  originalFiles.set(pending, file);
+  return pending;
+}
+
+/** The picked file a chip's `pendingOriginal` still uploads. */
+export const originalFileOf = (pending: Promise<unknown>): File | undefined => originalFiles.get(pending);
+
 async function resizedImage(
   data: string,
   mimeType: string,
@@ -481,7 +496,7 @@ async function imageAttachment({
     const raw = await base64Payload(file, t('{{name}}: could not read image.', { name: displayName }));
     if (cancelled()) return null;
     image = await resizedImage(raw, file.type, displayName);
-    if (!cancelled() && !image.originalRef && image.data !== raw) staging = stageOriginalImage(file, displayName);
+    if (!cancelled() && !image.originalRef && image.data !== raw) staging = pendingOriginalOf(file, displayName);
   }
   if (cancelled()) return null;
   // A resized copy goes to the model; the picked bytes are kept for the PC file
@@ -566,13 +581,6 @@ async function filePartAttachment(
       chipOnly: true,
     };
   }
-  // Owned by the chip rather than the ingestion batch: parking the chip on a
-  // tab or session switch lets the count finish so the notice still appears.
-  let chipCancelled = false;
-  const pendingPageCount = pdfPageCountAsync(bytes, { cancelled: () => chipCancelled });
-  pendingPageCountCancels.set(pendingPageCount, () => {
-    chipCancelled = true;
-  });
   return {
     id,
     name: displayName,
@@ -581,8 +589,19 @@ async function filePartAttachment(
     data,
     token: `[PDF #${id}: ${displayName}]`,
     chipOnly: true,
-    pendingPageCount,
+    pendingPageCount: pendingPageCountOf(bytes),
   };
+}
+
+/** Owned by the chip rather than the ingestion batch: parking the chip on a tab or session switch lets the count finish so
+ *  the notice still appears. */
+export function pendingPageCountOf(bytes: Uint8Array): Promise<number> {
+  let chipCancelled = false;
+  const pendingPageCount = pdfPageCountAsync(bytes, { cancelled: () => chipCancelled });
+  pendingPageCountCancels.set(pendingPageCount, () => {
+    chipCancelled = true;
+  });
+  return pendingPageCount;
 }
 
 const PDF_PAGE_SCAN_CHUNK_BYTES = 256 * 1024;

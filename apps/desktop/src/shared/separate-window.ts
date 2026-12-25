@@ -68,8 +68,9 @@ export interface SeparateMessage {
 /** To the main window. Each `opened` is followed by one `putBack`, one `moved` or one `closed`. */
 export type SeparateEvent =
   | { type: 'opened'; key: string; part: SeparatePart }
-  /** The part ended with its window. */
-  | { type: 'closed'; key: string; part: SeparatePart }
+  /** Its window was closed. The main window keeps the `handover` until the part is opened there; without one the part is gone,
+   *  or has nothing to keep. */
+  | { type: 'closed'; key: string; part: SeparatePart; handover?: SeparateHandover }
   /** The part is the main window's again. `canceled`: the carry that took it out was, so everything is as before it. */
   | {
       type: 'putBack';
@@ -110,7 +111,7 @@ export interface SeparateWindowsApi {
   open(part: SeparatePart, handover?: SeparateHandover | Promise<SeparateHandover>): Promise<void>;
   focus(key: string): void;
   putBack(key: string, place?: SeparatePlace): void;
-  /** Ends the part with its window. */
+  /** Closes the window of a part that is gone: nothing of it is kept. */
   close(key: string): void;
   /** The windows open now. The main window reads it as it starts and keeps none of it: after a restart no part is out. */
   list(): Promise<SeparateWindowInfo[]>;
@@ -139,9 +140,9 @@ export interface SeparateSelf {
   onPanel(listener: (part: SeparatePart, handover: SeparateHandover, place: SeparatePlace) => void): () => void;
   /** Reaches the main window as a `message` event. */
   tell(message: SeparateMessage): void;
-  /** The put-back button and the window's own X. */
+  /** The page cannot show the part: it goes back to the window that can. */
   putBack(): void;
-  /** The content's own X: the part ends. */
+  /** The content's own X: as the window's. */
   end(): void;
   toggleMaximize(): void;
   /** Starts the page over in the same window, with what its content has (another language). */

@@ -1,5 +1,6 @@
 /* A finger along the strip scrolls it; across it, it takes the part out. */
 .dock-header-row[data-part-grip],
+.dock-header-row[data-part-grip] .browser-tab,
 .session-panel-header[data-part-grip],
 .workspace-tabs-shell [data-part-grip] {
   touch-action: pan-x;

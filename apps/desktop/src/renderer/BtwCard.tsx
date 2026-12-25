@@ -2,7 +2,7 @@
 // transcript. State comes from btw-side-question.ts.
 import { ArrowUp, Check, Copy, RotateCcw, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type BtwCardState, createBtwController } from './btw-side-question';
+import { type BtwCardState, createBtwController, showSideChat } from './btw-side-question';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
@@ -69,7 +69,13 @@ export function useBtwCard(sessionId: string | undefined, active: boolean, block
   const api = controller.current;
   // Leaving the session (or unmounting) cancels a pending ask and drops the card.
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger; the body does not read it
-  useEffect(() => api.close, [api, sessionId]);
+  useEffect(() => {
+    const hide = sessionId ? showSideChat(sessionId, api) : undefined;
+    return () => {
+      hide?.();
+      api.close();
+    };
+  }, [api, sessionId]);
   const open = card !== null;
   useMobileBack(open && active, api.close);
   useEffect(() => {
@@ -97,7 +103,7 @@ export function useBtwCard(sessionId: string | undefined, active: boolean, block
   const retry = useCallback(() => {
     if (sessionId) void api.retry(sessionId);
   }, [api, sessionId]);
-  return { card, ask, followUp, retry, close: api.close };
+  return { card, ask, followUp, retry, close: api.close, reply: api.reply, setReply: api.setReply };
 }
 
 const NO_REQUEST_NOTICE = 'Send a message first, then try /btw.';
@@ -146,8 +152,16 @@ function CopyAnswerButton({ text }: { text: string }) {
 }
 
 /** The field under an answer that asks on in the same side chat. */
-function FollowUpField({ onAsk }: { onAsk(question: string): void }) {
-  const [draft, setDraft] = useState('');
+function FollowUpField({
+  begun = '',
+  onDraft,
+  onAsk,
+}: {
+  begun?: string;
+  onDraft?(text: string): void;
+  onAsk(question: string): void;
+}) {
+  const [draft, setDraft] = useState(begun);
   const question = draft.trim();
   return (
     <form
@@ -164,7 +178,10 @@ function FollowUpField({ onAsk }: { onAsk(question: string): void }) {
         value={draft}
         aria-label={t('Ask a follow-up')}
         placeholder={t('Ask a follow-up')}
-        onChange={(event) => setDraft(event.target.value)}
+        onChange={(event) => {
+          setDraft(event.target.value);
+          onDraft?.(event.target.value);
+        }}
       />
       <button type="submit" className="btw-reply-send" aria-label={t('Send')} disabled={!question}>
         <ArrowUp size={14} aria-hidden="true" />
@@ -178,11 +195,16 @@ export function BtwCard({
   onClose,
   onRetry,
   onFollowUp,
+  reply,
+  onReply,
 }: {
   card: BtwCardState;
   onClose(): void;
   onRetry(): void;
   onFollowUp?(question: string): void;
+  /** The follow-up begun under the card. */
+  reply?: string;
+  onReply?(text: string): void;
 }) {
   const phone = usePhoneSurfaceMarked();
   const pending = card.status === 'pending';
@@ -258,7 +280,9 @@ export function BtwCard({
           </div>
         )}
       </div>
-      {onFollowUp && answer !== null && answerReady && <FollowUpField onAsk={onFollowUp} />}
+      {onFollowUp && answer !== null && answerReady && (
+        <FollowUpField begun={reply} onDraft={onReply} onAsk={onFollowUp} />
+      )}
     </section>
   );
 }

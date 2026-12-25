@@ -20,8 +20,6 @@ type VisualizeNote =
   | { type: 'pick'; sessionId: string; tabId: string }
   | { type: 'preview'; sessionId: string; target: string; exact: boolean; silent: boolean }
   | { type: 'missing'; sessionId: string; target: string }
-  /** The user closed the panel, not its last tab. */
-  | { type: 'closed'; sessionId: string }
   | { type: 'link'; sessionId: string; url: string }
   | { type: 'feedback'; sessionId: string; feedback: VisualizeFeedback }
   | { type: 'pin-open'; sessionId: string; pinId: string };
@@ -35,6 +33,7 @@ let own: VisualizePart | null = null;
 const away = new Map<string, VisualizePart>();
 let revision = 0;
 let channel: BroadcastChannel | null = null;
+let stopClosed: (() => void) | undefined;
 
 function placesChanged(): void {
   revision += 1;
@@ -55,6 +54,15 @@ function connected(): BroadcastChannel | null {
   if (channel || typeof window === 'undefined' || !window.BroadcastChannel || !isElectronRenderer()) return channel;
   channel = new window.BroadcastChannel('mixdog:visualize');
   channel.onmessage = (event: MessageEvent) => take(event.data as VisualizeNote);
+  // A window that is closed is gone before its page can say so.
+  const separate = window.mixdogDesktop?.separate;
+  if (separate && !separate.self)
+    stopClosed = separate.on((event) => {
+      const part = event.type === 'closed' && away.get(event.key);
+      if (!part) return;
+      takeVisualizePartBack(part);
+      tellVisualizeWindows({ type: 'stands', part, on: false });
+    });
   // A window that loaded again learns what stands apart from it.
   channel.postMessage({ type: 'ask' } satisfies VisualizeNote);
   return channel;
@@ -136,6 +144,8 @@ export function useVisualizeTabsHere(state: VisualizeSessionState, arrived?: str
 export function resetVisualizeWindows(): void {
   channel?.close();
   channel = null;
+  stopClosed?.();
+  stopClosed = undefined;
   own = null;
   away.clear();
   placesChanged();

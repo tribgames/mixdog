@@ -10,6 +10,8 @@ import {
 import type { WorkspaceSelection } from '../nav-types';
 import { type PanelPart, publishPanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
+import { closedPanels, keepClosedPart, loadClosedParts, reopenPanel, reopenTab, resetClosedParts } from './part-state';
+import type { SeparateReturn } from './surface';
 import { canSeparate } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
 
@@ -22,6 +24,8 @@ export interface OutPart {
   home?: PaneHome;
   /** The conversation whose dock folded as the panel left it: the panel's own, or one that showed it for its own. */
   beside?: string;
+  /** The agent put the panel away, and its window closes with that. */
+  putAway?: true;
   /** The panels that went along with a conversation. */
   panels?: readonly PanelPart[];
   /** The panels of a conversation that stand in this window while it is out. */
@@ -68,17 +72,26 @@ function change(next: ReadonlyMap<string, OutPart>): void {
   } catch {
     // Without it a reload learns the parts from the windows themselves.
   }
-  if (separateWindows()) publishPanelsAway(panelsAway(next));
+  publishAway();
   for (const listener of [...listeners]) listener();
+}
+
+function publishAway(): void {
+  if (separateWindows()) publishPanelsAway(panelsAway(current()));
 }
 
 function panelsAway(parts: ReadonlyMap<string, OutPart>): Record<string, SeparatePanelKind[]> {
   const away: Record<string, SeparatePanelKind[]> = {};
   for (const { part, guests } of parts.values()) {
     if (!('sessionId' in part)) continue;
-    const own = part.kind === 'conversation' || part.tabIds ? [] : [part.kind];
-    const kinds = [...(away[part.sessionId] ?? []), ...(guests ?? []), ...own];
-    if (kinds.length) away[part.sessionId] = kinds;
+    const { sessionId } = part;
+    let own: SeparatePanelKind[] = [];
+    // What a closed panel had waits in this window, which gives it along.
+    if (part.kind === 'conversation') own = closedPanels(sessionId);
+    // The last tab of a panel leaves nothing of it beside the conversation either.
+    else if (!part.tabIds || ownWindow(part.kind, sessionId)) own = [part.kind];
+    const kinds = new Set([...(away[sessionId] ?? []), ...(guests ?? []), ...own]);
+    if (kinds.size) away[sessionId] = [...kinds];
   }
   return away;
 }
@@ -95,6 +108,12 @@ export function setOutPart(key: string, entry: OutPart | null): void {
   if (entry) next.set(key, entry);
   else next.delete(key);
   change(next);
+}
+
+export function notePutAway(kind: SeparatePanelKind, sessionId: string): void {
+  const key = separateKey({ kind, sessionId });
+  const entry = outPart(key);
+  if (entry) setOutPart(key, { ...entry, putAway: true });
 }
 
 export const outPart = (key: string): OutPart | undefined => current().get(key);
@@ -189,22 +208,50 @@ export const panelsAlong = (sessionId: string): PanelPart[] =>
 /** The window of the conversation or Studio `selection` names. */
 export function tabWindow(selection: WorkspaceSelection): string | null {
   if (!current().size) return null;
-  let key = '';
-  if (selection.kind === 'studio') key = 'studio';
-  else if (selection.kind === 'session') key = separateKey({ kind: 'conversation', sessionId: selection.id });
+  const key = tabKey(selection);
   return current().has(key) ? key : null;
 }
 
-/** Brings the part's window to the front in place of opening the part here. False: the part is this window's. */
-export function focusOut(key: string | null): boolean {
+function focusOut(key: string | null): boolean {
   if (key === null) return false;
   separateWindows()?.focus(key);
   return true;
 }
 
-export const focusTabWindow = (selection: WorkspaceSelection): boolean => focusOut(tabWindow(selection));
+const tabKey = (selection: WorkspaceSelection): string => {
+  if (selection.kind === 'studio') return 'studio';
+  return selection.kind === 'session' ? separateKey({ kind: 'conversation', sessionId: selection.id }) : '';
+};
+
+/** Brings the part's window to the front in place of opening the part here. False: the part is this window's, which opens it
+ *  now with what it had when it was closed. */
+export function focusTabWindow(selection: WorkspaceSelection): boolean {
+  if (focusOut(tabWindow(selection))) return true;
+  reopenTab(tabKey(selection));
+  return false;
+}
 export const focusPanelWindow = (kind: SeparatePanelKind, sessionId: string): boolean =>
-  focusOut(panelWindow(kind, sessionId));
+  focusOut(panelWindow(kind, sessionId)) || !opensHere(kind, sessionId);
+
+/** Whether the panel can be shown in this window, which does so now, with what it had when it was closed. */
+export function opensHere(kind: SeparatePanelKind, sessionId: string, how?: SeparateReturn): boolean {
+  if (panelWindow(kind, sessionId) !== null) return false;
+  reopenPanel(kind, sessionId, how);
+  publishAway();
+  return true;
+}
+
+/** A page that was loaded again has its parts out or closed, and draws nothing before it can take them back. Null where there
+ *  is nothing to wait for. */
+export function partsLoaded(): Promise<unknown> | null {
+  if (!separateWindows()) return null;
+  return loadClosedParts(outParts().flatMap(({ part, panels = [] }) => [part, ...panels]))?.catch(() => {}) ?? null;
+}
+
+export function keepClosed(...entry: Parameters<typeof keepClosedPart>): void {
+  keepClosedPart(...entry);
+  publishAway();
+}
 
 /** The dock owners of each pane, with the conversations in windows of their own: the files they have open beside them stay
  *  theirs until they return. */
@@ -230,4 +277,5 @@ export function closeWindowsOf(sessionIds: ReadonlySet<string>): void {
 export function resetOutParts(): void {
   entries = null;
   panelTabs.clear();
+  resetClosedParts();
 }

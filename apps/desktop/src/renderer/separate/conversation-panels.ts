@@ -17,8 +17,9 @@ export interface ConversationPanels {
   held: { part: PanelPart; handover: SeparateHandover }[];
 }
 
-/** A panel put back while its conversation is out, with no place in the main window: it goes to that window, which is given
- *  it by another `open`. (One let go over that window is given by `self.onPanel`.) */
+/** A panel of a conversation that is out goes to the window of that, which is given it by another `open`: one closed with a
+ *  window of its own as it is opened next, or one with no place in the main window. (One let go over that window is given by
+ *  `self.onPanel`.) */
 export interface JoiningPanel {
   part: PanelPart;
   handover: SeparateHandover;
@@ -38,8 +39,8 @@ export function joiningIn(handover: SeparateHandover): JoiningPanel | null {
   return joins && record(joins.part) ? (joins as unknown as JoiningPanel) : null;
 }
 
-/** The panels of each conversation that stand elsewhere than beside it: in a window of their own, or as a guest in the main
- *  window. Its window asks the main one for them (`open-view`) instead of showing them a second time. */
+/** The panels of each conversation that stand elsewhere than beside it: in a window of their own, as a guest in the main
+ *  window, or closed, with what they had waiting in that. Its window asks the main one for them (`open-view`) instead of showing them a second time. */
 const PANELS_AWAY_KEY = 'mixdog.desktop.panels-away.v1';
 let published = '';
 export function publishPanelsAway(away: Readonly<Record<string, readonly SeparatePanelKind[]>>): void {

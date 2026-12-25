@@ -95,6 +95,8 @@ interface WindowTabs extends SessionTerminalTabsState {
   sessionId: string;
   /** The tabs closed there. */
   closed: readonly string[];
+  /** The page that wrote it: another one after a reload. */
+  page: string;
 }
 
 // Each window writes one key only: the main window the list of all its tabs, a separate window (`WINDOW_KEY` + its part) what it
@@ -102,7 +104,14 @@ interface WindowTabs extends SessionTerminalTabsState {
 const WINDOW_KEY = 'mixdog.desktop-terminal-window.v1:';
 
 /** What this window holds when it is a separate one. */
-let own: { key: string; sessionId: string; closed: string[]; given: boolean; onReleased?: () => void } | null = null;
+let own: {
+  key: string;
+  sessionId: string;
+  closed: string[];
+  page: string;
+  given: boolean;
+  onReleased?: () => void;
+} | null = null;
 /** What the separate windows hold, as the main window last read it. */
 let windows: Map<string, WindowTabs> | null = null;
 let shown = new Map<string, { state: SessionTerminalTabsState; shown: SessionTerminalTabsState }>();
@@ -118,23 +127,34 @@ function parseWindow(raw: string | null): WindowTabs | null {
     if (typeof value?.sessionId !== 'string') return null;
     const state = parseState(value.sessionId, value);
     const closed = Array.isArray(value.closed) ? value.closed.filter((id) => typeof id === 'string') : [];
-    return state && { ...state, sessionId: value.sessionId, closed };
+    const page = typeof value.page === 'string' ? value.page : '';
+    return state && { ...state, sessionId: value.sessionId, closed, page };
   } catch {
     return null;
   }
 }
 
-/** A separate window holds the lock of its key while it lives: gone in whatever way, its tabs come back. */
+/** A separate window's page holds the lock of its key while it lives. Gone in whatever way, its tabs come back to the main
+ *  window, unless the window still stands: then its page loads again and goes on with them. */
 function returnWhenGone(key: string): void {
-  void navigator.locks?.request(WINDOW_KEY + key, () => returnTerminalTabs(key)).catch(() => undefined);
+  const separate = window.mixdogDesktop?.separate;
+  if (separate?.self) return;
+  void navigator.locks
+    ?.request(WINDOW_KEY + key, async () => {
+      const open = (await separate?.list()) ?? [];
+      if (!open.some((other) => other.key === key)) returnTerminalTabs(key);
+    })
+    .catch(() => undefined);
 }
 
 function readWindow(key: string): void {
   const held = parseWindow(window.localStorage.getItem(WINDOW_KEY + key));
-  const known = windows?.has(key);
+  const known = windows?.get(key);
+  // Another window took them back: this one's list has them as well.
+  if (!held && known && !own) states.set(known.sessionId, withReturned(known));
   if (held) windows?.set(key, held);
   else windows?.delete(key);
-  if (held && !known) returnWhenGone(key);
+  if (held && known?.page !== held.page) returnWhenGone(key);
 }
 
 function openWindows(): Map<string, WindowTabs> {
@@ -229,10 +249,13 @@ function commit(sessionId: string, state: SessionTerminalTabsState): void {
 }
 
 function persistOwn(holder: NonNullable<typeof own>, state: SessionTerminalTabsState): void {
-  const { key, sessionId, closed } = holder;
+  const { key, sessionId, closed, page } = holder;
   holder.given = false;
   try {
-    window.localStorage.setItem(WINDOW_KEY + key, JSON.stringify({ ...state, sessionId, closed } satisfies WindowTabs));
+    window.localStorage.setItem(
+      WINDOW_KEY + key,
+      JSON.stringify({ ...state, sessionId, closed, page } satisfies WindowTabs)
+    );
   } catch {
     // The tabs still stand in this window.
   }
@@ -261,7 +284,7 @@ export async function takeTerminalTabs(
   const state = before ?? heldState(sessionId);
   const away = awayIds(sessionId);
   const tabs = before ? before.tabs : state.tabs.filter((tab) => !away.has(tab.id) && (!ids || ids.includes(tab.id)));
-  own = { key, sessionId, closed: [...(before?.closed ?? [])], given: false, onReleased };
+  own = { key, sessionId, closed: [...(before?.closed ?? [])], page: crypto.randomUUID(), given: false, onReleased };
   shown = new Map();
   const active = tabs.find((tab) => tab.id === activeId) ?? tabs.find((tab) => tab.id === state.activeId) ?? tabs[0];
   commit(sessionId, { tabs, activeId: active?.id ?? '', nextN: state.nextN });
@@ -271,28 +294,36 @@ export async function takeTerminalTabs(
 export function giveTerminalTabs(): WindowTabs | null {
   if (!own) return null;
   own.given = true;
-  const { sessionId, closed } = own;
-  return { ...heldState(sessionId), sessionId, closed };
+  const { sessionId, closed, page } = own;
+  return { ...heldState(sessionId), sessionId, closed, page };
 }
 
-/** In the main window: the tabs of the separate window `key` come back to their places, those made there after them. `given` is
- *  what that window handed over, by which its last change is not missed. */
-export function returnTerminalTabs(key: string, given?: unknown): void {
-  if (own) return;
-  const held = (given ? parseWindow(JSON.stringify(given)) : null) ?? openWindows().get(key);
-  if (!held) return;
-  const { sessionId } = held;
-  const state = heldState(sessionId);
+/** This window's list with the tabs of a separate one at their places again, those made there after them. */
+function withReturned(held: WindowTabs, shows = false): SessionTerminalTabsState {
+  const state = heldState(held.sessionId);
+  const shownHere = shows ? '' : getSessionTerminalTabs(held.sessionId).activeId;
   const back = new Map(held.tabs.map((tab) => [tab.id, tab]));
   const kept = state.tabs.filter((tab) => !held.closed.includes(tab.id)).map((tab) => back.get(tab.id) ?? tab);
   const made = held.tabs.filter((tab) => !kept.includes(tab));
   const tabs = [...kept, ...made];
-  forgetWindow(key);
-  commit(sessionId, {
+  return {
     tabs,
-    activeId: [held.activeId, state.activeId, tabs[0]?.id].find((id) => tabs.some((tab) => tab.id === id)) ?? '',
+    activeId:
+      [shownHere, held.activeId, state.activeId, tabs[0]?.id].find((id) => tabs.some((tab) => tab.id === id)) ?? '',
     nextN: Math.max(state.nextN, held.nextN),
-  });
+  };
+}
+
+/** In the main window: the tabs of the separate window `key` come back to their places, those made there after them. `given` is
+ *  what that window handed over, by which its last change is not missed. The tab shown here stays the one shown, unless the
+ *  returned ones are to be (`shows`). */
+export function returnTerminalTabs(key: string, given?: unknown, shows = false): void {
+  if (own) return;
+  const held = (given ? parseWindow(JSON.stringify(given)) : null) ?? openWindows().get(key);
+  if (!held) return;
+  const state = withReturned(held, shows);
+  forgetWindow(key);
+  commit(held.sessionId, state);
 }
 
 export function subscribeSessionTerminalTabs(listener: () => void): () => void {

@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { act } from 'react';
+import { collected, modules, never, reopened, until } from './test-support/conversation-handover.mjs';
 import { mountConversation } from './test-support/conversation-mount.mjs';
 
 const QUESTION = {
@@ -13,23 +14,6 @@ const QUESTION = {
 };
 const DRAFTS_KEY = 'mixdog.composer-drafts';
 
-const modules = async () => ({
-  ...(await import('./conversation-handover.ts')),
-  ...(await import('./composer-draft.ts')),
-  ...(await import('./reply-quotes.ts')),
-  ...(await import('./composer-skill.ts')),
-});
-
-/** What the bridge does to a handover: another window gets a copy. */
-const overBridge = (handover) => JSON.parse(JSON.stringify(handover));
-const collected = async (sessionId) => {
-  const { collectConversation } = await modules();
-  let handover;
-  await act(async () => {
-    handover = overBridge(await collectConversation(sessionId));
-  });
-  return handover;
-};
 const storedIn = (pane, scope) => new Map(JSON.parse(pane.window.localStorage.getItem(DRAFTS_KEY) ?? '[]')).get(scope);
 
 const pasteLongText = (pane, text) =>
@@ -112,34 +96,103 @@ test('a drag let go of leaves the composer as it stood', async (t) => {
   );
 });
 
-test('a send refused while the conversation leaves goes along as unsent, and one accepted does not', async (t) => {
+test('a send without an answer is asked for where the conversation arrives, and a refusal brings it all back there', async (t) => {
   const pane = await mountConversation(t);
-  const { restoreConversation } = await modules();
-  const chat = { shown: 'sess_refused', selected: 'sess_refused' };
+  const { addReplyQuote, replyQuotesFor, adoptComposerSkill, composerSkillOf } = await modules();
+  const chat = { shown: 'sess_sending', selected: 'sess_sending' };
   await pane.show(chat);
-  const answer = Promise.withResolvers();
-  pane.host.submit = () => answer.promise;
+  pane.host.submit = never;
+  await act(async () => {
+    addReplyQuote('sess_sending', 'the quoted line');
+    adoptComposerSkill('sess_sending', 'pdf');
+  });
   await pane.type('on its way');
   await pane.press();
   assert.equal(pane.input().value, '');
-  const { collectConversation } = await modules();
-  const leaving = collectConversation('sess_refused');
-  await act(async () => answer.reject(new Error('refused')));
-  let out;
-  await act(async () => {
-    out = overBridge(await leaving);
-  });
-  await pane.close();
-  assert.deepEqual([out.message.text, ...out.refused.map(({ text }) => text)].filter(Boolean), ['on its way']);
-  await act(async () => restoreConversation('sess_refused', out));
-  await pane.show(chat);
-  assert.equal(pane.input().value, 'on its way');
 
-  pane.host.submit = async () => true;
+  const out = await collected('sess_sending');
+  assert.equal(out.message.text, '');
+  assert.equal(out.skill, '');
+  const answer = Promise.withResolvers();
+  const sent = [];
+  pane.window.mixdogDesktop.submitToSession = (sessionId, content, options) => {
+    sent.push({ sessionId, content, id: options.id });
+    return answer.promise;
+  };
+  await reopened(pane, chat, out);
+  assert.deepEqual([sent.length, sent[0].id], [1, pane.submits[0].options.id]);
+  assert.equal(JSON.stringify(sent[0].content).includes('on its way'), true);
+  assert.equal(pane.document.body.textContent.includes('on its way'), true, 'its bubble stands');
+  assert.equal(pane.input().value, '');
+
+  await act(async () => answer.reject(new Error('refused')));
+  await until(() => pane.input().value === 'on its way');
+  assert.deepEqual(replyQuotesFor('sess_sending'), ['the quoted line']);
+  assert.equal(composerSkillOf('sess_sending'), 'pdf');
+});
+
+test('a send answered while the conversation is on its way is not in the draft again', async (t) => {
+  const pane = await mountConversation(t);
+  const chat = { shown: 'sess_sent', selected: 'sess_sent' };
+  await pane.show(chat);
+  pane.host.submit = never;
+  await pane.type('it went out');
   await pane.press();
-  const after = await collected('sess_refused');
-  assert.equal(after.message.text, '');
-  assert.deepEqual(after.refused, []);
+  await reopened(pane, chat, await collected('sess_sent'));
+  assert.equal(pane.sessionSubmits.length, 1);
+  const after = await collected('sess_sent');
+  assert.deepEqual([after.message.text, after.refused, after.sending], ['', [], []]);
+});
+
+test('a message not sent behind a running turn keeps its bubble and its Send again', async (t) => {
+  const pane = await mountConversation(t, { rows: true });
+  const chat = { shown: 'sess_steer', selected: 'sess_steer', lane: { busy: true, turnId: 'turn-1' } };
+  await pane.show(chat);
+  await pane.frame();
+  pane.host.submit = async () => false;
+  await pane.type('one more thing');
+  await pane.press();
+  await pane.frame();
+  assert.ok(pane.button('Send again'));
+  await reopened(pane, chat, await collected('sess_steer'));
+  await pane.frame();
+  assert.equal(pane.document.body.textContent.includes('one more thing'), true);
+  pane.host.submit = async () => true;
+  await pane.click(pane.button('Send again'));
+  assert.deepEqual(
+    pane.submits.map(({ text }) => text),
+    ['one more thing', 'one more thing']
+  );
+  assert.equal(new Set(pane.submits.map(({ options }) => options.id)).size, 1);
+});
+
+test('a prompt an undo handed back beside a draft is offered in the other window, and there alone', async (t) => {
+  await mountConversation(t);
+  const { restoreConversation } = await modules();
+  const { sessionUndoState, updateSessionUndo } = await import('./message-undo.tsx');
+  const offer = { opId: 'undo-1', record: { text: 'the prompt undone' } };
+  updateSessionUndo('sess_undo', { offer });
+  const out = await collected('sess_undo');
+  assert.equal(sessionUndoState('sess_undo').offer, undefined);
+  await act(async () => restoreConversation('sess_undo', out));
+  assert.deepEqual(sessionUndoState('sess_undo').offer, offer);
+});
+
+test('a draft sent from its own window does not come back with that window’s sudden end', async (t) => {
+  const pane = await mountConversation(t);
+  const { restoreConversation, spendHandover } = await modules();
+  const chat = { shown: 'sess_crash', selected: 'sess_crash' };
+  await pane.show(chat);
+  await pane.type('written before');
+  const out = await collected('sess_crash');
+  await reopened(pane, chat, out);
+  assert.equal(pane.input().value, 'written before', 'nothing was sent of it');
+  const again = await collected('sess_crash');
+  await pane.close();
+  spendHandover(again.id);
+  await act(async () => restoreConversation('sess_crash', again));
+  await pane.show(chat);
+  assert.equal(pane.input().value, '');
 });
 
 test('an answer begun goes along to the question as it stands open there', async (t) => {
@@ -208,26 +261,4 @@ test('two windows store their drafts beside each other', async (t) => {
   own.persistComposerDrafts();
   assert.equal(storedIn(pane, 'sess_moved'), undefined);
   assert.equal(storedIn(pane, 'sess_main'), 'typed on in main');
-});
-
-test('a chip goes with the payload it still waits for, and one whose payload is lost does not', async () => {
-  const { carriedChip } = await import('./composer-handover.ts');
-  const { readParkedPayload, setParkedPayloadStore } = await modules();
-  assert.equal(typeof readParkedPayload, 'function');
-  const chip = { id: 'a', name: 'a.png', mimeType: 'image/png', kind: 'image', data: '' };
-  setParkedPayloadStore({ read: async (id) => (id === 'kept' ? 'AAAA' : Promise.reject(new Error('gone'))) });
-  try {
-    const parked = (id) => ({ ...chip, parked: { id, length: 4, preview: { chars: 0 } } });
-    assert.equal((await carriedChip(parked('kept'))).data, 'AAAA');
-    assert.equal((await carriedChip(parked('kept'))).parked, undefined);
-    assert.equal(await carriedChip(parked('lost')), null);
-    const original = Promise.withResolvers();
-    const waiting = carriedChip({ ...chip, data: 'small', pendingOriginal: original.promise });
-    original.resolve({ originalRef: 'ref-1' });
-    const carried = await waiting;
-    assert.equal(carried.originalRef, 'ref-1');
-    assert.deepEqual(JSON.parse(JSON.stringify(carried)), carried);
-  } finally {
-    setParkedPayloadStore(null);
-  }
 });

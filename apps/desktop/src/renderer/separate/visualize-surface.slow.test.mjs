@@ -331,10 +331,8 @@ test('what the agent opens, what the user picks in the chat and his comments rea
     () => !window.feedback.visualizeFeedbackPending(window.feedback.visualizeFeedbackFor('s1'))
   );
 
-  // Closed there, it stays closed until something opens it again.
   await apart.click('.dock-header-close');
   assert.equal(await apart.evaluate(() => window.closes), 1);
-  await main.waitForFunction(() => window.store.visualizeRevealSuppressed('s1'));
 });
 
 test('tabs taken out of a panel stand apart, and each panel keeps the tab it shows', async (t) => {
