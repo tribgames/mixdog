@@ -132,6 +132,7 @@ function slowHost(t) {
     },
   };
   return {
+    answered,
     changes,
     async connect() {
       setRemoteConnectionState('connected');
@@ -173,6 +174,38 @@ test('a bot renamed over a stored view keeps its name', async (t) => {
   await settle();
   await host.connect();
   assert.deepEqual(host.changes, []);
+});
+
+test('a file link tapped over a stored view opens nothing later', async (t) => {
+  const { default: React, act } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
+  const { default: MarkdownBody } = await import('./MarkdownBody.tsx');
+  const { MarkdownOpenFileContext } = await import('./MarkdownLink.tsx');
+  await preloadSyncMarkdownParser();
+  const host = slowHost(t);
+  const opened = [];
+  window.mixdogDesktop.resolveLocalPaths = async ([absolutePath]) => {
+    await host.answered;
+    return [{ absolutePath, dir: false, projectPath: 'C:/work', relPath: 'notes.md' }];
+  };
+  const root = createRoot(document.body.appendChild(document.createElement('main')));
+  await act(async () =>
+    root.render(
+      React.createElement(
+        MarkdownOpenFileContext.Provider,
+        { value: (...args) => opened.push(args) },
+        React.createElement(MarkdownBody, { text: 'See [notes](C:/work/notes.md)', copyControl: () => null })
+      )
+    )
+  );
+  await act(async () => document.querySelector('a').click());
+  await act(async () => host.connect());
+  assert.deepEqual(opened, []);
+  await act(async () => document.querySelector('a').click());
+  await act(async () => settle());
+  assert.equal(opened.length, 1, 'tapped again, it opens');
+  await act(async () => root.unmount());
 });
 
 test('an order dropped over a stored view is not written over the PC’s', async (t) => {

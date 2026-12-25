@@ -14,28 +14,23 @@ import { LAST_SESSION_STORAGE_KEY, type RemoteShimContext } from './remote-shim-
 /** After the connection synced or another conversation was opened: its first reads and paints are done by then. */
 const SAVE_AFTER_MS = 4_000;
 
-/** All that waits for the PC over a stored view: what the app reads, and what it reports or registers by itself. Every other call
- *  is something tapped, and is refused (stored-view-refusal.ts). An answer given on an approval's own notification waits too: it
- *  is the user's decision of now, and names what it answers. */
+/** All that waits for the PC over a stored view: reads, the output of a running terminal and the changes of an open folder, none
+ *  of which has an effect on the PC. Every other call is refused (stored-view-refusal.ts), what the app reports by itself too: it
+ *  does so again once the PC is there. The one exception is an answer given on an approval's own notification: it is the user's
+ *  decision of now, and names what it answers. */
 const WAITS_FOR_PC = new Set([
   'answerApprovalNotification',
   'browserCredentialSuggestions',
   'browserHistorySearch',
   'browserPageIdentity',
   'browserProfileImportSources',
-  'browserRemoteScreenDisplays',
-  'browserRemoteStream',
-  'browserRemoteStreamAck',
   'browserRemoteTabs',
-  'browserRemoteWebrtcSignal',
-  'captureFileSnapshot',
   'codeGraphQuery',
   'folderUnwatch',
   'folderWatch',
   'getNotificationPreferences',
   'getQuotaAutoResume',
   'getSnapshot',
-  'getTaskWorkspace',
   'getUpdaterState',
   'ghPrDefaultBranch',
   'ghPrDiff',
@@ -68,10 +63,6 @@ const WAITS_FOR_PC = new Set([
   'listProviderModels',
   'listRewindTargets',
   'listSessions',
-  'localPageUrl',
-  'lspDocument',
-  'lspRequest',
-  'markSessionRead',
   'moveTranscriptWindow',
   'prefetchSession',
   'previewDocumentPages',
@@ -80,7 +71,6 @@ const WAITS_FOR_PC = new Set([
   'previewProjectPage',
   'previewProjectPageFiles',
   'previewUndo',
-  'pushPublicKey',
   'readActivityRailPins',
   'readAttachmentThumbnail',
   'readCapabilities',
@@ -95,25 +85,15 @@ const WAITS_FOR_PC = new Set([
   'readTranscriptHistory',
   'readTranscriptItem',
   'refreshSessionState',
-  'registerNativePush',
-  'registerPushSubscription',
-  'reportConnectionTimeline',
   'resolveLocalPaths',
   'searchProjectFiles',
   'searchSessionContent',
   'searchWorkspaceText',
   'sessionStreamPosition',
-  'setForeground',
-  'setScreenSessions',
-  'setVisualizePanels',
   'statProjectFile',
   'termActivity',
   'termAttach',
-  // The shell of a terminal that is on the screen: its pane asks for it as another reads its file.
-  'termEnsure',
-  'termFocus',
   'termProfiles',
-  'termResize',
   'viewerDevice',
   'visualizePaneAssets',
   'visualizePaneFile',
@@ -122,15 +102,15 @@ const WAITS_FOR_PC = new Set([
   'visualizePaneRange',
   'visualizeState',
 ]);
-/** The visualize commands the panel sends by itself. */
-const PANEL_REPORTS: ReadonlySet<unknown> = new Set(['blocked', 'ready', 'render', 'thumbnail']);
-const READ_CAPABILITIES: ReadonlySet<unknown> = new Set(DESKTOP_READ_CAPABILITIES);
+/** A proxy's test connects from the PC. */
+const READ_CAPABILITIES: ReadonlySet<unknown> = new Set(
+  DESKTOP_READ_CAPABILITIES.filter((capability) => capability !== 'testNetworkProxy')
+);
 
 export function refusedOverStoredView(method: string, params: readonly unknown[]): boolean {
   if (!isStoredViewShown()) return false;
-  const named = params[0] as { capability?: unknown; action?: unknown } | null | undefined;
+  const named = params[0] as { capability?: unknown } | null | undefined;
   if (method === 'invokeCapability') return !READ_CAPABILITIES.has(named?.capability);
-  if (method === 'visualizeCommand') return !PANEL_REPORTS.has(named?.action);
   // An open GitHub panel loads its list by itself.
   if (method === 'githubRequest') return !(params[1] as { action: string }).action.endsWith('.list');
   return !WAITS_FOR_PC.has(method);
@@ -143,6 +123,8 @@ export interface RemoteStoredView {
   orStored<T>(answer: Promise<T>): Promise<T | null>;
   /** A session's state, as it is published to the page. */
   heard(update: DesktopSessionStateUpdate): void;
+  /** The PC does not have this session any more: nothing of it stays, on the phone or on the screen. */
+  deleted(sessionId: string): void;
   /** The pairing ended: nothing of it stays, on the phone or on the screen. */
   forget(): void;
 }
@@ -170,6 +152,8 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
   let saved: { rows: unknown; snapshot: unknown; sessionId: string } | null = null;
   /** The stored list the page shows, until the PC's own. */
   let restoredRows: DesktopSessionSummary[] | null = null;
+  /** The stored conversation the page shows, until its live state. */
+  let shownStored = '';
   /** The live state of each session the PC sent and has not ended. */
   const lanes = new Map<string, Snapshot>();
   let timer: number | null = null;
@@ -254,6 +238,7 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
       markStoredViewShown();
       ctx.sessionsCatalog.publish(view.rows);
       if (view.snapshot) {
+        shownStored = view.sessionId;
         ctx.sessionInbox.publish({
           sessionId: view.sessionId,
           snapshot: { ...view.snapshot, transcriptPreview: true, transcriptStored: true } as never,
@@ -272,9 +257,18 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
         if (update.laneEnd === 'gone' || sessionId !== lastSessionId()) lanes.delete(sessionId);
         return;
       }
+      if (sessionId === shownStored) shownStored = '';
       const opened = !lanes.has(sessionId);
       lanes.set(sessionId, update.snapshot as Snapshot);
       if (opened) saveSoon();
+    },
+    deleted(sessionId) {
+      lanes.delete(sessionId);
+      if (sessionId === shownStored) ctx.sessionInbox.publish(gone(sessionId));
+      if (!held?.rows.some(({ id }) => id === sessionId)) return;
+      const kept = held.sessionId === sessionId ? { sessionId: '', snapshot: null } : held;
+      held = { ...kept, rows: held.rows.filter(({ id }) => id !== sessionId) };
+      void vaultOf()?.write(held);
     },
     forget() {
       generation += 1;

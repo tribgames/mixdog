@@ -210,8 +210,12 @@ export interface RemoteShimCollaborators {
   sessionInbox: ReturnType<typeof createRemoteSessionInbox>;
   /** Told each time a `setVisibleSessions` of the page has settled (the view followed what the panes name and let go of the rest). */
   viewSettledListeners: Set<() => void>;
-  /** Told the id of each session the core announced deleted (`thread/deleted`). */
+  /** Told the id of each session the core deleted: announced (`thread/deleted`), or answered not to exist (`sessionGone`). */
   sessionDeletedListeners: Set<(sessionId: string) => void>;
+  /** The core answered that it does not have this session: told as its announced deletion is. */
+  sessionGone(sessionId: string): void;
+  /** Told by `sessionGone` before the app listened: the first listener's. */
+  untoldDeletions: Set<string>;
   termListeners: Set<(event: { id: string; data: string; reset?: true }) => void>;
   termSizeOwnerListeners: Set<(event: TerminalSizeOwnerEvent) => void>;
   termActivityListeners: Set<(event: TerminalActivityEvent) => void>;
@@ -495,6 +499,12 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     }),
     viewSettledListeners: new Set(),
     sessionDeletedListeners: new Set(),
+    sessionGone(sessionId) {
+      ctx.storedView?.deleted(sessionId);
+      if (!ctx.sessionDeletedListeners.size) ctx.untoldDeletions.add(sessionId);
+      for (const listener of [...ctx.sessionDeletedListeners]) listener(sessionId);
+    },
+    untoldDeletions: new Set(),
     termListeners: new Set(),
     termSizeOwnerListeners: new Set(),
     termActivityListeners: new Set(),

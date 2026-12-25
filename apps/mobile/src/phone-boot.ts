@@ -622,6 +622,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         console.warn('[mixdog-remote] view synchronization failed; retrying', error);
       },
       recycle: () => connected.link.retire(),
+      gone: (threadId) => ctx.sessionGone(threadId),
       probe: () => probe(),
       silentSince: (since) => connected.link.silentSince(since),
     });

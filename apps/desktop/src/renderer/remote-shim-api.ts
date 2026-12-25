@@ -30,8 +30,7 @@ import { detachTerminal } from './remote-protocol-terminal';
 import { mediaLaneSupported, remoteMediaLaneUrl } from './remote-media-lane';
 import { VISIBLE_SESSIONS_STORAGE_KEY, MAX_RESTORED_VISIBLE_SESSIONS } from './remote-shim-state';
 import type { RemoteShimContext } from './remote-shim-state';
-import { refusedOverStoredView } from './remote-stored-view';
-import { refuseOverStoredView, storedViewRefusal } from './stored-view-refusal';
+import { refuseOverStoredView } from './stored-view-refusal';
 import {
   REMOTE_WEBRTC_SCREEN_DISPLAYS_METHOD,
   REMOTE_WEBRTC_SIGNAL_METHOD,
@@ -277,7 +276,18 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     markSessionRead: (sessionId, messageCount, consumedUnread) =>
       call<boolean>('markSessionRead', [sessionId, messageCount, consumedUnread]),
     subscribeSessions: (listener) => sessionsCatalog.subscribe(listener),
-    subscribeSessionDeleted: (listener) => listenOn(ctx.sessionDeletedListeners, listener),
+    subscribeSessionDeleted: (listener) => {
+      const off = listenOn(ctx.sessionDeletedListeners, listener);
+      // After the mount this listener is part of: what closes the tab listens by then.
+      queueMicrotask(() => {
+        for (const sessionId of ctx.untoldDeletions) {
+          if (!ctx.sessionDeletedListeners.has(listener)) return;
+          ctx.untoldDeletions.delete(sessionId);
+          listener(sessionId);
+        }
+      });
+      return off;
+    },
     listAgentPool: () => readCatalog(agentsCatalog, 'listAgentPool'),
     searchSessionContent: (query) => call('searchSessionContent', [query]),
     subscribeAgentPool: (listener) => agentsCatalog.subscribe(listener),
@@ -611,7 +621,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // the route an older host still serves instead of doing nothing.
     visualizeCommand: async (command) => {
       // Asked before the wait below, which would carry what was tapped over to the connected PC.
-      if (refusedOverStoredView('visualizeCommand', [command])) throw storedViewRefusal();
+      refuseOverStoredView();
       await visualizeServed();
       return (await call<VisualizeCommandResult | null>('visualizeCommand', [command])) ?? undefined;
     },

@@ -7,6 +7,7 @@ import { installRemotePairing } from './remote-shim-pairing.ts';
 import { createRemoteShimContext } from './remote-shim-state.ts';
 import { remotePairingKeys } from './remote-pairing-recovery.ts';
 import { isStoredViewShown, setRemoteConnectionState } from './remote-connection-state.ts';
+import { createRemoteApi } from './remote-shim-api.ts';
 import { installStoredView, refusedOverStoredView } from './remote-stored-view.ts';
 import { readStoredView, storedRows, storedSnapshot } from './remote-stored-view-content.ts';
 import { isPartialCatalog } from '../shared/session-catalog.ts';
@@ -265,6 +266,35 @@ test('a conversation the PC’s first list lacks is not told deleted: its draft 
   assert.equal(page.states.at(-1).sessionId, 's1', 'its state takes its place when it comes');
 });
 
+test('a conversation the PC answers it does not have is told deleted, also to an app that mounts later, and leaves the phone', async (t) => {
+  const device = phone();
+  await visit(t, device);
+  const page = startPage(t, device);
+  const { subscribeSessionDeleted } = createRemoteApi(page.ctx);
+  await page.ctx.storedView.restore();
+  await until(() => page.states.length > 0);
+  page.connect();
+
+  const before = [...device.records().values()][0].iv;
+  page.ctx.sessionGone('s1');
+  await until(() => page.states.at(-1).laneEnd === 'gone');
+  assert.equal(page.states.at(-1).sessionId, 's1');
+  const told = [];
+  subscribeSessionDeleted((id) => told.push(id));
+  await until(() => told.length > 0);
+  page.ctx.sessionGone('s2');
+  const late = [];
+  subscribeSessionDeleted((id) => late.push(id));
+  await idle();
+  assert.deepEqual([told, late], [['s1', 's2'], []], 'each once');
+
+  await until(() => ![...device.records().values()].some(({ iv }) => iv.join() === before.join()));
+  const next = startPage(t, device);
+  await next.ctx.storedView.restore();
+  await idle();
+  assert.deepEqual([next.lists, next.states], [[], []], 'without the PC’s list');
+});
+
 test('a view read back after the PC answered is not shown', async (t) => {
   const device = phone();
   await visit(t, device);
@@ -292,6 +322,21 @@ test('nothing shown from the phone can be acted on; reads and drafts can', async
     ['a method not known here', []],
     ['invokeCapability', [{ capability: 'resolveToolApproval', args: [] }]],
     ['invokeCapability', [{ capability: 'compact', args: [] }]],
+    ['invokeCapability', [{ capability: 'testNetworkProxy', args: [] }]],
+    // What the app does by itself is done once the PC is there, never kept for it.
+    ['termEnsure', ['t1', null, null]],
+    ['termResize', ['t1', 80, 24]],
+    ['termFocus', ['t1', true]],
+    ['markSessionRead', ['s1', 2]],
+    ['registerNativePush', [{}]],
+    ['registerPushSubscription', [{}]],
+    ['getTaskWorkspace', []],
+    ['captureFileSnapshot', ['C:/work', 'a.html']],
+    ['localPageUrl', ['C:/work', 'a.html']],
+    ['lspDocument', [{}]],
+    ['browserRemoteStream', ['s1', {}]],
+    ['browserRemoteWebrtcSignal', [{}]],
+    ['visualizeCommand', [{ action: 'thumbnail' }]],
   ];
   const page = startPage(t, device);
   const refused = () => acts.map(([method, params]) => refusedOverStoredView(method, params));
@@ -302,9 +347,8 @@ test('nothing shown from the phone can be acted on; reads and drafts can', async
     ['getSnapshot', []],
     ['listProjects', []],
     ['prefetchSession', ['s2']],
-    ['registerNativePush', [{}]],
+    ['termAttach', ['t1']],
     ['answerApprovalNotification', ['s1', 'a1', 'allow']],
-    ['visualizeCommand', [{ action: 'thumbnail' }]],
     ['githubRequest', ['C:/work', { action: 'issue.list' }]],
     ['invokeCapability', [{ capability: 'getLeadStatus' }]],
   ]) {

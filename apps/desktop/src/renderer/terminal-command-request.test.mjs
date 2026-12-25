@@ -50,6 +50,18 @@ test('a command reveals the session terminal and waits until that terminal takes
   }
 });
 
+test('a command sent over a phone’s stored view reaches no terminal later', async (t) => {
+  installTestDom(t);
+  const { markStoredViewShown, setRemoteConnectionState } = await import('./remote-connection-state');
+  setRemoteConnectionState('connecting');
+  markStoredViewShown();
+  requestTerminalCommand('sess-stored', 'npm test');
+  setRemoteConnectionState('connected');
+  const entered = [];
+  onTerminalCommandRequested(sessionTerminalId('sess-stored'), (input) => entered.push(input))();
+  assert.deepEqual(entered, []);
+});
+
 test('only shell code blocks in a session get a Run control, which sends the code', async (t) => {
   const { dom, root } = installTestDom(t, { rootId: 'root' });
   const revealed = [];

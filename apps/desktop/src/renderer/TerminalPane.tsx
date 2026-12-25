@@ -44,6 +44,7 @@ import {
 } from './connection-link-store';
 import { t } from './i18n';
 import { isMobileRemoteSurface, useMobileRemoteSurface } from './mobile-surface';
+import { isStoredViewShown } from './remote-connection-state';
 import { TerminalKeyBar } from './TerminalKeyBar';
 import {
   applyTerminalModifiers,
@@ -941,7 +942,11 @@ export default function TerminalPane({
           } else {
             ensured = await callTermAttach(view.id || terminalId || key, view.abortController.signal);
             // Not running: the open's ensure starts it.
-            if (!ensured) return;
+            if (!ensured) {
+              if (overStoredView && !attachOnlyRef.current && !disposed)
+                term.write(`${t('Check the connection, then try again.')}\r\n`);
+              return;
+            }
           }
         } else ensured = await ensureNow();
         reportBootSurfaceStage('terminal', key, 'data', ensured ? 'pty-ready' : 'shell-only');
@@ -1088,7 +1093,9 @@ export default function TerminalPane({
     // The PTY host can be down (worker exit, ensure timeout, spawn failure).
     // Surface it once, reveal the pane, and keep retrying: TerminalHost
     // lazily respawns its worker on the next ensure().
-    const connectGate = createTerminalConnectGate(attachOnlyRef.current, (mode) => {
+    // Over a phone's stored view a pane starts no shell, then or once the PC is there: it only joins a running one.
+    const overStoredView = isStoredViewShown();
+    const connectGate = createTerminalConnectGate(attachOnlyRef.current || overStoredView, (mode) => {
       if (disposed || connectionLinkView()?.terminalsAvailable === false) return Promise.resolve();
       return runEnsure(mode).catch((error: unknown) => {
         if (disposed) return;
@@ -1144,7 +1151,7 @@ export default function TerminalPane({
       onRemoteReconnected();
     };
     openRef.current = () => {
-      if (!disposed) connectGate.open();
+      if (!disposed && !isStoredViewShown()) connectGate.open();
     };
     window.addEventListener('mixdog:remote-reconnected', onRemoteReconnected);
     window.addEventListener(CONNECTION_REATTACHED_EVENT, onConnectionReattached);
