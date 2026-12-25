@@ -445,6 +445,13 @@ export function preloadCapabilitySettings(
   return request;
 }
 
+/** Resolves once no sweep from before the last change runs: loads for changes made outside this window wait here, so
+ *  however many are announced, they share the one sweep that follows. */
+export async function outdatedSweepEnded(api: CapabilityApi): Promise<void> {
+  const entry = settingsCacheEntry(api);
+  while (entry.inFlight && entry.inFlightEpoch !== entry.epoch) await entry.inFlight.catch(() => undefined);
+}
+
 /** Sections a plugin/skill/MCP change can touch. */
 export const EXTENSION_SECTIONS = ['plugins', 'skills', 'disabledSkills', 'mcp'] as const;
 /** Sections a harness or instruction-file change can touch. */

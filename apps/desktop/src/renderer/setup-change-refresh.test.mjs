@@ -98,13 +98,19 @@ async function mountClient(t) {
     rootId: 'root',
   });
   const host = { created: false, schedules: [] };
+  /** Reads each capability started, and those waiting while `host.hold` holds them. */
+  const reads = {};
+  const held = [];
   let settingsChanged = null;
   let push = null;
   const api = {
     invokeCapability: async ({ capability }) => {
-      if (capability === 'getLeadStatus') return { value: { created: host.created, name: '', avatar: null } };
-      if (capability === 'getChannelSetup') return { value: { schedules: [...host.schedules] } };
-      return { value: null };
+      reads[capability] = (reads[capability] ?? 0) + 1;
+      let value = null;
+      if (capability === 'getLeadStatus') value = { created: host.created, name: '', avatar: null };
+      if (capability === 'getChannelSetup') value = { schedules: [...host.schedules] };
+      if (host.hold) await new Promise((resolve) => held.push(resolve));
+      return { value };
     },
     subscribeSettingsChanged: (listener) => {
       settingsChanged = listener;
@@ -142,6 +148,12 @@ async function mountClient(t) {
   });
   return {
     host,
+    reads,
+    release: () =>
+      during(() => {
+        host.hold = false;
+        for (const resume of held.splice(0)) resume();
+      }),
     shown,
     tell: (scope) => during(() => settingsChanged({ scope })),
     status: (status) => during(() => push({ kind: 'status', status })),
@@ -176,4 +188,30 @@ for (const name of ['mixdog:remote-reconnected', 'mixdog:remote-state-gap'])
     Object.assign(host, { created: true, schedules: ['daily'] });
     await event(name);
     assert.equal(shown(), 'true daily');
+  });
+
+for (const [what, announce] of [
+  ['changes announced in a burst', async (client) => client.tell('agent')],
+  [
+    'the two events of one phone reconnect',
+    async (client) => {
+      await client.event('mixdog:remote-state-gap');
+      await client.event('mixdog:remote-reconnected');
+    },
+  ],
+])
+  test(`${what} cost one read under way and one more, and the last state shows`, async (t) => {
+    const client = await mountClient(t);
+    const { host, reads, release, shown } = client;
+    for (const capability of Object.keys(reads)) delete reads[capability];
+    host.hold = true;
+    for (const schedules of [['a'], ['a', 'b'], ['c']]) {
+      Object.assign(host, { created: true, schedules });
+      await announce(client);
+    }
+    const running = { getLeadStatus: reads.getLeadStatus, getChannelSetup: reads.getChannelSetup };
+    assert.deepEqual(running, { getLeadStatus: 1, getChannelSetup: 1 });
+    await release();
+    assert.equal(shown(), 'true c');
+    assert.deepEqual([reads.getLeadStatus, reads.getChannelSetup], [2, 2]);
   });

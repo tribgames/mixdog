@@ -6,6 +6,7 @@ import { PaneSurfaceGate } from '../PaneSurfaceGate';
 import { showDesktopToast, showErrorToast, useErrorToast } from '../notifications';
 import { ErrorNotice, errorMessageText, errorSummary } from '../ErrorNotice';
 import { t } from '../i18n';
+import { createKeyedReadCache } from '../keyed-read-cache';
 import { record } from '../record-utils';
 import { REMOTE_CONNECTION_READY_EVENT } from '../remote-connection-state';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
@@ -25,6 +26,7 @@ import {
   refreshCapabilitySections,
   invalidateCapabilitySettings,
   preloadCapabilitySettings,
+  outdatedSweepEnded,
 } from './capability-data';
 import { CategoryPanel } from './capability-panels';
 import { useSettingsFeeds } from './capability-settings-hooks';
@@ -161,6 +163,7 @@ export const CapabilitySettings = memo(function CapabilitySettings({
     const sections = await refreshCapabilitySections(api, HARNESS_SECTIONS);
     if (Object.keys(sections).length) setData((previous) => applySectionRefresh(previous, sections));
   }, [api]);
+  const [harnessReads] = useState(() => createKeyedReadCache<void>());
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: api, refreshNonce and revision are re-read triggers; load itself only reads api.
   useEffect(() => {
@@ -180,16 +183,22 @@ export const CapabilitySettings = memo(function CapabilitySettings({
   }, [active, category, load]);
   // A setup-tool change rewrites settings outside this panel: re-read now
   // while visible; a hidden panel refreshes on its next opening.
-  useEffect(
-    () =>
-      subscribeSetupChanges(() => {
-        if (suppressSetupEcho.current) return;
-        invalidateCapabilitySettings(api);
-        if (activeRef.current && isHarnessCategory(categoryRef.current)) void refreshHarness();
-        setRevision((value) => value + 1);
-      }),
-    [api, refreshHarness]
-  );
+  useEffect(() => {
+    let mounted = true;
+    const stop = subscribeSetupChanges(() => {
+      if (suppressSetupEcho.current) return;
+      invalidateCapabilitySettings(api);
+      if (!activeRef.current) return;
+      if (isHarnessCategory(categoryRef.current)) void harnessReads.refresh('harness', refreshHarness);
+      void outdatedSweepEnded(api).then(() => {
+        if (mounted && activeRef.current) void load(true);
+      });
+    });
+    return () => {
+      mounted = false;
+      stop();
+    };
+  }, [api, harnessReads, load, refreshHarness]);
   useEffect(() => {
     const previous = previousCategoryRef.current;
     previousCategoryRef.current = category;

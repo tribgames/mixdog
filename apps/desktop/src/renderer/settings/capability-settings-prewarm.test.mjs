@@ -10,7 +10,7 @@ installTestDom(null, {
   jsdom: {
     url: 'https://mixdog.test/',
   },
-  expose: ['navigator'],
+  expose: ['navigator', 'CustomEvent'],
 });
 
 window.matchMedia ??= () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
@@ -20,6 +20,7 @@ window.mixdogDesktop = { sections: section.sections };
 
 const { CapabilitySettings, preloadCapabilitySettings } = await import('./CapabilitySettings.tsx');
 const { invalidateCapabilitySettings } = await import('./capability-data.ts');
+const { announceSetupChange } = await import('../setup-change-refresh.ts');
 
 function settingsApi() {
   const sweeps = [];
@@ -187,5 +188,48 @@ test('a resolved built-in toggle shows the saved value, shown or hidden', async 
   } finally {
     await act(async () => root.unmount());
     host.remove();
+  }
+});
+
+test('changes announced in a burst cost the sweep under way and one more, and the last state shows', async () => {
+  const api = toolModuleApi({ visualize: { enabled: true } });
+  await preloadCapabilitySettings(api);
+  const batch = api.readCapabilities;
+  let running = 0;
+  let most = 0;
+  let sweeps = 0;
+  api.readCapabilities = async (requests) => {
+    const sweep = requests.some(({ capability }) => capability === 'getToolModuleSettings');
+    if (sweep) {
+      sweeps += 1;
+      running += 1;
+      most = Math.max(most, running);
+    }
+    const answer = await batch(requests);
+    if (sweep) running -= 1;
+    return answer;
+  };
+  const root = createRoot(document.querySelector('main'));
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  try {
+    await act(async () =>
+      root.render(React.createElement(CapabilitySettings, { api, category: 'general', active: true }))
+    );
+    await settle();
+    sweeps = 0;
+    api.hold = true;
+    for (let change = 0; change < 5; change += 1) {
+      api.modules.visualize = { enabled: change % 2 === 1 };
+      await act(async () => announceSetupChange('settings_changed'));
+    }
+    assert.equal(sweeps, 1, 'one sweep runs while the others wait');
+    api.hold = false;
+    api.release();
+    await settle();
+    assert.deepEqual([sweeps, most], [2, 1]);
+    assert.equal((await preloadCapabilitySettings(api)).data.toolModules.visualize.enabled, false);
+    assert.equal(sweeps, 2, 'the last state is what the cache holds');
+  } finally {
+    await act(async () => root.unmount());
   }
 });
