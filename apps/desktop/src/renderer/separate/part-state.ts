@@ -6,7 +6,7 @@ import {
 } from '../../shared/separate-window';
 import { collectPanels, type PanelPart, panelsIn } from './conversation-panels';
 import { loadSeparateSurface, separateSurfaceNow } from './surfaces';
-import type { SeparateSurface } from './surface';
+import type { SeparateReturn, SeparateSurface } from './surface';
 
 /** What `part` holds that its window cannot read by itself; nothing where that cannot be told. */
 export async function collectPart(part: SeparatePart): Promise<SeparateHandover> {
@@ -49,16 +49,20 @@ export async function restorePart(
   ]);
 }
 
-function restoreOne(part: SeparatePart, handover: SeparateHandover): Promise<void> | undefined {
+function restoreOne(
+  part: SeparatePart,
+  handover: SeparateHandover,
+  how: SeparateReturn = 'shown'
+): Promise<void> | undefined {
   const restore = (surface: SeparateSurface) => {
     try {
-      surface.restore(part, handover);
+      surface.restore(part, handover, how);
     } catch {
       // The part is shown all the same, as the core has it.
     }
+    // What waited of it was this, or older.
+    if (closedParts().has(separateKey(part))) changeClosed((next) => next.delete(separateKey(part)));
   };
-  // What waited of it is older.
-  if (closedParts().has(separateKey(part))) changeClosed((next) => next.delete(separateKey(part)));
   const surface = separateSurfaceNow(part.kind);
   if (!surface) return loadSeparateSurface(part.kind)?.then(restore, () => {});
   restore(surface);
@@ -87,7 +91,6 @@ function closedParts(): ReadonlyMap<string, ClosedPart> {
   } catch {
     // Nothing waits.
   }
-  for (const entry of closedNow.values()) loadFor(entry);
   return closedNow;
 }
 
@@ -103,12 +106,29 @@ function changeClosed(change: (next: Map<string, ClosedPart>) => void): void {
   }
 }
 
-/** Loaded ahead: the part is restored before it is drawn. */
-function loadFor({ part, handover, along }: ClosedPart): void {
-  const kinds = [part, ...(panelsIn(handover)?.held ?? []).map((panel) => panel.part), ...along].map(
-    ({ kind }) => kind
+const partsOf = ({ part, handover, along }: ClosedPart): SeparatePart[] => [
+  part,
+  ...(panelsIn(handover)?.held ?? []).map((panel) => panel.part),
+  ...along,
+];
+
+/** Null once what restores these parts is loaded. */
+function loadParts(parts: readonly SeparatePart[]): Promise<unknown> | null {
+  const missing = [...new Set(parts.map(({ kind }) => kind))].flatMap((kind) =>
+    separateSurfaceNow(kind) ? [] : (loadSeparateSurface(kind) ?? [])
   );
-  for (const kind of new Set(kinds)) loadSeparateSurface(kind)?.catch(() => {});
+  return missing.length ? Promise.all(missing) : null;
+}
+
+/** A closed part is restored before it is drawn: what does that is loaded ahead, with that of `others`. */
+export const loadClosedParts = (others: readonly SeparatePart[]): Promise<unknown> | null =>
+  loadParts([...[...closedParts().values()].flatMap(partsOf), ...others]);
+
+/** Runs `restore` at the call where the parts are loaded. Without them, what they had goes on waiting. */
+function restoreLoaded(parts: readonly SeparatePart[], restore: () => void): void {
+  const loading = loadParts(parts);
+  if (loading) loading.then(restore, () => {});
+  else restore();
 }
 
 export function keepClosedPart(entry: ClosedPart): void {
@@ -116,7 +136,7 @@ export function keepClosedPart(entry: ClosedPart): void {
     for (const { part } of panelsIn(entry.handover)?.held ?? []) next.delete(separateKey(part));
     next.set(separateKey(entry.part), entry);
   });
-  loadFor(entry);
+  loadParts(partsOf(entry))?.catch(() => {});
 }
 
 /** What the closed part had, for a window it goes to now; null for a part that is not waiting. */
@@ -138,18 +158,26 @@ export function onReopened(listener: Reopened | null): void {
 export function reopenTab(key: string): void {
   const entry = closedParts().get(key);
   if (!entry) return;
-  changeClosed((next) => next.delete(key));
-  void restorePart(entry.part, entry.handover, entry.along);
-  reopened?.(entry.part, entry.handover);
+  restoreLoaded(partsOf(entry), () => {
+    if (closedParts().get(key) !== entry) return;
+    void restorePart(entry.part, entry.handover, entry.along);
+    reopened?.(entry.part, entry.handover);
+  });
 }
 
 /** Called before this window shows the panel, all of it that waits: closed by itself, or with its conversation. */
-export function reopenPanel(kind: SeparatePanelKind, sessionId: string): void {
+export function reopenPanel(kind: SeparatePanelKind, sessionId: string, how?: SeparateReturn): void {
+  const waits = [...closedParts().values()].some((entry) =>
+    partsOf(entry).some((part) => part.kind === kind && 'sessionId' in part && part.sessionId === sessionId)
+  );
+  if (waits) restoreLoaded([{ kind, sessionId }], () => restorePanel(kind, sessionId, how));
+}
+
+function restorePanel(kind: SeparatePanelKind, sessionId: string, how?: SeparateReturn): void {
   for (const [key, { part, handover, along }] of closedParts()) {
     if (!('sessionId' in part) || part.sessionId !== sessionId) continue;
     if (part.kind === kind) {
-      changeClosed((next) => next.delete(key));
-      void restoreOne(part, handover);
+      void restoreOne(part, handover, how);
     } else if (part.kind === 'conversation') {
       const panels = panelsIn(handover);
       const own = panels?.held.find((panel) => panel.part.kind === kind);
@@ -162,9 +190,9 @@ export function reopenPanel(kind: SeparatePanelKind, sessionId: string): void {
           : handover,
         along: along.filter((panel) => panel.kind !== kind),
       };
-      changeClosed((next) => next.set(key, rest));
       if (own) void restoreOne(own.part, own.handover);
       else if (left) void restoreOne(left, {});
+      changeClosed((next) => next.set(key, rest));
     }
   }
 }

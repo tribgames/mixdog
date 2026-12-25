@@ -10,7 +10,8 @@ import {
 import type { WorkspaceSelection } from '../nav-types';
 import { type PanelPart, publishPanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
-import { closedPanels, keepClosedPart, reopenPanel, reopenTab, resetClosedParts } from './part-state';
+import { closedPanels, keepClosedPart, loadClosedParts, reopenPanel, reopenTab, resetClosedParts } from './part-state';
+import type { SeparateReturn } from './surface';
 import { canSeparate } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
 
@@ -83,12 +84,14 @@ function panelsAway(parts: ReadonlyMap<string, OutPart>): Record<string, Separat
   const away: Record<string, SeparatePanelKind[]> = {};
   for (const { part, guests } of parts.values()) {
     if (!('sessionId' in part)) continue;
+    const { sessionId } = part;
     let own: SeparatePanelKind[] = [];
     // What a closed panel had waits in this window, which gives it along.
-    if (part.kind === 'conversation') own = closedPanels(part.sessionId);
-    else if (!part.tabIds) own = [part.kind];
-    const kinds = [...(away[part.sessionId] ?? []), ...(guests ?? []), ...own];
-    if (kinds.length) away[part.sessionId] = kinds;
+    if (part.kind === 'conversation') own = closedPanels(sessionId);
+    // The last tab of a panel leaves nothing of it beside the conversation either.
+    else if (!part.tabIds || ownWindow(part.kind, sessionId)) own = [part.kind];
+    const kinds = new Set([...(away[sessionId] ?? []), ...(guests ?? []), ...own]);
+    if (kinds.size) away[sessionId] = [...kinds];
   }
   return away;
 }
@@ -231,11 +234,18 @@ export const focusPanelWindow = (kind: SeparatePanelKind, sessionId: string): bo
   focusOut(panelWindow(kind, sessionId)) || !opensHere(kind, sessionId);
 
 /** Whether the panel can be shown in this window, which does so now, with what it had when it was closed. */
-export function opensHere(kind: SeparatePanelKind, sessionId: string): boolean {
+export function opensHere(kind: SeparatePanelKind, sessionId: string, how?: SeparateReturn): boolean {
   if (panelWindow(kind, sessionId) !== null) return false;
-  reopenPanel(kind, sessionId);
+  reopenPanel(kind, sessionId, how);
   publishAway();
   return true;
+}
+
+/** A page that was loaded again has its parts out or closed, and draws nothing before it can take them back. Null where there
+ *  is nothing to wait for. */
+export function partsLoaded(): Promise<unknown> | null {
+  if (!separateWindows()) return null;
+  return loadClosedParts(outParts().flatMap(({ part, panels = [] }) => [part, ...panels]))?.catch(() => {}) ?? null;
 }
 
 export function keepClosed(...entry: Parameters<typeof keepClosedPart>): void {
