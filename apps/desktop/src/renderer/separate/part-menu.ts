@@ -14,21 +14,9 @@ interface PartMenuItem {
   onSelect(): void;
 }
 
-/** The menu's way out into a window of its own, and in that window (or on the row of a part that has one) the way back. */
+/** The menu's way out into a window of its own; of a part that has one, to it. */
 export function partMenuItem(part: SeparatePart | null): PartMenuItem | null {
-  if (!part) return null;
-  const { kind } = part;
-  const back = (onSelect: () => void) => ({ id: 'window-back', label: t('Back to the main window'), onSelect });
-  const own = window.mixdogDesktop?.separate?.self;
-  if (own) {
-    const same =
-      own.part.kind === kind &&
-      (!('sessionId' in part) || ('sessionId' in own.part && own.part.sessionId === part.sessionId));
-    return same ? back(() => own.putBack()) : null;
-  }
-  const key = separateKey(part);
-  if (outPart(key)) return back(() => separateWindows()?.putBack(key));
-  if (!canSeparate(kind)) return null;
+  if (!part || !separateWindows() || !canSeparate(part.kind)) return null;
   return { id: 'window-open', label: t('Open in new window'), onSelect: () => openPartWindow(part) };
 }
 
@@ -42,7 +30,7 @@ export const tabMenuItem = (selection: WorkspaceSelection | undefined): PartMenu
   partMenuItem(tabPart(selection));
 
 export function panelMenuItem({ kind, sessionId }: DockHeaderPart): PartMenuItem | null {
-  return partMenuItem(window.mixdogDesktop?.separate?.self ? { kind, sessionId } : panelPart(kind, sessionId));
+  return partMenuItem(panelPart(kind, sessionId));
 }
 
 const CONTROL = 'button, input, textarea, select, a, [role="button"], [contenteditable="true"]';

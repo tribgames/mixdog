@@ -1,5 +1,6 @@
 import type { SeparateHandover, SeparatePart } from '../../shared/separate-window';
 import { collectPanels, panelsIn } from './conversation-panels';
+import type { SeparateReturn } from './surface';
 import { loadSeparateSurface } from './surfaces';
 
 /** What `part` holds that its window cannot read by itself; nothing where that cannot be told. */
@@ -23,21 +24,23 @@ async function collectOne(part: SeparatePart): Promise<SeparateHandover> {
 export async function restorePart(
   part: SeparatePart,
   handover: SeparateHandover,
-  along: readonly SeparatePart[] = []
+  along: readonly SeparatePart[] = [],
+  how: SeparateReturn = 'shown'
 ): Promise<void> {
   const held = part.kind === 'conversation' ? (panelsIn(handover)?.held ?? []) : [];
+  const beside = how === 'shown' ? how : 'along';
   await Promise.all([
-    restoreOne(part, handover),
-    ...held.map((panel) => restoreOne(panel.part, panel.handover)),
+    restoreOne(part, handover, how),
+    ...held.map((panel) => restoreOne(panel.part, panel.handover, beside)),
     ...along
       .filter(({ kind }) => !held.some((panel) => panel.part.kind === kind))
-      .map((panel) => restoreOne(panel, {})),
+      .map((panel) => restoreOne(panel, {}, beside)),
   ]);
 }
 
-async function restoreOne(part: SeparatePart, handover: SeparateHandover): Promise<void> {
+async function restoreOne(part: SeparatePart, handover: SeparateHandover, how: SeparateReturn): Promise<void> {
   try {
-    (await loadSeparateSurface(part.kind))?.restore(part, handover);
+    (await loadSeparateSurface(part.kind))?.restore(part, handover, how);
   } catch {
     // The part is shown all the same, as the core has it.
   }

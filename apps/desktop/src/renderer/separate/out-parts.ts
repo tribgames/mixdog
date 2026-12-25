@@ -8,7 +8,7 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
-import { type PanelPart, publishPanelsAway } from './conversation-panels';
+import { keepPanels, type PanelPart, publishPanelsAway, resetKeptPanels } from './conversation-panels';
 import type { PaneHome } from './pane-places';
 import { canSeparate } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
@@ -221,6 +221,7 @@ export function withTabsOut(owners: Record<string, string[]>): Record<string, st
 
 /** Ends the windows of sessions that are gone. */
 export function closeWindowsOf(sessionIds: ReadonlySet<string>): void {
+  if (separateWindows()) for (const id of sessionIds) keepPanels(id, null);
   for (const [key, { part }] of current()) {
     if ('sessionId' in part && sessionIds.has(part.sessionId)) separateWindows()?.close(key);
   }
@@ -229,5 +230,6 @@ export function closeWindowsOf(sessionIds: ReadonlySet<string>): void {
 /** Test seam: forgets what was read from this page's store. */
 export function resetOutParts(): void {
   entries = null;
+  resetKeptPanels();
   panelTabs.clear();
 }

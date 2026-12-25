@@ -40,7 +40,7 @@ import { visualizeStateFor } from '../visualize-store';
 import type { WorkbenchSideViewId } from '../workbench-side-view-model';
 import { type Landing, tabOf } from './aim';
 import { dropOver, endCarryOf, holdOver, openPartWindow, partRead, setCarryWorkspace, takeLanding } from './carry';
-import { type ConversationPanels, panelsIn, readPanelsBeside } from './conversation-panels';
+import { type ConversationPanels, keepPanels, keptPanels, panelsIn, readPanelsBeside } from './conversation-panels';
 import {
   type OutPart,
   focusPanelWindow,
@@ -143,6 +143,8 @@ export function useSeparateWindows({
   const { paneSideDocks, sideViewPlaces, workbenchSideLayout } = sideDocks;
   setCarryWorkspace(separateWindows() ? paneWorkspace : null);
   const panelsBeside = useStableEvent((sessionId: string) => {
+    const kept = keptPanels(sessionId);
+    if (kept) return { ...kept, parts: panelsAlong(sessionId) };
     const { leaves } = paneWorkspace.now();
     const holder = leaves.find((leaf) => leaf.tabs.some((tab) => tab.kind === 'session' && tab.id === sessionId));
     const entry = holder && sideDocks.displayedDockEntry(holder.id, sessionId).entry;
@@ -402,7 +404,9 @@ export function useSeparateWindows({
         followPanes();
         if (part.kind !== 'conversation') return;
         const stood = guestsHome(part.sessionId);
-        if (panels) awaitHome(part.sessionId, (leafId) => showPanels(leafId, part.sessionId, panels, stood), true);
+        if (!panels) return;
+        keepPanels(part.sessionId, null);
+        awaitHome(part.sessionId, (leafId) => showPanels(leafId, part.sessionId, panels, stood), true);
         return;
       }
       if (entry?.leaving || !('sessionId' in part) || part.kind === 'conversation') return;
@@ -428,7 +432,12 @@ export function useSeparateWindows({
     return stood;
   };
   /** What stood beside the conversation in its window stands beside it here. */
-  const showPanels = (leafId: string, sessionId: string, panels: ConversationPanels, stood: boolean) => {
+  const showPanels = (
+    leafId: string,
+    sessionId: string,
+    panels: Pick<ConversationPanels, 'open' | 'dock'>,
+    stood: boolean
+  ) => {
     paneSideDocks.setPart(leafId, sessionId, panels.dock);
     const { open } = panels;
     if (stood) return;
@@ -449,16 +458,22 @@ export function useSeparateWindows({
     const waiting = awaitedHome.current.get(sessionId) ?? [];
     awaitedHome.current.set(sessionId, first ? [then, ...waiting] : [...waiting, then]);
   };
-  // biome-ignore lint/correctness/useExhaustiveDependencies: read again whenever a pane shows something else
-  useEffect(() => {
-    if (!awaitedHome.current.size) return;
+  const giveShown = useStableEvent(() => {
+    if (!separateWindows()) return;
     for (const { leafId, conversation } of shownPanes()) {
       if (tabWindow({ kind: 'session', id: conversation })) continue;
+      const kept = keptPanels(conversation);
+      if (kept) {
+        keepPanels(conversation, null);
+        showPanels(leafId, conversation, kept, guestsHome(conversation));
+      }
       const waiting = awaitedHome.current.get(conversation);
       awaitedHome.current.delete(conversation);
       for (const then of waiting ?? []) then(leafId);
     }
-  }, [paneWorkspace.leaves]);
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again whenever a pane shows something else
+  useEffect(giveShown, [paneWorkspace.leaves]);
   const bringHome = useStableEvent((sessionId: string, then: (leafId: string) => void) => {
     awaitHome(sessionId, then);
     separateWindows()?.putBack(separateKey({ kind: 'conversation', sessionId }));
@@ -476,10 +491,19 @@ export function useSeparateWindows({
       const along = outPart(event.key)?.panels;
       ended(event.key);
       if (event.part.kind === 'conversation') awaitedHome.current.delete(event.part.sessionId);
-      void partRead(event.key).then(() => restorePart(event.part, {}, along));
+      void keep(event.key, event.part, event.handover ?? {}, along);
     } else if (event.type === 'held') holdOver(event.part, event.point, event.window);
     else if (event.type === 'dropped') dropOver(event.part, event.point, event.window);
   });
+  /** Its window was closed: what it had is here when the part is opened next. */
+  const keep = async (key: string, part: SeparatePart, handover: SeparateHandover, along?: readonly SeparatePart[]) => {
+    await partRead(key);
+    await restorePart(part, handover, along, 'closed');
+    const panels = part.kind === 'conversation' ? panelsIn(handover) : null;
+    if (part.kind !== 'conversation' || !panels) return;
+    keepPanels(part.sessionId, panels);
+    giveShown();
+  };
   /** Its tab ended with its window. */
   const ended = useStableEvent((key: string) => {
     const entry = outPart(key);

@@ -78,7 +78,40 @@ export function usePanelsAway(sessionId: string): readonly SeparatePanelKind[] {
   }
 }
 
-type Beside = Pick<ConversationPanels, 'open' | 'dock'> & { parts: PanelPart[] };
+type KeptPanels = Pick<ConversationPanels, 'open' | 'dock'>;
+/** What stood beside a conversation whose window was closed, until a pane of the main window shows it again. */
+const KEPT_PANELS_KEY = 'mixdog.desktop.kept-panels.v1';
+let kept: Map<string, KeptPanels> | null = null;
+function keptMap(): Map<string, KeptPanels> {
+  if (kept) return kept;
+  try {
+    kept = new Map(Object.entries(JSON.parse(window.localStorage.getItem(KEPT_PANELS_KEY) || '{}')));
+  } catch {
+    kept = new Map();
+  }
+  return kept;
+}
+
+/** Test seam: forgets what was read from this page's store. */
+export function resetKeptPanels(): void {
+  kept = null;
+}
+
+export const keptPanels = (sessionId: string): KeptPanels | undefined => keptMap().get(sessionId);
+
+export function keepPanels(sessionId: string, panels: KeptPanels | null): void {
+  const all = keptMap();
+  if (panels) all.set(sessionId, { open: panels.open, dock: panels.dock });
+  else if (!all.delete(sessionId)) return;
+  try {
+    if (all.size) window.localStorage.setItem(KEPT_PANELS_KEY, JSON.stringify(Object.fromEntries(all)));
+    else window.localStorage.removeItem(KEPT_PANELS_KEY);
+  } catch {
+    // Kept as long as this page.
+  }
+}
+
+type Beside = KeptPanels & { parts: PanelPart[] };
 let besideOf: ((sessionId: string) => Beside) | null = null;
 /** What this window has beside a conversation is told by the hooks that hold it. */
 export function readPanelsBeside(source: ((sessionId: string) => Beside) | null): void {

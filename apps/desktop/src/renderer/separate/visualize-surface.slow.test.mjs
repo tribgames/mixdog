@@ -40,7 +40,7 @@ const HARNESS = `
   window.showSurface = (part, handover) =>
     flushSync(() => root.render(<visualizeSurface.Surface part={part} handover={handover} onClose={onClose} />));
   window.collect = async (part) => JSON.parse(JSON.stringify(await visualizeSurface.collect(part)));
-  window.restore = (part, handover) => visualizeSurface.restore(part, handover);
+  window.restore = (part, handover, how = 'shown') => visualizeSurface.restore(part, handover, how);
 `;
 
 const FORM = withVisualizeFeedbackScript(`<!doctype html><body style="margin:0;background:#2a6">
@@ -334,7 +334,9 @@ test('what the agent opens, what the user picks in the chat and his comments rea
   // Closed there, it stays closed until something opens it again.
   await apart.click('.dock-header-close');
   assert.equal(await apart.evaluate(() => window.closes), 1);
-  await main.waitForFunction(() => window.store.visualizeRevealSuppressed('s1'));
+  const closed = await collect(apart);
+  await main.evaluate((part, closed) => window.restore(part, closed, 'closed'), PART, closed);
+  assert.equal(await main.evaluate(() => window.store.visualizeRevealSuppressed('s1')), true);
 });
 
 test('tabs taken out of a panel stand apart, and each panel keeps the tab it shows', async (t) => {

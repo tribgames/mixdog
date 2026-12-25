@@ -6,25 +6,6 @@
 .separate-frame .topbar[data-page-moves] {
   -webkit-app-region: no-drag;
 }
-.separate-return {
-  align-self: stretch;
-  display: grid;
-  place-items: center;
-  width: 46px;
-  flex: 0 0 46px;
-  padding: 0;
-  border: 0;
-  color: var(--mx-icon);
-  background: transparent;
-}
-.separate-return:hover,
-.separate-return:focus-visible {
-  color: var(--mx-text);
-  background: var(--mx-hover);
-}
-.separate-return:focus-visible {
-  outline-offset: -2px;
-}
 .separate-failure {
   flex: 1;
   display: grid;
