@@ -75,10 +75,11 @@ pub fn read_card_input<'a>(input: &Value, name: &str, args: Value, options: &Car
     let group_count = number_or(field(input, "count"), 1.0).max(1.0);
     let completed = field(input, "completedCount").filter(|v| !v.is_null());
     let done_count = completed.map_or(if result_absent { 0.0 } else { group_count }, |value| to_number_of(Some(value))).min(group_count).max(0.0);
-    let rt = trim_trailing(result);
     let raw_rt = trim_trailing(field(input, "rawResult"));
     let pending = done_count < group_count;
     let started_at = number_or(field(input, "startedAt"), 0.0);
+    let command = args.get("command").and_then(Value::as_str).unwrap_or_default();
+    let rt = trim_trailing(result).map(|text| mixdog_protocol::text_class::shown_task_start(&text, command, started_at as i64).unwrap_or(text));
     let completed_at = number_or(field(input, "completedAt"), 0.0);
     let now = number_or(field(input, "nowMs"), system_now_ms());
     let end = if pending {

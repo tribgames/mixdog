@@ -796,7 +796,7 @@ async fn cold_non_use_open_promotes_resumed_tools_on_automatic_completion_turn()
     assert_eq!(non_use.cell.header.load().get("mcpScopeId"), Some(&json!("retired-scope-auto")));
 
     // Deliver a worker completion directly to the already-loaded actor.
-    second.queue_completion(&id, "agent", "task-auto-1", "completed", "worker finished".to_owned()).await;
+    second.queue_completion(&id, "agent", "task-auto-1", "completed", "worker finished".to_owned(), None).await;
 
     // Actor's drain automatically promotes `PendingOpen` and holds the automatic turn until refresh lands.
     awaiting(|| "actor drain promoted refresh".to_owned(), live.entered.notified()).await;

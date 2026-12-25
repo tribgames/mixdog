@@ -354,6 +354,22 @@ test('only the exact runtime guidance lines are hidden, and truncated forms only
     assert.equal(toolActivityStripInstructions(`${line.slice(0, 80)}...`, true), '', line);
     assert.equal(toolActivityStripInstructions(`${line.slice(0, 80)}...`), `${line.slice(0, 80)}...`, line);
   }
+  // The short start note is one only where the app wrote it: a command or an agent may answer the same words.
+  const started = 'started in the background';
+  const shownOf = (name, args, text) => desktopToolActivityItemPresentation(toolItem(name, args, text));
+  assert.equal(toolActivityStripInstructions(started), started);
+  const running = shownOf(
+    'shell',
+    { command: 'x' },
+    `background task\ntask_id: ${JOB}\nstatus: running\nlogs: L\n${started}`
+  );
+  assert.equal(running.outputText, '');
+  const answered = shownOf(
+    'agent',
+    { type: 'result', status: 'completed', task_id: JOB },
+    `<task-notification>\n<task-id>${JOB}</task-id>\n<status>completed</status>\n<summary>Agent "rev"</summary>\n<result>\n${started}\n</result>\n</task-notification>`
+  );
+  assert.equal(answered.resultLabel, started);
   const lookalikes = [
     'The service was queued as background task [task_id: queue-1], then rejected for missing credentials.',
     'auto-backgrounded after 15s; still running, see the log',

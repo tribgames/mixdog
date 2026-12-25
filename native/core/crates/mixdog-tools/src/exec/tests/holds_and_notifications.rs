@@ -41,7 +41,7 @@ async fn background_start_reports_started_in_the_background_even_with_pending_wa
     let t = ThreadId::from("t");
     hub.user_input(&t);
     let out = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(out.contains("started in the background; still running."), "{out}");
+    assert!(out.contains("\nstarted in the background"), "{out}");
     assert!(!out.contains("on new user input"), "{out}");
 }
 
@@ -105,7 +105,7 @@ async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running()
         .await
         .expect("notification must end foreground shell hold immediately");
     let out = body(res);
-    assert!(out.contains("because a notification arrived (delivered to you now); still running."), "{out}");
+    assert!(out.contains("because a notification arrived (delivered to you now)"), "{out}");
     assert!(!out.contains("on new user input"), "{out}");
     assert!(rig.processes.killed.lock().unwrap().is_empty(), "notification must background, never kill");
     assert_eq!(rig.runtime.get(&t, "task-fg1").unwrap().status(), JobStatus::Running);
@@ -132,7 +132,7 @@ async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running()
         .await
         .expect("pre-queued notification must release foreground hold at entry"),
     );
-    assert!(out2.contains("because a notification arrived (delivered to you now); still running."), "{out2}");
+    assert!(out2.contains("because a notification arrived (delivered to you now)"), "{out2}");
     let mut fg3 = ctx(&rig, "fg3");
     fg3.options.answer_by = Some(std::time::Instant::now() + std::time::Duration::from_millis(20));
     let out3 = body(rig.shell.call(&fg3, serde_json::json!({"command": "npm run dev", "wait_ms": 60_000})).await);
@@ -141,7 +141,7 @@ async fn shell_hold_ends_on_notification_with_reason_and_keeps_process_running()
     // Explicit background: true ignores pending notification wakes.
     *queued_wake.0.lock().unwrap() = Some(Some("task-agent-11".into()));
     let bg = body(rig.shell.call(&ctx(&rig, "bg1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(bg.contains("started in the background; still running."), "{bg}");
+    assert!(bg.contains("\nstarted in the background"), "{bg}");
     assert!(!bg.contains("because a notification arrived"), "{bg}");
 }
 

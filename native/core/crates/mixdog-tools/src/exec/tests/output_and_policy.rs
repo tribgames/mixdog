@@ -95,7 +95,7 @@ async fn every_backgrounded_job_and_no_foreground_run_carries_the_report_meta() 
 async fn held_command_moves_to_background_and_task_cancels_it() {
     let rig = rig();
     let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(text.ends_with("\nstarted in the background; still running. Its result is delivered automatically when it finishes."), "{text}");
+    assert!(text.ends_with("\nstarted in the background"), "{text}");
     assert!(!text.contains("since you last saw it"), "{text}");
     let c = ctx(&rig, "c2");
     let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await);

@@ -1170,6 +1170,8 @@ pub(crate) enum Inbox {
         task_id: String,
         status: String,
         text: String,
+        /// What the completion's card shows beyond `text` (`completion_card_text`): stored beside it, never sent to the model.
+        card: Option<Value>,
         /// `Some(ORIGIN_CHANNEL)`: a channel notification, queued as an entry of its own
         /// (unique id, no execution) through this same path.
         origin: Option<&'static str>,
@@ -4990,8 +4992,8 @@ impl SessionActor {
             Inbox::OwnerOpen { key, row, stored } => self.owner_open(key, row, stored),
             Inbox::SetupUiRequest { id, window } => self.setup_ui_request(id, window),
             Inbox::SetupUiSettled { id } => self.setup_ui_settled(&id),
-            Inbox::TaskNotification { surface, task_id, status, text, origin, hop, live, durable, hold } => {
-                self.task_notification(&surface, task_id, status, text, origin, hop, live, durable, hold)
+            Inbox::TaskNotification { surface, task_id, status, text, card, origin, hop, live, durable, hold } => {
+                self.task_notification(&surface, task_id, status, text, card, origin, hop, live, durable, hold)
             }
             Inbox::AgentActivity { named } => {
                 // What holds the open loop is shown by kind: an agent of it may have moved on.
@@ -5193,6 +5195,7 @@ impl SessionActor {
         task_id: String,
         status: String,
         text: String,
+        card: Option<Value>,
         origin: Option<&'static str>,
         hop: u32,
         live: bool,
@@ -5224,6 +5227,11 @@ impl SessionActor {
             return;
         };
         let acks = |durable: Option<oneshot::Sender<Result<(), RunError>>>| durable.map(Effect::ItemAck).into_iter().collect::<Vec<_>>();
+        if let Some(card) = card
+            && let Some(execution) = entry.get_mut("execution").and_then(Value::as_object_mut)
+        {
+            execution.insert("card".into(), card);
+        }
         // Queued by the listener that showed it (`execution-delivery.mjs` `suppressDisplay`).
         if let Some(card) = listened {
             entry["suppressDisplay"] = Value::Bool(true);

@@ -111,9 +111,7 @@ async fn a_background_job_a_gone_runtime_left_running_ends_as_failed_and_its_own
     let (owner, what, text) = &notices[0];
     assert_eq!((owner.as_str(), what.as_str()), ("t", "shell/task-lost/failed"));
     assert!(
-        text.starts_with(
-            "<task-notification>\n<task-id>task-lost</task-id>\n<status>failed</status>\n<summary>Shell task failed (exit n/a): ping -n 300 host</summary>"
-        ),
+        text.starts_with("<task-notification>\n<task-id>task-lost</task-id>\n<status>failed</status>\n<summary>Shell task \"ping -n 300 host\"</summary>"),
         "{text}"
     );
     assert!(text.contains("[stdout]\nReply from host"), "{text}");
@@ -206,7 +204,7 @@ async fn the_restart_reconcile_holds_a_shell_job_an_earlier_runtime_left_while_i
     let both = ["t shell/task-lost/failed", "t shell/task-elsewhere/failed"];
     assert_eq!(told_of(), both, "told before it was let go of");
     let text = told.0.lock().unwrap()[1].2.clone();
-    assert!(text.contains("<summary>Shell task failed (exit n/a): sleep 9</summary>") && text.contains("its outcome was lost"), "{text}");
+    assert!(text.contains("<summary>Shell task \"sleep 9\"</summary>") && text.contains("its outcome was lost"), "{text}");
     let read = body(rig.task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "read", "task_id": "task-elsewhere"})).await);
     assert!(read.contains("\nstatus: failed\n"), "{read}");
     assert_eq!(rig.runtime.held_by(&owner).await, Some(Vec::new()));

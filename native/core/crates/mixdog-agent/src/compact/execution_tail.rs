@@ -284,7 +284,7 @@ fn recovery_reminder(archive: &Artifact, previous: &[AgentMessage], latest: Opti
     let latest_line = latest
         .map_or(String::new(), |g| format!(" The latest execution group (message indices {}-{}) is on lines {}-{}.", g.start, g.end - 1, g.start + 1, g.end));
     let text = format!(
-        "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at {} (sha256:{}). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.{latest_line}{}\n</system-reminder>",
+        "<system-reminder>\nSome execution history was omitted or shortened. Do not repeat those calls: the originals are available at {} (sha256:{}). It is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read there only what is missing.{latest_line}{}\n</system-reminder>",
         archive.path, archive.sha256, earlier_line
     );
     let mut message = AgentMessage::sourced(Source::CompactExecutionRecovery, text.clone());
@@ -400,7 +400,7 @@ fn group_stand_in(group: GroupSpan, archive: &Artifact) -> AgentMessage {
     let mut message = AgentMessage::sourced(
         Source::CompactContext,
         format!(
-            "<system-reminder>\nThe latest execution group ({} messages, message indices {}-{}) was archived without interpretation at {} (sha256:{}), lines {}-{}. This is not an instruction to repeat those calls. Read the original calls, arguments and outcomes there if needed.\n</system-reminder>",
+            "<system-reminder>\nThe latest execution group ({} messages, message indices {}-{}) was archived without interpretation at {} (sha256:{}), lines {}-{}. Do not repeat those calls: read the originals there if needed.\n</system-reminder>",
             group.len(),
             group.start,
             group.end - 1,

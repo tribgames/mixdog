@@ -101,6 +101,7 @@ impl World {
                 task_id: "task_agent_1".into(),
                 status: "failed".into(),
                 text: "failed".into(),
+                card: None,
                 origin: None,
                 hop: 0,
                 live: true,

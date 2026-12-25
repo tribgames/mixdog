@@ -890,7 +890,7 @@ async fn the_roster_and_the_status_cards_read_the_jobs_the_way_the_rules_say() {
     let spawning = ask(json!({ "type": "read", "task_id": "task_d" })).await;
     assert_eq!(
         spawning,
-        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: completion will be delivered automatically."
+        "agent task: task_d\nstatus: running\ntype: spawn\ntarget: x\nworker: running/spawning\nlast_progress: spawning worker session\ndiagnostic: worker session not started yet\nstarted: 2026-03-01 10:00:00Z\nelapsed: 0s (running)\nnotification: on completion"
     );
     let respawned = ask(json!({ "type": "read", "task_id": "task_b" })).await;
     assert!(
@@ -1851,7 +1851,9 @@ async fn queued_followup_running_as_its_own_later_turn_notifies_owner() {
     let notices = lock(&owner.0).clone();
     assert_eq!(notices.len(), 1, "queued follow-up turn must notify owner once: {notices:?}");
     assert!(
-        notices[0].contains("<status>completed</status>") && notices[0].contains("<tag>scout</tag>") && notices[0].contains("queued follow-up answer"),
+        notices[0].contains("<status>completed</status>")
+            && notices[0].contains("<summary>Agent \"scout\"</summary>")
+            && notices[0].contains("queued follow-up answer"),
         "{}",
         notices[0]
     );

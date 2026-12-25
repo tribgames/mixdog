@@ -53,6 +53,8 @@ pub struct Finished {
     pub incarnation: Option<TaskIncarnation>,
     pub status: String,
     pub notification: String,
+    /// What the user's card shows beyond the notification, never sent to the model.
+    pub card: Option<serde_json::Value>,
     /// The report's hold on the turn loops waiting on the job, until the owner's queue has the report.
     pub hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     /// Not a report: the notification of `task_id` (a quiet check-in) is to be taken back out of the owner's queue. It goes
@@ -78,7 +80,7 @@ impl TaskNotifier for ChannelNotifier {
         status: &str,
         notification: String,
     ) -> bool {
-        self.finished_held(owner, surface, task_id, incarnation, status, notification, None).await
+        self.finished_held(owner, surface, task_id, incarnation, status, notification, None, None).await
     }
 
     async fn finished_held(
@@ -89,6 +91,7 @@ impl TaskNotifier for ChannelNotifier {
         incarnation: Option<TaskIncarnation>,
         status: &str,
         notification: String,
+        card: Option<serde_json::Value>,
         hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     ) -> bool {
         let _ = self
@@ -100,6 +103,7 @@ impl TaskNotifier for ChannelNotifier {
                 incarnation,
                 status: status.to_owned(),
                 notification,
+                card,
                 hold,
                 withdraw: false,
             })
@@ -118,6 +122,7 @@ impl TaskNotifier for ChannelNotifier {
                 incarnation: None,
                 status: String::new(),
                 notification: String::new(),
+                card: None,
                 hold: None,
                 withdraw: true,
             })

@@ -176,7 +176,7 @@ async fn a_running_background_shell_is_listed_and_read_as_its_header() {
     let c = ctx(&rig, "c0");
     // A running shell `sleep 100`, id task-gold.
     let started = body(rig.shell.call(&ctx(&rig, "gold"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(started.starts_with("background task\ntask_id: task-gold\nlabel: sleep 100\nstatus: running\nstarted: 2026-01-02T03:04:05.678Z\n"), "{started}");
+    assert!(started.starts_with("background task\ntask_id: task-gold\nstatus: running\nlogs: "), "{started}");
     assert_eq!(body(rig.task.call(&c, serde_json::json!({"action": "list"})).await), "background tasks: 1\n- task-gold shell/shell running label=sleep 100");
     // `task read` of a running task that holds no result renders the bare header.
     let job = rig.runtime.get(&ThreadId::from("t"), "task-gold").unwrap();
@@ -221,13 +221,13 @@ async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their
     let held = body(rig.shell.call(&ctx(&rig, "g3"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 1000})).await);
     assert_eq!(
         normalize(&held),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nmoved to background after the 1s hold\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
     );
 
     let started = body(rig.shell.call(&ctx(&rig, "g4"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
     assert_eq!(
         normalize(&started),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nstarted in the background\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
     );
 
     let c = ctx(&rig, "g5");
@@ -256,7 +256,7 @@ async fn a_caller_that_must_have_the_answer_sooner_ends_the_shell_hold_then() {
     let held = body(rig.shell.call(&c, serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 600000})).await);
     assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the hold ran past the caller's time: {held}");
     assert!(held.starts_with("background task\ntask_id: task-d1\n"), "{held}");
-    assert!(regex::Regex::new(r"\nmoved to background after the [01]s hold; still running\. ").unwrap().is_match(&held), "{held}");
+    assert!(regex::Regex::new(r"\nmoved to background after the [01]s hold\n").unwrap().is_match(&held), "{held}");
 }
 
 /// `task read` of a finished task (its result once, then nothing new), of a running one, and `list` of both.
@@ -416,9 +416,12 @@ async fn a_background_end_goes_to_the_calls_notify_hook_first() {
     assert_eq!(seen[0].1["status"], "cancelled");
     assert_eq!(seen[0].1["type"], "shell_task_result");
     assert!(owner.0.lock().unwrap().is_empty());
-    // The whole meta of a cancelled job.
+    // The whole meta of a cancelled job; the card's facts are beside the text, not in it.
+    let mut meta = seen[0].1.clone();
+    let card = meta.as_object_mut().unwrap().remove("card").expect("the card's facts");
+    assert_eq!((card["summary"].as_str(), card["exitCode"].as_str()), (Some("Shell task was cancelled (exit 137): sleep 100"), Some("137")));
     assert_eq!(
-        seen[0].1,
+        meta,
         serde_json::json!({
             "caller_session_id": "t", "execution_id": "task-c1", "execution_surface": "shell",
             "instruction": "Shell task was cancelled (exit 137)", "status": "cancelled", "type": "shell_task_result"

@@ -408,7 +408,7 @@ async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_del
     let (preview, meta) = failed_preview("task-mid", error);
     assert!(completions.notify(mid.id.as_str(), &preview, &meta));
     mixdog_rt::time::sleep(Duration::from_millis(50)).await;
-    directory.queue_completion(&mid.id, "agent", "task-mid", "failed", mid_body).await;
+    directory.queue_completion(&mid.id, "agent", "task-mid", "failed", mid_body, None).await;
     eventually_on!(&[&mid.cell.stepped, &rig.store.committed], || {
         (queued_entry(&rig, &mid.id, "task-mid").is_some() && mid.cell.unacked.load(SeqCst) == 0).then_some(())
     })
@@ -446,4 +446,27 @@ async fn late_agent_completion_preview_retains_no_listened_ids_and_preserves_del
     .await;
     assert!(listened(&restart).await.is_empty(), "post-queue restart card must not retain listened ids");
     assert_eq!(tool_cards(&restart).len(), 1);
+}
+
+/// A shell's completion: the card shows the facts beside its text, live and reopened, and the queue holds for the model the text
+/// alone, with those facts in a field of its own.
+#[tokio::test(start_paused = true)]
+async fn a_shells_card_shows_more_than_the_text_the_model_reads() {
+    let note = "<task-notification>\n<task-id>task-s</task-id>\n<status>completed</status>\n<summary>Shell task \"npm…\"</summary>\n<result>\nok\n</result>\n</task-notification>";
+    let whole = "<task-notification>\n<task-id>task-s</task-id>\n<status>completed</status>\n<exit-code>0</exit-code>\n<summary>Shell task completed (exit 0): npm test</summary>\n<result>\nexit code: 0, duration: 3s\nok\n</result>\n</task-notification>";
+    let card = json!({ "summary": "Shell task completed (exit 0): npm test", "exitCode": "0", "lead": "exit code: 0, duration: 3s" });
+    let rig = Rig::new();
+    let directory = SessionDirectory::new(rig.deps());
+    let owner = idle_owner(&directory, "sess-shell").await;
+    assert!(directory.finished_held(&owner.id, "shell", "task-s", None, "completed", note.to_owned(), Some(card.clone()), None).await);
+    eventually_on!(&[&owner.cell.stepped, &rig.store.committed], || {
+        (queued_entry(&rig, &owner.id, "task-s").is_some() && cards(&owner).len() == 1 && owner.cell.unacked.load(SeqCst) == 0).then_some(())
+    })
+    .await;
+    assert_eq!(cards(&owner)[0].1, whole);
+    let entry = queued_entry(&rig, &owner.id, "task-s").expect("queued");
+    assert_eq!((&entry["message"], &entry["execution"]["card"]), (&json!(note), &card));
+    let reopened = SessionDirectory::new(rig.deps());
+    let restored = reopened.open_handle(&owner.id, &CallContext::internal("test")).await.expect("open");
+    assert_eq!(cards(&restored)[0].1, whole);
 }

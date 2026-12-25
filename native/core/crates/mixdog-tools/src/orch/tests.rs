@@ -291,7 +291,7 @@ mod agent_calls {
         let tool = AgentTool::new(Arc::new(Scripted), Arc::new(Stub), Arc::new(Facts));
         assert_eq!(
             text_of_call(json!({"agent":"coder","prompt":"do it"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered automatically."
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: on completion"
         );
         for malformed in [
             json!({}),
@@ -310,7 +310,7 @@ mod agent_calls {
     async fn legacy_type_argument_still_resolves_for_resumed_sessions() {
         assert_eq!(
             text_of_call(json!({"type":"spawn","agent":"coder","prompt":"do it"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered automatically."
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: on completion"
         );
         assert_eq!(
             text_of_call(json!({"type":"list"})).await,
@@ -322,7 +322,7 @@ mod agent_calls {
     async fn a_spawn_reads_as_its_task_text() {
         assert_eq!(
             text_of_call(json!({"action":"spawn","agent":"coder","prompt":"do it"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: completion will be delivered automatically."
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nnotification: on completion"
         );
     }
 
@@ -330,7 +330,7 @@ mod agent_calls {
     async fn a_status_reads_as_its_task_text_with_diagnostics() {
         assert_eq!(
             text_of_call(json!({"action":"status","tag":"worker-a"})).await,
-            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: completion will be delivered automatically."
+            "agent task: job_1\nstatus: running\ntype: spawn\ntarget: worker-a sess_a\nagent: coder\nmodel: p/m\nworker: running/streaming\nnotification: on completion"
         );
     }
 

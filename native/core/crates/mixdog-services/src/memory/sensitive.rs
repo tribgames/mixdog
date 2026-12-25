@@ -739,15 +739,18 @@ impl SensitiveStore {
         (next != calls).then_some(Value::Array(next))
     }
 
+    /// A completion's meta with the values redacted in its card and in the facts its card shows beyond the text.
     fn redact_task_card(&self, session: &str, message: &Value) -> Option<Value> {
-        let card = message.get("meta").and_then(|meta| meta.get("taskCard"))?;
-        let next = redact_json_value(self, session, card);
-        if next == *card {
-            return None;
+        let meta = message.get("meta").filter(|meta| meta.is_object())?;
+        let mut next = meta.clone();
+        let batch = meta.pointer("/transcript/completions").and_then(Value::as_array).map_or(0, Vec::len);
+        let cards = ["/taskCard".to_owned(), "/execution/card".to_owned()].into_iter().chain((0..batch).map(|at| format!("/transcript/completions/{at}/card")));
+        for card in cards {
+            if let Some(card) = next.pointer_mut(&card) {
+                *card = redact_json_value(self, session, card);
+            }
         }
-        let mut meta = message["meta"].as_object().cloned().unwrap_or_default();
-        meta.insert("taskCard".into(), next);
-        Some(Value::Object(meta))
+        (next != *meta).then_some(next)
     }
 
     /// A message as it is stored for `session`.

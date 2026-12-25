@@ -157,7 +157,7 @@ pub(in crate::session) fn position_of_id<'a>(mut items: impl Iterator<Item = &'a
 
 fn user_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
     let id = id_of(&mut row);
-    let text = mixdog_protocol::SharedText::from(take_str(&mut row, "text").unwrap_or_default());
+    let mut text = mixdog_protocol::SharedText::from(take_str(&mut row, "text").unwrap_or_default());
     let mut meta = meta_of(&mut row, ctx);
     let mut details = UserRowDetails {
         source: ctx.source.and_then(|s| serde_json::from_value::<MessageSource>(json!(s)).ok()),
@@ -181,6 +181,12 @@ fn user_item(mut row: Row, ctx: &Ctx<'_>) -> ThreadItem {
             .pointer("/meta/transcript/completions")
             .and_then(|stored| serde_json::from_value::<Vec<mixdog_protocol::DeliveredCompletion>>(stored.clone()).ok())
             .unwrap_or_default();
+        if ctx.source == Some(crate::session::completions::MODE)
+            && let Some((shown, located)) = mixdog_protocol::message_class::shown_completions(message)
+        {
+            text = mixdog_protocol::SharedText::from(shown);
+            details.completions = serde_json::from_value(Value::Array(located)).unwrap_or_default();
+        }
         details.hop = hop;
         details.bot_chain = bot_chain;
         details.room_row = room_row;

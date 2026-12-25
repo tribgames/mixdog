@@ -203,7 +203,7 @@ impl SessionCompletions {
             if let Some(visible) = queue {
                 let field = |key: &str| clean(meta.get(key));
                 let (surface, task, status) = (field("execution_surface"), field("execution_id"), field("status"));
-                directory.queue_completion(&thread, &surface, &task, &status, visible).await;
+                directory.queue_completion(&thread, &surface, &task, &status, visible, meta.get("card").cloned()).await;
             }
         }));
     }

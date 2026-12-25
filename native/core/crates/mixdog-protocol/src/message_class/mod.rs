@@ -28,6 +28,7 @@ use mixdog_js::JsRegex;
 use mixdog_js::js_trim;
 use serde_json::Value;
 
+use crate::text_class::completion_card_text;
 use crate::text_class::is_internal_transcript_display_text;
 use crate::text_class::is_transcript_cancelled_status_text;
 use envelope::card;
@@ -88,6 +89,40 @@ pub fn is_room_row(message: &Value) -> bool {
     source(message) == Some("agent-room") && truthy(message.get("meta").and_then(|m| m.get("room")).and_then(|r| r.get("kind")))
 }
 
+/// The text a delivered completion's card shows where the facts beside it ([`completion_card_text`]) say more than the note
+/// the model reads, and where each completion of a batch then sits in it. `None`: the text shows as it is.
+pub fn shown_completions(message: &Value) -> Option<(String, Vec<Value>)> {
+    let content = message.get("content")?.as_str()?;
+    let meta = message.get("meta")?;
+    let Some(batch) = meta.pointer("/transcript/completions").and_then(Value::as_array).filter(|batch| !batch.is_empty()) else {
+        return Some((completion_card_text(content, meta.pointer("/execution/card")?)?, Vec::new()));
+    };
+    if !batch.iter().any(|one| one.get("card").is_some()) {
+        return None;
+    }
+    let units: Vec<u16> = content.encode_utf16().collect();
+    let mut shown = String::new();
+    let mut at = 0;
+    let mut entries = Vec::new();
+    for one in batch {
+        let offset = |key: &str| one.get(key).and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+        let own = String::from_utf16(units.get(offset("start")?..offset("end")?)?).ok()?;
+        let own = one.get("card").and_then(|card| completion_card_text(&own, card)).unwrap_or(own);
+        if !entries.is_empty() {
+            shown.push('\n');
+        }
+        let end = at + mixdog_js::utf16_len(&own);
+        let mut entry = one.clone();
+        entry.as_object_mut()?.shift_remove("card");
+        entry["start"] = at.into();
+        entry["end"] = end.into();
+        entries.push(entry);
+        shown.push_str(&own);
+        at = end + 1;
+    }
+    Some((shown, entries))
+}
+
 /// `restoredUserTranscriptItems(message, …, userText)`. A message a person typed ([`is_typed`]) is their bubble whatever its
 /// text looks like.
 pub fn user_row(message: &Value, text: &mut UserText<'_>) -> Shown {
@@ -113,6 +148,7 @@ pub fn user_row(message: &Value, text: &mut UserText<'_>) -> Shown {
     if is_typed(message) {
         return if text.is_empty() { Shown::Nothing } else { Shown::User(text) };
     }
+    let text = if source == Some("task-notification") { shown_completions(message).map_or(text, |(shown, _)| shown) } else { text };
     let completion = if source == Some("task-notification") {
         completion_card_from_execution(meta.and_then(|m| m.get("execution")), &text)
     } else {
@@ -308,6 +344,43 @@ mod skill_row_tests {
         }
         let mut typed = json!({ "role": "user", "content": "Steps." });
         assert_eq!(row_facts(&mut typed, &mut UserText::new(&NoParts)).map(|facts| facts.visible), Some(true));
+    }
+
+    /// The card of a delivered shell completion shows the facts stored beside its text, alone and in a batch; the text the
+    /// model reads is not touched.
+    #[test]
+    fn a_completion_card_shows_the_facts_beside_its_text() {
+        let note = |id: &str| {
+            format!(
+                "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<summary>Shell task \"npm…\"</summary>\n<result>\nok 😀\n</result>\n</task-notification>"
+            )
+        };
+        let whole = |id: &str| {
+            format!(
+                "<task-notification>\n<task-id>{id}</task-id>\n<status>completed</status>\n<exit-code>0</exit-code>\n<summary>Shell task completed (exit 0): npm test</summary>\n<output-file>L</output-file>\n<result>\nexit code: 0, duration: 3s\nok 😀\n</result>\n</task-notification>"
+            )
+        };
+        let card = json!({ "summary": "Shell task completed (exit 0): npm test", "exitCode": "0", "outputFile": "L", "lead": "exit code: 0, duration: 3s" });
+        let mut row = json!({ "role": "user", "content": note("t1"), "meta": { "source": "task-notification", "execution": { "surface": "shell", "id": "t1", "status": "completed", "card": card } } });
+        row_facts(&mut row, &mut UserText::new(&NoParts));
+        let shown = super::task_card(&row).expect("a card");
+        assert_eq!(shown["rawResult"], json!(whole("t1")));
+        assert!(shown["result"].as_str().unwrap().contains("duration: 3s"), "{shown}");
+        assert_eq!(row["content"], json!(note("t1")));
+
+        let len = mixdog_js::utf16_len(&note("t1"));
+        let mut batch = json!({ "role": "user", "content": format!("{}\n{}", note("t1"), note("t2")), "meta": { "source": "task-notification", "transcript": { "completions": [
+            { "executionId": "t1", "start": 0, "end": len, "card": card }, { "executionId": "t2", "start": len + 1, "end": 2 * len + 1 }
+        ] } } });
+        let (text, entries) = super::shown_completions(&batch).expect("facts beside it");
+        assert_eq!(text, format!("{}\n{}", whole("t1"), note("t2")));
+        let first = mixdog_js::utf16_len(&whole("t1"));
+        assert_eq!(
+            entries,
+            [json!({ "executionId": "t1", "start": 0, "end": first }), json!({ "executionId": "t2", "start": first + 1, "end": first + 1 + len })]
+        );
+        batch["meta"]["transcript"]["completions"][0].as_object_mut().unwrap().shift_remove("card");
+        assert!(super::shown_completions(&batch).is_none(), "an older row shows as it did");
     }
 
     /// A card stored named `tool` (a detached tool call's notification, before such cards were named) reads as the card the

@@ -156,6 +156,9 @@ fn completion_spans(entries: &[Value]) -> Vec<Value> {
                 one.insert(key.into(), value);
             }
         }
+        if let Some(card) = execution.as_ref().and_then(|e| e.get("card")) {
+            one.insert("card".into(), card.clone());
+        }
         one.insert("start".into(), json!(at));
         one.insert("end".into(), json!(end));
         delivered.push(Value::Object(one));

@@ -115,7 +115,6 @@ const TIMER_MAX_MS: u64 = 2_147_483_647;
 pub(crate) const SURVIVING_DESCENDANTS_WARNING: &str =
     "⚠️ the command finished but left descendants running: they are tracked as the task below, and `task cancel` terminates them.";
 pub(crate) const SURVIVING_DESCENDANTS_UNREACHABLE_WARNING: &str = "⚠️ the command finished but left a descendant running that this process can no longer signal (its parent exited and Windows keeps no live link to it). It stays tracked as the task below and its completion is reported, but `task cancel` may not be able to terminate it.";
-const BACKGROUND_GUIDANCE: &str = "Its result is delivered automatically when it finishes.";
 
 /// Why the command left the foreground (`promotion-results.mjs` `backgroundVerb`).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -134,14 +133,13 @@ pub(super) enum PromotionReason {
 
 fn background_message(reason: PromotionReason, elapsed_ms: u64) -> String {
     let secs = (elapsed_ms as f64 / 1000.0).round() as u64;
-    let verb = match reason {
+    match reason {
         PromotionReason::Timeout => format!("moved to background at timeout after {secs}s"),
         PromotionReason::Input => format!("moved to background on new user input after {secs}s"),
         PromotionReason::Notification => format!("moved to background after {secs}s because a notification arrived (delivered to you now)"),
         PromotionReason::Background => "started in the background".to_owned(),
         PromotionReason::Threshold => format!("moved to background after the {secs}s hold"),
-    };
-    format!("{verb}; still running. {BACKGROUND_GUIDANCE}")
+    }
 }
 
 /// What a call moved to the background after `elapsed_ms` says of it: on its own `ask`, or by new user input (`None`).

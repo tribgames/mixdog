@@ -1329,10 +1329,8 @@ fn assemble_restore_message(index_text: &str, excerpts: &[String], persisted_met
         sections.push(format!("<compacted-exploration-index>\n{index_text}\n</compacted-exploration-index>"));
     }
     if !excerpts.is_empty() {
-        sections.push(format!(
-            "<restored-files>\nFresh disk excerpts of recently active files omitted from the kept tail (current on disk at compaction time):\n\n{}\n</restored-files>",
-            excerpts.join("\n\n")
-        ));
+        sections
+            .push(format!("<restored-files>\nRecently used files, as they were on disk at the compaction:\n\n{}\n</restored-files>", excerpts.join("\n\n")));
     }
     let text = format!("<system-reminder>\n{}\n</system-reminder>", sections.join("\n\n"));
     let meta = json!({

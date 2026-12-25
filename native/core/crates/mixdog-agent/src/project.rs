@@ -28,7 +28,8 @@ const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-
     For an unconfirmed tool result, check the current state. Skip work already applied. \
     Retry only if you can confirm the action was not applied and is no longer running. If you cannot tell, ask the user.";
 /// The note a steered message the user typed mid-turn carries to the model, ahead of their words.
-pub const STEERING_NOTE: &str = "<mixdog-runtime kind=\"steering\">\nThe user sent this message while you were working. Reply to it in visible text before you continue.\n</mixdog-runtime>";
+pub const STEERING_NOTE: &str =
+    "<mixdog-runtime kind=\"steering\">\nThe user sent this while you were working. Answer it in visible text first.\n</mixdog-runtime>";
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static pattern")

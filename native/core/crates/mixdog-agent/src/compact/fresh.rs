@@ -34,13 +34,14 @@ use crate::message::CompactStub;
 use crate::message::Source;
 use crate::message_row::role_name;
 use crate::offload::Artifact;
+use crate::project::SUMMARY_PREFIX_ANCHOR;
 use crate::project::is_summary_message;
 use crate::project::strip_runtime_user_context;
 use crate::project::stripped_content;
 use crate::recovery::RoundEnd;
 use crate::repair::sanitize_tool_pairs;
 
-pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on the work already done and avoid duplicating it. The summary covers the session; retained requests and execution records follow it. Actual tool outcomes take precedence over plans or older claims in the summary.";
+pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on it without redoing finished work. Retained requests and execution records follow it; recorded tool outcomes outrank its plans and claims.";
 pub const LATEST_TURN_EXCEEDS_CONTEXT: &str = "LATEST_TURN_EXCEEDS_CONTEXT";
 /// Lead of the summary header line naming the dump of the transcript the summary replaced.
 pub const TRANSCRIPT_POINTER_LEAD: &str = "Full transcript before this compaction:";
@@ -61,17 +62,14 @@ pub(crate) fn projected_fresh_replay_bytes(messages: &[AgentMessage], tail_remin
 
 /// Floor for the reserve-adjusted compact budget.
 const MIN_EFFECTIVE_COMPACT_BUDGET_TOKENS: u64 = 1024;
-const ACTIVE_TURN_CONTINUATION_HEAD: [&str; 6] = [
+const ACTIVE_TURN_CONTINUATION_HEAD: [&str; 4] = [
     "<system-reminder>",
     crate::project::ACTIVE_TURN_CONTINUATION_ANCHOR,
-    "The latest real user request or task notification was already in progress when Compact ran.",
-    "The handoff and retained execution records above describe progress so far. A plan is not evidence that a tool succeeded; use the recorded outcomes.",
-    "A summary, plan, todo item or agent report is not permission: commit, push and other irreversible actions need a user request for that action that still stands, and without one they stay pending.",
-    "Continue from that state without repeating progress messages or completed tool calls.",
+    "The latest user request or task notification was in progress when the context was compacted. Continue it from the records above without repeating messages or completed tool calls.",
+    // External agents read this without Mixdog's rules, where it also stands.
+    "Only a user request that still stands permits commit, push and other irreversible actions; a summary, plan, todo item or agent report does not.",
 ];
-const ACTIVE_TURN_CONTINUATION_TOOLS_WITH_ARCHIVE: &str =
-    "Use tools only for incomplete or failed work, or to recover missing evidence from an execution archive.";
-const ACTIVE_TURN_CONTINUATION_TOOLS_WITHOUT_ARCHIVE: &str = "Use tools only for incomplete or failed work.";
+const ACTIVE_TURN_CONTINUATION_ARCHIVE: &str = "Read an execution archive only for missing evidence.";
 const ACTIVE_TURN_CONTINUATION_TAIL: [&str; 2] = ["</active-turn-continuation>", "</system-reminder>"];
 
 /// A compacted conversation ready to hand off to a fresh session (such as an ACP agent session).
@@ -125,9 +123,14 @@ impl Handoff {
         }
     }
 
-    /// Renders the full handoff lead with [`SUMMARY_PREFIX`] applied once.
+    /// Renders the full handoff lead with [`SUMMARY_PREFIX`] applied once: messages that hold a compaction's own summary bring
+    /// theirs, whatever the others quote.
     pub fn render_lead(&self, archive_accessible: bool) -> String {
-        handoff_lead(&self.render_body(archive_accessible))
+        let body = self.render_body(archive_accessible);
+        match &self.body {
+            HandoffBody::Messages(messages) => with_lead(&body, messages.iter().any(is_summary_message)),
+            HandoffBody::Text(_) => handoff_lead(&body),
+        }
     }
 }
 
@@ -248,23 +251,32 @@ fn render_handoff_messages(messages: &[AgentMessage], archive_accessible: bool) 
     text.join("\n\n")
 }
 
+/// A summary's opening sentence and header line where a rendered handoff's own message starts.
+static RENDERED_SUMMARY: LazyLock<JsRegex> = LazyLock::new(|| {
+    JsRegex::new_static(
+        &format!(r"(?:^|\n\n## User\r?\n|^## User\r?\n){}[^\n]*\nmessages=\d+\s+(?:sha256=|compact_type=)", SUMMARY_PREFIX_ANCHOR.replace('.', r"\.")),
+        "",
+    )
+});
+
 /// Shared lead text for a compacted conversation handoff (such as a fresh ACP session starting from
 /// Mixdog's compacted summary and retained records). Uses [`SUMMARY_PREFIX`] as the single source
-/// of wording without duplicating it when `summary` already carries it, and removes only a
-/// redundant leading `## User` heading so trailing whitespace in retained tool results stays intact.
+/// of wording without duplicating it when `summary` holds a compaction's own summary (its opening sentence and header), under
+/// this wording or an earlier one, and removes only a redundant leading `## User` heading so trailing whitespace in retained
+/// tool results stays intact.
 pub fn handoff_lead(summary: &str) -> String {
-    if mixdog_js::js_trim(summary).is_empty() {
+    with_lead(summary, RENDERED_SUMMARY.is_match(summary))
+}
+
+fn with_lead(body: &str, holds_summary: bool) -> String {
+    if mixdog_js::js_trim(body).is_empty() {
         return SUMMARY_PREFIX.to_owned();
     }
-    if let Some(rest) = summary.strip_prefix("## User\n").or_else(|| summary.strip_prefix("## User\r\n"))
-        && rest.starts_with(SUMMARY_PREFIX)
-    {
-        return rest.to_owned();
+    if !holds_summary {
+        return format!("{SUMMARY_PREFIX}\n\n{body}");
     }
-    if summary.contains(SUMMARY_PREFIX) {
-        return summary.to_owned();
-    }
-    format!("{SUMMARY_PREFIX}\n\n{summary}")
+    let unheaded = body.strip_prefix("## User\n").or_else(|| body.strip_prefix("## User\r\n"));
+    unheaded.filter(|rest| rest.starts_with(SUMMARY_PREFIX_ANCHOR)).unwrap_or(body).to_owned()
 }
 
 /// Shared active-turn continuation reminder telling a model to resume an in-progress turn after
@@ -272,8 +284,8 @@ pub fn handoff_lead(summary: &str) -> String {
 /// referring to recovering missing evidence from an execution archive is omitted rather than
 /// claiming access the session does not have.
 pub fn active_turn_continuation_text(archive_accessible: bool) -> String {
-    let tool_rule = if archive_accessible { ACTIVE_TURN_CONTINUATION_TOOLS_WITH_ARCHIVE } else { ACTIVE_TURN_CONTINUATION_TOOLS_WITHOUT_ARCHIVE };
-    ACTIVE_TURN_CONTINUATION_HEAD.into_iter().chain([tool_rule]).chain(ACTIVE_TURN_CONTINUATION_TAIL).collect::<Vec<_>>().join("\n")
+    let archive = archive_accessible.then_some(ACTIVE_TURN_CONTINUATION_ARCHIVE);
+    ACTIVE_TURN_CONTINUATION_HEAD.into_iter().chain(archive).chain(ACTIVE_TURN_CONTINUATION_TAIL).collect::<Vec<_>>().join("\n")
 }
 
 /// What the attachment store knows about a message's media.

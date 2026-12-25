@@ -362,7 +362,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     .await;
     let (owner, surface, delivered_task, status, notification) = delivered;
     assert_eq!((owner, surface.as_str(), delivered_task.as_str(), status.as_str()), (thread(), "tool", task.as_str(), "completed"));
-    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\" completed</summary>")), "{notification}");
+    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\"</summary>")), "{notification}");
     assert!(notification.contains("<result>\nslow ended with {\"step\":1}\n</result>"), "{notification}");
     let end = tools.prompt(&world, &Surface::default(), &format!(r#"tool task {{"action":"read","task_id":"{task}"}}"#)).await;
     let got = completed_text(&end);
@@ -564,7 +564,7 @@ async fn a_call_gone_on_as_a_task_that_ends_with_no_output_is_delivered_without_
         }
     })
     .await;
-    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\" completed</summary>")), "{notification}");
+    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\"</summary>")), "{notification}");
     assert!(!notification.contains("\"images\""), "{notification}");
 }
 
