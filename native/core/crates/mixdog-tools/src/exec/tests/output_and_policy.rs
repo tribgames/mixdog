@@ -113,7 +113,7 @@ async fn held_command_moves_to_background_and_task_cancels_it() {
     assert_eq!(cancelled, "status: completed\ntask_id: task-c1\ncancelled: shell/shell");
     let read = body(rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "task-c1"})).await);
     assert!(read.contains("status: cancelled\nexit_code: 137\n"), "{read}");
-    assert!(read.ends_with("\n\n(no new output)"), "{read}");
+    assert!(read.ends_with("\n\n(no output)"), "{read}");
 }
 
 /// A command moved to the background is work its owner waits on until it ends; another owner's, and an ended one, are not.

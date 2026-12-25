@@ -2611,7 +2611,9 @@ mod tests {
         let job4 = Arc::new(Job { stdout_log: out4, stderr_log: err4, logs: Some(writer4.clone()), ..test_job(&runtime, id4, dir.path(), state4, false) });
         finish_job(&job4, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer4).await;
         assert_eq!(job4.state().retained_output_bytes(), 0);
-        assert_eq!(job4.pending_completion_output().as_deref(), Some("(no new output)"));
+        assert_eq!(job4.pending_completion_output().as_deref(), Some("(no output)"), "it never wrote anything");
+        let told = mixdog_protocol::short_note::short_note(&job4.notification("(no output)")).expect("a completion");
+        assert!(told.contains(" output=\"none\" log=\""), "{told}");
         assert_eq!(job4.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "(no output)");
 
         let (queued_job, _cancel, _qlogs) =

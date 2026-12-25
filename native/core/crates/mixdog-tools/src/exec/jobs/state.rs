@@ -640,6 +640,8 @@ impl Job {
             };
             FinishedTail { body, empty: tail_empty, digest: tail_digest }
         };
+        // Nothing new after output already read is not the same as a command that wrote nothing.
+        let completion = if completion_empty && finished_tail.empty { SharedText::Static("(no output)") } else { completion };
         state.completion_output = Some(completion.clone());
         state.finished_tail = Some(finished_tail);
         state.stdout.release_detached_finished();
@@ -993,7 +995,7 @@ impl Job {
         out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
         if state.has_logs {
             // Output that is here names its log itself where it is cut.
-            if output.is_empty() || output == "(no new output)" {
+            if matches!(output, "" | "(no output)" | "(no new output)") {
                 out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
             }
             if let Some(note) = self.log_note() {

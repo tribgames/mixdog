@@ -235,7 +235,7 @@ pub fn completion_note(shown: &str) -> Option<String> {
     let (lead, body) = body.split_once('\n').filter(|(lead, _)| lead.starts_with("exit code: ") || lead.starts_with("duration: ")).unwrap_or(("", body));
     // The model reads the time of a run of a minute or more, which alone is written in minutes.
     let long = lead.rfind("duration: ").map(|at| &lead[at..]).filter(|time| time.contains("m "));
-    if body.starts_with("</result>") || body.starts_with("(no new output)\n</result>") {
+    if ["</result>", "(no output)\n</result>", "(no new output)\n</result>"].iter().any(|empty| body.starts_with(empty)) {
         out.push_str(&after[..after.len() - own.len()]);
     }
     out.push_str(notes);
