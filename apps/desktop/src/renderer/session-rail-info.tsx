@@ -2400,7 +2400,9 @@ export function ContextSection({
   // kinds divide that figure, as they divide a reading.
   const compacted = shown && !numeric ? postCompactTokens(status) : null;
   const mix =
-    shown && status ? contextMix(status, usage.limit, usage.used ?? compacted, isAgentSession(snapshot)) : null;
+    shown && status
+      ? contextMix(status, usage.limit, usage.used ?? compacted, isAgentSession(snapshot), numeric)
+      : null;
   // A window with no reading (an agent that reports none; after a compaction, until the next request): the head
   // shows what its kinds are estimated to hold, marked as an estimate, so it and the rows under it agree.
   const estimate = !numeric && mix ? mix.held : null;
@@ -2512,7 +2514,9 @@ export function ContextSection({
             <i className="session-rail-swatch" aria-hidden="true" />
             <span className="session-rail-cut">{part.label}</span>
             <span className="session-rail-grow" />
-            <span className="session-rail-num">{compactTokens(part.tokens)}</span>
+            <span className="session-rail-num">
+              {`${part.estimated && part.tokens > 0 ? '~' : ''}${compactTokens(part.tokens)}`}
+            </span>
             <span className="session-rail-num session-rail-share">{`${share(part.tokens).toFixed(1)}%`}</span>
           </div>
         ))}

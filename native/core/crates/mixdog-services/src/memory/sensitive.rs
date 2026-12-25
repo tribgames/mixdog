@@ -687,7 +687,8 @@ impl SensitiveStore {
         }
     }
 
-    /// An attachment's or media part's file name (`name`, `filename`, `title`, and a `path` that ends in it) redacted
+    /// An attachment's or media part's file name (`name`, `filename`, `title`, and a `path` that ends in it, the part's own
+    /// `sourcePath` and the `reference` text that names both among them) redacted
     /// as text: the name a person gave the file can spell the value. The attached-files note's record of each file
     /// (`attachmentReference.files[]`, `name` and `path`, rendered into the note's already redacted text) is stored
     /// with the row and published to its clients, so it is redacted the same way
@@ -709,7 +710,7 @@ impl SensitiveStore {
     }
 
     fn redact_name_keys(&self, session: &str, map: &mut Map<String, Value>) {
-        for key in ["name", "filename", "title", "path"] {
+        for key in ["name", "filename", "title", "path", "sourcePath", "reference"] {
             if let Some(Value::String(name)) = map.get(key) {
                 let next = self.redact_text(session, name);
                 map.insert(key.to_owned(), Value::String(next));

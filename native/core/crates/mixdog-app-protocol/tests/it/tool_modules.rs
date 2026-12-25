@@ -81,6 +81,19 @@ fn a_settings_value_round_trips_with_its_modules_and_enums() {
     assert_eq!(typed.auto_effort.info.model_bytes, 153_062_716);
 }
 
+/// A host that predates the choice of judge leaves the key out; a chosen one says who judges and never holds the key.
+#[test]
+fn the_effort_judge_round_trips_and_may_be_absent() {
+    let mut value = settings(provider(json!([]), json!([])));
+    assert_eq!(round_trip(&value).auto_effort_judge, None);
+    value["autoEffortJudge"] =
+        json!({ "kind": "external", "source": "api", "route": null, "address": "https://a.test", "model": "j", "keySaved": true, "failed": true });
+    let judge = round_trip(&value).auto_effort_judge.unwrap();
+    assert!(judge.key_saved && judge.failed);
+    value["autoEffortJudge"]["route"] = json!({ "provider": "p", "model": "m", "effort": "low" });
+    round_trip(&value);
+}
+
 #[test]
 fn git_module_round_trips_local_git_availability_code_and_reason() {
     for (wire, expected) in [("notFound", LocalGitUnavailableCode::NotFound), ("envDisabled", LocalGitUnavailableCode::EnvDisabled)] {

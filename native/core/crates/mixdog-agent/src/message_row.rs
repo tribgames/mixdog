@@ -165,9 +165,18 @@ fn pixels(row: &Value, key: &str) -> Option<u32> {
     row.get(key).and_then(Value::as_u64).and_then(|value| u32::try_from(value).ok())
 }
 
+/// The text the model gets in the place of an attached file's content (`mixdog-core-host-media` `attachment_placement`).
+const REFERENCE: &str = "reference";
+
 fn part_of(part: &Value) -> Result<ContentPart, String> {
     let text = |key: &str| str_of(part, key).map(str::to_owned);
     let kind = str_of(part, "type").unwrap_or_default();
+    // The part itself rides on the text, so a message written back is the file it was sent with.
+    if let (Some(reference), Some(_), Value::Object(fields)) = (text(REFERENCE), str_of(part, "attachmentRef"), part) {
+        let mut file = fields.clone();
+        file.shift_remove(REFERENCE);
+        return Ok(ContentPart::Text(reference, Some(file)));
+    }
     match kind {
         "text" => match text("text") {
             Some(body) => Ok(ContentPart::Text(body, part.get("attachmentReference").and_then(Value::as_object).cloned())),
@@ -232,6 +241,12 @@ pub fn content_from_value(content: &Value) -> Result<Content, String> {
 
 pub fn part_row(part: &ContentPart) -> Value {
     match part {
+        // Only an attached file's own part has a type; a note's object has a kind.
+        ContentPart::Text(text, Some(file)) if file.contains_key("type") => {
+            let mut row = file.clone();
+            row.insert(REFERENCE.into(), json!(text));
+            Value::Object(row)
+        }
         ContentPart::Text(text, reference) => {
             let mut row = json!({ "type": "text", "text": text });
             if let Some(meta) = reference {
@@ -282,6 +297,23 @@ pub fn part_row(part: &ContentPart) -> Value {
             Value::Object(row)
         }
         ContentPart::Document { .. } => json!({ "type": "document" }),
+    }
+}
+
+/// `row` with what the typed parts of its content do not hold of a stored attachment, where it was picked and its size, as
+/// the parts it was made of (`sent`) carry them: a message put together from its content alone keeps them.
+pub fn keep_file_fields(row: &mut Value, sent: &Value) {
+    let Some(parts) = row.get_mut("content").and_then(Value::as_array_mut) else { return };
+    let mut sent: Vec<&Value> = sent.as_array().into_iter().flatten().filter(|part| str_of(part, "attachmentRef").is_some()).collect();
+    for part in parts.iter_mut().filter(|part| str_of(part, "attachmentRef").is_some()) {
+        let same = |key: &str, other: &Value| str_of(part, key) == str_of(other, key);
+        let Some(at) = sent.iter().position(|other| same("attachmentRef", other) && same("filename", other)) else { continue };
+        let from = sent.remove(at);
+        for key in ["sourcePath", "sizeBytes"] {
+            if let (None, Some(value)) = (part.get(key), from.get(key)) {
+                part[key] = value.clone();
+            }
+        }
     }
 }
 
@@ -1004,6 +1036,18 @@ mod tests {
         assert!(messages > 0);
     }
 
+    /// Files steered into a running turn become a row through their typed parts: each keeps its own path and size.
+    #[test]
+    fn a_row_made_from_its_content_keeps_where_each_file_was_picked() {
+        let file = |name: &str, path: &str| json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "application/pdf", "filename": name, "sourcePath": path, "sizeBytes": 9 });
+        let sent = json!([{ "type": "text", "text": "see" }, file("a.pdf", "/p/a.pdf"), file("b.pdf", "/p/b.pdf")]);
+        let mut row = row_of(&AgentMessage::user_content(content_from_value(&sent).expect("parts")));
+        assert_eq!(row["content"][1].get("sourcePath"), None);
+        keep_file_fields(&mut row, &sent);
+        assert_eq!((&row["content"][1]["sourcePath"], &row["content"][2]["sourcePath"]), (&json!("/p/a.pdf"), &json!("/p/b.pdf")));
+        assert_eq!(row["content"][2]["sizeBytes"], json!(9));
+    }
+
     /// A reference part keeps its object as Node stores it, through the row and into the wire
     /// message, whose lowering carries the text only.
     #[test]
@@ -1022,6 +1066,23 @@ mod tests {
             assert_eq!(back.message.content, message.message.content);
             let Content::Parts(parts) = &back.wire().content else { panic!("parts") };
             assert_eq!(parts, &vec![ContentPart::Text("ref".into(), Some(meta))]);
+        }
+    }
+
+    /// A file sent by its path reads as the text that names it, and is written back as the file: the card, a resend and a
+    /// fork still have the attachment.
+    #[test]
+    fn a_file_sent_by_its_path_is_text_to_the_model_and_the_file_in_the_row() {
+        for part in [
+            json!({ "type": "file", "attachmentRef": "a".repeat(64), "mimeType": "application/pdf", "filename": "b.pdf", "sourcePath": "/p/b.pdf", "reference": "[kept: /p/b.pdf]" }),
+            json!({ "type": "text", "textKind": "paste", "attachmentRef": "b".repeat(64), "sizeBytes": 9, "reference": "[kept: /files/b]" }),
+        ] {
+            let row = json!({ "role": "user", "content": [{ "type": "text", "text": "see" }, part] });
+            let message = message_of(&row).unwrap();
+            let Content::Parts(parts) = &message.wire().content else { panic!("parts") };
+            assert!(matches!(&parts[1], ContentPart::Text(text, Some(_)) if part["reference"] == json!(text)), "{parts:?}");
+            let fresh = AgentMessage::user_content(message.message.content.clone());
+            assert_eq!(row_of(&fresh)["content"], row["content"]);
         }
     }
 }

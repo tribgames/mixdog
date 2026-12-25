@@ -408,7 +408,9 @@ function useShownPaneLane(
   const entryKey = `${sessionId}\n${visit}`;
   const shownLaneRef = useRef<{ entry: string; lane: Snapshot } | null>(null);
   const shownLane = shownLaneRef.current?.entry === entryKey ? shownLaneRef.current.lane : null;
-  const lane = heldSnapshot ?? (presentedFresh && !live && !shownLane ? null : (liveLane ?? shownLane));
+  // What the phone stored of its last view is shown for want of the current state, marked so by the connection's own line.
+  const awaitsLive = presentedFresh && !live && !liveLane?.transcriptStored;
+  const lane = heldSnapshot ?? (awaitsLive && !shownLane ? null : (liveLane ?? shownLane));
   useLayoutEffect(() => {
     shownLaneRef.current = lane && !heldSnapshot && sessionId ? { entry: entryKey, lane } : null;
   }, [entryKey, heldSnapshot, lane, sessionId]);

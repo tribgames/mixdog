@@ -217,6 +217,8 @@ export type Snapshot = RecordValue & {
   replayPending?: true;
   /** A provisional stored tail, not a live lane or a completed recovery. */
   transcriptPreview?: true;
+  /** A preview this phone stored of its last view (remote-stored-view.ts): shown while the PC is not connected yet. */
+  transcriptStored?: true;
   /** The host is restoring this session's subscription and has not finished: the state shown is the one held before. Read
    *  by the pane's watch only (use-session-lane-read.ts); the frame after the restore does not carry it. */
   restoreOwed?: true;

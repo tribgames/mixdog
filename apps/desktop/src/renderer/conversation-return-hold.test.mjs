@@ -141,6 +141,25 @@ test('a phone wake: visible first, the kept lane stays until the catch-up is pub
   );
 });
 
+test('the first state of the PC over what the phone stored takes its place in one commit, and once', async (t) => {
+  const p = holdRig(t);
+  const stored = { ...lane('stored'), transcriptPreview: true, transcriptStored: true };
+  await p.render(stored);
+  await p.render(lane('live'));
+  assert.deepEqual(p.shows(), { lane: 'stored', held: true, restore: 0 }, 'the stored rows stay while the parse runs');
+  assert.equal(p.timers.size, 1, 'the wait is bounded');
+  const before = p.commits.length;
+  await p.parses.at(-1).settle();
+  assert.deepEqual(p.commits.slice(before), [{ lane: 'live', held: false, restore: 1 }], 'stored → live in one commit');
+  await p.render(lane('later'));
+  assert.deepEqual(p.shows(), { lane: 'later', held: false, restore: 1 });
+  assert.equal(p.parses.length, 1);
+
+  await p.render({ ...stored, name: 'other stored' }, 'other-session');
+  await p.render(null, 'other-session');
+  assert.deepEqual(p.shows(), { lane: null, held: false, restore: 1 }, 'one deleted meanwhile is not kept');
+});
+
 test('a return whose parse does not settle shows the latest lane at the bound', async (t) => {
   const p = holdRig(t);
   await p.render(lane('kept'));

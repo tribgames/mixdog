@@ -54,15 +54,18 @@ use super::codepage::Sniffer;
 use super::codepage::WINDOW_CAP;
 use super::codepage::aligned_offset;
 use super::codepage::decode_shell_bytes;
-use super::delivery::Omitted;
+use super::delivery::Candidate;
+use super::delivery::Edges;
+use super::delivery::LineRest;
 use super::delivery::Piece;
 use super::delivery::collapse_line_ending_warnings;
-use super::delivery::delivery_full_chars;
+use super::delivery::earlier_output;
 use super::delivery::edges_piece;
 use super::delivery::fit_pieces;
-use super::delivery::omission_marker;
 use super::delivery::prepare_shell_text;
 use super::delivery::text_piece;
+use super::outcome::OutcomeScan;
+use super::outcome::failures_in;
 use super::spill;
 use super::text::CarriageReturnFolder;
 use super::text::count_newlines;
@@ -927,10 +930,55 @@ mod tests {
         let mut cursor = std::mem::replace(&mut stream.cursor, Cursor::new(None));
         let after = read_range(&stream, &mut cursor, 0, end, true, Some("utf-8"), "log", false);
         assert_eq!((after.bytes, after.lines, &after.text), (before.bytes, before.lines, &before.text));
-        let budget = delivery_full_chars();
-        assert_eq!(fit_pieces(&[after.piece], budget), fit_pieces(&[before.piece], budget));
+        assert_eq!(fit_pieces(&[after.piece], 0), fit_pieces(&[before.piece], 0));
         let tail = stream.slice(end - FULL_READ_BYTES as u64, end);
         assert_eq!(tail.len(), FULL_READ_BYTES);
+    }
+
+    /// The failure passed long before the part memory keeps, in the console's code page and in colour: a finished
+    /// command, a background read and a tail replay all deliver it with its line.
+    #[test]
+    fn a_failure_memory_dropped_is_still_delivered_with_its_line() {
+        let filler = |from: usize, to: usize| (from..=to).map(|i| format!("compile unit-{} {i}\n", "x".repeat(40))).collect::<String>().into_bytes();
+        // "error: 한글" and "  at 한글.c" in CP949.
+        let failure = b"\x1b[31merror\x1b[0m: \xc7\xd1\xb1\xdb\r\n  at \xc7\xd1\xb1\xdb.c\r\n";
+        let output = [filler(1, 4_999), failure.to_vec(), filler(5_002, 20_000)].concat();
+        assert!(output.len() > 4 * FINISHED_KEEP);
+        let mut stream = Stream::new(Some("euc-kr"));
+        output.chunks(4_093).for_each(|chunk| stream.push(chunk));
+        stream.trim_finished();
+        let log = PathBuf::from("out.log");
+        let shown = "[… lines 11-4999 omitted]\nerror: 한글\n  at 한글.c\ncompile unit-";
+        let finished = fit_pieces(&[ForegroundStream { stream: &stream, log: &log }.spilled_piece(false).unwrap()], 1).remove(0);
+        assert!(finished.contains(shown) && finished.contains(" in all; here lines 5003-"), "{finished}");
+        assert!(finished.len() < 6_000);
+
+        let (tail, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        let earlier = tail.unwrap().0;
+        assert!(earlier.starts_with("[stdout]\n[… lines 1-4999 omitted]\nerror: 한글\n  at 한글.c\ncompile unit-"), "{earlier}");
+        let (section, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { terminal: true, ..ReadOptions::default() });
+        assert_eq!(fit_pieces(&[section.unwrap().1], 1).remove(0), finished);
+    }
+
+    /// Far more failures than memory keeps, over two reads: each read counts all of its own.
+    #[test]
+    fn failures_memory_evicted_are_counted() {
+        let part = |from: usize, to: usize| (from..to).map(|i| format!("error: case-{i} {}\n", "f".repeat(80))).collect::<String>();
+        let missed = |text: &str| text.split_once(" more failure lines among them").unwrap().0.rsplit("; ").next().unwrap().parse::<usize>().unwrap();
+        let shown = |text: &str| text.lines().filter(|line| line.contains("case-") && !line.starts_with("[…")).count();
+        let mut stream = Stream::new(None);
+        let log = PathBuf::from("out.log");
+        for (from, to) in [(0, 5_000), (5_000, 9_000)] {
+            part(from, to).as_bytes().chunks(4_093).for_each(|chunk| stream.push(chunk));
+            let (section, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { terminal: true, ..ReadOptions::default() });
+            let text = fit_pieces(&[section.unwrap().1], 1).remove(0);
+            assert_eq!(missed(&text) + shown(&text), to - from, "{text}");
+        }
+        let (tail, _) = read_stream("stdout", &mut stream, &log, &ReadOptions { tail: true, terminal: true, ..ReadOptions::default() });
+        let (earlier, inner) = tail.unwrap();
+        let inner = fit_pieces(&[inner], 1).remove(0);
+        let total = missed(&earlier) + shown(&earlier) + missed(&inner) + shown(&inner);
+        assert!((8_999..=9_001).contains(&total), "only the line the replay starts in may miss or count twice: {total}");
     }
 
     #[test]

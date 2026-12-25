@@ -31,6 +31,21 @@ ${cases.allowed.map((c) => `    eq(OriginPolicy.isAllowed(${j(c.url)}, saved), $
     eq(OriginPolicy.showsPushFrom("0a1b", new HashSet<>()), false, "push after the only PC was removed");
     eq(OriginPolicy.showsPushFrom("", ids), true, "push from a PC that sends no id");
     eq(OriginPolicy.showsPushFrom("f9e8", null), true, "push before any ids were stored");
+    String relayA = "https://a.example", relayB = "https://b.example:8443";
+    Set<String> pcs = new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/f9e8/"));
+    eq(StoredViewHosts.keyOf(relayA, "0A1B", pcs), relayA + "/d/0a1b/", "a relay's page may ask for its own saved PC");
+    eq(StoredViewHosts.keyOf(relayB, "f9e8", pcs), relayB + "/d/f9e8/", "so may the other relay's");
+    eq(StoredViewHosts.keyOf(relayA, "f9e8", pcs), null, "not for the PC saved with the other relay");
+    eq(StoredViewHosts.keyOf(relayB, "0a1b", pcs), null, "nor the other way round");
+    eq(StoredViewHosts.keyOf("https://localhost", "0a1b", pcs), null, "nor the bundled screen for any");
+    eq(StoredViewHosts.keyOf(relayA, "77aa", pcs), null, "a PC not saved has none");
+    eq(StoredViewHosts.keyOf(relayA, "", new HashSet<>(Arrays.asList(relayA + "/d//"))), null, "nor a page that names none");
+    eq(StoredViewHosts.keyOf(relayA, "0a1b", null), null, "nor any before a list was reported");
+    eq(StoredViewHosts.keyOf(null, "0a1b", pcs), null, "nor a page of no origin");
+    Set<String> both = new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/0a1b/"));
+    eq(StoredViewHosts.keyOf(relayA, "0a1b", both).equals(StoredViewHosts.keyOf(relayB, "0a1b", both)), false, "one id saved with two relays has a key for each");
+    eq(StoredViewHosts.forgotten(new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/0a1b/", "0a1b")), pcs), new HashSet<>(Arrays.asList(relayB + "/d/0a1b/", "0a1b")), "a forgotten PC loses its key");
+    eq(StoredViewHosts.forgotten(pcs, null), pcs, "without a list every key goes");
     if (failures > 0) System.exit(1);
     System.out.println("origin policy (java): ok");
   }
@@ -575,6 +590,7 @@ try {
   const pkg = join(dir, 'io', 'mixdog', 'app');
   mkdirSync(pkg, { recursive: true });
   cpSync(join(root, 'android/app/src/main/java/io/mixdog/app/OriginPolicy.java'), join(pkg, 'OriginPolicy.java'));
+  cpSync(join(root, 'android/app/src/main/java/io/mixdog/app/StoredViewHosts.java'), join(pkg, 'StoredViewHosts.java'));
   writeFileSync(join(pkg, 'OriginPolicyCheck.java'), source);
   for (const name of ['PendingActionQueue', 'NavigationPolicy', 'WebViewInsets']) {
     cpSync(join(root, `android/app/src/main/java/io/mixdog/app/${name}.java`), join(pkg, `${name}.java`));
@@ -600,6 +616,7 @@ try {
       dir,
       ...[
         'OriginPolicy',
+        'StoredViewHosts',
         'PendingActionQueue',
         'NavigationPolicy',
         'WebViewInsets',

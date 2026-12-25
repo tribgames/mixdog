@@ -91,15 +91,13 @@ use super::credentials::PROVIDER_ID;
 use super::credentials::account_namespace_key;
 use super::credentials::load_grant;
 use super::credentials::sanitize_diagnostic;
+use super::ephemeral::TempDirGuard;
 use super::host::AgyHostPool;
 use super::host::AgyHostTimers;
 use super::host::LiveAgyTransport;
 use super::host::PreparedAccount;
 use super::host::STARTUP_TIMEOUT;
 use super::host::StepParams;
-use super::session_files::PROBE_AGENT_DESCRIPTION;
-use super::session_files::PROBE_AGENT_NAME;
-use super::session_files::ProbeFiles;
 
 /// Domain model specification alias used by [`agy_model_info_to_spec`].
 pub type ModelSpec = ModelRecord;
@@ -108,6 +106,9 @@ pub type ModelSpec = ModelRecord;
 pub const MODEL_CACHE_FILENAME: &str = "acp-antigravity-models.json";
 
 const MODEL_CACHE_VERSION: u64 = 2;
+
+const PROBE_AGENT_NAME: &str = "mixdog-probe";
+const PROBE_AGENT_DESCRIPTION: &str = "Mixdog model catalog probe";
 
 /// How long the program has to say what it takes. `agy acp` 1.6.4 answers `initialize` in 1.1 s when its file runs for the first
 /// time and in 0.15 s after that (Windows, SSD); a slower disk or a virus scan has the rest.
@@ -1336,22 +1337,22 @@ async fn run_probe(
     grant: &AntigravityCliGrant,
 ) -> Result<ProbedCatalog, ProviderError> {
     let (client, _incoming, cwd) = spawn_probe(binary, &gemini_dir, credential_file.io()).await?;
-    let files = ProbeFiles::begin(gemini_dir, credential_file.io()).await;
-    read_catalog(&client, &cwd, files, credential_file, grant).await.map_err(map_probe_rpc_error)
+    read_catalog(&client, &cwd, &gemini_dir, credential_file, grant).await.map_err(map_probe_rpc_error)
 }
 
 /// Reads the model catalog over one session of `client`, and ends both the process and the session's files whatever came of it.
 async fn read_catalog(
     client: &impl ProbeClient,
     cwd: &Path,
-    mut files: ProbeFiles,
+    gemini_dir: &Path,
     credential_file: &CredentialFile,
     grant: &AntigravityCliGrant,
 ) -> Result<ProbedCatalog, AcpRpcError> {
+    let mut files = None;
     let result = async {
         client.initialize().await?;
         let mut parsed = client.open(cwd).await?;
-        files.opened(&parsed.config.session_id);
+        files = Some(TempDirGuard::for_session(gemini_dir, &parsed.config.session_id, Some(credential_file.io())));
         super::credentials::record_plan(credential_file, grant, parsed.config.plan_name.as_deref()).await;
         let mut defaults: HashMap<String, String> = active_default_thought(&parsed.config).into_iter().collect();
         for model in &mut parsed.config.models {
@@ -1378,7 +1379,9 @@ async fn read_catalog(
     .await;
 
     client.shutdown().await;
-    files.remove().await;
+    if let Some(mut files) = files {
+        files.cleanup_on_lane(credential_file.io()).await;
+    }
     result
 }
 
@@ -1664,7 +1667,6 @@ mod tests {
     use mixdog_core_api::domain::provider::RequestOptions;
 
     use super::super::credentials::save_grant;
-    use super::super::session_files::SWEPT_MARK;
     use crate::oauth::http::testing::Scripted;
 
     fn test_adapter(data_dir: PathBuf) -> AntigravityCliAdapter {
@@ -1733,14 +1735,10 @@ mod tests {
         }
     }
 
-    /// One probe over `client` in an account whose leftovers were all removed; whether the read succeeded.
-    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    /// One probe over `client`; whether the read succeeded.
     async fn probe_over(client: &FakeProbe) -> bool {
         let adapter = test_adapter(client.gemini_dir.clone());
-        std::fs::write(client.gemini_dir.join(SWEPT_MARK), b"").unwrap();
-        let files = ProbeFiles::begin(client.gemini_dir.clone(), adapter.credential_file.io()).await;
-        assert!(!client.gemini_dir.join(SWEPT_MARK).exists(), "an app that ends now owes the sweep");
-        read_catalog(client, &client.gemini_dir, files, &adapter.credential_file, &test_grant("probe@example.com")).await.is_ok()
+        read_catalog(client, &client.gemini_dir, &client.gemini_dir, &adapter.credential_file, &test_grant("probe@example.com")).await.is_ok()
     }
 
     #[tokio::test]
@@ -1754,7 +1752,6 @@ mod tests {
             assert_eq!(probe_over(&client).await, read);
             assert_eq!(*client.files_at_shutdown.lock().unwrap(), Some(6), "a process that still runs has them open");
             assert_eq!(client.left(), 0);
-            assert!(tmp.path().join(SWEPT_MARK).exists(), "nothing is left to sweep");
         }
     }
 
@@ -1766,7 +1763,6 @@ mod tests {
         let client = FakeProbe { gemini_dir: tmp.path().to_path_buf(), opened: Err(timeout), selected: Ok(json!({})), files_at_shutdown: Mutex::default() };
         assert!(!probe_over(&client).await);
         assert_eq!(client.left(), 6);
-        assert!(!tmp.path().join(SWEPT_MARK).exists());
     }
 
     #[tokio::test]

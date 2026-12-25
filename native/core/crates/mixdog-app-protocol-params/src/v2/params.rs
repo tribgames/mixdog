@@ -2207,6 +2207,34 @@ pub struct ConfigSetAutoEffortBaseParams {
 
 has_op_id!(ConfigSetAutoEffortBaseParams);
 
+/// Params of `config/setAutoEffortJudge`: the changed fields of the judge choice, and an API key to store.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct ConfigSetAutoEffortJudgeParams {
+    pub op_id: OpId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    pub judge: JsonValue,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+}
+
+/// The key never prints; a `{:?}` of the params says only that one is held.
+impl std::fmt::Debug for ConfigSetAutoEffortJudgeParams {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConfigSetAutoEffortJudgeParams")
+            .field("op_id", &self.op_id)
+            .field("thread_id", &self.thread_id)
+            .field("judge", &self.judge)
+            .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+has_op_id!(ConfigSetAutoEffortJudgeParams);
+
 /// Params of `config/setBuiltinToolEnabled`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]

@@ -18,12 +18,14 @@ use std::time::Duration;
 use std::time::Instant;
 
 use async_trait::async_trait;
-use mixdog_ai::providers::antigravity_cli::ProbeLeftovers;
+use mixdog_ai::providers::antigravity_cli::SessionFiles;
+use mixdog_ai::providers::antigravity_cli::StoredSession;
 use mixdog_core_api::CoreError;
 use mixdog_core_api::domain::ownership::Ownership;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_core_session::session::delete::is_historical_automatic_closure;
+use mixdog_core_session::session::delete::row_cwds;
 use mixdog_store::blob_gc::BlobReapReport;
 use mixdog_store::blob_gc::BlobReapSkip;
 use mixdog_store::blob_gc::collect_blobs;
@@ -83,6 +85,8 @@ pub trait SweepRows: Send + Sync {
     /// a session scratch folder is read from here, never from [`Self::rows`], which leaves out the
     /// sessions it cannot judge.
     async fn known_ids(&self) -> Result<Vec<String>, String>;
+    /// [`Self::known_ids`], each with the folders its session worked in.
+    async fn known_sessions(&self) -> Result<Vec<StoredSession>, String>;
 }
 
 /// [`SweepRows`] from the catalog's session listing: `rows` reads [`SqliteStore::sweep_sessions`]
@@ -136,6 +140,15 @@ impl SweepRows for CatalogSweepRows {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
         self.store.sweep_session_ids().await.map_err(|error| error.to_string())
     }
+
+    async fn known_sessions(&self) -> Result<Vec<StoredSession>, String> {
+        let listed = self.store.list_sessions(true, None, None).await.map_err(|error| error.to_string())?;
+        let session = |row: serde_json::Map<String, serde_json::Value>| {
+            let row = serde_json::Value::Object(row);
+            StoredSession { id: row["id"].as_str().unwrap_or_default().to_owned(), cwds: row_cwds(&row) }
+        };
+        Ok(listed.into_iter().map(|listed| session(listed.row)).collect())
+    }
 }
 
 /// The session scratch folders under `<data>/scratch` (`s.<16 hex>`, `session_scratch_dir`). A
@@ -155,12 +168,12 @@ pub struct DirectorySweepStore {
     scratch: Option<ScratchReaper>,
     blobs: OnceLock<BlobReaper>,
     agent_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
-    probe_leftovers: Option<ProbeLeftovers>,
+    session_files: Option<SessionFiles>,
 }
 
 impl DirectorySweepStore {
     pub fn new(rows: Arc<dyn SweepRows>, sessions: Arc<dyn GuardedSessions>, cancel: CancellationToken) -> Self {
-        Self { rows, sessions, cancel, scratch: None, blobs: OnceLock::new(), agent_storage: None, probe_leftovers: None }
+        Self { rows, sessions, cancel, scratch: None, blobs: OnceLock::new(), agent_storage: None, session_files: None }
     }
 
     /// The store also finishes the reconcile of the agents' session storage a busy start left.
@@ -169,10 +182,9 @@ impl DirectorySweepStore {
         self
     }
 
-    /// The store also removes the files the Antigravity CLI's model probes left. What such a file holds proves it is one, so
-    /// this waits on nothing the session catalog has to state.
-    pub fn with_probe_leftovers(mut self, probe_leftovers: ProbeLeftovers) -> Self {
-        self.probe_leftovers = Some(probe_leftovers);
+    /// The store also removes the conversation files of the Antigravity CLI that no stored session resumes.
+    pub fn with_session_files(mut self, session_files: SessionFiles) -> Self {
+        self.session_files = Some(session_files);
         self
     }
 
@@ -229,8 +241,11 @@ impl SweepStore for DirectorySweepStore {
     }
 
     async fn reap_agent_storage(&self) {
-        if let Some(probes) = &self.probe_leftovers {
-            probes.reap(&self.cancel).await;
+        // Asked of a listing alone that is known to be whole, as the scratch folders are.
+        if let Some(files) = self.session_files.as_ref().filter(|files| files.is_due())
+            && let Ok(sessions) = self.rows.known_sessions().await
+        {
+            files.sweep(sessions, &self.cancel).await;
         }
         let Some(agent_storage) = &self.agent_storage else { return };
         agent_storage.reap(&self.cancel).await;
@@ -435,6 +450,9 @@ mod tests {
         async fn known_ids(&self) -> Result<Vec<String>, String> {
             Ok(self.0.iter().map(|row| row.id.clone()).collect())
         }
+        async fn known_sessions(&self) -> Result<Vec<StoredSession>, String> {
+            Ok(self.0.iter().map(|row| StoredSession { id: row.id.clone(), cwds: Vec::new() }).collect())
+        }
     }
 
     /// A runtime whose admission is one atomic decision: `work` is set by a session starting work
@@ -579,16 +597,38 @@ mod tests {
         }
     }
 
-    /// The sweep goes through the Antigravity CLI's accounts, and is done with one that holds no probe's files.
+    /// The Antigravity CLI's files are judged by a whole listing alone: one that cannot be read removes nothing, and the pass
+    /// stays due.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_sweep_goes_through_the_antigravity_accounts() {
+    async fn an_unreadable_catalog_leaves_the_antigravity_files() {
+        use mixdog_store::sqlite::RepairStart;
+
         let tmp = tempfile::tempdir().unwrap();
-        let account = tmp.path().join("acp-agents").join("runtime").join("acct");
-        std::fs::create_dir_all(&account).unwrap();
-        let probes = ProbeLeftovers::new(tmp.path(), mixdog_rt::testing::tokens().maintenance_io);
-        let store = store(&Arc::new(Runtime::default()), Vec::new()).with_probe_leftovers(probes);
-        sweep_once(&store, NOW).await.unwrap();
-        assert!(account.join("mixdog-probes-swept").exists());
+        let data = tmp.path().to_path_buf();
+        let conversations = data.join("acp-agents/runtime/acct/antigravity-cli/conversations");
+        std::fs::create_dir_all(&conversations).unwrap();
+        let orphan = conversations.join("0a1b2c3d-0000-4000-8000-000000000001.db");
+        let seed = || {
+            std::fs::write(&orphan, b"turns").unwrap();
+            let old = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+            std::fs::File::options().write(true).open(&orphan).unwrap().set_modified(old).unwrap();
+        };
+        let index = open_test_index(&data, RepairStart::FirstWait).await;
+        let store = |index: &Arc<SqliteStore>| {
+            let rows = Arc::new(CatalogSweepRows::new(index.clone(), data.join("sessions")));
+            let files = SessionFiles::new(&data, mixdog_rt::testing::tokens().maintenance_io);
+            DirectorySweepStore::new(rows, Arc::new(Runtime::default()), CancellationToken::new()).with_session_files(files)
+        };
+        seed();
+        let sweep = store(&index);
+        sweep.reap_agent_storage().await;
+        assert!(!orphan.exists() && !sweep.session_files.as_ref().unwrap().is_due(), "a whole pass is not repeated at the next tick");
+
+        seed();
+        let sweep = store(&index);
+        index.close();
+        sweep.reap_agent_storage().await;
+        assert!(orphan.exists() && sweep.session_files.as_ref().unwrap().is_due());
     }
 
     /// A session listed before its log exists (one of the earlier version still converting) is not

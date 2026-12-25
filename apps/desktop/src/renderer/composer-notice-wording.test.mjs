@@ -100,10 +100,10 @@ async function toastOf(action) {
 test("an attached file of a type the composer refuses gets its reason as the toast's own sentence", async (t) => {
   const host = await mount(t, 'notice-file', { submit: async () => true });
   const input = host.querySelector('input[type="file"]');
-  const file = new File([new Uint8Array([0, 1, 2, 0, 255])], 'blob.bin', { type: 'application/octet-stream' });
+  const file = new File(['<svg/>'], 'art.svg', { type: 'image/svg+xml' });
   Object.defineProperty(input, 'files', { configurable: true, value: [file] });
   const text = await toastOf(() => input.dispatchEvent(new window.Event('change', { bubbles: true })));
-  assert.match(text, /blob\.bin: this file type can't be attached\./);
+  assert.match(text, /art\.svg: this file type can't be attached\./);
   assert.doesNotMatch(text, /Something went wrong/);
 });
 

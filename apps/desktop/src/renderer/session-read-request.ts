@@ -1,5 +1,9 @@
 import { defaultSessionLaneStore } from './session-lane-store';
-import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
+import {
+  currentRemoteConnectionState,
+  setRemoteLinkTimeout,
+  subscribeRemoteConnectionState,
+} from './remote-connection-state';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { TRANSCRIPT_READ_TIMEOUT_MS } from '../shared/transcript-read-policy';
 import { beginSessionReadTrace, reportSessionRead, settleSessionReadTrace } from './session-read-diagnostics';
@@ -122,11 +126,14 @@ interface ReadState {
   abandoned: boolean;
   /** Take the read out of the joinable maps (identity-guarded). */
   unlist(): void;
+  /** Ends the read unanswered, its deadline with it. */
+  end(): void;
 }
 const readStates = new Map<string, ReadState>();
 
-/** Count an asker. When the last one's signal aborts while the read is still
- *  parked behind the link sync, the wait is released. */
+/** Count an asker. When the last one's signal aborts, a read parked behind the
+ *  link sync is released, and so is a remote page's fetch: its deadline pauses
+ *  with the link, so one that never settles would follow it for good. */
 function holdRead(state: ReadState, signal: AbortSignal | undefined): void {
   if (!signal) {
     state.permanent = true;
@@ -138,13 +145,15 @@ function holdRead(state: ReadState, signal: AbortSignal | undefined): void {
     'abort',
     () => {
       state.holders -= 1;
-      if (state.permanent || state.holders > 0 || !state.waiting) return;
+      if (state.permanent || state.holders > 0) return;
+      if (!state.waiting && currentRemoteConnectionState() === null) return;
       // Unlisted BEFORE the wait is released: an asker arriving from here on
       // (a remount, in this task or a later one) starts a read of its own
       // instead of joining one that is already ending without a fetch.
       state.abandoned = true;
       state.unlist();
-      state.waiting.abort();
+      state.waiting?.abort();
+      state.end();
     },
     { once: true }
   );
@@ -257,12 +266,17 @@ export function requestSessionRead(
     waiting: null,
     abandoned: false,
     unlist: () => {},
+    end: () => {},
   };
   holdRead(state, signal);
   let expired = false;
-  let timer = 0;
+  let stopTimer = (): void => undefined;
   const deadline = new Promise<boolean>((resolve) => {
-    timer = window.setTimeout(() => {
+    state.end = () => {
+      stopTimer();
+      resolve(false);
+    };
+    stopTimer = setRemoteLinkTimeout(() => {
       expired = true;
       state.waiting?.abort();
       reportSessionRead(
@@ -286,10 +300,10 @@ export function requestSessionRead(
       if (expired || state.abandoned) return false;
       if (!state.needsFetch && laneHasTranscript(sessionId)) return true;
     }
-    return fetchSessionWithRetries(sessionId, readSession, traceId, () => expired, retry);
+    return fetchSessionWithRetries(sessionId, readSession, traceId, () => expired || state.abandoned, retry);
   })();
   const request = Promise.race([operation, deadline]).finally(() => {
-    window.clearTimeout(timer);
+    stopTimer();
     state.waiting?.abort();
   });
   const unlist = () => {

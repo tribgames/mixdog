@@ -93,6 +93,7 @@ test("Retry opens the thread again while the view sync and a queued prefetch sti
     syncing() {},
     error() {},
     recycle() {},
+    gone() {},
     probe() {},
     silentSince: () => false,
   });

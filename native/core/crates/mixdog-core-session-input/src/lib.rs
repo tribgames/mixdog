@@ -22,11 +22,17 @@ impl From<String> for IntakeRefusal {
 
 /// What a turn submission's attachments meet before the message is accepted (`session-turns.mjs` `submitAdmitted`:
 /// `preparePromptSubmissionForProvider`): `Err` is what the submit is refused with (a PDF over 20 MiB, one the
-/// parser rejects, one over 100 pages for a route that sends PDFs natively, an audio or video file the model does not take).
+/// parser rejects, an audio or video file the model does not take).
 /// `provider` and `model` are the route the turn goes on.
 #[async_trait::async_trait]
 pub trait PromptIntake: Send + Sync {
     async fn admit(&self, thread: &mixdog_core_api::ids::ThreadId, provider: &str, model: &str, params: &serde_json::Value) -> Result<(), IntakeRefusal>;
+
+    /// The stored prompt with each attached file as the model gets it: its content, or the path to read it from.
+    async fn place(&self, thread: &mixdog_core_api::ids::ThreadId, prompt: serde_json::Value) -> serde_json::Value {
+        let _ = thread;
+        prompt
+    }
 }
 
 /// An intake that takes every message (a composition without a document inspector).

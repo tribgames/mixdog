@@ -24,7 +24,7 @@ use mixdog_protocol::ThreadId;
 use mixdog_protocol::media::media_format;
 use mixdog_rt::{DurabilityIo, InLane, InteractiveIo, LaneTokens};
 use mixdog_statefile::IoLane;
-use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of_reference};
+use mixdog_store::blobs::{BlobStore, LaneBlobs, digest_of, digest_of_reference};
 use tokio_util::sync::CancellationToken;
 
 use super::attachment_reference::{AttachmentFiles, InvalidReference, OriginalFile, StoredFile};
@@ -406,7 +406,15 @@ impl StoreFiles {
     }
 
     pub fn new(blobs: BlobStore, data_dir: &Path, tokens: &LaneTokens) -> Self {
-        Self { blobs, files_dir: data_dir.join("prompt-attachments").join("files"), data_dir: data_dir.to_path_buf(), durability: tokens.durability_io }
+        Self { files_dir: blobs.copies_dir(), blobs, data_dir: data_dir.to_path_buf(), durability: tokens.durability_io }
+    }
+
+    /// The mark that `path` is where the file `reference` names was picked: an empty file named by both, so what a path
+    /// holds later says nothing about what it is.
+    fn origin_mark(&self, reference: &str, path: &str) -> Option<PathBuf> {
+        digest_of_reference(reference)?;
+        let path = digest_of(path.as_bytes());
+        Some(self.files_dir.with_file_name("origins").join(reference).join(mixdog_store::blobs::hex(&path)))
     }
 }
 
@@ -455,6 +463,21 @@ impl AttachmentFiles for StoreFiles {
         .ok()
         .flatten()
         .ok_or(())
+    }
+
+    async fn is_origin(&self, reference: &str, path: &str) -> bool {
+        let Some(mark) = self.origin_mark(reference, path) else { return false };
+        on_lane(self.durability, &CancellationToken::new(), move |lane| mixdog_statefile::metadata(lane, &mark).is_ok()).await.unwrap_or(false)
+    }
+
+    async fn note_origin(&self, reference: &str, path: &str) {
+        let Some(mark) = self.origin_mark(reference, path) else { return };
+        // A mark that cannot be written leaves the path to be judged by its bytes again.
+        let _ = on_lane(self.durability, &CancellationToken::new(), move |lane| {
+            mixdog_statefile::create_private_dir_all(lane, mark.parent()?).ok()?;
+            mixdog_statefile::write_file(lane, &mark, b"", &mixdog_statefile::Opts::default()).ok()
+        })
+        .await;
     }
 
     /// `attachmentFilePath`: the blob's path; a reference off the pattern is `attachmentPath`'s

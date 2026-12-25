@@ -158,6 +158,22 @@ async fn fallback_opt_out_blocks_switching_and_prior_stickiness_but_not_explicit
 }
 
 #[tokio::test]
+async fn a_single_attempt_request_is_submitted_once_on_either_transport() {
+    for (mode, over_http) in [(TransportMode::Auto, true), (TransportMode::WsDelta, false)] {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().push_back((503, "{}".into()));
+        let dial = ScriptedDial::with(vec![Dialed::Socket { frames: vec![CREATED.into()], close: (1011, String::new()) }]);
+        let adapter = adapter(TransportKind::WebSocket, mode, context(None), Arc::new(Keys::default()), dial.clone(), http.clone());
+        let mut request = request();
+        request.options.single_attempt = true;
+        let (_, error) = result(&adapter, request).await;
+        assert!(error.is_some());
+        assert_eq!(http.requests.lock().unwrap().len(), usize::from(over_http));
+        assert_eq!(dial.wire().iter().filter(|entry| matches!(entry, SocketWire::Upgrade { .. })).count(), usize::from(!over_http));
+    }
+}
+
+#[tokio::test]
 async fn public_websocket_reloads_in_band_401_once_and_never_after_visible_output_or_a_call() {
     for (frames, reload, second_401) in
         [(vec![CREATED, AUTH], true, false), (vec![AUTH], true, true), (vec![CREATED, TEXT, AUTH], false, false), (vec![CREATED, CALL, AUTH], false, false)]

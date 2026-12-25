@@ -14,6 +14,8 @@ interface DesktopDiagnosticContext {
 
 export interface DesktopDiagnostics {
   readonly filePath: string;
+  /** The log of {@link READ_EVENTS}, beside `filePath`, under the same bound of its own. */
+  readonly readsFilePath: string;
   write(event: string, details?: Readonly<Record<string, unknown>>): void;
   /** Writes the line, after every line still queued, before returning: for the quit path, where a force-killed process loses the queue. */
   writeSync(event: string, details?: Readonly<Record<string, unknown>>): void;
@@ -27,14 +29,19 @@ interface DesktopDiagnosticsOptions {
 
 const DEFAULT_MAX_BYTES = 512 * 1024;
 const MAX_PENDING_ENTRIES = 1_024;
+/** Written on every transcript read and tab change, about four fifths of all lines: in a file of their own they do not push a
+ *  start's lines out. */
+const READ_EVENTS: ReadonlySet<string> = new Set(['renderer-transcript-read', 'renderer-view-observed']);
 
-export function createDesktopDiagnostics(
-  filePath: string,
-  context: DesktopDiagnosticContext,
-  options: DesktopDiagnosticsOptions = {}
-): DesktopDiagnostics {
-  const maxBytes = Math.max(4 * 1024, Number(options.maxBytes) || DEFAULT_MAX_BYTES);
-  const now = options.now ?? (() => new Date());
+interface LineLog {
+  write(line: string): void;
+  /** Writes the queued lines, then `line`, before returning. */
+  writeSync(line?: string): void;
+  flush(): Promise<void>;
+}
+
+/** One bounded file: at `maxBytes` it becomes `<filePath>.1`, replacing the last one. */
+function createLineLog(filePath: string, maxBytes: number): LineLog {
   const pending: Array<{ line: string; bytes: number }> = [];
   let dirCreated = false;
   let currentBytes: number | null = null;
@@ -112,31 +119,16 @@ export function createDesktopDiagnostics(
       });
   };
 
-  const formatLine = (event: string, details: Readonly<Record<string, unknown>>): string =>
-    `${JSON.stringify({
-      schemaVersion: 1,
-      at: now().toISOString(),
-      event,
-      pid: context.pid ?? process.pid,
-      platform: context.platform ?? process.platform,
-      arch: context.arch ?? process.arch,
-      appVersion: context.appVersion,
-      packaged: context.packaged,
-      ...(context.bootId ? { bootId: context.bootId } : {}),
-      ...(context.scenario ? { scenario: context.scenario } : {}),
-      ...details,
-    })}\n`;
-
-  const write = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
-    const line = formatLine(event, details);
+  const write = (line: string): void => {
     if (pending.length >= MAX_PENDING_ENTRIES) pending.shift();
     pending.push({ line, bytes: Buffer.byteLength(line) });
     scheduleDrain();
   };
 
-  const writeSync = (event: string, details: Readonly<Record<string, unknown>> = {}): void => {
+  const writeSync = (line = ''): void => {
     const queued = pending.splice(0);
-    const payload = queued.map((entry) => entry.line).join('') + formatLine(event, details);
+    const payload = queued.map((entry) => entry.line).join('') + line;
+    if (!payload) return;
     try {
       if (!dirCreated) {
         mkdirSync(dirname(filePath), { recursive: true });
@@ -158,10 +150,47 @@ export function createDesktopDiagnostics(
     }
   };
 
+  return { write, writeSync, flush };
+}
+
+export function createDesktopDiagnostics(
+  filePath: string,
+  context: DesktopDiagnosticContext,
+  options: DesktopDiagnosticsOptions = {}
+): DesktopDiagnostics {
+  const maxBytes = Math.max(4 * 1024, Number(options.maxBytes) || DEFAULT_MAX_BYTES);
+  const now = options.now ?? (() => new Date());
+  const readsFilePath = `${filePath.replace(/\.jsonl$/u, '')}-reads.jsonl`;
+  const main = createLineLog(filePath, maxBytes);
+  const reads = createLineLog(readsFilePath, maxBytes);
+
+  const formatLine = (event: string, details: Readonly<Record<string, unknown>>): string =>
+    `${JSON.stringify({
+      schemaVersion: 1,
+      at: now().toISOString(),
+      event,
+      pid: context.pid ?? process.pid,
+      platform: context.platform ?? process.platform,
+      arch: context.arch ?? process.arch,
+      appVersion: context.appVersion,
+      packaged: context.packaged,
+      ...(context.bootId ? { bootId: context.bootId } : {}),
+      ...(context.scenario ? { scenario: context.scenario } : {}),
+      ...details,
+    })}\n`;
+
   return {
     filePath,
-    write,
-    writeSync,
-    flush,
+    readsFilePath,
+    write: (event, details = {}) => (READ_EVENTS.has(event) ? reads : main).write(formatLine(event, details)),
+    writeSync: (event, details = {}) => {
+      const line = formatLine(event, details);
+      const own = READ_EVENTS.has(event) ? reads : main;
+      (own === main ? reads : main).writeSync();
+      own.writeSync(line);
+    },
+    flush: async () => {
+      await Promise.all([main.flush(), reads.flush()]);
+    },
   };
 }

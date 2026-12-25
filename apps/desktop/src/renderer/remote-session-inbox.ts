@@ -25,10 +25,13 @@ export function createRemoteSessionInbox({
   maxEntries = 32,
   onGap,
   frames = animationFrames,
+  onPublish,
 }: {
   maxEntries?: number;
   onGap(): void;
   frames?: Frames;
+  /** Told each update as it comes in, whoever is subscribed. */
+  onPublish?(update: DesktopSessionStateUpdate): void;
 }) {
   const pending = new Map<string, DesktopSessionStateUpdate>();
   const listeners = new Set<(update: DesktopSessionStateUpdate) => void>();
@@ -74,6 +77,7 @@ export function createRemoteSessionInbox({
       gap = false;
     },
     publish(update: DesktopSessionStateUpdate): void {
+      onPublish?.(update);
       const append = isStreamingTextAppend(streaming.get(update.sessionId) ?? null, update);
       if (update.frameSource === 'live' && update.snapshot?.busy === true) streaming.set(update.sessionId, update);
       else streaming.delete(update.sessionId);

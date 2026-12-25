@@ -595,7 +595,7 @@ impl SessionHandle {
             materialize_prompt_submission(&NoStore, &prompt, &options, long_text)
         };
         let Submission { prompt, options } = taken.map_err(|message| mixdog_core_base::support::failed("session", message))?;
-        req.params["input"]["prompt"] = prompt;
+        req.params["input"]["prompt"] = cancellable(cancel, self.deps.prompt_intake.place(&self.id, prompt)).await?;
         // Only the pasted tables change; options the submission did not give stay ungiven.
         for key in ["pastedImages", "pastedTexts"] {
             if let Some(table) = options.get(key) {

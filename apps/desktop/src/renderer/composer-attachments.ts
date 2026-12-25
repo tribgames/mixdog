@@ -23,6 +23,7 @@ import { isRemoteBrowserRenderer, isRemoteHostRenderer } from './remote-ui-proje
 import { learnedRelayUplinkBinaryBytes } from './remote-shim-payload-limit';
 import { claimedMediaFormat, mediaMimeType, type MediaFormat } from '../shared/media-formats';
 import {
+  MAX_PROMPT_FILE_BYTES,
   MAX_PROMPT_IMAGE_BASE64_LENGTH,
   OFFICE_MIME_BY_EXTENSION,
   canonicalDocumentMimeType,
@@ -441,7 +442,12 @@ async function resizedImage(
   return { data, mimeType, metadataText: '' };
 }
 
-type AttachmentInput = { file: File; id: number; displayName: string; cancelled: () => boolean };
+type AttachmentInput = {
+  file: File;
+  id: number;
+  displayName: string;
+  cancelled: () => boolean;
+};
 
 function assertImage(mimeType: string, size: number, displayName: string): void {
   const unsupported = t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name: displayName });
@@ -722,8 +728,9 @@ export function attachmentContextNotice(attachments: ComposerAttachment[]): stri
   );
 }
 
-/** How `file` decodes as text; throws when its first bytes are not text. */
-async function assertText(file: File, displayName: string, mimeKind: string) {
+/** How `file` decodes as text, or '' for a file of another kind (an archive, a program); throws when a file named as text
+ *  starts with something else. */
+async function textEncoding(file: File, displayName: string, mimeKind: string) {
   const encoding = textEncodingOf(await readBytes(file.slice(0, TEXT_HEAD_BYTES), displayName));
   if (encoding) return encoding;
   const namedText =
@@ -737,25 +744,38 @@ async function assertText(file: File, displayName: string, mimeKind: string) {
       t("{{name}}: this file's contents are not text, so it can't be attached.", { name: displayName })
     );
   }
-  throw new UnsupportedComposerFileError(t("{{name}}: this file type can't be attached.", { name: displayName }));
+  return '';
 }
 
-function assertTextSize(size: number, displayName: string): void {
-  if (size > MAX_INLINE_FILE_BYTES) {
-    throw new OversizedComposerFileError(t('{{name}}: text files must be under 750 KB.', { name: displayName }));
+function assertFileSize(size: number, displayName: string): void {
+  if (size > MAX_PROMPT_FILE_BYTES) {
+    throw new OversizedComposerFileError(t('{{name}}: files must be under 20 MB.', { name: displayName }));
   }
 }
 
+/** The type a text file travels under as a file part: one that says it is text. */
+const textMimeType = (mimeType: string): string => (mimeType.startsWith('text/') ? mimeType : 'text/plain');
+
+/** A text file, or one of a type the composer does not know. Either travels whole, as a `file` part, when it is no text to
+ *  send inline: the core keeps it on disk and names that copy to the model. */
 async function textAttachment(
   { file, id, displayName, cancelled }: AttachmentInput,
   mimeKind: string
 ): Promise<ComposerAttachment | null> {
-  const encoding = await assertText(file, displayName, mimeKind);
-  assertTextSize(file.size, displayName);
+  const encoding = await textEncoding(file, displayName, mimeKind);
+  assertFileSize(file.size, displayName);
   const remoteSize = remoteAttachmentSizeError(displayName, file.size);
   if (remoteSize) throw new RejectedComposerFileError(remoteSize);
-  const text = new TextDecoder(encoding).decode(await readBytes(file, displayName));
+  const bytes = await readBytes(file, displayName);
   if (cancelled()) return null;
+  const token = `[File #${id}: ${displayName}]`;
+  const whole = { id, name: displayName, kind: 'office', token, chipOnly: true } as const;
+  if (!encoding) return { ...whole, mimeType: file.type || 'application/octet-stream', data: bytesToBase64(bytes) };
+  const mimeType = !file.type || file.type === 'application/octet-stream' ? 'text/plain' : file.type;
+  if (file.size > MAX_INLINE_FILE_BYTES) {
+    return { ...whole, mimeType: textMimeType(mimeType), data: bytesToBase64(bytes) };
+  }
+  const text = new TextDecoder(encoding).decode(bytes);
   if (text.length > MAX_INLINE_FILE_BYTES) {
     throw new OversizedComposerFileError(
       t('{{name}}: inline text is too large after decoding.', { name: displayName })
@@ -765,9 +785,9 @@ async function textAttachment(
     id,
     name: displayName,
     kind: 'text',
-    mimeType: !file.type || file.type === 'application/octet-stream' ? 'text/plain' : file.type,
+    mimeType,
     data: text,
-    token: `[File #${id}: ${displayName}]`,
+    token,
     source: 'file',
     chipOnly: true,
   };
@@ -818,13 +838,18 @@ export function maxAttachmentReservation(
     if (!SUPPORTED_IMAGE_TYPES.test(classified.mimeType) || file.size > MAX_IMAGE_FILE_BYTES) return null;
     return { kind: 'image', maxDataLength: MAX_PROMPT_IMAGE_BASE64_LENGTH };
   }
-  if (classified.kind === 'text') {
-    return file.size > MAX_INLINE_FILE_BYTES ? null : { kind: 'text', maxDataLength: file.size };
+  if (classified.kind === 'text' && file.size <= MAX_INLINE_FILE_BYTES) {
+    return { kind: 'text', maxDataLength: file.size };
   }
-  const limits = { pdf: MAX_PDF_FILE_BYTES, office: MAX_OFFICE_FILE_BYTES, media: MAX_MEDIA_FILE_BYTES };
+  const limits = {
+    pdf: MAX_PDF_FILE_BYTES,
+    office: MAX_OFFICE_FILE_BYTES,
+    media: MAX_MEDIA_FILE_BYTES,
+    text: MAX_PROMPT_FILE_BYTES,
+  };
   if (file.size > limits[classified.kind]) return null;
   return {
-    kind: classified.kind,
+    kind: classified.kind === 'text' ? 'office' : classified.kind,
     maxDataLength: Math.min(Math.ceil(file.size / 3) * 4, MAX_INLINE_FILE_BASE64_TOTAL),
   };
 }
@@ -863,8 +888,8 @@ export async function assertAttachable(file: File): Promise<void> {
   const classified = classifyComposerFile(file, displayName);
   if (classified.kind === 'image') assertImage(classified.mimeType, file.size, displayName);
   else if (classified.kind === 'text') {
-    await assertText(file, displayName, classified.mimeKind);
-    assertTextSize(file.size, displayName);
+    await textEncoding(file, displayName, classified.mimeKind);
+    assertFileSize(file.size, displayName);
   } else {
     assertFilePartSize(classified, file.size, displayName);
     assertFilePartContent(classified, await readBytes(file.slice(0, TEXT_HEAD_BYTES), displayName), displayName);

@@ -267,6 +267,7 @@ async fn five_parked_none_sends_and_one_settled_prompt_project_cleanly() {
         only_unpriced: false,
         provider_overrides: BTreeMap::from([("acp-antigravity".into(), "acp-antigravity-v2".into())]),
         since_ts: None,
+        appended_after: None,
     };
     let candidates = mixdog_ledger::repair::select_candidates(&conn, &repair_opts).unwrap();
     let (report, changes) =

@@ -195,11 +195,25 @@ export function setRemoteConnectionState(state: RemoteConnectionState): void {
   markRemoteConnectionTimeline(`state=${state}`);
   document.documentElement.dataset.mixdogRemoteConnection = state;
   delete document.documentElement.dataset.mixdogRemoteSync;
-  if (state === 'connected') delete document.documentElement.dataset.mixdogRemoteDesktop;
+  if (state === 'connected') {
+    delete document.documentElement.dataset.mixdogRemoteDesktop;
+    delete document.documentElement.dataset.mixdogRemoteStored;
+  }
   if (state === 'connected' && document.documentElement.dataset.mixdogRemotePhase) {
     document.documentElement.dataset.mixdogRemotePhase = 'connected';
     delete document.documentElement.dataset.mixdogRemoteError;
   }
+  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
+}
+
+/** The page shows what this phone stored of its last visit (remote-stored-view.ts), and nothing of its PC yet: until this
+ *  connection has synced, or its pairing ends. Nothing shown can be acted on meanwhile. */
+export function isStoredViewShown(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.mixdogRemoteStored === '1';
+}
+
+export function markStoredViewShown(): void {
+  document.documentElement.dataset.mixdogRemoteStored = '1';
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 
@@ -224,6 +238,7 @@ export function clearRemoteConnectionState(): void {
   delete document.documentElement.dataset.mixdogRemoteSync;
   delete document.documentElement.dataset.mixdogRemoteLeg;
   delete document.documentElement.dataset.mixdogRemoteRedialAt;
+  delete document.documentElement.dataset.mixdogRemoteStored;
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 
@@ -293,6 +308,83 @@ export function subscribeRemoteConnectionState(listener: () => void): () => void
   const target = window;
   target.addEventListener(REMOTE_CONNECTION_STATE_EVENT, listener);
   return () => target.removeEventListener(REMOTE_CONNECTION_STATE_EVENT, listener);
+}
+
+/** Nothing the PC answers can reach the reader now: the page is hidden (and may be frozen), or its link is down. Never so in a
+ *  window with no remote connection. */
+export function isRemoteLinkAway(): boolean {
+  if (currentRemoteConnectionState() === null) return false;
+  return document.visibilityState === 'hidden' || isRemoteConnectionOutage(false);
+}
+
+export function subscribeRemoteLink(listener: () => void): () => void {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
+  const page = document;
+  const unsubscribe = subscribeRemoteConnectionState(listener);
+  page.addEventListener('visibilitychange', listener);
+  return () => {
+    unsubscribe();
+    page.removeEventListener('visibilitychange', listener);
+  };
+}
+
+/** The link is up and synced in front of the reader, or there is none any more (`clearRemoteConnectionState`): nothing is left
+ *  to wait for, and what is asked then answers or fails by itself. */
+const isRemoteLinkSettled = (): boolean => {
+  const state = currentRemoteConnectionState();
+  return state === null || (state === 'connected' && !isRemoteLinkAway());
+};
+
+/** Follows the link while a read is out. `lost`: it was away at any moment since, or the read's own `error` says it was cut
+ *  (which can come before the connection's state does): a refusal or a silence then says nothing of the read. */
+export function watchRemoteLink(): { lost(error?: unknown): boolean; stop(): void } {
+  let lost = isRemoteLinkAway();
+  const stop = subscribeRemoteLink(() => {
+    lost ||= isRemoteLinkAway();
+  });
+  return {
+    lost: (error) => lost || (currentRemoteConnectionState() !== null && isRemoteConnectionInterruptedError(error)),
+    stop,
+  };
+}
+
+/** Calls `listener` once, as soon as the link is settled: now, if it is. */
+export function whenRemoteLinkSettled(listener: () => void): () => void {
+  if (isRemoteLinkSettled()) {
+    listener();
+    return () => {};
+  }
+  const stop = subscribeRemoteLink(() => {
+    if (!isRemoteLinkSettled()) return;
+    stop();
+    listener();
+  });
+  return stop;
+}
+
+/** A timeout for an answer of the PC: it does not run while the link is away, and has its full length again once it is back.
+ *  In a window with no remote connection it is a plain timeout. */
+export function setRemoteLinkTimeout(run: () => void, ms: number): () => void {
+  let timer: number | undefined;
+  const clear = (): void => {
+    if (timer !== undefined) window.clearTimeout(timer);
+    timer = undefined;
+  };
+  const arm = (): void => {
+    timer = window.setTimeout(() => {
+      unfollow();
+      run();
+    }, ms);
+  };
+  const unfollow = subscribeRemoteLink(() => {
+    if (isRemoteLinkAway()) clear();
+    else if (timer === undefined && isRemoteLinkSettled()) arm();
+  });
+  if (!isRemoteLinkAway()) arm();
+  return () => {
+    unfollow();
+    clear();
+  };
 }
 
 /** Calls `listener` when what failed for want of the PC can be asked again: the link is up after an outage (a resumed session

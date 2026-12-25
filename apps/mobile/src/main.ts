@@ -11,7 +11,6 @@ import {
   forgetHost,
   forgottenPcCookie,
   pairingTextFromAppUrl,
-  launchTarget,
   parseCodeInput,
   redeemCode,
   readHostBook,
@@ -125,21 +124,40 @@ function render(): void {
   renderPairing(screen, { view: viewFor(state, strings), state, strings, codeValue }, hooks);
 }
 
-async function readPresence(): Promise<Map<string, boolean>> {
+async function readPresence(): Promise<void> {
   presence = await fetchHostPresence(book.hosts, relayFetch);
-  return presence;
 }
 
-/** Open the saved PC the launch rule picks; when it picks none (the last PC
- *  is offline and others are saved), the saved-PC list is the first screen.
- *  With others saved, a PC the relay then reports not connected brings the
- *  list back too. */
+// The PC a launch opened by itself that has not connected since (kept natively).
+let pendingLaunch = '';
+const deviceIdOf = (url: string): string => book.hosts.find((host) => host.url === url)?.deviceId ?? '';
+const opensLast = (): boolean =>
+  book.last !== '' && !(book.hosts.length > 1 && pendingLaunch !== '' && pendingLaunch === deviceIdOf(book.last));
+
+async function readPendingLaunch(): Promise<void> {
+  try {
+    pendingLaunch = (await nativeAppInfo()?.call?.('getPendingLaunch')) ?? '';
+  } catch {
+    // Without the bridge no launch is held back.
+  }
+}
+
+async function setPendingLaunch(hostId: string): Promise<void> {
+  pendingLaunch = hostId;
+  try {
+    await nativeAppInfo()?.call?.('setPendingLaunch', { hostId });
+  } catch {
+    // Without the bridge the native side keeps its last value.
+  }
+}
+
+/** Open the last PC at once. With others saved, a PC the relay then reports not connected brings the saved-PC list back
+ *  (`OFFLINE_LIST_MARK`), which opens nothing by itself; one that never connects gives the list at the next launch. */
 async function launch(): Promise<void> {
   const attempt = ++openGeneration;
   launching = true;
   try {
-    const target = await launchTarget(book, readPresence);
-    if (target && attempt === openGeneration) await openHost(target, undefined, attempt, book.hosts.length > 1);
+    await openHost(book.last, undefined, attempt, book.hosts.length > 1);
   } catch {
     // Opening the saved PC failed: fall through to the picker.
   }
@@ -276,13 +294,15 @@ async function saveBook(): Promise<void> {
 
 /** Tell the native side which relay origins may load (it persists them and
  *  refuses navigation to anything else) and which PCs are saved (a
- *  notification from any other is not shown; on iOS, not its text). Must finish
+ *  notification from any other is not shown; on iOS, not its text; each one's
+ *  link names the relay whose pages may use its stored-view key). Must finish
  *  before navigating. */
 async function syncOrigins(): Promise<void> {
   try {
     await nativeAppInfo()?.call?.('setAllowedOrigins', {
       origins: originsOfBook(book),
       hostIds: book.hosts.map((host) => host.deviceId),
+      pcs: book.hosts.map((host) => host.url),
     });
   } catch {
     // Without the bridge the native side keeps its last list.
@@ -302,7 +322,9 @@ async function openHost(
         book = next;
       },
       saveBook,
-      syncOrigins,
+      syncOrigins: async () => {
+        await Promise.all([syncOrigins(), setPendingLaunch(listIfOffline ? deviceIdOf(url) : '')]);
+      },
       isCurrent: () => attempt === openGeneration,
       onRedeemed: (name) => {
         ui = { ...ui, pc: name || undefined };
@@ -310,6 +332,9 @@ async function openHost(
       },
       navigate: (target) => {
         navigating = true;
+        void nativeAppInfo()
+          ?.call?.('pickerLeft')
+          .catch(() => undefined);
         window.location.href = target;
         // A refused navigation (origin not allowed, handed to the system
         // browser) leaves this page alive: end the wait with an error + retry.
@@ -552,7 +577,7 @@ function onAction(id: Action['id']): void {
       break;
     case 'update-later':
       dismissUpdate();
-      if (!manage && !ui.opening && book.last) void launch();
+      if (!manage && !ui.opening && opensLast()) void launch();
       else render();
       break;
   }
@@ -583,7 +608,8 @@ async function boot(): Promise<void> {
   // With a saved PC and nothing to manage, the picker would only flash while
   // the origins sync and the page loads: draw it only if something needs it.
   if (manage || !book.last) render();
-  await syncOrigins();
+  // A list the user reached holds no later launch back.
+  await Promise.all([syncOrigins(), manage ? setPendingLaunch('') : readPendingLaunch()]);
   void App.addListener('appUrlOpen', ({ url }) => {
     const text = pairingTextFromAppUrl(url);
     if (text !== null) void connectFrom(text);
@@ -602,8 +628,8 @@ async function boot(): Promise<void> {
   // A download running by itself does not hold the launch: the PC page shows
   // its progress. Only an offer that needs the user (Install, retry) stops here.
   const holds = ui.update !== undefined && ui.update.phase !== 'downloading';
-  if (holds) render();
-  if (!manage && !holds && book.last) await launch();
+  if (holds || (!manage && book.last && !opensLast())) render();
+  if (!manage && !holds && opensLast()) await launch();
   else if (book.hosts.length > 0) {
     // The list is on screen: mark which saved PCs are online.
     await readPresence();

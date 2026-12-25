@@ -142,7 +142,7 @@ pub fn builtin_feature_active(doc: &Doc, id: &str, env: Env<'_>, onnx_supported:
         "localProvider" => builtin_installed(doc, id) && module_enabled(doc, id),
         // Off until turned on: a config that says nothing of it (a fresh install) has it off.
         "autoEffort" => {
-            onnx_supported
+            (onnx_supported || external_effort_judge(doc))
                 && var("MIXDOG_FEATURE_AUTO_EFFORT")
                     .unwrap_or_else(|| entry(doc, "modules", id).and_then(|module| module.get("enabled")) == Some(&Value::Bool(true)))
         }
@@ -227,6 +227,109 @@ pub fn auto_effort_base(value: Option<&Value>) -> &'static str {
     AUTO_EFFORT_BASES.into_iter().find(|base| *base == effort).unwrap_or("high")
 }
 
+pub use mixdog_ai::service::admin_route::external_effort_judge;
+
+pub const EFFORT_JUDGE_ADDRESS: &str = "https://api.typesafe.ai";
+pub const EFFORT_JUDGE_MODEL: &str = "jev-latest";
+/// The secret-store account of the external judge's API key, stored as [`bound_judge_key`] writes it.
+pub const EFFORT_JUDGE_KEY_ACCOUNT: &str = "effort-judge.apiKey";
+
+/// `autoEffortJudge`: who judges a message's difficulty. Absent, the built-in model does.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffortJudgeChoice {
+    pub external: bool,
+    /// The external judge is a System One API; otherwise the connected model of `route`.
+    pub api: bool,
+    pub route: Option<Value>,
+    pub address: String,
+    pub model: String,
+}
+
+impl EffortJudgeChoice {
+    pub fn of(doc: &Doc) -> Self {
+        let field = |key: &str| doc.get("autoEffortJudge").and_then(|judge| judge.get(key));
+        let text = |key: &str, fallback: &str| field(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).unwrap_or(fallback).to_owned();
+        Self {
+            external: external_effort_judge(doc),
+            api: field("source").and_then(Value::as_str) == Some("api"),
+            route: field("route").filter(|route| route.is_object()).cloned(),
+            address: text("address", EFFORT_JUDGE_ADDRESS),
+            model: text("model", EFFORT_JUDGE_MODEL),
+        }
+    }
+
+    pub(super) fn view(&self, key_saved: bool, failed: bool) -> Value {
+        json!({
+            "kind": if self.external { "external" } else { "local" },
+            "source": if self.api { "api" } else { "model" },
+            "route": self.route,
+            "address": self.address,
+            "model": self.model,
+            "keySaved": key_saved,
+            "failed": self.external && failed,
+        })
+    }
+}
+
+/// The judge's address is held to the rule of a custom provider's: plain HTTP reaches this computer only.
+pub fn check_judge_address(text: &str) -> Result<(), String> {
+    let refused = || "The judge address must be an http or https URL without a user name, query or fragment.".to_owned();
+    let url = url::Url::parse(text).map_err(|_| refused())?;
+    let plain = url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
+    if !matches!(url.scheme(), "http" | "https") || !url.has_host() || !plain {
+        return Err(refused());
+    }
+    mixdog_ai::providers::custom::config::assert_safe_base_url(text).map_err(|_| "The judge address must use https unless it is on this computer.".to_owned())
+}
+
+fn judge_origin(address: &str) -> Option<String> {
+    let origin = url::Url::parse(address).ok()?.origin();
+    origin.is_tuple().then(|| origin.ascii_serialization())
+}
+
+/// `key` as it is stored: with the scheme, host and port it was entered for.
+pub fn bound_judge_key(address: &str, key: &str) -> Option<String> {
+    Some(format!("{} {key}", judge_origin(address)?))
+}
+
+/// The key of a stored secret, if it was entered for the origin of `address`.
+pub fn judge_key_for<'a>(address: &str, secret: &'a str) -> Option<&'a str> {
+    let (origin, key) = secret.split_once(' ')?;
+    (!key.is_empty() && judge_origin(address)? == origin).then_some(key)
+}
+
+/// The stored choice with `patch` applied; only the choice's own fields are kept.
+pub(super) fn patched_effort_judge(stored: Option<&Value>, patch: &Value) -> Result<Value, String> {
+    let patch = patch.as_object().ok_or("The judge choice must be an object.")?;
+    let mut next = stored.and_then(Value::as_object).cloned().unwrap_or_default();
+    for (key, value) in patch {
+        let text = value.as_str().map(str::trim);
+        match (key.as_str(), text) {
+            ("kind", Some("local" | "external")) | ("source", Some("model" | "api")) => {
+                next.insert(key.clone(), json!(text));
+            }
+            ("address" | "model", Some("")) => {
+                next.shift_remove(key);
+            }
+            ("address" | "model", Some(text)) => {
+                if key == "address" {
+                    check_judge_address(text)?;
+                }
+                next.insert(key.clone(), json!(text));
+            }
+            ("route", None) if value.is_object() => {
+                let route = mixdog_ai::service::admin_route::normalize_workflow_route(value, &json!({}), true)?;
+                let route = route.as_ref().and_then(Value::as_object).ok_or("The judge route must name a provider and a model.")?;
+                let mut route = mixdog_ai::service::admin_route::primary_route_fields(route);
+                route.retain(|key, _| matches!(key.as_str(), "provider" | "model" | "effort" | "fast" | "modelParameters" | "account"));
+                next.insert(key.clone(), Value::Object(route));
+            }
+            _ => return Err(format!("The judge choice has no such {key}.")),
+        }
+    }
+    Ok(Value::Object(next))
+}
+
 /// `getToolModuleSettings()`, key for key.
 pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Value {
     let onnx = external.onnx_supported;
@@ -269,6 +372,7 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
     local_provider.insert("enabled".into(), json!(active("localProvider")));
     local_provider.insert("installed".into(), json!(installed("localProvider") && runtime_installed));
     let judge = &external.effort_judge;
+    let judged_outside = external_effort_judge(doc);
     json!({
         "instructionFiles": normalize_instruction_files(doc.get("instructionFiles")),
         "autoEffortBase": auto_effort_base(doc.get("autoEffortBase")),
@@ -286,12 +390,12 @@ pub fn tool_module_settings(doc: &Doc, external: &External, env: Env<'_>) -> Val
         "media": always_on("media", "MIXDOG_FEATURE_MEDIA"),
         "localProvider": Value::Object(local_provider),
         "autoEffort": {
-            "supported": onnx,
+            "supported": onnx || judged_outside,
             "enabled": active("autoEffort"),
-            "installed": judge.available,
-            "installing": judge.installing,
-            "ready": judge.ready,
-            "lastError": judge.last_error,
+            "installed": judge.available || judged_outside,
+            "installing": judge.installing && !judged_outside,
+            "ready": judge.ready || judged_outside,
+            "lastError": if judged_outside { Value::String(String::new()) } else { judge.last_error.clone() },
             "info": judge.info,
         },
     })

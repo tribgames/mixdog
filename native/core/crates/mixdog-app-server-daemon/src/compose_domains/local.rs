@@ -57,6 +57,8 @@ use super::adapters::CatalogRefresh;
 
 /// Owed by other work packages: each is a service that has no real implementation yet.
 pub struct LocalSeams {
+    /// The process's secret store, which announces its writes.
+    pub secrets: Arc<dyn mixdog_secrets::SecretStore>,
     /// Media generation by lane: xai, codex, image-api, antigravity, gemini (WP-SVC-MISC).
     pub media_generator: Arc<dyn MediaGenerator>,
     /// Where each generation is billed: one usage row per generation (WP-SVC-MISC QueuedLedger over the usage queue and the pricing catalog).
@@ -210,6 +212,7 @@ pub(super) async fn build(inputs: &DomainInputs, config: &Config) -> Result<Loca
             embedder: inputs.models.embeddings.clone(),
             judge: inputs.models.effort_judge.clone(),
             judge_manifest,
+            secrets: seams.secrets.clone(),
             tick: inputs.models.tick.clone(),
             plugin_data: data_dir.to_owned(),
             tidy_job,

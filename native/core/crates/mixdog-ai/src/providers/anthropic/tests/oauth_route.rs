@@ -382,3 +382,32 @@ async fn a_listing_that_fails_leaves_the_catalog_with_its_own_rows() {
     let source = crate::catalog::ModelSource::of_adapter(mixdog_protocol::ProviderId::from("anthropic"), Arc::new(adapter)).unwrap();
     assert!(!source.list().await.expect("the failure is swallowed into the floor").is_empty());
 }
+
+/// The free count goes to its own endpoint with only what it counts, on the route's credential, and never to a redirect.
+#[tokio::test]
+async fn a_count_asks_the_count_endpoint_for_the_input_alone() {
+    let answer = || vec![Scripted::body(200, r#"{"input_tokens":2095}"#)];
+    let key_http = ScriptedHttp::new(answer());
+    let by_key = AnthropicAdapter::api_key(config("https://api.anthropic.com"), key_http.clone(), Arc::new(FixedKey), cpu_bulk());
+    let (subscribed, http, _store) = subscription(config("https://api.anthropic.com"), answer());
+    for (adapter, http) in [(&by_key, &key_http), (&subscribed, &http)] {
+        let count = adapter.input_count().expect("a count");
+        assert_eq!(count.count_input(&ask("claude-sonnet-4-6", RequestOptions::default())).await.unwrap(), 2095);
+        let sent = http.sent();
+        assert_eq!((sent.len(), sent[0].url.as_str()), (1, "https://api.anthropic.com/v1/messages/count_tokens"));
+        assert_eq!(http.redirects(), [crate::transport::Redirect::Error]);
+        let body = body_of(&sent[0]);
+        assert_eq!(body.as_object().unwrap().keys().collect::<Vec<_>>(), ["model", "messages", "system", "tools"]);
+        assert!(body["system"].to_string().contains("You are a fixture assistant."));
+        assert_eq!(body["tools"][0]["name"], "lookup");
+    }
+    assert_eq!(find(&http.sent()[0].headers, "authorization"), Some(format!("Bearer {TOKEN}").as_str()));
+    assert!(find(&key_http.sent()[0].headers, "x-api-key").is_some());
+}
+
+/// An endpoint that is not Anthropic's own is not known to count for free.
+#[test]
+fn another_endpoint_is_never_asked_to_count() {
+    let adapter = AnthropicAdapter::api_key(config("https://proxy.example"), ScriptedHttp::new(Vec::new()), Arc::new(FixedKey), cpu_bulk());
+    assert!(adapter.input_count().is_none());
+}

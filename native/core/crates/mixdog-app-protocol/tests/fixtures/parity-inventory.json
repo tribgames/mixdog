@@ -730,6 +730,7 @@
   "setWebSearchEnabled",
   "setInstructionFiles",
   "setAutoEffortBase",
+  "setAutoEffortJudge",
   "setWebhookConfig",
   "setWebhookEnabled",
   "setWorkflow",

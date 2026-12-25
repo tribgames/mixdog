@@ -30,6 +30,7 @@ import { detachTerminal } from './remote-protocol-terminal';
 import { mediaLaneSupported, remoteMediaLaneUrl } from './remote-media-lane';
 import { VISIBLE_SESSIONS_STORAGE_KEY, MAX_RESTORED_VISIBLE_SESSIONS } from './remote-shim-state';
 import type { RemoteShimContext } from './remote-shim-state';
+import { refuseOverStoredView } from './stored-view-refusal';
 import {
   REMOTE_WEBRTC_SCREEN_DISPLAYS_METHOD,
   REMOTE_WEBRTC_SIGNAL_METHOD,
@@ -275,7 +276,18 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     markSessionRead: (sessionId, messageCount, consumedUnread) =>
       call<boolean>('markSessionRead', [sessionId, messageCount, consumedUnread]),
     subscribeSessions: (listener) => sessionsCatalog.subscribe(listener),
-    subscribeSessionDeleted: (listener) => listenOn(ctx.sessionDeletedListeners, listener),
+    subscribeSessionDeleted: (listener) => {
+      const off = listenOn(ctx.sessionDeletedListeners, listener);
+      // After the mount this listener is part of: what closes the tab listens by then.
+      queueMicrotask(() => {
+        for (const sessionId of ctx.untoldDeletions) {
+          if (!ctx.sessionDeletedListeners.has(listener)) return;
+          ctx.untoldDeletions.delete(sessionId);
+          listener(sessionId);
+        }
+      });
+      return off;
+    },
     listAgentPool: () => readCatalog(agentsCatalog, 'listAgentPool'),
     searchSessionContent: (query) => call('searchSessionContent', [query]),
     subscribeAgentPool: (listener) => agentsCatalog.subscribe(listener),
@@ -361,7 +373,10 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
         includeIgnored === true,
         includeDirectories === true,
       ]),
-    getSnapshot: () => call('getSnapshot'),
+    getSnapshot: () => {
+      const answer = call<Awaited<ReturnType<DesktopApi['getSnapshot']>>>('getSnapshot');
+      return ctx.storedView ? ctx.storedView.orStored(answer) : answer;
+    },
     subscribeState: (listener) => listenOn(stateListeners, listener),
     termEnsure: (id, cwd, shell, size) =>
       call('termEnsure', size ? [id, cwd ?? null, shell ?? null, size] : [id, cwd ?? null, shell ?? null]),
@@ -605,6 +620,8 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // Refused like the pane reads, so an open (a chat link) can fall back to
     // the route an older host still serves instead of doing nothing.
     visualizeCommand: async (command) => {
+      // Asked before the wait below, which would carry what was tapped over to the connected PC.
+      refuseOverStoredView();
       await visualizeServed();
       return (await call<VisualizeCommandResult | null>('visualizeCommand', [command])) ?? undefined;
     },
@@ -622,6 +639,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       return call('visualizePanePages', [sessionId, tabId, index, options]);
     },
     visualizeExport: async (sessionId, tabId, format, pane) => {
+      refuseOverStoredView();
       await ctx.connect();
       // The export arrives as a download: a host without the lane cannot hand it over.
       if (!ctx.peerVisualize || !ctx.peerFileDownloads)

@@ -28,6 +28,7 @@ pub mod claude_floors;
 pub mod client_versions;
 pub mod effort;
 pub mod image_route;
+pub mod input_count;
 pub mod media_facts;
 pub mod netproxy;
 pub mod oauth;

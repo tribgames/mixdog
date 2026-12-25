@@ -75,7 +75,8 @@ pub struct PurgeOwners {
     /// The process's transcript writers: a deleted session's writer is stopped, its queued lines
     /// discarded and its later appends refused before its files go (`purgeSessionTranscripts`).
     pub transcripts: Option<Arc<super::transcript_writer::TranscriptFiles>>,
-    /// The provider registry: each provider's connections of the session.
+    /// The provider registry: each provider's connections of the session. What the Antigravity CLI keeps of it in files goes
+    /// with them.
     pub providers: Arc<mixdog_ai::registry::providers::ProviderRegistry>,
     /// The agent tool's worker-turn observer.
     pub worker_turns: WorkerTurns,
@@ -283,14 +284,16 @@ impl PurgeHooks {
     pub fn new(owners: PurgeOwners) -> Self {
         let PurgeOwners { data_dir, mixdog_home, maintenance, read_state, warm, ingest_offsets, transcripts, providers, worker_turns, agents, retention } =
             owners;
+        let provider_files = Arc::new(mixdog_ai::providers::antigravity_cli::SessionFiles::new(&data_dir, maintenance));
         let files = FileHooks::new(FileOwners { data_dir, mixdog_home, maintenance, read_state, ingest_offsets, transcripts });
         let cache_warm = hook(move |id, _| {
             warm.purge_session(id);
             done()
         });
-        let provider_connections = hook(move |id, _| {
+        let provider_connections = hook(move |id, cwds| {
             providers.release_session(id);
-            done()
+            let (files, id, cwds) = (provider_files.clone(), id.to_owned(), cwds.to_vec());
+            Box::pin(async move { files.forget(&id, &cwds).await })
         });
         let worker_turns = hook(move |id, _| {
             worker_turns.forget(id);

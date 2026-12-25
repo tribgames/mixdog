@@ -100,7 +100,9 @@ use super::reconcile::hash_system_and_tools;
 use super::reconcile::message_digest;
 use super::reconcile::plan_turn;
 use super::reconcile::sha256_hex;
-use super::session_files::Throwaway;
+use super::session_files::ProcessFiles;
+use super::session_files::RECORDS;
+use super::session_files::checkpoint_key;
 use crate::oauth::CredentialFile;
 use crate::oauth::CredentialIo;
 use crate::registry::egress::media::check_wire;
@@ -479,7 +481,7 @@ struct LiveSession {
     tools_hash: String,
     cwd: PathBuf,
     credential_version: Option<String>,
-    throwaway: Arc<Throwaway>,
+    files: Arc<ProcessFiles>,
 }
 
 fn try_recv_incoming(buffered: &mut VecDeque<AcpIncoming>, rx: &mut mpsc::UnboundedReceiver<AcpIncoming>) -> Result<AcpIncoming, mpsc::error::TryRecvError> {
@@ -499,6 +501,15 @@ async fn recv_incoming(buffered: &mut VecDeque<AcpIncoming>, rx: &mut mpsc::Unbo
 struct Checkpoint {
     io: CredentialIo,
     path: PathBuf,
+    session: String,
+}
+
+/// A checkpoint as it is stored: with the session it is of, whose delete takes the conversation's files with it.
+#[derive(serde::Serialize)]
+struct Stored<'a> {
+    #[serde(flatten)]
+    ledger: &'a Ledger,
+    session: &'a str,
 }
 
 #[derive(Clone, Copy)]
@@ -510,11 +521,14 @@ enum SessionStart<'a> {
 
 impl Checkpoint {
     fn for_step(params: &StepParams, cwd: &Path) -> Option<Self> {
-        // A sessionless transport lives only for its caller and cannot be reopened after restart.
-        params.request.options.session_id.as_deref().filter(|id| !id.trim().is_empty())?;
-        let scope = AgyHostPool::explicit_scope(&params.request)?;
-        let key = sha256_hex(format!("{scope}\0{}", cwd.to_str()?).as_bytes());
-        Some(Self { io: params.io?, path: params.gemini_dir.join("mixdog-sessions").join(format!("{key}.json")) })
+        // A sessionless transport lives only for its caller and cannot be reopened after restart, nor can a forked request's:
+        // the name of its scope is its own.
+        let session = params.request.options.session_id.as_deref().map(str::trim).filter(|id| !id.is_empty())?;
+        if AgyHostPool::explicit_scope(&params.request)? != session {
+            return None;
+        }
+        let path = params.gemini_dir.join(RECORDS).join(format!("{}.json", checkpoint_key(session, cwd.to_str()?)));
+        Some(Self { io: params.io?, path, session: session.to_owned() })
     }
 
     // A native session may advance even if its next prompt never returns. Claim its checkpoint before submitting.
@@ -537,7 +551,7 @@ impl Checkpoint {
 
     async fn save(&self, ledger: &Ledger) -> std::io::Result<()> {
         let path = self.path.clone();
-        let bytes = serde_json::to_vec(ledger)?;
+        let bytes = serde_json::to_vec(&Stored { ledger, session: &self.session })?;
         self.io
             .write_required(move |lane| {
                 mixdog_fsio::create_dir_all(lane, path.parent().expect("session directory"))?;
@@ -551,8 +565,12 @@ impl Checkpoint {
             .await
     }
 
+    fn at(&self, path: PathBuf) -> Self {
+        Self { io: self.io, path, session: self.session.clone() }
+    }
+
     fn completed(&self, held: usize) -> Self {
-        Self { io: self.io, path: self.path.with_extension(format!("{held}.completed")) }
+        self.at(self.path.with_extension(format!("{held}.completed")))
     }
 
     async fn matching(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Ledger, Vec<AcpContentBlock>)> {
@@ -565,7 +583,7 @@ impl Checkpoint {
 
     async fn previous(&self, request: &ModelRequest, system: &str, tools: &str) -> Option<(Self, Ledger, Vec<AcpContentBlock>)> {
         if let Some((record, blocks)) = self.matching(request, system, tools).await {
-            return Some((Self { io: self.io, path: self.path.clone() }, record, blocks));
+            return Some((self.at(self.path.clone()), record, blocks));
         }
         let history: Vec<_> = request.messages.iter().filter(|m| m.role != Role::System).collect();
         for (i, pair) in history.windows(2).enumerate().rev() {
@@ -1167,8 +1185,8 @@ impl AgyHost {
             while let Ok(call) = session.mcp_calls.try_recv() {
                 let _ = call.reply.send(McpToolReply::error("Antigravity CLI session was reset before tool execution started."));
             }
-            if let Some(throwaway) = Arc::into_inner(session.throwaway) {
-                throwaway.remove().await;
+            if let Some(files) = Arc::into_inner(session.files) {
+                files.remove().await;
             }
         }
         reject_parked_calls(&mut self.parked_calls, "Antigravity CLI session was reset before tool execution completed.");
@@ -1243,9 +1261,9 @@ impl AgyHost {
                     && !s.connection.is_transport_closed()
             });
         // Carried on while the process stays or its conversation is loaded again: removed now, that load would find no files.
-        let throwaway = match &self.session {
-            Some(session) if reuse || matches!(start, SessionStart::Rebind(_)) => Arc::clone(&session.throwaway),
-            _ => Throwaway::new(&params.gemini_dir, params.io),
+        let files = match &self.session {
+            Some(session) if reuse || matches!(start, SessionStart::Rebind(_)) => Arc::clone(&session.files),
+            _ => ProcessFiles::new(&params.gemini_dir, params.io),
         };
         let previous = if reuse { self.session.take() } else { None };
         self.reset_session().await;
@@ -1311,6 +1329,11 @@ impl AgyHost {
             return Err((lost_session_error("Antigravity CLI cannot reload the parked conversation"), true));
         }
         if supports_load && let Some(id) = load_id {
+            // Before `agy` opens it, and before the checkpoint that names it is taken.
+            if let Err(err) = files.claim(id).await {
+                shutdown_started(&connection, started.mcp_bridge).await;
+                return Err((unclaimed_error(&err), false));
+            }
             let load = connection.load_session(id, cwd, started.mcp_servers.clone(), meta.clone(), startup_timeout);
             match race_cancel(cancel, load).await {
                 Ok(Ok(config)) => {
@@ -1355,8 +1378,12 @@ impl AgyHost {
                 return Err((cancelled, false));
             }
         };
+        if let Err(err) = files.claim(&session_config.session_id).await {
+            shutdown_started(&connection, started.mcp_bridge).await;
+            return Err((unclaimed_error(&err), false));
+        }
         if Checkpoint::for_step(params, cwd).is_none() {
-            throwaway.add(&session_config.session_id);
+            files.throw_away(&session_config.session_id);
         }
 
         if let Err(err) = configure_session(&*connection, &mut session_config, &params.request, false, startup_timeout, cancel).await {
@@ -1415,7 +1442,7 @@ impl AgyHost {
             tools_hash: tools_hash.to_owned(),
             cwd: cwd.to_path_buf(),
             credential_version: params.credential_version.clone(),
-            throwaway,
+            files,
         });
         self.active_prompt = Some(prompt_future);
         self.prompt_timing.start_prompt(prompt_start);
@@ -2574,14 +2601,14 @@ impl AgyHost {
             return;
         }
 
-        let (connection, main_sid, cwd, supports_close, transport_dead, throwaway) = match self.session.as_ref() {
+        let (connection, main_sid, cwd, supports_close, transport_dead, files) = match self.session.as_ref() {
             Some(s) => (
                 Arc::clone(&s.connection),
                 s.session_config.session_id.clone(),
                 s.cwd.clone(),
                 Arc::clone(&s.supports_close),
                 Arc::clone(&s.transport_dead),
-                Arc::clone(&s.throwaway),
+                Arc::clone(&s.files),
             ),
             None => return,
         };
@@ -2600,7 +2627,7 @@ impl AgyHost {
         let mut fork_fut: Pin<Box<dyn Future<Output = Result<String, AcpRpcError>> + Send>> = Box::pin(async move {
             let fork = fork_conn.fork_session(&fork_main_sid, &fork_cwd, Vec::new(), fork_timeout).await?;
             if fork != fork_main_sid {
-                throwaway.add(&fork);
+                files.throw_away(&fork);
             }
             Ok(fork)
         });
@@ -4427,6 +4454,11 @@ fn transient_error(message: impl Into<String>, delivery: DeliveryState) -> Provi
     let mut err = ProviderError::new(ErrorKind::Transient, delivery);
     err.message = message.into();
     err
+}
+
+/// `agy` keeps its database in the folder of the claims: where a claim cannot be made it could hardly work either.
+fn unclaimed_error(err: &std::io::Error) -> ProviderError {
+    transient_error(format!("Antigravity CLI could not claim its conversation's files: {err}"), DeliveryState::NotSent)
 }
 
 fn lost_session_error(message: impl Into<String>) -> ProviderError {
@@ -7817,32 +7849,35 @@ mod tests {
     }
 
     /// A conversation its checkpoint names is loaded again later. A keepalive's fork never is, nor the conversation of a
-    /// caller without a session: `agy` would keep their files for good.
+    /// caller without a session or of a forked request, whose scope is its own: `agy` would keep their files for good.
     #[tokio::test]
     #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
     async fn a_conversation_nothing_loads_again_takes_its_files_with_its_process() {
+        const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
         let tokens = mixdog_rt::testing::tokens();
-        for (thread, main_kept) in [(Some("thread"), true), (None, false)] {
+        for (thread, fork_scope, main_kept) in [(Some("thread"), None, true), (None, None, false), (Some("thread"), Some("thread#side:1"), false)] {
             let root = tempfile::tempdir().unwrap();
             let conversations = root.path().join("antigravity-cli").join("conversations");
             std::fs::create_dir_all(&conversations).unwrap();
             let database = |id: &str| conversations.join(format!("{id}.db"));
-            for id in ["main", "fork-1"] {
+            for id in [MAIN, "fork-1"] {
                 std::fs::write(database(id), b"turns").unwrap();
             }
-            let (conn, mut calls) = FakeAcpConnection::with_session_capabilities("main", true, true);
+            let (conn, mut calls) = FakeAcpConnection::with_session_capabilities(MAIN, true, true);
+            lock(&conn.init_result)["agentCapabilities"]["loadSession"] = json!(true);
             let (incoming, incoming_rx) = mpsc::unbounded_channel();
             let (_tools, mcp_rx) = mpsc::unbounded_channel();
             let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn, incoming_rx, mcp_rx));
             let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Hello".into()))], sample_tools());
             params.gemini_dir = root.path().to_owned();
             params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
-            Arc::make_mut(&mut params.request).options.session_id = thread.map(Into::into);
+            let options = &mut Arc::make_mut(&mut params.request).options;
+            (options.session_id, options.transport_scope) = (thread.map(Into::into), fork_scope.map(Into::into));
             let ended = || Ok(PromptResult { stop_reason: Some("end_turn".into()), ..Default::default() });
             let (tx, _rx) = mpsc::channel(16);
             tokio::join!(host.run_step(params, tx, CancellationToken::new()), async {
                 let call = calls.recv().await.unwrap();
-                incoming.send(AcpIncoming::Update { session_id: "main".into(), update: AcpNotification::TextChunk("ok".into()) }).unwrap();
+                incoming.send(AcpIncoming::Update { session_id: MAIN.into(), update: AcpNotification::TextChunk("ok".into()) }).unwrap();
                 call.responder.send(ended()).unwrap();
             });
             let live = CancellationToken::new();
@@ -7851,10 +7886,43 @@ mod tests {
                 assert_eq!(ping.session_id, "fork-1");
                 ping.responder.send(ended()).unwrap();
             });
-            assert!(database("main").exists() && database("fork-1").exists(), "the process has them open");
+            assert!(database(MAIN).exists() && database("fork-1").exists(), "the process has them open");
+            let is_claimed = || std::fs::File::open(root.path().join("mixdog-live").join(MAIN)).unwrap().try_lock().is_err();
+            assert!(is_claimed(), "any core on this folder sees that it runs");
             host.shutdown().await;
-            assert_eq!((database("main").exists(), database("fork-1").exists()), (main_kept, false), "{thread:?}");
+            assert!(!is_claimed());
+            assert_eq!((database(MAIN).exists(), database("fork-1").exists()), (main_kept, false), "{thread:?} {fork_scope:?}");
+
+            let records = std::fs::read_dir(root.path().join("mixdog-sessions")).into_iter().flatten();
+            let stated: Vec<Value> = records.map(|record| serde_json::from_slice(&std::fs::read(record.unwrap().path()).unwrap()).unwrap()).collect();
+            let named: Vec<_> = stated.iter().map(|record| (record["session"].as_str(), record["conversation_id"].as_str())).collect();
+            assert_eq!(named, if main_kept { vec![(Some("thread"), Some(MAIN))] } else { Vec::new() }, "a delete of the session finds it");
         }
+    }
+
+    /// Without a claim a sweep takes an old conversation from under a quiet process, so no process keeps one.
+    #[tokio::test]
+    #[allow(clippy::disallowed_methods, reason = "Test-only fixture setup; preserve the filesystem case.")]
+    async fn a_conversation_that_cannot_be_claimed_ends_its_process_before_a_prompt() {
+        const MAIN: &str = "0a1b2c3d-0000-4000-8000-000000000001";
+        let tokens = mixdog_rt::testing::tokens();
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("mixdog-live"), b"a file where the claims go").unwrap();
+        let (conn, mut calls) = FakeAcpConnection::with_session_capabilities(MAIN, true, true);
+        let (_incoming, incoming_rx) = mpsc::unbounded_channel();
+        let (_tools, mcp_rx) = mpsc::unbounded_channel();
+        let mut host = AgyHost::with_transport(AgyHostTimers::default(), FakeAgyTransport::single(conn.clone(), incoming_rx, mcp_rx));
+        let mut params = make_step_params(vec![Message::new(Role::User, Content::Text("Hello".into()))], sample_tools());
+        params.gemini_dir = root.path().to_owned();
+        params.io = Some(CredentialIo { read: tokens.interactive_io, write: tokens.durability_io });
+        Arc::make_mut(&mut params.request).options.session_id = Some("thread".into());
+        let (tx, rx) = mpsc::channel(16);
+        tokio::select! {
+            () = host.run_step(params, tx, CancellationToken::new()) => {}
+            _ = calls.recv() => panic!("the turn went on unprotected"),
+        }
+        assert!(matches!(collect_events(rx).await.last(), Some(Err(err)) if err.delivery == DeliveryState::NotSent && err.message.contains("claim")));
+        assert!(conn.was_shut_down());
     }
 
     #[tokio::test]

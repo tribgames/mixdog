@@ -108,7 +108,7 @@ fn an_accepted_prompt_goes_on_as_the_checks_return_it() {
     let parts = message.prompt.as_array().expect("parts");
     assert_eq!(parts[0], json!({ "type": "text", "text": "look" }));
     assert_eq!(parts[1], json!({ "type": "image", "data": "AAAA", "mimeType": "image/png" }), "the type lower-cased, no path carried");
-    // A file part is a PDF, an office document, audio or video; its type is returned under its one name, parameters dropped
+    // A type known under several names is returned under its one name, parameters dropped
     // (`canonical_prompt_file_mime`, `mixdog-app-protocol/src/boundary/validate/prompt.rs`).
     assert_eq!(parts[2]["mimeType"], json!("application/pdf"));
     assert_eq!(parts[2]["filename"], json!("n".repeat(160)));
@@ -134,7 +134,19 @@ fn audio_and_video_files_are_taken_at_a_files_limits() {
     let alias = read(json!({ "threadId": ROOM_LOG, "prompt": [file("Audio/X-WAV")] }));
     assert_eq!(alias.prompt[0], file("audio/wav"));
     assert_eq!(refused(json!({ "threadId": ROOM_LOG, "prompt": vec![file("audio/wav"); 9] })), "too many prompt files.");
-    assert_eq!(refused(json!({ "threadId": ROOM_LOG, "prompt": [file("audio/midi")] })), "file type is unsupported.");
+}
+
+/// A room takes the files a chat does: an archive, a large text and a type nobody knows go on under the type they came with,
+/// and a file picked on this PC still says where.
+#[test]
+fn a_file_of_any_type_is_taken_with_where_it_was_picked() {
+    let file = |mime: &str| json!({ "type": "file", "data": "BBBB", "mimeType": mime, "filename": "a", "sourcePath": "C:/a" });
+    for mime in ["application/zip", "text/plain", "application/octet-stream", "audio/midi"] {
+        let message = read(json!({ "threadId": ROOM_LOG, "prompt": [file(mime)] }));
+        assert_eq!(message.prompt[0], file(mime));
+    }
+    let image = json!({ "type": "image", "data": "AAAA", "mimeType": "image/png", "sourcePath": "C:/a.png" });
+    assert_eq!(read(json!({ "threadId": ROOM_LOG, "prompt": [image] })).prompt[0], image);
 }
 
 #[test]

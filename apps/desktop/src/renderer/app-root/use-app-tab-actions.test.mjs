@@ -121,6 +121,25 @@ test('openTerminalTab for a session leaf opens a new terminal tab even when tabs
   }
 });
 
+test('New Terminal over a phone’s stored view opens no terminal', async () => {
+  const { getSessionTerminalTabs } = await import('../session-terminal-tabs.ts');
+  const { clearRemoteConnectionState, markStoredViewShown, setRemoteConnectionState } = await import(
+    '../remote-connection-state.ts'
+  );
+  const mounted = await mountBasicActions();
+  setRemoteConnectionState('connecting');
+  markStoredViewShown();
+  try {
+    const before = getSessionTerminalTabs('s1').tabs.length;
+    mounted.actions.openTerminalTab('leaf-1');
+    assert.equal(getSessionTerminalTabs('s1').tabs.length, before);
+    assert.equal(mounted.terminalSelected(), false);
+  } finally {
+    clearRemoteConnectionState();
+    await mounted.unmount();
+  }
+});
+
 test('openTerminalTab works when the focused pane is a file or browser, opening and focusing a utility terminal tab', async (t) => {
   const { clearTerminalFocusRequest, consumeTerminalFocus } = await import('../terminal-command-request.ts');
   clearTerminalFocusRequest();

@@ -148,13 +148,15 @@ fn js_entries(value: &Value) -> Vec<(String, &Value)> {
 }
 
 /// `materializeText(text, metadata)` (`store.mjs:465-476`): `text` stored, as the text part that names it with the metadata's
-/// `textKind`, `filename` (200 UTF-16 units) and `mimeType` (100).
+/// `textKind`, `sourcePath`, `filename` (200 UTF-16 units) and `mimeType` (100).
 fn materialize_text(store: &dyn PromptStore, text: &str, meta: &Value) -> Result<Value, String> {
     let mut part = Map::new();
     part.insert("type".into(), json!("text"));
     part.extend(store.save(text.as_bytes())?);
-    if truthy(meta.get("textKind")) {
-        part.insert("textKind".into(), meta["textKind"].clone());
+    for key in ["textKind", "sourcePath"] {
+        if truthy(meta.get(key)) {
+            part.insert(key.into(), meta[key].clone());
+        }
     }
     for (key, limit) in [("filename", 200), ("mimeType", 100)] {
         if truthy(meta.get(key)) {
@@ -184,14 +186,14 @@ pub fn pasted_text(store: &dyn PromptStore, raw: &Value) -> Result<Option<(Value
         part.insert("attachmentRef".into(), json!(reference));
         part.insert("sizeBytes".into(), blob_size(store, reference, raw.get("sizeBytes"))?);
         part.insert("textKind".into(), json!(text_kind));
-        for key in ["filename", "mimeType"] {
+        for key in ["filename", "mimeType", "sourcePath"] {
             if truthy(raw.get(key)) {
                 part.insert(key.into(), raw[key].clone());
             }
         }
         Value::Object(part)
     } else if let Some(text) = text {
-        let meta = json!({ "textKind": text_kind, "filename": raw.get("filename"), "mimeType": raw.get("mimeType") });
+        let meta = json!({ "textKind": text_kind, "filename": raw.get("filename"), "mimeType": raw.get("mimeType"), "sourcePath": raw.get("sourcePath") });
         materialize_text(store, text, &meta)?
     } else {
         return Ok(None);
@@ -577,6 +579,13 @@ pub fn materialize_prompt_submission(store: &dyn PromptStore, prompt: &Value, op
                 prompt[positions[part]]["filename"] = json!(name);
             }
         }
+        // Where a picture was picked is checked by the bytes there, which are the original's when a smaller copy is sent.
+        for (key, at) in sent_image_positions(&prompt, pasted) {
+            let part = &mut prompt[positions[at]];
+            if let (Some(_), Some(original)) = (part.get("sourcePath"), pasted[&key].get("originalRef").and_then(Value::as_str)) {
+                part["originalRef"] = json!(original);
+            }
+        }
         out.insert("pastedImages".into(), images.map_or(Value::Null, Value::Object));
     }
     if truthy(pasted_texts) {
@@ -733,7 +742,7 @@ mod tests {
         let store = Memory::default();
         let options = json!({
             "clientSubmissionId": "s1",
-            "pastedTexts": { "2": { "id": 2, "text": "notes", "source": "file", "filename": "n.md", "mimeType": "text/markdown" }, "1": { "id": 1, "text": body }, "9": { "id": 9 } },
+            "pastedTexts": { "2": { "id": 2, "text": "notes", "source": "file", "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" }, "1": { "id": 1, "text": body }, "9": { "id": 9 } },
         });
         let got = materialize_prompt_submission(
             &store,
@@ -748,7 +757,7 @@ mod tests {
                 { "type": "text", "text": "see " },
                 { "type": "text", "attachmentRef": sha(body.as_bytes()), "sizeBytes": body.len(), "textKind": "paste" },
                 { "type": "text", "text": " and " },
-                { "type": "text", "attachmentRef": sha(b"notes"), "sizeBytes": 5, "textKind": "file", "filename": "n.md", "mimeType": "text/markdown" },
+                { "type": "text", "attachmentRef": sha(b"notes"), "sizeBytes": 5, "textKind": "file", "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" },
                 { "type": "text", "text": " but not [Pasted text #3]" },
             ])
         );
@@ -937,6 +946,24 @@ mod tests {
         assert_eq!(images["4"]["attachmentRef"], tagged.prompt[1]["attachmentRef"], "its paste id");
         let none = materialize_prompt_submission(&NoStore, &json!("p"), &json!({ "pastedImages": {}, "pastedTexts": {} }), LongText::Inline).unwrap();
         assert_eq!(none.options, json!({ "pastedImages": null, "pastedTexts": null }).as_object().cloned().unwrap());
+    }
+
+    /// A picture sent smaller names the original it was made of, which is what is at the path it was picked at.
+    #[test]
+    fn a_picked_image_names_the_original_it_was_made_of() {
+        let smaller = STANDARD.encode(picture_as(mixdog_imaging::Format::Png));
+        let original = "e".repeat(64);
+        let image = |id: u32| json!({ "type": "image", "data": smaller, "mimeType": "image/png", "pasteId": id });
+        let mut picked = image(1);
+        picked["sourcePath"] = json!("/p/a.png");
+        let got = materialize_prompt_submission(
+            &Memory::default(),
+            &json!([image(2), picked]),
+            &json!({ "pastedImages": { "1": { "id": 1, "type": "image", "originalRef": original }, "2": { "id": 2, "type": "image", "originalRef": original } } }),
+            LongText::Inline,
+        )
+        .unwrap();
+        assert_eq!((got.prompt[0].get("originalRef"), got.prompt[1].get("originalRef")), (None, Some(&json!(original))));
     }
 
     /// [`touches_store`] clears only a submission the intake asks nothing of the store for.

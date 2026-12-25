@@ -729,6 +729,8 @@ export interface DesktopPromptImagePart {
   mimeType: string;
   /** The id of the `pastedImages` entry this image is: what ties the entry's name to this part, whatever order either is in. */
   pasteId?: number;
+  /** Where the file was picked, on the PC the core runs on. */
+  sourcePath?: string;
 }
 
 export interface DesktopPromptFilePart {
@@ -736,6 +738,8 @@ export interface DesktopPromptFilePart {
   data: string;
   mimeType: string;
   filename?: string;
+  /** Where the file was picked, on the PC the core runs on. */
+  sourcePath?: string;
 }
 
 export type DesktopPromptContent =
@@ -767,6 +771,8 @@ export interface DesktopPastedText {
   chars?: number;
   filename?: string;
   mimeType?: string;
+  /** Where the file was picked, on the PC the core runs on. */
+  sourcePath?: string;
   source?: 'file' | 'paste';
 }
 

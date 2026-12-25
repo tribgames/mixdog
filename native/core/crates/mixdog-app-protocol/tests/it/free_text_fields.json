@@ -80,6 +80,15 @@
     "/draft/worktree": {
      "source": "native/core/crates/mixdog-core-session/src/session/new_task.rs (a truthy check, replaced with {})",
      "fields": []
+    },
+    "/initialInput/prompt/*/attachmentReference": {
+     "source": "native/core/crates/mixdog-core-host-media/src/attachment_placement.rs (a client's part that carries it is dropped)",
+     "open": {
+      "": {
+       "class": "refused",
+       "reason": "the core's own mark on a note it wrote, never a client's"
+      }
+     }
     }
    },
    "thread/delete": {
@@ -687,6 +696,21 @@
       "/fallbacks/*/provider",
       "/fallbacks/*/model",
       "/fallbacks/*/effort"
+     ]
+    }
+   },
+   "config/setAutoEffortJudge": {
+    "/judge": {
+     "source": "native/core/crates/mixdog-core-config/src/tool_modules/value.rs patched_effort_judge",
+     "fields": [
+      "/kind",
+      "/source",
+      "/address",
+      "/model",
+      "/route/provider",
+      "/route/model",
+      "/route/effort",
+      "/route/account"
      ]
     }
    },
@@ -2089,6 +2113,17 @@
      "source": "native/core/crates/mixdog-core-session/src/session/tui_client_methods.rs heavy (reads only the truthiness of `heavy`)",
      "fields": []
     }
+   },
+   "turn/start": {
+    "/input/prompt/*/attachmentReference": {
+     "source": "native/core/crates/mixdog-core-host-media/src/attachment_placement.rs (a client's part that carries it is dropped)",
+     "open": {
+      "": {
+       "class": "refused",
+       "reason": "the core's own mark on a note it wrote, never a client's"
+      }
+     }
+    }
    }
   },
   "notification": {
@@ -2803,6 +2838,7 @@
     "request channel/call /args/webhook/port",
     "request channel/setWebhookConfig /patch/domain",
     "request channel/setWebhookConfig /patch/port",
+    "request config/setAutoEffortJudge /judge/address",
     "request config/setNetworkProxy /patch/url",
     "request connections/ssh/cleanup /target",
     "request connections/ssh/inspect /target",
@@ -3078,6 +3114,8 @@
     "request config/read /keys/*",
     "request config/saveStarterGuideState /state/visited/*",
     "request config/setBotOrder /order/*",
+    "request config/setAutoEffortJudge /judge/kind",
+    "request config/setAutoEffortJudge /judge/source",
     "request config/setCompactionSettings /input/summaryMode",
     "request config/setExtensionScope /kind",
     "request config/setNetworkProxy /patch/exceptions",
@@ -3425,6 +3463,11 @@
     "request config/installBuiltinFeature /options/engines/*",
     "request config/setAutoClear /input/provider",
     "request config/setAutoEffortBase /level",
+    "request config/setAutoEffortJudge /judge/model",
+    "request config/setAutoEffortJudge /judge/route/account",
+    "request config/setAutoEffortJudge /judge/route/effort",
+    "request config/setAutoEffortJudge /judge/route/model",
+    "request config/setAutoEffortJudge /judge/route/provider",
     "request config/setModelPreferences /changes/*/model",
     "request config/setWebSearchRoute /next/effort",
     "request config/setWebSearchRoute /next/fallbacks/*/effort",
@@ -3729,6 +3772,8 @@
     "request review/diff/get /oldPath",
     "request review/diff/get /path",
     "request room/send /input/options/pastedImages/*/sourcePath",
+    "request room/send /input/options/pastedTexts/*/sourcePath",
+    "request room/send /input/prompt/*/sourcePath",
     "request search/start /roots/*",
     "request skills/setDisabledSkills /names/*",
     "request skills/skillsStatus /options/cwd",
@@ -3743,6 +3788,8 @@
     "request thread/setCwd /path",
     "request thread/start /draft/projectPath",
     "request thread/start /initialInput/options/pastedImages/*/sourcePath",
+    "request thread/start /initialInput/options/pastedTexts/*/sourcePath",
+    "request thread/start /initialInput/prompt/*/sourcePath",
     "request thread/start /projectPath",
     "request thread/switchContext /input/cwd",
     "request thread/undo /forcePaths/*",
@@ -3764,6 +3811,8 @@
     "request transfer/trash/entry /rel",
     "request transfer/trash/info /path",
     "request turn/start /input/options/pastedImages/*/sourcePath",
+    "request turn/start /input/options/pastedTexts/*/sourcePath",
+    "request turn/start /input/prompt/*/sourcePath",
     "request transfer/serverDownload/begin /downloadsDir",
     "request transfer/serverDownload/begin /root",
     "request transfer/serverDownload/begin /rel",
@@ -3878,6 +3927,7 @@
     "request account/testCustomProvider /input/apiKey",
     "request account/testCustomProvider /input/apiKeyEnv",
     "request account/testCustomProvider /input/extraApiKeys/*/apiKey",
+    "request config/setAutoEffortJudge /secret",
     "request channel/call /args/entry/secret",
     "request channel/saveWebhook /entry/secret",
     "request connections/ssh/serverLoginSaveKey /key",
@@ -4322,6 +4372,8 @@
     "request config/setAutoClear /threadId",
     "request config/setAutoEffortBase /opId",
     "request config/setAutoEffortBase /threadId",
+    "request config/setAutoEffortJudge /opId",
+    "request config/setAutoEffortJudge /threadId",
     "request config/setAutoUpdate /opId",
     "request config/setAutoUpdate /threadId",
     "request config/setBotOrder /opId",
@@ -4827,6 +4879,8 @@
     "request room/send /input/options/retryAttemptId",
     "request room/send /input/options/retryTurnId",
     "request room/send /input/prompt/*/attachmentRef",
+    "request room/send /input/prompt/*/attachmentReference/**",
+    "request room/send /input/prompt/*/reference",
     "request room/send /input/threadId",
     "request room/send /opId",
     "request room/update /input/members/*",
@@ -5018,6 +5072,8 @@
     "request thread/start /initialInput/options/retryAttemptId",
     "request thread/start /initialInput/options/retryTurnId",
     "request thread/start /initialInput/prompt/*/attachmentRef",
+    "request thread/start /initialInput/prompt/*/attachmentReference/**",
+    "request thread/start /initialInput/prompt/*/reference",
     "request thread/start /opId",
     "request thread/switchContext /opId",
     "request thread/switchContext /threadId",
@@ -5081,6 +5137,8 @@
     "request turn/start /input/options/retryAttemptId",
     "request turn/start /input/options/retryTurnId",
     "request turn/start /input/prompt/*/attachmentRef",
+    "request turn/start /input/prompt/*/attachmentReference/**",
+    "request turn/start /input/prompt/*/reference",
     "request turn/start /opId",
     "request turn/start /threadId",
     "request turn/steer /expectedTurnId",

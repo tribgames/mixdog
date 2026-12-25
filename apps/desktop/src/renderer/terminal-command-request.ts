@@ -1,4 +1,6 @@
 import { type DesktopTerminalRunRequest, terminalCommandInput } from '../shared/terminal-command';
+import { showLocalizedErrorToast } from './desktop-toasts';
+import { isStoredViewShown } from './remote-connection-state';
 import {
   activeSessionTerminalId,
   adoptSessionTerminalTabs,
@@ -8,6 +10,7 @@ import {
   sessionTerminalId,
   takePendingTerminalInput,
 } from './session-terminal-tabs';
+import { storedViewRefusal } from './stored-view-refusal';
 import { markTerminalRunUnseen } from './terminal-run-status';
 
 type RevealListener = (sessionId: string) => void;
@@ -127,6 +130,10 @@ function deliverInput(input: string, listeners: Iterable<InputListener>): void {
 
 export function requestTerminalCommand(sessionId: string, command: string): void {
   if (!sessionId || !command.trim()) return;
+  if (isStoredViewShown()) {
+    showLocalizedErrorToast(storedViewRefusal());
+    return;
+  }
   const terminalId = activeSessionTerminalId(sessionId) || openSessionTerminalTab(sessionId).id;
   const input = terminalCommandInput(command);
   const listeners = inputListeners.get(terminalId);

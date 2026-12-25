@@ -181,6 +181,8 @@ export function createViewManager(
     error(error: unknown): void;
     /** The connection is alive but cannot sync: replace it. */
     recycle(): void;
+    /** The core answered that it does not have this thread: it was deleted while the phone was away. */
+    gone(threadId: string): void;
     /** A sync overdue is probed like any call. */
     probe(): void;
     /** Nothing arrived since a call was sent and no probe is out (the silent-call probe's condition). */
@@ -192,6 +194,10 @@ export function createViewManager(
   let restored = [...options.restored];
   // Threads the core answered `threadNotFound` for (deleted on the PC): no sync asks for them again until the page names one anew.
   const gone = new Set<string>();
+  const noteGone = (id: string): void => {
+    gone.add(id);
+    options.gone(id);
+  };
   let appOpen = false;
   let refresh = false;
   // The library's re-attachment of what was open on the connection that is up: owed by every sync until each restore was answered,
@@ -227,7 +233,7 @@ export function createViewManager(
         if (change.state === 'lost') {
           if (change.feedId === APP_FEED) appOpen = false;
           else open.delete(change.feedId);
-          if (change.feedId !== APP_FEED && threadGone(change.error)) gone.add(change.feedId);
+          if (change.feedId !== APP_FEED && threadGone(change.error)) noteGone(change.feedId);
           else refused ??= change.error;
         }
         if (pending.size === 0) finish();
@@ -280,7 +286,7 @@ export function createViewManager(
           (error: unknown) => {
             // A thread deleted on the PC is gone, not a failed sync: the rest is delivered.
             if (!threadGone(error)) throw error;
-            gone.add(id);
+            noteGone(id);
             open.delete(id);
             restored = restored.filter((kept) => kept !== id);
           }

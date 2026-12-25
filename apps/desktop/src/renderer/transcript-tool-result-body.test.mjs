@@ -266,7 +266,7 @@ test('desktop activity renders a shell git run that printed a whole patch as the
   );
   assert.equal(cut.diffPatch, '', 'output cut at the limit stays terminal text');
   assert.equal(cut.diffCounts, null);
-  const wide = patch.replace('+new', '+new … [500 chars cut]');
+  const wide = patch.replace('+new', '+new … [500 chars cut] … end');
   assert.equal(shell('sh-wide', 'git diff', `[exit code: 0]\n\n${wide}`).diffPatch, '', 'a line cut at its width');
   assert.equal(shell('sh-stat', 'git diff --stat', '[exit code: 0]\n\n a.ts | 2 +-\n').diffPatch, '');
   assert.equal(shell('sh-cat', 'cat a.patch', `[exit code: 0]\n\n${patch}`).diffPatch, '', 'only a git run');

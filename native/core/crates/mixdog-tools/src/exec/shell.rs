@@ -54,11 +54,10 @@ use super::compact::recovery_hint;
 use super::compact::still_worthwhile;
 use super::delivery::Piece;
 use super::delivery::ansi_stripped;
-use super::delivery::delivery_full_chars;
+use super::delivery::compacted_piece;
 use super::delivery::fit_pieces;
 use super::delivery::parse_int_prefix;
 use super::delivery::render_shell_output_body;
-use super::delivery::shell_text_piece;
 use super::delivery::stripped_shell_piece;
 use super::describe_type;
 use super::direct::plan_direct_exe;
@@ -560,10 +559,10 @@ fn compacted_payload(job: &Job, compaction: &Compaction) -> String {
     let pieces = [("stdout", compaction.plan.stdout.as_str(), &job.stdout_log), ("stderr", compaction.plan.stderr.as_str(), &job.stderr_log)].map(
         |(stream, compacted, log)| {
             let path = compaction.recovery.iter().find(|r| r.stream == stream).map_or_else(|| shown_path(log), |r| r.path.clone());
-            if stream == "stderr" { stripped_shell_piece(ansi_stripped(compacted), &path, true) } else { shell_text_piece(compacted, &path) }
+            compacted_piece(compacted, &path, stream == "stderr")
         },
     );
-    let bodies = fit_pieces(&pieces, delivery_full_chars() - 1.0);
+    let bodies = fit_pieces(&pieces, 1);
     body_with_hint(&bodies[0], &bodies[1], &recovery_hint(compaction.plan.kind, &compaction.recovery))
 }
 
@@ -651,7 +650,7 @@ fn foreground_payload(
             out_edge.unwrap_or_else(|| stripped_shell_piece(out_text, &shown_path(out.log), false)),
             err_edge.unwrap_or_else(|| stripped_shell_piece(err_text, &shown_path(err.log), true)),
         ];
-        let bodies = fit_pieces(&pieces, delivery_full_chars() - 1.0);
+        let bodies = fit_pieces(&pieces, 1);
         ForegroundOutput {
             payload: render_shell_output_body(&bodies[0], &bodies[1]),
             exit,

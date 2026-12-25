@@ -41,6 +41,9 @@ export type ComposerAttachment = {
   data: string;
   token: string;
   source?: 'file' | 'paste';
+  /** Where the file was picked, on the PC the core runs on: the model is told it. Absent for a file that PC cannot open
+   *  (a pasted image, a phone's file). */
+  sourcePath?: string;
   metadataText?: string;
   /** An image whose `data` is a resized copy: the engine's stored copy of the
    *  picked file's own bytes, and its type. They become the PC file; the model
@@ -143,6 +146,7 @@ function normalizedHistoryAttachment(value: unknown): ComposerAttachment | null 
     data: entry.data,
     token: entry.token,
     source: entry.source === 'file' ? 'file' : 'paste',
+    ...(typeof entry.sourcePath === 'string' && entry.sourcePath ? { sourcePath: entry.sourcePath } : {}),
   };
 }
 

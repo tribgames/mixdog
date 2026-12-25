@@ -52,10 +52,11 @@ impl fmt::Display for Label {
     }
 }
 
+/// The order a scan takes the files in: name by name, so `a/x` stands before `a-b` and `a.txt`.
 impl Ord for Label {
     #[inline]
     fn cmp(&self, other: &Self) -> Ordering {
-        if Arc::ptr_eq(&self.0, &other.0) { Ordering::Equal } else { self.0.as_ref().cmp(other.0.as_ref()) }
+        if Arc::ptr_eq(&self.0, &other.0) { Ordering::Equal } else { self.0.split('/').cmp(other.0.split('/')) }
     }
 }
 
@@ -91,13 +92,18 @@ pub(super) fn bare_min_row_bytes(label_len: usize, line: u64, text_len: usize, f
 pub(super) struct BareFit {
     pub(super) offset: usize,
     pub(super) limit: usize,
+    /// The bytes the page may take whole.
     pub(super) cap: usize,
+    /// The bytes of rows kept, `cap` or more: a page past its cap is grouped by file over all of these.
+    pub(super) keep: usize,
     pub(super) fanout: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RetainedMeta {
     pub(super) skipped: usize,
+    /// Those skipped of the file the page begins in.
+    pub(super) skipped_in_first: usize,
     pub(super) has_more: bool,
     pub(super) byte_overflowed: bool,
 }
@@ -137,7 +143,7 @@ impl PendingFile {
     }
 
     fn page_full(&self, fit: BareFit) -> bool {
-        self.before.len() == fit.offset && !self.page.is_empty() && (self.page.len() >= fit.limit || self.page_bytes > fit.cap.saturating_add(1))
+        self.before.len() == fit.offset && !self.page.is_empty() && (self.page.len() >= fit.limit || self.page_bytes > fit.keep.saturating_add(1))
     }
 
     fn push(&mut self, line: u64, text: String, fit: BareFit) {
@@ -169,7 +175,7 @@ impl PendingFile {
             };
             let last_bytes = bare_min_row_bytes(self.label.len(), last_line, last_text.len(), fit.fanout);
             let over_limit = self.page.len() > fit.limit;
-            let over_cap = self.page_bytes.saturating_sub(last_bytes) > fit.cap.saturating_add(1);
+            let over_cap = self.page_bytes.saturating_sub(last_bytes) > fit.keep.saturating_add(1);
             if over_limit || over_cap {
                 self.page.pop_last();
                 self.page_bytes = self.page_bytes.saturating_sub(last_bytes);
@@ -202,7 +208,9 @@ impl BareRetainer {
     }
 
     fn page_full(&self) -> bool {
-        self.before.len() == self.fit.offset && !self.page.is_empty() && (self.page.len() >= self.fit.limit || self.page_bytes > self.fit.cap.saturating_add(1))
+        self.before.len() == self.fit.offset
+            && !self.page.is_empty()
+            && (self.page.len() >= self.fit.limit || self.page_bytes > self.fit.keep.saturating_add(1))
     }
 
     pub(super) fn push_match(&mut self, path: Arc<AbsPath>, label: Label, line: u64, text: String) {
@@ -289,7 +297,7 @@ impl BareRetainer {
             };
             let last_bytes = bare_min_row_bytes(last_key.label.len(), last_key.line, last_hit.text.len(), self.fit.fanout);
             let over_limit = self.page.len() > self.fit.limit;
-            let over_cap = self.page_bytes.saturating_sub(last_bytes) > self.fit.cap.saturating_add(1);
+            let over_cap = self.page_bytes.saturating_sub(last_bytes) > self.fit.keep.saturating_add(1);
             if over_limit || over_cap {
                 self.page.pop_last();
                 self.page_bytes = self.page_bytes.saturating_sub(last_bytes);
@@ -327,13 +335,14 @@ impl BareRetainer {
     pub(super) fn finish(mut self) -> BareRetained {
         self.flush_pending();
         let skipped = self.before.len();
+        let skipped_in_first = self.page.keys().next().map_or(0, |first| self.before.keys().rev().take_while(|key| key.label == first.label).count());
         drop(self.before);
         let byte_overflowed = self.page_bytes > self.fit.cap.saturating_add(1);
         let mut hits = Vec::with_capacity(self.page.len());
         for (key, hit) in self.page {
             hits.push((key.label, Hit { path: hit.path, line: key.line, text: hit.text, count: 1 }));
         }
-        BareRetained { hits, meta: RetainedMeta { skipped, has_more: self.has_more, byte_overflowed } }
+        BareRetained { hits, meta: RetainedMeta { skipped, skipped_in_first, has_more: self.has_more, byte_overflowed } }
     }
 }
 
@@ -346,7 +355,7 @@ mod tests {
         Arc::new(AbsPath::new(base).expect("abs path"))
     }
 
-    /// Out-of-order directory delivery (`a/huge.txt` before `a-b/hit.txt` and `a.txt`) matches full
+    /// Files beside a folder of their name (`a/huge.txt`, `a-b/hit.txt`, `a.txt`), delivered in scan order, match full
     /// `(label, line)` sorting across every offset page while keeping retained hits strictly bounded.
     #[test]
     fn bare_retainer_matches_full_sort_across_out_of_order_paths_and_pages() {
@@ -367,18 +376,18 @@ mod tests {
         stream.push((Arc::clone(&p_dash), Label::from("./a-b/hit.txt"), 1, "duplicate".to_owned()));
 
         let mut expected: Vec<(String, u64, String)> = stream.iter().map(|(_, l, line, t)| (l.as_str().to_owned(), *line, t.clone())).collect();
-        expected.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        expected.sort_by(|a, b| a.0.split('/').cmp(b.0.split('/')).then(a.1.cmp(&b.1)));
         expected.dedup_by(|a, b| a.0 == b.0 && a.1 == b.1);
         assert_eq!(expected.len(), 2_010);
-        assert_eq!(expected[0].0, "./a-b/hit.txt");
-        assert_eq!(expected[5].0, "./a.txt");
-        assert_eq!(expected[10].0, "./a/huge.txt");
+        assert_eq!(expected[0].0, "./a/huge.txt");
+        assert_eq!(expected[2_000].0, "./a-b/hit.txt");
+        assert_eq!(expected[2_005].0, "./a.txt");
 
         let cap = 1_024usize;
         let mut offset = 0usize;
         let mut collected = Vec::new();
         while offset < expected.len() {
-            let mut retainer = BareRetainer::new(BareFit { offset, limit: usize::MAX, cap, fanout: false });
+            let mut retainer = BareRetainer::new(BareFit { offset, limit: usize::MAX, cap, keep: cap, fanout: false });
             for (path, label, line, text) in &stream {
                 retainer.push_match(Arc::clone(path), label.clone(), *line, text.clone());
             }
@@ -400,7 +409,7 @@ mod tests {
     #[test]
     fn bare_retainer_withdraws_failing_file_without_evicting_committed_hits() {
         let cap = 200usize;
-        let mut retainer = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut retainer = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         let good = abs("m.txt");
         retainer.push_match(Arc::clone(&good), Label::from("./m.txt"), 1, "keep one".to_owned());
         retainer.push_match(Arc::clone(&good), Label::from("./m.txt"), 2, "keep two".to_owned());
@@ -433,7 +442,7 @@ mod tests {
         let p = abs("x.txt");
 
         // Alone: `has_more == false`.
-        let mut alone = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut alone = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         alone.push_match(Arc::clone(&p), Label::from("./x.txt"), 1, "a".repeat(200));
         let out = alone.finish();
         assert_eq!(out.hits.len(), 1);
@@ -441,7 +450,7 @@ mod tests {
         assert!(out.meta.byte_overflowed);
 
         // Followed by small hit: `has_more == true`, and offset:1 delivers the small hit.
-        let mut pair = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut pair = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         pair.push_match(Arc::clone(&p), Label::from("./x.txt"), 1, "a".repeat(200));
         pair.push_match(Arc::clone(&p), Label::from("./x.txt"), 2, "small".to_owned());
         let out = pair.finish();
@@ -449,7 +458,7 @@ mod tests {
         assert_eq!(out.hits[0].1.line, 1);
         assert!(out.meta.has_more);
 
-        let mut next_page = BareRetainer::new(BareFit { offset: 1, limit: usize::MAX, cap, fanout: false });
+        let mut next_page = BareRetainer::new(BareFit { offset: 1, limit: usize::MAX, cap, keep: cap, fanout: false });
         next_page.push_match(Arc::clone(&p), Label::from("./x.txt"), 1, "a".repeat(200));
         next_page.push_match(Arc::clone(&p), Label::from("./x.txt"), 2, "small".to_owned());
         let out = next_page.finish();
@@ -462,7 +471,7 @@ mod tests {
         // Oversized hit arrives first, smaller-key small hit arrives second: both stay so hit 0 fits.
         let p_a = abs("a.txt");
         let p_b = abs("b.txt");
-        let mut rev = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut rev = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         rev.push_match(Arc::clone(&p_b), Label::from("./b.txt"), 1, "b".repeat(200));
         rev.push_match(Arc::clone(&p_a), Label::from("./a.txt"), 1, "ok".to_owned());
         let out = rev.finish();
@@ -484,7 +493,7 @@ mod tests {
         let second = abs("a_bs_b");
 
         // Long duplicates alone in the second file must not trigger false `has_more`.
-        let mut dup_only = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut dup_only = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         dup_only.push_match(Arc::clone(&first), shared.clone(), 1, "short 1".to_owned());
         dup_only.push_match(Arc::clone(&first), shared.clone(), 2, "short 2".to_owned());
         dup_only.push_match(Arc::clone(&second), shared.clone(), 1, "d".repeat(500));
@@ -497,7 +506,7 @@ mod tests {
         assert_eq!(out.hits[1].1.text, "short 2");
 
         // A unique row after long duplicate rows in the second file stays visible and accurate.
-        let mut with_unique = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut with_unique = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         with_unique.push_match(Arc::clone(&first), shared.clone(), 1, "short 1".to_owned());
         with_unique.push_match(Arc::clone(&first), shared.clone(), 2, "short 2".to_owned());
         with_unique.push_match(Arc::clone(&second), shared.clone(), 1, "d".repeat(500));

@@ -90,6 +90,26 @@ pub trait ToolModulesHost: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Ends a download or refresh of the built-in judge model; it is resumed the next time the model is asked for.
+    fn stop_effort_judge_installs(&self) {}
+
+    /// The external effort judge's secret as the OS secret store holds it.
+    async fn effort_judge_secret(&self) -> Option<String> {
+        None
+    }
+
+    /// Stores that secret; `None` removes it.
+    async fn set_effort_judge_secret(&self, _secret: Option<&str>) -> Result<(), String> {
+        Err("This host stores no secrets.".into())
+    }
+
+    /// Whether the last judgment by the external judge failed.
+    fn effort_judge_failed(&self) -> bool {
+        false
+    }
+
+    fn forget_effort_judge_failure(&self) {}
+
     /// The settings the local provider answers its changes with (`getToolModuleSettings()`).
     fn attach_tool_settings(&self, _settings: std::sync::Weak<dyn mixdog_services::local_provider::provider::ToolSettings>) {}
 }
@@ -144,6 +164,8 @@ pub struct ToolModules {
     /// Orders the persisted setting and registry effects with a runtime commit.
     local_provider_write: tokio::sync::Semaphore,
     local_provider_off: AtomicU64,
+    /// Orders a judge's key and address being saved with the check that the stored key belongs to the address.
+    judge_key: tokio::sync::Semaphore,
     /// Asks the publishing task to recompute; it answers the value.
     refreshes: mpsc::UnboundedSender<oneshot::Sender<Value>>,
 }
@@ -172,6 +194,7 @@ impl ToolModules {
             env,
             local_provider_write: tokio::sync::Semaphore::new(1),
             local_provider_off: AtomicU64::default(),
+            judge_key: tokio::sync::Semaphore::new(1),
             refreshes,
         });
         service.host.attach_tool_settings(Arc::downgrade(&service) as std::sync::Weak<dyn mixdog_services::local_provider::provider::ToolSettings>);
@@ -210,11 +233,33 @@ impl ToolModules {
     /// `getToolModuleSettings()`.
     pub async fn settings(&self) -> Value {
         let external = self.host.external().await;
-        let mut settings = value::tool_module_settings(&self.config.agent(), &external, &*self.env);
+        let agent = self.config.agent();
+        let mut settings = value::tool_module_settings(&agent, &external, &*self.env);
+        let choice = value::EffortJudgeChoice::of(&agent);
+        let key_saved = self.judge_key_saved().await && choice.external && choice.api;
+        settings["autoEffortJudge"] = choice.view(key_saved, self.host.effort_judge_failed());
         if let Some(agents) = self.host.acp_agents().await {
             settings["acpAgents"] = agents;
         }
         settings
+    }
+
+    /// Whether the stored key was entered for the judge's address; one entered for another, whoever changed the address,
+    /// is removed.
+    async fn judge_key_saved(&self) -> bool {
+        let _one = self.judge_key.acquire().await.expect("the key gate is never closed");
+        let agent = self.config.agent();
+        if !agent.contains_key("autoEffortJudge") {
+            return false;
+        }
+        let Some(secret) = self.host.effort_judge_secret().await else { return false };
+        if value::judge_key_for(&value::EffortJudgeChoice::of(&agent).address, &secret).is_some() {
+            return true;
+        }
+        if let Err(error) = self.host.set_effort_judge_secret(None).await {
+            tracing::warn!(%error, "effort judge: the key of another address could not be removed");
+        }
+        false
     }
 
     /// Returns `(env_var_name, effective_bool)` when a `MIXDOG_FEATURE_*` environment variable overrides `name`.
@@ -268,6 +313,43 @@ impl ToolModules {
             doc.insert("autoEffortBase".into(), Value::String(level));
         })
         .await?;
+        Ok(self.refresh().await)
+    }
+
+    /// Changes who judges a message's difficulty: `patch` holds the changed fields, `key` the API key to store.
+    pub async fn set_auto_effort_judge(&self, patch: &Value, key: Option<&str>) -> Result<Value, ToolModulesError> {
+        let key = key.map(str::trim);
+        if key == Some("") {
+            return Err(ToolModulesError::InvalidArgument("The API key is empty.".into()));
+        }
+        let saving = self.judge_key.acquire().await.expect("the key gate is never closed");
+        let before = self.config.agent();
+        let next = value::patched_effort_judge(before.get("autoEffortJudge"), patch).map_err(ToolModulesError::InvalidArgument)?;
+        if let Some(key) = key {
+            let mut after = before.clone();
+            after.insert("autoEffortJudge".into(), next);
+            let secret = value::bound_judge_key(&value::EffortJudgeChoice::of(&after).address, key)
+                .ok_or_else(|| ToolModulesError::InvalidArgument("The judge address is not valid.".into()))?;
+            self.host.set_effort_judge_secret(Some(&secret)).await.map_err(ToolModulesError::Failed)?;
+        }
+        let patch = patch.clone();
+        self.write(move |doc| {
+            if let Ok(next) = value::patched_effort_judge(doc.get("autoEffortJudge"), &patch)
+                && next.as_object().is_some_and(|next| !next.is_empty())
+            {
+                doc.insert("autoEffortJudge".into(), next);
+            }
+        })
+        .await?;
+        drop(saving);
+        let (was, now) = (value::EffortJudgeChoice::of(&before), value::EffortJudgeChoice::of(&self.config.agent()));
+        if (was.external, was.api) != (now.external, now.api) {
+            self.host.forget_effort_judge_failure();
+        }
+        if now.external && !was.external {
+            self.host.stop_effort_judge_installs();
+            self.host.shutdown_effort_judge().await;
+        }
         Ok(self.refresh().await)
     }
 
@@ -325,12 +407,11 @@ impl ToolModules {
             }
             return Ok(self.refresh().await);
         }
-        let external = self.host.external().await;
-        if name == "autoEffort" && enabled && !external.onnx_supported {
-            return Err(ToolModulesError::Failed(EFFORT_JUDGE_UNSUPPORTED.into()));
-        }
-        if name == "autoEffort" && enabled {
-            let _ = self.prepare(name, None).await?;
+        if name == "autoEffort" && enabled && !value::external_effort_judge(&self.config.agent()) {
+            if !self.host.external().await.onnx_supported {
+                return Err(ToolModulesError::Failed(EFFORT_JUDGE_UNSUPPORTED.into()));
+            }
+            self.prepare_judge().await?;
         }
         let owned = name.to_owned();
         self.write(move |doc| {
@@ -397,14 +478,22 @@ impl ToolModules {
             self.activate_local_provider(epoch).await?;
             return Ok(self.refresh().await);
         }
-        if name == "autoEffort" && !self.host.external().await.onnx_supported {
+        let judged_outside = name == "autoEffort" && value::external_effort_judge(&self.config.agent());
+        if name == "autoEffort" && !judged_outside && !self.host.external().await.onnx_supported {
             return Err(ToolModulesError::Failed(EFFORT_JUDGE_UNSUPPORTED.into()));
         }
         if name == "tidy" && engines.is_some() {
             let outcome = self.prepare(name, engines.as_deref()).await?;
             return Ok(self.install_reply(outcome).await);
         }
-        let outcome = self.prepare(name, None).await?;
+        let outcome = if judged_outside {
+            None
+        } else if name == "autoEffort" {
+            self.prepare_judge().await?;
+            None
+        } else {
+            self.prepare(name, None).await?
+        };
         let owned = name.to_owned();
         self.write(move |doc| {
             edit::set_builtin_installed(doc, &owned);
@@ -433,6 +522,14 @@ impl ToolModules {
 
     async fn prepare(&self, name: &str, engines: Option<&[String]>) -> Result<Option<Value>, ToolModulesError> {
         self.host.prepare_builtin_feature(name, engines).await.map_err(ToolModulesError::Failed)
+    }
+
+    /// The built-in judge model, downloaded; not needed once another judge is chosen while it downloads.
+    async fn prepare_judge(&self) -> Result<(), ToolModulesError> {
+        match self.prepare("autoEffort", None).await {
+            Err(error) if !value::external_effort_judge(&self.config.agent()) => Err(error),
+            _ => Ok(()),
+        }
     }
 }
 

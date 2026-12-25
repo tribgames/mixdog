@@ -162,15 +162,16 @@ export function BuiltInFeatureInfo({
   }
   if (feature.id === 'localProvider') facts.push(...localProviderFacts(state.localProvider, renderRuntime));
   if (feature.id === 'autoEffort') {
-    facts.push(
-      // Mixdog's own judge, fine-tuned from the backbone calibration.json names.
-      ['Model', t('Mixdog Auto reasoning model')],
-      ['Base model', info.model ? `${String(info.model)} · ${t('fine-tuned')}` : ''],
-      ['Quantization', String(info.quantization || '')],
-      ['Engine', String(info.engine || '')],
-      ['Model size', info.modelBytes ? fileSize(Number(info.modelBytes)) : ''],
-      ['Supported models', 'Claude 5+ (Opus · Sonnet · Haiku · Fable · Mythos) · GPT-6+']
-    );
+    if (!info.external)
+      facts.push(
+        // Mixdog's own judge, fine-tuned from the backbone calibration.json names.
+        ['Model', t('Mixdog Auto reasoning model')],
+        ['Base model', info.model ? `${String(info.model)} · ${t('fine-tuned')}` : ''],
+        ['Quantization', String(info.quantization || '')],
+        ['Engine', String(info.engine || '')],
+        ['Model size', info.modelBytes ? fileSize(Number(info.modelBytes)) : '']
+      );
+    facts.push(['Supported models', 'Claude 5+ (Opus · Sonnet · Haiku · Fable · Mythos) · GPT-6+']);
   }
   if (!facts.some(([, value]) => value)) return null;
   return (

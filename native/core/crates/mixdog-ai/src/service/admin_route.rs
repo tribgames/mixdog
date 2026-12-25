@@ -328,11 +328,17 @@ fn resolve_context_tokens(context_tokens: Option<&Value>, explicit_percent: bool
     normalize_context_tokens(nullish(saved.get("contextTokens"), preset.and_then(|p| p.get("contextTokens"))))
 }
 
+/// Whether the user chose a judge other than the built-in model (`autoEffortJudge.kind`): Auto effort then needs no ONNX
+/// Runtime and no judge model.
+pub fn external_effort_judge(config: &Obj) -> bool {
+    config.get("autoEffortJudge").and_then(|judge| judge.get("kind")).and_then(Value::as_str) == Some("external")
+}
+
 /// Auto effort feature switch state (`modules.autoEffort.enabled == true`): matches
 /// `builtin_feature_active(..., "autoEffort", ..., onnx)` so `MIXDOG_FEATURE_AUTO_EFFORT`
 /// and platform ONNX support are respected consistently with runtime judging and UI.
 pub fn config_default_auto_effort_with(config: &Obj, env_var: Option<&str>, onnx_supported: bool) -> bool {
-    if !onnx_supported {
+    if !onnx_supported && !external_effort_judge(config) {
         return false;
     }
     if let Some(raw) = env_var {

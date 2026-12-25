@@ -321,6 +321,39 @@
 .extensions-select.mx-select-root {
   min-width: 150px;
 }
+/* The Auto reasoning judge: its text fields wear the dialog's input skin, its
+   model picker the plate of the selects above it. */
+.auto-effort-judge-field {
+  width: 280px;
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.auto-effort-judge-field > input {
+  min-width: 0;
+  flex: 1;
+}
+.auto-effort-judge-field > .extensions-action {
+  min-height: 32px;
+  flex: none;
+}
+.auto-effort-judge-route {
+  min-width: 0;
+  max-width: 280px;
+  display: flex;
+}
+.auto-effort-judge-route > .route-editor > .model-trigger {
+  min-width: 150px;
+  padding: 0 6px 0 8px;
+  border-radius: var(--mx-radius-md);
+  color: var(--mx-text);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+}
+.auto-effort-judge-route > .route-editor > .model-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
+  background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
+}
 
 /* ── The in-card action button ────────────────────────────────────────── */
 /* ONE plate for every action inside the body (Connect, Install, Delete,
@@ -688,6 +721,13 @@
   .extensions-item-trailing {
     grid-column: 1 / -1;
     justify-content: flex-start;
+  }
+  .auto-effort-judge-route {
+    max-width: 100%;
+  }
+  .extensions-item-trailing:has(> .auto-effort-judge-field),
+  .auto-effort-judge-field {
+    width: 100%;
   }
   /* A narrow card has no room for four columns: each model becomes a two-line
      row — name and actions on top, status and context under them. */

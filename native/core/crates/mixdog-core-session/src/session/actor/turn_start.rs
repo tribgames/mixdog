@@ -359,7 +359,10 @@ impl SessionActor {
         }
         let submission = input.options.as_ref().and_then(|options| options.client_submission_id.clone()).unwrap_or_default();
         let routine = self.cell.routine_starts.lock().unwrap_or_else(|p| p.into_inner()).remove(&submission)?;
-        body["content"] = routine.content.clone();
+        // Parts the start took in are the same content with its files stored and placed; the fire's own still holds their bytes.
+        if !(routine.content.is_array() && body["content"].is_array()) {
+            body["content"] = routine.content.clone();
+        }
         body["meta"]["transcript"]["submissionIds"] = json!([submission]);
         if let Some(trigger) = &routine.trigger {
             body["meta"]["transcript"]["routineTrigger"] = trigger.clone();

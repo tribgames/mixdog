@@ -17,6 +17,7 @@ import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import { setBotHiddenInSidebar, sidebarHiddenBots } from './sidebar-hidden-bots-store';
 import { invalidateSidebarReferenceForMutation } from './sidebar-reference-cache';
+import { refuseOverStoredView } from './stored-view-refusal';
 
 export type AgentActionsApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'resetAgentHome'>>;
 
@@ -143,6 +144,7 @@ async function renameAgent(deps: AgentActionDeps, agentId: string, currentName: 
   const name = await askNewName(t('Rename bot'), currentName, t('Bot name'), BOT_NAME_MAX, `agent-rename:${agentId}`);
   if (!name) return false;
   try {
+    refuseOverStoredView();
     if (agentId === MIXY_AGENT_ID) {
       const identity = await api.invokeCapability({ capability: 'saveLeadIdentity', args: [{ name }] });
       publishMixyStatus(identity?.value);

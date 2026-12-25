@@ -4,6 +4,7 @@ import {
   currentRemoteConnectionState,
   isRemoteConnectionOutage,
   isRemoteDesktopOffline,
+  isStoredViewShown,
   subscribeRemoteConnectionState,
 } from './remote-connection-state';
 
@@ -44,10 +45,11 @@ export function useRemoteConnectionLine(): RemoteConnectionLineView {
   );
 }
 
-/** The link is down: nothing can be sent until it is back. */
+/** The link is down: nothing can be sent until it is back. A stored view blocks from its own first frame, ahead of the line. */
 export function useRemoteSendBlocked(): boolean {
   const { phase } = useRemoteConnectionLine();
-  return phase === 'connecting' || phase === 'failed';
+  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  return storedView || phase === 'connecting' || phase === 'failed';
 }
 
 /** Headless workspace outage clock: publishes the connection phase without rendering any card UI. */
@@ -122,7 +124,9 @@ function useRemoteOutage(): RemoteConnectionLineView {
     if (overlay !== 'due' || recovery !== 'lost') return;
     setOverlay('shown');
   }, [overlay, recovery]);
-  const down = recovery === 'lost' && (overlay === 'shown' || overlay === 'due');
+  // What stands from the last visit says so from its first frame, not once the wait has grown long.
+  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const down = storedView || (recovery === 'lost' && (overlay === 'shown' || overlay === 'due'));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!down) {

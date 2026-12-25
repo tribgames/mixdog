@@ -481,6 +481,7 @@ export const CAPABILITY_ARITY = {
   setWebSearchEnabled: [1, 1],
   setInstructionFiles: [1, 1],
   setAutoEffortBase: [1, 1],
+  setAutoEffortJudge: [1, 2],
   setMemoryToolsEnabled: [1, 1],
   getDeveloperSettings: [0, 0],
   getNetworkProxy: [0, 1],
@@ -1420,13 +1421,16 @@ function validateContextStatusArgs(options: unknown): void {
     throw new TypeError('context inspection options must be an object.');
   }
   const inspection = options as Record<string, unknown>;
-  requireAllowedKeys(inspection, new Set(['inspect', 'entryId', 'revision']), 'context inspection');
+  requireAllowedKeys(inspection, new Set(['inspect', 'entryId', 'revision', 'whenCounted']), 'context inspection');
   if (inspection.inspect !== true) throw new TypeError('context inspection requires inspect: true.');
   if (inspection.entryId !== undefined) {
     requiredString(inspection.entryId, 'context entry id', 128);
     requiredString(inspection.revision, 'context revision', 64);
   } else if (inspection.revision !== undefined) {
     throw new TypeError('context revision requires an entry id.');
+  }
+  if (inspection.whenCounted !== undefined && (inspection.whenCounted !== true || inspection.entryId !== undefined)) {
+    throw new TypeError('context whenCounted must be true and takes no entry id.');
   }
 }
 
@@ -1551,6 +1555,12 @@ function validateSettingCapabilityArgs(capability: DesktopCapability, args: read
   }
   if (capability === 'setAutoEffortBase' && !['low', 'medium', 'high'].includes(args[0] as string)) {
     throw new TypeError('setAutoEffortBase requires low, medium, or high.');
+  }
+  if (capability === 'setAutoEffortJudge') {
+    const judge = optionalPlainRecord(args[0]);
+    if (!judge) throw new TypeError('judge settings must be an object.');
+    requireAllowedKeys(judge, new Set(['kind', 'source', 'route', 'address', 'model']), 'judge settings');
+    if (args[1] !== undefined) validateSecret(args[1], 'judge API key');
   }
   if (BOOLEAN_SECOND_CAPABILITIES.has(capability) && typeof args[1] !== 'boolean') {
     throw new TypeError(`${capability} requires a boolean value.`);

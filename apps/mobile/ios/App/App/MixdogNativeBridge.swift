@@ -10,6 +10,7 @@ import WebKit
 enum MixdogOriginPolicy {
     static let bundled: Set<String> = ["https://localhost", "capacitor://localhost"]
     private static let savedKey = "mixdog.allowed.origins"
+    private static let savedPcsKey = "mixdog.saved.pcs"
     private static let loopback: Set<String> = ["localhost", "127.0.0.1", "[::1]"]
     private static let maxOrigins = 32
 
@@ -67,6 +68,19 @@ enum MixdogOriginPolicy {
     static func isAllowed(_ origin: String?) -> Bool {
         guard let origin else { return false }
         return bundled.contains(origin) || saved.contains(origin)
+    }
+
+    /// The saved PCs' links, `<origin>/d/<id>/`, as the pairing screen last reported them.
+    static func savePcs(_ links: [String]?) {
+        UserDefaults.standard.set(links ?? [], forKey: savedPcsKey)
+    }
+
+    /// The name a stored view key is held under: the PC's link, so one id saved with two relays has two keys. nil unless the
+    /// page's own origin has this PC saved.
+    static func viewKeyName(origin: String, hostId: String) -> String? {
+        let savedPcs = UserDefaults.standard.stringArray(forKey: savedPcsKey) ?? []
+        let name = "\(origin)/d/\(hostId.lowercased())/"
+        return !hostId.isEmpty && savedPcs.contains(name) ? name : nil
     }
 
     static func isAllowed(url: URL) -> Bool {
@@ -419,6 +433,9 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             let args = body?["args"] as? [String: Any]
             MixdogOriginPolicy.save(args?["origins"] as? [Any] ?? [])
             MixdogKeychain.saveHostIds(args?["hostIds"] as? [String])
+            let pcs = args?["pcs"] as? [String]
+            MixdogOriginPolicy.savePcs(pcs)
+            MixdogKeychain.keepViewKeys(of: pcs)
             refreshUserScript()
             replyHandler(true, nil)
         case "getPushState":
@@ -441,6 +458,51 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
         case "openHostPicker":
             openHostPicker()
             replyHandler(true, nil)
+        case "pickerLeft":
+            guard MixdogOriginPolicy.bundled.contains(origin) else {
+                replyHandler(false, nil)
+                return
+            }
+            pickerLeftAt = Date()
+            replyHandler(true, nil)
+        // UNBUILT / UNVERIFIED: written on a PC that cannot build the iOS app.
+        case "setPendingLaunch":
+            guard MixdogOriginPolicy.bundled.contains(origin) else {
+                replyHandler(false, nil)
+                return
+            }
+            let args = body?["args"] as? [String: Any]
+            UserDefaults.standard.set(args?["hostId"] as? String ?? "", forKey: Self.pendingLaunchKey)
+            replyHandler(true, nil)
+        case "getPendingLaunch":
+            guard MixdogOriginPolicy.bundled.contains(origin) else {
+                replyHandler(NSNull(), nil)
+                return
+            }
+            replyHandler(UserDefaults.standard.string(forKey: Self.pendingLaunchKey) ?? "", nil)
+        case "pcConnected":
+            let args = body?["args"] as? [String: Any]
+            let pending = UserDefaults.standard.string(forKey: Self.pendingLaunchKey) ?? ""
+            if let hostId = args?["hostId"] as? String, hostId.lowercased() == pending.lowercased() {
+                UserDefaults.standard.set("", forKey: Self.pendingLaunchKey)
+            }
+            replyHandler(true, nil)
+        case "getStoredViewKey":
+            let args = body?["args"] as? [String: Any]
+            guard let name = MixdogOriginPolicy.viewKeyName(origin: origin, hostId: args?["hostId"] as? String ?? ""),
+                  let key = MixdogKeychain.viewKey(named: name)
+            else {
+                replyHandler(NSNull(), nil)
+                return
+            }
+            replyHandler(key, nil)
+        case "dropStoredViewKey":
+            let args = body?["args"] as? [String: Any]
+            let name = MixdogOriginPolicy.viewKeyName(origin: origin, hostId: args?["hostId"] as? String ?? "")
+            if let name { MixdogKeychain.dropViewKey(named: name) }
+            replyHandler(name != nil, nil)
+        case "takeLaunchTimes":
+            replyHandler(takeLaunchTimes(), nil)
         case "getNativeCapabilities":
             replyHandler(["fileSave": 1, "openExternal": 1], nil)
         case "openExternalUrl":
@@ -499,6 +561,36 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             self.notifyWeb()
             self.pushState(done)
         }
+    }
+
+    /// The PC a launch opened by itself that has not connected since.
+    private static let pendingLaunchKey = "mixdog.pendingLaunch"
+    // Handed to the page's start timing, each once per process.
+    private var processStartTaken = false
+    private var pickerLeftAt: Date?
+
+    /// Wall-clock ms (shared/native-app.ts `NativeLaunchTimes`).
+    /// UNBUILT / UNVERIFIED: written on a PC that cannot build the iOS app.
+    private func takeLaunchTimes() -> [String: Any] {
+        var times: [String: Any] = [:]
+        if !processStartTaken, let started = Self.processStartedAt() {
+            times["processStartedAt"] = (started * 1000).rounded()
+        }
+        if let left = pickerLeftAt {
+            times["pickerLeftAt"] = (left.timeIntervalSince1970 * 1000).rounded()
+        }
+        processStartTaken = true
+        pickerLeftAt = nil
+        return times
+    }
+
+    private static func processStartedAt() -> TimeInterval? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        return TimeInterval(start.tv_sec) + TimeInterval(start.tv_usec) / 1_000_000
     }
 
     private func openHostPicker() {

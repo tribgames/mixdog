@@ -643,6 +643,20 @@ async fn a_lifecycle_write_after_a_delete_finds_no_session_and_a_delete_after_a_
     assert!(real.directory.stored_header(&deleted_first).await.is_none(), "the late writes did not bring the record back");
 }
 
+/// A session is live no more once its record is marked closed, though its runtime is still winding down, nor once it is deleted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_is_live_until_its_close_or_delete_lands() {
+    let real = real().await;
+    let (closing, deleted, kept) = (listed_thread(&real).await, listed_thread(&real).await, listed_thread(&real).await);
+    assert!([&closing, &deleted, &kept].into_iter().all(|id| real.directory.is_live(id)));
+    let threads = super::thread_state::SessionThreads::new(real.directory.clone());
+    assert!(super::close::write_close(&threads, &closing, "manual", 2000).await.expect("the mark"));
+    assert_eq!((real.directory.is_open(&closing), real.directory.is_live(&closing)), (true, false), "marked, its runtime not stopped yet");
+    assert!(delete(&real.directory, deleted.as_str()).await.expect("thread/delete"));
+    assert!(!real.directory.is_live(&deleted));
+    assert!(real.directory.is_live(&kept));
+}
+
 /// "Allow for this session" lasts as long as its conversation: a close or a delete of the session ends its grants, and another session keeps its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn closing_or_deleting_a_session_ends_its_session_grants_and_no_other() {

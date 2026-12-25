@@ -48,12 +48,13 @@ already owns the outcome, extend it instead.
    or tool owns; inputs, side effects and approvals; completion evidence and
    recovery. Ask only about gaps that change the design. Result: another agent
    could tell when to use it and what done looks like.
-2. **Draft** with `references/design.md`: the listing line first, then the
-   body in its section order; detail that loads only in some cases goes to
-   `references/`, deterministic repeated work to `scripts/`. Every tool, path
-   and dependency it names exists. Result: the trigger fits its budget, and
-   removing any section would lose judgement, execution, recovery or
-   verification.
+2. **Draft** with `references/design.md`: the listing line first, in the
+   fewest words that say what the skill is for and when to use it (aim for
+   100 characters or less; text past 250 is cut). Then the body in its section
+   order; detail that loads only in some cases goes to `references/`,
+   deterministic repeated work to `scripts/`. Every tool, path and dependency
+   it names exists. Result: no word of the trigger can go, and removing any
+   section would lose judgement, execution, recovery or verification.
 3. **Validate:**
    `${MIXDOG_SKILL_NODE} "${MIXDOG_SKILL_DIR}/scripts/validate-skill.mjs" "<skill-directory>"`.
    Result: no errors; each warning fixed or kept on purpose.

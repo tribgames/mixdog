@@ -287,6 +287,33 @@ async fn a_refresh_queued_before_an_install_does_not_start_after_that_install_is
     assert!(!model.is_installing());
     assert_eq!(stalled.hits("/model.onnx"), downloads, "the refresh downloads nothing");
 }
+/// Another judge is chosen while the model downloads, asked for or refreshing by itself: the download ends, and the first
+/// judgment after switching back starts it again.
+#[tokio::test(flavor = "multi_thread")]
+async fn choosing_another_judge_ends_an_install_and_a_refresh_and_switching_back_refreshes_again() {
+    let files = Files::new();
+    let tick = StateTick::default();
+    let stalled = Server::start(vec![("/model.onnx", Route::Stall), ("/tokenizer.json", Route::Body(files.tokenizer.clone()))]).await;
+    let release = files.manifest(&stalled, "r1");
+    let dir = tempfile::tempdir().expect("dir");
+    let model = judge(dir.path(), &release, &tick, false);
+
+    let running = tokio::spawn({
+        let (model, release) = (model.clone(), release.clone());
+        async move { model.install(&release, None, &CancellationToken::new()).await }
+    });
+    until(&tick, || model.is_installing()).await;
+    model.stop_installs();
+    assert!(running.await.expect("joins").is_err(), "the install ends as a cancelled one");
+    assert!(!model.is_installing());
+
+    for _ in 0..2 {
+        assert!(matches!(model.probs(step()).await, Err(JudgeError::NotInstalled(_))));
+        until(&tick, || model.is_installing()).await;
+        model.stop_installs();
+        until(&tick, || !model.is_installing()).await;
+    }
+}
 /// An install of `release` that comes to own the files and is then cancelled by its caller.
 async fn install_cancelled(model: &Arc<EffortJudgeModel>, release: &Manifest, tick: &StateTick) {
     let cancel = CancellationToken::new();

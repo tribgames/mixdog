@@ -218,6 +218,27 @@ pub(super) fn build_with_tool_outputs(
     BuiltBody { cache_key: map.get("prompt_cache_key").and_then(Value::as_str).map(str::to_owned), map, service_tier: tier, facts }
 }
 
+/// The body a count of `request` is taken of. No cache key is derived and no exclusion reported: nothing is generated from
+/// it. `instructions` is left out where the route's fallback stands in for a system message the request does not have.
+pub(super) fn build_counted(config: &OpenAiConfig, request: &ModelRequest) -> Map<String, Value> {
+    let facts = config.facts.facts(&request.model);
+    let resolved = ResolvedBuild {
+        facts: &facts,
+        now_ms: config.context.now_unix_ms(),
+        disable_reasoning_replay: false,
+        oauth_send_max_output_tokens: false,
+        effort: None,
+        keep_full_tool_outputs: false,
+        report_exclusions: false,
+        prompt_cache_key: &|_: &cache_key::Prefix<'_>| String::new(),
+    };
+    let (mut map, _) = build_resolved(config, request, &resolved);
+    if !request.messages.iter().any(|message| message.role == mixdog_core_api::domain::provider::Role::System) {
+        map.shift_remove("instructions");
+    }
+    map
+}
+
 pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest, effort: Option<&EffortProjection>) -> (BuiltBody, WsBodyRecipe) {
     let route = config.route();
     let facts = config.facts.facts(&request.model);

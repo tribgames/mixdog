@@ -1634,6 +1634,8 @@ pub struct RequestOptions {
     /// [`ProviderAdapter::media_support`] answers from, so the codec writes the audio and video that answer takes and no
     /// other. Unset, a codec writes none.
     pub media_inputs: super::media_input::MediaInputs,
+    /// The request is submitted at most once: an adapter does not submit it again after a failure.
+    pub single_attempt: bool,
 }
 /// The session's saved provider-native state (Node `session.providerState`).
 #[derive(Clone, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -2711,6 +2713,11 @@ pub trait ProviderAdapter: Send + Sync {
     /// `typeof provider.sendCacheWarm === 'function'`: the provider's cache-warm mode, or `None`
     /// for one that has none. A wrapper forwards its inner provider's.
     fn cache_warm(&self) -> Option<&dyn super::cache_warm::CacheWarmSend> {
+        None
+    }
+    /// The provider's free input-counting call, or `None` for a route that has none. A wrapper forwards its inner
+    /// provider's.
+    fn input_count(&self) -> Option<&dyn super::input_count::InputCount> {
         None
     }
     /// The display stages a send to `model` raises around its attempts (Node `onStageChange`): by default only the

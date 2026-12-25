@@ -25,6 +25,7 @@ import { isRemoteHostRenderer } from './remote-ui-projection';
 import { browserPageRequestsAvailable } from './browser-page-request';
 import { useBrowserSiteFavicon } from './browser-page-identity';
 import { openConfirmedFile } from './file-launch-confirmation';
+import { refuseOverStoredView } from './stored-view-refusal';
 import { openSandboxedPagePreview, warmPreviewFrame } from './sandboxed-page-preview';
 import type { FileDownloadSource } from '../shared/file-downloads';
 import { fileDownloadReasonMessage } from './file-download-transfer';
@@ -426,6 +427,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     warmEditor();
     const remote = isRemoteHostRenderer();
     try {
+      refuseOverStoredView();
       // Nothing on a paired device opens what only the host's OS could:
       // download it instead, without resolving the path first.
       if (remote && kind === 'file' && !pageLink && editorFileOpener(location.path) === 'os') {

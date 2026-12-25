@@ -391,6 +391,7 @@ test('each session call the chat adapter leaves out is answered on the remote pa
     sessionInbox: held,
     viewSettledListeners: new Set(),
     sessionDeletedListeners: new Set(),
+    untoldDeletions: new Set(),
     phone: { follows: () => true, setVisibleSessions: async () => true },
     call: async (method) => {
       routed.push(method);

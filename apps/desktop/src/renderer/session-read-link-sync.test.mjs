@@ -5,19 +5,24 @@ import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { setRemoteConnectionState } from './remote-connection-state.ts';
 
 const STATE_EVENT = 'mixdog:remote-connection-state';
+/** What one read that waits for the link has on it: the wait, and its deadline. */
+const ONE_READ = 2;
 
 /** A window that counts live connection-state listeners and holds timers, so a
  *  test can run a read's deadline on demand. */
 class CountingWindow extends EventTarget {
-  listeners = 0;
-  deadlines = [];
-  addEventListener(type, ...rest) {
-    if (type === STATE_EVENT) this.listeners += 1;
-    super.addEventListener(type, ...rest);
+  following = new Set();
+  get listeners() {
+    return this.following.size;
   }
-  removeEventListener(type, ...rest) {
-    if (type === STATE_EVENT) this.listeners -= 1;
-    super.removeEventListener(type, ...rest);
+  deadlines = [];
+  addEventListener(type, listener) {
+    if (type === STATE_EVENT) this.following.add(listener);
+    super.addEventListener(type, listener);
+  }
+  removeEventListener(type, listener) {
+    if (type === STATE_EVENT) this.following.delete(listener);
+    super.removeEventListener(type, listener);
   }
   setTimeout = (callback, ms) => (ms > 1_000 ? this.deadlines.push(callback) : setTimeout(callback, ms));
   clearTimeout = clearTimeout;
@@ -34,7 +39,7 @@ function fixture(t, { remote = true, state = 'syncing', prefetchSession }) {
   Object.defineProperty(globalThis, 'window', { configurable: true, value: win });
   Object.defineProperty(globalThis, 'document', {
     configurable: true,
-    value: { documentElement: { dataset: {} } },
+    value: Object.assign(new EventTarget(), { visibilityState: 'visible', documentElement: { dataset: {} } }),
   });
   defaultSessionLaneStore.clear();
   if (state) setRemoteConnectionState(state);
@@ -95,18 +100,20 @@ test('a refresh read is never held back by the sync', async (t) => {
   assert.deepEqual(calls, ['gap']);
 });
 
-test('an offline read releases its listener at the deadline, so retries never pile up', async (t) => {
+test('an offline read has no deadline: later asks join it, and it fetches once when the link returns', async (t) => {
   const calls = [];
   const win = fixture(t, { state: 'connecting', prefetchSession: async (id) => calls.push(id) > 0 });
-  for (let retry = 1; retry <= 3; retry += 1) {
-    const read = requestSessionRead('offline');
-    assert.equal(win.listeners, 1, 'one wait per live read');
-    win.deadlines.at(-1)();
-    assert.equal(await read, false);
-    assert.equal(win.listeners, 0, `released at deadline ${retry}`);
+  const read = requestSessionRead('offline');
+  for (let ask = 1; ask <= 3; ask += 1) {
+    assert.equal(requestSessionRead('offline'), read);
+    assert.equal(win.listeners, ONE_READ, 'asks never pile up');
   }
+  assert.equal(win.deadlines.length, 0);
   setRemoteConnectionState('connected');
-  assert.deepEqual(calls, [], 'an expired read never fetches after the link returns');
+  assert.equal(win.deadlines.length, 1, 'the full bound starts with the link');
+  assert.equal(await read, true);
+  assert.deepEqual(calls, ['offline']);
+  assert.equal(win.listeners, 0);
 });
 
 test('a read nobody waits for any more is dropped while it waits for the link', async (t) => {
@@ -114,7 +121,7 @@ test('a read nobody waits for any more is dropped while it waits for the link', 
   const win = fixture(t, { prefetchSession: async (id) => calls.push(id) > 0 });
   const pane = new AbortController();
   const read = requestSessionRead('unmounted', { signal: pane.signal });
-  assert.equal(win.listeners, 1);
+  assert.equal(win.listeners, ONE_READ);
   pane.abort();
   assert.equal(await read, false);
   assert.equal(win.listeners, 0, 'released when its only asker went away');
@@ -130,9 +137,9 @@ test('a shared wait stays until its last asker goes away', async (t) => {
   const second = new AbortController();
   const a = requestSessionRead('shared', { signal: first.signal });
   const b = requestSessionRead('shared', { signal: second.signal });
-  assert.equal(win.listeners, 1, 'the second asker joined the same wait');
+  assert.equal(win.listeners, ONE_READ, 'the second asker joined the same wait');
   first.abort();
-  assert.equal(win.listeners, 1, 'still wanted by the second');
+  assert.equal(win.listeners, ONE_READ, 'still wanted by the second');
   deliverLane('shared');
   setRemoteConnectionState('connected');
   assert.equal(await b, true);
@@ -150,7 +157,7 @@ test('a synchronous unmount→remount (StrictMode) neither joins the dropped wai
   const second = new AbortController();
   const remounted = requestSessionRead('strict', { signal: second.signal });
   assert.notEqual(remounted, dropped, 'the abandoned read is no longer joinable');
-  assert.equal(win.listeners, 1, 'only the remount waits');
+  assert.equal(win.listeners, ONE_READ, 'only the remount waits');
   assert.equal(await dropped, false);
   await new Promise((resolve) => setTimeout(resolve, 20));
   assert.deepEqual(calls, [], 'still syncing: nothing is fetched');
@@ -171,7 +178,7 @@ test('a remount after the dropped read ended but before its cleanup gets a read 
   const second = new AbortController();
   const remounted = requestSessionRead('late', { signal: second.signal });
   assert.notEqual(remounted, dropped);
-  assert.equal(win.listeners, 1);
+  assert.equal(win.listeners, ONE_READ);
   assert.deepEqual(calls, [], 'still syncing: nothing is fetched');
   setRemoteConnectionState('connected');
   assert.equal(await remounted, true, 'the sync left no lane, so the remount fetched');
@@ -186,7 +193,7 @@ test('a signal-less asker keeps the shared wait alive when the pane goes away', 
   const warm = requestSessionRead('kept');
   void requestSessionRead('kept', { signal: pane.signal });
   pane.abort();
-  assert.equal(win.listeners, 1);
+  assert.equal(win.listeners, ONE_READ);
   deliverLane('kept');
   setRemoteConnectionState('connected');
   assert.equal(await warm, true);
@@ -197,7 +204,7 @@ test('a refresh that joins a read waiting for the link still fetches', async (t)
   const win = fixture(t, { prefetchSession: async (id) => calls.push(id) > 0 });
   const normal = requestSessionRead('gap');
   const refresh = requestSessionRead('gap', { refresh: true });
-  assert.equal(win.listeners, 1, 'one shared wait');
+  assert.equal(win.listeners, ONE_READ, 'one shared wait');
   deliverLane('gap');
   setRemoteConnectionState('connected');
   assert.equal(await normal, true);

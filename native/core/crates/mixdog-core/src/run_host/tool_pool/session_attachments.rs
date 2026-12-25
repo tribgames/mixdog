@@ -26,6 +26,7 @@ use mixdog_store::schema::bounded::Digest;
 use mixdog_store::schema::record::Header;
 use serde_json::Value;
 
+use crate::run_host::attachment_placement::ReadAccess;
 use crate::run_host::recipient_media::HELD_BYTES;
 
 /// `rt.session.messages` of the calling session: its model messages, the prompt of the turn the call runs in included
@@ -160,6 +161,16 @@ impl LateAttachments {
     }
 }
 
+/// A session reads an attachment by its path where its own `read` opens it unasked; nothing is read before the binding.
+#[async_trait]
+impl ReadAccess for LateAttachments {
+    async fn may_read(&self, thread: &ThreadId, path: &str) -> bool {
+        let Some(attachments) = self.get() else { return false };
+        let own = attachments.reads.folders(thread).await.into_iter().find(|folder| !folder.is_empty()).unwrap_or_default();
+        attachments.reads.read_unasked(thread, Path::new(&own), path).await.is_ok()
+    }
+}
+
 impl crate::run_host::late::Bound for LateAttachments {
     fn cell(&self) -> &'static str {
         "handoff attachments"
@@ -269,11 +280,12 @@ mod tests {
         let parts = attachments.resolve(&ThreadId::from("sess_a"), &json!(["notes.md", "shot.png"]), &cwd, "session").await.unwrap();
         let notes = mixdog_store::blobs::digest_of(b"# notes\nhello\n").as_str().trim_start_matches("sha256:").to_owned();
         let shot = mixdog_store::blobs::digest_of(PNG).as_str().trim_start_matches("sha256:").to_owned();
+        let at = |name: &str| root.join(name).to_string_lossy().into_owned();
         assert_eq!(
             parts,
             vec![
-                json!({ "type": "text", "textKind": "file", "attachmentRef": notes, "sizeBytes": 14, "mimeType": "text/markdown", "filename": "notes.md", "data": STANDARD.encode(b"# notes\nhello\n") }),
-                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 8, "mimeType": "image/png", "filename": "shot.png", "data": STANDARD.encode(PNG) }),
+                json!({ "type": "text", "textKind": "file", "attachmentRef": notes, "sizeBytes": 14, "mimeType": "text/markdown", "filename": "notes.md", "sourcePath": at("notes.md"), "data": STANDARD.encode(b"# notes\nhello\n") }),
+                json!({ "type": "image", "attachmentRef": shot, "sizeBytes": 8, "mimeType": "image/png", "filename": "shot.png", "sourcePath": at("shot.png"), "data": STANDARD.encode(PNG) }),
             ]
         );
         assert!(!data.join(mixdog_store::schema::blob::BLOB_DIR).exists(), "nothing is stored");
@@ -322,6 +334,19 @@ mod tests {
             free.resolve(&thread, &json!([secret]), &cwd, "agent").await,
             Err(format!("agent: attachment \"{secret}\" can hold credentials or secrets and is never attached"))
         );
+    }
+
+    /// An attached file goes by its path only to a session whose `read` opens it unasked.
+    #[tokio::test]
+    async fn an_attachments_path_is_told_only_where_read_runs_unasked() {
+        let thread = ThreadId::from("sess_a");
+        let late = LateAttachments::default();
+        assert!(!late.may_read(&thread, "/d/files/a.log").await, "before anything is bound");
+        for (reads, may) in [(free(), true), (asking(vec!["/proj".to_owned()]), false)] {
+            let late = LateAttachments::default();
+            late.bind(Arc::new(resolver_with(PathBuf::from("/d"), Vec::new(), reads))).unwrap();
+            assert_eq!(late.may_read(&thread, "/d/files/a.log").await, may);
+        }
     }
 
     /// A session's `read` that remembers what it was asked about, and from where.

@@ -17,8 +17,10 @@ use serde_json::Value;
 
 use crate::append::DailyAmount;
 use crate::append::DailyRow;
+use crate::append::UNPRICED_FRESH;
 use crate::append::add_to_daily;
 use crate::append::intern;
+use crate::append::unpriced_key;
 use crate::db::Connection;
 use crate::db::OptionalExtension;
 use crate::db::Transaction;
@@ -35,6 +37,8 @@ use crate::measure::is_unmeasuring_provider;
 pub struct RepairOptions {
     pub through_ts: i64,
     pub since_ts: Option<i64>,
+    /// With `only_unpriced`: the records appended after this many unpriced ones too, however old their times.
+    pub appended_after: Option<i64>,
     /// `from provider -> to provider`, on operator evidence only.
     pub provider_overrides: BTreeMap<String, String>,
     pub only_unpriced: bool,
@@ -150,17 +154,28 @@ pub fn cost_source(kind: &str, cost: Option<f64>, subscription: bool) -> &'stati
 
 /// The rows a repair examines, with their route signatures.
 pub fn select_candidates(conn: &Connection, options: &RepairOptions) -> Result<Vec<Candidate>> {
+    const COLUMNS: &str = "e.id,e.ts,e.route,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,r.signature,c.tokens";
+    const UNPRICED: &str = "json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL AND e.ts<=?1";
     let since = if options.since_ts.is_some() { "AND e.ts>?2" } else { "" };
-    let sql = if options.only_unpriced {
+    let fresh = options.appended_after.filter(|_| options.only_unpriced).map(unpriced_key);
+    let sql = if fresh.is_some() {
         format!(
-            "SELECT e.id,e.ts,e.route,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,r.signature,c.tokens
+            "{UNPRICED_FRESH}
+             SELECT {COLUMNS}
+             FROM fresh f CROSS JOIN usage_events e ON e.id=f.id CROSS JOIN usage_routes r ON r.id=e.route
+             LEFT JOIN usage_event_cache_1h c ON c.id=e.id
+             WHERE {UNPRICED} ORDER BY e.ts,e.route,e.id"
+        )
+    } else if options.only_unpriced {
+        format!(
+            "SELECT {COLUMNS}
              FROM usage_routes r CROSS JOIN usage_events e ON e.route=r.id LEFT JOIN usage_event_cache_1h c ON c.id=e.id
-             WHERE json_extract(r.signature,'$[4]')='unpriced' AND e.cost_usd IS NULL AND e.ts<=?1 {since}
+             WHERE {UNPRICED} {since}
              ORDER BY e.ts,e.route,e.id"
         )
     } else {
         format!(
-            "SELECT e.id,e.ts,e.route,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,r.signature,c.tokens
+            "SELECT {COLUMNS}
              FROM usage_events e JOIN usage_routes r ON r.id=e.route LEFT JOIN usage_event_cache_1h c ON c.id=e.id
              WHERE +e.ts<=?1 {}",
             since.replace("e.ts", "+e.ts")
@@ -181,9 +196,10 @@ pub fn select_candidates(conn: &Connection, options: &RepairOptions) -> Result<V
             cache_write_1h: row.get(9)?,
         })
     };
-    let rows = match options.since_ts {
-        Some(since) => stmt.query_map(params![options.through_ts, since], map)?.collect::<std::result::Result<_, _>>()?,
-        None => stmt.query_map(params![options.through_ts], map)?.collect::<std::result::Result<_, _>>()?,
+    let rows = match (options.since_ts, fresh) {
+        (since, Some(key)) => stmt.query_map(params![options.through_ts, since.unwrap_or(i64::MIN), key], map)?.collect::<std::result::Result<_, _>>()?,
+        (Some(since), None) => stmt.query_map(params![options.through_ts, since], map)?.collect::<std::result::Result<_, _>>()?,
+        (None, None) => stmt.query_map(params![options.through_ts], map)?.collect::<std::result::Result<_, _>>()?,
     };
     Ok(rows)
 }

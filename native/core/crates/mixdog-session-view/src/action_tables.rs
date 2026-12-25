@@ -212,6 +212,7 @@ pub const ACTION_NAMESPACES: &[(&str, &[&str])] = &[
             "setWebSearchEnabled",
             "setWebSearchRoute",
             "setAutoEffortBase",
+            "setAutoEffortJudge",
             "setMemoryToolsEnabled",
             "setBuiltinToolEnabled",
             "installBuiltinFeature",

@@ -15,6 +15,7 @@ use mixdog_rt::CancellationToken;
 use mixdog_rt::InteractiveIo;
 use mixdog_rt::LaneToken;
 use mixdog_rt::TaskClass;
+use mixdog_secrets::SecretStore;
 use mixdog_services::effort_judge::install::Manifest;
 use mixdog_services::effort_judge::judge::EffortJudgeModel;
 use mixdog_services::local_provider::assets::Fetcher;
@@ -35,6 +36,7 @@ use tokio::sync::watch;
 use super::EffortJudgeState;
 use super::External;
 use super::ToolModulesHost;
+use super::value::EFFORT_JUDGE_KEY_ACCOUNT;
 
 /// What the setters trigger that no service owns.
 #[async_trait]
@@ -67,6 +69,8 @@ pub struct HostParts {
     pub embedder: Option<Arc<EmbeddingProvider>>,
     pub judge: Arc<EffortJudgeModel>,
     pub judge_manifest: Manifest,
+    /// Holds the external judge's API key.
+    pub secrets: Arc<dyn SecretStore>,
     /// The tick the embedder and the judge were built with.
     pub tick: StateTick,
     /// Core Tidy engines install here (`dataDirOf(cfgMod)`).
@@ -222,6 +226,30 @@ impl ToolModulesHost for ServicesToolModulesHost {
 
     async fn shutdown_effort_judge(&self) {
         self.parts.judge.shutdown().await;
+    }
+
+    fn stop_effort_judge_installs(&self) {
+        self.parts.judge.stop_installs();
+    }
+
+    async fn effort_judge_secret(&self) -> Option<String> {
+        self.parts.secrets.get(EFFORT_JUDGE_KEY_ACCOUNT).await.ok().flatten()
+    }
+
+    async fn set_effort_judge_secret(&self, secret: Option<&str>) -> Result<(), String> {
+        match secret {
+            Some(secret) => self.parts.secrets.set(EFFORT_JUDGE_KEY_ACCOUNT, secret).await,
+            None => self.parts.secrets.delete(EFFORT_JUDGE_KEY_ACCOUNT).await,
+        }
+        .map_err(|error| error.message)
+    }
+
+    fn effort_judge_failed(&self) -> bool {
+        self.parts.judge.external().failed()
+    }
+
+    fn forget_effort_judge_failure(&self) {
+        self.parts.judge.external().reset();
     }
 
     fn invalidate_context_status_cache(&self) {

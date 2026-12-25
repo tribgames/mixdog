@@ -654,7 +654,7 @@ impl Job {
         }
         let fixed: usize = sections.iter().map(|(p, _)| mixdog_js::utf16_len(p)).sum::<usize>() + 2 * sections.len().saturating_sub(1);
         let (prefixes, pieces): (Vec<String>, Vec<Piece>) = sections.into_iter().unzip();
-        let bodies = fit_pieces(&pieces, delivery_full_chars() - fixed as f64);
+        let bodies = fit_pieces(&pieces, fixed);
         let empty = prefixes.is_empty();
         if options.initial && empty {
             return (String::new(), true, TailDigest::default());

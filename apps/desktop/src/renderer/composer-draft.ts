@@ -287,6 +287,7 @@ function measureComposerAttachments(scope: string, attachments: readonly Compose
       attachment.mimeType.length +
       (attachment.token?.length ?? 0) +
       (attachment.metadataText?.length ?? 0) +
+      (attachment.sourcePath?.length ?? 0) +
       (attachment.originalRef?.length ?? 0) +
       (attachment.originalMimeType?.length ?? 0) +
       (parked ? parked.id.length + parked.preview.chars : 0);

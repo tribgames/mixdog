@@ -1,7 +1,9 @@
 //! A turn submission's file intake (`session-turns.mjs:112` `submitAdmitted` ->
 //! `preparePromptSubmissionForProvider`, `attachments/store.mjs:784`): every PDF file part of the prompt, inline or
-//! stored, is measured before the message is accepted. One over 20 MiB (`store.mjs:801`), one the parser rejects, and,
-//! for a route that sends PDFs natively, one over 100 pages (`store.mjs:810`) refuse the submit with Node's text.
+//! stored, is measured before the message is accepted. One over 20 MiB (`store.mjs:801`) and one the parser rejects refuse
+//! the submit with Node's text; a long one goes by its path ([`AttachmentPlacement`]), and is refused as before where the
+//! session may not read that path and the provider takes the PDF itself. A file that can only be read from disk is refused
+//! where the session may not.
 //!
 //! The prompt's audio and video files are checked against what the route's model takes, so that a message with one it does not
 //! take is refused while the client still holds the draft. The provider boundary checks them again for the route the request
@@ -23,18 +25,23 @@ use mixdog_core_session::session::{IntakeRefusal, PromptIntake};
 use mixdog_protocol::ThreadId;
 use serde_json::Value;
 
+use super::attachment_placement::{AttachmentPlacement, no_inline_form};
 use super::media::pdf_intake_facts;
 
 /// What a route takes of audio and video by provider and model; `None` when no registered provider serves it.
 pub type RouteMedia = dyn Fn(&str, &str) -> futures::future::BoxFuture<'static, Option<MediaSupport>> + Send + Sync;
 
+/// The most pages of a PDF a provider takes (`MAX_PDF_PAGES`, attachments/limits.mjs).
+const MAX_PDF_PAGES: u64 = 100;
+
 /// The intake over the attachment store, the document inspector and what the routes take.
 pub struct PdfPromptIntake {
     pub reader: Arc<dyn AttachmentReader>,
     pub docs: Arc<dyn DocumentText>,
-    /// `providerNativePdf(provider)`.
-    pub native_pdf: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub media_support: Arc<RouteMedia>,
+    /// Whether a provider takes PDFs as they are.
+    pub native_pdf: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    pub placement: AttachmentPlacement,
 }
 
 /// A prompt part that is a file, as the store takes it in: the attachment it names, else its inline bytes under what they are.
@@ -57,16 +64,45 @@ fn file_part(part: &Value) -> Option<ContentPart> {
 }
 
 impl PdfPromptIntake {
-    async fn admit_pdf(&self, thread: &ThreadId, source: &BinarySource, native: bool) -> Result<(), String> {
-        let bytes = match source {
-            BinarySource::Base64(data) => STANDARD.decode(data).map_err(|error| error.to_string())?,
-            BinarySource::AttachmentRef(reference) => match self.reader.read(reference).await {
-                Ok(bytes) => bytes,
-                Err(ReadError::Permanent) => return Err(format!("attachment {reference} is missing")),
-                Err(ReadError::Other(message)) => return Err(message),
-            },
-        };
-        pdf_intake_facts(&*self.docs, thread, &STANDARD.encode(&bytes), bytes.len() as u64, native).await?;
+    async fn bytes_of(&self, source: &BinarySource) -> Result<Vec<u8>, String> {
+        match source {
+            BinarySource::Base64(data) => STANDARD.decode(data).map_err(|error| error.to_string()),
+            BinarySource::AttachmentRef(reference) => self.reader.read(reference).await.map_err(|error| match error {
+                ReadError::Permanent => format!("attachment {reference} is missing"),
+                ReadError::Other(message) => message,
+            }),
+        }
+    }
+
+    /// The files the model could only open with a `read` its session does not run: refused by name. An agent of its own
+    /// (no route here) opens a file with its own tools.
+    async fn admit_path_only(&self, thread: &ThreadId, files: &[ContentPart], provider: &str, model: &str) -> Result<(), IntakeRefusal> {
+        let mut refused: Vec<&str> = Vec::new();
+        for file in files {
+            let ContentPart::File { source, mime_type, filename, .. } = file else { continue };
+            let name = filename.as_deref().unwrap_or_default();
+            if !no_inline_form(mime_type, name, "") {
+                continue;
+            }
+            let bytes = self.bytes_of(source).await?;
+            if no_inline_form(mime_type, name, &STANDARD.encode(&bytes)) && !self.placement.reads_stored(thread, &bytes).await {
+                refused.push(if name.is_empty() { "The file" } else { name });
+            }
+        }
+        if refused.is_empty() || (self.media_support)(provider, model).await.is_none() {
+            return Ok(());
+        }
+        Err(format!("{}: not sent. The model can open this type of file only with its read tool, which this session does not allow.", refused.join(", "))
+            .into())
+    }
+
+    async fn admit_pdf(&self, thread: &ThreadId, provider: &str, source: &BinarySource) -> Result<(), String> {
+        let bytes = self.bytes_of(source).await?;
+        let facts = pdf_intake_facts(&*self.docs, thread, &STANDARD.encode(&bytes), bytes.len() as u64).await?;
+        let pages = facts.page_count.unwrap_or(0);
+        if pages > MAX_PDF_PAGES && (self.native_pdf)(provider) && !self.placement.reads_stored(thread, &bytes).await {
+            return Err(format!("PDF has {pages} pages; maximum supported attachment is {MAX_PDF_PAGES} pages"));
+        }
         Ok(())
     }
 
@@ -110,29 +146,48 @@ impl PromptIntake for PdfPromptIntake {
     async fn admit(&self, thread: &ThreadId, provider: &str, model: &str, params: &Value) -> Result<(), IntakeRefusal> {
         let Some(parts) = params.pointer("/input/prompt").and_then(Value::as_array) else { return Ok(()) };
         let files: Vec<ContentPart> = parts.iter().filter_map(file_part).collect();
-        let native = (self.native_pdf)(provider);
         for file in &files {
             if let ContentPart::File { source, mime_type, .. } = file
                 && mime_type.eq_ignore_ascii_case("application/pdf")
             {
-                self.admit_pdf(thread, source, native).await?;
+                self.admit_pdf(thread, provider, source).await?;
             }
         }
+        self.admit_path_only(thread, &files, provider, model).await?;
         self.admit_media(&files, provider, model).await
+    }
+
+    async fn place(&self, thread: &ThreadId, prompt: Value) -> Value {
+        self.placement.place(thread, prompt).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use mixdog_core_api::domain::ext::{ExtError, PdfIntake};
+    use mixdog_core_api::domain::ext::{ExtError, PdfCounts, PdfIntake};
     use mixdog_core_api::domain::media_input::{MediaInputs, MediaWire};
     use serde_json::json;
 
     use super::*;
+    use crate::run_host::attachment_store::{StoreFacts, StoreFiles};
+    use mixdog_store::blobs::BlobStore;
+    use std::path::Path;
 
-    struct NoDocs;
+    use super::super::attachment_placement::ReadAccess;
+
+    /// A session that may read every file, or none.
+    struct Reads(bool);
     #[async_trait]
-    impl DocumentText for NoDocs {
+    impl ReadAccess for Reads {
+        async fn may_read(&self, _: &ThreadId, _: &str) -> bool {
+            self.0
+        }
+    }
+
+    /// Every PDF has 101 pages.
+    struct LongPdfs;
+    #[async_trait]
+    impl DocumentText for LongPdfs {
         async fn office_text(&self, _: &ThreadId, _: &str, _: &str) -> Result<Option<String>, ExtError> {
             unreachable!("no document is attached")
         }
@@ -140,7 +195,7 @@ mod tests {
             unreachable!("no document is attached")
         }
         async fn pdf_counts(&self, _: &ThreadId, _: &str) -> Result<PdfIntake, ExtError> {
-            unreachable!("no document is attached")
+            Ok(PdfIntake::Counts(PdfCounts { page_count: 101, text_pages: 101, text_chars: 9 }))
         }
     }
 
@@ -157,10 +212,24 @@ mod tests {
     }
 
     fn intake() -> PdfPromptIntake {
+        intake_in(Path::new("unused"), true)
+    }
+
+    fn intake_in(data: &Path, reads: bool) -> PdfPromptIntake {
+        let (blobs, tokens) = (BlobStore::new(data), mixdog_rt::testing::tokens());
         PdfPromptIntake {
             reader: Arc::new(Clips),
-            docs: Arc::new(NoDocs),
-            native_pdf: Arc::new(|_| true),
+            docs: Arc::new(LongPdfs),
+            placement: AttachmentPlacement {
+                files: Arc::new(StoreFiles::new(blobs.clone(), data, &tokens)),
+                facts: Arc::new(StoreFacts::new(blobs, &tokens).with_documents(Arc::new(LongPdfs))),
+                docs: Arc::new(LongPdfs),
+                reader: Arc::new(Clips),
+                access: Arc::new(Reads(reads)),
+                interactive: tokens.interactive_io,
+                data_dir: data.to_owned(),
+            },
+            native_pdf: Arc::new(|provider| provider == "anthropic"),
             media_support: Arc::new(|provider: &str, model: &str| -> futures::future::BoxFuture<'static, Option<MediaSupport>> {
                 let inputs = MediaInputs { audio: Some(model == "hears"), video: Some(false) };
                 let support = (provider != "acp").then(|| MediaSupport::documents(true, None).with_media(inputs, MediaWire::Gemini));
@@ -189,6 +258,50 @@ mod tests {
         assert_eq!(admit("gemini", "hears", GONE).await, Err(format!("attachment {GONE} is missing").into()));
         let words = json!({ "input": { "prompt": [{ "type": "text", "text": "hi" }] } });
         assert_eq!(intake().admit(&thread, "gemini", "deaf", &words).await, Ok(()));
+    }
+
+    /// A PDF over the 100 pages a provider takes is sent: the model reads the pages it needs from its path.
+    #[tokio::test]
+    async fn a_pdf_longer_than_a_provider_takes_is_sent_by_its_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let (intake, thread) = (intake_in(dir.path(), true), ThreadId::from("t".to_owned()));
+        let data = STANDARD.encode(b"%PDF-1.4 a long book");
+        let part = json!({ "type": "file", "data": data, "mimeType": "application/pdf", "filename": "book.pdf" });
+        assert_eq!(intake.admit(&thread, "anthropic", "m", &json!({ "input": { "prompt": [part] } })).await, Ok(()));
+        let stored = intake.placement.files.store_inline(&data, "application/pdf", "book.pdf").await.expect("stored").reference;
+        let placed = intake.place(&thread, json!([{ "type": "file", "attachmentRef": stored, "mimeType": "application/pdf", "filename": "book.pdf" }])).await;
+        let reference = placed[0]["reference"].as_str().expect("by its path");
+        assert!(reference.contains("101 pages") && reference.contains("book.pdf"), "{reference}");
+        // A session that may not read the path is told no path: the refusal stands where the provider is sent the PDF itself.
+        let blind = intake_in(dir.path(), false);
+        let params = json!({ "input": { "prompt": [{ "type": "file", "data": data, "mimeType": "application/pdf", "filename": "book.pdf" }] } });
+        let refused = Err("PDF has 101 pages; maximum supported attachment is 100 pages".to_owned().into());
+        assert_eq!(blind.admit(&thread, "anthropic", "m", &params).await, refused);
+        assert_eq!(blind.admit(&thread, "gemini", "m", &params).await, Ok(()), "sent as its text");
+        let stored = json!([{ "type": "file", "attachmentRef": stored, "mimeType": "application/pdf", "filename": "book.pdf" }]);
+        assert_eq!(blind.place(&thread, stored.clone()).await, stored);
+    }
+
+    /// An archive can only be read from disk: where the session may not, the user is told before the message goes.
+    #[tokio::test]
+    async fn an_archive_is_refused_where_the_session_may_not_read_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let thread = ThreadId::from("t".to_owned());
+        let file = |bytes: &[u8], mime: &str, name: &str| json!({ "type": "file", "data": STANDARD.encode(bytes), "mimeType": mime, "filename": name });
+        let zip = file(b"PK\x03\x04", "application/zip", "backup.zip");
+        let admit = async |reads: bool, provider: &str, parts: Value| {
+            let intake = intake_in(dir.path(), reads);
+            intake.admit(&thread, provider, "m", &json!({ "input": { "prompt": parts } })).await.map_err(|refusal| refusal.message)
+        };
+        let refused = admit(false, "gemini", json!([zip, file(b"\0\x01", "application/octet-stream", "data.bin")])).await;
+        assert_eq!(
+            refused,
+            Err("backup.zip, data.bin: not sent. The model can open this type of file only with its read tool, which this session does not allow.".to_owned())
+        );
+        assert_eq!(admit(true, "gemini", json!([zip])).await, Ok(()));
+        assert_eq!(admit(false, "acp", json!([zip])).await, Ok(()), "an agent opens the file with its own tools");
+        let inline = json!([file(b"notes", "text/plain", "a.txt"), file(b"PK", "application/zip", "plan.docx"), file(b"x", "application/msword", "old.doc")]);
+        assert_eq!(admit(false, "gemini", inline).await, Ok(()), "its content goes in the message");
     }
 
     /// The intake comes before the prompt is stored, so an inline file is judged as the store would take it in.

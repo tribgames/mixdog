@@ -12,6 +12,7 @@ mod cover;
 mod delivery;
 mod direct;
 mod env;
+mod outcome;
 pub use env::session_scratch_dir;
 mod fold;
 mod guard;

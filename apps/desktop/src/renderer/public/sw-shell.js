@@ -12,9 +12,15 @@ const MAX_SHELL_ENTRIES = 16;
 const MAX_SHELL_BYTES = 4 * 1024 * 1024;
 const MAX_SHELL_ENTRY_BYTES = 512 * 1024;
 const SHELL_STORED_BYTES_HEADER = 'x-mixdog-shell-bytes';
-// The relay has answered with another document since: its PC no longer takes this release, which opens only while the relay
-// cannot be reached.
+// The relay has answered with another document since. One of another app version means its PC no longer takes this release, which
+// then opens only while the relay cannot be reached; one of the same version leaves it the launches of the header below.
 const SHELL_SUPERSEDED_HEADER = 'x-mixdog-shell-superseded';
+const SHELL_LAUNCHES_HEADER = 'x-mixdog-shell-launches';
+// How many more launches a release may open once a redeploy of its version is known: enough for the new files to arrive behind
+// them, few enough that a download that keeps failing does not keep an old page.
+const SUPERSEDED_LAUNCHES = 3;
+// Tells the page it came from this device (PerformanceNavigationTiming.serverTiming, remote-connection-report.ts).
+const STORED_PAGE_TIMING = 'mixdog-stored';
 // Half of the six connections a browser opens to one host; the running page keeps the others.
 const SHELL_FILE_DOWNLOADS = 3;
 let shellWrites = Promise.resolve();
@@ -82,14 +88,24 @@ function queueShellWrite(write) {
   return done;
 }
 
-function shellCopy(headers, body, superseded) {
+/** `launches`: for a superseded document only, how many it may still open. */
+function shellCopy(headers, body, launches) {
   const copy = new Headers(headers);
   // The body here is decoded (see storableCopy).
   copy.delete('content-encoding');
   copy.delete('content-length');
   copy.set(SHELL_STORED_BYTES_HEADER, String(shellBytes(body)));
-  if (superseded) copy.set(SHELL_SUPERSEDED_HEADER, '1');
+  if (launches !== undefined) {
+    copy.set(SHELL_SUPERSEDED_HEADER, '1');
+    copy.set(SHELL_LAUNCHES_HEADER, String(launches));
+  }
   return new Response(body, { headers: copy });
+}
+
+function storedPage({ response, body }) {
+  const headers = new Headers(response.headers);
+  headers.set('server-timing', STORED_PAGE_TIMING);
+  return new Response(body, { headers });
 }
 
 function shellBytes(body) {
@@ -100,11 +116,13 @@ async function storedShell(cache, key) {
   const response = await cache.match(key, { ignoreVary: true });
   if (!response) return null;
   const body = await response.clone().text();
+  const superseded = response.headers.has(SHELL_SUPERSEDED_HEADER);
   return {
     response,
     body,
     version: shellMeta(body, 'mixdog-shell-version'),
-    superseded: response.headers.has(SHELL_SUPERSEDED_HEADER),
+    superseded,
+    launches: superseded ? Number(response.headers.get(SHELL_LAUNCHES_HEADER)) || 0 : SUPERSEDED_LAUNCHES,
   };
 }
 
@@ -112,7 +130,7 @@ async function storedShell(cache, key) {
 function storeShell(cache, key, { headers, body }, isCurrent) {
   return queueShellWrite(async () => {
     if (!isCurrent()) return false;
-    await cache.put(key, shellCopy(headers, body, false));
+    await cache.put(key, shellCopy(headers, body));
     const keys = await cache.keys();
     let total = 0;
     const rows = [];
@@ -141,14 +159,18 @@ function storeShell(cache, key, { headers, body }, isCurrent) {
   });
 }
 
-/** Stops a stored document other than `body` from opening launches. True when there is one. */
-function supersedeShell(cache, key, body) {
+/** Notes that the relay serves `body` now, which takes launches from a different stored document. `opened`: that document opened
+ *  the launch this answer came to. True when there is one. */
+function supersedeShell(cache, key, body, opened) {
   return queueShellWrite(async () => {
     const stored = await storedShell(cache, key);
     if (!stored || stored.body === body) return false;
-    if (!stored.superseded) {
+    const appVersion = shellAppVersion(body);
+    const sameApp = appVersion !== '' && appVersion === shellAppVersion(stored.body);
+    const launches = sameApp ? Math.max(0, stored.launches - (stored.superseded && opened ? 1 : 0)) : 0;
+    if (!stored.superseded || launches !== stored.launches) {
       try {
-        await cache.put(key, shellCopy(stored.response.headers, stored.body, true));
+        await cache.put(key, shellCopy(stored.response.headers, stored.body, launches));
       } catch {
         await cache.delete(key);
       }
@@ -279,9 +301,9 @@ function adoptRelease(cache, release) {
   return adoption.done;
 }
 
-/** Takes in a document the relay answered with. By the time this settles, a different stored one opens no more launches;
+/** Takes in a document the relay answered with. By the time this settles, a different stored one is superseded (`supersedeShell`);
  *  `adopted` is the release being stored behind it. */
-async function receiveShell(cache, key, response, priority) {
+async function receiveShell(cache, key, response, priority, opened = false) {
   if (!response.ok || response.type !== 'basic') return { adopted: '' };
   if (isTransientDocument(response)) {
     adoptions.delete(key);
@@ -289,7 +311,7 @@ async function receiveShell(cache, key, response, priority) {
     return { adopted: '' };
   }
   const body = await response.clone().text();
-  const replaces = await supersedeShell(cache, key, body).catch(() => false);
+  const replaces = await supersedeShell(cache, key, body, opened).catch(() => false);
   return { adopted: adoptRelease(cache, { key, headers: response.headers, body, replaces, priority }) };
 }
 
@@ -310,20 +332,20 @@ async function shellFirst(request) {
   // `/` is every PC's address, so only the relay knows whose release belongs there. An explicit reload is the
   // version-refusal recovery: don't answer it with the same cached client while the matching release is fetched.
   const opens =
-    pathname !== '/' && request.cache !== 'reload' && request.cache !== 'no-cache' && !stored?.superseded
+    pathname !== '/' && request.cache !== 'reload' && request.cache !== 'no-cache' && stored?.launches > 0
       ? usable
       : Promise.resolve(false);
   const settled = fetch(request)
-    .then(async (response) => ({
-      response,
-      ...(await receiveShell(cache, key, response, (await opens) ? 'low' : 'auto')),
-    }))
+    .then(async (response) => {
+      const opened = await opens;
+      return { response, ...(await receiveShell(cache, key, response, opened ? 'low' : 'auto', opened)) };
+    })
     .catch((error) => ({ error }));
-  if (await opens) return { response: stored.response, maintenance: settled.then((result) => result.adopted) };
+  if (await opens) return { response: storedPage(stored), maintenance: settled.then((result) => result.adopted) };
   const result = await settled;
   if (result.response) return { response: result.response, maintenance: result.adopted || null };
   // Offline, a retained shell is still preferable to losing the whole app.
-  if (await usable) return { response: stored.response, maintenance: null };
+  if (await usable) return { response: storedPage(stored), maintenance: null };
   return { response: offlineFrame(), maintenance: null };
 }
 

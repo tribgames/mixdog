@@ -3235,3 +3235,39 @@ test('the ensure carries the grid the pane had before the keypad its focus raise
     clearTerminalFocusRequest();
   }
 });
+
+test('a terminal shown over a phone’s stored view joins a running shell once the PC answers, and starts none', async () => {
+  const { clearRemoteConnectionState, markStoredViewShown, setRemoteConnectionState } = await import(
+    './remote-connection-state.ts'
+  );
+  for (const [id, running] of [
+    ['term_stored_running', true],
+    ['term_stored_none', false],
+  ]) {
+    const desktop = installFakeDesktop();
+    if (running) desktop.replays.set(id, 'PS> ');
+    const attach = window.mixdogDesktop.termAttach;
+    const connected = Promise.withResolvers();
+    window.mixdogDesktop.termAttach = async (tabId) => {
+      await connected.promise;
+      return attach(tabId);
+    };
+    setRemoteConnectionState('connecting');
+    markStoredViewShown();
+    let pane = await mountPane({ terminalId: id });
+    try {
+      setRemoteConnectionState('connected');
+      connected.resolve();
+      await flush();
+      assert.deepEqual(pane.term.writes, running ? ['PS> '] : ['Check the connection, then try again.\r\n']);
+      assert.deepEqual(desktop.ensured, []);
+      if (running) continue;
+      await pane.unmount();
+      pane = await mountPane({ terminalId: id });
+      assert.deepEqual(desktop.ensured, [id], 'opened again, it starts one');
+    } finally {
+      clearRemoteConnectionState();
+      await pane.unmount();
+    }
+  }
+});

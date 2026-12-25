@@ -3,6 +3,7 @@
 // Private names for existing callback/result shapes; representations are unchanged.
 type SettingLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
+use crate::transport::deadlines::INPUT_COUNT;
 use crate::transport::deadlines::openai_http_response;
 use crate::transport::link::Surface;
 use crate::transport::link::deadline_error;
@@ -30,6 +31,7 @@ use std::time::UNIX_EPOCH;
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use mixdog_core_api::domain::input_count::InputCount;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::keepalive::TransportKind;
 use mixdog_core_api::domain::provider::Boundary;
@@ -515,8 +517,10 @@ impl OpenAiAdapter {
     fn starts_on_http(&self, request: &ModelRequest) -> bool {
         self.codec.transport() != TransportKind::WebSocket
             || (self.mode.http_fallback() && self.codec.route() == Route::Codex && self.context.flag("MIXDOG_OPENAI_OAUTH_FORCE_HTTP_FALLBACK"))
+            // Plain HTTP has no reconnect ladder of its own.
             || (self.http_fallback_enabled()
-                && self.pool.http_active(&request_scope(request).into_iter().chain(request.options.session_id.as_deref()).collect::<Vec<_>>()))
+                && (request.options.single_attempt
+                    || self.pool.http_active(&request_scope(request).into_iter().chain(request.options.session_id.as_deref()).collect::<Vec<_>>())))
     }
 
     fn encode(&self, wire: Wire, request: &ModelRequest) -> Result<EncodedWire, ProviderError> {
@@ -936,7 +940,26 @@ fn ws_request(wire: &WireRequest) -> Result<Request, ProviderError> {
 }
 
 #[async_trait]
+impl InputCount for OpenAiAdapter {
+    async fn count_input(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
+        let wire = self.codec.count_wire(request);
+        let credential = self.credentials.current().await?;
+        let response = self.http.send(self.authorize(wire, &credential), INPUT_COUNT).await?;
+        let success = response.is_success();
+        let read = response.read_all().await?;
+        if !success {
+            return Err(self.codec.classify(&read));
+        }
+        crate::input_count::counted_tokens(&read.body, "input_tokens")
+    }
+}
+
+#[async_trait]
 impl ProviderAdapter for OpenAiAdapter {
+    fn input_count(&self) -> Option<&dyn InputCount> {
+        (self.codec.route() == Route::ApiKey).then_some(self as &dyn InputCount)
+    }
+
     fn release_send(&self, _group: &str) {}
     fn id(&self) -> &ProviderId {
         &self.id
@@ -1337,6 +1360,9 @@ impl ResponsesSend {
     async fn reconnect_after(&mut self, mut error: ProviderError, bare_compact_upgrade: bool) -> Result<bool, ProviderError> {
         use mixdog_core_api::domain::retry::{RetryDecider, Verdict};
 
+        if self.request.options.single_attempt {
+            return Err(error);
+        }
         let handshake = error.ws_phase == Some(WsPhase::Handshake);
         // The upgrade precedes response.create. Only a still-unsent summary can spend the WS ladder on a bare refusal.
         let retry_upgrade = bare_compact_upgrade && !self.may_have_submitted;
@@ -2052,6 +2078,25 @@ mod idle_tests {
                 listing: ListingLookup::new(),
             },
         )
+    }
+
+    #[tokio::test]
+    async fn a_count_asks_the_input_tokens_endpoint_for_the_input_alone() {
+        use mixdog_core_api::domain::provider::{Content, Message, Role};
+        let http = super::super::scripted::ScriptedHttp::with(vec![(200, r#"{"object":"response.input_tokens","input_tokens":42}"#.to_owned()); 2]);
+        let mut adapter = adapter();
+        adapter.http = http.clone();
+        let count = adapter.input_count().expect("the public API counts");
+        let user = || Message::new(Role::User, Content::Text(".".into()));
+        let mut request = ModelRequest { model: "gpt-6".into(), messages: vec![user()], tools: Vec::new(), options: RequestOptions::default() };
+        assert_eq!(count.count_input(&request).await.unwrap(), 42);
+        request.messages.insert(0, Message::new(Role::System, Content::Text("be brief".into())));
+        count.count_input(&request).await.unwrap();
+        let sent = http.requests();
+        assert_eq!(sent[0].as_object().unwrap().keys().collect::<Vec<_>>(), ["model", "input"], "no stand-in instructions are counted");
+        assert_eq!(sent[1]["instructions"], "be brief");
+        let wire = adapter.codec.count_wire(&request);
+        assert_eq!(wire.url, "https://api.openai.com/v1/responses/input_tokens");
     }
 
     fn wire() -> WireRequest {

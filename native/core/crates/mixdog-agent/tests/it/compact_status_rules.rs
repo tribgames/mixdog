@@ -11,6 +11,8 @@ use mixdog_agent::compact::estimate::PartMeter;
 use mixdog_agent::compact::pressure::Books;
 use mixdog_agent::compact::pressure::COMPACT_NO_WINDOW;
 use mixdog_agent::compact::pressure::ContextSize;
+use mixdog_agent::compact::pressure::CountSource;
+use mixdog_agent::compact::pressure::FixedContent;
 use mixdog_agent::compact::pressure::Header;
 use mixdog_agent::compact::pressure::HeaderPatch;
 use mixdog_agent::compact::pressure::ImageDescriptor;
@@ -26,6 +28,7 @@ use mixdog_agent::compact::pressure::compaction_plan;
 use mixdog_agent::compact::pressure::context_size;
 use mixdog_agent::compact::pressure::context_status;
 use mixdog_agent::compact::pressure::first_hop;
+use mixdog_agent::compact::pressure::fixed_parts;
 use mixdog_agent::compact::pressure::forced_target_budget;
 use mixdog_agent::compact::pressure::iteration_metrics;
 use mixdog_agent::compact::pressure::measured_context_tokens;
@@ -34,6 +37,7 @@ use mixdog_agent::compact::pressure::settled_change;
 use mixdog_agent::compact::pressure::terminal_usage;
 use mixdog_agent::compact::pressure::turn_started;
 use mixdog_agent::compact::pressure::usage_change;
+use mixdog_agent::compact::pressure::with_composition;
 use mixdog_agent::compact::pressure::with_prompt_cache_evidence;
 use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::env::CompactPass;
@@ -42,7 +46,10 @@ use mixdog_agent::env::PassStage;
 use mixdog_agent::message::AgentMessage;
 use mixdog_agent::message::ToolKind;
 use mixdog_ai::registry::keys::Environment;
+use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::Message;
+use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::Usage;
@@ -820,7 +827,7 @@ fn inspected_entries(messages: &[AgentMessage], tools: &[ToolDefinition]) -> Vec
     let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
     let input = status(&session, messages, true, tools, &meter, &signer);
     let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), None);
+    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), None, &[]);
     shown["inspection"]["entries"]
         .as_array()
         .expect("entries")
@@ -844,9 +851,9 @@ fn a_published_vocabulary_counts_the_text_entries_and_leaves_the_rest_estimated(
     let tools = [tool()];
     let input = status(&session, &messages, true, &tools, &meter, &signer);
     let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
-    let words = |text: &str| text.split_whitespace().count() as u64;
+    let words = |text: &str| Some(text.split_whitespace().count() as u64);
     let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter));
+    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
     let inspection = &shown["inspection"];
     let of = |list: &str, key: &str, id: &str| {
         let found = inspection[list].as_array().expect("a list").iter().find(|e| e[key] == id).unwrap_or_else(|| panic!("{id}")).clone();
@@ -876,15 +883,43 @@ fn what_the_providers_reading_holds_beyond_the_counted_text_is_request_framing()
     }));
     let input = status(&session, &messages, true, &[], &meter, &signer);
     let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
-    let words = |text: &str| text.split_whitespace().count() as u64;
+    let words = |text: &str| Some(text.split_whitespace().count() as u64);
     let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter));
+    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
     let inspection = &shown["inspection"];
     assert_eq!(inspection["calibration"]["source"], "provider", "{}", inspection["calibration"]);
     let tokens =
         |id: &str| inspection["entries"].as_array().expect("entries").iter().find(|e| e["id"] == id).unwrap_or_else(|| panic!("{id}"))["tokens"].as_f64();
     // the counts stand as they are, and the 15 tokens the reading holds beyond them are the request's framing
     assert_eq!((tokens("message:0"), tokens("message:1"), tokens("request:framing")), (Some(3.0), Some(2.0), Some(15.0)));
+}
+
+#[test]
+fn a_reading_with_uncounted_text_shows_estimates_and_is_built_again_once_the_counts_are_known() {
+    books!(meter, signer);
+    let messages = vec![AgentMessage::user("one two three"), AgentMessage::user("four five")];
+    let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
+    let input = status(&session, &messages, true, &[], &meter, &signer);
+    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
+    let (known, asked) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+    let words = |text: &str| {
+        asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        known.load(std::sync::atomic::Ordering::SeqCst).then(|| text.split_whitespace().count() as u64)
+    };
+    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
+    let inspections = Inspections::new();
+    let source = || {
+        let shown = inspections.attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
+        let entry = shown["inspection"]["entries"][0].clone();
+        (entry["tokens"].as_f64(), entry["tokenSource"].as_str().map(str::to_owned))
+    };
+    assert_eq!(source().1, None);
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "every text is asked for, so all are counted for the next read");
+    known.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(source(), (Some(3.0), Some("tokenizer".to_owned())));
+    asked.store(0, std::sync::atomic::Ordering::SeqCst);
+    source();
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0, "a counted reading stands");
 }
 
 fn row(id: &str, category: &str, group: &str, label: &str) -> (String, String, String, String) {
@@ -917,4 +952,139 @@ fn the_inspector_prices_a_reminder_around_a_message_apart_from_the_message() {
     let messages = vec![AgentMessage::user("<system-reminder>\nCore memory\nprefers tabs\n</system-reminder>\n\nfix the parser")];
     let entries = inspected_entries(&messages, &[]);
     assert_eq!(entries, vec![row("message:0:section:0:injected", "system", "reminder", "System reminder"), row("message:0", "user", "user", "user · 1")]);
+}
+
+const PROMPT: &str = "# Session\nCwd: /w\n\n# available-skills\nSelection triggers.\n<available_skills>\n- tidy: Clean up code.\n</available_skills>\n\n\
+# Core Memory\n- prefers tabs\n\n# Available Agents\n- reviewer: Reads a diff.\n\n# Agent Role Catalog\n\nRoles.";
+
+fn prompted_conversation() -> (Vec<AgentMessage>, Vec<ToolDefinition>) {
+    let messages = vec![
+        AgentMessage::new(Message::new(Role::System, Content::Text(PROMPT.into()))),
+        AgentMessage::user("fix the parser"),
+        AgentMessage::assistant("fixed it", Vec::new()),
+        AgentMessage::user("and the lexer, please"),
+    ];
+    let mut tools: Vec<ToolDefinition> =
+        ["read", "mcp__jira__search", "recall", "Skill", "agent"].into_iter().map(|name| ToolDefinition { name: name.into(), ..tool() }).collect();
+    tools.push(ToolDefinition { name: "mcp__jira__later".into(), defer_loading: true, ..tool() });
+    (messages, tools)
+}
+
+#[test]
+fn every_fixed_part_is_filed_under_its_own_category() {
+    books!(meter, signer);
+    let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
+    let (messages, tools) = prompted_conversation();
+    let input = status(&session, &messages, true, &tools, &meter, &signer);
+    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
+    let filed: Vec<(&str, String)> = fixed_parts(&input, &annotations, None)
+        .into_iter()
+        .map(|part| {
+            let content = match part.content {
+                FixedContent::Text(text) => text.lines().filter(|line| line.starts_with("# ")).collect::<Vec<_>>().join(" "),
+                FixedContent::Tools(tools) => tools.into_iter().map(|tool| tool.name).collect::<Vec<_>>().join(" "),
+                FixedContent::Native => panic!("no native tool"),
+            };
+            (part.category, content)
+        })
+        .collect();
+    let expected = [
+        ("system", "# Session # Agent Role Catalog"),
+        ("tools", "read"),
+        ("mcp", "mcp__jira__search"),
+        ("agents", "# Available Agents"),
+        ("agents", "agent"),
+        ("memory", "# Core Memory"),
+        ("memory", "recall"),
+        ("skills", "# available-skills"),
+        ("skills", "Skill"),
+    ];
+    assert_eq!(filed, expected.map(|(category, content)| (category, content.to_owned())));
+}
+
+#[test]
+fn the_providers_counts_stand_in_their_categories_and_the_categories_sum_to_its_reading() {
+    books!(meter, signer);
+    let (messages, tools) = prompted_conversation();
+    let session = header(json!({
+        "id": "s1", "provider": "openai", "model": "m",
+        "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
+        "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
+    }));
+    let input = status(&session, &messages, true, &tools, &meter, &signer);
+    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
+    let mut parts = fixed_parts(&input, &annotations, None);
+    let inspected = |parts: &[_]| {
+        let status = with_composition(context_status(&input), parts);
+        Inspections::new().attach(status, &input, &annotations, Some(&json!({ "inspect": true })), None, parts)
+    };
+    let of = |shown: &Value, list: &str, key: &str| {
+        let list = shown.pointer(list).and_then(Value::as_array).expect("a list");
+        list.iter().find(|row| row["key"] == key).unwrap_or_else(|| panic!("{key}")).clone()
+    };
+    let sum = |shown: &Value| shown["inspection"]["categories"].as_array().unwrap().iter().filter_map(|row| row["tokens"].as_f64()).sum::<f64>();
+
+    let estimated = inspected(&parts);
+    assert_eq!(estimated["inspection"]["calibration"]["source"], "provider", "{}", estimated["inspection"]["calibration"]);
+    assert_eq!(sum(&estimated), 400.0, "what joined after the reading is not in it");
+    assert_eq!(of(&estimated, "/composition", "skills").get("tokenSource"), None, "an estimate names no source");
+    assert_eq!(of(&estimated, "/composition", "skills")["countedTokens"], 0);
+
+    // One part of the skills is counted, then both: only then is the category measured.
+    for (at, part) in parts.iter_mut().filter(|part| part.category == "skills").enumerate() {
+        part.counted = (at == 0).then_some((31.0, CountSource::Provider));
+    }
+    let partly = inspected(&parts);
+    assert_eq!(of(&partly, "/composition", "skills")["countedTokens"], 31);
+    assert_eq!(of(&partly, "/composition", "skills").get("tokenSource"), None);
+    for part in parts.iter_mut().filter(|part| part.category == "skills") {
+        part.counted = part.counted.or(Some((12.0, CountSource::Provider)));
+    }
+    let measured = inspected(&parts);
+    let skills = of(&measured, "/composition", "skills");
+    assert_eq!((skills["tokens"].as_f64(), skills["countedTokens"].as_f64(), skills["tokenSource"].as_str()), (Some(43.0), Some(43.0), Some("provider")));
+    let skills = of(&measured, "/inspection/categories", "skills");
+    assert_eq!((skills["tokens"].as_f64(), skills["tokenSource"].as_str()), (Some(43.0), Some("provider")));
+    assert_eq!(sum(&measured), 400.0);
+    let entries = measured["inspection"]["entries"].as_array().unwrap();
+    let pending: Vec<&str> = entries.iter().filter(|entry| entry["pending"] == true).filter_map(|entry| entry["id"].as_str()).collect();
+    assert_eq!(pending, ["message:3"]);
+    assert_groups_sum_to_their_categories(&measured);
+}
+
+/// The entries of a category that the reading covers sum to the category.
+fn assert_groups_sum_to_their_categories(shown: &Value) {
+    let entries = shown["inspection"]["entries"].as_array().unwrap();
+    for category in shown["inspection"]["categories"].as_array().unwrap() {
+        let own = entries.iter().filter(|entry| entry["category"] == category["key"] && entry["pending"] != true);
+        assert_eq!(own.filter_map(|entry| entry["tokens"].as_f64()).sum::<f64>(), category["tokens"].as_f64().unwrap(), "{}", category["key"]);
+    }
+}
+
+#[test]
+fn counts_above_the_providers_reading_are_estimates_of_it_and_the_categories_still_sum_to_it() {
+    books!(meter, signer);
+    let (messages, tools) = prompted_conversation();
+    let session = header(json!({
+        "id": "s1", "provider": "openai", "model": "m",
+        "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
+        "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
+    }));
+    let input = status(&session, &messages, true, &tools, &meter, &signer);
+    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
+    // Counts just above the reading, and counts so far above it that it would not pass for the same request.
+    for counted in [500.0, 5_000.0] {
+        let mut parts = fixed_parts(&input, &annotations, None);
+        for part in parts.iter_mut().filter(|part| part.category == "skills") {
+            part.counted = Some((counted, CountSource::Provider));
+        }
+        let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), None, &parts);
+        let inspection = &shown["inspection"];
+        assert_eq!(inspection["estimatedTokens"], 400, "{counted}");
+        assert_eq!((inspection["calibration"]["source"].as_str(), inspection["calibration"]["measuredTokens"].as_f64()), (Some("provider"), Some(400.0)));
+        let categories = inspection["categories"].as_array().unwrap();
+        assert_eq!(categories.iter().filter_map(|row| row["tokens"].as_f64()).sum::<f64>(), 400.0, "{counted}");
+        assert!(categories.iter().all(|row| row.get("tokenSource").is_none()), "no figure of it is a count: {categories:?}");
+        assert_groups_sum_to_their_categories(&shown);
+    }
 }

@@ -70,15 +70,12 @@ pub trait AttachmentFacts: Send + Sync {
     }
 }
 
-/// MAX_PDF_PAGES of attachments/limits.mjs (its MAX_PDF_BYTES is the one re-exported above).
-pub const MAX_PDF_PAGES: u64 = 100;
-
-/// PDF intake (preparePromptSubmissionForProvider, ttachments/store.mjs): the text-layer counts
+/// PDF intake (preparePromptSubmissionForProvider, attachments/store.mjs): the text-layer counts
 /// that price a stored PDF and tell the model which pages read as text. A refusal is the intake's
-/// error, as in Node: over the size limit, unreadable, or (for a provider that sends the PDF
-/// natively) more than MAX_PDF_PAGES pages. A provider that takes the PDF as text reads its first
-/// pages, so a longer PDF is accepted. An environment failure or the intake timeout is an error too.
-pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_base64: &str, size_bytes: u64, native_pdf: bool) -> Result<StoredFacts, String> {
+/// error, as in Node: over the size limit or unreadable. A long PDF goes by its path
+/// ([`super::attachment_placement`]), so no page count refuses it. An environment failure or the intake timeout is an
+/// error too.
+pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_base64: &str, size_bytes: u64) -> Result<StoredFacts, String> {
     if size_bytes > MAX_PDF_BYTES {
         return Err(format!("PDF exceeds the {} MiB input limit", MAX_PDF_BYTES / 1024 / 1024));
     }
@@ -93,9 +90,6 @@ pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_b
         PdfIntake::Counts(counts) => counts,
         PdfIntake::Rejected(message) => return Err(message),
     };
-    if native_pdf && counts.page_count > MAX_PDF_PAGES {
-        return Err(format!("PDF has {} pages; maximum supported attachment is {MAX_PDF_PAGES} pages", counts.page_count));
-    }
     Ok(StoredFacts {
         size_bytes,
         page_count: (counts.page_count > 0).then_some(counts.page_count),
@@ -107,7 +101,7 @@ pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_b
 
 const OFFICE_CACHE_CAP: usize = 256;
 
-fn intake_bound() -> Scope<'static> {
+pub(crate) fn intake_bound() -> Scope<'static> {
     Scope::new().within(Duration::from_millis(PDF_INTAKE_TIMEOUT_MS))
 }
 
@@ -172,16 +166,21 @@ enum Lookup {
 /// The package kind (`docx`, `xlsx`, `pptx`) `file` converts to when it is a legacy Office file: labelled legacy by MIME type or
 /// extension (always converted, or explained), or labelled as an OOXML package while its bytes are an OLE file (a renamed one).
 fn legacy_kind(file: &FileInfo) -> Option<&'static str> {
-    if HangulFormat::of_mime(&file.mime).is_some() {
+    legacy_package_kind(&file.mime, &file.filename, &file.data)
+}
+
+/// [`legacy_kind`] by the file's sniffed type, name and base64.
+pub(crate) fn legacy_package_kind(mime: &str, filename: &str, data: &str) -> Option<&'static str> {
+    if HangulFormat::of_mime(mime).is_some() {
         return None;
     }
-    let legacy = legacy_office_label_package(&file.mime, &file.filename);
-    let kind = if legacy.is_empty() { ooxml_label_package(&file.mime, &file.filename) } else { legacy };
+    let legacy = legacy_office_label_package(mime, filename);
+    let kind = if legacy.is_empty() { ooxml_label_package(mime, filename) } else { legacy };
     if kind.is_empty() {
         return None;
     }
     // Eight bytes of OLE signature are the first twelve base64 characters.
-    let head = STANDARD.decode(file.data.get(..12).unwrap_or(file.data.as_str())).unwrap_or_default();
+    let head = STANDARD.decode(data.get(..12).unwrap_or(data)).unwrap_or_default();
     (!legacy.is_empty() || is_legacy_office_buffer(&head)).then_some(kind)
 }
 
@@ -268,7 +267,7 @@ fn mime_of(raw: &str) -> String {
 }
 
 /// `fileInfo`'s MIME type: the label, or the type the bytes have when they are a PDF or a Hangul document.
-fn sniffed_mime(raw: &str, data: &str) -> String {
+pub(crate) fn sniffed_mime(raw: &str, data: &str) -> String {
     let mime = mime_of(raw);
     if inline_file_kind(&mime, data, "") == FileKind::Pdf {
         return "application/pdf".to_owned();
@@ -1236,13 +1235,12 @@ mod tests {
     async fn pdf_intake_prices_with_the_counts_and_refuses_as_node_does() {
         let thread = ThreadId::from("t".to_owned());
         let docs = Docs;
-        let ok = pdf_intake_facts(&docs, &thread, "pdf", 90_000, true).await.unwrap();
+        let ok = pdf_intake_facts(&docs, &thread, "pdf", 90_000).await.unwrap();
         assert_eq!((ok.page_count, ok.text_pages, ok.text_chars, ok.size_bytes), (Some(3), Some(2), Some(4_001), 90_000));
-        assert_eq!(pdf_intake_facts(&docs, &thread, "pdf", 20 * 1024 * 1024 + 1, true).await.unwrap_err(), "PDF exceeds the 20 MiB input limit");
-        assert_eq!(pdf_intake_facts(&docs, &thread, "long", 1, true).await.unwrap_err(), "PDF has 101 pages; maximum supported attachment is 100 pages");
-        // A provider that takes the PDF as text reads its first pages: a longer one is accepted.
-        assert_eq!(pdf_intake_facts(&docs, &thread, "long", 1, false).await.unwrap().page_count, Some(101));
-        assert_eq!(pdf_intake_facts(&docs, &thread, "unreadable", 1, true).await.unwrap_err(), "Invalid PDF structure.");
+        assert_eq!(pdf_intake_facts(&docs, &thread, "pdf", 20 * 1024 * 1024 + 1).await.unwrap_err(), "PDF exceeds the 20 MiB input limit");
+        // No page count refuses a PDF: a long one goes by its path.
+        assert_eq!(pdf_intake_facts(&docs, &thread, "long", 1).await.unwrap().page_count, Some(101));
+        assert_eq!(pdf_intake_facts(&docs, &thread, "unreadable", 1).await.unwrap_err(), "Invalid PDF structure.");
     }
 
     #[test]

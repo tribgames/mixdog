@@ -1561,12 +1561,13 @@ impl Real {
     pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
         let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), data_dir.join("sessions")));
         let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io);
-        let probes = mixdog_ai::providers::antigravity_cli::ProbeLeftovers::new(data_dir, self.maintenance_io);
+        let session_files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(data_dir, self.maintenance_io)
+            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
         Arc::new(
             crate::sweep_store::DirectorySweepStore::new(rows, self.directory.clone(), stop)
                 .with_scratch(scratch)
                 .with_agent_storage(self.acp_storage.clone())
-                .with_probe_leftovers(probes),
+                .with_session_files(session_files),
         )
     }
 
@@ -2966,6 +2967,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             acp_agents.clone(),
         ),
         local: crate::compose_domains::LocalSeams {
+            secrets: mixdog_core_config::config::secret_changes::AnnouncingStore::new(keychain_store.clone(), secret_changes.clone()),
             media_generator,
             media_ledger,
             dreamina: Some(dreamina.clone()),
@@ -4340,6 +4342,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         clock: clock_agent.clone(),
         paths: mixdog_store::paths::Paths { plugin_root: b.package_root.join("src"), data_dir: b.data_dir.clone() },
         effort_judge: b.models.effort_judge.clone(),
+        external_judges: mixdog_core::run_host::turn_judge::ExternalJudges {
+            models: summaries.judge_completion(),
+            post: json_post.clone(),
+            vault: process.vault.clone(),
+        },
         side: side_wiring.requests(),
         next: side_wiring.next(),
         files: b.files.clone(),
@@ -4424,6 +4431,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let prompt_intake: Arc<dyn mixdog_core_session::session::PromptIntake> = Arc::new(mixdog_core::run_host::prompt_intake::PdfPromptIntake {
                 reader: attachments.clone(),
                 docs: documents.clone(),
+                placement: mixdog_core::run_host::attachment_placement::AttachmentPlacement {
+                    files: attachment_files.clone(),
+                    facts: attachment_facts.clone(),
+                    docs: documents.clone(),
+                    reader: attachments.clone(),
+                    access: late_attachments.clone(),
+                    interactive: b.tokens.interactive_io,
+                    data_dir: b.data_dir.clone(),
+                },
                 native_pdf: {
                     let routes = route_traits.clone();
                     Arc::new(move |provider: &str| routes.native_pdf(provider))
@@ -6108,8 +6124,18 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     builder.register(thread_settings)?;
     // `thread/contextStatus` (`ThreadContextService`) over the same world; `thread/backgroundTerminals/*`, `thread/listShellJobs`, `thread/listStoppableShellJobs`
     // (`ShellJobsService`) over the one `SessionThreads`, the shell control and a git sight on the maintenance lane; both share the one `thread` op scope (in `OP_SCOPES`).
+    let (count_registry, count_sessions) = (registry.clone(), directory.clone());
+    let count_watch = mixdog_ai::input_count::CountWatch::new();
     builder.register(Arc::new(mixdog_core_session::session::thread_context::ThreadContextService::new(Arc::new(
-        mixdog_core_session::session::thread_context::LiveContextStatus::new(context_world.clone()),
+        mixdog_core_session::session::thread_context::LiveContextStatus::new(context_world.clone()).with_counts(
+            mixdog_ai::input_count::PartCounter::new(
+                move |provider| count_registry.registered(provider),
+                move |session| count_sessions.is_live(&mixdog_core_api::ids::ThreadId::from(session)),
+                count_watch.clone(),
+            ),
+            mixdog_ai::tokenizer::TextCounts::new(b.tokens.cpu_bulk, count_watch.clone()),
+            count_watch,
+        ),
     ))))?;
     builder.register(Arc::new(mixdog_core_session::session::shell_jobs::ShellJobsService::new(
         b.shell_control.clone(),

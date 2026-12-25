@@ -3,8 +3,11 @@ import { useEffect } from 'react';
 import type { PullRequestOpenHandler } from '../PullRequestsPane';
 import type { SourceControlDiffRequest } from '../SourceControlDock';
 import type { WorkspaceSelection, WorkspaceTab } from '../navigation';
+import { showLocalizedErrorToast } from '../desktop-toasts';
 import { t } from '../i18n';
+import { isStoredViewShown } from '../remote-connection-state';
 import { isRemoteHostRenderer } from '../remote-ui-projection';
+import { storedViewRefusal } from '../stored-view-refusal';
 import { isSshConnectionWindow } from '../desktop-connection';
 import { navigationKey, newBrowserSelection, newStudioSelection, newTerminalSelection } from '../text-format';
 import { onBrowserMainRequested, type BrowserMainRequest } from '../browser-main-request';
@@ -145,6 +148,10 @@ export function useAppTabActions({
   };
 
   const openTerminalTab = (leafId = paneWorkspace.focusedLeafId) => {
+    if (isStoredViewShown()) {
+      showLocalizedErrorToast(storedViewRefusal());
+      return;
+    }
     void prefetchTerminalPane().catch(() => {});
     const leaf = paneWorkspace.leaves.find((candidate) => candidate.id === leafId);
     const selection = leaf ? paneActiveSelection(leaf) : null;

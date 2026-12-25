@@ -63,6 +63,7 @@ pub fn check(method: &str, params: Option<&Value>) -> Option<Result<(), ErrorDat
             one_of(&p, "mode", &["all", "agents", "claude", "off"], "setInstructionFiles requires all, agents, claude, or off.")
         }
         "config/setAutoEffortBase" => one_of(&p, "level", &["low", "medium", "high"], "setAutoEffortBase requires low, medium, or high."),
+        "config/setAutoEffortJudge" => auto_effort_judge(&p),
         "config/setBuiltinToolEnabled" => builtin_tool(&p, method),
         "config/setDeveloperOption" => developer_option(&p, method),
         "config/setNetworkProxy" => network_proxy_set(&p),
@@ -188,6 +189,18 @@ fn builtin_tool(p: &Fields, method: &str) -> Result<(), ErrorData> {
 fn developer_option(p: &Fields, method: &str) -> Result<(), ErrorData> {
     boolean_switch(p, method)?;
     text(p, "id", "developer option id", 128)
+}
+
+/// The shape of a judge choice only; the runtime validates the values.
+fn auto_effort_judge(p: &Fields) -> Result<(), ErrorData> {
+    let Some(Value::Object(judge)) = p.get("judge") else {
+        return Err(invalid("/judge", "judge settings must be an object."));
+    };
+    allowed_keys(judge, &["kind", "source", "route", "address", "model"], "/judge", "judge settings")?;
+    match p.get("secret") {
+        None => Ok(()),
+        given => secret(given, "judge API key"),
+    }
 }
 
 /// The shape of a network proxy patch only; the runtime validates the values.

@@ -1,7 +1,8 @@
 import { catalogStorageScope } from './catalog-storage-scope';
 
 /** The phone/browser remote client must not keep conversation content (prompts,
- *  titles, previews, drafts, image previews) on the device. Desktop persists as before. */
+ *  titles, previews, drafts, image previews) on the device. Desktop persists as before.
+ *  The one exception is the phone app's encrypted last view (remote-stored-view.ts). */
 export function isRemoteContentSurface(): boolean {
   return catalogStorageScope() !== 'desktop';
 }

@@ -1056,7 +1056,7 @@ mod tests {
         assert_eq!(spec.role, ["lead", "bot"]);
         assert!(spec.provider.is_empty());
         assert_eq!(spec.language, ["ko", "ja", "zh-Hans", "zh-Hant", "es", "fr", "de", "pt", "ru", "it", "vi", "th", "id", "hi", "ar", "tr", "pl", "nl", "uk"]);
-        assert_eq!(spec.body, "Write all user-facing text in {language}; this sets the language only, not how often to write.");
+        assert_eq!(spec.body, "Write all user-facing text in {language}.");
     }
 
     #[test]

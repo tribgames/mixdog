@@ -1,7 +1,9 @@
 import { parseDocument } from 'yaml';
 
-// The model's skill listing cuts each trigger at MAX characters.
-export const SKILL_TRIGGER_LISTING_MAX = 100;
+// The model's skill listing cuts each trigger at LISTING_MAX characters;
+// authors are asked to stay within RECOMMENDED_MAX.
+export const SKILL_TRIGGER_LISTING_MAX = 250;
+export const SKILL_TRIGGER_RECOMMENDED_MAX = 100;
 
 const SKILL_FRONTMATTER_RE = /^(?:\uFEFF)?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 

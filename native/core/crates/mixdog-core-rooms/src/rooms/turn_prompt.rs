@@ -125,6 +125,9 @@ pub(crate) fn stored_parts(value: Option<&Value>) -> Vec<Value> {
         if let Some(name) = text_field(part, "filename") {
             out.insert("filename".into(), json!(slice_utf16(name, 200)));
         }
+        if let Some(source) = text_field(part, "sourcePath") {
+            out.insert("sourcePath".into(), json!(source));
+        }
         if let Some(size) = part.get("sizeBytes").filter(|size| size.as_f64().is_some_and(|size| size.is_finite() && size >= 0.0)) {
             out.insert("sizeBytes".into(), size.clone());
         }

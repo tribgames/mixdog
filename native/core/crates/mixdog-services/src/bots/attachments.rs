@@ -1,6 +1,6 @@
 //! Stored automation attachments (schedule and webhook rows) as prompt content
 //! (automation-attachments.mjs). Each is `{kind: image|text|pdf|office|audio|video, name, mimeType, data}`;
-//! text data is plain text, any other is base64. Text files inline into the prompt body; the
+//! text data is plain text, any other is base64. Text files inline into the prompt body, but a large one; that and the
 //! others become the content parts the desktop composer submits.
 
 use base64::Engine;
@@ -84,35 +84,46 @@ fn data_of(entry: &Value) -> &str {
     entry["data"].as_str().unwrap_or_default()
 }
 
-/// The content parts of the binary attachments (images, and PDF, Office, audio and video files).
-pub fn binary_parts(attachments: &Value) -> Vec<Value> {
-    entries(attachments)
-        .iter()
-        .filter(|e| !data_of(e).is_empty())
-        .filter_map(|e| match e["kind"].as_str() {
-            Some("image") => Some(json!({
-                "type": "image",
-                "data": data_of(e),
-                "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or("image/png"),
-            })),
-            Some(kind @ ("pdf" | "office" | "audio" | "video")) => Some(json!({
-                "type": "file",
-                "data": data_of(e),
-                "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(
-                    if kind == "pdf" { "application/pdf" } else { "application/octet-stream" }
-                ),
-                "filename": e["name"],
-            })),
-            _ => None,
-        })
-        .collect()
+/// A text file in the prompt body: one whose length would not fill the context every run.
+fn is_body_text(entry: &Value) -> bool {
+    entry["kind"] == "text" && !mixdog_tools::fs::is_large_text(data_of(entry))
 }
 
-/// The prompt text with every text attachment appended.
+/// The content parts of the attachments that are not in the prompt body.
+pub fn binary_parts(attachments: &Value) -> Vec<Value> {
+    entries(attachments).iter().filter(|e| !data_of(e).is_empty()).filter_map(part_of).collect()
+}
+
+fn part_of(e: &Value) -> Option<Value> {
+    match e["kind"].as_str() {
+        Some("text") if !is_body_text(e) => Some(json!({
+            "type": "file",
+            "data": STANDARD.encode(data_of(e)),
+            "mimeType": e["mimeType"].as_str().filter(|m| m.starts_with("text/")).unwrap_or("text/plain"),
+            "filename": e["name"],
+        })),
+        Some("image") => Some(json!({
+            "type": "image",
+            "data": data_of(e),
+            "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or("image/png"),
+        })),
+        Some(kind @ ("pdf" | "office" | "audio" | "video")) => Some(json!({
+            "type": "file",
+            "data": data_of(e),
+            "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(
+                if kind == "pdf" { "application/pdf" } else { "application/octet-stream" }
+            ),
+            "filename": e["name"],
+        })),
+        _ => None,
+    }
+}
+
+/// The prompt text with the text attachments of its body ([`is_body_text`]) appended.
 pub fn prompt_text(prompt: &str, attachments: &Value) -> String {
     let files: Vec<String> = entries(attachments)
         .iter()
-        .filter(|e| e["kind"] == "text" && !data_of(e).is_empty())
+        .filter(|e| !data_of(e).is_empty() && is_body_text(e))
         .map(|e| format!("--- Attached file: {} ---\n{}", e["name"].as_str().unwrap_or_default(), data_of(e)))
         .collect();
     if files.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n{}", files.join("\n\n")) }
@@ -179,6 +190,25 @@ mod tests {
         let _refused = mixdog_rt::testing::refuse_jobs_on_this_thread();
         assert!(normalize_on_lane(lane, Some(&given)).await.is_err());
         assert_eq!(normalize_on_lane(lane, None).await, Ok(None), "nothing to decode");
+    }
+
+    /// A text file too large to repeat in every run rides as a file: the session's intake places it. A path a saved automation
+    /// names is nobody's word for where its file came from, and is not kept.
+    #[test]
+    fn a_large_text_rides_as_a_file_and_no_attachment_names_a_path() {
+        let large = "word ".repeat(30_000);
+        let given = json!([
+            { "kind": "text", "name": "small.txt", "data": "small", "sourcePath": "/p/small.txt" },
+            { "kind": "text", "name": "log.json", "mimeType": "application/json", "data": large, "sourcePath": "/p/log.json" },
+            { "kind": "pdf", "name": "r.pdf", "data": "QUJD", "sourcePath": "/p/r.pdf" },
+        ]);
+        let want = json!([
+            { "type": "text", "text": "hi\n\n--- Attached file: small.txt ---\nsmall" },
+            { "type": "file", "data": STANDARD.encode(&large), "mimeType": "text/plain", "filename": "log.json" },
+            { "type": "file", "data": "QUJD", "mimeType": "application/pdf", "filename": "r.pdf" },
+        ]);
+        assert_eq!(prompt_content("hi", &normalize_attachments(&given).unwrap().unwrap()), want);
+        assert_eq!(prompt_content("hi", &given), want, "a row saved with one tells no path either");
     }
 
     #[test]

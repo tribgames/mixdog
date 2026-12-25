@@ -3,7 +3,11 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSkillDocument, SKILL_TRIGGER_LISTING_MAX } from '../../../../runtime/shared/skill-document.mjs';
+import {
+  parseSkillDocument,
+  SKILL_TRIGGER_LISTING_MAX,
+  SKILL_TRIGGER_RECOMMENDED_MAX,
+} from '../../../../runtime/shared/skill-document.mjs';
 import { normalizeSkillToolDependencies } from '../../../../runtime/shared/skill-tool-dependencies.mjs';
 
 const ALLOWED_FIELDS = new Set([
@@ -21,7 +25,9 @@ const ALLOWED_FIELDS = new Set([
 // The model's listing carries when_to_use, or the description when there is
 // none; instructions live in the body.
 const DESCRIPTION_MAX = 100;
-const LISTING_MAX = SKILL_TRIGGER_LISTING_MAX;
+
+// Characters as a reader counts them: an emoji is one.
+const readerChars = (text) => [...new Intl.Segmenter('en').segment(text)].length;
 
 function referencedPaths(body) {
   const found = new Set();
@@ -102,14 +108,21 @@ function checkIdentityAndListing(skillDir, { name, description, whenToUse }, err
   if (/[<>]/.test(description) || /[<>]/.test(whenToUse)) {
     errors.push('description and when_to_use cannot contain angle brackets.');
   }
-  if (description.length > DESCRIPTION_MAX) {
+  const descriptionLength = readerChars(description);
+  if (descriptionLength > DESCRIPTION_MAX) {
     warnings.push(
-      `description is ${description.length} characters; keep this UI summary within ${DESCRIPTION_MAX} and put operating details in the instructions.`
+      `description is ${descriptionLength} characters; keep this UI summary within ${DESCRIPTION_MAX} and put operating details in the instructions.`
     );
   }
-  if (whenToUse.length > LISTING_MAX) {
+  const [listedField, listed] = whenToUse ? ['when_to_use', whenToUse] : ['description', description];
+  const listedLength = readerChars(listed);
+  if (listedLength > SKILL_TRIGGER_LISTING_MAX) {
     warnings.push(
-      `when_to_use is ${whenToUse.length} characters; the model's trigger cuts at ${LISTING_MAX}, so text past that never routes the skill.`
+      `${listedField} is ${listedLength} characters; the skill list cuts it at ${SKILL_TRIGGER_LISTING_MAX}, so the model will not see the rest.`
+    );
+  } else if (whenToUse && listedLength > SKILL_TRIGGER_RECOMMENDED_MAX) {
+    warnings.push(
+      `when_to_use is ${listedLength} characters; ${SKILL_TRIGGER_RECOMMENDED_MAX} or fewer is recommended.`
     );
   }
 }

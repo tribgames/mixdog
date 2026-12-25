@@ -10,6 +10,7 @@ use super::super::Pool;
 use super::super::policy;
 use super::AccountRotation;
 use super::SendContext;
+use super::is_custom_key_provider;
 
 const SESSION_ACCOUNT_LIMIT: usize = 1000;
 
@@ -50,6 +51,23 @@ impl AccountRotation {
         let Some(pool) = self.store.peek_pool(provider).await? else { return Ok(None) };
         let pool = ctx.pinned(self.scoped_pool(provider, pool, ctx.plan_meters_apply).await);
         Ok(Some(self.planned_in(provider, &pool, ctx)))
+    }
+
+    /// The account the session of `ctx` stays on with its next send: the one [`Self::pool_send`] prefers, while it can serve,
+    /// `default` for a provider with no roster. `None` where the send would be refused, or would leave that account for one
+    /// only its own fresh readings choose.
+    pub async fn kept_account_id(&self, provider: &str, ctx: &SendContext) -> Result<Option<String>, AccountError> {
+        let pool = self.pool_for_send(provider, ctx).await?;
+        if ctx.pin_missing(&pool) {
+            return Ok(None);
+        }
+        if pool.accounts.is_empty() {
+            let refused = !is_custom_key_provider(provider) && self.plan_quota_spent(provider, &pool, ctx).is_some();
+            return Ok((!refused).then(|| "default".to_owned()));
+        }
+        let bound = self.bound_id(Self::session_key(provider, ctx).as_deref(), ctx);
+        let preferred = if pool.policy() == Policy::Headroom { bound } else { pool.selected_id.clone() };
+        Ok(self.planned_in(provider, &pool, ctx).filter(|planned| Some(planned) == preferred.as_ref()))
     }
 
     fn planned_in(&self, provider: &str, pool: &Pool, ctx: &SendContext) -> Option<String> {

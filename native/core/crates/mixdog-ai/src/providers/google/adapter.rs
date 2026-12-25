@@ -1,6 +1,7 @@
 type SettingLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 
 use crate::transport::deadlines::GEMINI_MODELS;
+use crate::transport::deadlines::INPUT_COUNT;
 use crate::transport::deadlines::MODEL_STREAM_FETCH;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -9,6 +10,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
+use mixdog_core_api::domain::input_count::InputCount;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::AttemptHandle;
@@ -763,7 +765,31 @@ fn unary_failure(mut error: ProviderError) -> ProviderError {
 }
 
 #[async_trait]
+impl InputCount for GoogleAdapter {
+    fn counts(&self, model: &str) -> bool {
+        self.codec.counts(model)
+    }
+
+    async fn count_input(&self, request: &ModelRequest) -> Result<u64, ProviderError> {
+        let (request, _) = self.served(Arc::new(request.clone()));
+        let wire = self.codec.count_wire(&request)?;
+        let authorization = self.admitted(self.auth.authorize().await?)?;
+        let response = self.driver.aux().send(Self::authorized(&wire, &authorization), INPUT_COUNT).await?;
+        let succeeded = response.is_success();
+        let read = response.read_all().await?;
+        if !succeeded {
+            return Err(self.codec.classify(&self.scrubbed(read)));
+        }
+        crate::input_count::counted_tokens(&read.body, "totalTokens")
+    }
+}
+
+#[async_trait]
 impl ProviderAdapter for GoogleAdapter {
+    fn input_count(&self) -> Option<&dyn InputCount> {
+        (!matches!(self.codec.target(), Target::Antigravity { .. })).then_some(self as &dyn InputCount)
+    }
+
     fn release_send(&self, group: &str) {
         self.global_sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(group);
         self.gemini_sends.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(group);

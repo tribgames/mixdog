@@ -3,6 +3,7 @@ import { clearDurablePairing } from './remote-pairing-durable';
 import { clearStoredRemotePairing, durableRevokedKey, remotePairingKeys } from './remote-pairing-recovery';
 import { readSavedPcs, removeSavedPc } from './remote-saved-pcs';
 import { clearControllerKey } from './remote-screen-controller-key';
+import { clearStoredView } from './remote-stored-view-vault';
 
 /** The app's cookie plugin; only iOS gives a relay page one. */
 type CookiePlugin = { deleteCookie(cookie: { url: string; key: string }): Promise<unknown> };
@@ -20,6 +21,7 @@ function clearPc(deviceId: string): void {
   localStorage.setItem(durableRevokedKey(keys), '1');
   void clearDurablePairing(keys.token).catch(() => undefined);
   void clearControllerKey(keys.token).catch(() => undefined);
+  void clearStoredView(keys.token, deviceId.toLowerCase());
   removeSavedPc(deviceId);
 }
 

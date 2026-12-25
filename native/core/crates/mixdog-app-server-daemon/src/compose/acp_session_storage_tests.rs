@@ -54,17 +54,27 @@ fn assert_agent_session_exists(acp_data_dir: &Path, session_id: &str, expected: 
 }
 
 async fn compose_core(tokens: &LaneTokens, data: &Path, dir: &Path, acp_data_dir: Option<PathBuf>) -> ComposedCore {
+    let mut preset = antigravity_preset();
+    if acp_data_dir.is_some() {
+        preset.distribution = preset.distribution.without_mutations();
+    }
+    compose_presets(tokens, data, dir, acp_data_dir, vec![preset]).await
+}
+
+async fn compose_presets(
+    tokens: &LaneTokens,
+    data: &Path,
+    dir: &Path,
+    acp_data_dir: Option<PathBuf>,
+    presets: Vec<mixdog_acp::preset::AgentPreset>,
+) -> ComposedCore {
     std::fs::create_dir_all(data).expect("create data dir");
     std::fs::create_dir_all(dir).expect("create test dir");
     let stop = mixdog_rt::CancellationToken::new();
     let log = crate::daemon_log::DaemonLog::new(data.join("daemon.log"), tokens.maintenance_io, stop.clone());
     let mut config = tests::config_without_postgres(data, dir, log, stop, "acp session storage tests must not install PostgreSQL");
     config.js_runtime.program = "node".into();
-    let mut preset = antigravity_preset();
-    if acp_data_dir.is_some() {
-        preset.distribution = preset.distribution.without_mutations();
-    }
-    config.agent_presets = vec![preset];
+    config.agent_presets = presets;
     config.acp_data_dir = acp_data_dir;
     mixdog_rt::time::timeout(Duration::from_secs(60), compose(tokens, config))
         .await
@@ -429,5 +439,201 @@ fn exec_blocks_a_daemons_reconcile_until_it_ends_and_the_idle_sweep_or_the_next_
         assert!(host_acp_data.join("homes/antigravity/antigravity-acp/settings.json").exists());
         assert!(host_acp_data.join("homes/antigravity/antigravity-acp/acp_token.json").exists());
         stop_core(daemon_after_exec).await;
+    });
+}
+
+/// The Antigravity CLI's folders as an installed app leaves them, a conversation of each kind, `app` being the folder of
+/// `base` it keeps them in.
+struct CliFiles {
+    base: PathBuf,
+    app: &'static str,
+}
+
+impl CliFiles {
+    const HOUR: Duration = Duration::from_secs(60 * 60);
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+    fn database(&self, id: &str) -> PathBuf {
+        self.base.join(self.app).join("conversations").join(format!("{id}.db"))
+    }
+
+    fn paths(&self, id: &str) -> [PathBuf; 4] {
+        let app = self.base.join(self.app);
+        [self.database(id), self.database(id).with_extension("db-wal"), app.join("annotations").join(format!("{id}.pbtxt")), app.join("brain").join(id)]
+    }
+
+    /// Conversation `id`, last changed `age` ago.
+    fn conversation(&self, id: &str, age: Duration) {
+        let [database, wal, annotation, brain] = self.paths(id);
+        let artifact = brain.join("scratch").join("plan.md");
+        for file in [&database, &wal, &annotation, &artifact] {
+            Self::file(file, b"turns", age);
+        }
+        for dir in [artifact.parent().unwrap(), &brain] {
+            Self::set_age(dir, age);
+        }
+    }
+
+    fn file(path: &Path, bytes: &[u8], age: Duration) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+        Self::set_age(path, age);
+    }
+
+    fn set_age(path: &Path, age: Duration) {
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(std::os::windows::fs::OpenOptionsExt::access_mode(&mut options, 0x0100), 0x0200_0000);
+        #[cfg(not(windows))]
+        options.read(true);
+        options.open(path).unwrap().set_modified(std::time::SystemTime::now() - age).unwrap();
+    }
+
+    /// The checkpoint of `session` in `cwd` naming conversation `id`; an earlier version's states no session.
+    fn checkpoint(&self, session: &str, cwd: &str, id: &str, states_session: bool, age: Duration) -> PathBuf {
+        use sha2::Digest;
+        let key: String = sha2::Sha256::digest(format!("{session}\0{cwd}")).iter().map(|b| format!("{b:02x}")).collect();
+        let mut record = json!({ "conversation_id": id, "signature": {}, "message_digests": [] });
+        if states_session {
+            record["session"] = json!(session);
+        }
+        let path = self.base.join("mixdog-sessions").join(format!("{key}.json"));
+        Self::file(&path, record.to_string().as_bytes(), age);
+        path
+    }
+
+    /// How many of the conversation's files are left: all, some or none.
+    fn left(&self, id: &str) -> usize {
+        self.paths(id).iter().filter(|path| path.exists()).count()
+    }
+}
+
+/// A delete takes the conversation's files along; the core's own idle sweep removes what nothing resumes and leaves every
+/// kind that something still can, runs, or never was a conversation's.
+#[test]
+fn the_antigravity_clis_files_go_with_their_session_and_the_idle_sweep_removes_what_nothing_owns() {
+    use crate::session_sweep::SweepStore;
+    crate::compose_test_support::on_marked_runtime(async {
+        const HOUR: Duration = CliFiles::HOUR;
+        const DAY: Duration = CliFiles::DAY;
+        let tokens = mixdog_rt::testing::tokens();
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let acp_data = crate::acp_tools::acp_data_dir(&data);
+        let cwd = dir.path().to_string_lossy().into_owned();
+        let core = compose_presets(&tokens, &data, dir.path(), None, Vec::new()).await;
+        for (thread, archived) in [("sess_deleted", false), ("sess_open", false), ("sess_archived", true), ("sess_earlier", false)] {
+            let mut header = json!({ "cwd": cwd });
+            if archived {
+                header["archivedAt"] = json!(1_700_000_000_000_i64);
+            }
+            core.real.directory.create_with_id(ThreadId::from(thread), header.as_object().cloned().unwrap(), json!({})).await.expect("create session");
+        }
+
+        let id = |n: u32| format!("0a1b2c3d-0000-4000-8000-{n:012}");
+        let cli = CliFiles { base: acp_data.join("runtime").join("acct"), app: "antigravity-cli" };
+        let [deleted, earlier_deleted, open, archived, earlier] = [1, 2, 3, 4, 5].map(id);
+        cli.conversation(&deleted, Duration::ZERO);
+        let mut gone_records = vec![cli.checkpoint("sess_deleted", &cwd, &deleted, true, Duration::ZERO)];
+        cli.conversation(&open, 30 * DAY);
+        cli.checkpoint("sess_open", &cwd, &open, true, 30 * DAY);
+        cli.conversation(&archived, 30 * DAY);
+        cli.checkpoint("sess_archived", &cwd, &archived, true, 30 * DAY);
+        cli.conversation(&earlier, 30 * DAY);
+        cli.checkpoint("sess_earlier", &cwd, &earlier, false, 30 * DAY);
+
+        let delete = CoreRequest {
+            method: Method("thread/delete"),
+            params: json!({ "threadId": "sess_deleted", "opId": "op-del" }),
+            op: Some(mixdog_core_api::ids::OpId::from("op-del")),
+            ctx: CallContext::internal("acp-session-storage-test"),
+        };
+        let reply = core.real.directory.request(delete).await.expect("thread/delete succeeds");
+        assert!(matches!(reply, Reply::Value(Value::Bool(true))), "{reply:?}");
+        assert!(cli.left(&deleted) == 0 && !gone_records[0].exists(), "the delete itself removes them, however young");
+        for kept in [&open, &archived, &earlier] {
+            assert_eq!(cli.left(kept), 4);
+        }
+
+        // What an installed app has gathered by now.
+        let [orphan, young, live, missed, earlier_recent, brain_only, replaced] = [11, 12, 13, 14, 15, 16, 17].map(id);
+        cli.conversation(&orphan, 2 * HOUR);
+        cli.conversation(&young, HOUR / 2);
+        cli.conversation(&live, 2 * DAY);
+        let claim = cli.base.join("mixdog-live").join(&live);
+        CliFiles::file(&claim, b"", 2 * DAY);
+        let running = std::fs::File::open(&claim).unwrap();
+        running.lock_shared().unwrap();
+        CliFiles::file(&cli.base.join("mixdog-live").join(&orphan), b"", 2 * HOUR);
+        cli.conversation(&missed, 2 * HOUR);
+        gone_records.push(cli.checkpoint("sess_gone_unseen", &cwd, &missed, true, 2 * HOUR));
+        cli.conversation(&earlier_deleted, 8 * DAY);
+        gone_records.push(cli.checkpoint("sess_gone_earlier", &cwd, &earlier_deleted, false, 8 * DAY));
+        cli.conversation(&earlier_recent, 6 * DAY);
+        let recent_record = cli.checkpoint("sess_gone_lately", &cwd, &earlier_recent, false, 6 * DAY);
+        CliFiles::file(&cli.paths(&brain_only)[3].join("plan.md"), b"plan", 2 * HOUR);
+        CliFiles::set_age(&cli.paths(&brain_only)[3], 2 * HOUR);
+        cli.conversation(&replaced, 2 * HOUR);
+        std::fs::write(cli.base.join("mixdog-probes-swept"), b"").unwrap();
+        let app = cli.base.join("antigravity-cli");
+        let account_files = [
+            app.join("antigravity-oauth-token"),
+            app.join("conversation_summaries.db"),
+            app.join("jetski_state.pbtxt"),
+            app.join("conversations").join("notes.db"),
+            app.join("brain").join("shared").join("note.md"),
+            cli.base.join("config").join("config.json"),
+        ];
+        let server = CliFiles { base: acp_data.join("homes").join("antigravity"), app: "antigravity-acp" };
+        let [server_old, server_recent] = [21, 22].map(id);
+        server.conversation(&server_old, 8 * DAY);
+        server.conversation(&server_recent, 6 * DAY);
+        seed_sign_in_and_staging(&acp_data);
+        let users_own = CliFiles { base: dir.path().join(".gemini"), app: "antigravity-cli" };
+        users_own.conversation(&orphan, 30 * DAY);
+        for file in &account_files {
+            CliFiles::file(file, b"kept", 30 * DAY);
+        }
+        #[cfg(windows)]
+        let (locked, held) = {
+            let locked = id(18);
+            cli.conversation(&locked, 2 * DAY);
+            let mut shared = std::fs::OpenOptions::new();
+            std::os::windows::fs::OpenOptionsExt::share_mode(shared.read(true), 0b011);
+            (locked.clone(), shared.open(cli.database(&locked)).unwrap())
+        };
+
+        let sweep = core.real.sweep_store(&data, mixdog_rt::CancellationToken::new());
+        sweep.reap_agent_storage().await;
+
+        for gone in [&orphan, &missed, &earlier_deleted, &brain_only, &replaced] {
+            assert_eq!(cli.left(gone), 0, "{gone}");
+        }
+        assert_eq!(server.left(&server_old), 0);
+        assert!(gone_records.iter().all(|record| !record.exists()));
+        assert!(!cli.base.join("mixdog-live").join(&orphan).exists() && claim.exists());
+        for kept in [&open, &archived, &earlier, &young, &live, &earlier_recent] {
+            assert_eq!(cli.left(kept), 4, "{kept}");
+        }
+        assert!(recent_record.exists());
+        assert_eq!((server.left(&server_recent), users_own.left(&orphan)), (4, 4));
+        let sign_in = ["antigravity/antigravity-acp/settings.json", "antigravity/antigravity-acp/acp_token.json", "antigravity.login-99999/pending.json"];
+        for file in account_files.iter().cloned().chain(sign_in.map(|file| acp_data.join("homes").join(file))) {
+            assert!(file.exists(), "{}", file.display());
+        }
+
+        // The next pass takes what had to be left then.
+        drop(running);
+        #[cfg(windows)]
+        {
+            assert_eq!(cli.left(&locked), 4, "nothing beside a store that is open is touched");
+            drop(held);
+        }
+        core.real.sweep_store(&data, mixdog_rt::CancellationToken::new()).reap_agent_storage().await;
+        assert_eq!((cli.left(&live), claim.exists()), (0, false));
+        #[cfg(windows)]
+        assert_eq!(cli.left(&locked), 0);
+        assert_eq!(cli.left(&open), 4);
+        stop_core(core).await;
     });
 }

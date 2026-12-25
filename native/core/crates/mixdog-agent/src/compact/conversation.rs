@@ -37,6 +37,7 @@ mod batch_read;
 
 use batch_read::parse_batch_read_header;
 use batch_read::trim_batch_read_body;
+use batch_read::trim_search_body;
 
 /// What the summary reads of runtime conversation rows.
 const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
@@ -45,17 +46,19 @@ const SUMMARY_TEXT_MAX_CHARS: usize = 6_000;
 const SUMMARY_TEXT_HEAD_CHARS: usize = 4_000;
 const SUMMARY_TEXT_TAIL_CHARS: usize = 1_500;
 /// Isolated summary projection limits for tool arguments and tool results (UTF-16 units).
-/// The limit is the size above which a result is offloaded from the conversation, so the summarizer reads every
-/// result as the agent read it; only arguments and results that bypassed the offload are cut.
+/// The limit is the size above which a result is offloaded from the conversation; under it the summarizer reads a result
+/// as the agent read it, unless it is an old read or search ([`trim_summary_history`]).
 pub const SUMMARY_TOOL_MAX_CHARS: usize = crate::offload::DEFAULT_THRESHOLD;
 pub const SUMMARY_TOOL_HEAD_CHARS: usize = 34_000;
 pub const SUMMARY_TOOL_TAIL_CHARS: usize = 14_000;
-/// Per-result UTF-16 budget for older successful `read`/`grep` bodies, trimmed only for a history no route's window
-/// holds whole, down to that route's call budget.
+/// Per-result UTF-16 budget for older successful `read`/`grep` bodies ([`trim_summary_history`]).
 pub const SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS: usize = 8_000;
 const SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS: usize = 5_000;
 const SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS: usize = 2_500;
-/// Number of most recent assistant tool-call groups kept verbatim during progressive summary trimming.
+/// Assistant tool-call groups at the end of the history that every isolated summary reads whole while its window has room:
+/// more than the tail a rebuild kept in nearly all of the recorded compactions (15 groups at the 90th percentile).
+const SUMMARY_WHOLE_RECENT_TOOL_GROUPS: usize = 20;
+/// Of those, the newest stay whole even in a history no route's window holds.
 const SUMMARY_PROTECTED_RECENT_TOOL_GROUPS: usize = 2;
 
 /// The first text of a content (a string, or the first text part).
@@ -250,6 +253,8 @@ pub(crate) struct TrimmableRecord {
     pub(crate) body_offset: usize,
     pub(crate) prefix_sha256: [u8; 32],
     pub(crate) is_batch_read: bool,
+    /// Before the newest [`SUMMARY_WHOLE_RECENT_TOOL_GROUPS`] groups.
+    pub(crate) old: bool,
 }
 
 /// Provenance-backed list of older successful `read`/`grep` records eligible for progressive trimming
@@ -327,14 +332,19 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
                 let head_index = out.len();
                 let projected = project_tool_call_record(call, results.get(call.id.as_str()).copied());
                 if let Some((body_offset, prefix_sha256, is_batch_read)) = projected.trimmable {
-                    staged.push((group_idx, TrimmableRecord { head_index, body_offset, prefix_sha256, is_batch_read }));
+                    staged.push((group_idx, TrimmableRecord { head_index, body_offset, prefix_sha256, is_batch_read, old: false }));
                 }
                 out.push(single_record(Role::Assistant, projected.text));
             }
         }
     }
     let protected_from_group = tool_group_count.saturating_sub(SUMMARY_PROTECTED_RECENT_TOOL_GROUPS);
-    let candidates = staged.into_iter().filter(|(group_idx, _)| *group_idx < protected_from_group).map(|(_, record)| record).collect();
+    let whole_from_group = tool_group_count.saturating_sub(SUMMARY_WHOLE_RECENT_TOOL_GROUPS);
+    let candidates = staged
+        .into_iter()
+        .filter(|(group_idx, _)| *group_idx < protected_from_group)
+        .map(|(group_idx, record)| TrimmableRecord { old: group_idx < whole_from_group, ..record })
+        .collect();
     let expected_len = out.len();
     (out, SummaryTrimPlan { expected_len, rows_offset: 0, candidates })
 }
@@ -436,53 +446,62 @@ fn trim_candidate_record(text: &str, candidate: TrimmableRecord) -> Option<Strin
     if sha256_bytes(prefix) != candidate.prefix_sha256 {
         return None;
     }
-    let original_units = utf16_len(body);
-    if original_units <= SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS {
+    if utf16_len(body) <= SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS {
         return None;
     }
     let trimmed_body = if candidate.is_batch_read {
         // Known batch read (plain text or rich): use verified batch trimming or keep verbatim—never fall through to single-read slicing.
         trim_batch_read_body(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS)?
     } else {
-        let shrunk =
-            head_tail_bounded(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS, SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS, SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS);
-        if utf16_len(&shrunk) >= original_units {
-            return None;
-        }
-        shrunk
+        trim_search_body(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS, SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS, SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS)?
     };
     Some(format!("{prefix}{trimmed_body}"))
 }
 
-/// Progressively trims older successful `read`/`grep` result bodies in `head` only when the
-/// complete isolated summary prompt exceeds `target_tokens` and provenance (`trim_plan`) is available.
-/// Stops as soon as the prompt fits `target_tokens`, never touching the newest protected tool groups,
-/// tool arguments, `edit`, `shell`, failed/missing/empty results, user/assistant prose, or the previous summary.
-pub(crate) fn trim_summary_history_to_target<'a>(
+/// Trims the successful `read`/`grep` result bodies an isolated summary, which reads no cache, can do without: every
+/// [`TrimmableRecord::old`] one, then, where the complete prompt still exceeds `target_tokens`, the more recent ones oldest
+/// first until it fits. Never touches the newest protected tool groups, tool arguments, `edit`, `shell`,
+/// failed/missing/empty results, a failure reported inside a successful one, user/assistant prose, or the previous summary.
+pub(crate) fn trim_summary_history<'a>(
     meter: &MessageMeter<'_>,
     head: &'a [AgentMessage],
     previous: Option<&str>,
     active_request: Option<&str>,
-    target_tokens: u64,
+    target_tokens: Option<u64>,
     output_budget_tokens: Option<u64>,
     trim_plan: Option<&SummaryTrimPlan>,
 ) -> TrimmedSummaryHistory<'a> {
-    let Some(plan) = trim_plan.filter(|plan| !plan.candidates.is_empty() && plan.rows_offset == 0 && head.len() == plan.expected_len) else {
-        return TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens: 0, after_tokens: 0 };
+    let untrimmed = |tokens| TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens: tokens, after_tokens: tokens };
+    let Some(plan) = trim_plan.filter(|plan| plan.rows_offset == 0 && head.len() == plan.expected_len) else {
+        return untrimmed(0);
     };
-
-    let before_tokens = measure_compaction_prompt_tokens(meter, head, previous, active_request, output_budget_tokens);
-    if before_tokens <= target_tokens {
-        return TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens, after_tokens: before_tokens };
+    let candidates = || plan.candidates.iter().filter(|candidate| candidate.old || target_tokens.is_some());
+    if candidates().next().is_none() {
+        return untrimmed(0);
     }
 
+    let before_tokens = measure_compaction_prompt_tokens(meter, head, previous, active_request, output_budget_tokens);
     let mut working: Option<Vec<AgentMessage>> = None;
     let mut trimmed_records = 0usize;
     let mut estimated_tokens = before_tokens;
+    // Whether `estimated_tokens` is a measure of the prompt as it stands.
+    let mut measured = true;
 
-    for &candidate in &plan.candidates {
-        let idx = candidate.head_index;
+    for &candidate in candidates() {
         let current = working.as_deref().unwrap_or(head);
+        if !candidate.old
+            && let Some(target) = target_tokens
+            && estimated_tokens <= target
+        {
+            if !measured {
+                estimated_tokens = measure_compaction_prompt_tokens(meter, current, previous, active_request, output_budget_tokens);
+                measured = true;
+            }
+            if estimated_tokens <= target {
+                break;
+            }
+        }
+        let idx = candidate.head_index;
         if idx >= current.len() || current[idx].role() != Role::Assistant {
             continue;
         }
@@ -493,26 +512,19 @@ pub(crate) fn trim_summary_history_to_target<'a>(
         let mut replacement = current[idx].clone();
         replacement.message.content = Content::Text(trimmed_text.into());
         let saved = meter.message(&current[idx]).saturating_sub(meter.message(&replacement));
-        let buf = working.get_or_insert_with(|| head.to_vec());
-        buf[idx] = replacement;
+        working.get_or_insert_with(|| head.to_vec())[idx] = replacement;
         trimmed_records += 1;
         estimated_tokens = estimated_tokens.saturating_sub(saved);
-
-        if estimated_tokens <= target_tokens {
-            let actual = measure_compaction_prompt_tokens(meter, buf, previous, active_request, output_budget_tokens);
-            estimated_tokens = actual;
-            if actual <= target_tokens {
-                return TrimmedSummaryHistory { messages: Cow::Owned(working.expect("modified buffer")), trimmed_records, before_tokens, after_tokens: actual };
-            }
-        }
+        measured = false;
     }
 
     match working {
-        Some(buf) => {
-            let after_tokens = measure_compaction_prompt_tokens(meter, &buf, previous, active_request, output_budget_tokens);
-            TrimmedSummaryHistory { messages: Cow::Owned(buf), trimmed_records, before_tokens, after_tokens }
+        Some(messages) => {
+            let after_tokens =
+                if measured { estimated_tokens } else { measure_compaction_prompt_tokens(meter, &messages, previous, active_request, output_budget_tokens) };
+            TrimmedSummaryHistory { messages: Cow::Owned(messages), trimmed_records, before_tokens, after_tokens }
         }
-        None => TrimmedSummaryHistory { messages: Cow::Borrowed(head), trimmed_records: 0, before_tokens, after_tokens: before_tokens },
+        None => untrimmed(before_tokens),
     }
 }
 
@@ -556,7 +568,7 @@ mod tests {
         push_tool(&mut raw, "read", "r2", serde_json::json!({ "file_path": "b.rs" }), "small", false);
         push_tool(&mut raw, "read", "r3", serde_json::json!({ "file_path": "c.rs" }), "small", false);
         let (head, plan) = conversation_rows_with_trim_plan(&raw);
-        let out = trim_summary_history_to_target(&meter, &head, None, None, 64_000, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(64_000), None, Some(&plan));
         assert_eq!(out.trimmed_records, 0);
         assert!(matches!(out.messages, Cow::Borrowed(_)));
         assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));
@@ -627,7 +639,7 @@ mod tests {
         }));
         let target = full_tokens.saturating_sub(one_saved + one_saved / 2);
 
-        let out = trim_summary_history_to_target(&meter, &head, None, None, target, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(target), None, Some(&plan));
         assert!(out.after_tokens <= target, "after={} target={target}", out.after_tokens);
         assert_eq!(out.trimmed_records, 2, "only r1 and g1 should be trimmed before reaching target");
         // Trimmed oldest read & grep preserve arguments, head, tail, and omission marker.
@@ -680,7 +692,7 @@ mod tests {
 
         let (head, plan) = conversation_rows_with_trim_plan(&raw);
         assert_eq!(plan.candidates.len(), 1, "only old1 is eligible; both parallel groups and quoted prose are excluded");
-        let out = trim_summary_history_to_target(&meter, &head, None, None, 1_000, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(1_000), None, Some(&plan));
         assert_eq!(out.trimmed_records, 1);
         // old1 trimmed, while both genuine parallel groups (indices 1..=4) and quoted prose (index 5) stay verbatim.
         assert!(text_of(&out.messages[0]).contains("chars omitted]"));
@@ -722,7 +734,7 @@ mod tests {
 
         let (head, plan) = conversation_rows_with_trim_plan(&raw);
         assert!(plan.candidates[0].is_batch_read, "rich batch must be marked is_batch_read");
-        let out = trim_summary_history_to_target(&meter, &head, None, None, 1_000, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(1_000), None, Some(&plan));
         assert_eq!(out.trimmed_records, 0, "unparsed rich batch must fail closed verbatim");
         assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));
         assert!(text_of(&out.messages[0]).contains("src/mid.rs [ok]"));
@@ -809,7 +821,7 @@ mod tests {
         push_tool(&mut raw, "read", "r3", serde_json::json!({ "file_path": "c.rs" }), &big, false);
         let (head, plan) = conversation_rows_with_trim_plan(&raw);
         // Tiny target that cannot be met even after trimming r1; r2 and r3 stay protected and no record is dropped.
-        let out = trim_summary_history_to_target(&meter, &head, None, None, 1_000, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(1_000), None, Some(&plan));
         assert_eq!(out.messages.len(), head.len());
         assert_eq!(out.trimmed_records, 1);
         assert!(out.after_tokens > 1_000);
@@ -841,7 +853,7 @@ mod tests {
             !head.iter().any(|m| text_of(m).contains("compacted-exploration-index")),
             "CompactFileRestore must be excluded from summary conversation input"
         );
-        let out = trim_summary_history_to_target(&meter, &head, None, None, 1_000, None, Some(&plan));
+        let out = trim_summary_history(&meter, &head, None, None, Some(1_000), None, Some(&plan));
         // 4 IO records total; the 2 newest are protected, so the 2 older ones (`code_graph`, `glob`) are trimmed.
         assert_eq!(out.trimmed_records, 2);
     }

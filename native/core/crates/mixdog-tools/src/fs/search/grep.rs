@@ -21,6 +21,18 @@ const CONTENT_MATCH_CAP: usize = 200_000;
 /// `PUBLIC_PATH_BATCH_LIMIT`: the scopes one grep `path` array may name.
 const GREP_PATH_BATCH_LIMIT: usize = 10;
 const BARE: Option<Span> = Some(Span { before: 0, after: 0 });
+/// What an answer past the inline limit is cut to, all its sections together. The answers measured held a median of 27
+/// files; this names most of those the model went on to, and a larger page cost more than the follow-ups it saved.
+const GROUPED_MAX_BYTES: usize = 3 * 1024;
+/// The least one section of such an answer gets, and what the sections of a call of very many may take together.
+const GROUPED_SECTION_MIN: usize = 600;
+const GROUPED_SECTIONS_MAX: usize = 14_000;
+/// A section's heading in a grouped page names at most this much of its pattern and path.
+const GROUPED_HEADING_MAX: usize = 400;
+/// What a failed section left out of a grouped page shows of its error.
+const GROUPED_ERROR_MAX: usize = 120;
+/// The sections without a match are named by number once their names pass this.
+const GROUPED_MISSED_MAX: usize = 1_000;
 
 /// grep-request.mjs `resolveGrepWindow`: an explicit `output_mode` is the grep's mode (`content` is the bare listing,
 /// `content_with_context` and no mode the one with the automatic window, which is this surface's `content`).
@@ -462,8 +474,63 @@ struct Collected {
 }
 
 impl Collected {
+    /// Its answer is a bare no-match.
+    fn found_nothing(&self) -> bool {
+        !self.had_any_hits() && self.errors.is_empty() && self.complete && self.binary_matched.is_empty() && self.binary_skipped == 0
+    }
+
     fn had_any_hits(&self) -> bool {
         !self.all.is_empty() || self.retained.is_some_and(|r| r.skipped > 0)
+    }
+}
+
+/// The sections a grouped answer has no room for: `number (matches)` each, and those that failed, by their error.
+#[derive(Default)]
+struct Unshown {
+    found: Vec<String>,
+    failed: Vec<(String, Vec<usize>)>,
+}
+
+impl Unshown {
+    fn is_empty(&self) -> bool {
+        self.found.is_empty() && self.failed.is_empty()
+    }
+
+    fn push(&mut self, SectionHits { place, found, window, totals, .. }: &SectionHits, mode: Mode) {
+        let error = match found {
+            Ok(found) if found.had_any_hits() || found.errors.is_empty() => {
+                let stopped = *totals == Totals::Streamed && window.stream_bound(mode).is_some_and(|bound| found.all.len() >= bound);
+                let more = stopped || !found.complete || !found.errors.is_empty() || found.retained.is_some_and(|r| r.has_more);
+                let before = if found.retained.is_some() { 0 } else { window.offset };
+                self.found.push(format!("{} ({}{})", place.section, found.all.len().saturating_sub(before), if more { "+" } else { "" }));
+                return;
+            }
+            Ok(found) => found.errors.join(" "),
+            Err(e) => e.message_for_model.clone(),
+        };
+        let error = error.split_whitespace().collect::<Vec<_>>().join(" ");
+        let short = super::super::common::byte_prefix(&error, GROUPED_ERROR_MAX);
+        let shown = if short.len() < error.len() { format!("{short}…") } else { error };
+        match self.failed.iter_mut().find(|(text, _)| *text == shown) {
+            Some((_, sections)) => sections.push(place.section),
+            None => self.failed.push((shown, vec![place.section])),
+        }
+    }
+
+    fn write(&self, offset: usize) -> Vec<String> {
+        let mut parts = Vec::new();
+        if !self.found.is_empty() {
+            parts.push(format!(
+                "[{} more sections, each by the same grep call + {{\"section\":N,\"offset\":{offset}}}, N (matches): {}]",
+                self.found.len(),
+                self.found.join(", ")
+            ));
+        }
+        for (error, sections) in &self.failed {
+            let sections: Vec<String> = sections.iter().map(usize::to_string).collect();
+            parts.push(format!("[failed sections {}: {error}]", sections.join(", ")));
+        }
+        parts
     }
 }
 
@@ -518,6 +585,11 @@ const OVERSIZE_MARK: &str = "alone is larger than the";
 
 /// What a renderer's paging notice says (`offset:N for the rest`): a section that stopped before its results did.
 const PAGED_MARK: &str = " for the rest";
+
+/// Whether `text` is longer than what reaches the model inline.
+fn past_inline(text: &str) -> bool {
+    text.len() > super::super::view::GREP_INLINE_MAX && text.encode_utf16().count() > super::super::view::GREP_INLINE_MAX
+}
 
 /// The sections of a call: its paths, each with its patterns when they are searched one by one (content mode).
 fn section_count(args: &JsonValue) -> usize {
@@ -594,6 +666,37 @@ impl Window {
             _ => None,
         }
     }
+}
+
+/// One section of a call over several paths or patterns, searched and not yet rendered.
+struct SectionHits {
+    place: Place,
+    label: String,
+    found: Result<Collected, ToolError>,
+    pattern: String,
+    window: Window,
+    totals: Totals,
+}
+
+/// How a rendering ends where its results do not.
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    /// The call's one page.
+    Page,
+    /// A section of a compound answer, whose cursor, written by the caller, names the offset of the first result not
+    /// delivered: a prefix of its results whatever left some behind (the limit, the context budget or the byte cap).
+    Section,
+    /// Matching lines spread over the files, with their own cursors, which name this section of the call.
+    Grouped(Option<Place>),
+}
+
+/// Where a section stands in its call, and in the same call over a single path (`None`: that call has one section).
+#[derive(Clone, Copy, PartialEq)]
+struct Place {
+    section: usize,
+    in_one_path: Option<usize>,
+    /// No other section shares the answer.
+    alone: bool,
 }
 
 /// Whether a section's hits are a stream one path's scan cut at its window (the single-path grep), or every hit of a
@@ -691,6 +794,116 @@ impl PageRender<'_> {
         let (mut text, trimmed_to) = adaptive_body(io, self.all, &window, self.shape, self.pattern, self.budget, prefix).await?;
         self.write_tail(&mut text);
         Ok((text, trimmed_to))
+    }
+
+    /// The window's matches by file, within `cap` bytes: each file with its number of matches and its first matching lines,
+    /// one more line of every file in turn. The files not named are the last ones, so one offset continues them; a
+    /// named file is continued by a search of that file alone. The last file, when the scan may have stopped inside it, is
+    /// continued by the page's offset instead, so no two calls name the same match. One file is named whatever `cap`, and
+    /// an answer of one section shows or names one line at least: every call named goes further.
+    fn compose_grouped(&self, window: Window, cap: usize, place: Option<Place>, before_first: usize) -> Paged {
+        let mut taken = self.after_hits.len().min(window.limit);
+        if window.context != BARE && self.shape.totals == Totals::Streamed {
+            taken = taken.min(window.anchor_cap().saturating_sub(window.offset));
+        }
+        let (page, beyond) = self.after_hits.split_at(taken);
+        let streamed_anchors = window.context != BARE && self.shape.totals == Totals::Streamed;
+        let anchors_end = window.anchor_cap();
+        // No offset with context goes past the anchors' cap.
+        let capped = streamed_anchors && !beyond.is_empty() && window.offset + taken >= anchors_end;
+        let more = self.available > taken || !self.shape.complete;
+        let same_file = |a: &(Label, Hit), b: &(Label, Hit)| a.0 == b.0 && a.1.path == b.1.path;
+        let groups: Vec<&[(Label, Hit)]> = page.chunk_by(same_file).collect();
+        // The scan may have stopped inside the page's last file.
+        let open = more && beyond.first().is_none_or(|next| page.last().is_some_and(|last| same_file(last, next)));
+        let named_section = place.map(|p| format!("\"section\":{},", p.section)).unwrap_or_default();
+        // Spelled out for a call with one section too: the call it is added to may be of another section.
+        let file_section = place.map(|p| format!("\"section\":{},", p.in_one_path.unwrap_or(0))).unwrap_or_default();
+        let plus = if more { "+" } else { "" };
+        let mut lead = format!("[{taken}{plus} matches in {}{plus} files, too long to show whole: the first matching lines of each file", groups.len());
+        if window.context != BARE {
+            lead.push_str(", without context");
+        }
+        lead.push_str(". The rest of a file: same grep call + ");
+        let _ = write!(lead, "{{\"path\":that file,{file_section}\"offset\":…}} as given at it]");
+        let head = |out: &mut String, at: usize, shown: usize| {
+            let (count, plus) = (groups[at].len(), if open && at + 1 == groups.len() { "+" } else { "" });
+            if !self.shape.single {
+                let _ = write!(out, "# {} ", groups[at][0].0.as_str());
+            }
+            let _ = if shown == count || !plus.is_empty() {
+                write!(out, "[{}{count}{plus} hits]", if shown == count { String::new() } else { format!("{shown}/") })
+            } else {
+                let earlier = if at == 0 { before_first } else { 0 };
+                write!(out, "[{shown}/{count} hits, rest offset:{}]", earlier + shown)
+            };
+        };
+        let end = |listed: usize, next: usize| {
+            let cursor = format!("same grep call + {{{named_section}\"offset\":{next}}}]");
+            match groups.len() - listed {
+                0 if capped && next >= anchors_end => String::new(),
+                0 if more => format!("\n[more matches: {cursor}"),
+                0 => String::new(),
+                files => format!("\n[{}{plus} more matches in {files}{plus} more files: {cursor}", window.offset + taken - next),
+            }
+        };
+        // Every size below is an upper bound: the widest a file's line gets, and the longest closing notice.
+        let widest = window.offset + taken;
+        let mut left = cap.saturating_sub(lead.len() + self.tail_len() + end(0, widest).len() + 2 * decimal_len(widest));
+        // How many lines each named file shows.
+        let mut files: Vec<usize> = Vec::new();
+        let mut next = window.offset;
+        for group in &groups {
+            let label = if self.shape.single { 0 } else { group[0].0.len() + 3 };
+            let cost = label + "\n[/+ hits, rest offset:]".len() + 2 * decimal_len(group.len()) + decimal_len(widest);
+            if cost > left && !files.is_empty() {
+                break;
+            }
+            left = left.saturating_sub(cost);
+            files.push(0);
+            next += group.len();
+        }
+        let mut rows: Vec<String> = vec![String::new(); files.len()];
+        let mut turn: Vec<usize> = (0..files.len()).collect();
+        while !turn.is_empty() {
+            turn.retain(|&at| {
+                let Some((_, hit)) = groups[at].get(files[at]) else { return false };
+                let line = format!("\n{}\t{}", hit.line, hit.text);
+                if line.len() > left {
+                    return false;
+                }
+                left -= line.len();
+                rows[at].push_str(&line);
+                files[at] += 1;
+                true
+            });
+        }
+        if files == [0] && place.is_none_or(|p| p.alone) {
+            let (label, hit) = &groups[0][0];
+            rows[0] = if hit.text.len() <= GROUPED_SECTIONS_MAX - GROUPED_MAX_BYTES {
+                format!("\n{}\t{}", hit.line, hit.text)
+            } else {
+                let read = serde_json::json!({ "file_path": label.as_str(), "offset": hit.line, "limit": 1 });
+                format!("\n[line {} is too long to show; read it with read {read}]", hit.line)
+            };
+            files[0] = 1;
+        }
+        if open && files.len() == groups.len() {
+            let last = files.len() - 1;
+            next = next - groups[last].len() + files[last];
+        }
+        let mut text = lead;
+        for (at, (&shown, rows)) in files.iter().zip(&rows).enumerate() {
+            text.push('\n');
+            head(&mut text, at, shown);
+            text.push_str(rows);
+        }
+        text.push_str(&end(files.len(), next));
+        if capped {
+            text.push_str(&anchor_cap_warning(anchors_end));
+        }
+        self.write_tail(&mut text);
+        Paged { text, next: None, delivered: files.iter().sum(), oversize: false, by_cap: true }
     }
 
     /// Zero-allocation exact length check for non-adaptive modes (`bare`, `files`, `count`).
@@ -855,6 +1068,10 @@ impl PageRender<'_> {
     }
 }
 
+fn anchor_cap_warning(cap: usize) -> String {
+    format!("\n[warning] anchor output capped at {cap} matches; results partial — narrow path/glob/pattern for the full match set.")
+}
+
 /// `runAdaptiveContextGrep`: the anchors after the stream's cap, whose total is known only when the stream ended inside
 /// it; warns only when the requested page goes past the cap.
 #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
@@ -903,7 +1120,7 @@ async fn adaptive_body_from<'a>(
         suffix.push_str(&format!("\n[limit clamped from {requested} to {GREP_CONTEXT_LIMIT_MAX} in context mode]"));
     }
     if shape.complete && !known && (window.limit == usize::MAX || window.offset.saturating_add(window.limit) > cap) {
-        suffix.push_str(&format!("\n[warning] anchor output capped at {cap} matches; results partial — narrow path/glob/pattern for the full match set."));
+        suffix.push_str(&anchor_cap_warning(cap));
     }
     let expanded = super::super::grep_context::expand(
         io,
@@ -1388,7 +1605,7 @@ mod count_rows {
         let rows: Vec<(u64, String)> = (1..=20_000u64).map(|line| (line, format!("needle {line:05} {}", "x".repeat(80)))).collect();
 
         let before = crate::fs::grep_context::thread_alloc_count();
-        let mut retainer = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, fanout: false });
+        let mut retainer = BareRetainer::new(BareFit { offset: 0, limit: usize::MAX, cap, keep: cap, fanout: false });
         for (line, text) in rows {
             retainer.push_match(Arc::clone(&path), label.clone(), line, text);
         }
@@ -1458,7 +1675,7 @@ mod count_rows {
         let window = Window { limit: usize::MAX, offset: 0, context: None, case_insensitive: false, clamped_from: None };
         let cap = 681usize;
         let mut sources = SourceCache::default();
-        let paged = GrepTool::page((&ctx, &mut sources), &collected, window, "needle", (Mode::Content, false, true), cap, Some(cap), Totals::Streamed)
+        let paged = GrepTool::page((&ctx, &mut sources), &collected, window, "needle", (Mode::Content, false, Cut::Section), cap, Some(cap), Totals::Streamed)
             .await
             .expect("adaptive page");
         assert_eq!(paged.delivered, 17);
@@ -1538,7 +1755,7 @@ fn longer_paths(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The numbered rows a grep answer shows, per file as the answer names it: the rows under a context block's
-/// `# path:line [lines a-b]`, the rows under a bare group's path line or a one-file section's `# grep path` (`only`, the
+/// `# path:line [lines a-b]` or a grouped page's `# path [a/b hits…]`, the rows under a bare group's path line or a one-file section's `# grep path` (`only`, the
 /// call's one scope, for an answer over one file, which names none), and each `path:line:text` row of a listing that
 /// could be a row of no file in `others`.
 fn shown_rows(text: &str, only: Option<&str>, others: &std::collections::HashSet<&str>) -> Vec<(String, Vec<(u64, String)>)> {
@@ -1546,6 +1763,8 @@ fn shown_rows(text: &str, only: Option<&str>, others: &std::collections::HashSet
     static COMPACT: std::sync::LazyLock<regex::Regex> =
         std::sync::LazyLock::new(|| regex::Regex::new(r"^(.+?):(\d+):(.*?)(?: \[lines \d+-\d+\])?$").expect("compact row"));
     static HITS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^(.+) \((\d+) hits\)$").expect("hit count"));
+    static GROUPED: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r"^# (.+) \[(?:\d+/)?\d+\+? hits(?:, rest offset:\d+)?\]$").expect("grouped file"));
     let numbered = |line: &str| {
         let digits = line.bytes().take_while(u8::is_ascii_digit).count();
         digits > 0 && line[digits..].starts_with('\t')
@@ -1565,7 +1784,7 @@ fn shown_rows(text: &str, only: Option<&str>, others: &std::collections::HashSet
             if let (Some(label), Ok(n)) = (&label, line[..digits].parse()) {
                 push(label, n, row);
             }
-        } else if let Some(block) = BLOCK.captures(line) {
+        } else if let Some(block) = BLOCK.captures(line).or_else(|| GROUPED.captures(line)) {
             label = Some(block[1].to_owned());
         } else if let Some(section) = line.strip_prefix("# grep ") {
             // A section of one path names the file its bare rows are of; a pattern's section names none.
@@ -1611,6 +1830,16 @@ mod shown_row_labels {
         assert_eq!(
             shown("# a.txt:3 [lines 3-3]\n3\tx\n# :9 [lines 9-9]\n9\tx\n# b.txt:2 [lines 2-2]\n2\tx"),
             [("a.txt".to_owned(), vec![rows(3), rows(9)]), ("b.txt".to_owned(), vec![rows(2)])]
+        );
+    }
+
+    /// A grouped page's rows are those of the file its line names; a line it only names is a row of none.
+    #[test]
+    fn a_grouped_pages_rows_are_those_of_the_file_named_above_them() {
+        let text = "[9+ matches in 3+ files, too long]\n# grep x.rs [2/7 hits, rest offset:2]\n3\tx\n[line 4 is too long to show; read it]\n# b.rs [1 hits]\n8\tx\n# c.rs [0/1+ hits]\n[more matches: same grep call + {\"offset\":9}]";
+        assert_eq!(
+            shown_rows(text, None, &HashSet::new()),
+            [("grep x.rs".to_owned(), vec![(3, "x".to_owned())]), ("b.rs".to_owned(), vec![(8, "x".to_owned())])]
         );
     }
 
@@ -1973,7 +2202,7 @@ impl Tool for GrepTool {
         // An answer past the inline limit reaches the model as a preview, which shows none of its rows for sure; a list
         // of files or of counts shows no row of any file.
         if let (Some(response), Some(ToolPart::Text(text))) = (ctx.options.response, output.parts.first())
-            && text.encode_utf16().count() <= super::super::view::GREP_INLINE_MAX
+            && !past_inline(text)
             && let Ok(args) = promote_output_mode(promote_legacy_args(args, true))
             && mode_of(&args) == Mode::Content
             && !arg_bool(&args, "-o")
@@ -2025,36 +2254,53 @@ impl GrepTool {
                 }
             }
         }
-        // A resumed fan-out (`section`) goes straight to the sections it names.
-        if args.get("section").is_some() {
-            return match self.fanout_paged((ctx, &mut sources), &args, cap, None, &mut complete).await? {
-                Some(text) => Ok(output(text, complete)),
-                None => {
-                    Err(invalid("section", "range", "Error: grep arg \"section\" continues a call over several paths or patterns; this call has one section."))
-                }
-            };
+        // A resumed fan-out (`section`) goes straight to the sections it names. A call with one section is its own section 0.
+        if let Some(section) = args.get("section").cloned() {
+            if let Some(text) = self.fanout_paged((ctx, &mut sources), &args, cap, None, Cut::Section, &mut complete).await? {
+                return Ok(output(text, complete));
+            }
+            if section.as_u64() != Some(0) {
+                return Err(invalid(
+                    "section",
+                    "range",
+                    "Error: grep arg \"section\" continues a call over several paths or patterns; this call has one section.",
+                ));
+            }
+            if let Some(object) = args.as_object_mut() {
+                object.shift_remove("section");
+            }
         }
         // The call's cap is shared evenly by its sections.
         let cap = (cap / section_count(&args)).max(512);
-        match self.answer((ctx, &mut sources), args.clone(), cap, Some(cap), &mut complete).await? {
-            AnswerOutcome::Fit(text) => {
-                // One section is fitted to the cap where it is rendered. A call of several sections has the cap for each of them:
-                // with one past it, or a result too large for the cap named in place of being shown, or context blocks dropped to
-                // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
-                // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
-                if (section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)))
-                    && let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, None, &mut complete).await?
-                {
-                    return Ok(output(paged, complete));
-                }
-                Ok(output(text, complete))
+        let text = match self.answer((ctx, &mut sources), args.clone(), cap, Some(cap), &mut complete).await? {
+            // One section is fitted to the cap where it is rendered. A call of several sections has the cap for each of them:
+            // with one past it, or a result too large for the cap named in place of being shown, or context blocks dropped to
+            // fit (each section stops where its own budget ends, so no one offset continues them all), each section is
+            // re-delivered as whole results with its own (section, offset) cursor ([`Self::fanout_paged`]).
+            AnswerOutcome::Fit(text) if section_over(&text, cap) || text.contains(OVERSIZE_MARK) || (is_context && text.contains(PAGED_MARK)) => {
+                self.fanout_paged((ctx, &mut sources), &args, cap, None, Cut::Section, &mut complete).await?.unwrap_or(text)
             }
+            AnswerOutcome::Fit(text) => text,
             AnswerOutcome::Overflow(pre) => {
-                if let Some(paged) = self.fanout_paged((ctx, &mut sources), &args, cap, Some(pre), &mut complete).await? {
-                    return Ok(output(paged, complete));
-                }
-                Ok(output(String::new(), complete))
+                self.fanout_paged((ctx, &mut sources), &args, cap, Some(pre), Cut::Section, &mut complete).await?.unwrap_or_default()
             }
+        };
+        let text = self.grouped_if_long((ctx, &mut sources), &args, text, &mut complete).await?;
+        Ok(output(text, complete))
+    }
+
+    /// `text`, the answer to a call of several sections, or each of them cut to its share of a grouped page when the
+    /// whole would not reach the model inline. A call of one section was grouped where it was rendered
+    /// ([`Self::search_paged`]).
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn grouped_if_long(&self, io: GrepIo<'_>, args: &JsonValue, text: String, complete: &mut bool) -> Result<String, ToolError> {
+        if !past_inline(&text) {
+            return Ok(text);
+        }
+        match self.fanout_paged(io, args, GROUPED_MAX_BYTES, None, Cut::Grouped(None), complete).await {
+            Ok(grouped) => Ok(grouped.unwrap_or(text)),
+            Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => Err(e),
+            Err(_) => Ok(text),
         }
     }
 }
@@ -2192,6 +2438,7 @@ impl GrepTool {
                         offset: window.offset,
                         limit: window.limit,
                         cap: per_path,
+                        keep: grep_max_bytes().max(per_path),
                         fanout: false,
                     });
                     let collected = futures::future::try_join_all(list.iter().map(|p| {
@@ -2383,6 +2630,7 @@ impl GrepTool {
                             offset: window.offset,
                             limit: window.limit,
                             cap: (j + 1).saturating_mul(per_pattern),
+                            keep: grep_max_bytes().max((j + 1).saturating_mul(per_pattern)),
                             fanout: true,
                         });
                         async move {
@@ -2468,7 +2716,7 @@ impl GrepTool {
         fit: Option<usize>,
         complete: &mut bool,
     ) -> Result<String, ToolError> {
-        let paged = self.search_paged(io, args, pattern, mode, fanout, false, budget, fit, complete).await?;
+        let paged = self.search_paged(io, args, pattern, mode, fanout, budget, fit, complete).await?;
         *complete &= !paged.by_cap;
         match (paged.oversize, paged.next) {
             // A result named for being too large is not skipped: the call that goes on after it is given, as a section of a
@@ -2489,8 +2737,8 @@ impl GrepTool {
     /// from the result limit. The collected hits are rendered as often as the fit needs; nothing is scanned again. A page
     /// cut to fit is the first `n` results after the offset (a prefix of whole logical units: a match row, a context block
     /// with the matches it covers, a file row, a count row), and the renderer's own paging notice names the offset of the
-    /// first one not delivered. `section`: the page is one section of a compound answer, whose cursor names that offset,
-    /// so it is rendered as such a prefix whatever left results behind (the limit, the context budget or the byte cap).
+    /// first one not delivered. When the page would not reach the model inline, it is grouped by file instead
+    /// ([`Cut::Grouped`]).
     #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
     #[allow(clippy::too_many_arguments)]
     async fn search_paged(
@@ -2500,20 +2748,25 @@ impl GrepTool {
         pattern: &str,
         mode: Mode,
         fanout: bool,
-        section: bool,
         budget: usize,
         fit: Option<usize>,
         complete: &mut bool,
     ) -> Result<Paged, ToolError> {
         let window = Window::of(args, mode);
         let bare_fit = (mode == Mode::Content && window.context == BARE)
-            .then(|| fit.map(|cap| BareFit { offset: window.offset, limit: window.limit, cap, fanout }))
+            .then(|| fit.map(|cap| BareFit { offset: window.offset, limit: window.limit, cap, keep: grep_max_bytes().max(cap), fanout }))
             .flatten();
         // The native search window (serve_search/search.rs `collect_until`): the scan stops one hit past what the call
         // can show, so the length of a cut stream is unknown.
         let collected = self.collect_with(io.0, args, pattern, mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await?;
         *complete &= collected.complete && collected.errors.is_empty();
-        Self::page(io, &collected, window, pattern, (mode, fanout, section), budget, fit, Totals::Streamed).await
+        let (ctx, sources) = io;
+        let paged = Self::page((ctx, &mut *sources), &collected, window, pattern, (mode, fanout, Cut::Page), budget, fit, Totals::Streamed).await?;
+        if !past_inline(&paged.text) {
+            return Ok(paged);
+        }
+        let shape = (mode, fanout, Cut::Grouped(None));
+        Self::page((ctx, sources), &collected, window, pattern, shape, GROUPED_MAX_BYTES, Some(GROUPED_MAX_BYTES), Totals::Streamed).await
     }
 
     /// Renders `collected` only if the whole requested window fits within `cap` bytes (and in context mode,
@@ -2592,7 +2845,7 @@ impl GrepTool {
         collected: &Collected,
         window: Window,
         pattern: &str,
-        (mode, fanout, section): (Mode, bool, bool),
+        (mode, fanout, cut): (Mode, bool, Cut),
         budget: usize,
         fit: Option<usize>,
         totals: Totals,
@@ -2641,12 +2894,33 @@ impl GrepTool {
             files,
             counts,
         };
+        // The matches of the page's first file that lie before the page.
+        let before_first = match (collected.retained, after_hits.first()) {
+            (Some(meta), _) => meta.skipped_in_first,
+            (None, Some((_, first))) => collected.all[..window.offset].iter().filter(|(_, hit)| hit.path == first.path).count(),
+            (None, None) => 0,
+        };
+        let grouped = match (cut, fit) {
+            (Cut::Grouped(place), Some(cap)) if mode == Mode::Content && !after_hits.is_empty() => Some((place, cap)),
+            _ => None,
+        };
+        if let Some((place, cap)) = grouped.filter(|_| window.context == BARE) {
+            return Ok(match render.render_if_fits(window, cap) {
+                Some(text) => Paged::of(text, &window, available),
+                None => render.compose_grouped(window, cap, place, before_first),
+            });
+        }
         if mode != Mode::Content || window.context == BARE {
-            return Ok(render.fit_non_adaptive(window, fit));
+            let paged = render.fit_non_adaptive(window, fit);
+            // A list of files or counts is in its order: a shorter page of it, of the rows already ordered.
+            if cut == Cut::Page && mode != Mode::Content && past_inline(&paged.text) {
+                return Ok(render.fit_non_adaptive(window, Some(GROUPED_MAX_BYTES)));
+            }
+            return Ok(paged);
         }
         // A section of a compound answer is always the first `limit` results after its offset, none dropped out of order by
         // the context budget or skipped: what the renderer cannot fit is cut by the page below, and the cursor names it.
-        let (text, trimmed_to) = render.compose_adaptive((ctx, sources), window, section).await?;
+        let (text, trimmed_to) = render.compose_adaptive((ctx, sources), window, cut != Cut::Page).await?;
         let Some(cap) = fit.filter(|cap| text.len() > *cap) else {
             return Ok(match trimmed_to {
                 Some(shown) => {
@@ -2657,6 +2931,9 @@ impl GrepTool {
                 None => Paged::of(text, &window, available),
             });
         };
+        if let Some((place, cap)) = grouped {
+            return Ok(render.compose_grouped(window, cap, place, before_first));
+        }
         let upper = if window.limit == usize::MAX { available } else { window.limit.min(available) }.max(1);
         let (mut low, mut high, mut best, mut failed_one) = (1usize, upper, None::<(usize, String)>, None::<String>);
         while low <= high {
@@ -2704,6 +2981,7 @@ impl GrepTool {
         args: &JsonValue,
         cap: usize,
         pre: Option<PreCollected>,
+        cut: Cut,
         complete: &mut bool,
     ) -> Result<Option<String>, ToolError> {
         let (patterns, note) = pattern_list(&arg_strings(args, "pattern"));
@@ -2743,73 +3021,125 @@ impl GrepTool {
             (Some(path), false) => super::super::patch_guard::normalize_output_path(path),
             (None, _) => format!("pattern:{}", serde_json::to_string(&pats[j]).unwrap_or_default()),
         };
-        let (mut parts, mut missed) = (Vec::<String>::new(), Vec::<String>::new());
+        let reserve = |label: &str| "# grep \n".len() + label.len() + 180 + label.len() + 2;
+        let mut sections = Vec::new();
         for section in start..if resumed { start + 1 } else { total } {
             let (i, j) = (section / pats.len(), section % pats.len());
             // `section` given: its offset is the first section's alone; none: Node's, every section's.
-            let offset = if resumed { if section == start { given } else { 0 } } else { given };
             let mut one = args.clone();
             if let Some(object) = one.as_object_mut() {
                 object.shift_remove("section");
-                object.insert("offset".to_owned(), JsonValue::from(offset));
+                object.insert("offset".to_owned(), JsonValue::from(given));
                 object.insert("pattern".to_owned(), JsonValue::String(pats[j].clone()));
                 if let Some(path) = &paths[i] {
                     object.insert("path".to_owned(), JsonValue::String(path.clone()));
                 }
             }
             let label = label_of(i, j);
-            let header = format!("# grep {label}\n");
-            let reserve = 180 + label.len();
-            let room = cap.saturating_sub(header.len() + reserve + 2);
-            let outcome = if let Some((pattern, sections)) = &mut combined {
-                let (hits, is_file) = std::mem::take(&mut sections[i]);
-                if hits.is_empty() {
-                    Ok(Paged::whole(no_matches(true)))
-                } else {
-                    let collected = Collected {
-                        all: hits,
-                        retained: None,
-                        complete: true,
-                        timed_out: false,
-                        scan_errors: 0,
-                        binary_skipped: 0,
-                        binary_matched: Vec::new(),
-                        errors: Vec::new(),
-                        single: is_file,
-                        all_bad: false,
-                    };
-                    Self::page(
-                        (ctx, sources),
-                        &collected,
-                        Window::of(&one, mode),
-                        pattern,
-                        (mode, false, true),
-                        room.max(512),
-                        Some(room.max(1)),
-                        Totals::Combined,
-                    )
-                    .await
-                }
+            let window = Window::of(&one, mode);
+            let (found, pattern, totals) = if let Some((pattern, sections)) = &mut combined {
+                let (all, single) = std::mem::take(&mut sections[i]);
+                let collected = Collected {
+                    all,
+                    retained: None,
+                    complete: true,
+                    timed_out: false,
+                    scan_errors: 0,
+                    binary_skipped: 0,
+                    binary_matched: Vec::new(),
+                    errors: Vec::new(),
+                    single,
+                    all_bad: false,
+                };
+                (Ok(collected), pattern.as_str(), Totals::Combined)
             } else if let Some(found) = pre_sections.as_mut().and_then(Iterator::next) {
-                match found {
-                    Ok(collected) => {
-                        *complete &= collected.complete && collected.errors.is_empty();
-                        Self::page(
-                            (ctx, sources),
-                            &collected,
-                            Window::of(&one, mode),
-                            &pats[j],
-                            (mode, by_pattern, true),
-                            room.max(512),
-                            Some(room.max(1)),
-                            Totals::Streamed,
-                        )
-                        .await
-                    }
-                    Err(e) => Err(e),
-                }
+                (found, pats[j].as_str(), Totals::Streamed)
             } else {
-                self.search_paged((ctx, sources), &one, &pats[j], mode, by_pattern, true, room.max(512), Some(room.max(1)), complete).await
+                let room = cap.saturating_sub(reserve(&label)).max(1);
+                let bare_fit = (mode == Mode::Content && window.context == BARE).then_some(BareFit {
+                    offset: window.offset,
+                    limit: window.limit,
+                    cap: room,
+                    keep: grep_max_bytes().max(room),
+                    fanout: by_pattern,
+                });
+                match self.collect_with(ctx, &one, &pats[j], mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await {
+                    Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
+                    found => (found, pats[j].as_str(), Totals::Streamed),
+                }
+            };
+            sections.push(SectionHits {
+                place: Place { section, in_one_path: by_pattern.then_some(j), alone: resumed },
+                label,
+                found,
+                pattern: pattern.to_owned(),
+                window,
+                totals,
+            });
+        }
+        for found in sections.iter().filter_map(|s| s.found.as_ref().ok()) {
+            *complete &= found.complete && found.errors.is_empty();
+        }
+        let kind = match (by_path, by_pattern) {
+            (true, true) => "sections",
+            (true, false) => "paths",
+            _ => "patterns",
+        };
+        let mut text = Self::render_sections((ctx, &mut *sources), &sections, total, (mode, by_pattern, cut), (cap, &reserve), kind, complete).await?;
+        if cut == Cut::Section && past_inline(&text) {
+            let shape = (mode, by_pattern, Cut::Grouped(None));
+            text = Self::render_sections((ctx, sources), &sections, total, shape, (GROUPED_MAX_BYTES, &reserve), kind, complete).await?;
+        }
+        Ok(Some(format!("{note}{text}")))
+    }
+
+    /// The sections' hits rendered under their headers, each with the cap (`cap`) or, grouped, with its share of it.
+    #[allow(clippy::result_large_err, reason = "preserve the canonical ToolError/FsError payload and exact filesystem-tool error contract without API boxing")]
+    async fn render_sections(
+        (ctx, sources): GrepIo<'_>,
+        sections: &[SectionHits],
+        total: usize,
+        (mode, by_pattern, cut): (Mode, bool, Cut),
+        (cap, reserve): (usize, &(dyn Fn(&str) -> usize + Sync)),
+        kind: &str,
+        complete: &mut bool,
+    ) -> Result<String, ToolError> {
+        let grouped = matches!(cut, Cut::Grouped(_));
+        let (mut parts, mut missed) = (Vec::<String>::new(), Vec::<(usize, &String)>::new());
+        let mut unshown = Unshown::default();
+        let (mut left, mut used) = (cap, 0);
+        for (at, hits) in sections.iter().enumerate() {
+            let SectionHits { place, label, found, pattern, window, totals } = hits;
+            if !unshown.is_empty() {
+                if found.as_ref().is_ok_and(Collected::found_nothing) {
+                    missed.push((place.section, label));
+                } else {
+                    unshown.push(hits, mode);
+                }
+                continue;
+            }
+            // A path heading names the file its rows are of, so only one with a pattern is cut.
+            let header = match super::super::common::byte_prefix(label, GROUPED_HEADING_MAX) {
+                short if grouped && by_pattern && short.len() < label.len() => format!("# grep {short}…\n"),
+                _ => format!("# grep {label}\n"),
+            };
+            // The sections of a grouped answer share one size, and what one leaves goes to those after it.
+            let (cap, room, cut) = if grouped {
+                let share = (left / (sections.len() - at)).max(GROUPED_SECTION_MIN.min(GROUPED_SECTIONS_MAX / total));
+                (share, share.saturating_sub(header.len() + 2), Cut::Grouped(Some(*place)))
+            } else {
+                (cap, cap.saturating_sub(reserve(label)), cut)
+            };
+            let outcome = match found {
+                Ok(found) if *totals == Totals::Combined && found.all.is_empty() => Ok(Paged::whole(no_matches(true))),
+                Ok(found) => {
+                    let shape = (mode, by_pattern && *totals == Totals::Streamed, cut);
+                    Self::page((ctx, &mut *sources), found, *window, pattern, shape, room.max(512), Some(room.max(1)), *totals).await
+                }
+                Err(e) => {
+                    *complete = false;
+                    Ok(Paged::whole(e.message_for_model.clone()))
+                }
             };
             let paged = match outcome {
                 Ok(paged) => paged,
@@ -2823,7 +3153,7 @@ impl GrepTool {
             // response showed, so here each section is its own complete result and a line two patterns match is in both.
             let body = paged.text;
             if body == no_matches(true) || body == no_matches(false) {
-                missed.push(label_of(i, j));
+                missed.push((place.section, label));
                 continue;
             }
             if body.trim().is_empty() {
@@ -2836,30 +3166,38 @@ impl GrepTool {
             // named instead of shown), its cursor is the first result after what was delivered or named.
             if let Some(next) = paged.next {
                 *complete &= !paged.by_cap;
-                let reached =
-                    if paged.by_cap { format!("response limit {}", format_cap_size(cap)) } else { format!("result limit {}", Window::of(args, mode).limit) };
+                let reached = if paged.by_cap { format!("response limit {}", format_cap_size(cap)) } else { format!("result limit {}", window.limit) };
                 let _ = write!(
                     part,
-                    "\n[{reached} reached after {} result(s); this section goes on at offset {next}. Continue with same grep call + {{\"section\":{section},\"offset\":{next}}}]",
-                    paged.delivered,
+                    "\n[{reached} reached after {} result(s); this section goes on at offset {next}. Continue with same grep call + {{\"section\":{},\"offset\":{next}}}]",
+                    paged.delivered, place.section,
                 );
             }
+            if grouped {
+                *complete &= !paged.by_cap;
+                if !parts.is_empty() && used + part.len() > GROUPED_SECTIONS_MAX {
+                    *complete = false;
+                    unshown.push(hits, mode);
+                    continue;
+                }
+            }
+            left = left.saturating_sub(part.len());
+            used += part.len() + 2;
             parts.push(part);
         }
+        parts.extend(unshown.write(sections.first().map_or(0, |s| s.window.offset)));
         if !missed.is_empty() {
-            let kind = match (by_path, by_pattern) {
-                (true, true) => "sections",
-                (true, false) => "paths",
-                _ => "patterns",
-            };
-            let all_missed = missed.len() == total && parts.is_empty();
-            parts.push(if all_missed {
+            let labels = serde_json::to_string(&missed.iter().map(|(_, label)| label).collect::<Vec<_>>()).unwrap_or_default();
+            parts.push(if missed.len() == total && parts.is_empty() {
                 no_matches(true)
+            } else if grouped && labels.len() > GROUPED_MISSED_MAX {
+                let numbers: Vec<usize> = missed.iter().map(|(section, _)| *section).collect();
+                format!("{} section numbers={}", no_matches(true), serde_json::to_string(&numbers).unwrap_or_default())
             } else {
-                format!("{} {kind}={}", no_matches(true), serde_json::to_string(&missed).unwrap_or_default())
+                format!("{} {kind}={labels}", no_matches(true))
             });
         }
-        Ok(Some(format!("{note}{}", parts.join("\n\n"))))
+        Ok(parts.join("\n\n"))
     }
 
     /// grep-pattern-fanout.mjs `runCombinedFanout`: one scan carrying every pattern over a folder, its lines attributed
