@@ -2,7 +2,7 @@
 // (its own React root, owner of the page) asks, and the app shell (owner of the
 // pane workspace) opens the main browser tab and folds the side panel.
 
-import { AUTH_SETTINGS_MESSAGE, openAuthSettings } from './open-auth-settings-event';
+import { AUTH_SETTINGS_ASK, openAuthSettings } from './open-auth-settings-event';
 
 export interface BrowserMainRequest {
   /** The conversation session whose side browser the page came from. */
@@ -30,7 +30,7 @@ export function onBrowserMainRequested(listener: Listener): () => void {
   const stop = window.mixdogDesktop?.separate?.on((event) => {
     if (event.type !== 'message') return;
     if (event.message.name === OPEN_IN_MAIN) listener(event.message.detail as BrowserMainRequest);
-    else if (event.message.name === AUTH_SETTINGS_MESSAGE) openAuthSettings();
+    else if (event.message.name === AUTH_SETTINGS_ASK) openAuthSettings();
   });
   return () => {
     listeners.delete(listener);
