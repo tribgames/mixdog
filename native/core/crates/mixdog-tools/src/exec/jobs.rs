@@ -90,6 +90,7 @@ pub use checkin::check_in_interval_ms;
 pub use checkin::checked_in_job;
 pub use registry::CommandMask;
 pub use registry::ExecRuntime;
+pub(crate) use registry::KeptJob;
 pub use registry::StartError;
 pub use state::Job;
 use state::*;
@@ -930,7 +931,7 @@ mod tests {
             let note = job.notification(output);
             let card = job.notice_card(task);
             let text = mixdog_protocol::text_class::completion_card_text(&note, &card).expect("a card");
-            assert_eq!(mixdog_protocol::text_class::completion_notes(&text), note, "the note comes back from its card's text");
+            assert_eq!(mixdog_protocol::text_class::completion_note(&text), Some(note), "the note comes back from its card's text");
             let text = text.replace(&shown_path(&job.stdout_log), "LOG");
             let body = if output.is_empty() { String::new() } else { format!("{output}\n") };
             assert_eq!(
@@ -943,7 +944,7 @@ mod tests {
         let job = Job { command, survivors: true, ..test_job(&runtime, "task-n", dir.path(), JobState::new(None), true) };
         let note = job.survivors_notification();
         let text = mixdog_protocol::text_class::completion_card_text(&note, &job.notice_card("completed")).expect("a card");
-        assert_eq!(mixdog_protocol::text_class::completion_notes(&format!("{text}\n{text}")), format!("{note}\n{note}"));
+        assert_eq!(mixdog_protocol::text_class::completion_note(&text), Some(note));
     }
 
     #[test]

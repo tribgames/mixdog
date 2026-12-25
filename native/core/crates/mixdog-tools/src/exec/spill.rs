@@ -53,11 +53,7 @@ fn rewrite_record(shared: &Shared, owner: &Path) -> std::io::Result<()> {
 
 /// Whether `id` can name a job's files: a shell task id, nothing that reaches outside the folder (`validJobId`).
 fn job_file_id(id: &str) -> bool {
-    let numbered = id.strip_prefix('b').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
-    // A task named by its call, as every one was before they were numbered.
-    let by_call =
-        id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
-    numbered || by_call
+    id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
 }
 
 /// The two logs of job `id` in `dir` (stdout, stderr).
@@ -81,6 +77,29 @@ pub async fn read_record(lane: impl LaneToken, cancel: &CancellationToken, dir: 
     let path = dir.join(format!("{id}{OWNER_SUFFIX}"));
     let job = lane.submit(cancel, move |_| parse_record(&path)).ok()?;
     job.await.ok()?
+}
+
+/// The ownership records of `dir` whose task the short id `given` names. Only those are read.
+pub async fn named_records(
+    lane: impl LaneToken,
+    cancel: &CancellationToken,
+    dir: &Path,
+    given: &str,
+) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+    let (dir, given) = (dir.to_owned(), given.to_owned());
+    let Ok(job) = lane.submit(cancel, move |_| {
+        let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        entries
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(OWNER_SUFFIX).filter(|id| job_file_id(id) && mixdog_protocol::short_note::names_task(id, &given))?;
+                Some((id.to_owned(), parse_record(&entry.path())?))
+            })
+            .collect()
+    }) else {
+        return Vec::new();
+    };
+    job.await.unwrap_or_default()
 }
 
 /// The ownership records of `dir` by task id, in name order, those last written more than `within` ago left out

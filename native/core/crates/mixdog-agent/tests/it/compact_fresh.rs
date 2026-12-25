@@ -1855,3 +1855,19 @@ async fn fresh_compaction_index_only_with_cwd_unifies_paths_keeps_bracket_route_
         assert!(!round2_text.contains("<restored-files>") && !round2_text.contains("DISK_SENTINEL_MUST_NOT_BE_READ"), "{round2_text}");
     }
 }
+
+/// A handoff is one more way to a model: it reads the runtime's notes as every other request does.
+#[test]
+fn a_handoff_carries_the_short_notes() {
+    use mixdog_agent::message::{AgentMessage, Source, ToolKind};
+    let note = "<task-notification>\n<task-id>task_agent_1</task-id>\n<status>completed</status>\n<summary>Agent \"rev\"</summary>\n<result>\nDone.\n</result>\n</task-notification>";
+    let mut start =
+        AgentMessage::tool_text("c1", "agent task: t9\nstatus: running\ntype: spawn\ntarget: rev sess_1\nnotification: on completion", ToolKind::Normal);
+    start.tool_meta = Some(serde_json::json!({ "code": "agent-view" }));
+    let handed =
+        mixdog_agent::compact::fresh::Handoff::from_messages(vec![start, AgentMessage::sourced(Source::TaskNotification, note), AgentMessage::user(note)]);
+    assert_eq!(
+        handed.render_body(true),
+        format!("## Tool result\nagent rev: started\n\n## User\n<agent tag=\"rev\" status=\"completed\">\nDone.\n</agent>\n\n## User\n{note}")
+    );
+}

@@ -76,7 +76,7 @@ impl SessionStore for DirectoryReportSessions {
 fn holds_report(held: &Holding) -> bool {
     match held.work.kind {
         WorkKind::ShellJob => held.reporting || !held.work.has_survivors,
-        WorkKind::AgentTask => JobKind::ToolCall.gave(&held.work.task_id),
+        WorkKind::AgentTask => held.work.task_id.starts_with(JobKind::ToolCall.id_prefix()),
     }
 }
 
@@ -177,7 +177,6 @@ mod tests {
         let calls = JobBoard::of_tool_calls(Arc::new(Still), None);
         let agents = JobBoard::new(Arc::new(Still), None, None);
         assert!(holds_report(&held(WorkKind::AgentTask, &calls.new_task_id(), false)));
-        assert!(holds_report(&held(WorkKind::AgentTask, "c345", false)));
         assert!(!holds_report(&held(WorkKind::AgentTask, &agents.new_task_id(), false)));
         assert!(holds_report(&held(WorkKind::ShellJob, "task-c1", false)));
         assert!(!holds_report(&held(WorkKind::ShellJob, "task-c1", true)), "only its survivors are left");

@@ -2,28 +2,75 @@
 
 use super::*;
 
-/// The short number is the one id of a job: its answer names it, `task` reads and cancels it by it, and a later run over the same
-/// data goes on counting, with the job of the run before still read by its own.
-#[tokio::test]
-async fn a_job_goes_by_one_short_id_that_a_later_run_does_not_give_again() {
-    let rig = rig();
-    let ids = || Arc::new(TaskIds::new(rig.dir.path().join("task-ids"), mixdog_rt::testing::tokens().durability_io));
-    let start = serde_json::json!({"command": "sleep 100", "background": true});
-    rig.runtime.set_task_ids(ids());
-    let started = rig.shell.call(&ctx(&rig, "same"), start.clone()).await.unwrap();
-    assert_eq!(started.meta.unwrap()["executionId"], "b1");
-    let second = body(rig.shell.call(&ctx(&rig, "same"), start.clone()).await);
-    assert!(second.contains("task_id: b2\n"), "{second}");
-    let c = ctx(&rig, "t1");
-    let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "b1"})).await);
-    assert!(cancelled.contains("task_id: b1\n"), "{cancelled}");
-    let read = body(rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "b1"})).await);
-    assert!(read.contains("task_id: b1\n") && read.contains("status: cancelled\n"), "{read}");
+/// The id the model reads in the note of a shell result.
+fn told_id(output: ToolOutput) -> String {
+    let [ToolPart::Text(text)] = &output.parts[..] else { panic!("one text: {output:?}") };
+    let note = mixdog_protocol::short_note::short_result(text, output.meta.as_ref().expect("a marked result")).expect("a start note");
+    note.strip_prefix("task ").and_then(|rest| rest.split_once(':')).expect("a task's note").0.to_owned()
+}
 
-    let later = ExecRuntime::new(rig.runtime.config.clone_for_test());
-    later.set_task_ids(ids());
-    let third = ShellTool::new(later.clone()).call(&ctx(&rig, "same"), start).await.unwrap();
-    assert_eq!(third.meta.unwrap()["executionId"], "b101");
+/// A job keeps its own id; the short one the model reads is made from it, and names it to `task` in its own conversation only.
+#[tokio::test]
+async fn a_job_answers_to_the_short_id_made_from_its_own() {
+    let rig = rig();
+    let started = rig.shell.call(&ctx(&rig, "same"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    assert_eq!(started.meta.as_ref().unwrap()["executionId"], "task-same");
+    let id = told_id(started);
+    assert_eq!(id, "bpzv7sn");
+    let call = |action: &str, id: &str| serde_json::json!({"action": action, "task_id": id});
+    let mut other = ctx(&rig, "o1");
+    other.thread_id = ThreadId::from("other");
+    assert_eq!(body(rig.task.call(&other, call("cancel", &id)).await), "Error: task not found: bpzv7sn");
+    let c = ctx(&rig, "t1");
+    assert!(body(rig.task.call(&c, call("cancel", &id)).await).contains("task_id: task-same\n"));
+    assert!(body(rig.task.call(&c, call("read", "task-same")).await).contains("status: cancelled\n"));
+}
+
+/// Two jobs of one conversation whose short ids are the same: the id is refused, and the longer ones it names are not.
+#[tokio::test]
+async fn a_short_id_two_jobs_share_is_refused_and_a_longer_one_is_not() {
+    let rig = rig();
+    let start = serde_json::json!({"command": "sleep 100", "background": true});
+    for call in ["x81986", "x141857"] {
+        assert_eq!(told_id(rig.shell.call(&ctx(&rig, call), start.clone()).await.unwrap()), "bi6v2bf");
+    }
+    let c = ctx(&rig, "t1");
+    let call = |id: &str| serde_json::json!({"action": "cancel", "task_id": id});
+    let refused = body(rig.task.call(&c, call("bi6v2bf")).await);
+    assert_eq!(refused, "Error: \"bi6v2bf\" names more than one task: bi6v2bfweovsi1, bi6v2bfl4k1hd2. Nothing was done; use one of these ids.");
+    assert!(rig.runtime.list(&c.thread_id).iter().all(|job| job.is_running()));
+    assert!(body(rig.task.call(&c, call("bi6v2bfl4k1hd2")).await).contains("task_id: task-x81986\n"));
+}
+
+/// An agent's tag that is also a job's id names two tasks: neither is touched.
+#[tokio::test]
+async fn an_id_that_is_also_an_agents_tag_is_refused() {
+    struct Tagged(Arc<FakeAgentTasks>);
+    impl AgentTasks for Tagged {
+        fn list(&self, owner: &ThreadId) -> Vec<AgentTaskRow> {
+            self.0.list(owner)
+        }
+        fn view(&self, owner: &ThreadId, task_id: &str) -> Option<AgentTaskView> {
+            self.0.view(owner, task_id)
+        }
+        fn tagged(&self, _: &ThreadId, tag: &str) -> Option<String> {
+            matches!(tag, "task-l1" | "bnotes1").then(|| "task_agent_1".to_owned())
+        }
+        fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<AgentTaskCancellation> {
+            self.0.cancel(owner, task_id, reason)
+        }
+        fn acknowledge(&self, _: &str) {}
+    }
+    let rig = rig();
+    let agents = FakeAgentTasks::running();
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(Arc::new(Tagged(agents.clone())));
+    rig.shell.call(&ctx(&rig, "l1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let c = ctx(&rig, "t1");
+    let refused = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-l1"})).await);
+    assert!(refused.starts_with("Error: \"task-l1\" names more than one task: b") && refused.contains(", task_agent_1."), "{refused}");
+    assert!(rig.runtime.list(&c.thread_id)[0].is_running() && agents.cancelled.lock().unwrap().is_empty());
+    let cancelled = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "bnotes1"})).await);
+    assert!(cancelled.contains("cancelled: agent/"), "{cancelled}");
 }
 
 /// `task-tool.mjs:113-116`, `:466-514`: `task` lists the agent tasks beside the shell jobs and reads and cancels one by the id

@@ -211,7 +211,6 @@ pub struct ExecRuntime {
     expiry_wake: Arc<tokio::sync::Notify>,
     pub(super) delivered_changed: watch::Sender<u64>,
     pub(super) provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
-    ids: std::sync::OnceLock<Arc<super::super::task_ids::TaskIds>>,
     /// [`Self::set_mask`], shared with every job.
     pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
     /// Each owner's quiet check-ins ([`super::checkin`]).
@@ -399,7 +398,6 @@ impl ExecRuntime {
             expiry_wake: Arc::new(tokio::sync::Notify::new()),
             delivered_changed: watch::channel(0).0,
             provenance: Mutex::new(None),
-            ids: std::sync::OnceLock::new(),
             mask: Arc::default(),
             check_ins: Mutex::new(HashMap::new()),
             check_in_gate: tokio::sync::Mutex::new(()),
@@ -412,24 +410,6 @@ impl ExecRuntime {
     /// Binds a durable launch provenance and wake-suppression store to this shell runtime.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
         *lock(&self.provenance) = Some(provenance);
-    }
-
-    /// Binds the count this runtime's tasks are named from.
-    pub fn set_task_ids(&self, ids: Arc<super::super::task_ids::TaskIds>) {
-        let _ = self.ids.set(ids);
-    }
-
-    pub fn task_ids(&self) -> Option<Arc<super::super::task_ids::TaskIds>> {
-        self.ids.get().cloned()
-    }
-
-    /// The id of the task a call's command may become: short, and never given before. A runtime with no count to go by names it
-    /// by its call.
-    pub(crate) async fn new_task_id(&self, call_id: &str) -> String {
-        match self.ids.get() {
-            Some(ids) => format!("b{}", ids.next().await),
-            None => format!("task-{call_id}"),
-        }
     }
 
     /// Binds what hides an owner's remembered secrets in a command before any of it is cut.
@@ -1379,6 +1359,20 @@ impl ExecRuntime {
         let record = spill::read_record(self.config.lanes.interactive, cancel, &self.config.spill_dir, id).await?;
         let kept = KeptJob { id: id.to_owned(), record };
         kept.answers_for(owner, self.now_ms()).then_some(kept)
+    }
+
+    /// Every record [`Self::kept`] would answer for whose task `given` names, by its own id or its short one
+    /// ([`mixdog_protocol::short_note::names_task`]), of jobs this runtime does not hold.
+    pub(crate) async fn kept_named(&self, owner: &ThreadId, given: &str, cancel: &CancellationToken) -> Vec<KeptJob> {
+        let mut named: Vec<KeptJob> = self.kept(owner, given, cancel).await.into_iter().collect();
+        if mixdog_protocol::short_note::is_short_id(given) {
+            let records = spill::named_records(self.config.lanes.interactive, cancel, &self.config.spill_dir, given).await;
+            let now = self.now_ms();
+            named.extend(records.into_iter().map(|(id, record)| KeptJob { id, record }).filter(|kept| kept.answers_for(owner, now)));
+        }
+        let held = lock(&self.jobs);
+        named.retain(|kept| !held.contains_key(&kept.id));
+        named
     }
 
     /// `listShellJobRecords`, for the task list: the kept records of `owner`'s background jobs this runtime does not hold.

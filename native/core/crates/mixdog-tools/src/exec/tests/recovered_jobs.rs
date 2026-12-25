@@ -45,6 +45,18 @@ async fn an_ended_job_another_runtime_ran_reads_as_recovered_and_cannot_be_cance
     assert_eq!(body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-done"})).await), "Error: task already completed: task-done");
 }
 
+/// The short id is made from the job's own, so it still names the job after a restart, and on another PC.
+#[tokio::test]
+async fn a_recovered_job_answers_to_its_short_id() {
+    let rig = rig_with_kept_jobs();
+    let note = "<task-notification>\n<task-id>task-done</task-id>\n<status>completed</status>\n<summary>Shell task \"x\"</summary>\n</task-notification>";
+    let short = mixdog_protocol::short_note::short_note(note).unwrap();
+    let id = short.strip_prefix("<task id=\"").and_then(|rest| rest.split_once('"')).unwrap().0;
+    assert!(id.starts_with('b') && id.len() == 7, "{id}");
+    let read = body(rig.task.call(&ctx(&rig, "c1"), serde_json::json!({"action": "read", "task_id": id})).await);
+    assert!(read.starts_with("background task\ntask_id: task-done\n") && read.contains("DONE"), "{read}");
+}
+
 #[tokio::test]
 async fn a_job_another_runtime_left_running_can_be_neither_read_nor_controlled() {
     let rig = rig_with_kept_jobs();

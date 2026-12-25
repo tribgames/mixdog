@@ -148,7 +148,7 @@ fn handoff_message_text(message: &AgentMessage, tool_name: Option<&str>, archive
             format!("[image omitted from summary: {what}]")
         }
     };
-    match &message.message.content {
+    match &*crate::project::model_content(message) {
         Content::Text(text) if !archive_accessible && message.source == Some(Source::CompactSummary) => {
             text.lines().filter(|line| !line.starts_with(TRANSCRIPT_POINTER_LEAD)).collect::<Vec<_>>().join("\n")
         }

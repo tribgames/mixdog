@@ -1215,22 +1215,39 @@ pub(super) fn display_row(item: &ThreadItem) -> Value {
     row
 }
 
-/// A user row's text for a reader that is a model: a delivered completion as the model it was delivered to read it, without
-/// what only its card shows.
+/// A user row's text for a reader that is a model: a delivered completion, or each of a batch, as the model it was delivered to
+/// reads it, without what only its card shows.
 pub fn user_text_for_model(display_text: &str, details: &mixdog_protocol::UserRowDetails) -> String {
-    match details.source {
-        Some(mixdog_protocol::MessageSource::TaskNotification) => mixdog_protocol::text_class::completion_notes(display_text),
-        _ => display_text.to_owned(),
+    if details.source != Some(mixdog_protocol::MessageSource::TaskNotification) {
+        return display_text.to_owned();
     }
+    if details.completions.is_empty() {
+        return completion_for_model(display_text);
+    }
+    let units: Vec<u16> = display_text.encode_utf16().collect();
+    let notes: Option<Vec<String>> =
+        details.completions.iter().map(|one| Some(completion_for_model(&String::from_utf16(units.get(one.start as usize..one.end as usize)?).ok()?))).collect();
+    notes.map_or_else(|| display_text.to_owned(), |notes| notes.join("\n"))
+}
+
+/// The text of one completion's card as a model reads it.
+fn completion_for_model(shown: &str) -> String {
+    let note = mixdog_protocol::text_class::completion_note(shown);
+    let note = note.as_deref().unwrap_or(shown);
+    mixdog_protocol::short_note::short_note(note).unwrap_or_else(|| note.to_owned())
 }
 
 /// The text of a tool row's card for a reader that is a model, without what only the card shows: a completion's own row, which
 /// answers no call, and the result that names the shell task it started or left behind.
 fn card_text_for_model(run: &mixdog_protocol::ToolRun, text: &str) -> String {
     match &run.tool_meta {
-        _ if run.call_id.is_none() => mixdog_protocol::text_class::completion_notes(text),
-        Some(meta) if matches!(meta.code.as_str(), "shell-report" | "shell-survivors") => mixdog_protocol::text_class::task_start_note(text),
-        _ => text.to_owned(),
+        _ if run.call_id.is_none() => completion_for_model(text),
+        Some(meta) => {
+            let started = matches!(meta.code.as_str(), "shell-report" | "shell-survivors");
+            let note = if started { mixdog_protocol::text_class::task_start_note(text) } else { text.to_owned() };
+            mixdog_protocol::short_note::short_shown_result(&note, &meta.code).unwrap_or(note)
+        }
+        None => text.to_owned(),
     }
 }
 

@@ -866,46 +866,46 @@ mod tests {
 
         // 1. Hand-off via ChannelNotifier leaves the finished row undelivered until completions confirms arrival.
         h.shell_tool.call(&h.tool_ctx("del1"), serde_json::json!({"command": "echo one", "background": true})).await.unwrap();
-        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "b1").is_some(), "del1 promoted to background");
-        h.controlled_processes.finish("b1");
+        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del1").is_some(), "del1 promoted to background");
+        h.controlled_processes.finish("task-del1");
         let (tid1, reply1) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del1").unwrap();
-        assert_eq!(tid1, "b1");
-        let strip1 = h.wait_strip(|s| find_finished(s, "b1").is_some()).await;
-        let row1 = find_finished(&strip1, "b1").unwrap();
+        assert_eq!(tid1, "task-del1");
+        let strip1 = h.wait_strip(|s| find_finished(s, "task-del1").is_some()).await;
+        let row1 = find_finished(&strip1, "task-del1").unwrap();
         assert!(!row_delivered(&row1), "channel hand-off before arrival must stay undelivered: {strip1}");
-        assert!(!h.shells.is_delivered("b1"));
+        assert!(!h.shells.is_delivered("task-del1"));
 
         // Arrival flips delivered and pushes a new strip without polling.
         reply1.send(true).unwrap();
         let delivered1 = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivered_id_rx.recv()).await.expect("delivered id sent").unwrap();
-        assert_eq!(delivered1, "b1");
-        let strip1_delivered = h.wait_strip(|s| find_finished(s, "b1").is_some_and(|row| row_delivered(&row))).await;
-        assert_eq!(find_finished(&strip1_delivered, "b1").unwrap()["delivered"], serde_json::json!(true));
+        assert_eq!(delivered1, "task-del1");
+        let strip1_delivered = h.wait_strip(|s| find_finished(s, "task-del1").is_some_and(|row| row_delivered(&row))).await;
+        assert_eq!(find_finished(&strip1_delivered, "task-del1").unwrap()["delivered"], serde_json::json!(true));
 
         // 2. Refused delivery leaves the finished row undelivered.
         h.shell_tool.call(&h.tool_ctx("del2"), serde_json::json!({"command": "echo two", "background": true})).await.unwrap();
-        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "b2").is_some(), "del2 promoted to background");
-        h.controlled_processes.finish("b2");
+        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del2").is_some(), "del2 promoted to background");
+        h.controlled_processes.finish("task-del2");
         let (tid2, reply2) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del2").unwrap();
-        assert_eq!(tid2, "b2");
+        assert_eq!(tid2, "task-del2");
         reply2.send(false).unwrap();
 
         // A third accepted job processed by the same sequential `completions` loop proves `del2`'s refusal settled.
         h.shell_tool.call(&h.tool_ctx("del3"), serde_json::json!({"command": "echo three", "background": true})).await.unwrap();
-        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "b3").is_some(), "del3 promoted to background");
-        h.controlled_processes.finish("b3");
+        assert!(h.exec.runtime.get(&ThreadId::from("t1"), "task-del3").is_some(), "del3 promoted to background");
+        h.controlled_processes.finish("task-del3");
         let (tid3, reply3) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives del3").unwrap();
-        assert_eq!(tid3, "b3");
-        assert!(!h.shells.is_delivered("b2"), "refused delivery must stay undelivered");
+        assert_eq!(tid3, "task-del3");
+        assert!(!h.shells.is_delivered("task-del2"), "refused delivery must stay undelivered");
         assert!(h.delivered_id_rx.try_recv().is_err(), "refused delivery must not notify background_work");
 
         reply3.send(true).unwrap();
-        let strip3_delivered = h.wait_strip(|s| find_finished(s, "b3").is_some_and(|row| row_delivered(&row))).await;
-        let row2 = find_finished(&strip3_delivered, "b2").expect("del2 remains on finished strip");
+        let strip3_delivered = h.wait_strip(|s| find_finished(s, "task-del3").is_some_and(|row| row_delivered(&row))).await;
+        let row2 = find_finished(&strip3_delivered, "task-del2").expect("del2 remains on finished strip");
         assert!(!row_delivered(&row2), "refused del2 remains undelivered in strip: {strip3_delivered}");
         assert_eq!(row2.get("undeliverable"), Some(&serde_json::json!(true)), "refused del2 is flagged undeliverable: {strip3_delivered}");
-        assert!(row_delivered(&find_finished(&strip3_delivered, "b3").unwrap()));
-        assert_eq!(find_finished(&strip3_delivered, "b3").unwrap().get("undeliverable"), None);
+        assert!(row_delivered(&find_finished(&strip3_delivered, "task-del3").unwrap()));
+        assert_eq!(find_finished(&strip3_delivered, "task-del3").unwrap().get("undeliverable"), None);
 
         h.shutdown().await;
     }
@@ -917,27 +917,27 @@ mod tests {
 
         let mut h = DeliveryHarness::new();
         h.shell_tool.call(&h.tool_ctx("ref1"), serde_json::json!({"command": "echo gone", "background": true})).await.unwrap();
-        h.controlled_processes.finish("b1");
+        h.controlled_processes.finish("task-ref1");
 
         let (tid, reply) = mixdog_rt::time::timeout(Duration::from_secs(5), h.delivery_rx.recv()).await.expect("completions receives ref1").unwrap();
-        assert_eq!(tid, "b1");
-        let strip_pending = h.wait_strip(|s| find_finished(s, "b1").is_some()).await;
-        let row_pending = find_finished(&strip_pending, "b1").unwrap();
+        assert_eq!(tid, "task-ref1");
+        let strip_pending = h.wait_strip(|s| find_finished(s, "task-ref1").is_some()).await;
+        let row_pending = find_finished(&strip_pending, "task-ref1").unwrap();
         assert_eq!(row_pending.get("delivered"), None);
         assert_eq!(row_pending.get("undeliverable"), None, "in-flight completion must not be flagged undeliverable");
 
         // Owner session closed or gone: notifier returns false -> pushes undeliverable: true without polling.
         reply.send(false).unwrap();
         let strip_undeliverable =
-            h.wait_strip(|s| find_finished(s, "b1").and_then(|row| row.get("undeliverable").cloned()) == Some(serde_json::json!(true))).await;
-        let row_refused = find_finished(&strip_undeliverable, "b1").unwrap();
+            h.wait_strip(|s| find_finished(s, "task-ref1").and_then(|row| row.get("undeliverable").cloned()) == Some(serde_json::json!(true))).await;
+        let row_refused = find_finished(&strip_undeliverable, "task-ref1").unwrap();
         assert_eq!(row_refused.get("delivered"), None);
         assert_eq!(row_refused.get("undeliverable"), Some(&serde_json::json!(true)));
         assert!(h.delivered_id_rx.try_recv().is_err(), "refused completion must not notify background_work");
 
         // Initial session-load strip (`ShellStripWithDelivery`) carries the same undeliverable field.
         let snapshot = ShellStripWithDelivery(h.shells.clone()).strip(&ThreadId::from("t1")).unwrap();
-        let row_snapshot = find_finished(&snapshot, "b1").unwrap();
+        let row_snapshot = find_finished(&snapshot, "task-ref1").unwrap();
         assert_eq!(row_snapshot.get("delivered"), None);
         assert_eq!(row_snapshot.get("undeliverable"), Some(&serde_json::json!(true)));
 

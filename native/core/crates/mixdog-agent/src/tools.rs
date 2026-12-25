@@ -1768,7 +1768,7 @@ struct Admission {
 /// Records the launch of the call's task under the turn that made it, so that undoing the turn stops the task and drops its
 /// report. `Err` when the record is refused (the turn is being undone) or cannot be kept.
 async fn admitted(env: &CallEnv, background: &ToolBackground, launch: Launch<'_>) -> Result<Admission, ()> {
-    let task_id = background.calls.next_task_id().await;
+    let task_id = background.calls.new_task_id();
     let Some(provenance) = background.calls.provenance() else {
         return Ok(Admission { task_id, lease: None });
     };

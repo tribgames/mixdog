@@ -1,14 +1,15 @@
-//! The short form in which a model reads the runtime's notes about background work: `task b344: in background after 23s (new user
-//! input)`, `<task id="b344" status="completed">…</task>`, `agent rev: started`, `<agent tag="rev" status="completed">…</agent>`.
+//! The short form in which a model reads the runtime's notes about background work: `task bpzv7sn: in background after 23s (new user
+//! input)`, `<task id="bpzv7sn" status="completed">…</task>`, `agent rev: started`, `<agent tag="rev" status="completed">…</agent>`.
 //!
 //! Stored rows keep the long form, which every card, receipt, search and compaction reads. The short form is made from it as a
-//! message goes to a model, so old and new rows read alike, and one stored row always gives the same bytes.
+//! message goes to a model, so old and new rows read alike, and one stored row always gives the same bytes. A short id is made
+//! from the task's own ([`short_id`]), which stays its identity everywhere else.
 
 use std::sync::LazyLock;
 
 use mixdog_js::JsRegex;
-use mixdog_js::js_trim;
 use serde_json::Value;
+use sha2::Digest;
 
 use crate::text_class::Envelope;
 use crate::text_class::SHELL_SENTENCE;
@@ -27,6 +28,48 @@ fn re(pattern: &str, flags: &str) -> JsRegex {
     JsRegex::new_static(pattern, flags)
 }
 
+/// The characters of a short id after its kind's letter, and of the longest one.
+const SHORT: usize = 6;
+const WHOLE: usize = 13;
+
+/// The longest short id of a shell command's (`b…`) or a tool call's (`c…`) task: every shorter one starts it. `None` for an id
+/// that has none, an agent's among them, which goes by its tag.
+pub fn whole_id(id: &str) -> Option<String> {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let kind = if id.starts_with("task_call_") {
+        'c'
+    } else if id.starts_with("task-") {
+        'b'
+    } else {
+        return None;
+    };
+    let hash = sha2::Sha256::digest(id.as_bytes());
+    let mut left = hash.iter().take(8).fold(0u64, |number, byte| number << 8 | u64::from(*byte));
+    let mut whole = String::from(kind);
+    for _ in 0..WHOLE {
+        whole.push(char::from(DIGITS[(left % 36) as usize]));
+        left /= 36;
+    }
+    Some(whole)
+}
+
+/// The id a model reads for task `id`: the same wherever and whenever the task is named.
+pub fn short_id(id: &str) -> String {
+    whole_id(id).map_or_else(|| id.to_owned(), |whole| whole[..=SHORT].to_owned())
+}
+
+/// Whether `given` can only be a short id, or a longer one of a task whose short id another shares.
+pub fn is_short_id(given: &str) -> bool {
+    (SHORT + 1..=WHOLE + 1).contains(&given.len())
+        && given.starts_with(['b', 'c'])
+        && given.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+}
+
+/// Whether `given` names task `id`: its own id, or its short one.
+pub fn names_task(id: &str, given: &str) -> bool {
+    id == given || (is_short_id(given) && whole_id(id).is_some_and(|whole| whole.starts_with(given)))
+}
+
 fn attribute(name: &str, value: &str) -> String {
     if value.is_empty() {
         return String::new();
@@ -35,27 +78,42 @@ fn attribute(name: &str, value: &str) -> String {
     format!(" {name}=\"{value}\"")
 }
 
+/// An element whose `body`, somebody else's words, cannot close it.
 fn element(name: &str, attributes: &str, body: &str) -> String {
+    static CLOSING: LazyLock<JsRegex> = LazyLock::new(|| re(r"<(/\s*(?:task|agent)\s*>)", "gi"));
+    let body = CLOSING.replace_all_with(body, |found| format!("&lt;{}", found.get(1).unwrap_or_default()));
     if body.is_empty() { format!("<{name}{attributes}/>") } else { format!("<{name}{attributes}>\n{body}\n</{name}>") }
 }
 
-/// The notes of a delivered row (one, or a batch of them) in their short form; `None` when `text` holds none.
-pub fn short_notes(text: &str) -> Option<String> {
-    const CLOSE: &str = "</task-notification>";
-    let mut rest = js_trim(text);
-    if !rest.starts_with("<task-notification>\n") {
-        return None;
-    }
-    let (mut notes, mut any) = (Vec::new(), false);
-    loop {
-        let end = rest.find("</task-notification>\n<task-notification>\n").map(|at| at + CLOSE.len());
-        let one = end.map_or(rest, |end| &rest[..end]);
-        let short = envelope(one).and_then(|note| if note.field("status") == "running" { check_in(&note) } else { completion(one, &note) });
+/// The notes of a delivered completion row in their short form, `meta` being the row's: it says whether the row holds one or a
+/// batch, and where each is, since a result may quote others. `None` when there is nothing to shorten, or a batch does not say
+/// where its notes are.
+pub fn short_notes(text: &str, meta: &Value) -> Option<String> {
+    let of = |key: &str| meta.pointer(&format!("/transcript/{key}")).and_then(Value::as_array).filter(|list| !list.is_empty());
+    let Some(batch) = of("completions") else {
+        return if of("consumedExecutionIds").is_some_and(|ids| ids.len() > 1) { None } else { short_note(text) };
+    };
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let (mut notes, mut at, mut any) = (Vec::new(), 0, false);
+    for one in batch {
+        let offset = |key: &str| one.get(key).and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+        let (start, end) = (offset("start")?, offset("end")?);
+        if start != at {
+            return None;
+        }
+        let own = String::from_utf16(units.get(start..end)?).ok()?;
+        let short = short_note(&own);
         any |= short.is_some();
-        notes.push(short.unwrap_or_else(|| one.to_owned()));
-        let Some(end) = end else { return any.then(|| notes.join("\n")) };
-        rest = &rest[end + 1..];
+        notes.push(short.unwrap_or(own));
+        at = end + 1;
     }
+    (any && at == units.len() + 1).then(|| notes.join("\n"))
+}
+
+/// One completion or check-in in its short form.
+pub fn short_note(text: &str) -> Option<String> {
+    let note = envelope(text)?;
+    if note.field("status") == "running" { check_in(&note) } else { completion(text, &note) }
 }
 
 fn completion(text: &str, note: &Envelope) -> Option<String> {
@@ -63,7 +121,7 @@ fn completion(text: &str, note: &Envelope) -> Option<String> {
     let parsed = parse_task_notification(text)?;
     let mut body = note.result.trim_end_matches('\n');
     let mut error = parsed.error.as_str();
-    let (mut name, mut attributes) = ("task", attribute("id", &parsed.task_id));
+    let (mut name, mut attributes) = ("task", attribute("id", &short_id(&parsed.task_id)));
     let status = attribute("status", &parsed.status);
     let mut own = String::new();
     if let Some(sentence) = SHELL_SENTENCE.captures(&parsed.summary) {
@@ -85,6 +143,7 @@ fn completion(text: &str, note: &Envelope) -> Option<String> {
         }
         error = error.strip_suffix(&format!(" (exit {exit})")).unwrap_or(error);
         if !left && matches!(body, "" | "(no output)" | "(no new output)") {
+            attributes.push_str(&attribute("output", if body == "(no new output)" { "all read" } else { "none" }));
             body = "";
             attributes.push_str(&attribute("log", note.field("output-file")));
         }
@@ -125,7 +184,7 @@ fn check_in(note: &Envelope) -> Option<String> {
     static NEXT: LazyLock<JsRegex> = LazyLock::new(|| re(r"The next check-in comes after another (\d+) minutes", ""));
     let summary = SUMMARY.captures(note.field("summary"))?;
     let attributes = [
-        attribute("id", summary.get(1)?),
+        attribute("id", &short_id(summary.get(1)?)),
         attribute("status", "running"),
         attribute("silent", summary.get(2)?),
         attribute("command", summary.get(3).unwrap_or_default()),
@@ -139,7 +198,7 @@ fn check_in(note: &Envelope) -> Option<String> {
         "Check-in, not its end. Read its output and look at its processes. Stuck: cancel it and do the work another way. Progressing, or meant to keep running (a server, a watcher): leave it and end the turn. If another session waits for its result, send that first (session tool, action \"report\").{next}"
     );
     if let Some((_, others)) = note.result.split_once("Other background shells without output:\n") {
-        body.push_str(&format!("\nAlso silent:\n{others}"));
+        body.push_str(&format!("\nAlso silent:\n{}", short_rows(others)));
     }
     Some(element("task", &attributes.concat(), &body))
 }
@@ -156,6 +215,24 @@ pub fn short_result(text: &str, meta: &Value) -> Option<String> {
         AGENT_VIEW => agent(text),
         _ => None,
     }
+}
+
+/// A result as a card shows it, whose `code` its tool gave it, in the short form a model reads.
+pub fn short_shown_result(text: &str, code: &str) -> Option<String> {
+    let id = task_block(text, "background task\ntask_id: ").and_then(|(_, lines, _)| lines.get(1)?.strip_prefix("task_id: ")).unwrap_or_default();
+    short_result(text, &serde_json::json!({ "code": code, "executionId": id }))
+}
+
+/// `lines` with the task each one opens with (`- <id> …`) by its short id, a longer one where two of them share it.
+fn short_rows(lines: &str) -> String {
+    let id = |line: &'_ str| line.strip_prefix("- ").map(|rest| rest.split(' ').next().unwrap_or_default().to_owned()).filter(|id| whole_id(id).is_some());
+    let ids: std::collections::HashSet<String> = lines.split('\n').filter_map(id).collect();
+    let shown = |own: &str| {
+        let short = short_id(own);
+        if ids.iter().any(|other| other != own && short_id(other) == short) { whole_id(own).unwrap_or(short) } else { short }
+    };
+    let row = |line: &str| id(line).map_or_else(|| line.to_owned(), |own| format!("- {}{}", shown(&own), &line[2 + own.len()..]));
+    lines.split('\n').map(row).collect::<Vec<_>>().join("\n")
 }
 
 /// How a command or call went to the background, in a few words.
@@ -218,6 +295,7 @@ fn end_words(fields: &[(&str, &str)]) -> String {
 fn start(text: &str, id: &str, left: bool) -> Option<String> {
     let (before, lines, rest) = task_block(text, &format!("background task\ntask_id: {id}\n"))?;
     let (fields, mut other) = fields(&lines[1..]);
+    let id = short_id(id);
     let mut before = before.to_owned();
     if left {
         // The warning ahead of the block says what the block is; both read as one line.
@@ -267,7 +345,7 @@ fn view(text: &str, id: &str) -> Option<String> {
     let get = |name: &str| field(&fields, name);
     let who = match (get("surface"), get("tag")) {
         (Some("agent"), Some(tag)) => format!("agent {tag}"),
-        _ => format!("task {id}"),
+        _ => format!("task {}", short_id(id)),
     };
     let mut head = format!("{who}: {}{}", get("tool").map(|tool| format!("{tool} ")).unwrap_or_default(), end_words(&fields));
     match (get("started"), get("finished")) {
@@ -321,8 +399,8 @@ fn cancel(text: &str) -> Option<String> {
     static CANCELLED: LazyLock<JsRegex> =
         LazyLock::new(|| re(r"^status: (completed|cancel-pending|cancel-unconfirmed)\ntask_id: (\S+)\n(?:cancelled: (\w+)/)?", ""));
     let found = CANCELLED.captures(text)?;
-    let who = if found.get(3) == Some("agent") { "agent" } else { "task" };
     let id = found.get(2)?;
+    let (who, id) = if found.get(3) == Some("agent") { ("agent", id.to_owned()) } else { ("task", short_id(id)) };
     Some(match found.get(1)? {
         "completed" => format!("{who} {id}: cancelled"),
         "cancel-pending" => format!("{who} {id}: cancel pending: the command ended, processes it started still run and are being ended. task read shows when."),
@@ -345,6 +423,7 @@ fn list(text: &str) -> Option<String> {
             _ => format!("- {id} {status}{}", if label.is_empty() { String::new() } else { format!(": {label}") }),
         })
     };
+    let text = &short_rows(text);
     text.starts_with("background tasks: ").then(|| text.split('\n').map(|line| row(line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n"))
 }
 
@@ -376,7 +455,7 @@ fn agent(text: &str) -> Option<String> {
     let (head, body) = text.split_once("\n\n").map_or((text, None), |(head, body)| (head, Some(body)));
     let lines: Vec<&str> = head.split('\n').collect();
     if lines[0].starts_with("agents: ") {
-        static ROW: LazyLock<JsRegex> = LazyLock::new(|| re(r"^- task_agent_\S+  (\S+)  (\S+)  (?!-(?: |$))(\S+)(.*)$", ""));
+        static ROW: LazyLock<JsRegex> = LazyLock::new(|| re(r"^- task_agent_\S+  (\S+)  (\S+)  (?!-(?: error=|$))(.+?)( error=.*)?$", ""));
         let row = |line: &&str| {
             ROW.captures(line).map(|found| {
                 let part = |at: usize| found.get(at).unwrap_or_default();
@@ -387,8 +466,10 @@ fn agent(text: &str) -> Option<String> {
     }
     let (fields, other) = fields(&lines[1..]);
     let get = |name: &str| field(&fields, name);
-    let (target, session) =
-        get("target").map_or((None, None), |target| target.split_once(' ').map_or((Some(target), None), |(tag, session)| (Some(tag), Some(session))));
+    // A tag may hold spaces; the session after it does not.
+    let (target, session) = get("target").map_or((None, None), |target| {
+        target.rsplit_once(' ').filter(|(_, session)| session.starts_with("sess_")).map_or((Some(target), None), |(tag, session)| (Some(tag), Some(session)))
+    });
     let task = lines[0].strip_prefix("agent task: ");
     let named = target.or(get("tag")).filter(|tag| *tag != "-").or(session).or(get("sessionId")).or(task).or(get("task_id"))?;
     let mut said = vec!["type", "target", "tag", "status", "notification", "reused", "respawned", "resumed", "note", "queueDepth"];
@@ -444,11 +525,11 @@ mod tests {
             ),
             (
                 "<task-id>b345</task-id>\n<status>failed</status>\n<exit-code>124</exit-code>\n<summary>Shell task \"npm…\"</summary>\n<output-file>C:/L</output-file>\n<result>\nduration: 2m 5s\n</result>\n<error>timed out before completing (exit 124)</error>",
-                "<task id=\"b345\" status=\"failed\" exit=\"124\" duration=\"2m 5s\" log=\"C:/L\" error=\"timed out before completing\"/>",
+                "<task id=\"b345\" status=\"failed\" exit=\"124\" duration=\"2m 5s\" output=\"none\" log=\"C:/L\" error=\"timed out before completing\"/>",
             ),
             (
                 "<task-id>task-toolu_1~2</task-id>\n<status>cancelled</status>\n<exit-code>137</exit-code>\n<summary>Shell task was cancelled (exit 137): npm test</summary>\n<output-file>C:/L</output-file>\n<result>\nexit code: 137, duration: 4.2s\n(no new output)\n</result>",
-                "<task id=\"task-toolu_1~2\" status=\"cancelled\" exit=\"137\" log=\"C:/L\"/>",
+                "<task id=\"b9f8b80\" status=\"cancelled\" exit=\"137\" output=\"all read\" log=\"C:/L\"/>",
             ),
             (
                 "<task-id>b2</task-id>\n<status>completed</status>\n<summary>Shell task \"x\"</summary>\n[log incomplete] the stdout log lacks\n<result>\nok\n</result>",
@@ -456,7 +537,7 @@ mod tests {
             ),
             (
                 "<task-id>b3</task-id>\n<status>failed</status>\n<summary>Shell task \"x\"</summary>\n<error>terminated by signal SIGSEGV</error>",
-                "<task id=\"b3\" status=\"failed\" error=\"terminated by signal SIGSEGV\"/>",
+                "<task id=\"b3\" status=\"failed\" output=\"none\" error=\"terminated by signal SIGSEGV\"/>",
             ),
             (
                 "<task-id>b4</task-id>\n<status>completed</status>\n<exit-code>n/a</exit-code>\n<summary>Shell task \"x\"</summary>\n<result>\nRetrieve output with task read (task_id: b4) only if it has not already been received.\n</result>",
@@ -483,16 +564,25 @@ mod tests {
                 "<task id=\"bg_7\" status=\"completed\" summary=\"worker &quot;w&quot; finished\"/>",
             ),
         ] {
-            assert_eq!(short_notes(&note(stored)).as_deref(), Some(short), "{stored}");
+            assert_eq!(short_note(&note(stored)).as_deref(), Some(short), "{stored}");
         }
-        let two = format!(
-            "{}\n{}",
-            note("<task-id>b1</task-id>\n<status>completed</status>\n<summary>Shell task \"x\"</summary>"),
-            note("<task-id>b2</task-id>\n<status>completed</status>\n<summary>Shell task \"y\"</summary>")
-        );
-        assert_eq!(short_notes(&two).as_deref(), Some("<task id=\"b1\" status=\"completed\"/>\n<task id=\"b2\" status=\"completed\"/>"));
         for same in ["done", "<task id=\"b1\" status=\"completed\"/>", "see <task-notification>\n"] {
-            assert_eq!(short_notes(same), None, "{same}");
+            assert_eq!(short_note(same), None, "{same}");
+        }
+    }
+
+    /// Output already given and a command that wrote nothing are told apart.
+    #[test]
+    fn no_output_reads_unlike_no_new_output() {
+        let short = |result: &str| {
+            short_note(&note(&format!(
+                "<task-id>x</task-id>\n<status>completed</status>\n<summary>Shell task \"x\"</summary>\n<output-file>L</output-file>{result}"
+            )))
+        };
+        let given = "\n<result>\n(no new output)\n</result>";
+        assert_eq!(short(given).as_deref(), Some("<task id=\"x\" status=\"completed\" output=\"all read\" log=\"L\"/>"));
+        for empty in ["", "\n<result>\n(no output)\n</result>"] {
+            assert_eq!(short(empty).as_deref(), Some("<task id=\"x\" status=\"completed\" output=\"none\" log=\"L\"/>"));
         }
     }
 
@@ -501,7 +591,7 @@ mod tests {
         let stored = note(
             "<task-id>b9</task-id>\n<status>running</status>\n<summary>Check-in, not a completion: background shell task b9 wrote no output for 10m: npm run dev</summary>\n<output-file>C:/L</output-file>\n<result>\nThis is a check-in; […] The next check-in comes after another 20 minutes without output.\n\nOther background shells without output:\n- b8 for 12m: sleep\n</result>",
         );
-        let short = short_notes(&stored).expect("a check-in");
+        let short = short_note(&stored).expect("a check-in");
         assert!(
             short.starts_with("<task id=\"b9\" status=\"running\" silent=\"10m\" command=\"npm run dev\" log=\"C:/L\">\nCheck-in, not its end."),
             "{short}"
@@ -580,6 +670,25 @@ mod tests {
         );
     }
 
+    /// The short id is made from the task's own alone; a list whose tasks share one names them by longer ones.
+    #[test]
+    fn a_short_id_comes_from_the_tasks_own() {
+        assert_eq!(short_id("task-same"), "bpzv7sn");
+        assert!(short_id("task_call_m1_1").starts_with('c'));
+        for same in ["task_agent_1", "notes-fix", "b344"] {
+            assert_eq!(short_id(same), same);
+        }
+        assert!(names_task("task-same", "bpzv7sn") && names_task("task-same", "task-same"));
+        assert!(!names_task("task-same", "bpzv7s") && !names_task("task-same", "bpzv7sm"));
+        let listed = "background tasks: 3\n- task-x81986 shell/shell running label=a\n- task-x141857 shell/shell running\n- task-same shell/shell completed\n[recovered shell tasks]\n- task-same shell completed recovered=true command=\"x\"";
+        assert_eq!(
+            short_result(listed, &json!({ "code": TASK_LIST })).as_deref(),
+            Some(
+                "background tasks: 3\n- bi6v2bfl4k1hd2 running: a\n- bi6v2bfweovsi1 running\n- bpzv7sn completed\n[recovered shell tasks]\n- bpzv7sn shell completed recovered=true command=\"x\""
+            )
+        );
+    }
+
     #[test]
     fn the_agent_tools_answers_go_by_tag() {
         let meta = json!({ "code": AGENT_VIEW });
@@ -598,6 +707,9 @@ mod tests {
                 "agent rev: queued behind its running work (prior context kept; close first for a fresh session) (2 waiting)",
             ),
             ("agent message queued\ntarget: rev sess_1\nagent: worker\nqueueDepth: 1", "agent rev: queued"),
+            ("agent task: t9\nstatus: running\ntype: spawn\ntarget: notes fix 2 sess_1\nnotification: on completion", "agent notes fix 2: started"),
+            ("agent task: t9\nstatus: running\ntype: spawn\ntarget: notes fix\nnotification: on completion", "agent notes fix: started"),
+            ("agents: 0 · tasks: 1\n- task_agent_1  spawn  failed  notes fix error=x y", "agents: 0 · tasks: 1\n- notes fix  spawn failed error=x y"),
             ("agent close: ok\ntag: rev\nsessionId: sess_1\ntask_id: t9\nforgotten: true", "agent rev: closed"),
             ("agent close: not closed\nsessionId: sess_1\nreason: busy", "agent sess_1: not closed\nreason: busy"),
             ("agent task: t9\nstatus: completed\ntarget: rev sess_1\nagent: worker\n\nDone.", "agent rev: completed\nsession: sess_1\nagent: worker\n\nDone."),

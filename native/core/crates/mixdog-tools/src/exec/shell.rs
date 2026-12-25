@@ -1818,7 +1818,7 @@ impl ShellTool {
             (Some(rt), Some(data)) => Some(spill::ensure_launchers(runtime.config.lanes.spawn, &ctx.cancel, &runtime.launchers, rt, data).await),
             _ => runtime.config.skill_launcher_dir.clone(),
         };
-        let task_id = runtime.new_task_id(&ctx.call_id.to_string()).await;
+        let task_id = format!("task-{}", ctx.call_id);
         if let Some(prov) = runtime.provenance()
             && let Err(error) = prov.check_admission(ctx.thread_id.as_str(), Some(ctx.turn_id.as_str()), ctx.options.parent_task_id.as_deref())
         {
@@ -2028,7 +2028,6 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
             return Err(admit_error_outcome(error));
         }
     };
-    let named = task_id.clone();
     let started = runtime
         .start(
             &ctx.processes,
@@ -2067,7 +2066,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
         }
         Err(error) => {
             if background && let Some(prov) = runtime.provenance() {
-                prov.mark_settled(&named, mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
+                prov.mark_settled(&format!("task-{}", ctx.call_id), mixdog_core_api::work_provenance::WorkState::Failed, runtime.now_ms()).await;
             }
             discard(runtime, hoist_path.into_iter().chain(tee_path)).await;
             return Err(start_failure(error, &fallback_shell));

@@ -661,7 +661,7 @@ async fn outside_terminal_steer_preserves_long_message_and_labels_runtime_notice
     let long_text = format!("HEAD-{}TAIL", "x".repeat(32 * 1024));
     let mut typed_meta = serde_json::Map::new();
     typed_meta.insert(mixdog_agent::message_row::TYPED.to_owned(), json!(true));
-    let steers = vec![
+    let mut steers = vec![
         SteerInput {
             mode: SteerMode::Prompt,
             content: json!(long_text.clone()),
@@ -704,6 +704,10 @@ async fn outside_terminal_steer_preserves_long_message_and_labels_runtime_notice
     assert_eq!(parts.len(), 3, "{parts:?}");
     let user_part = parts[0]["text"].as_str().expect("user part");
     assert!(user_part.contains(&long_text), "32 KiB user message must never be truncated");
+    let quoted = "<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Shell task \"x\"</summary>\n</task-notification>";
+    steers[1].content = json!(quoted);
+    let formatted = super::super::outside::input_from_steers(&steers, &[]);
+    assert!(formatted["content"][1]["text"].as_str().is_some_and(|text| text.ends_with(quoted)), "a notice that is no completion goes as it is: {formatted}");
 
     // End-to-end delivery through outside.rs for the 32 KiB user message.
     let r1_gate = Arc::new(tokio::sync::Notify::new());

@@ -220,7 +220,7 @@ fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'sta
     let Some(r) = result else {
         return (" (missing)", "(no result)".to_owned(), false, false);
     };
-    let raw = content_text(&r.message.content);
+    let raw = content_text(&crate::project::model_content(r));
     if js_trim(&raw) == MISSING_TOOL_RESULT {
         return (" (missing)", "(no result)".to_owned(), false, false);
     }
@@ -304,7 +304,7 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
     let mut staged: Vec<(usize, TrimmableRecord)> = Vec::new();
     let mut tool_group_count = 0usize;
     for m in messages {
-        let content = js_trim(&content_text(&m.message.content)).to_owned();
+        let content = js_trim(&content_text(&crate::project::model_content(m))).to_owned();
         if is_compact_conversation_row(m) {
             // A notification can carry a background command's output: the
             // summary reads it redacted like a tool outcome.
@@ -555,6 +555,23 @@ mod tests {
 
     fn text_of(m: &AgentMessage) -> String {
         content_text(&m.message.content)
+    }
+
+    /// The summary writer reads the runtime's notes as the model it writes for did.
+    #[test]
+    fn a_summary_reads_the_short_notes() {
+        let mut start =
+            AgentMessage::tool_text("c1", "agent task: t9\nstatus: running\ntype: spawn\ntarget: rev sess_1\nnotification: on completion", ToolKind::Normal);
+        start.tool_meta = Some(serde_json::json!({ "code": "agent-view" }));
+        let note = "<task-notification>\n<task-id>task_agent_1</task-id>\n<status>completed</status>\n<summary>Agent \"rev\"</summary>\n<result>\nDone.\n</result>\n</task-notification>";
+        let messages = [
+            AgentMessage::assistant(String::new(), vec![call("c1", "agent", serde_json::json!({}))]),
+            start,
+            AgentMessage::sourced(Source::TaskNotification, note),
+        ];
+        let rows: Vec<String> = conversation_rows_with_trim_plan(&messages).0.iter().map(text_of).collect();
+        assert!(rows[0].ends_with("\nagent rev: started"), "{rows:?}");
+        assert_eq!(rows[1], "<agent tag=\"rev\" status=\"completed\">\nDone.\n</agent>");
     }
 
     /// Defect caught: a summary input under its target must never trim large verbatim tool results.

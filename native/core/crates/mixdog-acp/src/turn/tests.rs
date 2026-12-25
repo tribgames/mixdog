@@ -3063,7 +3063,7 @@ async fn generation_cut(cut: GenerationCut) {
 
     let answer = answered.await.expect("the call's answer").to_string();
     let goes_on = matches!(cut, GenerationCut::SendNow | GenerationCut::TakenOver);
-    assert_eq!((answer.contains(": media in background") || answer.contains("status: running")), goes_on, "{cut:?}: {answer}");
+    assert_eq!((answer.contains(": media in background") || answer.contains(": media running")), goes_on, "{cut:?}: {answer}");
     let listed = mixdog_tools::exec::AgentTasks::list(&board, &thread);
     let tasks: Vec<_> = listed.iter().map(|task| (task.operation.as_str(), task.status.as_str())).collect();
     assert_eq!(tasks, if goes_on { vec![("media", "running")] } else { Vec::new() }, "{cut:?}");

@@ -681,22 +681,23 @@ mod tests {
         let shown = commit(&mut SessionState::new(16), "u1", body);
         let [Shown::Item(item)] = &shown[..] else { panic!("one card: {shown:?}") };
         assert!(text_of(item).contains(&command) && text_of(item).contains("exit code: 0, duration: 2m 5s\nok"), "{}", text_of(item));
-        assert_eq!(read(item), json!(note));
+        assert_eq!(read(item), "<task id=\"t1\" status=\"completed\" duration=\"2m 5s\">\nok\n</task>");
 
         let block =
             |label: &str, started: &str, told: &str| format!("a guard note\nbackground task\ntask_id: t1\n{label}status: running\n{started}logs: L\n{told}");
         let (label, started) = ("label: npm test\n", "started: 2026-01-02T03:04:06.678Z\n");
         let moved = "moved to background after the 1s hold";
         let queued = "shell admission wait exceeded 20ms; queued as background task [task_id: t1] that starts when an execution slot frees.";
-        for (told, whole) in
-            [(moved, "moved to background after the 1s hold; still running. Its result is delivered automatically when it finishes."), (queued, queued)]
-        {
+        for (told, whole, short) in [
+            (moved, "moved to background after the 1s hold; still running. Its result is delivered automatically when it finishes.", "in background after 1s"),
+            (queued, queued, "queued, starts when a slot frees"),
+        ] {
             let text = block("", "", told);
             let body = json!({ "role": "tool", "toolCallId": "c1", "content": text,
                 "toolMeta": { "code": "shell-report", "executionId": "t1", "card": { "label": "npm test", "started": "2026-01-02T03:04:06.678Z" } } });
             let item = tool_result_update(&body).expect("the call's result");
             assert_eq!(text_of(&item), block(label, started, whole));
-            assert_eq!(read(&item), json!(text));
+            assert_eq!(read(&item), json!(format!("a guard note\ntask t1: {short}")));
         }
     }
 

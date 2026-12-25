@@ -503,8 +503,7 @@ pub(crate) async fn steer_prompt_blocks(
     } else {
         None
     };
-    let content =
-        if is_typed { mixdog_agent::project::with_steering_note_value(&steer.content) } else { mixdog_agent::project::short_notes_value(&steer.content) };
+    let content = mixdog_agent::project::steer_value(&steer.content, is_typed, steer.mode);
     let input = match (&content, label) {
         (Value::String(text), Some(label)) => json!({ "role": "user", "content": format!("{label}\n{text}") }),
         (Value::String(text), None) => json!({ "role": "user", "content": text }),
@@ -548,7 +547,7 @@ async fn prompt_blocks_with_attachments_and_limit(
     let text = |text: &str| json!({ "type": "text", "text": text });
     let mut input = std::borrow::Cow::Borrowed(input);
     if input.pointer("/meta/source").and_then(Value::as_str) == Some("task-notification") {
-        let short = mixdog_agent::project::short_notes_value(&input["content"]);
+        let short = mixdog_agent::project::short_notes_value(&input["content"], &input["meta"]);
         input.to_mut()["content"] = short;
     }
     let delivery_tag = input.pointer("/meta/deliveryIds").and_then(Value::as_array).and_then(|ids| {

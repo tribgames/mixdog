@@ -215,22 +215,9 @@ pub fn completion_card_text(text: &str, card: &Value) -> Option<String> {
 
 pub(crate) static SHELL_SENTENCE: LazyLock<JsRegex> = LazyLock::new(|| re(r"^Shell task (?:was )?\w+ \(exit (-?\d+|n/a)\)(?:: ([\s\S]*))?$", ""));
 
-/// The notes the model read for `shown`, the text of a completion's card ([`completion_card_text`]) or of a batch of them. A
-/// text no shell completion's card shows stays as it is.
-pub fn completion_notes(shown: &str) -> String {
-    const CLOSE: &str = "</task-notification>";
-    let mut notes = Vec::new();
-    let mut rest = shown;
-    loop {
-        let end = rest.find("</task-notification>\n<task-notification>\n").map(|at| at + CLOSE.len());
-        let one = end.map_or(rest, |end| &rest[..end]);
-        notes.push(completion_note(one).unwrap_or_else(|| one.to_owned()));
-        let Some(end) = end else { return notes.join("\n") };
-        rest = &rest[end + 1..];
-    }
-}
-
-fn completion_note(shown: &str) -> Option<String> {
+/// The note the model read for `shown`, the text of a completion's card ([`completion_card_text`]). `None`: no shell completion's
+/// card, whose text is the note.
+pub fn completion_note(shown: &str) -> Option<String> {
     let (head, rest) = js_trim(shown).split_once("</status>\n")?;
     let status = head.strip_prefix("<task-notification>\n")?.rsplit_once("<status>")?.1;
     let rest = after_element(rest, "exit-code").unwrap_or(rest);
