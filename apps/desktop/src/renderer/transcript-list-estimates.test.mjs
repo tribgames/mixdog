@@ -99,6 +99,24 @@ test('an agent chat estimates a tool round measured with a card under it at that
   await reopened.unmount();
 });
 
+test('an agent chat estimates a round that ran a command in the side terminal at a line, not 0px', async () => {
+  const round = {
+    ...tools(31),
+    items: [
+      {
+        id: 'est-31',
+        kind: 'tool',
+        name: 'terminal',
+        args: { action: 'run', command: 'npm test' },
+        result: 'Terminal run: tab 1 · 1 pwsh running C:/work · cursor=4\nCommand sent to the side terminal.',
+      },
+    ],
+  };
+  const agent = await mountEstimates([round], 'agent');
+  assert.ok(agent.estimates.estimateRow(0) > 0);
+  await agent.unmount();
+});
+
 test('a room’s live band starts empty; a bot chat’s starts as its typing bubble', async () => {
   const thinking = { _tag: 'Thinking', key: 'est:think', turnKey: 't', active: true };
   // Nobody types in a room until its supervisor picks a member: estimated at

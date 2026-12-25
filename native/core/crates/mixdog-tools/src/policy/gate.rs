@@ -108,6 +108,8 @@ pub struct GateCall<'a> {
     pub args: &'a Value,
     /// `Tool::outbound_kind` of the call as it will run.
     pub kind: Option<ActionKind>,
+    /// `Tool::outbound_question` of the call: what its card asks, never how it is judged.
+    pub asks: Option<ActionKind>,
     pub hook: HookAction,
     pub hook_reason: Option<&'a str>,
 }
@@ -294,7 +296,7 @@ pub async fn decide(cx: &GateCx<'_>, call: &GateCall<'_>) -> Result<GateVerdict,
         return decide_plain(cx, call).await;
     };
 
-    let mut card = OutboundCard::build(call.name, call.args, kind);
+    let mut card = OutboundCard { asks: call.asks, ..OutboundCard::build(call.name, call.args, kind) };
     let action = GrantKey::Kind(kind);
     // A bot's own outbound card remembers by action category (1.4.5); when a
     // hook also asked, lookup and storage stay per tool (1.5.0).
@@ -450,7 +452,7 @@ mod tests {
         async fn run(&self, facts: &SessionFacts, settings: PolicySettings, name: &str, kind: Option<ActionKind>, hook: HookAction) -> GateVerdict {
             let cx = GateCx { facts, settings, store: &self.store, session_grants: &self.grants, enricher: None, mcp_scope: None };
             let args = json!({"action": "issue.comment", "repo": "o/r", "number": 3, "body": "draft"});
-            let call = GateCall { name, identity: name, args: &args, kind, hook, hook_reason: None };
+            let call = GateCall { name, identity: name, args: &args, kind, asks: None, hook, hook_reason: None };
             decide(&cx, &call).await.expect("decide")
         }
 
@@ -743,7 +745,7 @@ mod tests {
         let facts = lead();
         let cx = GateCx { facts: &facts, settings: PolicySettings::default(), store: &f.store, session_grants: &f.grants, enricher: None, mcp_scope: None };
         let args = json!({"action": "save_automation"});
-        let call = GateCall { name: "setup", identity: "setup", args: &args, kind: None, hook: HookAction::Ask, hook_reason: Some("hook says") };
+        let call = GateCall { name: "setup", identity: "setup", args: &args, kind: None, asks: None, hook: HookAction::Ask, hook_reason: Some("hook says") };
         let plan = ask(decide(&cx, &call).await.expect("decide"));
         assert_eq!(plan.reason, AUTOMATION_GRANT_REASON);
     }

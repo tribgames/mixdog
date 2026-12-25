@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-const { approvalCardModel, approvalCardRows } = await import('./ApprovalCard.tsx');
+const { actionQuestion, approvalCardModel, approvalCardRows } = await import('./ApprovalCard.tsx');
 const { approvalAllowIsPointerOnly, approvalAllowOnceDecision } = await import('../shared/approval-enter-rule.ts');
 
 // A bot's widening of one connector tool (human-gate/requests.mjs kind `connector`).
@@ -184,5 +184,98 @@ test('each remembered choice names what is stored: the action category for categ
   assert.equal(tool[2].desc, "github won't ask again for any agent, in any conversation");
   for (const row of [...toolSend, ...tool]) {
     assert.ok(!/any tool|Send an email|Post a comment/.test(row.desc ?? ''), `${row.label}: ${row.desc}`);
+  }
+});
+
+// What a shell command does outside the PC, read from the command alone (mixdog-tools exec/gh_effect.rs).
+const fromCommand = (category) => ({
+  kind: 'outbound',
+  name: 'shell',
+  remember: ['once'],
+  outbound: {
+    category,
+    target: '',
+    account: 'github.com',
+    payload: '',
+    editable: [],
+    details: { command: 'gh x', effect: 'unverified' },
+  },
+});
+
+test('each kind of write asks its own question, and only a delete asks about deleting', () => {
+  assert.deepEqual(
+    ['merge', 'comment', 'review', 'publish', 'setting', 'remote_write', 'delete'].map((kind) => [
+      kind,
+      actionQuestion(kind),
+    ]),
+    [
+      ['merge', 'Merge this pull request?'],
+      ['comment', 'Post this comment?'],
+      ['review', 'Post this review?'],
+      ['publish', 'Publish this?'],
+      ['setting', 'Change this setting?'],
+      ['remote_write', 'Send this change to an outside service?'],
+      ['delete', 'Delete these permanently?'],
+    ]
+  );
+  // A kind a later core adds: neutral, never a delete.
+  assert.equal(actionQuestion('something-new'), 'Tool approval required');
+});
+
+test('an effect read from a command alone claims no items and is allowed once, by a click', () => {
+  for (const category of ['delete', 'merge', 'comment', 'remote_write', 'something-new']) {
+    const approval = fromCommand(category);
+    const model = approvalCardModel(approval);
+    assert.equal(model.unverified, true, category);
+    assert.equal(model.detail, 'gh x');
+    assert.equal(model.text, 'This was read from the command alone. Check the command before you allow it.');
+    assert.deepEqual(
+      approvalCardRows(model, { agentName: 'Bot', officeLabel: '' }).map((row) => [row.label, row.decision]),
+      [
+        ['Allow just once', { approved: true, response: 'approve' }],
+        ['Deny', { approved: false }],
+      ],
+      category
+    );
+    assert.equal(approvalAllowIsPointerOnly(approval), true, category);
+    assert.equal(approvalAllowOnceDecision(approval), null, category);
+  }
+  // A connector's own delete still says how many.
+  const counted = { kind: 'outbound', outbound: { category: 'delete', target: 'Drive', details: { count: '2' } } };
+  assert.equal(approvalCardModel(counted).unverified, false);
+  assert.equal(
+    approvalCardRows(approvalCardModel(counted), { agentName: 'Bot', officeLabel: '' })[0].label,
+    'Delete 2 permanently'
+  );
+});
+
+test('an unverified delete card shows no count and no trash claim; a counted one does', async () => {
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { createElement } = await import('react');
+  const { ApprovalCard } = await import('./ApprovalCard.tsx');
+  const html = (approval) =>
+    renderToStaticMarkup(
+      createElement(ApprovalCard, { approval: { id: 'a1', ...approval }, resolve: async () => true })
+    );
+  assert.doesNotMatch(html(fromCommand('delete')), /items|Skips the trash|Delete 1/);
+  assert.match(
+    html({ kind: 'outbound', outbound: { category: 'delete', target: 'Drive', details: { count: '2' } } }),
+    /2 items.*Skips the trash/
+  );
+});
+
+test('the new questions are worded in every language', async () => {
+  const { readFileSync } = await import('node:fs');
+  for (const locale of ['de', 'es', 'fr', 'it', 'ja', 'ko', 'pt-BR', 'ru', 'vi', 'zh-CN', 'zh-TW']) {
+    const catalog = JSON.parse(readFileSync(new URL(`./locales/${locale}.json`, import.meta.url), 'utf8'));
+    for (const key of [
+      'Merge a pull request',
+      'Change a setting',
+      'Send a change to an outside service',
+      ...['merge', 'publish', 'setting', 'remote_write'].map(actionQuestion),
+      approvalCardModel(fromCommand('merge')).text,
+    ]) {
+      assert.ok(catalog[key], `${locale}: ${key}`);
+    }
   }
 });

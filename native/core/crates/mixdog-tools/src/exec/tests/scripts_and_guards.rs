@@ -111,8 +111,7 @@ async fn foreign_shells_reject_workdir_before_spawn_and_honor_cwd() {
 }
 
 /// The shell and its foreign names (`bash`, `run`) classify a GitHub write the command runs with `gh` for the outbound gate of
-/// bots and runs alone (never for every session), failing closed so a mention of one asks too, and no other command: a read,
-/// a call without a command.
+/// bots and runs alone (never for every session), and no other command: a read, a write only printed, a call without a command.
 #[tokio::test]
 async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_gate() {
     use mixdog_core_api::domain::approval::ActionKind;
@@ -130,14 +129,15 @@ async fn the_shell_and_its_foreign_names_classify_a_gh_write_for_the_outbound_ga
         for other in ["gh pr view 7", "gh run list", "git status", "npm test"] {
             assert_eq!(kind(other), None, "{name}: {other}");
         }
-        assert_eq!(kind("echo 'gh pr merge 7'"), Some(ActionKind::Delete), "{name}: a mention asks");
+        assert_eq!(kind("echo 'gh pr merge 7'"), None, "{name}: printed text");
+        assert_eq!(kind("echo 'gh pr merge 7' | sh"), Some(ActionKind::Delete), "{name}: text a shell runs");
         assert_eq!(tool.bot_outbound_kind(&serde_json::json!({})), None, "{name}");
     }
 }
 
 /// On a Windows PowerShell host the shell and its `run` name read the command as PowerShell does; its `bash` name, which runs in
-/// bash only where one resolves, reads it both ways. A write hidden from either reading is outbound everywhere, and a help
-/// request asks too.
+/// bash only where one resolves, reads it both ways. A write hidden from either reading is outbound everywhere, and an escaped
+/// help flag excuses none.
 #[tokio::test]
 async fn a_powershell_host_classifies_a_gh_write_as_its_shell_reads_it() {
     use mixdog_core_api::domain::approval::ActionKind::Delete;

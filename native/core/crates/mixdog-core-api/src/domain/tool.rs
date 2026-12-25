@@ -753,6 +753,11 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// What the card asks about a call [`Self::bot_outbound_kind`] classified, where that says more than the kind it is judged by.
+    fn outbound_question(&self, _args: &JsonValue) -> Option<ActionKind> {
+        None
+    }
+
     /// Set by a tool that is only the name of another tool's call (the bridge's `call_tool`): the
     /// loop replaces such a call by its target before anything judges it, so every layer sees the
     /// target itself (Node `resolveExecutionToolCalls`).

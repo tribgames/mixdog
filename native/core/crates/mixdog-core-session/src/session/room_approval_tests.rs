@@ -69,7 +69,7 @@ fn a_shell_cards_command_reaches_the_row_whole() {
     let card = |command: &str| OutboundCard::build("shell", &json!({ "command": command }), ActionKind::Delete).to_json();
     let row =
         |outbound: Value| normalize_tool_approval_request(json!({ "kind": "outbound", "name": "shell", "outbound": outbound }).as_object().unwrap(), "1", 0);
-    assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command }));
+    assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command, "effect": "unverified" }));
     let long = "z".repeat(40_005);
     assert_eq!(row(card(&long))["outbound"]["details"]["command"], json!("z".repeat(40_000)));
     let mail = json!({ "category": "email", "target": "t", "account": "a", "payload": "", "editable": [], "details": { "to": format!(" a\n{} ", "b".repeat(250)), "note": "x" } });
@@ -85,6 +85,14 @@ fn a_row_offers_only_what_its_writer_can_store_whatever_it_lists() {
         assert_eq!(offered(row), json!(["once"]), "outbound {category}");
         let row = json!({ "kind": "approval", "remember": every, "grantAction": "tool:mcp__shop__buy", "actionKind": category });
         assert_eq!(offered(row), json!(["once"]), "hook ask {category}");
+    }
+    for category in ["comment", "publish", "merge", "remote_write"] {
+        let mut card = outbound(category);
+        card["details"] = json!({ "command": "gh api x", "effect": "unverified" });
+        let row = json!({ "kind": "outbound", "remember": every, "outbound": card });
+        assert_eq!(offered(row.clone()), json!(["once"]), "{category} read from a command");
+        let shown = normalize_tool_approval_request(row.as_object().unwrap(), "1", 0);
+        assert_eq!((shown.get("grantAction"), &shown["outbound"]["category"]), (None, &json!(category)));
     }
     let unknown_category = json!({ "kind": "outbound", "remember": every, "outbound": outbound("unknown") });
     assert_eq!(offered(unknown_category), json!(["once"]), "an outbound row with no known category stores nothing");

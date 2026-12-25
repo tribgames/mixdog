@@ -644,7 +644,7 @@ function approvalActionBody(model: ApprovalModel, icon: ReactNode): ReactNode {
       </div>
     );
   }
-  if (model.action === 'delete') {
+  if (model.action === 'delete' && !model.unverified) {
     return (
       <div className="approval-amount">
         <b>

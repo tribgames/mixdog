@@ -12,7 +12,7 @@ import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { connectorCardIds } from './connectors-model';
 import type { TranscriptItem } from './desktop-types';
 import type { TranscriptRowEstimate } from './transcript-flow-virtualizer';
-import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
+import { desktopToolActivityRanInTerminal } from './transcript-tool-core';
 import {
   type TranscriptRowSurface,
   transcriptRowHeightStore,
@@ -82,7 +82,7 @@ const paintsNothing = (row: TranscriptRowModel, variant: string, surface: Transc
 const chatRoundPaints = (items: readonly TranscriptItem[]) =>
   items.some(holdsAskUser) ||
   connectorCardIds(items).length > 0 ||
-  desktopToolActivityTerminalRuns(items).length > 0 ||
+  desktopToolActivityRanInTerminal(items) ||
   savedSignInSites(items).length > 0 ||
   browserOpenedPage(items) !== null;
 

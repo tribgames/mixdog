@@ -12,8 +12,9 @@
 //!      Only git as a stage's program counts, so quoted text, heredoc bodies and arguments are
 //!      data; best effort, and what it cannot tell runs.
 //!
-//! The same reading of a stage's program, with a loose scan that fails closed, classifies the GitHub
-//! writes a command runs with `gh` for the outbound gate ([`gh_outbound_kind`]).
+//! The same reading of a stage's program classifies the GitHub writes a command runs with `gh` for the outbound gate
+//! ([`gh_outbound_kind`]): by the words themselves where they are certain (`super::plain`), and otherwise with a loose scan that
+//! fails closed.
 
 use std::sync::LazyLock;
 
@@ -91,12 +92,12 @@ fn split_leading_cd(command: &str, powershell: bool) -> Option<(String, String)>
 const MANAGED_WORKTREE_ACTIONS: [&str; 7] = ["add", "remove", "move", "prune", "lock", "unlock", "repair"];
 const GUI_OPERATIONS: [&str; 4] = ["gui", "citool", "difftool", "mergetool"];
 const GUI_PROGRAMS: [&str; 2] = ["gitk", "git-gui"];
-const LEADING_WORDS: [&str; 10] = ["&", "!", "if", "then", "do", "else", "elif", "while", "until", "time"];
+pub(super) const LEADING_WORDS: [&str; 10] = ["&", "!", "if", "then", "do", "else", "elif", "while", "until", "time"];
 const GIT_VALUE_FLAGS: [&str; 6] = ["-C", "-c", "--config-env", "--git-dir", "--work-tree", "--namespace"];
 const CONFIG_VALUE_FLAGS: [&str; 6] = ["-f", "--file", "--blob", "--type", "--default", "--comment"];
 
 /// The command and the scripts its PowerShell `-EncodedCommand` carries.
-fn command_texts(command: &str) -> Vec<String> {
+pub(super) fn command_texts(command: &str) -> Vec<String> {
     let mut texts = vec![command.to_owned()];
     for m in lazy_re!(r#"(?:^|[\s'"])[-/]e(?:c|n[a-z]*)?\s+['"]?([A-Za-z0-9+/]{4,}={0,2})"#, "gi").captures_iter(command) {
         let bytes = decode_base64_lenient(m.get(1).unwrap_or("").as_bytes());
@@ -293,7 +294,7 @@ fn config_writes(args: &[String]) -> bool {
 }
 
 /// The program a stage's first word names: lower case, without its folder and `.exe`.
-fn program_name(word: &str) -> String {
+pub(super) fn program_name(word: &str) -> String {
     let program = word.to_lowercase();
     program.strip_suffix(".exe").unwrap_or(&program).rsplit(['/', '\\']).next().unwrap_or("").to_owned()
 }
@@ -342,7 +343,7 @@ fn git_refusal_of(words: &[String]) -> Option<String> {
 /// The words of every stage of `command` from its program on ([`program_words`]), in the texts that mention `needle`: the
 /// command and the scripts its PowerShell `-EncodedCommand` carries, without heredoc bodies and comments, read as PowerShell reads
 /// them when `powershell` and as a POSIX shell does otherwise.
-fn program_stages(command: &str, needle: &str, powershell: bool) -> Vec<Vec<String>> {
+pub(super) fn program_stages(command: &str, needle: &str, powershell: bool) -> Vec<Vec<String>> {
     command_texts(command)
         .iter()
         .filter(|text| text.to_ascii_lowercase().contains(needle))
@@ -386,29 +387,74 @@ const GH_API_VALUE_FLAGS: [&str; 17] = [
     "--cache",
 ];
 const GH_API_FIELD_FLAGS: [&str; 5] = ["-f", "--raw-field", "-F", "--field", "--input"];
+/// The options of `gh api` that take no value.
+const GH_API_PLAIN_FLAGS: [&str; 6] = ["-i", "--include", "--paginate", "--silent", "--slurp", "--verbose"];
+
+/// The arguments of a `gh api` request.
+#[derive(Default)]
+pub(super) struct GhApi {
+    method: Option<String>,
+    endpoint: Option<String>,
+    /// The flags that send fields, with their values.
+    fields: Vec<(String, String)>,
+    /// A word that may mean something this reading does not know.
+    unknown: bool,
+}
+
+impl GhApi {
+    pub(super) fn read(args: &[String]) -> Self {
+        let mut api = Self::default();
+        let mut words = args.iter();
+        while let Some(word) = words.next() {
+            let (flag, attached) = match word.split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
+                _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 2 && word.is_char_boundary(2) => (&word[..2], Some(word[2..].to_owned())),
+                _ => (word.as_str(), None),
+            };
+            if GH_API_VALUE_FLAGS.contains(&flag) {
+                let value = attached.or_else(|| words.next().cloned());
+                api.unknown |= value.as_ref().is_none_or(|value| value.to_lowercase().contains("method-override"));
+                if flag == "-X" || flag == "--method" {
+                    api.method = value.map(|value| value.trim_start_matches('=').to_uppercase());
+                } else if GH_API_FIELD_FLAGS.contains(&flag) {
+                    api.fields.push((flag.to_owned(), value.unwrap_or_default()));
+                }
+            } else if !word.starts_with('-') && api.endpoint.is_none() {
+                api.endpoint = Some(word.clone());
+            } else {
+                api.unknown |= !GH_API_PLAIN_FLAGS.contains(&word.as_str());
+            }
+        }
+        api
+    }
+
+    /// Its method and its endpoint's path.
+    pub(super) fn request(&self) -> (String, &str) {
+        let method = self.method.clone().unwrap_or_else(|| if self.fields.is_empty() { "GET" } else { "POST" }.to_owned());
+        (method, self.endpoint.as_deref().unwrap_or_default().split(['?', '#']).next().unwrap_or_default())
+    }
+
+    /// Whether the request certainly changes nothing: a GET, or a GraphQL document that is a query.
+    pub(super) fn only_reads(&self) -> bool {
+        let Some(endpoint) = self.endpoint.as_deref().filter(|_| !self.unknown) else { return false };
+        match self.method.as_deref() {
+            Some("GET" | "HEAD") => true,
+            None if self.fields.is_empty() => true,
+            None | Some("POST") if endpoint.trim_start_matches('/') == "graphql" => {
+                let mut documents = self.fields.iter().filter_map(|(_, value)| value.strip_prefix("query=")).map(str::trim_start).peekable();
+                documents.peek().is_some()
+                    && documents.all(|text| (text.starts_with("query") || text.starts_with('{')) && !text.contains("mutation"))
+                    && self.fields.iter().all(|(flag, _)| flag != "--input")
+            }
+            _ => false,
+        }
+    }
+}
 
 /// What a `gh api` request does outside the machine, read from its method and endpoint when both are unmistakable.
 fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
-    let (mut method, mut fields, mut endpoint) = (None::<String>, false, None::<&str>);
-    let mut words = args.iter();
-    while let Some(word) = words.next() {
-        let (flag, attached) = match word.split_once('=') {
-            Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
-            _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 2 && word.is_char_boundary(2) => (&word[..2], Some(word[2..].to_owned())),
-            _ => (word.as_str(), None),
-        };
-        if GH_API_VALUE_FLAGS.contains(&flag) {
-            let value = attached.or_else(|| words.next().cloned());
-            if flag == "-X" || flag == "--method" {
-                method = value.map(|value| value.trim_start_matches('=').to_uppercase());
-            }
-            fields |= GH_API_FIELD_FLAGS.contains(&flag);
-        } else if !word.starts_with('-') && endpoint.is_none() {
-            endpoint = Some(word.as_str());
-        }
-    }
-    let method = method.unwrap_or_else(|| if fields { "POST" } else { "GET" }.to_owned());
-    let path = endpoint?.split(['?', '#']).next().unwrap_or_default();
+    let api = GhApi::read(args);
+    let (method, path) = api.request();
     let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
     match (method.as_str(), segments.as_slice()) {
         ("POST", ["repos", _, _, "issues" | "pulls", _, "comments"]) => Some(ActionKind::Comment),
@@ -420,23 +466,32 @@ fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
 }
 
 /// A write `gh` would make ([`gh_write_of`]): its kind, and whether the command only asks for its help page.
-type GhWrite = (ActionKind, bool);
+pub(super) type GhWrite = (ActionKind, bool);
+
+/// Whether a standalone `-h`/`--help` among the `args` of `gh` makes it a help request.
+pub(super) fn asks_help(args: &[String]) -> bool {
+    // A flag before it, unless `--flag=value`, may take it as its value, as `-b --help` does.
+    let takes_value = |word: &String| word.starts_with('-') && word.len() > 1 && !word.contains('=');
+    args.iter()
+        .enumerate()
+        .take_while(|(_, arg)| *arg != "--")
+        .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])))
+}
+
+/// Whether the `args` of `gh pr close` delete the branch too.
+pub(super) fn deletes_branch(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--delete-branch" || arg == "--delete-branch=true" || arg.starts_with("-d"))
+}
 
 /// What the `gh` a stage's `words` run would do outside the machine, whether or not it only asks for its help page: an issue or
 /// pull-request comment, a review, or a merge or deletion, which takes the kind schedule and webhook runs never do; and whether
 /// a standalone `-h`/`--help` makes it a help request. Any other form is none.
-fn gh_write_of(words: &[String]) -> Option<GhWrite> {
+pub(super) fn gh_write_of(words: &[String]) -> Option<GhWrite> {
     if program_name(words.first()?) != "gh" {
         return None;
     }
     let args = words.get(1..).unwrap_or_default();
-    // A flag before it, unless `--flag=value`, may take it as its value, as `-b --help` does.
-    let takes_value = |word: &String| word.starts_with('-') && word.len() > 1 && !word.contains('=');
-    let help = args
-        .iter()
-        .enumerate()
-        .take_while(|(_, arg)| *arg != "--")
-        .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])));
+    let help = asks_help(args);
     let mut plain: Vec<(usize, &str)> = Vec::new();
     let mut index = 0;
     while let Some(word) = args.get(index) {
@@ -453,6 +508,7 @@ fn gh_write_of(words: &[String]) -> Option<GhWrite> {
         [(_, "issue" | "pr"), (_, "comment")] => Some(ActionKind::Comment),
         [(_, "pr"), (_, "review")] => Some(ActionKind::Review),
         [(_, "pr"), (_, "merge")] | [(_, "cache" | "release" | "repo"), (_, "delete")] => Some(ActionKind::Delete),
+        [(_, "pr"), (_, "close")] if deletes_branch(args) => Some(ActionKind::Delete),
         _ => None,
     };
     kind.map(|kind| (kind, help))
@@ -517,12 +573,12 @@ fn powershell_unicode_decoded(text: &str) -> String {
 
 /// Quoting and escape characters the loose scan drops: ASCII quotes, backtick and the Unicode quotation marks PowerShell also
 /// reads as quotes.
-fn is_loose_quote(c: char) -> bool {
+pub(super) fn is_loose_quote(c: char) -> bool {
     matches!(c, '\'' | '"' | '`' | '\u{AB}' | '\u{BB}' | '\u{2018}'..='\u{201F}' | '\u{2039}' | '\u{203A}' | '\u{FF02}' | '\u{FF07}')
 }
 
 /// Programs that only read their input: what stands after one's name reaches no `gh`.
-const PIPE_READERS: [&str; 14] = [
+pub(super) const PIPE_READERS: [&str; 14] = [
     "select-object",
     "select",
     "sort-object",
@@ -565,33 +621,55 @@ fn without_reader_stages(text: &str) -> &str {
     kept
 }
 
+/// Words that hold `merge` or `delete` and only ask for or filter by a state (`--state merged`, `--json mergedAt`).
+const STATE_WORDS: [&str; 8] = ["deleted", "merged", "mergeable", "mergecommit", "mergedat", "mergedby", "mergestatestatus", "potentialmergecommit"];
+
+/// `text` as the loose scan reads it, without the shell's grammar: its ANSI-C and PowerShell escapes decoded, its quotes
+/// ([`is_loose_quote`]) removed and lower-cased, with its line continuations (backslash or backtick before a line end) joined or
+/// not, and with a backslash dropped (an escape) or read as a separator (a Windows path).
+fn loose_variants(text: &str) -> [String; 4] {
+    let text = powershell_unicode_decoded(&ansi_c_decoded(text));
+    let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
+    [(&text, false), (&text, true), (&joined, false), (&joined, true)].map(|(variant, backslash_splits)| {
+        variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect()
+    })
+}
+
+/// The words of a loose variant: they end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`.
+fn loose_words(variant: &str) -> Vec<&str> {
+    variant
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\'))
+        .map(|word| word.trim_start_matches('$'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn has_gh(words: &[&str]) -> bool {
+    words.iter().any(|word| program_name(word) == "gh")
+}
+
+/// Whether the loose scan finds a `gh` program in `text`.
+pub(super) fn mentions_gh(text: &str) -> bool {
+    loose_variants(text).iter().any(|variant| has_gh(&loose_words(variant)))
+}
+
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
-/// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read with its
-/// ANSI-C and PowerShell escapes decoded, its quotes ([`is_loose_quote`]) removed and lower-cased, with its line continuations
-/// (backslash or backtick before a line end) joined or not, and with a backslash dropped (an escape) or read as a separator (a
-/// Windows path); words end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`. When a word of it is a `gh`
-/// program, a word that is not a flag and holds `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a
-/// review, and an `api` with a method or field flag, also bundled with other short flags (`-iX`), as a deletion; that flag is
-/// not looked for in the trailing stages [`without_reader_stages`] drops. A mention is read as the write: a search term, an
-/// endpoint path, a commit message or a help request asks too.
+/// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read in its
+/// [`loose_variants`]. When a word of it is a `gh` program, `--delete-branch` and a word that is neither a flag nor one of
+/// [`STATE_WORDS`] and holds `merge` or `delete` count as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or field
+/// flag, also bundled with other short flags (`-iX`), as a deletion; that flag is not looked for in the trailing stages
+/// [`without_reader_stages`] drops. A mention is read as the write.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
     let texts = command_texts(command);
     for (text, sends_count) in texts.iter().flat_map(|text| [(text.as_str(), false), (without_reader_stages(text), true)]) {
-        let text = powershell_unicode_decoded(&ansi_c_decoded(text));
-        let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
-        for (variant, backslash_splits) in [(&text, false), (&text, true), (&joined, false), (&joined, true)] {
-            let plain: String = variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect();
-            let words: Vec<&str> = plain
-                .split(|c: char| c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '{' | '}' | '<' | '>' | '=' | ',' | '/' | ':' | '\\'))
-                .map(|word| word.trim_start_matches('$'))
-                .filter(|word| !word.is_empty())
-                .collect();
-            if !words.iter().any(|word| program_name(word) == "gh") {
+        for variant in loose_variants(text) {
+            let words = loose_words(&variant);
+            if !has_gh(&words) {
                 continue;
             }
-            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && word.contains(needle));
-            if mentions("merge") || mentions("delete") {
+            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && !STATE_WORDS.contains(word) && word.contains(needle));
+            if mentions("merge") || mentions("delete") || words.contains(&"--delete-branch") {
                 kinds.push(ActionKind::Delete);
             }
             if mentions("comment") {
@@ -612,12 +690,16 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
     kinds
 }
 
-/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`), failing
-/// closed: a write the precise reading finds in any shell of `shells` the command may run in (`true`: PowerShell, `false`: a
-/// POSIX shell), unless it only asks for its help page, and every write the loose scan ([`loose_kinds`]) finds. A merge or
-/// deletion wins over a comment or a review in the same command. Best effort: words a substitution, variable, script, alias or
-/// extension produces at run time are not seen.
+/// What `command`'s `gh` does outside the machine, for the outbound gate of bots and runs (`Tool::bot_outbound_kind`). A command
+/// whose reading is certain in every shell of `shells` it may run in (`true`: PowerShell, `false`: a POSIX shell) is what its
+/// words say ([`plain_writes`](super::plain::plain_writes)): a read, a search term or a message that names a write is none. Any
+/// other command fails closed: a write the precise reading finds in any of the shells, unless it only asks for its help page, and
+/// every write the loose scan ([`loose_kinds`]) finds. A merge or deletion wins over a comment or a review in the same command.
+/// Best effort: words a substitution, variable, script, alias or extension produces at run time are not seen.
 pub(crate) fn gh_outbound_kind(command: &str, shells: &[bool]) -> Option<ActionKind> {
+    if let Some(plain) = shells.iter().map(|&powershell| super::plain::plain_writes(command, powershell)).collect::<Option<Vec<_>>>() {
+        return strictest(plain.into_iter().flatten());
+    }
     let precise = shells.iter().flat_map(|&powershell| precise_writes(command, powershell)).filter(|(_, help)| !help).map(|(kind, _)| kind);
     strictest(precise.chain(loose_kinds(command)))
 }
@@ -1227,10 +1309,10 @@ mod tests {
         assert_eq!(precise_powershell("# don't\nWrite-Host '<# x #>'; gh pr comment 3 -b hi"), Some(ActionKind::Comment));
     }
 
-    /// The classification fails closed: whatever grammar the precise reading misreads (quotes and their escapes, comments,
-    /// heredoc and here-string forms, substitutions, continuations, CRs, an escaped program name), a write any `gh` word in the
-    /// text spells is outbound in every shell, and a `-h` that is only text excuses none. Read-only `gh`, a standalone `--help`
-    /// and commands without `gh` stay allowed; a command that only mentions a write asks too.
+    /// A command whose reading is not certain fails closed: whatever grammar the precise reading misreads (quotes and their
+    /// escapes, comments, heredoc and here-string forms, substitutions, continuations, CRs, an escaped program name), a write any
+    /// `gh` word in the text spells is outbound in every shell, and a `-h` that is only text excuses none. Reads and commands
+    /// without `gh` stay allowed.
     #[test]
     fn a_gh_write_the_precise_reading_misreads_is_still_outbound() {
         use ActionKind::{Comment, Delete};
@@ -1309,13 +1391,12 @@ mod tests {
             ("& 'C:\\bin\\gh.exe' pr `\n  merge 7", Delete),
             ("$x=gh pr merge 7", Delete),
             ("gh pr {--repo=o/r,merge} 7", Delete),
-            // An endpoint path or a search term asks too.
-            ("gh api repos/o/r/issues/3/comments", Comment),
-            ("gh pr list --search merge", Delete),
-            // A help request asks too.
-            ("gh pr merge --help", Delete),
-            // A mention asks too: a commit message, a heredoc writing a script.
-            ("git commit -m \"docs: merge with gh pr merge 7 after review\"", Delete),
+            // A mention asks where the text may be run or is written to a file.
+            ("echo 'gh pr merge 7' | sh", Delete),
+            ("echo 'gh pr merge 7' > release.sh", Delete),
+            ("gh pr list --json number --jq '.[] | \"gh pr merge 7\"' | sh", Delete),
+            ("gh pr list --state merged; bash -c 'gh pr merge 7'", Delete),
+            ("Set-Alias echo iex; echo 'gh pr merge 7'", Delete),
             ("cat <<'EOF' > release.sh\ngh release delete v1 --yes\nEOF", Delete),
         ] {
             for shells in shells {
@@ -1339,6 +1420,119 @@ mod tests {
                 assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
             }
         }
+    }
+
+    const EVERY_SHELL: [&[bool]; 3] = [&[false], &[true], &[true, false]];
+
+    /// Regression: `--state merged` made a permanent delete of a command that only reads. A read is none in every shell, whatever
+    /// its arguments, its search terms, the text it prints or the programs beside it say; other programs are not this gate's.
+    #[test]
+    fn a_command_that_only_reads_is_no_delete() {
+        for command in [
+            "gh pr list -R awesomedata/awesome-public-datasets --state merged --limit 8 --json number,title,url; gh api repos/awesomedata/awesome-public-datasets/contents/Datasets --jq '.[].name'",
+            "gh pr list --state merged --limit $n # recent",
+            "gh pr list --search merge",
+            "gh pr list --search 'delete OR merge' --json number,mergedAt,mergeStateStatus",
+            "gh pr list --state merged --json number | ConvertFrom-Json | ForEach-Object { $_.number }",
+            "$prs = gh pr list --state merged --json number 2>$null; $prs.Count",
+            "gh -R o/r issue list --label delete && gh issue view 5 --comments | head -5",
+            "gh pr view 7 --json mergeCommit,reviews --jq .mergeCommit.oid",
+            "gh search prs 'merge conflict' --limit 5",
+            "gh release list; gh release view delete-old",
+            "gh run list --workflow delete-old.yml",
+            "gh api repos/o/r/issues/3/comments",
+            "gh api -X GET search/issues -f q='repo:o/r is:merged' --paginate",
+            "gh api 'repos/o/r/pulls?state=closed' --jq '.[] | select(.merged_at) | .number' | sort -n",
+            "gh api graphql -f query='query { viewer { login } }'",
+            "gh pr merge --help",
+            "gh repo delete -h",
+            "echo 'gh pr merge 7'",
+            "rg 'gh repo delete' docs | head -5",
+            "grep -rn \"gh release delete\" .",
+            "Select-String -Pattern 'gh pr merge|rm -rf' -Path docs/*.md",
+            "git commit -m \"docs: merge with gh pr merge 7 after review\"",
+            "git log --grep 'gh pr merge' --oneline",
+            "git diff --stat; git log -5; git clean -n",
+            "gh pr list --state merged; git log --oneline -n 5 | grep delete",
+            "rg 'delete|rm' src",
+            "grep -rn 'rm -rf' .",
+            "Select-String 'Remove-Item' *.ps1",
+            "curl -s https://api.github.com/repos/o/r",
+            "npm view left-pad && cargo search delete",
+            "docker ps -a | grep delete",
+            "kubectl get pods; aws s3 ls; az group list",
+            "Get-ChildItem | ForEach-Object { $_.Name }",
+            "Get-ChildItem > list.txt 2>&1",
+            "echo 'rm -rf build'",
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_gh_delete_beside_reads_still_asks_and_a_comment_that_names_one_is_a_comment() {
+        use ActionKind::{Comment, Delete, Review};
+        for (command, kind) in [
+            ("gh repo delete o/r --yes", Delete),
+            ("gh release delete v1 --yes", Delete),
+            ("gh -R o/r release delete v1", Delete),
+            ("gh issue delete 5 --yes", Delete),
+            ("gh run delete 99", Delete),
+            ("gh repo deploy-key delete 5", Delete),
+            ("gh api -X DELETE repos/o/r/git/refs/heads/x", Delete),
+            ("gh api repos/o/r/issues/comments/5 --method DELETE", Delete),
+            ("gh api -X GET repos/o/r -X DELETE", Delete),
+            ("gh api -H 'X-HTTP-Method-Override: DELETE' -X POST repos/o/r", Delete),
+            ("gh api graphql -f query='mutation { deleteIssue(input: {issueId: 1}) { clientMutationId } }'", Delete),
+            ("gh api graphql -f query='query a { x } mutation b { y }' -f operationName=b", Delete),
+            ("gh pr list --state merged; gh pr merge 7", Delete),
+            ("gh pr list --state merged && gh release delete v1", Delete),
+            ("gh pr list --json number --jq '.[].number' | xargs -I{} gh pr merge {}", Delete),
+            ("gh pr list --json number | ConvertFrom-Json | ForEach-Object { gh pr merge $_.number }", Delete),
+            ("if (gh pr list --state open) { gh repo delete o/r }", Delete),
+            ("$x = gh pr merge 7", Delete),
+            ("gh pr merge -b --help", Delete),
+            ("gh pr $verb 7; echo merge", Delete),
+            ("gh (echo pr) merge 7", Delete),
+            ("cd repo; gh.exe pr merge 7 2>&1 | Select-Object -First 5", Delete),
+            ("gh pr comment 7 -b 'please merge, then delete the branch'", Comment),
+            ("gh pr review 7 --approve -b 'ok to merge'", Review),
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kind(command, shells), Some(kind), "{command:?} {shells:?}");
+            }
+        }
+    }
+
+    /// The gate classifies `gh` alone: a delete by any other program is not asked here.
+    #[test]
+    fn deletes_outside_the_gh_commands_are_not_this_gates() {
+        for command in [
+            "gh pr close 7",
+            "git clean -fd",
+            "git branch -D x",
+            "git push origin --delete x",
+            "git reset --hard",
+            "git stash drop",
+            "curl -X DELETE https://api.github.com/repos/o/r",
+            "npm unpublish x --force",
+            "cargo yank --version 1.0.0 x",
+            "docker system prune -af",
+            "kubectl delete ns prod",
+            "aws s3 rm s3://b --recursive",
+            "az group delete -n x --yes",
+            "Remove-Item -Recurse -Force build",
+            "rd /s /q build",
+            "del /f x",
+            "rm -rf build",
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
+        assert_eq!(gh_outbound_kind("gh pr comment 7 --delete-last --yes", &[true]), Some(ActionKind::Comment));
     }
 
     /// Every form of a method or field flag of `gh api` asks.

@@ -252,6 +252,10 @@ impl Tool for EditDialect {
         self.inner.bot_outbound_kind(args)
     }
 
+    fn outbound_question(&self, args: &Value) -> Option<ActionKind> {
+        self.inner.outbound_question(args)
+    }
+
     async fn call(&self, ctx: &ToolContext, args: Value) -> ToolOutcome {
         self.inner.call(ctx, args).await
     }
@@ -554,6 +558,10 @@ impl Tool for Retained {
 
     fn bot_outbound_kind(&self, args: &Value) -> Option<ActionKind> {
         self.handler.as_ref().and_then(|tool| tool.bot_outbound_kind(args))
+    }
+
+    fn outbound_question(&self, args: &Value) -> Option<ActionKind> {
+        self.handler.as_ref().and_then(|tool| tool.outbound_question(args))
     }
 
     fn runnable(&self) -> bool {

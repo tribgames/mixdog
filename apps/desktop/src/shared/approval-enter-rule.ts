@@ -34,13 +34,19 @@ function permissionScopesOf(approval: unknown): Record<string, unknown>[] {
     .filter((scope): scope is Record<string, unknown> => Boolean(scope?.id));
 }
 
+/** An outbound call whose effect was read from its command alone (the core's `details.effect`). */
+export function approvalEffectUnverified(approval: unknown): boolean {
+  const request = recordOf(approval);
+  return request?.kind === 'outbound' && recordOf(recordOf(request.outbound)?.details)?.effect === 'unverified';
+}
+
 /** An allow that takes a pointer (a click or a tap; Enter and Space never press
- *  it): a payment, a permanent delete, an Office rollback or recovery discard,
+ *  it): a payment, a permanent delete, an effect read from a command alone, an Office rollback or recovery discard,
  *  a bot's request for more authority on a connector tool (kind `connector`). */
 export function approvalAllowIsPointerOnly(approval: unknown): boolean {
   const request = recordOf(approval);
   if (!request) return false;
-  if (request.payment === true || request.kind === 'connector') return true;
+  if (request.payment === true || request.kind === 'connector' || approvalEffectUnverified(request)) return true;
   const category = request.kind === 'outbound' ? String(recordOf(request.outbound)?.category || '') : '';
   if (category === 'payment' || category === 'delete') return true;
   const action = String(recordOf(request.args)?.action || '').toLowerCase();

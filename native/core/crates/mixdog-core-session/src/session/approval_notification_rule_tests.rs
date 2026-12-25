@@ -50,6 +50,8 @@ fn what_a_bare_enter_does_not_allow_has_no_once_decision() {
     for approval in [
         json!({ "kind": "outbound", "outbound": { "category": "payment" } }),
         json!({ "kind": "outbound", "outbound": { "category": "delete" } }),
+        json!({ "kind": "outbound", "outbound": { "category": "merge", "details": { "effect": "unverified" } } }),
+        json!({ "kind": "outbound", "outbound": { "category": "comment", "details": { "effect": "unverified" } } }),
         json!({ "kind": "approval", "name": "office", "args": { "action": "rollback" } }),
         json!({ "kind": "approval", "name": "office", "args": { "action": "discard" } }),
         json!({ "kind": "connector" }),
