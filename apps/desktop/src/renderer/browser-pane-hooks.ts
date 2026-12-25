@@ -7,6 +7,7 @@ import type { BrowserPageElement } from './browser-page-client';
 import type { BrowserGuestBook } from './browser-pane-page-state';
 import { bindRequestedAddress } from './browser-page-request';
 import { useMobileBack } from './mobile-back';
+import { useCoverHeld } from './separate/cover';
 import {
   browserViewportEmulation,
   readBrowserViewportPreset,
@@ -385,5 +386,6 @@ export function useGuestPainted(webviewRef: GuestRef) {
       for (const name of events) view.removeEventListener(name, markPainted);
     };
   }, [webviewRef]);
+  useCoverHeld(!painted);
   return painted;
 }

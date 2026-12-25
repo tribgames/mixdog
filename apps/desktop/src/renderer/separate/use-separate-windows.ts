@@ -82,8 +82,12 @@ export function nextConversation(
   const from = sessions.findIndex(({ id }) => id === sessionId);
   const order = [...sessions.slice(from + 1), ...sessions.slice(0, from + 1).reverse()];
   const next = order.find(
-    ({ id, archived }) =>
-      archived !== true && id !== sessionId && !isAgentChatSession(id) && !taken({ kind: 'session', id })
+    ({ id, archived, agentSession }) =>
+      archived !== true &&
+      agentSession !== true &&
+      id !== sessionId &&
+      !isAgentChatSession(id) &&
+      !taken({ kind: 'session', id })
   );
   return next ? { kind: 'session', id: next.id } : { kind: 'new' };
 }
@@ -258,10 +262,18 @@ export function useSeparateWindows({
   });
   const vacate = useStableEvent((key: string, entry: OutPart) => {
     const { part } = entry;
+    if (part.kind === 'studio' && sideDocks.activeSideViews.left === 'studio') {
+      studioList.current = true;
+      showLeft(null);
+    }
     const tab = tabOf(part, entry);
     if (tab) takeTab(key, entry, tab);
     else if ('sessionId' in part) takePanel(key, entry, part.kind as SeparatePanelKind, part.sessionId);
   });
+
+  /** The sidebar showed the Studio's list as it left: it comes back with it. */
+  const studioList = useRef(false);
+  const showLeft = (left: 'studio' | null) => sideDocks.setActiveSideViews((current) => ({ ...current, left }));
 
   const shownPanes = () =>
     paneWorkspace.now().leaves.flatMap((leaf) => {
@@ -413,6 +425,8 @@ export function useSeparateWindows({
         );
         followPanes();
         if (part.kind === 'conversation') panelsHome(part.sessionId, panels);
+        else if (studioList.current) showLeft('studio');
+        studioList.current &&= part.kind !== 'studio';
         return;
       }
       if (entry?.leaving || !('sessionId' in part) || part.kind === 'conversation') return;
@@ -453,7 +467,13 @@ export function useSeparateWindows({
     paneSideDocks.setPart(leafId, sessionId, panels.dock);
     const { open } = panels;
     if (stood || draftOf(sessionId)) return;
+    const uncover = () => {
+      sessionPaneSurfaces.setSessionSideSurface(sessionId, null);
+      sessionPaneSurfaces.setSessionPanelView(sessionId, null, { fold: true });
+    };
     if (open === 'terminal' || open === 'browser' || open === 'visualize' || open === 'session-diff') {
+      // One with its place in the side panel is covered by what the dock showed as the conversation left.
+      if (workbenchSideLayout.sideOf(open) === 'panel') uncover();
       selectSideView(open, leafId);
       return;
     }
@@ -461,8 +481,7 @@ export function useSeparateWindows({
       if (sideDocks.displayedDockEntry(leafId, sessionId).entry.open) sideDocks.closePaneRightRegion(leafId);
       return;
     }
-    sessionPaneSurfaces.setSessionSideSurface(sessionId, null);
-    sessionPaneSurfaces.setSessionPanelView(sessionId, null, { fold: true });
+    uncover();
   };
 
   const awaitedHome = useRef(new Map<string, ((leafId: string) => void)[]>());

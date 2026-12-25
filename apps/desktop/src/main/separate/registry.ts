@@ -62,7 +62,7 @@ export interface SeparateMainWindow extends SeparateGround {
   /** To the front with the keyboard, whatever it was. */
   focus(): void;
   send(event: SeparateEvent): void;
-  /** A picture of `rect` (CSS px of its page), or null. */
+  /** A picture of `rect` (CSS px of its page) as the `srcset` of an image, or null. */
   capture(rect: Rectangle): Promise<string | null>;
 }
 

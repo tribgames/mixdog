@@ -221,7 +221,7 @@ export function separateMainWindow(window: BrowserWindow): SeparateMainWindow {
           height: Math.round(height),
         });
         if (image.isEmpty()) return null;
-        return `data:image/jpeg;base64,${image.toJPEG(85).toString('base64')}`;
+        return `data:image/jpeg;base64,${image.toJPEG(85).toString('base64')} ${image.getSize().width / Math.round(width)}x`;
       } catch {
         return null;
       }

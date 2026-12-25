@@ -1,4 +1,4 @@
-import { focusPanelWindow } from './separate/out-parts';
+import { focusPanelWindow, focusTabWindow } from './separate/out-parts';
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from './sidebar-view-layout';
 import { loadSidebarPanelModule, type SidebarPanelKey } from './app-shell-components';
@@ -176,6 +176,8 @@ function useSelectSideViewNow({
     (id: WorkbenchSideViewId, paneLeafId?: string) => {
       // The browser is the pane dock's own child, also where its feature is not installed and no layout holds it.
       let side = id === 'browser' ? 'right' : sideOf(id);
+      // Its list goes with it.
+      if (id === 'studio' && focusTabWindow({ kind: 'studio', id: 'studio' })) return;
       if (id === 'browser' || id === 'terminal' || id === 'visualize') {
         const shown = paneLeavesRef.current.find(
           ({ id: leafId }) => leafId === (paneLeafId ?? focusedLeafIdRef.current)

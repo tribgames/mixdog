@@ -18,6 +18,7 @@ import { setTerminalCarry, type TerminalCarry } from '../terminal-carry';
 import { requestTerminalFocus } from '../terminal-command-request';
 import { registerTerminalPathOpener, type TerminalPathRequest } from '../terminal-links';
 import { askMainWindow } from './conversation-requests';
+import { useCoverHeld } from './cover';
 import type { SeparateReturn, SeparateSurface, SeparateSurfaceProps } from './surface';
 
 type TerminalPart = SeparatePart & { kind: 'terminal' };
@@ -109,6 +110,7 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
   const { tabs, activeId } = useSyncExternalStore(subscribeSessionTerminalTabs, () =>
     getSessionTerminalTabs(sessionId)
   );
+  useCoverHeld(!taken);
   if (!taken) return null;
   const cwd = tabs.find((tab) => tab.id === activeId)?.cwd ?? null;
   return (

@@ -36,6 +36,7 @@ const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve
 function Page({ seen, sessions }) {
   const workspace = usePaneWorkspace(null);
   const [surfaces, setSurfaces] = React.useState(new Map([['a', 'terminal']]));
+  const [left, setLeft] = React.useState('studio');
   const setSurface = (id, surface) =>
     setSurfaces((now) => {
       const next = new Map(now);
@@ -69,14 +70,16 @@ function Page({ seen, sessions }) {
         }),
         closePaneRightRegion: (leafId) => seen.closed.push(leafId),
         sideViewPlaces: { takeOut() {}, showTerminalInSidePanel: () => false },
-        workbenchSideLayout: { sideOf: () => 'right' },
+        workbenchSideLayout: { sideOf: (id) => (seen.inPanel === id ? 'panel' : 'right') },
+        activeSideViews: { left },
+        setActiveSideViews: (change) => setLeft((now) => change({ left: now }).left),
       },
     },
     sessions,
     activatePaneSurface: (selection) => seen.shown.push(navigationKey(selection)),
-    selectSideView: (id) => setSurface('a', id),
+    selectSideView: (id) => (seen.inPanel === id ? seen.inRail.push(id) : setSurface('a', id)),
   });
-  Object.assign(seen, { workspace, surfaces });
+  Object.assign(seen, { workspace, surfaces, left });
   const tabs = useTabsHere('browser', 'a', [{ id: 'p1' }, { id: 'p2' }]);
   seen.pages = tabs.map(({ id }) => id);
   const { leaves } = workspace;
@@ -147,6 +150,7 @@ async function open(
     suppressed: new Set(),
     parts: [],
     closed: [],
+    inRail: [],
     clean: [],
     windows,
   };
@@ -173,7 +177,7 @@ async function open(
   window.document.body.append(host);
   const root = createRoot(host);
   await partsLoaded();
-  await act(async () => root.render(h(Page, { seen, sessions: sessions.map((id) => ({ id })) })));
+  await act(async () => root.render(h(Page, { seen, sessions: sessions.map((row) => (typeof row === 'string' ? { id: row } : row)) })));
   await settle();
   seen.close = async () => {
     await act(async () => root.unmount());
@@ -297,6 +301,13 @@ test('the only pane shows the next session, and the part takes its place again',
   await hand.to(500, 400);
   await hand.up();
   assert.deepEqual(seen.shape(), ['session:b']);
+});
+
+test('a sub-agent is not what the only pane goes on with', async (t) => {
+  const seen = await open(t, leaf('1', session('a')), { sessions: ['a', { id: 'sub', agentSession: true }, 'c'] });
+  await act(async () => tabMenuItem(session('a')).onSelect());
+  await settle();
+  assert.deepEqual(seen.shape(), ['session:c']);
 });
 
 test('with no other session the only pane shows a new task', async (t) => {
@@ -464,6 +475,19 @@ test('a conversation takes its open panels along, and they stand beside it again
   assert.deepEqual(seen.restored.sort(), ['browser', 'conversation', 'terminal']);
   assert.deepEqual(seen.parts, [['1', 'a', null]]);
   assert.deepEqual(seen.closed, ['1']);
+});
+
+test('a panel with its place in the side panel is not covered by what the dock showed before', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => tabMenuItem(session('a')).onSelect());
+  await settle();
+  seen.inPanel = 'terminal';
+  seen.windows.handovers.set('conversation:a', { panels: { open: 'terminal', dock: null, held: [] } });
+  await act(async () => seen.windows.api.putBack('conversation:a'));
+  await settle();
+  assert.deepEqual(seen.inRail, ['terminal']);
+  assert.equal(seen.surfaces.get('a'), undefined);
+  assert.deepEqual(seen.views.at(-1), ['a', null]);
 });
 
 test('a panel that has its own window stays in it as its conversation leaves', async (t) => {
@@ -833,9 +857,16 @@ test('the Studio leaves the conversation behind it', async (t) => {
   await act(async () => seen.windows.api.open({ kind: 'studio' }));
   await settle();
   assert.deepEqual(seen.shape(), ['session:a']);
+  assert.equal(seen.left, null, 'its list goes with it');
   await act(async () => seen.windows.api.putBack('studio'));
   await settle();
   assert.deepEqual(seen.shape(), ['studio:x', 'session:a']);
+  assert.equal(seen.left, 'studio');
+  await act(async () => seen.windows.api.open({ kind: 'studio' }));
+  await settle();
+  await act(async () => seen.windows.shut('studio'));
+  await settle();
+  assert.equal(seen.left, null);
 });
 
 test('without a surface or a bridge there is no grip and no entry', async (t) => {

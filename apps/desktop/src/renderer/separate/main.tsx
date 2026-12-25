@@ -15,7 +15,8 @@ void self.picture().then((source) => {
   const cover = document.getElementById('separate-cover');
   if (!source || !cover) return;
   const picture = document.createElement('img');
-  picture.src = source;
+  // At its own size, whatever that of the window: its text stands as large as the part's.
+  picture.srcset = source;
   cover.append(picture);
 });
 

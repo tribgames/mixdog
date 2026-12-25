@@ -1,5 +1,8 @@
 import { createContext, useContext, useMemo, useState } from 'react';
 
+/** The loading spinner's delay (18-surface-states.css): a switch not presentable by then shows its loading state. */
+export const PANE_SWITCH_COVER_DELAY_MS = 400;
+
 /** How a pane brings the conversation it switches to on screen. The pane keeps showing the conversation it showed
  *  until the one it switches to says it can be shown: that one is laid out behind it meanwhile (`preparing`), with its
  *  rows mounted and its reader put where it was, and takes the pane in the commit it calls `ready`. A conversation

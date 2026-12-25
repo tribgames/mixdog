@@ -4,17 +4,21 @@ import { type ReactNode, Suspense, useCallback, useEffect, useRef, useState } fr
 import type { SeparateHandover, SeparatePart, SeparateSelf } from '../../shared/separate-window';
 import { useSettingsChangeSync } from '../setup-change-refresh';
 import { useProviderModelsSync } from '../sidebar-reference-cache';
+import { liftCover } from './cover';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 import { loadSeparateSurface } from './surfaces';
 
-/** Its children are what the window is for: the cover goes in the frame that shows them. */
+/** Its children are what the window is for: its cover goes as they can be looked at. */
 export function Stands({ self, children }: { self: SeparateSelf; children: ReactNode }) {
   useEffect(() => {
+    const stop = liftCover();
     let frame = window.requestAnimationFrame(() => {
-      document.getElementById('separate-cover')?.remove();
       frame = window.requestAnimationFrame(() => self.live());
     });
-    return () => window.cancelAnimationFrame(frame);
+    return () => {
+      stop();
+      window.cancelAnimationFrame(frame);
+    };
   }, [self]);
   return children;
 }

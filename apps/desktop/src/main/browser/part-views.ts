@@ -281,6 +281,7 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       const tabs = tabIds?.length ? new Set(tabIds.filter((id) => there.has(id))) : null;
       if (before) lasts.set(home ? viewer : panel, before);
       views.set(viewer, { viewer, sessionId, window, home, tabs, named, waiting: up ? null : [] });
+      if (before && viewerOf(before) === viewer) lasts.set(viewer, before);
       announceOf(viewer, sessionId);
       // The pages of its sub-agents go with it.
       if (home) for (const id of sessions.sessionIds()) if (id !== sessionId) homeView(id);

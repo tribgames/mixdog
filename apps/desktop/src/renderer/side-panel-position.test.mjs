@@ -5,6 +5,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import {
+  getSessionPanelShown,
   getSidePanelPosition,
   normalizeSidePanelPosition,
   resolveSidePanelPlacement,
@@ -32,6 +33,26 @@ function dom() {
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'MutationObserver'],
   });
 }
+
+test('a separate window opens with the session panel as the main one has it, and folds it for itself', () => {
+  const { dom: jsdom, restore } = dom();
+  const { window } = jsdom;
+  try {
+    setSessionPanelShown(true);
+    window.mixdogDesktop = { separate: { self: {} } };
+    assert.equal(getSessionPanelShown(), true);
+    setSessionPanelShown(false);
+    assert.equal(getSessionPanelShown(), false);
+    assert.equal(window.localStorage.getItem(SESSION_INFO_KEY), 'auto');
+    setSessionPanelShown(true);
+    window.localStorage.setItem(SESSION_INFO_KEY, 'island');
+    assert.equal(getSessionPanelShown(), true, 'folded in the main window, it stays here');
+    delete window.mixdogDesktop;
+    assert.equal(getSessionPanelShown(), false);
+  } finally {
+    restore();
+  }
+});
 
 test('side panel position persists and unknown values normalize to right', () => {
   const { dom: jsdom, restore } = dom();

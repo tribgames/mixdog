@@ -116,6 +116,34 @@ test('a reply under way goes on in the new window whole: no text missing, none t
   assert.equal((await reply(own)).split(whole).length, 2);
 });
 
+test('its picture goes in the frame that has the title and the messages, and the window is named after it', async (t) => {
+  const own = await rig(t, HARNESS);
+  await history(own);
+  await own.run(() => {
+    const list = window.mixdogDesktop.listSessions;
+    window.mixdogDesktop.listSessions = async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return list();
+    };
+    const cover = document.createElement('div');
+    cover.id = 'separate-cover';
+    document.body.append(cover);
+    new MutationObserver(() => {
+      if (cover.isConnected) return;
+      window.uncovered ??= {
+        strip: document.querySelector('.workspace-tabs-shell')?.textContent,
+        view: window.rig.separateView(),
+      };
+    }).observe(document.body, { childList: true });
+    return window.rig.separate('A', '{}');
+  });
+  await own.page.waitForFunction(() => window.uncovered);
+  const { strip, view } = await own.run(() => window.uncovered);
+  assert.match(strip, /Task A/);
+  assert.ok(view.shown.length, 'its messages stand');
+  assert.equal(await own.run(() => document.title), 'Task A');
+});
+
 test('its window has the title, the composer and the session panel, asks the main window for the rest and ends with the session', async (t) => {
   const own = await rig(t, HARNESS);
   await history(own);

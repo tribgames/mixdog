@@ -1,3 +1,5 @@
+import { separateSelf } from './separate/self';
+
 export type SidePanelMode = 'close-left' | 'close-right' | 'close-both' | 'keep-open';
 
 export const SIDEBAR_OPEN_KEY = 'mixdog.desktop-sidebar-open.v1';
@@ -114,6 +116,8 @@ export function subscribeSidePanelPosition(listener: () => void): () => void {
 const SESSION_INFO_DISPLAY_KEY = 'mixdog.desktop.session-info-display.v1';
 const SESSION_INFO_DISPLAY_CHANGE_EVENT = 'mixdog:session-info-display-changed';
 let fallbackSessionPanelShown = true;
+/** A separate window opens as the main one was then, and is opened and closed for itself from there on. */
+let own: { window: ReturnType<typeof separateSelf>; shown: boolean } | null = null;
 
 /** A missing or unknown stored value shows the panel. */
 function storedSessionPanelShown(value: string | null): boolean {
@@ -121,19 +125,24 @@ function storedSessionPanelShown(value: string | null): boolean {
 }
 
 export function getSessionPanelShown(): boolean {
+  const self = separateSelf();
+  if (self && own?.window === self) return own.shown;
   try {
     fallbackSessionPanelShown = storedSessionPanelShown(window.localStorage.getItem(SESSION_INFO_DISPLAY_KEY));
   } catch {
     // Desktop-local layout preferences degrade to the in-memory value.
   }
+  if (self) own = { window: self, shown: fallbackSessionPanelShown };
   return fallbackSessionPanelShown;
 }
 
 export function setSessionPanelShown(shown: boolean): boolean {
   fallbackSessionPanelShown = shown;
   let persisted = false;
+  const self = separateSelf();
   try {
-    window.localStorage.setItem(SESSION_INFO_DISPLAY_KEY, shown ? 'auto' : 'island');
+    if (self) own = { window: self, shown };
+    else window.localStorage.setItem(SESSION_INFO_DISPLAY_KEY, shown ? 'auto' : 'island');
     persisted = true;
   } catch {
     // The current renderer still applies the in-memory preference.

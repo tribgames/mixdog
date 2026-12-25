@@ -150,7 +150,7 @@ export interface SeparateSelf {
   become(part: SeparatePart, left: SeparateHandover | null): void;
   /** What the part was given as it left. */
   handover(): Promise<SeparateHandover>;
-  /** The picture of the part in the window it left, or null. */
+  /** The picture of the part in the window it left, as the `srcset` of an image, or null. */
   picture(): Promise<string | null>;
   /** The content stands. */
   live(): void;

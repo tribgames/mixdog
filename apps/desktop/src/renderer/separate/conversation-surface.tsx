@@ -59,6 +59,7 @@ import { adoptWorktreeChoice, draftWorktreeChoice } from '../worktree-branch-mod
 import { WorkspaceTabStrip } from '../WorkspaceTabStrip';
 import { collectArrivedPanels } from './arrived-panels';
 import { askMainWindow, type ConversationRequests, forwardShellRequests } from './conversation-requests';
+import { useCoverHeld } from './cover';
 import { conversationTab, draftOf } from './draft-part';
 import { useEngagedSession } from './engaged-sessions';
 import { surfaceAsked } from './out-parts';
@@ -368,6 +369,10 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
     (isDeletedBotSession(sessionId) ? null : agentHomeTitle(sessionId, references.agents)) ??
     sessionDisplayTitle(row, t('Untitled session'));
   const title = draftId ? t('New task') : sessionTitle;
+  useCoverHeld(sessionId !== '' && !row);
+  useLayoutEffect(() => {
+    document.title = title;
+  }, [title]);
   const tab: WorkspaceTab = { key: navigationKey(selection), title, selection };
   useOwnShortcuts(tab, () => ask((beside) => beside.toggle()), onClose);
   const inherit = useSuccessors({ leaf, title, refreshSessions, onGoOn: goOn, setError });

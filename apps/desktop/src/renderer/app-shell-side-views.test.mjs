@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { useSideViewSelection } from './app-shell-side-views.ts';
+import { setOutPart } from './separate/out-parts.ts';
 
 test('useSideViewSelection routes right-side views to paneSideDocks.select and left-side views to sidebarOpen', async () => {
   const { dom, restore } = installTestDom(null, {
@@ -101,6 +102,17 @@ test('useSideViewSelection routes right-side views to paneSideDocks.select and l
       selectFn('browser', 'leaf-1');
     });
     assert.deepEqual([selectedPaneLeafId, selectedDockViewId], ['leaf-1', 'browser']);
+
+    // The Studio in a window of its own has its list there.
+    const focused = [];
+    window.mixdogDesktop = { separate: { focus: async (key) => focused.push(key) } };
+    setOutPart('studio', { part: { kind: 'studio' } });
+    await act(async () => selectFn('studio'));
+    assert.deepEqual(focused, ['studio']);
+    assert.equal(activeLeftView, 'agents');
+    setOutPart('studio', null);
+    await act(async () => selectFn('studio'));
+    assert.equal(activeLeftView, 'studio');
   } finally {
     await act(async () => {
       root.unmount();

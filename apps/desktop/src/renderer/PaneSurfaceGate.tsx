@@ -18,6 +18,7 @@ import { t } from './i18n';
 import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
 import { connectionTimeline } from './remote-connection-timeline';
 import { isRemoteHostRenderer } from './remote-ui-projection';
+import { useCoverHeld } from './separate/cover';
 import { releaseStartupReads } from './startup-reads';
 
 const SURFACE_FONT_WAIT_MAX_MS = 300;
@@ -470,6 +471,7 @@ export function PaneSurfaceGate({
 }) {
   const contentRef = useRef<HTMLDivElement>(null);
   const revealed = useStableSurfaceReveal(ready, transitionKey, fallback ? undefined : contentRef);
+  useCoverHeld(!revealed);
   const onRevealedChangeRef = useRef(onRevealedChange);
   onRevealedChangeRef.current = onRevealedChange;
   useLayoutEffect(() => {
@@ -520,7 +522,9 @@ export function PaneSurfaceCover({
   const revealed = useStableSurfaceReveal(ready, transitionKey);
   const signalled = useSyncExternalStore(holdSignal.subscribe, holdSignal.get, holdSignal.get);
   const holding = useSurfaceHold(hold || signalled);
-  if ((revealed || (revealOnReady && ready)) && !holding) return null;
+  const covers = holding || !(revealed || (revealOnReady && ready));
+  useCoverHeld(covers);
+  if (!covers) return null;
   return (
     <div className="pane-surface-cover">
       {/* A pane-sized cover that stays mute is indistinguishable from a broken

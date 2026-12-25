@@ -37,6 +37,7 @@ import { AgentsSection, ShellsSection } from './session-rail-jobs';
 import { useSessionRailMotion } from './session-rail-motion';
 import { OutputsSection } from './session-rail-outputs';
 import { useRailSlice } from './session-rail-parts';
+import { useCoverHeld } from './separate/cover';
 import { useSessionGoal } from './SessionGoalIsland';
 import type { TurnReviewSegmentView } from './TurnReview';
 
@@ -275,9 +276,11 @@ export default memo(function SessionRail(props: SessionRailProps) {
   const [ready, setReady] = useState('');
   if (ready && ready !== session) setReady('');
   const promotion = !draft && Boolean(props.draftPromotion);
+  const settling = !draft && !promotion && session !== ready;
+  useCoverHeld(settling);
   return (
     <SessionGoalHost submissionId={props.goalSubmissionId}>
-      <SessionRailContent session={session} settling={!draft && !promotion && session !== ready} promotion={promotion}>
+      <SessionRailContent session={session} settling={settling} promotion={promotion}>
         {draft ? (
           <DraftRailCategories {...props} draft={draft} />
         ) : (

@@ -170,6 +170,16 @@ test('the whole panel takes every page, with those the agent opens later; the pa
   assert.equal(views.has(S, guests[0]), true);
 });
 
+test('the rest of the panel taken out shows the page the panel showed', () => {
+  const { views, strip, seen } = fixture();
+  strip.select(S, 'p3');
+  views.open(part('p2'), 'apart');
+  strip.select(browserPartViewer(part('p2')), 'p2');
+  assert.deepEqual(seen(S), ['one', '[three]']);
+  views.open(part(), 'rest');
+  assert.deepEqual(seen(browserPartViewer(part())), ['one', '[three]']);
+});
+
 test('a carry given up before its window read anything changes no selection', () => {
   const { views, seen } = fixture();
   views.open(part('p2'), 'apart');
