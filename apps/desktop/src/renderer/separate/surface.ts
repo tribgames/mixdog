@@ -21,4 +21,6 @@ export interface SeparateSurface<P extends SeparatePart = SeparatePart> {
   collect: (part: P) => SeparateHandover | Promise<SeparateHandover>;
   /** Called in the main window before the part is shown there again. */
   restore: (part: P, handover: SeparateHandover) => void;
+  /** Called in the main window as the part's window was closed: `handover` waits there for the next `restore`. */
+  keep?: (part: P, handover: SeparateHandover) => void;
 }

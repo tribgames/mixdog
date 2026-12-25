@@ -303,6 +303,20 @@ export function persistComposerDrafts(): boolean {
   }
 }
 
+/** The text of a conversation that is open in no window, for a restart: as with any other draft it is all that outlives one. */
+export function storeClosedDraft(scope: string, text: string): void {
+  if (!text.trim()) return;
+  try {
+    const others = storedDrafts().filter((entry) => entry[0] !== scope);
+    localStorage.setItem(
+      PERSISTED_DRAFTS_KEY,
+      JSON.stringify([...others, [scope, text]].slice(-PERSISTED_DRAFTS_LIMIT))
+    );
+  } catch {
+    /* storage full or blocked: it waits for as long as this page does */
+  }
+}
+
 /** The conversation leaves for another window with its unsent content; `read` settles once its chips' payloads are read. */
 export function lendComposerScope(scope: string, read: Promise<unknown> = Promise.resolve()): void {
   loadPersistedDrafts();

@@ -117,6 +117,13 @@ export function keepClosedPart(entry: ClosedPart): void {
     next.set(separateKey(entry.part), entry);
   });
   loadFor(entry);
+  const { part, handover } = entry;
+  void loadSeparateSurface(part.kind)?.then(
+    (surface) => {
+      if (closedParts().get(separateKey(part)) === entry) surface.keep?.(part, handover);
+    },
+    () => {}
+  );
 }
 
 /** What the closed part had, for a window it goes to now; null for a part that is not waiting. */

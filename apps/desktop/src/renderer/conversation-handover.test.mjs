@@ -262,3 +262,37 @@ test('two windows store their drafts beside each other', async (t) => {
   assert.equal(storedIn(pane, 'sess_moved'), undefined);
   assert.equal(storedIn(pane, 'sess_main'), 'typed on in main');
 });
+
+test('typed and attached in its own window, then closed there: it stands in the conversation opened here next', async (t) => {
+  const pane = await mountConversation(t);
+  const { keepClosed, focusTabWindow, resetOutParts } = await import('./separate/out-parts.ts');
+  const { loadSeparateSurface } = await import('./separate/surfaces.ts');
+  t.after(resetOutParts);
+  const chat = { shown: 'sess_closed', selected: 'sess_closed' };
+  const long = 'x'.repeat(1001);
+  await pane.show(chat);
+  await pane.type('still writing');
+  await pasteLongText(pane, long);
+  const handover = await collected('sess_closed');
+  await pane.close();
+
+  pane.window.mixdogDesktop.separate = {};
+  await loadSeparateSurface('conversation');
+  await act(async () => keepClosed({ part: { kind: 'conversation', sessionId: 'sess_closed' }, handover, along: [] }));
+  await until(() => storedIn(pane, 'sess_closed'));
+  assert.equal(storedIn(pane, 'sess_closed').startsWith('still writing'), true, 'the app may end before it is opened');
+
+  await act(async () => assert.equal(focusTabWindow({ kind: 'session', id: 'sess_closed' }), false));
+  await pane.show(chat);
+  assert.equal(pane.input().value.startsWith('still writing'), true);
+  let sent;
+  pane.host.submit = async (content, options) => {
+    sent = JSON.stringify([content, options.pastedTexts]);
+    return true;
+  };
+  await pane.press();
+  await until(() => sent);
+  assert.equal(sent.includes(long), true);
+  await pane.close();
+  assert.equal(storedIn(pane, 'sess_closed'), undefined);
+});

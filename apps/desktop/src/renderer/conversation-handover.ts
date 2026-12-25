@@ -14,6 +14,7 @@ import {
   rejectComposerSubmissionRecovery,
   resolveComposerSubmissionRecovery,
   retainComposerSubmissionRecovery,
+  storeClosedDraft,
   type SendingSubmission,
   takeRejectedSessionRecoveries,
   takeSendingSubmissions,
@@ -179,6 +180,12 @@ export function spendHandover(id: string): void {
   } catch {
     // Storage full or blocked: an unexpected end of the window then brings the draft back as it came.
   }
+}
+
+/** The conversation is closed with its window: `handover` waits until it is opened next. */
+export function keepConversation(sessionId: string, handover: SeparateHandover): void {
+  if (isConversationHandover(handover) && !spentHandovers().includes(handover.id))
+    storeClosedDraft(sessionId, handover.message.text);
 }
 
 /** Puts a conversation's own state where it is read as the conversation is shown. Called before it is. A handover without
