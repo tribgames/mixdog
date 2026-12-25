@@ -193,7 +193,7 @@ test('an agent reports while a reply streams, then its calls run and join one li
       .slice(-4)
       .map((row) => (row.querySelector('.tool-activity-title') ?? row).textContent)
   );
-  assert.match(order[0], /^Agent response\b/, `the reports stand on one line above the text: ${order.join(' | ')}`);
+  assert.match(order[0], /^2 agent replies\b/, `the reports stand on one line above the text: ${order.join(' | ')}`);
   assert.match(order[1], /^I keep that one line and try a few places for it\./);
 });
 
