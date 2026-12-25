@@ -235,10 +235,7 @@ async fn saving_a_recurring_schedule_stores_it_and_lists_the_same_row() {
     assert!(saved.get("whenAt").is_none() && saved["executorAgentId"].is_null());
     let row = e.schedules.get("weekday report").await.unwrap().unwrap();
     assert_eq!((row.delivery.as_deref(), row.owner_agent_id.as_str(), row.status), (Some("app"), "lead", ScheduleStatus::Active));
-    // The started runtime may have stamped the next fire meanwhile; everything else is the row.
-    let mut listed = e.admin.list_schedules().await.unwrap();
-    listed[0].as_object_mut().unwrap().shift_remove("nextFireAt");
-    assert_eq!(listed, vec![saved]);
+    assert_eq!(e.admin.list_schedules().await.unwrap(), vec![saved]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -830,16 +827,32 @@ async fn enabling_a_webhook_returns_before_the_start_and_the_start_follows() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_schedule_read_back_before_the_deferred_start_has_no_scheduler_stamped_next_fire() {
+async fn a_schedule_says_its_next_run_before_the_scheduler_has_armed_it() {
     let e = env().await;
     let init = Arc::new(tokio::sync::Semaphore::new(0));
     *e.agent.init_gate.lock().unwrap() = Some(init.clone());
+    let next_at = |row: &Value, clock: &str| {
+        let next = row["nextFireAt"].as_str().unwrap_or_else(|| panic!("no next run: {row}")).to_owned();
+        let ahead = next.parse::<chrono::DateTime<chrono::Utc>>().unwrap() - chrono::Utc::now();
+        assert!(next.ends_with(clock) && ahead > chrono::Duration::zero() && ahead <= chrono::Duration::days(1), "{next}");
+    };
+
     let cron = e.admin.save_schedule(&recurring("cron")).await.unwrap();
+    next_at(&cron, "T09:00:00.000Z");
     let once = e.admin.save_schedule(&json!({"name": "once", "at": "2031-05-06T07:08:09Z", "instructions": "x"})).await.unwrap();
-    assert!(cron.get("nextFireAt").is_none(), "{cron}");
     assert_eq!(once["nextFireAt"], "2031-05-06T07:08:09.000Z");
-    let listed = e.admin.list_schedules().await.unwrap();
-    assert!(listed.iter().find(|r| r["name"] == "cron").unwrap().get("nextFireAt").is_none(), "the start has not armed the scheduler");
+    next_at(&e.admin.list_schedules().await.unwrap()[0], "T09:00:00.000Z");
+
+    let retimed = json!({"name": "cron", "time": "30 10 * * *", "instructions": "x", "overwrite": true});
+    next_at(&e.admin.save_schedule(&retimed).await.unwrap(), "T10:30:00.000Z");
+
+    // Paused past its stored slot, then resumed: the passed slot is not its next run.
+    e.admin.set_schedule_enabled("cron", false).await.unwrap();
+    e.schedules.set_next_fire("cron", Some("2025-01-02T10:30:00Z".parse().unwrap())).await.unwrap();
+    e.admin.set_schedule_enabled("cron", true).await.unwrap();
+    next_at(&e.admin.list_schedules().await.unwrap()[0], "T10:30:00.000Z");
+
+    assert!(!e.runtime.automation_running(), "the scheduler has armed nothing");
     init.add_permits(1);
     e.runtime.scheduled_start_settled().await;
     e.runtime.stop_owned_runtime("test").await.unwrap();

@@ -127,6 +127,15 @@ fn whole_seconds(t: Ts) -> Ts {
     Ts::from_timestamp(t.timestamp(), 0).unwrap_or(t)
 }
 
+/// When `s` runs next, as [`Inner::arm_cron`] arms it from `now`: a cron's next slot, else the stored instant. A row stored
+/// or switched on since the last reload, which the scheduler has not stamped yet, says it too.
+pub(crate) fn next_run(s: &Schedule, local: Tz, now: Ts) -> Option<Ts> {
+    match s.when_cron.as_deref() {
+        Some(cron) if super::rows::armed(s) => CronExpr::parse_node_cron(cron).ok()?.next_after(whole_seconds(now), zone_of(s, local).ok()?),
+        _ => s.next_fire_at,
+    }
+}
+
 fn std_delay(ms: i64) -> StdDuration {
     StdDuration::from_millis(ms.max(0) as u64).min(MAX_TIMER_DELAY)
 }

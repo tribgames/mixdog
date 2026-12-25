@@ -14,6 +14,7 @@ use crate::bots::ids::{MIXY_AGENT_ID, agent_home_session_id};
 use crate::bots::owned::never_cancelled;
 use crate::bots::{OwnedOutcome, OwnerProblem, RoutineKind, RoutineRuntime, ScheduleRunOpts, Skip, WebhookRun};
 use crate::scheduler::cron::CronExpr;
+use crate::scheduler::engine::next_run;
 use crate::scheduler::{Clock, Schedule, ScheduleError, ScheduleRecords};
 use crate::webhooks::prompt::{webhook_event_summary, webhook_run_prompt};
 use crate::webhooks::signature::hmac_hex;
@@ -247,8 +248,8 @@ fn put(out: &mut Map<String, Value>, key: &str, value: Option<String>) {
     }
 }
 
-/// A stored schedule as the flat display shape every reader consumes.
-pub fn schedule_to_display(s: &Schedule, owner_problem: Option<OwnerProblem>) -> Value {
+/// A stored schedule as the flat display shape every reader consumes; `next` is when it runs next.
+fn schedule_to_display(s: &Schedule, next: Option<DateTime<Utc>>, owner_problem: Option<OwnerProblem>) -> Value {
     let mut out = Map::new();
     out.insert("name".into(), s.name.clone().into());
     out.insert("description".into(), s.description.clone().into());
@@ -269,7 +270,7 @@ pub fn schedule_to_display(s: &Schedule, owner_problem: Option<OwnerProblem>) ->
     if let Some(problem) = owner_problem {
         out.insert("ownerProblem".into(), problem.code().into());
     }
-    put(&mut out, "nextFireAt", iso_or_none(s.next_fire_at));
+    put(&mut out, "nextFireAt", iso_or_none(next));
     put(&mut out, "lastSuccessAt", iso_or_none(s.last_success_at));
     put(&mut out, "lastFailedAt", iso_or_none(s.last_failed_at));
     put(&mut out, "lastSkippedAt", iso_or_none(s.last_skipped_at));
@@ -372,8 +373,12 @@ impl ChannelAdmin {
         Ok(shown)
     }
 
+    fn display(&self, row: &Schedule, problem: Option<OwnerProblem>) -> Value {
+        schedule_to_display(row, next_run(row, self.d.local_tz, self.d.clock.now()), problem)
+    }
+
     pub async fn list_schedules(&self) -> Done<Vec<Value>> {
-        Ok(self.shown_schedules().await?.iter().map(|(row, problem)| schedule_to_display(row, *problem)).collect())
+        Ok(self.shown_schedules().await?.iter().map(|(row, problem)| self.display(row, *problem)).collect())
     }
 
     pub async fn list_webhooks(&self) -> Done<Vec<Value>> {
@@ -623,7 +628,7 @@ impl ChannelAdmin {
             self.d.schedules.upsert(&def).await?
         };
         self.refuse_if_owner_deleted(&owner).await?;
-        Ok(schedule_to_display(&saved, None))
+        Ok(self.display(&saved, None))
     }
 
     pub async fn delete_schedule(&self, name: &str) -> Done {
