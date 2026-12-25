@@ -150,6 +150,7 @@ import { reportDefaultsSeparation } from './protocol/defaults-separation';
 import { ensurePrivateRuntimeRoot, resolveRuntimeRoot } from '../shared/core-src/runtime/shared/runtime-root.mjs';
 import { conversationsOver } from '../shared/surface-owner';
 import type { BrowserHost } from './browser/host-types';
+import { browserPaneReports } from './browser/pane-reports';
 import { isBrowserViewPart, separateBrowserHost } from './browser/part-views';
 import { claimResources } from './host/claim-resources';
 import type { ComputerHost } from './computer';
@@ -2877,9 +2878,13 @@ const firstLocalWindowReady = new Promise<void>((resolve) => {
   resolveLocalWindowReady = resolve;
 });
 
+function browserGoneFrom(window: BrowserWindow): boolean {
+  return localWindowTarget?.window !== window || window.isDestroyed() || appClosing();
+}
+
 function ensureBrowserHostForWindow(window: BrowserWindow): Promise<BrowserHost> {
   const target = localWindowTarget;
-  if (!target || target.window !== window || window.isDestroyed() || appClosing()) {
+  if (!target || browserGoneFrom(window)) {
     return Promise.reject(new Error('The in-app browser is not open.'));
   }
   if (target.host) return Promise.resolve(target.host);
@@ -2916,7 +2921,11 @@ async function ensureBrowserHost(): Promise<BrowserHost> {
 
 function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
   const ready = () => ensureBrowserHostForWindow(window);
-  const hostNeverStarted = () => !browserHost && !localWindowTarget?.creating;
+  const reports = browserPaneReports({
+    gone: () => browserGoneFrom(window),
+    neverStarted: () => !browserHost && !localWindowTarget?.creating,
+    ready,
+  });
   return {
     browserImportSources: () => ready().then((host) => host.browserImportSources()),
     browserImport: (...args) => ready().then((host) => host.browserImport(...args)),
@@ -2925,18 +2934,7 @@ function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
       ready().then((host) => host.browserCookieAutoImportConfigure(...args)),
     browserCookieAutoImportForgetKey: () => ready().then((host) => host.browserCookieAutoImportForgetKey()),
     browserHistorySearch: (...args) => ready().then((host) => host.browserHistorySearch(...args)),
-    releaseSession: async (...args) => {
-      if (hostNeverStarted()) return;
-      (await ready()).releaseSession(...args);
-    },
-    setGuestActive: async (...args) => {
-      if (!args[2] && hostNeverStarted()) return;
-      (await ready()).setGuestActive(...args);
-    },
-    browserPanelShown: async (...args) => {
-      if (!args[1] && hostNeverStarted()) return;
-      (await ready()).browserPanelShown(...args);
-    },
+    ...reports,
     configureGuestViewport: (...args) => ready().then((host) => host.configureGuestViewport(...args)),
     browserCredentialSuggestions: (...args) => ready().then((host) => host.browserCredentialSuggestions(...args)),
     browserCredentialFill: (...args) => ready().then((host) => host.browserCredentialFill(...args)),
