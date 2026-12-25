@@ -1,4 +1,4 @@
-import { askBrowserPane } from './browser-windows';
+import { askBrowserPane, type BrowserStand, standBrowserPart } from './browser-windows';
 
 /** `agent`: an agent tool asked (visualize), not the user, so a browser panel
  *  the user closed stays closed; the address still waits for the pane. */
@@ -97,6 +97,17 @@ export function requestBrowserImport(sessionId: string): void {
     const listeners = importListeners.get(sessionId);
     if (listeners?.size) for (const listener of [...listeners]) listener();
     else pendingImport.add(sessionId);
+  });
+}
+
+/** This window has the session's browser pane, alone or beside its conversation: what other windows ask of that pane is
+ *  asked here, until the returned call. */
+export function standBrowserPanel(part: BrowserStand): () => void {
+  const { sessionId } = part;
+  return standBrowserPart(part, (ask) => {
+    if (ask.type === 'page') requestBrowserPage(sessionId, ask.url, ask);
+    else if (ask.type === 'import') requestBrowserImport(sessionId);
+    else revealBrowserPane(sessionId);
   });
 }
 

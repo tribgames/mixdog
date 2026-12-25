@@ -8,6 +8,9 @@ export interface BrowserPart {
   tabIds?: string[];
 }
 
+/** A window of its own with a browser pane of the session: the browser alone, or beside its conversation. */
+export type BrowserStand = BrowserPart | { kind: 'conversation'; sessionId: string };
+
 /** What a pane is asked from outside it: an address to open, its import dialog, the agent's page again. */
 export type BrowserPaneAsk =
   | { type: 'page'; url: string; newTab: boolean; requestId?: string }
@@ -16,14 +19,14 @@ export type BrowserPaneAsk =
 
 type BrowserNote =
   | { type: 'who' }
-  | { type: 'stands'; part: BrowserPart; on: boolean }
+  | { type: 'stands'; part: BrowserStand; on: boolean }
   | { type: 'asked'; key: string; ask: BrowserPaneAsk };
 
-/** The part this window shows alone; null in the main window. */
-let own: BrowserPart | null = null;
+/** The part this window shows; null in the main window. */
+let own: BrowserStand | null = null;
 let answer: ((ask: BrowserPaneAsk) => void) | null = null;
 /** The parts that stand in other windows. */
-const away = new Map<string, BrowserPart>();
+const away = new Map<string, BrowserStand>();
 let channel: BroadcastChannel | null = null;
 
 function take(note: BrowserNote): void {
@@ -49,8 +52,8 @@ function tell(note: BrowserNote): void {
   connected()?.postMessage(note);
 }
 
-/** This window shows `part` alone, and its pane is asked through it, until the returned call or the window's end. */
-export function standBrowserPart(part: BrowserPart, asked: (ask: BrowserPaneAsk) => void): () => void {
+/** This window shows `part`, and its pane is asked through it, until the returned call or the window's end. */
+export function standBrowserPart(part: BrowserStand, asked: (ask: BrowserPaneAsk) => void): () => void {
   own = part;
   answer = asked;
   tell({ type: 'stands', part, on: true });
@@ -70,17 +73,18 @@ export function standBrowserPart(part: BrowserPart, asked: (ask: BrowserPaneAsk)
 export const takeBrowserPartBack = (part: BrowserPart): void => void away.delete(separateKey(part));
 
 /** The window that has everything of the session's panel, when nothing of it is left here. */
-async function holderOf(sessionId: string): Promise<BrowserPart | null> {
-  const parts = [...away.values()].filter((part) => part.sessionId === sessionId);
-  const whole = parts.find((part) => !part.tabIds);
-  if (whole) return whole;
+async function holderOf(sessionId: string): Promise<BrowserStand | null> {
+  const stands = [...away.values()].filter((part) => part.sessionId === sessionId);
+  const parts = stands.filter((part) => part.kind === 'browser');
+  const panel = parts.find((part) => !part.tabIds) ?? stands.find((part) => part.kind === 'conversation');
+  if (panel) return panel;
   const tabs = (await window.mixdogDesktop?.browserPageMetadata?.(sessionId))?.tabs ?? [];
   return tabs.every((tab) => parts.some((part) => part.tabIds?.includes(tab.id))) ? (parts.at(-1) ?? null) : null;
 }
 
 /** Asks the pane where it stands: `here` when that is this window. */
 export function askBrowserPane(sessionId: string, ask: BrowserPaneAsk, here: () => void): void {
-  if (own || ![...away.values()].some((part) => part.sessionId === sessionId)) {
+  if (own?.kind === 'browser' || ![...away.values()].some((part) => part.sessionId === sessionId)) {
     here();
     return;
   }

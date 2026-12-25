@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 
 import BrowserPane from '../BrowserPane.lazy';
-import { requestBrowserImport, requestBrowserPage, revealBrowserPane } from '../browser-page-request';
-import { type BrowserPart, standBrowserPart, takeBrowserPartBack } from '../browser-windows';
+import { standBrowserPanel } from '../browser-page-request';
+import { type BrowserPart, takeBrowserPartBack } from '../browser-windows';
 import { PANE_DOCK_CLOSE_EVENT } from '../pane-dock-chrome';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 
@@ -26,15 +26,7 @@ function Surface({ part: given, onClose }: SeparateSurfaceProps<BrowserPart>) {
       stop?.();
     };
   }, [sessionId]);
-  useEffect(
-    () =>
-      standBrowserPart(part, (ask) => {
-        if (ask.type === 'page') requestBrowserPage(sessionId, ask.url, ask);
-        else if (ask.type === 'import') requestBrowserImport(sessionId);
-        else revealBrowserPane(sessionId);
-      }),
-    [part, sessionId]
-  );
+  useEffect(() => standBrowserPanel(part), [part]);
   return <BrowserPane sessionId={sessionId} active foreground focusAddressOnActivate={false} />;
 }
 

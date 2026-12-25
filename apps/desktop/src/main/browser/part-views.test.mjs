@@ -262,6 +262,94 @@ test('the host follows the windows that are open already, and those that come an
   assert.equal(tell, null);
 });
 
+test('the panel goes with its conversation, and what stands apart from it comes back to it there', () => {
+  const { views, strip, sessions, guests, seen, addPage, log } = fixture();
+  const conversation = { kind: 'conversation', sessionId: S };
+  const beside = browserPartViewer(conversation);
+  views.open(part('p2'), 'apart');
+  const apart = browserPartViewer(part('p2'));
+  strip.select(apart, 'p2');
+  strip.select(S, 'p3');
+  views.open(conversation, 'conversation');
+  assert.deepEqual(seen(beside), ['one', '[three]'], 'as the panel stood');
+  assert.deepEqual(seen(apart), ['[two]']);
+  assert.equal(views.windowOfGuest(guests[0]), 'conversation');
+  assert.equal(views.windowOfGuest(guests[1]), 'apart');
+
+  // The agent opens a page: it is where the conversation is.
+  const sent = [];
+  const shell = (name) => ({
+    isDestroyed: () => false,
+    webContents: { isDestroyed: () => false, send: (_channel, request) => sent.push([name, request]) },
+  });
+  const windows = { apart: shell('apart'), conversation: shell('conversation') };
+  const { requestBrowserSurface } = createBrowserSurfaceRequests({
+    window: shell('main'),
+    sessions,
+    state: {},
+    apart: views.apart,
+    home: (id) => views.home(id) && { ...views.home(id), window: windows[views.home(id).window] },
+    wholeWindow: (id) => windows[views.wholeWindow(id)] ?? null,
+  });
+  const { guest } = addPage('agent', 'agent');
+  sessions.selectGuest(S, guest);
+  assert.equal(views.windowOfGuest(guest), 'conversation');
+  requestBrowserSurface(S, true, { tabId: `p${guest.id}` });
+  requestBrowserSurface(S, 'handoff', { tabId: `p${guest.id}` });
+  assert.deepEqual(
+    sent.map(([name, { reveal }]) => [name, reveal]),
+    [
+      ['conversation', true],
+      ['conversation', true],
+    ]
+  );
+  assert.deepEqual(log, [['raise', 'conversation']]);
+
+  views.close(part('p2'));
+  assert.deepEqual(
+    seen(beside),
+    ['one', '[two]', 'three', 'agent'],
+    'back beside the conversation, not in the main one'
+  );
+  views.close(conversation);
+  assert.deepEqual(seen(S), ['one', '[two]', 'three', 'agent']);
+  assert.equal(views.windowOfGuest(guests[1]), 'main');
+  assert.throws(() => views.sessionOf(beside), /has closed/);
+});
+
+test('a conversation that comes back first changes nothing in the browser window that stays', () => {
+  const { views, strip, seen } = fixture();
+  const conversation = { kind: 'conversation', sessionId: S };
+  views.open(conversation, 'conversation');
+  views.open(part('p2'), 'apart');
+  const apart = browserPartViewer(part('p2'));
+  strip.select(browserPartViewer(conversation), 'p3');
+  strip.select(apart, 'p2');
+  views.close(conversation);
+  assert.deepEqual(seen(S), ['one', '[three]']);
+  assert.deepEqual(seen(apart), ['[two]']);
+});
+
+test('a hidden browser is told to the window that shows the whole panel too', () => {
+  const { views, sessions } = fixture();
+  views.open(part(), 'apart');
+  const sent = [];
+  const shell = (name) => ({
+    isDestroyed: () => false,
+    webContents: { isDestroyed: () => false, send: (_channel, { hide }) => sent.push([name, hide]) },
+  });
+  createBrowserSurfaceRequests({
+    window: shell('main'),
+    sessions,
+    state: {},
+    wholeWindow: (id) => views.wholeWindow(id) && shell(views.wholeWindow(id)),
+  }).requestBrowserSurface(S, 'hide');
+  assert.deepEqual(sent, [
+    ['main', true],
+    ['apart', true],
+  ]);
+});
+
 test('a page shown to the user opens no panel for a tab that stands apart; a hand-over brings its window forward', () => {
   const { views, sessions, log, guests } = fixture();
   views.open(part('p2'), 'apart');

@@ -13,7 +13,7 @@ import { app, BrowserWindow, webContents, type WebContents } from 'electron';
 import { registerBrowserIpc } from '../../ipc-browser';
 import { createBrowserHost } from '../host';
 import { browserPageView } from '../page-window';
-import { type BrowserPart, type BrowserPartWindows, browserPartHost } from '../part-views';
+import { type BrowserPart, type BrowserViewPart, type BrowserPartWindows, browserPartHost } from '../part-views';
 
 const directory = process.env.PART_WINDOWS_DIRECTORY as string;
 const native = process.env.PART_WINDOWS_NATIVE === '1';
@@ -86,7 +86,7 @@ async function run(): Promise<unknown> {
       },
     },
   });
-  const serve = (window: BrowserWindow, part?: BrowserPart) =>
+  const serve = (window: BrowserWindow, part?: BrowserViewPart) =>
     registerBrowserIpc({
       browserHost: part ? browserPartHost(host, part) : host,
       handle: (channel, listener) => window.webContents.ipc.handle(channel, listener),
@@ -149,6 +149,7 @@ async function run(): Promise<unknown> {
   };
 
   await main.loadURL(`${origin}/shell`);
+  await until('the panel with its first page', async () => (await strip(main)).length === 1);
   const stays = await open('stays');
   await control({ type: 'new-tab' });
   const page = await open('moves');
@@ -282,10 +283,32 @@ async function run(): Promise<unknown> {
     return tabs.length === 1 && tabs;
   });
 
+  const loaded = { ...loads };
+  // The conversation in a window of its own has the panel beside it, and what the agent opens for it.
+  const conversation: BrowserViewPart = { kind: 'conversation', sessionId: 's' };
+  const beside = shell(720, 640);
+  serve(beside, conversation);
+  watcher({ type: 'opened', part: conversation, contentsId: beside.webContents.id });
+  await main.loadURL('about:blank');
+  await beside.loadURL(`${origin}/shell#${encodeURIComponent(JSON.stringify(conversation))}`);
+  await until('the panel drawn beside its conversation', async () => (await drawn(beside, stays)) === 'stays');
+  await agent({ action: 'navigate', tab: 'agent', background: true, url: `${origin}/moves` });
+  await agent({ action: 'open', tab: 'agent' });
+  const agents = await guest();
+  await until('the page of the agent there', async () => (await drawn(beside, agents)) === 'moves');
+  const conversationShows = {
+    fits: await until('its size there', () => fits(beside, agents)),
+    tabs: await strip(beside),
+  };
+  watcher({ type: 'closed', part: conversation, contentsId: beside.webContents.id });
+  beside.destroy();
+  await main.loadURL(`${origin}/shell`);
+  await until('the page of the agent in the panel', async () => (await drawn(main, agents)) === 'moves');
+
   await host.dispose();
   main.destroy();
   return {
-    ...{ before, out, reloaded, withPopup, mainTabs, back, left, loads, counted },
+    ...{ before, out, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     answered: answered.text,
     closed: closed > 0,
   };
