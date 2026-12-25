@@ -209,7 +209,8 @@ async fn stale_days_are_stored_in_bounded_steps_and_the_cache_answers_the_rollup
     for i in 0..20 {
         let day = format!("2026-01-{:02}", i + 1);
         let stored: String = conn.query_row("SELECT value FROM rollup_days WHERE day=?1", [&day], |r| r.get(0)).unwrap();
-        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        let mut stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(stored.as_object_mut().unwrap().shift_remove("countsUnknownInput"), Some(true.into()));
         assert_eq!(&cached_days[&day], &stored, "day {day}");
     }
 
@@ -223,6 +224,60 @@ async fn stale_days_are_stored_in_bounded_steps_and_the_cache_answers_the_rollup
     store_days(&mut conn, &read_before).unwrap();
     assert_eq!(step(&mut conn, now), 1);
     assert_eq!(step(&mut conn, now), 0);
+}
+
+/// Requests whose provider reported no input are counted as such on their day, their route and their hour, beside the
+/// measured ones; a day a release that dropped them stored under the same fingerprint is due once more, and answered right
+/// until it is stored.
+#[tokio::test]
+async fn requests_of_unknown_input_are_counted_on_every_day_and_a_day_stored_without_them_is_rolled_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = ledger(dir.path());
+    let unknown = |id: &str, ts: i64, source: &str| {
+        let mut row = record(id, ts, "2026-01-01", "acp-antigravity", None, "unpriced");
+        (row.input, row.output, row.cache_read, row.cache_write) = (0.0, 0.0, 0.0, 0.0);
+        row.source_type = source.into();
+        row.rates = Some(r#"{"inputTokensKnown":false}"#.into());
+        row
+    };
+    let rows = [
+        unknown("u1", NOON_JAN_1, "user"),
+        unknown("u2", NOON_JAN_1 + 1, "schedule"),
+        record("m", NOON_JAN_1 + 2, "2026-01-01", "acp-antigravity", Some(0.1), "catalog"),
+    ];
+    append_batch(&mut conn, &rows).unwrap();
+    let now = 1_800_000_000_000_i64;
+    let tokens = mixdog_rt::testing::tokens();
+    let reader = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
+    let expect = |rollup: &serde_json::Value| {
+        let day = &rollup["days"]["2026-01-01"];
+        let route = &day["models"]["acp-antigravity/m"];
+        for (bucket, unmeasured) in [(day, 2), (route, 2), (&day["conversation"], 1), (&route["conversation"], 1)] {
+            assert_eq!(bucket["unmeasuredTurns"], unmeasured, "{bucket}");
+        }
+        assert_eq!(day["turns"], 3);
+    };
+    expect(&reader.rollup(RollupQuery::default()).await.unwrap());
+    let window = RollupQuery { from_ms: Some(NOON_JAN_1), to_ms: Some(NOON_JAN_1 + 10), hourly_day: Some("2026-01-01".into()), ..RollupQuery::default() };
+    let rolling = reader.rollup(window).await.unwrap();
+    expect(&rolling);
+    let hours: Vec<_> = rolling["hourly"]["rows"].as_array().unwrap().iter().map(|row| row["unmeasuredTurns"].clone()).collect();
+    assert_eq!(hours, [1, 1, 0]);
+
+    assert_eq!((step(&mut conn, now), step(&mut conn, now)), (1, 0));
+    let written = append_batch(&mut conn, &[record("x", NOON_JAN_1 + 86_400_000, "2026-01-02", "p", Some(0.1), "catalog")]).unwrap();
+    assert_eq!((written, step(&mut conn, now)), (1, 1));
+    conn.execute(
+        "UPDATE rollup_days SET value=json_set(json_remove(value,'$.countsUnknownInput'),'$.unmeasuredTurns',0) WHERE day='2026-01-01'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(stale_days(&conn, now).unwrap(), ["2026-01-01"], "the day stored without the counts, and no other");
+    let other = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
+    expect(&other.rollup(RollupQuery::default()).await.unwrap());
+    assert_eq!((step(&mut conn, now), step(&mut conn, now)), (1, 0));
+    let again = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
+    expect(&again.rollup(RollupQuery::default()).await.unwrap());
 }
 
 /// Two processes keep one ledger: the rollup one of them read before the other wrote the day neither replaces nor deletes

@@ -11,6 +11,7 @@ use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::Ordered;
 use crate::measure::SpeedTier;
 use crate::measure::day_text_sql;
+use crate::measure::input_unknown_sql;
 use crate::measure::is_conversation_source;
 use crate::measure::is_unmeasuring_provider;
 use crate::measure::js_number;
@@ -338,7 +339,8 @@ fn read_hourly_rows(conn: &Connection, query: &RollupQuery, hourly_day: &str, fr
     let (lo, hi) =
         (if query.from_ms.is_none() { local_midnight_ms(date) } else { from_ts }, if query.to_ms.is_none() { next_midnight_ms(date) } else { to_ts });
     let mut stmt = conn.prepare(&format!(
-        "SELECT e.ts,e.provider,e.source_type,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd
+        "SELECT e.ts,e.provider,e.source_type,e.input,e.output,e.cache_read,e.cache_write,e.cost_usd,
+            COALESCE(json_extract(e.rates,'$.inputTokensKnown'),1)=0
          FROM events e JOIN ({BEST_SQL}) b USING(day,provider,model,rank)
          WHERE e.ts>=? AND e.ts<? AND e.cost_source<>'{NO_USAGE_COST_SOURCE}' ORDER BY e.ts"
     ))?;
@@ -355,7 +357,7 @@ fn read_hourly_rows(conn: &Connection, query: &RollupQuery, hourly_day: &str, fr
             cache_read: number(5)?,
             cache_write: number(6)?,
             cost_usd: if unmeasuring { Some(0.0) } else { cost },
-            unmeasured: unmeasuring,
+            unmeasured: unmeasuring || row.get(8)?,
             provider,
         })
     })?;
@@ -522,6 +524,71 @@ fn fold_premium_amounts(days: &mut Days, rows: &[(AmountRow, SpeedTier)]) -> Res
             .collect();
         for key in dropped {
             day.models.remove(&key);
+        }
+    }
+    Ok(())
+}
+
+/// The requests of one (day, route) whose provider reported no input. `daily` has no column for them: they are counted
+/// from the retained originals.
+struct UnknownInputRow {
+    day: String,
+    provider: String,
+    model: String,
+    source_type: Option<String>,
+    tier: SpeedTier,
+    turns: f64,
+}
+
+fn read_unknown_input(conn: &Connection, query: &RollupQuery, from_ts: i64, to_ts: i64) -> Result<Vec<UnknownInputRow>> {
+    let mut stmt = conn.prepare(&format!(
+        "WITH unknown_routes AS MATERIALIZED (
+            SELECT r.id,
+                json_extract(r.signature,'$[0]') AS provider,
+                json_extract(r.signature,'$[1]') AS model,
+                json_extract(r.signature,'$[3]') AS source_type,
+                json_extract(r.signature,'$[7]') AS rank,
+                {tier} AS speed_tier
+            FROM usage_routes r
+            WHERE {unknown} AND json_extract(r.signature,'$[4]')<>'{NO_USAGE_COST_SOURCE}'
+        ), counted AS (
+            SELECT e.day,e.route,COUNT(*) AS turns
+            FROM unknown_routes u CROSS JOIN usage_events e ON e.route=u.id
+            WHERE e.ts>=? AND e.ts<? GROUP BY e.day,e.route
+        ), attributed AS (
+            SELECT {day} AS day,u.provider,u.model,u.source_type,u.rank,u.speed_tier,c.turns
+            FROM counted c JOIN unknown_routes u ON u.id=c.route
+        )
+        SELECT a.day,a.provider,a.model,a.source_type,a.speed_tier,a.turns
+        FROM attributed a JOIN ({BEST_SQL}) b USING(day,provider,model,rank)",
+        tier = speed_tier_sql("r.signature"),
+        unknown = input_unknown_sql("r.signature"),
+        day = day_text_sql("c"),
+    ))?;
+    let rows = stmt.query_map(params![from_ts, to_ts, query.from_day, query.to_day], |row| {
+        Ok(UnknownInputRow {
+            day: row.get(0)?,
+            provider: row.get(1)?,
+            model: row.get(2)?,
+            source_type: row.get(3)?,
+            tier: row.get(4)?,
+            turns: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
+fn fold_unknown_input(days: &mut Days, rows: &[UnknownInputRow]) -> Result<()> {
+    // [`Bucket::add`] already counts every request of an unmeasuring provider.
+    for row in rows.iter().filter(|row| !is_unmeasuring_provider(&row.provider)) {
+        let conversation = is_conversation_source(row.source_type.as_deref());
+        let day = built(days, &row.day)?;
+        day.bucket.unmeasured_turns += row.turns;
+        let route = built_route(day, &row.tier.route_key(&row.provider, &row.model))?;
+        route.bucket.unmeasured_turns += row.turns;
+        if conversation {
+            route.conversation.unmeasured_turns += row.turns;
+            day.conversation.unmeasured_turns += row.turns;
         }
     }
     Ok(())
@@ -812,6 +879,7 @@ pub(crate) fn rollup_usage(conn: &Connection, query: &RollupQuery) -> Result<Rol
     };
     fold_daily_amounts(&mut days, &read_daily_amounts(conn, query, from_ts, to_ts)?)?;
     fold_premium_amounts(&mut days, &read_premium_amounts(conn, query, from_ts, to_ts)?)?;
+    fold_unknown_input(&mut days, &read_unknown_input(conn, query, from_ts, to_ts)?)?;
     fold_output_speed(&mut days, &read_output_speed(conn, query, from_ts, to_ts)?);
     fold_session_attribution(&mut days, &read_session_attribution(conn, query, from_ts, to_ts)?)?;
     // Timeless legacy totals cannot establish membership in a rolling window; they remain

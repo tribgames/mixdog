@@ -106,6 +106,11 @@ pub fn is_unmeasuring_provider(provider: &str) -> bool {
     provider == "cursor-oauth" || provider == "cursor-api"
 }
 
+/// Whether a route's records state that the provider reported no input for them.
+pub(crate) fn input_unknown_sql(signature: &str) -> String {
+    format!("COALESCE(json_extract(json_extract({signature},'$[5]'),'$.inputTokensKnown'),1)=0")
+}
+
 /// Classify from the tier sent on the request, not picker settings or the response alone.
 /// As in 1.4.5 accounting, a reported `default` downgrades API calls, not subscription calls.
 pub(crate) fn speed_tier_sql(signature: &str) -> String {

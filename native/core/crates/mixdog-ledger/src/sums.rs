@@ -21,6 +21,7 @@ use crate::error::LedgerError;
 use crate::error::Result;
 use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::day_text_sql;
+use crate::measure::input_unknown_sql;
 use crate::measure::js_number;
 
 /// Records one build step covers, at most (a single session may exceed it: the cursor is a
@@ -289,7 +290,7 @@ pub(crate) fn read_session_usage(conn: &Connection, session_ids: &[String], owne
                 json_extract(r.signature,'$[1]') AS model,
                 json_extract(r.signature,'$[4]') AS cost_source,
                 json_extract(r.signature,'$[7]') AS rank,
-                COALESCE(json_extract(json_extract(r.signature,'$[5]'),'$.inputTokensKnown'),1)=0 AS unmeasured,
+                {unknown} AS unmeasured,
                 m.turns,m.input,m.output,m.cache_read,m.cache_write,m.cost_usd,m.duration_ms,
                 m.speed_output,m.speed_ms
             FROM mine m JOIN usage_routes r ON r.id=m.route
@@ -297,6 +298,7 @@ pub(crate) fn read_session_usage(conn: &Connection, session_ids: &[String], owne
         )
         SELECT a.* FROM attributed a JOIN ({best}) b USING(day,provider,model,rank)",
         day = day_text_sql("m"),
+        unknown = input_unknown_sql("r.signature"),
         best = crate::rollup::BEST_SQL,
     );
     let mut stmt = conn.prepare(&sql)?;
