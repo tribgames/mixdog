@@ -119,6 +119,9 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
   return {
     contentsId,
     painted,
+    visible: () => alive() && window.isVisible() && !window.isMinimized(),
+    contentBounds: () => window.getContentBounds(),
+    zoom: () => contents.getZoomFactor(),
     bounds: () => {
       if (!window.isDestroyed()) lastBounds = window.getNormalBounds();
       return lastBounds;

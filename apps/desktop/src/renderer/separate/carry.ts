@@ -66,10 +66,16 @@ function aim(key: string, part: SeparatePart, point: SeparatePoint): Aim | null 
   return workspace ? aimAt(key, part, point, workspace) : null;
 }
 
-/** Marks the place under a window that is held over this one; null once it is not. */
-export function holdOver(part: SeparatePart, point: SeparatePoint | null): void {
+/** The window of its conversation the held panel is over. */
+let heldIn: string | null = null;
+
+/** Marks the place under a window that is held over this one; null once it is not. Over its conversation's window
+ *  (`within`), that window marks it. */
+export function holdOver(part: SeparatePart, over: SeparatePoint | null, within?: string): void {
   const key = separateKey(part);
-  if (key !== carried) markPlace(point && aim(key, part, point));
+  heldIn = over && within ? within : null;
+  const point = within ? null : over;
+  if (heldIn || key !== carried) markPlace(point && aim(key, part, point));
 }
 
 /** A panel let go over the window of its conversation goes there. */
@@ -79,9 +85,13 @@ export function joinConversation(key: string): void {
 }
 
 /** A window was let go over this one: it goes where the mark was, or stays. */
-export function dropOver(part: SeparatePart, point: SeparatePoint): void {
+export function dropOver(part: SeparatePart, point: SeparatePoint, within?: string): void {
   const key = separateKey(part);
   markPlace(null);
+  if (within) {
+    separateWindows()?.putBack(key, { window: within });
+    return;
+  }
   const target = aim(key, part, point);
   if (!target) return;
   landings.set(key, target.landing);
@@ -226,14 +236,14 @@ export function hold(down: PointerEvent, grip: Grip): void {
       if (abort.signal.aborted) return;
     }
     if (pointerType !== 'mouse') api.move({ x: event.screenX, y: event.screenY });
-    markPlace(aim(key, part, at));
+    markPlace(heldIn ? null : aim(key, part, at));
   };
   const letGo = () => {
     if (phase === 'inside') inner?.drop(at);
     if (phase === 'out') {
-      const target = aim(key, part, at);
+      const target = heldIn ? null : aim(key, part, at);
       if (target) landings.set(key, target.landing);
-      api.drop(target?.place ?? null);
+      api.drop(heldIn ? { window: heldIn } : (target?.place ?? null));
     }
     end();
   };
