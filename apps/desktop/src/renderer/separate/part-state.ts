@@ -131,11 +131,23 @@ function restoreLoaded(parts: readonly SeparatePart[], restore: () => void): voi
   else restore();
 }
 
+/** At the call where the part is loaded, as it is in the window it was taken out of. */
+function storeClosed({ part, handover }: ClosedPart): void {
+  const surface = separateSurfaceNow(part.kind);
+  if (surface) surface.store?.(part, handover);
+  else
+    void loadSeparateSurface(part.kind)?.then(
+      (loaded) => loaded.store?.(part, handover),
+      () => {}
+    );
+}
+
 export function keepClosedPart(entry: ClosedPart): void {
   changeClosed((next) => {
     for (const { part } of panelsIn(entry.handover)?.held ?? []) next.delete(separateKey(part));
     next.set(separateKey(entry.part), entry);
   });
+  storeClosed(entry);
   loadParts(partsOf(entry))?.catch(() => {});
 }
 

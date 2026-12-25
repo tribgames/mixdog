@@ -24,4 +24,7 @@ export interface SeparateSurface<P extends SeparatePart = SeparatePart> {
   collect: (part: P) => SeparateHandover | Promise<SeparateHandover>;
   /** Called in the main window before the part is shown there again. `kept`, a panel there stays on its tab. */
   restore: (part: P, handover: SeparateHandover, how?: SeparateReturn) => void;
+  /** Called in the main window as the part's own is closed: stores what the main window itself keeps over a restart and the
+   *  part's window has not stored. */
+  store?: (part: P, handover: SeparateHandover) => void;
 }

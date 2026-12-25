@@ -15,6 +15,7 @@ import {
   resolveComposerSubmissionRecovery,
   retainComposerSubmissionRecovery,
   type SendingSubmission,
+  storeLentDraft,
   takeRejectedSessionRecoveries,
   takeSendingSubmissions,
   trackSendingPrompt,
@@ -179,6 +180,12 @@ export function spendHandover(id: string): void {
   } catch {
     // Storage full or blocked: an unexpected end of the window then brings the draft back as it came.
   }
+}
+
+/** The conversation's window was closed: of what it had, the text outlives the app, as that of this window's own composers. */
+export function storeClosedConversation(sessionId: string, handover: SeparateHandover): void {
+  if (isConversationHandover(handover) && !spentHandovers().includes(handover.id))
+    storeLentDraft(sessionId, handover.message.text);
 }
 
 /** Puts a conversation's own state where it is read as the conversation is shown. Called before it is. A handover without
