@@ -8228,9 +8228,9 @@ mod tests {
         let mut messages = vec![];
         for (question, model, effort) in [
             ("One", "gemini-2.5-pro", None),
-            ("Two", "gemini-4-neon", Some("high")),
+            ("Two", "gemini-4-neon", Some("medium")),
             ("Three", "gemini-4-neon", None),
-            ("Four", "gemini-4-neon-high", None),
+            ("Four", "gemini-4-neon-medium", None),
             ("Five", "gemini-4-neon", None),
         ] {
             messages.push(Message::new(Role::User, Content::Text(question.into())));
@@ -8248,10 +8248,10 @@ mod tests {
             *lock(&conn.config_updates),
             [
                 ("model".into(), "gemini-4-neon".into()),
-                ("thought_level".into(), "high".into()),
                 ("thought_level".into(), "medium".into()),
                 ("thought_level".into(), "high".into()),
                 ("thought_level".into(), "medium".into()),
+                ("thought_level".into(), "high".into()),
             ]
         );
     }
@@ -8416,6 +8416,28 @@ mod tests {
 
         configure_session(&conn, &mut config, &test_model_request("claude-opus-5-5", None), true, timeout, &cancel).await.expect("restore claude default");
         assert_eq!(conn.take_updates(), vec![("thought_level".into(), "high".into())]);
+    }
+
+    /// A cold start and a warm session whose effort was taken back both run a Gemini model at `high`, or the nearest it offers,
+    /// whatever level the program is on.
+    #[tokio::test]
+    async fn configure_session_runs_a_gemini_model_nobody_chose_an_effort_for_at_high() {
+        let model = "gemini-4-carbon";
+        for (offered, sent) in [(&["low", "medium", "high"][..], "high"), (&["low", "medium"], "medium"), (&["low", "xhigh"], "xhigh")] {
+            let conn = ScriptedConfigConnection::new([(model, config_options_reply(model, &[model], Some(("low", offered))))]);
+            let mut config = AgySessionConfig {
+                session_id: "sess-unchosen".into(),
+                models: vec![test_model_info("claude-opus-5-5"), test_model_info(model)],
+                active_model: Some("claude-opus-5-5".into()),
+                ..Default::default()
+            };
+            let request = test_model_request(model, None);
+            let (timeout, cancel) = (Duration::from_secs(1), CancellationToken::new());
+            configure_session(&conn, &mut config, &request, false, timeout, &cancel).await.expect("cold start");
+            assert_eq!(conn.take_updates(), [("model".to_owned(), model.to_owned()), ("thought_level".to_owned(), sent.to_owned())]);
+            configure_session(&conn, &mut config, &request, true, timeout, &cancel).await.expect("warm session");
+            assert_eq!(conn.take_updates(), [("thought_level".to_owned(), sent.to_owned())]);
+        }
     }
 
     #[tokio::test]

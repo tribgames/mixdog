@@ -77,6 +77,7 @@ use super::acp_wire::is_disabled_model_id;
 use super::acp_wire::is_excluded_model_id;
 #[cfg(test)]
 use super::acp_wire::is_own_orchestration_model;
+use super::acp_wire::keeps_program_default;
 #[cfg(test)]
 use super::acp_wire::parse_session_config_detailed;
 use super::acp_wire::strip_effort_suffix;
@@ -335,6 +336,7 @@ fn session_model_record(config: &AgySessionConfig, model_id: &str) -> Option<Mod
     let info = config.models.iter().find(|info| info.id == model_id)?;
     let mut record = agy_model_info_to_spec(info, &config.thought_levels);
     if config.active_model.as_deref() == Some(info.id.as_str())
+        && keeps_program_default(&info.id)
         && let Some(level) = &config.default_thought_level
         && record.reasoning_levels.contains(level)
     {
@@ -547,6 +549,7 @@ pub fn agy_session_models_to_records(config: &AgySessionConfig) -> Vec<ModelReco
             let levels = if active { config.thought_levels.as_slice() } else { &[] };
             let mut record = agy_model_info_to_spec(info, levels);
             if active
+                && keeps_program_default(&info.id)
                 && let Some(level) = &config.default_thought_level
                 && record.reasoning_levels.contains(level)
             {
@@ -827,16 +830,20 @@ fn resolve_cached_row(cache: &AccountModelCache, model: &str) -> Option<Arc<Valu
     if let Some((base, _)) = strip_effort_suffix(trimmed) {
         return find_cached_row(&cache.rows, base).cloned();
     }
-    if let Some(default_variant) =
-        cache.default_variants.iter().find_map(|id| strip_effort_suffix(id).filter(|(base, _)| *base == trimmed).and_then(|_| find_cached_row(&cache.rows, id)))
-    {
-        return Some(Arc::clone(default_variant));
-    }
-    if let Some(active) = cache.default_model.as_deref()
-        && strip_effort_suffix(active).is_some_and(|(base, _)| base == trimmed)
-        && let Some(row) = find_cached_row(&cache.rows, active)
-    {
-        return Some(Arc::clone(row));
+    if keeps_program_default(trimmed) {
+        if let Some(default_variant) = cache
+            .default_variants
+            .iter()
+            .find_map(|id| strip_effort_suffix(id).filter(|(base, _)| *base == trimmed).and_then(|_| find_cached_row(&cache.rows, id)))
+        {
+            return Some(Arc::clone(default_variant));
+        }
+        if let Some(active) = cache.default_model.as_deref()
+            && strip_effort_suffix(active).is_some_and(|(base, _)| base == trimmed)
+            && let Some(row) = find_cached_row(&cache.rows, active)
+        {
+            return Some(Arc::clone(row));
+        }
     }
     for tier in effort_preference(trimmed) {
         let candidate = format!("{trimmed}-{tier}");
@@ -1257,7 +1264,7 @@ impl AntigravityCliAdapter {
         }
         let mut enriched = self.enrich_session_config_with_explicit(&parsed.config, &parsed.explicit_windows);
         for model in &mut enriched {
-            if let Some(level) = defaults.get(&model.id) {
+            if let Some(level) = defaults.get(&model.id).filter(|_| keeps_program_default(&model.id)) {
                 model.default_reasoning_level = Some(level.clone());
                 restate_row(model, "defaultReasoningLevel", Some(json!(level)));
             }
@@ -1855,6 +1862,32 @@ mod tests {
             let info = AgyModelInfo { id: model.to_owned(), name: model.to_owned(), efforts: Vec::new(), context_window: None, is_default: false };
             let spec = agy_model_info_to_spec(&info, &["low", "medium", "high"].map(str::to_owned));
             assert_eq!(spec.default_reasoning_level.as_deref(), Some(level), "{model} with its own levels");
+        }
+    }
+
+    /// The level the program is on, or marks, is neither shown nor kept for a Gemini model; a Claude model keeps it.
+    #[test]
+    fn the_programs_own_level_is_shown_for_claude_only() {
+        for (model, shown) in [("gemini-4-carbon", "high"), ("claude-opus-5-5", "low")] {
+            let levels = ["low", "medium", "high"].map(str::to_owned).to_vec();
+            let config = AgySessionConfig {
+                models: vec![AgyModelInfo { id: model.into(), name: model.into(), efforts: levels.clone(), context_window: None, is_default: true }],
+                active_model: Some(model.to_owned()),
+                default_thought_level: Some("low".to_owned()),
+                thought_levels: levels,
+                ..AgySessionConfig::default()
+            };
+            assert_eq!(agy_session_models_to_records(&config)[0].default_reasoning_level.as_deref(), Some(shown), "{model}");
+            assert_eq!(session_model_record(&config, model).unwrap().default_reasoning_level.as_deref(), Some(shown), "{model}");
+
+            let row = |tier: &str| Arc::new(json!({ "id": format!("{model}-{tier}") }));
+            let cache = AccountModelCache {
+                rows: vec![row("low"), row("high")],
+                default_model: Some(format!("{model}-low")),
+                default_variants: vec![format!("{model}-low")],
+                ..AccountModelCache::default()
+            };
+            assert_eq!(resolve_cached_row(&cache, model).unwrap()["id"], format!("{model}-{shown}"));
         }
     }
 

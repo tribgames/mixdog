@@ -517,11 +517,20 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
     let has_model = |candidate: &str| catalog.models.iter().any(|m| m.id == candidate);
     let normalized_effort = requested_effort.map(str::trim).filter(|s| !s.is_empty());
     let trimmed_model = requested_model.trim();
+    // Only the active model's levels are known here; another's are read once it is selected.
+    let unchosen_effort = |model: &str| {
+        (catalog.active_model.as_deref() == Some(model) && !keeps_program_default(model))
+            .then(|| crate::effort::default_effort_from_options(&catalog.thought_levels))
+            .flatten()
+    };
 
     if trimmed_model.is_empty() || trimmed_model.eq_ignore_ascii_case("default") {
         let active = catalog.active_model.clone().unwrap_or_default();
-        let resolved_effort =
-            if catalog.supports_thought_levels() && strip_effort_suffix(&active).is_none() { normalized_effort.map(str::to_owned) } else { None };
+        let resolved_effort = if catalog.supports_thought_levels() && strip_effort_suffix(&active).is_none() {
+            normalized_effort.map(str::to_owned).or_else(|| unchosen_effort(&active))
+        } else {
+            None
+        };
         return (active, resolved_effort);
     }
 
@@ -538,7 +547,7 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
                 return (suffixed, None);
             }
         }
-        return (trimmed_model.to_owned(), normalized_effort.map(str::to_owned));
+        return (trimmed_model.to_owned(), normalized_effort.map(str::to_owned).or_else(|| unchosen_effort(trimmed_model)));
     }
 
     // Requested bare model, catalog may only advertise effort-suffixed variants.
@@ -556,7 +565,10 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
         return (base.to_owned(), Some(suffix.to_owned()));
     }
 
-    if let Some(model) = catalog.models.iter().find(|model| model.is_default && strip_effort_suffix(&model.id).is_some_and(|(base, _)| base == trimmed_model)) {
+    if keeps_program_default(trimmed_model)
+        && let Some(model) =
+            catalog.models.iter().find(|model| model.is_default && strip_effort_suffix(&model.id).is_some_and(|(base, _)| base == trimmed_model))
+    {
         return (model.id.clone(), None);
     }
     for tier in effort_preference(trimmed_model) {
@@ -569,9 +581,15 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
     (trimmed_model.to_owned(), normalized_effort.map(str::to_owned))
 }
 
+/// Whether the program's own default stands for `model` when nobody chose an effort: Claude models, and those that think
+/// dynamically unless told otherwise. Every other model starts at `high`.
+pub(super) fn keeps_program_default(model: &str) -> bool {
+    model.starts_with("claude-") || crate::providers::google::traits::is_budget_only_model(model)
+}
+
 /// The tiers tried, best first, for a model nobody chose an effort for.
 pub(super) fn effort_preference(model: &str) -> [&'static str; 4] {
-    if model.starts_with("claude-") { ["medium", "high", "low", "xhigh"] } else { ["high", "medium", "low", "xhigh"] }
+    if model.starts_with("claude-") { ["medium", "high", "low", "xhigh"] } else { ["high", "medium", "xhigh", "low"] }
 }
 
 pub fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
@@ -2478,9 +2496,36 @@ mod tests {
         // Caller asks for bare model when catalog only has suffixed variants
         assert_eq!(resolve_model_and_effort(&cfg, "gemini-4-neon", Some("high")), ("gemini-4-neon-high".to_owned(), None));
         assert_eq!(resolve_model_and_effort(&cfg, "gemini-4-neon", None), ("gemini-4-neon-high".to_owned(), None));
-        let mut advertised_default = cfg.clone();
-        advertised_default.models.iter_mut().find(|m| m.id == "gemini-4-neon-medium").unwrap().is_default = true;
-        assert_eq!(resolve_model_and_effort(&advertised_default, "gemini-4-neon", None), ("gemini-4-neon-medium".to_owned(), None));
+        // The tier the program marks, or is on, is not the user's choice; a Claude model keeps it.
+        let marked = |id: &str| {
+            let mut config = cfg.clone();
+            for tier in ["low", "medium", "high"] {
+                let mut model = config.models[0].clone();
+                model.id = format!("claude-sonnet-5-5-{tier}");
+                config.models.push(model);
+            }
+            for model in &mut config.models {
+                model.is_default = model.id == id;
+            }
+            config
+        };
+        assert_eq!(resolve_model_and_effort(&marked("gemini-4-neon-medium"), "gemini-4-neon", None), ("gemini-4-neon-high".to_owned(), None));
+        assert_eq!(resolve_model_and_effort(&marked("claude-sonnet-5-5-low"), "claude-sonnet-5-5", None), ("claude-sonnet-5-5-low".to_owned(), None));
+
+        // A bare model takes its own levels' `high`, else the nearest; none while its levels are unknown.
+        let bare = |id: &str, levels: &[&str]| {
+            let mut config = cfg.clone();
+            config.models[0].id = id.to_owned();
+            config.active_model = Some(id.to_owned());
+            config.thought_levels = levels.iter().map(|level| (*level).to_owned()).collect();
+            resolve_model_and_effort(&config, id, None)
+        };
+        for (levels, sent) in
+            [(&["low", "medium", "high", "xhigh"][..], Some("high")), (&["low", "medium"], Some("medium")), (&["low", "xhigh"], Some("xhigh")), (&[], None)]
+        {
+            assert_eq!(bare("gemini-4-carbon", levels), ("gemini-4-carbon".to_owned(), sent.map(str::to_owned)));
+            assert_eq!(bare("claude-opus-5-5", levels), ("claude-opus-5-5".to_owned(), None));
+        }
         // Caller asks for explicit suffixed model present in catalog -> no duplicate thought_level
         assert_eq!(resolve_model_and_effort(&cfg, "gemini-4-neon-high", Some("high")), ("gemini-4-neon-high".to_owned(), None));
 
