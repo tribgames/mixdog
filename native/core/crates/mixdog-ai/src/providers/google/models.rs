@@ -246,9 +246,13 @@ const VERTEX_MODELS: [(&str, &str, Option<u64>, Option<&str>); 52] = [
 /// THINKING_LEVEL_XHIGH`).
 fn documented_levels(id: &str) -> Option<Vec<String>> {
     let bare = id.strip_prefix("models/").unwrap_or(id).to_lowercase();
-    let levels: &[&str] = match bare.as_str() {
-        "gemini-4-argon" | "gemini-3.8-flash" => &["low", "medium", "high"],
-        "gemini-4-hydrogen" => &["low", "medium", "high", "xhigh"],
+    // The cyber variants take the levels of the model they are built on.
+    let base = bare.strip_suffix("-permissive").unwrap_or(&bare);
+    let levels: &[&str] = match base.strip_suffix("-cyber").unwrap_or(base) {
+        "gemini-4-argon" | "gemini-4-carbon" | "gemini-3.8-flash" | "gemini-3.7-flash" | "gemini-3.1-pro-preview" => &["low", "medium", "high"],
+        "gemini-4-hydrogen" | "gemini-4-neon" => &["low", "medium", "high", "xhigh"],
+        "gemini-helium" => &["minimal", "low", "medium", "high", "xhigh"],
+        "gemini-3-pro-preview" => &["low", "high"],
         _ => return None,
     };
     Some(levels.iter().map(|level| (*level).to_owned()).collect())

@@ -363,7 +363,7 @@ async fn vertex_express_adds_discovered_gemini_models_to_the_table() {
 #[test]
 fn a_documented_vertex_model_carries_its_ladder_without_a_catalog() {
     let found =
-        [("google", json!({"name": "publishers/google/models/gemini-4-hydrogen"})), ("google", json!({"name": "publishers/google/models/gemini-4-neon"}))];
+        [("google", json!({"name": "publishers/google/models/gemini-4-hydrogen"})), ("google", json!({"name": "publishers/google/models/gemini-9-neon"}))];
     let table = vertex_table();
     let added = vertex_discovered(&found, &table);
     let ladder = |records: &[ModelRecord], id: &str| -> Vec<Vec<String>> {
@@ -371,10 +371,10 @@ fn a_documented_vertex_model_carries_its_ladder_without_a_catalog() {
     };
     assert_eq!(ladder(&added, "gemini-4-hydrogen"), [["low", "medium", "high", "xhigh"]]);
     assert_eq!(ladder(&table, "gemini-4-argon"), [["low", "medium", "high"]]);
-    assert!(ladder(&added, "gemini-4-neon").is_empty());
+    assert!(ladder(&added, "gemini-9-neon").is_empty());
     let stated = |records: &[ModelRecord], id: &str| records.iter().find(|r| r.id == id).expect(id).efforts_stated;
     assert!(stated(&added, "gemini-4-hydrogen") && stated(&table, "gemini-4-argon"), "a documented ladder is stated");
-    assert!(!stated(&added, "gemini-4-neon"));
+    assert!(!stated(&added, "gemini-9-neon"));
 }
 
 /// The Gemini-wire traits of `provider` over a catalog holding `rows`, its listing, as the catalog records them.
@@ -480,15 +480,33 @@ async fn a_first_send_before_any_listing_takes_an_own_xhigh_and_refuses_a_borrow
     }
 }
 
+/// The ladder Google documents for each model that takes another than the wire's four, its cyber variants included.
+#[test]
+fn each_documented_model_has_its_own_ladder() {
+    for (id, levels) in [
+        ("gemini-3.1-pro-preview", &["low", "medium", "high"][..]),
+        ("gemini-3-pro-preview", &["low", "high"]),
+        ("gemini-3.7-flash", &["low", "medium", "high"]),
+        ("gemini-3.8-flash-cyber", &["low", "medium", "high"]),
+        ("gemini-4-argon-cyber-permissive", &["low", "medium", "high"]),
+        ("gemini-4-carbon", &["low", "medium", "high"]),
+        ("gemini-4-neon", &["low", "medium", "high", "xhigh"]),
+        ("models/gemini-4-hydrogen", &["low", "medium", "high", "xhigh"]),
+    ] {
+        assert_eq!(documented_levels(id).expect(id), levels, "{id}");
+    }
+    assert_eq!(documented_levels("gemini-3.6-flash"), None);
+}
+
 /// Vertex AI's table rows keep the documented table's ladder, listed or not, as v1.5.0 offered it: Argon's is offered and
-/// checked. A Gemini row it documents none for (Carbon) is offered no effort whatever Vertex AI's catalog entry declares,
+/// checked. A Gemini row it documents none for (3.6 Flash) is offered no effort whatever Vertex AI's catalog entry declares,
 /// so the route's effort is dropped and its send carries no `thinkingLevel`; a level asked of it directly keeps the wire's
 /// four.
 #[tokio::test]
 async fn vertex_table_rows_keep_the_documented_ladder_only() {
     use super::super::serving::VertexPlace;
     let lookup = crate::catalog::ListingLookup::with_models_dev(&json!({
-        "google-vertex": {"models": {"gemini-4-carbon": {"id": "gemini-4-carbon", "reasoning": true, "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]}}},
+        "google-vertex": {"models": {"gemini-3.6-flash": {"id": "gemini-3.6-flash", "reasoning": true, "reasoning_options": [{"type": "effort", "values": ["low", "medium", "high"]}]}}},
     }));
     let http = Scripted::new(vec![(200, json!({"publisherModels": []}).to_string())]);
     let listed = vertex_adapter(http, VertexPlace::express(), Arc::new(ApiKeyAuth::new("k"))).with_listing_lookup(lookup.clone()).list_models().await.unwrap();
@@ -498,8 +516,8 @@ async fn vertex_table_rows_keep_the_documented_ladder_only() {
     };
     let offered = |id: &str| crate::effort::effort_options_for("vertex-ai", &picker_row(id), None);
     assert_eq!(offered("gemini-4-argon"), ["low", "medium", "high"]);
-    assert!(offered("gemini-4-carbon").is_empty(), "Carbon is offered no effort");
-    let routed = crate::effort::coerce_effort_for("vertex-ai", &picker_row("gemini-4-carbon"), "minimal", None);
+    assert!(offered("gemini-3.6-flash").is_empty(), "3.6 Flash is offered no effort");
+    let routed = crate::effort::coerce_effort_for("vertex-ai", &picker_row("gemini-3.6-flash"), "minimal", None);
     assert_eq!(routed, None, "the route's effort is dropped");
     let vertex = |rows: Vec<ModelRecord>| {
         let id = mixdog_protocol::ProviderId::from("vertex-ai");
@@ -514,11 +532,11 @@ async fn vertex_table_rows_keep_the_documented_ladder_only() {
     };
     for (traits, when) in [(vertex(listed.clone()), "listed"), (vertex(Vec::new()), "unlisted")] {
         assert_eq!(traits.thinking("gemini-4-argon"), ThinkingControl::Levels(offered("gemini-4-argon")), "{when}");
-        let mut send = request("gemini-4-carbon", "minimal", None);
+        let mut send = request("gemini-3.6-flash", "minimal", None);
         send.options.effort = routed.clone();
         assert_eq!(level(&traits, &send), Ok(Value::Null), "{when}: no thinkingLevel");
-        assert_eq!(level(&traits, &request("gemini-4-carbon", "minimal", None)), Ok(json!("minimal")), "{when}");
-        assert_eq!(level(&traits, &request("gemini-4-carbon", "xhigh", None)), Err(ErrorKind::InvalidRequest), "{when}");
+        assert_eq!(level(&traits, &request("gemini-3.6-flash", "minimal", None)), Ok(json!("minimal")), "{when}");
+        assert_eq!(level(&traits, &request("gemini-3.6-flash", "xhigh", None)), Err(ErrorKind::InvalidRequest), "{when}");
     }
 }
 

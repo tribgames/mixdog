@@ -153,6 +153,10 @@ fn a_signature_the_model_really_gave_is_sent_back_and_one_another_model_gave_is_
     assert_eq!(call_signatures(&other_model), [sentinel("read")]);
     assert!(other_model[1]["parts"].as_array().unwrap().iter().all(|p| p.get("thought").is_none()), "its thoughts are not replayed either");
 
+    // Antigravity's recordings are bound to their model like any other once they leave it.
+    let antigravity = contents("gemini-3-pro", recorded("gemini-3.1-pro-high", "antigravity"));
+    assert_eq!(call_signatures(&antigravity), [sentinel("read")]);
+
     // A recording made by a model outside the family never reaches the request.
     let foreign = contents("gemini-3-pro", recorded("gpt-oss-120b", "gemini"));
     assert_eq!(call_signatures(&foreign), [sentinel("read")]);

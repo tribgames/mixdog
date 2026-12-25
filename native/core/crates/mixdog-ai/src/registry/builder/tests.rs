@@ -625,8 +625,9 @@ async fn a_first_vertex_send_before_any_catalog_listing_reads_the_documented_lad
     };
     assert_eq!(sent("gemini-4-hydrogen", "xhigh"), Ok(json!("xhigh")));
     assert_eq!(sent("gemini-4-argon", "xhigh"), Err(ErrorKind::InvalidRequest));
-    assert_eq!(sent("gemini-4-neon", "minimal"), Ok(json!("minimal")));
-    assert_eq!(sent("gemini-4-neon", "xhigh"), Err(ErrorKind::InvalidRequest));
+    assert_eq!(sent("gemini-3.1-pro-preview", "minimal"), Err(ErrorKind::InvalidRequest));
+    assert_eq!(sent("gemini-3.6-flash", "minimal"), Ok(json!("minimal")));
+    assert_eq!(sent("gemini-3.6-flash", "xhigh"), Err(ErrorKind::InvalidRequest));
 }
 
 #[tokio::test]
