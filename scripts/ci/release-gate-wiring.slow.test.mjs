@@ -4115,6 +4115,10 @@ test('cache pruning runs only in isolated cache-prune.yml with actions: write, c
   const runSteps = pruneSteps.filter((s) => typeof s.run === 'string');
   assert.equal(runSteps.length, 1, 'cache-prune.yml runs only the prune script');
   assert.equal(runSteps[0].run.trim(), 'node scripts/ci/prune-predecessor-cache.mjs --sweep');
+  // The retired families go when a run starts, before it saves the entries that take their room; the sweep waits for its end.
+  assert.deepEqual(pruneDoc.on.workflow_run.types, ['requested', 'completed']);
+  assert.equal(runSteps[0].env.RETIRED_ONLY, "${{ github.event.action == 'requested' }}");
+  assert.match(pruneDoc.concurrency.group, /github\.event\.action/, 'a start replaces no queued sweep');
 
   // 3. Every workflow that saves caches (directly or via workflow_call / composite action) is covered by
   //    cache-prune.yml's workflow_run trigger, and every saved cache key resolves via familyOfKey().
