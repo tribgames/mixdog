@@ -92,17 +92,21 @@ const PAGE_PICTURE_QUALITY = 0.7;
  *  load again; null when the page may not be pictured (visualize-feedback.ts `picture`) or left the screen meanwhile. */
 export async function captureVisualizePagePicture(
   frame: HTMLIFrameElement,
-  area: () => VisualizeFeedbackRect | null
+  area: () => VisualizeFeedbackRect | null,
+  /** False for a document viewer: it has no page to ask, nor a field to type in. */
+  asks = true
 ): Promise<string | null> {
   const box = area();
   if (!window.mixdogDesktop?.visualizeCaptureRect || !box || !beginVisualizeCapture()) return null;
   try {
-    const picturable = () =>
-      askPage(
-        frame,
-        (id) => ({ type: 'picture', id }),
-        (message, id) => (message.type === 'pictured' && message.id === id ? { ok: message.ok } : null)
-      );
+    const picturable = async () =>
+      asks
+        ? askPage(
+            frame,
+            (id) => ({ type: 'picture', id }),
+            (message, id) => (message.type === 'pictured' && message.id === id ? { ok: message.ok } : null)
+          )
+        : { ok: true };
     if (!(await picturable())?.ok) return null;
     const shot = await shootWindow(box);
     const after = area();

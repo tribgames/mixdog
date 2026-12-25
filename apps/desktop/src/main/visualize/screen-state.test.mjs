@@ -8,7 +8,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { clearScreenSessions, reportScreenSessions } from '../screen-sessions.ts';
-import { desktopScreenState } from './host-frames.ts';
+import { desktopScreenState, windowShowing } from './host-frames.ts';
 import { createCoreLocalPages, setCoreLocalPages } from '../core-local-pages.ts';
 import { localPageUrl, pageAssetType } from './test-fixtures/page-server-stand-in.ts';
 import { createDesktopVisualize } from './host.ts';
@@ -187,6 +187,20 @@ test('desktopScreenState tells a panel on screen showing another tab from one th
   assert.equal(found, 'other-tab');
   state.minimized = true;
   assert.equal(await desktopScreenState(window, 's1', { id: 'v2' }), 'hidden', 'a minimized window shows nothing');
+});
+
+test('a tab is looked for in the window that shows it, before the one its panel stands in', async () => {
+  const main = fakeWindow();
+  const apart = fakeWindow();
+  const showing = (tabId) => windowShowing(main.window, [apart.window], 's1', tabId);
+  main.state.bodyAbsent = true;
+  assert.equal(await showing('v1'), apart.window);
+  assert.equal(await showing('v2'), apart.window, 'its panel is there, on another tab');
+  Object.assign(main.state, { bodyAbsent: false });
+  apart.state.bodyAbsent = true;
+  assert.equal(await showing('v1'), main.window);
+  main.state.bodyAbsent = true;
+  assert.equal(await showing('v1'), main.window, 'nowhere: the main window answers for it');
 });
 
 test('a held open asks the window and the sessions its renderer paints whether the user can reach it', async () => {

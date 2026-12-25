@@ -125,13 +125,16 @@ export function useVisualizeZoom({
   panel,
   scopeKey,
   enabled,
+  initial,
 }: {
   panel: HTMLElement | null;
   /** Another key (session, tab) starts again at 1. */
   scopeKey: string;
   enabled: boolean;
+  /** What the panel starts with, its tab perhaps not there yet. */
+  initial?: { key: string; scale: number };
 }) {
-  const [choice, setChoice] = useState({ key: scopeKey, scale: 1 });
+  const [choice, setChoice] = useState(initial ?? { key: scopeKey, scale: 1 });
   const scale = choice.key === scopeKey ? choice.scale : 1;
   const live = useRef({ scale, scopeKey });
   live.current = { scale, scopeKey };

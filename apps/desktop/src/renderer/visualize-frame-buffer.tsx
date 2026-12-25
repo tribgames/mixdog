@@ -1,10 +1,24 @@
-import { type ComponentProps, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ComponentProps,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { VisualizePaneView } from '../shared/visualize';
 import { postToPage, visualizeFeedbackPageMessage } from '../shared/visualize-feedback';
-import { useMediaResume } from './media-resume';
+import { pageMediaPause, pageMediaSeek, useMediaResume } from './media-resume';
 import { isBlankFrame, onceSized } from './visualize-frame-size';
 import { enforceVisualizeFrameCap, noteVisualizeFrame, noteVisualizePageMessage } from './visualize-live-frames';
-import { rememberVisualizePage, visualizePageFields, visualizePageRecord } from './visualize-page-memory';
+import {
+  rememberVisualizePage,
+  takeVisualizePageLanding,
+  visualizePageFields,
+  visualizePageRecord,
+} from './visualize-page-memory';
 
 /** How long a reloaded page may take to run its page script before it is
  *  shown without its scroll position restored. */
@@ -344,6 +358,17 @@ function BufferedFrame({
   );
 }
 
+/** A player goes on where it stood in the window it comes from, whatever this one remembers of it from before. */
+function landMedia(node: HTMLMediaElement, { time, playing }: { time: number; playing: boolean }): void {
+  const land = () => {
+    pageMediaSeek(node, time);
+    if (playing) void node.play()?.catch(() => undefined);
+    else pageMediaPause(node);
+  };
+  if (node.readyState >= 1) land();
+  else node.addEventListener('loadedmetadata', land, { once: true });
+}
+
 export function PaneContent({
   pane,
   revision = 0,
@@ -369,6 +394,15 @@ export function PaneContent({
     onError: media?.onError,
     keepPosition: true,
   });
+  const pageKey = memory ? `${memory.pane}\0${doc}` : '';
+  const player = useCallback(
+    (node: HTMLMediaElement | null) => {
+      resume(node);
+      const landed = node && pageKey ? takeVisualizePageLanding(pageKey)?.media : undefined;
+      if (node && landed) landMedia(node, landed);
+    },
+    [resume, pageKey]
+  );
   if (pane.kind === 'html') {
     // A project page from the tokenized loopback page server: its own origin,
     // never the app's, and no top-level navigation or popups.
@@ -405,10 +439,10 @@ export function PaneContent({
   if (pane.kind === 'image') return <img src={pane.url} alt={pane.label} />;
   if (pane.kind === 'audio') {
     // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-    return <audio ref={resume} src={pane.url} controls />;
+    return <audio ref={player} src={pane.url} controls />;
   }
   // biome-ignore lint/a11y/useMediaCaption: agent-produced media carries no caption track.
-  return <video ref={resume} src={pane.url} controls />;
+  return <video ref={player} src={pane.url} controls />;
 }
 
 /** Revoked outside network: the permissive page must not keep running while its replacement loads. */

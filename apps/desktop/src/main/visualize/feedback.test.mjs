@@ -98,7 +98,7 @@ function fakeWindow() {
   return { window, mainFrame, pane, nested, injected, captures, events, renderer: renderer.window.document, hit };
 }
 
-async function withDesktopService(run) {
+async function withDesktopService(run, extra = {}) {
   const { cwd, cleanup } = workspace();
   const fake = fakeWindow();
   const service = createDesktopVisualize({
@@ -107,6 +107,7 @@ async function withDesktopService(run) {
       throw new Error('unused');
     },
     browserAvailable: () => true,
+    ...extra,
   });
   try {
     await run({ cwd, fake, service });
@@ -162,6 +163,54 @@ test('the desktop crops window areas, one at a time', () =>
     fake.window.webContents.capturePage = async () => ({ isEmpty: () => false, toPNG: () => Buffer.from('PNG') });
     assert.equal(await service.captureRect({ x: 0, y: 0, width: 1, height: 1 }), Buffer.from('PNG').toString('base64'));
   }));
+
+test('a panel in a window of its own is served there: its events, page script, crops and navigation guard', () => {
+  const apart = fakeWindow();
+  const windows = [];
+  return withDesktopService(
+    async ({ cwd, fake, service }) => {
+      const input = { targets: [join(cwd, 'site', 'index.html')] };
+      await service.execute({ sessionId: 's1', cwd, action: 'open', input });
+      await service.command({ sessionId: 's1', tabId: 'v1', action: 'network', allow: false });
+      windows.push(apart.window);
+      // It reads the tabs before it mounts their frames: from then on a page cannot leave its lease there either.
+      const [state] = service.snapshot();
+      const { url } = state.tabs[0].panes[0];
+      apart.pane.url = url;
+      apart.nested.url = `${url}#nested`;
+      let stopped = 0;
+      apart.window.webContents.emit('will-frame-navigate', {
+        isMainFrame: false,
+        frame: apart.pane,
+        initiator: apart.pane,
+        url: 'https://elsewhere.test/',
+        preventDefault: () => {
+          stopped += 1;
+        },
+      });
+      assert.equal(stopped, 1);
+
+      service.openRequested({ sessionId: 's1', openUrl: 'https://elsewhere.test/' });
+      assert.equal(fake.events.at(-1).openUrl, 'https://elsewhere.test/');
+      assert.equal(
+        apart.events.some(({ openUrl }) => openUrl),
+        false,
+        'a web page opens beside the conversation, once'
+      );
+      await service.execute({ sessionId: 's1', cwd, action: 'open', input });
+      assert.equal(apart.events.at(-1).state.tabs[0].id, 'v1');
+
+      await service.attachFeedback('s1', 'v1');
+      assert.deepEqual(
+        apart.injected.filter(({ script }) => script === visualizeFeedbackScript()).map(({ frame }) => frame),
+        [apart.pane]
+      );
+      await service.captureRect({ x: 0, y: 0, width: 10, height: 10 }, apart.window.webContents);
+      assert.deepEqual([fake.captures.length, apart.captures.length], [0, 1], 'the window that asks is pictured');
+    },
+    { separateWindows: () => windows }
+  );
+});
 
 test('gesture tokens: one per real gesture, per pane, short-lived, after any pending lookup', async () => {
   let clock = 1_000;
