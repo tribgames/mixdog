@@ -210,8 +210,7 @@ async fn stale_days_are_stored_in_bounded_steps_and_the_cache_answers_the_rollup
     for i in 0..20 {
         let day = format!("2026-01-{:02}", i + 1);
         let stored: String = conn.query_row("SELECT value FROM rollup_days WHERE day=?1", [&day], |r| r.get(0)).unwrap();
-        let mut stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
-        assert_eq!(stored.as_object_mut().unwrap().shift_remove("countsUnknownInput"), Some(true.into()));
+        let stored: serde_json::Value = serde_json::from_str(&stored).unwrap();
         assert_eq!(&cached_days[&day], &stored, "day {day}");
     }
 
@@ -255,10 +254,9 @@ async fn a_cache_hit_rate_covers_the_measured_requests_of_a_period_that_holds_un
 }
 
 /// Requests whose provider reported no input are counted as such on their day, their route and their hour, beside the
-/// measured ones; a day a release that dropped them stored under the same fingerprint is due once more, and answered right
-/// until it is stored.
+/// measured ones; a day stored by a release that dropped them is served as it stands, its count added by the read.
 #[tokio::test]
-async fn requests_of_unknown_input_are_counted_on_every_day_and_a_day_stored_without_them_is_rolled_again() {
+async fn requests_of_unknown_input_are_counted_on_every_day_and_a_day_stored_without_them_stays_valid() {
     let dir = tempfile::tempdir().unwrap();
     let mut conn = ledger(dir.path());
     let unknown = |id: &str, ts: i64, source: &str| {
@@ -293,15 +291,17 @@ async fn requests_of_unknown_input_are_counted_on_every_day_and_a_day_stored_wit
     assert_eq!(hours, [1, 1, 0]);
 
     assert_eq!((step(&mut conn, now), step(&mut conn, now)), (1, 0));
-    let written = append_batch(&mut conn, &[record("x", NOON_JAN_1 + 86_400_000, "2026-01-02", "p", Some(0.1), "catalog")]).unwrap();
-    assert_eq!((written, step(&mut conn, now)), (1, 1));
-    conn.execute("UPDATE rollup_days SET value=json_set(json_remove(value,'$.countsUnknownInput'),'$.unmeasuredTurns',0) WHERE day='2026-01-01'", []).unwrap();
-    assert_eq!(stale_days(&conn, now).unwrap(), ["2026-01-01"], "the day stored without the counts, and no other");
-    let other = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
-    expect(&other.rollup(RollupQuery::default()).await.unwrap());
-    assert_eq!((step(&mut conn, now), step(&mut conn, now)), (1, 0));
-    let again = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
-    expect(&again.rollup(RollupQuery::default()).await.unwrap());
+    // What 1.5.9 stored for the day; the changed output shows that the stored day is what is answered.
+    let older = r#"json_set(json_remove(value,'$.countsUnknownInput'),'$.unmeasuredTurns',0,'$.output',777,'$.models."acp-antigravity/m".unmeasuredTurns',0,
+        '$.models."acp-antigravity/m".output',777)"#;
+    conn.execute(&format!("UPDATE rollup_days SET value={older}"), []).unwrap();
+    let stored = self::rows(&conn, "SELECT * FROM rollup_days");
+    assert!(stale_days(&conn, now).unwrap().is_empty(), "a day stored without the counts stays valid");
+    let after = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
+    let options = UsageStatsOptions { days: serde_json::json!(7), ..UsageStatsOptions::default() };
+    let stats = after.usage_stats(options, NOON_JAN_1 + 86_400_000).await.unwrap();
+    assert_eq!((stats["totals"]["unmeasuredTurns"].as_f64(), stats["totals"]["output"].as_f64()), (Some(2.0), Some(777.0)));
+    assert_eq!(self::rows(&conn, "SELECT * FROM rollup_days"), stored);
 }
 
 /// Two processes keep one ledger: the rollup one of them read before the other wrote the day neither replaces nor deletes

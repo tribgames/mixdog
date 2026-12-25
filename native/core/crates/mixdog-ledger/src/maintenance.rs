@@ -10,24 +10,18 @@ use crate::db::Connection;
 use crate::db::TransactionBehavior;
 use crate::db::params;
 use crate::error::Result;
+use crate::measure::Ordered;
 use crate::rollup::FIRST_DAY;
 use crate::rollup::Hourly;
 use crate::rollup::LAST_DAY;
 use crate::rollup::RollupQuery;
-use crate::rollup::rollup_usage;
+use crate::rollup::fold_unknown_input;
+use crate::rollup::read_unknown_input;
+use crate::rollup::rollup_amounts;
 use crate::time::day_key;
 
 /// Days one step rolls up, at most (a row bound, not a measured time).
 pub const RECOMPUTE_STEP_DAYS: usize = 8;
-
-/// The first member of a stored rollup that counts its requests of unknown input. A release before it stores days without
-/// it under the same fingerprint, and reads past it.
-const COUNTS_UNKNOWN_INPUT: &str = "countsUnknownInput";
-
-/// Whether a row of `rollup_days` counts them: one that does not is due again, whatever its fingerprint.
-fn counts_unknown_input_sql() -> String {
-    format!("(value='null' OR value LIKE '{{\"{COUNTS_UNKNOWN_INPUT}\":%')")
-}
 
 /// Every day with any stored rollup input, with its revision fingerprint.
 pub fn day_fingerprints(conn: &Connection, from_day: &str, to_day: &str) -> Result<BTreeMap<String, String>> {
@@ -56,39 +50,22 @@ fn has_legacy_day(conn: &Connection, day: &str) -> Result<bool> {
     Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM legacy_days WHERE day=?1)", [day], |r| r.get(0))?)
 }
 
+/// A day as it is stored: its requests of unknown input are no part of it, so a day any release stored under the same
+/// fingerprint is as good, and each read counts them ([`cached_rollup`]).
 fn day_value(conn: &Connection, day: &str) -> Result<Value> {
-    let part = rollup_usage(conn, &RollupQuery::days(day, day))?;
+    let part = rollup_amounts(conn, &RollupQuery::days(day, day))?;
     Ok(part.days.get(day).cloned().unwrap_or(Value::Null))
 }
 
-fn stored_text(day: Value) -> String {
-    let Value::Object(day) = day else { return day.to_string() };
-    let mut stored = Map::new();
-    stored.insert(COUNTS_UNKNOWN_INPUT.into(), Value::Bool(true));
-    stored.extend(day);
-    Value::Object(stored).to_string()
-}
-
-fn stored_day(text: &str) -> Result<Value> {
-    let mut day: Value = serde_json::from_str(text)?;
-    if let Some(day) = day.as_object_mut() {
-        day.shift_remove(COUNTS_UNKNOWN_INPUT);
-    }
-    Ok(day)
-}
-
 /// The days due, at most [`RECOMPUTE_STEP_DAYS`]: days stored that have no input left, and completed days whose stored
-/// rollup no longer matches their fingerprint or does not count its unknown input, the oldest first. It reads no record.
+/// rollup no longer matches their fingerprint, the oldest first. It reads no record.
 pub fn stale_days(conn: &Connection, now_ms: i64) -> Result<Vec<String>> {
     let today = day_key(now_ms);
     let fingerprints = day_fingerprints(conn, FIRST_DAY, LAST_DAY)?;
-    let cached: BTreeMap<String, Option<String>> = conn
-        .prepare(&format!("SELECT day,CASE WHEN {} THEN fingerprint END FROM rollup_days", counts_unknown_input_sql()))?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<std::result::Result<_, _>>()?;
+    let cached: BTreeMap<String, String> =
+        conn.prepare("SELECT day,fingerprint FROM rollup_days")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<std::result::Result<_, _>>()?;
     let emptied = cached.keys().filter(|day| !fingerprints.contains_key(*day));
-    let moved =
-        fingerprints.iter().filter(|(day, fingerprint)| **day < today && cached.get(*day).and_then(Option::as_ref) != Some(*fingerprint)).map(|(day, _)| day);
+    let moved = fingerprints.iter().filter(|(day, fingerprint)| **day < today && cached.get(*day) != Some(*fingerprint)).map(|(day, _)| day);
     Ok(emptied.chain(moved).take(RECOMPUTE_STEP_DAYS).cloned().collect())
 }
 
@@ -104,7 +81,7 @@ pub fn roll_days(conn: &Connection, days: &[String]) -> Result<Vec<RolledDay>> {
     days.iter()
         .map(|day| {
             let rollup = match day_fingerprints(&snapshot, day, day)?.remove(day) {
-                Some(fingerprint) => Some((fingerprint, stored_text(day_value(&snapshot, day)?))),
+                Some(fingerprint) => Some((fingerprint, day_value(&snapshot, day)?.to_string())),
                 None => None,
             };
             Ok(RolledDay { day: day.clone(), rollup })
@@ -135,12 +112,12 @@ pub fn store_days(conn: &mut Connection, days: &[RolledDay]) -> Result<()> {
 
 /// The all-time rollup answered from the day cache: completed days come from `rollup_days`
 /// when their fingerprint holds, today and anything stale from the ledger. Equals
-/// [`rollup_usage`] for the same range: its `{days}` document and its hourly records.
+/// [`crate::rollup::rollup_usage`] for the same range: its `{days}` document and its hourly records.
 pub(crate) fn cached_rollup(conn: &Connection, query: &RollupQuery, now_ms: i64) -> Result<(Value, Option<Hourly>)> {
     let today = day_key(now_ms);
     let fingerprints = day_fingerprints(conn, &query.from_day, &query.to_day)?;
     let mut cached: BTreeMap<String, (String, String)> = BTreeMap::new();
-    let mut stmt = conn.prepare(&format!("SELECT day,fingerprint,value FROM rollup_days WHERE day BETWEEN ?1 AND ?2 AND {}", counts_unknown_input_sql()))?;
+    let mut stmt = conn.prepare("SELECT day,fingerprint,value FROM rollup_days WHERE day BETWEEN ?1 AND ?2")?;
     for row in stmt.query_map(params![query.from_day, query.to_day], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))? {
         let (day, fp, value): (String, String, String) = row?;
         cached.insert(day, (fp, value));
@@ -150,7 +127,7 @@ pub(crate) fn cached_rollup(conn: &Connection, query: &RollupQuery, now_ms: i64)
     // whole range for them, every statistics read scanned every record of the ledger (1.08M records, about 220 MB read at
     // each start and on each refresh), only to keep one day of the answer.
     let hourly_rollup = match hourly {
-        Some(day) => Some(rollup_usage(conn, &RollupQuery { from_day: day.to_owned(), to_day: day.to_owned(), ..query.clone() })?),
+        Some(day) => Some(rollup_amounts(conn, &RollupQuery { from_day: day.to_owned(), to_day: day.to_owned(), ..query.clone() })?),
         None => None,
     };
     // That rollup's day is the day's value too when no legacy total stands for the day (a legacy day is folded apart for
@@ -159,10 +136,10 @@ pub(crate) fn cached_rollup(conn: &Connection, query: &RollupQuery, now_ms: i64)
         (Some(day), Some(rollup)) if !has_legacy_day(conn, day)? => rollup.days.get(day).cloned(),
         _ => None,
     };
-    let mut days = Map::new();
+    let mut days = Ordered::<Value>::default();
     for (day, fp) in &fingerprints {
         let value = match cached.get(day) {
-            Some((held, value)) if held == fp && day.as_str() < today.as_str() && Some(day.as_str()) != hourly => stored_day(value)?,
+            Some((held, value)) if held == fp && day.as_str() < today.as_str() && Some(day.as_str()) != hourly => serde_json::from_str(value)?,
             _ => match &hourly_day_value {
                 Some(value) if Some(day.as_str()) == hourly => value.clone(),
                 _ => day_value(conn, day)?,
@@ -172,6 +149,8 @@ pub(crate) fn cached_rollup(conn: &Connection, query: &RollupQuery, now_ms: i64)
             days.insert(day.clone(), value);
         }
     }
+    fold_unknown_input(&mut days, &read_unknown_input(conn, query)?);
+    let days: Map<String, Value> = days.into_iter().collect();
     let mut out = Map::new();
     out.insert("days".into(), Value::Object(days));
     Ok((Value::Object(out), hourly_rollup.and_then(|rollup| rollup.hourly)))
