@@ -1,5 +1,6 @@
 import type { DesktopTerminalRunRequest } from '../shared/terminal-command';
 import { recordChildSurfacePeek } from './child-surface-peeks';
+import { separateSelf } from './separate/self';
 import {
   type SessionBrowserPaneOwner,
   surfaceOwnerChain,
@@ -18,11 +19,13 @@ export function noteAgentTerminalRun(
   focusedLeafId: string,
   sources: SurfaceOwnerSources
 ): void {
-  handleTerminalRunRequest(request);
   if (!request.sessionId) return;
   const chain = surfaceOwnerChain(request.sessionId, sources);
-  if (chain.length <= 1) return;
   const target = surfaceRevealTarget(owners, chain, focusedLeafId);
+  // The runs of other conversations are the main window's to note.
+  if (separateSelf() && !target.leafId) return;
+  handleTerminalRunRequest(request);
+  if (chain.length <= 1) return;
   const peekOwner = target.leafId ? target.sessionId : (chain.at(-1) ?? request.sessionId);
   if (peekOwner === request.sessionId) return;
   recordChildSurfacePeek(peekOwner, {

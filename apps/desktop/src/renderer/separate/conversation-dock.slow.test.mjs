@@ -228,8 +228,16 @@ test('with no panel open, a terminal an agent runs in leaves its line and opens 
       { sessionId: 'sub', parentSessionId: 'A', ownerSessionId: 'A', title: 'Survey', tag: 'w1', status: 'running' },
     ])
   );
-  await own.run(() => window.rig.terminalRan({ sessionId: 'sub', terminalId: 'sub:2', tabs: [] }));
+  const run = (sessionId) =>
+    own.run((id) => {
+      const terminalId = `session-terminal:${id}:2`;
+      window.rig.terminalRan({ sessionId: id, terminalId, tabs: [{ id: terminalId, tab: 2 }] });
+    }, sessionId);
+  await run('stranger');
+  await run('sub');
   await own.page.waitForSelector('.transcript-terminal-peek');
   assert.match(await own.run(() => document.querySelector('.transcript-terminal-peek').textContent), /Survey/);
   assert.equal(await dock(own), null);
+  const listed = await own.run(() => localStorage.getItem('mixdog.desktop-terminal-tabs.v1'));
+  assert.doesNotMatch(listed, /stranger/, "another conversation's run is the main window's to note");
 });
