@@ -59,6 +59,8 @@ export type ConversationRequestHandlers = {
   ) => void;
 };
 
+/** News for the main window, which shows nothing for it. */
+const GIT_CHANGED = 'mixdog:git-changed';
 const SHELL_EVENTS: ReadonlySet<string> = new Set([
   OPEN_AGENT_PANEL_EVENT,
   OPEN_AGENTS_VIEW_EVENT,
@@ -73,7 +75,7 @@ const SHELL_EVENTS: ReadonlySet<string> = new Set([
   NEW_TASK_IN_WORKTREE_EVENT,
   SESSION_SEARCH_OPEN_EVENT,
   SET_DOCK_OPEN_EVENT,
-  'mixdog:git-changed',
+  GIT_CHANGED,
 ]);
 
 type Tell = (message: SeparateMessage) => void;
@@ -83,13 +85,16 @@ export function askMainWindow<Name extends RequestName>(
   name: Name,
   detail: ConversationRequests[Name]
 ): void {
-  tell({ name, detail });
+  tell({ name, detail, raise: true });
 }
 
 /** In the conversation's own window: what its parts ask of an app shell goes to the main one. */
 export function forwardShellRequests(tell: Tell): () => void {
-  const forward = (event: Event) =>
-    askMainWindow(tell, 'event', { type: event.type, detail: (event as CustomEvent<unknown>).detail ?? null });
+  const forward = (event: Event) => {
+    const { type, detail } = event as CustomEvent<unknown>;
+    const message = { name: 'event', detail: { type, detail: detail ?? null } };
+    tell(type === GIT_CHANGED ? message : { ...message, raise: true });
+  };
   for (const type of SHELL_EVENTS) window.addEventListener(type, forward);
   const stops = [
     // An agent's own request reaches the main window from the core.
@@ -115,14 +120,15 @@ export function forwardShellRequests(tell: Tell): () => void {
   };
 }
 
-/** In the main window: answers what conversations in windows of their own ask. */
+/** In the main window: answers what conversations in windows of their own ask, and the files a terminal in one links to. */
 export function answerConversationRequests(
   separate: Pick<SeparateWindowsApi, 'on'>,
   handlers: ConversationRequestHandlers
 ): () => void {
   return separate.on((event) => {
-    if (event.type !== 'message' || event.part.kind !== 'conversation') return;
+    if (event.type !== 'message') return;
     const { name, detail } = event.message as { name: RequestName; detail: never };
+    if (event.part.kind !== 'conversation' && !(event.part.kind === 'terminal' && name === 'open-file')) return;
     if (name === 'event') {
       const { type, detail: carried } = detail as ConversationRequests['event'];
       if (SHELL_EVENTS.has(type)) window.dispatchEvent(new CustomEvent(type, { detail: carried }));

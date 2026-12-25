@@ -920,6 +920,10 @@ function ensureVisualize(): Promise<DesktopVisualize> {
     }
     const created = mod.createDesktopVisualize({
       window: () => mainWindow,
+      separateWindows: () =>
+        [...separateFrames]
+          .filter(([, { pushes }]) => pushes.has(DESKTOP_IPC.visualizeChanged))
+          .map(([window]) => window),
       invokeDesktopOperation: (method, args) => localService.invokeDesktopOperation(method, args),
       browserAvailable: () => browserFeatureInstalled,
       watchBrowserTab: (sessionId, requestId) => {

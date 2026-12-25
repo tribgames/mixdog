@@ -129,7 +129,11 @@ async function desktop(t) {
 
 const until = (page, check, ...args) =>
   page.waitForFunction(check, { timeout: 15_000 }, ...args).catch(async () => {
-    const seen = await page.evaluate(() => [window.strip?.(), window.rows?.(), document.body.textContent.slice(0, 400)]);
+    const seen = await page.evaluate(() => [
+      window.strip?.(),
+      window.rows?.(),
+      document.body.textContent.slice(0, 400),
+    ]);
     throw new Error(`never: ${check}\nthe page: ${JSON.stringify(seen)}`);
   });
 const lineNumbers = (replay) => [...replay.matchAll(/line (\d+);/g)].map((match) => Number(match[1]));

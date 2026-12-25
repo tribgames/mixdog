@@ -167,8 +167,11 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
       DESKTOP_IPC.pcQuotaRead,
       DESKTOP_IPC.browserTakeoverOpen,
       DESKTOP_IPC.browserPageIdentity,
+      // The cards of what its replies draw; the panel is not in this window.
+      DESKTOP_IPC.visualizeState,
+      DESKTOP_IPC.visualizeCommand,
     ],
-    [DESKTOP_IPC.browserTakeoverState, DESKTOP_IPC.browserPageIdentityChanged],
+    [DESKTOP_IPC.browserTakeoverState, DESKTOP_IPC.browserPageIdentityChanged, DESKTOP_IPC.visualizeChanged],
     ['media', 'fullscreen']
   ),
 };

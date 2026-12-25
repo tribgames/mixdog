@@ -118,6 +118,8 @@ function Content({ self }: { self: SeparateSelf }) {
   }, [self, part]);
   const surface = content?.surface;
   useEffect(() => surface && self.onCollect(() => surface.collect(part)), [self, part, surface]);
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => self.onState((state) => setMaximized(state.maximized)), [self]);
   useEffect(() => self.onHandover((handover) => setContent((current) => current && { ...current, handover })), [self]);
   if (failure) throw failure.error;
   if (!content) return null;
@@ -125,7 +127,13 @@ function Content({ self }: { self: SeparateSelf }) {
   return (
     <Suspense fallback={null}>
       <Stands self={self}>
-        <Surface part={part} handover={content.handover} onClose={self.end} onToggleMaximize={self.toggleMaximize} />
+        <Surface
+          part={part}
+          handover={content.handover}
+          onClose={self.end}
+          onToggleMaximize={self.toggleMaximize}
+          maximized={maximized}
+        />
       </Stands>
     </Suspense>
   );
