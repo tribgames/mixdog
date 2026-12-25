@@ -1,5 +1,5 @@
 import { formatToolActionHeader, toolLoadingTargets } from '../tool-surface.mjs';
-import { agentActionSummary, agentActionTitle, agentResponseTitle, isAgentTool } from './agent-surface.mjs';
+import { agentCallTitle, isAgentTool } from './agent-surface.mjs';
 import {
   backgroundTaskActionTitle,
   backgroundTaskResultTitle,
@@ -13,10 +13,9 @@ import { displayToolSearchTarget } from '../tool-primitives.mjs';
 import { safeInlineText } from './inline-text.mjs';
 import { shellHeader } from './shell-surface.mjs';
 
-function headerLabel(base, surface, display, status, detail) {
+function headerLabel(base, surface, display, status) {
   const { name, args, headerPending, groupCount } = base;
   const { normalizedName, parsedArgs, isShellSurface } = surface;
-  if (detail.isAgentResponse) return agentResponseTitle(parsedArgs, groupCount, base.rt);
   // A call that went on in the background keeps the title it ran under; only a card about a task is titled by the task.
   if (isBackgroundTaskReport(normalizedName, parsedArgs)) {
     if (display.isBackgroundResponse) {
@@ -31,7 +30,7 @@ function headerLabel(base, surface, display, status, detail) {
   if (described)
     return described.length ? `Described ${described.map(displayToolSearchTarget).join(', ')}` : 'Described';
   return (
-    (isAgentTool(normalizedName) ? agentActionTitle(parsedArgs, display.displayedResultText) : '') ||
+    (isAgentTool(normalizedName) ? agentCallTitle(parsedArgs, base.rt, groupCount) : '') ||
     formatToolActionHeader(name, args, {
       pending: headerPending || isLiveTaskStatus(display.backgroundMeta?.status),
       count: groupCount,
@@ -40,22 +39,20 @@ function headerLabel(base, surface, display, status, detail) {
   );
 }
 
-export function deriveCardHeader(base, surface, display, status, detail) {
+export function deriveCardHeader(base, surface, display, status) {
   const { pending, hasResult } = base;
   const { normalizedName, parsedArgs, summary } = surface;
   const taskControl = Boolean(taskControlTitle(normalizedName, parsedArgs));
   const task = taskControl ? namedTask(base.startedTask, base.rt) : null;
   const labelText = safeInlineText(
-    task ? taskControlTitle(normalizedName, parsedArgs, task.kind) : headerLabel(base, surface, display, status, detail)
+    task ? taskControlTitle(normalizedName, parsedArgs, task.kind) : headerLabel(base, surface, display, status)
   );
   const toolSearchSummary =
     !pending && normalizedName === 'load_tool' && hasResult ? toolSearchLoadedSummary(display.displayedResultText) : '';
   let rawSummary = '';
   const taskResponse = display.isBackgroundResponse && isBackgroundTaskReport(normalizedName, parsedArgs);
   if (task) rawSummary = task.label;
-  else if (!detail.isAgentResponse && !taskResponse) {
-    rawSummary = toolSearchSummary || (isAgentTool(normalizedName) ? agentActionSummary(parsedArgs, summary) : summary);
-  }
+  else if (!taskResponse && !isAgentTool(normalizedName)) rawSummary = toolSearchSummary || summary;
   const rawSummaryText = safeInlineText(rawSummary);
   // Drop the parenthesized arg summary when it is a bare "<n> <unit>" count
   // that the header verb already spells out.

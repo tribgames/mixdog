@@ -126,8 +126,8 @@ const FIXTURES = {
       args: { type: 'spawn', agent: 'worker', model: 'gpt-6', tag: 'review' },
       result: 'agent task: t1\nstatus: running',
     },
-    en: { verb: 'Agent', header: 'Spawn Worker (GPT-6, review)' },
-    ko: { verb: '에이전트', header: '시작 Worker (GPT-6, review)' },
+    en: { verb: 'Agent call', header: '', fields: ['Agent', 'Model', 'Tag'] },
+    ko: { verb: '에이전트 호출', header: '', fields: ['에이전트', '모델', '태그'] },
   },
 };
 

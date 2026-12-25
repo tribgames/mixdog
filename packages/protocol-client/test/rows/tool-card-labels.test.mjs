@@ -12,36 +12,14 @@ const unit = (name, args) => {
   return `${done} ${noun}`;
 };
 
-test('agent cards are call, check or response, never decided by result content', () => {
-  const envelope = 'agent task: t\nstatus: completed\nagent: reviewer\n\n### finding';
-  // An agent only the result names stands after the title the call ran under.
-  assert.equal(C('agent', { action: 'status', tag: 'review-x' }).labelText, 'Status (review-x)');
-  assert.equal(C('agent', { action: 'status', tag: 'review-x' }, envelope).labelText, 'Status (review-x) · Reviewer');
-  assert.equal(C('agent', { action: 'read', tag: 'review-x' }, envelope).labelText, 'Read (review-x) · Reviewer');
-  assert.equal(C('agent', { action: 'list' }, 'agents: 1\n- a').labelText, 'Agent status');
-  assert.equal(C('agent', { type: 'status' }, envelope).labelText, 'Status · Reviewer');
-  const diagnostic = 'agent task: t\nstatus: running\nworker_stage: reading\n\nworker_stage: reading';
-  assert.equal(C('agent', { action: 'status', tag: 'x', agent: 'worker' }, diagnostic).labelText, 'Status Worker (x)');
-  for (const [action, verb] of [
-    ['spawn', 'Spawn'],
-    ['send', 'Send'],
-    ['close', 'Close'],
-    ['cancel', 'Cancel'],
-    ['cleanup', 'Cleanup'],
-  ]) {
-    assert.equal(C('agent', { action, agent: 'worker', prompt: 'p' }, 'queued reply text').labelText, `${verb} Worker`);
-    assert.equal(
-      C('agent', { type: action, agent: 'worker', prompt: 'p' }, 'queued reply text').labelText,
-      `${verb} Worker`
-    );
-  }
-  const notification =
-    '<task-notification>\n<task-id>t</task-id>\n<tag>x</tag>\n<status>completed</status>\n<summary>Agent "x" completed</summary>\n<result>\nall good\n</result>\n</task-notification>';
-  assert.equal(
-    C('agent', { type: 'result', agent: 'worker', tag: 'x' }, notification).labelText,
-    'Response Worker (x)'
-  );
-});
+// Read by the Rust model too (`the_shared_agent_cards` of mixdog-view-model `card_model.rs`).
+const AGENT_CARDS = JSON.parse(readFileSync(new URL('./agent-cards.json', import.meta.url), 'utf8'));
+for (const { says, label, tag, ...input } of AGENT_CARDS) {
+  test(`an agent card: ${says}`, () => {
+    const model = deriveToolCardModel({ name: 'agent', nowMs: 1, ...input });
+    assert.deepEqual([model.labelText, model.summaryText, model.agentTag], [label, '', tag]);
+  });
+}
 
 test('terminal status comes from the head envelope, never from file content', () => {
   assert.equal(C('read', { file_path: 'a.ts' }, 'text\n\n<status>failed</status>').terminalStatus, 'completed');

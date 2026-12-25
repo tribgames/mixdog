@@ -22,7 +22,7 @@ import { aggregateToolCategoryEntry, classifyToolCategory, formatToolSurface, to
 import { parseMcpToolName, titleCaseMcpServer } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { deriveToolOutcomeTone, namedTask } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { agentCallTitle, deriveToolOutcomeTone, namedTask } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { cancelledCallWasStopped, toolResultControlStatus } from '../../../../packages/protocol-client/src/rows/tool-status.mjs';
@@ -229,12 +229,6 @@ function localizedToolActivityUnit(category: string, done: string, noun: string)
       return t('Git commands');
     case 'Git|Staged|change':
       return t('Git staging');
-    case 'Agent|Completed|agent':
-      return t('Agent responses');
-    case 'Agent|Failed|agent':
-      return t('Agent failures');
-    case 'Agent|Cancelled|agent':
-      return t('Agent cancellations');
     case 'Setup|Asked|user':
       return t('Questions');
     case 'Setup|Updated|plan':
@@ -280,12 +274,43 @@ const TOOL_NAMED_UNITS: Record<string, () => string> = {
   code_graph: () => t('Code graph'),
 };
 
+const AGENT_CALL_UNIT = 'Agent|call';
+const AGENT_REPLY_UNIT = 'Agent|reply';
+
+/** What a call of the agent tool did, whoever the agent was: its details name it. */
+function agentActivityUnit(args: Record<string, unknown>, result: unknown): { unitKey: string; label: string } {
+  // A finished call whose arguments were never read does not say what it did.
+  const unread = result != null && !Object.keys(args).length;
+  const title = agentCallTitle(args, result);
+  switch (unread && title === 'Agent call' ? '' : title) {
+    case 'Agent call':
+      return { unitKey: AGENT_CALL_UNIT, label: t('Agent call') };
+    case 'Agent reply':
+      return { unitKey: AGENT_REPLY_UNIT, label: t('Agent reply') };
+    case 'Stop agent':
+      return { unitKey: 'Task|Stopped|agent', label: t('Stop agent') };
+    case 'List agents':
+      return { unitKey: 'Agent|list', label: t('List agents') };
+    case 'Check agent status':
+      return { unitKey: 'Agent|status', label: t('Check agent status') };
+    case 'Check agent result':
+      return { unitKey: 'Agent|read', label: t('Check agent result') };
+    case 'Clean up agents':
+      return { unitKey: 'Agent|cleanup', label: t('Clean up agents') };
+    case 'Merge agent changes':
+      return { unitKey: 'Agent|integrate', label: t('Merge agent changes') };
+    default:
+      return { unitKey: 'Agent', label: t('Agent') };
+  }
+}
+
 function namedToolActivityUnit(
   name: unknown,
   args: unknown,
   category: string,
   done: string,
-  noun: string
+  noun: string,
+  result: unknown
 ): { unitKey: string; label: string } {
   const modeledName = desktopToolActivityModeledName(name, args);
   const surface = formatToolSurface(modeledName, args);
@@ -296,6 +321,7 @@ function namedToolActivityUnit(
     // server or skill name in the summary line looked like a versioned token.
     if (server) return { unitKey: `MCP|${mcp.server}`, label: t('MCP {{value0}}', { value0: server }) };
   }
+  if (category === 'Agent') return agentActivityUnit(asRecord(surface.args) ?? {}, result);
   if (category === 'Skill') {
     const skills = toolLoadingTargets(modeledName, surface.args);
     const skill = skills.join(', ');
@@ -391,12 +417,13 @@ const RETIRED_TOOLS = /^(?:git|cwd)$/;
 
 /** What a call is titled and counted as. A row is painted while the model still writes the call's arguments, so its words
  *  come from the tool alone and only the count reads them. A report card (`type: 'result'`) and a retired tool's row are
- *  created whole: their words may read the arguments. A `task` call's action is its verb, and `startedKind` what the task
- *  it names is, where the transcript or the call's result tells it. */
+ *  created whole: their words may read the arguments. The action of a `task` or `agent` call is its verb, and
+ *  `startedKind` what the task a `task` call names is, where the transcript or the call's result tells it. */
 function desktopToolActivityUnit(
   rawName: unknown,
   rawArgs: unknown,
-  startedKind?: StartedTaskKind
+  startedKind?: StartedTaskKind,
+  result?: unknown
 ): {
   category: string;
   done: string;
@@ -422,7 +449,7 @@ function desktopToolActivityUnit(
   const done = String(words.done);
   const stops = task && done === 'Stopped' && (startedKind === 'command' || startedKind === 'agent');
   const noun = stops ? startedKind : String(words.noun);
-  const named = namedToolActivityUnit(name, args, category, done, noun);
+  const named = namedToolActivityUnit(name, args, category, done, noun, result);
   return {
     category,
     done,
@@ -473,17 +500,18 @@ function toolActivityRowVerb(unitKey: string): string {
       return t('Stage changes');
     case 'Browser':
       return t('Browser');
-    case 'Agent|Completed|agent':
-    case 'Agent|Failed|agent':
-    case 'Agent|Cancelled|agent':
-      return t('Agent');
     default:
       return '';
   }
 }
 
-export function desktopToolActivityRowVerb(name: unknown, args: unknown, startedKind?: StartedTaskKind): string {
-  const unit = desktopToolActivityUnit(name, args, startedKind);
+export function desktopToolActivityRowVerb(
+  name: unknown,
+  args: unknown,
+  startedKind?: StartedTaskKind,
+  result?: unknown
+): string {
+  const unit = desktopToolActivityUnit(name, args, startedKind, result);
   return toolActivityRowVerb(unit.unitKey) || unit.label;
 }
 
@@ -715,8 +743,10 @@ function toolActivitySummaryPhrase(unit: SummaryUnit, count: number): string {
       return singular ? t('Computer action') : t('Computer {{count}} actions', { count });
     case 'Office|Edited|document action':
       return count === 1 ? t('Office action') : t('Office {{count}} actions', { count });
-    case 'Agent|Completed|agent':
-      return countedUnitLabel(t('Agent response'), count);
+    case AGENT_CALL_UNIT:
+      return count === 1 ? unit.label : t('{{count}} agent calls', { count });
+    case AGENT_REPLY_UNIT:
+      return count === 1 ? unit.label : t('{{count}} agent replies', { count });
     default:
       return countedUnitLabel(unit.label, count);
   }
@@ -819,7 +849,7 @@ export function toolActivitySummaryParts(
     const item = reportedGeneration(row);
     const task = desktopToolActivityCategory(item.name, item.args) === 'Task';
     const kind = task ? namedTask({ kind: startedKindOf?.(item) }, item.result).kind : undefined;
-    const unit = desktopToolActivityUnit(item.name, item.args, kind);
+    const unit = desktopToolActivityUnit(item.name, item.args, kind, item.result);
     const unitKey = summaryUnitKey(unit.unitKey);
     let entry = groups.get(unitKey);
     if (!entry) {
@@ -848,6 +878,11 @@ export function desktopToolActivitySummary(items: readonly TranscriptItem[]): st
 }
 
 /** The work-unit name a call is counted under. */
-export function desktopToolActivityUnitLabel(name: unknown, args: unknown, startedKind?: StartedTaskKind): string {
-  return desktopToolActivityUnit(name, args, startedKind).label;
+export function desktopToolActivityUnitLabel(
+  name: unknown,
+  args: unknown,
+  startedKind?: StartedTaskKind,
+  result?: unknown
+): string {
+  return desktopToolActivityUnit(name, args, startedKind, result).label;
 }

@@ -93,7 +93,7 @@ import {
 import { formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { namedTask, resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { agentCallTag, namedTask, resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 
@@ -194,19 +194,6 @@ interface DesktopToolActivityItemPresentation {
  *  instructions to the model; every other tool's output is the user's content. */
 const TASK_ENVELOPE_TOOLS = /^(?:task|agent)$/;
 
-const AGENT_TITLE_VERBS: Record<string, () => string> = {
-  // The list's title: the row verb already says "Agent".
-  'Agent status': () => t('List'),
-  Spawn: () => t('Spawn'),
-  Send: () => t('Send'),
-  Cancel: () => t('Cancel'),
-  Close: () => t('Close'),
-  Cleanup: () => t('Cleanup'),
-  Read: () => t('Read'),
-  Status: () => t('Status'),
-  Response: () => t('Response'),
-};
-
 /** A patch's target count ("2 Files") reads in the active language. */
 function localizePatchTarget(target: string): string {
   const count = /^(\d+) files?$/i.exec(target.trim());
@@ -305,7 +292,7 @@ function startedBy(item: TranscriptItem): { ids: string[]; task: StartedTask } |
     return { ids: tag ? [id, tag] : [id], task: { kind: 'agent', label: tag, command: '' } };
   }
   const command = COMMAND_CALL_TOOLS.test(normalizedName) ? toolActivityCommand(args) : '';
-  const label = presentationSubject(normalizedName, args, item, '', '', '');
+  const label = presentationSubject(normalizedName, args, item, '', '');
   return { ids: [id], task: { kind: command ? 'command' : 'tool', label, command } };
 }
 
@@ -394,12 +381,6 @@ function toolActivityFailureOutcome(input: {
     if (runEnd.unconfirmed) outputNote = t('The stop request was sent, but the command has not ended yet.');
   }
   return { resultLabel, outputText, outputNote, reason, headTaken };
-}
-
-/** The shared agent title opens with an English action word ("Spawn (r)"). */
-function localizeAgentTitle(title: string): string {
-  const match = /^(Agent status|Spawn|Send|Cancel|Close|Cleanup|Read|Status|Response)\b([\s\S]*)$/.exec(title);
-  return match ? `${AGENT_TITLE_VERBS[match[1]]()}${match[2]}` : title;
 }
 
 const LITERAL_OUTPUT_CATEGORIES = new Set(['Read', 'Search', 'Git', 'Shell', 'Patch', 'Task']);
@@ -523,13 +504,12 @@ function presentationCall(wireItem: TranscriptItem, item: TranscriptItem, nowMs:
   return { name, originalName, normalizedName, args, model, facts };
 }
 
-/** The row subject: an agent call's title, a visualize call's tab, else the
+/** The row subject: a visualize call's tab, else the
  *  tool's own subject; inline secrets are redacted. */
 function presentationSubject(
   normalizedName: string,
   args: Record<string, unknown>,
   item: TranscriptItem,
-  agentTitle: string,
   summary: string,
   visualizeTabTitle: string
 ): string {
@@ -537,8 +517,7 @@ function presentationSubject(
   // A bridge tool's action rides beside its nested `input`, which `args` is.
   const { action } = callArgs(item);
   const mcp = isExternalMcpToolName(item.name) ? parseMcpToolName(item.name) : null;
-  if (agentTitle) text = localizeAgentTitle(agentTitle);
-  else if (normalizedName === 'visualize') {
+  if (normalizedName === 'visualize') {
     text = visualizeRowSubject(action, args, visualizeTabTitle) || summary;
   } else if (mcp) text = mcpToolSubject(String(mcp.tool || ''), summary);
   else text = toolActivitySubject(normalizedName, action && !args.action ? { ...args, action } : args, summary);
@@ -1119,18 +1098,11 @@ export function desktopToolActivityItemPresentation(
   const named = taskCall && args.action !== 'list' ? namedTask(options.startedTask, item.result) : null;
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
-  const title = desktopToolActivityUnitLabel(name, item.args, named?.kind);
+  const title = desktopToolActivityUnitLabel(name, item.args, named?.kind, item.result);
   const subject = describe?.described.length
     ? describe.described.join(', ')
     : named?.label ||
-      presentationSubject(
-        normalizedName,
-        args,
-        item,
-        facts.agentTitle,
-        oneLine(model.summaryText),
-        options.visualizeTabTitle ?? ''
-      );
+      presentationSubject(normalizedName, args, item, oneLine(model.summaryText), options.visualizeTabTitle ?? '');
   const targets = toolActivityTargets(normalizedName, args).map((target) =>
     toolActivityRedactInlineSecrets(target, args)
   );
@@ -1149,7 +1121,8 @@ export function desktopToolActivityItemPresentation(
   const { tone, state, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
   // A report that did not go through keeps its error as the output and its text as an argument.
   const reportText = tone === 'neutral' ? sessionReportText(normalizedName, args) : null;
-  const fields = reportText === null ? presentationFields(args, normalizedName, category) : [];
+  const shownArgs = category === 'Agent' ? { ...args, tag: agentCallTag(args, item.result) } : args;
+  const fields = reportText === null ? presentationFields(shownArgs, normalizedName, category) : [];
   const body = presentationOutputBody({
     normalizedName,
     outputText: rawOutputText,
@@ -1236,7 +1209,7 @@ export function desktopToolActivityItemPresentation(
     if (diffPatch) diffCounts = patchLineCounts(diffPatch);
     else diffCounts = digest?.counts ?? (gitPatchCounts ? facts.patchCounts : null);
   }
-  const callVerb = desktopToolActivityRowVerb(name, item.args, named?.kind);
+  const callVerb = desktopToolActivityRowVerb(name, item.args, named?.kind, item.result);
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(

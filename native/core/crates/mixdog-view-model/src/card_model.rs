@@ -54,9 +54,8 @@ use crate::tool_primitives::field;
 use crate::tool_primitives::tool_call_display_identity;
 use crate::tool_surface::format_tool_surface_default;
 
-pub use self::agent_surface::agent_action_summary;
-pub use self::agent_surface::agent_action_title;
-pub use self::agent_surface::agent_response_title;
+pub use self::agent_surface::agent_call_tag;
+pub use self::agent_surface::agent_call_title;
 pub use self::agent_surface::agent_terminal_detail;
 pub use self::agent_surface::has_agent_response_result;
 pub use self::agent_surface::is_agent_response_result;
@@ -139,8 +138,9 @@ pub fn derive_tool_card_model(input: &Value, options: &CardOptions) -> Value {
     let display = resolve_displayed_result(&base, &surface, options.translate);
     let status = derive_card_status(&base, &surface, &display);
     let detail = derive_card_detail(&base, &surface, &display, &status);
-    let header = derive_card_header(&base, &surface, &display, &status, &detail);
+    let header = derive_card_header(&base, &surface, &display, &status);
 
+    let agent_tag = is_agent_tool(&surface.normalized_name).then(|| agent_call_tag(&surface.parsed_args, base.rt.as_deref().unwrap_or_default()));
     let optional = |text: &Option<String>| text.as_ref().map_or(Value::Null, |text| Value::from(text.clone()));
     let mut model = Map::new();
     model.insert("aggregate".to_owned(), Value::Bool(false));
@@ -172,6 +172,9 @@ pub fn derive_tool_card_model(input: &Value, options: &CardOptions) -> Value {
     model.insert("isSkillSurface".to_owned(), Value::Bool(surface.is_skill_surface));
     model.insert("isAgentSurfaceCard".to_owned(), Value::Bool(detail.is_agent_surface_card));
     model.insert("isAgentResponse".to_owned(), Value::Bool(detail.is_agent_response));
+    if let Some(tag) = agent_tag {
+        model.insert("agentTag".to_owned(), Value::from(tag));
+    }
     model.insert("isBackgroundResponse".to_owned(), Value::Bool(display.is_background_response));
     model.insert("isBackgroundMetadataResult".to_owned(), Value::Bool(display.is_background_metadata_result));
     model.insert("backgroundMeta".to_owned(), display.background_meta.as_ref().map_or(Value::Null, background_task::BackgroundMeta::to_value));
@@ -203,6 +206,19 @@ mod tests {
                 "{}",
                 case["says"]
             );
+        }
+    }
+
+    /// As above, of the agent tool.
+    #[test]
+    fn the_shared_agent_cards() {
+        let cases = include_str!("../../../../../packages/protocol-client/test/rows/agent-cards.json");
+        for case in serde_json::from_str::<Vec<Value>>(cases).unwrap() {
+            let mut input = case.clone();
+            input["name"] = json!("agent");
+            input["nowMs"] = json!(1);
+            let card = model(input);
+            assert_eq!([&card["labelText"], &card["summaryText"], &card["agentTag"]], [&case["label"], &json!(""), &case["tag"]], "{}", case["says"]);
         }
     }
 

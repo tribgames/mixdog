@@ -7,7 +7,7 @@ import { toolCallDisplayIdentity } from '../../../../packages/protocol-client/sr
 import { extractErrorCause, formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { agentActionTitle, agentNameFromResult, agentResponseTitle, bridgeDescribeResult, deriveToolCardModel, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { bridgeDescribeResult, deriveToolCardModel, resultTerminalStatus } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/rows/tool-result-summary.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
@@ -64,8 +64,6 @@ export interface ToolOutputFacts extends ToolOutputBasics {
   failure: string;
   failureInfo?: ToolHeaderFailure | null;
   agentResponse: boolean;
-  /** An agent call's title as the runtime writes it (localized by `localizeAgentTitle`). */
-  agentTitle: string;
   /** The displayed output of a call with no `result` (its background body). */
   bodyFallback?: string;
   /** Read from the displayed output: a routine "ok", an image marker, its
@@ -1069,19 +1067,6 @@ function rawOutputTextForFacts(
   );
 }
 
-function agentTitleForFacts(
-  normalizedName: string,
-  args: Record<string, unknown>,
-  item: ToolFactsItem,
-  isAgentResponse: boolean
-): string {
-  if (normalizedName !== 'agent') return '';
-  const resultText = String(item.result ?? item.rawResult ?? '');
-  // A call without arguments says no action, least of all the default one: only the agent its result names.
-  if (!Object.keys(args).length) return agentNameFromResult(resultText);
-  return isAgentResponse ? agentResponseTitle(args, 1, resultText) : agentActionTitle(args, resultText);
-}
-
 /** The facts of the row's own output alone, read once by the same code
  *  whichever side runs it (the host compares a cut copy's against the whole one's). */
 export function outputFactsOf(
@@ -1101,7 +1086,9 @@ export function outputFactsOf(
     {
       name: modeledName,
       args: item.args,
-      result: item.result,
+      // A call says the same of its exit while its card is live as once it is stored: a line said by one of them alone
+      // would come or go under the reader as the call is stored.
+      result: shellExitHeadTaken(item) ? item.rawResult : item.result,
       rawResult: item.rawResult,
       isError: item.isError,
       errorCount: item.errorCount,
@@ -1165,7 +1152,6 @@ export function outputFactsOf(
     failure,
     failureInfo: (model.failureInfo ?? model.headerFailure ?? null) as ToolHeaderFailure | null,
     agentResponse: Boolean(model.isAgentResponse),
-    agentTitle: agentTitleForFacts(normalizedName, args, item, Boolean(model.isAgentResponse)),
     ...(item.result == null ? { bodyFallback } : {}),
     routine: TOOL_ACTIVITY_ROUTINE_RESULT.test(text),
     image: /^\[image:/i.test(text),

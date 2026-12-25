@@ -173,7 +173,7 @@
     "terminalStatus": "running",
     "hasResult": false,
     "hasRawResult": false,
-    "labelText": "Spawn Worker (GPT-5, lens-a)",
+    "labelText": "Agent call",
     "summaryText": "",
     "headerFailureText": "",
     "detailLine": "",
@@ -199,6 +199,7 @@
     "isSkillSurface": false,
     "isAgentSurfaceCard": true,
     "isAgentResponse": false,
+    "agentTag": "lens-a",
     "isBackgroundResponse": false,
     "isBackgroundMetadataResult": false,
     "backgroundMeta": null
@@ -216,7 +217,7 @@
     "terminalStatus": "completed",
     "hasResult": true,
     "hasRawResult": false,
-    "labelText": "Response Heavy Worker",
+    "labelText": "Agent reply",
     "summaryText": "",
     "headerFailureText": "",
     "detailLine": "",
@@ -241,6 +242,7 @@
     "isSkillSurface": false,
     "isAgentSurfaceCard": true,
     "isAgentResponse": true,
+    "agentTag": "",
     "isBackgroundResponse": false,
     "isBackgroundMetadataResult": false,
     "backgroundMeta": null
@@ -258,7 +260,7 @@
     "terminalStatus": "running",
     "hasResult": false,
     "hasRawResult": false,
-    "labelText": "Spawn Worker",
+    "labelText": "Agent call",
     "summaryText": "",
     "headerFailureText": "",
     "detailLine": "Running",
@@ -284,6 +286,7 @@
     "isSkillSurface": false,
     "isAgentSurfaceCard": true,
     "isAgentResponse": false,
+    "agentTag": "",
     "isBackgroundResponse": false,
     "isBackgroundMetadataResult": false,
     "backgroundMeta": null
@@ -301,7 +304,7 @@
     "terminalStatus": "completed",
     "hasResult": true,
     "hasRawResult": false,
-    "labelText": "Agent status",
+    "labelText": "List agents",
     "summaryText": "",
     "headerFailureText": "",
     "detailLine": "",
@@ -324,6 +327,7 @@
     "isSkillSurface": false,
     "isAgentSurfaceCard": true,
     "isAgentResponse": false,
+    "agentTag": "",
     "isBackgroundResponse": false,
     "isBackgroundMetadataResult": false,
     "backgroundMeta": null
@@ -513,7 +517,10 @@
     "normalizedName": "load_tool",
     "label": "Load Tools",
     "parsedArgs": {
-      "names": ["office", "media"]
+      "names": [
+        "office",
+        "media"
+      ]
     },
     "isShellSurface": false,
     "isSkillSurface": false,
@@ -749,7 +756,10 @@
     "normalizedName": "",
     "label": "",
     "parsedArgs": {
-      "categoryOrder": ["read", "search"]
+      "categoryOrder": [
+        "read",
+        "search"
+      ]
     },
     "isShellSurface": false,
     "isSkillSurface": false,
@@ -819,7 +829,10 @@
     "normalizedName": "",
     "label": "",
     "parsedArgs": {
-      "loadingTargets": ["office", "media"]
+      "loadingTargets": [
+        "office",
+        "media"
+      ]
     },
     "isShellSurface": false,
     "isSkillSurface": false,
@@ -922,7 +935,7 @@
     "terminalStatus": "failed",
     "hasResult": true,
     "hasRawResult": false,
-    "labelText": "Spawn Worker",
+    "labelText": "Agent call",
     "summaryText": "",
     "failureInfo": {
       "kind": "failed",
@@ -956,6 +969,7 @@
     "isSkillSurface": false,
     "isAgentSurfaceCard": true,
     "isAgentResponse": false,
+    "agentTag": "",
     "isBackgroundResponse": false,
     "isBackgroundMetadataResult": false,
     "backgroundMeta": null

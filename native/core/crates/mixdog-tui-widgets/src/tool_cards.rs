@@ -263,6 +263,20 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_card_names_its_agent_only_once_expanded() {
+        for (args, result, label) in [
+            (json!({ "type": "result", "tag": "rev", "status": "completed" }), "Done.\nMore.", "Agent reply"),
+            (json!({ "type": "spawn", "agent": "worker" }), "agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: rev sess_1", "Agent call"),
+        ] {
+            let card = json!({ "name": "agent", "args": args, "result": result, "rawResult": result });
+            let row = text(&show(card.clone(), 160));
+            assert!(row.contains(label) && !row.contains("rev") && !row.contains(&format!("{label} (")), "{row}");
+            let expanded = text(&show(merged(&card, json!({ "expanded": true })), 160));
+            assert!(expanded.contains(if label == "Agent reply" { "tag: rev" } else { "target: rev" }), "{expanded}");
+        }
+    }
+
+    #[test]
     fn normal_cards_preserve_shell_agent_and_generic_body_selection_and_expansion_hints() {
         let shell = json!({ "name": "shell", "args": { "command": "echo output" }, "result": "first\nsecond" });
         let collapsed = text(&show(shell.clone(), 160));

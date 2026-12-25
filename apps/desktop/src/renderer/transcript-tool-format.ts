@@ -965,11 +965,8 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
   [['skill', 'skill_execute', 'skill_view', 'skills_list', 'use_skill', 'update_plan'], () => ''],
   // An id or a tag, which the arguments do not tell apart (`namedTask`).
   [['task'], () => ''],
-  [
-    ['agent', 'bridge'],
-    (args, _path, fallback) =>
-      shortMachineId(toolActivityFirstText(args, 'description', 'tag', 'role', 'model') || fallback),
-  ],
+  // Who the agent was stands in the details.
+  [['agent', 'bridge'], () => ''],
   [['github'], (args, _path, fallback) => githubSubject(args, fallback)],
   [['session'], (args, _path, fallback) => sessionSubject(args, fallback)],
   [['request_user_input'], questionsSubject],
@@ -1276,21 +1273,7 @@ const TOOL_REPRESENTED_KEYS = byToolName<readonly string[]>([
   [['task'], ['action', 'task_id', 'id', 'type', 'status', 'surface', 'operation', 'label']],
   [
     ['agent', 'bridge'],
-    [
-      'type',
-      'action',
-      'description',
-      'tag',
-      'role',
-      'model',
-      'prompt',
-      'status',
-      'task_id',
-      'sessionId',
-      'surface',
-      'operation',
-      'label',
-    ],
+    ['type', 'action', 'prompt', 'status', 'task_id', 'sessionId', 'surface', 'operation', 'label'],
   ],
   [['request_user_input'], ['questions', 'answers']],
   [['update_plan'], ['plan', 'todos', 'explanation']],

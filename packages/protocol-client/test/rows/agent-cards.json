@@ -1,0 +1,140 @@
+[
+  {
+    "says": "a spawn being written",
+    "args": {},
+    "result": null,
+    "label": "Agent call",
+    "tag": ""
+  },
+  {
+    "says": "a spawn that runs",
+    "args": {
+      "tag": "lens-a",
+      "model": "gpt-5",
+      "agent": "worker",
+      "type": "spawn"
+    },
+    "result": null,
+    "label": "Agent call",
+    "tag": "lens-a"
+  },
+  {
+    "says": "a spawn whose tag the answer gives",
+    "args": {
+      "agent": "worker",
+      "type": "spawn"
+    },
+    "result": "agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: worker-1 sess_1",
+    "label": "Agent call",
+    "tag": "worker-1"
+  },
+  {
+    "says": "a send",
+    "args": {
+      "prompt": "Go on.",
+      "tag": "panel-widths",
+      "action": "send"
+    },
+    "result": "agent message queued\ntarget: panel-widths sess_1",
+    "label": "Agent call",
+    "tag": "panel-widths"
+  },
+  {
+    "says": "a report",
+    "args": {
+      "tag": "review-panel-widths",
+      "status": "completed",
+      "agent": "worker",
+      "type": "result"
+    },
+    "result": "Done.",
+    "label": "Agent reply",
+    "tag": "review-panel-widths"
+  },
+  {
+    "says": "a failed report without a word",
+    "args": {
+      "tag": "rev",
+      "status": "failed",
+      "type": "result"
+    },
+    "result": "",
+    "label": "Agent reply",
+    "tag": "rev"
+  },
+  {
+    "says": "a report only its text tells",
+    "args": {},
+    "result": "<task-notification>\n<task-id>t</task-id>\n<tag>rev</tag>\n<status>completed</status>\n<summary>Agent \"rev\" completed</summary>\n<result>\nDone.\n</result>\n</task-notification>",
+    "label": "Agent reply",
+    "tag": "rev"
+  },
+  {
+    "says": "a stop",
+    "args": {
+      "tag": "rev",
+      "action": "cancel"
+    },
+    "result": "agent cancel: ok",
+    "label": "Stop agent",
+    "tag": "rev"
+  },
+  {
+    "says": "a close, whose answer tells the tag",
+    "args": {
+      "sessionId": "sess_1",
+      "action": "close"
+    },
+    "result": "agent close: ok\ntag: rev\nsessionId: sess_1",
+    "label": "Stop agent",
+    "tag": "rev"
+  },
+  {
+    "says": "the list",
+    "args": {
+      "action": "list"
+    },
+    "result": "agents: 1 · tasks: 0\n- rev  idle",
+    "label": "List agents",
+    "tag": ""
+  },
+  {
+    "says": "a status check",
+    "args": {
+      "tag": "rev",
+      "type": "status"
+    },
+    "result": "agent task: t\nstatus: completed\nagent: reviewer\n\n### finding",
+    "label": "Check agent status",
+    "tag": "rev"
+  },
+  {
+    "says": "a read",
+    "args": {
+      "tag": "rev",
+      "type": "read"
+    },
+    "result": "agent task: t\nstatus: completed\nagent: reviewer\n\n### finding",
+    "label": "Check agent result",
+    "tag": "rev"
+  },
+  {
+    "says": "a cleanup",
+    "args": {
+      "action": "cleanup"
+    },
+    "result": "agent cleanup: 2 removed",
+    "label": "Clean up agents",
+    "tag": ""
+  },
+  {
+    "says": "a merge of an agent's changes",
+    "args": {
+      "tag": "rev",
+      "action": "integrate"
+    },
+    "result": "agent integrate: no changes (copy removed)",
+    "label": "Merge agent changes",
+    "tag": "rev"
+  }
+]

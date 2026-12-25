@@ -290,7 +290,7 @@ test('a cancel says what it cancelled on its row, and what is left to say in the
       toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, `status: ${status}\ntask_id: task-call_11\n${rest}`);
     const done = desktopToolActivityItemPresentation(cancel('completed', 'cancelled: shell/shell'));
     assert.deepEqual(cardOf(cancel('completed', 'cancelled: shell/shell')), {
-      row: '커맨드 중지',
+      row: '커맨드 중단',
       opened: null,
     });
     assert.equal(done.resultLabel, '');
@@ -421,16 +421,16 @@ test('a task call says what it did and to which command or agent, and never the 
     assert.equal(row({ action: 'read', task_id: 'c6fgztk' }), '결과 확인 · https://a.example/x');
     assert.equal(row({ action: 'read', task_id: 'builder' }), '결과 확인 · builder');
     assert.equal(row({ action: 'read', task_id: 'task_agent_1' }), '결과 확인 · builder');
-    assert.equal(row({ action: 'cancel', task_id: 'bf8cjx5' }), '커맨드 중지 · npm run dev');
-    assert.equal(row({ action: 'cancel', task_id: 'builder' }), '에이전트 중지 · builder');
+    assert.equal(row({ action: 'cancel', task_id: 'bf8cjx5' }), '커맨드 중단 · npm run dev');
+    assert.equal(row({ action: 'cancel', task_id: 'builder' }), '에이전트 중단 · builder');
     // An agent or a command started before the window: the answer alone tells what it was.
     const told = (name, surface) => `status: completed\ntask_id: ${name}\ncancelled: ${surface}`;
     assert.equal(
       row({ action: 'cancel', task_id: 'backend' }, told('backend', 'agent/spawn')),
-      '에이전트 중지 · backend'
+      '에이전트 중단 · backend'
     );
-    assert.equal(row({ action: 'cancel', task_id: 'bvonu4i' }, told('task-call_9', 'shell/shell')), '커맨드 중지');
-    assert.equal(row({ action: 'cancel', task_id: 'backend' }, undefined), '백그라운드 작업 중지');
+    assert.equal(row({ action: 'cancel', task_id: 'bvonu4i' }, told('task-call_9', 'shell/shell')), '커맨드 중단');
+    assert.equal(row({ action: 'cancel', task_id: 'backend' }, undefined), '백그라운드 작업 중단');
     const agent =
       'background task\ntask_id: task_agent_9\nsurface: agent\nlabel: backend\nstatus: running\ntag: backend';
     assert.match(row({ action: 'read', task_id: 'backend' }, agent), /^결과 확인 · backend · /);
@@ -440,7 +440,7 @@ test('a task call says what it did and to which command or agent, and never the 
     assert.equal(row({ action: 'read', task_id: 'bvonu4i' }, failed), '결과 확인 · 실패 · 종료 2');
     const ended = 'Error: task already completed: bvonu4i';
     const refused = row({ action: 'cancel', task_id: 'bvonu4i' }, ended, { isError: true });
-    assert.match(refused, /^백그라운드 작업 중지 · /);
+    assert.match(refused, /^백그라운드 작업 중단 · /);
     assert.doesNotMatch(refused, /bvonu4i/);
   });
 });
@@ -723,8 +723,8 @@ test('task subjects, agent titles, fallbacks and result labels are localized', a
     assert.equal(present('task', { action: 'list' }, 'background tasks: 2').resultLabel, '백그라운드 작업 2개');
     assert.equal(present('glob', { pattern: 'x' }, '[]').resultLabel, '파일 1개');
     assert.equal(
-      present('agent', { type: 'spawn', role: 'worker', prompt: 'x' }, 'agent task: t\nstatus: running').subject,
-      '시작'
+      present('agent', { type: 'spawn', role: 'worker', prompt: 'x' }, 'agent task: t\nstatus: running').verb,
+      '에이전트 호출'
     );
     assert.equal(present('request_user_input', { questions: [{}] }, 'ok').structuredRows[0].text, '질문 1');
     const asked = present(
@@ -855,8 +855,8 @@ test(
   'agent start, field labels and action subjects are localized',
   ko(() => {
     assert.equal(
-      present('agent', { type: 'spawn', role: 'worker', prompt: 'x' }, 'agent task: t\nstatus: running').subject,
-      '시작'
+      present('agent', { type: 'spawn', role: 'worker', prompt: 'x' }, 'agent task: t\nstatus: running').verb,
+      '에이전트 호출'
     );
     assert.equal(TOOL_DETAIL_LABELS.completed, '완료');
     const labels = present(

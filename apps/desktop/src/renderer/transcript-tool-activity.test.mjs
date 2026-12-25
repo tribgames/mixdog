@@ -832,55 +832,38 @@ test('desktop activity prefers display results and hides successful mutation env
   assert.equal(patch.diffPatch.includes('src/a.ts'), true);
 });
 
-test('desktop activity keeps agent action and response subjects specific', () => {
-  const spawn = desktopToolActivityItemPresentation({
-    kind: 'tool',
-    id: 'agent-spawn',
-    name: 'agent',
-    args: { type: 'spawn', agent: 'worker', model: 'gpt-6', tag: 'review' },
-    completedAt: 1,
-  });
-  assert.equal(spawn.title, 'Agent');
-  assert.match(spawn.subject, /^Spawn Worker/);
-
-  const response = desktopToolActivityItemPresentation({
-    kind: 'tool',
-    id: 'agent-response',
-    name: 'agent',
-    args: { type: 'result', agent: 'worker' },
-    result: 'Reviewed the change.',
-    completedAt: 1,
-  });
-  assert.equal(response.subject, 'Response Worker');
-
-  // A status/read check is never a response, whatever its result carries.
-  const envelope = 'agent task: t\nstatus: completed\nagent: reviewer\n\n### finding';
-  for (const [type, verb] of [
-    ['status', 'Status'],
-    ['read', 'Read'],
-  ]) {
-    const check = desktopToolActivityItemPresentation({
+test('an agent row says what was done alone, and its details name the agent by its tag', () => {
+  const row = (args, result) =>
+    desktopToolActivityItemPresentation({
       kind: 'tool',
-      id: `agent-${type}`,
+      id: 'agent-row',
       name: 'agent',
-      args: { type, tag: 'review-x' },
-      result: envelope,
-      completedAt: 1,
+      args,
+      ...(result === undefined ? {} : { result, completedAt: 1 }),
     });
-    assert.equal(check.subject, `${verb} (review-x) · Reviewer`);
-  }
-
-  // A call whose arguments were never read keeps its title; the agent its result names is the subject.
-  const unread = { kind: 'tool', id: 'agent-unread', name: 'agent', args: {} };
-  for (const [item, subject] of [
-    [unread, ''],
-    [{ ...unread, result: envelope, completedAt: 1 }, 'Reviewer'],
+  const started = 'agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: review-1 sess_1';
+  const envelope = 'agent task: t\nstatus: completed\nagent: reviewer\n\n### finding';
+  for (const [args, result, verb, tag] of [
+    [{ type: 'spawn', agent: 'worker', model: 'gpt-6', tag: 'review' }, undefined, 'Agent call', 'review'],
+    [{ type: 'spawn', agent: 'worker', prompt: 'Look.' }, started, 'Agent call', 'review-1'],
+    [{ action: 'send', tag: 'review', prompt: 'Go on.' }, 'agent message queued', 'Agent call', 'review'],
+    [{ type: 'result', agent: 'worker', tag: 'review' }, 'Reviewed the change.', 'Agent reply', 'review'],
+    [{ type: 'result', tag: 'review', status: 'failed' }, 'quota', 'Agent reply', 'review'],
+    [{ action: 'cancel', tag: 'review' }, 'ok', 'Stop agent', 'review'],
+    [{ action: 'close', sessionId: 's' }, 'agent close: ok\ntag: review', 'Stop agent', 'review'],
+    // A status/read check is never a reply, whatever its result carries.
+    [{ type: 'status', tag: 'review' }, envelope, 'Check agent status', 'review'],
+    [{ type: 'read', tag: 'review' }, envelope, 'Check agent result', 'review'],
   ]) {
-    const row = desktopToolActivityItemPresentation(item);
-    assert.deepEqual([row.title, row.subject], ['Agent', subject]);
+    const shown = row(args, result);
+    assert.deepEqual([shown.verb, shown.title, shown.subject, shown.headerSubject], [verb, verb, '', '']);
+    assert.equal(shown.hasDetails, true);
+    assert.equal(shown.fields.find((field) => field.key === 'tag')?.value, tag, JSON.stringify(args));
   }
+  // A call whose arguments were never read does not say what it did.
+  assert.equal(row({}, envelope).verb, 'Agent');
+  assert.equal(row({}).verb, 'Agent call');
 });
-
 test('expanded tool detail stays in the runtime English while chips localize', () => {
   const write = desktopToolActivityItemPresentation({
     kind: 'tool',
@@ -972,7 +955,7 @@ test('desktop group summaries use the canonical work-unit counts and categories'
   assert.equal(desktopToolActivitySummary([item('code_graph', { mode: 'overview', files: 'a.ts' })]), 'Code graph');
   assert.equal(
     desktopToolActivitySummary([item('agent', { type: 'result', agent: 'worker', status: 'completed' })]),
-    'Agent response'
+    'Agent reply'
   );
 });
 
@@ -1481,7 +1464,7 @@ test('running, failed, stopped and other rows keep their states; read, search, w
     ['read', { file_path: 'src/a.ts' }, 'Read file'],
     ['grep', { pattern: 'TODO' }, 'Search code'],
     ['web_search', { query: 'mixdog' }, 'Search web'],
-    ['agent', { prompt: 'Review', description: 'Reviewer' }, 'Agent'],
+    ['agent', { prompt: 'Review', description: 'Reviewer' }, 'Agent call'],
   ]) {
     const done = row(name, args, { result: 'ok', completedAt: 1 });
     assert.equal(done.verb, verb, name);
@@ -1690,11 +1673,11 @@ test('a restored turn that took three queued completions summarizes three of the
   const shell = envelope('t2', 'completed', 'Shell task completed (exit 0): npm test');
   assert.equal(
     desktopToolActivitySummary(mergeToolRows(rowsOf(item([ok, bad, shell])))),
-    'Agent response, Agent failures, Run 1 command'
+    '2 agent replies, Run 1 command'
   );
   // Two responses of one kind are counted as two, as the live card's aggregate counts them.
   const second = envelope('t1', 'completed', 'Agent "doc" completed', 'also done');
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rowsOf(item([ok, second])))), 'Agent response ×2');
+  assert.equal(desktopToolActivitySummary(mergeToolRows(rowsOf(item([ok, second])))), '2 agent replies');
 });
 
 test("a restored turn whose core row carries its completions is cut by them even when a result quotes the next task's envelope", async () => {
@@ -1738,7 +1721,7 @@ test("a restored turn whose core row carries its completions is cut by them even
   });
   const rows = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'], completions }));
   assert.equal(rows.length, 3, 'one card per completion');
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), 'Agent response, Agent failures, Run 1 command');
+  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), '2 agent replies, Run 1 command');
   // The same row without the data is cut at the quoted envelope: the first card ends early and the quoted one stands as t1's.
   const old = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'] }));
   assert.notDeepEqual(old, rows);
@@ -1756,10 +1739,10 @@ test('an agent response card the core extended with later responses counts every
     run: { result: '1. agent\none\n\n2. agent\ntwo\n\n3. agent\nthree', count: 3, completedCount: 3 },
   };
   const shell = { ...card, id: 'c2', name: 'shell', input: { command: 'npm test' }, run: { result: 'ok' } };
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rowsOf(card))), 'Agent response ×3');
+  assert.equal(desktopToolActivitySummary(mergeToolRows(rowsOf(card))), '3 agent replies');
   assert.equal(
     desktopToolActivitySummary(mergeToolRows([...rowsOf(card), ...rowsOf(shell)])),
-    'Agent response ×3, Run 1 command'
+    '3 agent replies, Run 1 command'
   );
 });
 
@@ -1805,7 +1788,7 @@ test('the card append_to_tail writes after a third response counts three in the 
   const rows = rowsOf(card);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].count, 3);
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), 'Agent response ×3');
+  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), '3 agent replies');
 });
 
 test('optimistic user submission mounts Thinking row and pending UserMessage avoids data-turn-end flicker', async () => {

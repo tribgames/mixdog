@@ -1,4 +1,3 @@
-import { displayModelName } from '../tool-surface.mjs';
 import { ENVELOPE_TAG_LINE_RE } from '../tool-result-summary.mjs';
 import { titleWord } from '../tool-primitives.mjs';
 import { backgroundTaskFailureStatusParts } from '../err-text.mjs';
@@ -26,62 +25,27 @@ export function titleizeAgentName(value) {
   return text.replace(/[_-]+/g, ' ').split(/\s+/).filter(Boolean).map(titleWord).join(' ');
 }
 
-// The agent a status/read envelope names on its `agent:` line.
-export function agentNameFromResult(resultText) {
-  const line = /^agent:\s*(\S.*)$/im.exec(leadingResultBlock(resultText));
-  return line ? titleizeAgentName(line[1]) : '';
+/** The tag of the agent a call names, as its arguments give it, else as its result does; '' when neither tells. */
+export function agentCallTag(args, resultText = '') {
+  const own = String(args?.tag || '').trim();
+  if (own) return own;
+  const text = String(resultText || '').trim();
+  const told = /^(?:tag: (.+)|target: (.+?)(?: sess_\S+)?)$/m.exec(leadingResultBlock(text));
+  const tag = (told?.[1] ?? told?.[2] ?? parseTaskNotification(text)?.tag ?? '').trim();
+  return tag === '-' ? '' : tag;
 }
 
-// The agent the call's own fields name.
-function agentDisplayName(args) {
-  return titleizeAgentName(args?.agent || args?.subagent_type || args?.name || '');
-}
-
-function agentModelLabel(args) {
-  const a = args && typeof args === 'object' ? args : {};
-  const provider = String(a.provider || a.providerId || a.provider_id || '').trim();
-  const model = String(a.model || '').trim();
-  const displayHint = String(a.modelDisplay || a.model_display || a.displayModel || '').trim();
-  return displayModelName(model, provider, displayHint);
-}
-
-function agentTagLabel(args) {
-  // The real spawn tag (engine fills parsedArgs.tag from the envelope target).
-  // Never fall back to task_id — only the human-meaningful spawn tag belongs in
-  // the header parentheses.
-  return String(args?.tag || '').trim();
-}
-
-function withModelAndTag(label, args) {
-  const model = agentModelLabel(args);
-  const tag = agentTagLabel(args);
-  const inner = [model, tag].filter(Boolean).join(', ');
-  return inner ? `${label} (${inner})` : label;
-}
-
-// Append an agent name to a base action word without leaving a trailing space
-// when the agent is unknown (no generic "Agent" fallback).
-function joinActionAgent(action, agent) {
-  return agent ? `${action} ${agent}` : action;
-}
-
-export function agentResponseTitle(args, count = 1, resultText = '') {
-  const total = Math.max(1, Number(count) || 1);
-  if (total > 1) return `Responses ${total} agents`;
-  const name = agentDisplayName(args) || agentNameFromResult(resultText) || 'Agent';
-  return withModelAndTag(joinActionAgent('Response', name), args);
-}
-
-const AGENT_ACTION_VERBS = new Map([
-  ['spawn', 'Spawn'],
-  ['send', 'Send'],
-  ['cancel', 'Cancel'],
-  ['close', 'Close'],
-  ['cleanup', 'Cleanup'],
-  ['read', 'Read'],
-  ['status', 'Status'],
+const AGENT_CALL_TITLES = new Map([
+  ['spawn', 'Agent call'],
+  ['send', 'Agent call'],
+  ['cancel', 'Stop agent'],
+  ['close', 'Stop agent'],
+  ['list', 'List agents'],
+  ['status', 'Check agent status'],
+  ['read', 'Check agent result'],
+  ['cleanup', 'Clean up agents'],
+  ['integrate', 'Merge agent changes'],
 ]);
-
 // A response is a completion notification (envelope or explicit result type);
 // status/read checks never become one, whatever text their result carries.
 export function isAgentResponseResult(args, resultText) {
@@ -89,41 +53,12 @@ export function isAgentResponseResult(args, resultText) {
   return Boolean(parseTaskNotification(String(resultText || '').trim()));
 }
 
-// An agent only the result names stands after the title the call ran under.
-export function agentActionTitle(args, resultText = '') {
-  const name = agentDisplayName(args);
-  // Runtime treats an omitted action/type on spawn payloads as "spawn",
-  // so mirror that contract here instead of falling through to the generic
-  // "Called agent" status copy.
-  const action = String(args?.action || args?.type || 'spawn').toLowerCase();
-  if (action === 'list') return 'Agent status';
-  // Fixed action verbs regardless of running/completed status. No generic
-  // "Agent" fallback for the agent: when the agent is unknown render the action
-  // word alone ("Spawn") instead of "Spawn Agent".
-  const verb = AGENT_ACTION_VERBS.get(action);
-  if (!verb) return '';
-  const title = withModelAndTag(joinActionAgent(verb, name), args);
-  const late = name ? '' : agentNameFromResult(resultText);
-  return late ? `${title} · ${late}` : title;
+/** What a call of the agent tool did, whoever the agent was (`agentCallTag`); '' for an action without a title. */
+export function agentCallTitle(args, resultText = '', count = 1) {
+  if (isAgentResponseResult(args, resultText)) return count > 1 ? `${count} agent replies` : 'Agent reply';
+  // The runtime treats an omitted action/type as "spawn".
+  return AGENT_CALL_TITLES.get(String(args?.action || args?.type || 'spawn').toLowerCase()) ?? '';
 }
-
-export function agentActionSummary(args, summary) {
-  const text = String(summary || '').trim();
-  if (!text) return '';
-  const name = agentDisplayName(args);
-  if (name && text === name) return '';
-  let rest = name && text.startsWith(`${name} · `) ? text.slice(name.length + 3).trim() : text;
-  // The action word is already the header verb (Status, Read, Send, …).
-  const action = String(args?.action || args?.type || '').trim();
-  if (action && rest === action) return '';
-  if (action && rest.startsWith(`${action} · `)) rest = rest.slice(action.length + 3).trim();
-  const model = agentModelLabel(args);
-  if (model && rest === model) return '';
-  const tag = agentTagLabel(args);
-  if (tag && rest === tag) return '';
-  return rest;
-}
-
 const BRIDGE_ENVELOPE_HEAD_FIELD_RE =
   /^(?:agent task|background task|agent message queued\b|agent close:|task_id|surface|operation|label|status|type|target|agent|preset|model|effort|fast|limits|started|finished|error|notification|queueDepth):?\s*/i;
 
