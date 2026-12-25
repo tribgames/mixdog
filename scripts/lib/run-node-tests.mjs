@@ -3,6 +3,7 @@ import { appendFile, mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, st
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { readRuns, recordRun, RUN_ENV, testSlowdownLines } from './duration-history.mjs';
 import { splitOptionArgs } from './explicit-test-files.mjs';
 import { pruneStaleTempDirs } from './stale-temp.mjs';
 import { startBrowserPool } from './test-browser-pool.mjs';
@@ -102,9 +103,8 @@ async function readDurations() {
 
 const durationsPath = (recordsPath) => `${recordsPath}.durations.json`;
 
-// Merges what the run's reporters measured into the store; a package without node_modules keeps none.
-async function storeDurations(failureDir) {
-  if (!(await stat('node_modules').catch(() => null))) return;
+// What the run's reporters measured: { file: ms }.
+async function measuredDurations(failureDir) {
   const measured = {};
   for (const name of await readdir(failureDir)) {
     if (!name.endsWith('.durations.json')) continue;
@@ -115,6 +115,12 @@ async function storeDurations(failureDir) {
       }
     }
   }
+  return measured;
+}
+
+// Merges them into the store; a package without node_modules keeps none.
+async function storeDurations(measured) {
+  if (!(await stat('node_modules').catch(() => null))) return;
   if (Object.keys(measured).length === 0) return;
   const existing = Object.fromEntries(Object.entries(await readDurations()).filter(([, ms]) => isValidDuration(ms)));
   await mkdir(dirname(DURATIONS_STORE), { recursive: true });
@@ -124,6 +130,31 @@ async function storeDurations(failureDir) {
     await rm(temporary, { force: true });
     throw error;
   });
+}
+
+// A run of part of a file's tests, or one that collects coverage, says nothing about the file's normal time.
+const PARTIAL_FILE_FLAG = /^--test-(?:name-pattern|skip-pattern|only)\b/;
+
+// Adds the run to the package's history and says what has become slower. A failed file's time is not its normal one.
+async function reportSlowdown(measured, { failureDir, failures, suite }) {
+  const failed = new Set(failures.map((record) => record.file));
+  const cpu = {};
+  for (const name of await readdir(failureDir)) {
+    if (!name.endsWith('.cpu')) continue;
+    for (const line of (await readFile(join(failureDir, name), 'utf8')).split('\n').filter(Boolean)) {
+      const entry = JSON.parse(line);
+      cpu[entry.file] = entry.cpu;
+    }
+  }
+  const files = Object.fromEntries(
+    Object.entries(measured)
+      .filter(([file]) => !failed.has(file))
+      .map(([file, ms]) => [file, [ms, cpu[file] ?? null]])
+  );
+  const gateRun = process.env[RUN_ENV];
+  const run = gateRun || `${Date.now()}-${process.pid}`;
+  await recordRun({ run, ...(suite && failed.size === 0 ? { suite } : {}), files });
+  if (!gateRun) for (const line of testSlowdownLines(await readRuns(run))) console.log(line);
 }
 
 const positiveInt = (value) => {
@@ -456,6 +487,7 @@ async function readFailureRecords(path) {
 // passed); the run keeps the first attempt's exit status.
 // `testTimeoutMs`: the per-file --test-timeout default (see testTimeoutArg).
 // `durationHints` fills gaps in `orderByDuration`'s local timings on a fresh runner.
+// `suite`: the name of the whole lane this run is, whose total time is then compared with its earlier runs.
 export async function runNodeTests(nodeArgs, fileArgs, options = {}) {
   pruneStaleTempDirs(RUNNER_TEMP_PREFIXES);
   const outputDir = await mkdtemp(join(tmpdir(), TEST_LOG_PREFIX));
@@ -694,14 +726,11 @@ async function runBatches(
   return { outcomes, failures, hung, status };
 }
 
-function batchSpawnSettings(
-  nodeArgs,
-  { coverageDir, scratchDir, poolEnv, recordDurations, activePids, isInterrupted }
-) {
+function batchSpawnSettings(nodeArgs, { coverageDir, scratchDir, poolEnv, activePids, isInterrupted }) {
   // Node 24's test runner drops V8 flags from each test process's execArgv; the environment still reaches it.
   const heapOptions = nodeArgs.filter((arg) => HEAP_FLAG.test(arg));
   const nodeOptions = [process.env.NODE_OPTIONS, ...heapOptions].filter(Boolean).join(' ');
-  const { MIXDOG_GATE_BUNDLE_CACHE_DIR: gateBundles, ...inherited } = process.env;
+  const { MIXDOG_GATE_BUNDLE_CACHE_DIR: gateBundles, [RUN_ENV]: _gateRun, ...inherited } = process.env;
   const childEnv = (recordsPath) => ({
     ...inherited,
     ...testIsolationEnv(scratchDir),
@@ -710,7 +739,7 @@ function batchSpawnSettings(
     MIXDOG_TEST_BUNDLE_CACHE_DIR: gateBundles || join(scratchDir, 'bundle-cache'),
     ...poolEnv,
     [FAILURE_RECORDS_ENV]: recordsPath,
-    ...(recordDurations ? { [DURATIONS_ENV]: durationsPath(recordsPath) } : {}),
+    [DURATIONS_ENV]: durationsPath(recordsPath),
     ...(coverageDir ? { NODE_V8_COVERAGE: coverageDir } : {}),
     ...(nodeOptions ? { NODE_OPTIONS: nodeOptions } : {}),
   });
@@ -735,6 +764,7 @@ async function executeRun(
     testTimeoutMs = DEFAULT_TEST_TIMEOUT_MS,
     orderByDuration = false,
     durationHints,
+    suite,
   },
   { logPath, failureDir, scratchDir, batchAnchors, activePids, isInterrupted, poolEnv }
 ) {
@@ -758,7 +788,6 @@ async function executeRun(
     coverageDir,
     scratchDir,
     poolEnv,
-    recordDurations: orderByDuration,
     activePids,
     isInterrupted,
   });
@@ -800,8 +829,16 @@ async function executeRun(
       });
   const { failed, flaky } = classifyRerunOutcomes(failures, attempts);
   process.exitCode = status;
-  if (orderByDuration && !isInterrupted()) {
-    await storeDurations(failureDir).catch((error) => console.error(`Test durations not recorded: ${error.message}`));
+  if (!isInterrupted()) {
+    try {
+      const measured = await measuredDurations(failureDir);
+      if (orderByDuration) await storeDurations(measured);
+      if (!coverage && ![...nodeArgs, ...fileArgs].some((arg) => PARTIAL_FILE_FLAG.test(arg))) {
+        await reportSlowdown(measured, { failureDir, failures, suite });
+      }
+    } catch (error) {
+      console.error(`Test durations not recorded: ${error.message}`);
+    }
   }
 
   if (coverageDir) {

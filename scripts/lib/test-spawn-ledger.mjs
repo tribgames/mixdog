@@ -1,10 +1,10 @@
 import { ChildProcess } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getSystemErrorMap } from 'node:util';
-import { FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
+import { cpuRecordsPath, FAILURE_RECORDS_ENV, spawnLedgerPath } from './test-failure-records.mjs';
 
 const forcedChild = process.env.NODE_TEST_CONTEXT === 'child-v8' && process.execArgv.includes('--test-force-exit');
 if (forcedChild) {
@@ -46,6 +46,14 @@ if (forcedChild && isEsmEntry(process.argv[1])) {
 }
 
 const ledger = spawnLedgerPath(process.env[FAILURE_RECORDS_ENV]);
+if (ledger && process.env.NODE_TEST_CONTEXT === 'child-v8') {
+  const cpuRecords = cpuRecordsPath(process.env[FAILURE_RECORDS_ENV]);
+  process.on('exit', () => {
+    const { user, system } = process.cpuUsage();
+    const file = relative(process.cwd(), process.argv[1]).replaceAll('\\', '/');
+    appendFileSync(cpuRecords, `${JSON.stringify({ file, cpu: Math.round((user + system) / 1000) })}\n`);
+  });
+}
 if (ledger) {
   // A spawn is "<pid> <before> <since>"; the same line plus "<exited>" follows its exit.
   // 'exit' precedes closing the child's handle, so the pid is still this child's when that line is written.

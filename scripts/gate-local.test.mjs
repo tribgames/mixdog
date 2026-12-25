@@ -27,6 +27,7 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
   await copyFile(join(here, 'gate-local.mjs'), join(root, 'scripts', 'gate-local.mjs'));
   for (const name of [
     'changed-tests.mjs',
+    'duration-history.mjs',
     'explicit-test-files.mjs',
     'gate-pass-record.mjs',
     'gate-scheduler.mjs',
