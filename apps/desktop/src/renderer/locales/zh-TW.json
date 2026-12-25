@@ -1885,6 +1885,7 @@
   "Costs more than the {{credits}} credits left.": "超出剩餘的 {{credits}} 點數。",
   "Costs more than the {{credits}} credits one run may spend.": "超出單次可用的 {{credits}} 點數。",
   "could not be loaded.": "無法載入。",
+  "Could not be read": "無法讀取",
   "Could not cancel — this generation was already submitted and will be charged.": "無法取消——此生成任務已送出，將會扣款。",
   "Could not check whether agent tasks are running. Installing now may stop them.": "無法確認是否有代理任務正在執行，現在安裝可能會中止進行中的任務。",
   "Could not complete the connection.": "無法完成連線。",

@@ -667,6 +667,7 @@ export function useComposerSubmission({
             // The quotes go back to their blocks on a failed send, never into the text.
             text: typedDraft,
             attachments: committedAttachments,
+            beside: { quotes, feedback, skill: selectedSkill },
           },
           sessionId
         );

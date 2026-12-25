@@ -96,7 +96,16 @@ function useCaretTokenInsert({
   );
 }
 
+/** What the user gave the composer and is no chip yet: files being read, paths being looked up. */
+export interface UnlandedInput {
+  files: Set<File>;
+  sourcePaths?: ReadonlyMap<File, string>;
+  paths: readonly string[];
+}
+
 interface IngestContext {
+  /** The file is a chip, or was refused with its reason told. */
+  landed(file: File): void;
   attachmentsRef: RefObject<ComposerAttachment[]>;
   attachmentSequence: RefObject<number>;
   recoveryScope: string;
@@ -263,10 +272,12 @@ async function ingestComposerFiles(
   const leaveOut = (index: number, file: File, reason: unknown, path = ''): void => {
     if (reason instanceof RejectedComposerFileError) {
       appendRefusal(reason.message);
+      ctx.landed(file);
       return;
     }
     const name = fileLabel(file);
     if (path) fallbackPathsByIndex[index] = path;
+    else ctx.landed(file);
     if (reason instanceof ComposerFileCountError) {
       overCountByIndex[index] = path ? 'path' : 'left out';
     } else if (reason instanceof UnsupportedComposerFileError) {
@@ -338,6 +349,7 @@ async function ingestComposerFiles(
       const policy = attachmentPolicy(attachmentsRef.current, attachment);
       if (!policy.error && insertAttachment(attachment, new Set(ids.slice(index + 1)))) {
         settleSlot(index, 'attached');
+        ctx.landed(file);
         return;
       }
       if (inline.pendingPageCount) cancelPendingPageCount(inline.pendingPageCount);
@@ -511,6 +523,7 @@ export function useComposerAttachments({
   // Parked payloads being read back into this composer's chips, and those whose read failed (until the composer is reset).
   const hydrating = useRef(new Set<string>());
   const unreadable = useRef(new Set<string>());
+  const unlanded = useRef(new Set<UnlandedInput>());
   const pendingLoads = useRef(0);
   const [pendingLoadCount, setPendingLoadCount] = useState(0);
   useUnsentInput(
@@ -793,11 +806,13 @@ export function useComposerAttachments({
     (
       files: File[],
       sourcePaths: ReadonlyMap<File, string> | undefined,
+      landed: (file: File) => void,
       abandoned: () => boolean,
       signal: AbortSignal
     ) =>
       ingestComposerFiles(
         {
+          landed,
           attachmentsRef,
           attachmentSequence,
           recoveryScope,
@@ -819,7 +834,13 @@ export function useComposerAttachments({
   const ingestTracked = useCallback(
     (files: FileList | File[], sourcePaths?: ReadonlyMap<File, string>) => {
       const list = Array.from(files);
-      return trackPending(list.length, (abandoned, signal) => ingestFiles(list, sourcePaths, abandoned, signal));
+      const input: UnlandedInput = { files: new Set(list), sourcePaths, paths: [] };
+      const inputs = unlanded.current;
+      inputs.add(input);
+      const landed = (file: File) => void input.files.delete(file);
+      return trackPending(list.length, (abandoned, signal) =>
+        ingestFiles(list, sourcePaths, landed, abandoned, signal)
+      ).finally(() => inputs.delete(input));
     },
     [ingestFiles, trackPending]
   );
@@ -850,6 +871,9 @@ export function useComposerAttachments({
   const attachLocalPaths = useCallback(
     (paths: string[]) => {
       chipEdits.current += 1;
+      const input: UnlandedInput = { files: new Set(), paths };
+      const inputs = unlanded.current;
+      inputs.add(input);
       return trackPending(1, async (abandoned) => {
         if (abandoned()) {
           reportDroppedPaths(paths);
@@ -868,12 +892,10 @@ export function useComposerAttachments({
           reportDroppedPaths(paths);
           return;
         }
+        input.paths = [...loaded.directories.map((entry) => entry.absolutePath), ...loaded.unattachedPaths];
         if (loaded.files.length) await ingestTracked(loaded.files, loaded.sourcePaths);
         if (abandoned()) return;
-        insertAbsolutePaths(
-          [...loaded.directories.map((entry) => entry.absolutePath), ...loaded.unattachedPaths],
-          true
-        );
+        insertAbsolutePaths([...input.paths], true);
         if (loaded.errors.length) {
           setAttachmentError((current) => [...loaded.errors, current].filter(Boolean).join('\n'));
         }
@@ -882,7 +904,7 @@ export function useComposerAttachments({
           const lines = leftOut.size.map((name) => tooLargeLine(name)).join('\n');
           setAttachmentInfo((current) => withLine(current, lines));
         }
-      });
+      }).finally(() => inputs.delete(input));
     },
     [ingestTracked, insertAbsolutePaths, refuseAttachment, reportDroppedPaths, trackPending, setAttachmentError]
   );
@@ -990,6 +1012,7 @@ export function useComposerAttachments({
     watchedPending.current = new WeakSet();
     hydrating.current = new Set();
     unreadable.current = new Set();
+    unlanded.current = new Set();
     pendingLoads.current = 0;
     setPendingLoadCount(0);
     replaceAttachments([]);
@@ -1001,6 +1024,7 @@ export function useComposerAttachments({
   return {
     attachments,
     attachmentsRef,
+    unlanded,
     pendingLoads,
     pendingLoadCount,
     attachmentErrorCount,

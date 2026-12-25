@@ -38,6 +38,7 @@ import {
   type PaneLeaf,
 } from './pane-layout';
 import type { usePaneWorkspace } from './pane-workspace-state';
+import { tabWindow, useOutParts } from './separate/out-parts';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { browserTabTitle, navigationKey } from './text-format';
 import { dropZoneRect } from './pane-drop-intent';
@@ -246,12 +247,17 @@ export function PaneWorkspace({
   const singlePaneMode = useSinglePaneMode(workspace.layout);
   const petSessionIds = useDesktopPetSessionIds();
   const { currentPaneSurfaces, paneSurfaceHandoffs, retireHandoffs } = usePaneSurfaceHandoffs(workspace.leaves);
+  useOutParts();
   const { conversationLeaves, releaseGateFor, presentOwner, keepOwner } = usePaneConversationOwners(
     workspace,
     paneSurfaceHandoffs,
     RETAINED_CONVERSATIONS,
     true,
-    (sessionId) => !mobileSurface && !defaultSessionLaneStore.sessionEnded(sessionId)
+    (sessionId) =>
+      !mobileSurface &&
+      !defaultSessionLaneStore.sessionEnded(sessionId) &&
+      // One in a window of its own is drawn there, and here from what it brings back.
+      !tabWindow({ kind: 'session', id: sessionId })
   );
   useRetirePaneSurfaceHandoffs(paneSurfaceHandoffs, conversationLeaves, retireHandoffs);
   // Every conversation kept mounted keeps its session followed: the one shown, the one a pane is switching to, and the

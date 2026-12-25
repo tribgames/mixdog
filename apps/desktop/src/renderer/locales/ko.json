@@ -1885,6 +1885,7 @@
   "Costs more than the {{credits}} credits left.": "남은 {{credits}} 크레딧을 넘습니다.",
   "Costs more than the {{credits}} credits one run may spend.": "한 번에 쓸 수 있는 {{credits}} 크레딧을 넘습니다.",
   "could not be loaded.": "불러올 수 없습니다.",
+  "Could not be read": "읽지 못함",
   "Could not cancel — this generation was already submitted and will be charged.": "취소할 수 없습니다 — 이 생성은 이미 제출되었으며 요금이 청구됩니다.",
   "Could not check whether agent tasks are running. Installing now may stop them.": "실행 중인 에이전트 작업이 있는지 확인할 수 없습니다. 지금 설치하면 작업이 중단될 수 있습니다.",
   "Could not complete the connection.": "연결을 완료할 수 없습니다.",
