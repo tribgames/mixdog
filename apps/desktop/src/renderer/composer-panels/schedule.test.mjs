@@ -62,16 +62,19 @@ async function open(t, schedules, { answer = async () => null, working = [], rea
       )
     );
   await run(working);
-  await act(async () =>
-    root.render(
-      React.createElement(SchedulePanel, {
-        sessionId: 's1',
-        readOnly: false,
-        close: () => asked.push(['close']),
-        ...props,
-      })
-    )
-  );
+  const show = (shown) =>
+    act(async () =>
+      root.render(
+        shown &&
+          React.createElement(SchedulePanel, {
+            sessionId: 's1',
+            readOnly: false,
+            close: () => asked.push(['close']),
+            ...props,
+          })
+      )
+    );
+  await show(true);
   const row = (name) =>
     [...host.querySelectorAll('[role="listitem"]')].find(
       (item) => item.querySelector('.agent-pool-name').textContent === name
@@ -85,6 +88,7 @@ async function open(t, schedules, { answer = async () => null, working = [], rea
     run,
     row,
     press,
+    show,
     hold: (next) => (held = next),
     names: () => [...host.querySelectorAll('.agent-pool-name')].map(({ textContent }) => textContent),
     state: (name) => row(name).querySelector('.agent-activity-status').textContent,
@@ -172,6 +176,32 @@ test('run now starts one run at a time, tells its end and keeps the reason of a 
   await act(async () => settle.resolve());
   assert.deepEqual(panel.asked.at(-1), ['toast', '"digest" finished. Its result is in the bot\'s chat.']);
   assert.match(panel.state('digest'), /^Success·/, 'its end is read once the run is over');
+});
+
+test('one press is one run, also when the panel closes and opens again under it', async (t) => {
+  let settle;
+  const panel = await open(t, [schedule('digest')], { answer: () => new Promise((resolve) => (settle = resolve)) });
+  await panel.unfold('digest');
+  const [runNow] = panel.actions('digest');
+  await act(async () => {
+    runNow.click();
+    runNow.click();
+  });
+  assert.deepEqual(panel.calls, [['runScheduleNow', 'digest']]);
+
+  await panel.show(false);
+  await panel.show(true);
+  assert.equal(panel.state('digest'), 'Running');
+  await panel.unfold('digest');
+  await panel.act('digest', 'Run now');
+  assert.equal(panel.calls.length, 1);
+
+  panel.hold([schedule('digest', { lastSuccessAt: at(0) })]);
+  await act(async () => settle());
+  assert.match(panel.state('digest'), /^Success·/);
+  await panel.act('digest', 'Run now');
+  assert.equal(panel.calls.length, 2, 'the run that ended lets the next one start');
+  await act(async () => settle());
 });
 
 test('pause and resume switch the schedule, and a refusal is told', async (t) => {

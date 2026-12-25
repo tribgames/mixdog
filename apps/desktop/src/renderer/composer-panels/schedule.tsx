@@ -1,5 +1,5 @@
 import { Clock, MoreHorizontal } from 'lucide-react';
-import { type RefObject, useId, useRef, useState } from 'react';
+import { type RefObject, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { agentHomeSessionId } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import { StepRing } from '../AgentTodoMark';
 import { automationAgentOf, routinePausedText } from '../automation-agent-picker';
@@ -191,12 +191,25 @@ function ScheduleList({ items }: { items: (Omit<ScheduleItemProps, 'open' | 'onU
   );
 }
 
+/** The schedule a panel of this window runs: the run goes on when its panel closes, and the next one opened waits on it too. */
+let inFlight = '';
+const inFlightListeners = new Set<() => void>();
+const setInFlight = (name: string) => {
+  inFlight = name;
+  for (const listener of inFlightListeners) listener();
+};
+const followInFlight = (listener: () => void) => {
+  inFlightListeners.add(listener);
+  return () => void inFlightListeners.delete(listener);
+};
+
 /** Runs a schedule at once, as the Schedules page does: one at a time, its end told by a toast. */
 function useRunNow(completeMutation: (mutation: string) => Promise<void>) {
-  const [started, setStarted] = useState('');
+  const started = useSyncExternalStore(followInFlight, () => inFlight);
   const [refusals, setRefusals] = useState<Readonly<Record<string, string>>>({});
   const runNow = async (name: string) => {
-    setStarted(name);
+    if (inFlight) return;
+    setInFlight(name);
     setRefusals(({ [name]: _before, ...others }) => others);
     try {
       await window.mixdogDesktop.invokeCapability({ capability: 'runScheduleNow', args: [name] });
@@ -208,7 +221,7 @@ function useRunNow(completeMutation: (mutation: string) => Promise<void>) {
         scope: `schedule:run:${name}`,
       });
     } finally {
-      setStarted('');
+      setInFlight('');
       void completeMutation('runScheduleNow');
     }
   };

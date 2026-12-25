@@ -203,6 +203,7 @@ function RunItem({
 function RunList({ runs, readOnly, onOpen }: { runs: Run[]; readOnly: boolean; onOpen?(): void }) {
   const list = useRef<HTMLDivElement>(null);
   useWholeRowList(list);
+  const inFlight = useRef(new Set<string>());
   const [asked, setAsked] = useState<ReadonlySet<string>>(new Set());
   const pictures = runs.flatMap(({ assetId, kind }) => (assetId && kind !== 'audio' ? [`${kind}:${assetId}`] : []));
   const pictured = pictures.join(' ');
@@ -220,7 +221,9 @@ function RunList({ runs, readOnly, onOpen }: { runs: Run[]; readOnly: boolean; o
   );
   const { urlOf, onError } = useThumbnails(assets);
   const cancel = async (id: string) => {
-    setAsked((ids) => new Set(ids).add(id));
+    if (inFlight.current.has(id)) return;
+    inFlight.current.add(id);
+    setAsked(new Set(inFlight.current));
     try {
       const answer = (await callCapability(window.mixdogDesktop, 'cancelMediaJob', [id])) as {
         alreadySubmitted?: boolean;
@@ -231,7 +234,8 @@ function RunList({ runs, readOnly, onOpen }: { runs: Run[]; readOnly: boolean; o
     } catch (reason) {
       showLocalizedErrorToast(reason, { scope: `studio:cancel:${id}` });
     } finally {
-      setAsked((ids) => new Set([...ids].filter((other) => other !== id)));
+      inFlight.current.delete(id);
+      setAsked(new Set(inFlight.current));
     }
   };
   const thumbnailOf = ({ assetId, kind }: Run) => {

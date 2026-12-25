@@ -143,7 +143,11 @@ test('cancel asks the core once, and tells of a run it could no longer stop', as
   const panel = await open(t, [run('a', 'running'), run('b', 'queued')], {
     answer: () => new Promise((resolve, reject) => (answer = { resolve, reject })),
   });
-  await panel.press(panel.cancelOf('a'));
+  const cancel = panel.cancelOf('a');
+  await act(async () => {
+    cancel.click();
+    cancel.click();
+  });
   assert.deepEqual(panel.calls, [['cancelMediaJob', 'a']]);
   assert.equal(panel.cancelOf('a').disabled, true);
   assert.equal(panel.cancelOf('b').disabled, false);
