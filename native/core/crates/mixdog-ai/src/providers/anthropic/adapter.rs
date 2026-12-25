@@ -633,6 +633,7 @@ impl InputCount for AnthropicAdapter {
         let plain = self.codec.encode_plain_map(request)?;
         let secret = self.credentials.current().await?;
         let mut headers = plain.headers;
+        super::codec::drop_beta(&mut headers, super::betas::THINKING_TOKEN_COUNT);
         if self.codec.flavor() == Flavor::OAuth {
             let user_agent = self.codec.resolve_cli_user_agent().await;
             layer_extra_headers(&mut headers, &[("user-agent".to_owned(), user_agent)]);

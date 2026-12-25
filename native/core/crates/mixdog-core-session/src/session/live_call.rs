@@ -263,6 +263,24 @@ mod tests {
         assert_eq!(out.hidden_thinking(50, 3200), Some(950), "the next call counts on top");
     }
 
+    /// A discarded attempt's hidden thinking is no part of what the replay counts, whether the attempt is discarded here or the
+    /// count is taken back by the stream that retried beneath it: the figure holds, and rises only past what it reached.
+    #[test]
+    fn a_discarded_attempts_hidden_thinking_is_not_added_to_the_replay() {
+        for beneath in [false, true] {
+            let mut out = LiveOutput::default();
+            assert_eq!(out.hidden_thinking(500, 1000), Some(500));
+            if beneath {
+                assert_eq!(out.hidden_thinking(0, 1300), None, "the figure holds");
+            } else {
+                out.discarded(0);
+            }
+            assert_eq!(out.streamed(ascii(400), 1600), None);
+            assert_eq!(out.streamed(ascii(1640), 1900), Some(510));
+            assert_eq!(out.call_ended(90, 2000), None, "a lower bill takes nothing back");
+        }
+    }
+
     /// A discarded attempt's replay holds the figure until it passes what was counted; text a failed attempt kept counts
     /// with the replay that streams on after it; a later call counts on top.
     #[test]

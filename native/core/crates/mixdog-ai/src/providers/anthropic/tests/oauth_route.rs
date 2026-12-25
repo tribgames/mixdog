@@ -418,6 +418,24 @@ async fn a_count_asks_the_count_endpoint_for_the_input_alone() {
     assert!(find(&key_http.sent()[0].headers, "x-api-key").is_some());
 }
 
+/// A count thinks nothing: it carries the betas its input is written under, and never the one for the live thinking count.
+#[tokio::test]
+async fn a_count_does_not_ask_for_the_live_thinking_count() {
+    let answer = || vec![Scripted::body(200, r#"{"input_tokens":2095}"#)];
+    let key_http = ScriptedHttp::new(answer());
+    let by_key = AnthropicAdapter::api_key(caps_config(display_caps()), key_http.clone(), Arc::new(FixedKey), cpu_bulk());
+    let (subscribed, http, _store) = subscription(caps_config(display_caps()), answer());
+    for (adapter, http) in [(&by_key, &key_http), (&subscribed, &http)] {
+        let asked = ask("claude-sonnet-5-25", RequestOptions::default());
+        let turn = adapter.codec().encode(&asked).unwrap();
+        let turn_betas = find(&turn.headers, "anthropic-beta").unwrap();
+        assert!(turn_betas.contains("thinking-token-count"), "the turn asks for it");
+        adapter.input_count().expect("a count").count_input(&asked).await.unwrap();
+        let others: Vec<&str> = turn_betas.split(',').filter(|beta| !beta.starts_with("thinking-token-count")).collect();
+        assert_eq!(find(&http.sent()[0].headers, "anthropic-beta"), Some(others.join(",").as_str()));
+    }
+}
+
 /// An endpoint that is not Anthropic's own is not known to count for free.
 #[test]
 fn another_endpoint_is_never_asked_to_count() {

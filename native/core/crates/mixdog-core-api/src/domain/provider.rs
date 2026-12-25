@@ -1823,8 +1823,8 @@ pub enum StreamEvent {
     /// thinking block and is no part of the turn's content.
     ProgressDelta(String),
     /// The tokens the attempt's thinking came to so far beyond what the text it streamed is worth, by the provider's own live
-    /// count: a running total, which goes down when a counted block's text arrives after all. Not the bill, and never part of
-    /// the turn's content. Folds into nothing.
+    /// count: a running total, which goes down when a counted block's text arrives after all, and to zero when the attempt that
+    /// counted them is retried beneath the stream. Not the bill, and never part of the turn's content. Folds into nothing.
     ThinkingTokens(u64),
     /// Opaque signature or encrypted reasoning kept for replay.
     ReasoningReplay(ProviderReplay),

@@ -290,6 +290,8 @@ struct Held {
     events: Vec<p::StreamEvent>,
     /// The PC's attempt has shown output: its broker no longer retries it.
     shown: bool,
+    /// Hidden thinking of the PC's attempt was handed out as counted, which a discard takes back.
+    counted: bool,
 }
 
 struct ProxiedStream {
@@ -387,9 +389,16 @@ impl ProxiedStream {
                     self.attempt.shown = true;
                     self.out.extend(self.attempt.events.drain(..));
                 }
+                if let p::StreamEvent::ThinkingTokens(tokens) = &event {
+                    self.attempt.counted = *tokens > 0;
+                }
                 self.out.push_back(event);
             }
-            Heard::Discard => self.attempt = Held::default(),
+            Heard::Discard => {
+                if std::mem::take(&mut self.attempt).counted {
+                    self.out.push_back(p::StreamEvent::ThinkingTokens(0));
+                }
+            }
             Heard::End(sent) => {
                 self.out.extend(self.attempt.events.drain(..));
                 self.end = Some(sent.map(drop).map_err(failure));

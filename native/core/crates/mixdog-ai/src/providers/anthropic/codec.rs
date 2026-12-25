@@ -321,6 +321,17 @@ fn set_beta_header(headers: &mut Vec<(String, String)>, betas: &[String]) {
     }
 }
 
+/// Takes `beta` out of the request's beta header, and the header with the last one.
+pub(super) fn drop_beta(headers: &mut Vec<(String, String)>, beta: &str) {
+    let mut betas = header_beta_names(headers);
+    betas.retain(|name| name != beta);
+    if betas.is_empty() {
+        headers.retain(|h| h.0 != "anthropic-beta");
+    } else {
+        set_beta_header(headers, &betas);
+    }
+}
+
 fn header_beta_names(headers: &[(String, String)]) -> Vec<String> {
     headers
         .iter()

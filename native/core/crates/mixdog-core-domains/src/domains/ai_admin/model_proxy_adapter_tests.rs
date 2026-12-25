@@ -59,6 +59,28 @@ async fn a_pc_retry_leaves_only_the_answered_attempt_in_the_stream() {
     assert!(matches!(events.last(), Some(p::StreamEvent::Completed { .. })));
 }
 
+/// Thinking counted in an attempt the PC voids is taken back before the retry's own output, once per voided attempt; an
+/// attempt that counted none takes nothing back.
+#[tokio::test]
+async fn a_pc_retry_takes_back_the_thinking_its_failed_attempt_counted() {
+    let link = pc(
+        vec![
+            w::ProxyEvent::ThinkingTokens { tokens: 150 },
+            w::ProxyEvent::ThinkingTokens { tokens: 5_000 },
+            w::ProxyEvent::AttemptDiscarded,
+            w::ProxyEvent::AttemptDiscarded,
+            w::ProxyEvent::TextDelta { text: "hi".into() },
+        ],
+        Some(ProxyError::Cancelled),
+    );
+    let stream = stand_in(link).attempt(Arc::new(hi())).await.expect("the call streams");
+    let (events, _) = drain(stream).await;
+    assert_eq!(
+        events,
+        [p::StreamEvent::ThinkingTokens(150), p::StreamEvent::ThinkingTokens(5_000), p::StreamEvent::ThinkingTokens(0), p::StreamEvent::TextDelta("hi".into())]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failure_the_pc_retried_out_is_final_here() {
     let provider = Arc::new(MockProvider::new((0..6).map(|_| rejected(503))));
