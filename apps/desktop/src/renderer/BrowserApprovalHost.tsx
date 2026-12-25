@@ -13,10 +13,10 @@ import {
   ApprovalTarget,
   ApprovalTop,
   ApprovalWhere,
-  ApprovalWords,
   addressOf,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
+  spelled,
 } from './approval-prompt';
 import {
   subscribeBrowserApprovals,
@@ -262,12 +262,8 @@ function BrowserApprovalSteps({ prompt, hasMarkedSpot }: { prompt: BrowserApprov
   const target = steps.length ? '' : localizeTargetText(prompt.target);
   return (
     <>
-      {facts.length > 0 && (
-        <ApprovalWords form="facts">
-          <ApprovalFacts facts={facts} />
-        </ApprovalWords>
-      )}
-      {target && <p className="approval-text">{target}</p>}
+      <ApprovalFacts facts={facts} />
+      {target && <p className="approval-text">{spelled(target)}</p>}
     </>
   );
 }
@@ -285,10 +281,10 @@ function BrowserApprovalFiles({ prompt }: { prompt: BrowserApprovalPrompt }) {
           <li key={file.path} className="approval-file-row">
             {thumb && <img className="approval-file-thumb" src={thumb} alt="" />}
             <span className="approval-file">
-              {file.name}
+              <bdi>{spelled(file.name)}</bdi>
               {file.outside && <span className="approval-tag">{t('Outside the project')}</span>}
               <small className="approval-file-meta">
-                {fileSize(file.size)} · {file.path}
+                {fileSize(file.size)} · {spelled(file.path)}
               </small>
             </span>
           </li>

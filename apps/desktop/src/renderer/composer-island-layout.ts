@@ -428,13 +428,23 @@ function fitDockedApproval(slot: HTMLElement, island: HTMLElement): void {
     const style = getComputedStyle(body);
     const px = (value: string) => Number.parseFloat(value) || 0;
     const padding = px(style.paddingTop) + px(style.paddingBottom);
-    const floor = Math.ceil(Math.min(body.scrollHeight, padding + APPROVAL_BODY_LINES * px(style.lineHeight)));
-    slot.style.setProperty('--approval-body-min', `${floor}px`);
-    // The compact step's floor: the body's first row (the recipient, the site, the amount), whole.
-    const first =
-      body.querySelector<HTMLElement>('.approval-target, .approval-where, .approval-fields dd') ??
-      body.firstElementChild;
-    const one = first instanceof HTMLElement ? padding + first.offsetHeight : floor;
+    const lead = body.firstElementChild;
+    const words = lead instanceof HTMLElement && lead.matches('.approval-words') ? lead : null;
+    // Words that open the body keep what says that they are cut in view under them.
+    const more = words?.nextElementSibling;
+    const cut =
+      words && more instanceof HTMLElement && more.matches('.approval-more')
+        ? more.offsetTop + more.offsetHeight - words.offsetTop - words.offsetHeight
+        : 0;
+    const readable = Math.min(body.scrollHeight, padding + APPROVAL_BODY_LINES * px(style.lineHeight) + cut);
+    // The compact step's floor: the body's first row (the recipient, the site, the amount), whole. An address is never
+    // under the fold, however many lines it takes.
+    const first = words
+      ? null
+      : (body.querySelector<HTMLElement>('.approval-target, .approval-where, .approval-fields dd') ?? lead);
+    const one = first instanceof HTMLElement ? padding + first.offsetHeight : readable;
+    const floor = first?.matches('.approval-where') ? Math.max(readable, one) : readable;
+    slot.style.setProperty('--approval-body-min', `${Math.ceil(floor)}px`);
     slot.style.setProperty('--approval-body-compact', `${Math.ceil(Math.min(one, floor))}px`);
   }
   // Its parts inside the card, the card inside the island.

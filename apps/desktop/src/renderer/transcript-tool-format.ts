@@ -1177,6 +1177,23 @@ export function toolActivityFieldValue(key: string, value: unknown): string {
   return shortMachineId(boundedTextOf(value, 8_000));
 }
 
+/** `value` with every secret argument in it masked as `toolActivityFieldValue` masks one, at any depth: names stay, and an
+ *  empty one stays empty. The `value` of a header or a variable sent as a pair goes by the pair's own name. */
+export function toolActivityMaskSecrets(value: unknown, key = ''): unknown {
+  const secret = TOOL_ACTIVITY_SECRET_ARG.test(key);
+  if (Array.isArray(value)) return value.map((item) => toolActivityMaskSecrets(item, key));
+  const record = asRecord(value);
+  if (!record)
+    return secret && value !== null && value !== undefined && value !== '' ? toolActivityFieldValue(key, value) : value;
+  const pair = [record.name, record.key].find(
+    (name) => typeof name === 'string' && TOOL_ACTIVITY_SECRET_ARG.test(name)
+  );
+  const keyOf = (name: string) => (name === 'value' && pair ? String(pair) : name);
+  return Object.fromEntries(
+    Object.entries(record).map(([name, item]) => [name, toolActivityMaskSecrets(item, secret ? key : keyOf(name))])
+  );
+}
+
 export function toolActivityRedactInlineSecrets(text: string, args: Record<string, unknown>): string {
   let redacted = text;
   for (const [key, value] of Object.entries(args)) {

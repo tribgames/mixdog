@@ -11,10 +11,15 @@ import {
   permissionChoices,
 } from '../shared/approval-enter-rule';
 import { sentFacts } from './approval-facts';
+import type { ApprovalFact } from './approval-prompt';
 import type { Approval } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { asRecord, textOf } from './text-format';
-import { toolActivityFieldLabel } from './transcript-tool-format';
+import {
+  toolActivityFieldLabel,
+  toolActivityMaskSecrets,
+  toolActivityRedactInlineSecrets,
+} from './transcript-tool-format';
 
 function approvalText(value: unknown, preferredKey: string): string {
   const preferred = asRecord(value)?.[preferredKey];
@@ -77,11 +82,12 @@ function savedLoginSwitchCard(approval: Approval, kind: string): { text: string;
 // command approval shows the command; anything else falls back to the JSON.
 const PRIMARY_ARG_KEYS = ['command', 'cmd', 'script', 'patch', 'file_path', 'path', 'url', 'query', 'pattern'];
 
-/** What a call sends: its words, and what they are the JSON of when no one argument says it. */
-type SentDetail = { text: string; sent?: Record<string, unknown> };
+/** What a call sends: its words, and what they are the JSON of when no one argument says it, or the arguments that one
+ *  leaves out. */
+type SentDetail = { text: string; sent?: Record<string, unknown>; rest?: Record<string, unknown> };
 
 const sentJson = (value: unknown): SentDetail => {
-  const text = textOf(value).trim();
+  const text = textOf(toolActivityMaskSecrets(value)).trim();
   const sent = Array.isArray(value) ? null : asRecord(value);
   return sent && Object.keys(sent).length ? { text, sent } : { text };
 };
@@ -89,7 +95,10 @@ const sentJson = (value: unknown): SentDetail => {
 function approvalDetail(args: unknown, reason: string): SentDetail {
   const record = asRecord(args);
   const key = PRIMARY_ARG_KEYS.find((name) => typeof record?.[name] === 'string' && String(record[name]).trim());
-  if (key) return { text: String(record?.[key]).trim() };
+  if (record && key) {
+    const { [key]: words, ...rest } = record;
+    return { text: toolActivityRedactInlineSecrets(String(words).trim(), rest), rest };
+  }
   // An external agent's call carries its title, which is already the card's sentence.
   if (record && typeof record.title === 'string' && record.title.trim() === reason) {
     const { title: _shown, ...rest } = record;
@@ -97,6 +106,29 @@ function approvalDetail(args: unknown, reason: string): SentDetail {
   }
   return sentJson(args);
 }
+
+const folderKey = (args: Record<string, unknown> | null) => ['cwd', 'workdir'].find((key) => args?.[key]);
+
+/** The folder a command or an edit runs in. */
+export const workFolder = (approval: Approval): string => {
+  const args = asRecord(approval.args);
+  const key = folderKey(args);
+  return key ? String(args?.[key]) : '';
+};
+
+/** Arguments of a command or an edit its words leave out; its folder, and a title that is its reason, are said already. */
+export function leftOutFacts(approval: Approval, rest: Record<string, unknown>): ApprovalFact[] {
+  const folder = folderKey(asRecord(approval.args));
+  const reason = textOf(approval.reason).trim();
+  const unsaid = Object.entries(rest).filter(
+    ([key, value]) => key !== folder && !(key === 'title' && reason && String(value).trim() === reason)
+  );
+  return sentFacts(setupTool(approval), Object.fromEntries(unsaid), accountRow(approval));
+}
+
+/** The label of the card's own account row, where it has one. */
+const accountRow = (approval: Approval): string[] =>
+  approval.account || asRecord(approval.outbound)?.account ? [t('Account')] : [];
 
 /** When a secret card lapses (its own expiry); undefined when unknown. A
  *  takeover card shows no deadline. */
@@ -155,11 +187,14 @@ export function toolActionNoun(name: string): string {
   return nouns[toolKind(name)];
 }
 
+/** Mixdog's own setup call by its name; '' for any other tool, an external agent's of that name among them. */
+const setupTool = (approval: Approval): string => (approval.name === 'setup' && !approval.agent ? 'setup' : '');
+
 /** A tool call as the card asks about it. */
 function toolQuestion(approval: Approval): string {
   const name = String(approval.name || '');
   const args = asRecord(approval.args);
-  if (name === 'setup' && !approval.agent) {
+  if (setupTool(approval)) {
     if (args?.action !== 'save_automation') return t('Change this setting?');
     return args.automationKind === 'webhook' ? t('Save this webhook?') : t('Save this schedule?');
   }
@@ -476,6 +511,11 @@ export function approvalCardModel(approval: Approval) {
   let sends: SentDetail = { text: '' };
   if (switchCard) sends = switchCard.sends;
   else if (kind === 'approval' && !office) sends = approvalDetail(approval.args, text);
+  // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
+  else if (details.command) {
+    const { command: _words, ...rest } = args ?? {};
+    sends = { text: toolActivityRedactInlineSecrets(details.command.trim(), rest), rest };
+  }
   return {
     kind,
     action,
@@ -506,10 +546,11 @@ export function approvalCardModel(approval: Approval) {
     agentLabel,
     /** The external agent offers no single-call option: approval is always lasting. */
     lastingOnly: kind === 'approval' && approval.lastingOnly === true,
-    // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
-    detail: outbound ? (details.command ?? '').trim() : sends.text,
+    detail: sends.text,
     /** What `detail` is the JSON of, as names and values; null when `detail` is words of its own (a command, a path). */
-    facts: sends.sent ? sentFacts(String(approval.name || ''), sends.sent) : null,
+    facts: sends.sent ? sentFacts(setupTool(approval), sends.sent, accountRow(approval)) : null,
+    /** What `detail` leaves out of the call when it is one of its arguments. */
+    leftOut: leftOutFacts(approval, sends.rest ?? {}),
     // A secret's site is its title; its target is never repeated under it.
     target: String(outbound?.target || ''),
     account: String(outbound?.account || ''),
