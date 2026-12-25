@@ -168,6 +168,12 @@ pub struct ResponsesDecoder {
     reasoning_summary_seen: HashSet<(String, u64)>,
     /// Last `(item_id, summary_index)` that emitted visible reasoning summary text.
     last_reasoning_summary: Option<(String, u64)>,
+    /// `(item_id, content_index)` pairs whose reasoning text was emitted.
+    reasoning_text_seen: HashSet<(String, u64)>,
+    /// The parts (`summary` or `content`, index) emitted of the reasoning item being streamed. Its finished item is told from
+    /// these and not by its id, which some routes change between an item's events.
+    open_reasoning: HashSet<(&'static str, u64)>,
+    reasoning_emitted: bool,
     /// The stream is a compatible route's, folded by Node's compatible events collector.
     compat: bool,
     /// `state.model`: the model the response named (`response.created`, a terminal frame).
@@ -500,6 +506,9 @@ impl ResponsesDecoder {
             flight: ToolFlight::default(),
             reasoning_ids: HashSet::new(),
             reasoning_summary_seen: HashSet::new(),
+            reasoning_text_seen: HashSet::new(),
+            open_reasoning: HashSet::new(),
+            reasoning_emitted: false,
             last_reasoning_summary: None,
             compat: false,
             model: None,
@@ -791,8 +800,17 @@ impl ResponsesDecoder {
             "response.reasoning_text.delta" => {
                 let delta = str_of(event, "delta");
                 if !delta.is_empty() {
-                    self.semantic_seen = true;
-                    out.push(StreamEvent::ReasoningDelta(delta.to_owned()));
+                    let index = event.get("content_index").and_then(Value::as_u64).unwrap_or(0);
+                    self.reasoning_text_seen.insert((str_of(event, "item_id").to_owned(), index));
+                    self.emit_reasoning_text(index, delta.to_owned(), out);
+                }
+            }
+            "response.reasoning_text.done" => {
+                let text = str_of(event, "text");
+                let index = event.get("content_index").and_then(Value::as_u64).unwrap_or(0);
+                if !text.is_empty() && self.reasoning_text_seen.insert((str_of(event, "item_id").to_owned(), index)) {
+                    let text = if self.reasoning_emitted { format!("\n\n{text}") } else { text.to_owned() };
+                    self.emit_reasoning_text(index, text, out);
                 }
             }
             "response.reasoning_summary_text.delta" => {
@@ -850,6 +868,9 @@ impl ResponsesDecoder {
             }
             "response.output_item.done" => {
                 let item = event.get("item").unwrap_or(&Value::Null);
+                if str_of(item, "type") == "reasoning" {
+                    self.finished_reasoning(item, out);
+                }
                 self.item_done(item, out);
                 self.settle_flight(item);
                 // Any finished item is model output.
@@ -881,8 +902,39 @@ impl ResponsesDecoder {
     fn emit_reasoning_summary(&mut self, key: (String, u64), text: &str, out: &mut Vec<StreamEvent>) {
         self.semantic_seen = true;
         let apart = self.last_reasoning_summary.as_ref().is_some_and(|prev| prev != &key);
+        self.open_reasoning.insert(("summary", key.1));
+        self.reasoning_emitted = true;
         self.last_reasoning_summary = Some(key);
         out.push(StreamEvent::ReasoningDelta(if apart { format!("\n\n{text}") } else { text.to_owned() }));
+    }
+
+    fn emit_reasoning_text(&mut self, index: u64, text: String, out: &mut Vec<StreamEvent>) {
+        self.semantic_seen = true;
+        self.open_reasoning.insert(("content", index));
+        self.reasoning_emitted = true;
+        out.push(StreamEvent::ReasoningDelta(text));
+    }
+
+    /// The reasoning a finished item holds and no event before it told: its summary, or its text where it has no summary.
+    fn finished_reasoning(&mut self, item: &Value, out: &mut Vec<StreamEvent>) {
+        let told = std::mem::take(&mut self.open_reasoning);
+        let id = str_of(item, "id");
+        if !id.is_empty() && self.done_items.contains(id) {
+            return;
+        }
+        for field in ["summary", "content"] {
+            let parts = item.get(field).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+            let mut texts = parts.iter().map(|part| str_of(part, "text")).enumerate().filter(|(_, text)| !text.is_empty()).peekable();
+            if texts.peek().is_none() {
+                continue;
+            }
+            for (_, text) in texts.filter(|(index, _)| !told.contains(&(field, *index as u64))) {
+                let text = if self.reasoning_emitted { format!("\n\n{text}") } else { text.to_owned() };
+                self.reasoning_emitted = true;
+                out.push(StreamEvent::ReasoningDelta(text));
+            }
+            return;
+        }
     }
 
     /// Which of Node's three Responses collectors this stream is.
@@ -1219,6 +1271,12 @@ impl ResponsesDecoder {
         // The bundle's progress is reported once; a bundle that reported nothing is a `semantic` boundary.
         let mut reported = false;
         if let Some(output) = response.get("output").and_then(Value::as_array) {
+            // As with the text, the bundle's copy is relayed only where the stream carried none.
+            if !self.reasoning_emitted {
+                for item in output.iter().filter(|item| str_of(item, "type") == "reasoning") {
+                    self.finished_reasoning(item, out);
+                }
+            }
             if report {
                 reported = self.salvage_bundle(output, out);
             } else {
@@ -1817,5 +1875,36 @@ mod split_read_tests {
         assert!(err.is_none(), "{err:?}");
         let reasoning: String = events.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(t) = e { Some(t.as_str()) } else { None }).collect();
         assert_eq!(reasoning, "First part.\n\nSecond part.\n\nNext item.");
+    }
+
+    fn reasoning_of(frames: &[Value]) -> String {
+        let wire: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
+        let (events, err) = read(&[wire.as_bytes()]);
+        assert!(err.is_none(), "{err:?}");
+        events.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(t) = e { Some(t.as_str()) } else { None }).collect()
+    }
+
+    #[test]
+    fn reasoning_told_only_by_a_finished_part_or_item_is_not_lost() {
+        let completed = |output: Value| json!({ "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "output": output } });
+        let summary = |id: &str, texts: &[&str]| {
+            let parts: Vec<Value> = texts.iter().map(|text| json!({ "type": "summary_text", "text": text })).collect();
+            json!({ "type": "reasoning", "id": id, "summary": parts, "encrypted_content": "e" })
+        };
+        let done = |item: &Value| json!({ "type": "response.output_item.done", "item": item });
+        let text_done = |id: &str, text: &str| json!({ "type": "response.reasoning_text.done", "item_id": id, "content_index": 0, "text": text });
+
+        assert_eq!(reasoning_of(&[text_done("r1", "One."), text_done("r1", "One."), text_done("r2", "Two."), completed(json!([]))]), "One.\n\nTwo.");
+        let delta = json!({ "type": "response.reasoning_text.delta", "item_id": "r1", "content_index": 0, "delta": "One." });
+        let whole = json!({ "type": "reasoning", "id": "r1", "summary": [], "content": [{ "type": "reasoning_text", "text": "One." }] });
+        assert_eq!(reasoning_of(&[delta, text_done("r1", "One."), done(&whole), completed(json!([whole.clone()]))]), "One.");
+        assert_eq!(reasoning_of(&[done(&whole), done(&whole), completed(json!([whole]))]), "One.");
+
+        let item = summary("r1", &["First.", "Second."]);
+        assert_eq!(reasoning_of(&[done(&item), completed(json!([item.clone()]))]), "First.\n\nSecond.");
+        assert_eq!(reasoning_of(&[completed(json!([item.clone()]))]), "First.\n\nSecond.");
+        // The part streamed under another id than the finished item's.
+        let streamed = json!({ "type": "response.reasoning_summary_text.delta", "item_id": "other", "summary_index": 0, "delta": "First." });
+        assert_eq!(reasoning_of(&[streamed, done(&item), completed(json!([item]))]), "First.\n\nSecond.");
     }
 }
