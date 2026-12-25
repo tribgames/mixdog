@@ -1,4 +1,5 @@
-// How usage and context show: a choice box for each part, in the order the parts stand in.
+// An element's own settings: how usage and context show, a choice box for each part in the order the parts stand in; and
+// on a phone the way to take any element out.
 import { ArrowLeft, GripVertical } from 'lucide-react';
 import { type ReactNode, useId } from 'react';
 import {
@@ -34,7 +35,7 @@ import { ProviderIcon } from '../provider-display';
 import { usageCompact } from '../usage-format';
 import { displayUsagePercent } from '../usage-percent';
 import type { ProviderUsage } from '../use-provider-usage';
-import { CompactSwitch } from './capability-controls';
+import { ActionButton, CompactSwitch } from './capability-controls';
 import { elementName, type StudioData, usageOf } from './composer-studio-elements';
 
 type Part = UsagePart | ContextPart;
@@ -216,10 +217,10 @@ function PartRows<P extends Part>({
   control(part: P): ReactNode;
   onOrder(order: P[], moved: P): void;
 }) {
-  const { listRef, beginDrag, clickCapture, keyDown, rowMarks } = usePointerReorder<HTMLDivElement>({
+  const { listRef, beginDrag, holdDrag, clickCapture, keyDown, rowMarks } = usePointerReorder<HTMLDivElement>({
     ids: order,
     rowSelector: '[data-studio-part]',
-    touch: true,
+    touch: 'hold',
     onReorder: (from, to) => onOrder(order.toSpliced(from, 1).toSpliced(to, 0, order[from]), order[from]),
   });
   return (
@@ -229,9 +230,10 @@ function PartRows<P extends Part>({
           <button
             type="button"
             className="composer-studio-part-name"
-            data-drag-handle="grip touch"
+            data-drag-handle="grip hold"
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             onPointerDown={(event) => beginDrag(event, part)}
+            onContextMenu={holdDrag}
             onClickCapture={clickCapture}
             onKeyDown={(event) => keyDown(event, part)}
           >
@@ -251,6 +253,7 @@ export function StudioFaces({
   data,
   onProvider,
   onChange,
+  onRemove,
   onBack,
 }: {
   id: string;
@@ -260,6 +263,8 @@ export function StudioFaces({
   onProvider(subscription: string): void;
   /** `focus` selects what a keyboard goes on from. */
   onChange(layout: ComposerLayout, focus?: string): void;
+  /** Takes the element out, where its place shows no button for it. */
+  onRemove?(): void;
   onBack(): void;
 }) {
   const title = useId();
@@ -318,6 +323,7 @@ export function StudioFaces({
           <ArrowLeft size={16} aria-hidden="true" />
         </button>
         <h3 id={title}>{elementName(id, data)}</h3>
+        {onRemove && <ActionButton onClick={onRemove}>{t('Remove')}</ActionButton>}
         {id === 'usage' && (
           // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
           <div className="skin-seg" role="group" aria-label={t('Provider')}>

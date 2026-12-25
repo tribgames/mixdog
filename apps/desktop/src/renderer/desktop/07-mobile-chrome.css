@@ -369,11 +369,14 @@ html[data-mixdog-mobile-tabs] form.composer.composer .composer-footer .composer-
   position: relative;
 }
 html[data-mixdog-mobile-tabs] form.composer.composer .composer-model-aside .session-context-popover,
-html[data-mixdog-mobile-tabs] .composer-model-line .composer-model-aside .session-context-popover {
+html[data-mixdog-mobile-tabs]
+  :is(.composer-model-line, .composer-island)
+  .composer-model-aside
+  .session-context-popover {
   right: auto;
   left: var(--context-card-left, 0);
 }
-html[data-mixdog-mobile-tabs] .composer-model-line .session-context-popover {
+html[data-mixdog-mobile-tabs] :is(.composer-model-line, .composer-island) .session-context-popover {
   max-width: calc(100vw - 2 * var(--mx-mobile-edge-main));
 }
 /* The line under the card keeps the bar's touch height; the readout is
@@ -390,9 +393,10 @@ html[data-mixdog-mobile-tabs] .composer-model-line > .composer-usage-readout {
   height: var(--mx-touch-main);
   line-height: var(--mx-touch-main);
 }
-/* The phone always has the composer card (15-composer.css, Composer.tsx
+/* The phone's own look has the composer card (15-composer.css, Composer.tsx
    `card`), at the PC's proportions. A bot's 1:1 chat uses it too; a group room
-   keeps the one-line bar (agent-chat.css). */
+   keeps the one-line bar (agent-chat.css), and so does a layout that puts
+   nothing in the field. */
 html[data-mixdog-mobile-tabs] .composer-footer .session-context-popover {
   max-width: calc(100vw - 2 * var(--mx-mobile-edge-main));
 }

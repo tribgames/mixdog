@@ -220,7 +220,7 @@ function OutsideIsland({ view, nodes }: { view: ComposerView; nodes: OwnNodes })
 }
 
 interface ComposerIslandProps {
-  /** What decides which of the user's elements the conversation has (a PC only). */
+  /** What decides which of the user's elements the conversation has. */
   surface?: ComposerSurface;
   /** The pane's session ('' while hidden): background jobs read its lane. */
   sessionId: string;
@@ -319,12 +319,13 @@ export const ComposerIsland = memo(function ComposerIsland({
   const pillRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
   const phone = usePhoneSurfaceMarked();
-  const view = useComposerView({ ...surface, quotaResume: Boolean(quotaResume) });
-  useIslandFit(islandRef, pillRef, phone);
-  useZoneFit(pillRef, 'island', view, !phone);
-  const [pcTabHost] = useState(() => (typeof document === 'undefined' ? undefined : createTabHost()));
-  const tabHost = phone ? undefined : pcTabHost;
-  // A mounted island can change sides: a foldable opens, a split window widens.
+  const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
+  const fixed = view.look !== null;
+  useIslandFit(islandRef, pillRef, fixed);
+  useZoneFit(pillRef, 'island', view, !fixed);
+  const [zoneTabHost] = useState(() => (typeof document === 'undefined' ? undefined : createTabHost()));
+  const tabHost = fixed ? undefined : zoneTabHost;
+  // A mounted island can change sides: a foldable opens, a phone's user arranges it.
   useLayoutEffect(() => {
     const island = islandRef.current;
     if (!tabHost || !island) return undefined;
@@ -425,7 +426,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   };
   const { places } = view.layout;
   const spread =
-    !phone && (places['island-mid'].length > 1 || [...places['island-start'], ...places['island-end']].length > 0);
+    !fixed && (places['island-mid'].length > 1 || [...places['island-start'], ...places['island-end']].length > 0);
 
   return (
     <ComposerIslandContext.Provider value={context}>
@@ -436,7 +437,7 @@ export const ComposerIsland = memo(function ComposerIsland({
             className="composer-island"
             data-mode={mode}
             data-expanded={expanded || undefined}
-            data-zone={phone ? undefined : 'island'}
+            data-zone={fixed ? undefined : 'island'}
             data-spread={spread ? '' : undefined}
           >
             {approval ? <div className="composer-island-approval">{approval}</div> : null}
@@ -449,9 +450,9 @@ export const ComposerIsland = memo(function ComposerIsland({
             <div
               ref={pillRef}
               className="composer-island-pill"
-              hidden={phone ? mode === 'approval' || mode === 'flash' || ownPanel : drawn !== 'pill'}
+              hidden={fixed ? mode === 'approval' || mode === 'flash' || ownPanel : drawn !== 'pill'}
             >
-              {phone ? (
+              {fixed ? (
                 <>
                   {resumeSegment}
                   {goal}
@@ -498,7 +499,7 @@ export const ComposerIsland = memo(function ComposerIsland({
           </div>
         </div>
       </div>
-      {!phone && <OutsideIsland view={view} nodes={nodes} />}
+      {!fixed && <OutsideIsland view={view} nodes={nodes} />}
     </ComposerIslandContext.Provider>
   );
 }, sameIslandProps);

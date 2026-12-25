@@ -103,7 +103,7 @@ function Pane({ id, store }) {
     invokeResult: async (action) => action(),
     applySnapshot() {},
   });
-  const label = useRouteLabelParts(choices);
+  const label = useRouteLabelParts(choices, true);
   if (!snapshot) return null;
   const row = (choiceId) => {
     const choice = choices.find((entry) => entry.id === choiceId);

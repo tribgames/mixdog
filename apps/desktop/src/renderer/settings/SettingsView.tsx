@@ -252,7 +252,7 @@ export const SettingsView = memo(function SettingsView({
   const phone = useMobileRemoteSurface();
   const hidden = (value: SettingsCategory) =>
     (serverWindow && (value === 'connection' || value === 'auth' || value === 'notifications')) ||
-    (phone && (value === 'shortcuts' || value === 'composer')) ||
+    (phone && value === 'shortcuts') ||
     // 인증 관리 manages this PC's own browser vault; a remote surface has no
     // access to it, so the page shows only on the PC's own window.
     (remoteSettings && value === 'auth');

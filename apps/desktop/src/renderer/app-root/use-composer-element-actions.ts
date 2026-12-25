@@ -6,9 +6,10 @@ import type { AppWorkspaceShell } from './use-app-workspace-shell';
 
 export function useComposerElementActionValues(
   { shellPanels, sideDocks, paneWorkspace }: AppWorkspaceShell,
-  { selectWorkbenchSideView }: AppWorkbenchHubs
+  { selectWorkbenchSideView, sideViewDescriptors: descriptors }: AppWorkbenchHubs
 ): ComposerElementActions {
   const { paneSideDocks, sideViewPlaces } = sideDocks;
+  const views = sideDocks.workbenchSideLayout.layout.right;
   const openView = useStableEvent((view: ComposerOpenView, leafId: string, projectPath: string) => {
     paneWorkspace.focusLeaf(leafId);
     if (view !== 'files') {
@@ -24,5 +25,8 @@ export function useComposerElementActionValues(
     sideViewPlaces.showSideView('sessions');
   });
   const openUsage = useStableEvent(() => shellPanels.openConversationCommandSurface('stats'));
-  return useMemo(() => ({ openView, openSessions, openUsage }), [openView, openSessions, openUsage]);
+  return useMemo(
+    () => ({ openView, openSessions, openUsage, views, descriptors }),
+    [openView, openSessions, openUsage, views, descriptors]
+  );
 }

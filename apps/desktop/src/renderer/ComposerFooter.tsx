@@ -1,5 +1,6 @@
 import { memo, useCallback, type ReactNode, type RefObject } from 'react';
-import { ComposerRouteLabel, useComposerStyle, useRouteLabelParts } from './composer-route-label';
+import { ComposerRouteLabel, useRouteLabelParts } from './composer-route-label';
+import type { ComposerStyle } from './composer-style-preference';
 import { useStableCallback } from './use-stable-callback';
 import type { ComposerProps } from './Composer';
 import { ComposerAddMenu } from './ComposerAddMenu';
@@ -96,7 +97,7 @@ export function ComposerModelPicker({
   );
 }
 
-/** The phone card's model picker and the context gauge beside it. */
+/** The model picker and the context gauge beside it in the card of a phone's own look. */
 export const ComposerModelControls = memo(function ComposerModelControls({
   modelAside,
   ...pickerProps
@@ -110,20 +111,21 @@ export const ComposerModelControls = memo(function ComposerModelControls({
   );
 });
 
-/** The slim line under the phone's composer: the usage readout alone, centred, or in the "detail" style the readout at
- *  the left and the route label at the right end; the "simple" style shows neither, so it has no line. A PC draws its own
- *  from the user's layout (ComposerZone). */
+/** The slim line under the composer in a phone's own look: the usage readout alone, centred, or in the "detail" style the
+ *  readout at the left and the route label at the right end; the "simple" style shows neither, so it has no line. A
+ *  layout the user arranged has a zone there (ComposerZone). */
 export const ComposerModelLine = memo(function ComposerModelLine({
+  style,
   usageReadout,
   sessionChoices,
   room = false,
 }: Pick<ComposerModelControlProps, 'sessionChoices'> & {
+  style: ComposerStyle;
   usageReadout?: ReactNode;
   /** A group room: its line holds the readout and no route. */
   room?: boolean;
 }) {
-  const style = useComposerStyle();
-  const route = useRouteLabelParts(sessionChoices);
+  const route = useRouteLabelParts(sessionChoices, style === 'detail');
   const lead = style === 'simple' ? null : usageReadout;
   if (room ? !lead : style === 'simple') return null;
   return (
@@ -179,8 +181,8 @@ export function ComposerFooter({
   /** The draft can be held (not a slash command): the disc offers its menu. */
   menuOffered?: boolean;
   onSendLater?(): void;
-  /** What the card's bottom row carries right after the +: a phone's model
-   *  picker and gauge, or what a PC's layout puts inside the field. */
+  /** What the card's bottom row carries right after the +: the model picker
+   *  and gauge of a phone's own look, or what the layout puts inside the field. */
   modelControls?: ReactNode;
   /** Agent mode: no model or effort controls (the agent's profile sets them);
    *  the + menu keeps attachments and, in a room, "Call an agent". */

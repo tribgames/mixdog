@@ -30,6 +30,8 @@ import {
 import { routeLabelParts } from '../composer-route-label';
 import { resolveContextDisplayUsage } from '../context-usage';
 import { t } from '../i18n';
+import { useMobileBack } from '../mobile-back';
+import { useMobileRemoteSurface } from '../mobile-surface';
 import { useDraftRouteChoices } from '../model-controls';
 import { record } from '../record-utils';
 import { useProviderUsage, useProviderUsages } from '../use-provider-usage';
@@ -102,8 +104,9 @@ export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
 }
 
 function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
+  const phone = useMobileRemoteSurface();
   const [scene, setScene] = useState<LayoutScene>('conversation');
-  const layout = useSyncExternalStore(subscribeComposerLayout, () => getComposerLayout(scene));
+  const layout = useSyncExternalStore(subscribeComposerLayout, () => getComposerLayout(scene, phone));
   const [saved, setSaved] = useState(true);
   const [width, setWidth] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -116,7 +119,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const onHidden = useStableCallback((zone: Zone, ids: readonly string[]) =>
     setHidden((now) => (now[zone]?.join() === ids.join() ? now : { ...now, [zone]: ids }))
   );
-  const { zoom, full } = useStageSize(stage);
+  const { zoom, full } = useStageSize(stage, phone);
   const mark = useGlide(board, zoom);
 
   const route = record(snapshot);
@@ -145,8 +148,9 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
 
   const save = (next: ComposerLayout, on?: string) => {
     mark();
-    setSaved(setComposerLayout(next, scene));
-    if (on) setFocus({ on });
+    setSaved(setComposerLayout(next, scene, phone));
+    // A finger goes on from anywhere, and a focus moved for it would show as a ring.
+    if (on && !phone) setFocus({ on });
   };
   useLayoutEffect(() => {
     if (focus) board.current?.querySelector<HTMLElement>(focus.on)?.focus({ preventScroll: true });
@@ -157,7 +161,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     setProvider(null);
   };
   const dropped = (next: ComposerLayout, id: string) => {
-    save(next, focusOf(id));
+    if (next !== layout) save(next, focusOf(id));
     pick(isUsage(id) && !placeOf(layout, id) && placeOf(next, id) ? id : null);
   };
   // What never hides takes no turn.
@@ -170,7 +174,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const isShown = (id: string) => isDrawn(id, scene, data) && !Object.values(hidden).some((ids) => ids.includes(id));
   const close = () => {
     pick(null);
-    if (open) setFocus({ on: focusOf(open) });
+    if (open && !phone) setFocus({ on: focusOf(open) });
   };
 
   const keyDown = (event: ReactKeyboardEvent<HTMLElement>, id: string) => {
@@ -185,12 +189,19 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     const target = firstEnd(layout, id);
     if (target) dropped(moveItem(layout, id, target), id);
   };
-  const isDressed = (id: string) => id === 'context' || isUsage(id);
+  // A phone's elements have their own settings too, where they are taken out.
+  const opens = (id: string) => phone || id === 'context' || isUsage(id);
+  const remove = (id: string) => save(moveItem(layout, id, null), focusOf(id));
+  const dropOut = (id: string) => {
+    remove(id);
+    setPicked(null);
+  };
 
   /** A press anywhere but on the settings that are open, or on their element, closes them. */
   const closeOutside = (event: ReactPointerEvent<HTMLElement>) => {
     const target = event.target as Element;
-    if (!open || !event.currentTarget.contains(target)) return;
+    // A finger that scrolls the page presses it too.
+    if (!open || phone || !event.currentTarget.contains(target)) return;
     if (!target.closest(`.composer-studio-faces, [data-studio-id="${open}"] > .composer-studio-face`)) pick(null);
   };
   const onEscape = useStableCallback((event: KeyboardEvent) => {
@@ -206,6 +217,8 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
     window.addEventListener('keydown', onEscape, true);
     return () => window.removeEventListener('keydown', onEscape, true);
   }, [open, onEscape]);
+
+  useMobileBack(phone && open !== null, close);
 
   const spares: string[] = [spareSeparator(shown, 'line'), spareSeparator(shown, 'dot')];
   if (held && separatorKind(held) && !spares.includes(held)) spares.push(held);
@@ -223,10 +236,11 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       data-separator={separatorKind(id) ? '' : undefined}
       data-held={held === id || undefined}
       data-tooltip={elementNote(id, data)}
-      data-drag-handle="grip touch"
+      data-drag-handle="grip hold"
       aria-label={elementName(id, data)}
       aria-keyshortcuts="Alt+ArrowUp"
       onPointerDown={(event) => elements.begin(event, id)}
+      onContextMenu={elements.longPress}
       onClickCapture={elements.clickCapture}
       onClick={() => add(id)}
       onKeyDown={(event) => keyDown(event, id)}
@@ -236,8 +250,9 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       </Piece>
     </button>
   );
-  let controls = (
+  const pieces = (
     <div className="composer-studio-tray">
+      {phone && <p className="composer-studio-hint">{t('Hold and drag to move. Tap to add or remove.')}</p>}
       {tray.map((ids, row) =>
         ids.length ? (
           // biome-ignore lint/suspicious/noArrayIndexKey: the three rows never change places
@@ -248,6 +263,21 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       )}
     </div>
   );
+  const hiding = (
+    <StudioHiding
+      layout={shown}
+      data={data}
+      held={ranks.held?.id ?? null}
+      isListed={isListed}
+      isShown={isShown}
+      begin={ranks.begin}
+      longPress={ranks.longPress}
+      clickCapture={ranks.clickCapture}
+      press={phone ? pick : undefined}
+      onChange={save}
+    />
+  );
+  let controls = width === null ? pieces : hiding;
   if (open)
     controls = (
       <StudioFaces
@@ -260,21 +290,16 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
           setProvider(subscription);
         }}
         onChange={save}
+        onRemove={phone ? () => dropOut(open) : undefined}
         onBack={close}
       />
     );
-  else if (width !== null)
+  else if (phone)
     controls = (
-      <StudioHiding
-        layout={shown}
-        data={data}
-        held={ranks.held?.id ?? null}
-        isListed={isListed}
-        isShown={isShown}
-        begin={ranks.begin}
-        clickCapture={ranks.clickCapture}
-        onChange={save}
-      />
+      <>
+        {pieces}
+        {hiding}
+      </>
     );
 
   return (
@@ -292,6 +317,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
         >
           <StudioPreview
             stage={stage}
+            phone={phone}
             layout={shown}
             onHidden={onHidden}
             data={data}
@@ -308,9 +334,10 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
             width={width}
             onWidth={setWidth}
             begin={elements.begin}
+            longPress={elements.longPress}
             clickCapture={elements.clickCapture}
-            press={(id) => isDressed(id) && pick(open === id ? null : id)}
-            remove={(id) => save(moveItem(layout, id, null), focusOf(id))}
+            press={(id) => opens(id) && pick(open === id ? null : id)}
+            remove={remove}
             keyDown={keyDown}
           />
           {controls}
@@ -330,16 +357,16 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
               <button
                 key={preset}
                 type="button"
-                aria-pressed={presetOf(layout, scene) === preset}
-                onClick={() => save(applyPreset(layout, preset, scene))}
+                aria-pressed={presetOf(layout, scene, phone) === preset}
+                onClick={() => save(applyPreset(layout, preset, scene, phone))}
               >
-                <LookThumb preset={preset} talking={talking} />
+                <LookThumb preset={preset} talking={talking} phone={phone} />
                 {LOOKS[preset].name}
               </button>
             ))}
           </div>
         </div>
-        {talking && (
+        {talking && !phone && (
           <ToggleRow
             title={t('Hide the island while the side panel is open')}
             checked={layout.hideIslandBesidePanel}
@@ -359,12 +386,13 @@ const LOOKS: Record<PresetId, { name: string; below: readonly number[] }> = {
   two: { name: t('Two rows'), below: [34, 9] },
 };
 
-function LookThumb({ preset, talking }: { preset: PresetId; talking: boolean }) {
-  // A new task has no island, and in two rows nothing at the line's right.
-  const below = talking || preset !== 'two' ? LOOKS[preset].below : LOOKS.two.below.slice(0, 1);
+function LookThumb({ preset, talking, phone }: { preset: PresetId; talking: boolean; phone: boolean }) {
+  // A new task has no island, and in two rows nothing at the line's right; a phone's has its pickers over the field.
+  const over = !talking && phone && preset === 'two';
+  const below = talking || preset !== 'two' ? LOOKS[preset].below : LOOKS.two.below.slice(0, over ? 0 : 1);
   return (
     <span className="composer-studio-thumb" data-look={preset} aria-hidden="true">
-      {talking && <i style={{ width: 48 }} />}
+      {(talking || over) && <i data-start={over || undefined} style={{ width: 48 }} />}
       <i data-bar="" />
       <span>
         {below.map((width) => (

@@ -292,3 +292,174 @@ test('the element being set shows whole in a zone too narrow for it', async (t) 
   await page.click('[data-studio-id="usage"] > .composer-studio-face');
   assert.deepEqual(await parts(), ['logo', 'name', 'graph', 'amount', 'reset', 'name', 'graph', 'amount', 'reset']);
 });
+
+/** Presses what stands at a point as a finger does, over the DevTools protocol. */
+async function fingerOf(page) {
+  const cdp = await page.createCDPSession();
+  const send = (type, ...at) =>
+    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y]) => ({ x, y })) });
+  const frames = () =>
+    page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const middle = (selector) =>
+    page.$eval(selector, (node) => {
+      const { left, top, width, height } = node.getBoundingClientRect();
+      return [left + width / 2, top + height / 2];
+    });
+  const slide = async (from, to) => {
+    for (let step = 1; step <= 8; step += 1) {
+      await send('touchMove', [from[0] + ((to[0] - from[0]) * step) / 8, from[1] + ((to[1] - from[1]) * step) / 8]);
+      await frames();
+    }
+  };
+  return {
+    middle,
+    async swipe(from, to) {
+      await send('touchStart', from);
+      await slide(from, to);
+      await send('touchEnd');
+      await frames();
+    },
+    /** Holds still until it is lifted, then goes there; `over` looks before the finger lets go. */
+    async carry(from, to, over = () => undefined) {
+      await send('touchStart', from);
+      await page.waitForSelector('.composer-studio-board[data-lifting]');
+      await slide(from, to);
+      const seen = await over();
+      await send('touchEnd');
+      await page.waitForSelector('.composer-studio-board:not([data-lifting])');
+      await frames();
+      return seen;
+    },
+  };
+}
+
+const PHONE_SIZES = [
+  { width: 360, height: 760 },
+  { width: 412, height: 870 },
+];
+const EVERY = {
+  'island-start': [['agents', 'usage']],
+  'island-mid': [['goal', 'files', 'git']],
+  'island-end': [['branch', 'shells']],
+  'composer-left': [['model', 'context']],
+  'composer-right': [['speed']],
+  'below-left': [['tokens', 'dot:1', 'cache']],
+  'below-right': [['route', 'usage:claude']],
+};
+
+test('on a phone the preview is the composer as wide as it is there, arranged or not', async (t) => {
+  for (const phone of PHONE_SIZES) {
+    const page = await dockPage(t, { phone });
+    for (const [name, scene] of [
+      ['its own look', { untouched: true }],
+      ['an arrangement', { places: OWN }],
+      ['every zone full', { places: EVERY }],
+      ['a new task', { untouched: true, draft: true, workflows: 2 }],
+      ['a new task in one line', { draft: true, preset: 'basic' }],
+    ]) {
+      await show(page, { todo: true, studio: true, ...scene });
+      if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+      const seen = await page.evaluate(() => {
+        const shown = (root) => {
+          const form = root.querySelector('form.composer');
+          const box = form.getBoundingClientRect();
+          const zoom = form.currentCSSZoom;
+          // The controls themselves: a phone's own look is not drawn by zones.
+          const controls = [
+            ...root.querySelectorAll(
+              '.composer-region :is(.session-goal-trigger, .composer-island-seg, .composer-usage-element, .model-trigger, .session-context-indicator, .composer-route-label, .mx-select-trigger, .branch-chip-trigger, [class*="composer-readout-item"])'
+            ),
+          ].filter((node) => node.checkVisibility({ visibilityProperty: true }) && node.getClientRects().length);
+          return {
+            width: Math.round(box.width / zoom),
+            names: controls.map((node) => node.className.split(' ')[0]),
+            middles: controls.map((node) => {
+              const at = node.getBoundingClientRect();
+              return [(at.left + at.width / 2 - box.left) / zoom, (at.top + at.height / 2 - box.top) / zoom];
+            }),
+          };
+        };
+        return { real: shown(document.getElementById('root')), preview: shown(document.getElementById('studio')) };
+      });
+      const at = `${phone.width}px, ${name}`;
+      assert.equal(seen.preview.width, phone.width - 24, at);
+      assert.equal(seen.real.width, seen.preview.width, at);
+      assert.deepEqual(seen.preview.names, seen.real.names, at);
+      seen.real.middles.forEach(([x, y], index) => {
+        const [px, py] = seen.preview.middles[index];
+        const off = `${at}, ${seen.real.names[index]}: ${[px, py]} for ${[x, y]}`;
+        // Its own look keeps other words than a zone does in the same room.
+        assert.ok((scene.untouched || Math.abs(x - px) < 4) && Math.abs(y - py) < 4, off);
+      });
+    }
+  }
+});
+
+test('on a phone a swipe over the pieces scrolls the page, and one held still goes where the finger takes it', async (t) => {
+  const phone = PHONE_SIZES[0];
+  const page = await dockPage(t, { phone });
+  await page.addStyleTag({ content: '#root { height: 0 !important; overflow: hidden; }' });
+  await show(page, { untouched: true, studio: true, todo: true });
+  const { middle, swipe, carry } = await fingerOf(page);
+  /** Where the page stands, once it has run out. */
+  const scrolled = () =>
+    page.$eval('#settings', async (node) => {
+      for (let still = 0, last = -1; still < 5; last = node.scrollTop) {
+        await new Promise(requestAnimationFrame);
+        still = node.scrollTop === last ? still + 1 : 0;
+      }
+      return node.scrollTop;
+    });
+  const places = () =>
+    page.evaluate(() => JSON.parse(localStorage.getItem('mixdog.desktop.phone-composer-layout.v1') ?? '{}').places);
+  const chip = (id) => `button[data-studio-id="${id}"]`;
+  const row = (zone) => `#studio [data-zone="${zone}"]`;
+
+  const from = await middle(chip('project'));
+  await swipe(from, [from[0], from[1] - 150]);
+  assert.ok((await scrolled()) > 80, 'it scrolls');
+  assert.equal(await places(), undefined, 'and changes nothing');
+
+  // The preview is still there to drop into, over what scrolled.
+  const start = await middle(chip('open:files'));
+  const [, line] = await middle(row('below'));
+  const before = await scrolled();
+  await carry(start, [start[0], line + 30], async () => {
+    assert.equal(await scrolled(), before, 'the page stays still under what is held');
+  });
+  assert.ok((await places())['below-left'][0].includes('open:files'), 'under the line is in the line');
+
+  // Out of its place and out of the page's drawing of it: what was pressed is gone, the finger still holds.
+  const piece = `[data-zone] [data-studio-id="open:files"] > .composer-studio-face`;
+  const [, island] = await middle(row('island'));
+  await carry(await middle(piece), [phone.width - 30, island]);
+  assert.deepEqual((await places())['island-end'], [['open:files']]);
+  await carry(await middle(piece), [phone.width / 2, phone.height - 60]);
+  assert.equal(JSON.stringify(await places()).includes('open:files'), false, 'off the preview it is out');
+  assert.ok(await page.$(chip('open:files')));
+});
+
+test('on a phone every control of the page is as large as a finger, and nothing runs off its side', async (t) => {
+  for (const phone of [...PHONE_SIZES, { width: 870, height: 412 }]) {
+    const page = await dockPage(t, { phone });
+    for (const open of [null, 'usage', 'agents']) {
+      await show(page, { studio: true, todo: true, places: EVERY });
+      if (open) await page.tap(`[data-studio-rank="${open}"]`);
+      const small = await page.evaluate(() => {
+        const page = document.querySelector('.composer-studio');
+        const wide = document.documentElement.clientWidth;
+        const wrong = [];
+        for (const node of page.querySelectorAll('button')) {
+          if (!node.checkVisibility({ visibilityProperty: true }) || node.closest('[inert]')) continue;
+          const { left, right, height } = node.getBoundingClientRect();
+          const grown = Number.parseFloat(getComputedStyle(node, '::after').height) * node.currentCSSZoom || 0;
+          const name = node.getAttribute('aria-label') ?? node.textContent;
+          if (Math.max(height, grown) < 39.5) wrong.push(`${name} is ${Math.max(height, grown)}px high`);
+          if (left < 0 || right > wide) wrong.push(`${name} leaves the screen`);
+        }
+        return wrong;
+      });
+      assert.deepEqual(small, [], `${phone.width}px, ${open ?? 'the pieces'}`);
+    }
+  }
+});

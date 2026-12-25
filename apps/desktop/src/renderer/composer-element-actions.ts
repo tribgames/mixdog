@@ -1,4 +1,9 @@
 import { createContext, useContext } from 'react';
+import type {
+  WorkbenchSideViewDescriptor,
+  WorkbenchSideViewGroup,
+  WorkbenchSideViewId,
+} from './workbench-side-view-layout';
 
 export type ComposerOpenView = 'terminal' | 'browser' | 'files' | 'visualize';
 
@@ -9,6 +14,9 @@ export interface ComposerElementActions {
   /** Shows the Sessions list; never folds it. */
   openSessions(): void;
   openUsage(): void;
+  /** What the panes' launchers choose from. */
+  views: readonly WorkbenchSideViewGroup[];
+  descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
 }
 
 /** Null outside the app shell: an element with nothing to open there is not drawn. */

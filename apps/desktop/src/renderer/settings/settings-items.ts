@@ -185,7 +185,7 @@ export const SETTINGS_CATEGORIES = [
     group: 'Basics',
     items: ['link-preview'],
   },
-  // What shows around the message field, and where. The phone has one choice for it, on Display.
+  // What shows around the message field, and where.
   {
     value: 'composer',
     label: 'Composer',

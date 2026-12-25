@@ -330,7 +330,7 @@ class ZoneFitter {
   }
 }
 
-/** Takes off what the fit wrote on an island: on a phone another one decides (useIslandFit). */
+/** Takes off what the fit wrote on an island: over a phone's own look another one decides (useIslandFit). */
 export function leaveZone(island: HTMLElement): void {
   const stage = island.parentElement;
   for (const name of ['data-composer-fold', 'data-crowded']) island.removeAttribute(name);
@@ -338,7 +338,7 @@ export function leaveZone(island: HTMLElement): void {
   for (const name of [REST_WIDTH, REST_HEIGHT, PET_RESERVE]) stage?.style.removeProperty(name);
 }
 
-/** Folds a zone of the PC's composer into its room: `fitZone` decides, from the items' natural widths. It works on the
+/** Folds a zone of the composer into its room: `fitZone` decides, from the items' natural widths. It works on the
  *  drawn zone, outside React, so neither a keystroke nor a streamed value renders or reads anything for it. A surface kept
  *  off screen fits nothing; the commit that shows it does. */
 export function useZoneFit(

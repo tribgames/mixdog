@@ -25,6 +25,7 @@ const {
   PLACES,
   PRESET_IDS,
   PRESETS,
+  phoneLook,
   placeOf,
   presetOf,
   SCENE_PRESETS,
@@ -33,12 +34,13 @@ const {
   subscribeComposerLayout,
   usageFaceOf,
 } = await import('./composer-layout.ts');
-const { setComposerStyle } = await import('./composer-style-preference.ts');
 
 const KEY = 'mixdog.desktop.composer-layout.v1';
 const NEW_TASK_KEY = 'mixdog.desktop.new-task-composer-layout.v1';
 const store = (value, key = KEY) =>
   window.localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value));
+/** What an earlier version's composer style left on the device. */
+const setComposerStyle = (style) => window.localStorage.setItem('mixdog.desktop.composer-style.v1', style);
 const stored = (key = KEY) => JSON.parse(window.localStorage.getItem(key));
 const detail = () => applyPreset(getComposerLayout(), 'detail');
 /** A layout holding only what is given, each capsule written as `goal line:1 git`. */
@@ -337,6 +339,70 @@ test('a conversation and a new task are arranged apart, and each returns to its 
   assert.equal(getComposerLayout(), conversation);
   setComposerLayout(applyPreset(getComposerLayout('new-task'), 'basic', 'new-task'), 'new-task');
   assert.deepEqual(getComposerLayout('new-task'), fresh, 'the default look again');
+});
+
+test('a phone starts from the look its earlier style named, a new task with its pickers over the field', () => {
+  const field = { 'composer-left': ['model context'] };
+  const talk = { 'island-mid': ['goal agents shells line:1 branch files git'], ...field };
+  const readouts = { 'below-left': ['tokens dot:1 speed dot:2 cache'] };
+  const looks = {
+    simple: talk,
+    basic: { ...talk, ...readouts },
+    detail: { ...talk, ...readouts, 'below-right': ['route'] },
+  };
+  for (const [style, places] of Object.entries(looks)) {
+    setComposerStyle(style);
+    const layout = getComposerLayout('conversation', true);
+    assert.deepEqual(held(layout), places, style);
+    assert.equal(phoneLook(layout, 'conversation'), style);
+    const fresh = getComposerLayout('new-task', true);
+    assert.deepEqual(held(fresh), { 'island-start': ['project route branch'], ...field }, style);
+    assert.ok(phoneLook(fresh, 'new-task'));
+  }
+  assert.equal(window.localStorage.length, 1, 'reading stores nothing beside the style');
+});
+
+test('a phone keeps layouts of its own: neither it nor the wide form of the same device changes the other', () => {
+  const [wide, narrow] = [getComposerLayout(), getComposerLayout('conversation', true)];
+  let heard = 0;
+  const stop = subscribeComposerLayout(() => (heard += 1));
+  setComposerLayout(moveItem(wide, 'cost', { place: 'island-end', beside: 0 }));
+  assert.equal(getComposerLayout('conversation', true), narrow);
+  const arranged = getComposerLayout();
+  setComposerLayout(moveItem(narrow, 'git', null), 'conversation', true);
+  assert.equal(getComposerLayout(), arranged);
+  assert.equal(placeOf(getComposerLayout('conversation', true), 'git'), null);
+  const freshNarrow = moveItem(getComposerLayout('new-task', true), 'context', null);
+  setComposerLayout(freshNarrow, 'new-task', true);
+  assert.equal(placeOf(getComposerLayout('new-task', true), 'context'), null);
+  assert.equal(placeOf(getComposerLayout('new-task'), 'context'), 'below-right');
+  assert.equal(heard, 3);
+  const phoneKey = 'mixdog.desktop.phone-composer-layout.v1';
+  store({ preset: 'simple' }, phoneKey);
+  window.dispatchEvent(new window.StorageEvent('storage', { key: phoneKey }));
+  assert.equal(heard, 4);
+  assert.equal(presetOf(getComposerLayout('conversation', true), 'conversation', true), 'simple');
+  stop();
+});
+
+test('a phone has the PC’s basic looks, and the one in two rows is the look it always had', () => {
+  for (const scene of ['conversation', 'new-task']) {
+    for (const preset of SCENE_PRESETS[scene]) {
+      const layout = applyPreset(getComposerLayout(scene, true), preset, scene, true);
+      assert.equal(presetOf(layout, scene, true), preset);
+      assert.equal(phoneLook(layout, scene) !== null, preset === 'two', `${scene} ${preset}`);
+      setComposerLayout(layout, scene, true);
+      assert.equal(getComposerLayout(scene, true).places, layout.places, 'stored by its name');
+    }
+  }
+  const own = getComposerLayout('conversation', true);
+  for (const changed of [
+    moveItem(own, 'git', null),
+    moveItem(own, 'cost', { place: 'island-end', beside: 0 }),
+    moveInHiding(own, 'island', 'goal', 0),
+    editContextFace(own, { amount: 'left' }),
+  ])
+    assert.equal(phoneLook(changed, 'conversation'), null, 'what the user arranged is drawn as arranged');
 });
 
 test('a preset is stored by name until its places change, and what is stored reads back the same', () => {

@@ -14,7 +14,9 @@ export function StudioHiding({
   isListed,
   isShown,
   begin,
+  longPress,
   clickCapture,
+  press,
   onChange,
 }: {
   layout: ComposerLayout;
@@ -24,7 +26,10 @@ export function StudioHiding({
   isListed(id: string): boolean;
   isShown(id: string): boolean;
   begin(event: PointerEvent<HTMLElement>, id: string): void;
+  longPress(event: ReactMouseEvent<HTMLElement>): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
+  /** Opens an element's settings, where one that is hidden cannot be pressed in the preview. */
+  press?(id: string): void;
   /** `focus` selects what a keyboard goes on from. */
   onChange(layout: ComposerLayout, focus: string): void;
 }) {
@@ -60,11 +65,13 @@ export function StudioHiding({
                   data-held={held === id || undefined}
                   data-hidden={!isShown(id) || undefined}
                   data-tooltip={elementNote(id, data)}
-                  data-drag-handle="grip touch"
+                  data-drag-handle="grip hold"
                   aria-label={elementName(id, data)}
                   aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                   onPointerDown={(event) => begin(event, id)}
+                  onContextMenu={longPress}
                   onClickCapture={clickCapture}
+                  onClick={press && (() => press(id))}
                   onKeyDown={(event) => keyDown(event, zone, id)}
                 >
                   <Piece>

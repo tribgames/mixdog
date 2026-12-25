@@ -1,5 +1,5 @@
 /** What shows around the composer and where: the model the composer and its settings page share. */
-import { type ComposerStyle, getComposerStyle } from './composer-style-preference';
+import { COMPOSER_STYLES, type ComposerStyle, getComposerStyle } from './composer-style-preference';
 
 /** A new task, before its first message, is arranged apart from a conversation: each has a layout of its own. */
 export type LayoutScene = 'conversation' | 'new-task';
@@ -188,6 +188,18 @@ const NEW_TASK_TWO: Places = {
   'composer-left': [['model', 'context']],
   'below-left': [NEW_TASK_PICKERS],
 };
+/** A phone's narrow line has the pickers over the field. */
+const PHONE_NEW_TASK_TWO: Places = {
+  ...NOTHING,
+  'island-start': [NEW_TASK_PICKERS],
+  'composer-left': [['model', 'context']],
+};
+/** A phone's conversation in each of its earlier styles. */
+const PHONE_LOOKS: Record<ComposerStyle, Places> = {
+  simple: { ...PRESETS.two, 'below-left': [], 'below-right': [] },
+  basic: { ...PRESETS.two, 'below-right': [] },
+  detail: PRESETS.two,
+};
 
 /** The presets that differ in a scene: a new task has no readouts and no route label, so it has the same look in all but
  *  `two`. */
@@ -196,9 +208,17 @@ export const SCENE_PRESETS: Record<LayoutScene, readonly PresetId[]> = {
   'new-task': ['basic', 'two'],
 };
 
-function presetPlaces(scene: LayoutScene, preset: PresetId): Places {
+function presetPlaces(scene: LayoutScene, preset: PresetId, phone: boolean): Places {
   if (scene === 'conversation') return PRESETS[preset];
-  return preset === 'two' ? NEW_TASK_TWO : NEW_TASK;
+  if (preset !== 'two') return NEW_TASK;
+  return phone ? PHONE_NEW_TASK_TWO : NEW_TASK_TWO;
+}
+
+/** Until a layout is stored. A conversation starts from what the earlier style names; that style never changed a new
+ *  task. */
+function firstPlaces(scene: LayoutScene, phone: boolean): Places {
+  if (scene === 'new-task') return phone ? PHONE_NEW_TASK_TWO : NEW_TASK;
+  return (phone ? PHONE_LOOKS : PRESETS)[getComposerStyle()];
 }
 
 /** First to go first. Each zone's default order is this one, of the elements it holds. */
@@ -343,17 +363,37 @@ export function moveItem(layout: ComposerLayout, id: string, target: DropTarget 
 export function applyPreset(
   layout: ComposerLayout,
   preset: PresetId,
-  scene: LayoutScene = 'conversation'
+  scene: LayoutScene = 'conversation',
+  phone = false
 ): ComposerLayout {
-  return { ...layout, places: presetPlaces(scene, preset), hiding: {}, usage: {}, context: DEFAULT_CONTEXT_FACE };
+  return {
+    ...layout,
+    places: presetPlaces(scene, preset, phone),
+    hiding: {},
+    usage: {},
+    context: DEFAULT_CONTEXT_FACE,
+  };
 }
 
-/** The preset whose places these are, whichever lines and dots stand in them. */
-export function presetOf(layout: ComposerLayout, scene: LayoutScene = 'conversation'): PresetId | null {
+/** Whether two layouts put the same in the same places, whichever lines and dots stand in them. */
+function alike(some: Places, others: Places): boolean {
   const text = (places: Places) =>
     JSON.stringify(PLACES.map((place) => places[place].map((capsule) => capsule.map((id) => separatorKind(id) ?? id))));
-  const own = text(layout.places);
-  return SCENE_PRESETS[scene].find((preset) => text(presetPlaces(scene, preset)) === own) ?? null;
+  return text(some) === text(others);
+}
+
+/** The preset whose places these are. */
+export function presetOf(layout: ComposerLayout, scene: LayoutScene = 'conversation', phone = false): PresetId | null {
+  return SCENE_PRESETS[scene].find((preset) => alike(presetPlaces(scene, preset, phone), layout.places)) ?? null;
+}
+
+/** The phone's own look whose places these are, as long as the user set nothing else either; a phone draws it in its own
+ *  way, where nothing hides. */
+export function phoneLook(layout: ComposerLayout, scene: LayoutScene): ComposerStyle | null {
+  const plain = !Object.keys(layout.hiding).length;
+  if (!plain || JSON.stringify(layout.context) !== JSON.stringify(DEFAULT_CONTEXT_FACE)) return null;
+  if (scene === 'new-task') return alike(PHONE_NEW_TASK_TWO, layout.places) ? 'detail' : null;
+  return COMPOSER_STYLES.find((style) => alike(PHONE_LOOKS[style], layout.places)) ?? null;
 }
 
 export function usageFaceOf(layout: ComposerLayout, subscription: string): UsageFace {
@@ -525,10 +565,10 @@ export function fitZone(
   return { step: 5, hidden };
 }
 
-const LAYOUT_KEYS: Record<LayoutScene, string> = {
-  conversation: 'mixdog.desktop.composer-layout.v1',
-  'new-task': 'mixdog.desktop.new-task-composer-layout.v1',
-};
+/** A phone's are apart, so a foldable or a tablet has one for its narrow form and one for its wide form. */
+const keyOf = (scene: LayoutScene, phone: boolean) =>
+  `mixdog.desktop.${phone ? 'phone-' : ''}${scene === 'new-task' ? 'new-task-' : ''}composer-layout.v1`;
+const LAYOUT_KEYS = [false, true].flatMap((phone) => [keyOf('conversation', phone), keyOf('new-task', phone)]);
 const CHANGE_EVENT = 'mixdog:composer-layout-changed';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -584,7 +624,7 @@ function readContextFace(stored: unknown): ContextFace {
   return contextShows(face) ? face : plain;
 }
 
-function parseLayout(raw: string | null, scene: LayoutScene, unnamed: ComposerStyle): ComposerLayout {
+function parseLayout(raw: string | null, scene: LayoutScene, phone: boolean, first: Places): ComposerLayout {
   let stored: unknown = null;
   try {
     stored = JSON.parse(raw ?? 'null');
@@ -592,14 +632,15 @@ function parseLayout(raw: string | null, scene: LayoutScene, unnamed: ComposerSt
     // An unreadable layout is the default one.
   }
   const value = isRecord(stored) ? stored : {};
-  const preset = SCENE_PRESETS[scene].find((id) => id === value.preset) ?? unnamed;
+  const preset = SCENE_PRESETS[scene].find((id) => id === value.preset);
+  const named = preset ? presetPlaces(scene, preset, phone) : first;
   const hiding: ComposerLayout['hiding'] = {};
   for (const zone of Object.keys(ZONES) as Zone[]) {
     const order = isRecord(value.hiding) ? stringsOf(value.hiding[zone]) : [];
     if (order.length) hiding[zone] = order;
   }
   return {
-    places: isRecord(value.places) ? readPlaces(value.places) : presetPlaces(scene, preset),
+    places: isRecord(value.places) ? readPlaces(value.places) : named,
     hiding,
     usage: Object.fromEntries(
       Object.entries(isRecord(value.usage) ? value.usage : {}).map(([key, face]) => [key, readUsageFace(face)])
@@ -610,55 +651,55 @@ function parseLayout(raw: string | null, scene: LayoutScene, unnamed: ComposerSt
 }
 
 /** An untouched preset is stored by its name, so a later version of it reaches those who use it. */
-function storedForm({ places, ...rest }: ComposerLayout, scene: LayoutScene) {
+function storedForm({ places, ...rest }: ComposerLayout, scene: LayoutScene, phone: boolean) {
   const own = JSON.stringify(mapPlaces((place) => places[place]));
-  const preset = SCENE_PRESETS[scene].find((id) => JSON.stringify(presetPlaces(scene, id)) === own);
+  const preset = SCENE_PRESETS[scene].find((id) => JSON.stringify(presetPlaces(scene, id, phone)) === own);
   return preset ? { preset, ...rest } : { places, ...rest };
 }
 
-const held: Partial<Record<LayoutScene, { source: string; layout: ComposerLayout }>> = {};
+/** By key. */
+const held = new Map<string, { raw: string | null; first: Places; layout: ComposerLayout }>();
 /** A layout that could not be stored holds in memory for this window. */
-const unstored: Partial<Record<LayoutScene, ComposerLayout>> = {};
+const unstored = new Map<string, ComposerLayout>();
 
-/** The same object until the scene's layout changes, as `useSyncExternalStore` needs. */
-export function getComposerLayout(scene: LayoutScene = 'conversation'): ComposerLayout {
-  const kept = unstored[scene];
+/** The same object until the scene's layout changes, as `useSyncExternalStore` needs. `phone` asks for the layout this
+ *  device has in the phone's form. */
+export function getComposerLayout(scene: LayoutScene = 'conversation', phone = false): ComposerLayout {
+  const key = keyOf(scene, phone);
+  const kept = unstored.get(key);
   if (kept) return kept;
   let raw: string | null = null;
   try {
-    raw = window.localStorage.getItem(LAYOUT_KEYS[scene]);
+    raw = window.localStorage.getItem(key);
   } catch {
     // Without storage the layout is the default one.
   }
-  // A conversation's default is the one the earlier style names; that style never changed a new task.
-  const unnamed = scene === 'conversation' ? getComposerStyle() : 'basic';
-  const source = `${unnamed}:${raw}`;
-  const last = held[scene];
-  if (last?.source === source) return last.layout;
-  const layout = parseLayout(raw, scene, unnamed);
-  held[scene] = { source, layout };
+  const first = firstPlaces(scene, phone);
+  const last = held.get(key);
+  if (last && last.raw === raw && last.first === first) return last.layout;
+  const layout = parseLayout(raw, scene, phone, first);
+  held.set(key, { raw, first, layout });
   return layout;
 }
 
 /** False when the layout holds for this window only. */
-export function setComposerLayout(layout: ComposerLayout, scene: LayoutScene = 'conversation'): boolean {
+export function setComposerLayout(layout: ComposerLayout, scene: LayoutScene = 'conversation', phone = false): boolean {
+  const key = keyOf(scene, phone);
   try {
-    window.localStorage.setItem(LAYOUT_KEYS[scene], JSON.stringify(storedForm(layout, scene)));
-    delete unstored[scene];
+    window.localStorage.setItem(key, JSON.stringify(storedForm(layout, scene, phone)));
+    unstored.delete(key);
   } catch {
-    unstored[scene] = layout;
+    unstored.set(key, layout);
   }
   window.dispatchEvent(new window.Event(CHANGE_EVENT));
-  return !unstored[scene];
+  return !unstored.has(key);
 }
 
 export function subscribeComposerLayout(listener: () => void): () => void {
   const onStorage = (event: StorageEvent) => {
-    const changed = (Object.keys(LAYOUT_KEYS) as LayoutScene[]).filter(
-      (scene) => event.key === LAYOUT_KEYS[scene] || event.key === null
-    );
+    const changed = LAYOUT_KEYS.filter((key) => event.key === key || event.key === null);
     if (!changed.length) return;
-    for (const scene of changed) delete unstored[scene];
+    for (const key of changed) unstored.delete(key);
     listener();
   };
   window.addEventListener(CHANGE_EVENT, listener);

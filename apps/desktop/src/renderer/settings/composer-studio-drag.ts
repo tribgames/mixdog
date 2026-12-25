@@ -20,6 +20,7 @@ import {
   ZONES,
 } from '../composer-layout';
 import { type DragLift, liftItem } from '../drag-lift';
+import { TOUCH_SLOP_PX } from '../remote-touch-gestures';
 import { useStableCallback } from '../use-stable-callback';
 import { PIECE } from './composer-studio-elements';
 import { giveTurn, standsAlone } from './composer-studio-moves';
@@ -29,6 +30,8 @@ type Root = RefObject<HTMLElement | null>;
 const THRESHOLD_PX = 4;
 /** Off every place by no more than this still counts as over the nearest one. */
 const REACH = { besideCapsules: 30, aboveIsland: 26, underLine: 22, edge: 4 };
+/** A finger this near to a capsule's end is beside it: nothing of an element stands there. */
+const CAPSULE_END = 10;
 /** Passing over the field on the way up must not make it grow under the pointer: it grows for one that stays. */
 const DWELL_MS = 140;
 const GLIDE = 'composer-studio-glide';
@@ -36,9 +39,15 @@ const GLIDE_TIMING: KeyframeAnimationOptions = { id: GLIDE, duration: 300, easin
 
 interface Hold {
   lift(id: string): void;
-  move(x: number, y: number): void;
+  /** `touch`: held by a finger or a pen, which cover what they point at. */
+  move(x: number, y: number, touch: boolean): void;
   end(dropped: boolean): void;
 }
+
+/** The page stays still under a finger that holds something. */
+const stayStill = (event: TouchEvent) => {
+  if (event.cancelable) event.preventDefault();
+};
 
 /** What the hand carries: the chip itself, or what is lifted off the preview as the chip it would be. */
 function pieceOf(source: HTMLElement): HTMLElement {
@@ -57,16 +66,24 @@ function pieceOf(source: HTMLElement): HTMLElement {
   return piece;
 }
 
-/** A press on something in `root` that lifts it once the pointer moves. The page may redraw what is held somewhere else
- *  meanwhile, so the card pictures a copy of it that stays in `stand`. Escape, a lost button, a pointer taken away or
- *  the window losing focus let go of it where it was. */
+/** A press on something in `root` that lifts it once a mouse moves, or once a finger has held still, so that a swipe still
+ *  scrolls the page. The page may redraw what is held somewhere else meanwhile, so the card pictures a copy of it that
+ *  stays in `stand`. Escape, a lost button, a pointer taken away or the window losing focus let go of it where it was. */
 function useHold(root: Root, stand: Root, hold: Hold) {
-  const press = useRef<{ id: string; pointerId: number; x: number; y: number; source: HTMLElement } | null>(null);
+  const press = useRef<{
+    id: string;
+    pointerId: number;
+    touch: boolean;
+    x: number;
+    y: number;
+    source: HTMLElement;
+  } | null>(null);
   const card = useRef<DragLift | null>(null);
   const unfollow = useRef<(() => void) | null>(null);
   const dragged = useRef(false);
 
   const finish = useStableCallback((dropped: boolean) => {
+    press.current?.source.removeEventListener('touchmove', stayStill);
     press.current = null;
     unfollow.current?.();
     unfollow.current = null;
@@ -84,6 +101,8 @@ function useHold(root: Root, stand: Root, hold: Hold) {
       return false;
     }
     dragged.current = true;
+    // Once the page has redrawn it somewhere else, the touches of what was pressed reach no one but itself.
+    if (held.touch) held.source.addEventListener('touchmove', stayStill, { passive: false });
     window.getSelection()?.removeAllRanges();
     const from = held.source.getBoundingClientRect();
     const copy = pieceOf(held.source);
@@ -102,11 +121,13 @@ function useHold(root: Root, stand: Root, hold: Hold) {
     if (!held || event.pointerId !== held.pointerId) return;
     if (!(event.buttons & 1)) return finish(false);
     if (!card.current) {
-      if (Math.hypot(event.clientX - held.x, event.clientY - held.y) < THRESHOLD_PX) return;
+      const gone = Math.hypot(event.clientX - held.x, event.clientY - held.y);
+      if (held.touch) return gone > TOUCH_SLOP_PX ? finish(false) : undefined;
+      if (gone < THRESHOLD_PX) return;
       if (!lift(held)) return finish(false);
     }
     card.current?.move(event.clientX, event.clientY);
-    hold.move(event.clientX, event.clientY);
+    hold.move(event.clientX, event.clientY, held.touch);
   });
   const onUp = useStableCallback((event: PointerEvent) => {
     if (event.pointerId === press.current?.pointerId) finish(event.type === 'pointerup');
@@ -139,6 +160,7 @@ function useHold(root: Root, stand: Root, hold: Hold) {
       press.current = {
         id,
         pointerId: event.pointerId,
+        touch: event.pointerType !== 'mouse',
         x: event.clientX,
         y: event.clientY,
         source: event.currentTarget,
@@ -158,6 +180,15 @@ function useHold(root: Root, stand: Root, hold: Hold) {
         window.removeEventListener('blur', onBlur);
         window.removeEventListener('keydown', onKey, true);
       };
+    },
+    /** The long press of a finger or a pen, as touch-gestures.ts tells it: what claims it keeps the page still and gets no
+     *  click at the release. */
+    longPress(event: ReactMouseEvent<HTMLElement>) {
+      const held = press.current;
+      if (!held?.touch || card.current) return;
+      if (!lift(held)) return finish(false);
+      event.preventDefault();
+      event.stopPropagation();
     },
     /** The click a drag's release makes is the drag's; one from the keyboard is not. */
     clickCapture(event: ReactMouseEvent<HTMLElement>) {
@@ -199,7 +230,28 @@ interface Aim {
 }
 const OUT: Aim = { over: null, target: null };
 
-function aimAtIsland(root: HTMLElement, start: ComposerLayout, id: string, x: number, row: DOMRect): Aim {
+/** What a finger can be at in the island: a capsule, the `at`th of its place, or a place without one. */
+interface Spot {
+  place: Place;
+  box: DOMRect;
+  at: number;
+  capsule: Capsule | null;
+}
+
+/** The one a finger is at without having to hit it. */
+function nearestSpot(spots: Spot[], x: number): Spot | undefined {
+  const away = ({ box }: Spot) => Math.max(box.left - x, x - box.right, 0);
+  return spots.toSorted((a, b) => away(a) - away(b))[0];
+}
+
+function aimAtIsland(
+  root: HTMLElement,
+  start: ComposerLayout,
+  id: string,
+  x: number,
+  row: DOMRect,
+  touch: boolean
+): Aim {
   const boxOf = drawnIn(root);
   const placeBox = (place: Place) =>
     root.querySelector(`[data-place="${place}"]`)?.getBoundingClientRect() ?? new DOMRect();
@@ -210,6 +262,23 @@ function aimAtIsland(root: HTMLElement, start: ComposerLayout, id: string, x: nu
     );
     return { capsules, boxes };
   };
+  if (touch) {
+    const spot = nearestSpot(
+      ZONES.island.flatMap((place): Spot[] => {
+        const { capsules, boxes } = capsulesOf(place);
+        const shown = boxes.flatMap((box, at) => (box ? [{ place, box, at, capsule: capsules[at] }] : []));
+        const empty = { place, box: placeBox(place), at: 0, capsule: null };
+        return shown.length || !standsAlone(id) ? shown : [empty];
+      }),
+      x
+    );
+    if (!spot) return OUT;
+    const { place, box, at, capsule } = spot;
+    const within = x > box.left + CAPSULE_END && x < box.right - CAPSULE_END;
+    if (capsule && (within || !standsAlone(id)))
+      return { over: place, target: { place, capsule: at, index: indexAt(capsule, x, boxOf) } };
+    return { over: place, target: { place, beside: capsule && middle(box) < x ? at + 1 : at } };
+  }
   const beside = (place: Place): Aim => {
     const { capsules, boxes } = capsulesOf(place);
     const at = boxes.findLastIndex((box) => box !== null && middle(box) < x) + 1;
@@ -230,17 +299,33 @@ function aimAtIsland(root: HTMLElement, start: ComposerLayout, id: string, x: nu
   return beside(x > row.right - row.width * 0.3 ? 'island-end' : 'island-mid');
 }
 
-/** Where letting go at the pointer puts `id`, counted in what `start` holds without it. */
-function aim(root: HTMLElement, start: ComposerLayout, id: string, x: number, y: number): Aim {
+/** The row the pointer is at. For a finger the preview is all rows: the nearest one. */
+function rowAt(root: HTMLElement, x: number, y: number, touch: boolean): Zone | null {
   const boxOf = (selector: string) => root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+  const rows: Record<Zone, DOMRect> = {
+    island: boxOf('[data-zone="island"]'),
+    composer: boxOf('[data-studio-field]'),
+    below: boxOf('[data-zone="below"]'),
+  };
+  if (touch) {
+    const stage = boxOf('.composer-studio-stage');
+    if (y < stage.top || y > stage.bottom + REACH.underLine) return null;
+    const away = (zone: Zone) => Math.max(rows[zone].top - y, y - rows[zone].bottom, 0);
+    return (Object.keys(rows) as Zone[]).sort((a, b) => away(a) - away(b))[0];
+  }
   const within = (box: DOMRect, above: number, below: number) =>
     x >= box.left && x <= box.right && y >= box.top - above && y <= box.bottom + below;
-  const island = boxOf('[data-zone="island"]');
-  if (within(island, REACH.aboveIsland, REACH.edge)) return aimAtIsland(root, start, id, x, island);
-  let zone: 'composer' | 'below' | null = null;
-  if (within(boxOf('[data-studio-field]'), 0, 0)) zone = 'composer';
-  else if (within(boxOf('[data-zone="below"]'), REACH.edge, REACH.underLine)) zone = 'below';
+  if (within(rows.island, REACH.aboveIsland, REACH.edge)) return 'island';
+  if (within(rows.composer, 0, 0)) return 'composer';
+  return within(rows.below, REACH.edge, REACH.underLine) ? 'below' : null;
+}
+
+/** Where letting go at the pointer puts `id`, counted in what `start` holds without it. */
+function aim(root: HTMLElement, start: ComposerLayout, id: string, x: number, y: number, touch: boolean): Aim {
+  const zone = rowAt(root, x, y, touch);
   if (!zone) return OUT;
+  const boxOf = (selector: string) => root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+  if (zone === 'island') return aimAtIsland(root, start, id, x, boxOf('[data-zone="island"]'), touch);
   // The side of a row: the middle of what is free between its two places. One that shows nothing may have no box.
   const row = boxOf(`[data-zone="${zone}"]`);
   const [left, right] = ['left', 'right'].map((side) => boxOf(`[data-place="${zone}-${side}"]`));
@@ -297,11 +382,11 @@ export function useElementDrag({
   };
   const hold = useHold(root, stand, {
     lift: (id) => put({ id, start: layout, layout, over: placeOf(layout, id) }),
-    move(x, y) {
+    move(x, y, touch) {
       const current = now.current;
       if (!current || !root.current) return;
       stopWaiting();
-      const next = aim(root.current, current.start, current.id, x, y);
+      const next = aim(root.current, current.start, current.id, x, y, touch);
       if (!next.over?.startsWith('composer') || !isEmpty(current.layout, 'composer')) return settle(next);
       if (current.over !== next.over) put({ ...current, over: next.over });
       const timer = window.setTimeout(() => {
