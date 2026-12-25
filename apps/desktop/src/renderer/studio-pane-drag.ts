@@ -1,4 +1,13 @@
-import type { Dispatch, DragEvent, MutableRefObject, RefObject, SetStateAction } from 'react';
+import {
+  type Dispatch,
+  type DragEvent,
+  type MutableRefObject,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useRef,
+} from 'react';
 
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import type { StudioModelEntry } from './studio-route-menu-model';
@@ -22,19 +31,47 @@ import type { StudioActionState } from './studio-pane-asset-routes';
 import type { StudioRecentItem } from './studio-pane-references';
 import { studioWayLabel } from './studio-pane-support';
 import { studioWayFor, studioWayRoom } from './studio-request-options';
-import type {
-  MediaAsset,
-  MediaControls,
-  MediaKind,
-  MediaLane,
-  StudioClip,
-  StudioInput,
-  StudioOptions,
+import {
+  callCapability,
+  type MediaAsset,
+  type MediaControls,
+  type MediaKind,
+  type MediaLane,
+  type StudioApi,
+  type StudioClip,
+  type StudioInput,
+  type StudioOptions,
 } from './studio-support';
+import { studioStandsAlone } from './studio-windows';
+
+/** Where the works' originals are on disk, asked for as one is pressed: a drag can carry only what is known as it
+ *  starts. A Studio in a window of its own hands a work to a conversation this way, which is in another window. */
+function useStudioOriginalPaths(api: StudioApi, active: boolean): (assetId: string) => string {
+  const paths = useRef(new Map<string, string>());
+  useEffect(() => {
+    if (!active || !studioStandsAlone()) return undefined;
+    const pressed = ({ target }: PointerEvent) => {
+      const tile = target instanceof Element ? target.closest<HTMLElement>('.studio-tile[data-studio-asset-id]') : null;
+      const id = tile?.dataset.studioAssetId;
+      if (!id || paths.current.has(id)) return;
+      void callCapability(api, 'resolveMediaFile', [id, { variant: 'original' }]).then(
+        (answer) => {
+          const file = answer as { available?: unknown; path?: unknown } | null;
+          if (file?.available === true && typeof file.path === 'string') paths.current.set(id, file.path);
+        },
+        () => undefined
+      );
+    };
+    window.addEventListener('pointerdown', pressed, true);
+    return () => window.removeEventListener('pointerdown', pressed, true);
+  }, [active, api]);
+  return useCallback((assetId) => paths.current.get(assetId) ?? '', []);
+}
 
 export function useStudioPaneDrag({
   active,
   activeModel,
+  api,
   addDroppedFiles,
   addItems,
   assets,
@@ -60,6 +97,7 @@ export function useStudioPaneDrag({
 }: {
   active: boolean;
   activeModel: string;
+  api: StudioApi;
   addDroppedFiles: (transfer: DataTransfer, target?: StudioSlotTarget | null) => Promise<void>;
   addItems: (entries: StudioSlotItem<StudioReference>[], target?: StudioSlotTarget | null) => unknown;
   assets: readonly MediaAsset[];
@@ -124,6 +162,7 @@ export function useStudioPaneDrag({
   const recentRefusal = (input: StudioInput) =>
     studioWayFor(controls, kind, options, [input]) === null ? refusalOf(input) : null;
 
+  const originalPath = useStudioOriginalPaths(api, active);
   const { hub: dragHub, ghost: dragGhost } = useStudioDragHub({
     active,
     within: (node) => Boolean(studioRootRef.current?.contains(node) || railHost?.contains(node)),
@@ -133,6 +172,7 @@ export function useStudioPaneDrag({
     onFiles: (transfer, target) => void addDroppedFiles(transfer, target),
     // Only this computer's media lane serves a work's original to a drop outside the app.
     originalUrl: (assetId) => (localTransport ? assetUrl(assetId, 'original') : ''),
+    originalPath,
     // Dragged out of the slots: its slot stays empty and it leads the recent files. Only the item dragged
     // leaves, wherever an add during the drag put it.
     onRemove: (target, item) => {

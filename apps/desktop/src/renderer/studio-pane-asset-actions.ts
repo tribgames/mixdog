@@ -99,9 +99,11 @@ export async function deleteStudioAsset(
  *  Undo brings it back. Leaving the Studio deletes whatever is still waiting and takes its Undo away. */
 export function useStudioDeferredDeletes(
   commit: (asset: MediaAsset) => Promise<void>,
-  dismissToast: (id: string) => void = dismissDesktopToast
+  dismissToast: (id: string) => void = dismissDesktopToast,
+  /** Works the window this Studio came from is deleting. */
+  initialHidden: readonly string[] = []
 ) {
-  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [hiddenIds, setHiddenIds] = useState<ReadonlySet<string>>(() => new Set(initialHidden));
   const waiting = useRef(new Map<string, { asset: MediaAsset; timer: number; toast?: string }>());
   const dismissRef = useRef(dismissToast);
   dismissRef.current = dismissToast;
@@ -114,17 +116,19 @@ export function useStudioDeferredDeletes(
       return next;
     });
   }, []);
-  useEffect(() => {
-    const pending = waiting.current;
-    return () => {
-      for (const { asset, timer, toast } of pending.values()) {
+  /** Deletes whatever is still waiting, its Undo gone. */
+  const flush = useCallback(async (): Promise<void> => {
+    const pending = [...waiting.current.values()];
+    waiting.current.clear();
+    await Promise.all(
+      pending.map(({ asset, timer, toast }) => {
         window.clearTimeout(timer);
         if (toast) dismissRef.current(toast);
-        void commitRef.current(asset);
-      }
-      pending.clear();
-    };
+        return commitRef.current(asset);
+      })
+    );
   }, []);
+  useEffect(() => () => void flush(), [flush]);
   /** Hides `asset` until its delete goes through; `toast` is its Undo toast, closed if the Studio leaves first. */
   const hide = useCallback(
     (asset: MediaAsset, toast?: string) => {
@@ -148,7 +152,7 @@ export function useStudioDeferredDeletes(
     },
     [reveal]
   );
-  return { hiddenIds, hide, undo };
+  return { flush, hiddenIds, hide, undo };
 }
 
 /** What Regenerate and Reuse need of a result: the request of its run while this pane lists it, else the inputs its

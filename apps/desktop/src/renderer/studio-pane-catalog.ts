@@ -16,6 +16,20 @@ import {
   type StudioApi,
 } from './studio-support';
 import { rawNotice, type ScreenNotice, screenNoticeText } from './ErrorNotice';
+import { onStudioNote, studioStandsAlone, tellStudioWindows } from './studio-windows';
+
+// Connectors are connected in the main window, where the Studio may not stand.
+let toldByAnother = false;
+if (typeof window !== 'undefined') {
+  window.addEventListener(CONNECTORS_CHANGED_EVENT, () => {
+    if (!toldByAnother) tellStudioWindows({ type: 'connectors' });
+  });
+}
+onStudioNote('connectors', () => {
+  toldByAnother = true;
+  window.dispatchEvent(new Event(CONNECTORS_CHANGED_EVENT));
+  toldByAnother = false;
+});
 
 /** The lanes' catalog failures as one pane error ('' when none failed). */
 function catalogErrorsText(lanes: readonly MediaLane[]): string {
@@ -72,7 +86,13 @@ export function useStudioLaneCatalog(
   useEffect(() => {
     const reload = () => void loadLanes().catch((reason) => setError(rawNotice(reason)));
     window.addEventListener(CONNECTORS_CHANGED_EVENT, reload);
-    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, reload);
+    // Providers are signed in to in the main window: a Studio of its own looks again as the user comes back to it.
+    const alone = studioStandsAlone();
+    if (alone) window.addEventListener('focus', reload);
+    return () => {
+      window.removeEventListener(CONNECTORS_CHANGED_EVENT, reload);
+      if (alone) window.removeEventListener('focus', reload);
+    };
   }, [loadLanes, setError]);
   return { lanes, loadLanes, catalogErrorText: catalogErrorsText(lanes) };
 }

@@ -38,6 +38,7 @@ import { useUnsentInput } from './use-unsent-input';
 export function useStudioPaneAttachments({
   active,
   activeModel,
+  arrived = null,
   assetUrl,
   controls,
   kind,
@@ -49,6 +50,8 @@ export function useStudioPaneAttachments({
 }: {
   active: boolean;
   activeModel: string;
+  /** What another window's pane held; it stands for the stored draft. */
+  arrived?: StudioAttachments<StudioReference> | null;
   assetUrl: (assetId: string, variant: string) => string;
   controls: MediaControls;
   kind: MediaKind;
@@ -59,7 +62,9 @@ export function useStudioPaneAttachments({
   thumbs: Record<string, string>;
 }) {
   // Pictures, videos and audio clips shared across kinds, models and ways.
-  const [attachments, setAttachments] = useState<StudioAttachments<StudioReference>>(() => EMPTY_STUDIO_ATTACHMENTS);
+  const [attachments, setAttachments] = useState<StudioAttachments<StudioReference>>(
+    () => arrived ?? EMPTY_STUDIO_ATTACHMENTS
+  );
   const fileInput = useRef<HTMLInputElement>(null);
 
   // A video is made one way at a time; switching kind, model or way keeps every attachment and only
@@ -123,7 +128,8 @@ export function useStudioPaneAttachments({
       arranged: currentAttachments.arranged,
     },
     hydrateAttachments,
-    announceUnsaved
+    announceUnsaved,
+    arrived !== null
   );
   // Recent offers what the slots do not show now (a kept item comes back from it), shown as the slots show it.
   const recent = useMemo(

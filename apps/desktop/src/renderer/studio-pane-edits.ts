@@ -19,6 +19,7 @@ export function useStudioPaneEdits({
   activeModel,
   assetUrl,
   creditLimit,
+  initialEngine = '',
   lane,
   lanes,
   painting,
@@ -33,6 +34,8 @@ export function useStudioPaneEdits({
   activeModel: string;
   assetUrl: (assetId: string, variant: string) => string;
   creditLimit: number | null;
+  /** The model picked for edits as the pane opens. */
+  initialEngine?: string;
   lane: MediaLane | null;
   lanes: readonly MediaLane[];
   painting: MediaAsset | null;
@@ -40,7 +43,7 @@ export function useStudioPaneEdits({
   readOriginalMedia: (asset: MediaAsset) => Promise<MediaBytes>;
   setError: Dispatch<SetStateAction<ScreenNotice>>;
   setKind: (next: MediaKind) => void;
-  setPainting: Dispatch<SetStateAction<MediaAsset | null>>;
+  setPainting: (asset: MediaAsset | null) => void;
   setSelected: Dispatch<SetStateAction<MediaAsset | null>>;
   startQueuedRequest: (request: QueuedMediaRequest) => Promise<boolean>;
 }) {
@@ -74,7 +77,7 @@ export function useStudioPaneEdits({
   // A picture is edited by any signed-in image model that edits: the one picked for edits, else the model
   // in use, else the first.
   const editEngines = useMemo(() => studioEditEngines(lanes), [lanes]);
-  const [editEnginePick, setEditEnginePick] = useState('');
+  const [editEnginePick, setEditEnginePick] = useState(initialEngine);
   const editEngine = studioEditEngine(editEngines, editEnginePick, { lane: lane?.id || '', model: activeModel });
   const editCreditLimit = editEngine?.connector ? creditLimit : null;
   // Only its own picture: while it is still on its way the editor waits, never showing the work paged from.
@@ -101,6 +104,7 @@ export function useStudioPaneEdits({
     editAsset,
     editCreditLimit,
     editEngine,
+    editEnginePick,
     editEngines,
     editImage,
     paintingPreview,

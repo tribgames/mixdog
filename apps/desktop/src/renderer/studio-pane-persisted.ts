@@ -75,19 +75,22 @@ export function useStudioTileSize(): [number, (next: number) => void] {
   return [tileSize, updateTileSize];
 }
 
+function storedThumbRatios(): Record<string, number> {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(RATIO_CACHE_KEY) || '{}');
+    return raw && typeof raw === 'object' ? (raw as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
 export function useStudioThumbRatios(): [Record<string, number>, (asset: MediaAsset) => void] {
-  const [ratios, setRatios] = useState<Record<string, number>>(() => {
-    try {
-      const raw = JSON.parse(window.localStorage.getItem(RATIO_CACHE_KEY) || '{}');
-      return raw && typeof raw === 'object' ? (raw as Record<string, number>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const [ratios, setRatios] = useState<Record<string, number>>(storedThumbRatios);
   const rememberRatio = (asset: MediaAsset) => {
     setRatios((current) => {
       if (current[asset.id]) return current;
-      const next = { ...current, [asset.id]: mediaFrameRatio(asset) };
+      // Another window's Studio keeps its ratios in the same place.
+      const next = { ...storedThumbRatios(), ...current, [asset.id]: mediaFrameRatio(asset) };
       try {
         window.localStorage.setItem(RATIO_CACHE_KEY, JSON.stringify(next));
       } catch {
