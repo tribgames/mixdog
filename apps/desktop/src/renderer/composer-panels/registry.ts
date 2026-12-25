@@ -54,10 +54,8 @@ export const COMPOSER_PANELS = {
 } satisfies Record<string, PanelEntry>;
 export type ComposerPanelId = keyof typeof COMPOSER_PANELS;
 
-const IN_USAGE = ['tokens', 'speed', 'cache', 'cost'];
-
 /** The panel an element opens; null for one that has none of its own. */
 export function panelOf(element: string): ComposerPanelId | null {
-  if (IN_USAGE.includes(element) || element.startsWith('usage:')) return 'usage';
+  if (element.startsWith('usage:')) return 'usage';
   return Object.hasOwn(COMPOSER_PANELS, element) ? (element as ComposerPanelId) : null;
 }

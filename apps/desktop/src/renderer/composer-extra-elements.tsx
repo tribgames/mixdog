@@ -19,6 +19,7 @@ import { usePaneKey } from './pane-key-context';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from './routines-tile';
 import { useSessionAttentionIndex } from './session-attention-index';
 import { sessionCostItem, useSessionCost } from './session-ledger-cost';
+import { writeUsageSurfaceMode } from './usage-surface-mode';
 import { useVisualizeState } from './visualize-store';
 
 /** How many outputs the conversation shows. */
@@ -68,13 +69,19 @@ function ProjectElement({ compact, sessionId, projectLabel }: ComposerElementPro
   );
 }
 
-/** The conversation's estimated cost, as the session panel's Usage row words it. */
+/** The conversation's estimated cost, as the session panel's Usage row words it; a press opens the usage window, as the
+ *  readout's does. */
 function CostElement({ compact, sessionId }: ComposerElementProps) {
   const cost = sessionCostItem(useSessionCost(sessionId, usePaneSlice(sessionId, usageSlice).stats));
+  const actions = useComposerElementActions();
   if (!cost) return null;
   const { text, label } = cost;
+  const open = () => {
+    writeUsageSurfaceMode('tokens');
+    actions?.openUsage();
+  };
   return (
-    <ElementSegment compact={compact} title={label} panel="cost">
+    <ElementSegment compact={compact} title={label} onClick={actions ? open : undefined}>
       {text}
     </ElementSegment>
   );

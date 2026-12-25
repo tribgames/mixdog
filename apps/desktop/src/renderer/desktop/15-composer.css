@@ -2636,7 +2636,7 @@ html:not([data-mixdog-mobile-tabs])
   background: var(--mx-danger);
 }
 /* Hover answers like the model trigger beside it: a wash and the text colour. */
-:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible, [aria-expanded="true"]) {
+:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

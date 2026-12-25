@@ -187,7 +187,7 @@ test.describe('usage', () => {
     assert.deepEqual([tab(), actions.opened], ['', ['quota']]);
 
     clearQuotaFocus();
-    const again = await open(t, 'cost', { actions, sessionId });
+    const again = await open(t, 'usage', { actions, sessionId });
     assert.equal(text(again.foot()), '5.0M tokens·62 tok/s·Cache hit 98.0%·$3.40');
     await again.press(again.foot().querySelector('button'));
     assert.deepEqual([again.tab(), actions.opened], ['', ['quota', 'tokens']]);
@@ -197,7 +197,7 @@ test.describe('usage', () => {
   test('a new task has no foot, a session without a cost or a cache hit no word of them', async (t) => {
     assert.equal((await open(t, 'usage')).foot(), null);
     const stats = { usageReadout: { ...STATS.usageReadout, cacheRead: 0, cacheHitShare: undefined }, costUsd: 0 };
-    const { foot } = await open(t, 'tokens', { sessionId: priced(conversation({ stats }).sessionId, 0) });
+    const { foot } = await open(t, 'usage', { sessionId: priced(conversation({ stats }).sessionId, 0) });
     assert.equal(text(foot()), '140.0k tokens·62 tok/s');
   });
 
@@ -221,7 +221,7 @@ test.describe('usage', () => {
     t.after(() => Object.defineProperty(window.HTMLElement.prototype, 'offsetTop', place));
     const { all } = await open(t, 'usage:claude');
     assert.equal(all('.composer-usage-limits')[0].scrollTop, 64);
-    assert.equal((await open(t, 'tokens')).all('.composer-usage-limits')[0].scrollTop, 0);
+    assert.equal((await open(t, 'usage')).all('.composer-usage-limits')[0].scrollTop, 0);
   });
 });
 

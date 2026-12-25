@@ -16,6 +16,7 @@ import { createRoot } from 'react-dom/client';
 import { publishAgentRooms } from './agent-room-store.ts';
 import { preloadSessionGoalIsland, PaneContextIndicator, PaneGoalIsland } from './app-snapshot-views.tsx';
 import { preloadTurnReview } from './ComposerDock.tsx';
+import { ComposerElementActionsProvider } from './composer-element-actions.ts';
 import { noteDraftPromotion } from './composer-draft.ts';
 import { applyPreset, getComposerLayout, hidingOrder, PLACES, setComposerLayout } from './composer-layout.ts';
 import { composerView } from './composer-surface-layout.ts';
@@ -55,6 +56,7 @@ const branches = {
 };
 const answers = {
   getProviderSetup: { oauth: [{ id: MODEL.provider, authenticated: true }] },
+  get getSessionUsage() { return scene.cost ? { turns: 1, costUsd: 3.4, costUnpricedTurns: 0, unmeasuredTurns: 0 } : null; },
   getSessionReviewDiff: { supported: true, authoritative: true, complete: true, patch: '', files },
   getTurnReviewDiff: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 },
   getProjectBranchMenu: branches,
@@ -83,6 +85,9 @@ window.mixdogDesktop = new Proxy(api, {
 
 const noop = () => {};
 window.stops = 0;
+window.usageOpens = 0;
+const openUsage = () => { window.usageOpens += 1; };
+const elementActions = { openView: noop, openSessions: noop, openUsage, views: [], descriptors: new Map() };
 const actions = new Proxy({ composerInvokeResult: (action) => action(), composerAbort: () => { window.stops += 1; } }, { get: (own, name) => own[name] ?? noop });
 const WORKFLOWS = ['Default', 'Review', 'Design'];
 const offerWorkflows = (count) =>
@@ -129,6 +134,7 @@ const draw = () => {
   if (!draft) defaultSessionLaneStore.apply({ sessionId, snapshot });
   root.render(
     <SurfaceActiveContext.Provider value={active}>
+    <ComposerElementActionsProvider value={elementActions}>
     <main key={shows} className="conversation" style={{ height: '100%', justifyContent: 'flex-end' }}>
       <ConversationComposerDock
         snapshot={snapshot} routeSnapshot={snapshot} sessionAddress={sessionId} selectedSessionId={sessionId}
@@ -138,7 +144,7 @@ const draw = () => {
         draftWorkflow={null} draftOrchestrationMode={draft ? 'swarm' : null} draftModelSelection={null}
         onDraftModelSelection={draft ? noop : undefined} onDraftWorkflow={noop} onDraftOrchestrationMode={noop}
         contextIndicator={<PaneContextIndicator sessionId={sessionId} hidden={false} onViewDetails={noop} />}
-        usageReadout={<ComposerUsageReadout snapshot={snapshot} onOpenUsage={noop} />}
+        usageReadout={<ComposerUsageReadout snapshot={snapshot} onOpenUsage={openUsage} />}
         goalIsland={<PaneGoalIsland sessionId={sessionId} hidden={false} />}
         paneLeafId="" agentMode={Boolean(scene.room || scene.chat)} draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
         routeProject={CWD} onOpenSessionDiff={noop} settledItems={[]} openFile={noop} recoveryScope="s1" heldItems={[]}
@@ -151,6 +157,7 @@ const draw = () => {
       />
       {scene.panel && <SidePanel sessionId={sessionId} draftId={draft ? 'd1' : ''} />}
     </main>
+    </ComposerElementActionsProvider>
     </SurfaceActiveContext.Provider>
   );
   if (scene.studio) studio.render(<ComposerStudioPanel key={shows} snapshot={snapshot} active />);

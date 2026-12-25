@@ -73,10 +73,6 @@ test('each element has the panel it opens, and what opens a menu or a view of it
     pull: 'pull',
     usage: 'usage',
     context: 'context',
-    tokens: 'usage',
-    speed: 'usage',
-    cache: 'usage',
-    cost: 'usage',
   });
   assert.equal(panelOf('usage:claude'), 'usage');
   assert.equal(panelOf('toString'), null);
@@ -120,8 +116,8 @@ test('a panel is given the element, the conversation or new task, the project, t
     inUse: { provider: 'p', model: 'm', account: 'a1' },
     readOnly: false,
   });
-  await press('panel:cost');
-  assert.equal(given.at(-1).element, 'cost', 'the same panel goes on for another element of it');
+  await press('panel:usage');
+  assert.equal(given.at(-1).element, 'usage', 'the same panel goes on for another element of it');
   await act(async () => close());
   assert.equal(tab(), '');
 });

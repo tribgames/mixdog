@@ -38,7 +38,7 @@ function readUsageSurfaceMode(): UsageSurfaceMode {
   }
 }
 
-function writeUsageSurfaceMode(mode: UsageSurfaceMode): void {
+export function writeUsageSurfaceMode(mode: UsageSurfaceMode): void {
   try {
     window.localStorage.setItem(MODE_STORAGE_KEY, mode);
   } catch {

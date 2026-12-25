@@ -32,13 +32,13 @@ const read = (page) =>
     };
   });
 const settled = (page) => page.evaluate(() => window.settled());
-const pressItem = async (page, id) => {
+const pressItem = async (page, id, how = 'click') => {
   const button = await page.evaluateHandle(
     (item) =>
       [...document.querySelectorAll(`[data-item="${item}"] button`)].find((each) => each.getClientRects().length > 0),
     id
   );
-  await button.click();
+  await button[how]();
   await settled(page);
 };
 
@@ -80,7 +80,7 @@ test('an element opens its panel over the island from every zone, and the draft 
 
 test('one panel is open at a time, whoever opens the next, and an Escape under it does not stop the turn', async (t) => {
   const page = await dockPage(t);
-  await show(page, { places: { ...REST, 'below-left': [['project', 'tokens', 'speed', 'shells', 'usage']] } });
+  await show(page, { places: { ...REST, 'below-left': [['project', 'usage:claude', 'shells', 'usage']] } });
   const at = () =>
     page.evaluate(() => ({
       panels: [...document.querySelectorAll('.composer-island .composer-island-panel')]
@@ -92,8 +92,8 @@ test('one panel is open at a time, whoever opens the next, and an Escape under i
     }));
   for (const [id, panel] of [
     ['project', 'project'],
-    ['tokens', 'usage'],
-    ['speed', 'usage'],
+    ['usage:claude', 'usage'],
+    ['usage', 'usage'],
     ['shells', 'shells'],
     ['usage', 'usage'],
   ]) {
@@ -146,17 +146,50 @@ test('a new task and a phone open theirs over an island of nothing, which takes 
   }
 });
 
-test('the phone’s own look opens the usage panel from its line, in the island’s place', async (t) => {
-  const page = await dockPage(t, { phone: { width: 390, height: 760 } });
-  await show(page, { untouched: true });
-  const rest = await read(page);
-  await page.tap('.composer-model-line .composer-usage-readout');
-  await settled(page);
-  const { open, heads, gap, dock } = await read(page);
-  assert.deepEqual({ open, heads, gap, dock }, { open: 'Usage', heads: 1, gap: 12, dock: rest.dock });
-  await page.tap(CLOSE);
-  await settled(page);
-  assert.equal((await read(page)).open, '');
+test('the tokens, the speed, the cache hit and the cost open the usage window from every zone, by mouse, finger and key', async (t) => {
+  const [pc, phone] = [await dockPage(t), await dockPage(t, { phone: { width: 412, height: 915 } })];
+  const figures = [
+    ['tokens', 'speed'],
+    ['cache', 'cost'],
+  ];
+  const zones = ['island-start', 'island-mid', 'island-end', 'composer-left', 'below-left'];
+  const opensWindow = async (page, press, what) => {
+    const opens = () => page.evaluate(() => window.usageOpens);
+    const before = await opens();
+    await press();
+    assert.deepEqual([(await opens()) - before, (await read(page)).open], [1, ''], what);
+  };
+  for (const page of [pc, phone]) {
+    for (const [place, ids] of zones.flatMap((zone) => figures.map((pair) => [zone, pair]))) {
+      await show(page, { cost: true, places: { [place]: [ids] } });
+      for (const id of ids) {
+        if (page === phone) {
+          await opensWindow(phone, () => pressItem(phone, id, 'tap'), `phone ${place} ${id}`);
+          continue;
+        }
+        await opensWindow(pc, () => pressItem(pc, id), `PC ${place} ${id}`);
+        for (const key of ['Enter', 'Space'])
+          await opensWindow(pc, () => enter(pc, id, key), `PC ${place} ${id}, ${key}`);
+      }
+    }
+  }
+
+  await show(pc, { places: { ...REST, 'below-left': [['project', 'tokens']] } });
+  await pressItem(pc, 'project');
+  assert.equal((await read(pc)).open, 'Project');
+  await opensWindow(pc, () => pressItem(pc, 'tokens'), 'a press outside a panel closes it');
+  await show(pc, { approval: true, places: { ...REST, 'below-left': [['tokens']] } });
+  await opensWindow(pc, () => pressItem(pc, 'tokens'), 'while an approval waits');
+
+  await show(phone, { untouched: true });
+  await phone.evaluate(() => window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota'));
+  const pressLine = async () => {
+    await phone.tap('.composer-model-line .composer-usage-readout');
+    await settled(phone);
+  };
+  await opensWindow(phone, pressLine, 'the phone’s own line');
+  const mode = await phone.evaluate(() => window.localStorage.getItem('mixdog.desktop.usage-surface-mode.v1'));
+  assert.equal(mode, 'tokens');
 });
 
 test('the model and the workflow open their menus upward from the island', async (t) => {
@@ -289,12 +322,6 @@ test('a panel goes with an element that has nothing left to tell', async (t) => 
     await window.settled();
   });
   assert.equal((await read(page)).open, '', 'a provider without usage');
-
-  await show(page, { places: { ...REST, 'below-left': [['speed']] } });
-  await pressItem(page, 'speed');
-  assert.equal((await read(page)).open, 'Usage');
-  await page.evaluate(() => window.redraw({ statless: true }));
-  assert.equal((await read(page)).open, '', 'no speed measured');
 });
 
 test('a panel goes with an element its zone has no room left for', async (t) => {
@@ -312,16 +339,6 @@ test('a panel goes with an element its zone has no room left for', async (t) => 
     );
     assert.equal((await read(page)).open, '', `${place}: folded away`);
   }
-
-  const phone = await dockPage(t, { phone: { width: 390, height: 760 } });
-  await show(phone, { untouched: true });
-  await phone.tap('.composer-model-line .composer-usage-readout');
-  await settled(phone);
-  assert.equal((await read(phone)).open, 'Usage');
-  await phone.evaluate(() => document.querySelector('.composer-model-line').style.setProperty('width', '60px'));
-  await settled(phone);
-  assert.ok(await phone.evaluate(() => document.querySelector('.composer-usage-readout').hidden));
-  assert.equal((await read(phone)).open, '', 'the phone’s own line');
 });
 
 test('closing by mouse leaves the draft and what is being composed in it alone', async (t) => {
@@ -375,12 +392,12 @@ const focused = (page) =>
     const item = activeElement.closest('[data-item]')?.dataset.item ?? '';
     return { on: activeElement.tagName, item, seen: activeElement.getClientRects().length > 0 };
   });
-const enter = async (page, id) => {
+const enter = async (page, id, key = 'Enter') => {
   await page.evaluate((item) => {
     const buttons = [...document.querySelectorAll(`[data-item="${item}"] button`)];
     buttons.find((each) => each.getClientRects().length).focus();
   }, id);
-  await page.keyboard.press('Enter');
+  await page.keyboard.press(key);
   await settled(page);
 };
 
@@ -388,10 +405,10 @@ test('from inside one panel the focus goes into the next, and back to where the 
   const page = await dockPage(t);
   const inside = () => page.evaluate(() => document.activeElement.dataset.panel ?? '');
   for (const island of [[['goal']], []]) {
-    await show(page, { places: { ...REST, 'island-mid': island, 'below-left': [['project', 'tokens']] } });
+    await show(page, { places: { ...REST, 'island-mid': island, 'below-left': [['project', 'usage']] } });
     await enter(page, 'project');
     assert.equal(await inside(), 'project');
-    await pressItem(page, 'tokens');
+    await pressItem(page, 'usage');
     assert.equal(await inside(), 'usage', 'from inside one panel into the next');
     await page.keyboard.press('Escape');
     await settled(page);

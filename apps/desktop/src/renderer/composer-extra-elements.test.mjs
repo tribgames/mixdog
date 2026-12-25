@@ -311,8 +311,10 @@ test('cost: the usage ledger’s, whatever the live stats count', async (t) => {
   );
   assert.equal(view.text(), '$3.40');
   assert.equal(view.node().title, '$3.40 est. cost');
+  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
   await view.click();
-  assert.deepEqual([view.opened(), view.asked], ['panel:cost', []]);
+  assert.deepEqual([view.opened(), view.asked], ['', [['usage']]]);
+  assert.equal(window.localStorage.getItem('mixdog.desktop.usage-surface-mode.v1'), 'tokens');
 });
 
 const HOUR = 60 * MINUTE;

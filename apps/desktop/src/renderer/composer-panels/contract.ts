@@ -4,8 +4,8 @@ import type { ModelInUse } from '../use-provider-usage';
 /** What a panel is given, the same in a conversation, a new task, a bot's chat, a server's window and a conversation's own
  *  window. What it opens outside the composer it opens through `useComposerElementActions()`. */
 export interface ComposerPanelProps {
-  /** The element pressed: `usage:<subscription>` names the provider meant, and `tokens`, `speed`, `cache` and `cost` share
-   *  the panel of `usage`. It changes in place while that panel is open. */
+  /** The element pressed: `usage:<subscription>` names the provider meant and shares the panel of `usage`. It changes in
+   *  place while that panel is open. */
   element: string;
   /** '' in a new task that has not started. */
   sessionId: string;
