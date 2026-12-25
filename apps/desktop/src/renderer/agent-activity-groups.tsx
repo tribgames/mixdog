@@ -153,7 +153,10 @@ export function AgentRowFrame({
       {...dragProps}
       onPointerEnter={prefetch}
       onFocus={prefetch}
-      onPointerDown={prefetch}
+      onPointerDown={(event) => {
+        prefetch();
+        dragProps.onPointerDown?.(event);
+      }}
       onClick={() => {
         if (!sessionId || clickSuppressed()) return;
         if (lead) onOpenLeadSession?.(ownerSessionId);

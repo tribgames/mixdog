@@ -18,7 +18,7 @@ import { canSeparate, loadSeparateSurface } from './surfaces';
 import './carry.css';
 
 const BEGIN_PX = 10;
-const ROW_BEGIN_PX = 4;
+const OPENS_BEGIN_PX = 4;
 const CLEAR_PX = 15;
 const CLEAR_TOUCH_PX = 50;
 /** How far into a window the pointer holds it, where what was grabbed has no place in it. */
@@ -33,6 +33,8 @@ export interface Grip {
   /** Clear of this the part comes off; without one, past the window's edge. */
   strip?: Element | null;
   inner?: InnerCarry;
+  /** A press alone opens it: only a drag makes its window ready, and let go where it came from it is as it was. */
+  opens?: boolean;
 }
 
 type Workspace = Parameters<typeof aimAt>[3];
@@ -134,6 +136,14 @@ function clearOf(strip: DOMRect | undefined, off: number, { x, y }: SeparatePoin
   return x < strip.left - off || x > strip.right + off || y < strip.top - off || y > strip.bottom + off;
 }
 
+/** Just off its strip an item still moves along it, level with where it was grabbed, and not over what lies beside. */
+function along(strip: DOMRect | undefined, start: SeparatePoint, at: SeparatePoint): SeparatePoint {
+  if (!strip || !clearOf(strip, -1, at)) return at;
+  return strip.width > strip.height
+    ? { x: Math.max(strip.left, Math.min(at.x, strip.right - 1)), y: start.y }
+    : { x: start.x, y: Math.max(strip.top, Math.min(at.y, strip.bottom - 1)) };
+}
+
 /** The pointer that went down on `grip` holds it until it is let go. */
 export function hold(down: PointerEvent, grip: Grip): void {
   release?.();
@@ -145,7 +155,8 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const start = pointOf(down);
   const strip = grip.strip?.getBoundingClientRect();
   const off = pointerType === 'touch' ? CLEAR_TOUCH_PX : CLEAR_PX;
-  const begins = grip.strip ? BEGIN_PX : ROW_BEGIN_PX;
+  const begins = grip.opens ? OPENS_BEGIN_PX : BEGIN_PX;
+  let ready = !grip.opens;
   let phase: 'pressed' | 'inside' | 'out' = 'pressed';
   let at = start;
   let begun: SeparateBegun | null = null;
@@ -197,7 +208,6 @@ export function hold(down: PointerEvent, grip: Grip): void {
     } catch {
       // A pointer that is gone sends no more moves either.
     }
-    if (!grip.strip) prepare(part);
     inner?.begin(start);
   };
   const takeOut = () => {
@@ -238,12 +248,15 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const follow = (event: PointerEvent) => {
     at = pointOf(event);
     if (phase === 'pressed') {
-      if (Math.hypot(at.x - start.x, at.y - start.y) <= begins || (!inner && !clearOf(strip, off, at))) return;
+      if (Math.hypot(at.x - start.x, at.y - start.y) <= begins) return;
+      if (!ready) prepare(part);
+      ready = true;
+      if (!inner && !clearOf(strip, off, at)) return;
       begin();
     }
     if (phase === 'inside') {
       if (!clearOf(strip, off, at)) {
-        inner?.move(at);
+        inner?.move(along(strip, start, at));
         return;
       }
       takeOut();
@@ -253,9 +266,13 @@ export function hold(down: PointerEvent, grip: Grip): void {
     mark(key, aimHere());
   };
   const letGo = () => {
-    if (phase === 'inside') inner?.drop(at);
+    if (phase === 'inside') inner?.drop(along(strip, start, at));
     if (phase === 'out') {
       const target = aimHere();
+      if (grip.opens && strip && !target && !heldIn && !clearOf(strip, 0, at)) {
+        cancel();
+        return;
+      }
       if (target) landings.set(key, target.landing);
       api.drop(heldIn?.takes ? { window: heldIn.window } : (target?.place ?? null));
     }
@@ -307,7 +324,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
     if (phase === 'inside') inner?.cancel();
     end();
   };
-  if (grip.strip) prepare(part);
+  if (ready) prepare(part);
 }
 
 function prepare(part: SeparatePart): void {

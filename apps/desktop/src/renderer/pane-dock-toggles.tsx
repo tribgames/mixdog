@@ -22,6 +22,7 @@ import { holdSideView } from './side-view-drag';
 import { attachableTo } from './side-view-groups';
 import { useSideViewArrangement } from './side-view-title';
 import { usePanelShut, usePanelWindow } from './separate/out-parts';
+import { toggleGrip } from './separate/part-menu';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -244,7 +245,11 @@ export function PaneDockToggles({
       {inStrip.map(({ root, descriptor, active, away, inPanel, unavailable, label, toggle }) => {
         const Icon = descriptor.icon;
         const openLabel = inPanel || away ? label : t('Open {{label}}', { label });
-        const movable = arrangement !== null && !unavailable && attachableTo(root, 'panel');
+        const grip =
+          sessionId && !unavailable && (root === 'terminal' || root === 'browser' || root === 'visualize')
+            ? toggleGrip(root, sessionId)
+            : {};
+        const movable = !grip.onPointerDown && arrangement !== null && !unavailable && attachableTo(root, 'panel');
         return (
           <button
             key={root}
@@ -257,11 +262,13 @@ export function PaneDockToggles({
             data-tooltip={active ? t('Close {{label}}', { label }) : openLabel}
             onPointerEnter={descriptor.onPrefetch}
             onFocus={descriptor.onPrefetch}
+            data-part-grip={grip['data-part-grip']}
             onPointerDown={(event) => {
               if (event.button === 0) descriptor.onPrefetch?.();
+              grip.onPointerDown?.(event);
             }}
             draggable={movable}
-            data-drag-handle={movable ? '' : undefined}
+            data-drag-handle={movable || grip.onPointerDown ? '' : undefined}
             onDragStart={(event) =>
               holdSideView(event.nativeEvent, { id: root, by: 'icon', picture: event.currentTarget })
             }

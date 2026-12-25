@@ -19,6 +19,7 @@ import {
   ProviderIcon,
   routeDaybreakBlue,
 } from './provider-display';
+import { rowGrip } from './separate/part-menu';
 
 /** The brand of the model an agent runs on marks its row; `size` enlarges it
  *  for an avatar. */
@@ -46,6 +47,7 @@ export function useSessionDragSource(sessionId: string, title: string, botId?: s
   return {
     clickSuppressed: () => suppressClick.current,
     dragProps: {
+      ...rowGrip(sessionId, Boolean(sessionId)),
       draggable: Boolean(sessionId || botId),
       'data-dragging': dragging ? 'true' : undefined,
       onDragStart(event: React.DragEvent<HTMLElement>) {

@@ -13,7 +13,7 @@ const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useSeparateWindows } = await import('./use-separate-windows.ts');
 const { loadSeparateSurface, standInSurface } = await import('./surfaces.ts');
 const { outParts, panelShut, panelWindow, partsLoaded, resetOutParts, useTabsHere } = await import('./out-parts.ts');
-const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
+const { panelGrip, panelMenuItem, rowGrip, tabGrip, tabMenuItem, toggleGrip } = await import('./part-menu.ts');
 const { closeWindowsOf, focusPanelWindow, notePutAway, setOutPart, tabWindow } = await import('./out-parts.ts');
 const { reopenDraft } = await import('./part-state.ts');
 const { closeSessionTerminalTab, getSessionTerminalTabs, openSessionTerminalTab } = await import(
@@ -103,8 +103,16 @@ function Page({ seen, sessions }) {
           { className: 'workspace-tabs-shell', 'data-box': `${at * width} 0 ${width} 40` },
           pane.tabs.map((tab) =>
             h('div', { key: navigationKey(tab), 'data-key': navigationKey(tab), ...tabGrip(tab, true) })
-          )
+          ),
+          h('button', { 'data-view': 'visualize', ...toggleGrip('visualize', pane.tabs[0].id) })
         )
+      )
+    ),
+    h(
+      'aside',
+      { className: 'session-sidebar', 'data-box': '1000 0 300 800' },
+      sessions.map(({ id }, at) =>
+        h('div', { key: id, 'data-row': id, 'data-box': `1000 ${at * 30} 300 30`, ...rowGrip(id, true) })
       )
     ),
     h(
@@ -498,6 +506,120 @@ test('along the strip a tab is dragged as before', async (t) => {
   assert.equal(seen.asked('begin').length, 0);
 });
 
+/** A row or a button is pressed to open what it names. */
+const rowOf = (seen, id) => seen.host.querySelector(`[data-row="${id}"]`);
+
+test('a row of the list stands in a window as soon as it is out of the list, and opens in no pane', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const hand = pointer(rowOf(seen, 'b'));
+  await hand.down(1050, 40);
+  assert.deepEqual(seen.asked('prepare'), [], 'a press makes no window ready');
+  await hand.to(1050, 60);
+  assert.deepEqual(seen.asked('prepare'), [['prepare', 'conversation:b']]);
+  await hand.to(986, 60);
+  assert.equal(seen.asked('begin').length, 0, 'still at the list');
+  await hand.to(984, 60);
+  assert.equal(seen.asked('begin')[0][1], 'conversation:b');
+  assert.equal(markOn(), null, 'the edge beside the list does not take it straight back');
+  await hand.to(500, 400);
+  assert.equal(markOn(), null);
+  await hand.up();
+  assert.deepEqual(seen.asked('drop'), [['drop', null]]);
+  assert.deepEqual(seen.shape(), ['session:a']);
+  assert.deepEqual(
+    outParts().map(({ part }) => part.sessionId),
+    ['b']
+  );
+});
+
+test('a row goes into a pane at its title and beside it at its edge', async (t) => {
+  for (const [x, y, panes] of [
+    [500, 20, ['session:b']],
+    [5, 400, [['session:b'], ['session:a']]],
+  ]) {
+    const seen = await open(t, leaf('1', session('a')), { mode: 'single' });
+    const hand = pointer(rowOf(seen, 'b'));
+    await hand.down(1050, 40);
+    await hand.to(500, 400);
+    await hand.to(x, y);
+    assert.ok(markOn(), `${x}, ${y}`);
+    await hand.up();
+    await settle();
+    assert.deepEqual(seen.shape(), panes);
+    assert.deepEqual(outParts(), []);
+    await seen.close();
+  }
+});
+
+for (const [how, back] of [
+  ['let go over its list', (hand) => hand.to(1100, 300).then(() => hand.up())],
+  ['given up with Escape', (hand) => hand.escape()],
+])
+  test(`a row ${how} leaves the panes as they were`, async (t) => {
+    const seen = await open(t, leaf('1', session('a')));
+    for (const id of ['a', 'b']) {
+      const hand = pointer(rowOf(seen, id));
+      await hand.down(1050, 10);
+      await hand.to(500, 400);
+      assert.equal(outParts().length, 1);
+      await back(hand);
+      await settle();
+      assert.deepEqual(seen.shape(), ['session:a'], id);
+      assert.deepEqual(outParts(), []);
+    }
+    assert.deepEqual(seen.asked('drop'), []);
+  });
+
+test('just off its list or its strip an item is still moved along it, over nothing beside', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const over = new Set();
+  const listen = ({ target }) => over.add(target.dataset.row ?? target.className);
+  window.addEventListener('dragover', listen);
+  t.after(() => window.removeEventListener('dragover', listen));
+  for (const [held, from, to, met] of [
+    [rowOf(seen, 'b'), [1050, 40], [990, 70], 'c'],
+    [seen.tab('session:a'), [50, 20], [90, 50], 'workspace-tabs-shell'],
+  ]) {
+    over.clear();
+    const hand = pointer(held);
+    await hand.down(...from);
+    await hand.to(...to);
+    await hand.up();
+    assert.deepEqual([...over], [met]);
+  }
+  assert.equal(seen.asked('begin').length, 0);
+});
+
+test('the button of a panel takes it out, open or not, and a press only presses it', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const button = seen.host.querySelector('[data-view="visualize"]');
+  const press = pointer(button);
+  await press.down(900, 20);
+  await press.to(902, 21);
+  await press.up();
+  assert.deepEqual(seen.asked('prepare'), []);
+
+  const kept = pointer(button);
+  await kept.down(900, 20);
+  await kept.to(900, 300);
+  assert.equal(seen.asked('begin')[0][1], 'visualize:a');
+  await kept.escape();
+  await settle();
+  assert.deepEqual([...seen.surfaces], [['a', 'terminal']], 'a panel that was not open stays closed');
+  assert.deepEqual(outParts(), []);
+
+  const hand = pointer(button);
+  await hand.down(900, 20);
+  await hand.to(900, 300);
+  await hand.up();
+  assert.deepEqual(seen.asked('drop'), [['drop', null]]);
+  assert.equal(panelWindow('visualize', 'a'), 'visualize:a');
+  const again = pointer(button);
+  await again.down(900, 20);
+  await again.to(900, 300);
+  await again.up();
+  assert.equal(seen.asked('begin').length, 2, 'one that is out is not taken out again');
+});
 test('a part that is out opens nowhere else', async (t) => {
   const seen = await open(t, leaf('1', session('a'), session('b')));
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));

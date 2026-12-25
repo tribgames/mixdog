@@ -1,10 +1,10 @@
-import { type SeparatePart, separateKey } from '../../shared/separate-window';
+import { type SeparatePanelKind, type SeparatePart, separateKey } from '../../shared/separate-window';
 import { t } from '../i18n';
 import type { WorkspaceSelection } from '../nav-types';
 import type { DockHeaderPart } from '../pane-dock-chrome';
 import { type Grip, gripProps, openPartWindow } from './carry';
 import { nativeCarry } from './native-carry';
-import { outPart, panelPart } from './out-parts';
+import { outPart, panelPart, panelWindow } from './out-parts';
 import { canSeparate } from './surfaces';
 import { tabSlide } from './tab-slide';
 
@@ -94,7 +94,16 @@ export function titleGrip(selection: WorkspaceSelection | undefined): ReturnType
   }));
 }
 
-/** A row of the session list: past the window's edge its conversation stands in a window. A finger drags it as before. */
+/** The button of a panel, open or not: out of the title row the panel stands in a window. */
+export function toggleGrip(kind: SeparatePanelKind, sessionId: string): ReturnType<typeof gripProps> {
+  return gripProps(kind, (_target, { currentTarget }) =>
+    panelWindow(kind, sessionId)
+      ? null
+      : { part: panelPart(kind, sessionId), strip: currentTarget.closest('.workspace-tabs-shell'), opens: true }
+  );
+}
+
+/** A row that opens a conversation: out of the list its conversation stands in a window. A finger drags it as before. */
 export function rowGrip(sessionId: string, held: boolean): ReturnType<typeof gripProps> {
   if (!held) return {};
   return gripProps('conversation', (target, { currentTarget, pointerType }) =>
@@ -102,6 +111,13 @@ export function rowGrip(sessionId: string, held: boolean): ReturnType<typeof gri
     outPart(separateKey({ kind: 'conversation', sessionId })) ||
     target.closest('.session-row-actions, .session-title-input')
       ? null
-      : { part: { kind: 'conversation', sessionId }, inner: nativeCarry(currentTarget) }
+      : {
+          part: { kind: 'conversation', sessionId },
+          strip:
+            currentTarget.closest('.session-sidebar') ??
+            currentTarget.closest('.pane-side-dock, .side-panel-view-place, [data-side-part]'),
+          inner: nativeCarry(currentTarget),
+          opens: true,
+        }
   );
 }

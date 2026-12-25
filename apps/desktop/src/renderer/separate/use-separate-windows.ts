@@ -419,7 +419,8 @@ export function useSeparateWindows({
       setOutPart(key, null);
       const tab = tabOf(part, entry);
       if (tab) {
-        if (canceled && entry?.leaving) return;
+        // It was in no pane before it was held.
+        if (canceled && !entry?.home) return;
         paneWorkspace.change((prev) =>
           canceled && snapshot?.after === prev ? snapshot.before : landTab(prev, tab, entry, place, landing)
         );
@@ -430,6 +431,7 @@ export function useSeparateWindows({
         return;
       }
       if (entry?.leaving || !('sessionId' in part) || part.kind === 'conversation') return;
+      if (canceled && !entry?.beside) return;
       showPanel(part.kind, part.sessionId, place, landing);
     }
   );
