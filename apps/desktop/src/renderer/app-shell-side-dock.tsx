@@ -46,6 +46,7 @@ import { resolveAbsoluteLocalPath } from './local-link-resolver';
 import { showErrorToast } from './desktop-toasts';
 import { prefetchSessionChanges } from './session-changes-store';
 import { sessionDiffStripHasTabs } from './use-session-diff-tabs';
+import { panelWindow } from './separate/out-parts';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 import type { useAppSideDocks } from './use-app-side-docks';
 import type { usePaneWorkspace } from './pane-workspace-state';
@@ -215,7 +216,9 @@ export function renderPaneSideDockView(
   const panelViews = context.workbenchSideLayout.layout.panel ?? [];
   const owner = paneDockOwnerOf(active);
   const terminalInPanel =
-    panelViews.includes('terminal') && !(paneDockOpenNow(entry) && paneDockActiveRoot(entry) === 'terminal');
+    panelViews.includes('terminal') &&
+    !(paneDockOpenNow(entry) && paneDockActiveRoot(entry) === 'terminal') &&
+    panelWindow('terminal', surfaceSession('terminal')) === null;
   const filesInPanel = panelViews.includes('files') && !paneFilesShowing(entry);
   const panelPart = (id: WorkbenchSideViewId): SidePanelPart | null => {
     if (!isConversationView(id))

@@ -60,6 +60,62 @@ const rights = (
   permissions: new Set(['clipboard-sanitized-write', ...permissions]),
 });
 
+/** A window with all of these in it. */
+const together = (...all: readonly SeparateRights[]): SeparateRights => ({
+  channels: new Set(all.flatMap(({ channels }) => [...channels])),
+  pushes: new Set(all.flatMap(({ pushes }) => [...pushes])),
+  permissions: new Set(all.flatMap(({ permissions }) => [...permissions])),
+});
+
+const TERMINAL = rights(FILES);
+
+const VISUALIZE = rights(
+  [
+    ...FILES,
+    ...PREVIEWS,
+    DESKTOP_IPC.visualizeState,
+    DESKTOP_IPC.visualizeCommand,
+    DESKTOP_IPC.visualizePaneText,
+    DESKTOP_IPC.visualizeOpenFile,
+    DESKTOP_IPC.visualizePanelSize,
+    DESKTOP_IPC.visualizeFeedbackAttach,
+    DESKTOP_IPC.visualizeCaptureRect,
+    DESKTOP_IPC.visualizeConsumeGesture,
+  ],
+  [DESKTOP_IPC.visualizeChanged],
+  ['fullscreen']
+);
+
+const BROWSER = rights(
+  [
+    DESKTOP_IPC.browserPageFrame,
+    DESKTOP_IPC.browserPageControl,
+    DESKTOP_IPC.browserPageMetadata,
+    DESKTOP_IPC.browserPresentNative,
+    DESKTOP_IPC.browserSetActiveGuest,
+    DESKTOP_IPC.browserPanelShown,
+    DESKTOP_IPC.browserReleasePage,
+    DESKTOP_IPC.browserConfigureGuestViewport,
+    DESKTOP_IPC.browserApprovalDecide,
+    DESKTOP_IPC.browserHistorySearch,
+    DESKTOP_IPC.browserCredentialSuggestions,
+    DESKTOP_IPC.browserCredentialFill,
+    DESKTOP_IPC.browserTakeoverOpen,
+    DESKTOP_IPC.browserPageIdentity,
+  ],
+  [
+    DESKTOP_IPC.browserOpenRequested,
+    DESKTOP_IPC.browserSessionReleased,
+    DESKTOP_IPC.browserGuestViewportChanged,
+    DESKTOP_IPC.browserRemoteViewerChanged,
+    DESKTOP_IPC.browserFullscreenChanged,
+    DESKTOP_IPC.browserApproval,
+    DESKTOP_IPC.browserTakeoverState,
+    DESKTOP_IPC.browserPageIdentityChanged,
+  ],
+  ['fullscreen']
+);
+
 export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
   settings: rights(
     [
@@ -109,67 +165,28 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
     // The microphone test of voice input.
     ['media']
   ),
-  terminal: rights(FILES),
-  visualize: rights(
-    [
-      ...FILES,
-      ...PREVIEWS,
-      DESKTOP_IPC.visualizeState,
-      DESKTOP_IPC.visualizeCommand,
-      DESKTOP_IPC.visualizePaneText,
-      DESKTOP_IPC.visualizeOpenFile,
-      DESKTOP_IPC.visualizePanelSize,
-      DESKTOP_IPC.visualizeFeedbackAttach,
-      DESKTOP_IPC.visualizeCaptureRect,
-      DESKTOP_IPC.visualizeConsumeGesture,
-    ],
-    [DESKTOP_IPC.visualizeChanged],
-    ['fullscreen']
-  ),
-  browser: rights(
-    [
-      DESKTOP_IPC.browserPageFrame,
-      DESKTOP_IPC.browserPageControl,
-      DESKTOP_IPC.browserPageMetadata,
-      DESKTOP_IPC.browserPresentNative,
-      DESKTOP_IPC.browserSetActiveGuest,
-      DESKTOP_IPC.browserPanelShown,
-      DESKTOP_IPC.browserReleasePage,
-      DESKTOP_IPC.browserConfigureGuestViewport,
-      DESKTOP_IPC.browserApprovalDecide,
-      DESKTOP_IPC.browserHistorySearch,
-      DESKTOP_IPC.browserCredentialSuggestions,
-      DESKTOP_IPC.browserCredentialFill,
-      DESKTOP_IPC.browserTakeoverOpen,
-      DESKTOP_IPC.browserPageIdentity,
-    ],
-    [
-      DESKTOP_IPC.browserOpenRequested,
-      DESKTOP_IPC.browserSessionReleased,
-      DESKTOP_IPC.browserGuestViewportChanged,
-      DESKTOP_IPC.browserRemoteViewerChanged,
-      DESKTOP_IPC.browserFullscreenChanged,
-      DESKTOP_IPC.browserApproval,
-      DESKTOP_IPC.browserTakeoverState,
-      DESKTOP_IPC.browserPageIdentityChanged,
-    ],
-    ['fullscreen']
-  ),
+  terminal: TERMINAL,
+  visualize: VISUALIZE,
+  browser: BROWSER,
   studio: rights([...FILES, ...PREVIEWS, ...PICKERS, ...ATTACHMENTS], [], ['fullscreen']),
-  conversation: rights(
-    [
-      ...FILES,
-      ...PREVIEWS,
-      ...PICKERS,
-      ...ATTACHMENTS,
-      DESKTOP_IPC.observeSignIn,
-      DESKTOP_IPC.pcQuotaInvoke,
-      DESKTOP_IPC.pcQuotaRead,
-      DESKTOP_IPC.browserTakeoverOpen,
-      DESKTOP_IPC.browserPageIdentity,
-    ],
-    [DESKTOP_IPC.browserTakeoverState, DESKTOP_IPC.browserPageIdentityChanged],
-    ['media', 'fullscreen']
+  // Its panels stand in it.
+  conversation: together(
+    TERMINAL,
+    VISUALIZE,
+    BROWSER,
+    rights(
+      [
+        ...FILES,
+        ...PREVIEWS,
+        ...PICKERS,
+        ...ATTACHMENTS,
+        DESKTOP_IPC.observeSignIn,
+        DESKTOP_IPC.pcQuotaInvoke,
+        DESKTOP_IPC.pcQuotaRead,
+      ],
+      [],
+      ['media']
+    )
   ),
 };
 

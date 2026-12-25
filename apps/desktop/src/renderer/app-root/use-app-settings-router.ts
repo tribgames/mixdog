@@ -1,4 +1,4 @@
-import { useCallback } from 'react';
+import { useCallback, useEffect } from 'react';
 import { desktopFeatureEnabled } from '../desktop-feature-config';
 import { extensionSectionForSettings, type ExtensionsSection } from '../extension-sections';
 import type { SettingsSection as SlashSettingsSection } from '../slash-commands';
@@ -11,6 +11,12 @@ import { useSetupDesktopRequest } from '../use-setup-desktop-request';
 import { useSettingsChangeSync, useSetupChangeAnnouncer } from '../setup-change-refresh';
 import { useProviderModelsSync } from '../sidebar-reference-cache';
 import type { Snapshot } from '../desktop-types';
+import {
+  followSettingsWindow,
+  openSettingsWindow,
+  settingsHaveWindow,
+  type SettingsTour,
+} from '../separate/settings-window';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 
@@ -45,7 +51,7 @@ export function useAppSettingsRouter({
   setupChanged,
 }: UseAppSettingsRouterOptions) {
   const openSettings = useCallback(
-    (section: SlashSettingsSection | SettingsCategory | null = null) => {
+    (section: SlashSettingsSection | SettingsCategory | null = null, tour?: SettingsTour) => {
       if (section === 'skills') {
         setSettingsOpen(false);
         setCommandSurface(null);
@@ -80,10 +86,16 @@ export function useAppSettingsRouter({
         return;
       }
       if (!desktopFeatureEnabled('settings')) return;
+      const page = section === 'memory' ? 'memory-enabled' : section;
+      if (settingsHaveWindow()) {
+        setCommandSurface(null);
+        openSettingsWindow({ section: page, tour });
+        return;
+      }
       (window as unknown as Record<string, unknown>).__mixdogSettingsOpenAt = performance.now();
       void loadSettingsViewModule().catch(() => undefined);
       setCommandSurface(null);
-      setSettingsSection(section === 'memory' ? 'memory-enabled' : section);
+      setSettingsSection(page);
       setSettingsOpen(true);
     },
     [
@@ -119,6 +131,7 @@ export function useAppSettingsRouter({
   useSetupChangeAnnouncer(setupChanged, sessionId, subscribeSessionLanes);
   useProviderModelsSync(window.mixdogDesktop);
   useSettingsChangeSync(window.mixdogDesktop);
+  useEffect(followSettingsWindow, []);
 
   return {
     openSettings,

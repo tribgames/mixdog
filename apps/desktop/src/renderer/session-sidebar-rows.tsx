@@ -23,6 +23,7 @@ import { useSessionOpenIntent } from './session-open-intent';
 import { NotificationMuteMark } from './notification-controls';
 import { beginPaneDrag, finishPaneDrag, type PaneDragSession } from './pane-drag-session';
 import { elementMenuPoint, isContextMenuKey, pointerMenuPoint } from './ScmContextMenu';
+import { rowGrip } from './separate/part-menu';
 import type { usePersistedListOrder } from './use-persisted-list-order';
 
 export function sessionLabel(session: DesktopSessionSummary) {
@@ -472,6 +473,7 @@ const SessionRow = React.memo(function SessionRow({
       aria-current={active ? 'page' : undefined}
       aria-grabbed={dragging ? 'true' : undefined}
       draggable={draggable}
+      {...rowGrip(session.id, draggable)}
       {...openHandlers}
       onDragStart={(event) => {
         if ((event.target as Element | null)?.closest?.('.session-row-actions, .session-title-input')) {

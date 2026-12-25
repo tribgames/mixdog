@@ -21,6 +21,7 @@ import { useSessionRailSectionItems } from './session-rail-section-menu';
 import { holdSideView } from './side-view-drag';
 import { attachableTo } from './side-view-groups';
 import { useSideViewArrangement } from './side-view-title';
+import { panelWindow, useOutParts } from './separate/out-parts';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -134,6 +135,7 @@ export function PaneDockToggles({
   const touch = useTouchPrimaryPointer();
   const find = usePaneConversationFind(phone || touch ? leafId : '');
   const arrangement = useSideViewArrangement();
+  useOutParts();
   if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
   const shown = toggles
     .filter(({ root }) => isVisible(root))
@@ -145,8 +147,19 @@ export function PaneDockToggles({
         if (active) press(root, false, onClose);
         else press(root, true, () => onSelect(root));
       };
-      const inPanel = sessionBound && panelOnScreen && !active && panelViews.includes(root);
-      return { root, descriptor, active, inPanel, unavailable, label: descriptor.tooltip || descriptor.label, toggle };
+      const away =
+        (root === 'terminal' || root === 'browser' || root === 'visualize') && panelWindow(root, sessionId) !== null;
+      const inPanel = sessionBound && panelOnScreen && !active && !away && panelViews.includes(root);
+      return {
+        root,
+        descriptor,
+        active,
+        away,
+        inPanel,
+        unavailable,
+        label: descriptor.tooltip || descriptor.label,
+        toggle,
+      };
     });
   // The phone header keeps Visualize beside the find opener; every other toggle it would show goes under ⋯.
   const inStrip = phone ? shown.filter(({ root }) => root === 'visualize') : shown;
@@ -223,9 +236,9 @@ export function PaneDockToggles({
           <FolderTree size={16} aria-hidden="true" />
         </button>
       )}
-      {inStrip.map(({ root, descriptor, active, inPanel, unavailable, label, toggle }) => {
+      {inStrip.map(({ root, descriptor, active, away, inPanel, unavailable, label, toggle }) => {
         const Icon = descriptor.icon;
-        const openLabel = inPanel ? label : t('Open {{label}}', { label });
+        const openLabel = inPanel || away ? label : t('Open {{label}}', { label });
         const movable = arrangement !== null && !unavailable && attachableTo(root, 'panel');
         return (
           <button
@@ -233,7 +246,7 @@ export function PaneDockToggles({
             type="button"
             className="pane-dock-toggle"
             data-view={root}
-            aria-pressed={pressedOf(root, active || inPanel)}
+            aria-pressed={pressedOf(root, active || inPanel || away)}
             aria-disabled={unavailable || undefined}
             aria-label={label}
             data-tooltip={active ? t('Close {{label}}', { label }) : openLabel}
@@ -250,7 +263,7 @@ export function PaneDockToggles({
             onClick={toggle}
           >
             <Icon size={16} aria-hidden="true" />
-            {root === 'terminal' && terminalDot(active || inPanel)}
+            {root === 'terminal' && terminalDot(active || inPanel || away)}
           </button>
         );
       })}

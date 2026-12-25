@@ -284,14 +284,14 @@ export function injectFirstScreenHints(
   const chunks = Object.values(bundle).filter((output): output is OutputChunk => output.type === 'chunk');
   const chunkByName = new Map(chunks.map((chunk) => [chunk.name, chunk]));
   // The app's entry, not the desktop pet window's (desktop-pet.html), the
-  // live-view sender's (remote-webrtc-sender.html) or the direct-transport
-  // peer host's (remote-transport-peer.html).
+  // live-view sender's (remote-webrtc-sender.html), the direct-transport
+  // peer host's (remote-transport-peer.html) or a separate window's (separate.html).
   const entry =
     chunks.find((chunk) => chunk.isEntry && /[\\/]index\.html$/i.test(chunk.facadeModuleId ?? ''))
     ?? chunks.find(
       (chunk) =>
         chunk.isEntry
-        && !/desktop-pet|remote-webrtc-sender|remote-transport-peer/.test(chunk.facadeModuleId ?? ''),
+        && !/desktop-pet|remote-webrtc-sender|remote-transport-peer|separate/.test(chunk.facadeModuleId ?? ''),
     );
   const roots = FIRST_SCREEN_ROOT_CHUNKS.flatMap((name) => chunkByName.get(name) ?? []);
   // Pre-order walk of the static graph: each chunk precedes its imports,
@@ -461,16 +461,27 @@ export function injectFirstScreenHints(
 }
 
 const rendererPublicDir = resolve(__dirname, 'src/renderer/public');
+
+/** The first-screen modules of index.html, inert: boot.js in separate.html reads from them that the first paint the main
+ *  window recorded (skin, user theme) is of this build. */
+function bootSignature(bundle: FirstScreenBundle | undefined): string {
+  if (!bundle) return '';
+  const index = readFileSync(resolve(__dirname, 'src/renderer/index.html'), 'utf8');
+  const hinted = injectFirstScreenHints(index, bundle, { publicDir: rendererPublicDir, warn: () => undefined });
+  const links = [...hinted.matchAll(/<link rel="modulepreload"[^>]* (href="[^"]+")>/g)];
+  return `<template id="mixdog-first-screen">${links.map(([, href]) => `<link rel="modulepreload" ${href}>`).join('')}</template>`;
+}
 const firstScreenHints: Plugin = {
   name: 'mixdog-first-screen-hints',
   enforce: 'post',
   transformIndexHtml: {
     order: 'post',
     handler(html, context) {
-      return injectFirstScreenHints(html, context.bundle as FirstScreenBundle | undefined, {
+      const bundle = context.bundle as FirstScreenBundle | undefined;
+      return injectFirstScreenHints(html, bundle, {
         desktopDir: __dirname,
         publicDir: rendererPublicDir,
-      });
+      }).replace('<!--mixdog-boot-signature-->', () => bootSignature(bundle));
     },
   },
 };
@@ -613,6 +624,8 @@ export default defineConfig({
           'remote-webrtc-sender': resolve(__dirname, 'src/renderer/remote-webrtc-sender.html'),
           // The hidden direct-transport peer host window (main/remote-transport/peer-window.ts).
           'remote-transport-peer': resolve(__dirname, 'src/renderer/remote-transport-peer.html'),
+          // One part of the app in a window of its own (main/separate).
+          separate: resolve(__dirname, 'src/renderer/separate.html'),
         },
         output: {
           // The first screen in few files (scripts/boot-chunks.ts), the same ones for the desktop and the web.
@@ -647,6 +660,7 @@ export default defineConfig({
             },
             apps: ['desktop', 'web'],
             opensPanes: ['MarkdownBody.tsx', 'bootstrap.tsx'],
+            guests: { pages: ['separate.html'], mounts: ['bootstrap.tsx'] },
             names: {
               'i18n.ts': 'i18n',
               'core-direct/install.ts': 'install',

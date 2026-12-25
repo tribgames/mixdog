@@ -8,8 +8,8 @@ type Size = { width: number; height: number };
 interface BrowserRemoteDriveHost {
   /** Size and zoom the page window the way the pane surface does. */
   setGeometry(guest: WebContents, size: Size | undefined, zoom: number | undefined): void;
-  /** What the session's PC pane last asked for. */
-  paneGeometry(sessionId: string): { size?: Size; zoom?: number };
+  /** What the pane that has the page last asked for. */
+  paneGeometry(guest: WebContents): { size?: Size; zoom?: number };
   /** The pane's own viewport emulation path (a preset: every domain). */
   emulate(guest: WebContents, config: DesktopBrowserViewportConfig): Promise<void>;
   /** Lay the phone's device metrics over the page, touching no other
@@ -45,7 +45,7 @@ export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
       if (guest.isDestroyed()) return;
       const announce = !sessionDriven(sessionId);
       if (!driven.has(guest)) {
-        driven.set(guest, { sessionId, zoom: guest.getZoomFactor(), paneZoom: host.paneGeometry(sessionId).zoom });
+        driven.set(guest, { sessionId, zoom: guest.getZoomFactor(), paneZoom: host.paneGeometry(guest).zoom });
       }
       if (announce) host.drivingChanged?.(sessionId, true);
       host.setGeometry(guest, { width: viewport.width, height: viewport.height }, 1);
@@ -63,7 +63,7 @@ export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
       heldPaneConfigs.delete(guest);
       try {
         if (guest.isDestroyed()) return;
-        const pane = host.paneGeometry(sessionId);
+        const pane = host.paneGeometry(guest);
         host.setGeometry(guest, pane.size, pane.zoom !== entry.paneZoom ? pane.zoom : entry.zoom);
         await host.unfitMetrics(guest);
         if (held) await host.emulate(guest, held);

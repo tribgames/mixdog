@@ -1,3 +1,4 @@
+import type { TerminalFeedPosition } from '../../shared/terminal-feed-reader';
 import { terminalOf, type TerminalId } from '../../shared/terminal-protocol';
 
 /** What the pane gets of a tab: its id, the screen up to the feed's position and who owns the size (never this window), and which
@@ -10,7 +11,17 @@ export type TerminalSession = {
   terminal?: TerminalId;
   replayGrids?: unknown;
   spawned?: true;
+  /** `replay` is the screen another window handed over (CarriedTerminal), and the feed goes on from it. */
+  carried?: true;
 };
+
+/** A terminal another window showed: what draws its screen at `position` of its feed again, for an xterm of that grid. */
+export interface CarriedTerminal {
+  position: TerminalFeedPosition;
+  replay: string;
+  cols: number;
+  rows: number;
+}
 
 export function sessionOf(value: object): TerminalSession {
   const result = value as Record<string, unknown>;

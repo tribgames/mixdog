@@ -9,6 +9,7 @@ import { confirmSessionOpen } from './session-open-intent';
 import type { SessionDockOpen } from './boot-session-read';
 import { warmSessionContextStatus } from './session-rail-info';
 import { isDeletedSession } from './app-session-catalog';
+import { focusTabWindow } from './separate/out-parts';
 
 interface SessionOpenProps {
   navigationEpoch: React.MutableRefObject<number>;
@@ -45,6 +46,10 @@ export function useAppSessionOpen({
   const openSession = async (sessionId: string, _force = false, fallbackTitle = '', replaceKey = ''): Promise<void> => {
     // The core deleted it: a row or link still naming it opens nothing.
     if (isDeletedSession(sessionId)) return;
+    if (focusTabWindow({ kind: 'session', id: sessionId })) {
+      closeSidebarForNavigation();
+      return;
+    }
     const navigationToken = ++navigationEpoch.current;
     closeSidebarForNavigation();
     // Select immediately; a cold lane fills behind the already-committed tab

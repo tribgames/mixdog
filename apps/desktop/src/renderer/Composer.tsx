@@ -56,6 +56,7 @@ import { type PressedMessage, type SubmittedDraft, useComposerSubmission } from 
 import { useComposerKeyboard } from './use-composer-keyboard';
 import { useComposerFocus } from './use-composer-focus';
 import { useRemoteSendBlocked } from './RemoteConnectionBanner';
+import { useComposerHandover } from './composer-handover';
 import { draftToPark, leavePromptHistory, useComposerHistory } from './use-composer-history';
 import { useComposerIme } from './use-composer-ime';
 import { useComposerMessageSelector } from './use-composer-message-selector';
@@ -864,6 +865,16 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     textarea,
     showNotice: showComposerNotice,
     keepSubmissionId,
+  });
+  useComposerHandover(identityScope, textarea, {
+    read: () => ({
+      ...draftToPark(historyNavigation, liveDraftText(textarea, draftRef), attachmentsRef.current),
+      tags: taggedRef.current,
+      retry: submissionRetryRef.current,
+    }),
+    takeRetry: (retry) => {
+      submissionRetryRef.current = retry;
+    },
   });
   const { isHeld, afterLanding } = useLaneLanding(held, laneUnavailable, identityScope, activeIdentityScope);
   const sendNowRef = useRef(sendNow);

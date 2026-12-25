@@ -66,6 +66,7 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
   const contents = window.webContents;
   const contentsId = contents.id;
   let ending = false;
+  let lastBounds = options.bounds;
   const alive = (): boolean => !ending && !window.isDestroyed();
   options.install(window);
 
@@ -100,6 +101,9 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
     });
   }
   window.on('resize', () => events.resized());
+  window.once('closed', () => {
+    if (!ending && !options.quitting()) events.lost();
+  });
   contents.on('render-process-gone', (_event, details) => {
     if (alive()) events.crashed(details.reason);
   });
@@ -115,7 +119,13 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
   return {
     contentsId,
     painted,
-    bounds: () => window.getNormalBounds(),
+    visible: () => alive() && window.isVisible() && !window.isMinimized(),
+    contentBounds: () => window.getContentBounds(),
+    zoom: () => contents.getZoomFactor(),
+    bounds: () => {
+      if (!window.isDestroyed()) lastBounds = window.getNormalBounds();
+      return lastBounds;
+    },
     setBounds: (bounds) => {
       if (!alive()) return;
       if (window.isMaximized()) window.unmaximize();

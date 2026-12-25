@@ -34,6 +34,7 @@ import { sessionRailRoom } from './session-rail-layout';
 import { getSessionPanelShown } from './side-panel-preferences';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { useSideViewPlaces } from './use-side-view-places';
+import { withTabsOut } from './separate/out-parts';
 import { useStableEvent } from './use-stable-event';
 import { allowVisualizeReveal, answerOtherPanelViewOpen, suppressVisualizeReveal } from './visualize-store';
 import { clearTerminalFocusRequest, requestTerminalFocus } from './terminal-command-request';
@@ -142,7 +143,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     groups: paneDockGroupsFor(workbenchSideLayout.layout.right),
     sessionOf: ownerOfLeaf,
     // Owned dock state follows its tab.
-    paneSessions: paneDockOwners(paneWorkspace.leaves),
+    paneSessions: withTabsOut(paneDockOwners(paneWorkspace.leaves)),
   });
   const { surfacesMigrated, migrateLegacyTerminals } = sessionSurfaces;
   useEffect(() => {
@@ -358,6 +359,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     activeSideViews,
     setActiveSideViews,
     paneSideDocks,
+    displayedDockEntry,
     sessionDockOpen,
     focusedPaneDockOpen,
     sidebarDiff,

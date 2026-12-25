@@ -13,6 +13,9 @@ import {
   sameParked,
   paneDockRestored,
   withParkedOpen,
+  paneDockPart,
+  withPaneDockPart,
+  type PaneDockHeld,
   paneLocalSurface,
   paneDockForeign,
   reconcilePaneDockOwners,
@@ -576,6 +579,18 @@ export function usePaneSideDocks({
       return changed ? next : current;
     });
   }, []);
+  const partOf = (owner: string): PaneDockHeld | null =>
+    Object.values(docks)
+      .map((entry) => paneDockPart(entry, owner))
+      .find((part) => part !== null) ?? null;
+  /** What `owner` has beside it as it comes back from another window, in the pane that shows it. */
+  const setPart = useCallback((leafId: string, owner: string, part: PaneDockHeld | null) => {
+    setDocks((current) =>
+      Object.fromEntries(
+        Object.entries(current).map(([id, entry]) => [id, withPaneDockPart(entry, owner, id === leafId ? part : null)])
+      )
+    );
+  }, []);
   const {
     select,
     open,
@@ -601,6 +616,8 @@ export function usePaneSideDocks({
     holdsUnsaved,
     releaseRestored,
     entryFor,
+    partOf,
+    setPart,
     select,
     open,
     setOpen,

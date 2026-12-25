@@ -1,0 +1,311 @@
+// A part held by its title, its tab or its row: inside its strip or its window it is moved as before, clear of it it stands
+// in a window of its own, under the pointer from then on.
+import type { PointerEvent as ReactPointerEvent } from 'react';
+
+import {
+  type SeparateBegun,
+  type SeparateCarry,
+  type SeparateHandover,
+  type SeparatePart,
+  type SeparatePoint,
+  separateKey,
+} from '../../shared/separate-window';
+import { type Aim, aimAt, type Landing, markPlace } from './aim';
+import { carriesNative, type InnerCarry } from './native-carry';
+import { outPart, separateWindows } from './out-parts';
+import { collectPart, restorePart } from './part-state';
+import { canSeparate, loadSeparateSurface } from './surfaces';
+import './carry.css';
+
+const BEGIN_PX = 10;
+const ROW_BEGIN_PX = 4;
+const CLEAR_PX = 15;
+const CLEAR_TOUCH_PX = 50;
+/** How far into a window the pointer holds it, where what was grabbed has no place in it. */
+const LOOSE_GRIP = { x: 60, y: 18 };
+/** A window can be narrower than the part it is made of: the pointer stays on its title. */
+const GRIP_REACH_PX = 200;
+
+export interface Grip {
+  part: SeparatePart;
+  /** What stands where the part is: its picture fills the window at first. */
+  from?: Element | null;
+  /** Clear of this the part comes off; without one, past the window's edge. */
+  strip?: Element | null;
+  inner?: InnerCarry;
+}
+
+type Workspace = Parameters<typeof aimAt>[3];
+let workspace: Workspace | null = null;
+/** The panes the held parts are aimed at. */
+export function setCarryWorkspace(current: Workspace | null): void {
+  workspace = current;
+}
+
+/** What each part leaves with, for the main window to wait for before it lets go of the part. */
+const readings = new Map<string, Promise<SeparateHandover>>();
+export function readPart(part: SeparatePart): Promise<SeparateHandover> {
+  const reading = collectPart(part);
+  readings.set(separateKey(part), reading);
+  return reading;
+}
+export async function partRead(key: string): Promise<SeparateHandover> {
+  const handover = await readings.get(key);
+  readings.delete(key);
+  return handover ?? {};
+}
+
+const landings = new Map<string, Landing>();
+export function takeLanding(key: string): Landing | undefined {
+  const landing = landings.get(key);
+  landings.delete(key);
+  return landing;
+}
+
+function aim(key: string, part: SeparatePart, point: SeparatePoint): Aim | null {
+  return workspace ? aimAt(key, part, point, workspace) : null;
+}
+
+/** The window of its conversation the held panel is over. */
+let heldIn: string | null = null;
+
+/** Marks the place under a window that is held over this one; null once it is not. Over its conversation's window
+ *  (`within`), that window marks it. */
+export function holdOver(part: SeparatePart, over: SeparatePoint | null, within?: string): void {
+  const key = separateKey(part);
+  heldIn = over && within ? within : null;
+  const point = within ? null : over;
+  if (heldIn || key !== carried) markPlace(point && aim(key, part, point));
+}
+
+/** A panel let go over the window of its conversation goes there. */
+export function joinConversation(key: string): void {
+  landings.set(key, { to: 'conversation' });
+  separateWindows()?.putBack(key, { zone: 'dock' });
+}
+
+/** A window was let go over this one: it goes where the mark was, or stays. */
+export function dropOver(part: SeparatePart, point: SeparatePoint, within?: string): void {
+  const key = separateKey(part);
+  markPlace(null);
+  if (within) {
+    separateWindows()?.putBack(key, { window: within });
+    return;
+  }
+  const target = aim(key, part, point);
+  if (!target) return;
+  landings.set(key, target.landing);
+  separateWindows()?.putBack(key, target.place);
+}
+
+/** What a part would have left with goes on here: it has no window after all. */
+async function keepPart(part: SeparatePart, reading: Promise<SeparateHandover>): Promise<void> {
+  await restorePart(part, await reading);
+}
+
+export function openPartWindow(part: SeparatePart): void {
+  const api = separateWindows();
+  if (!api) return;
+  if (outPart(separateKey(part))) {
+    api.focus(separateKey(part));
+    return;
+  }
+  const reading = readPart(part);
+  api.open(part, reading).catch(() => keepPart(part, reading));
+}
+
+/** The part this window's pointer carries. */
+let carried = '';
+let release: (() => void) | null = null;
+/** The part ended while it was held. */
+export function endCarryOf(key: string): void {
+  if (carried === key) release?.();
+}
+
+const pointOf = ({ clientX, clientY }: { clientX: number; clientY: number }) => ({ x: clientX, y: clientY });
+
+function clearOf(strip: DOMRect | undefined, off: number, { x, y }: SeparatePoint): boolean {
+  if (!strip) return x < 0 || y < 0 || x >= window.innerWidth || y >= window.innerHeight;
+  return x < strip.left - off || x > strip.right + off || y < strip.top - off || y > strip.bottom + off;
+}
+
+/** The pointer that went down on `grip` holds it until it is let go. */
+export function hold(down: PointerEvent, grip: Grip): void {
+  release?.();
+  const api = separateWindows();
+  if (!api) return;
+  const { part, inner } = grip;
+  const key = separateKey(part);
+  const { pointerId, pointerType } = down;
+  const start = pointOf(down);
+  const strip = grip.strip?.getBoundingClientRect();
+  const off = pointerType === 'touch' ? CLEAR_TOUCH_PX : CLEAR_PX;
+  const begins = grip.strip ? BEGIN_PX : ROW_BEGIN_PX;
+  let phase: 'pressed' | 'inside' | 'out' = 'pressed';
+  let at = start;
+  let begun: SeparateBegun | null = null;
+  let dropped = false;
+  /** Without a window under the pointer no event says that the part is back. */
+  let canceled: () => void = () => {};
+
+  const root = document.documentElement;
+  const abort = new window.AbortController();
+  const listen = <K extends keyof WindowEventMap>(type: K, listener: (event: WindowEventMap[K]) => void) =>
+    window.addEventListener(type, listener, { capture: true, signal: abort.signal });
+
+  function end(): void {
+    if (abort.signal.aborted) return;
+    abort.abort();
+    release = null;
+    carried = '';
+    markPlace(null);
+    delete root.dataset.partHeld;
+    // The window made ready for a part that stays.
+    if (phase !== 'out') separateWindows()?.cancel();
+    try {
+      document.body.releasePointerCapture(pointerId);
+    } catch {
+      // Released with the pointer.
+    }
+    if (phase === 'pressed') return;
+    const swallow = (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('click', swallow, true);
+    setTimeout(() => window.removeEventListener('click', swallow, true), 0);
+  }
+  const begin = () => {
+    phase = 'inside';
+    root.dataset.partHeld = '';
+    try {
+      // On the body: what was grabbed can leave the page while it is held.
+      document.body.setPointerCapture(pointerId);
+    } catch {
+      // A pointer that is gone sends no more moves either.
+    }
+    if (!grip.strip) prepare(part);
+    inner?.begin(start);
+  };
+  const takeOut = () => {
+    if (outPart(key)) {
+      end();
+      api.focus(key);
+      return;
+    }
+    const box = grip.from?.getBoundingClientRect();
+    inner?.cancel();
+    phase = 'out';
+    carried = key;
+    const carry: SeparateCarry = {
+      part,
+      grip: box
+        ? { x: Math.min(Math.max(start.x - box.left, 6), GRIP_REACH_PX), y: Math.max(start.y - box.top, 4) }
+        : LOOSE_GRIP,
+      ...(box?.width ? { from: { x: box.left, y: box.top, width: box.width, height: box.height } } : {}),
+    };
+    const reading = readPart(part);
+    canceled = () => {
+      dropped = true;
+      if (begun === 'on-release') void keepPart(part, reading);
+    };
+    void api.begin(carry, reading).then(
+      (answer) => {
+        begun = answer;
+        if (answer === 'open') end();
+        else if (answer === 'on-release' && dropped) void keepPart(part, reading);
+      },
+      () => {
+        end();
+        void keepPart(part, reading);
+      }
+    );
+  };
+  const follow = (event: PointerEvent) => {
+    at = pointOf(event);
+    if (phase === 'pressed') {
+      if (Math.hypot(at.x - start.x, at.y - start.y) <= begins || (!inner && !clearOf(strip, off, at))) return;
+      begin();
+    }
+    if (phase === 'inside') {
+      if (!clearOf(strip, off, at)) {
+        inner?.move(at);
+        return;
+      }
+      takeOut();
+      if (abort.signal.aborted) return;
+    }
+    if (pointerType !== 'mouse') api.move({ x: event.screenX, y: event.screenY });
+    markPlace(heldIn ? null : aim(key, part, at));
+  };
+  const letGo = () => {
+    if (phase === 'inside') inner?.drop(at);
+    if (phase === 'out') {
+      const target = heldIn ? null : aim(key, part, at);
+      if (target) landings.set(key, target.landing);
+      api.drop(heldIn ? { window: heldIn } : (target?.place ?? null));
+    }
+    end();
+  };
+  const cancel = () => {
+    if (phase === 'inside') inner?.cancel();
+    if (phase === 'out') {
+      api.cancel();
+      canceled();
+    }
+    end();
+  };
+
+  listen('pointermove', (event) => {
+    if (event.pointerId !== pointerId) return;
+    // Its release was not heard: the button is up.
+    if (event.buttons === 0) letGo();
+    else follow(event);
+  });
+  listen('pointerup', (event) => {
+    if (event.pointerId !== pointerId) return;
+    if (phase !== 'pressed') follow(event);
+    letGo();
+  });
+  listen('pointercancel', (event) => {
+    if (event.pointerId === pointerId) cancel();
+  });
+  listen('keydown', (event) => {
+    if (event.key !== 'Escape' || phase === 'pressed') return;
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  });
+  listen('dragstart', (event) => {
+    if (carriesNative()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  });
+  release = () => {
+    if (phase === 'inside') inner?.cancel();
+    end();
+  };
+  if (grip.strip) prepare(part);
+}
+
+function prepare(part: SeparatePart): void {
+  separateWindows()?.prepare(part);
+  loadSeparateSurface(part.kind)?.catch(() => {});
+}
+
+/** The props of an element a part is taken out by; none where its kind has no window. `gripAt` says what the pointer went
+ *  down on, null for nothing that is held. */
+export function gripProps(
+  kind: SeparatePart['kind'],
+  gripAt: (target: Element, event: ReactPointerEvent<HTMLElement>) => Grip | null
+): { onPointerDown?(event: ReactPointerEvent<HTMLElement>): void; 'data-part-grip'?: string } {
+  if (!canSeparate(kind)) return {};
+  return {
+    'data-part-grip': kind,
+    onPointerDown(event) {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const grip = gripAt(event.target as Element, event);
+      if (grip) hold(event.nativeEvent, grip);
+    },
+  };
+}

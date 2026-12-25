@@ -65,6 +65,8 @@ function skinSection(root: HTMLElement): BootSkin | null {
 }
 
 function write(update: (current: SkinBootSnapshot) => SkinBootSnapshot): void {
+  // The record is the main window's, whose page names the chunks it is checked against.
+  if (window.mixdogDesktop?.separate?.self) return;
   const store = safeLocalStorage();
   if (!store) return;
   const host = window as BootHost;

@@ -1,3 +1,5 @@
+import { askBrowserPane, type BrowserStand, standBrowserPart } from './browser-windows';
+
 /** `agent`: an agent tool asked (visualize), not the user, so a browser panel
  *  the user closed stays closed; the address still waits for the pane. */
 export type BrowserPageRequest = { sessionId: string; url?: string; agent?: boolean };
@@ -24,15 +26,22 @@ export function requestBrowserPage(
   options?: { newTab?: boolean; agent?: boolean; requestId?: string }
 ): void {
   if (!sessionId || !url) return;
-  pendingAddress.set(sessionId, {
+  const address = {
     url,
     newTab: options?.newTab === true,
     ...(options?.requestId ? { requestId: options.requestId } : {}),
-  });
+  };
   const request: BrowserPageRequest = options?.agent ? { sessionId, url, agent: true } : { sessionId, url };
-  for (const listener of revealListeners) listener(request);
-  const listeners = addressListeners.get(sessionId);
-  if (listeners) for (const listener of [...listeners]) listener(url);
+  let kept = false;
+  askBrowserPane(sessionId, { type: 'page', ...address }, () => {
+    kept = true;
+    pendingAddress.set(sessionId, address);
+    for (const listener of revealListeners) listener(request);
+    const listeners = addressListeners.get(sessionId);
+    if (listeners) for (const listener of [...listeners]) listener(url);
+  });
+  // Its panel stands in another window, or may: that one comes to the front.
+  if (!kept) for (const listener of revealListeners) listener(request);
 }
 
 /** The user asks to see the session's browser as it is now: the pane opens on
@@ -43,9 +52,11 @@ export function revealBrowserPane(sessionId: string, options?: { showsTab?: bool
   if (!sessionId) return;
   for (const listener of revealListeners) listener({ sessionId });
   if (options?.showsTab) return;
-  const panes = paneRevealListeners.get(sessionId);
-  if (panes?.size) for (const listener of [...panes]) listener();
-  else pendingPaneReveal.add(sessionId);
+  askBrowserPane(sessionId, { type: 'reveal' }, () => {
+    const panes = paneRevealListeners.get(sessionId);
+    if (panes?.size) for (const listener of [...panes]) listener();
+    else pendingPaneReveal.add(sessionId);
+  });
 }
 
 const paneRevealListeners = new Map<string, Set<() => void>>();
@@ -82,9 +93,22 @@ export function releaseBrowserPageRequests(sessionId: string): void {
 export function requestBrowserImport(sessionId: string): void {
   if (!sessionId) return;
   revealBrowserPane(sessionId);
-  const listeners = importListeners.get(sessionId);
-  if (listeners?.size) for (const listener of [...listeners]) listener();
-  else pendingImport.add(sessionId);
+  askBrowserPane(sessionId, { type: 'import' }, () => {
+    const listeners = importListeners.get(sessionId);
+    if (listeners?.size) for (const listener of [...listeners]) listener();
+    else pendingImport.add(sessionId);
+  });
+}
+
+/** This window has the session's browser pane, alone or beside its conversation: what other windows ask of that pane is
+ *  asked here, until the returned call. */
+export function standBrowserPanel(part: BrowserStand): () => void {
+  const { sessionId } = part;
+  return standBrowserPart(part, (ask) => {
+    if (ask.type === 'page') requestBrowserPage(sessionId, ask.url, ask);
+    else if (ask.type === 'import') requestBrowserImport(sessionId);
+    else revealBrowserPane(sessionId);
+  });
 }
 
 export function onBrowserImportRequested(sessionId: string, listener: () => void): () => void {

@@ -24,7 +24,7 @@ export const DEFAULT_FONT_SETTINGS: Readonly<FontSettings> = {
   ligatures: true,
 };
 
-const FONTS_KEY = 'mixdog.desktop.fonts.v1';
+export const FONTS_KEY = 'mixdog.desktop.fonts.v1';
 const CHANGE_EVENT = 'mixdog:fonts-changed';
 const FAMILY_MAX = 64;
 /** CSS generic and wide keywords: quoted they name no real font, so they are refused. */
@@ -120,6 +120,12 @@ export function applyFontSettings(settings: FontSettings = getFontSettings()): v
   set('--mx-code-scale', ratio(settings.codeSize, BASE_CODE_SIZE));
   if (settings.ligatures) delete root.dataset.mixdogMonoLigatures;
   else root.dataset.mixdogMonoLigatures = 'off';
+}
+
+/** Paints the stored settings and tells the pickers. */
+export function takeStoredFontSettings(): void {
+  applyFontSettings();
+  window.dispatchEvent(new window.Event(CHANGE_EVENT));
 }
 
 export function setFontSettings(patch: Partial<FontSettings>): FontSettings {

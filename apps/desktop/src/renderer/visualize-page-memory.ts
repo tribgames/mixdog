@@ -16,6 +16,14 @@ interface PageRecord {
   fields: readonly VisualizePageField[];
   /** The revision of the file `fields` were filled in: another one may be a different form. */
   revision?: number;
+  /** What came with the page from another window, for the element that shows it here first. */
+  landing?: VisualizePageLanding;
+}
+
+/** Where something no page script tells of stood: a player, or markup in its own frame. */
+export interface VisualizePageLanding {
+  media?: { time: number; playing: boolean };
+  scroll?: { x: number; y: number };
 }
 
 /** Pages remembered: eight tabs (the host's most per session) of the last eight conversations. A field's text is at most
@@ -27,10 +35,7 @@ const EMPTY: PageRecord = { x: 0, y: 0, left: 0, top: 0, fields: [] };
 const pages = new Map<string, PageRecord>();
 
 const fieldChars = (record: PageRecord): number =>
-  record.fields.reduce(
-    (sum, field) => sum + field.selector.length + ('value' in field ? field.value.length : 8),
-    0
-  );
+  record.fields.reduce((sum, field) => sum + field.selector.length + ('value' in field ? field.value.length : 8), 0);
 const recordChars = (key: string, record: PageRecord): number => key.length + 40 + fieldChars(record);
 
 /** Where a pane's page is remembered: one entry per file and kept version, so another file never takes its place. */
@@ -86,6 +91,51 @@ export function visualizePagePicture(key: string): string | undefined {
 }
 
 registerIdleReclaim(() => pictures.clear());
+
+export function takeVisualizePageLanding(key: string): VisualizePageLanding | undefined {
+  const record = pages.get(key);
+  if (!record?.landing) return undefined;
+  const { landing, ...rest } = record;
+  pages.set(key, rest);
+  return landing;
+}
+
+/** Everything remembered of a session's pages, as it goes to another window (JSON). */
+export interface VisualizePagesTaken {
+  pages: Array<[string, PageRecord]>;
+  pictures: Array<[string, string]>;
+  drafts: Array<[string, KeptDraft]>;
+}
+
+export function visualizePagesOf(
+  sessionId: string,
+  moved: (tabId: string) => boolean,
+  landings: ReadonlyMap<string, VisualizePageLanding> = new Map()
+): VisualizePagesTaken {
+  const goes = ([key]: [string, unknown]) => {
+    const [session, tab] = key.split('\0');
+    return session === sessionId && moved(tab);
+  };
+  const landed = [...landings].map(([key, landing]): [string, PageRecord] => [
+    key,
+    { ...(pages.get(key) ?? EMPTY), landing },
+  ]);
+  const taken = [...new Map([...pages, ...landed])].filter(goes);
+  return {
+    pages: taken,
+    pictures: taken.flatMap(([key]) => {
+      const picture = pictures.peek(key);
+      return picture ? [[key, picture] as [string, string]] : [];
+    }),
+    drafts: [...drafts].filter(goes),
+  };
+}
+
+export function takeVisualizePages(taken: VisualizePagesTaken): void {
+  for (const [key, record] of taken.pages) rememberVisualizePage(key, record);
+  for (const [key, picture] of taken.pictures) rememberVisualizePagePicture(key, picture);
+  for (const [key, kept] of taken.drafts) drafts.set(key, kept);
+}
 
 /** Comments being written, by pane: a few at a time, one open card per pane. */
 const DRAFTS_REMEMBERED = 32;

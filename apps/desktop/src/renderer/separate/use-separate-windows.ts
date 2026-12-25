@@ -1,0 +1,532 @@
+import { useEffect, useRef } from 'react';
+
+import {
+  type SeparateEvent,
+  type SeparateHandover,
+  type SeparatePanelKind,
+  type SeparatePart,
+  type SeparatePlace,
+  separateKey,
+} from '../../shared/separate-window';
+import type { DesktopSessionSummary } from '../../shared/contract';
+import { isAgentChatSession } from '../agent-chat-mode';
+import type { AppNavigationShell } from '../app-root/use-app-navigation-shell';
+import type { AppWorkspaceShell } from '../app-root/use-app-workspace-shell';
+import { releaseBorrowedBrowserTabsOf, showBorrowedBrowserTab } from '../browser-pane-borrowed-tab';
+import type { WorkspaceSelection } from '../nav-types';
+import { paneDropDirection, paneDropPosition } from '../pane-drop-zone';
+import {
+  closeTabInPaneLeaf,
+  findPaneLeaf,
+  paneActiveSelection,
+  paneLeafContainingKey,
+  paneLeaves,
+} from '../pane-layout';
+import {
+  type PaneDropZone,
+  openInLeafState,
+  singleTabFrontConversation,
+  splitLeafAtState,
+} from '../pane-workspace-state';
+import type { PaneWorkspaceState } from '../pane-workspace-storage';
+import { getSessionTabMode } from '../session-tab-mode';
+import { getSessionTerminalTabs } from '../session-terminal-tabs';
+import { setSessionPanelShown } from '../side-panel-preferences';
+import { navigationKey } from '../text-format';
+import { sideFileKey, sideFileTabDirtyKey } from '../side-file-tabs';
+import { useStableEvent } from '../use-stable-event';
+import { draftHoldsWork } from '../use-pane-workspace-restore';
+import { visualizeStateFor } from '../visualize-store';
+import type { WorkbenchSideViewId } from '../workbench-side-view-model';
+import { type Landing, tabOf } from './aim';
+import {
+  dropOver,
+  endCarryOf,
+  holdOver,
+  joinConversation,
+  openPartWindow,
+  partRead,
+  setCarryWorkspace,
+  takeLanding,
+} from './carry';
+import { type ConversationPanels, panelsIn, readPanelsBeside, TAKE_PANEL } from './conversation-panels';
+import {
+  type OutPart,
+  focusPanelWindow,
+  outPart,
+  outParts,
+  panelPart,
+  panelsAlong,
+  panelWindow,
+  readPanelTabs,
+  separateWindows,
+  setOutPart,
+  tabWindow,
+} from './out-parts';
+import { putTabAtNodeEdge, putTabHome, takeTabOut } from './pane-places';
+import { restorePart } from './part-state';
+import { canSeparate } from './surfaces';
+
+readPanelTabs('terminal', (sessionId) => getSessionTerminalTabs(sessionId).tabs);
+readPanelTabs('visualize', (sessionId) => visualizeStateFor(sessionId).tabs);
+
+interface SeparateWindowsOptions {
+  shell: AppWorkspaceShell;
+  sessions: AppNavigationShell['sessions'];
+  /** The selection follows what the focused pane shows. */
+  activatePaneSurface(selection: WorkspaceSelection): void;
+  selectSideView(id: WorkbenchSideViewId, leafId: string): void;
+}
+
+/** The conversation the only pane goes on with: the next one of the list, then those before it, from the nearest. */
+export function nextConversation(
+  sessions: readonly DesktopSessionSummary[],
+  sessionId: string,
+  taken: (selection: WorkspaceSelection) => boolean
+): WorkspaceSelection {
+  const from = sessions.findIndex(({ id }) => id === sessionId);
+  const order = [...sessions.slice(from + 1), ...sessions.slice(0, from + 1).reverse()];
+  const next = order.find(
+    ({ id, archived }) =>
+      archived !== true && id !== sessionId && !isAgentChatSession(id) && !taken({ kind: 'session', id })
+  );
+  return next ? { kind: 'session', id: next.id } : { kind: 'new' };
+}
+
+const openPanel = (front: string | null): ConversationPanels['open'] =>
+  front === 'terminal' ||
+  front === 'browser' ||
+  front === 'visualize' ||
+  front === 'session-diff' ||
+  front === 'file' ||
+  front === 'files' ||
+  front === 'diff'
+    ? front
+    : null;
+
+const zoneOf = (place: SeparatePlace | null): PaneDropZone | null => {
+  const zone = place?.zone;
+  return zone === 'left' || zone === 'right' || zone === 'top' || zone === 'bottom' ? zone : null;
+};
+
+/** `prev` with the tab at `landing`, or at the named `place`, or where it stood. */
+export function landTab(
+  prev: PaneWorkspaceState,
+  tab: WorkspaceSelection,
+  entry: OutPart | undefined,
+  place: SeparatePlace | null,
+  landing: Landing | undefined
+): PaneWorkspaceState {
+  const single = getSessionTabMode() === 'single';
+  const zone = zoneOf(place);
+  if (landing?.to === 'edge') {
+    const { path, zone: edge } = landing;
+    const next = putTabAtNodeEdge(prev, tab, path, paneDropDirection(edge), paneDropPosition(edge));
+    if (next !== prev) return next;
+  } else if (place?.leafId && landing?.to !== 'home' && findPaneLeaf(prev.layout, place.leafId)) {
+    if (zone) return splitLeafAtState(prev, place.leafId, zone, tab, '');
+    const index = landing?.to === 'pane' && 'insertIndex' in landing.action ? landing.action.insertIndex : undefined;
+    return openInLeafState(prev, place.leafId, tab, index, single, draftHoldsWork);
+  }
+  return putTabHome(prev, tab, entry?.home, {
+    keepDraft: draftHoldsWork,
+    replaceKeyIn: single ? (leaf) => singleTabFrontConversation(leaf, tab) : undefined,
+  });
+}
+
+export interface SeparateWindowsSide {
+  /** The panel of a session whose conversation stands in a window of its own, as the user asks for it there. */
+  showPanelOfOut(kind: SeparatePanelKind, sessionId: string): void;
+  /** Runs `then` once the conversation stands in a pane of this window again. */
+  bringHome(sessionId: string, then: (leafId: string) => void): void;
+}
+
+/** Keeps this window's panes, docks and side panel to what stands in it while parts of it stand in windows of their own. */
+export function useSeparateWindows({
+  shell,
+  sessions,
+  activatePaneSurface,
+  selectSideView,
+}: SeparateWindowsOptions): SeparateWindowsSide {
+  const { paneWorkspace, sessionPaneSurfaces, sideDocks, editorState } = shell;
+  const { paneSideDocks, sideViewPlaces, workbenchSideLayout } = sideDocks;
+  setCarryWorkspace(separateWindows() ? paneWorkspace : null);
+  const panelsBeside = useStableEvent((sessionId: string) => {
+    const { leaves } = paneWorkspace.now();
+    const holder = leaves.find((leaf) => leaf.tabs.some((tab) => tab.kind === 'session' && tab.id === sessionId));
+    const entry = holder && sideDocks.displayedDockEntry(holder.id, sessionId).entry;
+    return {
+      open: entry?.open ? openPanel(entry.surface || entry.view) : null,
+      dock: paneSideDocks.partOf(sessionId),
+      parts: panelsAlong(sessionId),
+    };
+  });
+  useEffect(() => {
+    readPanelsBeside(panelsBeside);
+    return () => readPanelsBeside(null);
+  }, [panelsBeside]);
+
+  /** The panes as a canceled carry finds them again. */
+  const followPanes = () => {
+    const { layout, focusedLeafId } = paneWorkspace.whole();
+    const front = findPaneLeaf(layout, focusedLeafId);
+    const selection = front && paneActiveSelection(front);
+    if (selection) activatePaneSurface(selection);
+  };
+
+  const takeTab = (key: string, entry: OutPart, tab: WorkspaceSelection) => {
+    const before = paneWorkspace.whole();
+    const conversation = tab.kind === 'session' ? tab.id : '';
+    const held =
+      tab.kind === 'studio'
+        ? paneLeaves(before.layout).flatMap(({ tabs }) => tabs.filter((other) => other.kind === 'studio'))
+        : [tab];
+    const own = held[0];
+    const taken =
+      own &&
+      takeTabOut(before, navigationKey(own), {
+        single: getSessionTabMode() === 'single',
+        next: () =>
+          nextConversation(
+            sessions,
+            conversation,
+            (other) => tabWindow(other) !== null || paneLeafContainingKey(before.layout, navigationKey(other)) !== null
+          ),
+      });
+    if (!taken) {
+      setOutPart(key, { ...entry, tab, leaving: undefined });
+      return;
+    }
+    // Every Studio tab shows the one Studio.
+    const layout = held.slice(1).reduce((now, other) => {
+      const leaf = paneLeafContainingKey(now, navigationKey(other));
+      return (leaf && closeTabInPaneLeaf(now, leaf.id, navigationKey(other))) || now;
+    }, taken.state.layout);
+    const state = findPaneLeaf(layout, taken.state.focusedLeafId)
+      ? { ...taken.state, layout }
+      : { layout, focusedLeafId: paneLeaves(layout)[0].id };
+    snapshots.set(key, { before, after: state });
+    setOutPart(key, { ...entry, tab: taken.tab, home: taken.home, leaving: undefined });
+    paneWorkspace.change(() => state);
+    followPanes();
+  };
+
+  /** Which panels of a conversation that is out stand in this window. */
+  const setGuest = (kind: SeparatePanelKind, sessionId: string, here: boolean) => {
+    const key = separateKey({ kind: 'conversation', sessionId });
+    const entry = outPart(key);
+    if (!entry || Boolean(entry.guests?.includes(kind)) === here) return;
+    const others = (entry.guests ?? []).filter((guest) => guest !== kind);
+    setOutPart(key, { ...entry, guests: here ? [...others, kind] : others });
+  };
+
+  const takePanel = (key: string, entry: OutPart, kind: SeparatePanelKind, sessionId: string) => {
+    setOutPart(key, { ...entry, leaving: undefined });
+    setGuest(kind, sessionId, false);
+    if (panelWindow(kind, sessionId) === null) return;
+    const {
+      sessionSideSurfaces,
+      sessionPanelViews,
+      sessionSurfaceSources,
+      setSessionSideSurface,
+      setSessionPanelView,
+    } = sessionPaneSurfaces;
+    const hosts = paneWorkspace.now().leaves.flatMap((leaf) => {
+      const front = paneActiveSelection(leaf);
+      return front?.kind === 'session' ? [{ leafId: leaf.id, id: front.id }] : [];
+    });
+    const shows = (id: string) => {
+      if (kind === 'visualize') return id === sessionId && sessionPanelViews.get(id) === 'visualize';
+      const source = sessionSurfaceSources.get(id);
+      return (source?.surface === kind ? source.sessionId : id) === sessionId && sessionSideSurfaces.get(id) === kind;
+    };
+    const beside = hosts.find(({ id }) => shows(id))?.id ?? (shows(sessionId) ? sessionId : undefined);
+    if (!beside) return;
+    setOutPart(key, { ...entry, beside, leaving: undefined });
+    if (sessionSideSurfaces.get(beside)) setSessionSideSurface(beside, null);
+    if (sessionPanelViews.get(beside)) setSessionPanelView(beside, null, { fold: true });
+    const leaf = hosts.find(({ id }) => id === beside);
+    if (leaf) paneSideDocks.setOpen(leaf.leafId, false);
+  };
+
+  const opened = useStableEvent(async (key: string, part: SeparatePart) => {
+    if (part.kind === 'settings') return;
+    const entry: OutPart = { ...outPart(key), part, leaving: true };
+    setOutPart(key, entry);
+    const panels = panelsIn(await partRead(key));
+    // It may be back by now, or have ended.
+    if (outPart(key) !== entry) return;
+    vacate(key, panels ? { ...entry, panels: panels.held.map((panel) => panel.part) } : entry);
+    // The editors go with their files: their text is in the backups the other window opens.
+    for (const file of panels?.dock?.files ?? [])
+      editorState.handleFileDirty(sideFileTabDirtyKey(sideFileKey(file)), false);
+  });
+  const vacate = useStableEvent((key: string, entry: OutPart) => {
+    const { part } = entry;
+    const tab = tabOf(part, entry);
+    if (tab) takeTab(key, entry, tab);
+    else if ('sessionId' in part) takePanel(key, entry, part.kind as SeparatePanelKind, part.sessionId);
+  });
+
+  const shownPanes = () =>
+    paneWorkspace.now().leaves.flatMap((leaf) => {
+      const front = paneActiveSelection(leaf);
+      return front?.kind === 'session' ? [{ leafId: leaf.id, conversation: front.id }] : [];
+    });
+  /** Where a panel stands while its own conversation is out. */
+  const guestPane = (leafId?: string) => {
+    const shown = shownPanes();
+    const { focusedLeafId } = paneWorkspace.now();
+    return (
+      shown.find((pane) => pane.leafId === leafId) ??
+      shown.find((pane) => pane.leafId === focusedLeafId) ??
+      shown[0] ??
+      null
+    );
+  };
+  /** The pane that shows the panel's conversation, opened where it stood if need be; else, while that has a window of its
+   *  own, the pane the panel stands in as a guest. */
+  const paneFor = (sessionId: string, leafId: string | undefined): { leafId: string; conversation: string } | null => {
+    const own = shownPanes().find(({ conversation }) => conversation === sessionId);
+    if (own) return own;
+    if (tabWindow({ kind: 'session', id: sessionId })) return guestPane(leafId);
+    if (leafId) paneWorkspace.focusLeaf(leafId);
+    paneWorkspace.openInFocused(
+      { kind: 'session', id: sessionId },
+      paneSingleReplaceKey({ kind: 'session', id: sessionId }),
+      { front: true }
+    );
+    followPanes();
+    return shownPanes().find(({ conversation }) => conversation === sessionId) ?? null;
+  };
+  const paneSingleReplaceKey = (selection: WorkspaceSelection): string => {
+    if (getSessionTabMode() !== 'single') return '';
+    const { layout, focusedLeafId } = paneWorkspace.whole();
+    const leaf = findPaneLeaf(layout, focusedLeafId);
+    return leaf && !paneLeafContainingKey(layout, navigationKey(selection))
+      ? singleTabFrontConversation(leaf, selection)
+      : '';
+  };
+
+  const showGuest = (
+    kind: 'terminal' | 'browser',
+    sessionId: string,
+    pane: { leafId: string; conversation: string }
+  ) => {
+    setGuest(kind, sessionId, true);
+    if (kind === 'terminal') {
+      if (sideViewPlaces.showTerminalInSidePanel(pane.leafId, pane.conversation, sessionId)) return;
+      sessionPaneSurfaces.showSessionSurface(pane.conversation, sessionId, 'terminal');
+    } else {
+      const ownerName = sessions.find(({ id }) => id === sessionId)?.title ?? '';
+      showBorrowedBrowserTab(pane.conversation, { ownerSessionId: sessionId, ownerName, tabId: '' });
+      sessionPaneSurfaces.setSessionSideSurface(pane.conversation, 'browser');
+    }
+    paneSideDocks.select(pane.leafId, kind);
+  };
+  const showPanelOfOut = useStableEvent((kind: SeparatePanelKind, sessionId: string) => {
+    if (focusPanelWindow(kind, sessionId)) return;
+    const pane = guestPane();
+    if (pane?.conversation === sessionId) selectSideView(kind, pane.leafId);
+    else if (pane && kind !== 'visualize') showGuest(kind, sessionId, pane);
+    else if (canSeparate(kind)) openPartWindow(panelPart(kind, sessionId));
+  });
+
+  const showPanel = (
+    kind: SeparatePanelKind,
+    sessionId: string,
+    place: SeparatePlace | null,
+    landing: Landing | undefined
+  ) => {
+    const pane = paneFor(sessionId, place?.leafId);
+    if (!pane) return;
+    paneWorkspace.focusLeaf(pane.leafId);
+    if (pane.conversation !== sessionId) {
+      if (kind !== 'visualize') showGuest(kind, sessionId, pane);
+      return;
+    }
+    if (kind === 'terminal' && landing?.to === 'rail') {
+      landing.land();
+      setSessionPanelShown(true);
+      return;
+    }
+    if (kind === 'terminal' && place?.zone === 'dock' && workbenchSideLayout.sideOf('terminal') === 'panel') {
+      sideViewPlaces.takeOut('terminal');
+      sessionPaneSurfaces.setSessionSideSurface(sessionId, 'terminal');
+      paneSideDocks.select(pane.leafId, 'terminal');
+      return;
+    }
+    selectSideView(kind, pane.leafId);
+  };
+
+  const returned = useStableEvent(
+    async (part: SeparatePart, handover: SeparateHandover, place: SeparatePlace | null, canceled: boolean) => {
+      const key = separateKey(part);
+      const landing = takeLanding(key);
+      endCarryOf(key);
+      if (part.kind === 'settings') return;
+      if (part.kind !== 'studio' && part.kind !== 'conversation' && joins(part, landing)) {
+        setOutPart(key, null);
+        setGuest(part.kind, part.sessionId, false);
+        const conversation = { kind: 'conversation', sessionId: part.sessionId } as const;
+        const entry = outPart(separateKey(conversation));
+        if (entry) setOutPart(separateKey(conversation), { ...entry, panels: [...(entry.panels ?? []), part] });
+        await separateWindows()?.open(conversation, { joins: { part, handover } });
+        return;
+      }
+      await restorePart(part, handover, outPart(key)?.panels);
+      bringBack(key, part, place, landing, canceled, canceled ? null : panelsIn(handover));
+    }
+  );
+  /** Whether a panel whose conversation is out goes into the window of that: let go over it, or with no place here. */
+  const joins = (part: Extract<SeparatePart, { sessionId: string }>, landing: Landing | undefined): boolean =>
+    tabWindow({ kind: 'session', id: part.sessionId }) !== null &&
+    (landing?.to === 'conversation' || part.kind === 'visualize' || !guestPane());
+  const bringBack = useStableEvent(
+    (
+      key: string,
+      part: SeparatePart,
+      place: SeparatePlace | null,
+      landing: Landing | undefined,
+      canceled: boolean,
+      panels: ConversationPanels | null
+    ) => {
+      const entry = outPart(key);
+      const snapshot = snapshots.get(key);
+      snapshots.delete(key);
+      setOutPart(key, null);
+      const tab = tabOf(part, entry);
+      if (tab) {
+        if (canceled && entry?.leaving) return;
+        paneWorkspace.change((prev) =>
+          canceled && snapshot?.after === prev ? snapshot.before : landTab(prev, tab, entry, place, landing)
+        );
+        followPanes();
+        if (part.kind !== 'conversation') return;
+        const stood = guestsHome(part.sessionId);
+        if (panels) awaitHome(part.sessionId, (leafId) => showPanels(leafId, part.sessionId, panels, stood), true);
+        return;
+      }
+      if (entry?.leaving || !('sessionId' in part) || part.kind === 'conversation') return;
+      showPanel(part.kind, part.sessionId, place, landing);
+    }
+  );
+  /** The panels that stood in for this conversation's beside another one stand beside it again. */
+  const guestsHome = (sessionId: string): boolean => {
+    let stood = false;
+    for (const host of releaseBorrowedBrowserTabsOf(sessionId)) {
+      if (sessionPaneSurfaces.sessionSideSurfaces.get(host) !== 'browser') continue;
+      sessionPaneSurfaces.setSessionSideSurface(host, null);
+      sessionPaneSurfaces.setSessionSideSurface(sessionId, 'browser');
+      stood = true;
+    }
+    for (const [host, source] of sessionPaneSurfaces.sessionSurfaceSources) {
+      if (source.sessionId !== sessionId || sessionPaneSurfaces.sessionSideSurfaces.get(host) !== source.surface)
+        continue;
+      sessionPaneSurfaces.setSessionSideSurface(host, null);
+      sessionPaneSurfaces.setSessionSideSurface(sessionId, source.surface);
+      stood = true;
+    }
+    return stood;
+  };
+  /** What stood beside the conversation in its window stands beside it here. */
+  const showPanels = (leafId: string, sessionId: string, panels: ConversationPanels, stood: boolean) => {
+    paneSideDocks.setPart(leafId, sessionId, panels.dock);
+    const { open } = panels;
+    if (stood) return;
+    if (open === 'terminal' || open === 'browser' || open === 'visualize' || open === 'session-diff') {
+      selectSideView(open, leafId);
+      return;
+    }
+    if (open === null) {
+      if (sideDocks.displayedDockEntry(leafId, sessionId).entry.open) sideDocks.closePaneRightRegion(leafId);
+      return;
+    }
+    sessionPaneSurfaces.setSessionSideSurface(sessionId, null);
+    sessionPaneSurfaces.setSessionPanelView(sessionId, null, { fold: true });
+  };
+
+  const awaitedHome = useRef(new Map<string, ((leafId: string) => void)[]>());
+  const awaitHome = (sessionId: string, then: (leafId: string) => void, first = false) => {
+    const waiting = awaitedHome.current.get(sessionId) ?? [];
+    awaitedHome.current.set(sessionId, first ? [then, ...waiting] : [...waiting, then]);
+  };
+  // biome-ignore lint/correctness/useExhaustiveDependencies: read again whenever a pane shows something else
+  useEffect(() => {
+    if (!awaitedHome.current.size) return;
+    for (const { leafId, conversation } of shownPanes()) {
+      if (tabWindow({ kind: 'session', id: conversation })) continue;
+      const waiting = awaitedHome.current.get(conversation);
+      awaitedHome.current.delete(conversation);
+      for (const then of waiting ?? []) then(leafId);
+    }
+  }, [paneWorkspace.leaves]);
+  const bringHome = useStableEvent((sessionId: string, then: (leafId: string) => void) => {
+    awaitHome(sessionId, then);
+    separateWindows()?.putBack(separateKey({ kind: 'conversation', sessionId }));
+  });
+
+  const heard = useStableEvent((event: SeparateEvent) => {
+    if (event.type === 'opened') void opened(event.key, event.part);
+    else if (event.type === 'putBack') void returned(event.part, event.handover, event.place, event.canceled === true);
+    else if (event.type === 'moved') {
+      endCarryOf(event.key);
+      setOutPart(event.key, null);
+    } else if (event.type === 'closed') {
+      endCarryOf(event.key);
+      snapshots.delete(event.key);
+      const along = outPart(event.key)?.panels;
+      ended(event.key);
+      if (event.part.kind === 'conversation') awaitedHome.current.delete(event.part.sessionId);
+<<<<<<< HEAD
+      void partRead(event.key).then(() => restorePart(event.part, {}, along));
+    } else if (event.type === 'held') holdOver(event.part, event.point);
+    else if (event.type === 'dropped') dropOver(event.part, event.point);
+    else if (event.type === 'message' && event.message.name === TAKE_PANEL)
+      joinConversation(String(event.message.detail));
+=======
+      void partRead(event.key).then(() => restorePart(event.part, {}));
+    } else if (event.type === 'held') holdOver(event.part, event.point, event.window);
+    else if (event.type === 'dropped') dropOver(event.part, event.point, event.window);
+>>>>>>> new-task-composer
+  });
+  /** Its tab ended with its window. */
+  const ended = useStableEvent((key: string) => {
+    const entry = outPart(key);
+    const tab = entry?.leaving ? (entry.tab ?? tabOf(entry.part)) : null;
+    if (entry && tab) takeTab(key, entry, tab);
+    setOutPart(key, null);
+  });
+
+  const reconcile = useStableEvent((windows: ReadonlyMap<string, SeparatePart>, settled: ReadonlySet<string>) => {
+    for (const { part } of outParts()) {
+      const key = separateKey(part);
+      if (!windows.has(key) && !settled.has(key)) void returned(part, {}, null, false);
+    }
+    for (const [key, part] of windows) if (!outPart(key) && !settled.has(key)) void opened(key, part);
+  });
+  useEffect(() => {
+    const api = separateWindows();
+    if (!api) return undefined;
+    let live = true;
+    const settled = new Set<string>();
+    const stop = api.on((event) => {
+      if (event.type === 'opened' || event.type === 'closed' || event.type === 'moved' || event.type === 'putBack')
+        settled.add(event.key);
+      heard(event);
+    });
+    void api.list().then(
+      (windows) => {
+        if (live) reconcile(new Map(windows.map(({ key, part }) => [key, part])), settled);
+      },
+      () => {}
+    );
+    return () => {
+      live = false;
+      stop();
+    };
+  }, [heard, reconcile]);
+  return { showPanelOfOut, bringHome };
+}
+
+const snapshots = new Map<string, { before: PaneWorkspaceState; after: PaneWorkspaceState }>();

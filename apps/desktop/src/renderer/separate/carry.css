@@ -1,0 +1,16 @@
+/* A finger along the strip scrolls it; across it, it takes the part out. */
+.dock-header-row[data-part-grip],
+.session-panel-header[data-part-grip],
+.workspace-tabs-shell [data-part-grip] {
+  touch-action: pan-x;
+}
+
+[data-slide] {
+  z-index: 1;
+}
+
+:root[data-part-held],
+:root[data-part-held] * {
+  cursor: grabbing !important;
+  user-select: none;
+}

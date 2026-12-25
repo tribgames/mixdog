@@ -7,14 +7,16 @@ import { rememberVisualizePagePicture } from './visualize-page-memory';
 export async function keepVisualizePagePicture(
   pageKey: string,
   frame: HTMLIFrameElement,
-  content: HTMLElement
+  content: HTMLElement,
+  /** Its frame runs the page script (`captureVisualizePagePicture`); a document viewer is pictured each time. */
+  page = true
 ): Promise<void> {
-  if (!visualizeFrameState(frame).changed && document.activeElement !== frame) return;
+  if (page && !visualizeFrameState(frame).changed && document.activeElement !== frame) return;
   const area = () =>
     frame.isConnected && !content.closest('[data-kept], [hidden], [inert]')
       ? rectOfBox(content.getBoundingClientRect())
       : null;
   noteVisualizeFrame(frame, { changed: false });
-  const picture = await captureVisualizePagePicture(frame, area);
+  const picture = await captureVisualizePagePicture(frame, area, page);
   if (picture) rememberVisualizePagePicture(pageKey, picture);
 }

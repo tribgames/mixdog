@@ -129,7 +129,9 @@ interface SessionCatalog {
 export function useSessionCatalog(
   reconcileUnreadSessions: (rows: DesktopSessionSummary[]) => void,
   promoteUnreadSessions?: () => void,
-  forgetUnreadSession?: (sessionId: string) => void
+  forgetUnreadSession?: (sessionId: string) => void,
+  /** The window of one conversation leaves the startup cache to the main window, whose tabs decide what is in it. */
+  startupCache = true
 ): SessionCatalog {
   // Paint the durable presentation cache on the first render. It never makes
   // a session addressable: pane/session reads still validate the exact record,
@@ -153,16 +155,20 @@ export function useSessionCatalog(
   const removalListeners = useRef(new Set<(sessionIds: string[]) => void>());
   /** The rows the next startup can paint: an agent's worker session only where a tab shows it (its title) or the sidebar
    *  lists agents, and never a renderer-staged create, which is presentation state until a host catalog confirms the id. */
-  const persistCatalog = useCallback((rows: readonly DesktopSessionSummary[]) => {
-    const showAgents = readShowAgents();
-    scheduleCachedSessionCatalogWrite(
-      rows.filter(
-        (session) =>
-          !pendingCreates.current.has(session.id) &&
-          (!session.agentSession || showAgents || openSessionViews.has(session.id))
-      )
-    );
-  }, []);
+  const persistCatalog = useCallback(
+    (rows: readonly DesktopSessionSummary[]) => {
+      if (!startupCache) return;
+      const showAgents = readShowAgents();
+      scheduleCachedSessionCatalogWrite(
+        rows.filter(
+          (session) =>
+            !pendingCreates.current.has(session.id) &&
+            (!session.agentSession || showAgents || openSessionViews.has(session.id))
+        )
+      );
+    },
+    [startupCache]
+  );
   useEffect(() => {
     const persistHeld = () => persistCatalog(sessionsRef.current);
     persistHeldCatalog = persistHeld;

@@ -7,11 +7,14 @@ const DISPLAY_RETRY_MS = 150;
 const NOT_ON_SCREEN =
   'the visualize tab is not on screen (its side panel is closed or its session is not shown); ask the user to open it, then retry';
 
+export const isLiveWindow = (window: BrowserWindow): boolean =>
+  !window.isDestroyed() && !window.webContents.isDestroyed();
+
 /** The main window while it can still be driven: not destroyed, with live contents. */
 export function windowAccess(source: () => BrowserWindow | null) {
   const live = (): BrowserWindow | null => {
     const window = source();
-    return window && !window.isDestroyed() && !window.webContents.isDestroyed() ? window : null;
+    return window && isLiveWindow(window) ? window : null;
   };
   const requireLive = (): BrowserWindow => {
     const window = live();
@@ -46,6 +49,24 @@ async function sessionBodyShownNow(window: BrowserWindow, sessionId: string): Pr
   );
 }
 
+/** `sessionBodyShownNow`, false for a window that goes or loads meanwhile. */
+export const sessionBodyShown = (window: BrowserWindow, sessionId: string): Promise<boolean> =>
+  sessionBodyShownNow(window, sessionId).catch(() => false);
+
+/** The window the tab is displayed in; else the one apart from the main window that has the session's panel; else the main one. */
+export async function windowShowing(
+  main: BrowserWindow | null,
+  apart: readonly BrowserWindow[],
+  sessionId: string,
+  tabId: string
+): Promise<BrowserWindow | null> {
+  if (!apart.length) return main;
+  for (const window of main ? [...apart, main] : apart)
+    if (await bodyRectNow(window, sessionId, tabId).catch(() => null)) return window;
+  for (const window of apart) if (await sessionBodyShown(window, sessionId)) return window;
+  return main;
+}
+
 async function bodyUncoveredNow(window: BrowserWindow, sessionId: string, tabId: string): Promise<boolean | null> {
   const query = displayedBodyQuery(
     sessionId,
@@ -63,7 +84,7 @@ async function bodyUncoveredNow(window: BrowserWindow, sessionId: string, tabId:
   return (await window.webContents.executeJavaScript(query)) as boolean | null;
 }
 
-/** In the main window: the first displayed (not inert/hidden, at least 1px)
+/** In a window: the first displayed (not inert/hidden, at least 1px)
  *  tab body of the session (and of `tabId` when given); `onBody` runs with
  *  `node` and `rect` in scope, `none` when no body matches. */
 function displayedBodyQuery(sessionId: string, tabId: string | null, onBody: string, none: string): string {

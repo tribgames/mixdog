@@ -17,6 +17,8 @@ export type SeparateHandover = Record<string, unknown>;
 export interface SeparatePlace {
   leafId?: string;
   zone?: 'center' | 'left' | 'right' | 'top' | 'bottom' | 'dock' | 'rail';
+  /** The key of its conversation's window, where a panel goes there instead of to the main window. */
+  window?: string;
 }
 
 export function separateKey(part: SeparatePart): string {
@@ -63,7 +65,7 @@ export interface SeparateMessage {
   raise?: true;
 }
 
-/** To the main window. Each `opened` is followed by one `putBack` or one `closed`. */
+/** To the main window. Each `opened` is followed by one `putBack`, one `moved` or one `closed`. */
 export type SeparateEvent =
   | { type: 'opened'; key: string; part: SeparatePart }
   /** The part ended with its window. */
@@ -77,10 +79,13 @@ export type SeparateEvent =
       place: SeparatePlace | null;
       canceled?: true;
     }
-  /** A separate window is carried over the main one, at `point`; null once it is not. */
-  | { type: 'held'; key: string; part: SeparatePart; point: SeparatePoint | null }
-  /** A window moved by its own title bar was let go over the main one: `putBack(key, place)` takes it, no answer leaves it. */
-  | { type: 'dropped'; key: string; part: SeparatePart; point: SeparatePoint }
+  /** The panel stands in the window of its conversation with the key `to`, which was given its handover. */
+  | { type: 'moved'; key: string; part: SeparatePart; to: string }
+  /** A separate window is carried over the main one, at `point`; null once it is not. With `window`, the key of the window
+   *  of the conversation the panel belongs to, it is over that one, and `point` is in it. */
+  | { type: 'held'; key: string; part: SeparatePart; point: SeparatePoint | null; window?: string }
+  /** A window moved by its own title bar was let go where it was `held`: `putBack(key, place)` takes it, no answer leaves it. */
+  | { type: 'dropped'; key: string; part: SeparatePart; point: SeparatePoint; window?: string }
   | { type: 'message'; key: string; part: SeparatePart; message: SeparateMessage };
 
 export interface SeparateWindowState {
@@ -128,6 +133,10 @@ export interface SeparateSelf {
   onCollect(collect: () => SeparateHandover | Promise<SeparateHandover>): () => void;
   /** Another `open` of the part this window shows. */
   onHandover(listener: (handover: SeparateHandover) => void): () => void;
+  /** In a conversation's window: a panel of it is held over this window, at `point`; null once it is not. */
+  onHeld(listener: (part: SeparatePart, point: SeparatePoint | null) => void): () => void;
+  /** In a conversation's window: a panel of it left its own window for this one. */
+  onPanel(listener: (part: SeparatePart, handover: SeparateHandover, place: SeparatePlace) => void): () => void;
   /** Reaches the main window as a `message` event. */
   tell(message: SeparateMessage): void;
   /** The put-back button and the window's own X. */
@@ -184,4 +193,6 @@ export type SeparateReport =
 export type SeparateSelfEvent =
   | { type: 'collect'; id: number }
   | { type: 'handover'; handover: SeparateHandover }
+  | { type: 'held'; part: SeparatePart; point: SeparatePoint | null }
+  | { type: 'panel'; part: SeparatePart; handover: SeparateHandover; place: SeparatePlace }
   | { type: 'state'; state: SeparateWindowState };

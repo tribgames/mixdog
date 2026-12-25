@@ -93,3 +93,22 @@ test('useAppSettingsRouter routes workflow and websearch sections to the workflo
   }
   await unmount();
 });
+
+test('where settings have a window of their own they open in it at the requested section', async () => {
+  const { hook, state, unmount } = await mountRouter();
+  const opened = [];
+  window.mixdogDesktop.separate = {
+    open: async (part, handover) => void opened.push([part.kind, handover.section]),
+    on: () => () => {},
+  };
+  await act(async () => {
+    hook.current.openSettings('composer');
+    hook.current.openSettings();
+  });
+  assert.deepEqual(opened, [
+    ['settings', 'composer'],
+    ['settings', null],
+  ]);
+  assert.equal(state.settingsOpen, false);
+  await unmount();
+});

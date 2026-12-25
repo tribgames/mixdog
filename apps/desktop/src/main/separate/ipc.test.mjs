@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { DESKTOP_IPC } from '../../shared/contract-ipc.ts';
+import { registerSeparateMainIpc, registerSeparateSelfIpc, requiredPart } from './ipc.ts';
+import { limitedIpcMain, SEPARATE_RIGHTS } from './rights.ts';
+
+function setup(register) {
+  const calls = [];
+  const record =
+    (name) =>
+    (...args) =>
+      calls.push([name, ...args]);
+  const mainFrame = {};
+  const webContents = { id: 5, mainFrame };
+  let answer;
+  let listen;
+  register({
+    window: { webContents },
+    ipcMain: { handle: (_channel, listener) => (answer = listener), on: (_channel, listener) => (listen = listener) },
+    windows: {
+      begin: record('begin'),
+      open: record('open'),
+      end: record('end'),
+      list: () => [],
+      own: { handover: record('own.handover'), tell: record('own.tell'), end: record('own.end') },
+    },
+  });
+  const own = { sender: webContents, senderFrame: mainFrame };
+  return {
+    calls,
+    own,
+    webContents,
+    ask: (event, request) => answer(event, request),
+    report: (event, message) => listen(event, message),
+  };
+}
+
+test('another page, and a frame inside the page, are refused', () => {
+  const { calls, own, ask, report } = setup(registerSeparateMainIpc);
+  for (const event of [
+    { ...own, sender: {} },
+    { ...own, senderFrame: {} },
+  ]) {
+    assert.throws(() => ask(event, { type: 'list' }), /rejected/);
+    report(event, { type: 'close', key: 'settings' });
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(ask(own, { type: 'list' }), []);
+});
+
+test('a separate window speaks for itself alone, the main window never as a separate one', () => {
+  const separate = setup(registerSeparateSelfIpc);
+  for (const request of [
+    { type: 'open', id: 1, part: { kind: 'settings' } },
+    { type: 'begin', id: 2, carry: { part: { kind: 'terminal', sessionId: 's1' }, grip: { x: 0, y: 0 } } },
+  ])
+    assert.throws(() => separate.ask(separate.own, request), /rejected/);
+  separate.report(separate.own, { type: 'prepare', part: { kind: 'terminal', sessionId: 's1' } });
+  separate.report(separate.own, { type: 'close', key: 'terminal:s1' });
+  separate.report(separate.own, { type: 'self-end' });
+  separate.report(separate.own, { type: 'self-tell', message: { name: 'compose', detail: 'text', raise: 'yes' } });
+  assert.deepEqual(separate.calls, [
+    ['own.end', 5],
+    ['own.tell', 5, { name: 'compose', detail: 'text' }],
+  ]);
+  const main = setup(registerSeparateMainIpc);
+  assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
+});
+
+test('a part is named by its own fields alone', () => {
+  assert.deepEqual(requiredPart({ kind: 'settings', preload: 'x' }), { kind: 'settings' });
+  assert.deepEqual(requiredPart({ kind: 'terminal', sessionId: 's', tabIds: [] }), {
+    kind: 'terminal',
+    sessionId: 's',
+  });
+  for (const bad of [
+    null,
+    { kind: 'terminal' },
+    { kind: 'shell', sessionId: 's' },
+    { kind: 'browser', sessionId: 's', tabIds: [1] },
+  ])
+    assert.throws(() => requiredPart(bad), TypeError);
+});
+
+test('a separate window has a handler only for the channels of its part', () => {
+  const handled = [];
+  const scope = { handle: (channel) => handled.push(channel), on() {}, removeHandler() {}, removeListener() {} };
+  const limited = limitedIpcMain(scope, SEPARATE_RIGHTS.terminal);
+  for (const channel of [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile, DESKTOP_IPC.browserVaultLogins])
+    limited.handle(channel, () => {});
+  assert.deepEqual(handled, [DESKTOP_IPC.openExternal, DESKTOP_IPC.revealFile]);
+});

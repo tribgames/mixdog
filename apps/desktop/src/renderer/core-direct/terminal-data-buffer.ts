@@ -106,9 +106,7 @@ export class TerminalDataBufferer {
     }
     if (!data) return;
     const gen = this.ensureGeneration(id);
-    if (!force) {
-      this.inFlightChars.set(id, inFlight + data.length);
-    }
+    this.inFlightChars.set(id, inFlight + data.length);
     if (this.leadingEdge) this.lastDeliveredAt.set(id, performance.now());
     this.deliver({ id, data }, gen);
   }
