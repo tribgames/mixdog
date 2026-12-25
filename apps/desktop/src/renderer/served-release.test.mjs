@@ -139,6 +139,7 @@ async function refusedPage(t) {
   t.mock.module('./remote-shim-state.ts', {
     namedExports: { REMOTE_CONNECTION_READY_EVENT: 'ready', createRemoteShimContext: () => context },
   });
+  t.mock.module('./remote-stored-view.ts', { namedExports: { installStoredView() {} } });
   t.mock.module('./remote-shim-pairing.ts', { namedExports: { installRemotePairing() {} } });
   t.mock.module('./push-notification-bridge.ts', { namedExports: { installPushSubscriptionSync() {} } });
   t.mock.module('./native-push-bridge.ts', {

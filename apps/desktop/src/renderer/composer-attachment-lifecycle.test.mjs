@@ -468,10 +468,10 @@ function heldImage(name) {
 
 const loadingToast = /still loading/i;
 
-test('a send pressed while a picked file loads goes out once it lands, with the chip and the paths the load added', async (t) => {
+test('a send pressed while a picked file loads goes out once it lands, with every chip the load added', async (t) => {
   const mounted = mountComposer('load-send');
   t.after(mounted.cleanup);
-  // An oversized text file goes by its path, which the load writes into the draft as it ends.
+  // A large text file goes as a file that knows where it lies on this PC.
   window.mixdogDesktop.folderPathForFile = (file) => (file.name === 'big.log' ? 'C:/files/big.log' : '');
   t.after(() => delete window.mixdogDesktop.folderPathForFile);
   await mounted.start();
@@ -491,7 +491,11 @@ test('a send pressed while a picked file loads goes out once it lands, with the 
   assert.equal(submitted.length, 1, toasts.join('\n'));
   const text = submitted[0].find((part) => part.type === 'text')?.text ?? '';
   assert.match(text, /look/);
-  assert.match(text, /C:\/files\/big\.log/, 'the path the load added is sent');
+  assert.match(text, /big\.log/);
+  assert.ok(
+    submitted[0].some((part) => part.sourcePath === 'C:/files/big.log'),
+    'the file the load added is sent with its path'
+  );
   assert.ok(
     submitted[0].some((part) => part.type === 'image'),
     'the chip that landed is sent'
