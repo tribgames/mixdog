@@ -278,6 +278,7 @@ export function createBrowserHostLifecycleMethods(options: {
   userReclaimTimer: NodeJS.Timeout;
   stopFollowingScale: () => void;
   lists: { dispose(): void };
+  stopPageDrags: () => void;
   presentationReads: Presentation['presentationReads'];
   stopSessionAutosave: () => void;
   sessionStore: ReturnType<typeof createBrowserSessionStore>;
@@ -307,6 +308,7 @@ export function createBrowserHostLifecycleMethods(options: {
       clearInterval(options.userReclaimTimer);
       options.stopFollowingScale();
       options.lists.dispose();
+      options.stopPageDrags();
       options.presentationReads.dispose();
       options.stopSessionAutosave();
       // Teardown goes on past a failed final save or flush.

@@ -213,6 +213,62 @@ async function run(): Promise<unknown> {
   await count();
   const before = await facts();
 
+  /** Whether the page itself is in its pane as something is dragged. */
+  async function dragsOver(): Promise<Record<string, Array<string | null>>> {
+    const shown = () => drawn(main, page);
+    const gone = () => until('the page out of the way', async () => (await shown()) === null).then(() => null);
+    const back = (after: string) => until(`the page back after ${after}`, shown);
+    if (!main.webContents.debugger.isAttached()) main.webContents.debugger.attach('1.3');
+    if (!page.debugger.isAttached()) page.debugger.attach('1.3');
+    const data = { items: [{ mimeType: 'text/plain', data: 'x' }], dragOperationsMask: 1 };
+    const drag = ({ debugger: devtools }: WebContents, type: string, x = 200, y = 200) =>
+      devtools.sendCommand('Input.dispatchDragEvent', { type, x, y, data });
+    const fire = (type: string) =>
+      inPage(main.webContents, `void document.querySelector('.browser-tab').dispatchEvent(new DragEvent('${type}', { bubbles: true }))`);
+    await fire('dragstart');
+    const fromApp: Array<string | null> = [await gone()];
+    await fire('dragend');
+    fromApp.push(await back('a tab dragged'));
+
+    await drag(page, 'dragEnter');
+    const fromElsewhere: Array<string | null> = [await gone()];
+    await drag(main.webContents, 'dragEnter');
+    await drag(main.webContents, 'dragOver');
+    await pause(300);
+    fromElsewhere.push(await shown());
+    await inPage(main.webContents, "addEventListener('dragover', (event) => event.preventDefault(), { once: true })");
+    await drag(main.webContents, 'dragOver');
+    await drag(main.webContents, 'drop');
+    fromElsewhere.push(await back('a drag from elsewhere'));
+
+    await inPage(
+      page,
+      `document.body.insertAdjacentHTML('beforeend', '<div id="own" draggable="true" style="position:fixed;left:20px;top:80px;width:60px;height:40px">own</div>')`
+    );
+    await page.debugger.sendCommand('Input.setInterceptDrags', { enabled: true });
+    const mouse = (type: string, x: number, buttons: number) =>
+      page.debugger.sendCommand('Input.dispatchMouseEvent', {
+        ...{ type, x, y: 100, buttons, button: buttons || type === 'mouseReleased' ? 'left' : 'none', clickCount: 1 },
+      });
+    await inPage(page, `addEventListener('dragstart', () => { globalThis.dragging = true; }); void 0`);
+    await mouse('mousePressed', 40, 1);
+    await mouse('mouseMoved', 55, 1);
+    await mouse('mouseMoved', 75, 1);
+    await until('a drag of its own', () => inPage(page, 'globalThis.dragging'));
+    await pause(300);
+    const own = [await shown()];
+    await drag(main.webContents, 'dragEnter');
+    await pause(400);
+    own.push(await shown());
+    await drag(main.webContents, 'dragCancel');
+    await drag(page, 'dragEnter');
+    await drag(page, 'dragCancel');
+    await mouse('mouseReleased', 75, 0);
+    await page.debugger.sendCommand('Input.setInterceptDrags', { enabled: false });
+    await inPage(page, `document.getElementById('own').remove()`);
+    return { fromApp, fromElsewhere, own };
+  }
+
   // Its fullscreen fills the window that shows it, never the hidden one it draws in.
   const fill = async () => {
     await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
@@ -248,6 +304,8 @@ async function run(): Promise<unknown> {
   );
   // Electron gives a window back from fullscreen with its frame added to its size.
   mainSize = await pageSize(page);
+
+  const drags = native ? await dragsOver() : null;
 
   // The agent works on it all the way out.
   const agent = async (command: Record<string, unknown>) =>
@@ -415,6 +473,7 @@ async function run(): Promise<unknown> {
     ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     ownShown,
     filled,
+    drags,
     worked: answers.length > 1 && answers.every((answer) => answer.includes('moves')),
     answered: answered.text,
     closed: closed > 0,

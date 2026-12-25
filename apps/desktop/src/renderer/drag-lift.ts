@@ -1,6 +1,7 @@
 // What a drag carries, on every surface: the grabbed item itself, torn off its place as a card that follows the pointer
 // (desktop/drag-feedback.css). The card lies on a layer of the app's own, because no two systems draw a native drag's
 // image alike: Windows fades a large one, Android centres it under the finger.
+import { holdAppDrag } from './app-drag';
 
 /** The most a card shows of a tall item; the end of it fades out. */
 const TALLEST_PX = 240;
@@ -245,6 +246,7 @@ export function liftItem(
   onEnd?: () => void
 ): DragLift {
   current?.end();
+  const letGo = holdAppDrag();
   const source = typeof item === 'string' ? null : item;
   const layer = document.createElement('div');
   layer.className = 'drag-lift';
@@ -334,6 +336,7 @@ export function liftItem(
     end() {
       if (current !== lift) return;
       current = null;
+      letGo();
       cancelAnimationFrame(frame);
       observer.disconnect();
       window.removeEventListener('scroll', onScroll, true);

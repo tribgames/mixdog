@@ -537,7 +537,7 @@ export function createBrowserHost(
     onSignInsImported: (imported) => void handedOver.signInsImported(imported),
   });
   const { state, sessions, views, cdp, display, sendToRenderer } = base;
-  const { lifecycle, nativeViews, fullscreen, taskLifecycle, retainGuest } = createBrowserHostPages({
+  const { lifecycle, nativeViews, fullscreen, taskLifecycle, retainGuest, stopPageDrags } = createBrowserHostPages({
     window,
     base,
     onGuest: (guest) => {
@@ -786,6 +786,7 @@ export function createBrowserHost(
       userReclaimTimer,
       stopFollowingScale: shown.stopFollowingScale,
       lists: shown.lists,
+      stopPageDrags,
       presentationReads: shown.presentationReads,
       stopSessionAutosave: base.stopSessionAutosave,
       sessionStore: base.sessionStore,

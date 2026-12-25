@@ -1,4 +1,4 @@
-import type { BrowserWindow, WebContents } from 'electron';
+import { type BrowserWindow, ipcMain, type WebContents } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
 import type { UserInputReason } from '../host/browser-engine/lease';
@@ -11,6 +11,7 @@ import type { BrowserHostFoundation } from './host-types';
 import type { createBrowserHostPageIdentity } from './host-page-identity';
 import type { createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserNativeViews } from './native-view';
+import { watchBrowserPageDrags } from './page-drags';
 import { createPageFullscreen } from './page-fullscreen';
 import { browserPageWindow } from './page-window';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
@@ -184,6 +185,14 @@ export function createBrowserHostPages(options: {
     if (ended) nativeViews?.present(ended, null);
     nativeViews?.moved();
   });
+  // A page's picture gets no drag of the system's.
+  const stopPageDrags = nativeViews
+    ? watchBrowserPageDrags({
+        ipc: ipcMain,
+        partition: () => base.partition.session,
+        tell: (guest, drag) => base.sendToWindow(views.windowOfGuest(guest), DESKTOP_IPC.browserPageDrag, drag),
+      })
+    : () => {};
   const taskLifecycle = createBrowserHostTaskLifecycle(sessions, state);
   const retainGuest = taskLifecycle.retain;
   const userTakesPage = createUserTakesPage({
@@ -191,5 +200,5 @@ export function createBrowserHostPages(options: {
     claimPage: lifecycle.claimPage,
     retain: retainGuest,
   });
-  return { lifecycle, nativeViews, fullscreen, taskLifecycle, retainGuest };
+  return { lifecycle, nativeViews, fullscreen, taskLifecycle, retainGuest, stopPageDrags };
 }

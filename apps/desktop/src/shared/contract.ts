@@ -49,6 +49,7 @@ import type {
   DesktopCapabilityResult,
 } from './contract-capabilities';
 import type { BrowserPermissionPolicy } from './browser-permission-policy';
+import type { BrowserPageDrag } from './browser-drag';
 import type { OverPagePlace } from './browser-over-page';
 import type { DesktopSettingKey, DesktopSettings, SessionRetentionSettingKey } from './contract-settings';
 import type {
@@ -1269,6 +1270,8 @@ export interface DesktopApi {
   /** A session's shown page entered or left element fullscreen; the window is
    *  fullscreen meanwhile and the pane fills it. */
   onBrowserFullscreenChanged?(listener: (change: DesktopBrowserFullscreenChange) => void): () => void;
+  /** A drag over a page shown in this window (shared/browser-drag.ts). */
+  onBrowserPageDrag?(listener: (drag: BrowserPageDrag) => void): () => void;
   /** A Browser Use submit/post/upload awaiting this person's one-time answer
    *  (shown as an in-app card), or `closed` once it is answered or expired. */
   onBrowserApproval?(

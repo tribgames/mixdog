@@ -230,6 +230,7 @@ export function createHostApi({
     onBrowserGuestViewportChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserGuestViewportChanged, listener),
     onBrowserRemoteViewerChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserRemoteViewerChanged, listener),
     onBrowserFullscreenChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserFullscreenChanged, listener),
+    onBrowserPageDrag: (listener) => subscribeIpc(DESKTOP_IPC.browserPageDrag, listener),
     onBrowserApproval: (listener) => subscribeIpc(DESKTOP_IPC.browserApproval, listener),
     browserApprovalDecide: (id, decision, reason) => invokeIpc(DESKTOP_IPC.browserApprovalDecide, id, decision, reason),
     browserProfileImportSources: () => invokeIpc(DESKTOP_IPC.browserProfileImportSources),

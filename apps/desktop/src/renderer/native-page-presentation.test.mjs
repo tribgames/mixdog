@@ -122,6 +122,17 @@ test('an open menu of a floating control is over the page too, and a page that g
   await waitFor(() => silent.shown.at(-1) === false);
 });
 
+test('the page gives way to anything dragged, wherever that is, until it is let go', async (t) => {
+  const p = await pane(t);
+  p.cover(false);
+  await waitFor(() => p.shown.at(-1) === true);
+  const { holdAppDrag } = await import('./app-drag.ts');
+  const letGo = holdAppDrag();
+  await waitFor(() => p.shown.at(-1) === false);
+  letGo();
+  await waitFor(() => p.shown.at(-1) === true);
+});
+
 test('typing goes on where the page goes: into its picture, and back into the page', async (t) => {
   const p = await pane(t, { parked: { focused: true } });
   p.at('composer').focus();

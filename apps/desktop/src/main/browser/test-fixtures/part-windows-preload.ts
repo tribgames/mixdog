@@ -23,5 +23,6 @@ contextBridge.exposeInMainWorld('mixdogDesktop', {
   browserPanelShown: call(DESKTOP_IPC.browserPanelShown),
   browserConfigureGuestViewport: call(DESKTOP_IPC.browserConfigureGuestViewport),
   onBrowserOpenRequested: heard(DESKTOP_IPC.browserOpenRequested),
+  onBrowserPageDrag: heard(DESKTOP_IPC.browserPageDrag),
   onBrowserFullscreenChanged: heard(DESKTOP_IPC.browserFullscreenChanged),
 });

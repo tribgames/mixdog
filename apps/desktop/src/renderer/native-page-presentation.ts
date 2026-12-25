@@ -1,4 +1,5 @@
 import type { OverPagePlace } from '../shared/browser-over-page';
+import { appDragging, onAppDrag } from './app-drag';
 import { copyOverPage, type OverPageCopy } from './over-page';
 
 /** How long something that opens over the page waits for the page's picture to stand in for it. A page that draws gives
@@ -48,6 +49,7 @@ export function presentPageNatively(options: {
   const freeRect = (): Rect | null => {
     const page = options.page();
     if (!clear || !page || page.dialog || page.fileChooser || document.visibilityState === 'hidden') return null;
+    if (appDragging()) return null;
     // Typed text in the making stays where it began.
     if (composing && !shown) return null;
     // An open menu of a floating control belongs over the page too.
@@ -159,7 +161,9 @@ export function presentPageNatively(options: {
     document.addEventListener('scroll', schedule, true);
     document.addEventListener('visibilitychange', schedule);
     const fallback = window.setInterval(schedule, GEOMETRY_FALLBACK_MS);
+    const unheard = onAppDrag(schedule);
     unwatch = () => {
+      unheard();
       window.clearInterval(fallback);
       mutations.disconnect();
       resizes.disconnect();

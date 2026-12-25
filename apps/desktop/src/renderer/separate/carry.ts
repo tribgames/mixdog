@@ -10,6 +10,7 @@ import {
   type SeparatePoint,
   separateKey,
 } from '../../shared/separate-window';
+import { holdAppDrag } from '../app-drag';
 import { type Aim, aimAt, atAnEdge, type Landing, markPlace } from './aim';
 import { carriesNative, type InnerCarry } from './native-carry';
 import { keepClosed, outPart, panelShut, separateWindows } from './out-parts';
@@ -166,6 +167,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   let free = false;
   /** Without a window under the pointer no event says that the part is back. */
   let canceled: () => void = () => {};
+  let settleDrag: (() => void) | undefined;
 
   const root = document.documentElement;
   const abort = new window.AbortController();
@@ -179,6 +181,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
     carried = '';
     mark(key, null);
     delete root.dataset.partHeld;
+    settleDrag?.();
     // The window made ready for a part that stays.
     if (phase !== 'out') separateWindows()?.cancel();
     try {
@@ -203,6 +206,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const begin = () => {
     phase = 'inside';
     root.dataset.partHeld = '';
+    settleDrag = holdAppDrag();
     try {
       // On the body: what was grabbed can leave the page while it is held.
       document.body.setPointerCapture(pointerId);

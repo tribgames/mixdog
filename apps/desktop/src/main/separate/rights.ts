@@ -111,6 +111,7 @@ const BROWSER = rights(
     DESKTOP_IPC.browserGuestViewportChanged,
     DESKTOP_IPC.browserRemoteViewerChanged,
     DESKTOP_IPC.browserFullscreenChanged,
+    DESKTOP_IPC.browserPageDrag,
     DESKTOP_IPC.browserApproval,
     DESKTOP_IPC.browserProfileImportProgress,
     DESKTOP_IPC.browserTakeoverState,

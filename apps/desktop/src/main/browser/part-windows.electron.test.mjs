@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,9 +15,11 @@ const runFixture = (native, scene = '') =>
   withTempWorkspace(
     'mixdog-part-windows-',
     async (directory) => {
-      const outfile = join(directory, 'part-windows.mjs');
+      // As the app is built: the pages' own preload is found beside the main process's folder.
+      const outfile = join(directory, 'main', 'part-windows.mjs');
+      await mkdir(join(directory, 'main'));
       await Promise.all([
-        placeSharp(directory),
+        placeSharp(join(directory, 'main')),
         build({
           entryPoints: [source('../../renderer/test-support/browser-part-windows.tsx')],
           outfile: join(directory, 'pane.js'),
@@ -29,6 +32,11 @@ const runFixture = (native, scene = '') =>
         build({
           entryPoints: [source('./test-fixtures/part-windows-preload.ts')],
           outfile: join(directory, 'preload.cjs'),
+          ...{ bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' },
+        }),
+        build({
+          entryPoints: [source('../../preload/browser-page.ts')],
+          outfile: join(directory, 'preload', 'browser-page.js'),
           ...{ bundle: true, platform: 'node', format: 'cjs', external: ['electron'], logLevel: 'error' },
         }),
         bundleElectronEntry({
@@ -60,6 +68,12 @@ for (const native of [false, true]) {
     assert.equal(seen.blanks, 0, 'a resize leaves no gap without a picture');
     assert.deepEqual(seen.reloaded, { drawn: 'moves', fits: true }, 'the main window started over');
     assert.equal(seen.filled, true, 'a page the window itself presents fills the display with it');
+    if (native) {
+      const { fromApp, fromElsewhere, own } = seen.drags;
+      assert.deepEqual(fromApp, [null, 'moves'], 'a tab dragged takes the page out until it is let go');
+      assert.deepEqual(fromElsewhere, [null, null, 'moves'], 'and so does what comes from outside, first over the page');
+      assert.deepEqual(own, ['moves', 'moves'], 'the page keeps what it drags itself');
+    }
     assert.equal(seen.ownShown, false, 'its own window stays hidden after its fullscreen');
     assert.equal(seen.worked, true, 'the agent went on while it moved');
     assert.match(seen.answered, /moves 700/, 'the agent drives it there');
