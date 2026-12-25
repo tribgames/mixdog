@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pruneStaleTempDirs, removeTempDirSync } from '../../../scripts/lib/stale-temp.mjs';
 import { BROWSER_POOL_ENV } from '../../../scripts/lib/test-browser-pool.mjs';
 import { installBoundedAssertions } from './bounded-assert.mjs';
+import { jsdomBundleUrls } from './test-jsdom.mjs';
 import { TEST_VIRTUAL_MODULES } from './test-virtual-modules.mjs';
 
 // A fixture must never write diagnostic history into the signed-in app's store.
@@ -70,10 +71,16 @@ const EMPTY_MODULE_URL = 'data:text/javascript,';
 const IMAGE_SPECIFIER = /\.(?:png|jpe?g|gif|webp|avif|svg|webm|mp4)$/i;
 const PUPPETEER_URL = new URL('./test-puppeteer.mjs', import.meta.url).href;
 const leaseBrowsers = Boolean(process.env[BROWSER_POOL_ENV]);
+const DESKTOP_URL = new URL('../', import.meta.url).href;
+const jsdomUrls = jsdomBundleUrls();
 registerHooks({
   resolve(specifier, context, nextResolve) {
     const url = pinnedReactUrls.get(specifier);
     if (url) return { url, shortCircuit: true };
+    const jsdomUrl = jsdomUrls.get(specifier);
+    if (jsdomUrl && context.parentURL?.startsWith(DESKTOP_URL)) {
+      return { url: jsdomUrl, shortCircuit: true };
+    }
     if (/\.css$/i.test(specifier)) return { url: EMPTY_MODULE_URL, shortCircuit: true };
     if (leaseBrowsers && specifier === 'puppeteer-core' && context.parentURL !== PUPPETEER_URL) {
       return { url: PUPPETEER_URL, shortCircuit: true };
