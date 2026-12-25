@@ -172,7 +172,7 @@ const alt = (target, name) => key(target, name, { altKey: true });
 const click = (target) =>
   send(target, new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
 
-function pointer(type, target, x = 0, y = 0, pointerType = 'mouse') {
+function pointer(type, target, x = 0, y = 0, pointerType = 'mouse', pointerId = 1) {
   const event = new window.MouseEvent(type, {
     bubbles: true,
     cancelable: true,
@@ -181,7 +181,7 @@ function pointer(type, target, x = 0, y = 0, pointerType = 'mouse') {
     button: 0,
     buttons: type === 'pointerup' ? 0 : 1,
   });
-  for (const [name, value] of Object.entries({ pointerId: 1, pointerType, isPrimary: true }))
+  for (const [name, value] of Object.entries({ pointerId, pointerType, isPrimary: pointerId === 1 }))
     Object.defineProperty(event, name, { value });
   return send(target, event);
 }
@@ -694,6 +694,49 @@ test('a finger lifts what it holds still on; one that moves first scrolls the pa
   await finger('pointerup', document.body, 290, ISLAND_Y);
   assert.deepEqual(at('island-mid', PHONE_KEY), ['goal outputs agents git']);
   assert.equal(window.localStorage.getItem(KEY), null, 'a PC’s layout is not touched');
+});
+
+for (const [name, happens] of [
+  ['a second finger', () => pointer('pointerdown', document.body, 40, 60, 'touch', 2)],
+  ['the screen turned', () => send(window, new window.Event('resize'))],
+  [
+    'the page put away',
+    () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      return send(document, new window.Event('visibilitychange'));
+    },
+  ],
+])
+  test(`what a finger holds goes back where it was: ${name}`, async (t) => {
+    await renderStudio(t, { layout: three, phone: true });
+    const before = window.localStorage.getItem(PHONE_KEY);
+    for (const source of [() => inTray('outputs'), () => find('[data-studio-rank="speed"]')]) {
+      await finger('pointerdown', source(), 5, 420);
+      assert.equal(await holdStill(source(), 5, 420), true);
+      await finger('pointermove', document.body, 290, ISLAND_Y);
+      assert.ok(find('[data-held]'));
+      await happens();
+      assert.equal(find('[data-held]'), null);
+      await finger('pointermove', document.body, 290, ISLAND_Y);
+      await finger('pointerup', document.body, 290, ISLAND_Y);
+      assert.equal(window.localStorage.getItem(PHONE_KEY), before);
+      assert.ok(inTray('outputs'));
+    }
+  });
+
+test('on a PC a finger lifts as it moves, as a mouse does', async (t) => {
+  await renderStudio(t, { layout: three, usage: HOST_ROWS });
+  await finger('pointerdown', inTray('outputs'), 5, 420);
+  await finger('pointermove', document.body, 5, 414);
+  assert.ok(find('[data-held]'));
+  await finger('pointermove', document.body, 290, ISLAND_Y);
+  await finger('pointerup', document.body, 290, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal outputs agents git']);
+  await press(inTray('context'));
+  await press(inPreview('context'));
+  const handles = [...all('[data-drag-handle]')].map((one) => one.dataset.dragHandle);
+  assert.ok(find('[data-studio-part] [data-drag-handle]'));
+  assert.deepEqual([...new Set(handles)], ['grip touch']);
 });
 
 test('a finger need not aim: between two rows the nearer one takes it, and off the preview it is out', async (t) => {

@@ -42,6 +42,7 @@ import { useElementDrag, useGlide, useRankDrag } from './composer-studio-drag';
 import {
   elementName,
   elementNote,
+  gripOf,
   isDrawn,
   isUsage,
   PIECE,
@@ -166,8 +167,8 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   };
   // What never hides takes no turn.
   const isListed = (id: string) => isDrawn(id, scene, data) && (talking || !NEW_TASK_KEPT.includes(id));
-  const elements = useElementDrag({ root: board, stand, layout, mark, onDrop: dropped });
-  const ranks = useRankDrag({ root: board, stand, layout, isListed, mark, onDrop: (next) => save(next) });
+  const elements = useElementDrag({ root: board, stand, phone, layout, mark, onDrop: dropped });
+  const ranks = useRankDrag({ root: board, stand, phone, layout, isListed, mark, onDrop: (next) => save(next) });
   const shown = elements.held?.layout ?? ranks.held?.layout ?? layout;
   const held = elements.held?.id ?? null;
   const open = picked !== null && held === null && placeOf(layout, picked) !== null ? picked : null;
@@ -236,7 +237,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       data-separator={separatorKind(id) ? '' : undefined}
       data-held={held === id || undefined}
       data-tooltip={elementNote(id, data)}
-      data-drag-handle="grip hold"
+      data-drag-handle={gripOf(phone)}
       aria-label={elementName(id, data)}
       aria-keyshortcuts="Alt+ArrowUp"
       onPointerDown={(event) => elements.begin(event, id)}
@@ -265,6 +266,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   );
   const hiding = (
     <StudioHiding
+      phone={phone}
       layout={shown}
       data={data}
       held={ranks.held?.id ?? null}
@@ -273,7 +275,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       begin={ranks.begin}
       longPress={ranks.longPress}
       clickCapture={ranks.clickCapture}
-      press={phone ? pick : undefined}
+      press={pick}
       onChange={save}
     />
   );
@@ -283,6 +285,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       <StudioFaces
         key={open}
         id={open}
+        phone={phone}
         layout={layout}
         data={data}
         onProvider={(subscription) => {
@@ -290,7 +293,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
           setProvider(subscription);
         }}
         onChange={save}
-        onRemove={phone ? () => dropOut(open) : undefined}
+        onRemove={() => dropOut(open)}
         onBack={close}
       />
     );

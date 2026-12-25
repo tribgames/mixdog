@@ -2,12 +2,13 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent } from 'react';
 import { type ComposerLayout, hidingOrder, type Zone, ZONES } from '../composer-layout';
 import { t } from '../i18n';
-import { elementName, elementNote, NamedFace, PIECE, Piece, type StudioData } from './composer-studio-elements';
+import { elementName, elementNote, gripOf, NamedFace, PIECE, Piece, type StudioData } from './composer-studio-elements';
 import { giveTurn } from './composer-studio-moves';
 
 const STEP: Record<string, -1 | 1> = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
 
 export function StudioHiding({
+  phone,
   layout,
   data,
   held,
@@ -19,6 +20,7 @@ export function StudioHiding({
   press,
   onChange,
 }: {
+  phone: boolean;
   layout: ComposerLayout;
   data: StudioData;
   held: string | null;
@@ -28,8 +30,8 @@ export function StudioHiding({
   begin(event: PointerEvent<HTMLElement>, id: string): void;
   longPress(event: ReactMouseEvent<HTMLElement>): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
-  /** Opens an element's settings, where one that is hidden cannot be pressed in the preview. */
-  press?(id: string): void;
+  /** Opens an element's settings: on a phone one that is hidden cannot be pressed in the preview. */
+  press(id: string): void;
   /** `focus` selects what a keyboard goes on from. */
   onChange(layout: ComposerLayout, focus: string): void;
 }) {
@@ -65,13 +67,13 @@ export function StudioHiding({
                   data-held={held === id || undefined}
                   data-hidden={!isShown(id) || undefined}
                   data-tooltip={elementNote(id, data)}
-                  data-drag-handle="grip hold"
+                  data-drag-handle={gripOf(phone)}
                   aria-label={elementName(id, data)}
                   aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
                   onPointerDown={(event) => begin(event, id)}
                   onContextMenu={longPress}
                   onClickCapture={clickCapture}
-                  onClick={press && (() => press(id))}
+                  onClick={phone ? () => press(id) : undefined}
                   onKeyDown={(event) => keyDown(event, zone, id)}
                 >
                   <Piece>

@@ -26,7 +26,7 @@ import { composerView, zoneDraws, zoneHolds } from '../composer-surface-layout';
 import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
 import { ZonePlaces } from '../composer-zones';
 import { t } from '../i18n';
-import { elementControl, elementName, isDrawn, type StudioData } from './composer-studio-elements';
+import { elementControl, elementName, gripOf, isDrawn, type StudioData } from './composer-studio-elements';
 import { Segmented } from './skin-panel';
 
 /** The composer's width in a wide pane. */
@@ -136,6 +136,7 @@ export function StudioPreview(props: PreviewProps) {
             picked={element === picked}
             faint={faint.includes(element)}
             still={narrow}
+            phone={phone}
             opens={phone || isDressed(element)}
             removes={!phone && !narrow}
             handlers={props}
@@ -233,6 +234,7 @@ function StudioItem({
   picked,
   faint,
   still,
+  phone,
   opens,
   removes,
   handlers,
@@ -246,6 +248,7 @@ function StudioItem({
   faint: boolean;
   /** Stays where it is: the preview is narrowed. */
   still: boolean;
+  phone: boolean;
   /** A press opens its settings. */
   opens: boolean;
   /** Has a button of its own that takes it out. */
@@ -271,7 +274,7 @@ function StudioItem({
         aria-label={name}
         aria-expanded={opens ? picked : undefined}
         aria-keyshortcuts={still ? undefined : 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown Delete'}
-        data-drag-handle={still ? undefined : 'grip hold'}
+        data-drag-handle={still ? undefined : gripOf(phone)}
         onContextMenu={handlers.longPress}
         onClick={() => handlers.press(id)}
         onKeyDown={still ? undefined : (event) => handlers.keyDown(event, id)}

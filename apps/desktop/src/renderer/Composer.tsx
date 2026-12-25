@@ -100,6 +100,7 @@ import {
   type ComposerZoneSource,
 } from './ComposerZone';
 import { ComposerContextChips } from './composer-context-chips';
+import { useKeptRoom } from './composer-kept-room';
 import { placeOf, type Zone } from './composer-layout';
 import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
 import { useComposerView } from './composer-zones';
@@ -1095,12 +1096,22 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const view = useComposerView({ ...surface, phone, chat: agentMode || room, room });
   const { look } = view;
   // Two rows: the phone's own look, or a field that holds something of the user's layout.
-  const card = look ? !roomMembers : !bare && zoneHolds(view, 'composer');
-  // On a phone the first message moves nothing: a new task keeps the room of the rows its conversation will have.
+  const ownCard = look ? !roomMembers : !bare && zoneHolds(view, 'composer');
+  // On a phone the first message moves the field neither way. What its conversation will have more a new task has the
+  // room of; what the new task had more its conversation keeps.
+  const fresh = phone && Boolean(surface?.draft);
   const talk = useComposerView({ phone });
-  const keepsRow = (zone: Zone) => phone && Boolean(surface?.draft) && zoneDraws(talk, zone);
+  const keepsRow = (zone: Zone) => fresh && zoneDraws(talk, zone);
+  const roomAhead = fresh && !ownCard && (talk.look !== null || zoneHolds(talk, 'composer'));
+  const keeps = useKeptRoom(
+    textarea,
+    { scope: identityScope, draft: fresh, card: ownCard },
+    talk.layout,
+    phone && surfaceActive
+  );
+  const card = ownCard || keeps.card;
   const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
-  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${feedbackPending ? 1 : 0}:${replyQuotes.length}:${inputTraySnap}:${heldTraySnap ?? 0}`;
+  const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${keeps.kept ? 1 : 0}:${feedbackPending ? 1 : 0}:${replyQuotes.length}:${inputTraySnap}:${heldTraySnap ?? 0}`;
   const lastDockChromeKey = useRef(dockChromeKey);
   // In-flow composer trays (attachments, queued prompts, cards) change dock height inside React's commit;
   // re-measure the transcript dock inset before paint rather than waiting for ResizeObserver on the next frame.
@@ -1373,6 +1384,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       )}
       {!look && !bare && zoneDraws(view, 'below') && <ComposerZone zone="below" view={view} {...zoneSource} />}
       {!zoneDraws(view, 'below') && keepsRow('below') && <div className="composer-model-line" />}
+      {roomAhead && <div className="composer-room-ahead" data-line={zoneDraws(talk, 'below') ? '' : undefined} />}
+      {keeps.kept && <div ref={keeps.room} />}
       {!look && <ComposerIslandItems view={view} {...zoneSource} />}
       {(!agentMode || mediaRefusal) && (
         <ComposerTray scope={identityScope}>

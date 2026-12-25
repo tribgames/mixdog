@@ -36,7 +36,7 @@ import { usageCompact } from '../usage-format';
 import { displayUsagePercent } from '../usage-percent';
 import type { ProviderUsage } from '../use-provider-usage';
 import { ActionButton, CompactSwitch } from './capability-controls';
-import { elementName, type StudioData, usageOf } from './composer-studio-elements';
+import { elementName, gripOf, type StudioData, usageOf } from './composer-studio-elements';
 
 type Part = UsagePart | ContextPart;
 
@@ -209,10 +209,12 @@ function LimitsRow({
 }
 
 function PartRows<P extends Part>({
+  phone,
   order,
   control,
   onOrder,
 }: {
+  phone: boolean;
   order: P[];
   control(part: P): ReactNode;
   onOrder(order: P[], moved: P): void;
@@ -220,7 +222,7 @@ function PartRows<P extends Part>({
   const { listRef, beginDrag, holdDrag, clickCapture, keyDown, rowMarks } = usePointerReorder<HTMLDivElement>({
     ids: order,
     rowSelector: '[data-studio-part]',
-    touch: 'hold',
+    touch: phone ? 'hold' : true,
     onReorder: (from, to) => onOrder(order.toSpliced(from, 1).toSpliced(to, 0, order[from]), order[from]),
   });
   return (
@@ -230,7 +232,7 @@ function PartRows<P extends Part>({
           <button
             type="button"
             className="composer-studio-part-name"
-            data-drag-handle="grip hold"
+            data-drag-handle={gripOf(phone)}
             aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
             onPointerDown={(event) => beginDrag(event, part)}
             onContextMenu={holdDrag}
@@ -249,6 +251,7 @@ function PartRows<P extends Part>({
 
 export function StudioFaces({
   id,
+  phone,
   layout,
   data,
   onProvider,
@@ -257,14 +260,15 @@ export function StudioFaces({
   onBack,
 }: {
   id: string;
+  phone: boolean;
   layout: ComposerLayout;
   data: StudioData;
   /** Another provider to set, where the element follows the model in use. */
   onProvider(subscription: string): void;
   /** `focus` selects what a keyboard goes on from. */
   onChange(layout: ComposerLayout, focus?: string): void;
-  /** Takes the element out, where its place shows no button for it. */
-  onRemove?(): void;
+  /** Takes the element out: on a phone its place shows no button for it. */
+  onRemove(): void;
   onBack(): void;
 }) {
   const title = useId();
@@ -280,6 +284,7 @@ export function StudioFaces({
       <>
         <LimitsRow usage={usage} picked={face.limits} onChange={(limits) => edit({ limits })} />
         <PartRows
+          phone={phone}
           order={face.order}
           onOrder={(order, moved) => edit({ order }, focusOf(moved))}
           control={(part) =>
@@ -303,6 +308,7 @@ export function StudioFaces({
     const edit = (change: Partial<ContextFace>, focus?: string) => onChange(editContextFace(layout, change), focus);
     rows = (
       <PartRows
+        phone={phone}
         order={face.order}
         onOrder={(order, moved) => edit({ order }, focusOf(moved))}
         control={(part) => (
@@ -323,7 +329,7 @@ export function StudioFaces({
           <ArrowLeft size={16} aria-hidden="true" />
         </button>
         <h3 id={title}>{elementName(id, data)}</h3>
-        {onRemove && <ActionButton onClick={onRemove}>{t('Remove')}</ActionButton>}
+        {phone && <ActionButton onClick={onRemove}>{t('Remove')}</ActionButton>}
         {id === 'usage' && (
           // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
           <div className="skin-seg" role="group" aria-label={t('Provider')}>

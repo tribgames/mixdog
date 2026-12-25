@@ -313,6 +313,16 @@ async function fingerOf(page) {
   };
   return {
     middle,
+    /** Lifts what is there, takes it to a place, and lets go only after something else happened. */
+    async broken(from, to, happens) {
+      await send('touchStart', from);
+      await page.waitForSelector('.composer-studio-board[data-lifting]');
+      await slide(from, to);
+      await happens(() => send('touchStart', to, [40, 60]));
+      await page.waitForSelector('.composer-studio-board:not([data-lifting])');
+      await send('touchEnd');
+      await frames();
+    },
     async swipe(from, to) {
       await send('touchStart', from);
       await slide(from, to);
@@ -437,6 +447,23 @@ test('on a phone a swipe over the pieces scrolls the page, and one held still go
   await carry(await middle(piece), [phone.width / 2, phone.height - 60]);
   assert.equal(JSON.stringify(await places()).includes('open:files'), false, 'off the preview it is out');
   assert.ok(await page.$(chip('open:files')));
+});
+
+test('a second finger or a turn of the screen puts back what a finger holds', async (t) => {
+  const [phone] = PHONE_SIZES;
+  const page = await dockPage(t, { phone });
+  await page.addStyleTag({ content: '#root { height: 0 !important; overflow: hidden; }' });
+  await show(page, { places: { 'composer-left': [['model']], 'below-left': [['tokens']] }, studio: true, todo: true });
+  const stored = () => page.evaluate(() => localStorage.getItem('mixdog.desktop.phone-composer-layout.v1'));
+  const before = await stored();
+  const { middle, broken } = await fingerOf(page);
+  const turned = { width: phone.height, height: phone.width, isMobile: true, hasTouch: true };
+  for (const happens of [(second) => second(), () => page.setViewport(turned)]) {
+    const [, line] = await middle('#studio [data-zone="below"]');
+    await broken(await middle('button[data-studio-id="outputs"]'), [phone.width / 2, line], happens);
+    assert.equal(await stored(), before);
+    assert.ok(await page.$('button[data-studio-id="outputs"]'));
+  }
 });
 
 test('on a phone every control of the page is as large as a finger, and nothing runs off its side', async (t) => {

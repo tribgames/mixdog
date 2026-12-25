@@ -39,7 +39,7 @@ const GLIDE_TIMING: KeyframeAnimationOptions = { id: GLIDE, duration: 300, easin
 
 interface Hold {
   lift(id: string): void;
-  /** `touch`: held by a finger or a pen, which cover what they point at. */
+  /** `touch`: held on a phone by a finger or a pen, which cover what they point at. */
   move(x: number, y: number, touch: boolean): void;
   end(dropped: boolean): void;
 }
@@ -66,13 +66,15 @@ function pieceOf(source: HTMLElement): HTMLElement {
   return piece;
 }
 
-/** A press on something in `root` that lifts it once a mouse moves, or once a finger has held still, so that a swipe still
- *  scrolls the page. The page may redraw what is held somewhere else meanwhile, so the card pictures a copy of it that
- *  stays in `stand`. Escape, a lost button, a pointer taken away or the window losing focus let go of it where it was. */
-function useHold(root: Root, stand: Root, hold: Hold) {
+/** A press on something in `root` that lifts it once the pointer moves, or on a phone once a finger has held still, so that
+ *  a swipe still scrolls the page. The page may redraw what is held somewhere else meanwhile, so the card pictures a copy
+ *  of it that stays in `stand`. Escape, a lost button, a pointer taken away or the window losing focus let go of it where
+ *  it was; so do, for a finger on a phone, a second one, a turn of the screen and the page going to the background. */
+function useHold(root: Root, stand: Root, phone: boolean, hold: Hold) {
   const press = useRef<{
     id: string;
     pointerId: number;
+    /** A finger or a pen on a phone. */
     touch: boolean;
     x: number;
     y: number;
@@ -143,15 +145,20 @@ function useHold(root: Root, stand: Root, hold: Hold) {
     if (event.target === root.current && event.pointerId === press.current?.pointerId) finish(false);
   });
   const onBlur = useStableCallback(() => finish(false));
+  const onDisturbed = useStableCallback((event: Event) => {
+    if (!press.current?.touch || (event.type === 'visibilitychange' && document.visibilityState !== 'hidden')) return;
+    finish(false);
+  });
   useEffect(() => () => finish(false), [finish]);
   // What a drag's release may click is its own only until the next press, wherever that is.
   useEffect(() => {
-    const onPress = () => {
+    const onPress = (event: PointerEvent) => {
+      if (press.current && event.pointerId !== press.current.pointerId) return onDisturbed(event);
       dragged.current = false;
     };
     window.addEventListener('pointerdown', onPress, true);
     return () => window.removeEventListener('pointerdown', onPress, true);
-  }, []);
+  }, [onDisturbed]);
 
   return {
     begin(event: ReactPointerEvent<HTMLElement>, id: string) {
@@ -160,7 +167,7 @@ function useHold(root: Root, stand: Root, hold: Hold) {
       press.current = {
         id,
         pointerId: event.pointerId,
-        touch: event.pointerType !== 'mouse',
+        touch: phone && event.pointerType !== 'mouse',
         x: event.clientX,
         y: event.clientY,
         source: event.currentTarget,
@@ -170,6 +177,8 @@ function useHold(root: Root, stand: Root, hold: Hold) {
       window.addEventListener('pointercancel', onUp, true);
       window.addEventListener('lostpointercapture', onLost, true);
       window.addEventListener('blur', onBlur);
+      window.addEventListener('resize', onDisturbed);
+      document.addEventListener('visibilitychange', onDisturbed);
       // Window capture runs ahead of Settings' own Escape, which would close the page under the drag.
       window.addEventListener('keydown', onKey, true);
       unfollow.current = () => {
@@ -178,6 +187,8 @@ function useHold(root: Root, stand: Root, hold: Hold) {
         window.removeEventListener('pointercancel', onUp, true);
         window.removeEventListener('lostpointercapture', onLost, true);
         window.removeEventListener('blur', onBlur);
+        window.removeEventListener('resize', onDisturbed);
+        document.removeEventListener('visibilitychange', onDisturbed);
         window.removeEventListener('keydown', onKey, true);
       };
     },
@@ -350,12 +361,14 @@ const isEmpty = (layout: ComposerLayout, zone: Zone) => ZONES[zone].every((place
 export function useElementDrag({
   root,
   stand,
+  phone,
   layout,
   mark,
   onDrop,
 }: {
   root: Root;
   stand: Root;
+  phone: boolean;
   layout: ComposerLayout;
   /** Called before each redraw (see `useGlide`). */
   mark(): void;
@@ -380,7 +393,7 @@ export function useElementDrag({
     window.clearTimeout(waiting.current?.timer);
     waiting.current = null;
   };
-  const hold = useHold(root, stand, {
+  const hold = useHold(root, stand, phone, {
     lift: (id) => put({ id, start: layout, layout, over: placeOf(layout, id) }),
     move(x, y, touch) {
       const current = now.current;
@@ -418,6 +431,7 @@ export interface HeldRank {
 export function useRankDrag({
   root,
   stand,
+  phone,
   layout,
   isListed,
   mark,
@@ -425,6 +439,7 @@ export function useRankDrag({
 }: {
   root: Root;
   stand: Root;
+  phone: boolean;
   layout: ComposerLayout;
   /** Whether the page lists an element of the zone; the others take no turn. */
   isListed(id: string): boolean;
@@ -450,7 +465,7 @@ export function useRankDrag({
       return at.bottom + REACH.edge < level || (at.top - REACH.edge <= level && middle(at) < x);
     }).length;
   };
-  const hold = useHold(root, stand, {
+  const hold = useHold(root, stand, phone, {
     lift(id) {
       const zone = (Object.keys(ZONES) as Zone[]).find((one) => hidingOrder(layout, one).includes(id));
       if (zone) put({ id, zone, start: layout, layout });

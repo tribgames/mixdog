@@ -179,6 +179,10 @@ window.show = async (next) => {
 /** The new task on screen becomes the conversation its first message opens, in one commit. */
 window.firstSend = () => {
   noteDraftPromotion('d1', 's1');
+  window.openAnother();
+};
+/** The composer of the new task goes on to a conversation that was there already. */
+window.openAnother = () => {
   scene = { ...scene, draft: false };
   flushSync(draw);
 };

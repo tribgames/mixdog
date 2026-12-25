@@ -837,42 +837,68 @@ test('a phone that arranged nothing draws its own fixed look; one that did draws
   });
 });
 
-test('a phone’s first message moves the field in neither its own look nor an arranged one', async (t) => {
+/** The rows a phone's composer can have over, in and under its field, in a new task and in a conversation. */
+const PHONE_DRAFTS = {
+  'its own look': { preset: 'two' },
+  'one line': { preset: 'basic' },
+  'the branch below': {
+    places: { 'island-start': [['project', 'route']], 'composer-left': [['model']], 'below-left': [['branch']] },
+  },
+  'all in the field': { places: { 'composer-left': [['project', 'route', 'branch', 'model']] } },
+  'all over the field': { places: { 'island-start': [['project', 'route', 'branch', 'model']] } },
+};
+const PHONE_TALKS = {
+  'its own look': { untouched: true },
+  'the earlier Simple style': { untouched: true, style: 'simple' },
+  'one line': { preset: 'detail' },
+  'the model in the field alone': { places: { 'composer-left': [['model']] } },
+  'nothing at all': { places: {} },
+};
+
+test('a phone’s first message moves the field neither way, whichever has more rows', async (t) => {
   const page = await dockPage(t, { phone: { width: 360, height: 760 } });
-  await page.addStyleTag({ content: '* { transition: none !important; }' });
-  const pickers = [['project', 'route', 'branch']];
-  for (const [name, fresh, talk] of [
-    ['its own look', { untouched: true }],
-    ['more in a new task', { places: { 'island-start': pickers, 'composer-left': [['model', 'context', 'usage']] } }],
-    [
-      'more in the conversation',
-      {},
-      {
-        places: {
-          'island-mid': [['goal', 'shells', 'cost']],
-          'composer-left': [['model']],
-          'below-left': [['tokens']],
-        },
-      },
-    ],
-    [
-      'nothing over a new task',
-      { places: { 'composer-left': [['project', 'route', 'branch']], 'below-left': [['model']] } },
-    ],
-  ]) {
-    if (!fresh.untouched) await show(page, talk ?? {});
-    await show(page, { draft: true, ...fresh });
-    const moved = await page.evaluate(async () => {
-      const top = () => document.querySelector('#root form.composer textarea').getBoundingClientRect().top;
-      const before = top();
-      window.firstSend();
-      const seen = new Set([top() - before]);
-      for (let frames = 0; frames < 30; frames += 1) {
-        await new Promise(requestAnimationFrame);
-        seen.add(top() - before);
-      }
-      return [...seen];
-    });
-    assert.deepEqual(moved, [0], name);
-  }
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+  for (const [talkName, talk] of Object.entries(PHONE_TALKS))
+    for (const [draftName, draft] of Object.entries(PHONE_DRAFTS)) {
+      await show(page, talk);
+      await show(page, { draft: true, ...draft });
+      const { sent, back, afresh } = await page.evaluate(async () => {
+        const lineOf = () => {
+          const field = document.querySelector('#root form.composer textarea');
+          return field.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(field).paddingTop);
+        };
+        const before = lineOf();
+        window.firstSend();
+        const sent = [Math.round(lineOf() - before)];
+        for (let frames = 0; frames < 30; frames += 1) {
+          await new Promise(requestAnimationFrame);
+          sent.push(Math.round(lineOf() - before));
+        }
+        window.setActive(false);
+        window.setActive(true);
+        const dock = document.querySelector('#root .composer-region');
+        await Promise.all(dock.getAnimations().map(({ finished }) => finished));
+        const back = lineOf();
+        await window.reshow({});
+        return { sent: [...new Set(sent)], back, afresh: lineOf() };
+      });
+      const name = `${draftName}, then ${talkName}`;
+      assert.deepEqual(sent, [0], name);
+      assert.ok(Math.abs(back - afresh) < 1, `${name}: what it kept is gone once it was off the screen`);
+    }
+});
+
+test('a conversation opened from a new task keeps nothing of it', async (t) => {
+  const page = await dockPage(t, { phone: { width: 360, height: 760 } });
+  await show(page, { untouched: true, style: 'simple' });
+  await show(page, { draft: true, ...PHONE_DRAFTS['the branch below'] });
+  const room = await page.evaluate(async () => {
+    const foot = () =>
+      window.innerHeight - document.querySelector('#root form.composer').getBoundingClientRect().bottom;
+    window.openAnother();
+    const opened = foot();
+    await window.reshow({});
+    return opened - foot();
+  });
+  assert.equal(room, 0);
 });
