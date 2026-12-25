@@ -17,6 +17,8 @@ interface BackgroundReclaimHost {
    *  file chooser, a secret typed for a sign-in, an open hand-over to the user,
    *  the agent's edits while the session's turn is live (see host-state). */
   holdsUnfinishedWork(sessionId: string, guest: WebContents): boolean;
+  /** A window shows the page, though another one has the session's selected page. */
+  isShown?(guest: WebContents): boolean;
   close(sessionId: string, name: string, entry: BackgroundPage): void;
   now?: () => number;
 }
@@ -29,7 +31,7 @@ export function createBackgroundReclaimer(host: BackgroundReclaimHost) {
   function pinned(sessionId: string, name: string, entry: BackgroundPage): string {
     if (entry.kind !== 'agent') return 'opened by the user';
     if (entry.keepAlive) return 'kept for the user';
-    if (sessions.currentGuest(sessionId) === entry.guest) return 'shown to the user';
+    if (sessions.currentGuest(sessionId) === entry.guest || host.isShown?.(entry.guest)) return 'shown to the user';
     if (host.isBackgroundBusy(sessionId, name)) return 'command running';
     if (host.holdsUnfinishedWork(sessionId, entry.guest)) return 'sign-in or input in progress';
     return '';

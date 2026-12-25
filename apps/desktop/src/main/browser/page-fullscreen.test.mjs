@@ -39,10 +39,10 @@ const setup = (shellOptions) => {
   const current = { s1: guest };
   const changes = [];
   const fullscreen = createPageFullscreen({
-    shell,
-    sessionIdForGuest: (g) => (g === guest || g === other ? 's1' : undefined),
-    currentGuest: (sessionId) => current[sessionId] ?? null,
-    changed: (sessionId, active) => changes.push([sessionId, active]),
+    shellOf: () => shell,
+    viewerOf: (g) => (g === guest || g === other ? 's1' : undefined),
+    currentGuest: (viewer) => current[viewer] ?? null,
+    changed: (viewer, active) => changes.push([viewer, active]),
   });
   fullscreen.watch(guest);
   fullscreen.watch(other);

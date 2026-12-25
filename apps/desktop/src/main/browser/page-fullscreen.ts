@@ -1,56 +1,87 @@
 import type { BrowserWindow, Event, Input, WebContents } from 'electron';
 
 interface PageFullscreenHost {
-  shell: BrowserWindow;
-  sessionIdForGuest(guest: WebContents): string | null | undefined;
-  currentGuest(sessionId: string): WebContents | null;
-  /** The pane of `sessionId` fills the window (or gives it back). */
-  changed(sessionId: string, active: boolean): void;
+  /** The window the page is shown in. */
+  shellOf(guest: WebContents): BrowserWindow;
+  /** Who shows the page: the session's panel, or a part of it in a window of its own (part-views). */
+  viewerOf(guest: WebContents): string | null | undefined;
+  currentGuest(viewer: string): WebContents | null;
+  /** The pane of `viewer` fills `shell` (or gives it back). */
+  changed(viewer: string, active: boolean, shell: BrowserWindow): void;
+}
+
+interface FullscreenShell {
+  pages: Set<WebContents>;
+  /** The person had it fullscreen already. */
+  before: boolean;
+  release(): void;
 }
 
 export function createPageFullscreen(host: PageFullscreenHost) {
-  const { shell } = host;
-  /** The pages the shell is fullscreen for, with the session that shows each. */
-  const shown = new Map<WebContents, string>();
-  let shellWasFullscreen = false;
+  /** Each window that is fullscreen for a page. */
+  const shells = new Map<BrowserWindow, FullscreenShell>();
+  /** The pages that are fullscreen, with who shows each, and where. */
+  const shown = new Map<WebContents, { viewer: string; shell: BrowserWindow }>();
 
   const exit = (guest: WebContents): void => {
     if (!guest.isDestroyed()) void guest.executeJavaScript('document.exitFullscreen()').catch(() => {});
   };
-  const exitAll = (): void => {
-    for (const guest of shown.keys()) exit(guest);
-  };
-  /** Esc is the person's, not the page's: it leaves fullscreen and goes no further. */
-  const onShellInput = (event: Event, input: Input): void => {
-    if (input.type !== 'keyDown' || input.key !== 'Escape') return;
-    event.preventDefault();
-    exitAll();
-  };
+
+  function hold(shell: BrowserWindow): FullscreenShell {
+    const pages = new Set<WebContents>();
+    const exitAll = (): void => {
+      for (const guest of pages) exit(guest);
+    };
+    /** Esc is the person's, not the page's: it leaves fullscreen and goes no further. */
+    const onShellInput = (event: Event, input: Input): void => {
+      if (input.type !== 'keyDown' || input.key !== 'Escape') return;
+      event.preventDefault();
+      exitAll();
+    };
+    const before = shell.isFullScreen();
+    shell.webContents.on('before-input-event', onShellInput);
+    // Leaving the window's fullscreen by hand leaves the page's too.
+    shell.on('leave-full-screen', exitAll);
+    return {
+      pages,
+      before,
+      release() {
+        shell.webContents.off('before-input-event', onShellInput);
+        shell.off('leave-full-screen', exitAll);
+      },
+    };
+  }
 
   function enter(guest: WebContents): void {
-    const sessionId = host.sessionIdForGuest(guest);
+    const viewer = host.viewerOf(guest);
     // A page nobody is looking at has no window to fill.
-    if (!sessionId || host.currentGuest(sessionId) !== guest || shell.isDestroyed() || !shell.isVisible()) return;
-    if (!shown.size) {
-      shellWasFullscreen = shell.isFullScreen();
-      shell.webContents.on('before-input-event', onShellInput);
-      // Leaving the window's fullscreen by hand leaves the page's too.
-      shell.on('leave-full-screen', exitAll);
-      if (!shellWasFullscreen) shell.setFullScreen(true);
+    if (!viewer || host.currentGuest(viewer) !== guest) return;
+    const shell = host.shellOf(guest);
+    if (shell.isDestroyed() || !shell.isVisible()) return;
+    let held = shells.get(shell);
+    if (!held) {
+      held = hold(shell);
+      shells.set(shell, held);
+      if (!held.before) shell.setFullScreen(true);
     }
-    shown.set(guest, sessionId);
-    host.changed(sessionId, true);
+    held.pages.add(guest);
+    shown.set(guest, { viewer, shell });
+    host.changed(viewer, true, shell);
   }
 
   function leave(guest: WebContents): void {
-    const sessionId = shown.get(guest);
-    if (sessionId === undefined) return;
+    const place = shown.get(guest);
+    if (!place) return;
+    const { viewer, shell } = place;
     shown.delete(guest);
-    host.changed(sessionId, false);
-    if (shown.size || shell.isDestroyed()) return;
-    shell.webContents.off('before-input-event', onShellInput);
-    shell.off('leave-full-screen', exitAll);
-    if (!shellWasFullscreen) shell.setFullScreen(false);
+    host.changed(viewer, false, shell);
+    const held = shells.get(shell);
+    held?.pages.delete(guest);
+    if (!held || held.pages.size) return;
+    shells.delete(shell);
+    if (shell.isDestroyed()) return;
+    held.release();
+    if (!held.before) shell.setFullScreen(false);
   }
 
   return {
@@ -59,10 +90,18 @@ export function createPageFullscreen(host: PageFullscreenHost) {
       guest.on('leave-html-full-screen', () => leave(guest));
       guest.once('destroyed', () => leave(guest));
     },
-    /** A tab switch took the session off the fullscreen page: it leaves. */
-    reconcile(sessionId: string): void {
-      for (const [guest, owner] of shown) {
-        if (owner === sessionId && host.currentGuest(sessionId) !== guest) exit(guest);
+    /** A tab switch took the viewer off the fullscreen page: it leaves. */
+    reconcile(viewer: string): void {
+      for (const [guest, place] of shown) {
+        if (place.viewer === viewer && host.currentGuest(viewer) !== guest) exit(guest);
+      }
+    },
+    /** The pages go to another window: they fill neither. */
+    moved(guests: readonly WebContents[]): void {
+      for (const guest of guests) {
+        if (!shown.has(guest)) continue;
+        exit(guest);
+        leave(guest);
       }
     },
   };
