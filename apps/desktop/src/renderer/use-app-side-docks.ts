@@ -359,6 +359,7 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
     activeSideViews,
     setActiveSideViews,
     paneSideDocks,
+    displayedDockEntry,
     sessionDockOpen,
     focusedPaneDockOpen,
     sidebarDiff,

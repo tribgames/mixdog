@@ -6,6 +6,8 @@ import { separateKey } from '../../shared/separate-window.ts';
  *  does, and records what it was asked. */
 export function fakeSeparateWindows() {
   const windows = new Map();
+  /** What each window was given, or a test says it leaves with. */
+  const handovers = new Map();
   const listeners = new Set();
   const calls = [];
   let carry = null;
@@ -21,19 +23,20 @@ export function fakeSeparateWindows() {
     const part = windows.get(key);
     if (!part) return;
     windows.delete(key);
-    emit({ type: 'putBack', key, part, handover: {}, place, ...more });
+    emit({ type: 'putBack', key, part, handover: handovers.get(key) ?? {}, place, ...more });
   };
   const note = (...call) => calls.push(call);
   return {
     calls,
     windows,
+    handovers,
     emit,
     api: {
       prepare: (part) => note('prepare', separateKey(part)),
       async begin({ part, ...rest }, handover) {
         const key = separateKey(part);
         note('begin', key, rest);
-        await handover;
+        handovers.set(key, await handover);
         if (windows.has(key)) return 'open';
         carry = key;
         open(part);
@@ -54,8 +57,12 @@ export function fakeSeparateWindows() {
           back(key, null, { canceled: true });
         }
       },
-      async open(part) {
-        note('open', separateKey(part));
+      async open(part, handover) {
+        const key = separateKey(part);
+        const given = await handover;
+        note('open', key, given);
+        if (windows.has(key)) return;
+        handovers.set(key, given);
         open(part);
       },
       focus: (key) => note('focus', key),
