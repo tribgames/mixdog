@@ -1,5 +1,7 @@
 //! How a turn that did not complete ends: a stop before the loop, a cancelled run, a crashed run's recovery.
 
+use mixdog_agent::native_search::NativeDefinitions;
+
 use super::*;
 
 /// What a run that ended before its model loop reads as ([`setup_end`]).
@@ -145,8 +147,9 @@ fn finalized_role(message: &AgentMessage) -> &'static str {
 }
 
 /// The result of each call of `turn` (the turn's committed messages) that none of them answers, in call order: the
-/// result `early` holds for it (settled, not yet committed in call order), else one that says the turn stalled.
-pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage]) -> Vec<AgentMessage> {
+/// result `early` holds for it (settled, not yet committed in call order), else one that says the turn stalled. Of the tool
+/// definitions a loading call brought, a result keeps those the context does not hold already (`held`).
+pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage], mut held: NativeDefinitions) -> Vec<AgentMessage> {
     use mixdog_agent::message::ToolKind;
     let answered: Vec<&str> = turn.iter().filter(|message| message.role() == Role::Tool).filter_map(|message| message.tool_call_id()).collect();
     let mut results: Vec<AgentMessage> = Vec::new();
@@ -159,7 +162,7 @@ pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage]
                 let kind = result.tool_kind.or(result.message.is_error.then_some(ToolKind::Error));
                 let mut kept = AgentMessage::tool_result(call, result.message.content.clone(), kind.unwrap_or(ToolKind::Normal));
                 kept.tool_kind = kind;
-                kept.message.native_tool_search.clone_from(&result.message.native_tool_search);
+                kept.message.native_tool_search = result.message.native_tool_search.clone().and_then(|native| held.take_new(native));
                 kept
             }
             None => AgentMessage::tool_text(call, mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR, ToolKind::Error),
@@ -173,7 +176,16 @@ pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage]
 /// Nothing else is added: the turn failed, and its failure is its end.
 pub(super) async fn close_stalled(port: &RunPort, sink: &PortSink, rows: &StoredRows, observed: &Mutex<Observed>) {
     let early = std::mem::take(&mut lock(observed).results);
-    let results = stalled_results(&lock(&sink.turn), &early);
+    let results = {
+        let base = lock(&sink.base);
+        let turn = lock(&sink.turn);
+        let mut held = NativeDefinitions::default();
+        if early.iter().any(|result| result.message.native_tool_search.is_some()) {
+            let context: Vec<AgentMessage> = base.rows.iter().map(|(_, row)| row.message()).collect();
+            held = NativeDefinitions::held(context.iter().chain(turn.iter().skip(base.held).map(|message| &**message)));
+        }
+        stalled_results(&turn, &early, held)
+    };
     for message in results {
         let body = row_of(&message);
         rows.record(&message, body.clone());

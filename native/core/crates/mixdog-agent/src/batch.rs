@@ -1500,13 +1500,7 @@ impl Run {
             if let Some(m) = staged[*i].as_mut()
                 && let Some(native) = m.message.native_tool_search.take()
             {
-                let definitions = definitions.get_or_insert_with(|| {
-                    let mut seen = NativeDefinitions::default();
-                    for payload in self.messages.iter().filter_map(|row| row.message.native_tool_search.as_ref()) {
-                        seen.record(payload);
-                    }
-                    seen
-                });
+                let definitions = definitions.get_or_insert_with(|| NativeDefinitions::held(self.messages.iter()));
                 m.message.native_tool_search = definitions.take_new(native);
             }
         }

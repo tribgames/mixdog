@@ -4,6 +4,7 @@
 
 use crate::message::AgentMessage;
 use crate::message::ToolKind;
+use crate::native_search::NativeDefinitions;
 use crate::repair::sanitize_tool_pairs;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
@@ -282,11 +283,12 @@ fn append_observed_output(
         answered.push(id.to_owned());
         // `recordToolResult` keeps of an early notice its role, content, call id and kind (an error flag stands for the kind it
         // lacks), nothing more (`turn-interruption.mjs:291`); here also the background task a call handed on names, and the
-        // tool definitions a loading call brought, which its text tells the model it has.
+        // tool definitions a loading call brought, which its text tells the model it has: those the transcript does not hold
+        // already, as a finished batch keeps them.
         let kind = result.tool_kind.or(result.message.is_error.then_some(ToolKind::Error));
         let mut kept = AgentMessage::tool_result(id, result.message.content.clone(), kind.unwrap_or(ToolKind::Normal));
         kept.tool_kind = kind;
-        kept.message.native_tool_search.clone_from(&result.message.native_tool_search);
+        kept.message.native_tool_search = result.message.native_tool_search.clone().and_then(|native| NativeDefinitions::held(&*messages).take_new(native));
         kept.tool_meta.clone_from(&result.tool_meta);
         messages.push(kept);
     }
@@ -333,6 +335,30 @@ mod tests {
         let done = finalize_interrupted_turn(turn);
         let kept = done.transcript.last().unwrap();
         assert_eq!((kept.text(), &kept.tool_meta), (answer.text(), &answer.tool_meta));
+    }
+
+    /// A tool loaded again, settled as the turn is stopped, brings no definition the transcript or an earlier result of the same
+    /// batch holds: as in a finished batch, the next request would name it twice.
+    #[test]
+    fn a_repeated_load_cut_with_its_turn_brings_no_definition_twice() {
+        let load = |id: &str| ToolCall { id: id.into(), name: "load_tool".into(), arguments: JsonValue::Null, native_type: None };
+        let loaded = |id: &str, tools: &[&str]| {
+            let mut result = AgentMessage::tool_text(id, "Loaded deferred tools", ToolKind::Normal);
+            let definitions: Vec<_> = tools.iter().map(|name| serde_json::json!({ "type": "function", "name": name })).collect();
+            result.message.native_tool_search = Some(serde_json::json!({ "provider": "openai", "toolReferences": tools, "openaiTools": definitions }));
+            result
+        };
+        let mut turn = input(vec![
+            AgentMessage::user("go"),
+            AgentMessage::assistant("", vec![load("c1")]),
+            loaded("c1", &["office"]),
+            AgentMessage::assistant("", vec![load("c2"), load("c3"), load("c4")]),
+        ]);
+        turn.phase = Phase::Tools;
+        turn.observed_tool_results = vec![loaded("c2", &["office"]), loaded("c3", &["office", "media"]), loaded("c4", &["media"])];
+        let done = finalize_interrupted_turn(turn);
+        let brought: Vec<_> = done.transcript.iter().filter_map(|m| m.message.native_tool_search.as_ref()).map(|n| n["toolReferences"].clone()).collect();
+        assert_eq!(brought, [serde_json::json!(["office"]), serde_json::json!(["media"])]);
     }
 
     #[test]

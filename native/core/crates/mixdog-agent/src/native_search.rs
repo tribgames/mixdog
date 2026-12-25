@@ -22,6 +22,15 @@ const LOADING_TOOLS: [&str; 4] = ["load_tool", "tool_search", "Skill", "skill_vi
 pub struct NativeDefinitions(HashMap<(String, String), Vec<Value>>);
 
 impl NativeDefinitions {
+    /// The definitions the payloads of `rows` brought, in order.
+    pub fn held<'a>(rows: impl IntoIterator<Item = &'a AgentMessage>) -> Self {
+        let mut held = Self::default();
+        for payload in rows.into_iter().filter_map(|row| row.message.native_tool_search.as_ref()) {
+            held.record(payload);
+        }
+        held
+    }
+
     pub fn record(&mut self, payload: &Value) {
         self.collect(payload);
     }
