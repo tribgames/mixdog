@@ -27,7 +27,7 @@
 //! row for: the guard is outside the accounting wrapper.
 
 pub mod media;
-mod replay_side;
+pub mod replay_side;
 
 use std::sync::Arc;
 
