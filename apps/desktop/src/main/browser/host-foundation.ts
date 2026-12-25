@@ -24,6 +24,8 @@ import { createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserLinkedSignIns } from './linked-sign-in';
 import { LinkedSignInStore } from './linked-sign-in-store';
 import { createBrowserPartition } from './partition';
+import { browserOpenRequest } from './page-reveal';
+import { createBrowserPartViews } from './part-views';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import type { FillEngine } from './credential-autofill';
 import { CredentialVault } from './credential-vault';
@@ -365,7 +367,10 @@ function createBrowserHostDevtools(
   return { intercept, engineIntercept, engineLane, cdp, documents, settle };
 }
 
-function createBrowserHostTextures(window: BrowserWindow, state: BrowserGuestStateStore) {
+function createBrowserHostTextures(
+  views: Pick<ReturnType<typeof createBrowserPartViews<BrowserWindow>>, 'windowOf' | 'sessionOf'>,
+  state: BrowserGuestStateStore
+) {
   return createBrowserDisplayTextures({
     document: (guest) => browserDocumentId(state, guest),
     importTexture: (texture, released) =>
@@ -373,15 +378,18 @@ function createBrowserHostTextures(window: BrowserWindow, state: BrowserGuestSta
         textureInfo: texture.textureInfo,
         allReferencesReleased: released,
       }),
-    send: (texture, sessionId, id) =>
-      sharedTexture.sendSharedTexture(
+    send: async (texture, viewer, id) => {
+      const window = views.windowOf(viewer);
+      if (!window || window.isDestroyed()) throw new Error('Browser page changed during capture.');
+      await sharedTexture.sendSharedTexture(
         {
           frame: window.webContents.mainFrame,
           importedSharedTexture: texture,
         },
-        sessionId,
+        views.sessionOf(viewer),
         id
-      ),
+      );
+    },
   });
 }
 
@@ -412,6 +420,24 @@ export function createBrowserHostFoundation(
     confirmSubmit: !/^(?:0|false|no|off)$/i.test(String(process.env.MIXDOG_BROWSER_CONFIRM_SUBMIT || '').trim()),
   });
   const sessions = new BrowserSessionRegistry(options.onDiagnostic);
+  /** To the page of one window, the main one or a part's. */
+  const sendToWindow = (target: BrowserWindow, channel: string, ...args: unknown[]): void => {
+    if (target.isDestroyed() || target.webContents.isDestroyed()) return;
+    target.webContents.send(channel, ...args);
+  };
+  const views = createBrowserPartViews<BrowserWindow>({
+    sessions,
+    pageId: (guest) => state.pageId(guest),
+    mainWindow: window,
+    emptied: (sessionId, target) =>
+      sendToWindow(target, DESKTOP_IPC.browserOpenRequested, browserOpenRequest(sessionId, 'hide')),
+    raise: (target) => {
+      if (target.isDestroyed()) return;
+      if (target.isMinimized()) target.restore();
+      target.show();
+      target.focus();
+    },
+  });
   /** Foreground gestures serialize together; named background pages get their
    *  own queues so independent research tabs can actually run concurrently. */
   const commandChains = new Map<string, Promise<unknown>>();
@@ -447,7 +473,7 @@ export function createBrowserHostFoundation(
     options.onSignInsImported
   );
   const devtools = createBrowserHostDevtools(state, urlPolicy, storage.partition.permissions.refused);
-  const displayTextures = createBrowserHostTextures(window, state);
+  const displayTextures = createBrowserHostTextures(views, state);
   const trackedDisplay = createBrowserDisplayTracking(sessions);
   // A page shown or hidden changes its facts (`visible`): the engine lane re-reads them. One shown or driven paints.
   const display: typeof trackedDisplay = {
@@ -464,9 +490,10 @@ export function createBrowserHostFoundation(
       devtools.engineLane.visibilityChanged(guest);
       if (active) pageIdentity.painting(guest);
     },
-    setNativeShown(sessionId, guest) {
-      trackedDisplay.setNativeShown(sessionId, guest);
-      for (const page of sessions.visibleGuests(sessionId)) devtools.engineLane.visibilityChanged(page);
+    setNativeShown(viewer, guest) {
+      trackedDisplay.setNativeShown(viewer, guest);
+      if (views.isGone(viewer)) return;
+      for (const page of sessions.visibleGuests(views.sessionOf(viewer))) devtools.engineLane.visibilityChanged(page);
       if (guest) pageIdentity.painting(guest);
     },
     setRemoteViewing(sessionId, viewing) {
@@ -488,11 +515,13 @@ export function createBrowserHostFoundation(
     state,
     approvals,
     sessions,
+    views,
     commandChains,
     isBackgroundBusy,
     isForegroundBusy,
     pendingReads,
     sendToRenderer,
+    sendToWindow,
     urlPolicy,
     urls,
     nativeView,

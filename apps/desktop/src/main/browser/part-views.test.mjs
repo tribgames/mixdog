@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import test from 'node:test';
+
+import { createBrowserHostDisplayMethods } from './host-methods.ts';
+import { createBrowserSurfaceRequests } from './guest-surface-requests.ts';
+import { createBrowserDisplayTracking } from './display-tracking.ts';
+import { createBrowserPartViews, browserPartHost, browserPartViewer, followBrowserParts } from './part-views.ts';
+import { BrowserSessionRegistry } from './session-registry.ts';
+import { createBrowserSessionTabStrip } from './session-tab-strip.ts';
+import { controlSessionTab } from './tabs-close-result.ts';
+import { createBrowserTabs } from './tabs.ts';
+
+const S = 'session';
+const part = (...tabIds) => ({ kind: 'browser', sessionId: S, ...(tabIds.length ? { tabIds } : {}) });
+
+function fixture(pages = ['one', 'two', 'three']) {
+  const sessions = new BrowserSessionRegistry();
+  const log = [];
+  let ids = 0;
+  const makeGuest = (title) => {
+    let destroyed = false;
+    let painting = false;
+    return Object.assign(new EventEmitter(), {
+      id: ++ids,
+      title,
+      isDestroyed: () => destroyed,
+      isCrashed: () => false,
+      isOffscreen: () => true,
+      setBackgroundThrottling() {},
+      startPainting: () => {
+        painting = true;
+      },
+      stopPainting: () => {
+        painting = false;
+      },
+      isPainting: () => painting,
+      getFrameRate: () => 60,
+      setFrameRate() {},
+      invalidate() {},
+      getTitle: () => title,
+      getURL: () => `https://example.test/${title}`,
+      isLoadingMainFrame: () => false,
+      navigationHistory: { length: () => 2 },
+      close() {
+        destroyed = true;
+        this.emit('destroyed');
+      },
+    });
+  };
+  const addPage = (name, kind, opener) => {
+    const guest = makeGuest(name);
+    const page = { guest, kind, opener, lastUsedAt: 0, window: { isDestroyed: () => guest.isDestroyed() } };
+    sessions.setBackgroundPage(S, name, page);
+    guest.once('destroyed', () => sessions.deleteBackgroundPage(S, name, page));
+    views.watch(guest);
+    display.track(guest);
+    return page;
+  };
+  const pageId = (guest) => `p${guest.id}`;
+  const views = createBrowserPartViews({
+    sessions,
+    pageId,
+    mainWindow: 'main',
+    emptied: (sessionId, window) => log.push(['emptied', sessionId, window]),
+    raise: (window) => log.push(['raise', window]),
+  });
+  const display = createBrowserDisplayTracking(sessions);
+  const guests = pages.map((name) => addPage(name, 'user').guest);
+  sessions.selectGuest(S, guests[0]);
+  const tabs = createBrowserTabs({
+    visibleGuests: (owner) => sessions.visibleGuests(owner),
+    backgroundPages: (owner) => sessions.backgroundPages(owner),
+    ensureOffscreen: (_owner, name) => addPage(name, 'agent'),
+    pageId,
+    currentGuest: (owner) => sessions.currentGuest(owner),
+    selectGuest: (owner, guest) => sessions.selectGuest(owner, guest),
+    closeGuest: (guest) => guest.close(),
+  });
+  const strip = views.strip(
+    createBrowserSessionTabStrip({
+      tabs,
+      currentGuest: (owner) => sessions.currentGuest(owner),
+      lifecycle: { restoreSession: async () => {}, claimPage() {}, replacementPage: () => null },
+      pageId,
+      retainGuest() {},
+    })
+  );
+  const seen = (viewer) => strip.list(viewer).map((tab) => (tab.active ? `[${tab.title}]` : tab.title));
+  const popup = (opener, name, selected = true) => {
+    const { guest } = addPage(name, 'popup', opener);
+    views.join(opener, guest);
+    if (selected) sessions.selectGuest(S, guest);
+    return guest;
+  };
+  return { sessions, views, strip, guests, seen, popup, addPage, log, display, pageId };
+}
+
+test('a tab taken out leaves the panel for its window and comes back in its old place, each window with its own page', () => {
+  const { views, strip, guests, seen } = fixture();
+  assert.deepEqual(seen(S), ['[one]', 'two', 'three']);
+  views.open(part('p2'), 'apart');
+  const apart = browserPartViewer(part('p2'));
+  assert.deepEqual(seen(S), ['[one]', 'three']);
+  assert.deepEqual(seen(apart), ['[two]']);
+
+  // What is picked in one window changes no other.
+  strip.select(S, 'p3');
+  strip.select(apart, 'p2');
+  assert.deepEqual(seen(S), ['one', '[three]']);
+  assert.equal(views.currentGuest(apart), guests[1]);
+  assert.equal(views.windowOfGuest(guests[1]), 'apart');
+  assert.equal(views.windowOfGuest(guests[0]), 'main');
+
+  views.close(part('p2'));
+  assert.deepEqual(seen(S), ['one', '[two]', 'three']);
+  assert.throws(() => views.sessionOf(apart), /has closed/);
+  assert.equal(views.currentGuest(apart), null);
+});
+
+test('new tabs and pop-ups of a part belong to it, and the last one closed says so; the others are the panel’s', async () => {
+  const { views, strip, guests, seen, popup, log } = fixture();
+  views.open(part('p2'), 'apart');
+  const apart = browserPartViewer(part('p2'));
+  const opened = popup(guests[1], 'signin');
+  strip.create(apart);
+  popup(guests[0], 'other', false);
+  assert.deepEqual(seen(apart), ['two', 'signin', '[user-tab-1]']);
+  assert.deepEqual(seen(S), ['[one]', 'three', 'other']);
+  // Its own strip hides p2 by the part's name: what was opened there is not its to know.
+  assert.deepEqual(
+    strip.shown(S).map(({ title }) => title),
+    ['one', 'two', 'three', 'other']
+  );
+
+  assert.deepEqual(await controlSessionTab(strip, apart, { type: 'close-tab', tabId: `p${opened.id}` }), {
+    remainingTabs: 2,
+  });
+  await controlSessionTab(strip, apart, { type: 'close-tab', tabId: 'p2' });
+  assert.deepEqual(log, []);
+  const [last] = strip.list(apart);
+  assert.deepEqual(await controlSessionTab(strip, apart, { type: 'close-tab', tabId: last.id }), { remainingTabs: 0 });
+  assert.deepEqual(log, [['emptied', S, 'apart']]);
+  assert.equal(views.emptied(apart), true);
+  assert.equal(views.emptied(S), false);
+  assert.deepEqual(seen(S), ['[one]', 'three', 'other']);
+});
+
+test('the whole panel takes every page, with those the agent opens later; the panel makes none for want of them', () => {
+  const { views, sessions, seen, addPage, guests } = fixture(['one']);
+  views.open(part(), 'apart');
+  const apart = browserPartViewer(part());
+  const { guest } = addPage('agent', 'agent');
+  sessions.selectGuest(S, guest);
+  sessions.setAgentPage(S, guest, 1);
+  assert.deepEqual(seen(apart), ['one', '[agent]']);
+  assert.equal(views.currentGuest(S), guest, 'shown there until the panel has folded');
+  assert.equal(views.has(S, guest), false);
+  assert.equal(views.agentPage(apart).guest, guest);
+  assert.equal(views.agentPage(S), null, 'the panel does not follow it');
+  views.close(part());
+  assert.equal(views.currentGuest(S), guest);
+  assert.equal(views.has(S, guests[0]), true);
+});
+
+test('a carry given up before its window read anything changes no selection', () => {
+  const { views, seen } = fixture();
+  views.open(part('p2'), 'apart');
+  views.close(part('p2'));
+  assert.deepEqual(seen(S), ['[one]', 'two', 'three']);
+});
+
+test('a page runs and paints for as long as one window shows it', () => {
+  const { sessions, views, guests, display } = fixture();
+  const released = [];
+  const methods = createBrowserHostDisplayMethods({
+    sessions,
+    views,
+    display,
+    displayTextures: { setPanelActive() {} },
+    presentationReads: { release() {} },
+    pageSurface: { releasePixels: (viewer) => released.push(viewer) },
+    nativeViews: null,
+    fullscreen: null,
+  });
+  views.onMoved((_session, _guests, ended) => ended && methods.partClosed(ended));
+  const [, page] = guests;
+  sessions.selectGuest(S, page);
+  methods.setGuestActive(S, page.id, true);
+  views.open(part('p2'), 'apart');
+  const apart = browserPartViewer(part('p2'));
+  methods.setGuestActive(apart, page.id, true);
+  // The panel lets go after the other window has the page, as in every move.
+  methods.setGuestActive(S, page.id, false);
+  assert.equal(page.isPainting(), true);
+  assert.deepEqual(released, []);
+  // The way back: the closing window's own report comes late, or never.
+  methods.setGuestActive(S, page.id, true);
+  views.close(part('p2'));
+  assert.equal(page.isPainting(), true);
+  methods.setGuestActive(apart, page.id, false);
+  assert.equal(page.isPainting(), true);
+  methods.setGuestActive(S, page.id, false);
+  assert.equal(page.isPainting(), false);
+});
+
+test('a separate window reaches its own session alone, a takeover’s bound fill by the session', async () => {
+  const calls = [];
+  const record =
+    (name) =>
+    (...args) =>
+      calls.push([name, ...args]);
+  const host = browserPartHost(
+    {
+      browserPageMetadata: record('metadata'),
+      browserCredentialFill: record('fill'),
+      browserHistorySearch: record('history'),
+    },
+    part('p2', 'p3')
+  );
+  await host.browserPageMetadata(S);
+  await host.browserCredentialFill(S, 'login');
+  await host.browserCredentialFill(S, 'login', 'secret_12345678');
+  await host.browserHistorySearch('x');
+  assert.deepEqual(calls, [
+    ['metadata', 'session--part-p2'],
+    ['fill', 'session--part-p2', 'login', undefined],
+    ['fill', S, 'login', 'secret_12345678'],
+    ['history', 'x'],
+  ]);
+  await assert.rejects(async () => host.browserPageMetadata('another'), /another session/);
+  assert.throws(() => browserPartViewer(part('../x')), /invalid/);
+});
+
+test('the host follows the windows that are open already, and those that come and go', () => {
+  const { views, seen } = fixture();
+  let tell;
+  const there = part('p3');
+  const stop = followBrowserParts(
+    views,
+    {
+      list: () => [{ part: { kind: 'settings' } }, { part: there }],
+      holder: (matches) => (matches(there) ? 7 : null),
+      watch: (watcher) => {
+        tell = watcher;
+        return () => {
+          tell = null;
+        };
+      },
+    },
+    (contentsId) => `window ${contentsId}`
+  );
+  assert.equal(views.windowOf(browserPartViewer(there)), 'window 7');
+  tell({ type: 'opened', part: part('p2'), contentsId: 8 });
+  tell({ type: 'opened', part: { kind: 'terminal', sessionId: S }, contentsId: 9 });
+  assert.deepEqual(seen(S), ['[one]']);
+  tell({ type: 'resized', part: part('p2'), contentsId: 8 });
+  tell({ type: 'closed', part: there, contentsId: 7 });
+  tell({ type: 'closed', part: part('p2'), contentsId: 8 });
+  assert.deepEqual(seen(S), ['[one]', 'two', 'three']);
+  stop();
+  assert.equal(tell, null);
+});
+
+test('a page shown to the user opens no panel for a tab that stands apart; a hand-over brings its window forward', () => {
+  const { views, sessions, log, guests } = fixture();
+  views.open(part('p2'), 'apart');
+  const sent = [];
+  const { requestBrowserSurface } = createBrowserSurfaceRequests({
+    window: {
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: (_channel, r) => sent.push(r) },
+    },
+    sessions,
+    state: {},
+    apart: views.apart,
+  });
+  requestBrowserSurface(S, true, { tabId: 'p2' });
+  requestBrowserSurface(S, true, { tabId: 'p1' });
+  requestBrowserSurface(S, 'handoff', { tabId: 'p2' });
+  assert.deepEqual(sent, [
+    { sessionId: S, reveal: false },
+    { sessionId: S, reveal: true, tabId: 'p1' },
+    { sessionId: S, reveal: false },
+  ]);
+  assert.deepEqual(log, [['raise', 'apart']]);
+  sessions.selectGuest(S, guests[1]);
+  assert.equal(views.apart(S).whole, false, 'a request that names no page is about the selected one');
+});

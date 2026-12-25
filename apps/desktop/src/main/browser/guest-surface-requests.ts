@@ -14,6 +14,8 @@ interface BrowserSurfaceRequestsHost {
   window: BrowserWindow;
   sessions: BrowserSessionRegistry;
   state: BrowserGuestStateStore;
+  /** The window of its own the page `tabId`, else the session's selected one, stands in. */
+  apart?(sessionId: string, tabId?: string): { whole: boolean; raise(): void } | null;
   /** True once a panel (or native view) on this PC shows the page; false
    *  when none does within `timeoutMs` (display-tracking). */
   waitUntilShown?(guest: WebContents, timeoutMs: number, signal?: AbortSignal): Promise<boolean>;
@@ -35,7 +37,13 @@ export function createBrowserSurfaceRequests(host: BrowserSurfaceRequestsHost) {
       throw new Error('desktop window is unavailable');
     }
     const request: DesktopBrowserOpenRequest = browserOpenRequest(sessionId, reveal, detail);
-    window.webContents.send(DESKTOP_IPC.browserOpenRequested, request);
+    const apart = request.hide || request.error ? null : host.apart?.(sessionId, request.tabId);
+    if (apart && request.handoff) apart.raise();
+    // The page is seen in its own window: the panel, with other tabs, does not open for it.
+    window.webContents.send(
+      DESKTOP_IPC.browserOpenRequested,
+      apart && !apart.whole ? { sessionId, reveal: false } : request
+    );
     // A failed open reveals nothing, so the core is not told.
     if (request.hide || (request.reveal === true && !request.error)) {
       for (const listener of surfaceListeners) listener({ sessionId, tabId: request.tabId, surface: request });
