@@ -126,6 +126,7 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
       if (!window.isDestroyed()) lastBounds = window.getNormalBounds();
       return lastBounds;
     },
+    frame: () => (window.isDestroyed() ? lastBounds : window.getBounds()),
     setBounds: (bounds) => {
       if (!alive()) return;
       if (window.isMaximized()) window.unmaximize();

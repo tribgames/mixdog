@@ -5,7 +5,13 @@ import test from 'node:test';
 import { createBrowserHostDisplayMethods } from './host-methods.ts';
 import { createBrowserSurfaceRequests } from './guest-surface-requests.ts';
 import { createBrowserDisplayTracking } from './display-tracking.ts';
-import { createBrowserPartViews, browserPartHost, browserPartViewer, followBrowserParts } from './part-views.ts';
+import {
+  createBrowserPartViews,
+  browserPartHost,
+  browserPartViewer,
+  followBrowserParts,
+  separateBrowserHost,
+} from './part-views.ts';
 import { BrowserSessionRegistry } from './session-registry.ts';
 import { createBrowserSessionTabStrip } from './session-tab-strip.ts';
 import { controlSessionTab } from './tabs-close-result.ts';
@@ -230,6 +236,22 @@ test('a separate window reaches its own session alone, a takeover’s bound fill
   ]);
   await assert.rejects(async () => host.browserPageMetadata('another'), /another session/);
   assert.throws(() => browserPartViewer(part('../x')), /invalid/);
+});
+
+test('the window of a browser or of a conversation is given its own view of the host', async () => {
+  const calls = [];
+  const host = {
+    browserPageMetadata: async (sessionId) => calls.push(sessionId),
+    releaseSession: (sessionId) => calls.push(`release ${sessionId}`),
+  };
+  for (const given of [part('p2'), { kind: 'conversation', sessionId: S }]) {
+    const own = separateBrowserHost(host, given);
+    await own.browserPageMetadata(S);
+    await assert.rejects(async () => own.browserPageMetadata('another'), /another session/);
+    assert.throws(() => own.releaseSession('another'), /another session/);
+  }
+  assert.deepEqual(calls, ['session--part-p2', 'session--part-conversation']);
+  assert.equal(separateBrowserHost(host, { kind: 'settings' }), host);
 });
 
 test('the host follows the windows that are open already, and those that come and go', () => {

@@ -41,6 +41,10 @@ export function browserPartHost(host: BrowserIpcHost, part: BrowserViewPart): Br
   };
   return {
     ...host,
+    releaseSession: (sessionId, ...args) => {
+      own(sessionId);
+      return host.releaseSession(sessionId, ...args);
+    },
     browserPageFrame: async (sessionId, ...args) => host.browserPageFrame(own(sessionId), ...args),
     browserPageControl: async (sessionId, ...args) => host.browserPageControl(own(sessionId), ...args),
     browserPageMetadata: async (sessionId) => host.browserPageMetadata(own(sessionId)),
@@ -54,6 +58,10 @@ export function browserPartHost(host: BrowserIpcHost, part: BrowserViewPart): Br
       host.browserCredentialFill(fillId ? own(sessionId) && sessionId : own(sessionId), credentialId, fillId),
   };
 }
+
+/** The host as the window of `part` is given it. */
+export const separateBrowserHost = (host: BrowserIpcHost, part: SeparatePart): BrowserIpcHost =>
+  isBrowserViewPart(part) ? browserPartHost(host, part) : host;
 
 interface PartView<W> {
   viewer: string;
