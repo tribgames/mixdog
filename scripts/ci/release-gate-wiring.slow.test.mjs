@@ -684,6 +684,22 @@ test('the Windows entries fit the 10 GB of caches: no entry is kept that another
   assert.match(cron, /^\d+ \d+ \* \* 1,4$/);
 });
 
+test('release-gate.yml: a manual full gate of a commit that passed one selects nothing, and any other runs in full', () => {
+  const steps = stepsOf(gate.jobs.changes);
+  const passed = steps.find((step) => step.id === 'passed');
+  assert.equal(passed.if, "github.event_name == 'workflow_dispatch' && inputs.full_gate");
+  assert.deepEqual([passed.env.BASE, passed.env.HEAD], ['${{ github.sha }}', '${{ github.sha }}']);
+  assert.match(passed.run, /^node scripts\/ci\/gate-proof\.mjs \|\| echo "proven=false"/);
+  const paths = steps.find((step) => step.id === 'paths');
+  assert.equal(paths.env.PASSED, '${{ steps.passed.outputs.proven }}');
+  const manual = { eventName: 'workflow_dispatch', fullGate: 'true' };
+  assert.deepEqual(selected(['package.json'], { ...manual, passed: 'true' }), ['release_commit']);
+  for (const answer of ['false', '']) {
+    const names = selected(['package.json'], { ...manual, passed: answer });
+    for (const name of ['full', 'desktop', 'runtime', 'spawn', 'graph']) assert.ok(names.includes(name), name);
+  }
+});
+
 test('release-gate.yml: the desktop replays and fast shards build no Rust and depend on no producer', () => {
   // the pretest of the lanes builds the main native module through the cache steps; no step of these jobs runs cargo itself
   for (const name of ['desktop-slow', 'desktop-tests'])
@@ -1835,7 +1851,15 @@ let plainBase;
 test.after(() => plainBase && rmSync(plainBase.dir, { recursive: true, force: true }));
 function selected(
   changedPaths,
-  { renames = [], changedOut, outputsOut, eventName = 'pull_request', proven = '' } = {}
+  {
+    renames = [],
+    changedOut,
+    outputsOut,
+    eventName = 'pull_request',
+    proven = '',
+    passed = '',
+    fullGate = 'false',
+  } = {}
 ) {
   const script = stepsOf(gate.jobs.changes).find((step) => step.id === 'paths').run;
   const dir = mkdtempSync(join(tmpdir(), 'gate-select-'));
@@ -1880,8 +1904,10 @@ function selected(
       env: {
         ...process.env,
         PROVEN: proven,
+        PASSED: passed,
+        GITHUB_STEP_SUMMARY: slash(join(dir, 'github-summary')),
         EVENT_NAME: eventName,
-        FULL_GATE: 'false',
+        FULL_GATE: fullGate,
         PR_BASE: eventName === 'pull_request' ? base : '',
         PUSH_BASE: eventName === 'push' ? base : '',
         HEAD_MESSAGE: '',

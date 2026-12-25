@@ -504,6 +504,11 @@ programs (`core-real` on the three systems, `relay-rust`). When either does not 
 gate: a resumed deploy, a base whose run a newer push cancelled, a deploy that published a native asset (its manifest is
 source the core compiles in), and a release commit carrying anything else but the stamp are all tested in full.
 
+A manual run with `full_gate` of a commit that already passed the full gate adds no check: `changes` finds that run with the same
+script, names it in the summary and selects nothing. Beside a push that changed no shared input it is not a repeat: that push
+tested Linux by path, and the manual run adds macOS, Windows, every other lane and the reconciliation a release needs. To run a
+passed gate again, re-run all jobs of that run.
+
 The core inputs are `scripts/ci/core-inputs.mjs` `CORE_INPUTS`: `native/core`, the native trees its workspace builds or reads, the
 toolchain pin, this workflow, its actions and scripts (`scripts/ci`, `scripts/rust-core`), and every path outside `native/` a core
 build script or test reads (the Node runtime and protocol packages its tests start, the manifests and shipped files it embeds, the
@@ -709,7 +714,7 @@ third only points.
   minutes of each critical-path job and its steps, for main and for pull requests.
   A job more than 25% and 2 minutes over is a warning in that Suite Health run's
   summary, with the step that grew and the time it queued. Weekly the medians of
-  the last ten successful runs are compared the same way, and the issue "CI jobs
+  the last ten successful runs (three of Deploy, however old; never fewer than three) are compared the same way, and the issue "CI jobs
   over their time budget" is opened, updated or closed. Nothing fails. When a job
   is slower for a good reason, or faster for good, change its budget with it.
 - `windows-deps-cache.yml` keeps the compiled packages of the Windows dev

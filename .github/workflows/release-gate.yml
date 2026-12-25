@@ -196,9 +196,20 @@ jobs:
           echo "The proof did not run: the full gate runs."
           echo "proven=false" >> "$GITHUB_OUTPUT"
 
+      # A manual full gate of a commit that already passed one adds no check: it reports that run and selects nothing.
+      - name: Look for a passed full gate of this commit
+        id: passed
+        if: github.event_name == 'workflow_dispatch' && inputs.full_gate
+        env:
+          BASE: ${{ github.sha }}
+          HEAD: ${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/gate-proof.mjs || echo "proven=false" >> "$GITHUB_OUTPUT"
+
       - name: Select incremental gates
         id: paths
         env:
+          PASSED: ${{ steps.passed.outputs.proven }}
           PROVEN: ${{ steps.proof.outputs.proven }}
           EVENT_NAME: ${{ github.event_name }}
           FULL_GATE: ${{ github.event_name == 'workflow_dispatch' && inputs.full_gate }}
@@ -209,8 +220,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          covered=""
           if [[ "$EVENT_NAME" == push && "$ACTOR" == github-actions\[bot\] && "$HEAD_MESSAGE" =~ ^mixdog\ v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Release workflow owns validation for this generated version commit."
+            covered="Release workflow owns validation for this generated version commit."
+          elif [[ "$PASSED" == true ]]; then
+            covered="This commit passed the full gate in the run named above: this one repeats nothing."
+          fi
+          if [[ -n "$covered" ]]; then
+            echo "$covered" | tee -a "$GITHUB_STEP_SUMMARY"
             echo "release_commit=true" >> "$GITHUB_OUTPUT"
             echo "full=false" >> "$GITHUB_OUTPUT"
             for name in browser_import computer core_scripts desktop desktop_computer desktop_css_only desktop_sources desktop_tests desktop_windows graph mobile packages patch relay runtime rustfmt secure_desktop spawn window; do
