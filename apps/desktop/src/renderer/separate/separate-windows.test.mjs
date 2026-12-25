@@ -20,6 +20,8 @@ const { closeSessionTerminalTab, getSessionTerminalTabs, openSessionTerminalTab 
   '../session-terminal-tabs.ts'
 );
 const { navigationKey } = await import('../text-format.ts');
+const { useSideViewColumn, useSideViewDrags } = await import('../side-view-drag.ts');
+const { SESSION_PART } = await import('../side-view-groups.ts');
 
 const KINDS = ['conversation', 'studio', 'browser', 'terminal', 'visualize'];
 const LAYOUT = 'mixdog.desktop.pane-layout.v1';
@@ -355,6 +357,50 @@ test('a panel held over the window of its conversation is dropped into it only w
   }
 });
 
+test('a terminal goes under the sections of the side panel at their lower end, and beside the conversation at the title and the edge', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const placed = [];
+  function Side() {
+    const column = React.useRef(null);
+    useSideViewDrags({ layout: { left: [], panel: [] }, canPlace: () => true, place: (...call) => placed.push(call) });
+    useSideViewColumn(column, { host: 'panel', leafId: '1', open: true });
+    return h(
+      'aside',
+      { ref: column, 'data-box': '700 0 300 800' },
+      h('section', { 'data-side-part': SESSION_PART, 'data-box': '700 0 300 800' })
+    );
+  }
+  const host = window.document.createElement('div');
+  window.document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(h(Side)));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    host.remove();
+  });
+  const part = { kind: 'terminal', sessionId: 'a' };
+  await act(async () => seen.windows.api.open(part));
+  await settle();
+  const held = (x, y, type = 'held') =>
+    act(async () => seen.windows.emit({ type, key: 'terminal:a', part, point: { x, y } }));
+  const side = () => window.document.querySelector('.side-view-drop');
+  await held(800, 400);
+  assert.equal(markOn() ?? side(), null);
+  for (const [x, y] of [
+    [900, 20],
+    [985, 400],
+  ]) {
+    await held(x, y);
+    assert.ok(markOn(), `${x}, ${y}`);
+    assert.equal(side(), null);
+  }
+  await held(800, 780);
+  assert.ok(side());
+  assert.equal(markOn(), null);
+  await held(800, 780, 'dropped');
+  await settle();
+  assert.equal(placed.length, 1);
+});
 test('let go over another pane the part splits it there', async (t) => {
   const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
   const hand = pointer(seen.tab('session:a'));

@@ -188,6 +188,12 @@ function aimEdge(tab: WorkspaceSelection, { point, target, pane, panel }: Pointe
   };
 }
 
+/** At the line a view would stand at: over the part there, or under it. */
+function nearLine({ half, edge }: SideViewDrop, { y }: SeparatePoint): boolean {
+  const line = edge === 'top' ? half.top + half.height : half.top;
+  return Math.abs(y - line) < SEPARATE_EDGE_PX;
+}
+
 function aimPanel(
   part: Extract<SeparatePart, { sessionId: string }>,
   point: SeparatePoint,
@@ -207,11 +213,7 @@ function aimPanel(
   if (!cell || !inside(cell.box, point)) return null;
   if (part.kind === 'terminal' && shows(cell.id)) {
     const side = sidePanelDropAt('terminal', point.x, point.y);
-    if (side) {
-      const { half, edge } = side.drop;
-      // The line it would stand at: over the part there, or under it.
-      const line = edge === 'top' ? half.top + half.height : half.top;
-      if (Math.abs(point.y - line) >= SEPARATE_EDGE_PX) return null;
+    if (side && nearLine(side.drop, point)) {
       return {
         place: { leafId: cell.id, zone: 'rail' },
         landing: { to: 'rail', leafId: cell.id, land: side.land },
