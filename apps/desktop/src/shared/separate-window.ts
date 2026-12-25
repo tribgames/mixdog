@@ -24,3 +24,154 @@ export function separateKey(part: SeparatePart): string {
   if (part.kind === 'conversation') return `conversation:${part.sessionId}`;
   return [part.kind, part.sessionId, ...(part.tabIds ?? [])].join(':');
 }
+
+/** CSS px of the calling window's viewport (what pointer events and getBoundingClientRect give). */
+export interface SeparatePoint {
+  x: number;
+  y: number;
+}
+
+export interface SeparateSize {
+  width: number;
+  height: number;
+}
+
+export interface SeparateCarry {
+  part: SeparatePart;
+  /** The pointer's offset in the new window, from its top left corner. */
+  grip: SeparatePoint;
+  /** The window's size; without it, the size the kind was last given, or its first one. */
+  size?: SeparateSize;
+  /** Where the part stands in the calling window: its picture stands in the frame until the content does. */
+  from?: SeparatePoint & SeparateSize;
+}
+
+/** `carried`: the frame is under the pointer and follows it. `on-release`: the system lets no app place its windows
+ *  (native Wayland), so the part comes off at `drop`. `open`: the part has its window already, now in front. */
+export type SeparateBegun = 'carried' | 'on-release' | 'open';
+
+export interface SeparateWindowInfo {
+  key: string;
+  part: SeparatePart;
+}
+
+/** What a separate window's content asks of the main window (compose a text, open a session). */
+export interface SeparateMessage {
+  name: string;
+  detail?: unknown;
+}
+
+/** To the main window. Each `opened` is followed by one `putBack` or one `closed`. */
+export type SeparateEvent =
+  | { type: 'opened'; key: string; part: SeparatePart }
+  /** The part ended with its window. */
+  | { type: 'closed'; key: string; part: SeparatePart }
+  /** The part is the main window's again. `canceled`: the carry that took it out was, so everything is as before it. */
+  | {
+      type: 'putBack';
+      key: string;
+      part: SeparatePart;
+      handover: SeparateHandover;
+      place: SeparatePlace | null;
+      canceled?: true;
+    }
+  /** A separate window is carried over the main one, at `point`; null once it is not. */
+  | { type: 'held'; key: string; part: SeparatePart; point: SeparatePoint | null }
+  /** A window moved by its own title bar was let go over the main one: `putBack(key, place)` takes it, no answer leaves it. */
+  | { type: 'dropped'; key: string; part: SeparatePart; point: SeparatePoint }
+  | { type: 'message'; key: string; part: SeparatePart; message: SeparateMessage };
+
+export interface SeparateWindowState {
+  maximized: boolean;
+  focused: boolean;
+}
+
+/** `window.mixdogDesktop.separate`: absent where the app has no windows of its own (phone, browser, server windows). */
+export interface SeparateWindowsApi {
+  /** On pointer down on a grip: makes the hidden frame that `begin` or `open` of the same part uses. The pointer let go
+   *  without either throws it away. */
+  prepare(part: SeparatePart): void;
+  /** `handover` may still be on its way: the frame does not wait for it, the content does. */
+  begin(carry: SeparateCarry, handover: SeparateHandover | Promise<SeparateHandover>): Promise<SeparateBegun>;
+  /** The pointer on the screen (event.screenX/Y), for a touch or a pen: the frame follows a mouse by itself. */
+  move(screen: SeparatePoint): void;
+  /** Ends the carry: at a place of the main window the part goes back there, else its window stays where it is. */
+  drop(place: SeparatePlace | null): void;
+  /** Ends the carry as if it had not begun. */
+  cancel(): void;
+  /** Opens the part's window where it last stood. An open one comes to the front and its content is given `handover`. */
+  open(part: SeparatePart, handover?: SeparateHandover | Promise<SeparateHandover>): Promise<void>;
+  focus(key: string): void;
+  putBack(key: string, place?: SeparatePlace): void;
+  /** Ends the part with its window. */
+  close(key: string): void;
+  /** The windows open now. The main window reads it as it starts and keeps none of it: after a restart no part is out. */
+  list(): Promise<SeparateWindowInfo[]>;
+  on(listener: (event: SeparateEvent) => void): () => void;
+  /** In a separate window alone: the part it shows. */
+  readonly self?: SeparateSelf;
+}
+
+/** What the frame of a separate window uses; surfaces get theirs through `SeparateSurfaceProps`. */
+export interface SeparateSelf {
+  readonly key: string;
+  readonly part: SeparatePart;
+  /** What the part was given as it left. */
+  handover(): Promise<SeparateHandover>;
+  /** The picture of the part in the window it left, or null. */
+  picture(): Promise<string | null>;
+  /** The content stands. */
+  live(): void;
+  /** Asked before the part leaves this window. */
+  onCollect(collect: () => SeparateHandover | Promise<SeparateHandover>): () => void;
+  /** Another `open` of the part this window shows. */
+  onHandover(listener: (handover: SeparateHandover) => void): () => void;
+  /** Reaches the main window as a `message` event. */
+  tell(message: SeparateMessage): void;
+  /** The put-back button and the window's own X. */
+  putBack(): void;
+  /** The content's own X: the part ends. */
+  end(): void;
+  minimize(): void;
+  toggleMaximize(): void;
+  onState(listener: (state: SeparateWindowState) => void): () => void;
+}
+
+/** One lane each way: a window's requests (`invoke`), its one-way reports (`send`), and main's events to a window. */
+export const SEPARATE_IPC = {
+  request: 'mixdog:separate:request',
+  report: 'mixdog:separate:report',
+  event: 'mixdog:separate:event',
+  self: 'mixdog:separate:self',
+} as const;
+
+export type SeparateRequest =
+  | { type: 'begin'; id: number; carry: SeparateCarry }
+  | { type: 'open'; id: number; part: SeparatePart; given: boolean }
+  | { type: 'list' }
+  | { type: 'self-handover' }
+  | { type: 'self-picture' };
+
+export type SeparateReport =
+  | { type: 'prepare'; part: SeparatePart }
+  /** The handover of the `begin` or `open` with this id. */
+  | { type: 'handover'; id: number; handover: SeparateHandover }
+  | { type: 'move'; screen: SeparatePoint }
+  | { type: 'drop'; place: SeparatePlace | null }
+  | { type: 'cancel' }
+  | { type: 'focus'; key: string }
+  | { type: 'putBack'; key: string; place: SeparatePlace | null }
+  | { type: 'close'; key: string }
+  | { type: 'self-live' }
+  | { type: 'self-collected'; id: number; handover: SeparateHandover }
+  | { type: 'self-tell'; message: SeparateMessage }
+  | { type: 'self-putBack' }
+  | { type: 'self-end' }
+  | { type: 'self-minimize' }
+  | { type: 'self-toggleMaximize' };
+
+/** Main to a separate window's frame. */
+export type SeparateSelfEvent =
+  | { type: 'collect'; id: number }
+  | { type: 'handover'; handover: SeparateHandover }
+  | { type: 'state'; state: SeparateWindowState };

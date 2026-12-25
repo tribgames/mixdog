@@ -1,5 +1,6 @@
 import type { GithubRequest, GithubResult } from './core-src/runtime/github/contract.mjs';
 import type { FileDownloadApi } from './file-downloads';
+import type { SeparateWindowsApi } from './separate-window';
 import type { DesktopNotice } from './desktop-notice';
 import type { DesktopSectionsApi } from './contract-sections';
 import type { DesktopRendererProbeApi } from './renderer-probe';
@@ -271,6 +272,8 @@ export interface DesktopApi {
   /** The daemon connection this Electron window drives; absent on remote
    *  surfaces (phone, browser, another PC's window). */
   readonly connection?: DesktopConnectionIdentity;
+  /** Parts of the app in windows of their own; absent where the app has none (phone, browser, server windows). */
+  readonly separate?: SeparateWindowsApi;
   /** The host accepts per-route Auto reasoning: `autoEffort` in model
    *  selections and `+noauto` automation model refs. Absent on an older
    *  remote host, which rejects both. */
