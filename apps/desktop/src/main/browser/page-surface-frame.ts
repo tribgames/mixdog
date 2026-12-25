@@ -65,11 +65,15 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
     sessionId: string,
     guest: WebContents,
     token: string,
-    surface: { width: number; height: number },
+    surface: ReturnType<BrowserPageSurfaceHost['viewport']>,
     texture?: BrowserDisplayTexture
   ) {
     const pane = paneSurface(guest, surface);
     const agent = host.agentPage?.(sessionId);
+    const list = host.lists?.describe(guest, 'pane', {
+      width: surface.width / surface.zoom,
+      height: surface.height / surface.zoom,
+    });
     return {
       ...(agent
         ? { agentPage: { tabId: host.state.pageId(agent.guest), turn: agent.turn, paused: agent.paused } }
@@ -86,6 +90,7 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
       ...(texture ? { textureId: texture.id } : {}),
       ...(host.tabs ? { tabs: (host.tabs.shown ?? host.tabs.list)(sessionId) } : {}),
       ...host.prompts?.describe(guest),
+      ...(list ? { list } : {}),
     };
   }
 

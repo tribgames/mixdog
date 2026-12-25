@@ -318,7 +318,7 @@ export type RemoteWebrtcClientSignal =
 // ---------------------------------------------------------------------------
 
 /** The document-bound page input the relay path takes, minus dialog answers. */
-export type RemoteWebrtcPageInput = Exclude<DesktopRemoteBrowserPageInput, { type: 'answer-dialog' }>;
+export type RemoteWebrtcPageInput = Exclude<DesktopRemoteBrowserPageInput, { type: 'answer-dialog' | 'choose-option' }>;
 
 export type RemoteWebrtcChannelFromClient =
   | {

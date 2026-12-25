@@ -109,7 +109,25 @@ async fn binary_frames_need_the_host_media_role() {
     host.send.send(Incoming::Text(REQUEST.into())).unwrap();
     let mut host = host;
     host.connection.inbound.recv().await.unwrap();
-    assert_eq!(*media.0.lock().unwrap(), [(host.connection.id, frame)], "media frames bypass the request queue");
+    assert_eq!(*media.0.lock().unwrap(), [(host.connection.id, frame)]);
+}
+
+/// The desktop sends a picture's facts as a message and its bytes right behind it: bytes that overtook them would find no facts,
+/// and the facts would wait for a picture that a still page never sends.
+#[tokio::test]
+async fn a_media_frame_never_overtakes_the_message_sent_before_it() {
+    let hub = hub();
+    let media = Arc::new(Media::default());
+    let mut host = connect(&hub, ConnectionOrigin::Loopback, true);
+    host.connection.sink.grant_host_media(media.clone());
+    host.send.send(Incoming::Text(REQUEST.into())).unwrap();
+    host.send.send(Incoming::Binary(media_frame(b"jpeg"))).unwrap();
+    host.send.send(Incoming::Text(REQUEST.into())).unwrap();
+    settle().await;
+    host.connection.inbound.recv().await.unwrap();
+    assert!(media.0.lock().unwrap().is_empty(), "the message before it is only now being handled");
+    host.connection.inbound.recv().await.unwrap();
+    assert_eq!(media.0.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

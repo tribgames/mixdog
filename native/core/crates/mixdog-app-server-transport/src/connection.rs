@@ -1,9 +1,13 @@
 //! What a transport hands the server for each accepted connection (P §2.3).
 
 use std::future::Future;
+use std::sync::Arc;
 
+use bytes::Bytes;
 use mixdog_app_protocol::JsonRpcMessage;
+use mixdog_core_api::HostMediaSink;
 use mixdog_core_api::ids::ConnectionId;
+use mixdog_core_api::sink::ConnectionSink;
 use mixdog_protocol::Origin;
 use tokio::sync::mpsc;
 
@@ -64,23 +68,36 @@ impl ConnectionOrigin {
     }
 }
 
-/// Decoded inbound requests and notifications of one connection, in arrival order.
+/// One inbound frame in its place of arrival.
+pub(crate) enum Arrived {
+    Message(JsonRpcMessage),
+    /// A validated media frame (X17) and where it goes.
+    Media(Arc<dyn HostMediaSink>, Bytes),
+}
+
+/// Decoded inbound requests and notifications of one connection, in arrival order. A media frame is handed to its sink in that order
+/// too: what the host said of a picture is handled before the picture.
 ///
 /// The reader stops reading the socket while this queue is full, so a connection whose
 /// processing falls behind slows only its own peer. [`Self::recv`] answers `None` once the
 /// connection is closed. Dropping it closes the connection with 1000.
 pub struct InboundFrames {
-    rx: mpsc::Receiver<JsonRpcMessage>,
+    rx: mpsc::Receiver<Arrived>,
     writer: ConnectionWriter,
 }
 
 impl InboundFrames {
-    pub(crate) fn new(rx: mpsc::Receiver<JsonRpcMessage>, writer: ConnectionWriter) -> Self {
+    pub(crate) fn new(rx: mpsc::Receiver<Arrived>, writer: ConnectionWriter) -> Self {
         Self { rx, writer }
     }
 
     pub async fn recv(&mut self) -> Option<JsonRpcMessage> {
-        self.rx.recv().await
+        loop {
+            match self.rx.recv().await? {
+                Arrived::Message(message) => return Some(message),
+                Arrived::Media(sink, frame) => sink.frame(self.writer.id(), frame),
+            }
+        }
     }
 }
 

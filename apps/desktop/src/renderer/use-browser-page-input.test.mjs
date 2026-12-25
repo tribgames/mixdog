@@ -10,7 +10,11 @@ function fixture() {
   let handlers;
   let captures = 0;
   let focuses = 0;
-  const image = { hidden: false, getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) };
+  const image = {
+    hidden: false,
+    dataset: {},
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }),
+  };
   function Harness() {
     handlers = useBrowserPageInput(
       {

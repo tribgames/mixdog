@@ -8,7 +8,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 
-import { app, BrowserWindow, webContents, type WebContents } from 'electron';
+import { app, BrowserWindow, screen, webContents, type WebContents } from 'electron';
 
 import { registerBrowserIpc } from '../../ipc-browser';
 import { createBrowserHost } from '../host';
@@ -65,6 +65,8 @@ async function run(): Promise<unknown> {
   const shell = (width: number, height: number): BrowserWindow => {
     const window = new BrowserWindow({
       ...{ show: false, focusable: false, skipTaskbar: true, x: -20_000, y: -20_000, width, height },
+      // As the app's windows are framed; one filling a display for a page's fullscreen is not to be seen here.
+      ...{ frame: true, titleBarStyle: 'hidden', titleBarOverlay: true, opacity: 0 },
       webPreferences: { preload: join(directory, 'preload.cjs'), backgroundThrottling: false },
     });
     window.webContents.on('console-message', ({ level, message }) => {
@@ -192,7 +194,7 @@ async function run(): Promise<unknown> {
     `document.getElementById('field').value = 'half'; scrollTo(0, 700); history.pushState({}, '', '#later'); void 0`
   );
   await until('the page drawn in the panel', async () => (await drawn(main, page)) === 'moves');
-  const mainSize = await until('its size', async () => (await fits(main, page)) && pageSize(page));
+  let mainSize = await until('its size', async () => (await fits(main, page)) && pageSize(page));
   const tabId = (await host.browserPageMetadata('s')).tabs?.find((tab) => tab.active)?.id as string;
   const facts = () => inPage(page, `[document.getElementById('field').value, scrollY, history.length, location.hash]`);
   /** It goes on running: its own count is never started over. */
@@ -211,10 +213,21 @@ async function run(): Promise<unknown> {
 
   // Its fullscreen fills the window that shows it, never the hidden one it draws in.
   await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
+  const filled =
+    !native ||
+    (await until('its fullscreen', async () => {
+      const { width } = screen.getDisplayMatching(main.getBounds()).bounds;
+      return main.isFullScreen() && Number((await pageSize(page)).split('x')[0]) === width;
+    }));
   await inPage(page, 'document.exitFullscreen()');
   await pause(300);
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
-  await until('the size of the panel after it', async () => (await pageSize(page)) === mainSize);
+  await until(
+    'the size of the panel after it',
+    async () => !main.isFullScreen() && (await fits(main, page)) && (native || (await pageSize(page)) === mainSize)
+  );
+  // Electron gives a window it took to fullscreen itself back with its frame added to its size.
+  mainSize = await pageSize(page);
 
   // The agent works on it all the way out.
   const agent = async (command: Record<string, unknown>) =>
@@ -381,6 +394,7 @@ async function run(): Promise<unknown> {
   return {
     ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     ownShown,
+    filled,
     worked: answers.length > 1 && answers.every((answer) => answer.includes('moves')),
     answered: answered.text,
     closed: closed > 0,

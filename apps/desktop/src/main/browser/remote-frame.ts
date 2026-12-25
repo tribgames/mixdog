@@ -1,6 +1,10 @@
 import type { WebContents } from 'electron';
 
-import type { DesktopBrowserPageDialog, DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
+import type {
+  DesktopBrowserPageDialog,
+  DesktopBrowserPageList,
+  DesktopRemoteBrowserStreamFrame,
+} from '../../shared/contract';
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { PictureView } from './remote-stream';
 import type { SessionTabStrip } from './tabs-close-result';
@@ -9,10 +13,17 @@ import type { SessionTabStrip } from './tabs-close-result';
 export interface FrameFacts {
   tabs?: SessionTabStrip;
   dialog?(guest: WebContents): DesktopBrowserPageDialog | undefined;
+  list?(guest: WebContents, viewport: PictureView['viewport']): DesktopBrowserPageList | undefined;
 }
 
 /** Everything a frame reports besides pixels; a change pushes a frame. */
-function pageSignature(facts: FrameFacts, guest: WebContents, documentId: string, sessionId: string): string {
+function pageSignature(
+  facts: FrameFacts,
+  guest: WebContents,
+  documentId: string,
+  sessionId: string,
+  view: PictureView
+): string {
   const history = guest.navigationHistory;
   return [
     JSON.stringify(facts.tabs?.list(sessionId) ?? []),
@@ -23,6 +34,7 @@ function pageSignature(facts: FrameFacts, guest: WebContents, documentId: string
     history.canGoBack(),
     history.canGoForward(),
     facts.dialog?.(guest)?.id ?? '',
+    JSON.stringify(facts.list?.(guest, view.viewport) ?? ''),
     guest.getZoomFactor(),
   ].join('\u0000');
 }
@@ -39,7 +51,7 @@ export function frameSignature(
 ): string {
   const picture = [view.size.width, view.size.height, view.viewport.width, view.viewport.height].join('x');
   const focus = `${field.id}:${field.secret}:${field.pending === true}`;
-  return `${pageSignature(facts, guest, documentId, sessionId)}\u0000${picture}\u0000${focus}`;
+  return `${pageSignature(facts, guest, documentId, sessionId, view)}\u0000${picture}\u0000${focus}`;
 }
 
 /** A page's document facts, and the picture `view` describes (0×0 for none)
@@ -56,6 +68,7 @@ export function buildFrame(
 ): DesktopRemoteBrowserStreamFrame {
   const history = guest.navigationHistory;
   const dialog = facts.dialog?.(guest);
+  const list = facts.list?.(guest, view.viewport);
   return {
     sessionId,
     seq,
@@ -72,6 +85,7 @@ export function buildFrame(
     viewportHeight: view.viewport.height,
     ...(facts.tabs ? { tabs: facts.tabs.list(sessionId) } : {}),
     ...(dialog ? { dialog } : {}),
+    ...(list ? { list } : {}),
     focusedField: field,
     ...(image ? { image } : {}),
   };

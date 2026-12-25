@@ -102,6 +102,17 @@ fn dialog_answer(input: &Map<String, Value>) -> Checked<()> {
     Ok(())
 }
 
+/// An option of the page's open list by its index, or `null` to close the list.
+fn option_choice(input: &Map<String, Value>) -> Checked<()> {
+    if !input.get("index").is_some_and(Value::is_null) {
+        number(input, "index", 0.0, 100_000.0)?;
+        if input.get("index").and_then(Value::as_f64).is_some_and(|index| index.fract() != 0.0) {
+            return invalid("Browser index is invalid.");
+        }
+    }
+    text(input, "requestId", 100)
+}
+
 fn composition(input: &Map<String, Value>, ended: bool) -> Checked<()> {
     let Some(value) = input.get("text").and_then(Value::as_str).filter(|s| len16(s) <= 32_000) else {
         return invalid("Browser composition text is invalid.");
@@ -152,7 +163,7 @@ fn page_control(input: &Map<String, Value>) -> Checked<()> {
             _ => invalid("remote browser tab id is invalid."),
         },
         "viewport" => viewport(input),
-        "pointer" | "wheel" | "text" | "key" | "composition" | "composition-end" | "answer-dialog" => {
+        "pointer" | "wheel" | "text" | "key" | "composition" | "composition-end" | "answer-dialog" | "choose-option" => {
             match input.get("documentId") {
                 Some(Value::String(id)) if len16(id) <= 64 && is_document_id(id) => {}
                 _ => return invalid("remote browser document id is invalid."),
@@ -170,6 +181,7 @@ fn page_control(input: &Map<String, Value>) -> Checked<()> {
             }
             match kind.as_str() {
                 "answer-dialog" => dialog_answer(input),
+                "choose-option" => option_choice(input),
                 "text" => text(input, "text", 32_000),
                 "key" => text(input, "key", 64),
                 "composition" => composition(input, false),
@@ -402,6 +414,17 @@ mod tests {
         assert_eq!(answer(json!({"remember": "always"})).as_deref(), Some("Browser dialog answer is invalid."));
         assert_eq!(answer(json!({"keepDefault": 1})).as_deref(), Some("Browser dialog answer is invalid."));
         assert_eq!(answer(json!({"requestId": ""})).as_deref(), Some("Browser requestId is invalid."));
+    }
+
+    #[test]
+    fn a_choice_names_its_list_and_a_whole_index_or_null() {
+        let choice = |index: Value| refusal("input", json!({"type": "choose-option", "documentId": DOC, "requestId": "list_1", "index": index}));
+        assert_eq!(choice(json!(3)), None);
+        assert_eq!(choice(json!(null)), None);
+        for bad in [json!(-1), json!(1.5), json!("1")] {
+            assert_eq!(choice(bad.clone()).as_deref(), Some("Browser index is invalid."), "{bad}");
+        }
+        assert_eq!(refusal("input", json!({"type": "choose-option", "documentId": DOC, "index": 0})).as_deref(), Some("Browser requestId is invalid."));
     }
 
     #[test]

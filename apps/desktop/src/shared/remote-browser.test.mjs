@@ -163,6 +163,16 @@ test("a dialog answer is admitted for the shown document only, bounded like the 
   }
 });
 
+test("a choice in a page's list is admitted with its list and a whole index, or null", () => {
+  const choice = { type: 'choose-option', documentId: 'p2:17', requestId: 'list_1', index: 3 };
+  assert.deepEqual(normalizeRemoteBrowserControl({ ...choice, extra: 1 }), choice);
+  assert.equal(normalizeRemoteBrowserControl({ ...choice, index: null }).index, null);
+  for (const bad of [{ index: -1 }, { index: 1.5 }, { index: '1' }, { index: undefined }]) {
+    assert.throws(() => normalizeRemoteBrowserControl({ ...choice, ...bad }), /Browser index is invalid/);
+  }
+  assert.throws(() => normalizeRemoteBrowserControl({ ...choice, requestId: '' }), /Browser requestId is invalid/);
+});
+
 test('a viewport control carries only a bounded integer size and device scale', () => {
   assert.deepEqual(
     normalizeRemoteBrowserControl({ type: 'viewport', width: 390, height: 780, deviceScaleFactor: 2.625, extra: 1 }),

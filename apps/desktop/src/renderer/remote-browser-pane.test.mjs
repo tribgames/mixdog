@@ -2490,3 +2490,40 @@ test('stored-login suggestions come from the host and filling names only the cre
     await pane.unmount();
   }
 });
+
+test("the page's open list stands in the picture, and its choice goes to the page", () =>
+  withPane(async ({ state }) => {
+    await showFrame(state);
+    const picture = document.querySelector('.browser-remote-content img').getBoundingClientRect();
+    document.querySelector('.browser-remote-stage').getBoundingClientRect = () => picture;
+    const box = { x: 20, y: 10, width: 60, height: 10 };
+    const list = {
+      ...{ id: 'list_1', kind: 'select', box, viewport: { width: 400, height: 300 }, selected: 0 },
+      options: [{ label: 'one' }, { label: 'two' }],
+    };
+    const options = () => [...document.querySelectorAll('.browser-page-list [role=option]')];
+    await act(async () => state.listener(streamFrame({ seq: 3, image: undefined, list })));
+    await flush();
+    assert.deepEqual(
+      options().map((option) => option.textContent),
+      ['one', 'two']
+    );
+    state.controls.length = 0;
+    await act(async () => options()[1].click());
+    await flush();
+    assert.deepEqual(
+      state.controls.map(({ input }) => input),
+      [{ type: 'choose-option', requestId: 'list_1', index: 1, documentId: 'd1' }]
+    );
+    await act(async () => state.listener(streamFrame({ seq: 4, image: undefined })));
+    assert.equal(options().length, 0);
+  }));
+
+test('a stream that starts over counts from the start again, and is believed', () =>
+  withPane(async ({ state }) => {
+    await showFrame(state);
+    await act(async () => state.listener(streamFrame({ seq: 40, title: 'Before' })));
+    await act(async () => state.listener(streamFrame({ seq: 1, canGoBack: true })));
+    await flush();
+    assert.equal(document.querySelector('[aria-label="Back"]').disabled, false);
+  }));

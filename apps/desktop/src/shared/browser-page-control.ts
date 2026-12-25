@@ -55,6 +55,11 @@ export function normalizeBrowserPageControl(value: unknown): DesktopBrowserPageC
         cancel: input.cancel,
       };
     }
+    case 'choose-option': {
+      const index = input.index === null ? null : number('index', 0, 100_000);
+      if (index !== null && !Number.isInteger(index)) throw new TypeError('Browser index is invalid.');
+      return { type: input.type, documentId, requestId: text('requestId', 100), index };
+    }
     case 'new-tab':
       return {
         type: input.type,

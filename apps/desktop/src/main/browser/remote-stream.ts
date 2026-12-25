@@ -3,6 +3,7 @@ import type { WebContents } from 'electron';
 import type {
   DesktopBrowserPageControl,
   DesktopBrowserPageDialog,
+  DesktopBrowserPageList,
   DesktopRemoteBrowserStreamFrame,
   DesktopRemoteBrowserStreamOptions,
   DesktopRemoteBrowserViewport,
@@ -36,6 +37,8 @@ export interface BrowserRemoteControlHost {
   /** The dialog a view of this page offers, as the local pane shows it; the
    *  client answers it through the pane's own answer path. */
   dialog?(guest: WebContents): DesktopBrowserPageDialog | undefined;
+  /** The page's open list, as the local pane shows it. */
+  list?(guest: WebContents, viewport: { width: number; height: number }): DesktopBrowserPageList | undefined;
   assertResolvedUrlAllowed(url: string, pageGenerated: boolean): Promise<void>;
   /** The local pane's CDP input dispatch, under the caller's document guard. */
   dispatchPageInput(
