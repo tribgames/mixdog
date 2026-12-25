@@ -201,6 +201,12 @@ const ISLAND_Y = 117;
 const BELOW_Y = 198;
 const TRAY_Y = 420;
 
+/** Picks an option for a part of the element whose settings are open. */
+async function choose(part, option) {
+  await press(button(part, '.composer-studio-faces'));
+  await press(all('[role="option"]').find((row) => row.textContent.includes(option)));
+}
+
 async function narrow() {
   await key(find('.composer-studio-handle'), 'ArrowLeft');
   assert.ok(find('.composer-studio-hiding'), 'the narrowed preview shows the order of hiding');
@@ -505,10 +511,6 @@ test('a press on usage opens its settings in place of the tray: what is picked i
   const claude = tabs.find((tab) => tab.getAttribute('aria-pressed') === 'false');
   await press(claude);
 
-  const choose = async (part, option) => {
-    await press(button(part, '.composer-studio-faces'));
-    await press(all('[role="option"]').find((row) => row.textContent.includes(option)));
-  };
   await choose('Graph', 'Pie');
   await choose('Figure', 'Not shown');
   await choose('Limits', '5H');
@@ -530,8 +532,7 @@ test('context has settings too, and only providers that report limits are offere
   await renderStudio(t, { layout: (start) => moveItem(three(start), 'context', { place: 'below-right', beside: 0 }) });
   assert.equal(find('.composer-studio-tray [data-studio-id^="usage"]'), null);
   await press(inPreview('context'));
-  await press(button('Tokens', '.composer-studio-faces'));
-  await press(all('[role="option"]').find((row) => row.textContent.includes('/')));
+  await choose('Tokens', '/');
   assert.equal(stored().context.tokens, 'of');
   await key(document.body, 'Escape');
   assert.ok(find('.composer-studio-tray'), 'Escape closes them, not the page');
@@ -616,8 +617,7 @@ test('the switch over the preview chooses which layout every control arranges, a
   await drag(inPreview('branch'), 5, BELOW_Y);
   assert.deepEqual(at('below-left', NEW_TASK_KEY), ['branch project route']);
   await press(inPreview('context'));
-  await press(button('Tokens', '.composer-studio-faces'));
-  await press(all('[role="option"]').find((row) => row.textContent.includes('/')));
+  await choose('Tokens', '/');
   await press(button('Back'));
   assert.equal(stored(NEW_TASK_KEY).context.tokens, 'of');
   await narrow();
@@ -734,7 +734,7 @@ test('on a PC a finger lifts as it moves, as a mouse does', async (t) => {
   assert.deepEqual(at('island-mid'), ['goal outputs agents git']);
   await press(inTray('context'));
   await press(inPreview('context'));
-  const handles = [...all('[data-drag-handle]')].map((one) => one.dataset.dragHandle);
+  const handles = all('[data-drag-handle]').map((one) => one.dataset.dragHandle);
   assert.ok(find('[data-studio-part] [data-drag-handle]'));
   assert.deepEqual([...new Set(handles)], ['grip touch']);
 });

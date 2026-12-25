@@ -123,8 +123,7 @@ export const REST_WIDTH = '--island-rest-width';
 export const REST_HEIGHT = '--island-rest-pill-height';
 
 function applyFit(island: HTMLElement, fit: number): void {
-  const tokens = fitTokens(fit);
-  if (island.getAttribute('data-fit') !== tokens) island.setAttribute('data-fit', tokens);
+  setAttribute(island, 'data-fit', fitTokens(fit));
 }
 
 function rememberFit(fit: number, room: number): void {
@@ -517,7 +516,6 @@ function observeIslandSizes(
 export function useIslandSlotPresence(
   slotRef: RefObject<HTMLDivElement | null>,
   islandRef: RefObject<HTMLDivElement | null>,
-  heldHeightRef: RefObject<number>,
   sessionIdRef: RefObject<string>,
   carriedHeightRef: RefObject<number>,
   routeSessionId?: string,
@@ -544,12 +542,8 @@ export function useIslandSlotPresence(
     const island = islandRef.current;
     const stage = island?.parentElement;
     if (!slot || !island || !stage) return undefined;
-    // Dock chrome this island replaces wins; otherwise the session's resting
-    // height is reserved for the mount (see restingSlotHeights).
-    let held =
-      heldHeightRef.current > 0
-        ? heldHeightRef.current
-        : (rememberedSlotHeight(sessionIdRef.current) ?? carriedHeightRef.current);
+    // The session's resting height is reserved for the mount (see restingSlotHeights).
+    let held = rememberedSlotHeight(sessionIdRef.current) ?? carriedHeightRef.current;
     // The height the island last rested at: while a segment is undecided the slot keeps it, so that nothing above moves
     // for a line the segment may bring back.
     let resting = held;
@@ -561,7 +555,7 @@ export function useIslandSlotPresence(
       reserving = value;
       slot.toggleAttribute('data-reserved', value);
     };
-    reserve(heldHeightRef.current <= 0 && held > 0);
+    reserve(held > 0);
     let armed = false;
     let initialSettling = held === 0 && Boolean(island.querySelector(ISLAND_UNDECIDED));
     let placementSettling = false;
@@ -829,11 +823,7 @@ export function useIslandSlotPresence(
       mutation.disconnect();
       stopObserving();
     };
-  }, [slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef]);
-  // Synchronously settle the slot when island ownership flips (`routeSessionId`)
-  // or an idle submit retires goal chrome (`closeSnapKey`). Closing during the
-  // cleanup pass (mutation phase) hides an emptied slot before preceding sibling
-  // layout effects (TranscriptList) measure the dock inset.
+  }, [slotRef, islandRef, sessionIdRef, carriedHeightRef]);
   useLayoutEffect(() => {
     if (shown && missedRef.current) syncRef.current?.(true);
     return () => {
@@ -841,6 +831,10 @@ export function useIslandSlotPresence(
       if (shownRef.current && missedRef.current) settleMissedRef.current?.();
     };
   }, [shown]);
+  // Synchronously settle the slot when island ownership flips (`routeSessionId`)
+  // or an idle submit retires goal chrome (`closeSnapKey`). Closing during the
+  // cleanup pass (mutation phase) hides an emptied slot before preceding sibling
+  // layout effects (TranscriptList) measure the dock inset.
   useLayoutEffect(() => {
     const routeFlipped = mountedRouteRef.current !== routeSessionId;
     const closeSnapped = !routeFlipped && Boolean(closeSnapKey) && mountedCloseSnapRef.current !== closeSnapKey;

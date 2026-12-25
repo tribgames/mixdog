@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dockPage, show } from './test-support/composer-dock-page.mjs';
 
+const PICKERS = ['project', 'route', 'branch'];
+
 test('the default layout: one island, a field of one row, the readouts and the route with its model under it', async (t) => {
   const page = await dockPage(t);
   assert.deepEqual(await show(page, {}), {
@@ -140,7 +142,6 @@ test('each zone folds through the six steps, then hides in its own order, and no
   assert.deepEqual(sweep.back, { island: sweep.full.island.shown, below: sweep.full.below.shown });
 });
 
-const PICKERS = ['project', 'route', 'branch'];
 for (const [name, scene] of [
   ['few elements', { places: { 'island-start': [['goal']], 'island-mid': [['files']], 'island-end': [['git']] } }],
   [
@@ -332,21 +333,20 @@ test('a new task keeps its model in every pane: what does not fit one row takes 
 
 test('a new task keeps its model in every pane however the user arranged it, as long as the layout has it', async (t) => {
   const page = await dockPage(t);
-  const pickers = ['project', 'route', 'branch'];
-  const line = { 'below-left': [pickers], 'below-right': [['model', 'context']] };
+  const line = { 'below-left': [PICKERS], 'below-right': [['model', 'context']] };
   for (const [name, places] of Object.entries({
     'more in the island': { ...line, 'island-mid': [['open:files', 'usage', 'others']] },
     'more in the field': { ...line, 'composer-left': [['usage']] },
     'more in the line': {
-      'below-left': [[...pickers, 'usage']],
+      'below-left': [[...PICKERS, 'usage']],
       'below-right': [['model', 'context', 'usage:claude']],
     },
     'no context': { ...line, 'below-right': [['model']] },
     'the model among the pickers': { 'below-left': [['project', 'model', 'route', 'branch']] },
-    'all at the right': { 'below-right': [[...pickers, 'model', 'context']] },
-    'the model in the field': { 'below-left': [pickers], 'composer-left': [['model', 'context', 'usage']] },
-    'all in the field': { 'composer-left': [[...pickers, 'model', 'context']] },
-    'the model in the island': { 'below-left': [pickers], 'island-mid': [['usage', 'model']] },
+    'all at the right': { 'below-right': [[...PICKERS, 'model', 'context']] },
+    'the model in the field': { 'below-left': [PICKERS], 'composer-left': [['model', 'context', 'usage']] },
+    'all in the field': { 'composer-left': [[...PICKERS, 'model', 'context']] },
+    'the model in the island': { 'below-left': [PICKERS], 'island-mid': [['usage', 'model']] },
   })) {
     await show(page, { draft: true, workflows: 2, places });
     for (const width of [768, 420, 380, 330, 320]) {

@@ -11,6 +11,12 @@ const OWN = {
   'below-right': [['shells', 'branch']],
 };
 
+/** The composer in a scene and its settings page beside it, showing the same one. */
+async function showBoth(page, scene) {
+  await show(page, { todo: true, studio: true, ...scene });
+  if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+}
+
 /** Narrows the preview as its handle does, and gives the conversation the same width. */
 async function bothAt(page, steps) {
   const handle = '.composer-studio-handle';
@@ -84,14 +90,13 @@ for (const [name, scene] of [
 ]) {
   test(`${name}: the preview is the composer at every width`, async (t) => {
     const page = await dockPage(t);
-    await show(page, { todo: true, studio: true, ...scene });
-    if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+    await showBoth(page, scene);
     const seen = new Set();
     for (const steps of [0, 3, 6, 9, 12, 15, 18, 19]) {
       const { root, studio } = await bothAt(page, steps);
       assert.equal(root.width, studio.width);
       assert.deepEqual(studio.zones, root.zones, `${root.width}px`);
-      assert.deepEqual(Object.keys(studio.boxes), Object.keys(root.boxes), `px`);
+      assert.deepEqual(Object.keys(studio.boxes), Object.keys(root.boxes), `${root.width}px`);
       for (const [id, [left, width]] of Object.entries(root.boxes)) {
         const [previewLeft, previewWidth] = studio.boxes[id];
         const off = Math.max(Math.abs(left - previewLeft), Math.abs(width - previewWidth));
@@ -126,6 +131,7 @@ test('the sample conversation stands clear of the scene switch and of the island
       assert.deepEqual(over, [], `${preset}, ${width}px: bars that touch what is over them`);
     }
 });
+
 /** The page with all of the settings in sight, under the pointer. */
 async function handPage(t) {
   const page = await dockPage(t);
@@ -245,8 +251,7 @@ for (const [name, scene, ids] of [
     const page = await handPage(t);
     for (const width of [480, 900]) {
       await page.$eval('#studio', (node, px) => (node.style.width = `${px}px`), width);
-      await show(page, { todo: true, studio: true, ...scene });
-      if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+      await showBoth(page, scene);
       for (const id of ids) {
         await lift(page, id);
         for (const place of PLACES) assert.deepEqual(await hover(page, place), [], `${width}px, ${id} over ${place}`);
@@ -389,8 +394,7 @@ test('on a phone the preview is the composer as wide as it is there, arranged or
       ['a new task', { untouched: true, draft: true, workflows: 2 }],
       ['a new task in one line', { draft: true, preset: 'basic' }],
     ]) {
-      await show(page, { todo: true, studio: true, ...scene });
-      if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+      await showBoth(page, scene);
       const seen = await page.evaluate(() => {
         const shown = (root) => {
           const form = root.querySelector('form.composer');
@@ -425,6 +429,23 @@ test('on a phone the preview is the composer as wide as it is there, arranged or
       });
     }
   }
+});
+
+test('on a phone the picture of a new task in two rows has its pickers where the composer has them', async (t) => {
+  // Its settings are wide enough here for the pictures to stand in full.
+  const page = await dockPage(t, { phone: { width: 870, height: 412 } });
+  await showBoth(page, { draft: true, preset: 'two' });
+  const { real, picture } = await page.evaluate(() => {
+    const boxOf = (selector) => document.querySelector(selector).getBoundingClientRect();
+    /** How far along the field something starts, as a share of its width. */
+    const along = (piece, field) => (boxOf(piece).left - boxOf(field).left) / boxOf(field).width;
+    const thumb = '.composer-studio-looks [aria-pressed="true"] > [data-look="two"]';
+    return {
+      real: along('#root .composer-context-line :is(.mx-select-trigger, .branch-chip-trigger)', '#root form.composer'),
+      picture: along(`${thumb} > i:first-child`, `${thumb} > [data-bar]`),
+    };
+  });
+  assert.ok(Math.abs(real - picture) < 0.05, `${picture} for ${real}`);
 });
 
 test('on a phone a swipe over the pieces scrolls the page, and one held still goes where the finger takes it', async (t) => {

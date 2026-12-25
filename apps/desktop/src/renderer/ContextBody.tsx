@@ -10,7 +10,6 @@ import {
   type ContextRequest,
   type Entry,
 } from './ContextInspector';
-export { rankContextCategories, useRowOrder } from './ContextInspector';
 import {
   floorFigure,
   floorNote,
@@ -457,29 +456,35 @@ export function contextMix(
   measured = true
 ) {
   const inspection = shownInspection(status, used, agent);
-  if (inspection) {
-    const categories = inspection.categories
-      .filter((category) => category.key !== 'host')
-      .map((category): ShownCategory => ({ ...category, label: t(category.label), estimated: !isCounted(category) }));
-    const categorized = tokenTotal(categories);
-    const held = used ?? categorized;
-    return {
-      categories,
-      categorized,
-      unattributed: agent ? 0 : Math.max(0, held - categorized),
-      held,
-      free: Math.max(0, windowTokens - held),
-      windowTokens: Math.max(windowTokens, held),
-    };
-  }
-  const context = record(status);
+  const { categories, categorized } = inspection
+    ? listedCategories(inspection)
+    : estimatedMix(record(status), used, agent, measured);
+  const held = used ?? categorized;
+  return {
+    inspection,
+    categories,
+    categorized,
+    unattributed: inspection && !agent ? Math.max(0, held - categorized) : 0,
+    held,
+    free: Math.max(0, windowTokens - held),
+    windowTokens: Math.max(windowTokens, held),
+  };
+}
+
+function listedCategories(inspection: ContextInspection) {
+  const categories = inspection.categories
+    .filter((category) => category.key !== 'host')
+    .map((category): ShownCategory => ({ ...category, label: t(category.label), estimated: !isCounted(category) }));
+  return { categories, categorized: tokenTotal(categories) };
+}
+
+function estimatedMix(context: Row, used: number | null, agent: boolean, measured: boolean) {
   const request = record(context.request);
   const composed = composedCategories(
     context.composition,
     estimatedCategories(record(record(context.messages).semantic), record(request.toolSchemaBreakdown), request, agent)
   );
-  const categorized = composed.reduce((sum, category) => sum + category.tokens, 0);
-  const held = used ?? categorized;
+  const categorized = tokenTotal(composed);
   let categories: ShownCategory[] = composed;
   if (used !== null && categorized > 0) {
     categories =
@@ -487,23 +492,16 @@ export function contextMix(
         ? dividedAfterAgentCompaction(composed, used)
         : dividedBesideCounts(composed, used, categorized, measured);
   }
-  return {
-    categories,
-    categorized,
-    unattributed: 0,
-    held,
-    free: Math.max(0, windowTokens - held),
-    windowTokens: Math.max(windowTokens, held),
-  };
+  return { categories, categorized };
 }
 
+/** `categories`: ranked, as `rankContextCategories` leaves them. */
 function EstimatedMix({ categories, windowTokens }: { categories: EstimatedCategory[]; windowTokens: number }) {
-  const visible = rankContextCategories(categories);
   return (
     <section className="context-mix" aria-labelledby="context-mix-title">
       <h3 id="context-mix-title">{t('Estimated usage by category')}</h3>
       <div className="context-stack-bar" role="img" aria-label={t('Context composition')}>
-        {visible.map((category) => (
+        {categories.map((category) => (
           <b
             key={category.key}
             data-context-key={category.key}
@@ -512,7 +510,7 @@ function EstimatedMix({ categories, windowTokens }: { categories: EstimatedCateg
         ))}
       </div>
       <div className="context-mix-grid">
-        {visible.map((category) => (
+        {categories.map((category) => (
           <div className="context-mix-row" key={category.key} data-context-key={category.key}>
             <i aria-hidden="true" />
             <span>{category.label}</span>
@@ -550,12 +548,11 @@ export function ContextBody({
   const usage = contextDisplayUsage(status, snapshot);
   const used = usage.used;
   const held = used ?? postCompactTokens(status);
-  const inspection = shownInspection(status, held, agent);
   const windowTokens = usage.limit;
   const usedPercent = contextPercent(used, windowTokens) || 0;
   const label = readingLabel(usage.source, agent);
   const mix = contextMix(status, windowTokens, held, agent, used !== null);
-  const { categorized: categorizedTokens, unattributed: unattributedTokens } = mix;
+  const { inspection, categorized: categorizedTokens, unattributed: unattributedTokens } = mix;
   const measuredCategories = rankContextCategories(mix.categories);
   const measuredCategoryTotal = tokenTotal(measuredCategories);
   const barSegments =

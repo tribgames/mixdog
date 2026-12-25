@@ -299,13 +299,9 @@ test('a page that never answers is uncovered all the same', async (t) => {
   assert.equal(document.querySelector('.visualize-last-picture'), null);
 });
 
-test('a page that comes back out of sight stays under its last picture until it is seen', async (t) => {
-  const panels = await openWindow(t, ['u']);
-  await panels.show('u', ['z1'], 'z1');
-  await panels.render();
-  await panels.load('z1');
-  await panels.render({ u: 'gone' });
-  const seen = [];
+/** Holds every frame out of sight until the returned call gives each the box it is shown in. */
+function holdSizes(t) {
+  const waiting = [];
   t.mock.property(
     globalThis,
     'ResizeObserver',
@@ -314,19 +310,30 @@ test('a page that comes back out of sight stays under its last picture until it 
         this.callback = callback;
       }
       observe(target) {
-        seen.push(() => this.callback([{ target, contentRect: { width: 400, height: 300 } }]));
+        waiting.push(() => this.callback([{ target, contentRect: { width: 400, height: 300 } }]));
       }
       disconnect() {}
     }
   );
+  return () =>
+    act(async () => {
+      for (const size of waiting) size();
+    });
+}
+
+test('a page that comes back out of sight stays under its last picture until it is seen', async (t) => {
+  const panels = await openWindow(t, ['u']);
+  await panels.show('u', ['z1'], 'z1');
+  await panels.render();
+  await panels.load('z1');
+  await panels.render({ u: 'gone' });
+  const comeInSight = holdSizes(t);
   const cover = () => document.querySelector('.visualize-last-picture');
   await panels.render({ u: true });
   await panels.tick(20_000);
   assert.ok(cover());
   assert.equal(frame('z1'), null, 'it has not started');
-  await act(async () => {
-    for (const show of seen) show();
-  });
+  await comeInSight();
   assert.ok(frame('z1'));
   await panels.tick(7_999);
   assert.ok(cover());
@@ -340,27 +347,12 @@ test('a new revision that waits out of sight takes the place of no other page un
   await panels.render();
   for (const id of ids) await panels.show('u', ids, id);
   assert.deepEqual(names(), ids);
-  const sized = [];
-  t.mock.property(
-    globalThis,
-    'ResizeObserver',
-    class {
-      constructor(callback) {
-        this.callback = callback;
-      }
-      observe(target) {
-        sized.push(() => this.callback([{ target, contentRect: { width: 400, height: 300 } }]));
-      }
-      disconnect() {}
-    }
-  );
+  const comeInSight = holdSizes(t);
   const tabs = ids.map((id) => tab(id, id === 'r4' ? 1 : 0));
   await act(async () => applyVisualizeEvent({ sessionId: 'u', state: { sessionId: 'u', tabs, active: 'r4' } }));
   assert.ok(document.querySelector('.visualize-frame-pending'));
   assert.ok(frame('r1'));
-  await act(async () => {
-    for (const size of sized) size();
-  });
+  await comeInSight();
   assert.deepEqual(names(), ['r2', 'r3', 'r4', 'r4']);
 });
 

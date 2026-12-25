@@ -27,6 +27,7 @@ const ITEM = '.composer-item';
 const PENDING = '[data-island-pending]';
 /** A capsule of the island, or a place of the other zones: what separators part things in. */
 const HOLDER = '[data-capsule]';
+const DRAWN_CAPSULE = '.composer-island-capsule:not([data-empty])';
 
 interface Measure {
   widths: Map<string, number[]>;
@@ -300,9 +301,7 @@ class ZoneFitter {
 
   /** Whether what never hides, a branch's name included, takes more than the island's room. */
   private isCrowded(): boolean {
-    const boxes = [...this.content.querySelectorAll('.composer-island-capsule:not([data-empty])')].map((capsule) =>
-      capsule.getBoundingClientRect()
-    );
+    const boxes = [...this.content.querySelectorAll(DRAWN_CAPSULE)].map((capsule) => capsule.getBoundingClientRect());
     const span = Math.max(...boxes.map((box) => box.right)) - Math.min(...boxes.map((box) => box.left));
     return span > this.room * this.scale + 1;
   }
@@ -317,7 +316,7 @@ class ZoneFitter {
       return;
     }
     const drawn = this.frame.hasAttribute('data-spread')
-      ? [...this.content.querySelectorAll('.composer-island-capsule:not([data-empty])')]
+      ? [...this.content.querySelectorAll(DRAWN_CAPSULE)]
       : [this.content];
     const boxes = drawn.map((element) => element.getBoundingClientRect());
     const width = Math.max(...boxes.map((box) => box.width));

@@ -419,7 +419,6 @@ export function toolActivityCancelReceipt(text: string): string | null {
 }
 
 type ToolActivityBackgroundTask = {
-  taskId: string;
   /** The command a finished shell task ran; '' for any other task. */
   command: string;
   /** A finished shell task. */
@@ -442,7 +441,6 @@ export function toolActivityBackgroundTask(text: string): ToolActivityBackground
   const statusLabel = background ? TOOL_DETAIL_LABELS.background : result.statusLabel;
   const failureHint = toolActivityBackgroundFailureHint(parsed);
   return {
-    taskId: parsed.taskId,
     command: parsed.command,
     completion: parsed.shellSummary,
     meta: toolActivityCompact([

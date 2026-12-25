@@ -54,28 +54,29 @@ test('an open context popover lifts the composer above the island status pill (#
   }
 });
 
-test('phone draft context keeps Project and its height while Workflow loads', () => {
+test('phone draft pickers line keeps Project and its height while Workflow loads', () => {
   const composer = readFileSync(new URL('./desktop/15-composer.css', import.meta.url), 'utf8');
   const dom = new JSDOM(`<!doctype html><html data-mixdog-mobile-tabs><head>
     <style>${composer}\n${mobileChromeSource}</style></head><body>
-    <div class="composer-context-bar"><button>Project</button></div></body></html>`);
+    <div class="composer-context-line"><button>Project</button></div></body></html>`);
   try {
-    const bar = dom.window.document.querySelector('.composer-context-bar');
-    const before = dom.window.getComputedStyle(bar);
+    const line = dom.window.document.querySelector('.composer-context-line');
+    const before = dom.window.getComputedStyle(line);
     // jsdom keeps var() unresolved; the real-browser 48px (36px pill + 12px
     // gap) is asserted in composer-island.slow.test.mjs at the phone size.
-    assert.equal(before.minHeight, 'var(--island-rest-height)', 'the bar takes the island slot’s resting height');
+    assert.equal(before.minHeight, 'var(--island-pill-height)', 'the line is as high as the island’s pill');
+    assert.equal(before.marginBottom, 'var(--island-stage-gap)', 'over the same gap');
     assert.match(
       composer,
       /html\[data-mixdog-mobile-tabs\] \.composer-region \{\s*--island-pill-height: 36px;\s*\}/,
-      'the phone sets the pill height the slot and bar derive from'
+      'the phone sets the pill height the slot and line derive from'
     );
     assert.notEqual(before.opacity, '0');
     assert.notEqual(before.pointerEvents, 'none');
     const workflow = dom.window.document.createElement('div');
     workflow.className = 'composer-route-workflow';
-    bar.append(workflow);
-    assert.equal(dom.window.getComputedStyle(bar).minHeight, before.minHeight);
+    line.append(workflow);
+    assert.equal(dom.window.getComputedStyle(line).minHeight, before.minHeight);
   } finally {
     closeWindow(dom);
   }
@@ -284,7 +285,10 @@ test('installed phone boot promotes only its locale and preserves asset priority
 });
 
 for (const [system, userAgent] of [
-  ['Android', 'Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/131 Mobile MixdogApp/1'],
+  [
+    'Android',
+    'Mozilla/5.0 (Linux; Android 15; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/131 Mobile MixdogApp/1',
+  ],
   ['iOS', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 MixdogApp/1'],
 ]) {
   test(`the ${system} app fetches its first screen ahead, and nothing of that shows`, () => {

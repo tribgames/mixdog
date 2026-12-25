@@ -11,6 +11,7 @@ export const ZONES = {
   below: ['below-left', 'below-right'],
 } as const;
 export type Zone = keyof typeof ZONES;
+export const ZONE_IDS = Object.keys(ZONES) as Zone[];
 export type Place = (typeof ZONES)[Zone][number];
 export const PLACES: readonly Place[] = [...ZONES.island, ...ZONES.composer, ...ZONES.below];
 
@@ -41,7 +42,7 @@ export const ELEMENTS = [
   'open:visualize',
 ] as const;
 export type ElementId = (typeof ELEMENTS)[number] | `usage:${string}`;
-export type SeparatorKind = 'line' | 'dot';
+type SeparatorKind = 'line' | 'dot';
 /** What tells of a conversation, and what opens beside one: before the first message there is nothing of it. */
 const CONVERSATION_ONLY: readonly string[] = [
   'goal',
@@ -64,7 +65,7 @@ const CONVERSATION_ONLY: readonly string[] = [
 export const appearsIn = (id: string, scene: LayoutScene) =>
   scene === 'conversation' || !CONVERSATION_ONLY.includes(id);
 /** Numbered, so that each of several is told apart: `line:1`, `dot:2`. */
-export type SeparatorId = `${SeparatorKind}:${number}`;
+type SeparatorId = `${SeparatorKind}:${number}`;
 /** Ids that stand together, in order. One this version does not know is kept and never drawn. */
 export type Capsule = string[];
 /** Only the island has several capsules in a place; elsewhere there is one at most. */
@@ -253,6 +254,9 @@ export function isElement(id: string): id is ElementId {
   return id.startsWith('usage:') || (ELEMENTS as readonly string[]).includes(id);
 }
 
+/** The usage of the provider in use, or of a named one. */
+export const isUsage = (id: string) => id === 'usage' || id.startsWith('usage:');
+
 export function separatorKind(id: string): SeparatorKind | null {
   const kind = /^(line|dot):\d+$/.exec(id)?.[1];
   return kind ? (kind as SeparatorKind) : null;
@@ -269,7 +273,7 @@ export function placeOf(layout: ComposerLayout, id: string): Place | null {
   return PLACES.find((place) => layout.places[place].some((capsule) => capsule.includes(id))) ?? null;
 }
 
-export const zoneOf = (place: Place) => (Object.keys(ZONES) as Zone[]).find((zone) => place.startsWith(zone)) as Zone;
+export const zoneOf = (place: Place) => ZONE_IDS.find((zone) => place.startsWith(zone)) as Zone;
 
 /** The next line or dot to offer: one the layout does not hold. */
 export function spareSeparator(layout: ComposerLayout, kind: SeparatorKind): SeparatorId {
@@ -516,7 +520,7 @@ export function fitZone(
   layout: ComposerLayout,
   zone: Zone,
   { room, widths, spacing, keep = [], wraps = false, fixed = [], shown, spare = 0 }: ZoneMeasure
-): { step: FoldStep; hidden: string[] } {
+): ZoneFit {
   const order = hidingOrder(layout, zone).filter((id) => widths.get(id)?.length);
   const hidden: string[] = [];
   const isShown = (id: string) => order.includes(id) && !hidden.includes(id);
@@ -635,7 +639,7 @@ function parseLayout(raw: string | null, scene: LayoutScene, phone: boolean, fir
   const preset = SCENE_PRESETS[scene].find((id) => id === value.preset);
   const named = preset ? presetPlaces(scene, preset, phone) : first;
   const hiding: ComposerLayout['hiding'] = {};
-  for (const zone of Object.keys(ZONES) as Zone[]) {
+  for (const zone of ZONE_IDS) {
     const order = isRecord(value.hiding) ? stringsOf(value.hiding[zone]) : [];
     if (order.length) hiding[zone] = order;
   }

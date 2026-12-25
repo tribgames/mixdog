@@ -2,11 +2,13 @@ import { RotateCw } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import type {
   ContextFace,
+  ContextPart,
   ContextTokens,
   UsageAmount,
   UsageFace,
   UsageGraph,
   UsageName,
+  UsagePart,
   UsageReset,
 } from './composer-layout';
 import './composer-usage-face.css';
@@ -246,7 +248,7 @@ function LimitFace({
   most: boolean;
 }) {
   const reset = useResetText(limit, face.reset);
-  const parts: Record<UsageFace['order'][number], ReactNode> = {
+  const parts: Record<UsagePart, ReactNode> = {
     logo: face.logo && provider !== null && <UsageLogoPart key="logo" provider={provider} />,
     name: face.name && <UsageNamePart key="name" name={limit.name} form={face.name} />,
     graph: face.graph && <UsageGraphPart key="graph" graph={face.graph} percent={limit.percent} />,
@@ -305,7 +307,7 @@ export function ContextFaceView({
   face: ContextFace;
 }) {
   if (percent === null && used === null) return null;
-  const parts: Record<ContextFace['order'][number], ReactNode> = {
+  const parts: Record<ContextPart, ReactNode> = {
     graph: face.graph && <UsageGraphPart key="graph" graph={face.graph} percent={percent} of="context" />,
     amount: face.amount && <UsageAmountPart key="amount" percent={percent} form={face.amount} />,
     tokens: face.tokens && used !== null && (

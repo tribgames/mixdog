@@ -59,7 +59,7 @@ export function useStageSize(stage: RefObject<HTMLElement | null>, phone: boolea
   return { zoom, full: room ? Math.min(WIDEST, Math.floor(room / zoom)) : WIDEST };
 }
 
-export interface StudioItemHandlers {
+interface StudioItemHandlers {
   begin(event: ReactPointerEvent<HTMLElement>, id: string): void;
   longPress(event: ReactMouseEvent<HTMLElement>): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
@@ -70,8 +70,10 @@ export interface StudioItemHandlers {
 
 interface PreviewProps extends StudioItemHandlers {
   stage: RefObject<HTMLDivElement | null>;
-  /** As a phone draws it, for a finger: every element opens its settings, and is taken out there. */
+  /** As a phone draws it, for a finger. */
   phone: boolean;
+  /** Whether a press opens an element's settings. */
+  opens(id: string): boolean;
   layout: ComposerLayout;
   /** Told what each zone hides for want of room. */
   onHidden: ZoneHidden;
@@ -90,10 +92,9 @@ interface PreviewProps extends StudioItemHandlers {
   onWidth(width: number | null): void;
 }
 
-const isDressed = (id: string) => id === 'context' || id === 'usage' || id.startsWith('usage:');
-
 export function StudioPreview(props: PreviewProps) {
-  const { stage, phone, layout, onHidden, data, scene, onScene, held, picked, zoom, full, width, onWidth } = props;
+  const { stage, phone, opens, layout, onHidden, data, scene, onScene, held, picked, zoom, full, width, onWidth } =
+    props;
   const fresh = scene === 'new-task';
   const narrow = width !== null;
   const view = useMemo(() => {
@@ -137,7 +138,7 @@ export function StudioPreview(props: PreviewProps) {
             faint={faint.includes(element)}
             still={narrow}
             phone={phone}
-            opens={phone || isDressed(element)}
+            opens={opens(element)}
             removes={!phone && !narrow}
             handlers={props}
           >

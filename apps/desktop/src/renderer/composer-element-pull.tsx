@@ -55,7 +55,6 @@ export function PullElement({ compact, sessionId, projectPath }: ComposerElement
   const title = t('Pull Request #{{number}}', { number: pull.number });
   return (
     <ElementSegment
-      name="pull"
       compact={compact}
       title={`${title} · ${checks?.full ?? t('No checks reported')}`}
       icon={compact ? undefined : GitPullRequest}

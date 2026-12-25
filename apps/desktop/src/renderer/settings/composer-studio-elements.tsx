@@ -28,6 +28,7 @@ import {
   appearsIn,
   type ComposerLayout,
   type ElementId,
+  isUsage,
   type LayoutScene,
   separatorKind,
   usageFaceOf,
@@ -66,8 +67,6 @@ export interface StudioData {
   /** The workflow and the delegation mode as the composer would tell them now; null while no mode is known. */
   route: RouteLabelParts | null;
 }
-
-export const isUsage = (id: string) => id === 'usage' || id.startsWith('usage:');
 
 export function usageOf(id: string, data: StudioData): ProviderUsage | null {
   if (id === 'usage') return data.own;
@@ -155,7 +154,7 @@ function extra(
     control: () => (
       <ZoneForms
         form={(compact) => (
-          <ElementSegment name="" compact={compact} title="" icon={(compact ? compactIcon : icon) ?? undefined}>
+          <ElementSegment compact={compact} title="" icon={(compact ? compactIcon : icon) ?? undefined}>
             {tell(compact)}
           </ElementSegment>
         )}

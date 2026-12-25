@@ -5,7 +5,7 @@ import { createRoot } from 'react-dom/client';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppSidebarHub } from './use-app-sidebar-hub.ts';
 
-test('useAppSidebarHub wires sidebar surface, side views descriptors, and reordering', async () => {
+test('useAppSidebarHub wires the sidebar surface, the side view descriptors and their selection', async () => {
   const { dom } = installTestDom(null, {
     jsdom: { url: 'about:blank' },
     expose: ['navigator', 'HTMLElement', 'Event', 'CustomEvent'],

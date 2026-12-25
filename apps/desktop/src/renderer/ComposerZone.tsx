@@ -2,7 +2,7 @@ import { memo, type ReactNode, useRef } from 'react';
 import { ComposerModelPicker, type ComposerModelControlProps, ServerAccountBadge } from './ComposerFooter';
 import { useComposerElementActions } from './composer-element-actions';
 import { COMPOSER_EXTRA_ELEMENTS } from './composer-extra-elements';
-import { isElement, type Place, placeOf, usageFaceOf, type Zone, ZONES } from './composer-layout';
+import { isElement, isUsage, type Place, placeOf, usageFaceOf, type Zone, ZONES } from './composer-layout';
 import { ComposerRouteLabel, routeLabelParts } from './composer-route-label';
 import { type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
 import { ReadoutPartContext } from './composer-usage-readout';
@@ -105,7 +105,7 @@ function itemNodes({ view, ...source }: ComposerZoneSource & { view: ComposerVie
       case QUOTA_RESUME:
         return undefined;
     }
-    if (id === 'usage' || id.startsWith('usage:')) {
+    if (isUsage(id)) {
       return (
         <UsageElement id={id} view={view} inUse={{ provider: controls.provider, model: controls.model, account }} />
       );

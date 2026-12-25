@@ -195,17 +195,9 @@ type OwnElement = (typeof OWN_ELEMENTS)[number] | typeof QUOTA_RESUME;
 /** The island's own elements; one left undefined is another part's to draw (a new task's branch picker). */
 type OwnNodes = Partial<Record<OwnElement, ReactNode>>;
 
-const islandIds = ({ layout }: ComposerView) => ZONES.island.flatMap((place) => layout.places[place].flat());
-
-/** The island at rest on a PC: the capsules of the user's layout. A single one in the middle is the island itself;
- *  otherwise each has a frame of its own, across the composer's width. */
-function IslandCapsules({ view: { layout }, nodes }: { view: ComposerView; nodes: OwnNodes }) {
-  return <ZonePlaces zone="island" layout={layout} nodeOf={(id) => nodes[id as OwnElement]} />;
-}
-
 /** The island's elements that the layout puts in another zone. */
-function OutsideIsland({ view, nodes }: { view: ComposerView; nodes: OwnNodes }) {
-  const inIsland = islandIds(view);
+function OutsideIsland({ view: { layout }, nodes }: { view: ComposerView; nodes: OwnNodes }) {
+  const inIsland = ZONES.island.flatMap((place) => layout.places[place].flat());
   return OWN_ELEMENTS.map(
     (id) =>
       !inIsland.includes(id) &&
@@ -247,10 +239,6 @@ interface ComposerIslandProps {
   flash?: ComposerIslandFlash | null;
   /** A waiting auto-resume: a pill segment that expands into its panel. */
   quotaResume?: ComposerIslandQuotaResume | null;
-  /** The height of the dock chrome this island replaces at mount (the draft's
-   *  context bar on its first submit): an empty island holds it instead of
-   *  closing in that frame. Read once, at mount. */
-  heldHeight?: number;
   /** The resting slot height of the island this one replaces in the same
    *  dock (a session switch). A session with no remembered height reserves
    *  it like a revisit: a first entry otherwise dropped the outgoing pill in
@@ -279,7 +267,6 @@ export const ComposerIsland = memo(function ComposerIsland({
   approval,
   flash,
   quotaResume,
-  heldHeight = 0,
   carriedHeight = 0,
   onOpenAgentSession,
   closeSnapKey,
@@ -328,14 +315,12 @@ export const ComposerIsland = memo(function ComposerIsland({
       leaveZone(island);
     };
   }, [tabHost]);
-  const heldHeightRef = useRef(heldHeight);
   const carriedHeightRef = useRef(carriedHeight);
   const routeSessionIdRef = useRef(routeSessionId);
   routeSessionIdRef.current = routeSessionId;
   useIslandSlotPresence(
     slotRef,
     islandRef,
-    heldHeightRef,
     routeSessionIdRef,
     carriedHeightRef,
     routeSessionId,
@@ -406,6 +391,7 @@ export const ComposerIsland = memo(function ComposerIsland({
     git: git ?? null,
   };
   const { places } = view.layout;
+  // A single capsule in the middle is the island itself; otherwise each has a frame of its own, across the composer's width.
   const spread =
     !fixed && (places['island-mid'].length > 1 || [...places['island-start'], ...places['island-end']].length > 0);
 
@@ -447,7 +433,7 @@ export const ComposerIsland = memo(function ComposerIsland({
                   {git}
                 </>
               ) : (
-                <IslandCapsules view={view} nodes={nodes} />
+                <ZonePlaces zone="island" layout={view.layout} nodeOf={(id) => nodes[id as OwnElement]} />
               )}
             </div>
             {resumePanel && quotaResume ? <ResumePanel resume={quotaResume} /> : null}
@@ -486,12 +472,12 @@ export const ComposerIsland = memo(function ComposerIsland({
 }, sameIslandProps);
 
 /** The island's props are equal when everything it renders from is: the
- *  mount-only reserves (heldHeight, carriedHeight) are read
- *  once, at mount, so a later change of them renders nothing. */
+ *  mount-only reserve (carriedHeight) is read once, at mount, so a later
+ *  change of it renders nothing. */
 function sameIslandProps(previous: ComposerIslandProps, next: ComposerIslandProps): boolean {
   const keys = new Set([...Object.keys(previous), ...Object.keys(next)]) as Set<keyof ComposerIslandProps>;
   for (const key of keys) {
-    if (key === 'heldHeight' || key === 'carriedHeight') continue;
+    if (key === 'carriedHeight') continue;
     if (!Object.is(previous[key], next[key])) return false;
   }
   return true;

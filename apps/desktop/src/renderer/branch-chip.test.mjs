@@ -1598,7 +1598,7 @@ test('the New Task context bar orders project → workflow → branch', async (t
   calls.length = 0;
   handlers = {};
   const host = document.createElement('div');
-  host.className = 'composer-context-bar';
+  host.className = 'composer-model-line-context';
   document.body.append(host);
   const root = createRoot(host);
   t.after(async () => {

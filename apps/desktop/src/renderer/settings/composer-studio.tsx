@@ -8,12 +8,11 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from 'react';
 import {
   applyPreset,
   type ComposerLayout,
-  getComposerLayout,
+  isUsage,
   type LayoutScene,
   moveItem,
   NEW_TASK_KEPT,
@@ -24,10 +23,10 @@ import {
   separatorKind,
   setComposerLayout,
   spareSeparator,
-  subscribeComposerLayout,
   type Zone,
 } from '../composer-layout';
 import { routeLabelParts } from '../composer-route-label';
+import { useComposerLayout } from '../composer-zones';
 import { resolveContextDisplayUsage } from '../context-usage';
 import { t } from '../i18n';
 import { useMobileBack } from '../mobile-back';
@@ -44,7 +43,6 @@ import {
   elementNote,
   gripOf,
   isDrawn,
-  isUsage,
   PIECE,
   Piece,
   type StudioData,
@@ -107,7 +105,7 @@ export function ComposerStudioPanel({ snapshot, active = true }: PanelContext) {
 function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   const phone = useMobileRemoteSurface();
   const [scene, setScene] = useState<LayoutScene>('conversation');
-  const layout = useSyncExternalStore(subscribeComposerLayout, () => getComposerLayout(scene, phone));
+  const layout = useComposerLayout(scene, phone);
   const [saved, setSaved] = useState(true);
   const [width, setWidth] = useState<number | null>(null);
   const [picked, setPicked] = useState<string | null>(null);
@@ -193,10 +191,6 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   // A phone's elements have their own settings too, where they are taken out.
   const opens = (id: string) => phone || id === 'context' || isUsage(id);
   const remove = (id: string) => save(moveItem(layout, id, null), focusOf(id));
-  const dropOut = (id: string) => {
-    remove(id);
-    setPicked(null);
-  };
 
   /** A press anywhere but on the settings that are open, or on their element, closes them. */
   const closeOutside = (event: ReactPointerEvent<HTMLElement>) => {
@@ -295,7 +289,10 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
           setProvider(subscription);
         }}
         onChange={save}
-        onRemove={() => dropOut(open)}
+        onRemove={() => {
+          remove(open);
+          setPicked(null);
+        }}
         onBack={close}
       />
     );
@@ -323,6 +320,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
           <StudioPreview
             stage={stage}
             phone={phone}
+            opens={opens}
             layout={shown}
             onHidden={onHidden}
             data={data}

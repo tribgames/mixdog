@@ -1,13 +1,13 @@
 import { useEffect, useState, type ComponentType } from 'react';
 import { t } from '../i18n';
 import { ActionButton, Group, ResourceRow } from './capability-controls';
+import { SPONSOR_URL } from './credits-panel';
 import { FeedbackDialog } from './feedback-dialog';
 import { rememberGithubStarred } from './github-star-storage';
 import { desktopBridge } from './desktop-bridge';
 
 const MIXDOG_REPO_URL = 'https://github.com/tribgames/mixdog';
 const MIXDOG_ISSUES_URL = 'https://github.com/tribgames/mixdog/issues';
-const MIXDOG_SPONSOR_URL = 'https://github.com/sponsors/JYP8877';
 // The sentence Hancom's published format asks of a product built from it (NOTICE.md), in its own words.
 const HANCOM_FORMAT_NOTICE = '본 제품은 한글과컴퓨터의 한글 문서 파일(.hwp) 공개 문서를 참고하여 개발하였습니다.';
 type ChangelogDialogComponent = ComponentType<{ onClose(): void }>;
@@ -98,7 +98,7 @@ export function AboutPanel({ active = true }: { active?: boolean } = {}) {
         title={t('Sponsor')}
         className="settings-about-row"
         description={t('Help make Mixdog better.')}
-        actions={<ActionButton onClick={() => open(MIXDOG_SPONSOR_URL)}>{`${t('Sponsor')} ↗`}</ActionButton>}
+        actions={<ActionButton onClick={() => open(SPONSOR_URL)}>{`${t('Sponsor')} ↗`}</ActionButton>}
       />
       <ResourceRow
         title={t('Report an issue')}

@@ -7,7 +7,7 @@ import credits from './credits.json';
 import { desktopBridge } from './desktop-bridge';
 import './credits-panel.css';
 
-const SPONSOR_URL = 'https://github.com/sponsors/JYP8877';
+export const SPONSOR_URL = 'https://github.com/sponsors/JYP8877';
 const CONTRIBUTING_URL = 'https://github.com/tribgames/mixdog/blob/main/CONTRIBUTING.md';
 const PAGE_SIZE = 15;
 

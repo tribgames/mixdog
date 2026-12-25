@@ -65,8 +65,8 @@
   background: linear-gradient(to bottom, transparent, var(--mx-sheet-surface, var(--mx-workspace-sheet)));
 }
 /* The island slot's resting height is its pill plus the stage's floor gap.
-   Pill, stage and the draft's context bar all read these properties, so the
-   bar cannot drift from the slot it stands in for (phones set the pill below). */
+   Pill, stage and the phone's pickers line all read these properties, so the
+   line cannot drift from the slot it stands in for (phones set the pill below). */
 .conversation {
   /* The transcript's jump-to-latest chip reads the same stage gap. */
   --island-stage-gap: 12px;
@@ -75,15 +75,6 @@
   --island-pill-height: 34px;
   --island-stage-gap: 12px;
   --island-rest-height: calc(var(--island-pill-height) + var(--island-stage-gap));
-}
-/* A draft's context bar takes the session island slot's resting height with
-   its controls centred in it: the first submit swaps bar for island without
-   moving the transcript. */
-.composer-context-bar {
-  min-height: var(--island-rest-height);
-  max-height: 56px;
-  flex-wrap: wrap;
-  gap: 6px;
 }
 
 /* ── Composer island ──────────────────────────────────────────────────────

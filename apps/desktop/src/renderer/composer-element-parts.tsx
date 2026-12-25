@@ -18,7 +18,6 @@ export interface ComposerElementProps {
 /** One element: an island segment there, a readout of the footer's look anywhere else (composer-extra-elements.css). A
  *  button where it opens something, plain text otherwise. */
 export function ElementSegment({
-  name,
   compact,
   title,
   icon: Icon,
@@ -27,7 +26,6 @@ export function ElementSegment({
   onPrefetch,
   children,
 }: {
-  name: string;
   compact: boolean;
   /** The full words: its tooltip and its accessible name. */
   title: string;
@@ -40,7 +38,6 @@ export function ElementSegment({
 }) {
   const shared = {
     className: 'composer-island-seg composer-element',
-    'data-element': name,
     'data-compact': compact || undefined,
     title,
     'aria-label': title,

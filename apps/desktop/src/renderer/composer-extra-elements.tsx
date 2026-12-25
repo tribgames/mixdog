@@ -29,7 +29,6 @@ function OutputsElement({ compact, sessionId }: ComposerElementProps) {
   const text = t('Outputs {{count}}', { count });
   return (
     <ElementSegment
-      name="outputs"
       compact={compact}
       title={text}
       icon={Package}
@@ -56,7 +55,6 @@ function OthersElement({ compact, sessionId }: ComposerElementProps) {
   else if (needing.length > 0) needingText = t('Waiting for approval {{count}}', { count: needing.length });
   return (
     <ElementSegment
-      name="others"
       compact={compact}
       title={[t('Other conversations'), runningText, needingText].filter(Boolean).join(' · ')}
       icon={MessagesSquare}
@@ -71,7 +69,7 @@ function OthersElement({ compact, sessionId }: ComposerElementProps) {
 function ProjectElement({ compact, sessionId, projectLabel }: ComposerElementProps) {
   if (!sessionId || !projectLabel) return null;
   return (
-    <ElementSegment name="project" compact={compact} title={projectLabel} icon={Folder}>
+    <ElementSegment compact={compact} title={projectLabel} icon={Folder}>
       {!compact && <span className="composer-island-seg-text">{projectLabel}</span>}
     </ElementSegment>
   );
@@ -84,7 +82,7 @@ function CostElement({ compact, sessionId }: ComposerElementProps) {
   if (!actions || !(usd > 0)) return null;
   const { text, label } = costReadoutItem(usageMoney(usd));
   return (
-    <ElementSegment name="cost" compact={compact} title={label} onClick={actions.openUsage}>
+    <ElementSegment compact={compact} title={label} onClick={actions.openUsage}>
       {text}
     </ElementSegment>
   );
@@ -113,7 +111,6 @@ function OpenViewElement({ view, ...element }: ComposerElementProps & { view: Co
   const label = descriptor.title ?? descriptor.label;
   return (
     <ElementSegment
-      name={`open:${view}`}
       compact={compact}
       title={t('Open {{label}}', { label })}
       icon={descriptor.icon}

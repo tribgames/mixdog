@@ -17,6 +17,7 @@ import {
   type Place,
   placeOf,
   type Zone,
+  ZONE_IDS,
   ZONES,
 } from '../composer-layout';
 import { type DragLift, liftItem } from '../drag-lift';
@@ -224,6 +225,10 @@ function drawnIn(root: HTMLElement): Boxes {
   };
 }
 
+/** The box of the first match; an empty one without any. */
+const boxIn = (root: HTMLElement, selector: string) =>
+  root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
+
 const middle = (box: DOMRect) => box.left + box.width / 2;
 
 /** Before the first of a capsule whose middle the pointer has not passed. */
@@ -255,17 +260,9 @@ function nearestSpot(spots: Spot[], x: number): Spot | undefined {
   return spots.toSorted((a, b) => away(a) - away(b))[0];
 }
 
-function aimAtIsland(
-  root: HTMLElement,
-  start: ComposerLayout,
-  id: string,
-  x: number,
-  row: DOMRect,
-  touch: boolean
-): Aim {
+function aimAtIsland(root: HTMLElement, start: ComposerLayout, id: string, x: number, touch: boolean): Aim {
   const boxOf = drawnIn(root);
-  const placeBox = (place: Place) =>
-    root.querySelector(`[data-place="${place}"]`)?.getBoundingClientRect() ?? new DOMRect();
+  const placeBox = (place: Place) => boxIn(root, `[data-place="${place}"]`);
   const capsulesOf = (place: Place) => {
     const capsules = capsulesWithout(start, place, id);
     const boxes = capsules.map(
@@ -306,23 +303,23 @@ function aimAtIsland(
     if (boxes.some(Boolean) && x >= spot.left - REACH.besideCapsules && x <= spot.right + REACH.besideCapsules)
       return beside(place);
   }
+  const row = boxIn(root, '[data-zone="island"]');
   if (x < row.left + row.width * 0.3) return beside('island-start');
   return beside(x > row.right - row.width * 0.3 ? 'island-end' : 'island-mid');
 }
 
 /** The row the pointer is at. For a finger the preview is all rows: the nearest one. */
 function rowAt(root: HTMLElement, x: number, y: number, touch: boolean): Zone | null {
-  const boxOf = (selector: string) => root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
   const rows: Record<Zone, DOMRect> = {
-    island: boxOf('[data-zone="island"]'),
-    composer: boxOf('[data-studio-field]'),
-    below: boxOf('[data-zone="below"]'),
+    island: boxIn(root, '[data-zone="island"]'),
+    composer: boxIn(root, '[data-studio-field]'),
+    below: boxIn(root, '[data-zone="below"]'),
   };
   if (touch) {
-    const stage = boxOf('.composer-studio-stage');
+    const stage = boxIn(root, '.composer-studio-stage');
     if (y < stage.top || y > stage.bottom + REACH.underLine) return null;
     const away = (zone: Zone) => Math.max(rows[zone].top - y, y - rows[zone].bottom, 0);
-    return (Object.keys(rows) as Zone[]).sort((a, b) => away(a) - away(b))[0];
+    return [...ZONE_IDS].sort((a, b) => away(a) - away(b))[0];
   }
   const within = (box: DOMRect, above: number, below: number) =>
     x >= box.left && x <= box.right && y >= box.top - above && y <= box.bottom + below;
@@ -335,11 +332,10 @@ function rowAt(root: HTMLElement, x: number, y: number, touch: boolean): Zone | 
 function aim(root: HTMLElement, start: ComposerLayout, id: string, x: number, y: number, touch: boolean): Aim {
   const zone = rowAt(root, x, y, touch);
   if (!zone) return OUT;
-  const boxOf = (selector: string) => root.querySelector(selector)?.getBoundingClientRect() ?? new DOMRect();
-  if (zone === 'island') return aimAtIsland(root, start, id, x, boxOf('[data-zone="island"]'), touch);
+  if (zone === 'island') return aimAtIsland(root, start, id, x, touch);
   // The side of a row: the middle of what is free between its two places. One that shows nothing may have no box.
-  const row = boxOf(`[data-zone="${zone}"]`);
-  const [left, right] = ['left', 'right'].map((side) => boxOf(`[data-place="${zone}-${side}"]`));
+  const row = boxIn(root, `[data-zone="${zone}"]`);
+  const [left, right] = ['left', 'right'].map((side) => boxIn(root, `[data-place="${zone}-${side}"]`));
   const free = (left.width ? left.right : row.left) + (right.width ? right.left : row.right);
   const place: Place = `${zone}-${x < free / 2 ? 'left' : 'right'}`;
   const [capsule] = capsulesWithout(start, place, id);
@@ -420,7 +416,7 @@ export function useElementDrag({
   return { held, ...hold };
 }
 
-export interface HeldRank {
+interface HeldRank {
   id: string;
   zone: Zone;
   start: ComposerLayout;
@@ -467,7 +463,7 @@ export function useRankDrag({
   };
   const hold = useHold(root, stand, phone, {
     lift(id) {
-      const zone = (Object.keys(ZONES) as Zone[]).find((one) => hidingOrder(layout, one).includes(id));
+      const zone = ZONE_IDS.find((one) => hidingOrder(layout, one).includes(id));
       if (zone) put({ id, zone, start: layout, layout });
     },
     move(x, y) {
@@ -487,13 +483,16 @@ export function useRankDrag({
 }
 
 type Shape = { items: Map<string, DOMRect>; capsules: Map<string, number>; field: number };
+const PIECES = '[data-studio-id], [data-studio-rank]';
 const CAPSULES = '[data-place] > .composer-island-capsule';
+
+const pieceName = ({ dataset }: HTMLElement) => dataset.studioId ?? `rank ${dataset.studioRank}`;
 
 function shapeOf(root: HTMLElement): Shape {
   const items = new Map<string, DOMRect>();
-  for (const node of root.querySelectorAll<HTMLElement>('[data-studio-id], [data-studio-rank]')) {
+  for (const node of root.querySelectorAll<HTMLElement>(PIECES)) {
     const box = node.getBoundingClientRect();
-    if (box.width) items.set(node.dataset.studioId ?? `rank ${node.dataset.studioRank}`, box);
+    if (box.width) items.set(pieceName(node), box);
   }
   const capsules = new Map<string, number>();
   for (const node of root.querySelectorAll<HTMLElement>(CAPSULES))
@@ -511,7 +510,7 @@ function play(root: HTMLElement, before: Shape, zoom: number) {
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
   const zoomOf = (node: Element) => (node.closest('[data-studio-dock], .composer-studio-chips') ? zoom : 1);
   const field = root.querySelector<HTMLElement>('[data-studio-field]');
-  const nodes = root.querySelectorAll<HTMLElement>('[data-studio-id], [data-studio-rank]');
+  const nodes = root.querySelectorAll<HTMLElement>(PIECES);
   const capsules = root.querySelectorAll<HTMLElement>(CAPSULES);
   if (!field?.animate) return;
   for (const node of [field, ...nodes, ...capsules])
@@ -521,7 +520,7 @@ function play(root: HTMLElement, before: Shape, zoom: number) {
   if (before.field && Math.abs(before.field - after.field) > 0.5)
     field.animate([{ height: `${before.field / zoom}px` }, { height: `${after.field / zoom}px` }], GLIDE_TIMING);
   for (const node of nodes) {
-    const was = before.items.get(node.dataset.studioId ?? `rank ${node.dataset.studioRank}`);
+    const was = before.items.get(pieceName(node));
     if (!was) continue;
     const is = node.getBoundingClientRect();
     const [x, y] = [(was.left - is.left) / zoomOf(node), (was.top - is.top) / zoomOf(node)];

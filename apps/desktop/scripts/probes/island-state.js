@@ -15,6 +15,5 @@
     segments: [...dock.querySelectorAll('[class*="composer-island-seg"]')].map((s) => s.textContent.trim()),
     tray: rect(dock.querySelector('.queue-list, [class*="queue-tray"]')),
     composer: rect(dock.querySelector('form.composer')),
-    contextBar: Boolean(dock.querySelector('.composer-context-bar')),
   }));
 })();

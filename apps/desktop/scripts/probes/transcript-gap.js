@@ -61,7 +61,7 @@
     );
     const chrome = [
       dock.querySelector('.composer-island'),
-      ...dock.querySelectorAll(':scope > .composer-quota-card, :scope > .composer-context-bar, :scope > .btw-card'),
+      ...dock.querySelectorAll(':scope > .composer-quota-card, :scope > .btw-card'),
       dock.querySelector(':scope > .composer-queue-tray'),
       dock.querySelector('form.composer'),
     ]

@@ -48,7 +48,6 @@
 }
 .side-panel-part {
   flex: 1 1 0%;
-  border-bottom: 0;
 }
 .side-panel-view-place {
   flex: 1 1 auto;

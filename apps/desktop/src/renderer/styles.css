@@ -422,7 +422,6 @@ button {
 .composer-region {
   margin: 0 auto;
 }
-.composer-context-bar,
 .composer-project-context,
 .composer-workflow-context {
   display: flex;

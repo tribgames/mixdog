@@ -101,12 +101,6 @@
 .workbench-side-section[hidden] {
   display: none;
 }
-.workbench-side-section[data-sectioned="true"] {
-  border-bottom: 0;
-}
-.workbench-side-section[data-sectioned="true"]:last-child {
-  border-bottom: 0;
-}
 .workbench-side-section-body {
   position: relative;
   min-width: 0;

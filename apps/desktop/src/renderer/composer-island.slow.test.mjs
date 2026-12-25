@@ -136,20 +136,16 @@ test('text input focus and blur do not raise browser event errors', async (t) =>
   assert.deepEqual(errors, []);
 });
 
-test('a draft and a session mount the island slot even when empty; a phone draft has its context bar instead', async (t) => {
+test('a draft and a session mount the island slot even when empty; a phone draft in its own look has none', async (t) => {
   const { root, document } = mount(t);
-  const draft = React.createElement(ComposerDock, {
-    ...dockProps({ sessionId: '', showProjectSelector: true }),
-    contextBar: React.createElement('span', { id: 'context' }),
-  });
+  const draft = React.createElement(ComposerDock, dockProps({ sessionId: '', showProjectSelector: true }));
   document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
   await act(async () => root.render(draft));
-  assert.ok(document.querySelector('.composer-context-bar #context'));
+  assert.ok(document.querySelector('.composer-region'));
   assert.equal(document.querySelector('.composer-island-slot'), null);
   await act(async () => document.documentElement.removeAttribute('data-mixdog-mobile-tabs'));
   assert.equal(document.querySelector('.composer-island-slot').dataset.presence, 'closed');
   await act(async () => root.render(React.createElement(ComposerDock, dockProps())));
-  assert.equal(document.querySelector('.composer-context-bar'), null);
   const slot = document.querySelector('.composer-island-slot');
   assert.ok(slot);
   assert.equal(document.querySelectorAll('.composer-island-seg').length, 0, 'nothing to carry, no segment');
@@ -1951,7 +1947,7 @@ test('labels that change beside an open side panel still give way under the pinn
   assert.equal((await state()).gaveWay, false);
 });
 
-/** ComposerDock on a real page: a New Task draft (context bar) or a session. */
+/** ComposerDock of a session on a real page. */
 function dockPage(t) {
   return realPage(
     t,
@@ -1966,18 +1962,16 @@ function dockPage(t) {
           get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []),
         });
         const root = createRoot(document.getElementById('root'));
-        const chip = (label) => React.createElement('button', { type: 'button', style: { height: '28px' } }, label);
-        // draft: the context bar; session: an empty island, or one carrying a flash.
-        window.__render = (mode) =>
+        // An empty island, or one carrying a flash.
+        window.__render = (flash) =>
           flushSync(() =>
             root.render(
               React.createElement(ComposerDock, {
-                sessionId: mode === 'draft' ? '' : 'first-session',
-                reviewSessionId: mode === 'draft' ? '' : 'first-session',
+                sessionId: 'first-session',
+                reviewSessionId: 'first-session',
                 goalSubmissionId: '',
-                showProjectSelector: mode === 'draft',
-                contextBar: [chip('Project'), chip('Workflow')],
-                islandFlash: mode === 'flash' ? { key: 'f', text: 'Notice' } : null,
+                showProjectSelector: false,
+                islandFlash: flash ? { key: 'f', text: 'Notice' } : null,
                 reviewItems: [],
                 reviewActive: true,
                 reviewBusy: false,
@@ -2076,64 +2070,53 @@ async function finishRealPage(page, script, css, baseCss, virtual) {
   return page;
 }
 
-// The bar and the island slot derive their height from one pair of custom
-// properties (pill + stage gap); the phone only changes the pill (36px).
+// The slot's height comes from one pair of custom properties (pill + stage
+// gap); the phone only changes the pill (36px).
 for (const { size, viewport, mobile, rest } of [
   { size: 'desktop', viewport: { width: 900, height: 700 }, mobile: false, rest: 46 },
   { size: 'mobile', viewport: { width: 390, height: 800 }, mobile: true, rest: 48 },
 ]) {
-  test(`a draft’s first submit swaps context bar for island without changing the dock height (${size})`, async (t) => {
+  test(`an emptied island keeps the dock at its resting height through the grace, then closes (${size})`, async (t) => {
     const page = await dockPage(t);
     await page.setViewport(viewport);
     if (mobile) await page.evaluate(() => document.documentElement.setAttribute('data-mixdog-mobile-tabs', ''));
-    await assertDraftSwapKeepsDockHeight(page, rest);
-  });
-}
-
-async function assertDraftSwapKeepsDockHeight(page, rest) {
-  const result = await page.evaluate(async () => {
-    const region = () => document.querySelector('.composer-region');
-    const height = () => region().getBoundingClientRect().height;
-    const swap = async (mode) => {
-      window.__render('draft');
+    const { slot, full, held, holding, after } = await page.evaluate(async () => {
+      const height = () => document.querySelector('.composer-region').getBoundingClientRect().height;
+      window.__render(true);
       await window.__frame();
       await window.__frame();
-      const bar = document.querySelector('.composer-context-bar').getBoundingClientRect();
-      const chip = document.querySelector('.composer-context-bar button').getBoundingClientRect();
-      const draft = height();
-      window.__render(mode);
-      const heights = [height()];
+      const slot = document.querySelector('.composer-island-slot');
+      const reaches = (presence) =>
+        new Promise((resolve) => {
+          const there = () => slot.getAttribute('data-presence') === presence;
+          if (there()) return resolve();
+          new MutationObserver((_, observer) => {
+            if (!there()) return;
+            observer.disconnect();
+            resolve();
+          }).observe(slot, { attributes: true, attributeFilter: ['data-presence'] });
+        });
+      const resting = slot.getBoundingClientRect().height;
+      const full = height();
+      window.__render(false);
+      await reaches('grace');
+      const held = [height()];
       const start = performance.now();
       // Up to just short of the island's collapse grace.
       while (performance.now() - start < 400) {
         await window.__frame();
-        heights.push(height());
+        held.push(height());
       }
-      return { draft, heights, bar: bar.height, above: chip.top - bar.top, below: bar.bottom - chip.bottom };
-    };
-    const flash = await swap('flash');
-    const empty = await swap('empty');
-    // Past the grace and the eased collapse: the empty island's usual close.
-    const slot = document.querySelector('.composer-island-slot');
-    await new Promise((resolve) => {
-      const closed = () => slot.getAttribute('data-presence') === 'closed';
-      if (closed()) return resolve();
-      new MutationObserver((_, observer) => {
-        if (!closed()) return;
-        observer.disconnect();
-        resolve();
-      }).observe(slot, { attributes: true, attributeFilter: ['data-presence'] });
+      const holding = slot.getAttribute('data-presence');
+      await reaches('closed');
+      await window.__frame();
+      return { slot: resting, full, held, holding, after: height() };
     });
-    await window.__frame();
-    return { flash, empty, closed: slot.getAttribute('data-presence'), after: height() };
+    assert.equal(slot, rest);
+    assert.deepEqual(new Set(held), new Set([full]), 'the dock keeps its height');
+    assert.equal(holding, 'grace', 'held, not yet closing');
+    assert.equal(after, full - rest, 'closed, it takes no room');
   });
-  for (const [name, swap] of Object.entries({ flash: result.flash, empty: result.empty })) {
-    assert.equal(swap.bar, rest, `${name}: the bar is the island slot's resting height`);
-    assert.equal(swap.above, swap.below, `${name}: the bar's controls sit centred in its slot`);
-    assert.deepEqual(new Set(swap.heights), new Set([swap.draft]), `${name}: the dock keeps the bar's height`);
-  }
-  assert.equal(result.closed, 'closed', 'an empty island still closes after its grace');
-  assert.equal(result.after, result.empty.draft - rest);
 }
 
 test('remounted and newly arriving approvals draw at their final state with no entrance fade', async (t) => {
@@ -4718,16 +4701,16 @@ test('wrapped tight mode keeps group hairline past an intervening undecided segm
     const pill = island.querySelector('.composer-island-pill');
     const divider = pill.querySelector('.composer-island-divider');
     // An undecided segment's marker right after the divider, before the first git-group segment.
-    const reserve = document.createElement('span');
-    reserve.hidden = true;
-    reserve.setAttribute('data-island-pending', 'branch');
-    divider.after(reserve);
-    const segAfterReserve = reserve.nextElementSibling;
-    const hadLineStart = segAfterReserve?.hasAttribute('data-line-start') ?? false;
-    segAfterReserve?.removeAttribute('data-line-start');
-    const beforeContent = segAfterReserve ? getComputedStyle(segAfterReserve, '::before').content : '';
-    if (hadLineStart) segAfterReserve?.setAttribute('data-line-start', '');
-    reserve.remove();
+    const marker = document.createElement('span');
+    marker.hidden = true;
+    marker.setAttribute('data-island-pending', 'branch');
+    divider.after(marker);
+    const segAfterMarker = marker.nextElementSibling;
+    const hadLineStart = segAfterMarker?.hasAttribute('data-line-start') ?? false;
+    segAfterMarker?.removeAttribute('data-line-start');
+    const beforeContent = segAfterMarker ? getComputedStyle(segAfterMarker, '::before').content : '';
+    if (hadLineStart) segAfterMarker?.setAttribute('data-line-start', '');
+    marker.remove();
 
     // Post-refit --island-rest-pill-height matches the wrapped pill height immediately (no 1-frame lag).
     const wrappedPillHeight = pill.getBoundingClientRect().height;
@@ -4774,9 +4757,8 @@ test('wrapped tight mode keeps group hairline past an intervening undecided segm
 
 for (const phone of [false, true]) {
   test(`an undecided files segment takes no room: the pill stands as it does without one at every width (${phone ? 'phone' : 'desktop'})`, async (t) => {
-    const page = await fullPillPage({ dock: true, t });
+    const page = await fullPillPage({ dock: true, phone, t });
     const sweeps = await page.evaluate(async (phone) => {
-      if (phone) document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
       const widths = [];
       for (let width = 1160; width >= 200; width -= 20) widths.push(width);
       const sweep = async () => {

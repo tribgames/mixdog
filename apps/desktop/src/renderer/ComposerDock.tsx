@@ -61,7 +61,6 @@ interface ComposerDockProps {
   showProjectSelector: boolean;
   /** Agent mode: the island carries no branch, files or PR segment. */
   agentMode?: boolean;
-  contextBar?: ReactNode;
   reviewItems: TranscriptItem[];
   reviewActive: boolean;
   reviewBusy: boolean;
@@ -109,24 +108,6 @@ function useFlashShowing(flash: ComposerIslandFlash | null | undefined): boolean
   return Boolean(key) && (key !== seen.current || showing === key);
 }
 
-function useContextBarHeight(shown: boolean) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const height = useRef(0);
-  useEffect(() => {
-    const bar = shown ? ref.current : null;
-    if (!bar) return undefined;
-    const observer = new ResizeObserver(() => {
-      height.current = bar.offsetHeight;
-    });
-    observer.observe(bar);
-    return () => {
-      observer.disconnect();
-      height.current = 0;
-    };
-  }, [shown]);
-  return { ref, height };
-}
-
 /** View changes and one file's diff, in the pane's side dock (absent where
  *  the surface has no dock): the island's files and branch segments and the
  *  session panel open them alike. */
@@ -159,8 +140,8 @@ export function useSessionDiffOpeners(reviewSessionId: string, onOpenSessionDiff
 /** The address of a new task's island: the first conversation's carries its height on. */
 const NEW_TASK_ISLAND = 'new-task';
 
-/** The chrome stacked above the prompt input, the composer itself the last child: the island, the New Task context bar in
- *  its place, and a session's quota card. */
+/** The chrome stacked above the prompt input, the composer itself the last child: the island and a session's
+ *  quota card. */
 export function ComposerDock({
   sessionId,
   goalIsland,
@@ -171,7 +152,6 @@ export function ComposerDock({
   quotaResume,
   showProjectSelector,
   agentMode = false,
-  contextBar,
   reviewItems,
   reviewActive,
   reviewBusy,
@@ -191,7 +171,6 @@ export function ComposerDock({
     const timer = window.setTimeout(() => setWorktreeFlash(null), WORKTREE_FLASH_MS);
     return () => window.clearTimeout(timer);
   }, [worktreeFlash]);
-  const { ref: contextBarRef, height: contextBarHeight } = useContextBarHeight(showProjectSelector);
   const TurnReviewBar = useTurnReviewBar();
   const { openChanges, openChangeFile } = useSessionDiffOpeners(reviewSessionId, onOpenSessionDiff);
   const openAgentSessionEvent = useStableEvent((agentSessionId: string, title: string, ownerSessionId: string) =>
@@ -322,11 +301,6 @@ export function ComposerDock({
   const gitHere = !agentMode && !besidePanel && !showProjectSelector;
   const region = (
     <div className="composer-region">
-      {showProjectSelector && contextBar != null && (
-        <div ref={contextBarRef} className="composer-context-bar">
-          {contextBar}
-        </div>
-      )}
       {islandMounted && (
         <ComposerIsland
           // One island per session whatever the panel's place: a docked card, its typed fields included, survives it.
@@ -345,7 +319,6 @@ export function ComposerDock({
           approval={dockedApproval}
           flash={islandFlash ?? (sessionId && worktreeFlash?.sessionId === sessionId ? worktreeFlash.flash : null)}
           quotaResume={quotaResume}
-          heldHeight={contextBarHeight.current}
           carriedHeight={carriedHeight}
           closeSnapKey={goalHere ? goalSubmissionId : ''}
           onCloseSnap={onIslandCloseSnap}

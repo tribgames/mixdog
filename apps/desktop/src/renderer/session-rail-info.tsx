@@ -24,14 +24,8 @@ import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/s
 import { ServerAccountBadge, useAgentChatRouteApplied } from './ComposerFooter';
 import { ComposerRouteChoices } from './composer-route-choices';
 import { ComposerRoutineReadout } from './composer-routine-readout';
-import {
-  compactTokens,
-  contextMix,
-  isAgentSession,
-  postCompactTokens,
-  rankContextCategories,
-  useRowOrder,
-} from './ContextBody';
+import { compactTokens, contextMix, isAgentSession, postCompactTokens } from './ContextBody';
+import { rankContextCategories, useRowOrder } from './ContextInspector';
 import { projectContextChoice } from './composer-support';
 import { FittedReadout, liveTokensPerSecond, sameLiveSample, usageWithCostVariants } from './composer-usage-readout';
 import { usageSlice, usePaneSpinner } from './desktop-snapshot-store';

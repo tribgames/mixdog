@@ -682,6 +682,10 @@ button[aria-pressed="true"] > .composer-studio-thumb {
   border-radius: 3px;
   background: color-mix(in srgb, var(--mx-text) 22%, transparent);
 }
+.composer-studio-thumb > [data-start] {
+  justify-self: start;
+  margin-left: 3px;
+}
 .composer-studio-thumb > [data-bar] {
   position: relative;
   width: 100%;

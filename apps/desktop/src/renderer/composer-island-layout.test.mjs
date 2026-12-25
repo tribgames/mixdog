@@ -76,10 +76,9 @@ function mountSlotFixture(t, { initialWidth = 600, initialHeight = 46 } = {}) {
   function Harness() {
     const slotRef = useRef(null);
     const islandRef = useRef(null);
-    const heldHeightRef = useRef(0);
     const sessionIdRef = useRef('');
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef);
+    useIslandSlotPresence(slotRef, islandRef, sessionIdRef, carriedHeightRef);
     return React.createElement(
       'div',
       { className: 'composer-region' },
@@ -297,10 +296,9 @@ test('unrelated composer resize (data-card toggle) before ResizeObserver does no
   function Harness() {
     const slotRef = useRef(null);
     const islandRef = useRef(null);
-    const heldHeightRef = useRef(0);
     const sessionIdRef = useRef('sub-1');
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef);
+    useIslandSlotPresence(slotRef, islandRef, sessionIdRef, carriedHeightRef);
     return React.createElement(
       'div',
       {
@@ -411,11 +409,10 @@ test('useIslandSlotPresence synchronously collapses the slot when routeSessionId
 
   function IslandChild({ routeSessionId, hasPill, slotRef }) {
     const islandRef = useRef(null);
-    const heldHeightRef = useRef(0);
     const sessionIdRef = useRef(routeSessionId);
     sessionIdRef.current = routeSessionId;
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(slotRef, islandRef, heldHeightRef, sessionIdRef, carriedHeightRef, routeSessionId);
+    useIslandSlotPresence(slotRef, islandRef, sessionIdRef, carriedHeightRef, routeSessionId);
     return React.createElement(
       'div',
       {
@@ -501,22 +498,12 @@ test('useIslandSlotPresence snaps closed on a new closeSnapKey, cancels grace/mo
 
   function IslandChild({ sessionId, hasPill, pending = false, closeSnapKey, slotRef }) {
     const islandRef = useRef(null);
-    const heldHeightRef = useRef(0);
     const sessionIdRef = useRef(sessionId);
     sessionIdRef.current = sessionId;
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(
-      slotRef,
-      islandRef,
-      heldHeightRef,
-      sessionIdRef,
-      carriedHeightRef,
-      sessionId,
-      closeSnapKey,
-      () => {
-        snaps += 1;
-      }
-    );
+    useIslandSlotPresence(slotRef, islandRef, sessionIdRef, carriedHeightRef, sessionId, closeSnapKey, () => {
+      snaps += 1;
+    });
     return React.createElement(
       'div',
       {
@@ -709,19 +696,10 @@ test('closeSnapKey collapses an emptied slot during cleanup before a preceding s
   function IslandChild({ routeSessionId, closeSnapKey, goal, hasOther, pending = false }) {
     const slotRef = useRef(null);
     const islandRef = useRef(null);
-    const heldHeightRef = useRef(0);
     const sessionIdRef = useRef(routeSessionId);
     sessionIdRef.current = routeSessionId;
     const carriedHeightRef = useRef(0);
-    useIslandSlotPresence(
-      slotRef,
-      islandRef,
-      heldHeightRef,
-      sessionIdRef,
-      carriedHeightRef,
-      routeSessionId,
-      closeSnapKey
-    );
+    useIslandSlotPresence(slotRef, islandRef, sessionIdRef, carriedHeightRef, routeSessionId, closeSnapKey);
     return React.createElement(
       'div',
       {

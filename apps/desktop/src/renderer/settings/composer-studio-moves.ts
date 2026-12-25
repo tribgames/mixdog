@@ -11,11 +11,10 @@ import {
   PLACES,
   separatorKind,
   type Zone,
+  ZONE_IDS,
   zoneOf,
   ZONES,
 } from '../composer-layout';
-
-const ZONE_IDS = Object.keys(ZONES) as Zone[];
 
 /** What only parts others has no capsule of its own. */
 export const standsAlone = (id: string) => separatorKind(id) === null;

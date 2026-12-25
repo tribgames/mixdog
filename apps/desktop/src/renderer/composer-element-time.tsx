@@ -82,7 +82,6 @@ export function TimeElement({ compact, sessionId }: ComposerElementProps) {
   const full = turnWords(ms);
   return (
     <ElementSegment
-      name="time"
       compact={compact}
       title={running ? `${t('Island: Running')} · ${full}` : t('Worked for {{elapsed}}', { elapsed: full })}
       icon={Timer}

@@ -1,6 +1,6 @@
 // Which element leaves a zone first when the window is narrow: a row for each zone, each with an order of its own.
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent } from 'react';
-import { type ComposerLayout, hidingOrder, type Zone, ZONES } from '../composer-layout';
+import { type ComposerLayout, hidingOrder, type Zone, ZONE_IDS } from '../composer-layout';
 import { t } from '../i18n';
 import { elementName, elementNote, gripOf, NamedFace, PIECE, Piece, type StudioData } from './composer-studio-elements';
 import { giveTurn } from './composer-studio-moves';
@@ -52,7 +52,7 @@ export function StudioHiding({
   return (
     <div className="composer-studio-hiding">
       <h3>{t('Hiding order')}</h3>
-      {(Object.keys(ZONES) as Zone[]).map((zone) => {
+      {ZONE_IDS.map((zone) => {
         const order = orderOf(zone);
         return (
           <div key={zone} className="composer-studio-zone">
