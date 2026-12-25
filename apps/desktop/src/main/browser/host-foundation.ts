@@ -367,6 +367,13 @@ function createBrowserHostDevtools(
   return { intercept, engineIntercept, engineLane, cdp, documents, settle };
 }
 
+/** Whether this PC's window shows a page as a view of its own rather than as a picture of it. Windows does;
+ *  `MIXDOG_BROWSER_NATIVE_VIEW` says otherwise, either way. */
+export function browserNativeView(env = process.env, platform = process.platform): boolean {
+  const wanted = String(env.MIXDOG_BROWSER_NATIVE_VIEW || '');
+  return wanted ? /^(?:1|true|yes)$/i.test(wanted) : platform === 'win32';
+}
+
 function createBrowserHostTextures(
   views: Pick<ReturnType<typeof createBrowserPartViews<BrowserWindow>>, 'windowOf' | 'sessionOf'>,
   state: BrowserGuestStateStore
@@ -464,7 +471,7 @@ export function createBrowserHostFoundation(
 
   const urlPolicy = browserUrlPolicyFromEnvironment({ remote: options.remoteSession });
   const urls = createBrowserUrlAdmission({ policy: urlPolicy });
-  const nativeView = /^(?:1|true|yes)$/i.test(String(process.env.MIXDOG_BROWSER_NATIVE_VIEW || ''));
+  const nativeView = browserNativeView();
   const storage = createBrowserHostStorage(
     window.webContents.session,
     state,

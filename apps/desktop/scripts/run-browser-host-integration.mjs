@@ -51,15 +51,14 @@ function runCoreSuite(name, engine, env) {
 }
 
 const entryName = integrationEntryName();
-// --user-dialogs and --popup-blank run one presentation per process: --native picks it.
-const presentationRun = ['user-dialogs', 'popup-blank'].includes(entryName);
+// One presentation per process, whatever this system's default: --native picks it.
 const nativeView = process.argv.includes('--native') ? '1' : '0';
 
 if (CORE_SUITES[entryName]) {
   const env = {
     ...process.env,
     MIXDOG_BROWSER_CONTINUATION_ONLY: process.argv.includes('--action-continuation') ? '1' : '0',
-    ...(presentationRun ? { MIXDOG_BROWSER_NATIVE_VIEW: nativeView } : {}),
+    MIXDOG_BROWSER_NATIVE_VIEW: nativeView,
   };
   for (const engine of CORE_SUITES[entryName]) await runCoreSuite(entryName, engine, env);
 } else
@@ -76,6 +75,7 @@ if (CORE_SUITES[entryName]) {
       });
 
       const env = electronProcessEnv({
+        MIXDOG_BROWSER_NATIVE_VIEW: nativeView,
         MIXDOG_BROWSER_INTEGRATION_LOG: progressPath,
         MIXDOG_BROWSER_CONTINUATION_ONLY: process.argv.includes('--action-continuation') ? '1' : '0',
       });

@@ -120,7 +120,7 @@ registerHooks({
   },
 });
 
-const { createBrowserHostFoundation } = await import('./host-foundation.ts');
+const { browserNativeView, createBrowserHostFoundation } = await import('./host-foundation.ts');
 const { createBrowserPageOwner } = await import('./page-owner.ts');
 const { BROWSER_PARTITION } = await import('./host-types.ts');
 
@@ -234,4 +234,11 @@ test('first browser page awaits sessionStore.restore() before creating a window'
     await foundation.cookieJar.dispose();
     foundation.partition.dispose();
   }
+});
+
+test('Windows shows the page itself unless told otherwise; other systems show its picture until told', () => {
+  assert.equal(browserNativeView({}, 'win32'), true);
+  assert.equal(browserNativeView({ MIXDOG_BROWSER_NATIVE_VIEW: '0' }, 'win32'), false);
+  assert.equal(browserNativeView({}, 'darwin'), false);
+  assert.equal(browserNativeView({ MIXDOG_BROWSER_NATIVE_VIEW: '1' }, 'linux'), true);
 });
