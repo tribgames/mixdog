@@ -32,10 +32,19 @@ import {
   hasKeptCommentDraft,
   rememberVisualizePage,
   visualizePageKey,
+  type VisualizePageLanding,
   visualizePagePicture,
   visualizePageRecord,
 } from './visualize-page-memory';
 import { keepVisualizePagePicture } from './visualize-page-picture';
+import {
+  arrivingVisualizeView,
+  standVisualizePanel,
+  useVisualizeArrivals,
+  visualizePanelArrived,
+  type VisualizePanelView,
+} from './visualize-panel-view';
+import { useVisualizeTabsHere } from './visualize-windows';
 import { releaseVisualizeProposals } from './visualize-feedback-gate';
 import { markTabStripFades, scrollTabStripByWheel } from './tab-strip-fades';
 import { ScmContextMenu } from './ScmContextMenu';
@@ -269,6 +278,7 @@ function visualizePaneContent({
       content: (
         <InlinePaneContent
           pane={pane}
+          pageKey={visualizePageKey(sessionId, shown.id, index, pane)}
           onRendered={(error) => reportVisualizeRender(sessionId, shown.id, index, pane.renderId, error)}
         />
       ),
@@ -736,8 +746,7 @@ function useReportPanelSize(element: HTMLElement | null, active: boolean) {
  *  action is there only for such a tab. */
 function useVisualizeCommentMode(sessionId: string, tab: VisualizeTab | null, body: HTMLDivElement | null) {
   const [comment, setComment] = useState(false);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger
-  useEffect(() => setComment(false), [sessionId]);
+  useEffect(() => setComment(arrivingVisualizeView(sessionId)?.comment === true), [sessionId]);
   // A comment left half-written on this tab's page is still open on it.
   const tabId = tab?.id ?? '';
   useEffect(() => {
@@ -797,10 +806,10 @@ function useVisualizeDrawers(sessionId: string, tab: VisualizeTab | null, body: 
   useVisualizeTweaksRevision();
   const [tweaksOpen, setTweaksOpen] = useState(false);
   // A drawer or outline the user opened belongs to that tab: another tab starts clean.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the active tab is the reset trigger
   useEffect(() => {
-    setTweaksOpen(false);
-    setElementsOpen(false);
+    const arrived = arrivingVisualizeView(sessionId, tabId);
+    setTweaksOpen(arrived?.tweaks === true);
+    setElementsOpen(arrived?.elements === true);
   }, [sessionId, tabId]);
   const hasTweaks = tab ? visualizeTabHasTweaks(sessionId, tab) : false;
   const tweaksAction = hasTweaks
@@ -1010,6 +1019,8 @@ function VisualizeTabBody({
         ? undefined
         : (revision) => {
             readyRevisions.current.set(index, revision);
+            // Its viewer tells nothing of when it has painted: its load is the last thing known.
+            if (pane.kind !== 'html') placed(visualizePageKey(sessionId, shown.id, index, pane));
             maybeReportReady();
           },
       onPlaced: () => placed(visualizePageKey(sessionId, shown.id, index, pane)),
@@ -1087,7 +1098,10 @@ function VisualizeTabBody({
           zoom={zoom}
           showSolo={showSolo}
           returning={
-            buffered && pane.kind === 'html' && returning.has(visualizePageKey(sessionId, shown.id, index, pane))
+            buffered &&
+            returning.has(visualizePageKey(sessionId, shown.id, index, pane)) &&
+            (pane.kind === 'html' ||
+              visualizePagePicture(visualizePageKey(sessionId, shown.id, index, pane)) !== undefined)
           }
           onPlaced={() => placed(visualizePageKey(sessionId, shown.id, index, pane))}
         />
@@ -1299,8 +1313,70 @@ function VisualizeEmptyPanel({ sessionId }: { sessionId: string }) {
   );
 }
 
-export function VisualizePane({ sessionId, active, onClose }: { sessionId: string; active: boolean; onClose(): void }) {
-  const state = useVisualizeState(sessionId);
+interface VisualizePaneProps {
+  sessionId: string;
+  active: boolean;
+  onClose(): void;
+}
+
+/** Hands what the panel shows to the window it goes to (separate/visualize-surface.tsx). */
+function useStandingPanel(
+  sessionId: string,
+  tab: VisualizeTab | null,
+  body: HTMLElement | null,
+  view: VisualizePanelView
+) {
+  const live = useRef({ tab, body, view });
+  live.current = { tab, body, view };
+  useLayoutEffect(() => {
+    const shownPanes = () => {
+      const { tab: shown, body: content } = live.current;
+      return [
+        ...(content?.querySelectorAll<HTMLElement>('[data-visualize-pane]:not([inert]) > .visualize-pane-content') ??
+          []),
+      ].flatMap((area) => {
+        const index = Number(area.parentElement?.dataset.visualizePane);
+        const pane = shown?.panes[index];
+        return shown && pane ? [{ key: visualizePageKey(sessionId, shown.id, index, pane), pane, area }] : [];
+      });
+    };
+    return standVisualizePanel(sessionId, {
+      view: () => live.current.view,
+      landings: () =>
+        new Map(
+          shownPanes().flatMap(({ key, area }) => {
+            const landing = paneLanding(area);
+            return landing ? [[key, landing] as const] : [];
+          })
+        ),
+      async picture() {
+        for (const { key, pane, area } of shownPanes()) {
+          const frame = area.querySelector('iframe');
+          if (!frame || pane.kind === 'inline') continue;
+          // A picture is kept of a remembered page only.
+          rememberVisualizePage(key, {});
+          await keepVisualizePagePicture(key, frame, area, pane.kind === 'html');
+        }
+      },
+    });
+  }, [sessionId]);
+}
+
+/** Where a pane's player or drawn markup stands: read here, as nothing in it tells. */
+function paneLanding(area: HTMLElement): VisualizePageLanding | null {
+  const player = area.querySelector<HTMLMediaElement>('video, audio');
+  if (player) return { media: { time: player.currentTime, playing: !player.paused && !player.ended } };
+  const view = area.querySelector<HTMLIFrameElement>('iframe[data-visualize-inline]')?.contentWindow;
+  return view ? { scroll: { x: view.scrollX, y: view.scrollY } } : null;
+}
+
+export function VisualizePane(props: VisualizePaneProps) {
+  return <VisualizePanel key={useVisualizeArrivals(props.sessionId)} {...props} />;
+}
+
+function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
+  const [arrived] = useState(() => arrivingVisualizeView(sessionId));
+  const state = useVisualizeTabsHere(useVisualizeState(sessionId), arrived?.tabId);
   // Present only on a paired remote client.
   const remoteSource = window.mixdogDesktop?.visualizePaneSource;
   const wanted = state.tabs.find((candidate) => candidate.id === state.active) ?? state.tabs.at(-1) ?? null;
@@ -1317,7 +1393,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   // The tab whose actions and chrome the panel offers: none while the line hides it.
   const chromeTab = missing ? null : tab;
   // The tab whose page-problem list is expanded.
-  const [problemsOpen, setProblemsOpen] = useState('');
+  const [problemsOpen, setProblemsOpen] = useState(arrived?.problems ? arrived.tabId : '');
   const toggleProblems = (id: string, selected: boolean) => {
     if (!selected) activateVisualizeTab(sessionId, id);
     setProblemsOpen(selected && problemsOpen === id ? '' : id);
@@ -1375,6 +1451,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
     // Not the revision: a reload of the tab's files keeps the user's zoom.
     scopeKey: tab ? `${sessionId}\0${tab.id}` : '',
     enabled: active && scaledPanes.length > 0,
+    initial: arrived && { key: `${sessionId}\0${arrived.tabId}`, scale: arrived.zoom },
   });
   const { scale: zoom, setScale: setZoom } = zoomControl;
 
@@ -1395,7 +1472,21 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
   } = useVisualizeDrawers(sessionId, chromeTab, body);
 
   // "All visuals", the source toggle and the export menu.
-  const extras = useVisualizePanelExtras(sessionId, chromeTab, Boolean(remoteSource));
+  const extras = useVisualizePanelExtras(sessionId, chromeTab, Boolean(remoteSource), arrived?.source);
+
+  useStandingPanel(sessionId, tab, body, {
+    tabId,
+    zoom,
+    comment: commenting,
+    elements: elementsOpen,
+    tweaks: tweaksOpen,
+    problems: Boolean(tabId) && problemsOpen === tabId,
+    source: extras.sourceTabs,
+  });
+  // After every effect above took its part of the view.
+  useEffect(() => {
+    if (tabId) visualizePanelArrived(sessionId);
+  }, [sessionId, tabId]);
 
   useMobileBack(active && Boolean(chromeTab?.problems?.length && problemsOpen === chromeTab.id), () =>
     setProblemsOpen('')

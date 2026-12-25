@@ -190,10 +190,13 @@ export function visualizeTurnWorkAction(
 export function useVisualizePanelExtras(
   sessionId: string,
   tab: Tab | null,
-  remote: boolean
-): { actions: DockAction[]; external: DockExternalOpen; sourceOn: boolean } {
+  remote: boolean,
+  initialSource: readonly string[] = []
+): { actions: DockAction[]; external: DockExternalOpen; sourceOn: boolean; sourceTabs: string[] } {
   const tabId = tab?.id ?? '';
-  const [sourceTabs, setSourceTabs] = useState<ReadonlySet<string>>(new Set());
+  const [sourceTabs, setSourceTabs] = useState<ReadonlySet<string>>(
+    () => new Set(initialSource.map((id) => `${sessionId}\0${id}`))
+  );
   // One toast at a time per panel; a newer outcome replaces the previous one.
   const toast = useRef<string | undefined>(undefined);
   const setNotice = useCallback((notice: Notice | null) => {
@@ -350,5 +353,11 @@ export function useVisualizePanelExtras(
     });
   }
 
-  return { actions, external, sourceOn };
+  const own = `${sessionId}\0`;
+  return {
+    actions,
+    external,
+    sourceOn,
+    sourceTabs: [...sourceTabs].filter((key) => key.startsWith(own)).map((key) => key.slice(own.length)),
+  };
 }

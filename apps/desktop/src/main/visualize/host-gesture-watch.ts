@@ -32,7 +32,7 @@ function paneOfFocus(contents: WebContents, snapshot: VisualizeService['snapshot
  *  or Enter/Space inside a pane; each window's webContents is wired once. */
 export function createGestureWatcher(
   gestures: ReturnType<typeof createVisualizeGestureTokens>,
-  live: { window(): BrowserWindow | null; snapshot: VisualizeService['snapshot'] }
+  live: { window(contents: WebContents): BrowserWindow | null; snapshot: VisualizeService['snapshot'] }
 ): (window: BrowserWindow) => void {
   const watched = new WeakSet<WebContents>();
   return (window) => {
@@ -43,8 +43,8 @@ export function createGestureWatcher(
     // px); panel UI over the frame is hit instead and mints nothing.
     contents.on('before-mouse-event', (_event, mouse) => {
       if (mouse.type !== 'mouseUp' || typeof mouse.globalX !== 'number' || typeof mouse.globalY !== 'number') return;
-      const current = live.window();
-      if (!current || current.webContents !== contents) return;
+      const current = live.window(contents);
+      if (!current) return;
       const bounds = current.getContentBounds();
       const zoom = contents.getZoomFactor();
       const point = { x: (mouse.globalX - bounds.x) / zoom, y: (mouse.globalY - bounds.y) / zoom };

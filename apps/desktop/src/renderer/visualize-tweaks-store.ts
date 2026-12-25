@@ -132,6 +132,25 @@ export function resetVisualizeTweaks(
   changed();
 }
 
+/** The values the user set on the session's pages, by the key they are kept under. */
+export function visualizeTweakValuesOf(sessionId: string): Array<[string, Record<string, string>]> {
+  return [...values].filter(([key]) => key.startsWith(`${sessionId}\0`));
+}
+
+/** The session's values as another window left them, in place of those held here for the tabs `moved` names. */
+export function takeVisualizeTweakValues(
+  sessionId: string,
+  taken: ReadonlyArray<[string, Record<string, string>]>,
+  moved: (tabId: string) => boolean
+): void {
+  const kept = [...values].filter(([key]) => {
+    const [session, tab] = key.split('\0');
+    return session !== sessionId || !moved(tab);
+  });
+  values = new Map([...kept, ...taken]);
+  changed();
+}
+
 function dropTweaks(shouldDrop: (key: string) => boolean): void {
   const nextDefs = new Map([...defs].filter(([key]) => !shouldDrop(key)));
   const nextValues = new Map([...values].filter(([key]) => !shouldDrop(key)));

@@ -16,6 +16,7 @@ import {
 import { watchTouchZoom } from './touch-zoom';
 import { serveFrameZoom, withFrameZoomBridge } from './visualize-frame-zoom';
 import { enforceVisualizeFrameCap } from './visualize-live-frames';
+import { takeVisualizePageLanding } from './visualize-page-memory';
 import { framePointInWindow } from './visualize-zoom';
 import { dispatchZoomAt } from './zoom-target';
 import { emptyStateHost } from './empty-state-host';
@@ -39,9 +40,12 @@ function framesRunApart(): boolean {
 
 export function InlinePaneContent({
   pane,
+  pageKey,
   onRendered,
 }: {
   pane: VisualizePaneView;
+  /** Where the pane is remembered (visualizePageKey). */
+  pageKey?: string;
   /** Called once per mount with the failure, or nothing on success. */
   onRendered?(error?: string): void;
 }) {
@@ -112,7 +116,11 @@ export function InlinePaneContent({
       allow="fullscreen"
       srcDoc={state.doc}
       data-visualize-inline={content.kind}
-      onLoad={(event) => watchInlinePinch(event.currentTarget)}
+      onLoad={(event) => {
+        watchInlinePinch(event.currentTarget);
+        const scroll = pageKey ? takeVisualizePageLanding(pageKey)?.scroll : undefined;
+        if (scroll) event.currentTarget.contentWindow?.scrollTo(scroll.x, scroll.y);
+      }}
     />
   );
 }

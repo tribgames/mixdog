@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 
 import { isRemoteContentSurface } from './remote-conversation-privacy';
 import { holdsUnsentInput } from './unsent-input';
+import { onVisualizeNote, tellVisualizeWindows } from './visualize-windows';
 import type { VisualizePaneKind, VisualizePaneView } from '../shared/visualize';
 import {
   formatVisualizeTime,
@@ -327,6 +328,19 @@ function emit(): void {
 }
 
 function update(sessionId: string, next: VisualizeFeedback): void {
+  hold(sessionId, next);
+  tellVisualizeWindows({ type: 'feedback', sessionId, feedback: next });
+}
+
+/** The session's feedback as another window has it now. */
+export function takeVisualizeFeedback(sessionId: string, next: VisualizeFeedback): void {
+  // A send drops the tweak sets it carried by identity: an unchanged one stays the same object.
+  const had = new Map(visualizeFeedbackFor(sessionId).tweaks.map((set) => [JSON.stringify(set), set]));
+  hold(sessionId, { ...next, tweaks: next.tweaks.map((set) => had.get(JSON.stringify(set)) ?? set) });
+  sequence = Math.max(sequence, lastPinNumber(feedback));
+}
+
+function hold(sessionId: string, next: VisualizeFeedback): void {
   const map = new Map(feedback);
   if (visualizeFeedbackPending(next)) map.set(sessionId, next);
   else map.delete(sessionId);
@@ -468,6 +482,11 @@ const VISUALIZE_PIN_OPEN_TTL_MS = 5_000;
 let pinOpen: { sessionId: string; pinId: string; at: number } | null = null;
 
 export function requestVisualizePinOpen(sessionId: string, pinId: string, now = performance.now()): void {
+  openPin(sessionId, pinId, now);
+  tellVisualizeWindows({ type: 'pin-open', sessionId, pinId });
+}
+
+function openPin(sessionId: string, pinId: string, now: number): void {
   pinOpen = { sessionId, pinId, at: now };
   emit();
 }
@@ -707,3 +726,6 @@ export function visualizeFeedbackPrompt(
   lines.push('</visualize_feedback>');
   return { text: lines.join('\n'), display: display.join('\n'), images };
 }
+
+onVisualizeNote('feedback', ({ sessionId, feedback: next }) => takeVisualizeFeedback(sessionId, next));
+onVisualizeNote('pin-open', ({ sessionId, pinId }) => openPin(sessionId, pinId, performance.now()));
