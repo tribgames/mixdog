@@ -43,13 +43,12 @@ import {
   dropOver,
   endCarryOf,
   holdOver,
-  joinConversation,
   openPartWindow,
   partRead,
   setCarryWorkspace,
   takeLanding,
 } from './carry';
-import { type ConversationPanels, panelsIn, readPanelsBeside, TAKE_PANEL } from './conversation-panels';
+import { type ConversationPanels, panelsIn, readPanelsBeside } from './conversation-panels';
 import {
   type OutPart,
   focusPanelWindow,
@@ -478,17 +477,9 @@ export function useSeparateWindows({
       const along = outPart(event.key)?.panels;
       ended(event.key);
       if (event.part.kind === 'conversation') awaitedHome.current.delete(event.part.sessionId);
-<<<<<<< HEAD
       void partRead(event.key).then(() => restorePart(event.part, {}, along));
-    } else if (event.type === 'held') holdOver(event.part, event.point);
-    else if (event.type === 'dropped') dropOver(event.part, event.point);
-    else if (event.type === 'message' && event.message.name === TAKE_PANEL)
-      joinConversation(String(event.message.detail));
-=======
-      void partRead(event.key).then(() => restorePart(event.part, {}));
     } else if (event.type === 'held') holdOver(event.part, event.point, event.window);
     else if (event.type === 'dropped') dropOver(event.part, event.point, event.window);
->>>>>>> new-task-composer
   });
   /** Its tab ended with its window. */
   const ended = useStableEvent((key: string) => {
