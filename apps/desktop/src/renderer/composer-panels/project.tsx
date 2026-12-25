@@ -46,6 +46,8 @@ function useFolderGone(path: string, readOnly: boolean): string {
 /** A pick moves the conversation. The core keeps a move asked for during a turn until the turn's end. */
 function useProjectMove(sessionId: string) {
   const [moving, setMoving] = useState<string | null>(null);
+  // Two presses in one frame both see the state of before the first.
+  const inFlight = useRef(false);
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
@@ -63,7 +65,8 @@ function useProjectMove(sessionId: string) {
     waiting: moving !== null && projectIdentity(moving) === target ? null : target,
     failed: pending ? '' : (failed?.message ?? ''),
     async move(path: string, onMoved?: () => void) {
-      if (moving !== null) return;
+      if (inFlight.current) return;
+      inFlight.current = true;
       setMoving(path);
       try {
         await window.mixdogDesktop.setSessionProject?.(sessionId, path);
@@ -71,6 +74,7 @@ function useProjectMove(sessionId: string) {
       } catch (reason) {
         showLocalizedErrorToast(reason);
       } finally {
+        inFlight.current = false;
         setMoving(null);
       }
     },
@@ -99,6 +103,7 @@ function ChoiceRow({
       type="button"
       className="branch-menu-item"
       data-mark={current ? 'current' : undefined}
+      data-pending={moving || undefined}
       aria-current={current || undefined}
       aria-disabled={disabled || undefined}
       onClick={() => {
@@ -137,6 +142,7 @@ export default function ProjectPanel({ sessionId, projectPath, projectLabel, rea
   const find = query.trim().toLocaleLowerCase();
   const found = (name: string) => name.toLocaleLowerCase().includes(find);
   const fixed = readOnly || !sessionId;
+  const locked = fixed || moving !== null;
   const rowOf = (choice: Choice) => (
     <ChoiceRow
       key={choice.path}
@@ -144,7 +150,7 @@ export default function ProjectPanel({ sessionId, projectPath, projectLabel, rea
       name={choice.name}
       moving={moving === choice.path}
       waiting={waiting === projectIdentity(choice.path)}
-      disabled={fixed}
+      disabled={locked}
       onPick={() => void move(choice.path, close)}
     />
   );
@@ -173,7 +179,7 @@ export default function ProjectPanel({ sessionId, projectPath, projectLabel, rea
         key="new"
         icon={Plus}
         name={newProject}
-        disabled={fixed}
+        disabled={locked}
         onPick={() => {
           close();
           void openProjectAdd(projects, (path) => void move(path)).catch((reason) => showLocalizedErrorToast(reason));
@@ -227,7 +233,7 @@ export default function ProjectPanel({ sessionId, projectPath, projectLabel, rea
             <button
               type="button"
               className="composer-island-button"
-              disabled={fixed}
+              disabled={locked}
               // The conversation's own project again drops the move that waits.
               onClick={() => void move(current.path)}
             >

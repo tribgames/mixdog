@@ -406,6 +406,34 @@ test('project: during a turn the pick waits for its end, can be called off, and 
   assert.equal(panel.all('.branch-menu-notice')[0].textContent, 'The worktree is in use.');
 });
 
+test('project: a move is asked for once, however often it is pressed before its answer', async (t) => {
+  const moves = [];
+  const answers = [];
+  const setSessionProject = (_sessionId, projectPath) => {
+    moves.push(projectPath);
+    return new Promise((resolve) => answers.push(resolve));
+  };
+  const pendingProjectMove = { projectPath: PROJECTS[1].path, requestedAt: 1 };
+  await lane('s1', { busy: true, workspace: { pendingProjectMove } });
+  const panel = await openProject(t, {}, { setSessionProject });
+  const rowOf = (text) => panel.buttons().find((button) => button.textContent.startsWith(text));
+  const locked = (text) => rowOf(text).matches(':disabled, [aria-disabled="true"]');
+  const pressAtOnce = (...texts) =>
+    act(async () => {
+      for (const button of texts.map(rowOf)) button.click();
+    });
+  const answer = () => act(async () => answers.pop()());
+
+  await pressAtOnce('notes', 'notes', 'No project', 'Cancel move');
+  assert.deepEqual(moves.splice(0), ['C:\\Project\\notes']);
+  for (const text of ['Homepage', 'notes', 'No project', 'New project…', 'Cancel move']) assert.ok(locked(text), text);
+  await answer();
+  assert.ok(!locked('notes') && !locked('Cancel move'), 'the answer unlocks them');
+  await pressAtOnce('Cancel move', 'Cancel move');
+  assert.deepEqual(moves, ['C:\\Project\\mixdog']);
+  await answer();
+});
+
 test('project: a folder that is gone is said to be, from one read as the panel opens', async (t) => {
   const reads = [];
   const answer = (code) => async (path) => {
