@@ -338,6 +338,7 @@ export const HOST_KEYS = {
     'onBrowserRemoteViewerChanged',
     'onBrowserFullscreenChanged',
     'onBrowserPageDrag',
+    'onBrowserPageKey',
     'onBrowserApproval',
     'browserApprovalDecide',
     'browserProfileImportSources',

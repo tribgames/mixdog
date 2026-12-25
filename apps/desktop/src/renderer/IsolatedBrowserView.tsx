@@ -48,6 +48,7 @@ export const IsolatedBrowserView = forwardRef<
   const nativeShownRef = useRef(false);
   const wakeDisplay = useRef<() => void>(() => {});
   const recheckNative = useRef<() => void>(() => {});
+  const takeKeyboard = useRef<() => void>(() => {});
   const image = useRef<HTMLElement | null>(null);
   const pixels = useRef<HTMLDivElement | null>(null);
   const canvasId = useId();
@@ -207,8 +208,10 @@ export const IsolatedBrowserView = forwardRef<
       shown,
     });
     recheckNative.current = presentation.recheck;
+    takeKeyboard.current = presentation.takeKeyboard;
     return () => {
       recheckNative.current = () => {};
+      takeKeyboard.current = () => {};
       presentation.stop();
       void present(sessionId, null).catch(() => {});
       shown(false);
@@ -217,6 +220,27 @@ export const IsolatedBrowserView = forwardRef<
   // A new page frame (tab switch, page dialog) can change what may be shown.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new frame is the trigger; the body only calls the latest recheck.
   useEffect(() => recheckNative.current(), [frame]);
+  // A key of the app's, pressed in the page itself, does what it does over the page's picture.
+  useEffect(() => {
+    if (!nativeAllowed) return undefined;
+    return window.mixdogDesktop?.onBrowserPageKey?.(({ webContentsId, type, ...key }) => {
+      const line = keyboard.current;
+      if (!line || client.metadata()?.webContentsId !== webContentsId) return;
+      const before = document.activeElement;
+      let taken = true;
+      const left = () => {
+        taken = false;
+      };
+      line.addEventListener(type, left);
+      line.dispatchEvent(new window.KeyboardEvent(type, { ...key, bubbles: true, cancelable: true }));
+      line.removeEventListener(type, left);
+      const moved = document.activeElement !== before;
+      if (type === 'keyup' || !(taken || moved)) return;
+      // What it opened is typed in, though the window's keyboard is still in the page; until then the page is, from here.
+      if (!moved) line.focus({ preventScroll: true });
+      takeKeyboard.current();
+    });
+  }, [nativeAllowed, client]);
 
   useEffect(() => {
     const node = element.current;

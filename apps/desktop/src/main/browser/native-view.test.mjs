@@ -144,6 +144,14 @@ function fixture() {
   };
 }
 
+test('the app takes the keyboard from the page', () => {
+  const { main, guest, views } = fixture();
+  views.present('main', RECT, { focus: true });
+  assert.equal(focused, guest);
+  views.present('main', RECT, { focus: 'app' });
+  assert.equal(focused, main.webContents);
+});
+
 test('a page goes to a window of its own and back as the same view, whatever the main window does meanwhile', () => {
   const { main, apart, guest, view, views, where, stand } = fixture();
   assert.equal(views.present('main', RECT).shown, true);

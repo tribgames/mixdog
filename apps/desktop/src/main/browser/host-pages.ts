@@ -13,6 +13,7 @@ import type { createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserNativeViews } from './native-view';
 import { watchBrowserPageDrags } from './page-drags';
 import { createPageFullscreen } from './page-fullscreen';
+import { watchPageKeys } from './page-keys';
 import { browserPageWindow } from './page-window';
 import { type BrowserSessionRegistry, DEFAULT_BROWSER_SESSION_ID } from './session-registry';
 import { createBrowserTaskLifecycle } from './task-lifecycle';
@@ -128,6 +129,8 @@ export function createBrowserHostPages(options: {
         pageIdentity: base.pageIdentity,
         linkedSignIns: base.linkedSignIns,
       });
+      if (nativeViews)
+        watchPageKeys(guest, (key) => base.sendToWindow(views.windowOfGuest(guest), DESKTOP_IPC.browserPageKey, key));
       options.onGuest?.(guest);
     },
     nativeView: base.nativeView,

@@ -50,6 +50,7 @@ import type {
 } from './contract-capabilities';
 import type { BrowserPermissionPolicy } from './browser-permission-policy';
 import type { BrowserPageDrag } from './browser-drag';
+import type { BrowserPageKey } from './browser-page-key';
 import type { OverPagePlace } from './browser-over-page';
 import type { DesktopSettingKey, DesktopSettings, SessionRetentionSettingKey } from './contract-settings';
 import type {
@@ -1249,8 +1250,9 @@ export interface DesktopApi {
   browserPresentNative?(
     sessionId: string,
     rect: { x: number; y: number; width: number; height: number } | null,
-    /** `focus`: the page takes the keyboard. `over`: the views over the page (shared/browser-over-page.ts). */
-    placement?: { focus?: boolean; over?: OverPagePlace[] }
+    /** `focus`: the page takes the keyboard; `app`: the app takes it from the page. `over`: the views over the page
+     *  (shared/browser-over-page.ts). */
+    placement?: { focus?: boolean | 'app'; over?: OverPagePlace[] }
   ): Promise<{
     enabled: boolean;
     shown: boolean;
@@ -1278,6 +1280,8 @@ export interface DesktopApi {
   onBrowserFullscreenChanged?(listener: (change: DesktopBrowserFullscreenChange) => void): () => void;
   /** A drag over a page shown in this window (shared/browser-drag.ts). */
   onBrowserPageDrag?(listener: (drag: BrowserPageDrag) => void): () => void;
+  /** A key pressed in a page shown in this window that the app may take (shared/browser-page-key.ts). */
+  onBrowserPageKey?(listener: (key: BrowserPageKey) => void): () => void;
   /** A Browser Use submit/post/upload awaiting this person's one-time answer
    *  (shown as an in-app card), or `closed` once it is answered or expired. */
   onBrowserApproval?(

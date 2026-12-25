@@ -152,6 +152,7 @@ export const DESKTOP_IPC = {
   browserRemoteViewerChanged: 'mixdog:browser-remote-viewer-changed',
   browserFullscreenChanged: 'mixdog:browser-fullscreen-changed',
   browserPageDrag: 'mixdog:browser-page-drag',
+  browserPageKey: 'mixdog:browser-page-key',
   browserApproval: 'mixdog:browser-approval',
   browserApprovalDecide: 'mixdog:browser-approval-decide',
   browserProfileImportSources: 'mixdog:browser-profile-import-sources',
