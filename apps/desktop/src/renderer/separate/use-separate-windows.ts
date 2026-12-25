@@ -370,14 +370,17 @@ export function useSeparateWindows({
   const heard = useStableEvent((event: SeparateEvent) => {
     if (event.type === 'opened') void opened(event.key, event.part);
     else if (event.type === 'putBack') void returned(event.part, event.handover, event.place, event.canceled === true);
-    else if (event.type === 'closed') {
+    else if (event.type === 'moved') {
+      endCarryOf(event.key);
+      setOutPart(event.key, null);
+    } else if (event.type === 'closed') {
       endCarryOf(event.key);
       snapshots.delete(event.key);
       ended(event.key);
       if (event.part.kind === 'conversation') awaitedHome.current.delete(event.part.sessionId);
       void partRead(event.key).then(() => restorePart(event.part, {}));
-    } else if (event.type === 'held') holdOver(event.part, event.point);
-    else if (event.type === 'dropped') dropOver(event.part, event.point);
+    } else if (event.type === 'held') holdOver(event.part, event.point, event.window);
+    else if (event.type === 'dropped') dropOver(event.part, event.point, event.window);
   });
   /** Its tab ended with its window. */
   const ended = useStableEvent((key: string) => {
@@ -400,7 +403,8 @@ export function useSeparateWindows({
     let live = true;
     const settled = new Set<string>();
     const stop = api.on((event) => {
-      if (event.type === 'opened' || event.type === 'closed' || event.type === 'putBack') settled.add(event.key);
+      if (event.type === 'opened' || event.type === 'closed' || event.type === 'moved' || event.type === 'putBack')
+        settled.add(event.key);
       heard(event);
     });
     void api.list().then(

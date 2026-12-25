@@ -7,6 +7,8 @@ import {
   type SeparateEvent,
   type SeparateHandover,
   type SeparatePart,
+  type SeparatePlace,
+  type SeparatePoint,
   type SeparateReport,
   type SeparateRequest,
   type SeparateSelf,
@@ -119,6 +121,8 @@ function createSelf(
   let collect: (() => SeparateHandover | Promise<SeparateHandover>) | null = null;
   const handoverListeners = new Set<(handover: SeparateHandover) => void>();
   const stateListeners = new Set<(state: SeparateWindowState) => void>();
+  const heldListeners = new Set<(part: SeparatePart, point: SeparatePoint | null) => void>();
+  const panelListeners = new Set<(part: SeparatePart, handover: SeparateHandover, place: SeparatePlace) => void>();
   let state: SeparateWindowState | null = null;
   ipcRenderer.on(SEPARATE_IPC.self, (_event, message: SeparateSelfEvent) => {
     if (message.type === 'collect') {
@@ -128,6 +132,10 @@ function createSelf(
         .then((handover) => report({ type: 'self-collected', id: message.id, handover }));
     } else if (message.type === 'handover') {
       for (const listener of [...handoverListeners]) listener(message.handover);
+    } else if (message.type === 'held') {
+      for (const listener of [...heldListeners]) listener(message.part, message.point);
+    } else if (message.type === 'panel') {
+      for (const listener of [...panelListeners]) listener(message.part, message.handover, message.place);
     } else {
       state = message.state;
       for (const listener of [...stateListeners]) listener(message.state);
@@ -149,6 +157,18 @@ function createSelf(
       handoverListeners.add(listener);
       return () => {
         handoverListeners.delete(listener);
+      };
+    },
+    onHeld: (listener) => {
+      heldListeners.add(listener);
+      return () => {
+        heldListeners.delete(listener);
+      };
+    },
+    onPanel: (listener) => {
+      panelListeners.add(listener);
+      return () => {
+        panelListeners.delete(listener);
       };
     },
     tell: (message) => report({ type: 'self-tell', message }),

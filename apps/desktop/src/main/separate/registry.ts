@@ -8,6 +8,7 @@ import {
   type SeparateEvent,
   type SeparateHandover,
   type SeparateMessage,
+  type SeparatePanelKind,
   type SeparatePart,
   type SeparatePlace,
   type SeparatePoint,
@@ -18,8 +19,17 @@ import {
 import { rendererRecoveryDecision } from '../renderer-recovery';
 import { carriedSize, openingBounds, restingBounds, type SeparateBounds, type SeparateScreens } from './bounds';
 
+/** What a window held over another needs of the one under it. */
+interface SeparateGround {
+  /** On a screen, not minimised. */
+  visible(): boolean;
+  contentBounds(): Rectangle;
+  zoom(): number;
+  raise(): void;
+}
+
 /** One separate window, as its life needs it. */
-export interface SeparateWindow {
+export interface SeparateWindow extends SeparateGround {
   readonly contentsId: number;
   /** Its frame has painted. */
   readonly painted: Promise<void>;
@@ -32,7 +42,6 @@ export interface SeparateWindow {
   hold(held: boolean): void;
   /** Lets the window under it show through. */
   veil(on: boolean): void;
-  raise(): void;
   toggleMaximize(): void;
   send(event: SeparateSelfEvent): void;
   reload(): void;
@@ -40,13 +49,8 @@ export interface SeparateWindow {
 }
 
 /** The app's main window, as separate windows see it. */
-export interface SeparateMainWindow {
-  /** On a screen, not minimised. */
-  visible(): boolean;
+export interface SeparateMainWindow extends SeparateGround {
   bounds(): Rectangle;
-  contentBounds(): Rectangle;
-  zoom(): number;
-  raise(): void;
   /** To the front with the keyboard, whatever it was. */
   focus(): void;
   send(event: SeparateEvent): void;
@@ -132,8 +136,8 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
   const awaited = new Map<number, (handover: SeparateHandover) => void>();
   const collecting = new Map<number, (handover: SeparateHandover) => void>();
   let collectIds = 0;
-  /** The window held over the main one, and where. */
-  let over: { entry: Entry; point: SeparatePoint } | null = null;
+  /** The window held over the main one, or over its conversation's (`to`), and where. */
+  let over: { entry: Entry; to: Entry | null; point: SeparatePoint } | null = null;
   const watchers = new Set<(change: SeparateChange) => void>();
 
   const changed = (entry: Entry, type: SeparateChange['type']): void => {
@@ -225,39 +229,62 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     return openingBounds(part.kind, { main, last: deps.bounds.last(part.kind), open: entries.size }, deps.screens);
   }
 
-  // ── held over the main window ──
+  // ── held over another window ──
 
-  function pointInMain(point: SeparatePoint): SeparatePoint | null {
-    const main = deps.main();
-    if (!main?.visible()) return null;
-    const area = main.contentBounds();
+  /** The window of the conversation a panel belongs to, once its page stands. */
+  function conversationOf(part: SeparatePart): Entry | null {
+    if (!('sessionId' in part) || part.kind === 'conversation') return null;
+    const entry = entries.get(separateKey({ kind: 'conversation', sessionId: part.sessionId }));
+    return entry?.phase === 'open' && entry.live ? entry : null;
+  }
+
+  function pointIn(ground: SeparateGround | null | undefined, point: SeparatePoint): SeparatePoint | null {
+    if (!ground?.visible()) return null;
+    const area = ground.contentBounds();
     const x = point.x - area.x;
     const y = point.y - area.y;
     if (x < 0 || y < 0 || x >= area.width || y >= area.height) return null;
-    const zoom = main.zoom();
+    const zoom = ground.zoom();
     return { x: Math.round(x / zoom), y: Math.round(y / zoom) };
   }
 
   function hold(entry: Entry, at: SeparatePoint | null): void {
-    const point = at && entry.part.kind !== 'settings' ? pointInMain(at) : null;
+    const conversation = at && conversationOf(entry.part);
+    const inside = at && pointIn(conversation?.window, at);
+    const to = inside ? conversation : null;
+    const point = inside ?? (at && entry.part.kind !== 'settings' ? pointIn(deps.main(), at) : null);
     const was = over;
     if (!point) {
       if (!was) return;
       over = null;
       was.entry.window.veil(false);
-      tell({ type: 'held', key: was.entry.key, part: was.entry.part, point: null });
+      tellHeld(was.entry, was.to, null);
       return;
     }
-    if (was?.entry === entry && was.point.x === point.x && was.point.y === point.y) return;
-    if (was?.entry !== entry) {
+    if (was?.entry === entry && was.to === to && was.point.x === point.x && was.point.y === point.y) return;
+    if (was?.entry !== entry || was.to !== to) {
       if (was) hold(was.entry, null);
-      // The place it can go to is seen under it, whatever stood over the main window.
-      deps.main()?.raise();
+      // The place it can go to is seen under it, whatever stood over that window.
+      (to?.window ?? deps.main())?.raise();
       entry.window.raise();
       entry.window.veil(true);
     }
-    over = { entry, point };
-    tell({ type: 'held', key: entry.key, part: entry.part, point });
+    over = { entry, to, point };
+    tellHeld(entry, to, point);
+  }
+
+  function tellHeld({ key, part }: Entry, to: Entry | null, point: SeparatePoint | null): void {
+    tell({ type: 'held', key, part, point, ...(to ? { window: to.key } : {}) });
+    to?.window.send({ type: 'held', part, point });
+  }
+
+  /** Let go: where it was held is asked of the main window. */
+  function letDown(entry: Entry, release: () => void): void {
+    const held = over?.entry === entry ? over : null;
+    release();
+    if (!held) return;
+    const { key, part } = entry;
+    tell({ type: 'dropped', key, part, point: held.point, ...(held.to ? { window: held.to.key } : {}) });
   }
 
   function movedByHand(entry: Entry, phase: 'move' | 'end'): void {
@@ -266,10 +293,10 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       hold(entry, deps.cursor());
       return;
     }
-    const point = over?.entry === entry ? over.point : null;
-    hold(entry, null);
-    remember(entry);
-    if (point) tell({ type: 'dropped', key: entry.key, part: entry.part, point });
+    letDown(entry, () => {
+      hold(entry, null);
+      remember(entry);
+    });
   }
 
   /** The page of a window moves it by its title bar, where the system would not say when it is let go. */
@@ -291,9 +318,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
   function ungrab(entry: Entry): void {
     if (!carry?.own || carry.entry !== entry) return;
-    const point = over?.entry === entry ? over.point : null;
-    rest(false);
-    if (point) tell({ type: 'dropped', key: entry.key, part: entry.part, point });
+    letDown(entry, () => rest(false));
   }
 
   /** A part on its way back is back first. */
@@ -389,7 +414,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
           const { part } = request;
           const key = separateKey(part);
           tell({ type: 'opened', key, part });
-          tell({ type: 'putBack', key, part, handover: value, place: to });
+          giveBack(key, part, value, to);
         });
       } else start(request.part, handover);
       return;
@@ -485,7 +510,19 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     if (over?.entry === entry) hold(entry, null);
     const [handover] = await Promise.all([collect(entry), entry.announced]);
     gone(entry);
-    tell({ type: 'putBack', key, part: entry.part, handover, place: to });
+    giveBack(key, entry.part, handover, to);
+  }
+
+  /** To the window of its conversation where `place` names it and it still stands, else to the main one. */
+  function giveBack(key: string, part: SeparatePart, handover: SeparateHandover, place: SeparatePlace | null): void {
+    const to = place?.window ? conversationOf(part) : null;
+    if (place && to) {
+      to.window.send({ type: 'panel', part, handover, place });
+      tell({ type: 'moved', key, part, to: to.key });
+      to.window.focus();
+      return;
+    }
+    tell({ type: 'putBack', key, part, handover, place });
     giveFocusBack();
   }
 
@@ -537,6 +574,9 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     }
   }
 
+  const holder = (matches: (part: SeparatePart) => boolean): number | null =>
+    [...entries.values()].find(({ phase, part }) => phase !== 'ending' && matches(part))?.window.contentsId ?? null;
+
   const ofContents = (contentsId: number): Entry | null => {
     for (const entry of entries.values()) if (entry.window.contentsId === contentsId) return entry;
     return prepared?.window.contentsId === contentsId ? prepared : null;
@@ -569,8 +609,16 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       [...entries.values()].filter(({ phase }) => phase !== 'ending').map(({ key, part }) => ({ key, part })),
 
     /** The page whose window holds the first part that `matches`. */
-    holder: (matches: (part: SeparatePart) => boolean): number | null =>
-      [...entries.values()].find((entry) => matches(entry.part))?.window.contentsId ?? null,
+    holder,
+    /** The page that shows a panel of the session (its tab `tabId`): that of the panel's own window, else of its
+     *  conversation's; null for the main window's. */
+    panelHolder: (kind: SeparatePanelKind, sessionId: string, tabId?: string): number | null =>
+      holder(
+        (part) =>
+          part.kind === kind &&
+          part.sessionId === sessionId &&
+          (!part.tabIds || (tabId !== undefined && part.tabIds.includes(tabId)))
+      ) ?? holder((part) => part.kind === 'conversation' && part.sessionId === sessionId),
     watch(watcher: (change: SeparateChange) => void): () => void {
       watchers.add(watcher);
       return () => {
