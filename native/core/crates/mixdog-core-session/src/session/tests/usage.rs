@@ -214,6 +214,49 @@ async fn a_compaction_passs_summary_usage_reaches_the_header_totals() {
     assert_eq!(header.get("usageMetricsEpoch").and_then(Value::as_u64).unwrap_or(0), 0);
 }
 
+/// A summary call's cache reads are part of its prompt, whichever way its provider states the input: the record's readout
+/// and the published one count them once.
+#[tokio::test(start_paused = true)]
+async fn a_compaction_summarys_cache_is_counted_once_under_either_input_convention() {
+    for (input, input_excludes_cache) in [(1000, false), (300, true)] {
+        let rig = Rig::new();
+        rig.set_script(Arc::new(move |run| {
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                let usage = mixdog_core_api::domain::provider::Usage {
+                    input_tokens: input,
+                    output_tokens: 5,
+                    cache_read_tokens: 600,
+                    cache_write_tokens: 100,
+                    ..Default::default()
+                };
+                run.port
+                    .compact_usage(crate::session::CompactUsageReport {
+                        iteration: 1,
+                        usage,
+                        reasoning_tokens: None,
+                        reasoning_tokens_complete: false,
+                        input_excludes_cache,
+                        request_ms: 500,
+                    })
+                    .await
+                    .expect("compact usage");
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let directory = SessionDirectory::new(rig.deps());
+        let handle = start_thread(&directory).await;
+        turn(&handle, "go", "op-1").await;
+        eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+        let want = json!({ "input": 300, "cacheRead": 600, "cacheWrite": 100, "output": 5, "requestOutputTokens": 5, "requestMs": 500 });
+        let live = handle.live_header();
+        let stored = live.header().get("usageReadout").cloned().unwrap_or_default();
+        assert_eq!(stored, want, "excludes: {input_excludes_cache}");
+        let shown = handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).unwrap_or_default();
+        assert_eq!(shown["usageReadout"], want, "published, excludes: {input_excludes_cache}");
+    }
+}
+
 /// A compaction inside a running turn changes the context the last call measured: the session's reading turns pending at the
 /// pass, not at the next call's usage, so the gauge never shows the pre-compaction figure over the compacted context.
 #[tokio::test(start_paused = true)]
