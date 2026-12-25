@@ -230,3 +230,29 @@ async fn a_kept_instruction_keeps_its_reply_short_where_the_allowance_is_full() 
     assert!(texts[first + 1].contains(" chars omitted]") && texts[first + 1].len() < 700, "{}", texts[first + 1]);
     assert!(texts.iter().any(|t| t == "second request"));
 }
+
+/// What a cut or left out step worked on stays by name, and a later compaction still lists it.
+#[tokio::test]
+async fn the_names_a_compaction_drops_are_listed_and_carried_on() {
+    use mixdog_agent::compact::file_restore::IndexOnlyFileRestorer;
+    use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore as compact;
+    fresh!(meter, ctx, &NoAttachments);
+    let restorer = IndexOnlyFileRestorer::new("/work".into());
+    let mut messages = vec![AgentMessage::user("release it")];
+    messages.push(AgentMessage::assistant(
+        "long text ".repeat(4_000),
+        vec![call("t", "shell", json!({ "command": "git push origin release/next-one && gh run view --log task_9f2k of 87ab6842fe" }))],
+    ));
+    messages.push(AgentMessage::tool_text("t", "ok", ToolKind::Normal));
+    messages.extend(group("c1", "one"));
+    let opts = options(&valid_summary("release"));
+    let first = compact(&ctx, &messages, 50_000, &opts, Some(&restorer)).await.unwrap().messages;
+    let index = |messages: &[AgentMessage]| messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("the index").text();
+    assert!(call_ids(&first).iter().all(|id| id != "t"), "the step is left out");
+    let listed = index(&first);
+    assert!(["release/next-one", "task_9f2k", "87ab6842fe"].iter().all(|name| listed.contains(name)), "{listed}");
+    assert!(meter.message(&AgentMessage::user(listed.clone())) < 2_000);
+    let stored: Vec<AgentMessage> = first.iter().map(|m| mixdog_agent::message_row::message_of(&mixdog_agent::message_row::row_of(m)).unwrap()).collect();
+    let second = compact(&ctx, &stored, 50_000, &opts, Some(&restorer)).await.unwrap().messages;
+    assert!(index(&second).contains("release/next-one"), "{}", index(&second));
+}

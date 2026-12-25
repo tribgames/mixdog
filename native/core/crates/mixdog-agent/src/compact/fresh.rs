@@ -1157,7 +1157,10 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
     let replace_conversation = replaces_conversation(opts);
     let cwd = file_restorer.and_then(FileRestorer::cwd);
     let disk_restorer = file_restorer.filter(|r| r.reads_disk());
-    let file_state = FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, cwd, disk_restorer).await;
+    let mut file_state = FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, cwd, disk_restorer).await;
+    if replace_conversation {
+        file_state.list_dropped(&source.live, &after_skills, meter, opts.token_calibration);
+    }
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
         let after_skills_tokens = meter.compact_messages(&after_skills);
         let available_budget = budget.saturating_sub(after_skills_tokens);

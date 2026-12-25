@@ -722,6 +722,8 @@ pub(super) struct FileRestoreState {
     cwd: Option<PathBuf>,
     files: HashMap<String, FileEntry>,
     queries: HashMap<String, QueryEntry>,
+    /// Other names in what was dropped, newest first ([`super::dropped_names`]).
+    names: Vec<String>,
     next_seq: usize,
     had_previous: bool,
 }
@@ -789,8 +791,16 @@ impl FileRestoreState {
     }
 
     pub(super) fn should_emit(&self, replace_conversation: bool, omitted_groups: usize) -> bool {
-        let has_content = !self.files.is_empty() || !self.queries.is_empty();
+        let has_content = !self.files.is_empty() || !self.queries.is_empty() || !self.names.is_empty();
         has_content && (replace_conversation || omitted_groups > 0 || self.had_previous)
+    }
+
+    /// Lists the names in `live` that `kept` lost, ahead of those the previous index listed.
+    pub(super) fn list_dropped(&mut self, live: &[AgentMessage], kept: &[AgentMessage], meter: &MessageMeter<'_>, token_calibration: f64) {
+        let names = super::dropped_names::dropped_names(live, kept, &self.names, meter, token_calibration);
+        let mut seen = HashSet::new();
+        self.names =
+            names.into_iter().map(|name| display_path_for(&name, self.cwd.as_deref()).unwrap_or(name)).filter(|name| seen.insert(name.clone())).collect();
     }
 
     fn seed_from_previous(&mut self, prev: &AgentMessage) {
@@ -828,7 +838,10 @@ impl FileRestoreState {
                 self.queries.insert(key.to_owned(), QueryEntry { key: key.to_owned(), label: label.to_owned(), last_seen: seq });
             }
         }
-        if !self.files.is_empty() || !self.queries.is_empty() {
+        if let Some(names) = obj.get("names").and_then(Value::as_array) {
+            self.names = names.iter().filter_map(Value::as_str).map(str::to_owned).collect();
+        }
+        if !self.files.is_empty() || !self.queries.is_empty() || !self.names.is_empty() {
             self.had_previous = true;
         }
     }
@@ -1178,24 +1191,30 @@ impl FileRestoreState {
         }
 
         for key in missing_keys {
+            self.names.retain(|name| canonical_path_key(name, self.cwd.as_deref()) != key);
             self.files.remove(&key);
         }
-        if self.files.is_empty() && self.queries.is_empty() && excerpts.is_empty() {
+        if self.files.is_empty() && self.queries.is_empty() && self.names.is_empty() && excerpts.is_empty() {
             return None;
         }
 
-        let (index_text, persisted_meta) = self.render_index();
-        let index_text = redact_raw_secret_string(&index_text);
+        let (mut index_text, mut persisted_meta) = self.render_index();
         // Shed disk excerpts until the message fits within `excerpt_cap` (which enforces
         // `reclaimed_cap` so short rollovers never inflate with disk excerpts). Once excerpts
         // are empty, let the bounded exploration index itself survive within `available_budget`.
         loop {
-            let msg = assemble_restore_message(&index_text, &excerpts, &persisted_meta, redactor);
+            let msg = assemble_restore_message(&redact_raw_secret_string(&index_text), &excerpts, &persisted_meta, redactor);
             let limit = if excerpts.is_empty() { opts.available_budget } else { excerpt_cap };
             if meter.compact_message(&msg) <= limit {
                 return Some(msg);
             }
-            excerpts.pop()?;
+            if excerpts.pop().is_none() {
+                if self.names.is_empty() {
+                    return None;
+                }
+                self.names.clear();
+                (index_text, persisted_meta) = self.render_index();
+            }
         }
     }
 
@@ -1243,6 +1262,11 @@ impl FileRestoreState {
                 lines.push(format!("- {}", q.label));
             }
         }
+        let listed = lines.join("\n");
+        let names: Vec<&str> = self.names.iter().map(String::as_str).filter(|name| !listed.contains(name)).collect();
+        if !names.is_empty() {
+            lines.push(format!("Also named in the dropped history, newest first: {}", names.join(", ")));
+        }
 
         // Persist oldest-first so re-seeding preserves relative recency order cleanly.
         let mut persisted_files: Vec<&FileEntry> = modified.into_iter().chain(read_files).collect();
@@ -1264,7 +1288,7 @@ impl FileRestoreState {
         queries.sort_by_key(|q| q.last_seen);
         let queries_json: Vec<Value> = queries.into_iter().map(|q| json!({ "key": q.key, "label": q.label })).collect();
 
-        (lines.join("\n"), json!({ "files": files_json, "queries": queries_json }))
+        (lines.join("\n"), json!({ "files": files_json, "queries": queries_json, "names": names }))
     }
 }
 
