@@ -704,6 +704,16 @@ third only points.
 - `suite-health.yml` runs every `test:*`/`smoke:*` script weekly through the
   opt-out enumeration in `scripts/suite-health.mjs` (stale exclusions fail
   closed, new scripts join) and opens a tracked issue on failure.
+- It also holds the time of every finished Release Gate and Deploy run against
+  `scripts/ci/timing-budgets.json`, the one place a budget is changed: the normal
+  minutes of each critical-path job and its steps, for main and for pull requests.
+  A job more than 25% and 2 minutes over is a warning in that Suite Health run's
+  summary, with the step that grew and the time it queued. Weekly the medians of
+  the last ten successful runs are compared the same way, and the issue "CI jobs
+  over their time budget" is opened, updated or closed. Nothing fails. When a job
+  is slower for a good reason, or faster for good, change its budget with it.
+- `windows-deps-cache.yml` keeps the compiled packages of the Windows dev
+  `mixdogd` in the cache pull requests restore; no gate waits for it.
 
 ## Deliberate exceptions
 

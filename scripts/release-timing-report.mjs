@@ -96,21 +96,155 @@ export function buildReleaseTimingReport(currentPayload, baselinePayload = []) {
   };
 }
 
+const minutesBetween = (start, end) => {
+  const seconds = elapsedSeconds(start, end);
+  return seconds === null ? null : seconds / 60;
+};
+
+// A sharded job or step has one budget: `desktop-slow (3)`, `core-tests (linux 2/6)`, `Run the lane (shard 3/7)`.
+export const budgetKey = (name) => name.replace(/ \((?:shard )?\d+(?:\/\d+)?\)$/, '').replace(/ \d+\/\d+\)$/, ')');
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+// What one run took per budgeted job: its slowest shard, with that shard's steps.
+function measuredJobs(payload, budgets) {
+  const slowest = new Map();
+  for (const job of payloadJobs(payload)) {
+    const key = budgetKey(job.name);
+    const minutes = minutesBetween(job.started_at, job.completed_at);
+    if (!Object.hasOwn(budgets, key) || job.conclusion !== 'success' || minutes === null) continue;
+    if ((slowest.get(key)?.minutes ?? -1) >= minutes) continue;
+    const steps = new Map();
+    for (const step of job.steps || []) {
+      const took = minutesBetween(step.started_at, step.completed_at);
+      if (took !== null) steps.set(budgetKey(step.name), (steps.get(budgetKey(step.name)) ?? 0) + took);
+    }
+    // A re-run's kept jobs carry the times of the attempt that ran them, and a creation after their start.
+    slowest.set(key, { minutes, queued: minutesBetween(job.created_at, job.started_at), steps });
+  }
+  return slowest;
+}
+
+export function budgetsOf(config, workflow, event) {
+  return config.workflows[workflow]?.[event === 'pull_request' ? 'pull_request' : 'main'] ?? null;
+}
+
+/** The budgeted jobs of one run, or the medians of several, against scripts/ci/timing-budgets.json. */
+export function buildBudgetReport(payloads, { config, workflow, event }) {
+  const budgets = budgetsOf(config, workflow, event);
+  if (!budgets) throw new Error(`no budgets for ${workflow} (${event})`);
+  const { percent, minutes: least } = config.over;
+  const isOver = (minutes, budget) => minutes > budget * (1 + percent / 100) && minutes - budget > least;
+  // The median of two runs is their mean: one bad run would move it.
+  const enough = (count) => payloads.length === 1 || count >= 3;
+  const runs = payloads.map((payload) => measuredJobs(payload, budgets.jobs));
+  const rows = Object.entries(budgets.jobs).flatMap(([job, budget]) => {
+    const seen = runs.flatMap((run) => run.get(job) ?? []);
+    if (!seen.length) return [];
+    const minutes = median(seen.map((one) => one.minutes));
+    const queued = seen.flatMap((one) => one.queued ?? []);
+    const [grew] = [...new Set(seen.flatMap((one) => [...one.steps.keys()]))]
+      .map((step) => ({
+        step,
+        minutes: median(seen.map((one) => one.steps.get(step) ?? 0)),
+        budget: budget.steps?.[step] ?? 0,
+      }))
+      .sort((a, b) => b.minutes - b.budget - (a.minutes - a.budget));
+    return [
+      {
+        job,
+        runs: seen.length,
+        minutes,
+        budget: budget.minutes,
+        queued: queued.length ? median(queued) : null,
+        grew: grew && grew.minutes > grew.budget ? grew : null,
+        over: enough(seen.length) && isOver(minutes, budget.minutes),
+      },
+    ];
+  });
+  // The span of a re-run counts the hours between its attempts.
+  const spans = payloads
+    .filter((payload) => payloadJobs(payload).every((job) => (job.run_attempt ?? 1) === 1))
+    .flatMap((payload) => workflowSeconds(payload) ?? []);
+  const whole = rows.length && spans.length ? median(spans) / 60 : null;
+  const over = rows.filter((row) => row.over).sort((a, b) => b.minutes - b.budget - (a.minutes - a.budget));
+  const wholeOver = whole !== null && enough(spans.length) && isOver(whole, budgets.minutes);
+  const one = payloads.length === 1;
+  // A pull request's own workflow names its steps: nothing of a name but plain characters reaches the summary or an issue.
+  const plain = (name) => name.replace(/[^\w ,()/'-]/g, '');
+  const grewText = ({ grew }) =>
+    grew ? `${plain(grew.step)}: ${grew.minutes.toFixed(1)} min (budget ${grew.budget})` : '';
+  const line = (row) =>
+    `| ${row.over ? `**${row.job}**` : row.job} | ${row.minutes.toFixed(1)} min | ${row.budget} min | ${row.queued === null ? '' : `${row.queued.toFixed(1)} min`} | ${row.over ? grewText(row) : ''} |`;
+  const head = ['| Job | Took | Budget | Queued | Step that grew |', '| --- | ---: | ---: | ---: | --- |'];
+  const within = rows.filter((row) => !row.over);
+  const markdown = [
+    `## ${workflow} (${event === 'pull_request' ? 'pull request' : 'main'}): ${over.length ? `${over.length} of ${rows.length} jobs over budget` : `${rows.length} jobs within budget`}`,
+    '',
+    `Over means more than ${percent}% and ${least} minutes above the budget in scripts/ci/timing-budgets.json.${one ? '' : ` Medians of ${payloads.length} runs.`}`,
+    ...(whole === null
+      ? []
+      : [
+          `Whole run: ${wholeOver ? '**' : ''}${whole.toFixed(1)} min${wholeOver ? '**' : ''}, budget ${budgets.minutes} min.`,
+        ]),
+    '',
+    ...(over.length ? [...head, ...over.map(line), ''] : []),
+    ...(within.length
+      ? [
+          `<details><summary>${within.length} jobs within budget</summary>`,
+          '',
+          ...head,
+          ...within.map(line),
+          '',
+          '</details>',
+          '',
+        ]
+      : []),
+  ].join('\n');
+  const warnings = over.map(
+    (row) =>
+      `${row.job} took ${row.minutes.toFixed(1)} min, budget ${row.budget} min${row.grew ? `; ${grewText(row)}` : ''}`
+  );
+  if (wholeOver) warnings.push(`the whole run took ${whole.toFixed(1)} min, budget ${budgets.minutes} min`);
+  return { rows, over, wholeOver, warnings, markdown };
+}
+
 function commandValue(value) {
   return String(value).replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
-if (invokedPath === import.meta.url) {
-  const currentPath = process.argv[2];
-  const baselinePath = process.argv[3];
-  if (!currentPath) throw new Error('Usage: release-timing-report.mjs <current-jobs.json> [baseline-jobs.json]');
-  const current = JSON.parse(await readFile(currentPath, 'utf8'));
-  const baseline = baselinePath ? JSON.parse(await readFile(baselinePath, 'utf8')) : [];
-  const report = buildReleaseTimingReport(current, baseline);
-  if (process.env.GITHUB_STEP_SUMMARY) {
-    await appendFile(process.env.GITHUB_STEP_SUMMARY, `${report.markdown}\n`);
+const readJson = async (path) => JSON.parse(await readFile(path, 'utf8'));
+const summarize = async (markdown) => {
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
+};
+
+async function reportBudgets([workflow, event, ...paths]) {
+  if (!paths.length)
+    throw new Error('Usage: release-timing-report.mjs --budgets <workflow.yml> <event> <jobs.json>...');
+  const config = await readJson(new URL('./ci/timing-budgets.json', import.meta.url));
+  const report = buildBudgetReport(await Promise.all(paths.map(readJson)), { config, workflow, event });
+  if (!report.rows.length) {
+    console.log(`${workflow} (${event}): no budgeted job of it succeeded.`);
+    return;
   }
+  await summarize(report.markdown);
+  for (const warning of report.warnings) console.log(`::warning title=Over the time budget::${commandValue(warning)}`);
+  console.log(`${workflow} (${event}): ${report.over.length} of ${report.rows.length} budgeted jobs over budget.`);
+  if (process.env.BUDGET_REPORT && report.warnings.length)
+    await appendFile(process.env.BUDGET_REPORT, `${report.markdown}\n`);
+}
+
+async function reportRelease([currentPath, baselinePath]) {
+  if (!currentPath) throw new Error('Usage: release-timing-report.mjs <current-jobs.json> [baseline-jobs.json]');
+  const report = buildReleaseTimingReport(
+    await readJson(currentPath),
+    baselinePath ? await readJson(baselinePath) : []
+  );
+  await summarize(report.markdown);
   if (report.workflowPercent > 10 && report.currentWorkflowSeconds - report.baselineWorkflowSeconds >= 30) {
     console.log(
       `::warning title=Release duration regression::Workflow span increased ${report.workflowPercent}% to ${report.currentWorkflowSeconds}s`
@@ -124,4 +258,11 @@ if (invokedPath === import.meta.url) {
   console.log(
     `Release timing recorded: ${report.currentWorkflowSeconds ?? 'n/a'}s, ${report.regressions.length} material step regressions.`
   );
+}
+
+const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
+if (invokedPath === import.meta.url) {
+  const args = process.argv.slice(2);
+  if (args[0] === '--budgets') await reportBudgets(args.slice(1));
+  else await reportRelease(args);
 }

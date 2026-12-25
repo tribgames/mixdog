@@ -3,6 +3,7 @@ name: Cache Prune
 # Deletes superseded Actions cache entries on the default branch in one isolated job
 # that runs no repository build, test, or package-manager install code. No job that
 # executes tests or install scripts holds `actions: write`.
+# A run that another run's end started (Suite Health's time budgets) saved no cache: that end has its own prune.
 on:
   workflow_run:
     workflows:
@@ -32,6 +33,7 @@ jobs:
       (github.event_name == 'workflow_dispatch'
         && github.ref_name == github.event.repository.default_branch)
       || (github.event_name == 'workflow_run'
+        && github.event.workflow_run.event != 'workflow_run'
         && github.event.workflow_run.head_branch == github.event.repository.default_branch
         && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest

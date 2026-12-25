@@ -1,25 +1,114 @@
 name: Suite Health
+run-name: ${{ github.event_name == 'workflow_run' && format('Time budget of {0} #{1}', github.event.workflow_run.name, github.event.workflow_run.run_number) || 'Weekly health' }}
 
 # Weekly opt-out sweep of every test:*/smoke:* npm script that is not gated
 # elsewhere: a suite that runs nowhere automatic drifts silently
 # (docs/testing.md). scripts/suite-health.mjs enumerates the catalog, so new
 # suites join without touching this workflow.
+#
+# It also holds the time of the gate and of a release against scripts/ci/timing-budgets.json (scripts/release-timing-report.mjs):
+# each finished run in the summary of the run it starts here, and weekly the medians of the last runs, which one busy machine
+# does not move, in an issue. Neither fails anything: a slow run warns.
 
 on:
   schedule:
     - cron: "23 5 * * 1"
   workflow_dispatch:
+  workflow_run:
+    workflows: [Release Gate, Deploy]
+    types: [completed]
 
 permissions:
   contents: read
-  issues: write
 
 concurrency:
-  group: suite-health
+  group: suite-health${{ github.event_name == 'workflow_run' && format('-{0}-{1}', github.event.workflow_run.id, github.event.workflow_run.run_attempt) || '' }}
   cancel-in-progress: false
 
 jobs:
+  # Runs the default branch's script on the finished run's job times: nothing of a pull request's commit is checked out.
+  run-time-budget:
+    if: github.event_name == 'workflow_run' && contains(fromJSON('["success","failure"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - &budget-checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/release-timing-report.mjs
+            scripts/ci/timing-budgets.json
+          sparse-checkout-cone-mode: false
+      - name: Hold the run's jobs against their budgets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_EVENT: ${{ github.event.workflow_run.event }}
+          RUN_PATH: ${{ github.event.workflow_run.path }}
+        run: |
+          # 30 jobs per page: larger pages of a gate's jobs returned HTTP 502.
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=30" > "$RUNNER_TEMP/jobs.json"
+          node scripts/release-timing-report.mjs --budgets "$(basename "${RUN_PATH%%@*}")" "$RUN_EVENT" "$RUNNER_TEMP/jobs.json"
+
+  weekly-time-budget:
+    if: github.event_name != 'workflow_run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - *budget-checkout
+      - name: Hold the medians of the last runs against the budgets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export BUDGET_REPORT="$RUNNER_TEMP/budget-report.md"
+          since=$(date -u -d '14 days ago' +%Y-%m-%d)
+          for of in 'release-gate.yml push' 'release-gate.yml pull_request' 'deploy.yml workflow_dispatch'; do
+            read -r workflow event <<< "$of"
+            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?per_page=100&created=%3E%3D$since" \
+              | jq -r --arg event "$event" '[.workflow_runs[] | select(.conclusion == "success" and (.event == "pull_request") == ($event == "pull_request")) | .id][:10][]')
+            files=()
+            for run in $runs; do
+              gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=30" > "$RUNNER_TEMP/$run.json"
+              files+=("$RUNNER_TEMP/$run.json")
+            done
+            if [ "${#files[@]}" -eq 0 ]; then echo "$workflow ($event): no successful run since $since"; continue; fi
+            node scripts/release-timing-report.mjs --budgets "$workflow" "$event" "${files[@]}"
+          done
+      - name: Open, update or close the issue of the jobs over budget
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TITLE: CI jobs over their time budget
+        run: |
+          issue=$(gh api --paginate "repos/$GH_REPO/issues?state=all&creator=github-actions%5Bbot%5D&per_page=100" \
+            | jq -rs --arg title "$TITLE" '[add[] | select(.title == $title and (has("pull_request") | not))][0] // empty | "\(.number) \(.state)"')
+          read -r number state <<< "$issue" || true
+          report="$RUNNER_TEMP/budget-report.md"
+          if [ -s "$report" ]; then
+            printf 'Workflow run: %s\n' "$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" >> "$report"
+            if [ -z "$number" ]; then gh issue create --title "$TITLE" --body-file "$report"; exit 0; fi
+            gh issue edit "$number" --body-file "$report"
+            if [ "$state" = closed ]; then gh issue reopen "$number"; fi
+          elif [ "$state" = open ]; then
+            gh issue close "$number"
+          fi
+
   sweep:
+    if: github.event_name != 'workflow_run'
+    permissions:
+      contents: read
+      issues: write
     runs-on: ubuntu-22.04
     timeout-minutes: 90
     steps:
