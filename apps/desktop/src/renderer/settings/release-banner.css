@@ -17,6 +17,16 @@
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
+.release-pages[tabindex] {
+  cursor: grab;
+  user-select: none;
+  outline: none;
+}
+/* The strip follows the mouse: it comes to stand on a page only once it is let go. */
+.release-pages[data-dragged] {
+  cursor: grabbing;
+  scroll-snap-type: none;
+}
 .release-page {
   flex: 0 0 100%;
   min-width: 0;
@@ -82,62 +92,36 @@
 .release-dots {
   grid-area: 1 / 2;
   display: flex;
-  gap: 5px;
 }
-.release-dots > i {
-  width: 5px;
-  height: 5px;
+.release-dots > button {
+  width: 18px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  background: none;
+  cursor: pointer;
+}
+.release-dots > button::before {
+  content: "";
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--mx-text-muted);
-  opacity: 0.4;
+  opacity: 0.45;
 }
-.release-dots > i.is-shown {
+.release-dots > button:hover::before {
+  opacity: 0.8;
+}
+.release-dots > button[aria-current]::before {
   background: var(--mx-text);
   opacity: 1;
 }
 .release-banner button:focus-visible {
   outline: 2px solid var(--mx-focus);
   outline-offset: 2px;
-}
-/* The arrows stand at the frame's sides, halfway down it, in the margin beside picture and text. Their own shadow keeps
-   them readable on any picture. */
-.release-arrows {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  pointer-events: none;
-}
-.release-arrows > button {
-  /* As wide as the text's padding; the rest of the button is room for the pointer. */
-  grid-template-columns: 12px;
-  justify-content: start;
-  pointer-events: auto;
-}
-.release-arrows > button:last-child {
-  justify-content: end;
-}
-.release-arrows > button:is(*, :hover:not(:disabled), :focus-visible) {
-  color: color-mix(in srgb, var(--mx-on-media) 80%, #000);
-  background: none;
-  box-shadow: none;
-}
-@media (hover: hover) {
-  .release-arrows > button:hover:not(:disabled) {
-    color: var(--mx-on-media);
-  }
-}
-/* The frame cuts off what lies outside it. */
-.release-arrows > button:focus-visible {
-  outline-offset: -2px;
-}
-.release-arrows svg {
-  filter: drop-shadow(0 0 1px var(--mx-media-scrim)) drop-shadow(0 1px 3px var(--mx-media-scrim));
-}
-/* No arrow where nothing follows. */
-.release-arrows > button[aria-disabled="true"] {
-  visibility: hidden;
 }
 /* The way to the notes and the X share the picture's top edge, and a shade that keeps both readable on any picture. */
 .release-banner-top {
@@ -199,14 +183,9 @@
 html[data-mixdog-mobile-tabs] .release-banner .mx-button {
   min-height: var(--mx-touch-min);
 }
-html[data-mixdog-mobile-tabs] .release-arrows > button {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
-  flex-basis: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .release-arrows svg {
-  width: 20px;
-  height: 20px;
+html[data-mixdog-mobile-tabs] .release-dots > button {
+  width: 28px;
+  height: var(--mx-touch-min);
 }
 html[data-mixdog-mobile-tabs] .release-banner-top {
   padding: 0 0 0 6px;

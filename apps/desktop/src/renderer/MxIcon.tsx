@@ -55,14 +55,6 @@ const ShellPrompt = createLucideIcon('ShellPrompt', [
   ['path', { d: 'M13 19h7', key: 'underscore' }],
 ]);
 
-// Slim triangles with softened corners: 10px high at size 16, their stroke included.
-const TriangleLeft = createLucideIcon('TriangleLeft', [
-  ['path', { d: 'M16.8 6.3Q16.8 4.7 15.5 5.6L7.9 11.1Q6.6 12 7.9 12.9L15.5 18.4Q16.8 19.3 16.8 17.7Z', key: 'left' }],
-]);
-const TriangleRight = createLucideIcon('TriangleRight', [
-  ['path', { d: 'M7.2 6.3Q7.2 4.7 8.5 5.6L16.1 11.1Q17.4 12 16.1 12.9L8.5 18.4Q7.2 19.3 7.2 17.7Z', key: 'right' }],
-]);
-
 // Built with createElement, not JSX, so the vite build and the tsx test harness agree on the runtime without a React global.
 const GLYPHS: Record<string, ComponentType<SVGProps<SVGSVGElement> & { size?: number | string }>> = {
   agent: Bot,
@@ -114,14 +106,9 @@ const GLYPHS: Record<string, ComponentType<SVGProps<SVGSVGElement> & { size?: nu
   terminal: Terminal,
   'shell-prompt': ShellPrompt,
   tests: FlaskConical,
-  'triangle-left': TriangleLeft,
-  'triangle-right': TriangleRight,
   warning: AlertTriangle,
   zap: Zap,
 };
-
-/** The glyphs drawn filled; everything else stays stroked. */
-const FILLED = new Set(['stop', 'triangle-left', 'triangle-right']);
 
 export function MxIcon({
   name,
@@ -136,7 +123,8 @@ export function MxIcon({
   if (!Glyph) return null;
   return createElement(Glyph, {
     size,
-    fill: FILLED.has(name) ? 'currentColor' : 'none',
+    // The stop affordance is a FILLED square; everything else stays stroked.
+    fill: name === 'stop' ? 'currentColor' : 'none',
     'aria-hidden': 'true',
     focusable: 'false',
     className: `mx-icon ${className}`.trim(),
