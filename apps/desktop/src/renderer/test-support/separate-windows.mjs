@@ -59,6 +59,7 @@ export function fakeSeparateWindows() {
         return 'carried';
       },
       move: (point) => note('move', point),
+      aimed: (key, on) => note('aimed', key, on),
       drop(place) {
         note('drop', place);
         const key = carry;

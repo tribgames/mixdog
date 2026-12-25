@@ -179,7 +179,9 @@ async function open(
   window.document.body.append(host);
   const root = createRoot(host);
   await partsLoaded();
-  await act(async () => root.render(h(Page, { seen, sessions: sessions.map((row) => (typeof row === 'string' ? { id: row } : row)) })));
+  await act(async () =>
+    root.render(h(Page, { seen, sessions: sessions.map((row) => (typeof row === 'string' ? { id: row } : row)) }))
+  );
   await settle();
   seen.close = async () => {
     await act(async () => root.unmount());
@@ -281,15 +283,88 @@ test('a tab dragged while its part is on its way out is let go of', async (t) =>
   await act(async () => setOutPart('conversation:a', null));
 });
 
+const markOn = () => window.document.querySelector('.pane-drop-overlay');
+
+test('all over the panes a held window stands free: only a title row and an edge take it, and no edge as it comes off', async (t) => {
+  const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
+  const hand = pointer(seen.tab('session:a'));
+  await hand.down(20, 20);
+  for (const y of [56, 60, 300]) {
+    await hand.to(20, y);
+    assert.equal(markOn(), null, `${y} px down beside the edge it was taken from`);
+  }
+  for (const [x, y] of [
+    [300, 90],
+    [500, 400],
+    [900, 200],
+    [960, 700],
+  ]) {
+    await hand.to(x, y);
+    assert.equal(markOn(), null, `${x}, `);
+  }
+  assert.deepEqual(seen.asked('aimed'), []);
+  await hand.to(600, 20);
+  assert.equal(markOn().style.width, '1000px', 'its title takes it into the pane');
+  await hand.to(985, 400);
+  assert.equal(markOn().style.width, '500px');
+  await hand.to(500, 400);
+  assert.equal(markOn(), null);
+  assert.deepEqual(seen.asked('aimed'), [
+    ['aimed', 'conversation:a', true],
+    ['aimed', 'conversation:a', false],
+  ]);
+  await hand.up();
+  assert.deepEqual(seen.asked('drop'), [['drop', null]]);
+  assert.deepEqual(seen.shape(), ['session:b']);
+});
+
+test('a window moved by its title bar over the panes stays a window', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const part = { kind: 'conversation', sessionId: 'b' };
+  await act(async () => seen.windows.api.open(part));
+  await settle();
+  const point = { x: 250, y: 110 };
+  await act(async () => seen.windows.emit({ type: 'held', key: 'conversation:b', part, point }));
+  assert.equal(markOn(), null);
+  await act(async () => seen.windows.emit({ type: 'dropped', key: 'conversation:b', part, point }));
+  await settle();
+  assert.deepEqual(seen.shape(), ['session:a']);
+  assert.equal(outParts().length, 1);
+});
+
+test('a panel held over the window of its conversation is dropped into it only where that takes it', async (t) => {
+  const seen = await open(t, leaf('1', session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  const part = { kind: 'browser', sessionId: 'a' };
+  for (const [point, dropped] of [
+    [null, null],
+    [{ x: 380, y: 200 }, { window: 'conversation:a' }],
+  ]) {
+    const hand = pointer(seen.host.querySelector('.dock-header-row'));
+    await hand.down(780, 120);
+    await hand.to(780, 300);
+    await act(async () => seen.windows.emit({ type: 'held', key: 'browser:a', part, point, window: 'conversation:a' }));
+    await hand.to(985, 400);
+    assert.equal(markOn(), null, 'nothing under that window is marked');
+    await hand.up();
+    assert.deepEqual(seen.asked('drop').at(-1), ['drop', dropped]);
+    await act(async () => seen.windows.emit({ type: 'held', key: 'browser:a', part, point: null }));
+    await act(async () => seen.windows.api.putBack('browser:a'));
+    await settle();
+  }
+});
+
 test('let go over another pane the part splits it there', async (t) => {
   const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
   const hand = pointer(seen.tab('session:a'));
   await hand.down(50, 20);
   await hand.to(50, 90);
-  await hand.to(960, 400);
-  assert.ok(window.document.querySelector('.pane-drop-overlay'), 'the place is marked');
+  await hand.to(500, 400);
+  await hand.to(985, 400);
+  assert.ok(markOn(), 'the place is marked');
   await hand.up();
-  assert.equal(window.document.querySelector('.pane-drop-overlay'), null);
+  assert.equal(markOn(), null);
   assert.deepEqual(seen.shape(), [['session:b'], ['session:a']]);
 });
 
@@ -300,7 +375,7 @@ test('the only pane shows the next session, and the part takes its place again',
   await hand.to(50, 200);
   assert.deepEqual(seen.shape(), ['session:c']);
   assert.equal(seen.shown.at(-1), 'session:c');
-  await hand.to(500, 400);
+  await hand.to(500, 20);
   await hand.up();
   assert.deepEqual(seen.shape(), ['session:b']);
 });
@@ -404,7 +479,7 @@ test('a window carried back by its title bar goes where its mark is', async (t) 
   await act(async () => seen.windows.api.open(part));
   await settle();
   await act(async () => seen.windows.emit({ type: 'held', key: 'conversation:b', part, point: { x: 20, y: 400 } }));
-  assert.equal(window.document.querySelector('.pane-drop-overlay').style.width, '500px');
+  assert.equal(markOn().style.width, '500px');
   await act(async () => seen.windows.emit({ type: 'held', key: 'conversation:b', part, point: null }));
   assert.equal(window.document.querySelector('.pane-drop-overlay'), null);
   await act(async () => seen.windows.emit({ type: 'dropped', key: 'conversation:b', part, point: { x: 20, y: 400 } }));

@@ -33,6 +33,10 @@ export interface SeparatePoint {
   y: number;
 }
 
+/** How near an edge of what lies under it a held window goes there. Elsewhere it stands free: on a full screen the main
+ *  window lies under all of it. */
+export const SEPARATE_EDGE_PX = 32;
+
 export interface SeparateSize {
   width: number;
   height: number;
@@ -86,7 +90,7 @@ export type SeparateEvent =
    *  part was closed for it, as by the window's X; without one it is `to` that it has become. */
   | { type: 'became'; key: string; part: SeparatePart; to: SeparatePart; handover?: SeparateHandover }
   /** A separate window is carried over the main one, at `point`; null once it is not. With `window`, the key of the window
-   *  of the conversation the panel belongs to, it is over that one, and `point` is in it. */
+   *  of the conversation the panel belongs to, it is over that one, and `point` is in it; null where that takes it not. */
   | { type: 'held'; key: string; part: SeparatePart; point: SeparatePoint | null; window?: string }
   /** A window moved by its own title bar was let go where it was `held`: `putBack(key, place)` takes it, no answer leaves it. */
   | { type: 'dropped'; key: string; part: SeparatePart; point: SeparatePoint; window?: string }
@@ -120,6 +124,8 @@ export interface SeparateWindowsApi {
   begin(carry: SeparateCarry, handover: SeparateHandover | Promise<SeparateHandover>): Promise<SeparateBegun>;
   /** The pointer on the screen (event.screenX/Y), for a touch or a pen: the frame follows a mouse by itself. */
   move(screen: SeparatePoint): void;
+  /** The main window marks a place that takes the held part, or no longer does. */
+  aimed(key: string, on: boolean): void;
   /** Ends the carry: at a place of the main window the part goes back there, else its window stays where it is. */
   drop(place: SeparatePlace | null): void;
   /** Ends the carry as if it had not begun. */
@@ -158,7 +164,7 @@ export interface SeparateSelf {
   onCollect(collect: () => SeparateHandover | Promise<SeparateHandover>): () => void;
   /** Another `open` of the part this window shows. */
   onHandover(listener: (handover: SeparateHandover) => void): () => void;
-  /** In a conversation's window: a panel of it is held over this window, at `point`; null once it is not. */
+  /** In a conversation's window: a panel of it is held where this window takes it, at `point`; null once it is not. */
   onHeld(listener: (part: SeparatePart, point: SeparatePoint | null) => void): () => void;
   /** In a conversation's window: a panel of it left its own window for this one. */
   onPanel(listener: (part: SeparatePart, handover: SeparateHandover, place: SeparatePlace) => void): () => void;
@@ -208,6 +214,7 @@ export type SeparateReport =
   /** The handover of the `begin` or `open` with this id. */
   | { type: 'handover'; id: number; handover: SeparateHandover }
   | { type: 'move'; screen: SeparatePoint }
+  | { type: 'aimed'; key: string; on: boolean }
   | { type: 'drop'; place: SeparatePlace | null }
   | { type: 'cancel' }
   | { type: 'focus'; key: string }

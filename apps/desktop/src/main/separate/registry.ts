@@ -3,6 +3,7 @@
 import type { Rectangle } from 'electron';
 
 import {
+  SEPARATE_EDGE_PX,
   type SeparateBegun,
   type SeparateCarry,
   type SeparateEvent,
@@ -101,6 +102,8 @@ export interface SeparateChange {
 const FOLLOW_MS = 8;
 /** A content that hangs does not keep its window's X from working. */
 const COLLECT_MS = 1_000;
+/** The title rows of a conversation's window, in its page's own pixels. */
+const TITLE_ROWS = 72;
 /** How far a press on a title bar goes before it moves the window: the system's own measure (SM_CXDRAG). */
 const DRAG_START = 4;
 
@@ -151,8 +154,8 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
   const awaited = new Map<number, (handover: SeparateHandover) => void>();
   const collecting = new Map<number, { entry: Entry; answer(handover: SeparateHandover): void }>();
   let collectIds = 0;
-  /** The window held over the main one, or over its conversation's (`to`), and where. */
-  let over: { entry: Entry; to: Entry | null; point: SeparatePoint } | null = null;
+  /** The window held over the main one, or over its conversation's (`to`), and where; null where that takes it not. */
+  let over: { entry: Entry; to: Entry | null; point: SeparatePoint | null } | null = null;
   const watchers = new Set<(change: SeparateChange) => void>();
 
   const changed = (entry: Entry, type: SeparateChange['type']): void => {
@@ -262,41 +265,56 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     return { x: Math.round(x / zoom), y: Math.round(y / zoom) };
   }
 
+  /** Where the window of a conversation takes a panel: at its titles, and at the side its panels stand on. */
+  function takesPanel({ window }: Entry, point: SeparatePoint): SeparatePoint | null {
+    const edge = window.contentBounds().width / window.zoom() - SEPARATE_EDGE_PX;
+    return point.y < TITLE_ROWS || point.x >= edge ? point : null;
+  }
+
   function hold(entry: Entry, at: SeparatePoint | null): void {
     const conversation = at && conversationOf(entry.part);
     const inside = at && pointIn(conversation?.window, at);
     const to = inside ? conversation : null;
-    const point = inside ?? (at && entry.part.kind !== 'settings' ? pointIn(deps.main(), at) : null);
+    const main = at && entry.part.kind !== 'settings' ? pointIn(deps.main(), at) : null;
+    const point = to ? inside && takesPanel(to, inside) : main;
     const was = over;
-    if (!point) {
+    if (!to && !point) {
       if (!was) return;
       over = null;
       was.entry.window.veil(false);
-      tellHeld(was.entry, was.to, null);
+      tell({ type: 'held', key: was.entry.key, part: was.entry.part, point: null });
+      was.to?.window.send({ type: 'held', part: was.entry.part, point: null });
       return;
     }
-    if (was?.entry === entry && was.to === to && was.point.x === point.x && was.point.y === point.y) return;
-    if (was?.entry !== entry || was.to !== to) {
-      if (was) hold(was.entry, null);
-      // The place it can go to is seen under it, whatever stood over that window.
-      (to?.window ?? deps.main())?.raise();
-      entry.window.raise();
-      entry.window.veil(true);
-    }
+    const same = was?.entry === entry && was.to === to;
+    if (same && was.point?.x === point?.x && was.point?.y === point?.y) return;
+    if (was && !same) hold(was.entry, null);
+    if (to && point && !(same && was.point)) showUnder(entry, to.window);
+    else if (to && !point && same) entry.window.veil(false);
     over = { entry, to, point };
-    tellHeld(entry, to, point);
-  }
-
-  function tellHeld({ key, part }: Entry, to: Entry | null, point: SeparatePoint | null): void {
+    const { key, part } = entry;
     tell({ type: 'held', key, part, point, ...(to ? { window: to.key } : {}) });
     to?.window.send({ type: 'held', part, point });
+  }
+  /** The place it can go to is seen under it, whatever stood over that window. */
+  function showUnder(entry: Entry, ground: SeparateGround | null): void {
+    ground?.raise();
+    entry.window.raise();
+    entry.window.veil(true);
+  }
+
+  function aimed(key: string, on: boolean): void {
+    const entry = entries.get(key);
+    if (!entry || (over?.entry !== entry && carry?.entry !== entry) || over?.to) return;
+    if (on) showUnder(entry, deps.main());
+    else entry.window.veil(false);
   }
 
   /** Let go: where it was held is asked of the main window. */
   function letDown(entry: Entry, release: () => void): void {
     const held = over?.entry === entry ? over : null;
     release();
-    if (!held) return;
+    if (!held?.point) return;
     const { key, part } = entry;
     tell({ type: 'dropped', key, part, point: held.point, ...(held.to ? { window: held.to.key } : {}) });
   }
@@ -646,6 +664,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     move(screen: SeparatePoint): void {
       if (carry) carry.pointer = screen;
     },
+    aimed,
     drop,
     cancel,
     open,

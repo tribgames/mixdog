@@ -147,19 +147,40 @@ test('a carried part stands under the pointer, rests where it is let go, and its
 });
 
 test('over the main window a held part is told with its point there, and a drop on a place puts it back there', async () => {
-  const { windows, made, told, point } = setup();
+  const { windows, made, told, point, shown } = setup();
   const begun = windows.begin(1, carry);
   windows.handover(1, {});
   await begun;
   point(400, 300);
   assert.deepEqual(told.at(-1), { type: 'held', key: 'terminal:s1', part: terminal, point: { x: 300, y: 200 } });
+  assert.equal(made[0].log.includes('veil true'), false, 'it stands free over the main window');
+  assert.equal(shown.raised, 0);
+  windows.aimed('terminal:s1', true);
   assert.equal(made[0].log.at(-1), 'veil true');
+  assert.equal(shown.raised, 1, 'the marked place is seen under it');
+  windows.aimed('terminal:s1', false);
+  assert.equal(made[0].log.at(-1), 'veil false');
+  windows.aimed('terminal:s1', true);
   point(1500, 300);
+  assert.equal(made[0].log.at(-1), 'veil false');
   assert.equal(told.at(-1).point, null);
   windows.drop({ zone: 'dock' });
   await settled();
   assert.deepEqual(told.at(-1).place, { zone: 'dock' });
   assert.equal(made[0].alive, false);
+});
+
+test('a word on a place that comes after a window was let go changes nothing', async () => {
+  const { windows, made, point, shown } = setup();
+  const begun = windows.begin(1, carry);
+  windows.handover(1, {});
+  await begun;
+  point(400, 300);
+  windows.drop(null);
+  windows.aimed('terminal:s1', true);
+  windows.aimed('conversation:gone', true);
+  assert.equal(made[0].log.includes('veil true'), false);
+  assert.equal(shown.raised, 0);
 });
 
 test('a canceled carry is as if it had not begun', async () => {
@@ -379,8 +400,18 @@ test('a panel goes into the window of its own conversation, which is told where 
   windows.handover(2, { scroll: 5 });
   await begun;
   assert.equal(windows.panelHolder('terminal', 's1'), 2);
-  point(1300, 200);
-  const within = { type: 'held', part: terminal, point: { x: 100, y: 100 } };
+  point(1300, 250);
+  const free = { type: 'held', part: terminal, point: null };
+  assert.deepEqual(made[0].sent.at(-1), free);
+  assert.deepEqual(told.at(-1), { ...free, key: 'terminal:s1', window: 'conversation:s1' }, 'over it, not in it');
+  assert.equal(made[1].log.includes('veil true'), false);
+  point(1590, 200);
+  assert.deepEqual(made[0].sent.at(-1).point, { x: 390, y: 100 }, 'the side its panels stand on');
+  assert.equal(made[1].log.at(-1), 'veil true');
+  point(1300, 250);
+  assert.equal(made[1].log.at(-1), 'veil false');
+  point(1300, 140);
+  const within = { type: 'held', part: terminal, point: { x: 100, y: 40 } };
   assert.deepEqual(made[0].sent.at(-1), within);
   assert.deepEqual(told.at(-1), { ...within, key: 'terminal:s1', window: 'conversation:s1' });
   windows.drop({ window: 'conversation:s1' });

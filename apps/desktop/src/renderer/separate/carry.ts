@@ -66,22 +66,33 @@ function aim(key: string, part: SeparatePart, point: SeparatePoint): Aim | null 
   return workspace ? aimAt(key, part, point, workspace) : null;
 }
 
-/** The window of its conversation the held panel is over. */
-let heldIn: string | null = null;
+/** The part whose place is marked. */
+let aimed = '';
+function mark(key: string, target: Aim | null): void {
+  markPlace(target);
+  const next = target ? key : '';
+  if (next === aimed) return;
+  if (aimed) separateWindows()?.aimed(aimed, false);
+  if (next) separateWindows()?.aimed(next, true);
+  aimed = next;
+}
+
+/** The window of its conversation the held panel is over, and whether that takes it there. */
+let heldIn: { window: string; takes: boolean } | null = null;
 
 /** Marks the place under a window that is held over this one; null once it is not. Over its conversation's window
- *  (`within`), that window marks it. */
+ *  (`within`), that window marks it, where `over` says that it takes it. */
 export function holdOver(part: SeparatePart, over: SeparatePoint | null, within?: string): void {
   const key = separateKey(part);
-  heldIn = over && within ? within : null;
+  heldIn = within ? { window: within, takes: over !== null } : null;
   const point = within ? null : over;
-  if (heldIn || key !== carried) markPlace(point && aim(key, part, point));
+  if (heldIn || key !== carried) mark(key, point && aim(key, part, point));
 }
 
 /** A window was let go over this one: it goes where the mark was, or stays. */
 export function dropOver(part: SeparatePart, point: SeparatePoint, within?: string): void {
   const key = separateKey(part);
-  markPlace(null);
+  mark(key, null);
   if (within) {
     separateWindows()?.putBack(key, { window: within });
     return;
@@ -139,6 +150,8 @@ export function hold(down: PointerEvent, grip: Grip): void {
   let at = start;
   let begun: SeparateBegun | null = null;
   let dropped = false;
+  /** Off the edges once: those it comes off beside do not take it straight back. */
+  let free = false;
   /** Without a window under the pointer no event says that the part is back. */
   let canceled: () => void = () => {};
 
@@ -152,7 +165,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
     abort.abort();
     release = null;
     carried = '';
-    markPlace(null);
+    mark(key, null);
     delete root.dataset.partHeld;
     // The window made ready for a part that stays.
     if (phase !== 'out') separateWindows()?.cancel();
@@ -169,6 +182,12 @@ export function hold(down: PointerEvent, grip: Grip): void {
     window.addEventListener('click', swallow, true);
     setTimeout(() => window.removeEventListener('click', swallow, true), 0);
   }
+  const aimHere = (): Aim | null => {
+    if (heldIn) return null;
+    const target = aim(key, part, at);
+    free ||= !target?.edge;
+    return target?.edge && !free ? null : target;
+  };
   const begin = () => {
     phase = 'inside';
     root.dataset.partHeld = '';
@@ -231,14 +250,14 @@ export function hold(down: PointerEvent, grip: Grip): void {
       if (abort.signal.aborted) return;
     }
     if (pointerType !== 'mouse') api.move({ x: event.screenX, y: event.screenY });
-    markPlace(heldIn ? null : aim(key, part, at));
+    mark(key, aimHere());
   };
   const letGo = () => {
     if (phase === 'inside') inner?.drop(at);
     if (phase === 'out') {
-      const target = heldIn ? null : aim(key, part, at);
+      const target = aimHere();
       if (target) landings.set(key, target.landing);
-      api.drop(heldIn ? { window: heldIn } : (target?.place ?? null));
+      api.drop(heldIn?.takes ? { window: heldIn.window } : (target?.place ?? null));
     }
     end();
   };

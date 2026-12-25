@@ -146,6 +146,9 @@ export function registerSeparateMainIpc(options: SeparateIpcOptions): void {
       case 'move':
         windows.move(requiredPoint(report.screen));
         break;
+      case 'aimed':
+        windows.aimed(String(report.key), report.on === true);
+        break;
       case 'drop':
         windows.drop(placeOf(report.place));
         break;

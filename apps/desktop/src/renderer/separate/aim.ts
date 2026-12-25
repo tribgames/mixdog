@@ -1,8 +1,14 @@
-// Where a part held over this window can go, and the mark on that place.
-import type { SeparatePart, SeparatePlace, SeparatePoint } from '../../shared/separate-window';
+// Where a part held over this window can go, and the mark on that place: the title rows take it, and the edges of what is
+// split. Elsewhere its window stands free over this one.
+import {
+  SEPARATE_EDGE_PX,
+  type SeparatePart,
+  type SeparatePlace,
+  type SeparatePoint,
+} from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
 import { dropZoneRect, type PaneDropAction, paneHierarchyCandidates, resolvePaneDropIntent } from '../pane-drop-intent';
-import { paneDropDirection, paneHierarchyDropTarget, paneOuterDropZone } from '../pane-drop-zone';
+import { paneDropDirection, paneHierarchyDropTarget } from '../pane-drop-zone';
 import { canSplitPaneSize, paneActiveSelection } from '../pane-layout';
 import type { PaneDropZone, usePaneWorkspace } from '../pane-workspace-state';
 import { readSharedDockWidth } from '../pane-side-dock-model';
@@ -25,6 +31,8 @@ export interface Aim {
   place: SeparatePlace;
   landing: Landing;
   mark: { rect: Box; insert?: boolean } | { side: SideViewDrop };
+  /** Reached at an edge, not at a title. */
+  edge?: true;
 }
 
 type Workspace = ReturnType<typeof usePaneWorkspace>;
@@ -36,8 +44,39 @@ export function tabOf(part: SeparatePart, entry?: OutPart): WorkspaceSelection |
   return null;
 }
 
-const inside = (box: DOMRect, { x, y }: SeparatePoint) =>
+type Sides = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+
+const inside = (box: Sides, { x, y }: SeparatePoint) =>
   x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+
+/** The edge of `box` the point is at, from within. */
+function edgeAt(box: Sides, { x, y }: SeparatePoint): PaneDropZone | null {
+  const off = { left: x - box.left, right: box.right - x, top: y - box.top, bottom: box.bottom - y };
+  const nearest = (['left', 'right', 'top', 'bottom'] as const).reduce((near, side) =>
+    off[side] < off[near] ? side : near
+  );
+  return off[nearest] >= 0 && off[nearest] < SEPARATE_EDGE_PX ? nearest : null;
+}
+
+const TITLE_ROW = '.workspace-tabs-shell';
+
+/** A pane under its title row. */
+function bodyOf(pane: Element): Sides {
+  const { left, right, top, bottom } = pane.getBoundingClientRect();
+  const title = pane.querySelector(TITLE_ROW)?.getBoundingClientRect();
+  return { left, right, bottom, top: title?.height ? title.bottom : top };
+}
+
+/** The middle of an edge: a drop there takes that side, whatever third of it the pointer is at. */
+function middleOf(edge: PaneDropZone, { left, right, top, bottom }: Sides): SeparatePoint {
+  const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };
+  if (edge === 'left') return { ...middle, x: left };
+  if (edge === 'right') return { ...middle, x: right };
+  return { ...middle, y: edge === 'top' ? top : bottom };
+}
+
+/** The title row of a panel that is not open yet. */
+const PANEL_TITLE_PX = 40;
 
 const boxOf = ({ left, top, width, height }: Box): Box => ({ left, top, width, height });
 
@@ -52,46 +91,101 @@ function paneElement(leafId: string): HTMLElement | null {
 function aimTab(tab: WorkspaceSelection, point: SeparatePoint, workspace: Workspace, entry?: OutPart): Aim | null {
   const panel = document.querySelector<HTMLElement>('.main-panel');
   const target = document.elementFromPoint(point.x, point.y);
-  if (!panel?.contains(target)) return null;
+  if (!panel || !target || !panel.contains(target)) return null;
+  const pane = target.closest('.pane-leaf') ?? panel;
+  const title = target.closest(TITLE_ROW);
+  return title
+    ? aimTitle(tab, { point, target, title, pane, panel }, workspace, entry)
+    : aimEdge(tab, { point, target, pane, panel }, workspace);
+}
+
+interface Pointed {
+  point: SeparatePoint;
+  target: Element;
+  pane: Element;
+  panel: HTMLElement;
+}
+
+/** Over the title of a pane the part goes into that pane: between its tabs, or to where it was. */
+function aimTitle(
+  tab: WorkspaceSelection,
+  { point, target, title, pane, panel }: Pointed & { title: Element },
+  workspace: Workspace,
+  entry?: OutPart
+): Aim | null {
   const key = navigationKey(tab);
   const { leaves } = workspace;
-  if (leaves.length > 1 && !target?.closest('.workspace-tabs-shell')) {
-    const box = panel.getBoundingClientRect();
-    const zone = paneOuterDropZone(box, point.x, point.y);
-    const node = zone && paneHierarchyDropTarget(box, zone, point.x, point.y, paneHierarchyCandidates(panel, box));
-    if (zone && node && canSplitPaneSize(paneDropDirection(zone), node.rect.width, node.rect.height)) {
-      return {
-        place: { zone },
-        landing: { to: 'edge', path: node.path, zone },
-        mark: { rect: boxOf(dropZoneRect({ zone, rect: node.rect as Box })) },
-      };
-    }
-  }
+  const whole = { rect: boxOf(pane.getBoundingClientRect()) };
   const intent = resolvePaneDropIntent(
-    { kind: 'session', key, title: '', selection: tab, phase: 'move', x: point.x, y: point.y, target },
+    { kind: 'session', key, title: '', selection: tab, phase: 'move', ...point, target },
     workspace,
     panel
   );
-  if (intent) {
-    const { preview, action } = intent;
-    const { leafId, zone } = preview;
-    const home = entry?.home;
-    const back =
-      zone === 'center' &&
-      home?.leafId === leafId &&
-      home.filler !== undefined &&
-      leaves.find((leaf) => leaf.id === leafId)?.activeKey === navigationKey(home.filler);
-    return {
-      place: { leafId, zone: zone === 'insert' ? 'center' : zone },
-      landing: back ? { to: 'home' } : { to: 'pane', action },
-      mark: { rect: dropZoneRect(preview), insert: zone === 'insert' },
-    };
+  if (!intent) {
+    // Let go before it left its pane: back to where it is.
+    const own = leaves.find((leaf) => leaf.tabs.some((other) => navigationKey(other) === key));
+    if (!own || (leaves.length > 1 ? paneElement(own.id) : panel) !== pane) return null;
+    return { place: { leafId: own.id, zone: 'center' }, landing: { to: 'home' }, mark: whole };
   }
-  // Let go before it left its pane: back to where it is.
-  const own = leaves.find((leaf) => leaf.tabs.some((other) => navigationKey(other) === key));
-  const cell = own && (leaves.length > 1 ? paneElement(own.id) : panel)?.getBoundingClientRect();
-  if (!own || !cell || !inside(cell, point)) return null;
-  return { place: { leafId: own.id, zone: 'center' }, landing: { to: 'home' }, mark: { rect: boxOf(cell) } };
+  const { preview, action } = intent;
+  const { leafId } = preview;
+  const home = entry?.home;
+  const back =
+    home?.leafId === leafId &&
+    home.filler !== undefined &&
+    leaves.find((leaf) => leaf.id === leafId)?.activeKey === navigationKey(home.filler);
+  return {
+    place: { leafId, zone: 'center' },
+    landing: back ? { to: 'home' } : { to: 'pane', action },
+    mark:
+      !back && preview.zone === 'insert' && title.querySelector('.workspace-tab')
+        ? { rect: dropZoneRect(preview), insert: true }
+        : whole,
+  };
+}
+
+/** At an edge the part takes that side: of all the panes that share it, or of the one. */
+function aimEdge(tab: WorkspaceSelection, { point, target, pane, panel }: Pointed, workspace: Workspace): Aim | null {
+  const outer = workspace.leaves.length > 1 ? edgeAt(bodyOf(panel), point) : null;
+  if (outer) {
+    const box = panel.getBoundingClientRect();
+    const node = paneHierarchyDropTarget(box, outer, point.x, point.y, paneHierarchyCandidates(panel, box));
+    if (node && canSplitPaneSize(paneDropDirection(outer), node.rect.width, node.rect.height)) {
+      return {
+        place: { zone: outer },
+        landing: { to: 'edge', path: node.path, zone: outer },
+        mark: { rect: boxOf(dropZoneRect({ zone: outer, rect: node.rect as Box })) },
+        edge: true,
+      };
+    }
+  }
+  const body = bodyOf(pane);
+  const edge = edgeAt(body, point);
+  const intent =
+    edge &&
+    resolvePaneDropIntent(
+      {
+        kind: 'session',
+        key: navigationKey(tab),
+        title: '',
+        selection: tab,
+        phase: 'move',
+        ...middleOf(edge, body),
+        target,
+      },
+      workspace,
+      panel
+    );
+  if (!intent) return null;
+  const { preview, action } = intent;
+  // Too small to split.
+  if (preview.zone === 'center' || preview.zone === 'insert') return null;
+  return {
+    place: { leafId: preview.leafId, zone: preview.zone },
+    landing: { to: 'pane', action },
+    mark: { rect: dropZoneRect(preview) },
+    edge: true,
+  };
 }
 
 function aimPanel(
@@ -114,26 +208,44 @@ function aimPanel(
   if (part.kind === 'terminal' && shows(cell.id)) {
     const side = sidePanelDropAt('terminal', point.x, point.y);
     if (side) {
+      const { half, edge } = side.drop;
+      // The line it would stand at: over the part there, or under it.
+      const line = edge === 'top' ? half.top + half.height : half.top;
+      if (Math.abs(point.y - line) >= SEPARATE_EDGE_PX) return null;
       return {
         place: { leafId: cell.id, zone: 'rail' },
         landing: { to: 'rail', leafId: cell.id, land: side.land },
         mark: { side: side.drop },
+        edge: true,
       };
     }
   }
   return aimBeside(point, cell);
 }
 
-/** The side of a conversation in its cell, in this window or in the conversation's own. */
+/** The side of a conversation in its cell, in this window or in the conversation's own: at the title a panel has there, and at
+ *  the cell's edge. */
 export function aimBeside(point: SeparatePoint, cell: { id: string; box: DOMRect }): Aim | null {
   const { box } = cell;
-  const open = [...document.querySelectorAll<HTMLElement>('.pane-side-dock[data-open="true"]')]
-    .find((dock) => dock.dataset.paneId === cell.id)
-    ?.getBoundingClientRect();
+  const open = [...document.querySelectorAll<HTMLElement>('.pane-side-dock[data-open="true"]')].find(
+    (dock) => dock.dataset.paneId === cell.id
+  );
+  const shown = open?.getBoundingClientRect();
   const width = Math.min(readSharedDockWidth(), box.width);
-  const rect = open?.width ? boxOf(open) : { left: box.right - width, top: box.top, width, height: box.height };
-  if (point.x < rect.left || (open && point.y < rect.top && open.top > box.top + box.height / 3)) return null;
-  return { place: { leafId: cell.id, zone: 'dock' }, landing: { to: 'dock', leafId: cell.id }, mark: { rect } };
+  const rect = shown?.width ? boxOf(shown) : { left: box.right - width, top: box.top, width, height: box.height };
+  const title = open?.querySelector('.dock-header-row')?.getBoundingClientRect();
+  const row = title?.height || PANEL_TITLE_PX;
+  const atTitle =
+    point.x >= rect.left && point.x < rect.left + rect.width && point.y >= rect.top && point.y < rect.top + row;
+  const below = rect.top > box.top + box.height / 3;
+  const atEdge = (below ? box.bottom - point.y : box.right - point.x) <= SEPARATE_EDGE_PX;
+  if (!atTitle && !atEdge) return null;
+  return {
+    place: { leafId: cell.id, zone: 'dock' },
+    landing: { to: 'dock', leafId: cell.id },
+    mark: { rect },
+    ...(atTitle ? {} : { edge: true }),
+  };
 }
 
 export function aimAt(key: string, part: SeparatePart, point: SeparatePoint, workspace: Workspace): Aim | null {

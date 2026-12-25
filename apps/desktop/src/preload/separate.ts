@@ -84,6 +84,7 @@ export function createSeparateBridge(
       return begun;
     },
     move: (screen) => report({ type: 'move', screen }),
+    aimed: (key, on) => report({ type: 'aimed', key, on }),
     drop: (place) => report({ type: 'drop', place }),
     cancel: () => {
       used();
