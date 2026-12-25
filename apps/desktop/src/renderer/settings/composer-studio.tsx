@@ -225,9 +225,11 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
   if (held && separatorKind(held) && !spares.includes(held)) spares.push(held);
   const usageIds = usages.length ? ['usage', ...usages.map((usage) => `usage:${usage.subscription}`)] : [];
   const isOffered = (id: string) => talking || separatorKind(id) !== null || isDrawn(id, scene, data);
-  const tray = [TRAY, [...usageIds, 'cost'], [...OPENERS, ...spares]].map((ids) =>
+  const kinds = [TRAY, [...usageIds, 'cost'], [...OPENERS, ...spares]].map((ids) =>
     ids.filter((id) => !placeOf(shown, id) && isOffered(id))
   );
+  // A phone's width breaks a kind over several lines, so lines of their own no longer tell the kinds apart.
+  const tray = phone ? [kinds.flat()] : kinds;
   const chip = (id: string) => (
     <button
       key={id}

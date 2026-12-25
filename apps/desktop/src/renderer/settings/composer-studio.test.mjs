@@ -762,6 +762,7 @@ test('on a phone a press opens an element with a way to take it out, and the ord
   assert.ok(find('.composer-studio-tray') && find('.composer-studio-hiding'));
   assert.deepEqual(ranks('below'), ['tokens', 'speed', 'model']);
   assert.equal(find('.composer-studio-handle'), null, 'the preview has the phone’s own width');
+  assert.equal(all('.composer-studio-tray .composer-studio-chips').length, 1, 'the elements wrap as one list');
   assert.equal(find('.composer-studio-off'), null);
   await press(inPreview('agents'));
   assert.equal(find('.composer-studio-faces h3').textContent, 'Agents');
