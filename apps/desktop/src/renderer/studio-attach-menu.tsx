@@ -7,7 +7,7 @@ import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
 import { usePhoneSheet } from './phone-sheet';
 import { useStudioDrag } from './studio-attach-drag';
-import { StudioInputIcon } from './studio-input-icon';
+import { StudioInputIcon, StudioPicture } from './studio-input-icon';
 import { type StudioRecentItem, studioRecentKey as recentKey } from './studio-pane-references';
 import { type StudioInput, studioClock } from './studio-support';
 
@@ -76,8 +76,14 @@ export function StudioRecentRow({
                 if (!refused) onPick(entry);
               }}
             >
-              {look ? <img src={look} alt="" draggable={false} /> : null}
-              {entry.kind !== 'image' && <StudioInputIcon input={entry.kind} />}
+              {entry.kind === 'image' ? (
+                <StudioPicture src={look} input="image" />
+              ) : (
+                <>
+                  {look ? <img src={look} alt="" draggable={false} /> : null}
+                  <StudioInputIcon input={entry.kind} />
+                </>
+              )}
               {entry.kind !== 'image' && entry.item.seconds ? (
                 <span className="studio-slot-time">{studioClock(entry.item.seconds)}</span>
               ) : null}

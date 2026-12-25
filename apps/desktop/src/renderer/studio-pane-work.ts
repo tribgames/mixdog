@@ -1,39 +1,50 @@
-import type { StudioMediaJob } from './studio-media-types';
+import { answerStudioAsk, type StudioAsk } from './studio-asked-runs';
+import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import { tellStudioWindows } from './studio-windows';
 
 /** What a Studio pane has asked for and not yet got: starts of runs, files and originals being read. */
 export interface StudioPaneWork {
   run<T>(work: Promise<T>): Promise<T>;
-  /** A start answered with `job`, its request on it. */
-  started(job: StudioMediaJob): void;
-  /** Waits until nothing is on its way, `limitMs` at most; answers the runs that started meanwhile. A start still on its
-   *  way then tells the window the Studio went to once it answers. */
-  settle(limitMs: number): Promise<StudioMediaJob[]>;
+  /** A start is on its way; `before`: the runs there were already. */
+  ask(request: QueuedMediaRequest, before: string[]): StudioAsk;
+  /** The start answered with `job`, its request on it, or was refused. */
+  answered(ask: StudioAsk, job: StudioMediaJob | null): void;
+  /** Waits until nothing is on its way, `limitMs` at most. The answer, called as the state is given away, names the runs
+   *  that started meanwhile and the starts still on their way, which tell the window the Studio went to once they answer. */
+  settle(limitMs: number): Promise<() => { started: StudioMediaJob[]; asked: StudioAsk[] }>;
 }
 
-export function createStudioPaneWork(
-  tellLate: (job: StudioMediaJob) => void = (job) => tellStudioWindows({ type: 'started', job })
-): StudioPaneWork {
+function tellLate({ id }: StudioAsk, job: StudioMediaJob | null): void {
+  tellStudioWindows({ type: 'started', ask: id, job });
+  // The Studio may be back here by now.
+  answerStudioAsk(id, job);
+}
+
+export function createStudioPaneWork(): StudioPaneWork {
   const running = new Set<Promise<unknown>>();
+  const asked = new Set<StudioAsk>();
   const hearing = new Set<StudioMediaJob[]>();
-  let left = false;
+  const left = new Set<StudioAsk>();
   return {
     run(work) {
       running.add(work);
-      const ended = () => {
-        running.delete(work);
-        if (!running.size) left = false;
-      };
+      const ended = () => void running.delete(work);
       work.then(ended, ended);
       return work;
     },
-    started(job) {
-      for (const heard of hearing) heard.push(job);
-      if (left) tellLate(job);
+    ask(request, before) {
+      const ask = { id: globalThis.crypto.randomUUID(), request, before };
+      asked.add(ask);
+      return ask;
+    },
+    answered(ask, job) {
+      asked.delete(ask);
+      if (job) for (const heard of hearing) heard.push(job);
+      if (left.delete(ask)) tellLate(ask, job);
     },
     async settle(limitMs) {
-      const heard: StudioMediaJob[] = [];
-      hearing.add(heard);
+      const started: StudioMediaJob[] = [];
+      hearing.add(started);
       let timer = 0;
       let over = false;
       const limit = new Promise<void>((resolve) => {
@@ -44,9 +55,11 @@ export function createStudioPaneWork(
       });
       while (running.size && !over) await Promise.race([Promise.allSettled(running), limit]);
       window.clearTimeout(timer);
-      hearing.delete(heard);
-      left = running.size > 0;
-      return heard;
+      return () => {
+        hearing.delete(started);
+        for (const ask of asked) left.add(ask);
+        return { started, asked: [...asked] };
+      };
     },
   };
 }

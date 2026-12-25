@@ -183,6 +183,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   };
   const takeOut = () => {
     if (outPart(key)) {
+      inner?.cancel();
       end();
       api.focus(key);
       return;
@@ -252,8 +253,8 @@ export function hold(down: PointerEvent, grip: Grip): void {
 
   listen('pointermove', (event) => {
     if (event.pointerId !== pointerId) return;
-    // Its release was not heard: the button is up.
-    if (event.buttons === 0) letGo();
+    // Its release was not heard, wherever that was.
+    if (event.buttons === 0) cancel();
     else follow(event);
   });
   listen('pointerup', (event) => {
@@ -263,6 +264,14 @@ export function hold(down: PointerEvent, grip: Grip): void {
   });
   listen('pointercancel', (event) => {
     if (event.pointerId === pointerId) cancel();
+  });
+  listen('lostpointercapture', (event) => {
+    // What a finger went down on gives it up to the body.
+    if (event.pointerId === pointerId && event.target === document.body) cancel();
+  });
+  // Another window took the pointer, which the page hears of no sooner.
+  listen('blur', (event) => {
+    if (event.target === window) cancel();
   });
   listen('keydown', (event) => {
     if (event.key !== 'Escape' || phase === 'pressed') return;

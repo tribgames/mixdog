@@ -383,13 +383,15 @@ export function createDesktopVisualize(options: {
   const remoteConversation = async (sessionId: string) =>
     Boolean(await options.remoteConversation?.(sessionId).catch(() => false));
 
-  // Console output and frame navigations of the displayed pages arrive on
-  // their window's webContents; observed once per webContents.
+  // Console output, frame navigations and zoom gestures of the displayed pages
+  // arrive on their window's webContents; observed once per webContents, before
+  // any page can load there.
   const observed = new WeakSet<WebContents>();
   const observeContents = (contents: WebContents) => {
     if (observed.has(contents)) return;
     observed.add(contents);
     watchPageContents(contents, service);
+    watchVisualizeZoomInput(contents);
     // A pane page that loaded again within its revision gets the tab's marks back.
     contents.on('did-frame-finish-load', (_event, isMainFrame, processId, routingId) => {
       if (isMainFrame) return;
@@ -440,8 +442,6 @@ export function createDesktopVisualize(options: {
     const main = liveWindow();
     for (const window of allWindows()) {
       const contents = window.webContents;
-      observeContents(contents);
-      watchVisualizeZoomInput(contents);
       if (window === main) contents.send(DESKTOP_IPC.visualizeChanged, event);
       else if (panel.state || panel.reveal) contents.send(DESKTOP_IPC.visualizeChanged, panel);
     }
@@ -616,17 +616,13 @@ export function createDesktopVisualize(options: {
         files && { files, renderers: { ...exportRenderers, documentPages }, onPagesCut }
       ),
   });
-  // `Object.assign` below writes over the service's own `snapshot`, so the guarded one keeps a hold of it first.
-  const serviceSnapshot = service.snapshot.bind(service);
+  for (const window of allWindows()) observeContents(window.webContents);
   return Object.assign(
     service,
     createFeedbackHost(service, { all: allWindows, of: windowOf, require: requireWindow }),
     {
-      /** A window opened after the tabs were made reads them here before it mounts their frames: guarded from that moment. */
-      snapshot: (...args: Parameters<VisualizeService['snapshot']>) => {
-        for (const window of allWindows()) observeContents(window.webContents);
-        return serviceSnapshot(...args);
-      },
+      /** For a window made after this host, before it loads anything: its page may mount frames before it asks for a thing. */
+      guardWindow: observeContents,
       /** A web URL the core's agent opened (`ui/openRequested`): handed to the window exactly as the service's own
        *  `openUrl` publish is. */
       openRequested: publishToWindow,

@@ -3561,6 +3561,7 @@ function installWindowIpc(
   rights?: SeparateRights
 ): () => void {
   const local = connection.kind === 'local';
+  if (local && (!rights || rights.pushes.has(DESKTOP_IPC.visualizeChanged))) visualize?.guardWindow(window.webContents);
   const ipcScope = ipcRouter.scope(window.webContents.id, connection.id);
   if (rights) registerSeparateSelfIpc({ window, ipcMain: ipcScope, windows: separateWindows });
   else if (local) registerSeparateMainIpc({ window, ipcMain: ipcScope, windows: separateWindows });

@@ -36,7 +36,7 @@ const bundled = () =>
         import { createRoot } from 'react-dom/client';
         import { createTerminalApi } from './core-direct/api-terminal.ts';
         import { SessionTerminalTabs } from './SessionTerminalTabs.tsx';
-        import { openSessionTerminalTab, selectSessionTerminalTab } from './session-terminal-tabs.ts';
+        import { getSessionTerminalTabs, openSessionTerminalTab, selectSessionTerminalTab } from './session-terminal-tabs.ts';
         import { terminalSurface } from './separate/terminal-surface.tsx';
         const listeners = new Set();
         window.emitEvent = (event) => { for (const listener of listeners) listener(event); };
@@ -58,6 +58,7 @@ const bundled = () =>
         window.collect = (part) => terminalSurface.collect(part);
         window.restore = (part, handover) => terminalSurface.restore(part, handover);
         window.twoTabs = () => { openSessionTerminalTab('s', '', 'C:/proj'); selectSessionTerminalTab('s', '${FIRST}'); };
+        window.tabs = () => getSessionTerminalTabs('s').tabs.map((tab) => tab.id);
         window.strip = () => [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.dataset.terminalId);
         window.rows = () => [...document.querySelectorAll('.xterm-rows > div')].map((row) => row.textContent.replace(/\\u00a0/g, ' ').trimEnd());`,
       resolveDir: join(import.meta.dirname, '..'),
@@ -109,11 +110,13 @@ async function desktop(t) {
       );
       page.once('close', wire.close);
       const others = new Set();
+      const started = new Set();
       // The second tab is a shell that prints nothing.
       await page.exposeFunction('coreCall', (method, params) => {
         const id = params.tabId ?? params.feedId?.slice('process:'.length);
         if (method === 'terminal/profiles') return [];
         if (method === 'terminal/dispose') others.add(id);
+        if (method === 'terminal/ensure') started.add(id);
         if (id === FIRST) return wire.call(method, params);
         if (!/ensure|attach/.test(method)) return {};
         return { id, replay: '', subscription: { mode: 'snapshot', epoch: id, startSeq: 1 } };
@@ -122,7 +125,7 @@ async function desktop(t) {
         if (params.tabId === FIRST) wire.notify(method, params);
       });
       await page.addScriptTag({ content: script });
-      return { page, disposed: others };
+      return { page, disposed: others, started };
     },
   };
 }
@@ -255,6 +258,12 @@ test('a full-screen program is drawn as it stands, and the last tab closed ends 
   assert.equal(await separate.page.evaluate(() => Boolean(window.ended)), false);
   await separate.page.click('.browser-tab-close');
   await until(separate.page, () => window.ended);
+  // Drawn once more without a tab, the window makes none in place of the last.
+  await separate.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
+  assert.deepEqual(await separate.page.evaluate(() => window.strip()), []);
+  assert.deepEqual([...separate.disposed].sort(), [...separate.started].sort(), 'every shell of the window is ended');
   assert.deepEqual([...separate.disposed], [`${FIRST}:2`, FIRST]);
+  await separate.page.close();
+  await until(main.page, () => window.tabs().length === 0);
   assert.deepEqual(pc.errors, []);
 });
