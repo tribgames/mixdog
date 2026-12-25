@@ -99,20 +99,26 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
     }
     const changesViewport = command.reset || validated.hasViewport;
     const finishViewportChange = changesViewport ? host.beginViewportChange?.(guest) : undefined;
-    const report = changesViewport ? viewportReport(guest) : undefined;
+    let report: ReturnType<typeof viewportReport> | undefined;
+    /** Only from here on: a command held behind one the page is stuck in is sent later than a fit begun meanwhile, and one
+     *  that is given up is not sent at all. */
+    const metricsSent = (metrics?: BrowserDeviceMetrics) => {
+      if (metrics) baseMetrics.set(guest, metrics);
+      else baseMetrics.delete(guest);
+      report = viewportReport(guest);
+    };
     try {
       const applied: string[] = [];
       if (command.reset) {
-        baseMetrics.delete(guest);
-        await resetEmulation(cdp, guest, signal);
+        await resetEmulation(cdp, guest, signal, metricsSent);
         retainedOverrides.delete(guest);
         applied.push('reset');
       }
       if (validated.hasViewport) {
         const { label, viewport, metrics } = viewportOverride(command);
-        // Known from when they are sent: a fit that ends before the page answers gives these back.
-        baseMetrics.set(guest, metrics);
-        await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, signal);
+        await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, signal, {
+          beforeDispatch: () => metricsSent(metrics),
+        });
         applied.push(label);
         report?.(viewport);
       } else if (command.reset) {

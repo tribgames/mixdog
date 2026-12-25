@@ -7,9 +7,14 @@ import type { BrowserCdpPort } from './cdp';
 import type { BrowserCommand } from './host-types';
 import { type NetworkProfile, UNTHROTTLED_NETWORK } from './emulation-validation';
 
-export async function resetEmulation(cdp: BrowserCdpPort, guest: WebContents, signal?: AbortSignal): Promise<void> {
+export async function resetEmulation(
+  cdp: BrowserCdpPort,
+  guest: WebContents,
+  signal?: AbortSignal,
+  metricsSent?: () => void
+): Promise<void> {
   await Promise.all([
-    cdp.call(guest, 'Emulation.clearDeviceMetricsOverride', {}, signal),
+    cdp.call(guest, 'Emulation.clearDeviceMetricsOverride', {}, signal, { beforeDispatch: metricsSent }),
     cdp.call(guest, 'Emulation.setTouchEmulationEnabled', { enabled: false }, signal),
     // Back to the partition's own identity, which is itself an override.
     cdp.call(guest, 'Network.setUserAgentOverride', browserUserAgentOverride(guest.getUserAgent()), signal),

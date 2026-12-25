@@ -8,7 +8,8 @@ function recordingEmulation(answer = () => ({})) {
   const calls = [];
   const emulation = createBrowserEmulation({
     cdp: {
-      call: async (_guest, method, params) => {
+      call: async (_guest, method, params, _signal, options) => {
+        options?.beforeDispatch?.();
         calls.push({ method, params });
         return answer();
       },
@@ -110,7 +111,8 @@ test('a fit begun and ended before the page answered its preset leaves that pres
   const guest = {};
   const emulation = createBrowserEmulation({
     cdp: {
-      call: (_guest, method, params) => {
+      call: (_guest, method, params, _signal, options) => {
+        options?.beforeDispatch?.();
         sent.push([method, params.width]);
         return new Promise((resolve) => answers.push(resolve));
       },
@@ -128,6 +130,45 @@ test('a fit begun and ended before the page answered its preset leaves that pres
   for (const answer of answers.reverse()) answer({});
   await Promise.all(changes);
   assert.deepEqual(reported, [1280], 'only the newest size is told');
+});
+
+test('an agent viewport held back while a phone fits the page counts from when it is sent, and not at all once given up', async () => {
+  const stage = () => {
+    const sent = [];
+    const reported = [];
+    const held = Promise.withResolvers();
+    const emulation = createBrowserEmulation({
+      cdp: {
+        call: async (_guest, method, params, _signal, options) => {
+          if (params.width === 1280) await held.promise;
+          options?.beforeDispatch?.();
+          sent.push([method, params.width]);
+          return {};
+        },
+      },
+      invalidateInteractionState() {},
+      onViewportChanged: (_guest, viewport) => reported.push(viewport?.width ?? null),
+      snapshotResult: async () => ({ text: '' }),
+    });
+    return { emulation, guest: {}, held, sent, reported };
+  };
+  const phone = { width: 411, height: 782, deviceScaleFactor: 2.625 };
+
+  const late = stage();
+  const change = late.emulation.configureEmulation(late.guest, { width: 1280, height: 720 });
+  await late.emulation.fitMetrics(late.guest, phone);
+  late.held.resolve();
+  await change;
+  assert.deepEqual(late.reported, [411, 1280], 'the size the page has last is told last');
+
+  const dropped = stage();
+  const refused = dropped.emulation.configureEmulation(dropped.guest, { width: 1280, height: 720 });
+  await dropped.emulation.fitMetrics(dropped.guest, phone);
+  dropped.held.reject(new Error('given up'));
+  await assert.rejects(refused, /given up/);
+  await dropped.emulation.unfitMetrics(dropped.guest);
+  assert.deepEqual(dropped.sent.at(-1), ['Emulation.clearDeviceMetricsOverride', undefined]);
+  assert.deepEqual(dropped.reported, [411, null]);
 });
 
 test('the pane is told of the selected page only, and of the end of a frame also once another page is selected', () => {
