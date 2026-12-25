@@ -1227,6 +1227,9 @@ export function desktopToolActivityItemPresentation(
       afterText ||
       structured.rows.length
   );
+  // The words of an agent row stand alone; only a failure or a cancellation is told beside them.
+  const agentWordsAlone =
+    normalizedName === 'agent' && tone === 'neutral' && !/cancel/i.test(String(model.terminalStatus || ''));
   const headerTarget = patchSummary ? localizePatchTarget(patchSummary[1]) : fileHeaderSubject(subject, targetPath);
   const headerSubject = importedCount ? `×${importedCount}` : rowSubject(normalizedName, headerTarget);
   // The row of a completion and of a cancel says how it ended; a line of the text it says it with is no second outcome.
@@ -1256,7 +1259,7 @@ export function desktopToolActivityItemPresentation(
     outputNote,
     outputNotice,
     outcomeReason: outcome.reason,
-    metaText: (taskCall ? backgroundTask?.state : backgroundTask?.meta) ?? '',
+    metaText: agentWordsAlone ? '' : ((taskCall ? backgroundTask?.state : backgroundTask?.meta) ?? ''),
     metaOnRow,
     outputLanguage,
     previewText,

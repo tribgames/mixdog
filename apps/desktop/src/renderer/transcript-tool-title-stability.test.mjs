@@ -34,6 +34,8 @@ const PREVIEWED = {
   glob: ['pattern', 'path'],
   find: ['query', 'path'],
   shell: ['command'],
+  agent: ['action', 'type'],
+  task: ['action', 'type', 'task_id'],
 };
 const previewOf = (name, args) => {
   if (name === 'call_tool') return { name: args.name, arguments: previewOf(args.name, args.arguments) };
@@ -43,7 +45,7 @@ const previewOf = (name, args) => {
 };
 /** Calls the core holds back until their arguments ended (`observer.rs` `provisional_tool_item`), and rows that never
  *  stand without them: a skill's shows once it ran, a retired tool's comes from an old transcript. */
-const HELD_UNTIL_READ = new Set(['task', 'call_tool']);
+const HELD_UNTIL_READ = new Set(['task', 'agent', 'call_tool']);
 const HELD_UNTIL_RUN = new Set(['skill', 'git', 'git_stage', 'fetch', 'cwd']);
 
 const patch = (...lines) => ({ patch: ['*** Begin Patch', ...lines, '*** End Patch'].join('\n') });
@@ -95,7 +97,10 @@ const CALLS = {
   task: ['status', 'read', 'list', 'cancel'].map((action) => ({ action, task_id: 't1' })),
   agent: [
     { type: 'spawn', agent: 'worker', prompt: 'p' },
-    ...['send', 'read', 'status', 'list', 'cancel', 'close'].map((type) => ({ type, tag: 'w' })),
+    ...['send', 'read', 'status', 'list', 'cancel', 'close', 'cleanup', 'integrate'].flatMap((action) => [
+      { type: action, tag: 'w' },
+      { action, tag: 'w' },
+    ]),
   ],
   web_search: [{ query: 'x' }, { query: TWO }],
   web_fetch: [{ url: 'https://a.example' }, { url: ['https://a.example', 'https://b.example'] }],
@@ -146,6 +151,7 @@ const CALLS = {
     { name: 'code_graph', arguments: { mode: 'definition', symbols: 'run' } },
     { name: 'media', arguments: { action: 'generate', kind: 'image' } },
     { name: 'mcp__gmail__search_emails', arguments: { query: 'x' } },
+    { name: 'agent', arguments: { action: 'cancel', tag: 'w' } },
   ],
 };
 
@@ -167,7 +173,8 @@ function stages(name, args) {
     }),
     ...(!HELD_UNTIL_RUN.has(name) && { 'arguments read': row({ ...uncommitted, inputReadyAt: 1 }) }),
     running: row({}),
-    'in the background': ended(BACKGROUND),
+    // A task call runs nothing in the background itself: such a block in its result tells of the call it asks about.
+    ...(name !== 'task' && { 'in the background': ended(BACKGROUND) }),
     finished: ended(name === 'load_tool' ? DESCRIBED : 'ok'),
     failed: ended('Error: boom', { isError: true, callErrorCount: 1 }),
     'cancelled by the user': ended('Cancelled', { isError: true }),
@@ -209,6 +216,7 @@ const PLURALS = {
   ru: [
     ['', 'а'],
     ['', 'ов'],
+    ['', 'ы'],
     ['а', 'ов'],
     ['и', 'ей'],
     ['ы', ''],
@@ -220,11 +228,17 @@ const PLURALS = {
   ],
 };
 /** A group line's words without its figures: a count may join the line or change in it, the words stay. Japanese and
- *  Chinese put no space between words, and a French count takes the place of the article. */
+ *  Chinese put no space between words, and a Romance count takes the place of the article, its preposition with it. */
+const ARTICLES = {
+  es: /^(?:una?|del?|a)$/,
+  fr: /^(?:l[ea]?s?|une?|d[eu]?)$/,
+  it: /^(?:un[ao]?|ad?|di|dell[ao]?)$/,
+  'pt-BR': /^(?:uma?|d[eo]|a)$/,
+};
 function words(line, language) {
   const text = line.toLowerCase().replace(/[\d×:()]+/g, ' ');
   if (language === 'ja' || language.startsWith('zh')) return [...text.replace(/\s+/g, '')];
-  return text.split(/\s+/).filter((word) => word && !(language === 'fr' && /^l[ea]s?$/.test(word)));
+  return text.split(/[\s'’]+/).filter((word) => word && !ARTICLES[language]?.test(word));
 }
 function keepsWords(first, later, language) {
   const kept = words(later, language);

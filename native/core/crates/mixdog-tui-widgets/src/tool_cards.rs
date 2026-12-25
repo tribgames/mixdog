@@ -277,6 +277,18 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_card_without_a_body_still_opens_to_its_tag() {
+        let stop = json!({ "name": "agent", "args": { "type": "cancel", "tag": "rev" }, "count": 1, "completedCount": 1 });
+        let aborted = json!({ "result": "[status: cancelled]", "rawResult": "[status: cancelled]" });
+        for card in [stop.clone(), merged(&stop, json!({ "result": "" })), merged(&stop, aborted)] {
+            let row = text(&show(card.clone(), 160));
+            assert!(row.contains("Stop agent") && row.contains("ctrl+o expand") && !row.contains("rev"), "{row}");
+            let expanded = text(&show(merged(&card, json!({ "expanded": true })), 160));
+            assert!(expanded.contains("tag: rev"), "{expanded}");
+        }
+    }
+
+    #[test]
     fn normal_cards_preserve_shell_agent_and_generic_body_selection_and_expansion_hints() {
         let shell = json!({ "name": "shell", "args": { "command": "echo output" }, "result": "first\nsecond" });
         let collapsed = text(&show(shell.clone(), 160));

@@ -93,7 +93,11 @@ pub(crate) fn render_standard_card(card: &Card) -> Vec<Line> {
     let first_line_clipped = has_display_body && cells(first_result_line) > max_result_chars;
     let has_hidden_detail = !card.pending && has_display_body && (total_lines > 1.0 || first_line_clipped || has_result_summary);
     let background_metadata_expandable = is_background_metadata && card.has_raw_result && !card.pending;
-    let show_raw = card.expanded && (has_display_body || card.has_raw_result) && (!is_background_metadata || card.has_raw_result);
+    let agent_tag = text("agentTag");
+    // The row of a finished agent card leaves its agent's tag to the expanded detail, a body or not.
+    let opens_to_tag = is_agent_surface && !card.pending && !agent_tag.is_empty();
+    let has_raw_body = (has_display_body || card.has_raw_result) && (!is_background_metadata || card.has_raw_result);
+    let show_raw = card.expanded && (has_raw_body || opens_to_tag);
     // Skill and agent collapsed gating lives in the shared model's detail line.
     let collapsed_detail = text("detailLine");
     let detail_lines: Vec<String> = if !show_raw && !collapsed_detail.is_empty() { vec![collapsed_detail.to_owned()] } else { Vec::new() };
@@ -112,11 +116,10 @@ pub(crate) fn render_standard_card(card: &Card) -> Vec<Line> {
     };
     let dot_text = if card.pending && !card.blink_on { " ".to_owned() } else { marker };
 
-    let agent_tag = text("agentTag");
     // An agent card hides its collapsed body but offers expansion only when that reveals something: a response body, or a
     // multi-line or clipped raw result, or the tag its row leaves out.
     let agent_expandable =
-        is_agent_surface && !card.pending && card.has_result && (is_agent_response || total_lines > 1.0 || first_line_clipped || !agent_tag.is_empty());
+        opens_to_tag || (is_agent_surface && !card.pending && card.has_result && (is_agent_response || total_lines > 1.0 || first_line_clipped));
     let shell_expandable = is_shell
         && !card.pending
         && flag("hasDisplayResult")
@@ -138,6 +141,8 @@ pub(crate) fn render_standard_card(card: &Card) -> Vec<Line> {
 
     let mut raw_text = if !show_raw {
         String::new()
+    } else if !has_raw_body {
+        collapsed_detail.to_owned()
     } else if has_display_body {
         text("displayedResultBodyText").to_owned()
     } else {
@@ -145,7 +150,7 @@ pub(crate) fn render_standard_card(card: &Card) -> Vec<Line> {
     };
     let names_agent = |line: &str| line.strip_prefix("tag: ").or(line.strip_prefix("target: ")).is_some_and(|name| name.starts_with(agent_tag));
     if show_raw && !agent_tag.is_empty() && !raw_text.lines().any(names_agent) {
-        raw_text = format!("tag: {agent_tag}\n\n{raw_text}");
+        raw_text = format!("tag: {agent_tag}\n\n{raw_text}").trim_end().to_owned();
     }
     let mut rows = card.leading_rows();
     rows.push(call_line(&dot_text, dot_color, &header, columns));

@@ -679,9 +679,9 @@ fn says(args: Option<&Value>, key: &str) -> bool {
     args.and_then(|args| args.get(key)).and_then(Value::as_str).is_some_and(|text| !mixdog_js::js_trim(text).is_empty())
 }
 
-/// Whether a task call's arguments name what it does.
-fn names_task_action(args: Option<&Value>) -> bool {
-    says(args, "action") || says(args, "type")
+/// Whether a call of `tool` whose card is named by its action (`task`, `agent`) does not say it.
+fn lacks_action(tool: &str, args: Option<&Value>) -> bool {
+    matches!(tool, "task" | "agent") && !says(args, "action") && !says(args, "type")
 }
 
 fn observe_tool_call(
@@ -701,8 +701,8 @@ fn observe_tool_call(
 }
 
 /// Builds a provisional live `ThreadItem::ToolCall` for a streamed call (`ToolCallStart` or `ToolCallDone`).
-/// Hidden control tools and `task wait` calls (including `mcp__*__` and `call_tool` envelopes) and a skill call that names no
-/// skill yet are excluded so they never flash a card that disappears.
+/// Hidden control tools and `task wait` calls (including `mcp__*__` and `call_tool` envelopes), a skill call that names no
+/// skill yet and a task or agent call that names no action yet are excluded so they never flash a card that disappears.
 fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, provisional_start: bool, replaces: Option<&str>) -> Option<ThreadItem> {
     let call_id = call.id.as_str();
     let name = call.name.trim();
@@ -718,17 +718,17 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
     {
         return None;
     }
-    if provisional_start && matches!(bare.as_str(), "task" | "call_tool") {
+    if provisional_start && matches!(bare.as_str(), "task" | "agent" | "call_tool") {
         return None;
     }
     if !provisional_start {
         if mixdog_protocol::tool_visibility::is_task_wait(&bare, Some(&call.arguments)) {
             return None;
         }
-        // A task or bridge envelope whose arguments do not say what it does (a decoder's invalid-arguments stand-in), at
+        // A task, agent or bridge envelope whose arguments do not say what it does (a decoder's invalid-arguments stand-in), at
         // its own level or as a bridged call's target, is never resolved into a call to show.
         let parsed = parsed_tool_args_object(&call.arguments);
-        if (bare == "task" && !names_task_action(parsed.as_ref())) || (bare == "call_tool" && !says(parsed.as_ref(), "name")) {
+        if lacks_action(&bare, parsed.as_ref()) || (bare == "call_tool" && !says(parsed.as_ref(), "name")) {
             return None;
         }
         if bare == "call_tool"
@@ -744,7 +744,7 @@ fn provisional_tool_item(call: &mixdog_core_api::domain::provider::ToolCall, pro
             if mixdog_protocol::tool_visibility::is_hidden_control_tool_name(&target_bare)
                 || (mixdog_protocol::tool_visibility::is_skill_tool_name(&target_bare) && !mixdog_protocol::tool_visibility::is_skill_tool_name(target))
                 || mixdog_protocol::tool_visibility::is_task_wait(&target_bare, inner.as_ref())
-                || (target_bare == "task" && !names_task_action(inner.as_ref()))
+                || lacks_action(&target_bare, inner.as_ref())
             {
                 return None;
             }
@@ -852,6 +852,26 @@ mod provisional_tool_tests {
         assert!(provisional_tool_item(&call("call_tool", invalid), false, None).is_none());
         assert!(provisional_tool_item(&call("call_tool", json!({ "arguments": { "path": "a" } })), false, None).is_none());
         assert!(provisional_tool_item(&call("task", json!({ "type": "status" })), false, None).is_some());
+    }
+
+    #[test]
+    fn an_agent_call_shows_no_card_before_its_action_is_known_and_then_says_it() {
+        let call = |name: &str, arguments: Value| ToolCall { id: "c1".into(), name: name.into(), arguments, native_type: None };
+        for name in ["agent", "functions.agent", "mcp__mixdog__agent"] {
+            assert!(provisional_tool_item(&call(name, Value::Null), true, None).is_none(), "{name}");
+        }
+        assert!(provisional_tool_item(&call("agent", json!({ "tag": "rev", "prompt": "p" })), false, None).is_none());
+        assert!(provisional_tool_item(&call("call_tool", json!({ "name": "agent", "arguments": { "tag": "rev" } })), false, None).is_none());
+        for (arguments, shown) in [
+            (json!({ "action": "cancel", "tag": "rev" }), json!({ "action": "cancel" })),
+            (json!({ "action": "", "type": "read", "tag": "rev" }), json!({ "type": "read" })),
+        ] {
+            let Some(ThreadItem::ToolCall { input, .. }) = provisional_tool_item(&call("agent", arguments.clone()), false, None) else { panic!("told") };
+            assert_eq!(input, shown);
+            let bridged = call("call_tool", json!({ "name": "agent", "arguments": arguments }));
+            let Some(ThreadItem::ToolCall { input, .. }) = provisional_tool_item(&bridged, false, None) else { panic!("told") };
+            assert_eq!(input, json!({ "name": "agent", "arguments": shown }));
+        }
     }
 
     #[test]

@@ -397,6 +397,31 @@ test('a completion names the command its card started, not the file the app ran 
   assert.equal(shown('sess-b'), 'node "C:/tmp/mixdog-inline-1.cjs"', 'another conversation’s task of the same id');
 });
 
+test('an agent row says no state beside its words unless the agent failed or was cancelled', async () => {
+  const told = (status, rest = '') =>
+    `<task-notification>\n<task-id>task_agent_971b88</task-id>\n<tag>rev</tag>\n<status>${status}</status>\n<summary>Agent "rev" (look)</summary>\n${rest}</task-notification>`;
+  const row = (args, result) => {
+    const shown = desktopToolActivityItemPresentation(toolItem('agent', args, result));
+    assert.equal(shown.fields.find((field) => field.key === 'tag')?.value, 'rev');
+    const outcome = renderToStaticMarkup(
+      React.createElement(ToolRowOutcome, {
+        presentation: shown,
+        metaBesideVerb: !shown.hasDetails || !shown.headerSubject,
+      })
+    ).replace(/<[^>]*>/g, '');
+    return [shown.verb, outcome].filter(Boolean).join(' · ');
+  };
+  const reply = { type: 'result', tag: 'rev' };
+  await inKorean(() => {
+    assert.equal(row(reply, told('completed', '<result>\nReviewed.\n</result>\n')), '에이전트 응답');
+    assert.equal(row(reply, told('completed')), '에이전트 응답');
+    const started = 'agent task: task_agent_971b88\nstatus: running\ntype: spawn\ntarget: rev sess_1';
+    assert.equal(row({ type: 'spawn', agent: 'worker', prompt: 'p' }, started), '에이전트 호출');
+    assert.match(row(reply, told('failed', '<error>quota</error>\n')), /^에이전트 응답 · 실패/);
+    assert.match(row(reply, told('cancelled')), /^에이전트 응답 · .*취소/);
+  });
+});
+
 test('a task call says what it did and to which command or agent, and never the id', async () => {
   const shell = 'background task\ntask_id: task-call_11\nstatus: running\nstarted in the background';
   const fetching = 'background task\ntask_id: task_call_11\nsurface: tool\ntool: web_fetch\nstatus: running\n\nMoved.';
