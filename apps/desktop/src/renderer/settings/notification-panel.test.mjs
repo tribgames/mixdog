@@ -215,7 +215,7 @@ test('approval items read as the app’s approval waits: 승인 요청이 왔을
   assert.ok(document.body.textContent.includes(quietNote));
   const ko = JSON.parse(readFileSync(new URL('../locales/ko.json', import.meta.url), 'utf8'));
   assert.equal(ko['When an approval is requested'], '승인 요청이 왔을 때');
-  assert.equal(ko[quietNote], '이 시간엔 알림을 끄며, 놓친 항목은 읽지 않음으로 남습니다.');
+  assert.equal(ko[quietNote], '이 시간에는 알림 끔, 놓친 항목은 읽지 않음으로 남음');
   assert.doesNotMatch(ko[quietNote], /확인 필요/);
 });
 

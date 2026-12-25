@@ -1175,7 +1175,7 @@ test('HarnessToolsPanel: Korean catalog matches mockup labels and keeps custom t
   const browserMove = [...host.querySelectorAll('.harness-core-tool-move')].at(-1);
   assert.equal(browserMove.getAttribute('aria-label'), '브라우저 조작 · browser · 기본으로 옮기기');
   assert.equal(host.querySelector('.harness-core-tool-move').getAttribute('data-tooltip'), '지연 로딩으로 옮기기');
-  assert.equal(host.querySelector('.harness-page-note').textContent, '바꾼 설정은 새 대화부터 적용됩니다.');
+  assert.equal(host.querySelector('.harness-page-note').textContent, '새 대화부터 적용');
   assert.equal(findButton(host, '초기화').disabled, true);
 });
 

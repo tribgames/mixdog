@@ -1035,8 +1035,7 @@ function ProfileStep({
         {/* biome-ignore lint/a11y/noLabelWithoutControl: wraps the custom OpenSelect, which carries its own aria-label. */}
         <label>
           <span>
-            <b>{t('Language')}</b>
-            <small>{t('Every reply follows this language.')}</small>
+            <b>{t('Response language')}</b>
           </span>
           <OpenSelect
             ariaLabel={t('Response language')}

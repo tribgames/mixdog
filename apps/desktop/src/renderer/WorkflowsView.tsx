@@ -269,7 +269,6 @@ export function WorkflowsPane({ api = window.mixdogDesktop, active = true }: { a
                     route: webSearchRoute,
                     capability: 'setWebSearchRoute',
                     modelKind: 'webSearch',
-                    description: t('Use when running the web_search tool.'),
                     readOnlyDefinition: true,
                     instructions: BUILTIN_INSTRUCTIONS['web-search'],
                   })

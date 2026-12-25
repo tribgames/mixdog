@@ -22,7 +22,7 @@ export type RouteEditorTarget = {
   /** 'setModelRoute' is the Main route's desktop API setter, not a capability. */
   capability: Extract<DesktopCapability, 'setWebSearchRoute' | 'setAgentRoute'> | 'setModelRoute';
   modelKind: 'webSearch' | 'agent' | 'main';
-  description: string;
+  description?: string;
   disabled?: boolean;
   readOnlyDefinition: boolean;
   /** A built-in agent's own instruction files (`role` items): its AGENT.md and PERSONA.md. */
@@ -239,7 +239,6 @@ export function WorkflowEditorDialog({
           </label>
           <label className="schedules-field workflows-md-field">
             <span>WORKFLOW.md</span>
-            <small>{t('Instructions that define how this workflow works.')}</small>
             <textarea
               name="workflow-body"
               defaultValue={String(pack?.body || (editing ? '' : NEW_WORKFLOW_BODY))}
@@ -481,7 +480,7 @@ export function RouteEditorDialog({
         >
           {/* A built-in definition is read, not edited: its name is the title and
             its usage one sentence of prose — no disabled inputs to scan past */}
-          {target.readOnlyDefinition && (
+          {target.readOnlyDefinition && target.description && (
             <div className="schedules-field">
               {/* Lead runs every conversation, so it has no "when"; it says what it does. */}
               <span>{target.modelKind === 'main' ? t('What it does') : t('When to use')}</span>

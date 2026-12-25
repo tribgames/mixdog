@@ -5,7 +5,7 @@ import { build } from '../test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 // The Context page's "Anthropic 캐시 유지" group description.
-const DESCRIPTION = '이득일 때만 Claude 프롬프트 캐시를 유지합니다. 사용량이 조금 늘어납니다.';
+const DESCRIPTION = '이득일 때만 Claude 프롬프트 캐시 유지, 사용량 소폭 증가';
 
 test('Korean text in the settings sheet wraps between words, never inside one', async (t) => {
   const styles = await build({
