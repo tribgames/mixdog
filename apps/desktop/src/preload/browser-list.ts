@@ -16,6 +16,8 @@ interface Shown {
   id: number;
   field: Field;
   options: HTMLOptionElement[];
+  /** What was told of them, and the values they give. */
+  told: string;
   box: BrowserListBox;
   /** Its options may differ from those told. */
   stale: boolean;
@@ -44,6 +46,8 @@ function focused(): Element | null {
 const clip = (text: string): string => text.trim().slice(0, MAX_TEXT);
 
 function boxOf(field: Element): BrowserListBox {
+  // An element nobody can see stands nowhere.
+  if (!field.checkVisibility({ visibilityProperty: true })) return { x: 0, y: 0, width: 0, height: 0 };
   const { left, top, width, height } = field.getBoundingClientRect();
   const view = window.visualViewport;
   return { x: left - (view?.offsetLeft ?? 0), y: top - (view?.offsetTop ?? 0), width, height };
@@ -60,6 +64,9 @@ function framePlace(): BrowserFramePlace | null {
   return {
     x: box.x + (frame.clientLeft + Number.parseFloat(style.paddingLeft)) * scaleX,
     y: box.y + (frame.clientTop + Number.parseFloat(style.paddingTop)) * scaleY,
+    width: (frame.clientWidth - Number.parseFloat(style.paddingLeft) - Number.parseFloat(style.paddingRight)) * scaleX,
+    height:
+      (frame.clientHeight - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom)) * scaleY,
     scaleX,
     scaleY,
   };
@@ -80,8 +87,8 @@ const isListed = (option: HTMLOptionElement): boolean => {
   const group = groupOf(option);
   return getComputedStyle(option).display !== 'none' && (!group || getComputedStyle(group).display !== 'none');
 };
-const listed = (select: HTMLSelectElement): HTMLOptionElement[] =>
-  [...select.options].filter(isListed).slice(0, MAX_OPTIONS);
+const listed = (select: HTMLSelectElement): HTMLOptionElement[] => [...select.options].filter(isListed);
+const isRtl = (field: Field): boolean => getComputedStyle(field).direction === 'rtl';
 
 function describeOptions(options: HTMLOptionElement[]): BrowserListOption[] {
   let last: HTMLOptGroupElement | null = null;
@@ -120,6 +127,19 @@ const suggests = (field: Element | undefined | null): field is HTMLInputElement 
   !field.readOnly &&
   !field.disabled;
 
+/** The options a field offers now, and what the host is told of them. */
+function offered(field: Field): { options: HTMLOptionElement[]; described: BrowserListOption[]; told: string } {
+  const select = field instanceof HTMLSelectElement;
+  const options = (select ? listed(field) : suggestions(field)).slice(0, MAX_OPTIONS);
+  const described = select
+    ? describeOptions(options)
+    : options.map((option) => ({
+        label: clip(option.value),
+        ...(option.label !== option.value ? { detail: clip(option.label) } : {}),
+      }));
+  return { options, described, told: JSON.stringify([described, options.map(({ value }) => value)]) };
+}
+
 /** Tells the host of this document's open list and carries its choice out. All of it lives in the preload's own world:
  *  the page neither sees nor reaches it, and its elements stay as they are. */
 export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
@@ -141,7 +161,7 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
   }
 
   function show(field: Field): void {
-    const options = field instanceof HTMLSelectElement ? listed(field) : suggestions(field);
+    const { options, described, told } = offered(field);
     shown?.end();
     if (!options.length) {
       close();
@@ -162,6 +182,7 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
       id: last,
       field,
       options,
+      told,
       box: boxOf(field),
       stale: false,
       end() {
@@ -171,16 +192,22 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
       },
     };
     shown = opened;
-    if (field instanceof HTMLSelectElement) {
-      const selected = options.indexOf(field.selectedOptions[0]);
-      report({ type: 'open', id: last, kind: 'select', box: opened.box, options: describeOptions(options), selected });
-      return;
-    }
-    const described = options.map((option) => ({
-      label: clip(option.value),
-      ...(option.label !== option.value ? { detail: clip(option.label) } : {}),
-    }));
-    report({ type: 'open', id: last, kind: 'suggestions', box: opened.box, options: described, selected: -1 });
+    const select = field instanceof HTMLSelectElement;
+    report({
+      type: 'open',
+      id: last,
+      kind: select ? 'select' : 'suggestions',
+      box: opened.box,
+      options: described,
+      selected: select ? options.indexOf(field.selectedOptions[0]) : -1,
+      ...(isRtl(field) ? { rtl: true } : {}),
+    });
+  }
+
+  /** The person was shown just these options. */
+  function isAsTold({ field, options, told }: Shown): boolean {
+    const now = offered(field);
+    return now.told === told && now.options.every((option, index) => option === options[index]);
   }
 
   function watch(): void {
@@ -191,8 +218,11 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
       return;
     }
     if (shown.stale) {
-      show(field);
-      return;
+      shown.stale = false;
+      if (!isAsTold(shown)) {
+        show(field);
+        return;
+      }
     }
     const now = boxOf(field);
     if (now.x === box.x && now.y === box.y && now.width === box.width && now.height === box.height) return;
@@ -210,7 +240,9 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
     if (suggests(field)) {
       if (event.type === 'mousedown') {
         const { clientX } = event as MouseEvent;
-        if (focused() !== field && clientX < field.getBoundingClientRect().right - ARROW_PX) return;
+        const { left, right } = field.getBoundingClientRect();
+        const onArrow = isRtl(field) ? clientX <= left + ARROW_PX : clientX >= right - ARROW_PX;
+        if (focused() !== field && !onArrow) return;
       } else if (event.type === 'keydown') {
         const { key } = event as KeyboardEvent;
         if (key === 'Escape' || key === 'Enter') close();
@@ -279,7 +311,12 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
     if (shown?.id !== id) return { taken: false };
     const { field, options } = shown;
     const option = index === null ? null : options[index];
-    if (option === undefined || (option && (!option.isConnected || isDisabled(option)))) return { taken: false };
+    if (option === undefined || (option && isDisabled(option))) return { taken: false };
+    // The page changed its options since: the person chose from others, and sees these first.
+    if (option && !isAsTold(shown)) {
+      show(field);
+      return { taken: false };
+    }
     if (field instanceof HTMLInputElement) {
       close();
       if (option) put(field, option.value);

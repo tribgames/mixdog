@@ -347,8 +347,12 @@ export interface DesktopBrowserPageDialog {
 export interface DesktopBrowserPageList {
   id: string;
   kind: 'select' | 'suggestions';
-  /** The element, in CSS pixels of the viewport shown. */
+  /** What is in sight of the element, in CSS pixels of the viewport shown. */
   box: { x: number; y: number; width: number; height: number };
+  /** That viewport: the page's whole picture, which the list never leaves. */
+  viewport: { width: number; height: number };
+  /** The element is written from right to left. */
+  rtl?: true;
   options: Array<{
     label: string;
     /** A suggestion's own label, beside the value it gives. */

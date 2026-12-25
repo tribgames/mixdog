@@ -59,6 +59,7 @@ for (const [rendering, env] of [
     near(box, { x: 50, y: 60, width: 120, height: 24 }, 'the select');
     assert.deepEqual(select, {
       kind: 'select',
+      viewport: { width: 800, height: 600 },
       selected: 0,
       options: [
         { label: 'one' },
@@ -96,6 +97,25 @@ for (const [rendering, env] of [
       ['input:field', 'change:field:untrusted']
     );
     assert.deepEqual(seen.left.log, [], 'the change is told once');
+
+    assert.deepEqual(seen.away, { told: false, engineOpen: false }, 'a select outside the picture');
+    assert.deepEqual(seen.unseen, { told: false, engineOpen: false }, 'a select nobody can see');
+    near(seen.partly, { x: 0, y: 400, width: 30, height: 24 }, 'an element half out of the picture');
+    assert.equal(seen.strayed, null, 'an element taken out of the picture under its list');
+    assert.equal(seen.underFrame, null, 'a select its own frame does not show');
+    for (const [name, labels] of [
+      ['relabelled', ['first', 'other', 'third']],
+      ['revalued', ['first', 'other', 'third']],
+      ['hidden', ['first', 'other']],
+    ]) {
+      const { answer, ...rest } = seen[name];
+      assert.match(answer, /changed/, name);
+      assert.deepEqual(rest, { value: 'first', labels, quick: true }, name);
+    }
+    assert.ok(seen.keysAfter.includes('keydown:shift'), 'no key of the page is swallowed after a refused choice');
+    assert.equal(seen.rtl, true);
+    assert.equal(seen.rtlArrow, true, 'the arrow of a right-to-left field is at its left');
+    assert.deepEqual([seen.moved, seen.movedEngine], [null, false], 'a page another window shows leaves its list');
 
     near(seen.nested, { x: 332, y: 242, width: 120, height: 24 }, 'a select in a frame of another site');
     assert.equal(seen.nestedChoice, 'sent');

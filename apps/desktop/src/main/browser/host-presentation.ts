@@ -109,7 +109,7 @@ function createBrowserHostRemoteControl(options: {
       captured: options.remoteMedia?.captured,
       tabs: options.lists.closing(options.sessionTabs, (sessionId) => options.sessions.currentGuest(sessionId)),
       dialog: (guest) => options.prompts.describe(guest).dialog,
-      list: (guest) => options.lists.describe(guest, 'client'),
+      list: (guest, viewport) => options.lists.describe(guest, 'client', viewport),
       drive: options.remoteDrive,
       state,
       cdp,
@@ -302,6 +302,7 @@ export function createBrowserHostPresentation(options: {
     bounded: cdp.bounded,
   });
   views.onMoved((sessionId, guests, ended) => {
+    lists.moved(guests);
     if (!ended) return;
     presentationReads.release(ended);
     pageSurface.release(ended);

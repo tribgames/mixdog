@@ -976,13 +976,13 @@ export default function RemoteBrowserPane({
         {/* Every touch on the page drives the PC page, so the phone's
             swipe that pushes this sheet away starts on its own edge strip. */}
         {phone && <div className="browser-remote-swipe-grip" data-edge-swipe-grip="" aria-hidden="true" />}
-        {frame?.list && shownGeometry && active && !awaitingFit && (
+        {frame?.list && active && !awaitingFit && (
           <BrowserPageList
             key={`${frame.documentId}:${frame.list.id}`}
             list={frame.list}
-            frame={shownGeometry}
             picture={surfaceRef}
             page={contentRef}
+            phone={phone}
             keyboard={phone ? undefined : keyboardRef}
             choose={(requestId, index) =>
               void control({ type: 'choose-option', requestId, index, documentId: frame.documentId })

@@ -38,7 +38,7 @@ export interface BrowserRemoteControlHost {
    *  client answers it through the pane's own answer path. */
   dialog?(guest: WebContents): DesktopBrowserPageDialog | undefined;
   /** The page's open list, as the local pane shows it. */
-  list?(guest: WebContents): DesktopBrowserPageList | undefined;
+  list?(guest: WebContents, viewport: { width: number; height: number }): DesktopBrowserPageList | undefined;
   assertResolvedUrlAllowed(url: string, pageGenerated: boolean): Promise<void>;
   /** The local pane's CDP input dispatch, under the caller's document guard. */
   dispatchPageInput(
@@ -137,8 +137,6 @@ export interface RemoteStream {
   geometry: RemoteLockedGeometry | null;
   /** The page's device pixel ratio, read when a run starts; null if unreadable. */
   pixelRatio: number | null;
-  /** The open list the viewer was last told of, as JSON; '' for none. */
-  list: string;
   /** The focused field of document `documentId`, as the page last said; null before it did. */
   field: { documentId: string; focused: DesktopRemoteBrowserFocusedField } | null;
 }
@@ -160,8 +158,7 @@ export function createRemoteStream(
 ): RemoteStream {
   const created: RemoteStream = {
     options,
-    // From the clock, so that a session's next stream counts on from the last.
-    seq: Date.now(),
+    seq: 0,
     run: null,
     signature: '',
     checking: false,
@@ -179,7 +176,6 @@ export function createRemoteStream(
     driven: null,
     geometry: null,
     pixelRatio: null,
-    list: '',
     field: null,
   };
   created.watch.unref?.();

@@ -18,6 +18,7 @@ const SELECT = {
   id: 'list_1',
   kind: 'select',
   box: { x: 100, y: 50, width: 200, height: 20 },
+  viewport: { width: 800, height: 600 },
   options: [
     { label: 'one' },
     { label: 'no', disabled: true },
@@ -34,8 +35,9 @@ const SUGGESTIONS = {
   selected: -1,
 };
 
-/** The picture stands at 300,100 and shows an 800x600 page at half its size. */
-async function mount(t, list) {
+/** The picture stands at 300,100 and shows an 800x600 page at half its size, in a pane at 250,80. `paneWidth`: the
+ *  pane's own width where it is drawn scaled. */
+async function mount(t, list, { phone = false, paneWidth, menuSize } = {}) {
   const answers = [];
   const host = document.createElement('main');
   host.innerHTML = '<div id="page"><div id="picture"></div><textarea id="line"></textarea></div><section></section>';
@@ -44,11 +46,27 @@ async function mount(t, list) {
   const [page, picture, keyboard] = ['#page', '#picture', '#line'].map(at);
   picture.current.getBoundingClientRect = () => ({ left: 300, top: 100, width: 400, height: 300 });
   keyboard.current.focus();
-  const root = createRoot(host.querySelector('section'));
-  const frame = { width: 1600, height: 1200, viewportWidth: 800, viewportHeight: 600 };
+  const pane = host.querySelector('section');
+  pane.getBoundingClientRect = () => ({ left: 250, top: 80, right: 750, bottom: 480, width: 500, height: 400 });
+  if (paneWidth) Object.defineProperty(pane, 'offsetWidth', { value: paneWidth });
+  if (menuSize) {
+    const { prototype } = window.HTMLElement;
+    const size = { offsetWidth: menuSize[0], scrollHeight: menuSize[1] };
+    for (const [name, value] of Object.entries(size)) {
+      const own = Object.getOwnPropertyDescriptor(prototype, name);
+      Object.defineProperty(prototype, name, {
+        configurable: true,
+        get() {
+          return this.className === 'browser-page-options' ? value : 0;
+        },
+      });
+      t.after(() => (own ? Object.defineProperty(prototype, name, own) : delete prototype[name]));
+    }
+  }
+  const root = createRoot(pane);
   const choose = (id, index) => answers.push([id, index]);
   await act(async () =>
-    root.render(React.createElement(BrowserPageList, { list, frame, page, picture, keyboard, choose }))
+    root.render(React.createElement(BrowserPageList, { list, page, picture, keyboard, phone, choose }))
   );
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   const end = async () => {
@@ -57,9 +75,10 @@ async function mount(t, list) {
     host.remove();
   };
   t.after(() => host.isConnected && end());
-  const menu = () => document.querySelector('.mx-menu');
+  const layer = host.querySelector('.browser-page-list');
+  const menu = () => layer.querySelector('[role=listbox]');
   const options = () => [...menu().querySelectorAll('[role=option]')];
-  return { answers, page, keyboard, menu, options, end, anchor: host.querySelector('.browser-page-list') };
+  return { answers, page, keyboard, menu, options, end, layer };
 }
 
 const press = (target, name) =>
@@ -67,43 +86,86 @@ const press = (target, name) =>
     const event = new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true });
     target.dispatchEvent(event);
   });
-const focused = () => document.activeElement.textContent;
+const active = (menu) => menu.querySelector('[data-active="true"]')?.textContent;
+const edges = ({ left, top, width, height }) => [left, top, width, height];
 
-test("a page's select opens as the app's menu on the element's box, with its groups and disabled options", async (t) => {
-  const { anchor, menu, options, answers } = await mount(t, SELECT);
-  const { left, top, width, height } = anchor.style;
-  assert.deepEqual([left, top, width, height], ['350px', '125px', '100px', '10px']);
+test("a page's list is drawn inside the page's picture, under its element, with groups and disabled options", async (t) => {
+  const { layer, menu, options, answers } = await mount(t, SELECT, { menuSize: [120, 80] });
+  assert.deepEqual(edges(layer.style), ['50px', '20px', '400px', '300px'], 'the layer is the picture');
+  assert.deepEqual([menu().style.left, menu().style.top, menu().style.minWidth], ['50px', '35px', '100px']);
+  assert.equal(document.querySelector('.mx-menu'), null, 'it is not a menu of the app');
   assert.deepEqual(
-    options().map((option) => [option.textContent, option.disabled]),
+    options().map((option) => [option.textContent, option.getAttribute('aria-disabled')]),
     [
-      ['one', false],
-      ['no', true],
-      ['two', false],
-      ['four', false],
-      ['four more', false],
+      ['one', null],
+      ['no', 'true'],
+      ['two', null],
+      ['four', null],
+      ['four more', null],
     ]
   );
-  assert.equal(menu().querySelector('.usage-menu-group').textContent, 'Group');
-  assert.equal(menu().querySelectorAll('[role=separator]').length, 1);
+  assert.equal(menu().querySelector('.browser-page-option-group').textContent, 'Group');
+  assert.equal(menu().querySelectorAll('hr').length, 1);
+  await act(async () => options()[1].click());
+  assert.deepEqual(answers, [], 'a disabled option is none');
   await act(async () => options()[2].click());
   assert.deepEqual(answers, [['list_1', 2]]);
-  assert.equal(menu(), null, 'the menu goes with the choice');
+  assert.equal(menu(), null, 'the list goes with the choice');
+});
+
+test('a list is held to the picture: it turns at the lower edge and never passes a side', async (t) => {
+  const low = { ...SELECT, box: { x: 700, y: 560, width: 90, height: 20 } };
+  const { menu } = await mount(t, low, { menuSize: [200, 150] });
+  assert.deepEqual([menu().style.left, menu().style.top], ['200px', '130px']);
+});
+
+test('a list written from right to left stands on the right edge of its element', async (t) => {
+  const { menu } = await mount(t, { ...SELECT, rtl: true }, { menuSize: [130, 80] });
+  assert.equal(menu().dir, 'rtl');
+  assert.equal(menu().style.left, '20px');
+});
+
+test('a pane drawn at half its size scales the list once', async (t) => {
+  const { layer, menu } = await mount(t, SELECT, { paneWidth: 1000, menuSize: [120, 80] });
+  assert.deepEqual(edges(layer.style), ['100px', '40px', '800px', '600px']);
+  assert.deepEqual([menu().style.left, menu().style.top, menu().style.minWidth], ['100px', '70px', '200px']);
 });
 
 test('the keys and type-ahead walk the options, Enter chooses, and the focus goes back to the page', async (t) => {
   const { menu, answers, keyboard, end } = await mount(t, SELECT);
-  assert.equal(focused(), 'one');
+  assert.equal(document.activeElement, menu());
+  assert.equal(active(menu()), 'one');
   await press(menu(), 'ArrowDown');
-  assert.equal(focused(), 'two', 'a disabled option is passed over');
+  assert.equal(active(menu()), 'two', 'a disabled option is passed over');
   await press(menu(), 'f');
-  assert.equal(focused(), 'four');
+  assert.equal(active(menu()), 'four');
   for (const typed of 'our m') await press(menu(), typed);
-  assert.equal(focused(), 'four more');
+  assert.equal(active(menu()), 'four more');
+  await press(menu(), 'ArrowDown');
+  assert.equal(active(menu()), 'four more', 'the last one is the end');
   await press(menu(), 'Enter');
   assert.deepEqual(answers, [['list_1', 4]]);
   await end();
   assert.equal(document.activeElement, keyboard.current.isConnected ? keyboard.current : document.body);
 });
+
+for (const list of [SELECT, SUGGESTIONS])
+  test(`a press outside the page closes a list of ${list.kind}`, async (t) => {
+    const { menu, answers } = await mount(t, list);
+    await act(async () => document.body.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true })));
+    assert.equal(menu(), null);
+    assert.deepEqual(answers, [['list_1', null]]);
+  });
+
+for (const list of [SELECT, SUGGESTIONS])
+  test(`on a phone a list of ${list.kind} is a sheet in the picture, closed by a tap beside it`, async (t) => {
+    const { layer, menu, options, answers } = await mount(t, list, { phone: true });
+    assert.equal(menu().style.bottom, '0px');
+    assert.ok('phone' in layer.dataset);
+    await act(async () => layer.querySelector('.browser-page-list-beside').click());
+    assert.deepEqual(answers, [['list_1', null]]);
+    assert.equal(options.length, 0);
+  });
 
 test('Escape and the window losing focus close without a choice; a press on the page is left to the page', async (t) => {
   const escaped = await mount(t, SELECT);

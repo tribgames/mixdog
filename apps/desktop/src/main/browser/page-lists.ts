@@ -35,10 +35,19 @@ interface OpenList {
   local: number;
   frame: WebFrameMain;
   /** Where its frame stands in the page; null until told. */
-  place: BrowserFramePlace | null;
+  place: Place | null;
   documentId: string;
   box: BrowserListBox;
-  list: Omit<DesktopBrowserPageList, 'id' | 'box'>;
+  list: Omit<DesktopBrowserPageList, 'id' | 'box' | 'viewport'>;
+}
+
+interface Place {
+  x: number;
+  y: number;
+  scaleX: number;
+  scaleY: number;
+  /** What the frames around it let be seen of it, in the page's own viewport; null: they are none. */
+  sight: BrowserListBox | null;
 }
 
 const finite = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
@@ -49,6 +58,15 @@ const boxOf = (value: BrowserListBox | undefined): BrowserListBox => ({
   width: finite(value?.width),
   height: finite(value?.height),
 });
+/** What two boxes share; null when that is less than a pixel. */
+function shared(one: BrowserListBox, other: BrowserListBox): BrowserListBox | null {
+  const x = Math.max(one.x, other.x);
+  const y = Math.max(one.y, other.y);
+  const width = Math.min(one.x + one.width, other.x + other.width) - x;
+  const height = Math.min(one.y + one.height, other.y + other.height) - y;
+  return width >= 1 && height >= 1 ? { x, y, width, height } : null;
+}
+const NOTHING: BrowserListBox = { x: 0, y: 0, width: 0, height: 0 };
 function optionOf(value: BrowserListOption): BrowserListOption {
   return {
     label: text(value?.label),
@@ -72,6 +90,7 @@ export function createBrowserPageLists(host: {
   const opened = new Map<WebContents, OpenList>();
   const viewers = new WeakMap<WebContents, BrowserListViewer>();
   const asked = new Map<number, { frame: WebFrameMain; answer(value: unknown): void }>();
+  const watched = new WeakSet<WebContents>();
   let serial = 0;
 
   function ask<T>(frame: WebFrameMain, request: BrowserListRequest): Promise<T | null> {
@@ -91,17 +110,25 @@ export function createBrowserPageLists(host: {
   }
 
   /** Each frame around the list tells where the one inside it stands. */
-  async function placeOf(frame: WebFrameMain): Promise<BrowserFramePlace | null> {
-    let place: BrowserFramePlace = { x: 0, y: 0, scaleX: 1, scaleY: 1 };
+  async function placeOf(frame: WebFrameMain): Promise<Place | null> {
+    let place: Place = { x: 0, y: 0, scaleX: 1, scaleY: 1, sight: null };
     for (let outer = frame.parent; outer; outer = outer.parent) {
       const at = await ask<BrowserFramePlace>(outer, { type: 'place' });
       if (!at) return null;
       const [scaleX, scaleY] = [finite(at.scaleX), finite(at.scaleY)];
+      const box = boxOf(at);
+      const outward = (inner: BrowserListBox): BrowserListBox => ({
+        x: box.x + inner.x * scaleX,
+        y: box.y + inner.y * scaleY,
+        width: inner.width * scaleX,
+        height: inner.height * scaleY,
+      });
       place = {
-        x: finite(at.x) + place.x * scaleX,
-        y: finite(at.y) + place.y * scaleY,
+        x: box.x + place.x * scaleX,
+        y: box.y + place.y * scaleY,
         scaleX: place.scaleX * scaleX,
         scaleY: place.scaleY * scaleY,
+        sight: place.sight ? (shared(outward(place.sight), box) ?? NOTHING) : box,
       };
     }
     return place;
@@ -110,6 +137,10 @@ export function createBrowserPageLists(host: {
   async function open(guest: WebContents, frame: WebFrameMain, report: Extract<BrowserListReport, { type: 'open' }>) {
     // The agent's own clicks on a page put nothing before the person.
     if (state.for(guest).actor !== 'person') return;
+    if (!watched.has(guest)) {
+      watched.add(guest);
+      guest.once('destroyed', () => opened.delete(guest));
+    }
     const previous = opened.get(guest);
     serial += 1;
     const entry: OpenList = {
@@ -124,6 +155,7 @@ export function createBrowserPageLists(host: {
         kind: report.kind === 'suggestions' ? 'suggestions' : 'select',
         options: (Array.isArray(report.options) ? report.options : []).slice(0, MAX_OPTIONS).map(optionOf),
         selected: Math.trunc(finite(report.selected)),
+        ...(report.rtl ? { rtl: true } : {}),
       },
     };
     opened.set(guest, entry);
@@ -185,24 +217,36 @@ export function createBrowserPageLists(host: {
     used(guest: WebContents, viewer: BrowserListViewer): void {
       viewers.set(guest, viewer);
     },
-    describe(guest: WebContents, viewer: BrowserListViewer): DesktopBrowserPageList | undefined {
+    /** The list as `viewer` shows it over the page's picture of `viewport`. One whose element is not in sight there
+     *  closes: the page may open a list on an element anywhere. */
+    describe(
+      guest: WebContents,
+      viewer: BrowserListViewer,
+      viewport: { width: number; height: number }
+    ): DesktopBrowserPageList | undefined {
       const entry = opened.get(guest);
       if (!entry?.place || entry.viewer !== viewer) return undefined;
       if (entry.documentId !== browserDocumentId(state, guest) || entry.frame.isDestroyed()) {
         opened.delete(guest);
         return undefined;
       }
-      const { place, box } = entry;
-      return {
-        id: entry.id,
-        ...entry.list,
-        box: {
-          x: place.x + box.x * place.scaleX,
-          y: place.y + box.y * place.scaleY,
-          width: box.width * place.scaleX,
-          height: box.height * place.scaleY,
-        },
+      // No picture is described yet.
+      if (!(viewport.width >= 1 && viewport.height >= 1)) return undefined;
+      const { place } = entry;
+      const element = {
+        x: place.x + entry.box.x * place.scaleX,
+        y: place.y + entry.box.y * place.scaleY,
+        width: entry.box.width * place.scaleX,
+        height: entry.box.height * place.scaleY,
       };
+      const picture = { x: 0, y: 0, ...viewport };
+      const inFrames = place.sight ? shared(element, place.sight) : element;
+      const box = inFrames && shared(inFrames, picture);
+      if (!box) {
+        close(guest);
+        return undefined;
+      }
+      return { id: entry.id, ...entry.list, box, viewport };
     },
     async choose(guest: WebContents, choice: { requestId: string; index: number | null }, press: Press): Promise<void> {
       const entry = opened.get(guest);
@@ -214,6 +258,10 @@ export function createBrowserPageLists(host: {
       if (!known || (index !== null && (!option || option.disabled))) throw new Error(LIST_CHANGED);
       opened.delete(guest);
       if (!(await answer(known, index, press)) && index !== null) throw new Error(LIST_CHANGED);
+    },
+    /** Pages another window shows from now on. */
+    moved(guests: readonly WebContents[]): void {
+      for (const guest of guests) close(guest);
     },
     /** Another tab shown closes the list of the one left. */
     closing<T extends Pick<SessionTabStrip, 'select' | 'create'>>(

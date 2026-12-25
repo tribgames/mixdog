@@ -213,17 +213,6 @@ function createStreamFeed(
         stream.layout !== 'undecided' && fitApplied(stream, guest, documentId) && current && view.size.width > 0;
       stream.pending = settled ? { ...frame, fitSettled: true } : frame;
     }
-    const list = frame.list ? JSON.stringify(frame.list) : '';
-    if (list !== stream.list) {
-      stream.list = list;
-      // The service holds a picture's facts until the picture is there, which may be the next paint: a list goes ahead.
-      const { image: _picture, ...facts } = stream.pending;
-      void new Promise<void>((resolve) => resolve(host.publishFrame(facts))).catch(() => undefined);
-      if (!image) {
-        stream.pending = null;
-        return;
-      }
-    }
     schedulePublish(stream, host.publishFrame, () => handOffEnded(cdp, stream));
   }
 

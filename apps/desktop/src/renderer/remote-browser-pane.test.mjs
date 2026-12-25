@@ -2491,22 +2491,23 @@ test('stored-login suggestions come from the host and filling names only the cre
   }
 });
 
-test("the page's open list stands over the picture, survives an overtaken frame, and its choice goes to the page", () =>
+test("the page's open list stands in the picture, and its choice goes to the page", () =>
   withPane(async ({ state }) => {
     await showFrame(state);
+    const picture = document.querySelector('.browser-remote-content img').getBoundingClientRect();
+    document.querySelector('.browser-remote-stage').getBoundingClientRect = () => picture;
     const box = { x: 20, y: 10, width: 60, height: 10 };
-    const list = { id: 'list_1', kind: 'select', box, options: [{ label: 'one' }, { label: 'two' }], selected: 0 };
-    const options = () => [...document.querySelectorAll('.mx-menu [role=option]')];
+    const list = {
+      ...{ id: 'list_1', kind: 'select', box, viewport: { width: 400, height: 300 }, selected: 0 },
+      options: [{ label: 'one' }, { label: 'two' }],
+    };
+    const options = () => [...document.querySelectorAll('.browser-page-list [role=option]')];
     await act(async () => state.listener(streamFrame({ seq: 3, image: undefined, list })));
-    // Its picture held this one back: what it says of the page is older.
-    await act(async () => state.listener(streamFrame({ seq: 2 })));
     await flush();
     assert.deepEqual(
       options().map((option) => option.textContent),
       ['one', 'two']
     );
-    const { left, top, width } = document.querySelector('.browser-page-list').style;
-    assert.deepEqual([left, top, width], ['20px', '10px', '60px']);
     state.controls.length = 0;
     await act(async () => options()[1].click());
     await flush();
@@ -2516,4 +2517,13 @@ test("the page's open list stands over the picture, survives an overtaken frame,
     );
     await act(async () => state.listener(streamFrame({ seq: 4, image: undefined })));
     assert.equal(options().length, 0);
+  }));
+
+test('a stream that starts over counts from the start again, and is believed', () =>
+  withPane(async ({ state }) => {
+    await showFrame(state);
+    await act(async () => state.listener(streamFrame({ seq: 40, title: 'Before' })));
+    await act(async () => state.listener(streamFrame({ seq: 1, canGoBack: true })));
+    await flush();
+    assert.equal(document.querySelector('[aria-label="Back"]').disabled, false);
   }));

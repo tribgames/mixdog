@@ -360,7 +360,6 @@ export const IsolatedBrowserView = forwardRef<
         <BrowserPageList
           key={frame.list.id}
           list={frame.list}
-          frame={frame}
           picture={image}
           page={surface}
           keyboard={keyboard}

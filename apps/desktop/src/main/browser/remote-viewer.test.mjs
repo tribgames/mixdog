@@ -12,7 +12,7 @@ async function settle() {
   for (let index = 0; index < 8; index++) await flush();
 }
 
-function fixture(t, { tabs, dialog, list, leave, pixelRatio, screenshot, video } = {}) {
+function fixture(t, { tabs, dialog, leave, pixelRatio, screenshot, video } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'] });
   const state = new BrowserGuestStateStore();
   const changes = [];
@@ -47,7 +47,6 @@ function fixture(t, { tabs, dialog, list, leave, pixelRatio, screenshot, video }
   const remote = createBrowserRemoteControl({
     tabs,
     dialog,
-    list,
     leave,
     state,
     cdp: {
@@ -1369,29 +1368,6 @@ test('frames carry the dialog the pane offers, and a new or answered dialog push
   await f.advance(200);
   assert.equal(f.frames.length, count + 2);
   assert.equal(f.frames.at(-1).dialog, undefined, 'an answered dialog leaves the client too');
-});
-
-test('a list that opens or closes reaches the client ahead of the picture that comes with it', async (t) => {
-  const shown = { list: undefined };
-  const f = fixture(t, { list: () => shown.list });
-  await f.remote.remoteBrowserStream('s', SIZE);
-  f.screencastFrame(f.a);
-  await f.advance(100);
-  const told = () => f.frames.splice(0).map(({ list, image }) => [list?.id, Boolean(image)]);
-  told();
-  shown.list = { id: 'list_1', kind: 'select', box: { x: 0, y: 0, width: 9, height: 9 }, options: [], selected: -1 };
-  f.screencastFrame(f.a, 2, undefined, 'BBBB');
-  await f.advance(100);
-  assert.deepEqual(told(), [
-    ['list_1', false],
-    ['list_1', true],
-  ]);
-  f.screencastFrame(f.a, 3, undefined, 'CCCC');
-  await f.advance(100);
-  assert.deepEqual(told(), [['list_1', true]], 'told once');
-  shown.list = undefined;
-  await f.advance(200);
-  assert.deepEqual(told(), [[undefined, false]]);
 });
 
 test('a fresh stream carries a pending dialog before any pixels, so the client can answer what blocks them', async (t) => {

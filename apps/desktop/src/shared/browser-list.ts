@@ -6,16 +6,14 @@ export const BROWSER_LIST_CHANNEL = 'mixdog-browser-list';
 export type BrowserListBox = DesktopBrowserPageList['box'];
 export type BrowserListOption = DesktopBrowserPageList['options'][number];
 
-/** Where a frame's document stands in its parent's: its origin and its scale. */
-export interface BrowserFramePlace {
-  x: number;
-  y: number;
+/** Where a frame's document stands in its parent's: the box it shows through, and its scale. */
+export interface BrowserFramePlace extends BrowserListBox {
   scaleX: number;
   scaleY: number;
 }
 
 export type BrowserListReport =
-  | ({ type: 'open'; id: number } & Pick<DesktopBrowserPageList, 'kind' | 'box' | 'options' | 'selected'>)
+  | ({ type: 'open'; id: number } & Pick<DesktopBrowserPageList, 'kind' | 'box' | 'options' | 'selected' | 'rtl'>)
   | { type: 'moved'; id: number; box: BrowserListBox }
   | { type: 'closed'; id: number }
   /** What the list stands in scrolled, in its own frame or one around it. */

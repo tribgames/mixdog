@@ -30,8 +30,13 @@ const ROOT = (other: string) => `<!doctype html>${LOG}<body style="margin:0;heig
 <select id=big style="left:200px;top:60px">${Array.from({ length: 600 }, (_, at) => `<option>row ${at}`).join('')}</select>
 <select id=many multiple style="left:350px;top:60px;height:60px"><option>a<option>b</select>
 <input id=field list=words style="left:50px;top:160px"><datalist id=words><option>apple<option>apricot<option value=pear>Birne</datalist>
+<select id=away style="left:-500px;top:-80px"><option>Allow<option>Deny</select>
+<select id=unseen style="left:50px;top:400px;visibility:hidden"><option>Allow</select><button id=trigger type=button style="position:absolute;left:50px;top:500px;width:120px;height:24px">open</button>
+<select id=shift style="left:200px;top:400px"><option>first<option>second<option>third</select>
+<select id=arab dir=rtl style="left:350px;top:400px"><option>x<option>y</select>
+<input id=hebrew dir=rtl list=words style="left:500px;top:400px">
 </form><iframe id=frame src="${other}/frame" style="left:300px;top:200px;width:300px;height:200px;border:5px solid;padding:7px"></iframe>`;
-const FRAME = `<!doctype html>${LOG}<body style="margin:0;height:900px"><select id=inner style="left:20px;top:30px"><option>x<option>y</select>`;
+const FRAME = `<!doctype html>${LOG}<body style="margin:0;height:900px"><select id=inner style="left:20px;top:30px"><option>x<option>y</select><select id=under style="left:20px;top:500px"><option>x</select><button id=trigger type=button style="position:absolute;left:150px;top:30px;width:60px;height:24px" onclick="under.showPicker()">open</button>`;
 
 async function run(): Promise<void> {
   const keep = new BrowserWindow({ show: false });
@@ -75,10 +80,14 @@ async function run(): Promise<void> {
     await cdp('Emulation.setFocusEmulationEnabled', { enabled: true });
     await pause(300);
     const read = (script: string) => guest.executeJavaScript(script);
+    const describe = (viewer: 'pane' | 'client' = 'pane') => {
+      const zoom = guest.getZoomFactor();
+      return lists.describe(guest, viewer, { width: 800 / zoom, height: 600 / zoom });
+    };
     const until = async (open: boolean) => {
       const end = Date.now() + 4_000;
-      while (Boolean(lists.describe(guest, 'pane')) !== open && Date.now() < end) await pause(20);
-      return lists.describe(guest, 'pane') ?? null;
+      while (Boolean(describe()) !== open && Date.now() < end) await pause(20);
+      return describe() ?? null;
     };
     const press = async (x: number, y: number, session?: string) => {
       for (const type of ['mousePressed', 'mouseReleased'])
@@ -93,7 +102,7 @@ async function run(): Promise<void> {
         await cdp('Input.dispatchKeyEvent', { type, key: name, code: name, windowsVirtualKeyCode: code });
     };
     const choose = async (index: number | null) => {
-      const list = lists.describe(guest, 'pane');
+      const list = describe();
       if (!list) return 'no list';
       return lists.choose(guest, { requestId: list.id, index }, cdp).then(
         () => 'sent',
@@ -113,7 +122,7 @@ async function run(): Promise<void> {
     await press(100, 72);
     await engineOpen(true);
     await pause(200);
-    results.agent = lists.describe(guest, 'pane') ?? null;
+    results.agent = describe() ?? null;
     await key('Escape', 27);
     await engineOpen(false);
     state.for(guest).actor = 'person';
@@ -121,7 +130,7 @@ async function run(): Promise<void> {
 
     await press(100, 72);
     results.select = await until(true);
-    results.elsewhere = lists.describe(guest, 'client') ?? null;
+    results.elsewhere = describe('client') ?? null;
     results.disabledChoice = await choose(1);
     results.stale = await lists.choose(guest, { requestId: 'list_0', index: 0 }, cdp).then(
       () => 'sent',
@@ -140,7 +149,7 @@ async function run(): Promise<void> {
 
     await press(400, 80);
     await pause(300);
-    results.multiple = lists.describe(guest, 'pane') ?? null;
+    results.multiple = describe() ?? null;
 
     await press(60, 172);
     await pause(100);
@@ -148,11 +157,83 @@ async function run(): Promise<void> {
     results.suggestions = await until(true);
     await cdp('Input.insertText', { text: 'ap' });
     await pause(300);
-    results.typed = lists.describe(guest, 'pane')?.options.map(({ label }) => label);
+    results.typed = describe()?.options.map(({ label }) => label);
     await page();
     results.suggested = [await choose(1), await page()];
     await read('field.blur()');
     results.left = await page();
+
+    // The page opens lists on elements of its own that are not in sight.
+    const openedBy = async (target: string) => {
+      await read(`trigger.onclick = () => ${target}.showPicker(); void 0`);
+      await press(100, 512);
+      const open = async () => read(`${target}.matches(':open')`);
+      const end = Date.now() + 2_000;
+      let told = false;
+      let engine = await open();
+      while (Date.now() < end) {
+        told ||= Boolean(describe());
+        const now = await open();
+        if (engine && !now) break;
+        engine = now;
+        await pause(20);
+      }
+      return { told, engineOpen: await open() };
+    };
+    results.away = await openedBy('away');
+    results.unseen = await openedBy('unseen');
+    await page();
+
+    // The page changes its options under a list that is shown.
+    const changedBy = async (script: string, index: number) => {
+      await press(260, 412);
+      const shown = await until(true);
+      await read(script);
+      const start = Date.now();
+      const answer = await lists.choose(guest, { requestId: shown?.id ?? '', index }, cdp).then(
+        () => 'sent',
+        (error: Error) => error.message
+      );
+      const value = await read('shift.value');
+      const labels = describe()?.options.map(({ label }) => label);
+      if (describe()) await choose(null);
+      return { answer, value, labels, quick: Date.now() - start < 3_000 };
+    };
+    results.relabelled = await changedBy('shift.options[1].text = "other"; void 0', 1);
+    results.revalued = await changedBy('shift.options[1].value = "revalued"; void 0', 1);
+    results.hidden = await changedBy('shift.options[2].style.display = "none"; void 0', 2);
+    // Its keys are the page's again at once.
+    await read('shift.focus(); log.splice(0); void 0');
+    await key('a', 65);
+    results.keysAfter = await read('log.splice(0)');
+
+    await press(410, 412);
+    results.rtl = (await until(true))?.rtl;
+    await choose(null);
+    await press(510, 412);
+    results.rtlArrow = (await until(true))?.rtl;
+    // The page takes the field out of the picture under its list.
+    const goneTo = async (left: number) => {
+      await read(`hebrew.style.left = "${left}px"; void 0`);
+      await pause(300);
+      return describe()?.box ?? null;
+    };
+    results.partly = await goneTo(-90);
+    results.strayed = await goneTo(-500);
+    await read('hebrew.blur()');
+    await until(false);
+
+    await press(410, 412);
+    await until(true);
+    lists.moved([guest]);
+    results.moved = describe() ?? null;
+    await pause(300);
+    results.movedEngine = await read('arab.matches(":open")');
+
+    await press(180, 42, frameSession);
+    await pause(400);
+    results.underFrame = describe() ?? null;
+    await pause(300);
 
     await press(80, 42, frameSession);
     const nested = await until(true);
@@ -171,7 +252,7 @@ async function run(): Promise<void> {
     results.scrolledBox = (await until(true))?.box;
     await read('s.style.left = "70px"');
     await pause(300);
-    results.movedBox = lists.describe(guest, 'pane')?.box;
+    results.movedBox = describe()?.box;
     await read('s.remove()');
     results.afterRemoval = await until(false);
     guest.setZoomFactor(1.5);
@@ -179,7 +260,7 @@ async function run(): Promise<void> {
     await press(250, 52);
     results.zoomed = (await until(true))?.box;
     await guest.loadURL(`http://127.0.0.1:${port}/again`);
-    results.afterNavigation = lists.describe(guest, 'pane') ?? null;
+    results.afterNavigation = describe() ?? null;
   } finally {
     lists.dispose();
     window.destroy();
