@@ -49,7 +49,12 @@ export function useBrowserFullscreen(sessionId: string, pane: RefObject<HTMLElem
     const changes = new MutationObserver(look);
     changes.observe(document.body, { subtree: true, childList: true, attributes: true });
     look();
-    return () => changes.disconnect();
+    // The pane cannot rise over the title bar from where it stands: the bar goes.
+    document.documentElement.dataset.pageFullscreen = '';
+    return () => {
+      changes.disconnect();
+      delete document.documentElement.dataset.pageFullscreen;
+    };
   }, [fullscreen, sessionId, pane]);
   return fullscreen;
 }

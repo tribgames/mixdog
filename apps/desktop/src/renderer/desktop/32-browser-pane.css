@@ -25,6 +25,10 @@
   background: #000;
 }
 
+:root[data-page-fullscreen] .topbar {
+  visibility: hidden;
+}
+
 .browser-pane.is-page-fullscreen > :not(.browser-pane-content) {
   display: none;
 }

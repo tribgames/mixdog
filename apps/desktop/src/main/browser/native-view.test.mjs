@@ -293,8 +293,8 @@ test('a page in fullscreen gives way as any other: parked when asked, tabs switc
 
 test('the views over the page go with the document that opened them', () => {
   for (const end of [
-    (contents) => contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }, 'app://', false, true),
-    (contents) => contents.emit('render-process-gone'),
+    ({ webContents }) => webContents.emit('did-navigate'),
+    ({ webContents }) => webContents.emit('render-process-gone'),
   ]) {
     const { main } = fixture();
     const opened = [1, 2].map((at) =>
@@ -302,10 +302,8 @@ test('the views over the page go with the document that opened them', () => {
         webContents: new Contents(),
       })
     );
-    main.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true }, 'app://#a', true, true);
-    main.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false }, 'x://', false, false);
     assert.equal(main.contentView.children.length, 2);
-    end(main.webContents);
+    end(main);
     assert.deepEqual(main.contentView.children, []);
     assert.ok(opened.every((contents) => contents.isDestroyed()));
   }

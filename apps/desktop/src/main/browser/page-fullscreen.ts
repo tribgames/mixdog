@@ -6,6 +6,8 @@ interface PageFullscreenHost {
   /** Who shows the page: the session's panel, or a part of it in a window of its own (part-views). */
   viewerOf(guest: WebContents): string | null | undefined;
   currentGuest(viewer: string): WebContents | null;
+  /** Whether a pane on this PC shows the page. */
+  isShown(guest: WebContents): boolean;
   /** The pane of `viewer` fills `shell` (or gives it back). */
   changed(viewer: string, active: boolean, shell: BrowserWindow): void;
 }
@@ -49,6 +51,10 @@ export function createPageFullscreen(host: PageFullscreenHost) {
       exitAll();
     };
     const before = shell.isFullScreen();
+    // A page shown natively covers all of the window, which Chromium then takes for hidden and draws no more: its
+    // document could neither make room for the page's own size again nor for what the app has to show.
+    const { backgroundThrottling } = shell.webContents;
+    shell.webContents.backgroundThrottling = false;
     shell.webContents.on('before-input-event', onShellInput);
     shell.webContents.on('did-start-navigation', onNavigation);
     shell.webContents.on('render-process-gone', exitAll);
@@ -58,6 +64,7 @@ export function createPageFullscreen(host: PageFullscreenHost) {
       pages,
       before,
       release() {
+        shell.webContents.backgroundThrottling = backgroundThrottling;
         shell.webContents.off('before-input-event', onShellInput);
         shell.webContents.off('did-start-navigation', onNavigation);
         shell.webContents.off('render-process-gone', exitAll);
@@ -69,7 +76,7 @@ export function createPageFullscreen(host: PageFullscreenHost) {
   function enter(guest: WebContents): void {
     const viewer = host.viewerOf(guest);
     // A page nobody is looking at has no window to fill.
-    if (!viewer || host.currentGuest(viewer) !== guest) return;
+    if (!viewer || host.currentGuest(viewer) !== guest || !host.isShown(guest)) return;
     const shell = host.shellOf(guest);
     if (shell.isDestroyed() || !shell.isVisible()) return;
     let held = shells.get(shell);

@@ -167,6 +167,7 @@ export function createBrowserHostPages(options: {
     shellOf: views.windowOfGuest,
     viewerOf: views.viewerOf,
     currentGuest: views.currentGuest,
+    isShown: (guest) => base.display.isShown(guest),
     // Another window of the session shows another page: it is not told.
     changed: (viewer, active, shell) => {
       if (!views.isGone(viewer)) {

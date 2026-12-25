@@ -429,6 +429,7 @@ test('a page in fullscreen gives the window back for an approval or a dialog of 
     added.push(put('<section class="approval-prompt" data-settled="true"></section>'), put('<div role="tooltip"></div>'));
     await act(async () => {});
     assert.deepEqual(left, []);
+    assert.equal(document.documentElement.dataset.pageFullscreen, '');
     for (const waiting of ['<section class="approval-prompt"></section>', '<div role="dialog" aria-modal="true"></div>']) {
       const asking = put(waiting);
       await waitFor(() => left.length > 0);
@@ -437,6 +438,8 @@ test('a page in fullscreen gives the window back for an approval or a dialog of 
       await act(async () => {});
       left.length = 0;
     }
+    await act(async () => tell({ sessionId: 'full', active: false }));
+    assert.equal(document.documentElement.dataset.pageFullscreen, undefined);
   } finally {
     for (const box of added) box.remove();
     await view.unmount();

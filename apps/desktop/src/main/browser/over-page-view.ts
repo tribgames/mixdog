@@ -4,6 +4,22 @@ import { OVER_PAGE_FRAME, type OverPagePlace } from '../../shared/browser-over-p
 /** Each window's views over its native pages, by the name the renderer opened them under. */
 const views = new WeakMap<BrowserWindow, Map<string, WebContentsView>>();
 
+/** The views of `window`, which only the document that opened them closes: they end with it. */
+function viewsOver(window: BrowserWindow): Map<string, WebContentsView> {
+  const known = views.get(window);
+  if (known) return known;
+  const named = new Map<string, WebContentsView>();
+  const close = () => {
+    for (const { webContents } of [...named.values()]) if (!webContents.isDestroyed()) webContents.close();
+  };
+  views.set(window, named);
+  window.once('closed', close);
+  // Once the next document is there: until then the last one may still open some.
+  window.webContents.on('did-navigate', close);
+  window.webContents.on('render-process-gone', close);
+  return named;
+}
+
 /** The one kind of window the app's renderer may open: an empty document it fills itself, hosted as a view over
  *  `window`. Null for any other. */
 export function overPageWindow(
@@ -37,27 +53,11 @@ export function overPageWindow(
           if (typing && !typing.isDestroyed()) typing.focus();
         });
       });
-      const named = views.get(window) ?? new Map<string, WebContentsView>();
-      views.set(window, named.set(frameName, view));
+      const named = viewsOver(window).set(frameName, view);
       window.contentView.addChildView(view);
-      const close = () => {
-        if (!contents.isDestroyed()) contents.close();
-      };
-      const opener = window.webContents;
-      // The document that opened it is the only one to close it.
-      const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-        if (details.isMainFrame && !details.isSameDocument) close();
-      };
-      window.once('closed', close);
-      opener.on('did-start-navigation', onNavigation);
-      opener.on('render-process-gone', close);
       contents.once('destroyed', () => {
         named.delete(frameName);
-        if (window.isDestroyed()) return;
-        window.off('closed', close);
-        opener.off('did-start-navigation', onNavigation);
-        opener.off('render-process-gone', close);
-        window.contentView.removeChildView(view);
+        if (!window.isDestroyed()) window.contentView.removeChildView(view);
       });
       return contents;
     },
