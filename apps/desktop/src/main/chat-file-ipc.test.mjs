@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { DESKTOP_IPC } from '../shared/contract';
 import { ipcErrorFromEnvelope } from '../shared/coded-error';
+import { launchFile, pressedLinkAsks } from './file-launch';
 import { registerDesktopIpc } from './ipc';
 import * as projectFiles from './project-files';
 import { LocalAccessDeniedError } from './local-access-denied';
@@ -203,15 +204,15 @@ test('a launch offered for any file type asks first, even for a type no list mar
   assert.deepEqual(f.opened, [canonical]);
 });
 
-const openOffered = async (f, file) => {
+const openOffered = async (f, file, alwaysConfirm = true, confirmedPath = undefined) => {
   const [target] = await f.handlers.get(DESKTOP_IPC.resolveLocalPaths)(f.event, [file]);
   return f.handlers.get(DESKTOP_IPC.openFilePath)(
     f.event,
     target.projectPath,
     target.relPath,
     target.accessToken,
-    undefined,
-    true
+    confirmedPath,
+    alwaysConfirm
   );
 };
 
@@ -223,15 +224,64 @@ test('a launch offered for any file type opens a picture without asking', async 
   assert.deepEqual(f.opened, [await realpath(picture)]);
 });
 
-test('a launch offered for any file type opens plain text without asking, but not a workbook with macros', async (t) => {
+test('a launch offered for any file type asks before a text file, XML included', async (t) => {
   const f = await fixture(t);
-  const note = join(f.directory, 'note.md');
-  const macros = join(f.directory, 'macros.xlsm');
-  await writeFile(note, '# note');
-  await writeFile(macros, 'xlsm');
-  assert.equal(await openOffered(f, note), undefined);
-  assert.deepEqual(await openOffered(f, macros), { confirmationPath: await realpath(macros) });
-  assert.deepEqual(f.opened, [await realpath(note)]);
+  for (const name of ['note.md', 'data.xml', 'macros.xlsm']) {
+    const file = join(f.directory, name);
+    await writeFile(file, 'sample');
+    assert.deepEqual(await openOffered(f, file), { confirmationPath: await realpath(file) }, name);
+  }
+  assert.deepEqual(f.opened, []);
+});
+
+test('a pressed link asks before any file that may carry a script or macros leaves for another app', async (t) => {
+  const f = await fixture(t);
+  const sample = async (name) => {
+    const file = join(f.directory, name);
+    await writeFile(file, 'sample');
+    return file;
+  };
+  for (const extension of 'doc xls ppt odt ods odp rtf svg xml html htm txt md csv json docm xlsm py exe'.split(' ')) {
+    const file = await sample(`a.${extension}`);
+    const canonical = await realpath(file);
+    assert.deepEqual(await openOffered(f, file, 'link'), { confirmationPath: canonical }, extension);
+  }
+  assert.deepEqual(f.opened, []);
+  const page = join(f.directory, 'a.html');
+  await openOffered(f, page, 'link', await realpath(page));
+  assert.deepEqual(f.opened, [await realpath(page)], 'the answer opens it');
+  f.opened.length = 0;
+  for (const extension of 'pdf docx dotx xlsx pptx png jpg gif webp mp3 mp4'.split(' ')) {
+    assert.equal(await openOffered(f, await sample(`b.${extension}`), 'link'), undefined, extension);
+  }
+  assert.equal(f.opened.length, 11);
+});
+
+test('a pressed link is judged by the file it leads to, not by its name', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mixdog-link-target-'));
+  try {
+    const target = join(directory, 'b.html');
+    await writeFile(target, 'sample');
+    const link = join(directory, 'a.docx');
+    try {
+      await symlink(target, link, 'file');
+    } catch (error) {
+      if (error.code !== 'EPERM') throw error;
+      t.skip('this Windows account may not make file symlinks');
+      return;
+    }
+    assert.deepEqual(await launchFile(link, assert.fail, undefined, 'link'), {
+      confirmationPath: await realpath(target),
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('a pressed link that turns out to lead to a web page or to a server asks first', () => {
+  assert.equal(pressedLinkAsks('C:\\work\\a.docx', 'C:\\work\\b.html'), true);
+  assert.equal(pressedLinkAsks('C:\\work\\a.docx', '\\\\host\\share\\a.docx'), true);
+  assert.equal(pressedLinkAsks('\\\\host\\work\\a.docx', '\\\\host\\work\\a.docx'), false);
 });
 
 test('a chat link to a server is described only for the user opening it', async (t) => {

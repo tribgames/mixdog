@@ -24,7 +24,7 @@ import {
 import { cancelEditorPanePrefetch, prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { resolveLocalLinkForOpen, verifyLocalLink, type ResolvedLocalLink } from './local-link-resolver';
 import { isLocalWebPage, localLinkKind, parseLocalFileLocation } from '../shared/local-files';
-import { documentPreviewFormatForPath, editorFileOpener, osOnlyShows } from '../shared/file-preview';
+import { documentPreviewFormatForPath, editorFileOpener, offersDefaultApp } from '../shared/file-preview';
 import {
   ScmContextMenu,
   elementMenuPoint,
@@ -192,10 +192,13 @@ interface LocalLinkTarget {
   /** Mouse hover / keyboard focus on a convertible document link. */
   prefetchDocument?: () => void;
   /** `external` opens it outside: a local web page in the system browser, a folder in the file manager, a file in its
-   *  default app (a paired device downloads it). */
-  open: (external?: boolean) => Promise<void>;
-  /** Both Mixdog and an outside program can open it. False for what the OS might run. */
+   *  default app (a paired device downloads it). `ask`: a web page asks first, as main does for a file. */
+  open: (external?: boolean, ask?: boolean) => Promise<void>;
+  /** Both Mixdog and an outside program can open it. False for what the OS might run, a path on a server and a name
+   *  that does not tell a file from a folder. */
   opensEitherWay: () => boolean;
+  /** For such a name: whether it is a folder, which opens either way. */
+  isFolder?: () => Promise<boolean>;
   /** A local HTML page that opens as a served web page (can go external). */
   webPage: boolean;
   openDefault: () => Promise<void>;
@@ -453,20 +456,22 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     typeof window !== 'undefined' &&
     !remoteSurface &&
     Boolean(window.mixdogDesktop?.localPageUrl);
-  const open = async (external?: boolean) => {
-    if (!external) warmEditor();
+  const open = async (external?: boolean, ask = false) => {
+    // A path on a server never goes to another app from a press.
+    const leaves = Boolean(external) && !network;
+    if (!leaves) warmEditor();
     const remote = isRemoteHostRenderer();
     try {
       refuseOverStoredView();
       // Nothing on a paired device opens what only the host's OS could:
       // download it instead, without resolving the path first.
-      if (remote && kind === 'file' && (external || (!pageLink && editorFileOpener(location.path) === 'os'))) {
+      if (remote && kind === 'file' && (leaves || (!pageLink && editorFileOpener(location.path) === 'os'))) {
         download();
         return;
       }
       const { project, path: file, accessToken, directory } = await resolveTarget();
-      if (external && kind === 'file' && !webPage) {
-        await openEditorFileExternally(project, file, accessToken, sessionId, true);
+      if (leaves && kind === 'file' && !webPage) {
+        await openEditorFileExternally(project, file, accessToken, sessionId, 'link');
         return;
       }
       const previewFile =
@@ -493,8 +498,10 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       const pane = !remote || (Boolean(sessionId) && browserPageRequestsAvailable());
       if (!directory && pageLink && pageUrl && pane) {
         try {
-          const url = await pageUrl(project, file, accessToken);
-          await openWebLink(sessionId, url, remote ? false : external);
+          await openConfirmedFile(async (confirmed) => {
+            if (ask && !confirmed) return { confirmationPath: displayPath(project, file, '') };
+            await openWebLink(sessionId, await pageUrl(project, file, accessToken), remote ? false : external);
+          });
           return;
         } catch (error) {
           // A host that predates the method keeps the sandboxed overlay below.
@@ -513,7 +520,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
         }
         return;
       }
-      if (openFolder && !accessToken && !external) {
+      if (openFolder && !accessToken && !leaves) {
         let folder: Awaited<ReturnType<typeof owningProjectFolder>> = null;
         if (directory) {
           folder = (await owningProjectFolder(project)) ?? (remote || serverWindow ? null : { project, rel: '' });
@@ -568,9 +575,20 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       showErrorToast(t('Unable to open file'), error);
     }
   };
+  // A folder of another machine shows only in Mixdog.
+  const foldersLeave = !remoteSurface && !serverWindow && Boolean(openFolder);
+  const isFolder = async (): Promise<boolean> => {
+    try {
+      const { project, path: file, directory } = await resolveTarget();
+      return directory || (await isProjectFolder(project, file, kind));
+    } catch {
+      // Opening it says why.
+      return false;
+    }
+  };
   const opensEitherWay = (): boolean => {
-    // A folder of another machine shows only in Mixdog.
-    if (kind !== 'file') return local && !remoteSurface && !serverWindow && Boolean(openFolder);
+    if (!local || network || kind === 'unknown') return false;
+    if (kind === 'folder') return foldersLeave;
     if (webPage) {
       return (
         linkOpenTarget({ sessionId, paneAvailable: browserPageRequestsAvailable() }) === 'pane' ||
@@ -579,7 +597,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     }
     // A line of a web page names its source.
     if (isLocalWebPage(location.path) && !pageLink) return false;
-    return local && Boolean(openFile) && editorFileOpener(location.path) === 'editor' && osOnlyShows(location.path);
+    return Boolean(openFile) && editorFileOpener(location.path) === 'editor' && offersDefaultApp(location.path);
   };
   const revealTitle = local
     ? () => {
@@ -650,6 +668,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     onPointerCancel: press.cancel,
     open,
     opensEitherWay,
+    isFolder: local && !network && kind === 'unknown' && foldersLeave ? isFolder : undefined,
   };
 }
 
@@ -666,10 +685,13 @@ function pressLocalLink(
   anchor: Element,
   other: boolean
 ): void {
+  const either = () =>
+    press({ inside: () => void link.open(), defaultApp: () => void link.open(true, true) }, anchor, other);
   // Over a stored view it only says why it cannot open.
-  if (link.opensEitherWay() && !isStoredViewShown()) {
-    press({ inside: () => void link.open(), defaultApp: () => void link.open(true) }, anchor, other);
-  } else void link.open();
+  if (isStoredViewShown()) void link.open();
+  else if (link.opensEitherWay()) either();
+  else if (link.isFolder) void link.isFolder().then((folder) => (folder ? either() : link.open()));
+  else void link.open(other && (link.network || link.webPage));
 }
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();

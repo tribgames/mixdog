@@ -1,4 +1,4 @@
-import { isLocalWebPage, localFileOpener, requiresFileLaunchConfirmation } from './local-files';
+import { isLocalWebPage, localFileOpener } from './local-files';
 import { fileExtension } from './file-extension';
 import { IMAGE_TYPES } from './image-types.generated';
 import { MEDIA_FORMATS } from './media-formats';
@@ -82,7 +82,6 @@ export function editorFileOpener(path: string): 'editor' | 'os' {
   return filePreviewTypeForPath(path) || documentPreviewFormatForPath(path) ? 'editor' : localFileOpener(path);
 }
 
-// Text no operating system runs, whatever app the user gave the type to.
 const PLAIN_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'txt',
   'log',
@@ -98,12 +97,13 @@ const PLAIN_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
   'toml',
 ]);
 
-/** Documents, media, archives, web pages and plain text: the OS hands them to a viewer, never runs them. */
-export function osOnlyShows(path: string): boolean {
+/** Documents, media, web pages and plain text, as opposed to code and scripts: a pressed link offers their default app.
+ *  Whether the launch asks first is main's to decide (main/file-launch.ts). */
+export function offersDefaultApp(path: string): boolean {
   return (
     PLAIN_TEXT_EXTENSIONS.has(fileExtension(path)) ||
     filePreviewTypeForPath(path) !== null ||
     isLocalWebPage(path) ||
-    (localFileOpener(path) === 'os' && !requiresFileLaunchConfirmation(path))
+    localFileOpener(path) === 'os'
   );
 }

@@ -74,7 +74,7 @@ async function mount(t, link, { remote = false, api = {}, onOuterClick } = {}) {
 }
 
 const file = (href, label = 'file') => React.createElement(MarkdownLink, { href }, label);
-const REPORT = ['default app', PROJECT, 'docs/report.docx', undefined, undefined, true];
+const REPORT = ['default app', PROJECT, 'docs/report.docx', undefined, undefined, 'link'];
 const EDITOR = ['editor', PROJECT, 'docs/report.docx', undefined];
 
 test('the first press asks once; the answer opens the link, is saved, and later presses go straight there', async (t) => {
@@ -164,6 +164,85 @@ test('a folder opens in the Files tree or the file manager', async (t) => {
     ['os', PROJECT, 'assets'],
     ['dock', PROJECT, 'assets'],
   ]);
+});
+
+test('a file without an extension opens as before, never asks and never saves a choice', async (t) => {
+  for (const path of ['Makefile', 'docker/Dockerfile', 'README']) {
+    await t.test(path, async (sub) => {
+      const f = await mount(sub, file(path), {
+        api: {
+          statProjectFile: async () => ({ size: 1, mtimeMs: 1 }),
+          listProjectDir: async () => {
+            throw new Error('ENOTDIR');
+          },
+          openLocalFileLink: async () => 'editor',
+        },
+      });
+      await f.press();
+      assert.equal(f.menu(), null);
+      assert.equal(getLinkOpenPlace(), '');
+      setLinkOpenPlace('default-app');
+      await f.press();
+      await f.press({ ctrlKey: true });
+      assert.deepEqual(f.calls, Array(3).fill(['editor', PROJECT, path, undefined]));
+      await f.rightClick();
+      assert.deepEqual(f.items(), ['Open', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
+    });
+  }
+});
+
+test('a folder without a trailing slash asks once it is known to be one', async (t) => {
+  const f = await mount(t, file('output'), {
+    api: { statProjectFile: async () => ({ size: 0, mtimeMs: 1 }), listProjectDir: async () => [] },
+  });
+  await f.press();
+  await f.choose('default-app');
+  await f.press({ ctrlKey: true });
+  assert.deepEqual(f.calls, [
+    ['os', PROJECT, 'output'],
+    ['dock', PROJECT, 'output'],
+  ]);
+});
+
+test('a link to a server opens in Mixdog as before, whatever the choice', async (t) => {
+  for (const href of ['file://host/share/doc.pdf', '%5C%5Chost%5Cshare%5Cdoc.pdf', '/\\host/share/doc.pdf']) {
+    await t.test(href, async (sub) => {
+      const f = await mount(sub, React.createElement(LocalPathMention, { path: href }, 'doc'), {
+        api: {
+          resolveLocalPaths: async ([absolutePath]) => [
+            { absolutePath, dir: false, projectPath: '//host/share', relPath: 'doc.pdf' },
+          ],
+        },
+      });
+      await f.press();
+      assert.equal(f.menu(), null);
+      setLinkOpenPlace('default-app');
+      await f.press();
+      await f.press({ ctrlKey: true });
+      assert.deepEqual(f.calls, Array(3).fill(['editor', '//host/share', 'doc.pdf', undefined]));
+    });
+  }
+});
+
+test('a web page file asks before it leaves for the system browser', async (t) => {
+  t.after(onBrowserPageRevealRequested(() => {}));
+  const page = 'http://127.0.0.1:9/token/site/index.html';
+  const f = await mount(t, file('site/index.html'), { api: { localPageUrl: async () => page } });
+  f.window.HTMLDialogElement.prototype.showModal ??= function showModal() {
+    this.open = true;
+  };
+  const answer = async (kind) => {
+    const dialog = f.doc.querySelector('.file-launch-dialog');
+    assert.ok(dialog, 'asked');
+    await act(async () => dialog.querySelector(`button.${kind}`).click());
+  };
+  await f.press({ ctrlKey: true });
+  await answer('secondary');
+  setLinkOpenPlace('default-app');
+  await f.press();
+  assert.deepEqual(f.calls, []);
+  await answer('primary');
+  assert.deepEqual(f.calls, [['system browser', page]]);
 });
 
 test('a loopback page asks; any other web page goes to the system browser, Ctrl+click to the browser pane', async (t) => {

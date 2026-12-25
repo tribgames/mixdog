@@ -395,7 +395,7 @@ export interface DesktopApi {
     path: string,
     confirmedPath?: string,
     /** Ask before launching whatever its type (see `openFilePath`). */
-    alwaysConfirm?: boolean
+    alwaysConfirm?: boolean | 'link'
   ): Promise<void | FileLaunchConfirmation>;
   /** Server window: whether deleting in this project can use the server's trash. */
   serverTrashInfo?(projectPath: string): Promise<{ available: boolean; path: string }>;
@@ -1015,8 +1015,9 @@ export interface DesktopApi {
     accessToken?: string,
     confirmedPath?: string,
     /** Ask before launching whatever its type: the default-app open offered
-     *  for any file, where a type list cannot know what the OS runs. */
-    alwaysConfirm?: boolean
+     *  for any file, where a type list cannot know what the OS runs. `'link'`:
+     *  a pressed chat link, which asks for more types. */
+    alwaysConfirm?: boolean | 'link'
   ): Promise<void | FileLaunchConfirmation>;
   /** Transcript attachment chip: hand a submitted image to the OS viewer. The
    *  renderer holds those bytes only as a session-lifetime preview data URL, so

@@ -12,8 +12,8 @@ export async function openEditorFileExternally(
   accessToken?: string,
   /** The conversation owning the surface; a paired device downloads as it. */
   sessionId = '',
-  /** Offered for a file whatever its type: launching it always asks first. */
-  alwaysConfirm = false
+  /** Offered for a file whatever its type: launching it always asks first. `'link'`: a pressed chat link. */
+  alwaysConfirm: boolean | 'link' = false
 ): Promise<void> {
   // The host's OS cannot open anything for a paired device: it downloads instead.
   if (isRemoteHostRenderer()) {
@@ -30,7 +30,7 @@ export async function openEditorFileExternally(
     if (!open) throw new Error(t('Desktop file access is unavailable.'));
     await openConfirmedFile((confirmedPath) =>
       alwaysConfirm
-        ? open(projectPath, relPath, accessToken, confirmedPath, true)
+        ? open(projectPath, relPath, accessToken, confirmedPath, alwaysConfirm)
         : confirmedPath
           ? open(projectPath, relPath, accessToken, confirmedPath)
           : open(projectPath, relPath, accessToken)

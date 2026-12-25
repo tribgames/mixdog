@@ -1797,7 +1797,13 @@ for (const [pipeline, render] of Object.entries(streamingRenderers)) {
     assert.equal((await f.click(0, { ctrlKey: true })).defaultPrevented, true);
     assert.equal((await f.click(0, { metaKey: true })).defaultPrevented, true);
     assert.equal((await f.click(0, { button: 1 }, 'auxclick')).defaultPrevented, true);
+    f.dom.window.HTMLDialogElement.prototype.showModal ??= function showModal() {
+      this.open = true;
+    };
     assert.equal((await f.click(1, { ctrlKey: true })).defaultPrevented, true);
+    // A page of the reply's own choosing asks before a press takes it out of Mixdog.
+    assert.equal(f.external.length, 1);
+    await act(async () => f.dom.window.document.querySelector('.file-launch-dialog button.primary').click());
     assert.equal((await f.click(1, { button: 1 }, 'auxclick')).defaultPrevented, true);
     assert.deepEqual(f.external, [['https://example.com/docs'], [served], [served]]);
     assert.deepEqual(revealed, ['sess-ext', 'sess-ext']);
