@@ -397,14 +397,13 @@ test('a panel that has its own window stays in it as its conversation leaves', a
   assert.deepEqual(JSON.parse(window.localStorage.getItem('mixdog.desktop.panels-away.v1')), { a: ['terminal'] });
   await act(async () =>
     seen.windows.emit({
-      type: 'message',
-      key: 'conversation:a',
-      part: { kind: 'conversation', sessionId: 'a' },
-      message: { name: 'take-panel', detail: 'terminal:a' },
+      type: 'moved',
+      key: 'terminal:a',
+      part: { kind: 'terminal', sessionId: 'a' },
+      to: 'conversation:a',
     })
   );
   await settle();
-  assert.equal(seen.asked('open').at(-1)[2].joins.part.kind, 'terminal');
   assert.equal(panelWindow('terminal', 'a'), 'conversation:a');
 });
 

@@ -78,12 +78,6 @@ export function holdOver(part: SeparatePart, over: SeparatePoint | null, within?
   if (heldIn || key !== carried) markPlace(point && aim(key, part, point));
 }
 
-/** A panel let go over the window of its conversation goes there. */
-export function joinConversation(key: string): void {
-  landings.set(key, { to: 'conversation' });
-  separateWindows()?.putBack(key, { zone: 'dock' });
-}
-
 /** A window was let go over this one: it goes where the mark was, or stays. */
 export function dropOver(part: SeparatePart, point: SeparatePoint, within?: string): void {
   const key = separateKey(part);

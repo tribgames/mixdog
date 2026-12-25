@@ -13,7 +13,6 @@ import { type OutPart, outPart } from './out-parts';
 /** The place as it is reached; `SeparatePlace` names it for the other process. */
 export type Landing =
   | { to: 'home' }
-  | { to: 'conversation' }
   | { to: 'pane'; action: PaneDropAction }
   | { to: 'edge'; path: string; zone: PaneDropZone }
   | { to: 'dock'; leafId: string }
