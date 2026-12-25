@@ -137,6 +137,8 @@ export interface RemoteStream {
   geometry: RemoteLockedGeometry | null;
   /** The page's device pixel ratio, read when a run starts; null if unreadable. */
   pixelRatio: number | null;
+  /** The open list the viewer was last told of, as JSON; '' for none. */
+  list: string;
   /** The focused field of document `documentId`, as the page last said; null before it did. */
   field: { documentId: string; focused: DesktopRemoteBrowserFocusedField } | null;
 }
@@ -177,6 +179,7 @@ export function createRemoteStream(
     driven: null,
     geometry: null,
     pixelRatio: null,
+    list: '',
     field: null,
   };
   created.watch.unref?.();
