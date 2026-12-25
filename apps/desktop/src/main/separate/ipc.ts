@@ -15,7 +15,9 @@ import {
   type SeparateRequest,
 } from '../../shared/separate-window';
 import type { DesktopIpcMain } from '../ipc';
+import { requiredDesktopCapabilityRequest } from '../ipc-capability-request';
 import type { SeparateWindows } from './registry';
+import type { StudioStarts } from './studio-starts';
 
 type Fields = Record<string, unknown>;
 
@@ -78,21 +80,33 @@ export interface SeparateIpcOptions {
   window: Pick<BrowserWindow, 'webContents'>;
   ipcMain: Pick<DesktopIpcMain, 'handle' | 'on'>;
   windows: SeparateWindows;
+  starts: StudioStarts;
 }
 
-function guarded({ window, ipcMain }: SeparateIpcOptions) {
+const startId = (value: unknown): string => (text(value) ? value : refuse('the id of a start'));
+
+function guarded({ window, ipcMain, starts }: SeparateIpcOptions) {
   const own = (event: IpcMainInvokeEvent | IpcMainEvent): boolean =>
     event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame;
   return {
     answer(listener: (request: SeparateRequest) => unknown): void {
       ipcMain.handle(SEPARATE_IPC.request, (event, request) => {
         if (!own(event) || !fields(request)) throw new Error('IPC call rejected.');
-        return listener(request as SeparateRequest);
+        const asked = request as SeparateRequest;
+        if (asked.type === 'studio-start') {
+          const { args } = requiredDesktopCapabilityRequest({ capability: 'startMediaJob', args: [asked.input] });
+          return starts.start(startId(asked.start), args?.[0]);
+        }
+        if (asked.type === 'studio-answer') return starts.answer(startId(asked.start));
+        return listener(asked);
       });
     },
     listen(listener: (report: SeparateReport) => void): void {
       ipcMain.on(SEPARATE_IPC.report, (event, report: unknown) => {
-        if (own(event) && fields(report)) listener(report as SeparateReport);
+        if (!own(event) || !fields(report)) return;
+        const told = report as SeparateReport;
+        if (told.type === 'studio-heard') starts.heard(startId(told.start));
+        else listener(told);
       });
     },
   };

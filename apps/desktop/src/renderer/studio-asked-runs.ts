@@ -1,86 +1,66 @@
-// Starts that were unanswered as their Studio went to another window. The window that asked may have ended before the
-// answer: the run is then found among the core's runs, and its inputs are its own from there on.
-import { MEDIA_JOBS_FEED_ID } from '../shared/contract-sections';
-import { sectionStoreFor } from './section-store';
+// Starts that were unanswered as their Studio went to another window. Each has an id made as it was pressed; main carries the
+// start and gives its answer, a run or a refusal, to the window that shows the Studio by then.
+import type { StudioStartAnswer, StudioStartsApi } from '../shared/separate-window';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
-import { acquireScopedFeed } from './studio-scoped-feed';
+import type { MediaJob, StudioApi } from './studio-support';
 
 export interface StudioAsk {
   id: string;
   request: QueuedMediaRequest;
-  /** Runs that are not this start's: those there were when it was made, and those known by their own request. */
-  before: string[];
 }
 
-const awaited = new Map<string, StudioAsk>();
-/** Starts whose run this window found before it heard their answer. */
-const matched = new Set<string>();
-let found: (job: StudioMediaJob) => void = () => undefined;
-let stopFollowing: (() => void) | null = null;
+/** The run as it started, null where the core gave none; or why there is none. */
+export type StudioAnswer = { job: StudioMediaJob | null } | { refused: unknown };
 
-/** The core answers a start only once its run exists, and names the run as it was asked for. */
-function runOf({ request, before }: StudioAsk, run: StudioMediaJob & { edit?: string }): boolean {
-  return (
-    !before.includes(run.id) &&
-    run.lane === request.lane &&
-    run.kind === request.kind &&
-    run.model === request.model &&
-    run.prompt === request.prompt.trim() &&
-    (run.boardId ?? '') === (request.boardId ?? '') &&
-    (run.edit ?? '') === (request.edit?.id ?? '')
-  );
-}
+/** Absent where the Studio has no window of its own (phone, browser, a server's window): a start is then the window's. */
+export const studioStartsOf = (api: StudioApi | undefined): StudioStartsApi | undefined => api?.separate?.studioStarts;
 
-function stopWhenAnswered(): void {
-  if (awaited.size) return;
-  stopFollowing?.();
-  stopFollowing = null;
-}
-
-function follow(): void {
-  const api = window.mixdogDesktop;
-  const sections = sectionStoreFor(api);
-  if (stopFollowing || !sections) return;
-  const look = () => {
-    for (const ask of [...awaited.values()]) {
-      const run = sections
-        .list('mediaJobs')
-        .map((entry) => entry.value as StudioMediaJob)
-        .find((entry) => runOf(ask, entry));
-      if (!run) continue;
-      awaited.delete(ask.id);
-      matched.add(ask.id);
-      for (const other of awaited.values()) other.before.push(run.id);
-      if (run.status !== 'canceled') found({ ...run, request: ask.request });
-    }
-    stopWhenAnswered();
-  };
-  const unsubscribe = sections.subscribe('mediaJobs', look);
-  const lease = acquireScopedFeed(api.sections, MEDIA_JOBS_FEED_ID);
-  stopFollowing = () => {
-    unsubscribe();
-    lease.release();
-  };
-  // A lost connection subscribes again as the runs' own followers do.
-  void lease.subscribe.then(look, () => undefined);
-}
-
-/** Waits for the runs of `asks`, each answered once to `onFound` with its request. */
-export function awaitStudioAsks(asks: readonly StudioAsk[], onFound: (job: StudioMediaJob) => void): void {
-  found = onFound;
-  for (const ask of asks) awaited.set(ask.id, { ...ask, before: [...ask.before] });
-  if (awaited.size) follow();
-}
-
-export const awaitedStudioAsks = (): StudioAsk[] => [...awaited.values()];
-
-/** The start `id` answered with `job`, or was refused; false where this window knows of no such start. */
-export function answerStudioAsk(id: string, job: StudioMediaJob | null): boolean {
-  if (!awaited.delete(id)) return matched.has(id);
-  if (job) {
-    for (const other of awaited.values()) other.before.push(job.id);
-    found(job);
+/** What main answered of the start of `request`. */
+export function studioAnswerOf(told: StudioStartAnswer, request: QueuedMediaRequest): StudioAnswer {
+  if ('refused' in told) {
+    const { message, ...rest } = told.refused;
+    return { refused: Object.assign(new Error(message), rest) };
   }
-  stopWhenAnswered();
-  return true;
+  const run = told.run as MediaJob | null;
+  return { job: run ? { ...run, request } : null };
+}
+
+const awaited = new Map<string, { ask: StudioAsk; answer?: StudioAnswer }>();
+
+/** Waits for the answers of `asks` alone from now on; `answered` is called as each comes. */
+export function awaitStudioAsks(asks: readonly StudioAsk[], answered: () => void): void {
+  awaited.clear();
+  const starts = studioStartsOf(window.mixdogDesktop);
+  if (!starts) return;
+  for (const ask of asks) {
+    const entry: { ask: StudioAsk; answer?: StudioAnswer } = { ask };
+    awaited.set(ask.id, entry);
+    const come = (answer: StudioAnswer | null) => {
+      if (awaited.get(ask.id) !== entry) return;
+      if (!answer) {
+        awaited.delete(ask.id);
+        return;
+      }
+      entry.answer = answer;
+      answered();
+    };
+    starts.answer(ask.id).then(
+      (told) => come(told && studioAnswerOf(told, ask.request)),
+      (refused: unknown) => come({ refused })
+    );
+  }
+}
+
+export const awaitedStudioAsks = (): StudioAsk[] => [...awaited.values()].map(({ ask }) => ask);
+
+/** The answers that came, for the pane that shows them now. */
+export function takeStudioAnswers(): StudioAnswer[] {
+  const taken: StudioAnswer[] = [];
+  for (const [id, { answer }] of [...awaited]) {
+    if (!answer) continue;
+    awaited.delete(id);
+    studioStartsOf(window.mixdogDesktop)?.heard(id);
+    taken.push(answer);
+  }
+  return taken;
 }

@@ -107,6 +107,11 @@ export function createSeparateBridge(
         ipcRenderer.removeListener(SEPARATE_IPC.event, receive);
       };
     },
+    studioStarts: {
+      start: (start, input) => request({ type: 'studio-start', start, input }),
+      answer: (start) => request({ type: 'studio-answer', start }),
+      heard: (start) => report({ type: 'studio-heard', start }),
+    },
     ...(part ? { self: createSelf(part, titleBar, report, request, ipcRenderer) } : {}),
   };
 }

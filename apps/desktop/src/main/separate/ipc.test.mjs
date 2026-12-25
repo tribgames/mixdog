@@ -3,9 +3,10 @@ import test from 'node:test';
 
 import { DESKTOP_IPC } from '../../shared/contract-ipc.ts';
 import { registerSeparateMainIpc, registerSeparateSelfIpc, requiredPart } from './ipc.ts';
+import { createStudioStarts, sendStudioStart } from './studio-starts.ts';
 import { limitedIpcMain, SEPARATE_RIGHTS } from './rights.ts';
 
-function setup(register) {
+function setup(register, starts = createStudioStarts(async () => null)) {
   const calls = [];
   const record =
     (name) =>
@@ -17,6 +18,7 @@ function setup(register) {
   let listen;
   register({
     window: { webContents },
+    starts,
     ipcMain: { handle: (_channel, listener) => (answer = listener), on: (_channel, listener) => (listen = listener) },
     windows: {
       begin: record('begin'),
@@ -66,6 +68,48 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   ]);
   const main = setup(registerSeparateMainIpc);
   assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
+});
+
+test('a start is sent once, and another window hears its answer by its id until one has it', async () => {
+  const sent = [];
+  let answer;
+  const starts = createStudioStarts((input) => {
+    sent.push(input);
+    return new Promise((resolve, reject) => (answer = { resolve, reject }));
+  });
+  const apart = setup(registerSeparateSelfIpc, starts);
+  const main = setup(registerSeparateMainIpc, starts);
+  const start = (id) => apart.ask(apart.own, { type: 'studio-start', start: id, input: { prompt: 'a boat' } });
+  const asked = (id) => main.ask(main.own, { type: 'studio-answer', start: id });
+  start('one');
+  const heard = asked('one');
+  answer.resolve({ id: 'run-1' });
+  assert.deepEqual(await heard, { run: { id: 'run-1' } });
+  assert.deepEqual(await asked('one'), { run: { id: 'run-1' } });
+  main.report(main.own, { type: 'studio-heard', start: 'one' });
+  assert.equal(asked('one'), null);
+  start('two');
+  answer.reject(Object.assign(new Error('Over the limit'), { code: 'MEDIA_CREDIT_LIMIT' }));
+  assert.deepEqual(await asked('two'), { refused: { message: 'Over the limit', code: 'MEDIA_CREDIT_LIMIT' } });
+  assert.deepEqual(sent, [{ prompt: 'a boat' }, { prompt: 'a boat' }]);
+});
+
+test('a start with a picture too large for one frame sends the picture as a blob', async () => {
+  const calls = [];
+  const protocol = {
+    whenSynced: async () => {},
+    client: () => ({ server: { limits: { maxInboundFrameBytes: 256 * 1024 } } }),
+    call: async (method, params) => {
+      calls.push([method, params]);
+      return method === 'media/startMediaJob' ? { id: 'run-1' } : {};
+    },
+  };
+  const references = [{ base64: 'QUJD'.repeat(100_000), mime: 'image/png' }];
+  assert.deepEqual(await sendStudioStart(protocol, { prompt: 'a boat', references }), { id: 'run-1' });
+  const [method, { input }] = calls.at(-1);
+  assert.equal(method, 'media/startMediaJob');
+  assert.equal(input.prompt, 'a boat');
+  assert.match(input.references[0].base64.$blobRef, /^sha256:/);
 });
 
 test('a part is named by its own fields alone', () => {
