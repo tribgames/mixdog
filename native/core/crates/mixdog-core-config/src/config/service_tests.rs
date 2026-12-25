@@ -20,6 +20,15 @@ fn a_setter_error_answers_its_message() {
     }
 }
 
+#[test]
+fn a_setter_refusal_with_a_code_answers_that_code() {
+    let refused = ToolModulesError::Refused { code: "JUDGE_ADDRESS_INVALID", message: "why".into() };
+    match tool(Err(refused)) {
+        Err(CoreError::DomainError { code, message, .. }) => assert_eq!((code.as_deref(), message.as_deref()), (Some("JUDGE_ADDRESS_INVALID"), Some("why"))),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// `setProfile(input)`: the wire carries the object as the `input` param next to `opId`, and the
 /// answer and a later `getProfile` show what it set.
 #[tokio::test]

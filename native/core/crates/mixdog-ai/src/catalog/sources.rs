@@ -243,14 +243,6 @@ mod tests {
     }
 }
 
-fn tri(value: Option<bool>) -> Capability {
-    match value {
-        Some(true) => Capability::Yes,
-        Some(false) => Capability::No,
-        None => Capability::Unknown,
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ProviderEntry {
     pub id: ProviderId,
@@ -734,7 +726,7 @@ fn catalog_record_row(provider: &ProviderId, listed: mixdog_core_api::domain::pr
     record.thinking_enabled = listed.thinking_enabled;
     record.efforts_stated = listed.efforts_stated;
     record.reasoning_content_field = listed.reasoning_content_field;
-    record.prompt_caching = tri(listed.supports_prompt_caching);
+    record.prompt_caching = Capability::of(listed.supports_prompt_caching);
     record.context_window = listed.context_window;
     record.max_context_window = listed.max_context_window;
     record.runtime_context_window = listed.runtime_context_window;
@@ -745,11 +737,11 @@ fn catalog_record_row(provider: &ProviderId, listed: mixdog_core_api::domain::pr
         cache_read: listed.cache_read_cost_per_m.filter(|v| v.is_finite()),
         cache_write: listed.cache_write_cost_per_m.filter(|v| v.is_finite()),
     };
-    record.reasoning = tri(listed.supports_reasoning);
+    record.reasoning = Capability::of(listed.supports_reasoning);
     record.reasoning_efforts = listed.reasoning_levels;
-    record.vision = tri(listed.supports_images);
-    record.audio = tri(listed.supports_audio);
-    record.video = tri(listed.supports_video);
+    record.vision = Capability::of(listed.supports_images);
+    record.audio = Capability::of(listed.supports_audio);
+    record.video = Capability::of(listed.supports_video);
     record.hidden = listed.hidden;
     record.default_effort = listed.default_reasoning_level;
     record.mode = listed.mode;
@@ -766,12 +758,12 @@ fn catalog_record_row(provider: &ProviderId, listed: mixdog_core_api::domain::pr
     };
     // `enrichModels` writes the lookup's capability flags over the row's own (`GUESSED_FLAGS`), so the listed row states them.
     let flag = |key: &str| listed.enriched.0.as_ref().and_then(|row| row.get(key)).and_then(|v| v.as_bool());
-    record.function_calling = tri(flag("supportsFunctionCalling"));
+    record.function_calling = Capability::of(flag("supportsFunctionCalling"));
     if let Some(on) = flag("supportsVision") {
-        record.vision = tri(Some(on));
+        record.vision = Capability::of(Some(on));
     }
     if let Some(on) = flag("supportsReasoning") {
-        record.reasoning = tri(Some(on));
+        record.reasoning = Capability::of(Some(on));
     }
     record.source = MetadataSource::Native;
     (record, row)

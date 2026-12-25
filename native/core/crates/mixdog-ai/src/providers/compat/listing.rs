@@ -67,8 +67,7 @@ fn roster_record(id: &str, item: &Value) -> ModelRecord {
         stated_limit(&[item.get("context_window"), item.get("max_context_window"), item.get("context_length"), Some(&json!(0))]).map(u64::from);
     record.max_output_tokens = stated_limit(&[item.get("max_output_tokens"), item.get("output_tokens"), Some(&json!(0))]).map(u64::from);
     record.created = item.get("created").filter(|v| v.is_number()).and_then(Value::as_i64);
-    let inputs = media_inputs(item);
-    (record.supports_audio, record.supports_video) = (inputs.audio, inputs.video);
+    record.set_media_inputs(media_inputs(item));
     record
 }
 
@@ -90,7 +89,7 @@ fn native_record(info: &CompatModelInfo, publish_names: bool) -> ModelRecord {
     record.mode = info.mode.clone();
     record.alias_target = info.alias_target.clone();
     record.supports_reasoning = info.supports_reasoning;
-    (record.supports_audio, record.supports_video) = (info.inputs.audio, info.inputs.video);
+    record.set_media_inputs(info.inputs);
     record.reasoning_levels = info.reasoning_levels.iter().map(|l| (*l).to_owned()).collect();
     if !record.reasoning_levels.is_empty() {
         record.picker.reasoning_options = effort_options(&record.reasoning_levels);

@@ -20,7 +20,6 @@ use serde_json::json;
 
 use super::lookup::Obj;
 use super::lookup::enrich_model;
-use super::record::Capability;
 use super::record::ModelRecord;
 use super::record::Thinking;
 use super::rosters::CachedWindows;
@@ -30,14 +29,6 @@ use super::store::CatalogSnapshot;
 use crate::service::admin_route::clean;
 use crate::service::admin_route::truthy;
 const FAST_CAPABLE_PROVIDERS: [&str; 6] = ["anthropic", "anthropic-oauth", "openai", "openai-oauth", "cursor-oauth", "cursor-api"];
-
-fn flag(c: Capability) -> Option<bool> {
-    match c {
-        Capability::Yes => Some(true),
-        Capability::No => Some(false),
-        Capability::Unknown => None,
-    }
-}
 
 /// A catalog record as the row `lookupModelMeta` hands the route layer: the
 /// fields it states, camelCase, undeclared ones left out.
@@ -58,12 +49,12 @@ fn row_of(record: &ModelRecord) -> Value {
     put("outputCostPerM", record.rates.output.map(|v| json!(v)));
     put("cacheReadCostPerM", record.rates.cache_read.map(|v| json!(v)));
     put("cacheWriteCostPerM", record.rates.cache_write.map(|v| json!(v)));
-    put("supportsVision", flag(record.vision).map(Value::Bool));
-    put("supportsAudioInput", flag(record.audio).map(Value::Bool));
-    put("supportsVideoInput", flag(record.video).map(Value::Bool));
-    put("supportsFunctionCalling", flag(record.function_calling).map(Value::Bool));
-    put("supportsReasoning", flag(record.reasoning).map(Value::Bool));
-    put("supportsFastMode", flag(record.fast_mode).map(Value::Bool));
+    put("supportsVision", record.vision.stated().map(Value::Bool));
+    put("supportsAudioInput", record.audio.stated().map(Value::Bool));
+    put("supportsVideoInput", record.video.stated().map(Value::Bool));
+    put("supportsFunctionCalling", record.function_calling.stated().map(Value::Bool));
+    put("supportsReasoning", record.reasoning.stated().map(Value::Bool));
+    put("supportsFastMode", record.fast_mode.stated().map(Value::Bool));
     let levels: &[String] = if record.reasoning_efforts.is_empty() {
         match &record.thinking {
             Thinking::Levels(levels) => levels,

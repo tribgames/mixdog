@@ -1,3 +1,4 @@
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::EnrichedRow;
 use mixdog_core_api::domain::provider::ModelRecord;
 use serde::de::DeserializeOwned;
@@ -30,8 +31,7 @@ pub fn record(row: Map<String, Value>) -> ModelRecord {
     record.reasoning_levels = typed(&row, "reasoningLevels");
     record.default_reasoning_level = text("defaultEffort");
     record.supports_images = flag("supportsVision").or_else(|| flag("supportsImages"));
-    record.supports_audio = flag("supportsAudioInput");
-    record.supports_video = flag("supportsVideoInput");
+    record.set_media_inputs(MediaInputs::of_row(|key| row.get(key)));
     record.hidden = flag("hidden") == Some(true);
     record.mode = text("mode");
     record.created = row.get("created").and_then(Value::as_i64);

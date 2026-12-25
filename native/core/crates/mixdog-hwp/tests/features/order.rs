@@ -7,8 +7,6 @@ use mixdog_hwp::Replaced;
 
 use crate::fixture::*;
 
-const FORMATS: [HangulFormat; 2] = [HangulFormat::Hwp, HangulFormat::Hwpx];
-
 fn objects() -> Vec<(&'static str, String)> {
     vec![
         ("equation", equation("x over 2")),
@@ -23,9 +21,8 @@ fn objects() -> Vec<(&'static str, String)> {
 /// The document in both formats, with the file its pictures show.
 fn with_picture(body: &str) -> [Vec<u8>; 2] {
     let mut package = Package::new(body);
-    let list = String::from_utf8(package.part("Contents/content.hpf").clone()).unwrap();
     let item = r#"<opf:item id="image1" href="BinData/image1.bmp" media-type="image/bmp" isEmbeded="1"/></opf:manifest>"#;
-    *package.part("Contents/content.hpf") = list.replace("</opf:manifest>", item).into_bytes();
+    package.edit_list(|list| list.replace("</opf:manifest>", item));
     package.parts.push(("BinData/image1.bmp".to_owned(), b"BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec()));
     let hwpx = package.build();
     let hwp = HwpEditor::open(&hwpx).unwrap().save(HangulFormat::Hwp).unwrap().bytes;

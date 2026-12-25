@@ -3,8 +3,9 @@
 //! `speed: "fast"` rides a separate capacity pool. When it is exhausted the request comes back 429
 //! or 529: a short server window is waited out at fast speed (the cache prefix survives), a longer
 //! one drops to standard speed for a cooldown, and an "overage billing unavailable" header is
-//! terminal for the process, as is an account without fast mode, and for its model a model outside the pool. The state is process-wide because the pool is per account, not per
-//! session ([`process`]); [`FastMode`] is the state itself, so a test owns its own.
+//! terminal for the process, as is an account without fast mode, and for its model a model outside
+//! the pool. The state is process-wide because the pool is per account, not per session
+//! ([`process`]); [`FastMode`] is the state itself, so a test owns its own.
 
 use std::collections::HashSet;
 use std::sync::Arc;

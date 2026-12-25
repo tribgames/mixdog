@@ -273,7 +273,7 @@ export function sentAttachmentData(attachments: ComposerAttachment[]): Array<Sen
   );
 }
 
-/** Call only once the host accepted the submission. */
+/** Keeps what a submission's file chips show and open; call it before the submission's message can be drawn. */
 export function registerSentAttachments(
   submissionId: string,
   attachments: Array<SentAttachmentData & { token: string }>

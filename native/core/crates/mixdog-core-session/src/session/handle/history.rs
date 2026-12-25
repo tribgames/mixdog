@@ -132,9 +132,10 @@ impl SessionHandle {
         use super::super::seams::StoredUndoTarget;
         let refused = |message: &str| mixdog_core_base::support::failed("inheritance", message);
         let gone = || refused("inheritFrom: that message is no longer in this conversation, so it cannot be forked from");
+        let alone = params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true);
         let (position, through) = match (params.before_position, params.through_position) {
-            (Some(position), None) if params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true) => (position, false),
-            (None, Some(position)) if params.into_thread_id.is_none() && params.route.is_none() && params.compact != Some(true) => (position, true),
+            (Some(position), None) if alone => (position, false),
+            (None, Some(position)) if alone => (position, true),
             _ => return Err(CoreError::InvalidParams { path: "params".into(), expected: "one position, and nothing of the new session beside it".into() }),
         };
         // A bot has one chat, and what is asked of it there is held with it: its log and its members' sessions in a room too.

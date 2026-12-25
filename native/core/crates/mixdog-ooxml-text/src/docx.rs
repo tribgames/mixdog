@@ -21,6 +21,7 @@ use crate::scan::flatten_lines;
 use crate::scan::mark_hidden_word_runs;
 use crate::scan::scan_elements;
 use crate::scan::trim_trailing_breaks;
+use crate::squeeze_blank_lines;
 use crate::zip::Zip;
 
 /// Which text and paragraph tags a part uses: Word's `w:t`/`w:p` or DrawingML's `a:t`/`a:p`.
@@ -77,24 +78,6 @@ fn end_with_line(out: &mut String) {
     if !out.is_empty() && !out.ends_with('\n') {
         out.push('\n');
     }
-}
-
-/// `text.replace(/\n{3,}/g, '\n\n')`.
-fn squeeze_blank_lines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut run = 0usize;
-    for c in text.chars() {
-        if c == '\n' {
-            run += 1;
-            if run <= 2 {
-                out.push('\n');
-            }
-        } else {
-            run = 0;
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// Sequential pass over one XML part: text runs are captured in document order; paragraph closes and explicit breaks

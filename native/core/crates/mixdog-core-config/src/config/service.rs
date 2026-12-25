@@ -34,6 +34,7 @@ use super::Settings;
 use super::save_and_adopt;
 use crate::tool_modules::ToolModules;
 use crate::tool_modules::ToolModulesError;
+use mixdog_core_base::support::coded;
 use mixdog_core_base::support::failed;
 use mixdog_core_base::support::wrong_method;
 
@@ -401,6 +402,7 @@ pub(super) fn core_error(error: ConfigError) -> CoreError {
 fn tool(result: Result<Value, ToolModulesError>) -> Result<Value, CoreError> {
     result.map_err(|error| match error {
         ToolModulesError::InvalidArgument(message) | ToolModulesError::Failed(message) => failed("config", message),
+        ToolModulesError::Refused { code, message } => coded("config", code, message),
         ToolModulesError::Config(error) => core_error(error),
     })
 }

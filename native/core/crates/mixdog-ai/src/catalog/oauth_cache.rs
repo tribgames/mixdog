@@ -24,6 +24,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::{EnrichedRow, ModelRecord, ReasoningOption, RosterIdentity};
 use mixdog_protocol::ProviderId;
 use mixdog_rt::LaneToken;
@@ -764,11 +765,7 @@ fn row_of_record(record: &ModelRecord) -> Value {
     if let Some(v) = record.supports_images {
         row.insert("supportsVision".into(), json!(v));
     }
-    for (key, stated) in [("supportsAudioInput", record.supports_audio), ("supportsVideoInput", record.supports_video)] {
-        if let Some(v) = stated {
-            row.insert(key.into(), json!(v));
-        }
-    }
+    record.media_inputs().write_to(&mut row);
     if let Some(v) = extra("supportsFunctionCalling") {
         row.insert("supportsFunctionCalling".into(), v);
     }
@@ -804,8 +801,7 @@ fn record_of_row(row: &Value) -> Option<ModelRecord> {
     record.cache_read_cost_per_m = finite(row.get("cacheReadCostPerM"));
     record.cache_write_cost_per_m = finite(row.get("cacheWriteCostPerM"));
     record.supports_images = row.get("supportsVision").and_then(Value::as_bool);
-    record.supports_audio = row.get("supportsAudioInput").and_then(Value::as_bool);
-    record.supports_video = row.get("supportsVideoInput").and_then(Value::as_bool);
+    record.set_media_inputs(MediaInputs::of_row(|key| row.get(key)));
     record.supports_reasoning = row.get("supportsReasoning").and_then(Value::as_bool);
     record.supports_prompt_caching = row.get("supportsPromptCaching").and_then(Value::as_bool);
     if let Some(options) = row.get("reasoningOptions").and_then(Value::as_array) {

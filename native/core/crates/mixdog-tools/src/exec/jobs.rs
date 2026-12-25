@@ -820,6 +820,14 @@ mod tests {
         }
     }
 
+    fn finished_state(status: ExitStatus, killed: Option<KillReason>, finished_ms: u64) -> JobState {
+        let mut state = JobState::new(None);
+        state.exit = Some(ProcessExit { status, killed });
+        state.finished = true;
+        state.finished_ms = Some(finished_ms);
+        state
+    }
+
     fn test_task(id: &str, dir: &Path, started_at_ms: u64) -> TaskSpec {
         TaskSpec {
             task_id: id.into(),
@@ -841,10 +849,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
         let note = |status: ExitStatus, killed: Option<KillReason>, finished_ms: u64, output: &str| {
-            let mut state = JobState::new(None);
-            state.exit = Some(ProcessExit { status, killed });
-            state.finished = true;
-            state.finished_ms = Some(finished_ms);
+            let state = finished_state(status, killed, finished_ms);
             let job = Job { command: format!("npm test {}", "a".repeat(80)), ..test_job(&runtime, "task-n", dir.path(), state, true) };
             job.notification(output).replace(&shown_path(&job.stdout_log), "LOG")
         };
@@ -881,10 +886,7 @@ mod tests {
         }));
         // One lead for each cut: the note's 60, a label's 120, the card's 160.
         for lead in [45, 105, 145] {
-            let mut state = JobState::new(None);
-            state.exit = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
-            state.finished = true;
-            state.finished_ms = Some(12_000);
+            let state = finished_state(ExitStatus::Code(0), None, 12_000);
             let command = format!("{} hunter2  swordfish-battery-staple --rest {}", "a".repeat(lead), "b".repeat(100));
             let job = Job { command, ..test_job(&runtime, "task-n", dir.path(), state, true) };
             for (what, text) in [
@@ -923,10 +925,7 @@ mod tests {
                 "<error>timed out before completing (exit 124)</error>\n",
             ),
         ] {
-            let mut state = JobState::new(None);
-            state.exit = Some(ProcessExit { status, killed });
-            state.finished = true;
-            state.finished_ms = Some(finished_ms);
+            let state = finished_state(status, killed, finished_ms);
             let job = Job { command: command.clone(), ..test_job(&runtime, "task-n", dir.path(), state, true) };
             let note = job.notification(output);
             let card = job.notice_card(task);

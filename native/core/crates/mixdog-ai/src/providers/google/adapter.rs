@@ -12,7 +12,6 @@ use std::sync::Mutex;
 use async_trait::async_trait;
 use mixdog_core_api::domain::input_count::InputCount;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
-use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::AttemptHandle;
 use mixdog_core_api::domain::provider::Boundary;
 use mixdog_core_api::domain::provider::DeliveryState;
@@ -608,10 +607,9 @@ impl GoogleAdapter {
     /// Rows no catalogue enriched take the audio and video input of the model they are mapped to there, where they state none.
     fn fill_media(&self, provider: &str, rows: &mut [ModelRecord]) {
         for row in rows {
-            let stated = MediaInputs { audio: row.supports_audio, video: row.supports_video };
+            let stated = row.media_inputs();
             if !stated.complete() {
-                let inputs = stated.or(self.lookup.declared_media_inputs(provider, &row.id));
-                (row.supports_audio, row.supports_video) = (inputs.audio, inputs.video);
+                row.set_media_inputs(stated.or(self.lookup.declared_media_inputs(provider, &row.id)));
             }
         }
     }

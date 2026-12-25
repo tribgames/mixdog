@@ -78,7 +78,6 @@ pub struct ProxiedAdapter {
     transport: Arc<dyn ModelProxyTransport>,
     attachments: Arc<dyn AttachmentReader>,
     listing: ProxyListing,
-    media: Arc<ListedMedia>,
     routing: ProxyRouting,
     /// Node's ModelProxyProvider has no `retryPolicy`: the loop reads a provider's without a profile.
     policy: RetryPolicy,
@@ -87,6 +86,7 @@ pub struct ProxiedAdapter {
 }
 
 impl ProxiedAdapter {
+    #[cfg(test)]
     pub fn new(name: &str, traits: w::ProxyTraits, transport: Arc<dyn ModelProxyTransport>, attachments: Arc<dyn AttachmentReader>) -> Self {
         Self::listing_to(Arc::default(), name, traits, transport, attachments)
     }
@@ -102,8 +102,7 @@ impl ProxiedAdapter {
         Self {
             id: ProviderId::from(name),
             traits,
-            listing: ProxyListing::new(transport.clone(), name.to_owned(), media.clone()),
-            media,
+            listing: ProxyListing::new(transport.clone(), name.to_owned(), media),
             routing: ProxyRouting { transport: transport.clone(), provider: name.to_owned(), single: Mutex::default() },
             transport,
             attachments,
@@ -196,22 +195,22 @@ impl p::ProviderAdapter for ProxiedAdapter {
     /// What the PC's listing states for the model. A PC that predates it states none, so its audio and video are refused here
     /// rather than handed to a core that would lose them.
     async fn media_wire(&self, request: &p::ModelRequest) -> MediaWire {
-        if !self.media.knows(self.id.as_str(), &request.model) {
+        if !self.listing.media.knows(self.id.as_str(), &request.model) {
             return MediaWire::Unlisted;
         }
-        self.media.of(self.id.as_str(), &request.model).1
+        self.listing.media.of(self.id.as_str(), &request.model).1
     }
 
     /// Asks the PC connected now for its models while it has not told of `request`'s: a start or a reconnect alone lists none.
     async fn learn_media(&self, request: &p::ModelRequest) -> Result<(), p::ProviderError> {
         // What the PC has listed already, and only when that leaves the model open a listing of its providers.
         for refresh in [false, true] {
-            if self.media.knows(self.id.as_str(), &request.model) {
+            if self.listing.media.knows(self.id.as_str(), &request.model) {
                 break;
             }
             self.listing.ask(refresh, None).await.map_err(final_failure)?;
         }
-        if self.media.of(self.id.as_str(), &request.model).1 == MediaWire::Unlearned {
+        if self.listing.media.of(self.id.as_str(), &request.model).1 == MediaWire::Unlearned {
             self.listing.ask(false, Some(&request.model)).await.map_err(final_failure)?;
         }
         Ok(())

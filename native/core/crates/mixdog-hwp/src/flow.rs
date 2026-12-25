@@ -13,6 +13,7 @@ use crate::census::counted;
 use crate::edit::Names;
 use crate::edit::Replaced;
 use crate::edit::cell_address;
+use crate::edit::cell_field_name;
 use crate::edit::inner;
 
 /// What stands between characters and takes a place of its own in the text stream.
@@ -221,7 +222,7 @@ fn piece(control: &Control) -> Piece {
     let label = match control {
         Control::Table(table) => {
             lists.extend(table.cells.iter().map(|cell| {
-                let field = cell.field_name.clone().filter(|name| !name.is_empty());
+                let field = cell_field_name(cell).map(str::to_owned);
                 list(&cell.paragraphs, Some(Cell { row: cell.row, column: cell.col, field }), false)
             }));
             "table".to_owned()

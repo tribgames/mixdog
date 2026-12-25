@@ -2956,6 +2956,14 @@ pub struct ModelRecord {
     pub enriched: EnrichedRow,
 }
 impl ModelRecord {
+    pub fn media_inputs(&self) -> super::media_input::MediaInputs {
+        super::media_input::MediaInputs { audio: self.supports_audio, video: self.supports_video }
+    }
+
+    pub fn set_media_inputs(&mut self, inputs: super::media_input::MediaInputs) {
+        (self.supports_audio, self.supports_video) = (inputs.audio, inputs.video);
+    }
+
     pub fn new(id: impl Into<String>) -> Self {
         Self {
             picker: PickerFields::default(),

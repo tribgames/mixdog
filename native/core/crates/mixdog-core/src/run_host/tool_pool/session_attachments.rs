@@ -49,8 +49,9 @@ impl CallerMessages for SessionDirectory {
 pub trait CallerReads: Send + Sync {
     /// The folders the session's record names ([`session_folders`]); none for a session that is not running.
     async fn folders(&self, thread: &ThreadId) -> Vec<String>;
-    /// `Ok` when the session's `read` would open `path` from `cwd` without asking anyone; `Err` is why not.
-    async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String>;
+    /// `Ok` when the session's `read` would open `path` from `cwd` without asking anyone; `Err` is why not. `None` while the
+    /// session is not running: nothing is known of its `read` yet.
+    async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Option<Result<(), String>>;
 }
 
 /// `sessionRoots`' candidates the session's record names after the call's own folder: its cwd, project and worktree.
@@ -76,6 +77,11 @@ pub struct HandoffAttachments {
 }
 
 impl HandoffAttachments {
+    /// [`CallerReads::read_unasked`] of the session a call runs in; one that is not running reads nothing for it.
+    async fn caller_reads(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String> {
+        self.reads.read_unasked(thread, cwd, path).await.unwrap_or_else(|| Err(format!("session {} is not running", thread.as_str())))
+    }
+
     /// The calling session's folders with `cwd` first (`sessionRoots`' candidates), and for each file of `named`
     /// whether its `read` opens it unasked.
     async fn judged(&self, thread: &ThreadId, cwd: &str, named: Vec<String>) -> (Vec<String>, OutsideReads) {
@@ -83,7 +89,7 @@ impl HandoffAttachments {
         candidates.extend(self.reads.folders(thread).await);
         let mut outside = OutsideReads::new();
         for path in named {
-            let verdict = self.reads.read_unasked(thread, Path::new(cwd), &path).await;
+            let verdict = self.caller_reads(thread, Path::new(cwd), &path).await;
             outside.insert(path, verdict);
         }
         (candidates, outside)
@@ -135,7 +141,7 @@ impl HandoffAttachments {
         let home = value == "~" || value.starts_with("~/") || value.starts_with("~\\");
         let path = if home { value.to_owned() } else { Path::new(cwd).join(value).to_string_lossy().into_owned() };
         let own = candidates.first().cloned().unwrap_or_default();
-        let verdict = self.reads.read_unasked(thread, Path::new(&own), &path).await;
+        let verdict = self.caller_reads(thread, Path::new(&own), &path).await;
         let outside = OutsideReads::from([(path.clone(), verdict)]);
         let (scopes, what) = (self.scopes.clone(), what.to_owned());
         self.lane
@@ -161,13 +167,14 @@ impl LateAttachments {
     }
 }
 
-/// A session reads an attachment by its path where its own `read` opens it unasked; nothing is read before the binding.
+/// A session reads an attachment by its path where its own `read` opens it unasked; nothing is known before the binding, or
+/// of a session that is not running.
 #[async_trait]
 impl ReadAccess for LateAttachments {
-    async fn may_read(&self, thread: &ThreadId, path: &str) -> bool {
-        let Some(attachments) = self.get() else { return false };
+    async fn may_read(&self, thread: &ThreadId, path: &str) -> Option<bool> {
+        let attachments = self.get()?;
         let own = attachments.reads.folders(thread).await.into_iter().find(|folder| !folder.is_empty()).unwrap_or_default();
-        attachments.reads.read_unasked(thread, Path::new(&own), path).await.is_ok()
+        Some(attachments.reads.read_unasked(thread, Path::new(&own), path).await?.is_ok())
     }
 }
 
@@ -184,6 +191,7 @@ impl crate::run_host::late::Bound for LateAttachments {
 #[cfg(test)]
 mod tests {
     use mixdog_services::task_reports::collect::store_attachment;
+    use mixdog_store::blobs::{digest_of, hex};
     use serde_json::json;
 
     use super::*;
@@ -240,8 +248,8 @@ mod tests {
             self.folders.clone()
         }
 
-        async fn read_unasked(&self, _: &ThreadId, _: &Path, _: &str) -> Result<(), String> {
-            self.verdict.clone()
+        async fn read_unasked(&self, _: &ThreadId, _: &Path, _: &str) -> Option<Result<(), String>> {
+            Some(self.verdict.clone())
         }
     }
 
@@ -278,8 +286,8 @@ mod tests {
         let attachments = resolver(data.clone(), Vec::new());
         let cwd = root.to_string_lossy().into_owned();
         let parts = attachments.resolve(&ThreadId::from("sess_a"), &json!(["notes.md", "shot.png"]), &cwd, "session").await.unwrap();
-        let notes = mixdog_store::blobs::digest_of(b"# notes\nhello\n").as_str().trim_start_matches("sha256:").to_owned();
-        let shot = mixdog_store::blobs::digest_of(PNG).as_str().trim_start_matches("sha256:").to_owned();
+        let notes = hex(&digest_of(b"# notes\nhello\n")).to_owned();
+        let shot = hex(&digest_of(PNG)).to_owned();
         let at = |name: &str| root.join(name).to_string_lossy().into_owned();
         assert_eq!(
             parts,
@@ -336,16 +344,16 @@ mod tests {
         );
     }
 
-    /// An attached file goes by its path only to a session whose `read` opens it unasked.
+    /// An attached file goes by its path only to a session whose `read` opens it unasked, once that can be told.
     #[tokio::test]
     async fn an_attachments_path_is_told_only_where_read_runs_unasked() {
         let thread = ThreadId::from("sess_a");
         let late = LateAttachments::default();
-        assert!(!late.may_read(&thread, "/d/files/a.log").await, "before anything is bound");
+        assert_eq!(late.may_read(&thread, "/d/files/a.log").await, None, "before anything is bound");
         for (reads, may) in [(free(), true), (asking(vec!["/proj".to_owned()]), false)] {
             let late = LateAttachments::default();
             late.bind(Arc::new(resolver_with(PathBuf::from("/d"), Vec::new(), reads))).unwrap();
-            assert_eq!(late.may_read(&thread, "/d/files/a.log").await, may);
+            assert_eq!(late.may_read(&thread, "/d/files/a.log").await, Some(may));
         }
     }
 
@@ -361,7 +369,7 @@ mod tests {
             self.reads.folders(thread).await
         }
 
-        async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String> {
+        async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Option<Result<(), String>> {
             self.asked.lock().unwrap().push((cwd.to_path_buf(), path.to_owned()));
             self.reads.read_unasked(thread, cwd, path).await
         }

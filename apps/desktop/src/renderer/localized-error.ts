@@ -40,6 +40,7 @@ import {
   MCP_SESSION_UNAVAILABLE,
   MCP_UNKNOWN_CONNECTOR,
 } from '../shared/mcp-error-codes';
+import { JUDGE_ADDRESS_INSECURE, JUDGE_ADDRESS_INVALID } from '../shared/judge-error-codes';
 import { isMediaCode, mediaErrorCode } from '../shared/media-error-codes';
 import {
   MEMORY_RUNTIME_CREATING,
@@ -184,7 +185,7 @@ function localizeMediaCatalogCode(error: unknown): string {
   }
 }
 
-/** Why the core did not send a message's audio or video, by the code of its refusal; a media code not known here keeps
+/** Why the core did not send a message's files, by the code of its refusal; a media code not known here keeps
  *  the core's own `words`. '' for any other code. */
 export function mediaRefusalText(code: unknown, words: string): string {
   switch (code) {
@@ -204,6 +205,16 @@ export function mediaRefusalText(code: unknown, words: string): string {
       return t('An attached audio or video file is too long for this model.');
     case 'media-request-too-long':
       return t('The audio or video is too long in total for this model.');
+    case 'media-file-access':
+      return t("An attached file of this type can only be read from disk, and this session doesn't allow that.");
+    case 'media-file-missing':
+      return t('The stored copy of an attached file is gone. Attach the file again.');
+    case 'media-pdf-size':
+      return t('An attached PDF is larger than 20 MB.');
+    case 'media-pdf-pages':
+      return t('An attached PDF has more than 100 pages, the most this model takes.');
+    case 'media-pdf-unreadable':
+      return t('An attached PDF could not be opened. It may be damaged or locked with a password.');
     default:
       return isMediaCode(code) ? words : '';
   }
@@ -298,6 +309,10 @@ export function localizeCodedError(error: unknown): string {
       return t('Voice transcription was cancelled.');
     case VOICE_TRANSCRIPTION_FAILED:
       return t('Voice transcription failed. Try again.');
+    case JUDGE_ADDRESS_INVALID:
+      return t('The address must start with http:// or https:// and have no user name, query or fragment.');
+    case JUDGE_ADDRESS_INSECURE:
+      return t('The address must use https unless it is that of the computer Mixdog runs on.');
     default:
       return '';
   }

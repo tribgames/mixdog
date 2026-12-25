@@ -49,8 +49,7 @@ impl MediaRoute {
 
     /// All that `wire` carries, for a request whose files are settled for its model already.
     pub fn settled(wire: MediaWire) -> Self {
-        let both = MediaInputs { audio: Some(true), video: Some(true) };
-        Self { wire, support: MediaSupport::documents(false, None).with_media(both, wire) }
+        Self { wire, support: MediaSupport::documents(false, None).with_media(MediaInputs::BOTH, wire) }
     }
 
     /// The route for a tool result's own content: only OpenAI documents an audio part there.

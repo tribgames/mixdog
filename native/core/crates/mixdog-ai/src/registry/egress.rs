@@ -308,6 +308,7 @@ impl Route {
         })
     }
 }
+
 /// The cache warm of the wrapped provider, sent the prepared request: a warm refused for an image cancels that warm only.
 struct GuardedWarm {
     route: Arc<Route>,

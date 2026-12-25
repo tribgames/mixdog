@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::ModelRecord;
 use mixdog_core_api::domain::provider::WireIds;
 use serde_json::Value;
@@ -91,11 +92,7 @@ fn row_of_record(record: &ModelRecord) -> Value {
         row.insert("maxOutputTokens".into(), json!(max_output));
     }
     row.insert("supportsVision".into(), json!(record.supports_images.unwrap_or(false)));
-    for (key, stated) in [("supportsAudioInput", record.supports_audio), ("supportsVideoInput", record.supports_video)] {
-        if let Some(on) = stated {
-            row.insert(key.into(), json!(on));
-        }
-    }
+    record.media_inputs().write_to(&mut row);
     row.insert("supportsReasoning".into(), json!(record.supports_reasoning.unwrap_or(false)));
     row.insert("supportsFunctionCalling".into(), json!(true));
     row.insert("reasoningLevels".into(), json!(record.reasoning_levels));
@@ -121,8 +118,7 @@ fn record_of_row(row: &Value) -> Option<ModelRecord> {
     record.max_output_tokens = count("maxOutputTokens");
     record.supports_reasoning = row.get("supportsReasoning").and_then(Value::as_bool);
     record.supports_images = row.get("supportsVision").and_then(Value::as_bool);
-    record.supports_audio = row.get("supportsAudioInput").and_then(Value::as_bool);
-    record.supports_video = row.get("supportsVideoInput").and_then(Value::as_bool);
+    record.set_media_inputs(MediaInputs::of_row(|key| row.get(key)));
     record.reasoning_levels = row
         .get("reasoningLevels")
         .and_then(Value::as_array)

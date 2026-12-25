@@ -133,6 +133,11 @@ impl mixdog_services::local_provider::provider::ToolSettings for ToolModules {
 pub enum ToolModulesError {
     /// A `TypeError` of the Node setter: the argument is not one of the allowed values.
     InvalidArgument(String),
+    /// An argument refused for a reason a client words by its code.
+    Refused {
+        code: &'static str,
+        message: String,
+    },
     /// The preparation or another step failed.
     Failed(String),
     Config(ConfigError),
@@ -141,7 +146,7 @@ pub enum ToolModulesError {
 impl std::fmt::Display for ToolModulesError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ToolModulesError::InvalidArgument(message) | ToolModulesError::Failed(message) => f.write_str(message),
+            ToolModulesError::InvalidArgument(message) | ToolModulesError::Refused { message, .. } | ToolModulesError::Failed(message) => f.write_str(message),
             ToolModulesError::Config(error) => error.fmt(f),
         }
     }
@@ -324,12 +329,12 @@ impl ToolModules {
         }
         let saving = self.judge_key.acquire().await.expect("the key gate is never closed");
         let before = self.config.agent();
-        let next = value::patched_effort_judge(before.get("autoEffortJudge"), patch).map_err(ToolModulesError::InvalidArgument)?;
+        let next = value::patched_effort_judge(before.get("autoEffortJudge"), patch)?;
         if let Some(key) = key {
             let mut after = before.clone();
             after.insert("autoEffortJudge".into(), next);
             let secret = value::bound_judge_key(&value::EffortJudgeChoice::of(&after).address, key)
-                .ok_or_else(|| ToolModulesError::InvalidArgument("The judge address is not valid.".into()))?;
+                .ok_or_else(|| ToolModulesError::Refused { code: value::JUDGE_ADDRESS_INVALID, message: "The judge address is not valid.".into() })?;
             self.host.set_effort_judge_secret(Some(&secret)).await.map_err(ToolModulesError::Failed)?;
         }
         let patch = patch.clone();

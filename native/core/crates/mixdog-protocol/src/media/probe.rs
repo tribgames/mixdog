@@ -106,18 +106,12 @@ fn container_of(head: &[u8]) -> Option<Container> {
         Some(b"moov" | b"mdat" | b"wide") => return Some(Container::Iso(Iso::QuickTime)),
         _ => {}
     }
-    if let Some(frame) = Mp3Frame::parse(head) {
-        // Two bytes of sync are easily met by chance: a second frame must follow where the first ends, when it is in reach.
-        let next = head.get(frame.length..);
-        return next.is_none_or(|next| next.len() < 4 || Mp3Frame::parse(next).is_some()).then_some(Container::Mp3);
+    if Mp3Frame::followed(head).is_some() {
+        return Some(Container::Mp3);
     }
     let first = adts_frame(head)?;
     let next = head.get(first.length..);
     next.is_none_or(|next| next.len() < 7 || adts_frame(next).is_some()).then_some(Container::Adts)
-}
-
-fn named(mime: &str) -> Option<&'static MediaFormat> {
-    media_format(mime)
 }
 
 /// The kind the caller's name for the file claims: its extension, then its declared type.
@@ -151,7 +145,7 @@ fn iso_format(iso: Iso, tracks: Option<MediaKind>, claim: &Claim<'_>) -> Option<
         (None, Iso::M4a) => MediaKind::Audio,
         (None, _) => claim.kind().unwrap_or(MediaKind::Video),
     };
-    named(match (kind, iso) {
+    media_format(match (kind, iso) {
         // A phone's `.m4a` recording may carry a 3GP brand.
         (MediaKind::Audio, Iso::ThreeGp) if !claim.says("audio/mp4") => "audio/3gpp",
         (MediaKind::Audio, _) => "audio/mp4",
@@ -206,10 +200,10 @@ pub fn probe_media<R: Read + Seek>(reader: R, mime: &str, filename: &str) -> Opt
     let claim = Claim { mime, filename };
     let mut file = File::open(reader)?;
     let (format, seconds) = match container_of(&file.head)? {
-        Container::Wav => (named("audio/wav")?, wav_seconds(&mut file)),
-        Container::Aiff => (named("audio/aiff")?, aiff_seconds(&mut file)),
-        Container::Avi => (named("video/x-msvideo")?, avi_seconds(&file.head)),
-        Container::Flac => (named("audio/flac")?, flac_seconds(&file.head)),
+        Container::Wav => (media_format("audio/wav")?, wav_seconds(&mut file)),
+        Container::Aiff => (media_format("audio/aiff")?, aiff_seconds(&mut file)),
+        Container::Avi => (media_format("video/x-msvideo")?, avi_seconds(&file.head)),
+        Container::Flac => (media_format("audio/flac")?, flac_seconds(&file.head)),
         Container::Ogg => ogg(&mut file)?,
         Container::Ebml => matroska(&file.head, &claim)?,
         Container::Iso(iso) => {
@@ -217,15 +211,15 @@ pub fn probe_media<R: Read + Seek>(reader: R, mime: &str, filename: &str) -> Opt
             (iso_format(iso, movie.kind, &claim)?, movie.seconds)
         }
         Container::Id3 => tagged(&mut file)?,
-        Container::Mp3 => (named("audio/mpeg")?, mp3_seconds(&mut file, 0)),
-        Container::Adts => (named("audio/aac")?, adts_seconds(&file.head, file.len)),
-        Container::MpegProgram => (named("video/mpeg")?, program_seconds(&mut file)),
-        Container::MpegVideo => (named("video/mpeg")?, None),
-        Container::Flv => (named("video/x-flv")?, flv_seconds(&file.head)),
+        Container::Mp3 => (media_format("audio/mpeg")?, mp3_seconds(&mut file, 0)),
+        Container::Adts => (media_format("audio/aac")?, adts_seconds(&file.head, file.len)),
+        Container::MpegProgram => (media_format("video/mpeg")?, program_seconds(&mut file)),
+        Container::MpegVideo => (media_format("video/mpeg")?, None),
+        Container::Flv => (media_format("video/x-flv")?, flv_seconds(&file.head)),
         Container::Asf => {
             // A `.wma` is the same container with no video stream in it.
             find(&file.head, &ASF_VIDEO_STREAM)?;
-            (named("video/x-ms-wmv")?, asf_seconds(&file.head))
+            (media_format("video/x-ms-wmv")?, asf_seconds(&file.head))
         }
     };
     Some(MediaFacts { format, seconds: seconds.filter(|seconds| seconds.is_finite() && *seconds > 0.0) })
@@ -341,7 +335,7 @@ fn ogg<R: Read + Seek>(file: &mut File<R>) -> Option<(&'static MediaFormat, Opti
         }
         at += page.length;
     }
-    let format = named(if video { "video/ogg" } else { "audio/ogg" })?;
+    let format = media_format(if video { "video/ogg" } else { "audio/ogg" })?;
     let seconds = sound.and_then(|(serial, rate, skipped)| {
         let tail = file.tail()?;
         let last = (0..tail.len().saturating_sub(26))
@@ -425,7 +419,7 @@ fn matroska(head: &[u8], claim: &Claim<'_>) -> Option<(&'static MediaFormat, Opt
         // A Matroska file of sound alone: no format here.
         (false, MediaKind::Audio) => return None,
     };
-    Some((named(mime)?, seconds))
+    Some((media_format(mime)?, seconds))
 }
 
 #[derive(Default)]
@@ -500,9 +494,9 @@ fn tagged<R: Read + Seek>(file: &mut File<R>) -> Option<(&'static MediaFormat, O
     let start = 10 + size;
     let after = file.window(start, WINDOW)?;
     Some(match container_of(&after) {
-        Some(Container::Flac) => (named("audio/flac")?, flac_seconds(&after)),
-        Some(Container::Adts) => (named("audio/aac")?, adts_seconds(&after, file.len.saturating_sub(start))),
-        _ => (named("audio/mpeg")?, mp3_seconds(file, start)),
+        Some(Container::Flac) => (media_format("audio/flac")?, flac_seconds(&after)),
+        Some(Container::Adts) => (media_format("audio/aac")?, adts_seconds(&after, file.len.saturating_sub(start))),
+        _ => (media_format("audio/mpeg")?, mp3_seconds(file, start)),
     })
 }
 
@@ -543,16 +537,20 @@ impl Mp3Frame {
         let length = samples / 8 * bits_per_second / sample_rate + ((header >> 9) & 1);
         Some(Self { bits_per_second, sample_rate, samples, length: length as usize, side_info })
     }
+
+    /// The frame `bytes` start with. Two bytes of sync are easily met by chance: a second frame must follow where the first
+    /// ends, when it is in reach.
+    fn followed(bytes: &[u8]) -> Option<Self> {
+        let frame = Self::parse(bytes)?;
+        let next = bytes.get(frame.length..);
+        next.is_none_or(|next| next.len() < 4 || Self::parse(next).is_some()).then_some(frame)
+    }
 }
 
 fn mp3_seconds<R: Read + Seek>(file: &mut File<R>, start: u64) -> Option<f64> {
     let head = file.window(start, WINDOW)?;
     // Padding may stand between the tag and the first frame.
-    let (at, frame) = (0..head.len()).find_map(|at| {
-        let frame = Mp3Frame::parse(&head[at..])?;
-        let next = head.get(at + frame.length..);
-        next.is_none_or(|next| next.len() < 4 || Mp3Frame::parse(next).is_some()).then_some((at, frame))
-    })?;
+    let (at, frame) = (0..head.len()).find_map(|at| Some((at, Mp3Frame::followed(&head[at..])?)))?;
     let first = &head[at..];
     let xing = first.get(frame.side_info..).filter(|tag| tag.starts_with(b"Xing") || tag.starts_with(b"Info"));
     let counted = xing

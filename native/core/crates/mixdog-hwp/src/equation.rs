@@ -316,12 +316,7 @@ impl Writer {
                 format!("\\left{} {} \\right{}", delimiter(left)?, body.trim(), delimiter(right)?)
             }
             EqNode::Decoration { kind, body } => decorated(*kind, self.node(body)?.trim()),
-            EqNode::FontStyle { style, body } => {
-                let outer = self.style.replace(*style);
-                let body = self.node(body)?;
-                self.style = outer;
-                if outer == Some(*style) { body } else { styled(*style, &body) }
-            }
+            EqNode::FontStyle { .. } => self.row(std::slice::from_ref(node))?,
             EqNode::Color { body, .. } => self.node(body)?,
             EqNode::Space(SpaceKind::Normal | SpaceKind::Tab | SpaceKind::AlignmentSeparator) => "~".to_owned(),
             EqNode::Space(SpaceKind::Thin) => "\\,".to_owned(),

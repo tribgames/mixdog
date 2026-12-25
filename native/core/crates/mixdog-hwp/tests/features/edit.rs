@@ -7,8 +7,6 @@ use mixdog_hwp::Replaced;
 
 use crate::fixture::*;
 
-const FORMATS: [HangulFormat; 2] = [HangulFormat::Hwp, HangulFormat::Hwpx];
-
 /// Two click-here fields (the second of one name in a table), a named cell, and a cell holding a table.
 fn form() -> String {
     let cells = [

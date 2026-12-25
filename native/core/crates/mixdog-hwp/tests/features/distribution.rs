@@ -1,32 +1,28 @@
 //! Distribution documents (배포용 문서), written here from the published format: each section stands encrypted under
 //! `ViewText` behind the record that holds its key, and `BodyText` holds a notice for older programs.
 
-use std::io::Read;
 use std::io::Write;
 
 use aes::Aes128;
 use aes::cipher::BlockEncrypt;
 use aes::cipher::KeyInit;
 use flate2::Compression;
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
 use flate2::write::ZlibEncoder;
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
 use mixdog_hwp::Limits;
 use mixdog_hwp::extract_hwp_text_from_buffer;
-use mixdog_hwp::read;
 use mixdog_hwp::try_extract_hwp_text_from_buffer;
 use mixdog_ooxml_text::ExtractOptions;
 
+use crate::deflated;
 use crate::fixture::*;
+use crate::inflated;
 
-const FLAGS: u64 = 36;
 const PASSWORD: u32 = 1 << 1;
 const DISTRIBUTION: u32 = 1 << 2;
 const DRM: u32 = 1 << 4;
 
-const SECTION: &str = "/BodyText/Section0";
 const VIEW: &str = "/ViewText/Section0";
 const NOTICE: &str = "이 문서는 상위 버전의 배포용 문서입니다. 문서를 읽으려면 최신 버전의 한글 또는 한글 전용 뷰어가 필요합니다. (주의! 현재 상태에서 문서를 저장하는 경우 원래 문서의 내용이 사라집니다.)";
 
@@ -74,8 +70,7 @@ fn encrypted(section: &[u8]) -> Vec<u8> {
 fn notice() -> Vec<u8> {
     let filler = "가".repeat(NOTICE.encode_utf16().count());
     let bytes = hwp(&p(&t(&filler)));
-    let mut section = Vec::new();
-    DeflateDecoder::new(stream(&bytes, SECTION).as_slice()).read_to_end(&mut section).unwrap();
+    let mut section = inflated(&stream(&bytes, SECTION));
     let units = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
     let (filler, notice) = (units(&filler), units(NOTICE));
     let at = section.windows(filler.len()).position(|window| window == filler).unwrap();
@@ -90,28 +85,14 @@ fn locked(text: &[u8]) -> Vec<u8> {
     flagged(&noticed, DISTRIBUTION)
 }
 
-fn flagged(bytes: &[u8], flags: u32) -> Vec<u8> {
-    with_header_word(bytes, FLAGS, header_word(bytes, FLAGS) | flags)
-}
-
-fn refusal(bytes: &[u8]) -> HwpError {
-    read(bytes, &Limits::default()).unwrap_err()
-}
-
-fn deflated(data: &[u8]) -> Vec<u8> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
-}
-
 #[test]
 fn a_distribution_document_reads_as_the_one_it_was_made_from() {
     let body = p(&(header(&p(&t("대외주의"))) + &t("하나 ") + &equation("1 over 2") + &t(" 둘") + &footnote(&p(&t("각주")))))
         + &p(&table(1, 2, &[cell(0, 0, "이름"), cell(0, 1, "값")]));
     let ordinary = hwp(&body);
     let bytes = locked(&ordinary);
-    let expected = crate::fixture::read(&ordinary);
-    let found = crate::fixture::read(&bytes);
+    let expected = read(&ordinary);
+    let found = read(&bytes);
     assert!(!expected.distribution_locked);
     assert!(found.distribution_locked);
     assert_eq!((&found.text, &found.unread, found.read, found.in_file), (&expected.text, &expected.unread, expected.read, expected.in_file));
@@ -135,9 +116,8 @@ fn a_distribution_document_is_never_opened_for_editing() {
     let bytes = locked(&hwp(&p(&t("본문"))));
     assert!(matches!(HwpEditor::open(&bytes), Err(HwpError::DistributionLocked)));
     let mut package = Package::new(&p(&t("본문")));
-    let hpf = String::from_utf8(package.part("Contents/content.hpf").clone()).unwrap();
-    *package.part("Contents/content.hpf") = hpf.replace(r#"version="""#, r#"version="" hpf:distribution="1""#).into_bytes();
-    assert!(crate::fixture::read(&package.build()).distribution_locked);
+    package.lock_for_distribution();
+    assert!(read(&package.build()).distribution_locked);
     assert!(matches!(HwpEditor::open(&package.build()), Err(HwpError::DistributionLocked)));
 }
 
@@ -164,7 +144,7 @@ fn the_notice_for_older_programs_is_never_the_text() {
         assert_eq!(try_extract_hwp_text_from_buffer(&bytes, &Limits::default()), None, "{name}");
     }
     let about = format!("{NOTICE} {}", "이 문구를 설명하는 글이다. ".repeat(20));
-    assert!(crate::fixture::read(&hwp(&p(&t(&about)))).text.starts_with("이 문서는"));
+    assert!(read(&hwp(&p(&t(&about)))).text.starts_with("이 문서는"));
 }
 
 #[test]

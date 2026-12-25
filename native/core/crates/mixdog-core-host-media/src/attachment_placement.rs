@@ -33,10 +33,11 @@ use super::media::{AttachmentFacts, FileKind, base64_byte_length, inline_file_ki
 /// The size a page is taken to have in a PDF whose pages cannot be counted, so that its size alone still tells a long one.
 const PDF_BYTES_PER_PAGE: u64 = 100 * 1024;
 
-/// Whether a session reads a file with its own `read`, without asking anyone.
+/// Whether a session reads a file with its own `read`, without asking anyone: `None` where it cannot be known yet, as before
+/// the session is made or loaded, which is no refusal.
 #[async_trait]
 pub trait ReadAccess: Send + Sync {
-    async fn may_read(&self, thread: &ThreadId, path: &str) -> bool;
+    async fn may_read(&self, thread: &ThreadId, path: &str) -> Option<bool>;
 }
 
 pub struct AttachmentPlacement {
@@ -219,17 +220,17 @@ impl AttachmentPlacement {
         held
     }
 
-    /// The stored copy of `file` when the session's `read` opens it.
+    /// The stored copy of `file`, unless the session's `read` does not open it.
     async fn readable_copy(&self, thread: &ThreadId, file: &AttachedFile) -> Option<String> {
         let path = self.stored_copy(file).await?;
-        self.access.may_read(thread, &path).await.then_some(path)
+        (self.access.may_read(thread, &path).await != Some(false)).then_some(path)
     }
 
-    /// Whether the session's `read` opens a file of the store, before that file is in it.
-    pub async fn reads_stored(&self, thread: &ThreadId, bytes: &[u8]) -> bool {
+    /// Whether the session's `read` refuses a file of the store, asked before that file is in it.
+    pub async fn refuses_stored(&self, thread: &ThreadId, bytes: &[u8]) -> bool {
         match self.files.blob_path(mixdog_store::blobs::hex(&digest_of(bytes))) {
-            Ok(path) => self.access.may_read(thread, &path).await,
-            Err(_) => false,
+            Ok(path) => self.access.may_read(thread, &path).await == Some(false),
+            Err(_) => true,
         }
     }
 

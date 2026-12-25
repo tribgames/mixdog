@@ -14,7 +14,7 @@ use mixdog_protocol::hangul::HangulFormat;
 use mixdog_protocol::media::{identify_media, media_format, media_format_of_name};
 use mixdog_rt::InLane;
 use mixdog_statefile::{IoLane, WriteLane, metadata, read_range, symlink_metadata};
-use mixdog_store::blobs::BlobStore;
+use mixdog_store::blobs::{BlobStore, digest_of, hex};
 use serde_json::{Map, Value, json};
 
 use super::artifacts::sensitive;
@@ -505,8 +505,8 @@ fn shown_source(messages: &Value, shown: &Shown) -> Option<String> {
     let user = messages.as_array().into_iter().flatten().rev().filter(|message| message["role"] == "user");
     user.filter_map(|message| message["content"].as_array())
         .flatten()
-        .find(|part| part["attachmentRef"] == shown.id && part["filename"] == shown.name && part["sourcePath"].is_string())
-        .and_then(|part| part["sourcePath"].as_str().map(str::to_owned))
+        .filter(|part| part["attachmentRef"] == shown.id && part["filename"] == shown.name)
+        .find_map(|part| part["sourcePath"].as_str().map(str::to_owned))
 }
 
 /// `referencePart`: a stored reference part of one attachment, as a desktop prompt carries it.
@@ -529,7 +529,7 @@ fn reference_part(kind: &str, reference: &str, mime: &str, name: &str, size: u64
 /// The reference [`store_attachment`] stores `bytes` under, and its refusals, with nothing stored.
 pub fn attachment_reference(bytes: &[u8]) -> Result<String, String> {
     check_attachment(bytes)?;
-    Ok(mixdog_store::blobs::digest_of(bytes).as_str().trim_start_matches("sha256:").to_owned())
+    Ok(hex(&digest_of(bytes)).to_owned())
 }
 
 fn check_attachment(bytes: &[u8]) -> Result<(), String> {
@@ -547,7 +547,7 @@ fn check_attachment(bytes: &[u8]) -> Result<(), String> {
 pub fn store_attachment<L: WriteLane>(blobs: &BlobStore, lane: &InLane<L>, bytes: &[u8]) -> Result<String, String> {
     check_attachment(bytes)?;
     let digest = blobs.put(lane, bytes).map_err(|e| e.to_string())?;
-    Ok(digest.as_str().trim_start_matches("sha256:").to_owned())
+    Ok(hex(&digest).to_owned())
 }
 
 /// What a caller gives `collect_turn_artifacts` besides the messages.
@@ -955,7 +955,7 @@ mod tests {
                 mixdog_statefile::append_file(lane, &root.join(name), &bytes).unwrap();
             }
             let options = Options { cwd: root.to_string_lossy().into_owned(), roots: vec![root.clone()], scopes: Vec::new() };
-            let store = |bytes: &[u8]| Ok(mixdog_store::blobs::digest_of(bytes).as_str().trim_start_matches("sha256:").to_owned());
+            let store = |bytes: &[u8]| Ok(hex(&digest_of(bytes)).to_owned());
             resolve_handoff_attachments(lane, &refs, &messages, &options, &OutsideReads::new(), "agent", &|_| Some(9), &store).map(|found| found.parts)
         })
     }

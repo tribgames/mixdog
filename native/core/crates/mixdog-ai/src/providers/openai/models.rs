@@ -200,8 +200,7 @@ pub fn codex_record(row: &Value) -> Option<ModelRecord> {
     record.hidden = row.get("visibility").and_then(Value::as_str) == Some("hide") || access_only;
     if let Some(modalities) = row.get("input_modalities").and_then(Value::as_array) {
         record.supports_images = Some(modalities.iter().any(|m| m.as_str() == Some("image")));
-        let inputs = MediaInputs::of_modalities(modalities.iter().filter_map(Value::as_str));
-        (record.supports_audio, record.supports_video) = (inputs.audio, inputs.video);
+        record.set_media_inputs(MediaInputs::of_modalities(modalities.iter().filter_map(Value::as_str)));
     }
     record.raw = Some(row.clone());
     Some(record)

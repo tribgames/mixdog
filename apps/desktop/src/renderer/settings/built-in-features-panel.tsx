@@ -4,7 +4,9 @@ import { OpenSelect } from '../OpenSelect';
 
 import type { DesktopGitCliStatus, DesktopLibreOfficeStatus } from '../../shared/contract';
 import { t } from '../i18n';
-import { showDesktopToast, showErrorToast } from '../desktop-toasts';
+import { showDesktopToast, showErrorToast, showLocalizedErrorToast } from '../desktop-toasts';
+import { localizeCodedError } from '../localized-error';
+import { judgeErrorCode } from '../../shared/judge-error-codes';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { record } from '../record-utils';
 import { REMOTE_CONNECTION_READY_EVENT } from '../remote-connection-state';
@@ -946,11 +948,18 @@ export function BuiltInFeaturesPanel({
   // Absent on a host that offers only the built-in judge.
   const autoEffortJudge = toolModules.autoEffortJudge ? record(toolModules.autoEffortJudge) : null;
   const saveAutoEffortJudge: SaveJudge = async (patch, key) => {
-    const result = await run<RecordValue>('setAutoEffortJudge', key ? [patch, key] : [patch]);
-    if (result === undefined) return false;
-    rememberModuleAnswer(result);
-    publishAutoEffort(result);
-    return true;
+    const args = key ? [patch, key] : [patch];
+    try {
+      const result = await run<RecordValue>('setAutoEffortJudge', args, 'setAutoEffortJudge', true, false, 'throw');
+      if (result === undefined) return { saved: false };
+      rememberModuleAnswer(result);
+      publishAutoEffort(result);
+      return { saved: true };
+    } catch (reason) {
+      if (judgeErrorCode(reason)) return { saved: false, refused: localizeCodedError(reason) };
+      showLocalizedErrorToast(reason);
+      return { saved: false };
+    }
   };
   const open = openId ? BUILT_IN_FEATURES.find((feature) => feature.id === openId) : undefined;
   const detail = open ? (

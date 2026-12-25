@@ -4226,7 +4226,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         })
         .with_warm_uses(warm_touches.clone())
         .with_saved_requests(side_store.clone())
-        .following_bot_switch(&config),
+        .following_bot_switch(&side_store, &config),
     ); // the cache warmer's record: the idle auto-clear measures idleness from the last use of the prompt cache, warms included
     // A thread that unloads or closes lets go of the media meters its compaction prepared and any pinned ext-host worker state.
     side_store.on_end({
@@ -4459,15 +4459,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                     let routes = route_traits.clone();
                     Arc::new(move |provider: &str| routes.native_pdf(provider))
                 },
-                media_support: {
-                    let routes = route_traits.clone();
-                    Arc::new(
-                        move |provider: &str, model: &str| -> futures::future::BoxFuture<'static, Option<mixdog_core_api::domain::provider::MediaSupport>> {
-                            let (routes, provider, model) = (routes.clone(), provider.to_owned(), model.to_owned());
-                            Box::pin(async move { routes.media_support(&provider, &model).await })
-                        },
-                    )
-                },
+                media: route_traits.clone(),
             });
             let live_workspace: Arc<dyn mixdog_core_session::session::worktree::LiveWorkspace> = late_live_workspace.clone();
             let context_status: Arc<dyn mixdog_core_session::session::thread_context::ContextStatusHost> =
@@ -5777,7 +5769,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         settings: model_settings(&config),
     });
     let recipient_media: Arc<dyn mixdog_core::run_host::recipient_media::RecipientCheck> = Arc::new(mixdog_core::run_host::recipient_media::RecipientMedia {
-        media: Arc::new(mixdog_core::run_host::recipient_media::RegisteredMedia(provider_facts.clone())),
+        media: route_traits.clone(),
         config: Arc::new(config.clone()),
         bots: route_bots.clone(),
         blobs: blobs.clone(),

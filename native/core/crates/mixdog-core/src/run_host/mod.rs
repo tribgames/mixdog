@@ -7,6 +7,8 @@ pub mod assemble;
 pub mod dispatch_sessions;
 pub mod factory;
 mod failed_turn_rewind;
+#[cfg(test)]
+mod first_message_files_tests;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixture_fs;
 pub mod home_directory;

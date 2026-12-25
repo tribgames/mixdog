@@ -1898,11 +1898,7 @@ impl ProviderBuilder for DefaultProviderBuilder {
 
     /// The provider's own stored row of the model, then its roster and the catalogues.
     fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
-        let stated = |key: &str, row: &Value| row.get(key).and_then(Value::as_bool);
-        let own = self
-            .cached_model_info(name)
-            .and_then(|info| info.cached_row(model))
-            .map(|row| MediaInputs { audio: stated("supportsAudioInput", &row), video: stated("supportsVideoInput", &row) });
+        let own = self.cached_model_info(name).and_then(|info| info.cached_row(model)).map(|row| MediaInputs::of_row(|key| row.get(key)));
         let own = own.unwrap_or_default();
         if own.complete() { own } else { own.or(self.env.listing.media_inputs(name, model)) }
     }

@@ -233,6 +233,10 @@ impl SideQuestionStore {
         self.acp_handoff_overflows.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn preps(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<mixdog_agent::compact::prep::SummaryPrep>>> {
+        self.preps.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn acp_handoff_room_floor(&self, thread: &ThreadId, seated: &(String, String)) -> Option<usize> {
         let mut overflows = self.acp_handoff_overflows();
         match overflows.get(thread.as_str()) {
@@ -488,13 +492,13 @@ impl SideQuestionStore {
 
     /// The session's background summary, made on first use and kept across its turns.
     pub fn summary_prep(&self, thread: &ThreadId) -> Arc<mixdog_agent::compact::prep::SummaryPrep> {
-        self.preps.lock().unwrap_or_else(PoisonError::into_inner).entry(thread.as_str().to_owned()).or_default().clone()
+        self.preps().entry(thread.as_str().to_owned()).or_default().clone()
     }
 
     /// Stops the thread's background summary; what it spent waits for the thread's next run, or for its close
     /// ([`Self::close_prep`]).
     fn cancel_prep(&self, thread: &ThreadId, reason: &str) {
-        let prep = self.preps.lock().unwrap_or_else(PoisonError::into_inner).get(thread.as_str()).cloned();
+        let prep = self.preps().get(thread.as_str()).cloned();
         if let Some(prep) = prep {
             prep.cancel(thread.as_str(), reason);
         }
@@ -504,7 +508,7 @@ impl SideQuestionStore {
     /// unload kept it for the next message ([`Self::end`]), and what it spent goes to `record` (the usage ledger) now, or as
     /// a stopped summary ends.
     pub fn close_prep(&self, thread: &ThreadId, record: mixdog_agent::compact::prep::SpendRecorder) {
-        let mut preps = self.preps.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut preps = self.preps();
         let kept = preps.get(thread.as_str()).is_some_and(|prep| prep.close(thread.as_str(), record));
         if !kept {
             preps.remove(thread.as_str());
@@ -514,7 +518,7 @@ impl SideQuestionStore {
     /// The bots' switch is off: the summaries written ahead for their resting chats, or still being written, are let go, and
     /// with them the unloaded chats' entries.
     pub(crate) fn drop_bot_idle_preps(&self) {
-        self.preps.lock().unwrap_or_else(PoisonError::into_inner).retain(|thread, prep| {
+        self.preps().retain(|thread, prep| {
             if !is_bot_home(thread) {
                 return true;
             }
@@ -543,7 +547,7 @@ impl SideQuestionStore {
             SideEnd::Route => self.cancel_prep(thread, "swap_unsupported"),
             // A bot's chat unloads long before its user's next message: its idle summary waits for that.
             SideEnd::Unload if is_bot_home(thread.as_str()) => {
-                let prep = self.preps.lock().unwrap_or_else(PoisonError::into_inner).get(thread.as_str()).cloned();
+                let prep = self.preps().get(thread.as_str()).cloned();
                 if let Some(prep) = prep {
                     prep.unload(thread.as_str());
                 }
@@ -551,7 +555,7 @@ impl SideQuestionStore {
             SideEnd::Tombstone => {
                 self.cancel_prep(thread, "closed");
                 // An unloaded thread has no close still to come that would let its entry go.
-                let mut preps = self.preps.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut preps = self.preps();
                 if preps.get(thread.as_str()).is_some_and(left_behind) {
                     preps.remove(thread.as_str());
                 }

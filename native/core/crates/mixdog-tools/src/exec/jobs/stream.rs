@@ -513,7 +513,7 @@ pub(super) fn read_stream(name: &str, stream: &mut Stream, log: &Path, options: 
         stream.cursor = cursor;
     }
     let piece = std::mem::replace(&mut range.piece, Piece::empty());
-    let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{}", earlier), piece));
+    let section = (!piece.is_empty()).then(|| (format!("[{name}]\n{earlier}"), piece));
     (section, range)
 }
 

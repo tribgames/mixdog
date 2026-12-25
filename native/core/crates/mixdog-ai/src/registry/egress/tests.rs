@@ -151,7 +151,7 @@ impl ProviderBuilder for Builds {
     fn media_inputs(&self, name: &str, model: &str) -> MediaInputs {
         assert_eq!(name, "openai");
         match model {
-            "hears" => MediaInputs { audio: Some(true), video: Some(true) },
+            "hears" => MediaInputs::BOTH,
             "deaf" => MediaInputs { audio: Some(false), video: Some(false) },
             _ => MediaInputs::default(),
         }

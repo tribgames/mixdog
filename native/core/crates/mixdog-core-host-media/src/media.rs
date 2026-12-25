@@ -72,25 +72,32 @@ pub trait AttachmentFacts: Send + Sync {
     }
 }
 
+/// Why a PDF is not taken in: `code` is the reason a client words, none for a failed inspection.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct PdfRefusal {
+    pub code: Option<&'static str>,
+    pub message: String,
+}
+
 /// PDF intake (preparePromptSubmissionForProvider, attachments/store.mjs): the text-layer counts
 /// that price a stored PDF and tell the model which pages read as text. A refusal is the intake's
 /// error, as in Node: over the size limit or unreadable. A long PDF goes by its path
 /// ([`super::attachment_placement`]), so no page count refuses it. An environment failure or the intake timeout is an
 /// error too.
-pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_base64: &str, size_bytes: u64) -> Result<StoredFacts, String> {
+pub async fn pdf_intake_facts(docs: &dyn DocumentText, thread: &ThreadId, data_base64: &str, size_bytes: u64) -> Result<StoredFacts, PdfRefusal> {
     if size_bytes > MAX_PDF_BYTES {
-        return Err(format!("PDF exceeds the {} MiB input limit", MAX_PDF_BYTES / 1024 / 1024));
+        return Err(PdfRefusal { code: Some("media-pdf-size"), message: format!("PDF exceeds the {} MiB input limit", MAX_PDF_BYTES / 1024 / 1024) });
     }
     // A failed inspection fails the intake with the error's own message, as Node's intake throws it (the deadline's
     // "PDF inspection timed out after 60000 ms" among them).
     let counts = docs.pdf_counts(thread, data_base64).await.map_err(|e| match e {
-        ExtError::Failed { message, .. } => message,
-        other => format!("PDF inspection failed: {other:?}"),
+        ExtError::Failed { message, .. } => PdfRefusal { code: None, message },
+        other => PdfRefusal { code: None, message: format!("PDF inspection failed: {other:?}") },
     })?;
     // The parser rejected the bytes: the message is exactly what Node\'s intake throws.
     let counts = match counts {
         PdfIntake::Counts(counts) => counts,
-        PdfIntake::Rejected(message) => return Err(message),
+        PdfIntake::Rejected(message) => return Err(PdfRefusal { code: Some("media-pdf-unreadable"), message }),
     };
     Ok(StoredFacts {
         size_bytes,
@@ -1288,10 +1295,13 @@ mod tests {
         let docs = Docs;
         let ok = pdf_intake_facts(&docs, &thread, "pdf", 90_000).await.unwrap();
         assert_eq!((ok.page_count, ok.text_pages, ok.text_chars, ok.size_bytes), (Some(3), Some(2), Some(4_001), 90_000));
-        assert_eq!(pdf_intake_facts(&docs, &thread, "pdf", 20 * 1024 * 1024 + 1).await.unwrap_err(), "PDF exceeds the 20 MiB input limit");
+        let refused = |code, message: &str| PdfRefusal { code: Some(code), message: message.into() };
+        let large = pdf_intake_facts(&docs, &thread, "pdf", 20 * 1024 * 1024 + 1).await.unwrap_err();
+        assert_eq!(large, refused("media-pdf-size", "PDF exceeds the 20 MiB input limit"));
         // No page count refuses a PDF: a long one goes by its path.
         assert_eq!(pdf_intake_facts(&docs, &thread, "long", 1).await.unwrap().page_count, Some(101));
-        assert_eq!(pdf_intake_facts(&docs, &thread, "unreadable", 1).await.unwrap_err(), "Invalid PDF structure.");
+        let unreadable = pdf_intake_facts(&docs, &thread, "unreadable", 1).await.unwrap_err();
+        assert_eq!(unreadable, refused("media-pdf-unreadable", "Invalid PDF structure."));
     }
 
     #[test]

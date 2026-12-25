@@ -2,6 +2,7 @@
 //! anything is sent. Only what is known at the call decides: a route whose provider is not registered, or a recipient whose
 //! route is not known yet, passes, and the send refuses the file there.
 
+use std::borrow::Cow;
 use std::io::Cursor;
 use std::sync::Arc;
 
@@ -21,13 +22,11 @@ use mixdog_agent::agent_tool::scope::normalize_agent_name;
 use mixdog_ai::service::admin_route::clean;
 use mixdog_core_api::domain::media_input::MediaItem;
 use mixdog_core_api::domain::provider::MediaSupport;
-use mixdog_core_api::domain::provider::ModelRequest;
-use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_base::support::on_lane;
-use mixdog_core_ports::ports::route_facts::RouteFacts;
 use mixdog_core_run::run_host::route_chain::BotRoutes;
 use mixdog_core_run::run_host::route_chain::route_candidates;
+use mixdog_protocol::media::MediaKind;
 use mixdog_protocol::media::media_format;
 use mixdog_protocol::media::probe_media;
 use mixdog_rt::CancellationToken;
@@ -67,20 +66,7 @@ impl ModelRoute {
 /// What a route takes inline; `None` when nothing here can tell.
 #[async_trait]
 pub trait RouteMedia: Send + Sync {
-    async fn support(&self, route: &ModelRoute) -> Option<MediaSupport>;
-}
-
-/// [`RouteMedia`] over the providers registered now.
-pub struct RegisteredMedia(pub Arc<dyn RouteFacts>);
-
-#[async_trait]
-impl RouteMedia for RegisteredMedia {
-    async fn support(&self, route: &ModelRoute) -> Option<MediaSupport> {
-        let adapter = self.0.registered(&route.provider.to_lowercase())?;
-        let request = ModelRequest { model: route.model.clone(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
-        adapter.learn_media(&request).await.ok()?;
-        Some(adapter.media_support(&request).await)
-    }
+    async fn support(&self, provider: &str, model: &str) -> Option<MediaSupport>;
 }
 
 /// The check a call makes for its recipient.
@@ -144,23 +130,32 @@ fn store_held<L: WriteLane>(lane: &InLane<L>, blobs: &BlobStore, mut part: Value
     Ok(part)
 }
 
+/// What a refusal calls a file: its name, else what is known of it.
+pub(super) fn file_label(name: &str, kind: Option<MediaKind>) -> Cow<'_, str> {
+    match kind {
+        _ if !name.is_empty() => name.into(),
+        Some(kind) => format!("The {} file", kind.name()).into(),
+        None => "The file".into(),
+    }
+}
+
 fn refused_by(support: &MediaSupport, files: &[(String, MediaItem)], model: &str) -> Option<String> {
     for (name, item) in files {
         if let Err(refusal) = support.check_media(item) {
-            return Some(refusal.text(name, model));
+            return Some(refusal.text(&file_label(name, Some(item.format.kind)), model));
         }
     }
     let items: Vec<MediaItem> = files.iter().map(|(_, item)| *item).collect();
     let refusal = support.check_media_request(&items, 0).err()?;
     let name = files.iter().rev().find(|(_, item)| item.format.kind == refusal.kind).map_or("", |(name, _)| name);
-    Some(refusal.text(name, model))
+    Some(refusal.text(&file_label(name, None), model))
 }
 
 #[async_trait]
 impl RecipientCheck for RecipientMedia {
     async fn admit(&self, route: Option<&ModelRoute>, parts: &[Value]) -> Result<Vec<Value>, String> {
         let support = match route {
-            Some(route) if parts.iter().any(is_media) => self.media.support(route).await.map(|support| (route, support)),
+            Some(route) if parts.iter().any(is_media) => self.media.support(&route.provider, &route.model).await.map(|support| (route, support)),
             _ => None,
         };
         if let Some((route, support)) = support {

@@ -43,8 +43,8 @@ use super::acp_wire::resolve_model_and_effort;
 use super::acp_wire::write_agent_definition_on_lane;
 use super::binary;
 use super::credentials;
+use super::credentials::APP_DATA_DIR;
 use super::reconcile::AcpContentBlock;
-use super::session_files::CLI_FOLDER;
 use super::session_files::ProcessFiles;
 
 pub const IMAGE_MODEL_ID: &str = "antigravity-image";
@@ -230,7 +230,7 @@ impl EphemeralFiles {
             let _ = mixdog_fsio::remove_dir_all(proof, &dir);
         }
         if let Some(session) = self.session {
-            remove_session_files(proof, &session.gemini_dir, CLI_FOLDER, &session.session_id);
+            remove_session_files(proof, &session.gemini_dir, APP_DATA_DIR, &session.session_id);
         }
     }
 
@@ -1937,7 +1937,7 @@ fn session_brain_dir(gemini_dir: &Path, session_id: &str) -> Option<PathBuf> {
     if !is_single_normal_component(trimmed) {
         return None;
     }
-    Some(gemini_dir.join("antigravity-cli").join("brain").join(trimmed))
+    Some(gemini_dir.join(APP_DATA_DIR).join("brain").join(trimmed))
 }
 
 /// Removes everything the program keeps for a session in its own folder `folder` of `gemini_dir`. Where a process still has
@@ -2008,7 +2008,7 @@ fn collect_generated_images(
     let sandbox_root = mixdog_fsio::canonicalize(proof, sandbox_dir).ok();
     let refs_root = mixdog_fsio::canonicalize(proof, sandbox_dir.join(REFS_SUBDIR)).ok();
     let brain_root = session_id.and_then(|id| session_brain_dir(gemini_dir, id)).and_then(|dir| {
-        let canonical_brain_parent = mixdog_fsio::canonicalize(proof, gemini_dir.join("antigravity-cli").join("brain")).ok()?;
+        let canonical_brain_parent = mixdog_fsio::canonicalize(proof, gemini_dir.join(APP_DATA_DIR).join("brain")).ok()?;
         let canonical_dir = mixdog_fsio::canonicalize(proof, &dir).ok()?;
         (is_path_within_dir(&canonical_dir, &canonical_brain_parent) && canonical_dir != canonical_brain_parent).then_some(canonical_dir)
     });

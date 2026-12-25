@@ -192,11 +192,7 @@ pub fn public_rows(rows: &[ModelRecord]) -> Vec<Value> {
         if let Some(vision) = item.supports_images {
             model.insert("supportsVision".into(), json!(vision));
         }
-        for (key, stated) in [("supportsAudioInput", item.supports_audio), ("supportsVideoInput", item.supports_video)] {
-            if let Some(on) = stated {
-                model.insert(key.into(), json!(on));
-            }
-        }
+        item.media_inputs().write_to(&mut model);
         if let Some(reasoning) = item.supports_reasoning {
             model.insert("supportsReasoning".into(), json!(reasoning));
         }

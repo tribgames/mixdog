@@ -274,7 +274,7 @@ mod tests {
     }
     #[async_trait]
     impl mixdog_core_rooms::rooms::live::RoomFiles for Unreached {
-        async fn take_in(&self, _: &str, row: Value) -> Result<Value, String> {
+        async fn take_in(&self, _: &str, row: Value) -> Result<Value, mixdog_core_rooms::rooms::member_turn::SubmitRefusal> {
             Ok(row)
         }
     }

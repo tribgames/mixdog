@@ -1092,8 +1092,6 @@ fn a_notice_the_adapter_raised_as_a_stage_crosses_with_its_code() {
     assert_eq!(notice, Some(p::NoticePayload::new("provider-model-substituted").param("from", "a").param("to", "b")));
 }
 
-// -- against Node's recording of a proxied run (record-model-proxy-pc.mjs) -------------------
-
 /// A PC provider whose endpoint takes audio, which it knows once it was asked to learn it, keeping each request it is given.
 struct Hearing {
     inner: Arc<MockProvider>,

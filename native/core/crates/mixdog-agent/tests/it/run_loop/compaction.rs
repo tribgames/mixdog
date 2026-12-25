@@ -681,14 +681,16 @@ async fn the_attachment_preflight_rewrites_the_transcript_with_compaction_off() 
     assert_eq!(replaced[0].1, Rewrite::default());
 }
 
+fn too_large(code: &str, message: &str) -> Attempt {
+    let mut error = ProviderError::new(ErrorKind::RequestTooLarge, DeliveryState::Accepted);
+    (error.code, error.message) = (Some(code.into()), message.into());
+    Attempt::Reject(error)
+}
+
 /// A gateway that takes less than the provider behind it: the request goes again without the old media, once.
 #[tokio::test]
 async fn a_request_refused_for_its_size_is_sent_again_smaller_once() {
-    let refusal = || {
-        let mut error = ProviderError::new(ErrorKind::RequestTooLarge, DeliveryState::Accepted);
-        (error.code, error.message) = (Some("request_too_large".into()), "Request exceeds the maximum size".into());
-        Attempt::Reject(error)
-    };
+    let refusal = || too_large("request_too_large", "Request exceeds the maximum size");
     let ok = || turn(vec![text("ok"), done(StopReason::EndTurn)]);
     let mut h = Harness::new(vec![refusal(), ok()]);
     h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
@@ -705,11 +707,6 @@ async fn a_request_refused_for_its_size_is_sent_again_smaller_once() {
 
 #[tokio::test]
 async fn a_size_refusal_nothing_can_be_taken_out_for_is_told_at_once() {
-    let too_large = |code: &str, message: &str| {
-        let mut error = ProviderError::new(ErrorKind::RequestTooLarge, DeliveryState::Accepted);
-        (error.code, error.message) = (Some(code.into()), message.into());
-        error
-    };
     let cases = [
         (too_large("request_too_large", "Request exceeds the maximum size"), false),
         (too_large("image_too_large", "Payload too large"), true),
@@ -718,7 +715,7 @@ async fn a_size_refusal_nothing_can_be_taken_out_for_is_told_at_once() {
         (too_large("string_above_max_length", "too long"), true),
     ];
     for (refusal, shrinks) in cases {
-        let mut h = Harness::new(vec![Attempt::Reject(refusal), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        let mut h = Harness::new(vec![refusal, turn(vec![text("ok"), done(StopReason::EndTurn)])]);
         h.compactor = Some(Arc::new(Compactor100 { shrinks, ..Default::default() }));
         h.run(config(), vec![], vec![AgentMessage::user("attached")]).run().await.expect_err("refused");
         assert_eq!(h.provider.requests().len(), 1);

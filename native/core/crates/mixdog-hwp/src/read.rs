@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 
 use mixdog_ooxml_text::Limits;
 use mixdog_ooxml_text::cap_output;
+use mixdog_ooxml_text::squeeze_blank_lines;
 use rhwp::model::control::AutoNumber;
 use rhwp::model::control::AutoNumberType;
 use rhwp::model::control::Control;
@@ -175,19 +176,6 @@ pub(crate) fn read_document(document: &Document, census: &Census) -> Reading {
         in_file: Counts { characters: census.characters, equations: census.equations },
         distribution_locked: census.distribution,
     }
-}
-
-/// `text.replace(/\n{3,}/g, '\n\n')`.
-fn squeeze_blank_lines(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut run = 0usize;
-    for c in text.chars() {
-        run = if c == '\n' { run + 1 } else { 0 };
-        if run <= 2 {
-            out.push(c);
-        }
-    }
-    out
 }
 
 fn one_line(text: &str) -> String {

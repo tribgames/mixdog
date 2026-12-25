@@ -15,7 +15,7 @@ use super::*;
 use crate::media_facts::tests::wav;
 use crate::registry::egress::EgressGuard;
 
-const HEARS: MediaInputs = MediaInputs { audio: Some(true), video: Some(true) };
+const HEARS: MediaInputs = MediaInputs::BOTH;
 const DEAF: MediaInputs = MediaInputs { audio: Some(false), video: Some(false) };
 
 fn on(wire: MediaWire, inputs: MediaInputs) -> MediaSupport {

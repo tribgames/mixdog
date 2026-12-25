@@ -1,37 +1,17 @@
 //! Whatever name the engine opens a stream or part by is held to the caps and counted.
 
 use std::io::Cursor;
-use std::io::Read;
 use std::io::Write;
 
-use flate2::Compression;
-use flate2::read::DeflateDecoder;
-use flate2::write::DeflateEncoder;
 use mixdog_hwp::HangulFormat;
 use mixdog_hwp::HwpEditor;
 use mixdog_hwp::HwpError;
-use mixdog_hwp::Limits;
 
+use crate::deflated;
 use crate::fixture::*;
+use crate::inflated;
 
-const SECTION: &str = "/BodyText/Section0";
 const BOMB_BYTES: usize = 33 * 1024 * 1024;
-
-fn refusal(bytes: &[u8]) -> HwpError {
-    mixdog_hwp::read(bytes, &Limits::default()).unwrap_err()
-}
-
-fn deflated(data: &[u8]) -> Vec<u8> {
-    let mut encoder = DeflateEncoder::new(Vec::new(), Compression::best());
-    encoder.write_all(data).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn inflated(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    DeflateDecoder::new(data).read_to_end(&mut out).unwrap();
-    out
-}
 
 /// `bytes`, a `.hwp`, with its only section holding `data` under the name `path`.
 fn section_at(bytes: &[u8], path: &str, data: &[u8]) -> Vec<u8> {
@@ -46,10 +26,8 @@ fn section_at(bytes: &[u8], path: &str, data: &[u8]) -> Vec<u8> {
 /// A package whose section and page background stand at `section` and `page`.
 fn package(section: &str, page: &str) -> Package {
     let mut package = Package::new(&p(&(t("본문") + &equation("x"))));
-    let list = String::from_utf8(package.part("Contents/content.hpf").clone()).unwrap();
     let item = format!(r#"<opf:item id="masterpage0" href="{page}" media-type="application/xml"/><opf:item id="section0""#);
-    let list = list.replace("Contents/section0.xml", section).replace(r#"<opf:item id="section0""#, &item);
-    *package.part("Contents/content.hpf") = list.into_bytes();
+    package.edit_list(|list| list.replace("Contents/section0.xml", section).replace(r#"<opf:item id="section0""#, &item));
     package.parts.iter_mut().find(|(name, _)| name == "Contents/section0.xml").unwrap().0 = section.to_owned();
     let page_text = format!(
         r#"<masterPage xmlns:hp="http://www.hancom.co.kr/hwpml/2011/paragraph" id="masterpage0" type="BOTH" pageNumber="0" pageDuplicate="0" pageFront="0">{}</masterPage>"#,

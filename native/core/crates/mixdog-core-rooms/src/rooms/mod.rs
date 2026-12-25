@@ -59,6 +59,9 @@ pub enum RoomError {
     /// A refusal Node threw as a plain `Error` (`agent-room-messages.ts` `acceptSend`): its message is the whole answer.
     #[error("{0}")]
     Refused(String),
+    /// A file of a user's message the room does not take in, under the code a client words.
+    #[error("{}", .0.reason)]
+    FileRefused(member_turn::SubmitRefusal),
     /// `ROOM_MEMBER_SWITCHED_OFF` (`room-error-codes.ts:22-24`): a message names a member whose bot is switched off; the
     /// member's display name.
     #[error("\"{0}\" is switched off.")]

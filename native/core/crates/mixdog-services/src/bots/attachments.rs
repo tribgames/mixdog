@@ -51,19 +51,13 @@ pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
                 return Err("image, PDF, Office, audio and video attachments are too large together (28 MB max)".into());
             }
         }
-        let default_mime = match kind {
-            "pdf" => "application/pdf",
-            "image" => "image/png",
-            "office" => "application/octet-stream",
-            _ => "text/plain",
-        };
-        let given = entry["mimeType"].as_str().filter(|m| !m.is_empty());
+        let given = mime_of(entry);
         let (kind, mime) = if matches!(kind, "audio" | "video") {
             let format = STANDARD.decode(data).ok().and_then(|bytes| identify_media(given.unwrap_or_default(), &name, &bytes));
             let format = format.ok_or_else(|| format!("attachment \"{name}\" is not an audio or video file of a known format"))?;
             (format.kind.name(), format.mime)
         } else {
-            (kind, given.unwrap_or(default_mime))
+            (kind, given.unwrap_or(default_mime(kind)))
         };
         out.push(json!({ "kind": kind, "name": name, "mimeType": mime, "data": data }));
     }
@@ -74,6 +68,20 @@ pub fn normalize_attachments(value: &Value) -> Result<Option<Value>, String> {
 pub async fn normalize_on_lane<L: LaneToken>(lane: L, value: Option<&Value>) -> Result<Option<Value>, String> {
     let Some(value) = value.filter(|value| value.is_array()).cloned() else { return Ok(None) };
     on_lane(lane, move || normalize_attachments(&value)).await.map_err(|error| error.to_string())?
+}
+
+/// The type of an attachment of `kind` that names none.
+fn default_mime(kind: &str) -> &'static str {
+    match kind {
+        "pdf" => "application/pdf",
+        "image" => "image/png",
+        "text" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn mime_of(entry: &Value) -> Option<&str> {
+    entry["mimeType"].as_str().filter(|mime| !mime.is_empty())
 }
 
 fn entries(attachments: &Value) -> &[Value] {
@@ -90,7 +98,7 @@ fn is_body_text(entry: &Value) -> bool {
 }
 
 /// The content parts of the attachments that are not in the prompt body.
-pub fn binary_parts(attachments: &Value) -> Vec<Value> {
+pub fn parts_outside_text(attachments: &Value) -> Vec<Value> {
     entries(attachments).iter().filter(|e| !data_of(e).is_empty()).filter_map(part_of).collect()
 }
 
@@ -102,17 +110,11 @@ fn part_of(e: &Value) -> Option<Value> {
             "mimeType": e["mimeType"].as_str().filter(|m| m.starts_with("text/")).unwrap_or("text/plain"),
             "filename": e["name"],
         })),
-        Some("image") => Some(json!({
-            "type": "image",
-            "data": data_of(e),
-            "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or("image/png"),
-        })),
+        Some(kind @ "image") => Some(json!({ "type": "image", "data": data_of(e), "mimeType": mime_of(e).unwrap_or(default_mime(kind)) })),
         Some(kind @ ("pdf" | "office" | "audio" | "video")) => Some(json!({
             "type": "file",
             "data": data_of(e),
-            "mimeType": e["mimeType"].as_str().filter(|m| !m.is_empty()).unwrap_or(
-                if kind == "pdf" { "application/pdf" } else { "application/octet-stream" }
-            ),
+            "mimeType": mime_of(e).unwrap_or(default_mime(kind)),
             "filename": e["name"],
         })),
         _ => None,
@@ -129,11 +131,11 @@ pub fn prompt_text(prompt: &str, attachments: &Value) -> String {
     if files.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n{}", files.join("\n\n")) }
 }
 
-/// The prompt content: a plain string without binary attachments, otherwise a parts array
+/// The prompt content: a plain string when no attachment is outside its text, otherwise a parts array
 /// (the text, then the image/file parts).
 pub fn prompt_content(prompt: &str, attachments: &Value) -> Value {
     let text = prompt_text(prompt, attachments);
-    let parts = binary_parts(attachments);
+    let parts = parts_outside_text(attachments);
     if parts.is_empty() {
         return Value::String(text);
     }
@@ -179,7 +181,7 @@ mod tests {
         let data = STANDARD.encode([&b"RIFF"[..], &4_u32.to_le_bytes(), b"WAVE"].concat());
         let kept = normalize_attachments(&json!([{"kind": "video", "name": "memo.wav", "mimeType": "audio/x-wav", "data": data}])).unwrap().unwrap();
         assert_eq!(kept[0], json!({"kind": "audio", "name": "memo.wav", "mimeType": "audio/wav", "data": data}));
-        assert_eq!(binary_parts(&kept), [json!({"type": "file", "data": data, "mimeType": "audio/wav", "filename": "memo.wav"})]);
+        assert_eq!(parts_outside_text(&kept), [json!({"type": "file", "data": data, "mimeType": "audio/wav", "filename": "memo.wav"})]);
     }
 
     #[tokio::test]

@@ -383,11 +383,15 @@ fn a_file_is_read_from_disk_and_an_attached_file_is_lowered_from_its_base64() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("memo.docx");
     std::fs::write(&path, &bytes).unwrap();
-    assert_eq!(mixdog_ooxml_text::extract_ooxml_text(&mixdog_fsio::Unlaned, &path, &ExtractOptions::default()), "From disk");
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
-    assert_eq!(office_text_for_file(&encoded, "memo.docx").as_deref(), Some("From disk"));
-    assert_eq!(office_text_for_file(&encoded, "memo.docx").as_deref(), Some("From disk"));
-    assert_eq!(office_text_for_file(&base64::engine::general_purpose::STANDARD.encode(b"plain"), "memo.docx"), None);
+    let read = mixdog_ooxml_text::read_office_file(&mixdog_fsio::Unlaned, &path).unwrap();
+    assert_eq!(extract_ooxml_text_from_buffer(&read, &path.to_string_lossy(), &ExtractOptions::default()), "From disk");
+    let lowered = |bytes: &[u8]| {
+        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+        office_text_for_file(&encoded, "memo.docx", try_extract_ooxml_text_from_buffer)
+    };
+    assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
+    assert_eq!(lowered(&bytes).as_deref(), Some("From disk"));
+    assert_eq!(lowered(b"plain"), None);
 }
 
 #[test]

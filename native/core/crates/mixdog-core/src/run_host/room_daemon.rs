@@ -65,6 +65,16 @@ fn node_error(error: mixdog_core_api::CoreError) -> String {
     }
 }
 
+/// The refusal of a turn for a file the session's model does not take; `None` for any other error.
+pub(super) fn media_refusal(error: CoreError) -> Option<SubmitRefusal> {
+    match error {
+        CoreError::DomainError { code: Some(code), message: Some(reason), .. } if code.starts_with("media-") => {
+            Some(SubmitRefusal { code: code.to_string(), reason: reason.to_string() })
+        }
+        _ => None,
+    }
+}
+
 /// The model content of a room prompt: its text, or its parts.
 fn content_of(prompt: &RoomPrompt) -> Value {
     match prompt {
@@ -102,11 +112,7 @@ impl RoomDaemon for DirectoryRoomDaemon {
         let thread = ThreadId::from(session_id);
         match self.directory.accept_chained_turn(&thread, &content_of(prompt), id, options.hop.unwrap_or(0), &[], &meta, room_row).await {
             Ok(_) => Ok(true),
-            // A file the member's model does not take: the room tells which and why.
-            Err(CoreError::DomainError { code: Some(code), message: Some(reason), .. }) if code.starts_with("media-") => {
-                Err(SubmitRefusal { code: code.to_string(), reason: reason.to_string() })
-            }
-            Err(_) => Ok(false),
+            Err(error) => media_refusal(error).map_or(Ok(false), Err),
         }
     }
 

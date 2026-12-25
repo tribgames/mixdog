@@ -403,9 +403,15 @@ async fn a_judges_key_is_gone_once_the_address_names_another_service_whoever_cha
 async fn a_judge_is_reached_over_plain_http_on_this_computer_only() {
     let dir = tempfile::tempdir().unwrap();
     let (modules, host, _, config, cancel) = service(&dir, None, plain_external(), Arc::new(|_| None)).await;
-    for refused in ["http://judge.test", "http://192.168.0.9:8000", "http://localhost.evil.test"] {
-        let error = modules.set_auto_effort_judge(&json!({ "address": refused }), Some("sk")).await.unwrap_err();
-        assert!(error.to_string().contains("https"), "{error}");
+    let refused = [
+        ("JUDGE_ADDRESS_INSECURE", ["http://judge.test", "http://192.168.0.9:8000", "http://localhost.evil.test"].as_slice()),
+        ("JUDGE_ADDRESS_INVALID", &["judge.test", "ftp://judge.test", "https://user:pw@judge.test", "https://judge.test/?key=1"]),
+    ];
+    for (reason, addresses) in refused {
+        for address in addresses {
+            let error = modules.set_auto_effort_judge(&json!({ "address": address }), Some("sk")).await.unwrap_err();
+            assert!(matches!(&error, ToolModulesError::Refused { code, message } if *code == reason && message.contains("https")), "{address}: {error:?}");
+        }
     }
     assert!(host.key.lock().unwrap().is_none() && config.agent().get("autoEffortJudge").is_none());
     for allowed in ["http://localhost:8000", "http://127.0.0.1:8000/v", "http://[::1]:8000", "https://judge.test"] {

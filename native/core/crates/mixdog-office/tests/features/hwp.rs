@@ -4,11 +4,8 @@ use mixdog_fsio::Unlaned;
 use mixdog_hwp::{HangulFormat, HwpEditor};
 use serde_json::{Value, json};
 
-use crate::hwp_fixture::{Cell, Package, cell, controls, field, header_word, hwp, hwpx, p, read, t, table, with_header_word};
+use crate::hwp_fixture::{Cell, Package, cell, controls, field, flagged, hwp, hwpx, p, read, t, table};
 use crate::support::Harness;
-
-/// The place of the flags in a `.hwp`'s file header.
-const FLAGS: u64 = 36;
 
 /// A heading, a click-here field in a sentence, and a table with a named cell.
 fn form() -> String {
@@ -292,8 +289,7 @@ fn a_check_box_or_combo_box_is_shown_and_not_set() {
 #[test]
 fn a_distribution_document_is_read_and_not_edited() {
     let mut package = Package::new(&form());
-    let hpf = String::from_utf8(package.part("Contents/content.hpf").clone()).unwrap();
-    *package.part("Contents/content.hpf") = hpf.replace(r#"version="""#, r#"version="" hpf:distribution="1""#).into_bytes();
+    package.lock_for_distribution();
     let office = office_with("form.hwpx", &package.build());
     let opened = open(&office, "form.hwpx");
     let shown = office.call(json!({ "action": "snapshot", "session": opened["session"] }));
@@ -306,9 +302,8 @@ fn a_distribution_document_is_read_and_not_edited() {
 #[test]
 fn a_password_or_rights_managed_document_is_refused() {
     let bytes = hwp(&form());
-    let locked = |bit: u32| with_header_word(&bytes, FLAGS, header_word(&bytes, FLAGS) | bit);
     for (bit, says) in [(1 << 1, "password"), (1 << 4, "rights management (DRM) — open it in the program")] {
-        let office = office_with("locked.hwp", &locked(bit));
+        let office = office_with("locked.hwp", &flagged(&bytes, bit));
         assert_refused(&office.call(json!({ "action": "open", "path": "locked.hwp" })), says);
     }
 }

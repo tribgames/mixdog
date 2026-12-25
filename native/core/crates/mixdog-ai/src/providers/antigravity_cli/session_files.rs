@@ -26,14 +26,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::oauth::CredentialIo;
 
+use super::credentials::APP_DATA_DIR;
 use super::ephemeral::TempDirGuard;
 use super::ephemeral::is_linked;
 use super::ephemeral::remove_session_files;
 use super::ephemeral::session_paths;
 use super::reconcile::sha256_hex;
 
-/// `agy`'s own folder in an account's runtime folder.
-pub(super) const CLI_FOLDER: &str = "antigravity-cli";
 /// The folder of the official ACP server Mixdog ran before `agy`, in the home it kept for it (`homes/antigravity`).
 const SERVER_FOLDER: &str = "antigravity-acp";
 /// Our checkpoints (`host::Checkpoint`), in an account's runtime folder.
@@ -385,7 +384,7 @@ fn unowned(proof: &impl WriteProof, base: &Path, folder: &'static str, owners: &
 
 /// Removes the claims of processes that ended a while ago.
 fn drop_ended_claims(proof: &impl WriteProof, base: &Path, now: SystemTime) {
-    if is_elsewhere(proof, base, CLI_FOLDER) {
+    if is_elsewhere(proof, base, APP_DATA_DIR) {
         return;
     }
     let dir = base.join(CLAIMS);
@@ -447,7 +446,7 @@ impl SessionFiles {
             let mut found = Vec::new();
             for account in accounts(lane, &data_dir)? {
                 drop_ended_claims(lane, &account, now);
-                found.extend(judged(unowned(lane, &account, CLI_FOLDER, &owners, now)).into_iter().map(|one| (one, MIN_AGE)));
+                found.extend(judged(unowned(lane, &account, APP_DATA_DIR, &owners, now)).into_iter().map(|one| (one, MIN_AGE)));
             }
             if retired_server {
                 let home = data_dir.join("acp-agents").join("homes").join("antigravity");
@@ -487,7 +486,7 @@ impl SessionFiles {
         let removed = self.on_lane(&cancel, move |lane| {
             let mut freed = Freed::default();
             for base in accounts(lane, &data_dir)? {
-                if is_elsewhere(lane, &base, CLI_FOLDER) {
+                if is_elsewhere(lane, &base, APP_DATA_DIR) {
                     continue;
                 }
                 for record in judged(records(lane, &base, |key| keys.contains(key))) {
@@ -496,7 +495,7 @@ impl SessionFiles {
                     if record.session.as_ref().is_some_and(|owner| *owner != session) {
                         continue;
                     }
-                    let one = Unowned { base: base.clone(), folder: CLI_FOLDER, id: record.conversation.clone(), records: vec![record] };
+                    let one = Unowned { base: base.clone(), folder: APP_DATA_DIR, id: record.conversation.clone(), records: vec![record] };
                     freed.add(one.remove(lane, now, Duration::ZERO));
                     one.drop_records(lane);
                 }

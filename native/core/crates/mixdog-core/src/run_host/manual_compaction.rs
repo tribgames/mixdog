@@ -105,18 +105,16 @@ impl HostManualCompaction {
         self
     }
 
-    /// Switching the bots' summaries ahead off lets go of the ones [`Self::with_saved_requests`]'s store holds for them.
-    pub fn following_bot_switch(mut self, config: &mixdog_core_config::config::Config) -> Self {
-        if let Some(saved) = &self.saved {
-            let (saved, config_now) = (Arc::downgrade(saved), config.clone());
-            self.bot_switch = Some(config.on_adoption(move || {
-                if !config_now.bot_idle_precompute()
-                    && let Some(saved) = saved.upgrade()
-                {
-                    saved.drop_bot_idle_preps();
-                }
-            }));
-        }
+    /// Switching the bots' summaries ahead off lets go of the ones `saved` holds for them.
+    pub fn following_bot_switch(mut self, saved: &Arc<super::side_question_store::SideQuestionStore>, config: &mixdog_core_config::config::Config) -> Self {
+        let (saved, config_now) = (Arc::downgrade(saved), config.clone());
+        self.bot_switch = Some(config.on_adoption(move || {
+            if !config_now.bot_idle_precompute()
+                && let Some(saved) = saved.upgrade()
+            {
+                saved.drop_bot_idle_preps();
+            }
+        }));
         self
     }
 

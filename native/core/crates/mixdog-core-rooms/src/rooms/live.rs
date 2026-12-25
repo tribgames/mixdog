@@ -133,7 +133,7 @@ pub trait RoomLabels: Send + Sync {
 /// take in comes back as it is.
 #[async_trait]
 pub trait RoomFiles: Send + Sync {
-    async fn take_in(&self, room_id: &str, row: Value) -> Result<Value, String>;
+    async fn take_in(&self, room_id: &str, row: Value) -> Result<Value, SubmitRefusal>;
 }
 
 /// `plainPreviewText(text).slice(0, 200)`.
@@ -498,7 +498,10 @@ impl LiveRooms {
             wait.await;
         }
         live.release_on_idle.store(false, Ordering::SeqCst);
-        view.post(vec![Value::Object(row)]).await.map_err(RoomError::Refused)?;
+        view.post_with(vec![Value::Object(row)], None).await.map_err(|refusal| match refusal.code.is_empty() {
+            true => RoomError::Refused(refusal.reason),
+            false => RoomError::FileRefused(refusal),
+        })?;
         {
             let mut record = lock(&live.record);
             record.last_speaker = Some("user".into());
@@ -782,11 +785,11 @@ impl RoomTurnHost for View {
     /// `roomLog.post`: the rows' files taken in, each row stored in its canonical shape, and the
     /// list preview following the last spoken line.
     async fn post(&self, rows: Vec<Value>) -> Result<(), String> {
-        self.post_with(rows, None).await
+        self.post_with(rows, None).await.map_err(|refusal| refusal.reason)
     }
 
     async fn post_ending_turn(&self, rows: Vec<Value>, state: &TurnState) -> Result<(), String> {
-        self.post_with(rows, Some(state)).await
+        self.post_with(rows, Some(state)).await.map_err(|refusal| refusal.reason)
     }
 
     fn retire_turn(&self, state: &TurnState) {
@@ -814,7 +817,7 @@ impl View {
 
     /// `post`, and `ending` (the speaker whose words or pass these rows are) retired in the same update: the retirement is
     /// made inside the room's one publication, and the log takes the rows with the view that results.
-    async fn post_with(&self, rows: Vec<Value>, ending: Option<&TurnState>) -> Result<(), String> {
+    async fn post_with(&self, rows: Vec<Value>, ending: Option<&TurnState>) -> Result<(), SubmitRefusal> {
         let ports = &self.shared.ports;
         // Every post takes its place in the room's one publication before its rows are prepared (their files taken in), so a
         // later post of any kind cannot overtake it meanwhile (`append` of `agent-room-delivery.mjs` reserves the place in

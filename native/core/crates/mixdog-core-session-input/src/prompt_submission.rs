@@ -285,8 +285,8 @@ pub fn mime_of_bytes(mime: &str, name: &str, bytes: &[u8]) -> Option<&'static st
 
 /// `materializeInlinePart(part)` (`store.mjs:531-551`): an image or file part's inline bytes stored and the part naming them
 /// instead (a file whose bytes are a PDF labelled `application/pdf`, an audio or video file labelled as its bytes are), and
-/// with [`LongText::Stored`] a text part of [`TEXT_REFERENCE_THRESHOLD_BYTES`] or more stored as a text reference; a part that names a stored attachment, and anything
-/// else, as it is.
+/// with [`LongText::Stored`] a text part of [`TEXT_REFERENCE_THRESHOLD_BYTES`] or more stored as a text reference; a part that
+/// names a stored attachment, and anything else, as it is.
 fn materialize_inline_part(store: &dyn PromptStore, part: &Value, long_text: LongText) -> Result<Value, String> {
     let Value::Object(fields) = part else { return Ok(part.clone()) };
     if reference_of(part).is_some() {
