@@ -32,6 +32,7 @@ export type StudioApi = Partial<
     | 'openMediaAsset'
     | 'openMediaFolder'
     | 'sections'
+    | 'separate'
   >
 >;
 export type RecordValue = Record<string, unknown>;

@@ -94,6 +94,20 @@ export interface SeparateWindowState {
   focused: boolean;
 }
 
+/** The run as the core started it, or why it did not. */
+export type StudioStartAnswer = { run: unknown } | { refused: { message: string; code?: string; details?: unknown } };
+
+/** The starts of Studio runs, which main carries: each is named by an id made as it is pressed, and its answer outlives the
+ *  window that asked. */
+export interface StudioStartsApi {
+  /** Asks the core for a run (`startMediaJob`). */
+  start(id: string, input: unknown): Promise<StudioStartAnswer>;
+  /** The answer of a start made in any window; null for one that was heard already. */
+  answer(id: string): Promise<StudioStartAnswer | null>;
+  /** This window shows the answer. */
+  heard(id: string): void;
+}
+
 /** `window.mixdogDesktop.separate`: absent where the app has no windows of its own (phone, browser, server windows). */
 export interface SeparateWindowsApi {
   /** On pointer down on a grip: makes the hidden frame that `begin` or `open` of the same part uses. The pointer let go
@@ -116,6 +130,7 @@ export interface SeparateWindowsApi {
   /** The windows open now. The main window reads it as it starts and keeps none of it: after a restart no part is out. */
   list(): Promise<SeparateWindowInfo[]>;
   on(listener: (event: SeparateEvent) => void): () => void;
+  readonly studioStarts: StudioStartsApi;
   /** In a separate window alone: the part it shows. */
   readonly self?: SeparateSelf;
 }
@@ -166,10 +181,15 @@ export const SEPARATE_IPC = {
   self: 'mixdog:separate:self',
 } as const;
 
+export type StudioStartRequest =
+  | { type: 'studio-start'; start: string; input: unknown }
+  | { type: 'studio-answer'; start: string };
+
 export type SeparateRequest =
   | { type: 'begin'; id: number; carry: SeparateCarry }
   | { type: 'open'; id: number; part: SeparatePart; given: boolean }
   | { type: 'list' }
+  | StudioStartRequest
   | { type: 'self-handover' }
   | { type: 'self-picture' };
 
@@ -183,6 +203,7 @@ export type SeparateReport =
   | { type: 'focus'; key: string }
   | { type: 'putBack'; key: string; place: SeparatePlace | null }
   | { type: 'close'; key: string }
+  | { type: 'studio-heard'; start: string }
   | { type: 'self-live' }
   | { type: 'self-collected'; id: number; handover: SeparateHandover }
   | { type: 'self-tell'; message: SeparateMessage }

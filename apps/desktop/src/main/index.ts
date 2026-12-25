@@ -198,6 +198,7 @@ import { createSeparateBounds } from './separate/bounds';
 import { registerSeparateMainIpc, registerSeparateSelfIpc } from './separate/ipc';
 import { createSeparateWindows, type SeparateWindow, type SeparateWindowEvents } from './separate/registry';
 import { limitedIpcMain, SEPARATE_RIGHTS, type SeparateRights } from './separate/rights';
+import { createStudioStarts, sendStudioStart } from './separate/studio-starts';
 import { createSeparateFrame, separateMainWindow, windowsPlaceable } from './separate/windows';
 import {
   normalizeTranscriptReadDiagnostic,
@@ -3186,6 +3187,7 @@ const separatePlaceable = windowsPlaceable(
   process.env,
   app.commandLine.getSwitchValue('ozone-platform')
 );
+const studioStarts = createStudioStarts((input) => sendStudioStart(localConnection.protocol, input));
 const separateWindows = createSeparateWindows({
   main: () => (mainWindow && !mainWindow.isDestroyed() ? separateMainWindow(mainWindow) : null),
   create: createSeparateWindow,
@@ -3563,8 +3565,9 @@ function installWindowIpc(
   const local = connection.kind === 'local';
   if (local && (!rights || rights.pushes.has(DESKTOP_IPC.visualizeChanged))) visualize?.guardWindow(window.webContents);
   const ipcScope = ipcRouter.scope(window.webContents.id, connection.id);
-  if (rights) registerSeparateSelfIpc({ window, ipcMain: ipcScope, windows: separateWindows });
-  else if (local) registerSeparateMainIpc({ window, ipcMain: ipcScope, windows: separateWindows });
+  if (rights) registerSeparateSelfIpc({ window, ipcMain: ipcScope, windows: separateWindows, starts: studioStarts });
+  else if (local)
+    registerSeparateMainIpc({ window, ipcMain: ipcScope, windows: separateWindows, starts: studioStarts });
   const removeWindowIpc = registerDesktopIpc(window, connection.client, {
     app,
     translateUi: nativeT,

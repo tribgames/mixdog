@@ -1,6 +1,5 @@
 import { catalogStorageKey } from './catalog-storage-scope';
 import { isElectronRenderer } from './remote-ui-projection';
-import type { StudioMediaJob } from './studio-media-types';
 
 /** What one window of a connection tells the others about its Studio. Runs and results themselves come to each from the
  *  core. */
@@ -12,9 +11,7 @@ export type StudioNote =
   /** The files used lately changed. */
   | { type: 'recent' }
   /** A connector was connected or let go. */
-  | { type: 'connectors' }
-  /** The start `ask` of this window answered after its Studio left it; null: it was refused. */
-  | { type: 'started'; ask: string; job: StudioMediaJob | null };
+  | { type: 'connectors' };
 type NoteOf<T extends StudioNote['type']> = Extract<StudioNote, { type: T }>;
 
 const readers = new Map<string, Set<(note: StudioNote) => void>>();

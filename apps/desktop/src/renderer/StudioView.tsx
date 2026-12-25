@@ -69,7 +69,7 @@ import { useStudioJobReveal } from './studio-pane-job-reveal';
 import { createStudioMediaActions } from './studio-pane-media-actions';
 import { useStudioSelectedPreview } from './studio-pane-preview';
 import type { StudioRecentItem } from './studio-pane-references';
-import { createStudioGenerationActions, readStudioReference } from './studio-pane-generation';
+import { createStudioGenerationActions, readStudioReference, showStartAnswer } from './studio-pane-generation';
 import {
   type StudioPaneState,
   useStudioArrival,
@@ -213,7 +213,7 @@ function StudioPaneSurface({
   // live decoders is what took the window down before).
   const [hoverId, setHoverId] = useState('');
   const [tileSize, updateTileSize] = useStudioTileSize();
-  const { jobs, keepRequests, runningKey, setJobs } = useStudioMediaJobs({
+  const { jobs, runningKey, setJobs } = useStudioMediaJobs({
     active,
     api,
     arrived,
@@ -776,10 +776,7 @@ function StudioPaneSurface({
     leaving: () => {
       if (studioStandsAlone()) void work.run(deferredDeletes.flush());
     },
-    takeStarted: (job) => {
-      if (job.status === 'done') keepRequests([job]);
-      else setJobs((current) => [job, ...current]);
-    },
+    takeAnswer: (answer) => showStartAnswer(answer, setJobs, setError),
   });
 
   return (
