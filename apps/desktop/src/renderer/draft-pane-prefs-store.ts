@@ -8,6 +8,7 @@ import type { RecordValue, Snapshot } from './desktop-types';
 import { record } from './record-utils';
 import { effortAutoField, needsLegacyAutoEffortConversion, resolveEffortAuto } from './route-auto-effort';
 import { listPresetsShared } from './sidebar-reference-cache';
+import { invokeOrHeld, sectionSourceOf } from './section-capabilities';
 import { asRecord } from './text-format';
 
 const DRAFT_PANE_PREFS_KEY = 'mixdog.desktop-draft-pane-prefs.v3';
@@ -44,8 +45,7 @@ export function draftHasName(draftKey: string): boolean {
 
 /** What a draft actually paints and submits: the project is resolved.
  *  `modelSelection` is what the composer paints; `sentModelSelection` is that
- *  route when it has to travel with the first message, null when the host's
- *  own Main route is what is painted. */
+ *  route when it has to travel with the first message (submittedDraftRoute). */
 export type ResolvedDraftPrefs = DraftPanePrefs & {
   projectPath: string;
   sentModelSelection?: DesktopModelSelection | null;
@@ -53,13 +53,17 @@ export type ResolvedDraftPrefs = DraftPanePrefs & {
 
 /** The route a New task submit sends, if any, for that task alone. A draft that
  *  inherits the host's Main route sends none: the task starts on the route as
- *  the host holds it. With no Main route known the host has none to start on,
- *  so the painted pick is sent. */
+ *  the host holds it. So does a draft whose host has not said yet whether it
+ *  holds one. Only a host known to hold none is sent the inherited pick. */
 export function submittedDraftRoute(prefs: ResolvedDraftPrefs | null | undefined): DesktopModelSelection | null {
   return prefs?.sentModelSelection ?? null;
 }
 
 type CapabilityReader = Parameters<typeof listPresetsShared>[0];
+
+/** The Main route a host holds: null when it has said it holds none, undefined
+ *  while it has not answered. */
+export type HostMainRoute = DesktopModelSelection | null | undefined;
 
 const leadPresetOf = (presets: unknown): RecordValue =>
   record((Array.isArray(presets) ? presets : []).find((entry) => record(entry).id === 'workflow-lead'));
@@ -91,12 +95,27 @@ export function leadRouteFrom(snapshotRoute: RecordValue, presets: unknown): Rec
 
 /** The Main (Lead) route a new task starts on, by the same rule the Workflows
  *  Lead row reads (`leadRouteFrom`): the window's shell snapshot can predate a
- *  Lead saved since. Null when the host has no Main model or cannot answer. */
-export async function readHostMainRoute(api: CapabilityReader | undefined): Promise<DesktopModelSelection | null> {
+ *  Lead saved since. A list without a Lead preset does not say there is no Main
+ *  model (an older config names another preset as its default), so the default
+ *  the host names decides. */
+export async function readHostMainRoute(api: CapabilityReader | undefined): Promise<HostMainRoute> {
   const result = await listPresetsShared(api);
-  if (!result) return null;
-  const route = leadRouteFrom({ ...draftModelSelectionFromSnapshot(result.snapshot ?? undefined) }, result.value);
-  return route.provider && route.model ? (route as unknown as DesktopModelSelection) : null;
+  if (!result) return undefined;
+  const complete = (route: RecordValue) =>
+    route.provider && route.model ? (route as unknown as DesktopModelSelection) : null;
+  const lead = complete(
+    leadRouteFrom({ ...draftModelSelectionFromSnapshot(result.snapshot ?? undefined) }, result.value)
+  );
+  if (lead || !Array.isArray(result.value)) return lead ?? undefined;
+  const status = record((await invokeOrHeld(api, { capability: 'getOnboardingStatus' }, sectionSourceOf(api)))?.value);
+  if (!Object.hasOwn(status, 'default')) return undefined;
+  const wanted = String(status.default ?? '')
+    .trim()
+    .toLowerCase();
+  const named = (result.value as unknown[])
+    .map(record)
+    .find((preset) => wanted && [preset.id, preset.name].some((key) => String(key ?? '').toLowerCase() === wanted));
+  return named ? complete(leadRouteFrom({}, [{ ...named, id: 'workflow-lead' }])) : null;
 }
 
 /** A first-touch entry: every field inherits live until the user stages it. */
@@ -305,6 +324,17 @@ export function rememberSnapshotModelSeed(
   }
 }
 
+/** What a draft without a pick of its own paints: the host's Main route, the
+ *  last pick when the host holds none, and until it answers the best guess. */
+export function inheritedModelSelection(
+  hostMainRoute: HostMainRoute,
+  last: DraftPanePrefs | null,
+  guess: DesktopModelSelection | null
+): DesktopModelSelection | null {
+  if (hostMainRoute) return hostMainRoute;
+  return (hostMainRoute === undefined ? guess : null) ?? last?.modelSelection ?? null;
+}
+
 /** ONE display/restore rule for a draft's effective prefs (focused and
  *  unfocused): the entry's explicit values, with unset fields inheriting the
  *  last-used prefs. */
@@ -313,7 +343,7 @@ export function resolveDraftPrefs({
   last,
   seed,
   snapshotDraftModelSelection,
-  hostMainRoute = null,
+  hostMainRoute,
   preferredDraftProjectPath,
   effectiveDraftProjectPath,
 }: {
@@ -322,7 +352,7 @@ export function resolveDraftPrefs({
   seed: DesktopModelSelection | undefined;
   snapshotDraftModelSelection: DesktopModelSelection | null;
   /** The Main route the host holds: what an unpicked draft paints and runs on. */
-  hostMainRoute?: DesktopModelSelection | null;
+  hostMainRoute?: HostMainRoute;
   preferredDraftProjectPath: string;
   effectiveDraftProjectPath(candidate: unknown): string;
 }): ResolvedDraftPrefs {
@@ -330,13 +360,12 @@ export function resolveDraftPrefs({
   // choice, then the registry's most recent project, so a catalog that
   // arrives after first paint still reaches the draft.
   const projectPath = entry?.projectPath ?? last?.projectPath ?? preferredDraftProjectPath;
-  const ownModelSelection =
-    entry?.modelSelection ??
-    (hostMainRoute ? null : (seed ?? snapshotDraftModelSelection ?? last?.modelSelection ?? null));
+  const modelSelection =
+    entry?.modelSelection ?? inheritedModelSelection(hostMainRoute, last, seed ?? snapshotDraftModelSelection);
   return {
     projectPath: effectiveDraftProjectPath(projectPath),
-    modelSelection: ownModelSelection ?? hostMainRoute,
-    sentModelSelection: ownModelSelection,
+    modelSelection,
+    sentModelSelection: entry?.modelSelection ?? (hostMainRoute === null ? modelSelection : null),
     workflow: entry?.workflow ?? last?.workflow ?? null,
     orchestrationMode: entry?.orchestrationMode ?? last?.orchestrationMode ?? null,
     ...(entry?.title ? { title: entry.title } : {}),

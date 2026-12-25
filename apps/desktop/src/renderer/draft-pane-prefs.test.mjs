@@ -304,10 +304,13 @@ const CACHED_HIGH = { provider: 'p', model: 'astra', effort: 'high' };
 
 /** A host whose Main route can be rewritten from outside this window. */
 function installHost(effort) {
-  const host = { main: { provider: 'p', model: 'astra', effort } };
+  const host = { main: { provider: 'p', model: 'astra', effort }, presets: [], default: null };
   window.mixdogDesktop = {
     rendererDiagnostic() {},
-    invokeCapability: async () => ({ value: [], snapshot: host.main }),
+    invokeCapability: async ({ capability }) =>
+      capability === 'getOnboardingStatus'
+        ? { value: { default: host.default }, snapshot: null }
+        : { value: host.presets, snapshot: host.main },
   };
   return host;
 }
@@ -421,6 +424,47 @@ test('with no Main model saved, every draft sends the model it paints, also afte
   await settle();
   assert.equal(reloaded.api().resolvedDraftPrefsFor('d4').modelSelection.model, 'nova');
   assert.equal(sent(reloaded, 'd4'), null, "a saved Main model is the host's to apply");
+
+  host.main = null;
+  await act(async () => announceSetupChange('set_route'));
+  await settle();
+  assert.deepEqual(reloaded.api().newTaskModelSelection, ASTRA, 'Main removed: the open draft paints the last pick');
+  assert.deepEqual(sent(reloaded, 'd4'), ASTRA);
+});
+
+// Unknown is not "none": a user with a saved Main model, on a slow start or a
+// failed read, must not have a task started on an older cached pick.
+test('until the host has said whether it holds a Main model, a draft sends no route', async (t) => {
+  const silent = () => new Promise(() => {});
+  const failing = async () => {
+    throw new Error('connection closed');
+  };
+  for (const [label, capability, answer] of [
+    ['not answered', 'listPresets', silent],
+    ['read failed', 'listPresets', failing],
+    ['default not answered', 'getOnboardingStatus', silent],
+    ['default read failed', 'getOnboardingStatus', failing],
+  ]) {
+    installHost().main = null;
+    const { invokeCapability } = window.mixdogDesktop;
+    window.mixdogDesktop.invokeCapability = (request) =>
+      request.capability === capability ? answer() : invokeCapability(request);
+    const drafts = await mountInheriting();
+    assert.deepEqual(resolved(drafts).modelSelection, CACHED_HIGH, `${label}: the cached pick is painted`);
+    assert.equal(submittedDraftRoute(resolved(drafts)), null, label);
+    await act(async () => drafts.api().stageNewTaskModelSelection(ASTRA));
+    assert.deepEqual(submittedDraftRoute(resolved(drafts)), ASTRA, `${label}: a pick made in the draft is sent`);
+    await drafts.unmount();
+  }
+
+  const host = installHost();
+  host.main = null;
+  host.presets = [{ id: 'opus-mid', name: 'OPUS MID', provider: 'p', model: 'opus', effort: 'medium' }];
+  host.default = 'opus-mid';
+  const drafts = await mountInheriting();
+  t.after(() => drafts.unmount());
+  assert.equal(resolved(drafts).modelSelection.model, 'opus', 'an older config names another preset as Main');
+  assert.equal(submittedDraftRoute(resolved(drafts)), null);
 });
 
 test('a startup backfill answered late never replaces the Lead published meanwhile', async (t) => {

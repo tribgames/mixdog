@@ -23,7 +23,7 @@ import { asRecord } from './text-format';
 import { hasSendablePromptContent, shouldBlockPromptSubmit } from './renderer-logic.mjs';
 import { registerSentAttachments, sentAttachmentData } from './attachment-menu';
 import { t } from './i18n';
-import { composerSubmitErrorText } from './composer-submit-error';
+import { composerSubmitErrorText, refusedWithoutModel } from './composer-submit-error';
 import type { useComposerMediaRefusal } from './composer-media-model';
 import { mediaErrorCode } from '../shared/media-error-codes';
 import { type SendWay, sendWayOptions, submitsAsSlashCommand } from './composer-send-way';
@@ -739,6 +739,7 @@ export function useComposerSubmission({
       } catch (error) {
         // A send that failed after the composer moved on is not reported here: it waits with the conversation it left.
         if (routeRef.current !== origin) return;
+        if (refusedWithoutModel(error) && requestOpenModelPicker()) return;
         if (refuseMedia && mediaErrorCode(error)) refuseMedia(error, submittedAttachments);
         else setAttachmentError(composerSubmitErrorText(error));
       } finally {
