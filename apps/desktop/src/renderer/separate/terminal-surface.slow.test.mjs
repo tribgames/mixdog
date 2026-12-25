@@ -56,7 +56,7 @@ const bundled = () =>
           root.render(<terminalSurface.Surface part={part} handover={handover} onClose={() => { window.ended = true; }} />);
         window.hide = () => root.render(null);
         window.collect = (part) => terminalSurface.collect(part);
-        window.restore = (part, handover) => terminalSurface.restore(part, handover, 'shown');
+        window.restore = (part, handover) => terminalSurface.restore(part, handover);
         window.twoTabs = () => { openSessionTerminalTab('s', '', 'C:/proj'); selectSessionTerminalTab('s', '${FIRST}'); };
         window.strip = () => [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.dataset.terminalId);
         window.rows = () => [...document.querySelectorAll('.xterm-rows > div')].map((row) => row.textContent.replace(/\\u00a0/g, ' ').trimEnd());`,

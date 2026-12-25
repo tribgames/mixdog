@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { t } from './i18n';
 import { sectionStoreFor } from './section-store';
 import { callCapability, type StudioApi } from './studio-support';
+import { onStudioNote, tellStudioWindows } from './studio-windows';
 
 // Studio boards: user-named collections of results, kept by the runtime's
 // media store. One board is open at a time ('' = "전체", every result): the
@@ -178,17 +179,20 @@ export function useStudioBoardTitle(api: StudioApi | undefined = window.mixdogDe
 
 export async function createStudioBoard(api: StudioApi | undefined, name: string): Promise<StudioBoard | null> {
   const board = (await callCapability(api, 'createMediaBoard', [name])) as StudioBoard | undefined;
+  tellStudioWindows({ type: 'boards' });
   await refreshStudioBoards(api);
   return board ?? null;
 }
 
 export async function renameStudioBoard(api: StudioApi | undefined, id: string, name: string): Promise<void> {
   await callCapability(api, 'renameMediaBoard', [id, name]);
+  tellStudioWindows({ type: 'boards' });
   await refreshStudioBoards(api);
 }
 
 export async function deleteStudioBoard(api: StudioApi | undefined, id: string): Promise<void> {
   await callCapability(api, 'deleteMediaBoard', [id]);
+  tellStudioWindows({ type: 'boards' });
   if (state.openId === id) openStudioBoard('');
   await refreshStudioBoards(api);
 }
@@ -200,9 +204,23 @@ export async function moveStudioAssets(
   boardId: string
 ): Promise<void> {
   await callCapability(api, 'setMediaAssetBoard', [[...ids], boardId || null]);
+  tellStudioWindows({ type: 'moved', ids: [...ids], boardId });
   await refreshStudioBoards(api);
   for (const listener of movedListeners) listener(ids, boardId);
 }
+
+const readChangedBoards = () => {
+  if (state.loaded) void refreshStudioBoards(window.mixdogDesktop).catch(() => {});
+};
+onStudioNote('boards', readChangedBoards);
+onStudioNote('deleted', readChangedBoards);
+onStudioNote('moved', ({ ids, boardId }) => {
+  readChangedBoards();
+  for (const listener of movedListeners) listener(ids, boardId);
+});
+
+/** The open board's id, '' for "전체". */
+export const openStudioBoardId = (): string => snapshot().openId;
 
 /** Results `ids` moved to `boardId`. */
 export function onStudioAssetsMoved(listener: (ids: readonly string[], boardId: string) => void): () => void {

@@ -56,6 +56,36 @@ test('the reader stands on the same row at the same pixel in the new window, and
   assert.deepEqual(again.first, left.first);
 });
 
+test('a conversation whose tab another took shows on its return what was written in its window', async (t) => {
+  const from = await rig(t, HARNESS);
+  await history(from);
+  await from.act(() => {
+    window.rig.core.seed('B', 12);
+    window.rig.ws.replace(window.rig.ws.session('A'));
+  });
+  const field = '.pane-cell textarea';
+  await from.page.type(field, 'begun here');
+  const out = JSON.parse(await from.run(() => window.rig.leave('A')));
+  assert.equal(out.message.text, 'begun here');
+  await from.act(() => {
+    window.rig.out('A', true);
+    window.rig.ws.replace(window.rig.ws.session('B'));
+  });
+  await from.act(
+    (handover) => {
+      window.rig.back('A', handover);
+      window.rig.out('A', false);
+      window.rig.ws.replace(window.rig.ws.session('A'));
+    },
+    JSON.stringify({ ...out, message: { ...out.message, text: 'begun here, written on there' } })
+  );
+  await main(from);
+  assert.deepEqual(await from.run((at) => [...document.querySelectorAll(at)].map(({ value }) => value), field), [
+    '',
+    'begun here, written on there',
+  ]);
+});
+
 test('a reply under way goes on in the new window whole: no text missing, none twice', async (t) => {
   const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
   const [first, second, third] = ['The first half, ', 'said while it moved, ', 'and the end.'];

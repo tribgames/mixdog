@@ -12,9 +12,8 @@ export interface SeparateSurfaceProps<P extends SeparatePart = SeparatePart> {
   maximized: boolean;
 }
 
-/** How a part is this window's again: `shown` in it, or kept for its next opening, as its window was `closed`, or that of the
- *  conversation it stood beside (`along`). */
-export type SeparateReturn = 'shown' | 'closed' | 'along';
+/** How a part is this window's again: `shown` in it, or `kept` for its next opening. */
+export type SeparateReturn = 'shown' | 'kept';
 
 /** One kind of part as the frame of a separate window and the main window use it. */
 export interface SeparateSurface<P extends SeparatePart = SeparatePart> {
@@ -23,6 +22,6 @@ export interface SeparateSurface<P extends SeparatePart = SeparatePart> {
   Surface: ComponentType<SeparateSurfaceProps<P>>;
   /** Read in the window that holds the part, before the part leaves it. */
   collect: (part: P) => SeparateHandover | Promise<SeparateHandover>;
-  /** Called in the main window before the part is shown there again. Kept, nothing opens, and a panel there stays on its tab. */
-  restore: (part: P, handover: SeparateHandover, how: SeparateReturn) => void;
+  /** Called in the main window before the part is shown there again. `kept`, a panel there stays on its tab. */
+  restore: (part: P, handover: SeparateHandover, how?: SeparateReturn) => void;
 }

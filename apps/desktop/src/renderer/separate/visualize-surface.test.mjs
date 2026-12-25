@@ -18,8 +18,9 @@ window.mixdogDesktop = { visualizeCommand: async () => ({}) };
 
 const { visualizeSurface } = await import('./visualize-surface.tsx');
 const { VisualizePane } = await import('../VisualizePane.tsx');
-const { applyVisualizeEvent, releaseVisualizeSession, resetVisualizePanelMemory, visualizeRevealSuppressed } =
-  await import('../visualize-store.ts');
+const { applyVisualizeEvent, releaseVisualizeSession, resetVisualizePanelMemory } = await import(
+  '../visualize-store.ts'
+);
 const { resetVisualizeWindows } = await import('../visualize-windows.ts');
 const { keptCommentDraft, keepCommentDraft } = await import('../visualize-page-memory.ts');
 
@@ -107,7 +108,7 @@ test('a player goes on where it stood in the other window, not where this one la
   const out = await collect();
   out.pages.pages[0][1].landing.media = { time: 40, playing: true };
   await render(null);
-  visualizeSurface.restore(PART, out, 'shown');
+  visualizeSurface.restore(PART, out);
   await pane();
   await loaded();
   assert.equal($('video').currentTime, 40);
@@ -125,13 +126,8 @@ test('tabs whose window is closed come back behind the one shown here', async ()
   const handover = JSON.parse(JSON.stringify(await visualizeSurface.collect(apart)));
   handover.view = { ...(await collect()).view, tabId: 'clip' };
   await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { ...STATE, active: 'split' } }));
-  await act(async () => visualizeSurface.restore(apart, handover, 'closed'));
+  await act(async () => visualizeSurface.restore(apart, handover, 'kept'));
   assert.equal($('.browser-tab.is-active').dataset.visualizeTabId, 'split');
-  assert.equal(visualizeRevealSuppressed('s1'), false);
-  const whole = await collect();
-  await render(null);
-  visualizeSurface.restore(PART, whole, 'closed');
-  assert.equal(visualizeRevealSuppressed('s1'), true);
   await elsewhere();
 });
 
@@ -140,7 +136,7 @@ test('a panel that stayed mounted under the window it went to shows what comes b
   await pane();
   const handover = await collect();
   handover.view = { ...handover.view, zoom: 1.5, comment: true };
-  await act(async () => visualizeSurface.restore(PART, handover, 'shown'));
+  await act(async () => visualizeSurface.restore(PART, handover));
   assert.equal($('.browser-zoom-percent span').textContent, '150%');
   assert.equal($('button[aria-label="Comment"]').getAttribute('aria-pressed'), 'true');
   await elsewhere();

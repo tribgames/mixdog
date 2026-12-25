@@ -1,5 +1,5 @@
-import { useEffect, useRef } from 'react';
-import { StudioAreaEditor } from './studio-area-editor';
+import { type MutableRefObject, useEffect, useRef } from 'react';
+import { type StudioAreaDraft, StudioAreaEditor } from './studio-area-editor';
 import { StudioDetailViewer } from './studio-media-components';
 import type { StudioActionState } from './studio-pane-asset-routes';
 import { clearStudioCopyPromptTimer } from './studio-pane-media-actions';
@@ -8,6 +8,7 @@ import { laneSpec, type MediaAsset, type MediaLane, type StudioEdit, type Studio
 
 export function StudioPaneOverlays({
   active,
+  areaDraft,
   assetUrl,
   connectorLane,
   copiedAssetId,
@@ -51,6 +52,7 @@ export function StudioPaneOverlays({
   voiceLabelOf,
 }: {
   active: boolean;
+  areaDraft: MutableRefObject<StudioAreaDraft | null>;
   assetUrl: (assetId: string, variant: string) => string;
   connectorLane: MediaLane | null;
   copiedAssetId: string;
@@ -156,6 +158,7 @@ export function StudioPaneOverlays({
         <StudioAreaEditor
           key={painting.id}
           ownsPage={active && focused}
+          draft={areaDraft}
           url={paintingUrl}
           pending={!paintingUrl && !paintingPreview.failed}
           engine={editEngine}

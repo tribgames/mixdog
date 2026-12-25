@@ -479,6 +479,19 @@ export function consumeVisualizeFeedback(sessionId: string, sent: VisualizeFeedb
   });
 }
 
+/** After a refused send: what it carried is queued again, before anything queued since. A newer pick of the same group, or
+ *  newer values of the same pane, stand. */
+export function restoreVisualizeFeedback(sessionId: string, sent: VisualizeFeedback): void {
+  const current = visualizeFeedbackFor(sessionId);
+  const slots = new Set(current.choices.map(choiceSlot));
+  const tweaked = new Set(current.tweaks.map((set) => `${set.tabId}\0${set.pane}`));
+  update(sessionId, {
+    pins: [...sent.pins, ...current.pins],
+    choices: [...sent.choices.filter((choice) => !slots.has(choiceSlot(choice))), ...current.choices],
+    tweaks: [...sent.tweaks.filter((set) => !tweaked.has(`${set.tabId}\0${set.pane}`)), ...current.tweaks],
+  });
+}
+
 // A click on a pin's composer card asks the panel to open that pin's comment
 // card. One pending slot: only the composer fills it (a user click), and only
 // the Comment layer of the pin's pane takes it, once and while still fresh.

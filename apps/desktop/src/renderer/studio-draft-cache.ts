@@ -10,6 +10,7 @@ import {
   type StudioClip,
   type StudioOptions,
 } from './studio-support';
+import { tellStudioWindows } from './studio-windows';
 import { holdsUnsentInput } from './unsent-input';
 
 const DRAFT_METADATA_KEY = 'mixdog.studio-draft.v1';
@@ -55,6 +56,8 @@ export interface StudioReferenceStore {
   read(key: string): Promise<unknown>;
   write(key: string, value: unknown): Promise<void>;
   remove(key: string): Promise<void>;
+  /** Turns the stored value into the next one with no other window's write between; `undefined` leaves it. */
+  change?(key: string, turn: (value: unknown) => unknown): Promise<void>;
 }
 
 function boundedString(value: unknown, fallback: string, maximum: number): string {
@@ -365,7 +368,39 @@ const indexedDbReferenceStore: StudioReferenceStore = {
     if (isRemoteContentSurface()) await memoryReferenceStore.remove(key);
     else await mutateReferenceStore((store) => store.delete(key));
   },
+  async change(key, turn) {
+    if (isRemoteContentSurface()) {
+      await changeStored(memoryReferenceStore, key, turn);
+      return;
+    }
+    await mutateReferenceStore((store) => {
+      const held = store.get(key);
+      held.onsuccess = () => {
+        const next = turn(held.result);
+        if (next !== undefined) store.put(next, key);
+      };
+    });
+  },
 };
+
+async function changeStored(
+  store: StudioReferenceStore,
+  key: string,
+  turn: (value: unknown) => unknown
+): Promise<void> {
+  if (store.change) {
+    await store.change(key, turn);
+    return;
+  }
+  let held: unknown;
+  try {
+    held = await store.read(key);
+  } catch {
+    // An unreadable value starts over.
+  }
+  const next = turn(held);
+  if (next !== undefined) await store.write(key, next);
+}
 
 function assetKey(prefix: 'asset' | 'mask', assetId: string): string {
   return `${prefix}:${String(assetId || '')
@@ -590,20 +625,23 @@ function changeStudioRecent(
   store: StudioReferenceStore
 ): Promise<StudioRecentFile[]> {
   const run = recentQueue.then(async () => {
-    let earlier: StudioRecentFile[] = [];
+    let kept: StudioRecentFile[] | null = null;
+    let changed = false;
+    const turn = (stored: unknown) => {
+      const earlier = normalizeStudioRecent(stored);
+      const next = normalizeStudioRecent({ files: change(earlier) });
+      changed = next.length !== earlier.length || next.some((file, at) => !sameRecentFile(file, earlier[at]));
+      kept = changed ? next : earlier;
+      return changed ? { version: 2, files: next } : undefined;
+    };
     try {
-      earlier = normalizeStudioRecent(await store.read(RECENT_FILES_KEY));
-    } catch {
-      // An unreadable list starts over.
-    }
-    const next = normalizeStudioRecent({ files: change(earlier) });
-    if (next.length === earlier.length && next.every((file, at) => sameRecentFile(file, earlier[at]))) return earlier;
-    try {
-      await store.write(RECENT_FILES_KEY, { version: 2, files: next });
+      await changeStored(store, RECENT_FILES_KEY, turn);
+      if (changed) tellStudioWindows({ type: 'recent' });
     } catch {
       // Recent files are a convenience; a full store must not break attaching.
+      if (!kept) turn(undefined);
     }
-    return next;
+    return kept ?? [];
   });
   recentQueue = run.then(
     () => undefined,

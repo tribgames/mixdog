@@ -1994,6 +1994,7 @@
   "Costs more than the {{credits}} credits left.": "Custa mais que os {{credits}} créditos restantes.",
   "Costs more than the {{credits}} credits one run may spend.": "Custa mais que os {{credits}} créditos permitidos por geração.",
   "could not be loaded.": "não foi possível carregar.",
+  "Could not be read": "Não foi possível ler",
   "Could not cancel — this generation was already submitted and will be charged.": "Não foi possível cancelar — esta geração já foi enviada e será cobrada.",
   "Could not check whether agent tasks are running. Installing now may stop them.": "Não foi possível verificar se há tarefas de agentes em execução. Instalar agora pode interrompê-las.",
   "Could not complete the connection.": "Não foi possível concluir a conexão.",

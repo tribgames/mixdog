@@ -1,4 +1,4 @@
-import { Music, Video, X } from 'lucide-react';
+import { FileWarning, Music, Video, X } from 'lucide-react';
 import { useEffect, useState, type HTMLAttributes, type ReactNode } from 'react';
 import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import { textLineCount, type ComposerAttachment } from './composer-support';
@@ -155,6 +155,7 @@ export function AttachmentCard({
   contentId,
   contentDigest,
   meta,
+  problem,
   menu,
   onOpen,
   onEdit,
@@ -185,6 +186,8 @@ export function AttachmentCard({
   /** Pre-started SHA-256 hex digest of `content`, avoiding a second hash. */
   contentDigest?: Promise<string>;
   meta?: string;
+  /** Why the card has no content to show, in its place. */
+  problem?: string;
   /** Context-menu handlers from `useAttachmentContextMenu().menuProps`. */
   menu?: HTMLAttributes<HTMLElement>;
   onOpen?: () => void;
@@ -201,7 +204,16 @@ export function AttachmentCard({
   const label = pasted ? `${t('Paste')} · ${meta}` : name;
   let body: ReactNode;
   let hover = tooltip || name;
-  if (imageUrl) {
+  if (problem) {
+    hover = `${name} · ${problem}`;
+    body = (
+      <span className="attachment-card-body">
+        <FileWarning size={16} aria-hidden="true" />
+        <span className="attachment-card-name">{name}</span>
+        <span className="attachment-card-meta">{problem}</span>
+      </span>
+    );
+  } else if (imageUrl) {
     const image = <img src={imageUrl} alt={name} draggable={imageDraggable} onError={() => setBrokenUrl(imageUrl)} />;
     body = onOpen ? (
       <button

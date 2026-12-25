@@ -269,6 +269,7 @@ export function useStudioDragHub({
   onFiles,
   onRemove,
   originalUrl = () => '',
+  originalPath = () => '',
 }: {
   active: boolean;
   /** Whether `node` is part of this pane: its root or its session panel. */
@@ -281,6 +282,8 @@ export function useStudioDragHub({
   onRemove(target: StudioSlotTarget, item: StudioSlotItem<StudioReference>): void;
   /** A work's original on the Studio's media lane, for dragging it out of the app; '' offers none. */
   originalUrl?: (assetId: string) => string;
+  /** A work's original on disk, for the app's other windows, which take files by their path; '' offers none. */
+  originalPath?: (assetId: string) => string;
 }): { hub: StudioDragHub; ghost: ReactNode } {
   const [source, setSource] = useState<StudioDragSource | null>(null);
   /** The drag started in this pane, which alone shows its ghost. */
@@ -297,8 +300,8 @@ export function useStudioDragHub({
   const relayedNow = useRef<{ action: StudioDropAction | null } | null>(null);
   const overElsewhere = useRef(false);
   const ghostRef = useRef<HTMLDivElement>(null);
-  const handlers = useRef({ within, fitOf, onPlace, onAsset, onFiles, onRemove, originalUrl });
-  handlers.current = { within, fitOf, onPlace, onAsset, onFiles, onRemove, originalUrl };
+  const handlers = useRef({ within, fitOf, onPlace, onAsset, onFiles, onRemove, originalUrl, originalPath });
+  handlers.current = { within, fitOf, onPlace, onAsset, onFiles, onRemove, originalUrl, originalPath };
   const settle = useCallback((next: StudioDragSource | null, owned = false) => {
     sourceRef.current = next;
     ownRef.current = owned;
@@ -481,6 +484,8 @@ export function useStudioDragHub({
         event.dataTransfer.effectAllowed = next.from === 'slot' ? 'copyMove' : 'copy';
         if (out) event.dataTransfer.setData('DownloadURL', out);
         event.dataTransfer.setData(STUDIO_ITEM_TYPE, next.from);
+        const path = next.from === 'asset' ? handlers.current.originalPath(next.asset.id) : '';
+        if (path) event.dataTransfer.setData(MIXDOG_ABSOLUTE_PATHS_MIME, JSON.stringify([path]));
         // The ghost below follows the pointer and says what letting go does.
         hideDragImage(event.dataTransfer);
         started = { source: next, mark, relay };

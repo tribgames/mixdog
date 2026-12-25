@@ -54,7 +54,7 @@ function receive({ carries }: TerminalHandover): void {
   }
 }
 
-function restore(part: TerminalPart, handover: SeparateHandover, how: SeparateReturn): void {
+function restore(part: TerminalPart, handover: SeparateHandover, how: SeparateReturn = 'shown'): void {
   const { activeId, held } = handover as TerminalHandover;
   receive(handover);
   const shown = how === 'shown';

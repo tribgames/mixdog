@@ -4,7 +4,7 @@ import type { WorkspaceSelection } from '../nav-types';
 import type { DockHeaderPart } from '../pane-dock-chrome';
 import { type Grip, gripProps, openPartWindow } from './carry';
 import { nativeCarry } from './native-carry';
-import { outPart, panelPart, separateWindows } from './out-parts';
+import { outPart, panelPart } from './out-parts';
 import { canSeparate } from './surfaces';
 import { tabSlide } from './tab-slide';
 
@@ -14,9 +14,10 @@ interface PartMenuItem {
   onSelect(): void;
 }
 
-/** The menu's way out into a window of its own; of a part that has one, to it. */
+/** The menu's way out into a window of its own. */
 export function partMenuItem(part: SeparatePart | null): PartMenuItem | null {
-  if (!part || !separateWindows() || !canSeparate(part.kind)) return null;
+  if (!part) return null;
+  if (outPart(separateKey(part)) || !canSeparate(part.kind)) return null;
   return { id: 'window-open', label: t('Open in new window'), onSelect: () => openPartWindow(part) };
 }
 
@@ -29,9 +30,8 @@ export function tabPart(selection: WorkspaceSelection | undefined): SeparatePart
 export const tabMenuItem = (selection: WorkspaceSelection | undefined): PartMenuItem | null =>
   partMenuItem(tabPart(selection));
 
-export function panelMenuItem({ kind, sessionId }: DockHeaderPart): PartMenuItem | null {
-  return partMenuItem(panelPart(kind, sessionId));
-}
+export const panelMenuItem = ({ kind, sessionId }: DockHeaderPart): PartMenuItem | null =>
+  partMenuItem(panelPart(kind, sessionId));
 
 const CONTROL = 'button, input, textarea, select, a, [role="button"], [contenteditable="true"]';
 

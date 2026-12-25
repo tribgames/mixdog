@@ -97,7 +97,7 @@ const sessionStates = new Map<string, SessionUndoState>();
 const sessionListeners = new Set<() => void>();
 const NO_UNDO: SessionUndoState = {};
 
-function sessionUndoState(sessionId: string): SessionUndoState {
+export function sessionUndoState(sessionId: string): SessionUndoState {
   return sessionStates.get(sessionId) ?? NO_UNDO;
 }
 

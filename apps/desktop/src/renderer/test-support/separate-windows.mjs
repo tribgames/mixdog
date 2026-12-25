@@ -25,19 +25,19 @@ export function fakeSeparateWindows() {
     windows.delete(key);
     emit({ type: 'putBack', key, part, handover: handovers.get(key) ?? {}, place, ...more });
   };
-  /** The user closes the window, by its X or that of its content. */
+  const note = (...call) => calls.push(call);
+  /** The window's own X. */
   const shut = (key) => {
     const part = windows.get(key);
     windows.delete(key);
     emit({ type: 'closed', key, part, handover: handovers.get(key) ?? {} });
   };
-  const note = (...call) => calls.push(call);
   return {
+    shut,
     calls,
     windows,
     handovers,
     emit,
-    shut,
     api: {
       prepare: (part) => note('prepare', separateKey(part)),
       async begin({ part, ...rest }, handover) {

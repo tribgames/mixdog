@@ -14,7 +14,6 @@ import { setVisualizeSoloPane, visualizeSoloPanes } from '../visualize-solo-pane
 import {
   activateVisualizeTab,
   seedVisualizeState,
-  suppressVisualizeReveal,
   takeVisualizePanelHold,
   visualizePanelHold,
   visualizeStateFor,
@@ -76,15 +75,13 @@ function takeOver(part: VisualizePart, handover: SeparateHandover, stays = false
   return taken;
 }
 
-function restore(part: VisualizePart, handover: SeparateHandover, how: SeparateReturn): void {
+function restore(part: VisualizePart, handover: SeparateHandover, how: SeparateReturn = 'shown'): void {
   const { sessionId, tabIds } = part;
   // The panel here shows its other tabs all the while.
-  const here = how !== 'shown' && tabIds ? (standingVisualizePanel(sessionId)?.view().tabId ?? '') : '';
+  const here = how === 'kept' && tabIds ? (standingVisualizePanel(sessionId)?.view().tabId ?? '') : '';
   if (here && visualizeStateFor(sessionId).active !== here) activateVisualizeTab(sessionId, here);
   takeVisualizePartBack(part);
-  const { state } = takeOver(part, handover, here !== '');
-  // The user closed the panel, not its last tab.
-  if (how === 'closed' && !tabIds && state?.tabs.length) suppressVisualizeReveal(sessionId);
+  takeOver(part, handover, here !== '');
 }
 
 function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<VisualizePart>) {

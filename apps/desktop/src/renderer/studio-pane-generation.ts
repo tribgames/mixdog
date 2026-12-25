@@ -45,6 +45,7 @@ import {
 } from './studio-support';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { namedFileType, scheduleVideoPosterFallback, studioReferenceName } from './studio-pane-support';
+import type { StudioPaneWork } from './studio-pane-work';
 import { takingInput } from './unsent-input';
 
 /** A picked file's bytes in base64 and its data URL. */
@@ -138,6 +139,7 @@ export function createStudioGenerationActions({
   setJobs,
   setOptions,
   showNotice,
+  work,
 }: {
   activeModel: string;
   api: StudioApi | undefined;
@@ -163,6 +165,8 @@ export function createStudioGenerationActions({
   setOptions: Dispatch<SetStateAction<StudioOptions>>;
   /** The composer's passing notice; the pane's error banner stays until dismissed. */
   showNotice: (message: string, tone: 'info' | 'error') => void;
+  /** What the pane has on its way; a start and a file being read count as such. */
+  work?: StudioPaneWork;
 }) {
   const readState = () => (getApplyState ? getApplyState() : { attachments, controls, kind, options });
   /** The way joined becomes the way in use. */
@@ -424,7 +428,7 @@ export function createStudioGenerationActions({
     return addItems([{ kind: clipKind, item: clip }], target);
   };
 
-  const startQueuedRequest = async (queued: QueuedMediaRequest): Promise<boolean> => {
+  const startRequest = async (queued: QueuedMediaRequest): Promise<boolean> => {
     setError('');
     // A run joins the board it was queued for; a fresh one, the open board.
     const request = { ...queued, boardId: queued.boardId ?? boardId };
@@ -446,7 +450,9 @@ export function createStudioGenerationActions({
         },
       ])) as MediaJob | undefined;
       if (started) {
-        setJobs((current) => [{ ...started, request }, ...current]);
+        const job: StudioMediaJob = { ...started, request };
+        work?.started(job);
+        setJobs((current) => [job, ...current]);
         return true;
       }
       setError(t("Couldn't start generation."));
@@ -455,6 +461,9 @@ export function createStudioGenerationActions({
     }
     return false;
   };
+
+  const following = <T>(asked: Promise<T>): Promise<T> => work?.run(asked) ?? asked;
+  const startQueuedRequest = (queued: QueuedMediaRequest): Promise<boolean> => following(startRequest(queued));
 
   const generate = async (): Promise<boolean> => {
     // Only one start request in flight per press until startMediaJob answers; once the tile
@@ -505,8 +514,9 @@ export function createStudioGenerationActions({
 
   return {
     addAssetClip,
-    addDroppedFiles: (...dropped: Parameters<typeof addDroppedFiles>) => takingInput(addDroppedFiles(...dropped)),
-    addFiles: (...picked: Parameters<typeof addFiles>) => takingInput(addFiles(...picked)),
+    addDroppedFiles: (...dropped: Parameters<typeof addDroppedFiles>) =>
+      following(takingInput(addDroppedFiles(...dropped))),
+    addFiles: (...picked: Parameters<typeof addFiles>) => following(takingInput(addFiles(...picked))),
     addItems,
     cancel,
     dismissJob,

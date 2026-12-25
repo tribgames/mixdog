@@ -13,7 +13,7 @@ import {
   type SessionBrowserPaneOwner,
   type SurfaceOwnerSources,
 } from './session-browser-policy';
-import { focusPanelWindow, panelWindow } from './separate/out-parts';
+import { focusPanelWindow, notePutAway, panelWindow } from './separate/out-parts';
 import type { PendingBrowserPage, useSessionPaneSurfaces } from './use-session-pane-surfaces';
 
 type BrowserSurfaceRequests = {
@@ -81,6 +81,7 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
     const sessionId = String(request?.sessionId || '').trim();
     if (!sessionId) return;
     if (request.hide === true) {
+      notePutAway('browser', sessionId);
       hideBrowserSurface(sessionId);
       return;
     }

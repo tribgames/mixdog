@@ -1884,6 +1884,7 @@
   "Costs more than the {{credits}} credits left.": "Tốn hơn {{credits}} tín dụng còn lại.",
   "Costs more than the {{credits}} credits one run may spend.": "Tốn hơn {{credits}} tín dụng được phép cho một lần tạo.",
   "could not be loaded.": "không thể tải được.",
+  "Could not be read": "Không đọc được",
   "Could not cancel — this generation was already submitted and will be charged.": "Không thể hủy — lượt tạo này đã được gửi đi và sẽ bị tính phí.",
   "Could not check whether agent tasks are running. Installing now may stop them.": "Không thể kiểm tra xem có tác vụ agent nào đang chạy không. Cài đặt ngay có thể dừng chúng.",
   "Could not complete the connection.": "Không thể hoàn tất kết nối.",
