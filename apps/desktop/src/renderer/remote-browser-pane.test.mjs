@@ -281,8 +281,7 @@ async function typingBar(state) {
   };
 }
 
-async function openNewTab(text) {
-  await act(async () => document.querySelector('button[aria-label="New tab"]').click());
+async function submitAddress(text) {
   const address = document.querySelector('input[aria-label="Address bar"]');
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(address, text);
@@ -292,6 +291,11 @@ async function openNewTab(text) {
   });
   await act(async () => address.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   await flush();
+}
+
+async function openNewTab(text) {
+  await act(async () => document.querySelector('button[aria-label="New tab"]').click());
+  await submitAddress(text);
 }
 
 const tabIds = () => [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.getAttribute('data-page-id'));
@@ -321,6 +325,20 @@ test('stream starts on activation and acks displayed frames, keeping the image a
     await flush();
     assert.equal(document.querySelector('.browser-remote-content img').getAttribute('src'), src);
     assert.deepEqual(state.acks.at(-1), ['s', 2]);
+  });
+});
+
+test('an address sent with Enter or Go takes the focus off its field, which keeps the new address', async () => {
+  await withPane(async ({ state }) => {
+    await showFrame(state);
+    const address = document.querySelector('input[aria-label="Address bar"]');
+    assert.equal(address.value, 'https://example.test/');
+    await act(async () => address.focus());
+    assert.equal(document.activeElement, address);
+    await submitAddress('https://next.test/');
+    assert.notEqual(document.activeElement, address);
+    assert.equal(address.value, 'https://next.test/');
+    assert.deepEqual(state.controls.at(-1).input, { type: 'navigate', url: 'https://next.test/' });
   });
 });
 
