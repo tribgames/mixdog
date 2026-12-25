@@ -95,12 +95,14 @@ pub fn vertex_model(model: &str) -> Result<VertexModel, ProviderError> {
 }
 
 /// The Chat Completions engine of one location base (`VertexMaasRoute._engine`): the shared OpenAI-compatible
-/// transport with no profile of its own (`vertex-ai` has none) on `<base>/endpoints/openapi`. An open model's
-/// `reasoning_content` goes back to it with the calls it led to; Grok returns none and documents no such field.
-fn engine(base: &str, model: Option<&VertexModel>) -> CompatChatCodec {
-    let mut profile = CompatProfile::plain("vertex-ai", "", CredentialKind::Keyless);
-    profile.chat.replay_reasoning = model.is_some_and(|model| model.publisher != "xai");
-    CompatChatCodec::new(profile, CompatConfig { base_url: Some(format!("{base}/endpoints/openapi")), ..CompatConfig::default() }).without_media()
+/// transport with no profile of its own (`vertex-ai` has none) on `<base>/endpoints/openapi`. No
+/// model's reasoning goes back: Vertex AI documents `reasoning_content` in answers alone, for none of them in a request.
+fn engine(base: &str) -> CompatChatCodec {
+    CompatChatCodec::new(
+        CompatProfile::plain("vertex-ai", "", CredentialKind::Keyless),
+        CompatConfig { base_url: Some(format!("{base}/endpoints/openapi")), ..CompatConfig::default() },
+    )
+    .without_media()
 }
 
 /// The request as the engine sends it: the model is `publisher/model`.
@@ -137,7 +139,7 @@ fn apply_effort(body: &mut serde_json::Map<String, Value>, request: &ModelReques
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 pub fn wire(request: &ModelRequest, model: &VertexModel, base: &str) -> Result<WireRequest, ProviderError> {
     let sent = engine_request(request, model);
-    let mut wire = engine(base, Some(model)).encode(&sent)?;
+    let mut wire = engine(base).encode(&sent)?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&wire.body).unwrap_or_default();
     apply_effort(&mut body, request, model);
     wire.body = serde_json::to_vec(&body).unwrap_or_default();
@@ -155,9 +157,9 @@ pub fn classify(response: &ErrorResponse) -> ProviderError {
     match first {
         Some(first) => {
             let unwrapped = ErrorResponse { body: first.to_string().into_bytes(), ..response.clone() };
-            engine("", None).classify(&unwrapped)
+            engine("").classify(&unwrapped)
         }
-        None => engine("", None).classify(response),
+        None => engine("").classify(response),
     }
 }
 
@@ -174,7 +176,7 @@ pub struct MaasDecoder {
 }
 
 pub fn decoder(request: &ModelRequest, model: &VertexModel) -> MaasDecoder {
-    let engine = engine("", Some(model));
+    let engine = engine("");
     let known = engine.known_tools_for_model(&model.qualified(), request);
     MaasDecoder {
         inner: ChatDecoder::new(engine.profile().clone(), mixdog_protocol::ProviderId::from("vertex-ai")).with_known_tools(known),
@@ -245,30 +247,13 @@ mod tests {
         assert!(deepseek.get("reasoning_effort").is_none() && deepseek.get("chat_template_kwargs").is_none());
     }
 
+    /// Neither what the model itself gave nor what another one did before a switch.
     #[test]
-    fn the_reasoning_of_a_tool_turn_goes_back_with_its_call() {
-        let model = "moonshotai/kimi-k2-thinking-maas";
-        let request = ModelRequest { model: model.into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
-        let mut decoder = decoder(&request, &vertex_model(model).unwrap());
-        let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({ "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] }));
-        let call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "type": "function", "function": { "name": "read", "arguments": "{}" } }] });
-        let stream = chunk(json!({ "reasoning_content": "Look first." }), Value::Null)
-            + &chunk(call, Value::Null)
-            + &chunk(json!({}), json!("tool_calls"))
-            + "data: [DONE]\n\n";
-        let mut events = decoder.feed(stream.as_bytes()).unwrap();
-        events.extend(decoder.finish().unwrap());
-        let mut turn = Message::new(Role::Assistant, Content::Text(String::new().into()));
-        for event in events {
-            match event {
-                StreamEvent::ToolCallDone(call) => turn.tool_calls.push(call),
-                StreamEvent::ReasoningReplay(replay) => turn.push_replay(replay),
-                _ => {}
-            }
+    fn no_open_model_is_sent_reasoning_back() {
+        let mut turn = Message::new(Role::Assistant, Content::Text("done".into()));
+        turn.push_replay(mixdog_core_api::domain::provider::ProviderReplay { owner: "vertex-ai".into(), items: json!({ "reasoningContent": "Look first." }) });
+        for model in ["moonshotai/kimi-k2-thinking-maas", "meta/llama-4-scout-17b-16e-instruct-maas", "qwen/qwen3-coder-480b-a35b-instruct-maas"] {
+            assert_eq!(body(model, None, vec![turn.clone()])["messages"][1], json!({ "role": "assistant", "content": "done" }), "{model}");
         }
-        let mut result = Message::new(Role::Tool, Content::Text("ok".into()));
-        result.tool_call_id = Some("c1".into());
-        assert_eq!(body(model, None, vec![turn.clone(), result.clone()])["messages"][1]["reasoning_content"], "Look first.");
-        assert!(body("xai/grok-4.7", None, vec![turn, result])["messages"][1].get("reasoning_content").is_none());
     }
 }
