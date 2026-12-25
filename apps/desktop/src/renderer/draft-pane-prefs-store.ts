@@ -43,20 +43,20 @@ export function draftHasName(draftKey: string): boolean {
 }
 
 /** What a draft actually paints and submits: the project is resolved.
- *  `modelSelection` is what the composer paints; `explicitModelSelection` is
- *  only what the user picked in this draft — the one route a new task sends,
- *  for that task alone. */
+ *  `modelSelection` is what the composer paints; `sentModelSelection` is that
+ *  route when it has to travel with the first message, null when the host's
+ *  own Main route is what is painted. */
 export type ResolvedDraftPrefs = DraftPanePrefs & {
   projectPath: string;
-  explicitModelSelection?: DesktopModelSelection | null;
+  sentModelSelection?: DesktopModelSelection | null;
 };
 
-/** The route a New task submit sends, if any. A draft that merely inherits a
- *  model (cache, last session, the host's Main route) sends none: the task
- *  starts on the host's saved Main route, and a stale cached effort can never
- *  be written back over the user's Lead. */
+/** The route a New task submit sends, if any, for that task alone. A draft that
+ *  inherits the host's Main route sends none: the task starts on the route as
+ *  the host holds it. With no Main route known the host has none to start on,
+ *  so the painted pick is sent. */
 export function submittedDraftRoute(prefs: ResolvedDraftPrefs | null | undefined): DesktopModelSelection | null {
-  return prefs?.explicitModelSelection ?? null;
+  return prefs?.sentModelSelection ?? null;
 }
 
 type CapabilityReader = Parameters<typeof listPresetsShared>[0];
@@ -330,13 +330,13 @@ export function resolveDraftPrefs({
   // choice, then the registry's most recent project, so a catalog that
   // arrives after first paint still reaches the draft.
   const projectPath = entry?.projectPath ?? last?.projectPath ?? preferredDraftProjectPath;
+  const ownModelSelection =
+    entry?.modelSelection ??
+    (hostMainRoute ? null : (seed ?? snapshotDraftModelSelection ?? last?.modelSelection ?? null));
   return {
     projectPath: effectiveDraftProjectPath(projectPath),
-    // The last-used cache is only a placeholder until the host's Main route is
-    // known; it is never submitted (submittedDraftRoute).
-    modelSelection:
-      entry?.modelSelection ?? hostMainRoute ?? seed ?? snapshotDraftModelSelection ?? last?.modelSelection ?? null,
-    explicitModelSelection: entry?.modelSelection ?? null,
+    modelSelection: ownModelSelection ?? hostMainRoute,
+    sentModelSelection: ownModelSelection,
     workflow: entry?.workflow ?? last?.workflow ?? null,
     orchestrationMode: entry?.orchestrationMode ?? last?.orchestrationMode ?? null,
     ...(entry?.title ? { title: entry.title } : {}),

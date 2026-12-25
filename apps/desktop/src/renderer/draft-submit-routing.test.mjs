@@ -161,7 +161,7 @@ test('a draft moved to another pane and left and returned to while its first pro
 // Issue #149: a New task wrote its draft's selection over the Main (Lead)
 // route, so a model/effort the draft merely inherited (a cache from before the
 // Lead was edited) replaced the Lead's saved choice.
-test('a New task sends a route only for a model the user picked in that draft', async () => {
+test('a New task sends the route its draft resolves to send, never the Main route it only inherits', async () => {
   const inherited = { provider: 'anthropic-oauth', model: 'claude-opus-5-5', effort: 'high' };
   const submitted = async (modelPrefs) => {
     const drafts = [];
@@ -186,11 +186,11 @@ test('a New task sends a route only for a model the user picked in that draft', 
     return drafts[0];
   };
 
-  const unpicked = await submitted({ modelSelection: inherited, explicitModelSelection: null });
+  const unpicked = await submitted({ modelSelection: inherited, sentModelSelection: null });
   assert.equal(Object.hasOwn(unpicked, 'route'), false, 'an inherited selection is not sent as the Lead route');
 
-  const picked = await submitted({ modelSelection: inherited, explicitModelSelection: inherited });
-  assert.deepEqual(picked.route, inherited, 'an explicit pick in the draft is the route');
+  const picked = await submitted({ modelSelection: inherited, sentModelSelection: inherited });
+  assert.deepEqual(picked.route, inherited, "the draft's own model is the route");
 });
 
 test('a draft whose creation failed still mints its session on retry', async () => {

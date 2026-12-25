@@ -81,7 +81,7 @@ export function useDraftPanePreferences({
       projectPath: effectiveDraftProjectPath(
         last?.projectPath ?? (focused.projectPathRef.current || preferredDraftProjectPath)
       ),
-      // Painted only: a draft sends a route when the user picked one in it.
+      // Painted only: what a draft sends is resolvedDraftPrefsFor's.
       modelSelection:
         hostMainRoute.current ??
         snapshotDraftModelSelection ??
