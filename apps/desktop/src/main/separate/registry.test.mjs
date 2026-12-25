@@ -41,6 +41,9 @@ function setup({ placeable = true } = {}) {
         log: [],
         sent: [],
         alive: true,
+        visible: () => window.alive,
+        contentBounds: () => window.rect,
+        zoom: () => 1,
         bounds: () => window.rect,
         setBounds: (next) => {
           window.rect = next;
@@ -258,4 +261,48 @@ test('a window that went without being asked is not in the way of the next one',
   assert.deepEqual(told.at(-1).handover, { scroll: 4 });
   await windows.open(3, settings, false);
   assert.equal(made.length, 3);
+});
+
+test('a panel goes into the window of its own conversation, which is told where it is held and is given it', async () => {
+  const { windows, made, told, types, point, live } = setup();
+  const conversation = { kind: 'conversation', sessionId: 's1' };
+  await windows.open(1, conversation, false);
+  live(made[0]);
+  made[0].rect = { x: 1200, y: 100, width: 400, height: 400 };
+  assert.equal(windows.panelHolder('terminal', 's1'), 1);
+  const begun = windows.begin(2, carry);
+  windows.handover(2, { scroll: 5 });
+  await begun;
+  assert.equal(windows.panelHolder('terminal', 's1'), 2);
+  point(1300, 200);
+  const within = { type: 'held', part: terminal, point: { x: 100, y: 100 } };
+  assert.deepEqual(made[0].sent.at(-1), within);
+  assert.deepEqual(told.at(-1), { ...within, key: 'terminal:s1', window: 'conversation:s1' });
+  windows.drop({ window: 'conversation:s1' });
+  await settled();
+  assert.deepEqual(made[0].sent.at(-1), {
+    type: 'panel',
+    part: terminal,
+    handover: { scroll: 5 },
+    place: { window: 'conversation:s1' },
+  });
+  assert.deepEqual(told.at(-1), { type: 'moved', key: 'terminal:s1', part: terminal, to: 'conversation:s1' });
+  assert.equal(made[1].alive, false);
+  assert.equal(windows.panelHolder('terminal', 's1'), 1);
+  // Another conversation's window is no place for it, and one that has gone leaves the main window's.
+  const other = { kind: 'terminal', sessionId: 's2' };
+  await windows.open(3, other, false);
+  await windows.putBack('terminal:s2', { window: 'conversation:s1' });
+  assert.equal(told.at(-1).type, 'putBack');
+  assert.equal(types().filter((type) => type === 'moved').length, 1);
+  assert.equal(windows.panelHolder('browser', 's2'), null);
+});
+
+test('the tab taken out alone is shown by its window, the others by their conversation', async () => {
+  const { windows } = setup();
+  await windows.open(1, { kind: 'conversation', sessionId: 's1' }, false);
+  await windows.open(2, { kind: 'browser', sessionId: 's1', tabIds: ['b'] }, false);
+  assert.equal(windows.panelHolder('browser', 's1', 'b'), 2);
+  assert.equal(windows.panelHolder('browser', 's1', 'a'), 1);
+  assert.equal(windows.panelHolder('browser', 's1'), 1);
 });
