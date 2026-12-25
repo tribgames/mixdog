@@ -128,7 +128,7 @@ test('a tab taken out leaves the strip, and comes back to its place with what wa
   assert.equal(writers.size, 2);
 
   const held = await separate.run((tabs) => tabs.giveTerminalTabs());
-  await main.run((tabs) => tabs.returnTerminalTabs('terminal:s:2', JSON.parse(JSON.stringify(held))));
+  await main.run((tabs) => tabs.returnTerminalTabs('terminal:s:2', JSON.parse(JSON.stringify(held)), true));
   assert.deepEqual(main.shown(), [['build', 3, 5, 4], id(4)]);
   assert.deepEqual([...pc.stored.keys()], [MAIN_KEY]);
 });
@@ -161,7 +161,7 @@ test('a main window that starts again keeps out what an open window holds and ta
   assert.deepEqual(again.shown(), [[1, 3], id(3)]);
   separate.close();
   await again.run(() => pc.locks.end('mixdog.desktop-terminal-window.v1:terminal:s:2'));
-  assert.deepEqual(again.shown(), [[1, 2, 3], id(2)]);
+  assert.deepEqual(again.shown(), [[1, 2, 3], id(3)]);
 });
 
 test("a session's end takes the tabs of its separate window with it", async (t) => {
@@ -198,13 +198,13 @@ test('a tab let go over the window of its conversation stands there with the oth
   assert.deepEqual(conversation.shown()[0], [1, 2]);
 
   const handed = await alone.run((tabs) => tabs.giveTerminalTabs());
-  await conversation.run((tabs) => tabs.returnTerminalTabs('alone', handed));
+  await conversation.run((tabs) => tabs.returnTerminalTabs('alone', handed, true));
   alone.close();
   await main.run(() => locks.end('mixdog.desktop-terminal-window.v1:alone'));
   assert.deepEqual(conversation.shown(), [[1, 2, 3], id(3)]);
   assert.deepEqual(main.shown()[0], []);
 
   const home = await conversation.run((tabs) => tabs.giveTerminalTabs());
-  await main.run((tabs) => tabs.returnTerminalTabs('conversation', home));
+  await main.run((tabs) => tabs.returnTerminalTabs('conversation', home, true));
   assert.deepEqual(main.shown(), [[1, 2, 3], id(3)]);
 });
