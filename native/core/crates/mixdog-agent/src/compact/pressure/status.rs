@@ -1059,7 +1059,9 @@ pub fn context_status(input: &StatusInput<'_>) -> Value {
         return empty_status(input);
     }
     let messages = input.messages;
-    let summary = summarize_messages(messages, input.meter);
+    let mut summary = summarize_messages(messages, input.meter);
+    // The meter prices what the compaction weighs; the row says what the request carries, whichever route's envelope holds it.
+    summary["semantic"]["reasoning"] = super::reasoning::summary(input);
     let estimated = number_or_zero(summary.get("estimatedTokens"));
     let reserve = estimate_request_reserve_tokens(&input.request_tools) as f64;
     let schema_tokens = estimate_request_tokens(&input.request_tools);

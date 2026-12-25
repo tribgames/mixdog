@@ -274,6 +274,24 @@ fn echo(message: &mut AgentMessage, response: &ModelResponse, keep_blocks: bool)
     if let Some(served) = response.served_by.as_ref().filter(|_| recorded) {
         record_metadata(message, "servedBy", serde_json::json!({ "provider": served.provider, "model": served.model }));
     }
+    if let Some(tokens) = kept_reasoning_tokens(message, &response.usage) {
+        record_metadata(message, "reasoningTokens", tokens.into());
+    }
+}
+
+/// What the provider reported of the reasoning `message` keeps in a form that is sent back whole: signed thinking and
+/// encrypted reasoning items take in a later request what they took to write. `None` where the report is not of this one
+/// call.
+fn kept_reasoning_tokens(message: &AgentMessage, usage: &Usage) -> Option<u64> {
+    let whole = |items: &JsonValue| {
+        let kind = |block: &JsonValue| matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking" | "reasoning"));
+        items.as_array().is_some_and(|blocks| blocks.iter().any(kind))
+    };
+    let native = [message.message.thinking_blocks.as_ref(), message.message.assistant_blocks.as_ref()];
+    let kept = message.message.provider_replay().iter().map(|replay| &replay.items).chain(native.into_iter().flatten()).any(whole);
+    let (tokens, complete) = crate::run::reasoning_usage(usage);
+    // A report of none beside reasoning that is there says nothing of its size.
+    tokens.filter(|tokens| kept && complete && *tokens > 0 && !crate::compact::pressure::counts_a_turn(usage))
 }
 
 fn record_metadata(message: &mut AgentMessage, key: &str, value: JsonValue) {
@@ -369,6 +387,26 @@ mod tests {
         let message = intermediate_message(&builder.finish()).expect("a committed turn");
         assert_eq!(message.provider_metadata.as_ref(), Some(&record));
         assert_eq!(message.message.content, Content::Text("Hello".to_owned().into()));
+    }
+
+    /// What the provider reported of a call's reasoning is stored on the turn that holds the reasoning, and only there.
+    #[test]
+    fn the_reported_reasoning_tokens_are_stored_on_the_turn_that_keeps_the_reasoning() {
+        let stored = |items: JsonValue, raw: JsonValue| {
+            let mut builder = ResponseBuilder::new("m1", ToolCallIds::new(&[]));
+            builder.push(StreamEvent::TextDelta("hi".into()));
+            builder.push(StreamEvent::ReasoningReplay(ProviderReplay { owner: "anthropic".into(), items }));
+            builder.push(StreamEvent::Usage(Usage { output_tokens: 90, raw: Some(raw), ..Usage::default() }));
+            let row = crate::message_row::row_of(&intermediate_message(&builder.finish()).unwrap());
+            crate::message_row::message_of(&row).unwrap().reported_reasoning_tokens()
+        };
+        let signed = serde_json::json!([{ "type": "thinking", "thinking": "", "signature": "s" }, { "type": "text", "text": "hi" }]);
+        let reported = serde_json::json!({ "output_tokens_details": { "thinking_tokens": 41 } });
+        assert_eq!(stored(signed.clone(), reported.clone()), Some(41));
+        assert_eq!(stored(serde_json::json!([{ "type": "text", "text": "hi" }]), reported), None, "nothing of it stays in the context");
+        assert_eq!(stored(signed.clone(), serde_json::json!({})), None, "a provider that reports none");
+        let whole_turn = serde_json::json!({ "thinking_tokens": 900, "input_tokens_scope": "turn" });
+        assert_eq!(stored(signed, whole_turn), None, "the sum of a turn's calls is no call's figure");
     }
 
     /// What the route had taken of the audio and video stays on the answer's row, for the send after a restart.

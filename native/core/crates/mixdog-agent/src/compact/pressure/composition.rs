@@ -172,7 +172,12 @@ pub fn with_composition(mut status: Value, parts: &[FixedPart]) -> Value {
         })
         .collect();
     rows.push(estimate("messages", conversation));
-    rows.push(estimate("reasoning", semantic("reasoning")));
+    let reported = status.pointer("/messages/semantic/reasoning/countedTokens").and_then(Value::as_f64).unwrap_or(0.0);
+    let mut reasoning = json!({ "key": "reasoning", "tokens": num(semantic("reasoning")), "countedTokens": num(reported) });
+    if reported > 0.0 && reported == semantic("reasoning") {
+        reasoning["tokenSource"] = json!(CountSource::Provider.name());
+    }
+    rows.push(reasoning);
     if let Some(map) = status.as_object_mut() {
         map.insert("composition".into(), Value::Array(rows));
     }

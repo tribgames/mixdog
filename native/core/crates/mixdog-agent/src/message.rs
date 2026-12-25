@@ -337,6 +337,28 @@ impl AgentMessage {
         Some(mixdog_core_api::domain::provider::ServedBy { provider: text("provider")?, model: text("model")? })
     }
 
+    /// What the provider reported the reasoning kept on this turn to take (`providerMetadata.reasoningTokens`); `None` where it
+    /// reported nothing and on a turn stored before the figure was.
+    pub fn reported_reasoning_tokens(&self) -> Option<u64> {
+        self.provider_metadata.as_ref()?.get("reasoningTokens")?.as_u64()
+    }
+
+    /// Whether the turn says which provider served it.
+    pub(crate) fn names_its_server(&self) -> bool {
+        self.served_by().is_some() || self.account_routing().is_some()
+    }
+
+    /// Whether a request to `provider` for `model` carries the reasoning this turn recorded.
+    pub(crate) fn sends_reasoning_to(&self, provider: &str, model: &str) -> bool {
+        if self.message.role != Role::Assistant {
+            return false;
+        }
+        let mut origin = Message::new(Role::Assistant, Content::Text(String::new().into()));
+        origin.served_by = self.served_by();
+        origin.account_routing = self.account_routing();
+        mixdog_ai::registry::egress::replay_side::carries_encrypted(&origin, provider, model)
+    }
+
     /// Ids of the tool calls an assistant message carries: its call list
     /// first, then `tool_use` blocks of its native block list.
     pub fn assistant_call_ids(&self) -> Vec<String> {

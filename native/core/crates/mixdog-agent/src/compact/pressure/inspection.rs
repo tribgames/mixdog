@@ -27,6 +27,8 @@ use super::composition::FixedPart;
 use super::composition::prompt_category;
 use super::composition::tool_category;
 use super::num;
+use super::reasoning::Reasoning;
+use super::reasoning::carried;
 use super::status::CALIBRATION_MAX;
 use super::status::CALIBRATION_MIN;
 use super::status::Coverage;
@@ -37,6 +39,7 @@ use super::status::split_sections;
 use super::status::strip_system_reminder;
 use super::truthy;
 use crate::compact::estimate::PER_MESSAGE_TOKENS;
+use crate::compact::estimate::is_reasoning_block;
 use crate::compact::fresh::SUMMARY_PREFIX;
 use crate::compact::tool_schema::RequestTools;
 use crate::compact::tool_schema::ToolAnnotations;
@@ -270,12 +273,15 @@ enum Source {
     CountedStored,
     /// A share of a part the provider counted as one: the part is measured, how it divides is estimated.
     Measured,
+    /// The provider's own figure of the entry.
+    Reported,
 }
 
 impl Source {
     fn name(self) -> Option<&'static str> {
         match self {
             Self::Estimate | Self::Measured => None,
+            Self::Reported => Some("provider"),
             Self::Counted => Some("tokenizer"),
             Self::CountedStored => Some("tokenizer_approx"),
         }
@@ -283,7 +289,7 @@ impl Source {
 
     /// The source of a category whose entries all come from this one.
     fn category_name(self) -> Option<&'static str> {
-        if self == Self::Measured { Some("provider") } else { self.name() }
+        if matches!(self, Self::Measured | Self::Reported) { Some("provider") } else { self.name() }
     }
 }
 
@@ -546,32 +552,6 @@ fn attachment_draft(items: &[Attachment], index: usize, identity: Option<(&str, 
     Some(draft)
 }
 
-fn is_reasoning_block(block: &Value) -> bool {
-    matches!(block.get("type").and_then(Value::as_str), Some("thinking" | "redacted_thinking" | "reasoning"))
-        || block.get("thought") == Some(&Value::Bool(true))
-}
-
-/// The reasoning blocks of an assistant message (`messageReasoningBreakdown(message).blocks`): a replay envelope's
-/// items replace the native block lists.
-fn reasoning_blocks(message: &AgentMessage, input: &StatusInput<'_>, row: &Value) -> Vec<Value> {
-    if message.role() != Role::Assistant {
-        return Vec::new();
-    }
-    let reasoning = |items: Option<&Value>| -> Vec<Value> {
-        items.and_then(Value::as_array).map(|list| list.iter().filter(|b| is_reasoning_block(b)).cloned().collect()).unwrap_or_default()
-    };
-    let mut blocks = reasoning(row.get("content"));
-    if let Some(replay) = message.message.replay_for(input.meter.replay_owner).find(|r| r.items.is_array()) {
-        blocks.extend(reasoning(Some(&replay.items)));
-    } else {
-        blocks.extend(reasoning(message.message.thinking_blocks.as_ref()));
-        blocks.extend(reasoning(message.message.assistant_blocks.as_ref()));
-        blocks.extend(reasoning(row.get("reasoningItems")));
-        blocks.extend(reasoning(message.provider_metadata.as_ref().and_then(|m| m.pointer("/gemini/thoughtParts"))));
-    }
-    blocks
-}
-
 /// The row without its reasoning blocks (`reasoning.message`, as far as the preview reads it).
 fn without_reasoning(row: &Value) -> Value {
     let mut row = row.clone();
@@ -716,7 +696,7 @@ fn tool_call_names(rows: &[Value]) -> std::collections::HashMap<String, String> 
     names
 }
 
-fn reasoning_draft(index: usize, tokens: f64, blocks: Vec<Value>) -> Draft {
+fn reasoning_draft(index: usize, reasoning: Reasoning) -> Draft {
     Draft::new(
         vec![
             ("id", json!(format!("reasoning:{index}"))),
@@ -726,10 +706,11 @@ fn reasoning_draft(index: usize, tokens: f64, blocks: Vec<Value>) -> Draft {
             ("kind", json!("reasoning")),
             ("tokens", Value::Null),
         ],
-        tokens,
+        reasoning.tokens,
         Some(index),
-        Preview::Reasoning(blocks),
+        Preview::Reasoning(reasoning.blocks),
     )
+    .priced_by(if reasoning.reported { Source::Reported } else { Source::Estimate })
 }
 
 fn tool_result_draft(
@@ -821,19 +802,20 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
         let injected = split.as_ref().map(|(_, _, injected)| injected.as_str()).unwrap_or_default();
         let attachments = attachments_of(message, input);
         let attachment_tokens: f64 = attachments.iter().map(|a| a.tokens).sum();
-        let blocks = reasoning_blocks(message, input, row);
-        let reasoning_tokens = input.meter.reasoning_tokens(message) as f64;
-        let mut tokens = input.meter.message(original) as f64 - attachment_tokens - reasoning_tokens;
+        let reasoning = carried(message, input);
+        // Only what the meter's price of the message holds of its reasoning is taken off it.
+        let priced_reasoning = input.meter.reasoning_tokens(message) as f64;
+        let mut tokens = input.meter.message(original) as f64 - attachment_tokens - priced_reasoning;
         let text = skill_message_text(row.get("content"));
         if !injected.is_empty() {
             let body_weight =
-                if mixdog_js::js_trim(&text).is_empty() { 0.0 } else { input.meter.message(message) as f64 - attachment_tokens - reasoning_tokens };
+                if mixdog_js::js_trim(&text).is_empty() { 0.0 } else { input.meter.message(message) as f64 - attachment_tokens - priced_reasoning };
             let shares = context_shares(&[estimate_tokens(injected) as f64, body_weight], tokens);
             drafts.extend(section_drafts(reminder_sections(injected), index, shares[0], true, ":injected", counter));
             tokens = shares[1];
         }
-        if !blocks.is_empty() {
-            drafts.push(reasoning_draft(index, reasoning_tokens, blocks));
+        if let Some(reasoning) = reasoning {
+            drafts.push(reasoning_draft(index, reasoning));
         }
         let role = message.role();
         let summary = role == Role::User && (is_summary_message(message) || text.starts_with(SUMMARY_PREFIX));
@@ -982,9 +964,10 @@ fn take_provider_counts(drafts: &mut [Draft], fixed: &[FixedPart]) {
 }
 
 /// `calibrateDrafts(drafts, coverage)`: the drafts the provider's count covers redistributed to sum to it. A draft that is
-/// a count already (an attachment's allowance, counted text) keeps it; the rest share what the count leaves.
+/// a count already (an attachment's allowance, counted text, reported reasoning) keeps it; the rest share what the count
+/// leaves.
 fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
-    let fixed_draft = |d: &Draft| d.attachment || matches!(d.source, Source::Counted | Source::Measured);
+    let fixed_draft = |d: &Draft| d.attachment || matches!(d.source, Source::Counted | Source::Measured | Source::Reported);
     let raw_total: f64 = drafts.iter().map(|d| d.tokens).sum();
     for draft in drafts.iter_mut() {
         draft.estimated = draft.tokens;
@@ -1002,7 +985,7 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     let ratio = (coverage.tokens - fixed) / scalable_raw;
     // Beside counted text the estimates are what is left of the request, a small part of it: whether the reading
     // describes this request is judged on the whole, and the estimates past its coverage follow the whole too.
-    let counted = drafts.iter().any(|d| matches!(d.source, Source::Counted | Source::Measured));
+    let counted = drafts.iter().any(|d| matches!(d.source, Source::Counted | Source::Measured | Source::Reported));
     let judged = if counted { coverage.tokens / (fixed + scalable_raw) } else { ratio };
     // The reading is the request's size whatever its parts are taken to weigh: above it they are its shares, and no count
     // among them can be right.
@@ -1106,7 +1089,7 @@ fn build(
     let covered = coverage.map_or(usize::MAX, |coverage| coverage.count);
     let counted: std::collections::HashSet<usize> = drafts
         .iter()
-        .filter(|d| !matches!(d.source, Source::Estimate | Source::Measured))
+        .filter(|d| !matches!(d.source, Source::Estimate | Source::Measured | Source::Reported))
         .filter_map(|d| d.message_index)
         .filter(|index| *index < covered)
         .collect();

@@ -37,6 +37,7 @@ use crate::message_row::role_name;
 mod ask_usage;
 mod composition;
 mod inspection;
+mod reasoning;
 mod rows;
 mod status;
 mod usage_metrics;

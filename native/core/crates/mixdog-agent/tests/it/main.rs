@@ -12,6 +12,7 @@ mod compact_pressure;
 mod compact_rules;
 mod compact_session;
 mod compact_status_rules;
+mod context_reasoning;
 mod delegation_features;
 mod explorer;
 mod feature_rules;

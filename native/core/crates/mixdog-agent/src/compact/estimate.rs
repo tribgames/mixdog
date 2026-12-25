@@ -244,7 +244,7 @@ pub(crate) fn native_blocks_text(value: &JsonValue) -> String {
 }
 
 /// isReasoningBlock.
-fn is_reasoning_block(block: &JsonValue) -> bool {
+pub(crate) fn is_reasoning_block(block: &JsonValue) -> bool {
     matches!(block.get("type").and_then(JsonValue::as_str), Some("thinking" | "redacted_thinking" | "reasoning"))
         || block.get("thought") == Some(&JsonValue::Bool(true))
 }
