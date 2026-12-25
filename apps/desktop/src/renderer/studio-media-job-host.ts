@@ -11,6 +11,7 @@ import {
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
 import { acquireScopedFeed, subscribeScopedFeedPushes, type ScopedFeedLeaseHandle } from './studio-scoped-feed';
 import { callCapability, type MediaAsset, type MediaKind, mediaJobInFlight, type StudioApi } from './studio-support';
+import { onStudioNote, tellStudioWindows } from './studio-windows';
 
 export function outputAssetIdsOf(job: Pick<StudioMediaJob, 'assetId' | 'assetIds'>): string[] {
   return Array.from(
@@ -220,6 +221,20 @@ export async function removeHostResults(
   removed: readonly string[],
   referenceStore: StudioReferenceStore | undefined
 ): Promise<void> {
+  tellStudioWindows({ type: 'deleted', ids: removed.filter(Boolean) });
+  await forgetHostResults(host, removed, referenceStore);
+}
+
+// Its own late writes are this window's to keep out, whichever window deleted the results.
+onStudioNote('deleted', ({ ids }) => {
+  if (window.mixdogDesktop) void forgetHostResults(mediaJobHostFor(window.mixdogDesktop), ids, undefined);
+});
+
+async function forgetHostResults(
+  host: MediaJobHostState,
+  removed: readonly string[],
+  referenceStore: StudioReferenceStore | undefined
+): Promise<void> {
   const batch = new Set(removed.filter(Boolean));
   for (const id of batch) {
     host.deletedResults.delete(id);
@@ -344,6 +359,49 @@ export function hostRunFailed(
   host.pendingRequests.delete(value.id);
   retireHostJob(host, value.id);
   return Promise.resolve();
+}
+
+/** What a window knows of the Studio's runs beside the runs themselves. */
+export interface StudioHostHandover {
+  /** Runs no pane lists whose references or mask are still to be written. */
+  pending: [jobId: string, Pick<PendingJobRequest, 'request' | 'startedAt'>][];
+  inputs: [jobId: string, { request: QueuedMediaRequest; results: string[]; whole: boolean }][];
+  deleted: string[];
+}
+
+/** `listed`: the runs that go with their pane, each with its request. */
+export function hostHandover(host: MediaJobHostState, listed: ReadonlySet<string>): StudioHostHandover {
+  return {
+    pending: [...host.pendingRequests].flatMap(([jobId, { request, startedAt }]) =>
+      listed.has(jobId) ? [] : [[jobId, { request, startedAt }]]
+    ),
+    inputs: [...host.runInputs].map(([jobId, run]) => [jobId, { ...run, results: [...run.results] }]),
+    deleted: [...host.deletedResults],
+  };
+}
+
+/** Takes over what another window's host knew. A pane is open, or the inputs would be let go again. */
+export function takeHostHandover(
+  api: StudioApi,
+  host: MediaJobHostState,
+  taken: StudioHostHandover,
+  referenceStore: StudioReferenceStore | undefined
+): void {
+  for (const id of taken.deleted) host.deletedResults.add(id);
+  for (const [jobId, { request, results, whole }] of taken.inputs) {
+    attachRunInputs(
+      host,
+      jobId,
+      results.filter((id) => !host.deletedResults.has(id)),
+      request,
+      whole
+    );
+  }
+  for (const [jobId, pending] of taken.pending) {
+    if (host.pendingRequests.has(jobId) || host.cachedReferenceJobs.has(jobId)) continue;
+    host.pendingRequests.set(jobId, { ...pending, referenceStore });
+  }
+  ensurePendingRequestWatcher(api, host);
 }
 
 /** Keeps pending referenced runs' references/mask writable even if the pane that started them closes before completion. */

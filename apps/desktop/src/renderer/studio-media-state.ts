@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { sectionStoreFor } from './section-store';
 import type { StudioReferenceStore } from './studio-draft-cache';
+import type { StudioHostHandover } from './studio-media-job-host';
 import {
   cacheHostJobOutputs,
   ensurePendingRequestWatcher,
@@ -13,6 +14,7 @@ import {
   outputAssetIdsOf,
   registerRunResults,
   releaseHostPane,
+  takeHostHandover,
 } from './studio-media-job-host';
 import { subscribeMediaJobsFeed } from './studio-media-jobs-feed';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
@@ -53,7 +55,7 @@ function mergeDuplicateJob(first: StudioMediaJob, duplicate: StudioMediaJob): St
   return request ? { ...merged, request } : merged;
 }
 
-function dedupeJobs(list: StudioMediaJob[]): StudioMediaJob[] {
+export function dedupeStudioJobs(list: StudioMediaJob[]): StudioMediaJob[] {
   const indexById = new Map<string, number>();
   let result: StudioMediaJob[] | null = null;
   for (let index = 0; index < list.length; index++) {
@@ -73,6 +75,7 @@ function dedupeJobs(list: StudioMediaJob[]): StudioMediaJob[] {
 export function useStudioMediaJobs({
   active,
   api,
+  arrived = null,
   assets,
   referenceStore,
   refreshAssetKind,
@@ -80,12 +83,15 @@ export function useStudioMediaJobs({
 }: {
   active: boolean;
   api: StudioApi;
+  /** The runs another window's pane listed, with their requests, and what its host knew. */
+  arrived?: { jobs: StudioMediaJob[]; host: StudioHostHandover } | null;
   assets: MediaAsset[];
   referenceStore?: StudioReferenceStore;
   refreshAssetKind: (kind: MediaKind, fresh?: boolean) => Promise<MediaAsset[]>;
   setError: Dispatch<SetStateAction<ScreenNotice>>;
 }) {
-  const [jobs, setJobsRaw] = useState<StudioMediaJob[]>([]);
+  const [jobs, setJobsRaw] = useState<StudioMediaJob[]>(() => arrived?.jobs ?? []);
+  const arrivedRef = useRef(arrived);
   const jobsRef = useRef<StudioMediaJob[]>([]);
   jobsRef.current = jobs;
   // This pane as its host knows it, from its opening until it closes.
@@ -119,11 +125,40 @@ export function useStudioMediaJobs({
     []
   );
 
+  /** Has the references and mask each run's request holds written on its results, now or as they come. */
+  const keepRequests = useCallback(
+    (list: readonly StudioMediaJob[]) => {
+      const host = mediaJobHostFor(apiRef.current);
+      let registeredPending = false;
+      for (const entry of list) {
+        if (!entry.request || host.cachedReferenceJobs.has(entry.id)) continue;
+        let assetIds = knownResultsOf(apiRef.current, entry);
+        const whole = assetIds.length > 0;
+        if (!whole) assetIds = assetsRef.current.filter((asset) => asset.jobId === entry.id).map((asset) => asset.id);
+        if (assetIds.length) {
+          void cacheJobOutputs(entry.id, assetIds, entry.request, whole).catch((reason: unknown) => {
+            setErrorRef.current(rawNotice(reason));
+          });
+        }
+        if (!whole && hasRequestAssetMetadata(entry.request) && (assetIds.length > 0 || mediaJobInFlight(entry))) {
+          host.pendingRequests.set(entry.id, {
+            request: entry.request,
+            referenceStore: referenceStoreRef.current,
+            startedAt: entry.startedAt,
+          });
+          registeredPending = true;
+        }
+      }
+      if (registeredPending) ensurePendingRequestWatcher(apiRef.current, host);
+    },
+    [cacheJobOutputs]
+  );
+
   const setJobs = useCallback<Dispatch<SetStateAction<StudioMediaJob[]>>>(
     (action) => {
       setJobsRaw((current) => {
         const raw = typeof action === 'function' ? action(current) : action;
-        const next = dedupeJobs(raw);
+        const next = dedupeStudioJobs(raw);
         const prevById = new Map(current.map((entry) => [entry.id, entry]));
         const nextIds = new Set(next.map((entry) => entry.id));
         const addedDismissed: string[] = [];
@@ -146,39 +181,24 @@ export function useStudioMediaJobs({
           }
         }
         updateDismissedStudioJobs(addedDismissed, removedDismissed);
-        const host = mediaJobHostFor(apiRef.current);
-        let registeredPending = false;
-        for (const entry of next) {
-          if (!entry.request || host.cachedReferenceJobs.has(entry.id)) continue;
-          let assetIds = knownResultsOf(apiRef.current, entry);
-          const whole = assetIds.length > 0;
-          if (!whole) assetIds = assetsRef.current.filter((asset) => asset.jobId === entry.id).map((asset) => asset.id);
-          if (assetIds.length) {
-            void cacheJobOutputs(entry.id, assetIds, entry.request, whole).catch((reason: unknown) => {
-              setErrorRef.current(rawNotice(reason));
-            });
-          }
-          if (!whole && hasRequestAssetMetadata(entry.request) && (assetIds.length > 0 || mediaJobInFlight(entry))) {
-            host.pendingRequests.set(entry.id, {
-              request: entry.request,
-              referenceStore: referenceStoreRef.current,
-              startedAt: entry.startedAt,
-            });
-            registeredPending = true;
-          }
-        }
-        if (registeredPending) ensurePendingRequestWatcher(apiRef.current, host);
+        keepRequests(next);
         return next;
       });
     },
-    [cacheJobOutputs]
+    [keepRequests]
   );
 
   useEffect(() => {
     const host = mediaJobHostFor(api);
     openHostPane(host, pane, sectionStoreFor(api), () => assetsRef.current);
+    const taken = arrivedRef.current;
+    if (taken) {
+      arrivedRef.current = null;
+      takeHostHandover(api, host, taken.host, referenceStoreRef.current);
+      keepRequests(taken.jobs);
+    }
     return () => releaseHostPane(host, pane);
-  }, [api, pane]);
+  }, [api, keepRequests, pane]);
 
   // A run whose every known result is among the latest deleted, wherever they were deleted, leaves the list with its
   // request; it is looked at again whenever results are deleted and whenever the list changes, as the list does when

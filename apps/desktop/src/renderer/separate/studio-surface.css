@@ -1,0 +1,11 @@
+/* The Studio alone in its window: its list, then its pane, each at the window's full height. */
+.studio-window {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+.studio-window > .pane-cell {
+  flex: 1 1 0;
+  min-width: 0;
+}
