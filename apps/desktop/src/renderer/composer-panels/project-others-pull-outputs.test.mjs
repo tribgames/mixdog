@@ -159,7 +159,7 @@ test('others: those that wait for the user first, then those at work, each with 
     conversation('s1', 'This one', { leadWorking: true }),
     conversation('s2', 'Release notes', { leadWorking: true, cwd: 'C:/work/homepage/docs' }),
     conversation('s3', 'Tidy up', { agentWorking: true }),
-    conversation('s4', 'Login', { leadWorking: true, awaitingApproval: true, projectPath: 'c:/project/mixdog' }),
+    conversation('s4', 'Login', { leadWorking: true, awaitingApproval: true, projectPath: 'c:/work/mixdog' }),
     conversation('s5', 'Naming', { awaitingApproval: true, awaitingQuestion: true }),
     conversation('s6', 'Resting'),
   ];
@@ -385,7 +385,7 @@ test('pull: no checks and no review are not made up, and one that is gone is sai
 
 /* ── Project ── */
 
-const HERE = { projectPath: 'c:/Project/mixdog', projectLabel: 'mixdog' };
+const HERE = { projectPath: 'c:/work/mixdog', projectLabel: 'mixdog' };
 /** The panel in a window whose app knows PROJECTS. */
 async function openProject(t, props, api) {
   const panel = await open(
