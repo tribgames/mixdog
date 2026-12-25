@@ -8,6 +8,9 @@
   --studio-target-ring: 0 0 0 1.5px var(--mx-accent), 0 0 28px color-mix(in srgb, var(--mx-accent) 28%, transparent);
   --studio-slot: color-mix(in srgb, var(--mx-accent) 24%, transparent);
   --studio-empty: min(56px, var(--studio-width) * 0.1);
+  /* While something is held: between two places of the island, and between two capsules. */
+  --studio-place-gap: 8px;
+  --studio-capsule-gap: 18px;
   display: flex;
   flex-direction: column;
   gap: 28px;
@@ -115,7 +118,8 @@
 /* ── What is held shows every place it can go to. ── */
 /* The island's places and capsules stand further apart than its fit counts: the stage is narrower by as much. */
 .composer-studio-board[data-lifting] .composer-studio-island {
-  --studio-apart: calc(16px + var(--studio-gaps) * 11px + var(--studio-bare) * var(--studio-empty));
+  --studio-parted: calc(var(--studio-gaps) * (var(--studio-capsule-gap) - 7px));
+  --studio-apart: calc(2 * var(--studio-place-gap) + var(--studio-parted) + var(--studio-bare) * var(--studio-empty));
   margin-inline: calc(var(--studio-apart) / 2);
 }
 .composer-studio-board[data-lifting] .composer-studio-island > .composer-island {
@@ -124,10 +128,10 @@
   margin-inline: calc(var(--studio-apart) / -2);
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-island-pill {
-  column-gap: 8px;
+  column-gap: var(--studio-place-gap);
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place {
-  gap: 18px;
+  gap: var(--studio-capsule-gap);
 }
 .composer-studio-board[data-lifting] .composer-studio-island .composer-place:empty {
   width: var(--studio-empty);
@@ -725,4 +729,120 @@ button[aria-pressed="true"] > .composer-studio-thumb {
   .composer-studio *::before {
     transition: none;
   }
+}
+
+/* ── On a phone: the composer as wide as it is there, and everything large enough for a finger. ── */
+html[data-mixdog-mobile-tabs] .composer-studio {
+  /* A finger's 44px in what the preview's zoom draws smaller. */
+  --studio-touch: calc(var(--mx-touch) / var(--studio-zoom));
+  --studio-empty: 48px;
+  --studio-place-gap: 20px;
+  --studio-capsule-gap: 24px;
+  --studio-scenes: 64px;
+}
+/* The composer stays in sight while what goes into it scrolls by under it; the choice of scene scrolls away. A held
+   element adds the rows that show nothing, for which there is room already. */
+html[data-mixdog-mobile-tabs] .composer-studio-stage {
+  position: sticky;
+  z-index: 4;
+  /* Past its own first row and the page's padding, with a little air left over the island. */
+  top: calc(-22px - var(--studio-scenes));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  height: auto;
+  min-height: calc(var(--studio-scenes) + 200px * var(--studio-zoom));
+  padding-bottom: 12px;
+  background: var(--mx-sheet-surface, var(--mx-workspace-sheet));
+  box-shadow: 0 var(--mx-hairline) 0 var(--mx-border-muted);
+}
+html[data-mixdog-mobile-tabs] .composer-studio-stage > .skin-seg {
+  position: static;
+  margin: 12px 0 auto;
+}
+html[data-mixdog-mobile-tabs] .composer-studio .skin-seg > button {
+  min-height: 40px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-talk {
+  display: none;
+}
+html[data-mixdog-mobile-tabs] .composer-studio .composer-studio-dock.composer-region.composer-region {
+  position: relative;
+  bottom: auto;
+  left: auto;
+  flex: none;
+  transform: none;
+}
+/* The phone's own look, which the zones do not draw there: a lone readout in the middle, a new task's pickers bare. */
+html[data-mixdog-mobile-tabs] .composer-studio-stage[data-look="basic"] .composer-model-line {
+  justify-content: center;
+}
+html[data-mixdog-mobile-tabs]
+  .composer-studio-board:not([data-lifting])
+  [data-look][data-scene="new-task"]
+  .composer-island
+  .composer-island-capsule {
+  background: none;
+  box-shadow: none;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-face {
+  inset: calc((100% - var(--studio-touch)) / 2) min(0px, (100% - 36px) / 2);
+}
+html[data-mixdog-mobile-tabs] .composer-studio-item[data-separator] > .composer-studio-face {
+  inset: calc((100% - var(--studio-touch)) / 2) -10px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-tray {
+  gap: 18px;
+  padding: 14px 12px 22px;
+}
+.composer-studio-hint {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+html[data-mixdog-mobile-tabs] .composer-studio-chips {
+  gap: 14px 8px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-chip::after {
+  inset: calc((100% - var(--studio-touch)) / 2) -4px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-hiding {
+  padding: 10px 12px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-zone {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px 0 16px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-faces {
+  padding: 8px 12px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-faces > header {
+  flex-wrap: wrap;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-faces > header > h3 {
+  flex: 1;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-faces .skin-seg {
+  order: 1;
+  margin: 0 0 10px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-back {
+  width: var(--mx-touch);
+  height: var(--mx-touch);
+}
+html[data-mixdog-mobile-tabs] .composer-studio-part {
+  height: 52px;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-looks > [role="group"] {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  width: 100%;
+}
+html[data-mixdog-mobile-tabs] .composer-studio-thumb {
+  grid-template-columns: minmax(0, 1fr);
+  width: 100%;
+  padding: 0 8px;
 }

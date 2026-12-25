@@ -1,16 +1,10 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ComposerRouteChoices } from './composer-route-choices';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { t } from './i18n';
-import { getComposerStyle, subscribeComposerStyle } from './composer-style-preference';
 import { routeMenuTrigger } from './route-menu-trigger';
 
 export type RouteLabelParts = { workflow: string; mode: string };
-
-/** This device's Display → Composer style. */
-export function useComposerStyle() {
-  return useSyncExternalStore(subscribeComposerStyle, getComposerStyle, () => 'detail' as const);
-}
 
 /** The label's parts once the conversation has a delegation mode; the workflow is empty while only one workflow exists
  *  (useSessionRouteChoices leaves its row out then). */
@@ -20,9 +14,11 @@ export function routeLabelParts(sessionChoices: RouteSessionChoice[] | undefined
   return mode ? { workflow: labelOf('workflow') || '', mode } : null;
 }
 
-/** On a phone the label shows in the composer style "detail" alone. */
-export function useRouteLabelParts(sessionChoices: RouteSessionChoice[] | undefined): RouteLabelParts | null {
-  const enabled = useComposerStyle() === 'detail';
+/** The same parts as long as the choices are; none unless `enabled`. */
+export function useRouteLabelParts(
+  sessionChoices: RouteSessionChoice[] | undefined,
+  enabled: boolean
+): RouteLabelParts | null {
   return useMemo(() => (enabled ? routeLabelParts(sessionChoices) : null), [enabled, sessionChoices]);
 }
 

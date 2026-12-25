@@ -375,17 +375,17 @@ test('appearance composerStyle and questionAnswerConfirm write, read back and re
   assert.equal((await prefs.read()).composerStyle, 'custom', 'arranged by hand');
 });
 
-test('on a phone composerStyle stays the style of its composer, without the look only a PC has', async (t) => {
+test('on a phone composerStyle names the look of the layout the phone has', async (t) => {
   const { installTestDom } = await import('./test-support/test-dom.mjs');
   const navigator = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
   installTestDom(t, { actEnvironment: false, expose: ['MutationObserver'], globals: { navigator } });
   const { desktopSetupPreferences } = await import('./use-setup-desktop-request.ts');
   const prefs = desktopSetupPreferences({});
+  assert.equal((await prefs.read()).composerStyle, 'two', 'the look a phone starts with');
   await prefs.write({ composerStyle: 'simple' });
-  assert.equal(window.localStorage.getItem('mixdog.desktop.composer-style.v1'), 'simple');
+  assert.equal(JSON.parse(window.localStorage.getItem('mixdog.desktop.phone-composer-layout.v1')).preset, 'simple');
   assert.equal(window.localStorage.getItem('mixdog.desktop.composer-layout.v1'), null);
   assert.equal((await prefs.read()).composerStyle, 'simple');
-  await assert.rejects(prefs.write({ composerStyle: 'two' }), /composerStyle must be simple, basic, detail$/);
 });
 
 async function appearancePreferences(t) {

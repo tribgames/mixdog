@@ -185,7 +185,7 @@ export const SETTINGS_CATEGORIES = [
     group: 'Basics',
     items: ['link-preview'],
   },
-  // What shows around the message field, and where. The phone has one choice for it, on Display.
+  // What shows around the message field, and where.
   {
     value: 'composer',
     label: 'Composer',
@@ -412,7 +412,7 @@ export function settingsPagesFor({ remote, hostOpenAccess, serverWindow, phone }
     // Pairing, notification settings and browser credentials belong to this PC's window.
     !(serverWindow && (value === 'connection' || value === 'auth' || value === 'notifications')) &&
     // The Shortcuts reference is keyboard-only.
-    !(phone && (value === 'shortcuts' || value === 'composer')) &&
+    !(phone && value === 'shortcuts') &&
     // Authentication manages this PC's own browser vault, which no remote surface can reach.
     !(remote && value === 'auth');
   return {

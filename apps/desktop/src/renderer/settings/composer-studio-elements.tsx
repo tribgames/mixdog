@@ -456,6 +456,9 @@ export function elementControl(id: string, layout: ComposerLayout, data: StudioD
   return known(id)?.control(data, picker) ?? null;
 }
 
+/** A handle of the page (drag-feedback.css): a finger on a phone holds it still, on a PC it drags at once. */
+export const gripOf = (phone: boolean) => (phone ? 'grip hold' : 'grip touch');
+
 /** The inside of a `PIECE`: an element out of its place shows as a capsule of its own on the island. */
 export function Piece({ children }: { children: ReactNode }) {
   return (

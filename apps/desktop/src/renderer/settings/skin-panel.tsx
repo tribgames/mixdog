@@ -112,22 +112,17 @@ function SkinPreview({
   );
 }
 
-/** A row of pressed/unpressed buttons. `onPreview` gets the hovered or focused
- *  option, then null when the pointer or focus leaves it. */
+/** A row of pressed/unpressed buttons. */
 export function Segmented<T extends string>({
   label,
   value,
   options,
-  disabled,
   onChange,
-  onPreview,
 }: {
   label: string;
   value: T;
   options: ReadonlyArray<{ value: T; label: string }>;
-  disabled?: boolean;
   onChange(value: T): void;
-  onPreview?(value: T | null): void;
 }) {
   return (
     // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
@@ -138,12 +133,7 @@ export function Segmented<T extends string>({
           key={option.value}
           aria-pressed={option.value === value}
           data-value={option.value}
-          disabled={disabled}
           onClick={() => onChange(option.value)}
-          onPointerEnter={onPreview && (() => onPreview(option.value))}
-          onPointerLeave={onPreview && (() => onPreview(null))}
-          onFocus={onPreview && (() => onPreview(option.value))}
-          onBlur={onPreview && (() => onPreview(null))}
         >
           {option.label}
         </button>

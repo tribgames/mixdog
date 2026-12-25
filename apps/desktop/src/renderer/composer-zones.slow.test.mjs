@@ -1,4 +1,4 @@
-// The user's layout around a PC's composer, drawn by the whole dock in Chrome: places, folding, a new task's pickers.
+// The user's layout around the composer, drawn by the whole dock in Chrome: places, folding, a new task's pickers.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dockPage, show } from './test-support/composer-dock-page.mjs';
@@ -780,4 +780,125 @@ test('typing and a streamed speed fit no zone', async (t) => {
   assert.notEqual(await page.$eval('[data-item="speed"]', (node) => node.textContent), before, 'the speed moved on');
   assert.equal(await page.evaluate(() => window.zoneReads), 0, 'streaming');
   assert.equal(await page.evaluate(() => window.speedItem.isConnected), true, 'the item stands, its figure changes');
+});
+
+test('a phone that arranged nothing draws its own fixed look; one that did draws every element where it was put', async (t) => {
+  const page = await dockPage(t, { phone: { width: 360, height: 760 } });
+  const fixed = () =>
+    page.evaluate(() => {
+      const shown = (selector) =>
+        [...document.querySelectorAll(selector)].filter((node) => node.getClientRects().length);
+      return {
+        zones: document.querySelectorAll('#root [data-zone]').length,
+        card: shown('#root form.composer[data-card] .model-trigger').length,
+        route: shown('#root .composer-model-line[data-card="detail"] > .composer-route-label').length,
+        pickers: shown('#root .composer-context-line :is(.mx-select-trigger, .branch-chip-trigger)').length,
+      };
+    });
+  await show(page, { untouched: true });
+  assert.deepEqual(await fixed(), { zones: 0, card: 1, route: 1, pickers: 0 });
+  await show(page, { untouched: true, draft: true });
+  assert.deepEqual(await fixed(), { zones: 0, card: 1, route: 0, pickers: 3 });
+  // The basic look of two rows is that one.
+  await show(page, {});
+  assert.equal((await fixed()).zones, 0);
+
+  const places = {
+    'island-start': [['agents']],
+    'island-end': [['git']],
+    'composer-left': [['shells', 'context']],
+    'composer-right': [['files']],
+    'below-left': [['model']],
+    'below-right': [['tokens']],
+  };
+  assert.deepEqual(await show(page, { places }), {
+    island: { 'island-start': '[agents]', 'island-end': '[git]' },
+    composer: { 'composer-left': 'shells context', 'composer-right': 'files' },
+    below: { 'below-left': 'model', 'below-right': 'tokens' },
+  });
+  const line = () =>
+    page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      return [box('#root [data-zone="below"]').height, box('#root [data-item="model"] > *').left < 24];
+    });
+  assert.deepEqual(await line(), [36, true], 'a touch box makes the line no taller, and the left stays the left');
+  assert.equal(await page.$eval('#root form.composer', (form) => form.hasAttribute('data-card')), true);
+  assert.deepEqual(await show(page, { places: { 'below-left': [['model']] } }), {
+    island: {},
+    below: { 'below-left': 'model' },
+  });
+  assert.equal(await page.$eval('#root form.composer', (form) => form.hasAttribute('data-card')), false);
+
+  const own = { 'island-mid': [['project', 'branch']], 'composer-left': [['route']], 'below-right': [['model']] };
+  assert.deepEqual(await show(page, { draft: true, places: own }), {
+    island: { 'island-mid': '[project branch]' },
+    composer: { 'composer-left': 'route' },
+    below: { 'below-right': 'model' },
+  });
+});
+
+/** The rows a phone's composer can have over, in and under its field, in a new task and in a conversation. */
+const PHONE_DRAFTS = {
+  'its own look': { preset: 'two' },
+  'one line': { preset: 'basic' },
+  'the branch below': {
+    places: { 'island-start': [['project', 'route']], 'composer-left': [['model']], 'below-left': [['branch']] },
+  },
+  'all in the field': { places: { 'composer-left': [['project', 'route', 'branch', 'model']] } },
+  'all over the field': { places: { 'island-start': [['project', 'route', 'branch', 'model']] } },
+};
+const PHONE_TALKS = {
+  'its own look': { untouched: true },
+  'the earlier Simple style': { untouched: true, style: 'simple' },
+  'one line': { preset: 'detail' },
+  'the model in the field alone': { places: { 'composer-left': [['model']] } },
+  'nothing at all': { places: {} },
+};
+
+test('a phone’s first message moves the field neither way, whichever has more rows', async (t) => {
+  const page = await dockPage(t, { phone: { width: 360, height: 760 } });
+  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+  for (const [talkName, talk] of Object.entries(PHONE_TALKS))
+    for (const [draftName, draft] of Object.entries(PHONE_DRAFTS)) {
+      await show(page, talk);
+      await show(page, { draft: true, ...draft });
+      const { sent, back, afresh } = await page.evaluate(async () => {
+        const lineOf = () => {
+          const field = document.querySelector('#root form.composer textarea');
+          return field.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(field).paddingTop);
+        };
+        const before = lineOf();
+        window.firstSend();
+        const sent = [Math.round(lineOf() - before)];
+        for (let frames = 0; frames < 30; frames += 1) {
+          await new Promise(requestAnimationFrame);
+          sent.push(Math.round(lineOf() - before));
+        }
+        window.setActive(false);
+        window.setActive(true);
+        const dock = document.querySelector('#root .composer-region');
+        await Promise.all(dock.getAnimations().map(({ finished }) => finished));
+        const back = lineOf();
+        await window.reshow({});
+        return { sent: [...new Set(sent)], back, afresh: lineOf() };
+      });
+      const name = `${draftName}, then ${talkName}`;
+      assert.deepEqual(sent, [0], name);
+      assert.ok(Math.abs(back - afresh) < 1, `${name}: what it kept is gone once it was off the screen`);
+    }
+});
+
+test('a conversation opened from a new task keeps nothing of it', async (t) => {
+  const page = await dockPage(t, { phone: { width: 360, height: 760 } });
+  await show(page, { untouched: true, style: 'simple' });
+  await show(page, { draft: true, ...PHONE_DRAFTS['the branch below'] });
+  const room = await page.evaluate(async () => {
+    const foot = () =>
+      window.innerHeight - document.querySelector('#root form.composer').getBoundingClientRect().bottom;
+    window.openAnother();
+    const opened = foot();
+    await window.reshow({});
+    return opened - foot();
+  });
+  assert.equal(room, 0);
 });

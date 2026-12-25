@@ -149,22 +149,20 @@ test('Credits is listed directly above About and titles its page without the cat
   );
 });
 
-test('the PC arranges its composer on a page of its own; a phone keeps the composer styles on Display', async (t) => {
-  const open = (document, page) =>
-    act(async () => document.querySelector(`.mixdog-settings__rail-group button[aria-label="${page}"]`).click());
-  await t.test('PC', async (t) => {
-    const document = await renderSettings(t, { remote: false });
-    await open(document, 'Composer');
-    assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Composer');
-    assert.ok(document.querySelector('.composer-studio'));
-  });
-  await t.test('phone', async (t) => {
-    const document = await renderSettings(t, { remote: true, phone: true });
-    assert.equal(railLabels(document).includes('Composer'), false);
-    await open(document, 'Display');
-    assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
-    assert.ok(document.body.textContent.includes('Composer style'));
-  });
+test('the composer is arranged on a page of its own, on a PC and on a phone alike', async (t) => {
+  for (const phone of [false, true]) {
+    await t.test(phone ? 'phone' : 'PC', async (t) => {
+      const document = await renderSettings(t, { remote: phone, phone });
+      const open = (page) =>
+        act(async () => document.querySelector(`.mixdog-settings__rail-group button[aria-label="${page}"]`).click());
+      await open('Composer');
+      assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Composer');
+      assert.ok(document.querySelector('.composer-studio'));
+      await open('Display');
+      assert.equal(document.querySelector('#mixdog-settings-title').textContent, 'Display');
+      assert.equal(document.body.textContent.includes('Composer style'), false);
+    });
+  }
 });
 
 test('SSH settings hide Notifications and redirect a direct request to General', async (t) => {

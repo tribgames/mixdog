@@ -8,12 +8,14 @@ import {
   isElement,
   NEW_TASK_KEPT,
   NEW_TASK_PICKERS,
+  phoneLook,
   type Place,
   placeOf,
   PLACES,
   type Zone,
   ZONES,
 } from './composer-layout';
+import type { ComposerStyle } from './composer-style-preference';
 
 /** What always shows, whatever the layout: no element of it, so it takes no turn in hiding. */
 export const QUOTA_RESUME = 'quota-resume';
@@ -23,6 +25,8 @@ export const isPinned = (id: string) => id === QUOTA_RESUME || id === SERVER_ACC
 const READOUTS = ['tokens', 'speed', 'cache'];
 
 export interface ComposerSurface {
+  /** Drawn on a phone, which has a layout of its own. */
+  phone?: boolean;
   /** A new task: nothing is sent yet, and its layout is its own. */
   draft?: boolean;
   /** A bot's chat or a group room, which has a few of the elements only. */
@@ -46,6 +50,8 @@ export interface ComposerView {
   /** The row that takes more rows where it runs out of room: a new task's that holds its model with its pickers, none of
    *  which may hide. */
   wraps: Zone | null;
+  /** The phone's own look this is, if it is one: drawn in the phone's fixed way, not by the zones. */
+  look: ComposerStyle | null;
 }
 
 /** The one readout a bot's chat has, its routines, stands where the first of the readouts does. */
@@ -124,8 +130,9 @@ export function composerView(layout: ComposerLayout, surface: ComposerSurface): 
       : atStart(shown, 'below-right', [SERVER_ACCOUNT]);
   }
   if (surface.quotaResume) shown = atStart(shown, 'island-mid', [QUOTA_RESUME]);
-  if (!surface.draft) return { layout: shown, keep: [], wraps: null };
+  const look = surface.phone ? phoneLook(layout, surface.draft ? 'new-task' : 'conversation') : null;
+  if (!surface.draft) return { layout: shown, keep: [], wraps: null, look };
   const rows = ['composer', 'below'] as const;
   const wraps = rows.find((zone) => holdsModelAndPicker(ZONES[zone].flatMap((place) => shown.places[place].flat())));
-  return { layout: shown, keep: NEW_TASK_KEPT, wraps: wraps ?? null };
+  return { layout: shown, keep: NEW_TASK_KEPT, wraps: wraps ?? null, look };
 }

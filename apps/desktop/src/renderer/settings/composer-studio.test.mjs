@@ -110,6 +110,7 @@ function boxOf(node) {
     const turn = [...line.querySelectorAll('[data-studio-rank]')].indexOf(node.closest('[data-studio-rank]'));
     return box(50 * turn, top, 40, 28);
   }
+  if (node.matches('.composer-studio-stage')) return box(0, 0, rowWidth, 240);
   if (node.matches('[data-studio-field]')) return box(0, ROWS.composer[0], rowWidth, ROWS.composer[1]);
   const zone = node.closest('[data-zone]');
   if (!zone) return node.closest('.composer-studio-tray') ? box(0, 400, 40, 28) : box(0, 0, 0, 0);
@@ -120,10 +121,16 @@ function boxOf(node) {
   return spot ? box(spot[0], top, spot[1], height) : box(0, 0, 0, 0);
 }
 
-async function renderStudio(t, { snapshot = null, workflows = ONE, usage = [], layout, width = 600, watch } = {}) {
+const PHONE = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
+
+async function renderStudio(
+  t,
+  { snapshot = null, workflows = ONE, usage = [], layout, width = 600, watch, phone = false } = {}
+) {
   const { root, window } = installTestDom(t, {
     rootId: 'root',
     expose: ['HTMLElement', 'Node', 'Element', 'KeyboardEvent', 'MutationObserver', 'localStorage'],
+    globals: phone ? { navigator: PHONE } : {},
   });
   rowWidth = width;
   window.Element.prototype.getBoundingClientRect = function rect() {
@@ -148,7 +155,7 @@ async function renderStudio(t, { snapshot = null, workflows = ONE, usage = [], l
   storeWorkflowOptions(workflows);
   publishInheritedOrchestrationMode('swarm');
   publishUsageDashboard({ rows: usage });
-  if (layout) setComposerLayout(layout(applyPreset(getComposerLayout(), 'detail')));
+  if (layout) setComposerLayout(layout(applyPreset(getComposerLayout(), 'detail')), 'conversation', phone);
   watch?.(window);
   const show = (active) => act(async () => root.render(React.createElement(ComposerStudioPanel, { snapshot, active })));
   await show(true);
@@ -165,7 +172,7 @@ const alt = (target, name) => key(target, name, { altKey: true });
 const click = (target) =>
   send(target, new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0, detail: 1 }));
 
-function pointer(type, target, x = 0, y = 0) {
+function pointer(type, target, x = 0, y = 0, pointerType = 'mouse', pointerId = 1) {
   const event = new window.MouseEvent(type, {
     bubbles: true,
     cancelable: true,
@@ -174,7 +181,7 @@ function pointer(type, target, x = 0, y = 0) {
     button: 0,
     buttons: type === 'pointerup' ? 0 : 1,
   });
-  for (const [name, value] of Object.entries({ pointerId: 1, pointerType: 'mouse', isPrimary: true }))
+  for (const [name, value] of Object.entries({ pointerId, pointerType, isPrimary: pointerId === 1 }))
     Object.defineProperty(event, name, { value });
   return send(target, event);
 }
@@ -658,4 +665,112 @@ test('a new task’s stored layout keeps what only a conversation has, which nei
   await drag(inTray('others'), 300, ISLAND_Y);
   assert.deepEqual(at('island-mid', NEW_TASK_KEY), ['others', 'open:terminal']);
   assert.deepEqual(at('composer-left', NEW_TASK_KEY), ['open:browser goal'], 'they stay stored');
+});
+
+/** What touch-gestures.ts makes of a finger that holds still; tells whether the page took it. */
+async function holdStill(target, x, y) {
+  const event = new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  await send(target, event);
+  return event.defaultPrevented;
+}
+const finger = (type, target, x, y) => pointer(type, target, x, y, 'touch');
+const PHONE_KEY = 'mixdog.desktop.phone-composer-layout.v1';
+
+test('a finger lifts what it holds still on; one that moves first scrolls the page', async (t) => {
+  await renderStudio(t, { layout: three, phone: true });
+  const before = window.localStorage.getItem(PHONE_KEY);
+  await finger('pointerdown', inTray('outputs'), 5, 420);
+  await finger('pointermove', document.body, 5, 380);
+  assert.equal(find('[data-held]'), null, 'a swipe over a piece holds nothing');
+  assert.equal(await holdStill(inTray('outputs'), 5, 380), false);
+  await finger('pointerup', document.body, 5, 380);
+  assert.equal(window.localStorage.getItem(PHONE_KEY), before);
+
+  await finger('pointerdown', inTray('outputs'), 5, 420);
+  await finger('pointermove', document.body, 8, 422);
+  assert.equal(await holdStill(inTray('outputs'), 5, 420), true);
+  assert.ok(find('[data-held]'));
+  await finger('pointermove', document.body, 290, ISLAND_Y);
+  await finger('pointerup', document.body, 290, ISLAND_Y);
+  assert.deepEqual(at('island-mid', PHONE_KEY), ['goal outputs agents git']);
+  assert.equal(window.localStorage.getItem(KEY), null, 'a PC’s layout is not touched');
+});
+
+for (const [name, happens] of [
+  ['a second finger', () => pointer('pointerdown', document.body, 40, 60, 'touch', 2)],
+  ['the screen turned', () => send(window, new window.Event('resize'))],
+  [
+    'the page put away',
+    () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+      return send(document, new window.Event('visibilitychange'));
+    },
+  ],
+])
+  test(`what a finger holds goes back where it was: ${name}`, async (t) => {
+    await renderStudio(t, { layout: three, phone: true });
+    const before = window.localStorage.getItem(PHONE_KEY);
+    for (const source of [() => inTray('outputs'), () => find('[data-studio-rank="speed"]')]) {
+      await finger('pointerdown', source(), 5, 420);
+      assert.equal(await holdStill(source(), 5, 420), true);
+      await finger('pointermove', document.body, 290, ISLAND_Y);
+      assert.ok(find('[data-held]'));
+      await happens();
+      assert.equal(find('[data-held]'), null);
+      await finger('pointermove', document.body, 290, ISLAND_Y);
+      await finger('pointerup', document.body, 290, ISLAND_Y);
+      assert.equal(window.localStorage.getItem(PHONE_KEY), before);
+      assert.ok(inTray('outputs'));
+    }
+  });
+
+test('on a PC a finger lifts as it moves, as a mouse does', async (t) => {
+  await renderStudio(t, { layout: three, usage: HOST_ROWS });
+  await finger('pointerdown', inTray('outputs'), 5, 420);
+  await finger('pointermove', document.body, 5, 414);
+  assert.ok(find('[data-held]'));
+  await finger('pointermove', document.body, 290, ISLAND_Y);
+  await finger('pointerup', document.body, 290, ISLAND_Y);
+  assert.deepEqual(at('island-mid'), ['goal outputs agents git']);
+  await press(inTray('context'));
+  await press(inPreview('context'));
+  const handles = [...all('[data-drag-handle]')].map((one) => one.dataset.dragHandle);
+  assert.ok(find('[data-studio-part] [data-drag-handle]'));
+  assert.deepEqual([...new Set(handles)], ['grip touch']);
+});
+
+test('a finger need not aim: between two rows the nearer one takes it, and off the preview it is out', async (t) => {
+  await renderStudio(t, { layout: three, phone: true });
+  const put = async (id, y) => {
+    const source = inTray(id) ?? inPreview(id);
+    await finger('pointerdown', source, 5, 5);
+    await holdStill(source, 5, 5);
+    await finger('pointermove', document.body, 590, y);
+    await finger('pointerup', document.body, 590, y);
+    return find(`[data-zone] [data-studio-id="${id}"]`)?.closest('[data-place]').dataset.place ?? null;
+  };
+  // The rows stand at 100 to 134, 140 to 180 and 184 to 212, the preview at 0 to 240.
+  assert.equal(await put('time', 20), 'island-end', 'over the island');
+  assert.equal(await put('time', 235), 'below-right', 'under the line');
+  assert.equal(await put('time', 178), 'composer-right');
+  assert.equal(await put('time', 300), null);
+  assert.ok(inTray('time'));
+});
+
+test('on a phone a press opens an element with a way to take it out, and the order of hiding is there at once', async (t) => {
+  await renderStudio(t, { layout: three, phone: true });
+  assert.ok(find('.composer-studio-tray') && find('.composer-studio-hiding'));
+  assert.deepEqual(ranks('below'), ['tokens', 'speed', 'model']);
+  assert.equal(find('.composer-studio-handle'), null, 'the preview has the phone’s own width');
+  assert.equal(find('.composer-studio-off'), null);
+  await press(inPreview('agents'));
+  assert.equal(find('.composer-studio-faces h3').textContent, 'Agents');
+  await press(all('.composer-studio-faces button').find((one) => one.textContent === 'Remove'));
+  assert.deepEqual(at('island-mid', PHONE_KEY), ['goal git']);
+  assert.equal(find('.composer-studio-faces'), null);
+  // One the preview has no room for is reached by its turn.
+  await press(find('[data-studio-rank="speed"]'));
+  assert.equal(find('.composer-studio-faces h3').textContent, 'Speed');
+  await press(button('Back', '.composer-studio-faces'));
+  assert.ok(find('.composer-studio-tray'));
 });

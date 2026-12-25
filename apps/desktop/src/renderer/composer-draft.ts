@@ -549,10 +549,15 @@ export function takeLandedDraftPromotions(tabbed: (owner: string) => boolean): R
   return read;
 }
 
+/** Whether `nextScope` is the session `previousScope`'s draft became, until `takeDraftPromotion` spends that. */
+export function isDraftPromotion(previousScope: string, nextScope: string): boolean {
+  return promotedDraftSessions.get(previousScope) === nextScope;
+}
+
 /** Whether `nextScope` is the session `previousScope`'s draft became. The
  *  record is spent on the match, so a revisited draft cannot reuse it. */
 export function takeDraftPromotion(previousScope: string, nextScope: string): boolean {
-  if (promotedDraftSessions.get(previousScope) !== nextScope) return false;
+  if (!isDraftPromotion(previousScope, nextScope)) return false;
   promotedDraftSessions.delete(previousScope);
   return true;
 }

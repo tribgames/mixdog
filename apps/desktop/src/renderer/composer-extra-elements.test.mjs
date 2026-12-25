@@ -24,7 +24,6 @@ const { PaneKeyContext } = await import('./pane-key-context.ts');
 const { publishCatalogApprovalSessions } = await import('./session-catalog-approvals.ts');
 const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
 const { DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } = await import('./side-view-groups.ts');
-const { SideViewArrangementProvider } = await import('./side-view-title.tsx');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
 const { applyVisualizeEvent, onVisualizeRevealRequested, visualizeStateFor } = await import('./visualize-store.ts');
 
@@ -38,12 +37,14 @@ const descriptors = new Map(
 );
 
 /** The element `id` in a pane of the app's shell, with what its clicks asked for. */
-async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } } = {}) {
+async function mount(t, id, props = {}, { views = DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT.right } = {}) {
   const asked = [];
   const actions = {
     openView: (...args) => asked.push(['view', ...args]),
     openSessions: () => asked.push(['sessions']),
     openUsage: () => asked.push(['usage']),
+    views,
+    descriptors,
   };
   const host = document.createElement('main');
   document.body.append(host);
@@ -66,22 +67,18 @@ async function mount(t, id, props = {}, { arrangement = { layout: DEFAULT_WORKBE
           ComposerElementActionsProvider,
           { value: actions },
           h(
-            SideViewArrangementProvider,
-            { value: arrangement && { ...arrangement, descriptors } },
+            PaneKeyContext.Provider,
+            { value: 'pane-1' },
             h(
-              PaneKeyContext.Provider,
-              { value: 'pane-1' },
+              SurfaceActiveContext.Provider,
+              { value: active },
               h(
-                SurfaceActiveContext.Provider,
-                { value: active },
-                h(
-                  React.Profiler,
-                  { id, onRender: () => painted.push(host.textContent) },
-                  h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
-                )
-              ),
-              h(Beside)
-            )
+                React.Profiler,
+                { id, onRender: () => painted.push(host.textContent) },
+                h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+              )
+            ),
+            h(Beside)
           )
         )
       )
@@ -543,6 +540,7 @@ test('open:*: what the pane’s launcher offers, opened for that pane', async (t
   await files.click();
   assert.deepEqual(files.asked, [['view', 'files', 'pane-1', '/repo']]);
 
-  const phone = await mount(t, 'open:browser', {}, { arrangement: null });
-  assert.equal(phone.node(), null, 'a surface with no side panel');
+  const without = DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT.right.filter((group) => !group.includes('browser'));
+  const moved = await mount(t, 'open:browser', {}, { views: without });
+  assert.equal(moved.node(), null, 'a view the launcher does not have');
 });

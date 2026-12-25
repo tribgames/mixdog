@@ -1,4 +1,4 @@
-/* The elements around a PC's composer in the user's order (composer-layout.ts): the island above it, a row inside the
+/* The elements around the composer in the user's order (composer-layout.ts): the island above it, a row inside the
    field, the line below. ComposerIsland, ComposerZone and the settings page's preview draw the places, capsules and
    items; composer-zone-fit.ts folds each zone into its room. It writes the step on data-composer-fold, and from the
    third on, where words are icons and figures, the island's own steps on data-fit; what hides gets data-folded, a
@@ -148,6 +148,20 @@ html form.composer.composer[data-card] > .composer-footer:has(> .composer-zone[d
   :is(.composer-branch-context, .composer-studio-item:has(.composer-branch-context)) {
   flex: 1 1 52px;
   max-width: max-content;
+}
+/* A phone's touch boxes are taller than the line they stand in. */
+html[data-mixdog-mobile-tabs] .composer-zone.composer-model-line {
+  justify-content: flex-start;
+}
+html[data-mixdog-mobile-tabs] .composer-zone.composer-model-line > .composer-place {
+  margin-block: -4px;
+}
+/* At the last step a phone's segments stand as close as in its own look (`tight`, 15-composer.css). */
+html[data-mixdog-mobile-tabs]
+  [data-composer-fold="5"]
+  :is(.composer-island-seg:not(.composer-island-git), .session-goal-trigger) {
+  gap: 4px;
+  padding-inline: 6px;
 }
 /* The row inside the field, between the + and the mic. */
 .composer-zone[data-zone="composer"] {

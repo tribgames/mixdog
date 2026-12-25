@@ -29,7 +29,7 @@ import type { SessionRailCategory } from './session-rail-folds';
 import { requestSessionDiffFile, requestSessionDiffList } from './session-diff-focus';
 import { useSurfaceActive } from './surface-activity';
 import type { ComposerSurface } from './composer-surface-layout';
-import { ComposerItemSlots } from './composer-zones';
+import { ComposerItemSlots, useComposerView } from './composer-zones';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { syncTranscriptWidths } from './transcript-list-resize-patch';
 import { useStableEvent } from './use-stable-event';
@@ -81,7 +81,7 @@ interface ComposerDockProps {
    *  session's state, and a section hidden there stays hidden here too, but for what must stay in reach and has no
    *  other place: an unfinished goal, and shells while one runs. */
   hiddenInPanel?: readonly SessionRailCategory[] | null;
-  /** Which of the user's elements the conversation has (a PC only). */
+  /** Which of the user's elements the conversation has. */
   surface?: ComposerSurface;
   children: ReactNode;
 }
@@ -159,8 +159,8 @@ export function useSessionDiffOpeners(reviewSessionId: string, onOpenSessionDiff
 /** The address of a new task's island: the first conversation's carries its height on. */
 const NEW_TASK_ISLAND = 'new-task';
 
-/** The chrome stacked above the prompt input, the composer itself the last child: the island, a phone's New Task context
- *  bar in its place, and a session's quota card. */
+/** The chrome stacked above the prompt input, the composer itself the last child: the island, the New Task context bar in
+ *  its place, and a session's quota card. */
 export function ComposerDock({
   sessionId,
   goalIsland,
@@ -233,7 +233,7 @@ export function ComposerDock({
       ),
     [TurnReviewBar, reviewItems, reviewActive, reviewBusy, reviewSessionId, reviewCwd, openChanges, openChangeFile]
   );
-  const phone = usePhoneSurfaceMarked();
+  const { look } = useComposerView({ draft: true, phone: usePhoneSurfaceMarked() });
   const besidePanel = hiddenInPanel !== null;
   const goalHere = !besidePanel || hiddenInPanel.includes('goal');
   const shellsHere = !besidePanel || hiddenInPanel.includes('shells');
@@ -292,8 +292,8 @@ export function ComposerDock({
   // With nothing of its own beside the panel, the island stays mounted with nothing in it (no box): a card docking,
   // answered and its slot closing then change the dock's height through the slot's motion and grace, not by the island
   // mounting and unmounting under the transcript's tail.
-  // A new task's holds what the user's layout puts there; a phone's has the pickers' line instead.
-  const islandMounted = !awaitingLane && !(phone && showProjectSelector);
+  // A new task's holds what the user's layout puts there; in the phone's own look it has the pickers' line instead.
+  const islandMounted = !awaitingLane && !(showProjectSelector && look !== null);
   const islandShown = islandMounted && islandCarries && Boolean(islandAddress);
   useLayoutEffect(() => {
     if (islandShown) lastIsland.current = islandAddress;

@@ -22,6 +22,7 @@ const { window, document } = installTestDom(null, {
 });
 const { createRoot } = await import('react-dom/client');
 const { ReleaseBanner } = await import('./ReleaseBanner.tsx');
+const { isMobileRemoteSurface } = await import('../mobile-surface.ts');
 
 test.after(() => window.close());
 
@@ -165,6 +166,22 @@ test('the shortcut opens its item’s place, and is not there for a place this d
   const phone = await mount(t, [{ title: 'Only', text: 'One.', open: 'settings:mcp' }]);
   assert.equal(phone.go, null);
   assert.equal(phone.actions, null, 'one item without a shortcut has no row under it');
+});
+
+test('a phone has the page of the composer, and the shortcut to it', async (t) => {
+  const own = window.navigator;
+  const phone = { userAgent: 'Mozilla/5.0 (Linux; Android 16) Mobile', platform: 'Linux', maxTouchPoints: 5 };
+  Object.defineProperty(globalThis, 'navigator', { value: phone, configurable: true });
+  window.mixdogRemoteServer = 'https://pc.test';
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', { value: own, configurable: true });
+    delete window.mixdogRemoteServer;
+  });
+  assert.equal(isMobileRemoteSurface(), true);
+  const { go, click, calls } = await mount(t, ITEMS);
+  assert.notEqual(go.style.visibility, 'hidden');
+  await click(go);
+  assert.deepEqual(calls, [['open', 'composer']]);
 });
 
 test('a shortcut too long for its side of the pages’ sign takes the next line', async (t) => {

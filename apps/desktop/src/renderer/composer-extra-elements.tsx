@@ -2,7 +2,11 @@ import { Folder, MessagesSquare, Package } from 'lucide-react';
 import type { ComponentType } from 'react';
 import { useAgentChatSession } from './agent-chat-mode';
 import { useHeldWorkingIds } from './app-shell-session-title';
-import { type ComposerOpenView, useComposerElementActions } from './composer-element-actions';
+import {
+  type ComposerElementActions,
+  type ComposerOpenView,
+  useComposerElementActions,
+} from './composer-element-actions';
 import { type ComposerElementProps, ElementCount, ElementSegment } from './composer-element-parts';
 import { PullElement } from './composer-element-pull';
 import { TimeElement } from './composer-element-time';
@@ -13,7 +17,6 @@ import { t } from './i18n';
 import { usePaneKey } from './pane-key-context';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from './routines-tile';
 import { useSessionAttentionIndex } from './session-attention-index';
-import { useSideViewArrangement } from './side-view-title';
 import { usageMoney } from './usage-format';
 import { revealVisualizeTab, useVisualizeState } from './visualize-store';
 
@@ -88,22 +91,25 @@ function CostElement({ compact, sessionId }: ComposerElementProps) {
 }
 
 /** Whether the launcher of the pane showing the conversation offers `view`. */
-function useViewOffered(view: ComposerOpenView, sessionId: string, projectPath: string): boolean {
-  const arrangement = useSideViewArrangement();
-  const agentChat = useAgentChatSession(sessionId);
-  if (!arrangement) return false;
-  const groups = paneRightGroupsFor(arrangement.layout.right, sessionId);
+function viewOffered(
+  view: ComposerOpenView,
+  views: ComposerElementActions['views'],
+  agentChat: boolean,
+  { sessionId, projectPath }: ComposerElementProps
+): boolean {
+  const groups = paneRightGroupsFor(views, sessionId);
   if (view === 'files') return Boolean(projectPath) && !agentChat && groups.length > 0;
   const strip = agentChat ? agentChatStripGroups(groups) : codingStripGroups(groups);
   return Boolean(sessionId) && strip.some((group) => group.includes(view));
 }
 
-function OpenViewElement({ view, compact, sessionId, projectPath }: ComposerElementProps & { view: ComposerOpenView }) {
+function OpenViewElement({ view, ...element }: ComposerElementProps & { view: ComposerOpenView }) {
+  const { compact, sessionId, projectPath } = element;
   const leafId = usePaneKey();
   const actions = useComposerElementActions();
-  const descriptor = useSideViewArrangement()?.descriptors.get(view);
-  const offered = useViewOffered(view, sessionId, projectPath);
-  if (!actions || !descriptor || !leafId || !offered) return null;
+  const agentChat = useAgentChatSession(sessionId);
+  const descriptor = actions?.descriptors.get(view);
+  if (!actions || !descriptor || !leafId || !viewOffered(view, actions.views, agentChat, element)) return null;
   const label = descriptor.title ?? descriptor.label;
   return (
     <ElementSegment

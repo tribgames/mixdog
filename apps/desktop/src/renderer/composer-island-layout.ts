@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
+import { isPhoneSurfaceMarked } from './mobile-surface';
 import { useSurfaceActive } from './surface-activity';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
 
@@ -17,8 +18,8 @@ const WORKTREE_NAME_MIN_PX = 72;
  *  before figures; counts and state marks never go), and come back in the
  *  reverse order. A fit is how many steps are taken; the island lists them in
  *  data-fit, which the stylesheet reads. The last step also lets a pill still
- *  wider than its room take another line, so no form runs past the pane. A PC
- *  folds its zones as composer-zone-fit.ts does. */
+ *  wider than its room take another line, so no form runs past the pane. An
+ *  island the user arranged folds as composer-zone-fit.ts folds every zone. */
 const FIT_STEPS = [
   'git-word',
   'files-word',
@@ -38,11 +39,15 @@ const BRANCH_CAPPED = FIT_STEPS.indexOf('branch-cap') + 1;
 const BRANCH_GLYPH = FIT_STEPS.indexOf('branch-glyph') + 1;
 const fitTokens = (fit: number) => FIT_STEPS.slice(0, fit).join(' ');
 
-/** How many of those a zone of the PC's composer has taken at each of its own steps (FoldStep, composer-layout.ts): the
- *  words go at once, what a figure is for only after them. */
+/** How many of those a zone of the composer has taken at each of its own steps (FoldStep, composer-layout.ts): the words go
+ *  at once, what a figure is for only after them. */
 const FOLD_FITS = [0, 0, 0, FIT_STEPS.indexOf('agents-word') + 1, FIT_STEPS.indexOf('resume-time') + 1, BRANCH_CAPPED];
 export const FOLD_FORMS = FOLD_FITS.length;
-export const sameFoldFit = (step: number, other: number) => FOLD_FITS[step] === FOLD_FITS[other];
+/** A phone has less room before anything hides: its last step leaves glyphs alone too. */
+const PHONE_LAST_FIT = FIT_STEPS.indexOf('resume-glyph') + 1;
+const foldFit = (step: number) =>
+  step === FOLD_FORMS - 1 && isPhoneSurfaceMarked() ? PHONE_LAST_FIT : FOLD_FITS[step];
+export const sameFoldFit = (step: number, other: number) => foldFit(step) === foldFit(other);
 
 function setAttribute(element: Element, name: string, value: string): void {
   if (element.getAttribute(name) !== value) element.setAttribute(name, value);
@@ -52,13 +57,13 @@ function setAttribute(element: Element, name: string, value: string): void {
 export function foldTo(zone: Element, step: number): void {
   if (step > 0) setAttribute(zone, 'data-composer-fold', String(step));
   else zone.removeAttribute('data-composer-fold');
-  setAttribute(zone, 'data-fit', fitTokens(FOLD_FITS[step]));
+  setAttribute(zone, 'data-fit', fitTokens(foldFit(step)));
 }
 
 /** Folds it to be read there, at its natural width; `data-measuring` goes once it has been. */
 export function layOutFold(zone: Element, step: number): void {
   foldTo(zone, step);
-  setAttribute(zone, 'data-measuring', fitTokens(FOLD_FITS[step]));
+  setAttribute(zone, 'data-measuring', fitTokens(foldFit(step)));
 }
 
 /** A form's pill at its natural width, and how far its capped worktree name
@@ -129,14 +134,14 @@ function rememberFit(fit: number, room: number): void {
   evictOldest(fitByRoom, FIT_BY_ROOM_MAX);
 }
 
-/** The phone's fit; off (`phone` false) where the island folds as a zone of the composer. */
+/** The fit of the phone's own look; off (`fixed` false) where the island folds as a zone of the composer. */
 export function useIslandFit(
   islandRef: RefObject<HTMLDivElement | null>,
   pillRef: RefObject<HTMLDivElement | null>,
-  phone: boolean
+  fixed: boolean
 ) {
   useLayoutEffect(() => {
-    if (!phone) return undefined;
+    if (!fixed) return undefined;
     const island = islandRef.current;
     const pill = pillRef.current;
     const stage = island?.parentElement;
@@ -307,7 +312,7 @@ export function useIslandFit(
       stopReserve();
       fonts?.removeEventListener?.('loadingdone', reread);
     };
-  }, [islandRef, pillRef, phone]);
+  }, [islandRef, pillRef, fixed]);
 }
 
 /** Identifier retained for callers/tests inspecting island animations (none run). */
@@ -325,7 +330,7 @@ export const ISLAND_COLLAPSE_GRACE_MS = 500;
 /** What the island carries; the stylesheet's empty-island rule tests the same. */
 const ISLAND_CONTENT =
   '.composer-island-seg, .session-goal-island, .composer-island-approval, .composer-island-flash, .composer-island-quota, .turn-review-bar';
-/** On a PC any element may stand in the pill (one with nothing to tell draws nothing, or an empty form)... */
+/** Any element may stand in an arranged pill (one with nothing to tell draws nothing, or an empty form)... */
 const ZONE_CONTENT =
   '.composer-island-approval, .composer-island-flash, .composer-item > :not(:empty):not([hidden]):not([data-island-pending])';
 /** ...and one that stands in another zone opens its tab here. */

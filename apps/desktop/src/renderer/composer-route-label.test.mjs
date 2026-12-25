@@ -20,15 +20,14 @@ const { createRoot } = await import('react-dom/client');
 const { ComposerRouteLabel, routeLabelParts, useRouteLabelParts } = await import('./composer-route-label.tsx');
 const { ComposerModelLine } = await import('./ComposerFooter.tsx');
 const { useMenuDismiss } = await import('./menu-dismiss.ts');
-const { getComposerStyle, setComposerStyle } = await import('./composer-style-preference.ts');
 
 const choice = (id, valueLabel) => ({ id, label: id, value: id, valueLabel, options: [], onSelect() {} });
 const BOTH = [choice('workflow', 'Review'), choice('orchestration-mode', 'Swarm')];
 const MODE_ONLY = [choice('orchestration-mode', 'Solo')];
 
 let opened = 0;
-function Line({ choices }) {
-  const parts = useRouteLabelParts(choices);
+function Line({ choices, enabled = true }) {
+  const parts = useRouteLabelParts(choices, enabled);
   return React.createElement(
     'div',
     { className: 'composer-place' },
@@ -45,22 +44,7 @@ async function mount(props) {
   return { host, unmount: () => act(async () => root.unmount()) };
 }
 
-test('composer style: "detail" by default, so the route label shows; "Normal" leaves it out', async (t) => {
-  t.after(() => setComposerStyle('basic'));
-  window.localStorage.clear();
-  assert.equal(getComposerStyle(), 'detail');
-  const detail = await mount({ choices: BOTH });
-  assert.ok(detail.host.querySelector('.composer-route-label'));
-  await detail.unmount();
-  setComposerStyle('basic');
-  const normal = await mount({ choices: BOTH });
-  assert.equal(normal.host.querySelector('.composer-route-label'), null);
-  await normal.unmount();
-});
-
-test('route label: on shows "workflow · mode", mode alone for one workflow, nothing without a mode', async (t) => {
-  t.after(() => setComposerStyle('basic'));
-  setComposerStyle('detail');
+test('route label: on shows "workflow · mode", mode alone for one workflow, nothing without a mode or while off', async () => {
   const both = await mount({ choices: BOTH });
   assert.equal(both.host.querySelector('.composer-route-label').textContent, 'Review · Swarm');
   await both.unmount();
@@ -71,20 +55,12 @@ test('route label: on shows "workflow · mode", mode alone for one workflow, not
   const none = await mount({ choices: [choice('workflow', 'Review')] });
   assert.equal(none.host.querySelector('.composer-route-label'), null);
   await none.unmount();
+  const off = await mount({ choices: BOTH, enabled: false });
+  assert.equal(off.host.querySelector('.composer-route-label'), null);
+  await off.unmount();
 });
 
-test('composer style: the earlier route-label switch is cleared on the first save', () => {
-  window.localStorage.clear();
-  window.localStorage.setItem('mixdog.desktop.route-label.v1', 'on');
-  setComposerStyle('simple');
-  assert.equal(window.localStorage.getItem('mixdog.desktop.route-label.v1'), null);
-  assert.equal(getComposerStyle(), 'simple');
-  setComposerStyle('basic');
-});
-
-test('route label: a click opens the menu the model trigger opens', async (t) => {
-  t.after(() => setComposerStyle('basic'));
-  setComposerStyle('detail');
+test('route label: a click opens the menu the model trigger opens', async () => {
   const view = await mount({ choices: BOTH });
   opened = 0;
   await act(async () => view.host.querySelector('.composer-route-label').click());
@@ -95,8 +71,6 @@ test('route label: a click opens the menu the model trigger opens', async (t) =>
 // Where the model's trigger stands elsewhere the label opens its own small menu
 // of the choices, anchored to the label.
 test('route label apart from the model: a click opens its own menu of the choices, and a pick closes it', async (t) => {
-  t.after(() => setComposerStyle('basic'));
-  setComposerStyle('detail');
   const picked = [];
   const mode = {
     ...choice('orchestration-mode', 'Solo'),
@@ -152,7 +126,6 @@ test('route label apart from the model: a click opens its own menu of the choice
 // The press that lands on the label is not "outside" the menu: dismissing on it
 // would close the menu just before the click re-opens it.
 test('route label: pressing it keeps the model menu open but closes any other menu', async () => {
-  setComposerStyle('detail');
   let closed = 0;
   let otherClosed = 0;
   function Open() {
@@ -184,21 +157,19 @@ test('route label: pressing it keeps the model menu open but closes any other me
   press(host.querySelector('.elsewhere'));
   assert.equal(closed, 1);
   await act(async () => root.unmount());
-  setComposerStyle('basic');
 });
 
-// The line under a phone's card follows the style: none for "simple", the readout alone for "basic", with the route label
+// The line under a phone's card in each look of its own: none for "simple", the readout alone for "basic", with the route label
 // for "detail".
-test('phone line: simple shows none, basic the readout alone, detail the readout and the route label', async (t) => {
-  t.after(() => setComposerStyle('basic'));
+test('phone line: simple shows none, basic the readout alone, detail the readout and the route label', async () => {
   const render = async (style) => {
-    setComposerStyle(style);
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
     await act(async () =>
       root.render(
         React.createElement(ComposerModelLine, {
+          style,
           usageReadout: React.createElement('button', { type: 'button', className: 'composer-usage-readout' }),
           sessionChoices: BOTH,
         })

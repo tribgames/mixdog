@@ -1,5 +1,6 @@
 /** The whole dock of a PC conversation or a new task in Chrome, in the user's layout, and beside it the settings page that
- *  shows the same one: `dockPage` opens the page, `show` draws a scene. The dock's figures are the page's samples. */
+ *  shows the same one: `dockPage` opens the page, with `phone` on a phone of that size, `show` draws a scene. The dock's
+ *  figures are the page's samples. */
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -27,9 +28,12 @@ import { publishInheritedOrchestrationMode } from './orchestration-mode-store.ts
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { ComposerStudioPanel } from './settings/composer-studio.tsx';
 import { SurfaceActiveContext } from './surface-activity.ts';
+import { installTouchGestures } from './touch-gestures.ts';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
 import { storeWorkflowOptions } from './workflow-options-cache.ts';
 
+const PHONE = document.documentElement.hasAttribute('data-mixdog-mobile-tabs');
+if (PHONE) installTouchGestures();
 const CWD = 'C:/work/app';
 const MODEL = {
   provider: 'anthropic-oauth', model: 'claude-opus-5-6', display: 'Claude Opus 5.6',
@@ -160,17 +164,25 @@ window.show = async (next) => {
   active = true;
   publishAgentRooms(next.room ? [{ id: 's1', agentRoom: { id: 'r1', name: 'Room', members: ['gh'], memberNames: { gh: 'GitHub' } } }] : []);
   const kind = next.draft ? 'new-task' : 'conversation';
-  const { preset = next.draft ? 'basic' : 'detail', places, hiding } = next;
-  const layout = applyPreset(getComposerLayout(kind), preset, kind);
+  const { preset = PHONE ? 'two' : next.draft ? 'basic' : 'detail', places, hiding } = next;
+  const layout = applyPreset(getComposerLayout(kind, PHONE), preset, kind, PHONE);
   const nothing = Object.fromEntries(PLACES.map((place) => [place, []]));
-  setComposerLayout(places ? { ...layout, places: { ...nothing, ...places }, hiding: hiding ?? {} } : layout, kind);
+  // One who arranged nothing has stored at most the earlier style.
+  if (next.untouched) {
+    window.localStorage.clear();
+    window.localStorage.setItem('mixdog.desktop.composer-style.v1', next.style ?? 'detail');
+  } else setComposerLayout(places ? { ...layout, places: { ...nothing, ...places }, hiding: hiding ?? {} } : layout, kind, PHONE);
   offerWorkflows(next.workflows ?? 1);
-  document.getElementById('root').style.width = (next.width ?? 768) + 'px';
+  document.getElementById('root').style.width = PHONE ? '' : (next.width ?? 768) + 'px';
   await window.reshow(next);
 };
 /** The new task on screen becomes the conversation its first message opens, in one commit. */
 window.firstSend = () => {
   noteDraftPromotion('d1', 's1');
+  window.openAnother();
+};
+/** The composer of the new task goes on to a conversation that was there already. */
+window.openAnother = () => {
   scene = { ...scene, draft: false };
   flushSync(draw);
 };
@@ -239,7 +251,7 @@ window.ready = Promise.all([preloadSessionGoalIsland(), preloadTurnReview()]);
 `;
 
 let assets;
-export async function dockPage(t) {
+export async function dockPage(t, { phone } = {}) {
   assets ??= build({
     stdin: { contents: PAGE, resolveDir: fileURLToPath(new URL('..', import.meta.url)), loader: 'tsx' },
     plugins: [
@@ -282,11 +294,21 @@ export async function dockPage(t) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   t.after(() => assert.deepEqual(errors, []));
-  await page.setViewport({ width: 1200, height: 700 });
+  if (phone)
+    await page.setUserAgent('Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/148.0.0.0 Mobile Safari/537.36');
+  await page.setViewport({ width: 1200, height: 700, ...phone, isMobile: Boolean(phone), hasTouch: Boolean(phone) });
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
-  await page.setContent(
-    '<!doctype html><html data-mixdog-theme="dark"><head></head><body style="margin:0"><div id="root" style="height:600px"></div><div id="studio" style="width:900px"></div></body></html>'
-  );
+  // A phone's page is what stands above the keyboard, and its settings a page that scrolls.
+  const body = phone
+    ? '<div id="root" style="height:100vh"></div><div id="settings" style="box-sizing:border-box;height:100vh;padding:20px 16px 32px;overflow-y:auto"><div id="studio" class="mixdog-settings-v2"></div></div>'
+    : '<div id="root" style="height:600px"></div><div id="studio" style="width:900px"></div>';
+  const html = `<!doctype html><html data-mixdog-theme="dark"${phone ? ' data-mixdog-mobile-tabs' : ''}><head><meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1"></head><body style="margin:0">${body}</body></html>`;
+  if (phone) {
+    // From an address, so that it can store what a phone stores.
+    await page.setRequestInterception(true);
+    page.on('request', (request) => request.respond({ contentType: 'text/html', body: html }));
+    await page.goto('http://mixdog.test/');
+  } else await page.setContent(html);
   await load(page);
   await page.evaluate(() => window.ready);
   return page;

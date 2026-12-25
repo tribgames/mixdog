@@ -45,6 +45,8 @@ test('a new task keeps its pickers, and those its layout leaves out lead below l
   const own = layoutOf({ 'composer-left': [['branch', 'project', 'route']] });
   assert.deepEqual(held(own, { draft: true }), { 'composer-left': ['branch project route'] });
   assert.deepEqual(composerView(detail, {}).keep, [], 'after the first message they hide like any other');
+  assert.equal(composerView(layoutOf(PRESETS.two), {}).look, null, 'only a phone has a look of its own');
+  assert.equal(composerView(layoutOf(PRESETS.two), { phone: true }).look, 'detail');
 });
 
 test('a new task leaves out what only a conversation has, with no empty capsule or row for it', () => {

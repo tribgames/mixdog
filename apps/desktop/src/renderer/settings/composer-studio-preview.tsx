@@ -1,5 +1,5 @@
-// The composer on its settings page: the real one's own classes, a sample conversation above it, and a handle that
-// narrows it.
+// The composer on its settings page: the real one's own classes, a sample conversation above it, and on a PC a handle
+// that narrows it.
 import { ArrowUp, Mic, Plus, X } from 'lucide-react';
 import {
   type CSSProperties,
@@ -26,7 +26,7 @@ import { composerView, zoneDraws, zoneHolds } from '../composer-surface-layout';
 import { useZoneFit, type ZoneHidden } from '../composer-zone-fit';
 import { ZonePlaces } from '../composer-zones';
 import { t } from '../i18n';
-import { elementControl, elementName, isDrawn, type StudioData } from './composer-studio-elements';
+import { elementControl, elementName, gripOf, isDrawn, type StudioData } from './composer-studio-elements';
 import { Segmented } from './skin-panel';
 
 /** The composer's width in a wide pane. */
@@ -35,25 +35,33 @@ const NARROWEST = 320;
 /** Nearer than this to the full width the handle lets go of it. */
 const SNAP = 24;
 const STAGE_MARGIN = 30;
+/** On a phone the preview is the composer as wide as it is there, this far from the screen's edges, and nearly as large. */
+const PHONE = { edge: 12, widest: 800, stageMargin: 16 };
 
 /** How much smaller than life the preview is drawn, and the widest composer that then fits the stage. */
-export function useStageSize(stage: RefObject<HTMLElement | null>): { zoom: number; full: number } {
+export function useStageSize(stage: RefObject<HTMLElement | null>, phone: boolean): { zoom: number; full: number } {
   const [room, setRoom] = useState(0);
   useLayoutEffect(() => {
     const element = stage.current;
     if (!element) return undefined;
-    const measure = () => setRoom(Math.max(0, element.clientWidth - STAGE_MARGIN));
+    const margin = phone ? PHONE.stageMargin : STAGE_MARGIN;
+    const measure = () => setRoom(Math.max(0, element.clientWidth - margin));
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [stage]);
+  }, [stage, phone]);
+  if (phone) {
+    const full = Math.min(PHONE.widest, window.innerWidth - 2 * PHONE.edge);
+    return { zoom: room ? Math.min(1, room / full) : 1, full };
+  }
   const zoom = room ? Math.min(0.82, Math.max(0.6, room / WIDEST)) : 0.82;
   return { zoom, full: room ? Math.min(WIDEST, Math.floor(room / zoom)) : WIDEST };
 }
 
 export interface StudioItemHandlers {
   begin(event: ReactPointerEvent<HTMLElement>, id: string): void;
+  longPress(event: ReactMouseEvent<HTMLElement>): void;
   clickCapture(event: ReactMouseEvent<HTMLElement>): void;
   press(id: string): void;
   remove(id: string): void;
@@ -62,6 +70,8 @@ export interface StudioItemHandlers {
 
 interface PreviewProps extends StudioItemHandlers {
   stage: RefObject<HTMLDivElement | null>;
+  /** As a phone draws it, for a finger: every element opens its settings, and is taken out there. */
+  phone: boolean;
   layout: ComposerLayout;
   /** Told what each zone hides for want of room. */
   onHidden: ZoneHidden;
@@ -83,14 +93,14 @@ interface PreviewProps extends StudioItemHandlers {
 const isDressed = (id: string) => id === 'context' || id === 'usage' || id.startsWith('usage:');
 
 export function StudioPreview(props: PreviewProps) {
-  const { stage, layout, onHidden, data, scene, onScene, held, picked, zoom, full, width, onWidth } = props;
+  const { stage, phone, layout, onHidden, data, scene, onScene, held, picked, zoom, full, width, onWidth } = props;
   const fresh = scene === 'new-task';
   const narrow = width !== null;
   const view = useMemo(() => {
-    const { keep, wraps, ...drawn } = composerView(layout, { draft: fresh });
+    const { keep, wraps, ...drawn } = composerView(layout, { draft: fresh, phone });
     // What is held is dropped into one row.
     return { ...drawn, wraps: held === null ? wraps : null, keep: [...keep, held, picked].filter((id) => id !== null) };
-  }, [layout, fresh, held, picked]);
+  }, [layout, fresh, phone, held, picked]);
   const island = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLDivElement>(null);
   const line = useRef<HTMLDivElement>(null);
@@ -126,6 +136,9 @@ export function StudioPreview(props: PreviewProps) {
             picked={element === picked}
             faint={faint.includes(element)}
             still={narrow}
+            phone={phone}
+            opens={phone || isDressed(element)}
+            removes={!phone && !narrow}
             handlers={props}
           >
             {drawn}
@@ -136,7 +149,7 @@ export function StudioPreview(props: PreviewProps) {
   );
 
   return (
-    <div ref={stage} className="composer-studio-stage" data-scene={scene}>
+    <div ref={stage} className="composer-studio-stage" data-scene={scene} data-look={view.look ?? undefined}>
       <Segmented<LayoutScene>
         label={t('Preview')}
         value={scene}
@@ -207,7 +220,7 @@ export function StudioPreview(props: PreviewProps) {
         >
           {zone('below')}
         </div>
-        <Handle stage={stage} zoom={zoom} full={full} width={width} onWidth={onWidth} />
+        {!phone && <Handle stage={stage} zoom={zoom} full={full} width={width} onWidth={onWidth} />}
       </div>
     </div>
   );
@@ -221,6 +234,9 @@ function StudioItem({
   picked,
   faint,
   still,
+  phone,
+  opens,
+  removes,
   handlers,
   children,
 }: {
@@ -232,6 +248,11 @@ function StudioItem({
   faint: boolean;
   /** Stays where it is: the preview is narrowed. */
   still: boolean;
+  phone: boolean;
+  /** A press opens its settings. */
+  opens: boolean;
+  /** Has a button of its own that takes it out. */
+  removes: boolean;
   handlers: StudioItemHandlers;
   children: ReactNode;
 }) {
@@ -251,13 +272,14 @@ function StudioItem({
         type="button"
         className="composer-studio-face"
         aria-label={name}
-        aria-expanded={isDressed(id) ? picked : undefined}
+        aria-expanded={opens ? picked : undefined}
         aria-keyshortcuts={still ? undefined : 'Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown Delete'}
-        data-drag-handle={still ? undefined : 'grip touch'}
+        data-drag-handle={still ? undefined : gripOf(phone)}
+        onContextMenu={handlers.longPress}
         onClick={() => handlers.press(id)}
         onKeyDown={still ? undefined : (event) => handlers.keyDown(event, id)}
       />
-      {!still && (
+      {removes && (
         <button
           type="button"
           className="composer-studio-off"

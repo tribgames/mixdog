@@ -53,6 +53,7 @@ test('each surface lists the pages it can serve', () => {
   assert.deepEqual(browser.devicePages, ['skin', 'display', 'composer']);
   const phone = idsOf({ remote: true, hostOpenAccess: true, phone: true });
   assert.equal(phone.pages.includes('shortcuts'), false);
+  assert.deepEqual(phone.devicePages, browser.devicePages);
   assert.ok(phone.pages.includes('providers'));
 });
 

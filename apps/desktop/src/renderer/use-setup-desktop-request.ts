@@ -24,7 +24,6 @@ import {
   presetOf,
   setComposerLayout,
 } from './composer-layout';
-import { COMPOSER_STYLES, getComposerStyle, setComposerStyle, type ComposerStyle } from './composer-style-preference';
 import { isMobileRemoteSurface } from './mobile-surface';
 import { getQuestionConfirm, setQuestionConfirm } from './question-confirm-preference';
 import { getTimeFormat, setTimeFormat, type TimeFormat } from './time-format-preference';
@@ -78,14 +77,13 @@ const APPLIES_TO: Readonly<Record<string, string>> = {
   terminalScrollback: 'terminal scrollback: open terminals in every window at once, and new ones',
 };
 
-/** The phone's composer has styles; the PC's has a layout, named by the preset it is. */
-const composerStyles = (): readonly string[] => (isMobileRemoteSurface() ? COMPOSER_STYLES : PRESET_IDS);
-const readComposerStyle = () =>
-  isMobileRemoteSurface() ? getComposerStyle() : (presetOf(getComposerLayout()) ?? 'custom');
-const writeComposerStyle = (style: string): boolean =>
-  isMobileRemoteSurface()
-    ? setComposerStyle(style as ComposerStyle)
-    : setComposerLayout(applyPreset(getComposerLayout(), style as PresetId));
+/** The conversation's layout on this device, named by the preset it is. */
+const composerLayout = () => getComposerLayout('conversation', isMobileRemoteSurface());
+const readComposerStyle = () => presetOf(composerLayout(), 'conversation', isMobileRemoteSurface()) ?? 'custom';
+const writeComposerStyle = (style: PresetId): boolean => {
+  const phone = isMobileRemoteSurface();
+  return setComposerLayout(applyPreset(composerLayout(), style, 'conversation', phone), 'conversation', phone);
+};
 
 async function readDesktopAppearance(api: DesktopApi) {
   return {
@@ -141,8 +139,8 @@ function assertAppearanceInput(
     !TOOL_ACTIVITY_EXPANSIONS.includes(String(input.toolActivityExpansion))
   )
     throw new Error('toolActivityExpansion must be collapsed, commands or all');
-  if (input.composerStyle !== undefined && !composerStyles().includes(String(input.composerStyle)))
-    throw new Error(`composerStyle must be ${composerStyles().join(', ')}`);
+  if (input.composerStyle !== undefined && !PRESET_IDS.includes(String(input.composerStyle) as PresetId))
+    throw new Error(`composerStyle must be ${PRESET_IDS.join(', ')}`);
   if (input.questionAnswerConfirm !== undefined && typeof input.questionAnswerConfirm !== 'boolean')
     throw new Error('questionAnswerConfirm must be true or false');
   if (input.theme !== undefined && !before.themes.some((entry) => entry.value === input.theme))
@@ -223,7 +221,7 @@ export function desktopSetupPreferences(
           throw new Error('Tool activity expansion was not persisted');
       }
       if (input.composerStyle !== undefined) {
-        if (!writeComposerStyle(String(input.composerStyle)) || readComposerStyle() !== input.composerStyle)
+        if (!writeComposerStyle(String(input.composerStyle) as PresetId) || readComposerStyle() !== input.composerStyle)
           throw new Error('Composer style was not persisted');
       }
       if (input.questionAnswerConfirm !== undefined) {

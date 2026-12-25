@@ -21,32 +21,24 @@ import {
   type Zone,
   ZONES,
 } from './composer-layout';
-import { subscribeComposerStyle } from './composer-style-preference';
 import { type ComposerSurface, type ComposerView, composerView, isPinned } from './composer-surface-layout';
 import { useConnectionLink } from './connection-link-store';
 
-/** Until a layout is stored it is the one the earlier style names, so that one is followed too. */
-function subscribeLayout(listener: () => void): () => void {
-  const stops = [subscribeComposerLayout(listener), subscribeComposerStyle(listener)];
-  return () => {
-    for (const stop of stops) stop();
-  };
-}
-
-/** This device's layout around the composer of a conversation, or of a new task. */
-export function useComposerLayout(scene: LayoutScene): ComposerLayout {
-  const read = () => getComposerLayout(scene);
-  return useSyncExternalStore(subscribeLayout, read, read);
+/** This device's layout around the composer of a conversation, or of a new task; `phone`: in the phone's form. */
+export function useComposerLayout(scene: LayoutScene, phone = false): ComposerLayout {
+  const read = () => getComposerLayout(scene, phone);
+  return useSyncExternalStore(subscribeComposerLayout, read, read);
 }
 
 /** The layout as this composer draws it; the same object until what decides it changes. */
 export function useComposerView(surface: ComposerSurface): ComposerView {
-  const layout = useComposerLayout(surface.draft ? 'new-task' : 'conversation');
+  const layout = useComposerLayout(surface.draft ? 'new-task' : 'conversation', surface.phone);
   const serverAccount = useConnectionLink()?.modelLogin === 'server';
-  const { draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
+  const { phone, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
   return useMemo(
     () =>
       composerView(layout, {
+        phone,
         draft,
         chat,
         room,
@@ -56,7 +48,7 @@ export function useComposerView(surface: ComposerSurface): ComposerView {
         quotaResume,
         serverAccount,
       }),
-    [layout, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume, serverAccount]
+    [layout, phone, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume, serverAccount]
   );
 }
 
