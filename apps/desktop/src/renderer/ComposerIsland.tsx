@@ -32,6 +32,7 @@ import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
+import { isImeKey } from './question-card-keys';
 import { useSurfaceActive } from './surface-activity';
 import { agentsInProgress, islandAgentCounts, IslandSegLabel, jobsTabMark, StateMark } from './island-marks';
 import { AgentsPanel, useAgentsUsage } from './island-agent-list';
@@ -94,7 +95,7 @@ function useIslandTabDismiss(
     };
     const onKeyDown = (event: KeyboardEvent) => {
       // One a menu, a palette or the draft took (use-composer-keyboard.ts) is not an element's panel's.
-      if (event.key !== 'Escape' || (panel && event.defaultPrevented)) return;
+      if (event.key !== 'Escape' || isImeKey(event) || (panel && event.defaultPrevented)) return;
       if (panel) event.preventDefault();
       setExpanded('');
     };

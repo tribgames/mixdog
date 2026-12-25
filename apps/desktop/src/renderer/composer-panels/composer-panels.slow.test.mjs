@@ -342,6 +342,33 @@ test('closing by mouse leaves the draft and what is being composed in it alone',
   assert.equal(await page.evaluate(() => window.ends), 0);
 });
 
+test('an Escape that cancels a syllable being composed leaves the panel open, the next one closes it', async (t) => {
+  const page = await dockPage(t);
+  await show(page, { places: { ...REST, 'below-left': [['project']] } });
+  const client = await page.createCDPSession();
+  const fields = {
+    draft: () => page.focus('form.composer textarea'),
+    'a field of the panel': () =>
+      page.evaluate(() => {
+        const field = document.createElement('input');
+        document.querySelector('.composer-island-panel[data-panel]').append(field);
+        field.focus();
+      }),
+  };
+  for (const [name, focus] of Object.entries(fields)) {
+    await pressItem(page, 'project');
+    await focus();
+    await client.send('Input.imeSetComposition', { text: '하', selectionStart: 1, selectionEnd: 1 });
+    await page.keyboard.press('Escape');
+    await settled(page);
+    assert.equal((await read(page)).open, 'Project', name);
+    await client.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 });
+    await page.keyboard.press('Escape');
+    await settled(page);
+    assert.equal((await read(page)).open, '', name);
+  }
+});
+
 const focused = (page) =>
   page.evaluate(() => {
     const { activeElement } = document;
