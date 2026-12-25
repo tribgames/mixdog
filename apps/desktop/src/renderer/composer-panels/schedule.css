@@ -1,0 +1,43 @@
+/* The schedules panel (schedule.tsx) on the Agents rows of 15-composer.css: a fourth column holds the mark that unfolds a
+   schedule's actions, over the row's own ground, as the shell rows hold their Stop. */
+.composer-island-panel[data-panel="schedule"] > .agent-pool-list {
+  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto auto;
+  margin-bottom: 12px;
+}
+[data-panel="schedule"] .agent-pool-row {
+  grid-row: 1;
+}
+[data-panel="schedule"] .agent-row-ring:not(:has(> .step-ring)) {
+  color: var(--mx-icon-muted);
+}
+[data-panel="schedule"] .agent-pool-row:has(.composer-schedule-reason) {
+  padding-block: 6px;
+}
+/* Unfolded, the reason is read whole. */
+[data-panel="schedule"] .composer-island-agent-item:has(> .composer-schedule-actions) .composer-schedule-reason {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+[data-panel="schedule"] .composer-schedule-more[data-icon] {
+  grid-column: 4;
+  grid-row: 1;
+  align-self: center;
+  margin-right: -6px;
+  color: var(--mx-icon-muted);
+}
+[data-panel="schedule"] .composer-schedule-more[data-icon]:is(:hover, :focus-visible, [aria-expanded="true"]) {
+  color: var(--mx-text);
+}
+.composer-schedule-actions {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 2px 0 8px;
+}
+.composer-schedule-notice {
+  margin: 8px var(--island-panel-inset) 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
