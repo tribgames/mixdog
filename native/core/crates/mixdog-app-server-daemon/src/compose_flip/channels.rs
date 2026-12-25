@@ -136,6 +136,10 @@ pub(super) async fn build_channels(b: &Built, inputs: ChannelInputs<'_>) -> Resu
         local_tz,
         channel_start_disabled: mixdog_services::memory::cycles::config::env_flag((b.env)("MIXDOG_DISABLE_CHANNEL_START").as_deref(), false),
         close_requested: close_requested.clone(),
+        routines_changed: Arc::new({
+            let config = config.clone();
+            move || config.announce_kept_elsewhere()
+        }),
     });
     // The effects' channel cell: the stack exists now (it was the cycle with `definitions`).
     agent_channels

@@ -79,6 +79,8 @@ pub struct AdminDeps {
     pub channel_start_disabled: bool,
     /// `isCloseRequested()`: cancelled when the app starts closing.
     pub close_requested: CancellationToken,
+    /// Tells every client the stored routines changed, so the other ones read them again.
+    pub routines_changed: Arc<dyn Fn() + Send + Sync>,
 }
 
 pub struct ChannelAdmin {
@@ -441,8 +443,9 @@ impl ChannelAdmin {
 
     // ---- the settings and the runtime --------------------------------------------------
 
-    /// Re-reads the runtime in the background, as the app does after any change.
+    /// Re-reads the runtime in the background, as the app does after any change, and has the clients read the routines again.
     fn reload_soon(&self) {
+        (self.d.routines_changed)();
         let runtime = Arc::clone(&self.d.runtime);
         tokio::spawn(async move {
             if let Err(error) = runtime.reload_runtime().await {
@@ -560,6 +563,7 @@ impl ChannelAdmin {
             return Err(format!("the routines of \"{agent_id}\" cannot be deleted with a bot").into());
         }
         let removed = self.d.owned.delete_owned_by(agent_id).await?;
+        (self.d.routines_changed)();
         Ok(json!({"schedules": removed.schedules, "webhooks": removed.webhooks}))
     }
 

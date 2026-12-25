@@ -162,6 +162,8 @@ pub(super) struct Env {
     state: CoreState,
     /// `isCloseRequested()` of the admin.
     closing: CancellationToken,
+    /// How often the admin told the clients the routines changed.
+    told: Arc<std::sync::atomic::AtomicUsize>,
     _dir: tempfile::TempDir,
 }
 
@@ -190,6 +192,7 @@ async fn env_with(channel_start_disabled: bool) -> Env {
     );
     let runtime = ChannelRuntime::new(scheduler, schedules.clone(), services.clone(), agent.clone());
     let closing = CancellationToken::new();
+    let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let admin = ChannelAdmin::new(AdminDeps {
         schedules: schedules.clone(),
         webhooks: webhooks.clone(),
@@ -204,8 +207,14 @@ async fn env_with(channel_start_disabled: bool) -> Env {
         local_tz: Tz::UTC,
         channel_start_disabled,
         close_requested: closing.clone(),
+        routines_changed: Arc::new({
+            let told = told.clone();
+            move || {
+                told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }),
     });
-    Env { host, admin, runtime, routines, schedules, webhooks, owned, state, settings, services, agent, probe, base, work, closing, _dir: dir }
+    Env { host, admin, runtime, routines, schedules, webhooks, owned, state, settings, services, agent, probe, base, work, closing, told, _dir: dir }
 }
 
 fn recurring(name: &str) -> Value {
@@ -236,6 +245,31 @@ async fn saving_a_recurring_schedule_stores_it_and_lists_the_same_row() {
     let row = e.schedules.get("weekday report").await.unwrap().unwrap();
     assert_eq!((row.delivery.as_deref(), row.owner_agent_id.as_str(), row.status), (Some("app"), "lead", ScheduleStatus::Active));
     assert_eq!(e.admin.list_schedules().await.unwrap(), vec![saved]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_change_of_a_routine_is_told_to_the_clients_and_a_refused_one_is_not() {
+    let e = env().await;
+    let told = || e.told.swap(0, std::sync::atomic::Ordering::SeqCst);
+    e.admin.save_schedule(&recurring("a")).await.unwrap();
+    assert_eq!(told(), 1, "created");
+    let rename = json!({"name": "a", "newName": "b", "time": "0 9 * * *", "instructions": "Report.", "overwrite": true});
+    e.admin.save_schedule(&rename).await.unwrap();
+    assert_eq!(told(), 1, "renamed");
+    e.admin.set_schedule_enabled("b", false).await.unwrap();
+    assert_eq!(told(), 1, "paused");
+    e.admin.save_schedule(&json!({"name": "a/b", "instructions": "x"})).await.unwrap_err();
+    assert_eq!(told(), 0, "refused");
+    e.admin.delete_schedule("b").await.unwrap();
+    assert_eq!(told(), 1, "deleted");
+    e.admin.save_webhook(&json!({"name": "gh", "instructions": "x"})).await.unwrap();
+    assert_eq!(told(), 1, "webhook created");
+    e.admin.set_webhook_enabled("gh", false).await.unwrap();
+    assert_eq!(told(), 1, "webhook paused");
+    e.admin.delete_webhook("gh").await.unwrap();
+    assert_eq!(told(), 1, "webhook deleted");
+    e.admin.delete_owned_routines("gh-bot").await.unwrap();
+    assert_eq!(told(), 1, "a bot's routines deleted with it");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -942,6 +976,7 @@ async fn saving_a_webhook_leaves_the_hook_identity_and_the_setup_shows_the_publi
         local_tz: Tz::UTC,
         channel_start_disabled: false,
         close_requested: CancellationToken::new(),
+        routines_changed: Arc::new(|| {}),
     });
 
     assert_eq!(admin.get_channel_setup().await.unwrap()["webhook"]["publicUrl"], Value::Null, "a read creates no identity");
