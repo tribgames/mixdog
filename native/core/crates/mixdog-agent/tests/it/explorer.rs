@@ -258,6 +258,67 @@ async fn deadline_returns_the_text_written_so_far_marked_late() {
     assert_eq!((answer.text.as_str(), answer.late), ("src/a.rs:1 foo", true));
 }
 
+/// The ledger books an explorer's requests to a session of its own that the calling session owns, as an `explore` request.
+#[tokio::test(start_paused = true)]
+async fn every_request_of_an_explorer_names_its_source_and_the_session_that_called_it() {
+    struct Ledger(Mutex<Vec<mixdog_ai::registry::accounting::UsageRow>>);
+    #[async_trait]
+    impl mixdog_ai::registry::accounting::UsageSink for Ledger {
+        async fn record_queued(&self, row: mixdog_ai::registry::accounting::UsageRow) -> Result<(), String> {
+            self.0.lock().unwrap().push(row);
+            Ok(())
+        }
+    }
+    struct Unpriced;
+    impl mixdog_ai::registry::accounting::UsagePricing for Unpriced {
+        fn price_usage(&self, args: &mixdog_ai::catalog::UsageArgs) -> mixdog_ai::catalog::PricedUsage {
+            mixdog_ai::catalog::PricedUsage { input: args.input_tokens, cost_usd: None, rates: Default::default() }
+        }
+    }
+    struct Accounted(Arc<dyn ProviderAdapter>);
+    #[async_trait]
+    impl ExplorerHost for Accounted {
+        async fn route(&self) -> Result<ExplorerRoute, String> {
+            Ok(ExplorerRoute {
+                model: "m".into(),
+                provider: self.0.clone(),
+                effort: None,
+                fast: false,
+                model_parameters: None,
+                account_pin: None,
+                owner_session_id: None,
+                fallback: None,
+            })
+        }
+        fn tools(&self) -> ToolSet {
+            ToolSet::new(Vec::new())
+        }
+    }
+    backend();
+    let ledger = Arc::new(Ledger(Mutex::default()));
+    let sink = ledger.clone();
+    let deps = mixdog_ai::registry::accounted::AccountingDeps::new(
+        Arc::new(Unpriced),
+        Arc::new(move || Some(sink.clone() as Arc<dyn mixdog_ai::registry::accounting::UsageSink>)),
+    );
+    let provider = Provider::new(vec![StreamEvent::TextDelta("src/a.rs:1".into()), StreamEvent::Completed { stop: None, pricing_model: None, request_ms: None }], false);
+    let adapter = mixdog_ai::registry::accounted::AccountedAdapter::wrap(provider, "openai", Arc::new(deps));
+    let explorer = AgentExplorer::new(Arc::new(Accounted(adapter)), &env(), tool_env());
+    let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();
+    let run = ExploreRun {
+        query: "where?",
+        thread: &ThreadId::from("sess_lead"),
+        turn_id: &TurnId::from("explore:test:1"),
+        cwd: &cwd,
+        cancel: &CancellationToken::new(),
+        deadline: Instant::now() + Duration::from_secs(60),
+    };
+    explorer.explore(run).await.unwrap();
+    let rows = ledger.0.lock().unwrap();
+    let said: Vec<_> = rows.iter().map(|row| (row.session_id.as_str(), row.owner_session_id.as_deref(), row.source_type.as_str())).collect();
+    assert_eq!(said, [("sess_lead:explore", Some("sess_lead"), "explore")]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn deadline_with_nothing_written_is_a_timeout() {
     let provider = Provider::named("acp-antigravity", vec![(Vec::new(), true)]);

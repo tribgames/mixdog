@@ -55,6 +55,9 @@ pub const EXPLORER_MAX_TOOL_ROUNDS: u64 = 10;
 /// Time left before the hard deadline when the explorer is told to stop calling tools and answer.
 pub const EXPLORER_WRAP_UP_HEADROOM: Duration = Duration::from_secs(20);
 
+/// What the usage ledger names an explorer's requests.
+const SOURCE_TYPE: &str = "explore";
+
 /// The explorer's messages before its own: the system prompt and the query.
 const SEEDED_MESSAGES: usize = 2;
 
@@ -79,7 +82,7 @@ pub struct ExplorerRoute {
     pub model_parameters: Option<JsonValue>,
     /// The account Explore's route is pinned to, while it runs on its pinned primary.
     pub account_pin: Option<String>,
-    /// The session whose spend the explorer's requests are attributed to.
+    /// The session the explorer's requests are owned by; `None`: the thread that called it.
     pub owner_session_id: Option<String>,
     /// Optional fallback chain reused from the agent routes' `RouteFallback` machinery.
     pub fallback: Option<Arc<dyn RouteFallback>>,
@@ -351,11 +354,16 @@ pub fn explorer_model_parameters(provider_id: &str, mut model_parameters: Option
 }
 
 fn request_options(route: &ExplorerRoute, caller_thread: &str) -> mixdog_core_api::domain::provider::RequestOptions {
+    let caller = route.owner_session_id.clone().unwrap_or_else(|| caller_thread.to_owned());
     mixdog_core_api::domain::provider::RequestOptions {
         effort: route.effort.clone(),
         fast: route.fast,
         model_parameters: explorer_model_parameters(route.provider.id().as_str(), route.model_parameters.clone()),
-        parent_session_id: route.owner_session_id.clone().or_else(|| Some(caller_thread.to_owned())),
+        // An agent's session of the caller's, as the ledger keeps any agent it runs.
+        usage_session_id: Some(format!("{caller}:{SOURCE_TYPE}")),
+        usage_owner_session_id: Some(caller.clone()),
+        source_type: Some(SOURCE_TYPE.to_owned()),
+        parent_session_id: Some(caller),
         prompt_cache_scope: Some(crate::cache_scope::SHARED.to_owned()),
         account_pin: route.account_pin.clone(),
         ..Default::default()
