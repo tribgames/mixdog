@@ -9,7 +9,13 @@ import {
   useSyncExternalStore,
 } from 'react';
 
-import { awaitedStudioAsks, awaitStudioAsks, answerStudioAsk, type StudioAsk } from './studio-asked-runs';
+import {
+  awaitedStudioAsks,
+  awaitStudioAsks,
+  type StudioAnswer,
+  type StudioAsk,
+  takeStudioAnswers,
+} from './studio-asked-runs';
 import type { StudioAreaDraft } from './studio-area-editor';
 import type { StudioGallerySnapshot } from './studio-asset-gallery';
 import type { StudioAttachments } from './studio-attachments';
@@ -25,7 +31,6 @@ import {
 import type { StudioGridSection } from './studio-pane-layout';
 import type { StudioPaneWork } from './studio-pane-work';
 import type { MediaAsset, MediaKind, StudioOptions } from './studio-support';
-import { onStudioNote } from './studio-windows';
 
 /** The first work in sight, and how far below the gallery's top it stands. */
 export interface StudioScrollPlace {
@@ -125,11 +130,15 @@ function arrive(state: StudioPaneState | null): void {
 /** `state` came from another window: the next pane in sight shows it, made anew if it stands already. */
 export function arriveStudioState({ asked, ...state }: StudioLeavingState): void {
   arrive(state);
-  awaitStudioAsks(asked, runStarted);
+  awaitStudioAsks(asked, giveAnswers);
 }
 
-/** A window that held the Studio stored its draft last: the next pane in sight goes on from that. */
-export const resumeStudioState = (): void => arrive(null);
+/** A window that held the Studio stored its draft last: the next pane in sight goes on from that. The starts it came with
+ *  and did not hear are still waited for. */
+export function resumeStudioState(asked: readonly StudioAsk[]): void {
+  arrive(null);
+  awaitStudioAsks(asked, giveAnswers);
+}
 
 /** The state that came for this pane, whether it goes on from the stored draft instead, and how often the pane is made
  *  anew for one. */
@@ -150,6 +159,7 @@ export function useStudioArrival(active: boolean): { seq: number; state: StudioP
   const seq = mine.current;
   useEffect(() => {
     if (arrival?.seq === seq) arrival = null;
+    giveAnswers();
   }, [seq]);
   const mineNow = arrival?.owner === id ? arrival : null;
   return { seq, state: mineNow?.state ?? null, resumes: mineNow?.state === null };
@@ -158,7 +168,8 @@ export function useStudioArrival(active: boolean): { seq: number; state: StudioP
 interface StandingPane {
   rank(): number;
   collect(): Promise<StudioLeavingState>;
-  takeStarted(job: StudioMediaJob): void;
+  /** Shows the answer of a start made in another window. */
+  takeAnswer(answer: StudioAnswer): void;
 }
 
 const standing = new Set<StandingPane>();
@@ -173,14 +184,11 @@ export async function collectStudioState(): Promise<StudioLeavingState | null> {
   return (await foremostPane()?.collect()) ?? null;
 }
 
-function runStarted(job: StudioMediaJob): void {
-  if (arrival?.state) arrival.state = { ...arrival.state, jobs: dedupeStudioJobs([job, ...arrival.state.jobs]) };
-  else foremostPane()?.takeStarted(job);
+/** The answers wait until a pane shows what they came with. */
+function giveAnswers(): void {
+  const pane = arrival ? undefined : foremostPane();
+  if (pane) for (const answer of takeStudioAnswers()) pane.takeAnswer(answer);
 }
-// A window still loading hears nothing: it finds the run among the core's.
-onStudioNote('started', ({ ask, job }) => {
-  if (!answerStudioAsk(ask, job) && job) runStarted(job);
-});
 
 /** A window's end waits a second for its content: the state goes before that, whatever is still on its way. */
 const SETTLE_MS = 700;
@@ -192,7 +200,7 @@ export function useStudioStanding({
   work,
   read,
   leaving,
-  takeStarted,
+  takeAnswer,
 }: {
   active: boolean;
   focused: boolean;
@@ -200,10 +208,10 @@ export function useStudioStanding({
   read: () => StudioPaneState;
   /** Called as the state is asked for. */
   leaving: () => void;
-  takeStarted: (job: StudioMediaJob) => void;
+  takeAnswer: (answer: StudioAnswer) => void;
 }): void {
-  const live = useRef({ active, focused, read, leaving, takeStarted });
-  live.current = { active, focused, read, leaving, takeStarted };
+  const live = useRef({ active, focused, read, leaving, takeAnswer });
+  live.current = { active, focused, read, leaving, takeAnswer };
   const mounted = useRef(true);
   // What was set before a turn is drawn by the time the turn comes round.
   const [turn, setTurn] = useState<(() => void) | null>(null);
@@ -213,7 +221,7 @@ export function useStudioStanding({
     mounted.current = true;
     const pane: StandingPane = {
       rank: () => Number(live.current.active) * 2 + Number(live.current.focused),
-      takeStarted: (job) => live.current.takeStarted(job),
+      takeAnswer: (answer) => live.current.takeAnswer(answer),
       async collect() {
         const before = live.current.read();
         live.current.leaving();
@@ -232,15 +240,10 @@ export function useStudioStanding({
         });
         const state = mounted.current ? live.current.read() : before;
         const { started, asked } = leave();
-        const known = dedupeStudioJobs([...started, ...state.jobs]);
-        const named = known.filter((job) => job.request).map((job) => job.id);
         return {
           ...state,
-          jobs: known,
-          asked: [
-            ...awaitedStudioAsks(),
-            ...asked.map((ask) => ({ ...ask, before: [...new Set([...ask.before, ...named])] })),
-          ],
+          jobs: dedupeStudioJobs([...started, ...state.jobs]),
+          asked: [...awaitedStudioAsks(), ...asked],
         };
       },
     };

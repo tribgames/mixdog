@@ -68,7 +68,7 @@ function firstTaken(id: string): boolean {
 function takeOver(handover: SeparateHandover): void {
   const { id, board, studio } = handover as StudioPartHandover;
   if (id && !firstTaken(id)) {
-    resumeStudioState();
+    resumeStudioState(studio ? unpackStudioState(studio).asked : []);
     return;
   }
   if (board !== undefined) openStudioBoard(board);

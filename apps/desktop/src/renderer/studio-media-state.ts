@@ -272,5 +272,5 @@ export function useStudioMediaJobs({
     });
   }, [assets, cacheJobOutputs]);
 
-  return { jobs, keepRequests, runningKey, setJobs };
+  return { jobs, runningKey, setJobs };
 }

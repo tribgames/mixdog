@@ -94,7 +94,7 @@ for (const [when, hold] of [
     const handover = await collect(main);
     await main.evaluate(() => window.showNothing());
     release();
-    await main.waitForFunction(() => window.answered === 1, { polling: 50 });
+    await core.answered;
     const apart = await moveOut(core, main, handover);
     await tilesBecome(apart, ['run-1']);
     const { request } = (await collect(apart)).studio.jobs[0];
@@ -127,6 +127,68 @@ for (const [when, hold] of [
     assert.equal(core.starts.length, 1);
   });
 }
+
+/** Asks for a picture of `words` made from one picture of `color`. */
+const press = async (page, words, color) => {
+  await page.$eval(PROMPT, (field) => field.select());
+  await page.type(PROMPT, words);
+  await page.$$eval('.studio-ref-remove', (buttons) => {
+    for (const button of buttons) button.click();
+  });
+  await page.waitForFunction(() => !document.querySelector('.studio-ref-open'), { polling: 50 });
+  await attach(page, `${color}.svg`, color);
+  await generate(page);
+};
+const pictureOf = (reference) => Buffer.from(reference.base64, 'base64').toString();
+
+test('a start refused after its window ended is told where the Studio is, and is waited for no more', async (t) => {
+  const refusal = Promise.withResolvers();
+  const core = await openCore(t, { beforeRun: (number) => (number === 1 ? refusal.promise : undefined) });
+  const main = await showMain(core);
+  const apart = await moveOut(core, main, await collect(main));
+  await press(apart, 'a slow boat', 'red');
+  await core.asked;
+  await moveBack(core, apart, main);
+  refusal.reject(new Error('No credits are left for this boat'));
+  await main.waitForFunction(() => document.body.textContent.includes('No credits are left for this boat'), {
+    polling: 50,
+  });
+  assert.deepEqual((await collect(main)).studio.asked, []);
+});
+
+test('two starts with the same words keep their own pictures, whichever answers first', async (t) => {
+  const first = Promise.withResolvers();
+  const core = await openCore(t, { beforeRun: (number) => (number === 1 ? first.promise : undefined) });
+  const main = await showMain(core);
+  await press(main, 'a slow boat', 'red');
+  await core.asked;
+  const apart = await moveOut(core, main, await collect(main));
+  await press(apart, 'a slow boat', 'blue');
+  await tilesBecome(apart, ['run-2']);
+  assert.equal((await collect(apart)).studio.asked.length, 1, 'the first start is still waited for');
+  first.resolve();
+  await tilesBecome(apart, ['run-1', 'run-2']);
+  const { jobs } = (await collect(apart)).studio;
+  const inputs = Object.fromEntries(jobs.map(({ id, request }) => [id, pictureOf(request.references[0])]));
+  assert.match(inputs['run-1'], /fill="red"/);
+  assert.match(inputs['run-2'], /fill="blue"/);
+});
+
+test('a start whose model the core runs as another one keeps its inputs', async (t) => {
+  const { release, ...held } = heldStart('beforeRun');
+  const core = await openCore(t, { ...held, modelOf: (model) => `${model}-upscale` });
+  const main = await showMain(core);
+  const apart = await moveOut(core, main, await collect(main));
+  await press(apart, 'a slow boat', 'red');
+  await core.asked;
+  await moveBack(core, apart, main);
+  release();
+  await tilesBecome(main, ['run-1']);
+  await main.waitForFunction(async () => (await window.collect()).studio.jobs[0]?.request, { polling: 50 });
+  await core.finish('run-1');
+  await tilesBecome(main, ['run-1-made']);
+  await inputsKept(main);
+});
 
 test('a window that loads again goes on from what it had last, not from what it first came with', async (t) => {
   const core = await openCore(t, { works: 2 });

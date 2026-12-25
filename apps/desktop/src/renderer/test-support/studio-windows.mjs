@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { createStudioStarts } from '../../main/separate/studio-starts.ts';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
 import { build } from './cached-build.mjs';
@@ -65,14 +66,15 @@ const BRIDGE = `
         return { absent: false };
       },
     },
-    invokeCapability: async (request) => {
-      const result = await window.hostInvoke(request);
-      if (request.capability === 'startMediaJob') window.answered = (window.answered ?? 0) + 1;
-      return result;
-    },
+    invokeCapability: (request) => window.hostInvoke(request),
     mediaUrl: (id) => '/media/' + id,
     separate: {
       on: () => () => {},
+      studioStarts: {
+        start: (id, input) => window.hostStart(id, input),
+        answer: (id) => window.hostAnswer(id),
+        heard: (id) => void window.hostHeard(id),
+      },
       ...(location.search === '?apart' ? { self: { part: { kind: 'studio' }, tell: (note) => window.hostTold(note) } } : {}),
     },
   };
@@ -152,11 +154,17 @@ export const asset = (id, createdAt, extra = {}) => ({
   ...extra,
 });
 
-/** The core's store and runs, and the windows that hear of them. `beforeRun` holds each start before its run exists,
- *  `answerStart` its answer after that. */
+/** The core's store and runs, and the windows that hear of them. `beforeRun` holds each start, by its number, before
+ *  its run exists, `answerStart` its answer after that. `modelOf`: the model the core runs instead of the one asked. */
 export async function openCore(
   t,
-  { works = 0, references = 3, beforeRun = async () => {}, answerStart = async () => {} } = {}
+  {
+    works = 0,
+    references = 3,
+    beforeRun = async () => {},
+    answerStart = async () => {},
+    modelOf = (model) => model,
+  } = {}
 ) {
   const { script, css } = await bundle();
   const shell = `<!doctype html><html lang="en"><head><style>${css} html,body,#root{height:100%;margin:0}
@@ -175,6 +183,7 @@ export async function openCore(
   const { port } = server.address();
   const starts = [];
   const { promise: asked, resolve: heard } = Promise.withResolvers();
+  const { promise: answered, resolve: hasAnswered } = Promise.withResolvers();
   const told = [];
   const boards = [];
   let assets = Array.from({ length: works }, (_, index) => asset(`work-${index}`, 1_000 - index));
@@ -214,15 +223,16 @@ export async function openCore(
     startMediaJob: async (request) => {
       starts.push(request);
       heard();
-      const id = `run-${starts.length}`;
-      await beforeRun();
+      const number = starts.length;
+      const id = `run-${number}`;
+      await beforeRun(number);
       const { lane, kind, model, options, prompt } = request;
       const job = {
         id,
         status: 'running',
         kind,
         lane,
-        model,
+        model: modelOf(model),
         options,
         prompt,
         progress: 0,
@@ -231,10 +241,12 @@ export async function openCore(
       };
       job.startedAt = 2_000;
       await setRun(job);
-      await answerStart();
+      await answerStart(number);
+      hasAnswered();
       return job;
     },
   };
+  const studioStarts = createStudioStarts((input) => answers.startMediaJob(input));
   const openWindow = async ({ apart = false, width = 900, height = 700 } = {}) => {
     const page = await context.newPage();
     page.setDefaultTimeout(10_000);
@@ -246,6 +258,9 @@ export async function openCore(
       ok: true,
       value: await answers[capability]?.(...args),
     }));
+    await page.exposeFunction('hostStart', (id, input) => studioStarts.start(id, input));
+    await page.exposeFunction('hostAnswer', (id) => studioStarts.answer(id));
+    await page.exposeFunction('hostHeard', (id) => studioStarts.heard(id));
     await page.exposeFunction('hostTold', (note) => void told.push(note));
     await page.goto(`http://localhost:${port}/shell${apart ? '?apart' : ''}`);
     await page.addScriptTag({ content: script });
@@ -257,6 +272,8 @@ export async function openCore(
     starts,
     /** The first start came. */
     asked,
+    /** The first start was answered. */
+    answered,
     told,
     boards,
     openWindow,
