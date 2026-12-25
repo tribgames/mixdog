@@ -66,7 +66,10 @@ export function createBrowserRemoteDrive(host: BrowserRemoteDriveHost) {
         const pane = host.paneGeometry(guest);
         host.setGeometry(guest, pane.size, pane.zoom !== entry.paneZoom ? pane.zoom : entry.zoom);
         await host.unfitMetrics(guest);
-        if (held) await host.emulate(guest, held);
+        if (!held) return;
+        // Driven again before the page answered: the preset waits on, unless the pane chose another since.
+        if (!driven.has(guest)) await host.emulate(guest, held);
+        else if (!heldPaneConfigs.has(guest)) heldPaneConfigs.set(guest, held);
       } finally {
         if (!sessionDriven(sessionId)) host.drivingChanged?.(sessionId, false);
       }

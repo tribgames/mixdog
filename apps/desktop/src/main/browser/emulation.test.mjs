@@ -4,13 +4,13 @@ import test from 'node:test';
 import { rememberBrowserIdentity } from './browser-identity.ts';
 import { createBrowserEmulation } from './emulation.ts';
 
-function recordingEmulation() {
+function recordingEmulation(answer = () => ({})) {
   const calls = [];
   const emulation = createBrowserEmulation({
     cdp: {
       call: async (_guest, method, params) => {
         calls.push({ method, params });
-        return {};
+        return answer();
       },
     },
     invalidateInteractionState() {},
@@ -91,6 +91,15 @@ test('a phone fit changes only the device metrics and gives back exactly the one
   assert.deepEqual(
     bare.calls.map((call) => call.method),
     ['Emulation.clearDeviceMetricsOverride']
+  );
+
+  // The page has not answered the fit yet: its metrics are given back all the same.
+  const busy = recordingEmulation(() => new Promise(() => {}));
+  void busy.emulation.fitMetrics(busy.guest, { width: 411, height: 782, deviceScaleFactor: 2.625 });
+  void busy.emulation.unfitMetrics(busy.guest);
+  assert.deepEqual(
+    busy.calls.map((call) => call.method),
+    ['Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']
   );
 });
 

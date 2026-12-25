@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import { createBrowserGuestCdp } from './cdp.ts';
 import { BrowserGuestStateStore } from './host-state.ts';
-import { CDP_REQUEST_TIMEOUT_MS } from './host-types.ts';
+import { CDP_ANSWERED_LATE, CDP_REQUEST_TIMEOUT_MS } from './host-types.ts';
 import { waitUntil } from '../../shared/core-src/runtime/shared/wait-until.test-support.mjs';
 
 function fixture(send) {
@@ -379,7 +379,21 @@ test('cleanup wait timeout never lifts the fence on an unfinished dispatch', asy
   const next = cdp.sendCdp(guest, debug, 'Input.insertText');
   await tick();
   assert.deepEqual(calls, ['Input.dispatchKeyEvent']);
+  await cdp.sendCdp(guest, debug, 'Page.stopScreencast');
+  assert.deepEqual(calls.splice(1), ['Page.stopScreencast'], 'a capture ends without waiting for the page');
   running.resolve({});
   await next;
   assert.deepEqual(calls, ['Input.dispatchKeyEvent', 'Input.insertText']);
+});
+
+test('a command answered late has no deadline and never fences its page', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const late = Promise.withResolvers();
+  const { guest, cdp, debug } = fixture((method) => (method === 'Page.stopScreencast' ? late.promise : {}));
+  const { timeoutMs } = CDP_ANSWERED_LATE;
+  const stopped = cdp.sendCdp(guest, debug, 'Page.stopScreencast', {}, timeoutMs);
+  t.mock.timers.tick(CDP_REQUEST_TIMEOUT_MS * 10);
+  await cdp.waitForIdle(guest);
+  late.resolve('answered');
+  assert.equal(await stopped, 'answered');
 });

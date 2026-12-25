@@ -53,7 +53,7 @@ export function createBrowserRemoteControl(
    *  until it settles: the session's next stream waits for it, so a stale
    *  restore can never undo the viewport a newer stream applied. */
   const teardowns = new Map<string, Promise<void>>();
-  const { publishFacts, react, focusOf, check, reconcile, stopRun, forgetGeometry } = createRemoteStreamEngine(
+  const { publishFacts, react, focusOf, check, reconcile, unfit, release, forgetGeometry } = createRemoteStreamEngine(
     engineHost,
     streams
   );
@@ -70,20 +70,9 @@ export function createBrowserRemoteControl(
     stream.pending = null;
     // An explicit stop and a lapsed lease alike hand the page back to its pane.
     stream.viewport = null;
-    const teardown = stream.work
-      .then(() => stopRun(stream))
-      .then(() => {
-        // Read after the queued work: a fit being applied has landed by now.
-        const driven = stream.driven;
-        stream.driven = null;
-        return driven ? host.drive?.restore(driven.guest) : undefined;
-      })
-      // Teardown is best effort: the page or its pane may already be gone.
-      .catch(() => undefined)
-      .finally(() => {
-        if (teardowns.get(sessionId) === teardown) teardowns.delete(sessionId);
-      });
-    stream.work = teardown;
+    const teardown = release(sessionId, stream).finally(() => {
+      if (teardowns.get(sessionId) === teardown) teardowns.delete(sessionId);
+    });
     teardowns.set(sessionId, teardown);
     framedDocument.delete(sessionId);
     host.geometryChanged?.(sessionId, null);
@@ -127,7 +116,7 @@ export function createBrowserRemoteControl(
     } else if (stream.layout === 'takeover') {
       stream.layout = 'undecided';
       stream.fitFailed = false;
-      unfit(stream);
+      dropFit(sessionId, stream);
     }
     // The frame bound is the one the stream started with: a renewal (the
     // keyboard, a rotation) never restarts the capture or changes its size.
@@ -139,18 +128,10 @@ export function createBrowserRemoteControl(
 
   /** Drop the stream's fit: the fitted page gets its own metrics and zoom
    *  back (no reload), and the next sync captures it as it is. */
-  function unfit(stream: RemoteStream): void {
+  function dropFit(sessionId: string, stream: RemoteStream): void {
     stream.viewport = null;
-    // Queued behind a sync that may be applying the fit right now; reads what
-    // it left applied, and leaves it if a new fit was asked for meanwhile.
-    stream.work = stream.work
-      .then(() => {
-        const driven = stream.driven;
-        if (!driven || stream.viewport) return;
-        stream.driven = null;
-        return host.drive?.restore(driven.guest);
-      })
-      .catch(() => undefined);
+    // Queued behind a sync that may be applying the fit right now.
+    void unfit(sessionId, stream);
   }
 
   async function resize(sessionId: string, request: RemoteWebrtcResize): Promise<void> {
@@ -169,7 +150,7 @@ export function createBrowserRemoteControl(
     } else {
       if (!stream.viewport) return;
       // Explicitly back to the page's own geometry, without a reload.
-      unfit(stream);
+      dropFit(sessionId, stream);
     }
     await reconcile(sessionId, stream);
   }
@@ -212,7 +193,12 @@ export function createBrowserRemoteControl(
     // (keyboard, rotation and pane size never re-lay it out). Only an explicit
     // resize-request changes it.
     if (control.type === 'viewport') return;
-    if (isSessionTabControl(control)) return controlSessionTab(host.tabs, sessionId, control);
+    if (isSessionTabControl(control)) {
+      const result = await controlSessionTab(host.tabs, sessionId, control);
+      const stream = streams.get(sessionId);
+      if (stream) void check(sessionId, stream);
+      return result;
+    }
     const guest = await ensureGuest(sessionId, { reveal: false, user: control.type === 'navigate' });
     const hover = control.type === 'pointer' && control.phase === 'mouseMoved' && control.buttons === 0;
     const takeOver = async () => {

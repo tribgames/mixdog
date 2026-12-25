@@ -1,7 +1,12 @@
 import type { WebContents } from 'electron';
 
 import type { BrowserCdpPort } from './cdp';
-import type { BrowserCommand, BrowserCommandResult, BrowserSnapshotResultOptions } from './host-types';
+import {
+  type BrowserCommand,
+  type BrowserCommandResult,
+  type BrowserSnapshotResultOptions,
+  CDP_ANSWERED_LATE,
+} from './host-types';
 import {
   applyContextOverrides,
   applyIdentityOverrides,
@@ -132,20 +137,21 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
     viewport: { width: number; height: number; deviceScaleFactor: number }
   ): Promise<void> {
     const base = baseMetrics.get(guest);
+    const metrics: BrowserDeviceMetrics = {
+      width: viewport.width,
+      height: viewport.height,
+      deviceScaleFactor: viewport.deviceScaleFactor,
+      mobile: base?.mobile ?? false,
+      screenWidth: viewport.width,
+      screenHeight: viewport.height,
+      screenOrientation: screenOrientation(viewport.width > viewport.height),
+    };
+    // In force once sent, however late the page answers: there are metrics to give back from now on.
+    fitted.add(guest);
     await changeMetrics(guest, async () => {
-      await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', {
-        width: viewport.width,
-        height: viewport.height,
-        deviceScaleFactor: viewport.deviceScaleFactor,
-        mobile: base?.mobile ?? false,
-        screenWidth: viewport.width,
-        screenHeight: viewport.height,
-        screenOrientation: screenOrientation(viewport.width > viewport.height),
-      } satisfies BrowserDeviceMetrics);
+      await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, undefined, CDP_ANSWERED_LATE);
       return { width: viewport.width, height: viewport.height };
     });
-    // Only an applied fit has metrics to give back.
-    fitted.add(guest);
   }
 
   /** The fit ended: the metrics an emulate command last set come back (an
@@ -156,10 +162,10 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
     const base = baseMetrics.get(guest);
     await changeMetrics(guest, async () => {
       if (!base) {
-        await cdp.call(guest, 'Emulation.clearDeviceMetricsOverride', {});
+        await cdp.call(guest, 'Emulation.clearDeviceMetricsOverride', {}, undefined, CDP_ANSWERED_LATE);
         return null;
       }
-      await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', base);
+      await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', base, undefined, CDP_ANSWERED_LATE);
       return { width: base.width, height: base.height };
     });
   }

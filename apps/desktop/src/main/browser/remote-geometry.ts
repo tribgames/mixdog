@@ -1,6 +1,7 @@
 import type { DesktopRemoteBrowserStreamOptions } from '../../shared/contract';
 import type { RemoteWebrtcGeometry } from '../../shared/remote-webrtc';
 import type { BrowserGuestCdp } from './cdp';
+import { CDP_ANSWERED_LATE } from './host-types';
 
 /** What the page lays out at, from Page.getLayoutMetrics. */
 export interface RemotePageMetrics {
@@ -61,7 +62,7 @@ export async function readRemotePagePixelRatio(
   const metrics = await cdp.call<{
     cssVisualViewport?: { clientWidth: number };
     visualViewport?: { clientWidth: number };
-  }>(guest, 'Page.getLayoutMetrics');
+  }>(guest, 'Page.getLayoutMetrics', {}, undefined, CDP_ANSWERED_LATE);
   const css = metrics.cssVisualViewport?.clientWidth;
   const device = metrics.visualViewport?.clientWidth;
   if (!css || !device || css <= 0 || device <= 0) return null;

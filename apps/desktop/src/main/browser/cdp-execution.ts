@@ -27,6 +27,7 @@ const CLEANUP_METHODS = new Set([
   'Runtime.releaseObject',
   'Runtime.releaseObjectGroup',
   'Page.handleJavaScriptDialog',
+  'Page.stopScreencast',
   'Fetch.fulfillRequest',
   'Fetch.failRequest',
   'Fetch.continueRequest',

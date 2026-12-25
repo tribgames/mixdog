@@ -2,6 +2,7 @@ import type { WebContents } from 'electron';
 
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { BrowserGuestCdp } from './cdp';
+import { CDP_ANSWERED_LATE } from './host-types';
 import { acknowledge, createCapturePace, endPace, frameArrived } from './remote-capture-pace';
 import { createFocusReader, type FocusMemory, type FocusReaderPage } from './remote-field';
 import type { RemoteStream, ScreencastRun } from './remote-stream';
@@ -24,6 +25,7 @@ interface ScreencastTarget {
   guest: WebContents;
   port: Electron.Debugger;
   documentId: string;
+  commits: number;
   size: string;
 }
 
@@ -49,22 +51,21 @@ function detachRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream
   endPace(cdp, run);
 }
 
-/** Detach the stream's run and stop its screencast. */
+/** Detach the stream's run and stop its screencast; settles when the page answers. */
 export async function stopRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream, 'run'>): Promise<void> {
   const run = stream.run;
   if (!run) return;
   detachRun(cdp, stream, run);
   // The guest may already be gone; stopping its screencast is then moot.
-  if (!run.guest.isDestroyed()) await cdp.call(run.guest, 'Page.stopScreencast').catch(() => undefined);
+  if (run.guest.isDestroyed()) return;
+  await cdp.call(run.guest, 'Page.stopScreencast', {}, undefined, CDP_ANSWERED_LATE).catch(() => undefined);
 }
 
 /** The page's visible viewport at its own device pixels (no clip, so no
  *  emulation override and nothing the PC pane could see flicker). */
 export async function captureViewportScreenshot(cdp: Pick<BrowserGuestCdp, 'call'>, guest: WebContents) {
-  const shot = await cdp.call<{ data?: string }>(guest, 'Page.captureScreenshot', {
-    format: 'jpeg',
-    quality: STREAM_JPEG_QUALITY,
-  });
+  const params = { format: 'jpeg', quality: STREAM_JPEG_QUALITY };
+  const shot = await cdp.call<{ data?: string }>(guest, 'Page.captureScreenshot', params, undefined, CDP_ANSWERED_LATE);
   return shot.data ?? '';
 }
 
@@ -79,7 +80,10 @@ export async function captureFirstFrame(
   if (stream.run !== run || run.view) return;
   const metrics = await cdp.call<{ cssVisualViewport?: { clientWidth: number; clientHeight: number } }>(
     run.guest,
-    'Page.getLayoutMetrics'
+    'Page.getLayoutMetrics',
+    {},
+    undefined,
+    CDP_ANSWERED_LATE
   );
   const viewport = metrics.cssVisualViewport;
   if (!viewport?.clientWidth || !viewport.clientHeight) return;
@@ -88,11 +92,18 @@ export async function captureFirstFrame(
     stream.options.maxWidth / viewport.clientWidth,
     stream.options.maxHeight / viewport.clientHeight
   );
-  const shot = await cdp.call<{ data: string }>(run.guest, 'Page.captureScreenshot', {
+  const params = {
     format: 'jpeg',
     quality: STREAM_JPEG_QUALITY,
     clip: { x: 0, y: 0, width: viewport.clientWidth, height: viewport.clientHeight, scale },
-  });
+  };
+  const shot = await cdp.call<{ data: string }>(
+    run.guest,
+    'Page.captureScreenshot',
+    params,
+    undefined,
+    CDP_ANSWERED_LATE
+  );
   if (run.view) return;
   queue(shot.data, { width: viewport.clientWidth, height: viewport.clientHeight });
 }
@@ -104,6 +115,7 @@ export function runMatches(run: ScreencastRun | null, target: ScreencastTarget):
     run.guest === target.guest &&
     run.port === target.port &&
     run.documentId === target.documentId &&
+    run.commits === target.commits &&
     run.size === target.size
   );
 }
@@ -115,19 +127,32 @@ export async function startScreencastRun(
   target: ScreencastTarget,
   handlers: ScreencastHandlers
 ): Promise<void> {
-  const { guest, port, documentId, size } = target;
+  const { guest, port, documentId, commits, size } = target;
   // The bound the stream started with: renewals never restart the capture.
   const { maxWidth, maxHeight } = stream.options;
   const run: ScreencastRun = {
     guest,
     port,
     documentId,
+    commits,
     size,
     view: null,
     shooting: false,
     dirty: false,
     start: () =>
-      cdp.call(guest, 'Page.startScreencast', { format: 'jpeg', quality: STREAM_JPEG_QUALITY, maxWidth, maxHeight }),
+      cdp.call(
+        guest,
+        'Page.startScreencast',
+        { format: 'jpeg', quality: STREAM_JPEG_QUALITY, maxWidth, maxHeight },
+        undefined,
+        {
+          ...CDP_ANSWERED_LATE,
+          // One that had to wait must not begin after the stop of its run.
+          beforeDispatch: () => {
+            if (stream.run !== run) throw new Error('The remote Browser Use capture ended.');
+          },
+        }
+      ),
     pace: createCapturePace(),
     video: false,
     seen: '',
@@ -154,15 +179,15 @@ export async function startScreencastRun(
   port.on('message', run.listener);
   for (const name of PAGE_EVENTS) (guest as NodeJS.EventEmitter).on(name, handlers.onPageEvent);
   run.readField();
+  run.firstFrameTimer = setTimeout(() => {
+    run.firstFrameTimer = null;
+    handlers.onFirstFrameDue(run);
+  }, STREAM_FIRST_FRAME_MS);
+  run.firstFrameTimer.unref?.();
   try {
     await run.start();
   } catch (error) {
     if (stream.run === run) detachRun(cdp, stream, run);
     throw error;
   }
-  run.firstFrameTimer = setTimeout(() => {
-    run.firstFrameTimer = null;
-    handlers.onFirstFrameDue(run);
-  }, STREAM_FIRST_FRAME_MS);
-  run.firstFrameTimer.unref?.();
 }

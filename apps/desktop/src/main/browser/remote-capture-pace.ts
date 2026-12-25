@@ -1,4 +1,5 @@
 import type { BrowserGuestCdp } from './cdp';
+import { CDP_ANSWERED_LATE } from './host-types';
 import { STREAM_FRAME_INTERVAL_MS } from './remote-frame-publish';
 import type { RemoteStream, ScreencastRun } from './remote-stream';
 
@@ -77,7 +78,7 @@ function releaseFrames(cdp: Cdp, run: ScreencastRun): void {
   pace.restartedAt = Date.now();
   run.refreshed = true;
   // Both sent at once: the answer to the stop may wait on a page a dialog holds.
-  void cdp.call(run.guest, 'Page.stopScreencast').catch(() => undefined);
+  void cdp.call(run.guest, 'Page.stopScreencast', {}, undefined, CDP_ANSWERED_LATE).catch(() => undefined);
   void run.start().catch(() => undefined);
 }
 

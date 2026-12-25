@@ -1,8 +1,9 @@
 import type { UserWaitClock } from './user-wait';
 
-/** Race a promise against a timeout and the caller's cancellation. While
- *  `userWait` has a wait open (the person is being asked) the timeout stands
- *  still; it runs on with what was left when the last wait closes. */
+/** Race a promise against a timeout (`Infinity`: none) and the caller's
+ *  cancellation. While `userWait` has a wait open (the person is being asked)
+ *  the timeout stands still; it runs on with what was left when the last wait
+ *  closes. */
 export async function bounded<T>(
   promise: Promise<T>,
   timeoutMs: number,
@@ -20,6 +21,7 @@ export async function bounded<T>(
       let remaining = timeoutMs;
       let armedAt = 0;
       const arm = () => {
+        if (remaining === Number.POSITIVE_INFINITY) return;
         armedAt = Date.now();
         timer = setTimeout(() => {
           onTimeout?.();

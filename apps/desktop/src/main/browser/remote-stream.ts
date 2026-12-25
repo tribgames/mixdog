@@ -82,6 +82,8 @@ export interface ScreencastRun {
   guest: WebContents;
   port: Electron.Debugger;
   documentId: string;
+  /** The documents the page had shown when the run began: a navigation only begun keeps the one shown under its new `documentId`. */
+  commits: number;
   size: string;
   listener(event: unknown, method: string, params: Record<string, unknown>, cdpSession?: string): void;
   /** This run's latest image: its size and the CSS viewport it depicted.

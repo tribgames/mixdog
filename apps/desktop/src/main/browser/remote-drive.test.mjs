@@ -3,7 +3,7 @@ import test from 'node:test';
 
 import { createBrowserRemoteDrive } from './remote-drive.ts';
 
-function fixture({ pane = { size: { width: 1200, height: 800 }, zoom: 0.75 } } = {}) {
+function fixture({ pane = { size: { width: 1200, height: 800 }, zoom: 0.75 }, unfitted } = {}) {
   const log = [];
   const makeGuest = (id) => ({
     id,
@@ -34,6 +34,7 @@ function fixture({ pane = { size: { width: 1200, height: 800 }, zoom: 0.75 } } =
     },
     unfitMetrics: async (guest) => {
       log.push(['unfit', guest.id]);
+      await unfitted;
     },
     drivingChanged: (sessionId, driving) => log.push(['driving', sessionId, driving]),
   });
@@ -102,6 +103,28 @@ test('a pane preset or zoom chosen during the fit wins when it ends', async () =
     ['driving', 's', false],
   ]);
   assert.equal(log.filter(([kind]) => kind === 'reload').length, 0);
+});
+
+test('a page driven again before it answered keeps the pane preset waiting for the end of that drive', async () => {
+  const answer = Promise.withResolvers();
+  const { drive, log, makeGuest } = fixture({ unfitted: answer.promise });
+  const guest = makeGuest(1);
+  await drive.apply('s', guest, PHONE);
+  await drive.configurePane(guest, IPHONE_PRESET);
+  const restored = drive.restore(guest);
+  await drive.apply('s', guest, PHONE);
+  log.length = 0;
+  answer.resolve();
+  await restored;
+  assert.deepEqual(log, [], 'the phone still drives');
+  await drive.restore(guest);
+  assert.deepEqual(
+    log.filter(([kind]) => kind === 'emulate' || kind === 'driving'),
+    [
+      ['emulate', 1, IPHONE_PRESET],
+      ['driving', 's', false],
+    ]
+  );
 });
 
 test('a page without pane choices gets its own zoom back; a destroyed page only ends the drive', async () => {

@@ -25,6 +25,8 @@ export const ACTION_SETTLE_QUIET_MS = 350;
 export const ACTION_SETTLE_LOAD_TIMEOUT_MS = 8_000;
 export const ACTION_SETTLE_DOM_TIMEOUT_MS = 1_500;
 export const CDP_REQUEST_TIMEOUT_MS = 12_000;
+/** For a command Chromium acts on at once though a busy page answers it late: a deadline would only fence the page. */
+export const CDP_ANSWERED_LATE = { timeoutMs: Number.POSITIVE_INFINITY };
 export const COMMAND_TIMEOUT_MS = 42_000;
 export const BACKGROUND_RECLAIM_INTERVAL_MS = 60_000;
 export const SNAPSHOT_MAX_ELEMENTS = 160;
