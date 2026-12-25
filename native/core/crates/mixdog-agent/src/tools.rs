@@ -1679,6 +1679,7 @@ async fn execute_gated(
         Err(error) => {
             // A tool that fails gives the model `Error: <message>` (`execute-call.mjs:69`), once.
             let mut executed = Executed::error(&call.id, crate::agent_tool::dispatch::error_line(&error.message_for_model));
+            executed.message.tool_meta = error.partial.as_deref().and_then(tool_meta_of);
             // Fetch transports already include the failure in their ordered partial output. Keep
             // its image/text parts without changing the result's error classification.
             if matches!(execution_name.as_str(), "local_fetch" | "image_fetch")
@@ -1896,6 +1897,11 @@ fn settle_told_task(env: &CallEnv, meta: Option<&JsonValue>) {
     }
 }
 
+/// A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.
+fn tool_meta_of(output: &ToolOutput) -> Option<JsonValue> {
+    output.meta.as_ref().filter(|m| m.get("code").and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty())).cloned()
+}
+
 /// A tool's returned output as the call's answer.
 async fn completed(
     env: &CallEnv,
@@ -1928,8 +1934,7 @@ async fn completed(
     let mut message = AgentMessage::tool_result(call_id, content, kind);
     message.tool_timing = Some(timing(postprocess_started_at));
     message.ui_diff = output.meta.as_ref().and_then(|m| m.get("uiDiff")).and_then(|d| d.as_str()).map(str::to_owned);
-    // A meta that names a `code` is the result's `toolMeta`; the other metas (`uiDiff`, telemetry) are not.
-    message.tool_meta = output.meta.as_ref().filter(|m| m.get("code").and_then(|c| c.as_str()).is_some_and(|c| !c.is_empty())).cloned();
+    message.tool_meta = tool_meta_of(&output);
     settle_told_task(env, message.tool_meta.as_ref());
     Executed {
         message,

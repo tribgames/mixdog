@@ -39,7 +39,7 @@ export function readCardInput(input = {}, options = {}) {
   const pending = doneCount < groupCount;
   const startedAtMs = Number(startedAt || 0);
   const trimmed = trimTrailing(result);
-  const rt = trimmed && shownTaskStart(trimmed, { command: args?.command, startedAt: startedAtMs });
+  const rt = trimmed && shownTaskStart(trimmed);
   const completedAtMs = Number(completedAt || 0);
   const endMs = pending ? nowMs : completedAtMs || nowMs;
   const elapsedMs = startedAtMs ? Math.max(0, endMs - startedAtMs) : 0;

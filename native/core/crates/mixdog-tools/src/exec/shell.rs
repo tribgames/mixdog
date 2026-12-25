@@ -742,7 +742,7 @@ async fn completed(
     } else {
         None
     };
-    let survivor_warning = survivors_warning(runtime, job).await;
+    let (survivor_warning, survivors) = survivors_warning(runtime, job).await;
     let warning_block = [survivor_warning.as_str(), rewrite_note].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
     let exit = job.exit();
     let mut output = match compaction {
@@ -786,13 +786,14 @@ async fn completed(
             job.foreground_streams(|[out, err]| exit_one_outcome(analysis_command, &out, &err))
         },
     );
-    render_foreground_result(output, command, &warning_block, timeout_ms, &ctx.cancel, tee_tail.as_deref())
+    with_task_meta(render_foreground_result(output, command, &warning_block, timeout_ms, &ctx.cancel, tee_tail.as_deref()), survivors)
 }
 
 /// The shell is gone but the runner saw live processes in its tree: they become a tracked task
-/// so the caller leaves with a task_id that reads, completes on its own and cancels the set.
-async fn survivors_warning(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> String {
-    let Some((tracked, survivors)) = runtime.track_survivors(job) else { return String::new() };
+/// so the caller leaves with a task_id that reads, completes on its own and cancels the set. With it the meta the result
+/// names that task to its card by.
+async fn survivors_warning(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> (String, Option<JsonValue>) {
+    let Some((tracked, survivors)) = runtime.track_survivors(job) else { return (String::new(), None) };
     let mut fenced = false;
     if let Some(prov) = runtime.provenance()
         && let Some(survivor_prov) = tracked.provenance()
@@ -805,10 +806,23 @@ async fn survivors_warning(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> String
     runtime.watch_survivors(&tracked);
     if fenced {
         runtime.cancel_fenced_survivors(&tracked).await;
-        return String::new();
+        return (String::new(), None);
     }
     let heading = if survivors.reachable { SURVIVING_DESCENDANTS_WARNING } else { SURVIVING_DESCENDANTS_UNREACHABLE_WARNING };
-    format!("{heading}\n{}", tracked.render(true, None))
+    let meta = serde_json::json!({ "code": "shell-survivors", "executionId": tracked.id, "card": tracked.start_card() });
+    (format!("{heading}\n{}", tracked.render(true, None)), Some(meta))
+}
+
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+fn with_task_meta(outcome: ToolOutcome, meta: Option<JsonValue>) -> ToolOutcome {
+    let Some(meta) = meta else { return outcome };
+    match outcome {
+        Ok(output) => Ok(ToolOutput { meta: Some(meta), ..output }),
+        Err(mut error) => {
+            error.partial.get_or_insert_default().meta = Some(meta);
+            Err(error)
+        }
+    }
 }
 
 fn partial_failure(code: ToolErrorCode, text: String, payload: String) -> ToolError {
@@ -912,7 +926,7 @@ fn backgrounded(job: &Job, command: &str, guard_note: &str, message: &str) -> To
     }
     let mut output = text_output(prepend_warning(command, lines.join("\n")));
     // The task-report chain reads this meta: a reported turn's answer waits for this job's completion turn.
-    output.meta = Some(serde_json::json!({ "code": "shell-report", "executionId": job.id }));
+    output.meta = Some(serde_json::json!({ "code": "shell-report", "executionId": job.id, "card": job.start_card() }));
     Ok(output)
 }
 
@@ -1866,10 +1880,11 @@ impl ShellTool {
                 }
                 let mut failure = input_failure(error);
                 if settled {
-                    let warning = survivors_warning(runtime, job).await;
+                    let (warning, survivors) = survivors_warning(runtime, job).await;
                     if !warning.is_empty() {
                         failure.message_for_model.push_str(&format!("\n\n{warning}"));
                     }
+                    return with_task_meta(Err(failure), survivors);
                 }
                 return Err(failure);
             }

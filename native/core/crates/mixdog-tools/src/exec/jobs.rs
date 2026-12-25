@@ -88,6 +88,7 @@ pub use checkin::CHECK_IN_STATUS;
 use checkin::CheckIns;
 pub use checkin::check_in_interval_ms;
 pub use checkin::checked_in_job;
+pub use registry::CommandMask;
 pub use registry::ExecRuntime;
 pub use registry::StartError;
 pub use state::Job;
@@ -574,8 +575,6 @@ pub fn most_significant_duration(ms: u64) -> String {
     }
 }
 
-/// The characters of its command a completion names its task by.
-const NOTICE_LABEL_CHARS: usize = 60;
 /// The run time from which a completion says how long the task took.
 const NOTICE_DURATION_MS: u64 = 60_000;
 
@@ -816,6 +815,7 @@ mod tests {
             settled: watch::channel(settled).0,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(runtime.delivered_changed.clone()),
+            mask: runtime.mask.clone(),
         }
     }
 
@@ -869,6 +869,35 @@ mod tests {
         );
     }
 
+    /// A remembered password that a cut crosses is masked before the cut, in the note, the card and every label.
+    #[test]
+    fn a_password_that_a_cut_crosses_leaves_no_part_of_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        runtime.set_mask(Box::new(|owner, text| {
+            assert_eq!(owner.as_str(), "t1");
+            text.replace("hunter2  swordfish-battery-staple", "[redacted]")
+        }));
+        // One lead for each cut: the note's 60, a label's 120, the card's 160.
+        for lead in [45, 105, 145] {
+            let mut state = JobState::new(None);
+            state.exit = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
+            state.finished = true;
+            state.finished_ms = Some(12_000);
+            let command = format!("{} hunter2  swordfish-battery-staple --rest {}", "a".repeat(lead), "b".repeat(100));
+            let job = Job { command, ..test_job(&runtime, "task-n", dir.path(), state, true) };
+            for (what, text) in [
+                ("note", job.notification("[stdout]\nok\n")),
+                ("survivors", job.survivors_notification()),
+                ("card", job.notice_card("completed").to_string()),
+                ("check-in", job.check_in_notification(60_000, &[], 60_000)),
+                ("task read", job.render(false, None)),
+            ] {
+                assert!(!text.contains("hunter2") && !text.contains("swordfish"), "{lead} {what}: {text}");
+            }
+        }
+    }
+
     /// The card's text, put together from the note and the facts beside it, is the envelope a card always showed.
     #[test]
     fn the_card_of_a_completion_shows_the_whole_command_the_exit_and_the_time() {
@@ -900,7 +929,9 @@ mod tests {
             let job = Job { command: command.clone(), ..test_job(&runtime, "task-n", dir.path(), state, true) };
             let note = job.notification(output);
             let card = job.notice_card(task);
-            let text = mixdog_protocol::text_class::completion_card_text(&note, &card).expect("a card").replace(&shown_path(&job.stdout_log), "LOG");
+            let text = mixdog_protocol::text_class::completion_card_text(&note, &card).expect("a card");
+            assert_eq!(mixdog_protocol::text_class::completion_notes(&text), note, "the note comes back from its card's text");
+            let text = text.replace(&shown_path(&job.stdout_log), "LOG");
             let body = if output.is_empty() { String::new() } else { format!("{output}\n") };
             assert_eq!(
                 text,
@@ -909,6 +940,10 @@ mod tests {
                 )
             );
         }
+        let job = Job { command, survivors: true, ..test_job(&runtime, "task-n", dir.path(), JobState::new(None), true) };
+        let note = job.survivors_notification();
+        let text = mixdog_protocol::text_class::completion_card_text(&note, &job.notice_card("completed")).expect("a card");
+        assert_eq!(mixdog_protocol::text_class::completion_notes(&format!("{text}\n{text}")), format!("{note}\n{note}"));
     }
 
     #[test]

@@ -775,6 +775,12 @@ impl SensitiveStore {
             out.insert("meta".into(), meta);
             changed = true;
         }
+        // What a start note's card shows beside its text.
+        if let Some(card) = message.pointer("/toolMeta/card") {
+            let next = redact_json_value(self, session, card);
+            changed |= next != *card;
+            out["toolMeta"]["card"] = next;
+        }
         let replay_holds = has_replay_state(message) && self.contains(session, &replay_state_text(message));
         if !changed && !replay_holds {
             return message.clone();

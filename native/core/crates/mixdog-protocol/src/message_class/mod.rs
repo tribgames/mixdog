@@ -278,16 +278,29 @@ pub fn row_facts(message: &mut Value, text: &mut UserText<'_>) -> Option<RowFact
     Some(facts)
 }
 
-/// The message without the display facts [`row_facts`] wrote into its `meta` (`taskCard`, `turnEnd`): the
-/// conversation message as the model context holds it (today's `session.messages`, which never carried them). A
-/// `meta` left empty is the one [`set_meta`] created, so it goes too.
+/// What a card shows beside a row's text, in the row's `toolMeta`, in `meta.execution` and in each of
+/// `meta.transcript.completions`.
+const CARD: &str = "card";
+
+/// The message without the display facts [`row_facts`] wrote into its `meta` (`taskCard`, `turnEnd`) and without the facts
+/// only its card shows ([`CARD`]): the conversation message as the model context holds it (today's `session.messages`,
+/// which never carried them). A `meta` left empty is the one [`set_meta`] created, so it goes too.
 pub fn without_display_facts(message: &mut Value) {
     let Some(row) = message.as_object_mut() else {
         return;
     };
+    let no_card = |holder: Option<&mut Value>| {
+        if let Some(holder) = holder.and_then(Value::as_object_mut) {
+            holder.shift_remove(CARD);
+        }
+    };
+    no_card(row.get_mut("toolMeta"));
     let Some(meta) = row.get_mut("meta").and_then(Value::as_object_mut) else {
         return;
     };
+    no_card(meta.get_mut("execution"));
+    let completions = meta.get_mut("transcript").and_then(|transcript| transcript.get_mut("completions")).and_then(Value::as_array_mut);
+    completions.into_iter().flatten().for_each(|one| no_card(Some(one)));
     let had = meta.shift_remove(TASK_CARD).is_some() | meta.shift_remove(TURN_END).is_some();
     if had && meta.is_empty() {
         row.shift_remove("meta");
@@ -381,6 +394,24 @@ mod skill_row_tests {
         );
         batch["meta"]["transcript"]["completions"][0].as_object_mut().unwrap().shift_remove("card");
         assert!(super::shown_completions(&batch).is_none(), "an older row shows as it did");
+    }
+
+    /// What a card shows beside a text is no part of the message the model context holds, wherever it is stored.
+    #[test]
+    fn the_model_context_holds_no_fact_that_only_a_card_shows() {
+        let card = json!({ "summary": "Shell task completed (exit 0): npm test" });
+        let mut note = json!({ "role": "user", "content": "n", "meta": { "source": "task-notification",
+            "execution": { "id": "t1", "card": card }, "taskCard": { "name": "shell" },
+            "transcript": { "completions": [{ "executionId": "t1", "card": card }, { "executionId": "t2" }] } } });
+        super::without_display_facts(&mut note);
+        assert_eq!(
+            note,
+            json!({ "role": "user", "content": "n", "meta": { "source": "task-notification", "execution": { "id": "t1" },
+                "transcript": { "completions": [{ "executionId": "t1" }, { "executionId": "t2" }] } } })
+        );
+        let mut start = json!({ "role": "tool", "content": "s", "toolMeta": { "code": "shell-report", "executionId": "t1", "card": { "label": "npm test" } } });
+        super::without_display_facts(&mut start);
+        assert_eq!(start, json!({ "role": "tool", "content": "s", "toolMeta": { "code": "shell-report", "executionId": "t1" } }));
     }
 
     /// A card stored named `tool` (a detached tool call's notification, before such cards were named) reads as the card the

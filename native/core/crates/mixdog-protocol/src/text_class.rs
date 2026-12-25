@@ -140,12 +140,29 @@ fn after_element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     Some(&inner[inner.find(&close)? + close.len()..])
 }
 
+fn element(name: &str, value: &str) -> String {
+    format!("<{name}>{}</{name}>\n", value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))
+}
+
+/// The characters of its command a shell completion names its task by.
+const SHELL_NAME_CHARS: usize = 60;
+
+/// What a shell completion's `<summary>` names: the command's start, which tells apart tasks that ran together. The status
+/// and the exit are their own fields; the readers put the card's sentence together ([`parse_task_notification`]).
+pub fn shell_task_name(command: &str) -> String {
+    let flat = mixdog_js::js_words(command).collect::<Vec<_>>().join(" ");
+    let short = mixdog_js::slice_utf16(&flat, SHELL_NAME_CHARS);
+    let more = if short.len() < flat.len() { "…" } else { "" };
+    format!("Shell task \"{short}{more}\"")
+}
+
+const RESULT: &str = "<result>\n";
+
 /// A shell completion as its card shows it: the note `text` the model reads with the facts of `card`, which travel beside it
 /// and never reach the model (`summary`: the whole sentence with the command, `exitCode`, `outputFile`, `lead`: the exit and
 /// duration line that opens the result). `None` for any other text.
 pub fn completion_card_text(text: &str, card: &Value) -> Option<String> {
     let field = |name: &str| card.get(name).and_then(Value::as_str).filter(|value| !value.is_empty());
-    let element = |name: &str, value: &str| format!("<{name}>{}</{name}>\n", value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"));
     let summary = field("summary")?;
     let (head, rest) = js_trim(text).split_once("</status>\n")?;
     if !head.starts_with("<task-notification>\n") {
@@ -160,7 +177,6 @@ pub fn completion_card_text(text: &str, card: &Value) -> Option<String> {
         }
     }
     let Some(lead) = field("lead") else { return Some(out + rest) };
-    const RESULT: &str = "<result>\n";
     match rest.split_once(RESULT) {
         Some((notes, body)) => {
             // A long run's duration opens the note's result; the lead says it.
@@ -176,6 +192,52 @@ pub fn completion_card_text(text: &str, card: &Value) -> Option<String> {
     Some(out)
 }
 
+static SHELL_SENTENCE: LazyLock<JsRegex> = LazyLock::new(|| re(r"^Shell task (?:was )?\w+ \(exit (-?\d+|n/a)\)(?:: ([\s\S]*))?$", ""));
+
+/// The notes the model read for `shown`, the text of a completion's card ([`completion_card_text`]) or of a batch of them. A
+/// text no shell completion's card shows stays as it is.
+pub fn completion_notes(shown: &str) -> String {
+    const CLOSE: &str = "</task-notification>";
+    let mut notes = Vec::new();
+    let mut rest = shown;
+    loop {
+        let end = rest.find("</task-notification>\n<task-notification>\n").map(|at| at + CLOSE.len());
+        let one = end.map_or(rest, |end| &rest[..end]);
+        notes.push(completion_note(one).unwrap_or_else(|| one.to_owned()));
+        let Some(end) = end else { return notes.join("\n") };
+        rest = &rest[end + 1..];
+    }
+}
+
+fn completion_note(shown: &str) -> Option<String> {
+    let (head, rest) = js_trim(shown).split_once("</status>\n")?;
+    let status = head.strip_prefix("<task-notification>\n")?.rsplit_once("<status>")?.1;
+    let rest = after_element(rest, "exit-code").unwrap_or(rest);
+    let after = after_element(rest, "summary")?;
+    let sentence = rest.strip_prefix("<summary>")?.split_once("</summary>")?.0.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let sentence = SHELL_SENTENCE.captures(&sentence)?;
+    let exit = sentence.get(1).unwrap_or_default();
+    let mut out = format!("{head}</status>\n");
+    if !matches!((status, exit), ("completed", "0") | ("failed" | "cancelled", "n/a")) {
+        out.push_str(&element("exit-code", exit));
+    }
+    out.push_str(&element("summary", &shell_task_name(sentence.get(2).unwrap_or_default())));
+    let own = after_element(after, "output-file").unwrap_or(after);
+    let Some((notes, body)) = own.split_once(RESULT) else { return Some(out + after) };
+    let (lead, body) = body.split_once('\n').filter(|(lead, _)| lead.starts_with("exit code: ") || lead.starts_with("duration: ")).unwrap_or(("", body));
+    // The model reads the time of a run of a minute or more, which alone is written in minutes.
+    let long = lead.rfind("duration: ").map(|at| &lead[at..]).filter(|time| time.contains("m "));
+    if body.starts_with("</result>") || body.starts_with("(no new output)\n</result>") {
+        out.push_str(&after[..after.len() - own.len()]);
+    }
+    out.push_str(notes);
+    match (long, body.strip_prefix("</result>\n")) {
+        (None, Some(end)) => out.push_str(end),
+        (long, _) => out.push_str(&format!("{RESULT}{}{body}", long.map(|time| format!("{time}\n")).unwrap_or_default())),
+    }
+    Some(out)
+}
+
 static START_NOTE: LazyLock<JsRegex> = LazyLock::new(|| {
     re(
         r"^(?:started in the background|moved to background (?:at timeout|on new user input) after \d+s|moved to background after (?:the \d+s hold|\d+s because a notification arrived \(delivered to you now\)))$",
@@ -185,9 +247,9 @@ static START_NOTE: LazyLock<JsRegex> = LazyLock::new(|| {
 const STILL_RUNNING: &str = "; still running. Its result is delivered automatically when it finishes.";
 const NOT_AN_ERROR: &str = " — still running, not an error";
 
-/// `shownTaskStart`: a start note as its card shows it: the sentences the model's text leaves out, the command from the call's
-/// own arguments and the start time of its card. `None` for any other text, a command's own output among them.
-pub fn shown_task_start(text: &str, command: &str, started_at: i64) -> Option<String> {
+/// `shownTaskStart`: a start note as its card shows it, with the sentences the model's text leaves out. `None` for any other
+/// text, a command's own output among them.
+pub fn shown_task_start(text: &str) -> Option<String> {
     let (head, body) = text.split_once("\n\n").map_or((text, None), |(head, body)| (head, Some(body)));
     let mut lines: Vec<String> = head.split('\n').map(str::to_owned).collect();
     let told = if head.starts_with("agent task: ") {
@@ -202,19 +264,11 @@ pub fn shown_task_start(text: &str, command: &str, started_at: i64) -> Option<St
         let at = lines.iter().position(|line| line == "notification: on completion")?;
         told.clone_into(&mut lines[at]);
     } else {
-        if lines[0] != "background task" {
+        if lines[0] != "background task" || !lines.iter().any(|line| line == "status: running") {
             return None;
         }
-        let status = lines.iter().position(|line| line == "status: running")?;
-        if let Some(at) = lines.iter().position(|line| START_NOTE.is_match(line)) {
-            lines[at].push_str(STILL_RUNNING);
-            if started_at > 0 && !lines.iter().any(|line| line.starts_with("started: ")) {
-                lines.insert(status + 1, format!("started: {}", mixdog_js::time::iso_from_ms(started_at)));
-            }
-            let label = mixdog_js::slice_utf16(&mixdog_js::js_words(command).collect::<Vec<_>>().join(" "), 120);
-            if !label.is_empty() && !lines.iter().any(|line| line.starts_with("label: ")) {
-                lines.insert(status, format!("label: {label}"));
-            }
+        if let Some(line) = lines.iter_mut().find(|line| START_NOTE.is_match(line)) {
+            line.push_str(STILL_RUNNING);
             if let Some(body) = body.as_mut().filter(|body| body.starts_with("[progress] ")) {
                 let end = body.find('\n').unwrap_or(body.len());
                 if !body[..end].ends_with(NOT_AN_ERROR) {
@@ -232,6 +286,47 @@ pub fn shown_task_start(text: &str, command: &str, started_at: i64) -> Option<St
     }
     let head = lines.join("\n");
     Some(body.map_or(head.clone(), |body| format!("{head}\n\n{body}")))
+}
+
+/// A shell result cut at the block that opens with `head`: what stands before it, the block's lines, and what follows them.
+fn task_block<'a>(text: &'a str, head: &str) -> Option<(&'a str, Vec<&'a str>, &'a str)> {
+    let at = text.match_indices(head).map(|(at, _)| at).find(|at| *at == 0 || text[..*at].ends_with('\n'))?;
+    let (before, block) = text.split_at(at);
+    let (lines, rest) = block.split_at(block.find("\n\n").unwrap_or(block.len()));
+    Some((before, lines.split('\n').collect(), rest))
+}
+
+/// The result that started shell task `id` as its card shows it: with the facts of `card`, which travel beside it and never
+/// reach the model (`label`: the command, `started`), and the sentences the model's text leaves out. `None`: it names no such
+/// task.
+pub fn task_start_card_text(text: &str, id: &str, card: &Value) -> Option<String> {
+    let (before, mut lines, rest) = task_block(text, &format!("background task\ntask_id: {id}\n"))?;
+    let status = lines.iter().position(|line| line.starts_with("status: "))?;
+    let field = |name: &str| card.get(name).and_then(Value::as_str).filter(|value| !value.is_empty()).map(|value| format!("{name}: {value}"));
+    let (label, started) = (field("label"), field("started").filter(|_| !lines.iter().any(|line| line.starts_with("started: "))));
+    if let Some(started) = &started {
+        lines.insert(status + 1, started);
+    }
+    if let Some(label) = &label {
+        lines.insert(status, label);
+    }
+    let block = lines.join("\n") + rest;
+    Some(format!("{before}{}", shown_task_start(&block).unwrap_or(block)))
+}
+
+/// The text the model read for `shown`, a start card's text ([`task_start_card_text`]).
+pub fn task_start_note(shown: &str) -> String {
+    let Some((before, lines, rest)) = task_block(shown, "background task\ntask_id: ") else { return shown.to_owned() };
+    // The model reads the start time of a task that has already ended.
+    let ended = lines.iter().any(|line| line.starts_with("finished: "));
+    let lines: Vec<&str> = lines
+        .into_iter()
+        .filter(|line| !line.starts_with("label: ") && (ended || !line.starts_with("started: ")))
+        .map(|line| line.strip_suffix(STILL_RUNNING).filter(|note| START_NOTE.is_match(note)).unwrap_or(line))
+        .collect();
+    let (progress, after) =
+        rest.split_at(rest.strip_prefix("\n\n[progress] ").map_or(0, |body| rest.len() - body.len() + body.find('\n').unwrap_or(body.len())));
+    format!("{before}{}{}{after}", lines.join("\n"), progress.strip_suffix(NOT_AN_ERROR).unwrap_or(progress))
 }
 
 fn is_bracketed_shell_notification_envelope(value: &str) -> bool {
@@ -387,21 +482,21 @@ mod tests {
     #[test]
     fn a_start_note_shows_its_whole_sentences() {
         let short = "background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold\n\n[progress] 1 KB\n\n[stdout]\nstarted in the background";
-        let whole = "background task\ntask_id: t1\nlabel: npm test\nstatus: running\nstarted: 1970-01-01T00:00:01.000Z\nlogs: L\nmoved to background after the 60s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 1 KB — still running, not an error\n\n[stdout]\nstarted in the background";
-        assert_eq!(shown_task_start(short, "npm\n test", 1000).as_deref(), Some(whole));
+        let whole = "background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 1 KB — still running, not an error\n\n[stdout]\nstarted in the background";
+        assert_eq!(shown_task_start(short).as_deref(), Some(whole));
         let tool = "background task\ntask_id: t1\nsurface: tool\ntool: media\nstatus: running\n\nstarted in the background\n\nUnder way.";
         assert_eq!(
-            shown_task_start(tool, "", 0).as_deref(),
+            shown_task_start(tool).as_deref(),
             Some(
                 "background task\ntask_id: t1\nsurface: tool\ntool: media\nstatus: running\n\nstarted in the background; still running. Its result is delivered automatically when it finishes.\n\nUnder way."
             )
         );
         assert_eq!(
-            shown_task_start("agent task: t9\nstatus: running\nnotification: on completion", "", 0).as_deref(),
+            shown_task_start("agent task: t9\nstatus: running\nnotification: on completion").as_deref(),
             Some("agent task: t9\nstatus: running\nnotification: completion will be delivered automatically.")
         );
         for same in ["started in the background", whole, "background task\ntask_id: t1\nstatus: completed\n\nstarted in the background"] {
-            assert!(shown_task_start(same, "npm test", 1000).is_none(), "{same}");
+            assert!(shown_task_start(same).is_none(), "{same}");
         }
     }
 }

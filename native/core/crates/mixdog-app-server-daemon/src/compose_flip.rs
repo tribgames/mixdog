@@ -3209,6 +3209,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_store::work_provenance::WorkProvenanceStore::in_memory()
     });
     b.exec.set_provenance(work_provenance.clone());
+    b.exec.set_mask(Box::new({
+        let sensitive = sensitive.clone();
+        move |owner, command| sensitive.redact_text(owner.as_str(), command)
+    }));
     let activity = mixdog_core::run_host::agent_activity::AgentActivity::new(late.clone());
     let job_board = mixdog_agent::agent_tool::board::JobBoard::new(
         clock_agent.clone(),
@@ -6696,9 +6700,9 @@ impl mixdog_services::voice::SessionPromptSource for DirectoryVoicePromptSource 
         if let Ok(items) = directory.transcript_tail_items(thread, 32).await {
             for item in items.iter().rev() {
                 match item {
-                    mixdog_protocol::ThreadItem::UserMessage { display_text, .. } if context.recent_texts.len() < 10 => {
+                    mixdog_protocol::ThreadItem::UserMessage { display_text, details, .. } if context.recent_texts.len() < 10 => {
                         if !display_text.trim().is_empty() {
-                            context.recent_texts.push(display_text.as_str().to_owned());
+                            context.recent_texts.push(mixdog_core_session::session::user_text_for_model(display_text, details));
                         }
                     }
                     mixdog_protocol::ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. }

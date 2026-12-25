@@ -20,7 +20,6 @@ use super::jobs::ExecRuntime;
 use super::jobs::Job;
 use super::jobs::JobStatus;
 use super::jobs::ReadOptions;
-use super::jobs::label_of;
 use crate::orch::util::spec_from_def;
 
 /// The answer to the removed blocking `task wait`: what the model does instead.
@@ -134,7 +133,7 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], ctx: &ToolC
         .filter_map(|j| j.silence_note(runtime.now_ms()).map(|note| format!("- {} {note}", j.id)))
         .collect();
     for job in jobs {
-        let label = label_of(&job.command);
+        let label = job.label();
         let label = if label.is_empty() { String::new() } else { format!(" label={label}") };
         let error = job.failure_error().map_or(String::new(), |e| format!(" error={e}"));
         out.push(format!("- {} shell/shell {}{label}{error}", job.id, job.status().as_str()));

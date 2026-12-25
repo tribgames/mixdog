@@ -46,7 +46,10 @@ async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes(
     config.survivors = Some(watch.clone());
     let runtime = ExecRuntime::new(config);
     let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
-    let text = body(shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
+    let result = shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await;
+    let meta = result.as_ref().ok().and_then(|out| out.meta.clone()).unwrap_or_default();
+    assert_eq!((&meta["code"], &meta["executionId"], &meta["card"]["label"]), (&"shell-survivors".into(), &"task-s1".into(), &"echo hi".into()), "{meta}");
+    let text = body(result);
     assert_eq!(
         text,
         "[exit code: 0]\n⚠️ the command finished but left descendants running: they are tracked as the task below, and `task cancel` terminates them.\nbackground task\ntask_id: task-s1\nstatus: running\n\nhi\n"

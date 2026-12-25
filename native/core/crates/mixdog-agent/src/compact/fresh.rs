@@ -533,7 +533,7 @@ fn sha16(text: &str) -> String {
 /// `messages=N sha256=… roles=…`: the header names the history the summary
 /// replaced.
 pub(super) fn compact_header(rows: &dyn MessageRows, old_history: &[AgentMessage]) -> String {
-    let rows: Vec<JsonValue> = old_history.iter().map(|m| rows.row(m)).collect();
+    let rows: Vec<JsonValue> = old_history.iter().map(|m| rows.model_row(m)).collect();
     let mut counts: Vec<(&str, usize)> = Vec::new();
     for m in old_history {
         let role = role_name(m.role());

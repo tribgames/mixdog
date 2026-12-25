@@ -134,9 +134,8 @@ test('a start note shows its whole sentences, and output that reads like one sta
   const short =
     'background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold\n\n[progress] 1 KB\n\n[stdout]\nstarted in the background';
   const whole =
-    'background task\ntask_id: t1\nlabel: npm test\nstatus: running\nstarted: 1970-01-01T00:00:01.000Z\nlogs: L\nmoved to background after the 60s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 1 KB — still running, not an error\n\n[stdout]\nstarted in the background';
-  const call = { command: 'npm\n test', startedAt: 1000 };
-  assert.equal(shownTaskStart(short, call), whole);
+    'background task\ntask_id: t1\nstatus: running\nlogs: L\nmoved to background after the 60s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 1 KB — still running, not an error\n\n[stdout]\nstarted in the background';
+  assert.equal(shownTaskStart(short), whole);
   const tool = 'background task\ntask_id: t1\nsurface: tool\ntool: media\nstatus: running\n\nstarted in the background';
   assert.equal(
     shownTaskStart(`${tool}\n\nUnder way.`),
@@ -151,5 +150,5 @@ test('a start note shows its whole sentences, and output that reads like one sta
     whole,
     'background task\ntask_id: t1\nstatus: completed\n\nstarted in the background',
   ])
-    assert.equal(shownTaskStart(same, call), same);
+    assert.equal(shownTaskStart(same), same);
 });

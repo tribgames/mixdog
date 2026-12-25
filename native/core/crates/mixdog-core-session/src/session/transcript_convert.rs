@@ -656,6 +656,50 @@ mod tests {
         assert_eq!(end_of(by_user, "[Request interrupted]"), (TurnEndStatus::Cancelled, None));
     }
 
+    /// A shell card shows the facts stored beside its text, and what another session reads of it is the text alone, as the
+    /// model that ran the command got it.
+    #[test]
+    fn a_shell_card_shows_facts_that_a_read_of_the_session_does_not_hand_over() {
+        let text_of = |item: &ThreadItem| {
+            let ThreadItem::ToolCall { run, .. } = item else { panic!("{item:?}") };
+            let Some(MaybeBlob::Inline(text)) = run.raw_result.as_ref().or(run.result.as_ref()) else { panic!("{item:?}") };
+            text.as_str().to_owned()
+        };
+        let read = |item: &ThreadItem| {
+            let row = crate::session::transcript_row(item);
+            row.get("rawResult").or_else(|| row.get("result")).cloned().unwrap_or_default()
+        };
+        let command = format!("npm test {}", "a".repeat(80));
+        let note = format!(
+            "<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n<summary>Shell task \"{}…\"</summary>\n<result>\nduration: 2m 5s\nok\n</result>\n</task-notification>",
+            &command[..60]
+        );
+        let card = json!({ "summary": format!("Shell task completed (exit 0): {command}"), "exitCode": "0", "outputFile": "L", "lead": "exit code: 0, duration: 2m 5s" });
+        let body = json!({ "role": "user", "content": note, "meta": { "source": "task-notification",
+            "execution": { "surface": "shell", "id": "t1", "status": "completed", "card": card },
+            "taskCard": { "name": "shell", "args": { "type": "result", "status": "completed", "task_id": "t1", "surface": "shell" }, "isError": false } } });
+        let shown = commit(&mut SessionState::new(16), "u1", body);
+        let [Shown::Item(item)] = &shown[..] else { panic!("one card: {shown:?}") };
+        assert!(text_of(item).contains(&command) && text_of(item).contains("exit code: 0, duration: 2m 5s\nok"), "{}", text_of(item));
+        assert_eq!(read(item), json!(note));
+
+        let block =
+            |label: &str, started: &str, told: &str| format!("a guard note\nbackground task\ntask_id: t1\n{label}status: running\n{started}logs: L\n{told}");
+        let (label, started) = ("label: npm test\n", "started: 2026-01-02T03:04:06.678Z\n");
+        let moved = "moved to background after the 1s hold";
+        let queued = "shell admission wait exceeded 20ms; queued as background task [task_id: t1] that starts when an execution slot frees.";
+        for (told, whole) in
+            [(moved, "moved to background after the 1s hold; still running. Its result is delivered automatically when it finishes."), (queued, queued)]
+        {
+            let text = block("", "", told);
+            let body = json!({ "role": "tool", "toolCallId": "c1", "content": text,
+                "toolMeta": { "code": "shell-report", "executionId": "t1", "card": { "label": "npm test", "started": "2026-01-02T03:04:06.678Z" } } });
+            let item = tool_result_update(&body).expect("the call's result");
+            assert_eq!(text_of(&item), block(label, started, whole));
+            assert_eq!(read(&item), json!(text));
+        }
+    }
+
     /// The roster account that served an answer is stored on the row (`providerMetadata.accountRouting`) and rides only the
     /// model proxy's history; the items a phone or remote peer is sent from that row carry none of it.
     #[test]

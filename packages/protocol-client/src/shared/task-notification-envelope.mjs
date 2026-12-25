@@ -116,9 +116,9 @@ const startNoteLine = (body) =>
 const progressLine = (body) =>
   body.replace(/^\[progress\] [^\n]*/, (line) => (line.endsWith(NOT_AN_ERROR) ? line : line + NOT_AN_ERROR));
 
-// A start note as its card shows it: the sentences the model's text leaves out, the command from the call's own arguments
-// and the start time of its card. Any other text, a command's own output among them, comes back as it is.
-export function shownTaskStart(text, { command = '', startedAt = 0 } = {}) {
+// A start note as its card shows it, with the sentences the model's text leaves out. Any other text, a command's own output
+// among them, comes back as it is.
+export function shownTaskStart(text) {
   const gap = text.indexOf('\n\n');
   const lines = (gap < 0 ? text : text.slice(0, gap)).split('\n');
   let body = gap < 0 ? null : text.slice(gap + 2);
@@ -131,8 +131,7 @@ export function shownTaskStart(text, { command = '', startedAt = 0 } = {}) {
       `notification: completion ${queued ? 'of the turn that takes this message ' : ''}will be delivered automatically.`;
     return shown();
   }
-  const status = lines.indexOf('status: running');
-  if (lines[0] !== 'background task' || status < 0) return text;
+  if (lines[0] !== 'background task' || !lines.includes('status: running')) return text;
   const at = lines.findIndex((line) => START_NOTE.test(line));
   if (at < 0) {
     const told = body !== null && lines.includes('surface: tool') ? startNoteLine(body) : null;
@@ -141,13 +140,6 @@ export function shownTaskStart(text, { command = '', startedAt = 0 } = {}) {
     return shown();
   }
   lines[at] += STILL_RUNNING;
-  if (startedAt > 0 && !lines.some((line) => line.startsWith('started: ')))
-    lines.splice(status + 1, 0, `started: ${new Date(startedAt).toISOString()}`);
-  const label = String(command ?? '')
-    .trim()
-    .replace(/\s+/g, ' ')
-    .slice(0, 120);
-  if (label && !lines.some((line) => line.startsWith('label: '))) lines.splice(status, 0, `label: ${label}`);
   if (body !== null) body = progressLine(body);
   return shown();
 }

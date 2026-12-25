@@ -197,7 +197,7 @@ impl ExecRuntime {
         let others: Vec<String> = silent
             .iter()
             .filter(|(other, ms, _)| other.id != job.id && *ms >= CHECK_IN_FIRST_MS)
-            .map(|(other, ms, _)| format!("- {} for {}: {}", other.id, most_significant_duration(*ms), label_of(&other.command)))
+            .map(|(other, ms, _)| format!("- {} for {}: {}", other.id, most_significant_duration(*ms), other.label()))
             .collect();
         entry.sent += 1;
         entry.since = Some(now);

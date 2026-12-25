@@ -174,6 +174,9 @@ impl Drop for ReapGuard<'_> {
     }
 }
 
+/// A command with the remembered secrets of the thread that ran it hidden.
+pub type CommandMask = Box<dyn Fn(&ThreadId, &str) -> String + Send + Sync>;
+
 /// The jobs of one runtime.
 pub struct ExecRuntime {
     pub(crate) config: ExecConfig,
@@ -208,6 +211,8 @@ pub struct ExecRuntime {
     expiry_wake: Arc<tokio::sync::Notify>,
     pub(super) delivered_changed: watch::Sender<u64>,
     pub(super) provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
+    /// [`Self::set_mask`], shared with every job.
+    pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
     /// Each owner's quiet check-ins ([`super::checkin`]).
     pub(super) check_ins: Mutex<HashMap<ThreadId, CheckIns>>,
     /// Held while a check-in is decided and delivered, and by a job's end before it withdraws its check-in, so a check-in
@@ -393,6 +398,7 @@ impl ExecRuntime {
             expiry_wake: Arc::new(tokio::sync::Notify::new()),
             delivered_changed: watch::channel(0).0,
             provenance: Mutex::new(None),
+            mask: Arc::default(),
             check_ins: Mutex::new(HashMap::new()),
             check_in_gate: tokio::sync::Mutex::new(()),
             adopted: Mutex::new(HashMap::new()),
@@ -404,6 +410,11 @@ impl ExecRuntime {
     /// Binds a durable launch provenance and wake-suppression store to this shell runtime.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
         *lock(&self.provenance) = Some(provenance);
+    }
+
+    /// Binds what hides an owner's remembered secrets in a command before any of it is cut.
+    pub fn set_mask(&self, mask: CommandMask) {
+        let _ = self.mask.set(mask);
     }
 
     /// Configured launch provenance store, if any.
@@ -584,7 +595,7 @@ impl ExecRuntime {
     pub fn active(&self, owner: &ThreadId, awaited_only: bool) -> Vec<(String, String)> {
         let jobs: Vec<Arc<Job>> = lock(&self.jobs).values().filter(|job| &job.owner == owner).cloned().collect();
         let mut rows: Vec<_> =
-            jobs.into_iter().filter(|job| job.counts_as_active(awaited_only)).map(|job| (job.started_ms, job.id.clone(), label_of(&job.command))).collect();
+            jobs.into_iter().filter(|job| job.counts_as_active(awaited_only)).map(|job| (job.started_ms, job.id.clone(), job.label())).collect();
         rows.sort();
         rows.into_iter().map(|(_, id, label)| (id, label)).collect()
     }
@@ -719,6 +730,7 @@ impl ExecRuntime {
             settled,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
+            mask: self.mask.clone(),
         });
         lock(&self.jobs).insert(task_id, job.clone());
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
@@ -789,6 +801,7 @@ impl ExecRuntime {
             settled,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
+            mask: self.mask.clone(),
         });
         lock(&self.jobs).insert(task_id, job.clone());
         (job, queued_cancel, logs)
@@ -1144,6 +1157,7 @@ impl ExecRuntime {
             settled,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
+            mask: self.mask.clone(),
         });
         // The survivors run on the job's lease and finished viewer: move both under `job`'s state
         // lock while linking `survivor_successor`, avoiding a duplicate `VIEWER_MEMORY_CAP` copy.
@@ -1399,6 +1413,7 @@ impl ExecRuntime {
             settled,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
+            mask: self.mask.clone(),
         }
     }
 

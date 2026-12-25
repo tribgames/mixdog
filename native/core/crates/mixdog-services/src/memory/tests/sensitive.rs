@@ -140,6 +140,8 @@ fn a_completion_card_on_a_stored_message_takes_the_marker() {
     assert!(!stored.to_string().contains("730215"), "{stored}");
     assert_eq!(stored["meta"]["taskCard"]["result"], "The code is [redacted].");
     assert_eq!(stored["meta"]["source"], "task-notification");
+    let start = serde_json::json!({ "role": "tool", "content": "started", "toolMeta": { "code": "shell-report", "card": { "label": "echo 730215" } } });
+    assert_eq!(store.redact_message("owner", &start)["toolMeta"], serde_json::json!({ "code": "shell-report", "card": { "label": "echo [redacted]" } }));
 }
 
 #[test]
