@@ -16,7 +16,7 @@ the top of the section, before the first line of the notes:
 
 <!-- release banner
 title: Your own composer
-text: Drag buttons and info to where you want them.
+text: Show only the buttons and info you reach for most.
 picture: composer-editor.png
 alt: The model button being dragged into the composer
 open: settings:composer
@@ -35,7 +35,7 @@ shows and puts each item, with its picture, above them.
 | Line      | Needed         | What it is                                                                                                         |
 | --------- | -------------- | ------------------------------------------------------------------------------------------------------------------ |
 | `title`   | yes            | What is new, at most 40 characters. Starts the next item.                                                          |
-| `text`    | yes            | One sentence on what to do with it, at most 100 characters.                                                        |
+| `text`    | yes            | One sentence on what it gives the user, not on how to operate it, at most 100 characters.                          |
 | `picture` | no             | A file of `changelog/pictures/`. An item without one shows the common picture, `release-default.png`.              |
 | `alt`     | with a picture | What the picture shows, for who cannot see it.                                                                     |
 | `open`    | no             | `settings:<page>`, the settings page its shortcut opens. A device whose Settings lack that page shows no shortcut. |
@@ -50,7 +50,9 @@ common picture, so a release of fixes needs none.
 ### Pictures
 
 Pictures are 16:9, 1024 × 576, as `.png`, `.jpg` or `.webp` with a lower-case
-name. The left panel shows them about 250 points wide, so show one thing, large.
+name. They are captures of the running app with its interface in English, as every
+language shows the same picture; never of another language and never drawn. The
+left panel shows them about 250 points wide, so show one thing, large.
 The banner's own buttons lie over the top edge. Compress them: only the running
 version's pictures ship, but with every installer and every phone page.
 
