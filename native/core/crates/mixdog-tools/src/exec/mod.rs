@@ -15,6 +15,7 @@ mod env;
 mod outcome;
 pub use env::session_scratch_dir;
 mod fold;
+mod gh_effect;
 mod guard;
 mod hoist;
 mod hygiene;

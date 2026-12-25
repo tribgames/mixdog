@@ -343,7 +343,7 @@ fn git_refusal_of(words: &[String]) -> Option<String> {
 /// The words of every stage of `command` from its program on ([`program_words`]), in the texts that mention `needle`: the
 /// command and the scripts its PowerShell `-EncodedCommand` carries, without heredoc bodies and comments, read as PowerShell reads
 /// them when `powershell` and as a POSIX shell does otherwise.
-fn program_stages(command: &str, needle: &str, powershell: bool) -> Vec<Vec<String>> {
+pub(super) fn program_stages(command: &str, needle: &str, powershell: bool) -> Vec<Vec<String>> {
     command_texts(command)
         .iter()
         .filter(|text| text.to_ascii_lowercase().contains(needle))
@@ -428,6 +428,12 @@ impl GhApi {
         api
     }
 
+    /// Its method and its endpoint's path.
+    pub(super) fn request(&self) -> (String, &str) {
+        let method = self.method.clone().unwrap_or_else(|| if self.fields.is_empty() { "GET" } else { "POST" }.to_owned());
+        (method, self.endpoint.as_deref().unwrap_or_default().split(['?', '#']).next().unwrap_or_default())
+    }
+
     /// Whether the request certainly changes nothing: a GET, or a GraphQL document that is a query.
     pub(super) fn only_reads(&self) -> bool {
         let Some(endpoint) = self.endpoint.as_deref().filter(|_| !self.unknown) else { return false };
@@ -447,10 +453,8 @@ impl GhApi {
 
 /// What a `gh api` request does outside the machine, read from its method and endpoint when both are unmistakable.
 fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
-    let GhApi { method, endpoint, fields, .. } = GhApi::read(args);
-    let method = method.unwrap_or_else(|| if fields.is_empty() { "GET" } else { "POST" }.to_owned());
-    let endpoint = endpoint?;
-    let path = endpoint.split(['?', '#']).next().unwrap_or_default();
+    let api = GhApi::read(args);
+    let (method, path) = api.request();
     let segments: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
     match (method.as_str(), segments.as_slice()) {
         ("POST", ["repos", _, _, "issues" | "pulls", _, "comments"]) => Some(ActionKind::Comment),
@@ -464,6 +468,21 @@ fn gh_api_kind(args: &[String]) -> Option<ActionKind> {
 /// A write `gh` would make ([`gh_write_of`]): its kind, and whether the command only asks for its help page.
 pub(super) type GhWrite = (ActionKind, bool);
 
+/// Whether a standalone `-h`/`--help` among the `args` of `gh` makes it a help request.
+pub(super) fn asks_help(args: &[String]) -> bool {
+    // A flag before it, unless `--flag=value`, may take it as its value, as `-b --help` does.
+    let takes_value = |word: &String| word.starts_with('-') && word.len() > 1 && !word.contains('=');
+    args.iter()
+        .enumerate()
+        .take_while(|(_, arg)| *arg != "--")
+        .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])))
+}
+
+/// Whether the `args` of `gh pr close` delete the branch too.
+pub(super) fn deletes_branch(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "--delete-branch" || arg == "--delete-branch=true" || arg.starts_with("-d"))
+}
+
 /// What the `gh` a stage's `words` run would do outside the machine, whether or not it only asks for its help page: an issue or
 /// pull-request comment, a review, or a merge or deletion, which takes the kind schedule and webhook runs never do; and whether
 /// a standalone `-h`/`--help` makes it a help request. Any other form is none.
@@ -472,13 +491,7 @@ pub(super) fn gh_write_of(words: &[String]) -> Option<GhWrite> {
         return None;
     }
     let args = words.get(1..).unwrap_or_default();
-    // A flag before it, unless `--flag=value`, may take it as its value, as `-b --help` does.
-    let takes_value = |word: &String| word.starts_with('-') && word.len() > 1 && !word.contains('=');
-    let help = args
-        .iter()
-        .enumerate()
-        .take_while(|(_, arg)| *arg != "--")
-        .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])));
+    let help = asks_help(args);
     let mut plain: Vec<(usize, &str)> = Vec::new();
     let mut index = 0;
     while let Some(word) = args.get(index) {
@@ -495,6 +508,7 @@ pub(super) fn gh_write_of(words: &[String]) -> Option<GhWrite> {
         [(_, "issue" | "pr"), (_, "comment")] => Some(ActionKind::Comment),
         [(_, "pr"), (_, "review")] => Some(ActionKind::Review),
         [(_, "pr"), (_, "merge")] | [(_, "cache" | "release" | "repo"), (_, "delete")] => Some(ActionKind::Delete),
+        [(_, "pr"), (_, "close")] if deletes_branch(args) => Some(ActionKind::Delete),
         _ => None,
     };
     kind.map(|kind| (kind, help))
@@ -641,8 +655,8 @@ pub(super) fn mentions_gh(text: &str) -> bool {
 
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read in its
-/// [`loose_variants`]. When a word of it is a `gh` program, a word that is neither a flag nor one of [`STATE_WORDS`] and holds
-/// `merge` or `delete` counts as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or field
+/// [`loose_variants`]. When a word of it is a `gh` program, `--delete-branch` and a word that is neither a flag nor one of
+/// [`STATE_WORDS`] and holds `merge` or `delete` count as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or field
 /// flag, also bundled with other short flags (`-iX`), as a deletion; that flag is not looked for in the trailing stages
 /// [`without_reader_stages`] drops. A mention is read as the write.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
@@ -655,7 +669,7 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
                 continue;
             }
             let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && !STATE_WORDS.contains(word) && word.contains(needle));
-            if mentions("merge") || mentions("delete") {
+            if mentions("merge") || mentions("delete") || words.contains(&"--delete-branch") {
                 kinds.push(ActionKind::Delete);
             }
             if mentions("comment") {
@@ -1492,11 +1506,11 @@ mod tests {
         }
     }
 
-    /// The gate classifies `gh` alone: a delete by any other program, and a `gh` delete spelled only as a flag, is not asked here.
+    /// The gate classifies `gh` alone: a delete by any other program is not asked here.
     #[test]
     fn deletes_outside_the_gh_commands_are_not_this_gates() {
         for command in [
-            "gh pr close 7 --delete-branch",
+            "gh pr close 7",
             "git clean -fd",
             "git branch -D x",
             "git push origin --delete x",

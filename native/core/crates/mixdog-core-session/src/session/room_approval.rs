@@ -29,6 +29,7 @@ use mixdog_tools::policy::action::GrantKey;
 use mixdog_tools::policy::action::parse_kind;
 use mixdog_tools::policy::card::COMMAND_DETAIL;
 use mixdog_tools::policy::card::EFFECT_DETAIL;
+use mixdog_tools::policy::card::EFFECT_UNVERIFIED;
 use mixdog_tools::policy::card::command_detail;
 use mixdog_tools::policy::offer::Caller;
 use mixdog_tools::policy::offer::Card;
@@ -146,9 +147,16 @@ fn kind_of(input: &Obj) -> Option<&str> {
     input.get("kind").and_then(Value::as_str)
 }
 
+/// Whether the card's effect was read from its command alone ([`EFFECT_UNVERIFIED`]): judged as a permanent delete whatever its
+/// category asks, so it is answered once and only by a click on the card.
+pub(super) fn effect_unverified(input: &Obj) -> bool {
+    kind_of(input) == Some("outbound") && input.get("outbound").and_then(|card| card.get("details")?.get(EFFECT_DETAIL)?.as_str()) == Some(EFFECT_UNVERIFIED)
+}
+
 /// `grantActionOf(input)`.
 fn grant_action_of(input: &Obj) -> String {
     match kind_of(input) {
+        Some("outbound") if effect_unverified(input) => String::new(),
         Some("outbound") => {
             let grant = text(input.get("grantAction"), TEXT_LIMIT);
             if grant.is_empty() { text(input.get("outbound").and_then(|o| o.get("category")), TEXT_LIMIT) } else { grant }

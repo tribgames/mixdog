@@ -86,6 +86,14 @@ fn a_row_offers_only_what_its_writer_can_store_whatever_it_lists() {
         let row = json!({ "kind": "approval", "remember": every, "grantAction": "tool:mcp__shop__buy", "actionKind": category });
         assert_eq!(offered(row), json!(["once"]), "hook ask {category}");
     }
+    for category in ["comment", "publish", "merge", "remote_write"] {
+        let mut card = outbound(category);
+        card["details"] = json!({ "command": "gh api x", "effect": "unverified" });
+        let row = json!({ "kind": "outbound", "remember": every, "outbound": card });
+        assert_eq!(offered(row.clone()), json!(["once"]), "{category} read from a command");
+        let shown = normalize_tool_approval_request(row.as_object().unwrap(), "1", 0);
+        assert_eq!((shown.get("grantAction"), &shown["outbound"]["category"]), (None, &json!(category)));
+    }
     let unknown_category = json!({ "kind": "outbound", "remember": every, "outbound": outbound("unknown") });
     assert_eq!(offered(unknown_category), json!(["once"]), "an outbound row with no known category stores nothing");
     let email_category_only = json!({ "kind": "outbound", "remember": every, "outbound": outbound("email") });

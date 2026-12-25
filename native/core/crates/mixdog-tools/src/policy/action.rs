@@ -21,6 +21,9 @@ pub const fn kind_name(kind: ActionKind) -> &'static str {
         ActionKind::BrowserSubmit => "browser_submit",
         ActionKind::BrowserPost => "browser_post",
         ActionKind::BrowserUpload => "browser_upload",
+        ActionKind::Merge => "merge",
+        ActionKind::Setting => "setting",
+        ActionKind::RemoteWrite => "remote_write",
     }
 }
 

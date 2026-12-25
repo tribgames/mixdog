@@ -34,7 +34,10 @@ pub fn command_detail(details: Option<&Value>) -> Option<String> {
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct OutboundCard {
+    /// What the call is judged by: its permission, its grants, what a run may do.
     pub category: ActionKind,
+    /// What the card asks (`Tool::outbound_question`) where that is not `category`; the wire's `category`.
+    pub asks: Option<ActionKind>,
     pub tool: String,
     pub target: String,
     pub account: String,
@@ -54,7 +57,7 @@ impl OutboundCard {
         details.sort_by_key(|(name, _)| rank(name));
         let details: Map<String, Value> = details.into_iter().map(|(name, value)| (name.clone(), Value::String(value.clone()))).collect();
         json!({
-            "category": kind_name(self.category),
+            "category": kind_name(self.asks.unwrap_or(self.category)),
             "target": self.target,
             "account": self.account,
             "payload": self.payload,
@@ -86,6 +89,7 @@ impl OutboundCard {
             }
             return Self {
                 category,
+                asks: None,
                 tool: tool.to_owned(),
                 target: String::new(),
                 account: "github.com".into(),
@@ -102,6 +106,7 @@ impl OutboundCard {
         let (payload, editable) = payload_of(input, &["body"]);
         Self {
             category,
+            asks: None,
             tool: match action {
                 Some(action) => format!("{tool}:{action}"),
                 None => tool.to_owned(),
@@ -130,7 +135,7 @@ impl OutboundCard {
         }
         .unwrap_or_else(|| server.to_owned());
         let (payload, editable) = if spends || category == ActionKind::Trash { (String::new(), Vec::new()) } else { payload_of(input, &PAYLOAD_FIELDS) };
-        Self { category, tool: tool.to_owned(), target, account, payload, editable, details }
+        Self { category, asks: None, tool: tool.to_owned(), target, account, payload, editable, details }
     }
 }
 

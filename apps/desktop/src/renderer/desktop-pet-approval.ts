@@ -73,7 +73,7 @@ function fullText(model: CardModel): string {
       model.account,
       model.payload,
       ...Object.entries(model.details)
-        .filter(([key]) => key !== 'command')
+        .filter(([key]) => key !== 'command' && key !== 'effect')
         .map(([key, value]) => `${key}: ${value}`),
     ]
       .filter(Boolean)

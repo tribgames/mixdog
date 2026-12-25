@@ -5,10 +5,12 @@
 
 use mixdog_core_api::domain::approval::ActionKind;
 
+use super::gh_effect::effect;
 use super::guard::GhApi;
 use super::guard::LEADING_WORDS;
 use super::guard::PIPE_READERS;
 use super::guard::command_texts;
+use super::guard::deletes_branch;
 use super::guard::gh_write_of;
 use super::guard::is_loose_quote;
 use super::guard::mentions_gh;
@@ -50,6 +52,10 @@ const TEXT_PROGRAMS: [&str; 17] = [
     "write-host",
     "write-output",
 ];
+
+pub(super) fn is_harmless(group: &str, action: &str) -> bool {
+    GH_HARMLESS.iter().any(|(name, actions)| *name == group && actions.contains(&action))
+}
 
 #[derive(Default)]
 struct Word {
@@ -259,13 +265,34 @@ fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<Act
         ("issue" | "pr", "comment") => Some(Some(ActionKind::Comment)),
         ("pr", "review") => Some(Some(ActionKind::Review)),
         ("pr", "merge") | ("cache" | "release" | "repo", "delete") => Some(Some(ActionKind::Delete)),
-        _ => GH_HARMLESS.iter().any(|(name, actions)| *name == group && actions.contains(&action)).then_some(None),
+        ("pr", "close") => (whole && deletes_branch(&texts(args))).then_some(Some(ActionKind::Delete)),
+        _ => is_harmless(group, action).then_some(None),
     }
+}
+
+/// What the `gh` of a stage changes ([`effect`]); not known where its request or its command is not certain.
+fn gh_effect(stage: &Stage, words: &[Word], powershell: bool) -> Option<ActionKind> {
+    let literal = |words: &[Word]| words.iter().all(|word| word.is_literal(powershell));
+    let api = words.get(1).is_some_and(|word| word.text == "api");
+    if !literal(&words[..words.len().min(3)]) || api && (stage.open || !literal(words)) {
+        return Some(ActionKind::RemoteWrite);
+    }
+    effect(&words.iter().map(|word| word.text.clone()).collect::<Vec<_>>())
+}
+
+/// What each `gh` of `command` changes when its reading is certain, `None` when it is not.
+pub(super) fn plain_effects(command: &str, powershell: bool) -> Option<Vec<ActionKind>> {
+    read_plain(command, powershell, |stage, words| Some(gh_effect(stage, words, powershell)))
 }
 
 /// The `gh` writes of `command` when its reading is certain, `None` when it is not. Text that names `gh` is data only while no
 /// program of the command could run it and no file takes it.
 pub(super) fn plain_writes(command: &str, powershell: bool) -> Option<Vec<ActionKind>> {
+    read_plain(command, powershell, |stage, words| gh_kind(stage, words, powershell))
+}
+
+/// What `judge` makes of each `gh` stage of `command`, `None` where the command's reading or one of its stages is not certain.
+fn read_plain(command: &str, powershell: bool, judge: impl Fn(&Stage, &[Word]) -> Option<Option<ActionKind>>) -> Option<Vec<ActionKind>> {
     if command_texts(command).iter().skip(1).any(|text| mentions_gh(text)) {
         return None;
     }
@@ -278,7 +305,7 @@ pub(super) fn plain_writes(command: &str, powershell: bool) -> Option<Vec<Action
         let names_gh = args.iter().any(|word| mentions_gh(&word.text));
         named |= names_gh;
         if name == "gh" {
-            kinds.extend(gh_kind(stage, words, powershell)?);
+            kinds.extend(judge(stage, words)?);
         } else if !only_text(&name, args) {
             if names_gh || mentions_gh(&program.text) {
                 return None;
