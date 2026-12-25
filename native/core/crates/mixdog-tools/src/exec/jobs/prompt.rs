@@ -15,11 +15,11 @@ pub(super) const PROMPT_LOOK_MS: u64 = 15_000;
 const TAIL_BYTES: usize = 2 * 1024;
 const LONGEST_PROMPT: usize = 300;
 
-/// `(y/n)`, `[Y/n]`, `(yes/no/all)`, `[Y,N]`; "press any key", "hit Enter".
+/// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`; one that asks for a key.
 static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]|\b(?:press|hit)\s+\W?(?:any key|a key|enter|return)\b").expect("static pattern")
+    Regex::new(r"(?i)[\[(]\s*y(?:es)?\s*[/,|]\s*no?\b[^\])]*[\])]\s*[?:>]*$|\b(?:press|hit)\s+\W?(?:any key|a key|enter|return)\b").expect("static pattern")
 });
-/// A question, or a request for a value. Read only where the line has no end yet: the cursor stands behind it.
+/// A question, or a request for a value.
 static ASKED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)[?？]\s*[:>›]?$|\b(?:password|passphrase|passcode|user ?name|login|pin)\b[^:]{0,80}:$|\b(?:enter|type|input|choose|select|specify)\b.*[:>]$",
@@ -36,11 +36,11 @@ pub(super) struct PromptLook {
     seen: Option<(u64, u64, TreeUse)>,
 }
 
-/// The prompt `text` ends with.
+/// The prompt `text` ends with: a last line without an end, behind which the cursor stands. A finished line is a log's, whatever
+/// it says: a program that waits for an answer reads it behind its question.
 fn prompt_line(text: &str) -> Option<String> {
-    let open = !text.ends_with(['\n', '\r']);
-    let line = mixdog_js::js_trim(text).rsplit(['\n', '\r']).next().map(mixdog_js::js_trim)?;
-    (line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || (open && ASKED.is_match(line)))).then(|| line.to_owned())
+    let line = mixdog_js::js_trim(text.rsplit(['\n', '\r']).next()?);
+    (line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line))).then(|| line.to_owned())
 }
 
 impl JobState {
@@ -77,12 +77,13 @@ impl ExecRuntime {
     pub async fn look_for_prompt(&self, owner: &ThreadId) -> bool {
         let shells = self.background_shells(owner);
         let now = self.now_ms();
-        for job in &shells {
-            if job.state().waiting_prompt(now).is_none() {
-                continue;
-            }
-            let Some(used) = self.read_activity(job).await else { continue };
-            if !job.state().idle_at_prompt(now, used) {
+        let waiting: Vec<Arc<Job>> = shells.iter().filter(|job| job.state().waiting_prompt(now).is_some()).cloned().collect();
+        if waiting.is_empty() {
+            return !shells.is_empty();
+        }
+        let used = self.read_activity(&waiting).await;
+        for (job, used) in waiting.iter().zip(used) {
+            if !used.is_some_and(|used| job.state().idle_at_prompt(now, used)) {
                 continue;
             }
             let _gate = self.check_in_gate.lock().await;
@@ -124,8 +125,7 @@ mod tests {
             "building\nOverwrite existing file? ",
             "Continue? (y/N) ",
             "Overwrite C:\\a.txt? (Yes/No/All): ",
-            "Press any key to continue . . . \r\n",
-            "Hit Enter to go on\n",
+            "Press any key to continue . . . ",
             "Password: ",
             "Enter passphrase for key 'id': ",
             "Enter a name: ",
@@ -138,6 +138,12 @@ mod tests {
             "\n",
             "Server listening on http://localhost:3000\n",
             "  press h + enter to show help\n",
+            "Press Enter to trigger a test run.\n",
+            "Press any key to continue . . . \r\n",
+            "Continue? (y/N)\n",
+            "answers (y/n) with y",
+            "Ready to deploy?\n ",
+            "Ready to deploy?\r\n",
             "Downloading: ",
             "Did you forget to set PORT?\n",
             "Continue? (y/N) y\nworking",

@@ -11,9 +11,11 @@
 use mixdog_protocol::ProcessHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::contain::Containment;
 use crate::contain::Seen;
 use crate::contain::Waited;
 use crate::manager::LocalProcessManager;
+use crate::usage::TreeUse;
 
 /// What a finished command left running.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -67,5 +69,12 @@ impl ProcessSurvivors {
             Some((containment, _)) => containment.cancel().await,
             None => true,
         }
+    }
+
+    /// What the processes of each of `handles`' commands used since it started, those that ended included; `None` for one
+    /// that is unknown or that the system does not tell of. Blocking.
+    pub fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
+        let trees: Vec<_> = handles.iter().map(|handle| self.manager.survivor_containment(handle).map(|(tree, _)| tree)).collect();
+        Containment::used(&trees)
     }
 }

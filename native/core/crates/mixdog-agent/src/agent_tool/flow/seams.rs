@@ -22,7 +22,7 @@ pub struct TurnResult {
     pub content: String,
     /// The whole report when the ask carried earlier answers (`reportContent`).
     pub report_content: Option<String>,
-    /// `terminationReason`: set for an abnormal finish only.
+    /// `terminationReason`: set for a finish without an answer only.
     pub termination: Option<Termination>,
     pub iterations: u32,
     pub tool_calls_total: u64,

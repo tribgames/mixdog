@@ -426,7 +426,14 @@ pub fn turn_chain(messages: &[Value], run_id: &str) -> Option<Chain> {
         if *turn == at {
             outcome = Some(turn_outcome.clone());
         }
-        if let Outcome::Ended { status, text } = turn_outcome {
+        if let Outcome::Ended { status, mut text } = turn_outcome {
+            // A turn woken by a notice that said nothing more leaves the answer before it standing.
+            if status == "completed"
+                && js_trim(&text).is_empty()
+                && let Some(standing) = answers.iter().rev().find(|answer: &&Answer| answer.status == "completed")
+            {
+                text.clone_from(&standing.text);
+            }
             answers.push(Answer { id: turn_name.clone(), status, text });
         }
     }

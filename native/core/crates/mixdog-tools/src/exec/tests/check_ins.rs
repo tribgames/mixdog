@@ -86,7 +86,7 @@ fn watched_runtime(
     (runtime, queue)
 }
 
-/// The one reading of every command's processes, set by the test, and how often it was read.
+/// The one reading of every command's processes, set by the test, and how often the processes were read.
 #[derive(Default)]
 struct ScriptedUse {
     used: std::sync::Mutex<Option<TreeUse>>,
@@ -99,13 +99,6 @@ impl ScriptedUse {
     }
     fn reads(&self) -> usize {
         self.reads.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
-impl TreeActivity for ScriptedUse {
-    fn used(&self) -> Option<TreeUse> {
-        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        *self.used.lock().unwrap()
     }
 }
 
@@ -122,8 +115,9 @@ impl SurvivorWatch for UseWatch {
     async fn kill(&self, _: &ProcessHandle) -> bool {
         true
     }
-    fn activity(&self, _: u32) -> Option<Arc<dyn TreeActivity>> {
-        Some(self.0.clone())
+    fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
+        self.0.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        vec![*self.0.used.lock().unwrap(); handles.len()]
     }
 }
 
@@ -387,6 +381,33 @@ async fn a_silent_shell_that_works_is_checked_in_only_after_the_longest_interval
     assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "the user's turn starts the looks over too");
 }
 
+/// Every shell due at a look is read by the one reading of the processes, for a check-in and for a prompt alike.
+#[tokio::test]
+async fn all_shells_of_a_look_are_read_at_once() {
+    let rig = rig();
+    let now = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
+    let notices = Arc::new(CheckInNotices::default());
+    let used = Arc::new(ScriptedUse::default());
+    used.cpu_seconds(1);
+    let (runtime, _queue) = watched_runtime(&rig, &now, &notices, Some(Arc::new(UseWatch(used.clone()))));
+    let shell = ShellTool::new(runtime.clone());
+    let owner = ThreadId::from("t");
+    for call in ["m1", "m2", "m3"] {
+        shell.call(&ctx(&rig, call), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+        let job = runtime.get(&owner, &format!("task-{call}")).unwrap();
+        noted(&job).await;
+        print(&rig, &job, b"Proceed? ").await;
+    }
+    let started = used.reads();
+    now.fetch_add(MIN, std::sync::atomic::Ordering::SeqCst);
+    assert!(runtime.look_for_prompt(&owner).await);
+    assert_eq!(used.reads() - started, 1, "three prompts");
+    now.fetch_add(9 * MIN, std::sync::atomic::Ordering::SeqCst);
+    used.cpu_seconds(100);
+    assert_eq!(runtime.check_in(&owner).await, Some(10 * MIN), "all three work");
+    assert_eq!(used.reads() - started, 2, "three silent shells");
+}
+
 /// What a shell used before it fell silent is no work in its silence: it is watched for two minutes before it is judged. One whose
 /// use cannot be read is checked in as if there were no reading.
 #[tokio::test]
@@ -494,9 +515,10 @@ async fn a_real_busy_child_reads_as_work_and_a_sleep_does_not() {
         let judged = async {
             // The shell's own start computes too, so a look or two may pass before the command shows.
             loop {
-                let (begun, before) = (std::time::Instant::now(), runtime.read_activity(&job).await.expect("a reading"));
+                let read = async || runtime.read_activity(std::slice::from_ref(&job)).await[0].expect("a reading");
+                let (begun, before) = (std::time::Instant::now(), read().await);
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                let after = runtime.read_activity(&job).await.expect("a reading");
+                let after = read().await;
                 if after.worked_since(before, begun.elapsed().as_millis() as u64) == works {
                     break;
                 }

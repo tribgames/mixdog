@@ -190,13 +190,16 @@ pub fn continuation_signal(stop: Option<&StopReason>) -> Option<&'static str> {
     }
 }
 
-/// Why a loop ended abnormally, so the owner can promote an empty or cut
+/// Why a loop ended without an answer, so the owner can promote an empty or cut
 /// finish to an explicit error instead of a silent "completed".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Termination {
     Refusal,
     Truncated,
     Empty,
+    /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and it had nothing to say. The last
+    /// answer before it stands.
+    Quiet,
 }
 
 /// `hidden_agent`: hidden roles legitimately end with text-only or empty turns.

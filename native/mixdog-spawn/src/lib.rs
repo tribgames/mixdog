@@ -28,6 +28,7 @@ pub mod tasks;
 pub mod terminal;
 #[cfg(any(unix, test))]
 mod tree;
+pub mod usage;
 #[cfg(unix)]
 pub mod warden;
 #[cfg(windows)]

@@ -1329,8 +1329,8 @@ impl JobBoard {
         done
     }
 
-    /// A running job whose work found nothing to run and never reached its session leaves the board as if it had never
-    /// been listed: nobody is told, and the newest earlier job of its owner's tag holds the tag again.
+    /// A running job that has nothing to tell its owner leaves the board as if it had never been listed: nobody is told, and the
+    /// newest earlier job of its owner's tag holds the tag again.
     pub fn withdraw(&self, task_id: &str) {
         let changed = {
             let mut state = self.lock();
@@ -1345,7 +1345,8 @@ impl JobBoard {
             }
             task.session_id.unwrap_or_default()
         };
-        self.run(Effects { changed: vec![changed], ..Effects::default() });
+        let settled = (task_id.to_owned(), mixdog_core_api::work_provenance::WorkState::Completed, self.now().max(0) as u64);
+        self.run(Effects { changed: vec![changed], settled_provenance: vec![settled], ..Effects::default() });
     }
 
     /// `reconcileBackgroundTask`: a terminal state the run's own path missed; a terminal row

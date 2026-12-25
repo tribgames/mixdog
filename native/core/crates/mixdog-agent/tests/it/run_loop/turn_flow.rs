@@ -277,6 +277,35 @@ async fn empty_turns_are_nudged_three_times_then_end_empty() {
     assert_eq!(dumped[3], "user:[mixdog-runtime] Empty response (3/3). Return final text, or use tools only for required evidence still missing.");
 }
 
+/// A turn only the runtime's notices started may end without an answer: it is sent once, nudged by nothing, and leaves no row,
+/// whether it reasoned or not. A steered prompt, or a result an agent was to report, brings the nudges back.
+#[tokio::test]
+async fn a_turn_only_notices_started_may_end_without_an_answer() {
+    use mixdog_agent::notice_turn::NoticeTurn;
+    use mixdog_agent::response::Termination;
+    let notice =
+        |id: &str| json!({ "role": "user", "content": "notice", "meta": { "source": "task-notification", "transcript": { "consumedExecutionIds": [id] } } });
+    let (check_in, ended) = (notice("task-1:check-in:5"), notice("task-1"));
+    let empty = || turn(vec![done(StopReason::EndTurn)]);
+    let started = |h: &Harness, row: &JsonValue, agent: bool| {
+        h.run(config(), vec![], vec![AgentMessage::sourced(Source::TaskNotification, "notice")]).with_notice_turn(NoticeTurn::started_by([row], agent))
+    };
+    for (row, agent) in [(&check_in, false), (&check_in, true), (&ended, false)] {
+        for script in [empty(), turn(vec![Step::Event(StreamEvent::ReasoningDelta("still building".into())), done(StopReason::EndTurn)])] {
+            let h = Harness::new(vec![script]);
+            let output = finish(started(&h, row, agent)).await;
+            assert_eq!((output.termination, output.transcript.len(), h.provider.requests().len()), (Some(Termination::Quiet), 1, 1), "{row} {agent}");
+        }
+    }
+    let h = Harness::new(vec![empty(), empty(), empty(), empty()]);
+    assert_eq!(finish(started(&h, &ended, true)).await.termination, Some(Termination::Empty), "an agent owes the report of its task");
+    let h = Harness::new(vec![empty(), empty(), turn(vec![text("on it"), done(StopReason::EndTurn)])]);
+    h.steer.push(DrainStage::Terminal, "and the docs?");
+    let output = finish(started(&h, &check_in, false)).await;
+    assert_eq!((output.termination, output.response.content.as_str()), (None, "on it"), "the steered prompt is answered");
+    assert_eq!(h.provider.requests().len(), 3);
+}
+
 #[tokio::test]
 async fn pause_turn_continues_in_the_same_turn() {
     let h = Harness::new(vec![turn(vec![text("part"), done(StopReason::Other("pause_turn".into()))]), turn(vec![text("rest"), done(StopReason::EndTurn)])]);

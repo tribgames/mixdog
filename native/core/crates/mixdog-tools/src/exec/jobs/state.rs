@@ -137,9 +137,7 @@ pub(super) struct JobState {
     pub(super) check_in: Option<String>,
     /// The stream (0 stdout, 1 stderr) the process last wrote to.
     pub(super) last_stream: usize,
-    /// Reads what the running command's processes use ([`super::activity`]).
-    pub(super) activity: Option<Arc<dyn TreeActivity>>,
-    /// The last such reading a check-in was judged by, and when it was taken.
+    /// The last reading of what the processes use that a check-in was judged by, and when it was taken ([`super::activity`]).
     pub(super) looked: Option<(u64, TreeUse)>,
     pub(super) prompt: prompt::PromptLook,
 }
@@ -178,7 +176,6 @@ impl JobState {
             spawned_ms: Some(0),
             check_in: None,
             last_stream: 0,
-            activity: None,
             looked: None,
             prompt: prompt::PromptLook::default(),
         }

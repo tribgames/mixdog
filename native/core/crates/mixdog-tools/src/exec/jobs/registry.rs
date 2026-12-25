@@ -279,7 +279,6 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
         state.stderr.finish_ws();
         state.viewer.finish();
         state.finished = true;
-        state.activity = None;
         state.finished_ms = Some(now);
         state.finished_at = Some(tokio::time::Instant::now());
         // Read once the job is finished, so no detach comes after it: a promotion that landed while the record was written
@@ -733,7 +732,6 @@ impl ExecRuntime {
             delivered_changed: Some(self.delivered_changed.clone()),
             mask: self.mask.clone(),
         });
-        self.follow_activity(&job, pid);
         lock(&self.jobs).insert(task_id, job.clone());
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         Ok(job)
@@ -821,7 +819,6 @@ impl ExecRuntime {
         spawn_limit: Option<(Duration, u64)>,
     ) -> Result<(), StartError> {
         let (handle, source, pid) = Self::spawn_or_claim(processes, request, None, cancel, spawn_limit).await?;
-        self.follow_activity(job, pid);
         let _ = self.config.tasks.attach_process(&job.id, handle.clone());
         let cancelled = {
             let mut state = job.state();

@@ -164,10 +164,8 @@ impl ExecRuntime {
                 CheckInPass::Again(next) => return Some(next),
                 CheckInPass::Read(jobs) => {
                     drop(gate);
-                    for job in jobs {
-                        let used = self.read_activity(&job).await;
-                        readings.insert(job.id.clone(), used);
-                    }
+                    let used = self.read_activity(&jobs).await;
+                    readings.extend(jobs.iter().map(|job| job.id.clone()).zip(used));
                 }
                 CheckInPass::Send { job, task_id, notification, again } => {
                     self.deliver_check_in(&job, &task_id, notification).await;
@@ -184,28 +182,26 @@ impl ExecRuntime {
         }
     }
 
-    /// Starts counting what the processes of the command `pid` use.
-    pub(super) fn follow_activity(&self, job: &Job, pid: u32) {
-        if let Some(activity) = self.config.survivors.as_ref().and_then(|watch| watch.activity(pid)) {
-            job.state().activity = Some(activity);
+    /// What the processes of each of `jobs` used so far, all read at once; `None` where it cannot be told.
+    pub(in crate::exec) async fn read_activity(&self, jobs: &[Arc<Job>]) -> Vec<Option<TreeUse>> {
+        let handles: Vec<ProcessHandle> = jobs.iter().map(|job| job.handle.clone()).collect();
+        let unread = vec![None; jobs.len()];
+        let Some(watch) = self.config.survivors.clone() else { return unread };
+        match self.config.lanes.maintenance.submit(&CancellationToken::new(), move |_| watch.used(&handles)) {
+            Ok(reading) => reading.await.unwrap_or(unread),
+            Err(_) => unread,
         }
-    }
-
-    /// What `job`'s processes used so far; `None` when it cannot be told.
-    pub(in crate::exec) async fn read_activity(&self, job: &Job) -> Option<TreeUse> {
-        let activity = job.state().activity.clone()?;
-        self.config.lanes.interactive.submit(&CancellationToken::new(), move |_| activity.used()).ok()?.await.ok()?
     }
 
     /// Reads what `job` used as it moved to the background, so the first look at it knows what it used since.
     pub(super) fn note_activity(&self, job: &Arc<Job>) {
-        if job.state().activity.is_none() {
+        if self.config.survivors.is_none() {
             return;
         }
         let (weak, job) = (self.weak.clone(), job.clone());
         mixdog_rt::spawn("shell-activity", TaskClass::Work, async move {
             let Some(runtime) = weak.upgrade() else { return };
-            if let Some(used) = runtime.read_activity(&job).await {
+            if let Some(Some(used)) = runtime.read_activity(std::slice::from_ref(&job)).await.pop() {
                 job.state().looked.get_or_insert((runtime.now_ms(), used));
             }
         });
