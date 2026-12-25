@@ -650,6 +650,12 @@ impl Config {
         self.shared.changed.send_replace(generation);
     }
 
+    /// What the user keeps outside the document changed (a bot's identity, a routine, a skill's file): every client is told as of
+    /// a setting saved, and reads again what it shows.
+    pub fn announce_kept_elsewhere(&self) {
+        self.shared.settings_changed("agent");
+    }
+
     /// Binds the app feed: from now on the settings-changed scopes Node's desktop service announced are published as
     /// `ui/settings/changed` (see [`Shared::install_announced`]), and [`Config::announce`] reaches every client. A second
     /// binding is ignored.

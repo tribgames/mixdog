@@ -127,6 +127,8 @@ pub trait AgentEffects: Send + Sync {
     /// `announceBotChange`: every runtime takes the saved, archived or restored agent from its
     /// next turn (`publishAgentProfileChange`).
     async fn agents_changed(&self);
+    /// Mixy was made or removed, or her face changed: what `getLeadStatus` answers and no prompt carries.
+    async fn lead_status_changed(&self) {}
     /// `reloadRoutines`: re-arms the one-shots that came due while an agent was archived; the
     /// message of a failure.
     async fn reload_routines(&self) -> Result<(), String>;

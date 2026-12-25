@@ -33,6 +33,7 @@ import { EMPTY_SNAPSHOT } from '../desktop-types';
 import { emptyDraftPanePrefs } from '../draft-pane-prefs-store';
 import { t } from '../i18n';
 import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from '../import-conversation-events';
+import { useMixyStatus } from '../mixy-identity';
 import type { NavigationSelection, WorkspaceTab } from '../nav-types';
 import type { PaneLeaf } from '../pane-layout';
 import { PaneDockToggles } from '../pane-dock-toggles';
@@ -365,6 +366,7 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
     isAgentHomeSessionId(sessionId) ? TITLE_REFERENCES : NO_REFERENCES,
     isAgentHomeSessionId(sessionId)
   );
+  useMixyStatus(window.mixdogDesktop, isAgentHomeSessionId(sessionId));
   const sessionTitle =
     (isDeletedBotSession(sessionId) ? null : agentHomeTitle(sessionId, references.agents)) ??
     sessionDisplayTitle(row, t('Untitled session'));

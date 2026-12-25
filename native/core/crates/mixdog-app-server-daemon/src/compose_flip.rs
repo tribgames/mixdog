@@ -2622,6 +2622,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let agent_effects: Arc<dyn mixdog_core_agents::agents::AgentEffects> = Arc::new(mixdog_core_agents::agents::section::AnnouncingEffects {
         inner: Arc::new(crate::domain_seams::agent_effects::DaemonAgentEffects::new(agent_profile.clone(), agent_channels.clone(), route_setter.clone())),
         changed: agent_list_changed.clone(),
+        tell_clients: Arc::new({
+            let config = config.clone();
+            move || config.announce_kept_elsewhere()
+        }),
     });
     // The agent definitions are built once, before `ConfigHosts` and `mcp_services` (both take this `Arc`).
     let agents = build_agents(

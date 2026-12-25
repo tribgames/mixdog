@@ -52,7 +52,7 @@ import { customProviderDisplayNames, filterConfiguredModels } from './model-cata
 import { normalizeModelOptions } from './provider-display';
 import { record } from './record-utils';
 import { defaultSessionLaneStore } from './session-lane-store';
-import { announceSetupChange } from './setup-change-refresh';
+import { announceSetupChange, subscribeSetupChanges } from './setup-change-refresh';
 import {
   invalidateSidebarReferenceForMutation,
   loadSidebarReferences,
@@ -184,6 +184,7 @@ export function AgentProfileForm({
   conflict = false,
   prepareImage,
   onReload,
+  edited,
   onSave,
 }: {
   agentId: string;
@@ -199,6 +200,8 @@ export function AgentProfileForm({
   prepareImage?(file: File): Promise<AvatarStateUpload>;
   /** Discard these edits and load the stored profile again. */
   onReload?(): void;
+  /** Told whether the form holds edits. */
+  edited?: { current: boolean };
   /** `changes` carries only what differs from `profile`. */
   onSave(changes: RecordValue): void;
 }) {
@@ -238,7 +241,15 @@ export function AgentProfileForm({
   useUnsentInput(() => dirty);
   // 내 이미지 needs its idle image.
   const ready = dirty && Boolean(name.trim()) && !(custom && !draft.idle);
+  useLayoutEffect(() => {
+    if (!edited) return undefined;
+    edited.current = dirty;
+    return () => {
+      edited.current = false;
+    };
+  }, [edited, dirty]);
   const reset = () => {
+    if (conflict) onReload?.();
     setName(profile.name);
     setDescription(profile.description);
     setRoute(profile.route);
@@ -487,6 +498,8 @@ export function AgentProfilePane({
   const [conflict, setConflict] = useState(false);
   const [deletedHere, setDeleted] = useState(false);
   const restartForm = useRef(false);
+  const changedElsewhere = useRef(false);
+  const edited = useRef(false);
   // The panel moved to another bot: it stays mounted (no blank frame, no lost
   // scroll). A cached profile shows in this same render; without one the
   // previous bot's page stays, inert, until the new one is read.
@@ -506,6 +519,10 @@ export function AgentProfilePane({
   useLayoutEffect(() => {
     currentSession.current = sessionId;
   }, [sessionId]);
+  const profileCurrent = useRef(loaded);
+  useLayoutEffect(() => {
+    profileCurrent.current = loaded;
+  }, [loaded]);
   const stale = loaded !== null && loaded.sessionId !== sessionId;
   const profile = loaded && !stale ? loaded.profile : null;
   // Deleted here, or anywhere else (the host marks its chat): never a load error.
@@ -536,6 +553,14 @@ export function AgentProfilePane({
       }),
     [agentId, reload]
   );
+  // Another client may have changed this bot; this one's own save reloads by itself.
+  useEffect(() => {
+    if (!active || busy) return undefined;
+    return subscribeSetupChanges(() => {
+      changedElsewhere.current = true;
+      setReloads((value) => value + 1);
+    });
+  }, [active, busy]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `reloads` re-reads after a save or an action
   useEffect(() => {
     // Loads on mount even while the panel is closed, so opening it is warm.
@@ -544,18 +569,21 @@ export function AgentProfilePane({
     // An activation shares a read in flight (the bot tab's warm-up); an
     // asked-for reload (after a save or an action) reads anew after it.
     const reader = () => loadProfile(api, agentId, sessionId);
-    (restartForm.current ? profileCache.refresh(sessionId, reader) : profileCache.load(sessionId, reader))
+    const anew = restartForm.current || changedElsewhere.current;
+    changedElsewhere.current = false;
+    (anew ? profileCache.refresh(sessionId, reader) : profileCache.load(sessionId, reader))
       .then((next) => {
         if (!live) return;
         // An unchanged silent revalidation keeps the form (and any edits in
-        // it); an asked-for reload (reload()) always restarts it.
+        // it); so does one that changed elsewhere, told as a conflict; an
+        // asked-for reload (reload()) always restarts it.
         const restart = restartForm.current;
         restartForm.current = false;
-        setLoaded((current) =>
-          !restart && current?.sessionId === sessionId && JSON.stringify(current.profile) === JSON.stringify(next)
-            ? current
-            : { sessionId, profile: next, count: (current?.count ?? 0) + 1 }
-        );
+        const current = profileCurrent.current;
+        const same = current?.sessionId === sessionId;
+        if (!restart && same && JSON.stringify(current.profile) === JSON.stringify(next)) return;
+        if (!restart && same && edited.current) setConflict(true);
+        else setLoaded((last) => ({ sessionId, profile: next, count: (last?.count ?? 0) + 1 }));
       })
       .catch((reason) => {
         if (live) setError(caughtNotice(reason, t("Couldn't load this profile.")));
@@ -674,6 +702,7 @@ export function AgentProfilePane({
         error={error}
         conflict={conflict}
         onReload={reload}
+        edited={edited}
         onSave={(changes) => void save(changes)}
       />
       <HeartbeatSwitch api={api} agentId={pageAgent} active={active} />

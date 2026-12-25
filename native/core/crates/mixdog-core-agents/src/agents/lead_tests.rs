@@ -36,12 +36,15 @@ impl AgentEvidence for Quiet {
 }
 
 #[derive(Default)]
-struct Published(AtomicUsize);
+struct Published(AtomicUsize, AtomicUsize);
 
 #[async_trait]
 impl AgentEffects for Published {
     async fn agents_changed(&self) {
         self.0.fetch_add(1, Ordering::SeqCst);
+    }
+    async fn lead_status_changed(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
     }
     async fn reload_routines(&self) -> Result<(), String> {
         Ok(())
@@ -202,6 +205,20 @@ async fn the_identity_keeps_a_name_up_to_64_characters_and_an_empty_name_goes_ba
     assert_eq!(message(&refused), "name must be 64 characters or fewer");
     let status = rig.send("agent/saveLeadIdentity", json!({ "payload": { "name": "" } })).await.unwrap();
     assert_eq!(status["name"], "");
+}
+
+#[tokio::test]
+async fn mixy_made_removed_or_given_a_face_is_told_to_the_clients() {
+    let rig = rig().await;
+    let told = || rig.published.1.load(Ordering::SeqCst);
+    rig.send("agent/setLeadCreated", json!({ "created": true })).await.unwrap();
+    assert_eq!(told(), 1);
+    let mascot = json!({ "kind": "mascot", "species": "corgi", "color": "#5b9bff" });
+    rig.send("agent/saveLeadIdentity", json!({ "payload": { "avatar": mascot } })).await.unwrap();
+    assert_eq!(told(), 2);
+    rig.send("agent/setLeadCreated", json!({ "created": false })).await.unwrap();
+    assert_eq!(told(), 3);
+    assert_eq!(rig.published.0.load(Ordering::SeqCst), 0, "no prompt changed");
 }
 
 #[tokio::test]

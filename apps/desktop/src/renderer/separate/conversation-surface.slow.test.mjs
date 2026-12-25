@@ -323,6 +323,24 @@ test('the window hears of settings changed elsewhere, and what its agent asks of
   assert.deepEqual(more, [], 'once');
 });
 
+test("the representative bot's window has its name, and follows one given to it elsewhere", async (t) => {
+  const own = await rig(t, HARNESS);
+  await own.run(() => {
+    const invoke = window.mixdogDesktop.invokeCapability;
+    window.lead = { created: true, name: 'First', avatar: null };
+    window.mixdogDesktop.invokeCapability = async (request) =>
+      request.capability === 'getLeadStatus' ? { value: window.lead } : invoke(request);
+    window.rig.core.seed('sess_home_lead', 4);
+    return window.rig.separate('sess_home_lead', '{}');
+  });
+  await own.page.waitForFunction(() => document.title === 'First');
+  await own.run(() => {
+    window.lead = { ...window.lead, name: 'Second' };
+    window.rig.settingsChanged();
+  });
+  await own.page.waitForFunction(() => document.title === 'Second');
+});
+
 test('"Fork session" of the sidebar opens in the window the conversation stands in', async (t) => {
   const own = await rig(t, HARNESS);
   await own.run(() => window.rig.core.seed('A', 4));

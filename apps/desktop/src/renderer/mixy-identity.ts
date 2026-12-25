@@ -56,8 +56,8 @@ export function publishMixyStatus(value: unknown): void {
 const READ_RETRY_MS = Object.freeze([2_000, 5_000, 15_000, 30_000]);
 let failedReads = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
-/** Bumped by every reset: a read begun before it no longer answers, retries
- *  or ends the current one. */
+/** Bumped by every reset and re-read: a read begun before it no longer
+ *  answers, retries or ends the current one. */
 let generation = 0;
 
 /** Tests: back to unread. */
@@ -72,7 +72,21 @@ export function resetMixyStatus(value: Partial<MixyStatus> | null = null): void 
 }
 
 export function readMixyStatus(api: StatusApi): void {
-  if (status.created !== null || reading || retryTimer || !api?.invokeCapability) return;
+  if (status.created === null && !reading && !retryTimer) requestMixyStatus(api);
+}
+
+/** Another client may have made, renamed or removed Mixy: reads the status
+ *  again, keeping the last answer on screen. Nothing to do before a first read. */
+export function rereadMixyStatus(api: StatusApi): void {
+  if (status.created === null && !reading && !retryTimer) return;
+  generation += 1;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+  requestMixyStatus(api);
+}
+
+function requestMixyStatus(api: StatusApi): void {
+  if (!api?.invokeCapability) return;
   const own = generation;
   reading = Promise.resolve(api.invokeCapability({ capability: 'getLeadStatus', args: [] }))
     .then(
@@ -88,7 +102,7 @@ export function readMixyStatus(api: StatusApi): void {
         const timer = setTimeout(() => {
           if (retryTimer !== timer) return;
           retryTimer = null;
-          readMixyStatus(api);
+          requestMixyStatus(api);
         }, wait);
         // Never what keeps a process (a test run) alive.
         (timer as { unref?: () => void }).unref?.();

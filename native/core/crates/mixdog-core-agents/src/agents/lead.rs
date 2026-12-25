@@ -238,6 +238,8 @@ impl AgentDefinitions {
         // The name is in Mixy's prompt (her identity line); the face is not.
         if named {
             writes.effects.agents_changed().await;
+        } else {
+            writes.effects.lead_status_changed().await;
         }
         Ok(self.lead_status().await?.to_json())
     }
@@ -266,6 +268,7 @@ impl AgentDefinitions {
             })
             .await?;
         done.map_err(AgentsError::Lane)?;
+        writes.effects.lead_status_changed().await;
         Ok(self.lead_status().await?.to_json())
     }
 }

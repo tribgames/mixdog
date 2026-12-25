@@ -24,10 +24,12 @@ use super::AgentEffects;
 use super::OwnedRoutines;
 use super::catalog_json::listing;
 
-/// [`AgentEffects`] that also wakes the `agents` section after a definition changed.
+/// [`AgentEffects`] that also wakes the `agents` section after a definition changed, and tells the clients of what that
+/// section does not carry (an agent's texts, Mixy's own status).
 pub struct AnnouncingEffects {
     pub inner: Arc<dyn AgentEffects>,
     pub changed: Arc<Notify>,
+    pub tell_clients: Arc<dyn Fn() + Send + Sync>,
 }
 
 #[async_trait]
@@ -35,6 +37,11 @@ impl AgentEffects for AnnouncingEffects {
     async fn agents_changed(&self) {
         self.inner.agents_changed().await;
         self.changed.notify_one();
+        (self.tell_clients)();
+    }
+
+    async fn lead_status_changed(&self) {
+        (self.tell_clients)();
     }
 
     async fn reload_routines(&self) -> Result<(), String> {
@@ -110,6 +117,42 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    struct Quiet;
+
+    #[async_trait]
+    impl AgentEffects for Quiet {
+        async fn agents_changed(&self) {}
+        async fn reload_routines(&self) -> Result<(), String> {
+            Ok(())
+        }
+        async fn set_agent_route(&self, _: &str, _: &Value) -> Result<(), String> {
+            Ok(())
+        }
+        async fn delete_owned_routines(&self, _: &str) -> Result<OwnedRoutines, String> {
+            Ok(OwnedRoutines::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_changed_bot_and_a_changed_mixy_reach_the_clients() {
+        let told = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let effects = AnnouncingEffects {
+            inner: Arc::new(Quiet),
+            changed: Arc::new(Notify::new()),
+            tell_clients: Arc::new({
+                let told = told.clone();
+                move || {
+                    told.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
+            }),
+        };
+        effects.agents_changed().await;
+        effects.changed.notified().await;
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 1);
+        effects.lead_status_changed().await;
+        assert_eq!(told.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
 
     // Node ran the agent-home retire and the greeting reconcile on every `listAgents`, changed
     // result or not; the section pushes only a change.

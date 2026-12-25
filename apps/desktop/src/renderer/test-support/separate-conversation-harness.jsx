@@ -178,7 +178,7 @@ Object.assign(rig, {
   },
   /** Another window wrote a setting, or changed the providers. */
   settingsChanged() {
-    for (const listener of listeners.settings) listener();
+    for (const listener of listeners.settings) listener({ scope: 'agent' });
     for (const listener of listeners.models) listener({ origin: 'another' });
   },
   /** The sub-agents the core lists. */
