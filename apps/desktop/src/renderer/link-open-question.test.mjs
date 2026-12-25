@@ -61,18 +61,28 @@ async function mount(t, link, { remote = false, api = {}, onOuterClick } = {}) {
     doc,
     window: view.window,
     menu: () => doc.querySelector('[role="menu"]'),
-    items: () => [...doc.querySelectorAll('[role="menu"] [role="menuitem"]')].map((item) => item.textContent),
+    items: () => rows(doc.querySelector('[role="menu"]')).map((item) => item.textContent),
+    /** The entry the menu marks as what a plain press uses. */
+    marked: () =>
+      rows(doc.querySelector('[role="menu"]'))
+        .filter(checked)
+        .map((item) => item.dataset.actionId),
+    submenu: () => doc.querySelectorAll('[role="menu"]')[1] ?? null,
     press: (init) => fire(anchor(), 'click', init),
     middle: () => fire(anchor(), 'auxclick', { button: 1 }),
     rightClick: () => fire(anchor(), 'contextmenu', { clientX: 1, clientY: 1 }),
     choose: (id) => fire(doc.querySelector(`[data-action-id="${id}"]`), 'click'),
-    escape: () =>
+    key: (key) =>
       act(async () => {
-        doc.dispatchEvent(new view.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        const target = doc.activeElement ?? doc;
+        target.dispatchEvent(new view.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+        await new Promise((resolve) => setTimeout(resolve, 0));
       }),
   };
 }
 
+const rows = (menu) => [...(menu?.querySelectorAll('[data-action-id]') ?? [])];
+const checked = (item) => item.getAttribute('aria-checked') === 'true';
 const file = (href, label = 'file') => React.createElement(MarkdownLink, { href }, label);
 const REPORT = ['default app', PROJECT, 'docs/report.docx', undefined, undefined, 'link'];
 const EDITOR = ['editor', PROJECT, 'docs/report.docx', undefined];
@@ -81,9 +91,9 @@ test('the first press asks once; the answer opens the link, is saved, and later 
   const f = await mount(t, file('docs/report.docx'));
   await f.press();
   assert.deepEqual(f.calls, []);
-  assert.equal(f.doc.querySelector('.dock-scm-context-heading').textContent, 'Where should this open?');
-  assert.deepEqual(f.items(), ['In Mixdog', 'In the default app']);
-  assert.match(f.doc.querySelector('.dock-scm-context-note').textContent, /only once.*Settings → Display/);
+  assert.equal(f.doc.querySelector('.dock-scm-context-heading').textContent, 'Open links and files with');
+  assert.deepEqual(f.items(), ['Mixdog', 'Default app']);
+  assert.match(f.doc.querySelector('.dock-scm-context-note').textContent, /only once.*right-click menu/);
   assert.equal(getLinkOpenPlace(), '');
 
   await f.choose('default-app');
@@ -96,10 +106,25 @@ test('the first press asks once; the answer opens the link, is saved, and later 
   assert.deepEqual(f.calls, [REPORT, REPORT]);
 });
 
+test('on a phone the question names the long press, which opens the menu there', async (t) => {
+  const f = await mount(t, file('docs/report.docx'), { remote: true });
+  const { navigator } = globalThis;
+  t.after(() => Object.defineProperty(globalThis, 'navigator', { configurable: true, value: navigator }));
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { userAgent: 'Mozilla/5.0 (Linux; Android 15) Mobile', maxTouchPoints: 5 },
+  });
+  await f.press();
+  assert.equal(
+    f.doc.querySelector('.dock-scm-context-note').textContent,
+    'Asked only once. Press and hold to change it.'
+  );
+});
+
 test('dismissing the question opens and saves nothing, and the next press asks again', async (t) => {
   const f = await mount(t, file('docs/report.docx'));
   await f.press();
-  await f.escape();
+  await f.key('Escape');
   assert.equal(f.menu(), null);
   assert.equal(f.window.localStorage.getItem(LINK_OPEN_PLACE_KEY), null);
   await f.press();
@@ -151,6 +176,20 @@ test('a program keeps the question before it runs, and code and scripts stay in 
       await f.press({ ctrlKey: true });
       assert.equal(f.menu(), null);
       assert.deepEqual(f.calls, Array(3).fill(['editor', PROJECT, path, undefined]));
+      await f.rightClick();
+      assert.deepEqual(f.items(), ['Open in Mixdog', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
+      assert.deepEqual(f.marked(), ['open-inside'], 'the press stays in Mixdog, and there is nothing to choose');
+    });
+  }
+});
+
+test('the menu of what only another program opens names that one alone', async (t) => {
+  for (const path of ['dist/setup.exe', 'out/build.zip']) {
+    await t.test(path, async (sub) => {
+      const f = await mount(sub, file(path));
+      await f.rightClick();
+      assert.deepEqual(f.items(), ['Open in default app', 'Reveal in Explorer', 'Copy path']);
+      assert.deepEqual(f.marked(), ['open-default']);
     });
   }
 });
@@ -186,7 +225,8 @@ test('a file without an extension opens as before, never asks and never saves a 
       await f.press({ ctrlKey: true });
       assert.deepEqual(f.calls, Array(3).fill(['editor', PROJECT, path, undefined]));
       await f.rightClick();
-      assert.deepEqual(f.items(), ['Open', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
+      assert.deepEqual(f.items(), ['Open in Mixdog', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
+      assert.deepEqual(f.marked(), ['open-inside']);
     });
   }
 });
@@ -202,6 +242,9 @@ test('a folder without a trailing slash asks once it is known to be one', async 
     ['os', PROJECT, 'output'],
     ['dock', PROJECT, 'output'],
   ]);
+  await f.rightClick();
+  assert.equal(f.items().at(-1), 'Open links and files with');
+  assert.deepEqual(f.marked(), ['open-default']);
 });
 
 test('a link to a server opens in Mixdog as before, whatever the choice', async (t) => {
@@ -274,16 +317,88 @@ test('a loopback page asks; any other web page goes to the system browser, Ctrl+
   });
 });
 
-test('the right-click menu asks through Open, and offers Mixdog once presses go to the default app', async (t) => {
+test('the menu names both openings, marks the one a press uses, and its last entry changes the choice', async (t) => {
   const f = await mount(t, file('docs/report.docx'));
+  const ITEMS = [
+    'Open in Mixdog',
+    'Open in default app',
+    'Reveal in Explorer',
+    'Copy path',
+    'Open links and files with',
+  ];
   await f.rightClick();
-  assert.deepEqual(f.items(), ['Open', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
-  await f.choose('open');
+  assert.deepEqual(f.items(), ITEMS);
+  assert.deepEqual(f.marked(), [], 'nothing is marked while the press would ask');
+  await f.choose('open-app');
+  assert.deepEqual(
+    rows(f.submenu()).map((item) => item.textContent),
+    ['Mixdog', 'Default app']
+  );
+  assert.deepEqual(rows(f.submenu()).filter(checked), []);
   await f.choose('default-app');
+  assert.equal(f.menu(), null);
+  assert.equal(f.window.localStorage.getItem(LINK_OPEN_PLACE_KEY), 'default-app');
+  assert.deepEqual(f.calls, [], 'choosing opens nothing');
+
+  await f.press();
   await f.rightClick();
-  assert.deepEqual(f.items(), ['Open', 'Open in Mixdog', 'Reveal in Explorer', 'Copy path']);
+  assert.deepEqual(f.items(), ITEMS, 'the entries keep their places');
+  assert.deepEqual(f.marked(), ['open-default']);
   await f.choose('open-inside');
   assert.deepEqual(f.calls, [REPORT, EDITOR]);
+  assert.equal(getLinkOpenPlace(), 'default-app', 'opening once changes nothing');
+});
+
+test('the choice is reached by keyboard: arrow into the submenu, Escape back out of it, then out of the menu', async (t) => {
+  const f = await mount(t, file('docs/report.docx'));
+  setLinkOpenPlace('inside');
+  await f.rightClick();
+  await act(async () => f.doc.querySelector('[data-action-id="open-app"]').focus());
+  await f.key('ArrowRight');
+  assert.deepEqual(
+    rows(f.submenu())
+      .filter(checked)
+      .map((item) => item.dataset.actionId),
+    ['inside']
+  );
+  assert.equal(f.doc.activeElement, rows(f.submenu())[0]);
+  await f.key('Escape');
+  assert.equal(f.submenu(), null);
+  assert.ok(f.menu());
+  await f.key('Escape');
+  assert.equal(f.menu(), null);
+  assert.equal(getLinkOpenPlace(), 'inside');
+});
+
+test('a web link names both browsers; only a page that opens in either has the choice', async (t) => {
+  t.after(onBrowserPageRevealRequested(() => {}));
+  const LINK = ['Open in Mixdog', 'Open in new Mixdog tab', 'Open in default app', 'Copy link', 'Save link as…'];
+  await t.test('loopback', async (sub) => {
+    const f = await mount(sub, file('http://localhost:3000/', 'Shop'));
+    setLinkOpenPlace('inside');
+    await f.rightClick();
+    assert.equal(f.menu().getAttribute('aria-label'), 'Shop');
+    assert.deepEqual(f.items(), [...LINK, 'Open links and files with']);
+    assert.deepEqual(f.marked(), ['open-inside']);
+  });
+  await t.test('remote page', async (sub) => {
+    const f = await mount(sub, file('https://example.com/a'));
+    setLinkOpenPlace('inside');
+    await f.rightClick();
+    assert.deepEqual(f.items(), LINK);
+    assert.deepEqual(f.marked(), ['open-default'], 'whatever the choice');
+    await f.choose('open-inside');
+    const pages = [];
+    onBrowserPageAddressRequested('s1', (url) => pages.push(url))();
+    assert.deepEqual(pages, ['https://example.com/a']);
+    assert.deepEqual(f.calls, []);
+  });
+  await t.test('loopback of a paired PC', async (sub) => {
+    const f = await mount(sub, file('http://localhost:3000/'), { remote: true });
+    await f.rightClick();
+    assert.deepEqual(f.items(), ['Open in Mixdog', 'Open in new Mixdog tab', 'Copy link']);
+    assert.deepEqual(f.marked(), ['open-inside']);
+  });
 });
 
 test('a file named on a tool card asks too, and its menu never presses the card around it', async (t) => {
@@ -296,6 +411,11 @@ test('a file named on a tool card asks too, and its menu never presses the card 
   await f.press();
   await f.choose('inside');
   assert.deepEqual(f.calls, [EDITOR]);
+  await f.rightClick();
+  assert.equal(f.items().at(-1), 'Open links and files with');
+  assert.deepEqual(f.marked(), ['open-inside']);
+  await f.choose('open-default');
+  assert.deepEqual(f.calls, [EDITOR, REPORT.slice(0, 4)]);
   assert.equal(outer, 0);
 });
 
@@ -323,6 +443,16 @@ test('a paired device asks for a file; its default app gets it by download, and 
     setLinkOpenPlace('inside');
     await f.press();
     assert.deepEqual(f.calls, [EDITOR]);
+    await f.rightClick();
+    assert.deepEqual(f.items(), [
+      'Open in Mixdog',
+      'Open in default app',
+      'Download / Share',
+      'Copy path',
+      'Open links and files with',
+    ]);
+    assert.deepEqual(f.marked(), ['open-inside']);
+    await f.key('Escape');
     for (const close of f.doc.querySelectorAll('.file-downloads button[aria-label^="Dismiss"]'))
       await act(async () => close.click());
   });
@@ -331,7 +461,22 @@ test('a paired device asks for a file; its default app gets it by download, and 
     await f.press();
     assert.equal(f.menu(), null);
     assert.deepEqual(f.calls, [['dock', PROJECT, 'assets']]);
+    await f.rightClick();
+    assert.deepEqual(f.items(), ['Open in Mixdog', 'Download / Share (zip)', 'Copy path']);
   });
+  for (const [path, listed, items] of [
+    ['output', async () => [], ['Open in Mixdog', 'Download / Share (zip)', 'Copy path']],
+    ['Makefile', async () => Promise.reject(new Error('ENOTDIR')), ['Download / Share', 'Copy path']],
+  ]) {
+    await t.test(`a name without an extension: ${path}`, async (sub) => {
+      const f = await mount(sub, file(path), {
+        remote: true,
+        api: { statProjectFile: async () => ({ size: 0, mtimeMs: 1 }), listProjectDir: listed },
+      });
+      await f.rightClick();
+      assert.deepEqual(f.items(), items);
+    });
+  }
 });
 
 test('the phone link menu and the link itself show a Korean file name decoded', async (t) => {

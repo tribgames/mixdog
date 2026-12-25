@@ -1,8 +1,8 @@
 import { AlertCircle } from 'lucide-react';
-import { useMemo, useRef } from 'react';
+import { type MouseEvent, useMemo, useRef } from 'react';
 import { type AgentRoutesApi, useAgentRoutes } from './agent-routes';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
-import { openAttachmentSource, useAttachmentContextMenu } from './attachment-context-menu';
+import { useAttachmentContextMenu } from './attachment-context-menu';
 import { composerAttachmentSource } from './attachment-menu';
 import {
   attachmentFromFile,
@@ -289,7 +289,7 @@ export function AutomationAttachmentChips({
   disabled: boolean;
   onChange(next: AutomationAttachment[]): void;
 }) {
-  const { menuProps, menuElement } = useAttachmentContextMenu('os');
+  const { menuProps, menuElement, pressed } = useAttachmentContextMenu('os');
   if (attachments.length === 0) return null;
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the chip list container keeps its tag; the label names the attachments
@@ -302,11 +302,8 @@ export function AutomationAttachmentChips({
         const held = typeof attachment.data === 'string' ? attachment.data : undefined;
         const sourceOf = (data: string) => composerAttachmentSource({ kind, name, mimeType, data });
         const load = async () => sourceOf(await attachmentData(attachment));
-        const open = () =>
-          void load().then(
-            (source) => openAttachmentSource(source, 'os'),
-            (error) => showErrorToast(t('Action failed'), error)
-          );
+        const open = (event: MouseEvent<HTMLElement>) =>
+          void load().then(pressed(event), (error) => showErrorToast(t('Action failed'), error));
         return (
           <AttachmentCard
             key={attachmentDomKey(attachment)}

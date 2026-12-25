@@ -719,6 +719,25 @@ test('a nested new name creates the entry, expands each folder it introduced and
   assert.equal(document.querySelector('.explorer-edit-row'), null);
 });
 
+test('a file’s menu names its openings; what only another program opens has that one alone', async (t) => {
+  const listings = { '': ['a.txt', 'b.zip'].map((name) => ({ name, dir: false })) };
+  const view = fixture(t, { listings });
+  await view.render();
+  for (const [name, openings] of [
+    ['a.txt', ['Open in Mixdog', 'Open in default app']],
+    ['b.zip', ['Open in default app']],
+  ]) {
+    await act(async () =>
+      rowFor(name).dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    );
+    const labels = [...document.querySelectorAll('.dock-file-menu button')].map((node) => node.textContent);
+    assert.deepEqual(labels.slice(0, labels.indexOf('CutCtrl+X')), openings, name);
+    await act(async () =>
+      document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    );
+  }
+});
+
 // The context-menu "Open in default app" goes through the same helper as the
 // editor: the host may answer with a confirmation request instead of launching,
 // and a rejection is shown rather than swallowed.

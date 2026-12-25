@@ -30,6 +30,7 @@ import {
   elementMenuPoint,
   isContextMenuKey,
   pointerMenuPoint,
+  type ScmContextMenuItem,
   type ScmContextMenuState,
 } from './ScmContextMenu';
 import { copyTextToClipboard } from './text-format';
@@ -49,7 +50,7 @@ import { fileDownloadBlockedReason, startFileDownload, useFileDownloadSupport } 
 import { startFolderDownload } from './project-file-download';
 import { visualizeKindForPath } from '../shared/visualize';
 import { reopenVisualizeTargets } from './visualize-store';
-import { getLinkOpenPlace } from './link-open-place-preference';
+import { openAppItem, openingItems } from './link-open-app-menu';
 import { useLinkOpenPress } from './link-open-question';
 import { linkOpenTarget } from './link-open-target';
 import {
@@ -194,19 +195,21 @@ interface LocalLinkTarget {
   /** `external` opens it outside: a local web page in the system browser, a folder in the file manager, a file in its
    *  default app (a paired device downloads it). `ask`: a web page asks first, as main does for a file. */
   open: (external?: boolean, ask?: boolean) => Promise<void>;
+  /** Whether Mixdog shows it itself. `folder`: what an extension-less name turned out to be (`isFolder`). */
+  opensInside: (folder?: boolean) => boolean;
   /** Both Mixdog and an outside program can open it. False for what the OS might run, a path on a server and a name
    *  that does not tell a file from a folder. */
-  opensEitherWay: () => boolean;
-  /** For such a name: whether it is a folder, which opens either way. */
+  opensEitherWay: (folder?: boolean) => boolean;
+  /** For such a name: whether it is a folder. */
   isFolder?: () => Promise<boolean>;
   /** A local HTML page that opens as a served web page (can go external). */
   webPage: boolean;
   openDefault: () => Promise<void>;
   reveal: () => Promise<void>;
   copyPath: () => Promise<void>;
-  /** Files only, offered on remote surfaces: download the host file to this device. */
+  /** Not for a folder, offered on remote surfaces: download the host file to this device. */
   download?: () => void;
-  /** Folders only, remote surfaces: the host zips the folder for download. */
+  /** Not for a file, remote surfaces: the host zips the folder for download. */
   downloadFolder?: () => void;
   /** Why `download` cannot run here (old host, no save sink). */
   downloadBlocked?: string;
@@ -575,8 +578,6 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       showErrorToast(t('Unable to open file'), error);
     }
   };
-  // A folder of another machine shows only in Mixdog.
-  const foldersLeave = !remoteSurface && !serverWindow && Boolean(openFolder);
   const isFolder = async (): Promise<boolean> => {
     try {
       const { project, path: file, directory } = await resolveTarget();
@@ -586,19 +587,27 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       return false;
     }
   };
-  const opensEitherWay = (): boolean => {
-    // A document's links go on reading where the document is open.
-    if (!local || network || documentDir !== null || kind === 'unknown') return false;
-    if (kind === 'folder') return foldersLeave;
+  const opensInside = (folder = kind === 'folder'): boolean => {
+    if (folder) return Boolean(openFolder);
     if (webPage) {
       return (
         linkOpenTarget({ sessionId, paneAvailable: browserPageRequestsAvailable() }) === 'pane' ||
         Boolean(sessionId && window.mixdogDesktop?.visualizeCommand)
       );
     }
+    // A paired device downloads a file whose name tells no type.
+    if (kind === 'unknown') return !remoteSurface;
+    return pageLink || editorFileOpener(location.path) === 'editor';
+  };
+  const opensEitherWay = (folder = kind === 'folder'): boolean => {
+    // A document's links go on reading where the document is open.
+    if (!local || network || documentDir !== null || !opensInside(folder)) return false;
+    // A folder of another machine shows only in Mixdog.
+    if (folder) return !remoteSurface && !serverWindow;
+    if (webPage) return true;
     // A line of a web page names its source.
-    if (isLocalWebPage(location.path) && !pageLink) return false;
-    return Boolean(openFile) && editorFileOpener(location.path) === 'editor' && offersDefaultApp(location.path);
+    if (kind === 'unknown' || (isLocalWebPage(location.path) && !pageLink)) return false;
+    return Boolean(openFile) && offersDefaultApp(location.path);
   };
   const revealTitle = local
     ? () => {
@@ -644,7 +653,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     reveal,
     copyPath,
     download: downloadable ? download : undefined,
-    downloadFolder: local && kind === 'folder' ? downloadFolder : undefined,
+    downloadFolder: local && kind !== 'file' ? downloadFolder : undefined,
     downloadBlocked,
     webPage,
     local,
@@ -668,8 +677,9 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     },
     onPointerCancel: press.cancel,
     open,
+    opensInside,
     opensEitherWay,
-    isFolder: local && !network && kind === 'unknown' && foldersLeave ? isFolder : undefined,
+    isFolder: local && !network && kind === 'unknown' ? isFolder : undefined,
   };
 }
 
@@ -691,8 +701,50 @@ function pressLocalLink(
   // Over a stored view it only says why it cannot open.
   if (isStoredViewShown()) void link.open();
   else if (link.opensEitherWay()) either();
-  else if (link.isFolder) void link.isFolder().then((folder) => (folder ? either() : link.open()));
+  else if (link.isFolder && link.opensEitherWay(true))
+    void link.isFolder().then((folder) => (folder ? either() : link.open()));
   else void link.open(other && (link.network || link.webPage));
+}
+
+function localLinkMenuItems(link: LocalLinkTarget, folder: boolean): ScmContextMenuItem[] {
+  const remote = isRemoteHostRenderer();
+  const downloadItem = (id: string, label: string, onSelect: () => void) => ({
+    id,
+    label,
+    onSelect,
+    disabled: Boolean(link.downloadBlocked),
+    title: link.downloadBlocked,
+  });
+  const either = link.opensEitherWay(folder);
+  // A paired device's default app gets the file by download; a server's folder shows only in Mixdog.
+  const leaves = remote ? either : !(folder && isSshConnectionWindow());
+  const outside = remote || folder || link.webPage ? () => link.open(true) : link.openDefault;
+  return [
+    ...openingItems({
+      inside: link.opensInside(folder) ? () => void link.open() : undefined,
+      defaultApp: leaves ? () => void outside() : undefined,
+      either,
+      blocked: remote ? link.downloadBlocked : undefined,
+    }),
+    ...(remote ? [] : [{ id: 'reveal', label: t('Reveal in Explorer'), onSelect: () => void link.reveal() }]),
+    ...(remote && !folder && link.download ? [downloadItem('download', t('Download / Share'), link.download)] : []),
+    ...(remote && folder && link.downloadFolder
+      ? [downloadItem('download-zip', t('Download / Share (zip)'), link.downloadFolder)]
+      : []),
+    { id: 'copy-path', label: t('Copy path'), onSelect: () => void link.copyPath(), separatorBefore: true },
+    ...(either ? [openAppItem()] : []),
+  ];
+}
+
+/** The right-click menu of a local link; a name that does not tell a file from a folder is looked up first. */
+function openLocalLinkMenu(
+  link: LocalLinkTarget,
+  point: { x: number; y: number },
+  show: (menu: ScmContextMenuState) => void
+): void {
+  const open = (folder: boolean) => show({ label: link.name, ...point, items: localLinkMenuItems(link, folder) });
+  if (link.isFolder) void link.isFolder().then(open);
+  else open(link.kind === 'folder');
 }
 
 const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
@@ -701,10 +753,11 @@ const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
 export function LocalPathMention({ path, line, children }: { path: string; line?: number; children: ReactNode }) {
   const link = useLocalLinkTarget(line ? `${path}:${line}` : path);
   const { question, press } = useLinkOpenPress();
+  const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   if (!link.local) return <>{children}</>;
   return (
     <>
-      {question && (
+      {(menu || question) && (
         // biome-ignore lint/a11y/noStaticElementInteractions: the menu is portaled; its events only stop bubbling to the disclosure here.
         <span
           onPointerDown={stopPropagation}
@@ -712,6 +765,7 @@ export function LocalPathMention({ path, line, children }: { path: string; line?
           onKeyUp={stopPropagation}
           onClick={stopPropagation}
         >
+          {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}
           {question}
         </span>
       )}
@@ -721,13 +775,23 @@ export function LocalPathMention({ path, line, children }: { path: string; line?
         title={link.title}
         onMouseEnter={link.revealTitle}
         onMouseLeave={link.leaveHover}
+        onContextMenu={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          openLocalLinkMenu(link, pointerMenuPoint(event), setMenu);
+        }}
         onPointerDown={(event) => {
           event.stopPropagation();
           link.onPointerDown(event);
         }}
         onPointerUp={link.onPointerUp}
         onPointerCancel={link.onPointerCancel}
-        onKeyDown={stopPropagation}
+        onKeyDown={(event) => {
+          event.stopPropagation();
+          if (!isContextMenuKey(event)) return;
+          event.preventDefault();
+          openLocalLinkMenu(link, elementMenuPoint(event.currentTarget), setMenu);
+        }}
         onKeyUp={stopPropagation}
         onClick={(event) => {
           event.preventDefault();
@@ -740,35 +804,6 @@ export function LocalPathMention({ path, line, children }: { path: string; line?
       </button>
     </>
   );
-}
-
-function localLinkMenuItems(link: LocalLinkTarget, external: boolean, press: () => void): ScmContextMenuState['items'] {
-  const downloadItem = (id: string, label: string, onSelect: () => void) => ({
-    id,
-    label,
-    onSelect,
-    disabled: Boolean(link.downloadBlocked),
-    title: link.downloadBlocked,
-  });
-  // "Open" goes to the default app by the user's choice: the menu offers the other place in its stead.
-  const pressLeaves = getLinkOpenPlace() === 'default-app' && link.opensEitherWay();
-  const openInside = { id: 'open-inside', label: t('Open in Mixdog'), onSelect: () => void link.open() };
-  return [
-    { id: 'open', label: t('Open'), onSelect: press },
-    ...(link.webPage && !pressLeaves
-      ? [{ id: 'open-browser', label: t('Open in browser'), onSelect: () => void link.open(true) }]
-      : []),
-    ...(pressLeaves ? [openInside] : []),
-    ...(external && !pressLeaves
-      ? [{ id: 'open-default', label: t('Open in default app'), onSelect: () => void link.openDefault() }]
-      : []),
-    ...(external ? [{ id: 'reveal', label: t('Reveal in Explorer'), onSelect: () => void link.reveal() }] : []),
-    ...(link.download && !external ? [downloadItem('download', t('Download / Share'), link.download)] : []),
-    ...(link.downloadFolder && !external
-      ? [downloadItem('download-zip', t('Download / Share (zip)'), link.downloadFolder)]
-      : []),
-    { id: 'copy-path', label: t('Copy path'), onSelect: () => void link.copyPath(), separatorBefore: true },
-  ];
 }
 
 export function MarkdownLink({
@@ -799,16 +834,9 @@ export function MarkdownLink({
   const openWebLinkExternal = () => openWebLinkInSystemBrowser(sessionId, target);
   const { question, press } = useLinkOpenPress();
   const pressLocal = (anchor: Element, other = false) => pressLocalLink(link, press, anchor, other);
-  const openMenu = (point: { x: number; y: number }, anchor: Element) => {
-    if (!local) {
-      setMenu(webLinkMenu(sessionId, target, point));
-      return;
-    }
-    setMenu({
-      label: link.name,
-      ...point,
-      items: localLinkMenuItems(link, !isRemoteHostRenderer(), () => pressLocal(anchor)),
-    });
+  const openMenu = (point: { x: number; y: number }) => {
+    if (local) openLocalLinkMenu(link, point, setMenu);
+    else setMenu(webLinkMenu(sessionId, target, text || target, point));
   };
   const pathLike =
     local &&
@@ -956,12 +984,12 @@ export function MarkdownLink({
         }
         onContextMenu={(event) => {
           event.preventDefault();
-          openMenu(pointerMenuPoint(event), event.currentTarget);
+          openMenu(pointerMenuPoint(event));
         }}
         onKeyDown={(event) => {
           if (!isContextMenuKey(event)) return;
           event.preventDefault();
-          openMenu(elementMenuPoint(event.currentTarget), event.currentTarget);
+          openMenu(elementMenuPoint(event.currentTarget));
         }}
         onPointerDown={local ? link.onPointerDown : undefined}
         onPointerUp={local ? link.onPointerUp : undefined}

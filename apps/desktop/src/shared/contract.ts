@@ -1047,8 +1047,14 @@ export interface DesktopApi {
    *  a staged file on the PC plus a one-file grant scoped to the session
    *  (`accessToken`), like any previewable file row. */
   openSessionAttachment?(sessionId: string, attachmentId: string): Promise<DesktopLocalPathEntry>;
-  /** Any `data:` attachment → OS app, keeping the (safe) extension of `name`. */
-  openAttachmentFile?(dataUrl: string, name: string): Promise<void>;
+  /** Any `data:` attachment → OS app, keeping the (safe) extension of `name`.
+   *  `confirmedPath` and `alwaysConfirm` as in `openFilePath`. */
+  openAttachmentFile?(
+    dataUrl: string,
+    name: string,
+    confirmedPath?: string,
+    alwaysConfirm?: 'link'
+  ): Promise<void | FileLaunchConfirmation>;
   /** Writes a `data:` attachment to the temp dir and returns a one-file access
    *  grant, so the editor pane can open it like a chat file link. */
   stageAttachmentFile?(dataUrl: string, name: string): Promise<DesktopLocalPathEntry>;

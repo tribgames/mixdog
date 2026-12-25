@@ -100,8 +100,8 @@ test('a queued message with only the cached thumbnail can be opened but not save
     await act(async () => {
       card.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     });
-    const labels = [...document.querySelectorAll('[role="menuitem"]')].map((entry) => entry.textContent.trim());
-    assert.ok(labels.includes('Open'), 'the thumbnail can be viewed');
+    const labels = [...document.querySelectorAll('[role="menu"] [data-action-id]')].map((entry) => entry.textContent);
+    assert.deepEqual(labels, ['Open in Mixdog'], 'the thumbnail can be viewed, and has nowhere else to go');
     assert.deepEqual(
       labels.filter((label) => /Save|Copy image/.test(label)),
       [],

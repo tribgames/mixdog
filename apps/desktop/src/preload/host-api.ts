@@ -188,7 +188,8 @@ export function createHostApi({
       invokeIpc(DESKTOP_IPC.openFilePath, cwd, path, accessToken, confirmedPath, alwaysConfirm),
     openAttachmentImage: (dataUrl, name) => invokeIpc(DESKTOP_IPC.openAttachmentImage, dataUrl, name),
     readAttachmentThumbnail: (attachmentRef) => invokeIpc(DESKTOP_IPC.readAttachmentThumbnail, attachmentRef),
-    openAttachmentFile: (dataUrl, name) => invokeIpc(DESKTOP_IPC.openAttachmentFile, dataUrl, name),
+    openAttachmentFile: (dataUrl, name, confirmedPath, alwaysConfirm) =>
+      invokeIpc(DESKTOP_IPC.openAttachmentFile, dataUrl, name, confirmedPath, alwaysConfirm),
     stageAttachmentFile: (dataUrl, name) => invokeIpc(DESKTOP_IPC.stageAttachmentFile, dataUrl, name),
     saveFileAs: (source, suggestedName) => invokeIpc(DESKTOP_IPC.saveFileAs, source, suggestedName),
     getUpdaterState: () => invokeIpc(DESKTOP_IPC.getUpdaterState),

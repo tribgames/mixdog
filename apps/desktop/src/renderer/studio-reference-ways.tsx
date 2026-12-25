@@ -87,7 +87,7 @@ export function useStudioSlotDrops(onMove: SlotMove) {
   const [slotDrop, setSlotDrop] = useState<SlotDrop | null>(null);
   const strip = useRef<HTMLDivElement>(null);
   const focusNext = useRef<StudioSlotTarget | null>(null);
-  const { menuProps, menuElement: fileMenu } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
+  const { menuProps, menuElement: fileMenu } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext), false);
   const workItems = useContext(StudioWorkMenuContext);
   const [workMenu, setWorkMenu] = useState<ScmContextMenuState | null>(null);
   const menuElement = (

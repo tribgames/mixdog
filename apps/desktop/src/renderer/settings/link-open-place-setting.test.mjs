@@ -18,25 +18,27 @@ globalThis.ResizeObserver = window.ResizeObserver = class {
 };
 
 const { DisplayPanel } = await import('./general-panel.tsx');
-const { getLinkOpenPlace } = await import('../link-open-place-preference.ts');
+const { getLinkOpenPlace, setLinkOpenPlace } = await import('../link-open-place-preference.ts');
 
 test('Settings › Display says it asks until a place is chosen, then offers the two places', async () => {
   await act(async () => root.render(React.createElement(DisplayPanel, { data: {}, pending: null })));
-  const trigger = () => document.querySelector('[role="combobox"][aria-label="Open links and files"]');
+  const trigger = () => document.querySelector('[role="combobox"][aria-label="Open links and files with"]');
   const options = () => [...document.querySelectorAll('[role="option"]')];
-  assert.equal(trigger().textContent, 'Ask on the first press');
+  assert.equal(trigger().textContent, 'Ask only the first time');
   await act(async () => trigger().click());
   await act(async () =>
     options()
-      .find((option) => option.textContent === 'In the default app')
+      .find((option) => option.textContent === 'Default app')
       .click()
   );
   assert.equal(getLinkOpenPlace(), 'default-app');
-  assert.equal(trigger().textContent, 'In the default app');
+  assert.equal(trigger().textContent, 'Default app');
   await act(async () => trigger().click());
   assert.deepEqual(
     options().map((option) => option.textContent),
-    ['In Mixdog', 'In the default app']
+    ['Mixdog', 'Default app']
   );
+  await act(async () => setLinkOpenPlace('inside'));
+  assert.equal(trigger().textContent, 'Mixdog', 'a choice made in a link’s menu shows here at once');
   await act(async () => root.unmount());
 });

@@ -828,7 +828,7 @@ test('every attached clip opens a menu: a picked one opens in the app, a work of
     return event.defaultPrevented;
   };
   assert.equal(await menuOn('video:0'), true);
-  await act(async () => document.body.querySelector('[data-action-id="open"]').click());
+  await act(async () => document.body.querySelector('[data-action-id="open-inside"]').click());
   await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   assert.equal(opened.length, 1);
   assert.match(opened[0][1], /\.webm$/, 'named by the extension its preview is chosen by');

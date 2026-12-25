@@ -127,25 +127,22 @@ function LinkOpenPlaceChoice({ pending }: Pick<PanelContext, 'pending'>) {
   const place = useSyncExternalStore(subscribeLinkOpenPlace, getLinkOpenPlace, () => '' as const);
   const [error, setError] = useState('');
   const description = isRemoteHostRenderer()
-    ? t(
-        'The default app gets a file by downloading it to this device. Folders, localhost addresses, code and scripts always open in Mixdog.'
-      )
-    : t(
-        'Web links and mail always open in the default app; code and scripts in Mixdog. {{click}} opens the other way.',
-        { click: IS_MAC ? t('Cmd+click') : t('Ctrl+click') }
-      );
+    ? t('The default app downloads the file first. Folders, localhost, code and scripts always use Mixdog.')
+    : t('Web links and mail always use the default app; code and scripts always Mixdog. {{click}} does the opposite.', {
+        click: IS_MAC ? t('Cmd+click') : t('Ctrl+click'),
+      });
   return (
     <>
       <SelectRow
-        title={t('Open links and files')}
+        title={t('Open links and files with')}
         description={description}
         showDescription
         value={place}
         disabled={Boolean(pending)}
         options={[
-          ...(place ? [] : [{ value: '', label: t('Ask on the first press') }]),
-          { value: 'inside', label: t('In Mixdog') },
-          { value: 'default-app', label: t('In the default app') },
+          ...(place ? [] : [{ value: '', label: t('Ask only the first time') }]),
+          { value: 'inside', label: t('Mixdog') },
+          { value: 'default-app', label: t('Default app') },
         ]}
         onChange={(next) => {
           if (next) setError(setLinkOpenPlace(next as LinkOpenPlace) ? '' : t('The setting could not be saved.'));

@@ -1,10 +1,19 @@
 import { useCallback, useState, type KeyboardEvent, type MouseEvent } from 'react';
 import type { DesktopLocalPathEntry } from '../shared/contract';
-import { attachmentMenuItems, type AttachmentMenuActions, type AttachmentMenuSource } from './attachment-menu';
+import {
+  attachmentMenuItems,
+  attachmentOpenings,
+  type AttachmentMenuActions,
+  type AttachmentMenuSource,
+} from './attachment-menu';
 import { showErrorToast } from './desktop-toasts';
 import { startFileDownload } from './file-download-panel';
+import { openConfirmedFile } from './file-launch-confirmation';
 import './image-lightbox';
 import { openImageLightbox } from './image-lightbox-host';
+import { openAppItem } from './link-open-app-menu';
+import { useLinkOpenPress } from './link-open-question';
+import { isStoredViewShown } from './remote-connection-state';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { t } from './i18n';
 import {
@@ -57,8 +66,12 @@ function storedImageCopyItem(source: AttachmentMenuSource, actions: AttachmentMe
 }
 
 /** The menu items of `source`, Copy image of a stored image included. */
-function menuItemsOf(source: AttachmentMenuSource, actions: AttachmentMenuActions): ScmContextMenuItem[] {
-  const items = attachmentMenuItems(source, actions);
+function menuItemsOf(
+  source: AttachmentMenuSource,
+  actions: AttachmentMenuActions,
+  pressOpens: boolean
+): ScmContextMenuItem[] {
+  const items = attachmentMenuItems(source, actions, pressOpens);
   const copy = items.some((item) => item.id === 'copy-image') ? null : storedImageCopyItem(source, actions);
   return copy ? [...items, copy] : items;
 }
@@ -76,6 +89,11 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
   const openRow = (row: DesktopLocalPathEntry | undefined) => {
     if (!row?.projectPath || !row.relPath || !onOpenFile) throw new Error(t('Action failed'));
     onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
+  };
+  const launch = async (url: string, name: string, pressed?: boolean) => {
+    await openConfirmedFile((confirmedPath) =>
+      api!.openAttachmentFile!(url, name, confirmedPath, pressed ? 'link' : undefined)
+    );
   };
   return {
     // Main writes the bytes to the session's attachment temp file and answers
@@ -100,9 +118,9 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
     },
     openStoredDefault:
       !remote && api?.readSessionAttachment && api.openAttachmentFile
-        ? async (stored, name) => {
+        ? async (stored, name, pressed) => {
             const attachment = await api.readSessionAttachment!(stored.sessionId, stored.id);
-            await api.openAttachmentFile!(attachment.dataUrl, attachment.name || name);
+            await launch(attachment.dataUrl, attachment.name || name, pressed);
           }
         : undefined,
     saveStored: async (stored, name) => {
@@ -117,7 +135,7 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
     },
     openLightbox: (url, name) => openImageLightbox({ src: url, name }),
     // The OS app is the host's: a paired device downloads instead.
-    openFile: !remote && api?.openAttachmentFile ? (url, name) => api.openAttachmentFile!(url, name) : undefined,
+    openFile: !remote && api?.openAttachmentFile ? launch : undefined,
     opensOutside: opener === 'os',
     deviceSave: remote,
     saveAs:
@@ -131,25 +149,18 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
   };
 }
 
-/** Clicking a chip: its preview opens inside the app (side panel, else the
- *  image lightbox); a type the app cannot show goes to the OS app on the
- *  desktop and to Download / Share on a paired device. */
-export function openAttachmentSource(source: AttachmentMenuSource, onOpenFile?: AttachmentOpener): void {
-  const items = attachmentMenuItems(source, desktopAttachmentActions(onOpenFile));
-  const item =
-    items.find((entry) => entry.id === 'open') ??
-    items.find((entry) => entry.id === 'open-default') ??
-    items.find((entry) => entry.id === 'save');
-  item?.onSelect?.();
-}
-
-/** Context-menu handlers for attachment chips. Spread `menuProps(source)` on a
+/** Context menu and press of attachment chips. Spread `menuProps(source)` on a
  *  chip and render `menuElement` once. The source is resolved again when the
  *  menu opens (stored data may be registered after the chip first paints); a
  *  chip with no available item at that moment leaves the event alone. */
-export function useAttachmentContextMenu(onOpenFile?: AttachmentOpener) {
+export function useAttachmentContextMenu(
+  onOpenFile?: AttachmentOpener,
+  /** False for chips whose press is their surface's own (Studio): the menu marks no opening and offers no choice. */
+  pressOpens = true
+) {
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const close = useCallback(() => setMenu(null), []);
+  const { question, press } = useLinkOpenPress();
   /** `load`: the source holds stand-in bytes, and the bytes are read when an item is picked (the item then acts on what
    *  `load` returns). */
   const menuProps = (
@@ -159,20 +170,21 @@ export function useAttachmentContextMenu(onOpenFile?: AttachmentOpener) {
     const resolve = () => {
       const source = typeof sourceOf === 'function' ? sourceOf() : sourceOf;
       const actions = desktopAttachmentActions(onOpenFile);
-      let items = menuItemsOf(source, actions);
+      let items = menuItemsOf(source, actions, pressOpens);
       if (load) {
         items = items.map((item) => ({
           ...item,
           onSelect: () =>
             void load().then(
               (loaded) =>
-                menuItemsOf(loaded, actions)
+                menuItemsOf(loaded, actions, pressOpens)
                   .find((entry) => entry.id === item.id)
                   ?.onSelect?.(),
               (error) => actions.reportError?.(error)
             ),
         }));
       }
+      if (pressOpens && attachmentOpenings(source, actions).either) items = [...items, openAppItem()];
       return items.length ? { label: source.name, items } : null;
     };
     const open = (point: { x: number; y: number }) => {
@@ -191,5 +203,34 @@ export function useAttachmentContextMenu(onOpenFile?: AttachmentOpener) {
       },
     };
   };
-  return { menuProps, menuElement: menu && <ScmContextMenu state={menu} onClose={close} /> };
+  /** The press of a chip: the returned function opens a source, at once or once its bytes are read. It opens where the
+   *  user chose, in the one place that can show it when there is one, and as a download when there is none. */
+  const pressed = (event: MouseEvent<HTMLElement>) => {
+    const anchor = event.currentTarget;
+    const other = event.ctrlKey || event.metaKey;
+    return (source: AttachmentMenuSource): void => {
+      const actions = desktopAttachmentActions(onOpenFile);
+      const { inside, defaultApp, either } = attachmentOpenings(source, actions);
+      const run = (action: Promise<unknown>) => void action.catch((error) => actions.reportError?.(error));
+      // Over a stored view it only says why it cannot open.
+      if (either && inside && defaultApp && !isStoredViewShown()) {
+        press({ inside: () => run(inside()), defaultApp: () => run(defaultApp(true)) }, anchor, other);
+      } else if (inside) run(inside());
+      else if (defaultApp) run(defaultApp());
+      else
+        attachmentMenuItems(source, actions)
+          .find((item) => item.id === 'save')
+          ?.onSelect?.();
+    };
+  };
+  return {
+    menuProps,
+    pressed,
+    menuElement: (
+      <>
+        {menu && <ScmContextMenu state={menu} onClose={close} />}
+        {question}
+      </>
+    ),
+  };
 }

@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { editorFileOpener } from '../shared/file-preview';
 import { wrappedNavigationIndex } from './list-navigation';
 import { t } from './i18n';
 import { openEditorFileExternally } from './editor-external-file';
@@ -147,7 +148,11 @@ export function explorerContextMenu({
         </>
       ) : (
         <>
-          {!multi && !menu.isDir && item('Open', () => openFile(menu.rel))}
+          {/* What only another program opens has that entry alone. */}
+          {!multi &&
+            !menu.isDir &&
+            (remote || editorFileOpener(menu.rel) === 'editor') &&
+            item('Open in Mixdog', () => openFile(menu.rel))}
           {!remote &&
             !multi &&
             !menu.isDir &&

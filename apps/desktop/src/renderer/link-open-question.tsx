@@ -2,6 +2,7 @@ import { ExternalLink, PanelRight } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { t } from './i18n';
 import { getLinkOpenPlace, type LinkOpenPlace, setLinkOpenPlace } from './link-open-place-preference';
+import { isMobileDeviceSurface } from './mobile-surface';
 import { ScmContextMenu, type ScmContextMenuState } from './ScmContextMenu';
 
 /** The two openings of a link that has both. */
@@ -41,18 +42,15 @@ export function useLinkOpenPress(): {
       open(chosen);
     };
     setMenu({
-      label: t('Where should this open?'),
-      heading: t('Where should this open?'),
-      note: t('Asked only once. You can change it in Settings → Display.'),
+      label: t('Open links and files with'),
+      heading: t('Open links and files with'),
+      note: isMobileDeviceSurface()
+        ? t('Asked only once. Press and hold to change it.')
+        : t('Asked only once. Change it in the right-click menu.'),
       ...questionPoint(anchor),
       items: [
-        { id: 'inside', label: t('In Mixdog'), icon: <PanelRight />, onSelect: answer('inside') },
-        {
-          id: 'default-app',
-          label: t('In the default app'),
-          icon: <ExternalLink />,
-          onSelect: answer('default-app'),
-        },
+        { id: 'inside', label: t('Mixdog'), icon: <PanelRight />, onSelect: answer('inside') },
+        { id: 'default-app', label: t('Default app'), icon: <ExternalLink />, onSelect: answer('default-app') },
       ],
     });
   };

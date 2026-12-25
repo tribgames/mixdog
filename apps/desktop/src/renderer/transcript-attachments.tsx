@@ -16,7 +16,7 @@ import {
   type StoredAttachment,
   storedFileKind,
 } from './attachment-menu';
-import { openAttachmentSource, useAttachmentContextMenu } from './attachment-context-menu';
+import { useAttachmentContextMenu } from './attachment-context-menu';
 import { MarkdownOpenFileContext, MarkdownSessionContext } from './MarkdownLink';
 import type { TranscriptItem } from './desktop-types';
 import { t } from './i18n';
@@ -545,6 +545,8 @@ function readStoredPastes(
   };
 }
 
+type AttachmentMenu = ReturnType<typeof useAttachmentContextMenu>;
+
 function SentImageCard({
   session,
   attachmentRef,
@@ -554,6 +556,7 @@ function SentImageCard({
   tooltip,
   queued,
   menuProps,
+  pressed,
 }: {
   session: string;
   /** Reference of the stored original, from which the host rebuilds the thumbnail. */
@@ -564,11 +567,11 @@ function SentImageCard({
   tooltip?: string;
   /** The message is not in the session's transcript yet (queued behind a turn). */
   queued?: boolean;
-  menuProps: ReturnType<typeof useAttachmentContextMenu>['menuProps'];
+  menuProps: AttachmentMenu['menuProps'];
+  pressed: AttachmentMenu['pressed'];
 }) {
   const stored = useStoredImagePreview(session, attachmentRef, !live);
   const preview = live || stored;
-  const openFile = useContext(MarkdownOpenFileContext);
   // The host serves an attachment by id only once the session's transcript
   // names it, which a queued message's does not yet: it opens from the
   // picture on hand instead of a read that would fail.
@@ -585,7 +588,7 @@ function SentImageCard({
       tooltip={tooltip}
       meta={preview ? undefined : dims}
       menu={menuProps(preview ? imageSource : { kind: 'image-marker', name, stored: hostFile })}
-      onOpen={preview ? () => openAttachmentSource(imageSource, openFile) : undefined}
+      onOpen={preview ? (event) => pressed(event)(imageSource) : undefined}
     />
   );
 }
@@ -664,6 +667,7 @@ export function SentAttachments({
   pastedRecords,
   fileChips,
   menuProps,
+  pressed,
 }: {
   item: TranscriptItem;
   session: string;
@@ -673,7 +677,8 @@ export function SentAttachments({
   /** The record of each pasted chip (parallel), paired once over all tokens. */
   pastedRecords: ReadonlyArray<SentAttachmentRecord | undefined>;
   fileChips: ReturnType<typeof extractFileMarkers>['chips'];
-  menuProps: ReturnType<typeof useAttachmentContextMenu>['menuProps'];
+  menuProps: AttachmentMenu['menuProps'];
+  pressed: AttachmentMenu['pressed'];
 }) {
   const markerSlots = markerChipRefs(markerChips, item.imageRefs);
   const imageSlots = Array.isArray(item.imageRefs) ? item.imageRefs.length : 0;
@@ -705,6 +710,7 @@ export function SentAttachments({
               name={preview ? name : image.name || 'Image'}
               queued={queued}
               menuProps={menuProps}
+              pressed={pressed}
             />
           );
         }),
@@ -721,6 +727,7 @@ export function SentAttachments({
               dims={chip.dims}
               queued={queued}
               menuProps={menuProps}
+              pressed={pressed}
             />
           );
         }),
@@ -776,8 +783,7 @@ export function SentAttachments({
  *  the rest as file cards that open from the store. */
 export function ReturnedAttachments({ records }: { records: TranscriptItem['attachments'] }) {
   const session = useContext(MarkdownSessionContext);
-  const openFile = useContext(MarkdownOpenFileContext);
-  const { menuProps, menuElement } = useAttachmentContextMenu(openFile);
+  const { menuProps, menuElement, pressed } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
   const list = Array.isArray(records) ? records : [];
   if (!list.length) return null;
   return (
@@ -794,6 +800,7 @@ export function ReturnedAttachments({ records }: { records: TranscriptItem['atta
               attachmentRef={record.id}
               name={record.name}
               menuProps={menuProps}
+              pressed={pressed}
             />
           );
         }
@@ -806,7 +813,7 @@ export function ReturnedAttachments({ records }: { records: TranscriptItem['atta
             name={record.name}
             mimeType={record.mimeType}
             menu={menuProps(source)}
-            onOpen={() => openAttachmentSource(source, openFile)}
+            onOpen={(event) => pressed(event)(source)}
           />
         );
       })}

@@ -5,7 +5,7 @@ import { ArrowUp, Mic, X } from 'lucide-react';
 import React, { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { composerAttachmentSource } from './attachment-menu';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
-import { openAttachmentSource, useAttachmentContextMenu, type AttachmentOpenFile } from './attachment-context-menu';
+import { useAttachmentContextMenu, type AttachmentOpenFile } from './attachment-context-menu';
 import { CapabilityIcon } from './CapabilityIcon';
 import type { FileMatch } from '../shared/file-match';
 import type { MentionItem } from './composer-mention-rows';
@@ -338,7 +338,7 @@ export function AttachmentChips({
   onEdit: (attachment: ComposerAttachment) => void;
   onError: (message: string) => void;
 }) {
-  const { menuProps, menuElement } = useAttachmentContextMenu(onOpenFile);
+  const { menuProps, menuElement, pressed } = useAttachmentContextMenu(onOpenFile);
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the chip list container keeps its tag; the label names the attachments
     <div className="composer-attachments" aria-label={t('Attachments')}>
@@ -357,10 +357,11 @@ export function AttachmentChips({
           onError(t('{{name}} could not be read back. Remove it and attach it again.', { name: attachment.name }));
         let imageUrl: string | undefined;
         if (image) imageUrl = unread ? preview?.imageUrl : `data:${attachment.mimeType};base64,${attachment.data}`;
-        const open = () => {
+        const open = (event: React.MouseEvent<HTMLElement>) => {
           onError('');
-          if (!unread) openAttachmentSource(composerAttachmentSource(attachment), onOpenFile);
-          else readBack().then((held) => openAttachmentSource(composerAttachmentSource(held), onOpenFile), readFailed);
+          const openSource = pressed(event);
+          if (!unread) openSource(composerAttachmentSource(attachment));
+          else readBack().then((held) => openSource(composerAttachmentSource(held)), readFailed);
         };
         return (
           <AttachmentCard

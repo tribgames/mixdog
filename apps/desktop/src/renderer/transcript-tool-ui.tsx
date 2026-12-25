@@ -656,18 +656,20 @@ function ToolBrowserPageCard({ page, sessionId }: { page: ToolActivityBrowserPag
       </span>
     </>
   );
+  const pageMenu = (point: { x: number; y: number }) =>
+    setMenu(webLinkMenu(sessionId, page.url, identity?.title || page.host, point, 'inside'));
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: wrapper only catches context-menu requests (right-click / menu key) bubbling from its child controls.
     <div
       className="transcript-browser-page"
       onContextMenu={(event) => {
         event.preventDefault();
-        setMenu(webLinkMenu(sessionId, page.url, pointerMenuPoint(event)));
+        pageMenu(pointerMenuPoint(event));
       }}
       onKeyDown={(event) => {
         if (!isContextMenuKey(event)) return;
         event.preventDefault();
-        setMenu(webLinkMenu(sessionId, page.url, elementMenuPoint(event.currentTarget)));
+        pageMenu(elementMenuPoint(event.currentTarget));
       }}
     >
       {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}

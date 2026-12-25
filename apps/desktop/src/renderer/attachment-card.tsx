@@ -1,5 +1,5 @@
 import { FileWarning, Music, Video, X } from 'lucide-react';
-import { useEffect, useState, type HTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useState, type HTMLAttributes, type MouseEvent, type ReactNode } from 'react';
 import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import { textLineCount, type ComposerAttachment } from './composer-support';
 import {
@@ -190,7 +190,7 @@ export function AttachmentCard({
   problem?: string;
   /** Context-menu handlers from `useAttachmentContextMenu().menuProps`. */
   menu?: HTMLAttributes<HTMLElement>;
-  onOpen?: () => void;
+  onOpen?: (event: MouseEvent<HTMLElement>) => void;
   onEdit?: () => void;
   onRemove?: () => void;
   removeDisabled?: boolean;
@@ -282,14 +282,25 @@ export function AttachmentCard({
         </span>
       </>
     );
-    body = onEdit ? (
-      // Pointer shortcut only; the pencil button is the keyboard path.
-      <button type="button" className="attachment-card-file" tabIndex={-1} onClick={onEdit}>
-        {parts}
-      </button>
-    ) : (
-      <span className="attachment-card-file">{parts}</span>
-    );
+    if (onEdit) {
+      body = (
+        // Pointer shortcut only; the pencil button is the keyboard path.
+        <button type="button" className="attachment-card-file" tabIndex={-1} onClick={onEdit}>
+          {parts}
+        </button>
+      );
+    } else if (onOpen) {
+      body = (
+        <button
+          type="button"
+          className="attachment-card-file"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={onOpen}
+        >
+          {parts}
+        </button>
+      );
+    } else body = <span className="attachment-card-file">{parts}</span>;
   }
   return (
     <div className={`attachment-card ${kind}${imageUrl ? ' thumb' : ''}`} data-tooltip={hover} {...menu}>

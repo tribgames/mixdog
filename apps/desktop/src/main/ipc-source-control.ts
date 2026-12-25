@@ -76,11 +76,9 @@ export function registerSourceControlIpc({
       throw coreErrorForWindow(error);
     }
   };
-  handle(DESKTOP_IPC.openAttachmentFile, async (_event, dataUrl, name) => {
-    const file = await writeAttachmentFile(dataUrl, name);
-    const failure = await shell.openPath(file);
-    if (failure) throw new Error(`Unable to open file: ${failure}`);
-  });
+  handle(DESKTOP_IPC.openAttachmentFile, async (_event, dataUrl, name, confirmedPath, alwaysConfirm) =>
+    launchFile(await writeAttachmentFile(dataUrl, name), (file) => shell.openPath(file), confirmedPath, alwaysConfirm)
+  );
   handle(DESKTOP_IPC.stageAttachmentFile, async (_event, dataUrl, name) => {
     if (stageAttachment) return stageAttachment(dataUrl, name);
     const file = await writeAttachmentFile(dataUrl, name);

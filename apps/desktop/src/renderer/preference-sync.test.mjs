@@ -5,6 +5,9 @@ import { installTestDom } from './test-support/test-dom.mjs';
 
 const { dom } = installTestDom(null, { actEnvironment: false });
 const { installPreferenceSync } = await import('./preference-sync.ts');
+const { getLinkOpenPlace, LINK_OPEN_PLACE_KEY, subscribeLinkOpenPlace } = await import(
+  './link-open-place-preference.ts'
+);
 const { subscribeLinkPreview, getLinkPreview } = await import('./link-preview-preference.ts');
 
 /** Another window of the app stores a value: it is in the storage, and this window hears of it. */
@@ -32,6 +35,16 @@ test('theme, UI size and a preference stored in another window are taken without
   remove();
   storedElsewhere('mixdog.desktop.link-preview.v1', 'on');
   assert.equal(heard, 1);
+});
+
+test('the app links and files open with, chosen in another window, holds here at once', () => {
+  const remove = installPreferenceSync();
+  const heard = [];
+  subscribeLinkOpenPlace(() => heard.push(getLinkOpenPlace()));
+  storedElsewhere(LINK_OPEN_PLACE_KEY, 'default-app');
+  storedElsewhere(LINK_OPEN_PLACE_KEY, 'inside');
+  assert.deepEqual(heard, ['default-app', 'inside']);
+  remove();
 });
 
 test('a separate window starts over for another language through main, which keeps what its content has', () => {

@@ -1,12 +1,14 @@
 // Right-click menu model shared by the sent-message chips and the composer's
-// pending chips. Item selection is pure (`attachmentMenuItems`): an item is
-// present only when the chip's data and the matching action both exist.
-import { editorFileOpener, filePreviewTypeForPath } from '../shared/file-preview';
+// pending chips. An item is present only when the chip's data and the matching
+// action both exist.
+import { editorFileOpener, filePreviewTypeForPath, offersDefaultApp } from '../shared/file-preview';
+import { isLocalWebPage } from '../shared/local-files';
 import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import type { ComposerAttachment } from './composer-support';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
+import { openingItems } from './link-open-app-menu';
 import { RendererLruCache } from './renderer-lru-cache';
 
 /** An attachment kept on the PC by the content hash a message records. */
@@ -30,17 +32,18 @@ type AttachmentMenuBase =
 export interface AttachmentMenuActions {
   /** A stored attachment, previewable: opens the host's file in the side panel. */
   openStored?(stored: StoredAttachment, name: string): Promise<void>;
-  /** A stored attachment the app cannot preview: the OS app (desktop only). */
-  openStoredDefault?(stored: StoredAttachment, name: string): Promise<void>;
+  /** A stored attachment in the OS app (desktop only). `pressed`: see `openFile`. */
+  openStoredDefault?(stored: StoredAttachment, name: string, pressed?: boolean): Promise<void>;
   /** A stored attachment saved from the host's file (save dialog / device save). */
   saveStored?(stored: StoredAttachment, name: string): Promise<unknown>;
   /** In-app: stage the bytes and open them in Mixdog's editor pane. */
   openInApp?(dataUrl: string, name: string): Promise<void>;
   /** In-app image viewer, for an image when there is no editor pane to open into. */
   openLightbox?(dataUrl: string, name: string): Promise<void>;
-  /** The OS app: only for a type the app cannot preview (desktop only). */
-  openFile?(dataUrl: string, name: string): Promise<void>;
-  /** The chip is in a dialog, which covers the editor panes: `openFile` takes the types the app previews too. */
+  /** The OS app (desktop only). `pressed`: the chip was pressed, not this entry chosen, so a type that can carry a
+   *  script or a macro asks first, as a pressed link does. */
+  openFile?(dataUrl: string, name: string, pressed?: boolean): Promise<void>;
+  /** The chip is in a dialog, which covers the editor panes: only `openFile` shows what the app would preview there. */
   opensOutside?: boolean;
   /** Save puts the bytes on this device (native save / share sheet) and is
    *  labelled Download / Share. */
@@ -81,11 +84,76 @@ function textDataUrl(text: string, mimeType = 'text/plain'): string {
   return `data:${mimeType};charset=utf-8;base64,${btoa(binary)}`;
 }
 
+/** What opens an attachment: Mixdog, the default app, or either. */
+export interface AttachmentOpenings {
+  inside?(): Promise<void>;
+  defaultApp?(pressed?: boolean): Promise<unknown>;
+  /** A press goes where the user chose for every link and file. */
+  either: boolean;
+}
+
+/** The bytes this window holds of an attachment, as a named file. */
+function heldFile(source: AttachmentMenuSource): { url(): string; name: string } | null {
+  if (source.kind === 'image-marker') return null;
+  if (source.kind === 'pasted-text' || source.kind === 'text-file') {
+    const { kind, name, text } = source;
+    if (text === undefined) return null;
+    return { url: () => textDataUrl(text), name: kind === 'pasted-text' ? 'pasted-text.txt' : name };
+  }
+  const { name, dataUrl } = source;
+  return dataUrl ? { url: () => dataUrl, name } : null;
+}
+
+export function attachmentOpenings(source: AttachmentMenuSource, actions: AttachmentMenuActions): AttachmentOpenings {
+  const { name, stored } = source;
+  let inside: AttachmentOpenings['inside'];
+  let defaultApp: AttachmentOpenings['defaultApp'];
+  let save: (() => Promise<unknown>) | undefined;
+  // The attachment lives on the PC by id: every device opens and saves that
+  // same file, ahead of any bytes this window happens to hold.
+  const held = stored ? null : heldFile(source);
+  if (stored) {
+    if (opensInApp(source)) inside = actions.openStored && (() => actions.openStored!(stored, name));
+    defaultApp = actions.openStoredDefault && ((pressed) => actions.openStoredDefault!(stored, name, pressed));
+    save = actions.saveStored && (() => actions.saveStored!(stored, name));
+  } else if (held) {
+    const show =
+      source.kind === 'image'
+        ? (actions.openInApp ?? actions.openLightbox)
+        : opensInApp(source) && !actions.opensOutside
+          ? actions.openInApp
+          : undefined;
+    inside = show && (() => show(held.url(), held.name));
+    // A picture that is only a reduced stand-in for the original is for viewing here.
+    if (source.kind !== 'image' || !source.viewOnly) {
+      defaultApp = actions.openFile && ((pressed) => actions.openFile!(held.url(), held.name, pressed));
+      save = actions.saveAs && (() => actions.saveAs!(held.url(), held.name));
+    }
+  }
+  // Code and scripts always open in Mixdog, and so does a web page: another app gets its source as plain text.
+  const follows = source.kind !== 'text-file' || (offersDefaultApp(name) && !isLocalWebPage(name));
+  // A paired device's default app gets the file by download; what only it could open has the save item alone.
+  if (actions.deviceSave) defaultApp = inside && follows ? save : undefined;
+  return { inside, defaultApp, either: Boolean(inside && defaultApp && follows) };
+}
+
 export function attachmentMenuItems(
   source: AttachmentMenuSource,
-  actions: AttachmentMenuActions
+  actions: AttachmentMenuActions,
+  /** False where pressing the chip is not `attachmentOpenings`' to decide: no opening is marked. */
+  pressOpens = true
 ): ScmContextMenuItem[] {
-  const items: ScmContextMenuItem[] = [];
+  const fail = (error: unknown) => actions.reportError?.(error);
+  const { name, stored } = source;
+  const { inside, defaultApp, either } = attachmentOpenings(source, actions);
+  const items = openingItems(
+    {
+      inside: inside && (() => void inside().catch(fail)),
+      defaultApp: defaultApp && (() => void defaultApp().catch(fail)),
+      either,
+    },
+    pressOpens ? undefined : null
+  );
   const add = (
     id: string,
     label: string,
@@ -96,38 +164,8 @@ export function attachmentMenuItems(
       items.push({ id, label, onSelect: () => void run().catch(report) });
     }
   };
-  const fail = (error: unknown) => actions.reportError?.(error);
-  const { name } = source;
-  // Everything the app previews opens inside it; only a type it cannot show
-  // goes to the OS (desktop) or is downloaded (paired device, whose save item
-  // is the Download / Share one).
-  const openIn = (url: string, previewable: boolean, fileName = name) => {
-    if (previewable && !actions.opensOutside) {
-      add('open', t('Open'), actions.openInApp && (() => actions.openInApp!(url, fileName)), fail);
-    } else {
-      add(
-        'open-default',
-        t('Open with default app'),
-        actions.openFile && (() => actions.openFile!(url, fileName)),
-        fail
-      );
-    }
-  };
   const saveLabel = (label: string) => (actions.deviceSave ? t('Download / Share') : label);
-  // The attachment lives on the PC by id: every device opens and saves that
-  // same file, ahead of any bytes this window happens to hold.
-  const { stored } = source;
   if (stored) {
-    if (opensInApp(source)) {
-      add('open', t('Open'), actions.openStored && (() => actions.openStored!(stored, name)), fail);
-    } else {
-      add(
-        'open-default',
-        t('Open with default app'),
-        actions.openStoredDefault && (() => actions.openStoredDefault!(stored, name)),
-        fail
-      );
-    }
     const label = source.kind === 'image' || source.kind === 'image-marker' ? t('Save image as…') : t('Save file as…');
     add('save', saveLabel(label), actions.saveStored && (() => actions.saveStored!(stored, name)), fail);
   }
@@ -135,10 +173,7 @@ export function attachmentMenuItems(
     case 'image': {
       const url = source.dataUrl;
       if (!url) break;
-      const show = actions.openInApp ?? actions.openLightbox;
-      add('open', t('Open'), show && (() => show(url, name)), fail);
-      // A picture that is only a reduced stand-in for the original is for viewing:
-      // copying or saving it would hand out the stand-in as the image.
+      // Copying or saving a stand-in would hand it out as the image.
       if (source.viewOnly) break;
       add('copy-image', t('Copy image'), actions.copyImage && (() => actions.copyImage!(url)), fail);
       add('save', saveLabel(t('Save image as…')), actions.saveAs && (() => actions.saveAs!(url, name)), fail);
@@ -150,7 +185,6 @@ export function attachmentMenuItems(
     case 'pasted-text': {
       const text = source.text;
       if (text === undefined) break;
-      openIn(textDataUrl(text), true, 'pasted-text.txt');
       add('copy-text', t('Copy text'), actions.copyText && (() => actions.copyText!(text)), fail);
       add(
         'save',
@@ -163,7 +197,6 @@ export function attachmentMenuItems(
     case 'text-file': {
       const text = source.text;
       if (text === undefined) break;
-      openIn(textDataUrl(text), true);
       add('copy-contents', t('Copy contents'), actions.copyText && (() => actions.copyText!(text)), fail);
       add(
         'save',
@@ -178,7 +211,6 @@ export function attachmentMenuItems(
     case 'media': {
       const url = source.dataUrl;
       if (!url) break;
-      openIn(url, opensInApp(source));
       add('save', saveLabel(t('Save file as…')), actions.saveAs && (() => actions.saveAs!(url, name)), fail);
       break;
     }

@@ -1365,7 +1365,7 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     f.dom.window.mixdogDesktop.openFilePath = async (...args) => calls.push(['open', ...args]);
     f.dom.window.mixdogDesktop.revealFile = async (...args) => calls.push(['reveal', ...args]);
     const copied = [];
-    const menuItems = () => [...f.dom.window.document.querySelectorAll('[role="menu"] [role="menuitem"]')];
+    const menuItems = () => [...f.dom.window.document.querySelectorAll('[role="menu"] [data-action-id]')];
     const labelsOf = () => menuItems().map((item) => item.textContent);
     const contextMenu = async (index) => {
       const event = new f.dom.window.MouseEvent('contextmenu', {
@@ -1384,14 +1384,20 @@ for (const [pipeline, render] of Object.entries(renderers)) {
     const { f, labelsOf, contextMenu } = await mountContextMenu(t);
     f.dom.window.mixdogRemoteServer = 'https://relay.test';
     assert.equal((await contextMenu(1)).defaultPrevented, true);
-    assert.deepEqual(labelsOf(), ['System Browser', 'Copy link']);
+    assert.deepEqual(labelsOf(), ['Open in default app', 'Copy link']);
   });
 
   test(`${pipeline}: a remote browser's context menu on a local file link has in-app actions plus download`, async (t) => {
     const { f, labelsOf, contextMenu } = await mountContextMenu(t);
     f.dom.window.mixdogRemoteServer = 'https://relay.test';
     assert.equal((await contextMenu(0)).defaultPrevented, true);
-    assert.deepEqual(labelsOf(), ['Open', 'Download / Share', 'Copy path']);
+    assert.deepEqual(labelsOf(), [
+      'Open in Mixdog',
+      'Open in default app',
+      'Download / Share',
+      'Copy path',
+      'Open links and files with',
+    ]);
   });
 
   test(`${pipeline}: right-clicking a local file link on desktop offers open, default app, reveal and copy path`, async (t) => {
@@ -1406,7 +1412,13 @@ for (const [pipeline, render] of Object.entries(renderers)) {
       },
     });
     await contextMenu(0);
-    assert.deepEqual(labelsOf(), ['Open', 'Open in default app', 'Reveal in Explorer', 'Copy path']);
+    assert.deepEqual(labelsOf(), [
+      'Open in Mixdog',
+      'Open in default app',
+      'Reveal in Explorer',
+      'Copy path',
+      'Open links and files with',
+    ]);
     await act(async () => menuItems()[1].click());
     await act(async () => {});
     await contextMenu(0);
@@ -1818,7 +1830,7 @@ for (const [pipeline, render] of Object.entries(streamingRenderers)) {
     assert.deepEqual(f.external.at(-1), ['https://example.com/docs']);
     assert.equal(f.external.length, 4);
     // The HTML link's menu offers the system browser with the served URL.
-    const menuItems = () => [...f.dom.window.document.querySelectorAll('[role="menu"] [role="menuitem"]')];
+    const menuItems = () => [...f.dom.window.document.querySelectorAll('[role="menu"] [data-action-id]')];
     await act(async () =>
       f
         .links()[1]
@@ -1826,7 +1838,7 @@ for (const [pipeline, render] of Object.entries(streamingRenderers)) {
           new f.dom.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 5, clientY: 6 })
         )
     );
-    const item = menuItems().find((entry) => entry.textContent === 'Open in browser');
+    const item = menuItems().find((entry) => entry.textContent === 'Open in default app');
     assert.ok(item);
     await act(async () => item.click());
     await act(async () => {});

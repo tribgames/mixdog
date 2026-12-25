@@ -2,9 +2,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
+import { setLinkOpenPlace } from './link-open-place-preference.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
 import { enforceRendererCacheBudget, totalBudgetedChars } from './renderer-cache-budget.ts';
 import {
   attachmentMenuItems,
+  attachmentOpenings,
   composerAttachmentSource,
   extractFileMarkers,
   fileChipKind,
@@ -57,20 +60,55 @@ test('a sent file is what its stored record says before what its name does', () 
 
 test('menu items per attachment kind', () => {
   const png = { kind: 'image', name: 'a.png', dataUrl: 'data:image/png;base64,AA' };
-  // Previewable types open inside the app; none of them offers the OS app.
-  assert.deepEqual(ids(png), ['open', 'copy-image', 'save']);
+  assert.deepEqual(ids(png), ['open-inside', 'open-default', 'copy-image', 'save']);
   assert.deepEqual(ids({ kind: 'image', name: 'a.png' }), []);
   assert.deepEqual(ids({ kind: 'image-marker', name: 'a.png' }), ['copy-name']);
-  assert.deepEqual(ids({ kind: 'pasted-text', name: 'p', text: 'hi' }), ['open', 'copy-text', 'save']);
+  assert.deepEqual(ids({ kind: 'pasted-text', name: 'p', text: 'hi' }), [
+    'open-inside',
+    'open-default',
+    'copy-text',
+    'save',
+  ]);
   assert.deepEqual(ids({ kind: 'pasted-text', name: 'p' }), []);
-  assert.deepEqual(ids({ kind: 'text-file', name: 'a.ts', text: 'x' }), ['open', 'copy-contents', 'save']);
-  assert.deepEqual(ids({ kind: 'pdf', name: 'a.pdf', dataUrl: 'data:application/pdf;base64,AA' }), ['open', 'save']);
-  assert.deepEqual(ids({ kind: 'office', name: 'a.docx', dataUrl: 'data:x;base64,AA' }), ['open', 'save']);
+  assert.deepEqual(ids({ kind: 'text-file', name: 'a.ts', text: 'x' }), [
+    'open-inside',
+    'open-default',
+    'copy-contents',
+    'save',
+  ]);
+  const both = ['open-inside', 'open-default', 'save'];
+  assert.deepEqual(ids({ kind: 'pdf', name: 'a.pdf', dataUrl: 'data:application/pdf;base64,AA' }), both);
+  assert.deepEqual(ids({ kind: 'office', name: 'a.docx', dataUrl: 'data:x;base64,AA' }), both);
   const labels = attachmentMenuItems(png, all).map((item) => item.label);
-  assert.deepEqual(labels, ['Open', 'Copy image', 'Save image as…']);
+  assert.deepEqual(labels, ['Open in Mixdog', 'Open in default app', 'Copy image', 'Save image as…']);
 });
 
-test('only a type the app cannot preview keeps "open with default app"', () => {
+test('the mark stands on the opening a press uses: the choice, or the only place that can', (t) => {
+  installTestDom(t, { jsdom: { url: 'https://mixdog.test/' } });
+  const marked = (source, actions = all) =>
+    attachmentMenuItems(source, actions)
+      .filter((item) => item.checked)
+      .map((item) => item.id);
+  const pdf = { kind: 'pdf', name: 'a.pdf', dataUrl: 'data:x;base64,AA' };
+  assert.deepEqual(marked(pdf), [], 'the press would ask');
+  setLinkOpenPlace('default-app');
+  assert.deepEqual(marked(pdf), ['open-default']);
+  assert.equal(attachmentOpenings(pdf, all).either, true);
+  for (const code of ['a.ts', 'run.sh', 'page.html']) {
+    const source = { kind: 'text-file', name: code, text: 'x' };
+    assert.deepEqual(marked(source), ['open-inside'], code);
+    assert.equal(attachmentOpenings(source, all).either, false, code);
+  }
+  setLinkOpenPlace('inside');
+  assert.deepEqual(marked(pdf), ['open-inside']);
+  assert.deepEqual(marked({ kind: 'office', name: 'a.hwp', dataUrl: 'data:x;base64,AA' }), ['open-default']);
+  assert.ok(
+    attachmentMenuItems(pdf, all, false).every((item) => item.checked === undefined),
+    'a surface with a press of its own marks nothing'
+  );
+});
+
+test('a type the app cannot preview opens in the default app alone', () => {
   assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }), ['open-default', 'save']);
   for (const name of ['a.hwp', 'a.hwpx']) {
     assert.deepEqual(ids({ kind: 'office', name, dataUrl: 'data:x;base64,AA' }), ['open-default', 'save'], name);
@@ -80,16 +118,21 @@ test('only a type the app cannot preview keeps "open with default app"', () => {
   const run = async () => {};
   const withStore = { ...all, openStored: run, openStoredDefault: run, saveStored: run };
   for (const [name, opener] of [
-    ['memo.mp3', 'open'],
-    ['clip.mp4', 'open'],
-    ['clip.avi', 'open-default'],
-    ['memo.aiff', 'open-default'],
+    ['memo.mp3', ['open-inside', 'open-default']],
+    ['clip.mp4', ['open-inside', 'open-default']],
+    ['clip.avi', ['open-default']],
+    ['memo.aiff', ['open-default']],
   ]) {
-    assert.deepEqual(ids({ kind: 'media', name, dataUrl: 'data:x;base64,AA' }), [opener, 'save'], name);
-    assert.deepEqual(ids({ kind: 'media', name, stored }, withStore), [opener, 'save'], name);
+    assert.deepEqual(ids({ kind: 'media', name, dataUrl: 'data:x;base64,AA' }), [...opener, 'save'], name);
+    assert.deepEqual(ids({ kind: 'media', name, stored }, withStore), [...opener, 'save'], name);
   }
   const { openFile, ...remote } = { ...all, deviceSave: true };
   assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }, remote), ['save']);
+  assert.deepEqual(ids({ kind: 'text-file', name: 'a.ts', text: 'x' }, remote), [
+    'open-inside',
+    'copy-contents',
+    'save',
+  ]);
 });
 
 test('every attachment kind has a save item, labelled Download / Share on a paired device', () => {
@@ -125,11 +168,11 @@ test('an attachment stored on the PC opens and saves from that file, ahead of an
       ?.onSelect();
   // Bytes the window also holds never win over the host's file.
   const pdf = { kind: 'pdf', name: 'spec.pdf', dataUrl: 'data:application/pdf;base64,AA', stored };
-  select(pdf, 'open');
+  select(pdf, 'open-inside');
   select(pdf, 'save');
   // No bytes at all (after a restart): the stored file is all there is.
-  select({ kind: 'pdf', name: 'spec.pdf', stored }, 'open');
-  select({ kind: 'image-marker', name: 'old.png', stored }, 'open');
+  select({ kind: 'pdf', name: 'spec.pdf', stored }, 'open-inside');
+  select({ kind: 'image-marker', name: 'old.png', stored }, 'open-inside');
   // Not previewable: the OS app (desktop only).
   select({ kind: 'office', name: 'bundle.zip', stored }, 'open-default');
   await Promise.resolve();
@@ -140,7 +183,12 @@ test('an attachment stored on the PC opens and saves from that file, ahead of an
     ['open', stored.id, 'old.png'],
     ['open-default', stored.id, 'bundle.zip'],
   ]);
-  assert.deepEqual(ids({ kind: 'image-marker', name: 'old.png', stored }, actions), ['open', 'save', 'copy-name']);
+  assert.deepEqual(ids({ kind: 'image-marker', name: 'old.png', stored }, actions), [
+    'open-inside',
+    'open-default',
+    'save',
+    'copy-name',
+  ]);
   // On a paired device the unpreviewable type is only Download / Share.
   const remote = { ...actions, deviceSave: true, openStoredDefault: undefined };
   const items = attachmentMenuItems({ kind: 'office', name: 'bundle.zip', stored }, remote);
@@ -148,6 +196,15 @@ test('an attachment stored on the PC opens and saves from that file, ahead of an
     items.map((item) => [item.id, item.label]),
     [['save', 'Download / Share']]
   );
+  // What Mixdog shows too goes to the device's own app by that same download.
+  const shown = attachmentMenuItems(pdf, remote);
+  assert.deepEqual(
+    shown.map((item) => item.id),
+    ['open-inside', 'open-default', 'save']
+  );
+  calls.length = 0;
+  shown[1].onSelect();
+  assert.deepEqual(calls, [['save', stored.id, 'spec.pdf']]);
 });
 
 test('without a stored file a legacy chip behaves as it did, without errors', () => {
@@ -156,18 +213,19 @@ test('without a stored file a legacy chip behaves as it did, without errors', ()
   assert.deepEqual(ids({ kind: 'image-marker', name: 'old.png' }), ['copy-name']);
 });
 
-test('in-app Open is omitted when staging is unavailable; images fall back to the lightbox', () => {
+test('Open in Mixdog is omitted when staging is unavailable; images fall back to the lightbox', () => {
   const { openInApp, ...noStage } = all;
-  assert.deepEqual(ids({ kind: 'pdf', name: 'a.pdf', dataUrl: 'data:x;base64,AA' }, noStage), ['save']);
-  assert.deepEqual(ids({ kind: 'pasted-text', name: 'p', text: 'hi' }, noStage), ['copy-text', 'save']);
+  assert.deepEqual(ids({ kind: 'pdf', name: 'a.pdf', dataUrl: 'data:x;base64,AA' }, noStage), ['open-default', 'save']);
+  assert.deepEqual(ids({ kind: 'pasted-text', name: 'p', text: 'hi' }, noStage), ['open-default', 'copy-text', 'save']);
   assert.deepEqual(ids({ kind: 'image', name: 'a.png', dataUrl: 'data:x;base64,AA' }, noStage), [
-    'open',
+    'open-inside',
+    'open-default',
     'copy-image',
     'save',
   ]);
 });
 
-test('an image opens in the side panel when it can, never in the OS viewer', async () => {
+test('Open in Mixdog shows an image in the side panel when it can', async () => {
   const calls = [];
   const items = attachmentMenuItems(
     { kind: 'image', name: 'a.png', dataUrl: 'data:x;base64,AA' },
@@ -177,7 +235,7 @@ test('an image opens in the side panel when it can, never in the OS viewer', asy
       openFile: async () => void calls.push(['os']),
     }
   );
-  items.find((item) => item.id === 'open').onSelect();
+  items.find((item) => item.id === 'open-inside').onSelect();
   await Promise.resolve();
   assert.deepEqual(calls, [['side', 'a.png']]);
 });

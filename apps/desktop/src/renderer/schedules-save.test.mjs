@@ -422,9 +422,7 @@ test('a file the PC keeps is read when it is opened, and only that one', async (
   const opened = [];
   window.mixdogDesktop.openAttachmentFile = async (...args) => void opened.push(args);
   await act(async () => cards()[2].dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true })));
-  const open = [...document.querySelectorAll('[role="menuitem"]')].find((item) =>
-    item.textContent.includes('Open with default app')
-  );
+  const open = document.querySelector('[data-action-id="open-default"]');
   assert.equal(reads.length, 1, 'the menu alone reads nothing');
   await act(async () => open.click());
   assert.deepEqual(reads[1], [HASH, 7]);
