@@ -68,8 +68,9 @@ export interface SeparateMessage {
 /** To the main window. Each `opened` is followed by one `putBack`, one `moved` or one `closed`. */
 export type SeparateEvent =
   | { type: 'opened'; key: string; part: SeparatePart }
-  /** The part ended with its window. */
-  | { type: 'closed'; key: string; part: SeparatePart }
+  /** Its window was closed. The main window keeps the `handover` until the part is opened there; without one the part is gone,
+   *  or has nothing to keep. */
+  | { type: 'closed'; key: string; part: SeparatePart; handover?: SeparateHandover }
   /** The part is the main window's again. `canceled`: the carry that took it out was, so everything is as before it. */
   | {
       type: 'putBack';
