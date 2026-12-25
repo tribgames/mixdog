@@ -246,6 +246,48 @@ test('a finished command says its command, state, time and id once, on its row, 
   });
 });
 
+test("a program's own output is never taken for a word or a head of the app", () => {
+  for (const said of ['(no output)', '(no new output)']) {
+    assert.deepEqual(
+      cardOf(completion('task-call_8', 'completed', 0, 'x', 'exit code: 0, duration: 4.6s', `[stdout]\n${said}\n`))
+        .opened,
+      ['x', said]
+    );
+    const read = toolItem(
+      'task',
+      { action: 'read', task_id: 'bf8cjx5' },
+      `background task\ntask_id: task-call_11\nsurface: shell\nstatus: completed\n\n[stdout]\n${said}\n`
+    );
+    assert.equal(desktopToolActivityItemPresentation(read).outputText, said);
+    const waited = { ...toolItem('shell', { command: 'x' }, `${said}\n`), rawResult: `[exit code: 0]\n\n${said}\n` };
+    assert.equal(desktopToolActivityItemPresentation(waited).outputText, said);
+  }
+  assert.deepEqual(
+    cardOf(completion('task-call_8', 'completed', 1, 'boom', 'exit code: 1, duration: 4.6s', '[stdout]\nboom\n'))
+      .opened,
+    ['boom', 'boom']
+  );
+});
+
+test("only the app's own head tells how a waited command ended, and it is read once", () => {
+  const card = (result, rawResult, extra = {}) =>
+    desktopToolActivityItemPresentation({ ...toolItem('shell', { command: 'x' }, result), rawResult, ...extra });
+  const late =
+    'Error: [shell-run-failed] [timeout: 1500ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain\n\n[exit code: 7]\nhalf\n';
+  const timedOut = card(late, late, { isError: true });
+  assert.equal(timedOut.outputText, '[exit code: 7]\nhalf');
+  assert.equal(timedOut.outputNote, timedOut.resultLabel);
+  assert.match(timedOut.outputNote, /1\.5/);
+
+  // The live result comes without the head, which only the raw one keeps.
+  const clean = card('[exit code: 7]\nfine\n', '[exit code: 0]\n\n[exit code: 7]\nfine\n');
+  assert.deepEqual([clean.outputText, clean.outputNote], ['[exit code: 7]\nfine', '']);
+  const failed = card('[exit code: 7]\n', '[exit code: 2]\n\n[exit code: 7]\n', { exitErrorCount: 1 });
+  assert.equal(failed.outputText, '[exit code: 7]');
+  assert.match(failed.resultLabel, /2$/);
+  assert.match(failed.outputNote, /2$/);
+});
+
 test('a cancel says what it cancelled on its row, and what is left to say in the UI language', async () => {
   await inKorean(() => {
     const cancel = (status, rest) =>

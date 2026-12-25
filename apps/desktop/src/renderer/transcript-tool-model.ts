@@ -37,6 +37,7 @@ import {
   isGitShellCommand,
   outputFactsOf as sharedOutputFactsOf,
   shellExitHead,
+  shellExitHeadTaken,
   shellFailureOutput,
   shellRunEnd,
   toolActivityDropNoOutput,
@@ -300,13 +301,15 @@ function toolActivityFailureOutcome(input: {
   backgroundTask: PresentationBackgroundTask;
   foregroundShellFailure: boolean;
   rawResult: string;
+  /** The output comes without the app's head (`shellExitHeadTaken`). */
+  headTaken: boolean;
   outputText: string;
   resultLabel: string;
   /** The whole output's exit code and reason (`ToolOutputFacts.shellFailure`). */
   shellFailure: ToolOutputFacts['shellFailure'];
-}): { resultLabel: string; outputText: string; outputNote: string; reason: string } {
+}): { resultLabel: string; outputText: string; outputNote: string; reason: string; headTaken: boolean } {
   const { state, backgroundTask, foregroundShellFailure, rawResult } = input;
-  let { outputText, resultLabel } = input;
+  let { outputText, resultLabel, headTaken } = input;
   let outputNote = '';
   let reason = '';
   if (state === 'unknown') {
@@ -322,12 +325,14 @@ function toolActivityFailureOutcome(input: {
     reason = backgroundTask.reason;
   } else if (backgroundTask?.running) resultLabel = '';
   if (foregroundShellFailure) {
-    outputText = shellFailureOutput(rawResult, outputText);
+    outputText = shellFailureOutput(rawResult, outputText, headTaken);
+    headTaken = false;
     ({ label: resultLabel, reason } = toolActivityShellFailureLabel(input.shellFailure, resultLabel));
   }
   const runEnd = input.command && input.tone !== 'neutral' && !backgroundTask ? shellRunEnd(outputText) : null;
   if (runEnd) {
     outputText = runEnd.output;
+    headTaken = true;
     reason = '';
     if (state !== 'stopped') {
       resultLabel = toolActivityRunEndLabel(runEnd);
@@ -335,7 +340,7 @@ function toolActivityFailureOutcome(input: {
     }
     if (runEnd.unconfirmed) outputNote = t('The stop request was sent, but the command has not ended yet.');
   }
-  return { resultLabel, outputText, outputNote, reason };
+  return { resultLabel, outputText, outputNote, reason, headTaken };
 }
 
 /** The shared agent title opens with an English action word ("Spawn (r)"). */
@@ -732,7 +737,6 @@ function presentationResultLabel(input: {
 }): { resultLabel: string; patchSummary: RegExpExecArray | null } {
   const { normalizedName, category, tone, subject, backgroundTask, restoredNotice } = input;
   let { label, localize } = input;
-  label = toolActivityDropNoOutput(label);
   // A clean exit is the default; the row only reports the ones that are not.
   if (/^Exit 0$/i.test(label)) label = '';
   // A finished shell task restates its command and exit; the row's subject and
@@ -772,6 +776,7 @@ function presentationOutcome(input: {
   restoredNotice: boolean;
   structuredRows: readonly ToolActivityStructuredRow[];
   rawResult: unknown;
+  headTaken: boolean;
   outputText: string;
   /** What the label reads of the shown output; blank when none is shown. */
   shown: ShownOutputFacts;
@@ -785,7 +790,7 @@ function presentationOutcome(input: {
     backgroundTask,
     foregroundShellFailure,
     command,
-    label: base.label,
+    label: toolActivityDropNoOutput(base.label),
     outputText,
     line: shown.line,
   });
@@ -806,6 +811,7 @@ function presentationOutcome(input: {
     backgroundTask,
     foregroundShellFailure,
     rawResult: typeof rawResult === 'string' ? rawResult : '',
+    headTaken: input.headTaken,
     outputText: deduped.outputText,
     resultLabel,
     shellFailure: input.shellFailure,
@@ -824,6 +830,8 @@ function presentationCommandOutput(input: {
   normalizedName: string;
   command: string;
   outputText: string;
+  /** The app's head is off `outputText` already. */
+  headTaken: boolean;
   outputNote: string;
   diffPatch: string;
   /** The call's result before any trimming, which a patch is read from. */
@@ -834,14 +842,15 @@ function presentationCommandOutput(input: {
   // A clean exit is the default; only a failing code is worth a line, as a
   // quiet note. A difference or conflict the shell reported is no failure.
   if (command && normalizedName !== 'git') {
-    const exit = shellExitHead(outputText);
+    const exit = input.headTaken ? null : shellExitHead(outputText);
     if (exit) {
       outputText = outputText.slice(exit.text.length);
       if (exit.code !== 0 && !exit.reported) outputNote = t('Exit code {{code}}', { code: exit.code });
     }
     // A run that printed nothing shows its command alone; the shell's
-    // "(no output)" placeholder is not something the command said.
-    outputText = toolActivityDropNoOutput(outputText);
+    // "(no output)" placeholder is not something the command said. The shell
+    // writes it with no line end, which a printed line has.
+    if (!String(rawOutput ?? '').endsWith('\n')) outputText = toolActivityDropNoOutput(outputText);
   }
   // `git diff` output is a patch: it renders as the diff card, not as text;
   // the commit headers `git show` prints around it stay text.
@@ -1099,7 +1108,10 @@ export function desktopToolActivityItemPresentation(
   const bodyText = suppressRoutineOutput({
     normalizedName,
     // A failure with no output names its command instead, which stands on the row.
-    outputText: missingTask || (metaOnRow && body.outputText === backgroundTask?.command) ? '' : body.outputText,
+    outputText:
+      missingTask || (metaOnRow && backgroundTask?.silent && body.outputText === backgroundTask.command)
+        ? ''
+        : body.outputText,
     tone,
     structuredKind: structured.kind,
     diffPatch: callDiffPresence,
@@ -1119,6 +1131,7 @@ export function desktopToolActivityItemPresentation(
     restoredNotice,
     structuredRows: structured.rows,
     rawResult: item.rawResult,
+    headTaken: shellExitHeadTaken(item),
     outputText: bodyText,
     shown: bodyText ? facts : NO_SHOWN_OUTPUT,
     shellFailure: facts.shellFailure,
@@ -1136,6 +1149,7 @@ export function desktopToolActivityItemPresentation(
     // A completion's output is the program's alone: no marker of the shell opens it.
     command: metaOnRow ? '' : command,
     outputText: callOutputText,
+    headTaken: outcome.headTaken,
     outputNote: outcome.outputNote || body.outputNote,
     diffPatch: callDiffPatch,
     rawOutput,

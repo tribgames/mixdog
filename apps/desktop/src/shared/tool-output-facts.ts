@@ -599,6 +599,11 @@ export function toolActivityDropNoOutput(text: string): string {
   return NO_OUTPUT.test(text.trim()) ? '' : text;
 }
 
+/** A task's output. The app labels each stream a program wrote, so its own word stands with no label over it. */
+function taskOutputBody(text: string): string {
+  return toolActivityDropEmptySections(toolActivityDropNoOutput(toolActivityStripInstructions(text)));
+}
+
 /** The line the app opens the result of a command it waited for with, where no exit code tells how it ended. */
 const SHELL_RUN_END =
   /^Error: \[shell-run-failed\] \[(?:missing exit status|(?:timeout: (\d+)ms)? ?(?:signal: (\w+))? ?(?:cause: (?:timeout|(cancellation)(; process exit not confirmed)?))?)\][^\n]*(?:\n+|$)/;
@@ -722,7 +727,7 @@ function notificationTask(notification: Record<string, unknown>): ParsedBackgrou
     timeout,
     failed: Boolean(exit) || timeout || normalizedStatus === 'failed',
     running: false,
-    bodyText: toolActivityDropNoOutput(toolActivityDropEmptySections(toolActivityStripInstructions(output))),
+    bodyText: taskOutputBody(output),
   };
 }
 
@@ -763,9 +768,7 @@ function backgroundBlockTask(lines: string[]): ParsedBackgroundTask {
     timeout,
     failed: Boolean(code) || timeout || Boolean(signal) || normalizedStatus === 'failed',
     running: status === 'running',
-    bodyText: toolActivityDropNoOutput(
-      toolActivityDropEmptySections(toolActivityStripInstructions(lines.slice(index).join('\n')))
-    ),
+    bodyText: taskOutputBody(lines.slice(index).join('\n')),
   };
 }
 
@@ -997,14 +1000,28 @@ export function shellExitHead(text: string): { text: string; code: number; repor
   return head ? { text: head[0], code: Number(head[1]), reported: Boolean(head[2]) } : null;
 }
 
+/** Whether the opening exit marker stands in the raw result alone: a live result comes without it. */
+export function shellExitHeadTaken(item: Pick<ToolFactsItem, 'result' | 'rawResult'>): boolean {
+  const { result, rawResult } = item;
+  return (
+    typeof result === 'string' &&
+    typeof rawResult === 'string' &&
+    result !== rawResult &&
+    shellExitHead(rawResult) !== null
+  );
+}
+
 /** What a failed command's label reads: its output, or its raw result's when
- *  only that keeps the `[exit code: N]` marker (the live result drops it). */
+ *  only that keeps the `[exit code: N]` marker (`shellExitHeadTaken`). */
 export function shellFailureOutput(
   rawResult: string,
   outputText: string,
+  headTaken: boolean,
   formatNonString?: (nonString: unknown) => string
 ): string {
-  if (!/^\[exit(?: code)?:\s*-?\d+\]/m.test(rawResult) || /^\[exit(?: code)?:/m.test(outputText)) return outputText;
+  if (!headTaken && (!/^\[exit(?: code)?:\s*-?\d+\]/m.test(rawResult) || /^\[exit(?: code)?:/m.test(outputText))) {
+    return outputText;
+  }
   return toolActivityCleanOutput(toolActivityOutputText(rawResult, formatNonString))
     .replace(/\r\n?/g, '\n')
     .replace(/[ \t]+$/gm, '');
@@ -1164,7 +1181,12 @@ export function outputFactsOf(
     line: labelLine,
     staged: /^staged\b/i.test(text),
     shellFailure: toolActivityShellFailureFacts(
-      shellFailureOutput(typeof item.rawResult === 'string' ? item.rawResult : '', body, formatters?.formatNonString)
+      shellFailureOutput(
+        typeof item.rawResult === 'string' ? item.rawResult : '',
+        body,
+        shellExitHeadTaken(item),
+        formatters?.formatNonString
+      )
     ),
     patchCounts: patch ? patchLineCounts(patch.patch) : null,
   };
