@@ -6,6 +6,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { rowsOf } from '../../../../packages/protocol-client/src/rows.ts';
 import { transcriptArtifacts } from './transcript-artifacts.ts';
 import { ToolActivityGroup } from './transcript-tool-ui.tsx';
+import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { MarkdownOpenFileContext, MarkdownProjectContext } from './MarkdownLink.tsx';
 
 const media = (result, args = { action: 'generate', kind: 'image' }) => ({ kind: 'tool', name: 'media', args, result });
@@ -277,6 +278,7 @@ test('collapsed activity plays a video only in the dialog the user opens', async
 
 test('a document card opens in its conversation Project preview tab, never the OS app', async (t) => {
   const { dom, opened, launched } = await renderCollapsedActivity(t);
+  setLinkOpenPlace('inside');
   const link = dom.window.document.querySelector('a.transcript-artifact-file');
   await act(async () => link.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true })));
   assert.deepEqual(opened, [['C:/work', 'report #1.docx', undefined]]);

@@ -8,6 +8,7 @@ import { reapplyDesktopThemePreference } from './desktop-theme';
 import { UI_LANGUAGE_STORAGE_KEY } from '../shared/ui-language';
 import { DESKTOP_THEME_PREFERENCE_KEY } from '../shared/host-display-preferences';
 import { resolveUiLanguage, uiFormatLocale } from './i18n';
+import { LINK_OPEN_PLACE_CHANGED, LINK_OPEN_PLACE_KEY } from './link-open-place-preference';
 import { LINK_PREVIEW_CHANGED, LINK_PREVIEW_KEY } from './link-preview-preference';
 import { NEXT_MESSAGE_SUGGESTION_CHANGED, NEXT_MESSAGE_SUGGESTION_KEY } from './next-message-suggestion-preference';
 import { QUESTION_CONFIRM_CHANGED, QUESTION_CONFIRM_KEY } from './question-confirm-preference';
@@ -31,6 +32,7 @@ const taken: Readonly<Record<string, () => void>> = {
   [FONTS_KEY]: takeStoredFontSettings,
   ...Object.fromEntries(SKIN_KEYS.map((key) => [key, takeStoredSkin])),
   [CHAT_TEXT_SIZE_KEY]: announce(CHAT_TEXT_SIZE_CHANGED),
+  [LINK_OPEN_PLACE_KEY]: announce(LINK_OPEN_PLACE_CHANGED),
   [LINK_PREVIEW_KEY]: announce(LINK_PREVIEW_CHANGED),
   [NEXT_MESSAGE_SUGGESTION_KEY]: announce(NEXT_MESSAGE_SUGGESTION_CHANGED),
   [QUESTION_CONFIRM_KEY]: announce(QUESTION_CONFIRM_CHANGED),

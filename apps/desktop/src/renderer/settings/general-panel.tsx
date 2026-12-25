@@ -17,6 +17,12 @@ import {
 } from '../terminal-scrollback-preference';
 import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
+import {
+  getLinkOpenPlace,
+  type LinkOpenPlace,
+  setLinkOpenPlace,
+  subscribeLinkOpenPlace,
+} from '../link-open-place-preference';
 import { getLinkPreview, setLinkPreview, subscribeLinkPreview } from '../link-preview-preference';
 import { getQuestionConfirm, setQuestionConfirm, subscribeQuestionConfirm } from '../question-confirm-preference';
 import {
@@ -107,6 +113,42 @@ function TimeFormatChoice({ pending }: Pick<PanelContext, 'pending'>) {
           }
           setError('');
           reloadPage();
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+}
+
+const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
+
+/** Per-device: the answer the first pressed link asks for; it reads "asks" until then. */
+function LinkOpenPlaceChoice({ pending }: Pick<PanelContext, 'pending'>) {
+  const place = useSyncExternalStore(subscribeLinkOpenPlace, getLinkOpenPlace, () => '' as const);
+  const [error, setError] = useState('');
+  const description = isRemoteHostRenderer()
+    ? t(
+        'The default app gets a file by downloading it to this device. Folders, localhost addresses, code and scripts always open in Mixdog.'
+      )
+    : t(
+        'Web links and mail always open in the default app; code and scripts in Mixdog. {{click}} opens the other way.',
+        { click: IS_MAC ? t('Cmd+click') : t('Ctrl+click') }
+      );
+  return (
+    <>
+      <SelectRow
+        title={t('Open links and files')}
+        description={description}
+        showDescription
+        value={place}
+        disabled={Boolean(pending)}
+        options={[
+          ...(place ? [] : [{ value: '', label: t('Ask on the first press') }]),
+          { value: 'inside', label: t('In Mixdog') },
+          { value: 'default-app', label: t('In the default app') },
+        ]}
+        onChange={(next) => {
+          if (next) setError(setLinkOpenPlace(next as LinkOpenPlace) ? '' : t('The setting could not be saved.'));
         }}
       />
       {error && <p role="alert">{error}</p>}
@@ -365,6 +407,7 @@ export function DisplayPanel({ pending }: PanelContext) {
       <Group title={t('Windows and panels')}>
         {isNativeDesktopWindow() && <StartupViewChoice pending={pending} />}
         <SidePanelChoices pending={pending} />
+        <LinkOpenPlaceChoice pending={pending} />
         <LinkPreviewToggle pending={pending} />
         {!remoteSurface && <MarkdownDefaultViewChoice pending={pending} />}
       </Group>

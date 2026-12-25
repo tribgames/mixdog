@@ -1448,6 +1448,33 @@ html:not([data-mixdog-mobile-tabs])
   user-select: none;
   pointer-events: none;
 }
+/* A menu that asks one question: its heading reads as text, its answers are taller. */
+.dock-scm-context-menu[data-question]:not([data-phone-sheet]) {
+  width: 264px;
+}
+.dock-scm-context-menu[data-question] .dock-scm-context-heading {
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+  font-weight: var(--mx-weight-semibold);
+}
+.dock-scm-context-menu[data-question]:not([data-phone-sheet]) button[data-action-id] {
+  min-height: 38px;
+}
+.dock-scm-context-menu[data-question] .dock-scm-context-icon svg {
+  width: 16px;
+  height: 16px;
+}
+.dock-scm-context-note {
+  margin: 4px 0 0;
+  padding: 8px 10px 6px;
+  border-top: 1px solid var(--mx-border-muted);
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+  line-height: var(--mx-line-meta);
+}
+.dock-scm-context-menu[data-phone-sheet] .dock-scm-context-note {
+  padding: 12px 20px 14px;
+}
 .dock-scm-context-menu button.danger {
   color: var(--mx-danger);
 }

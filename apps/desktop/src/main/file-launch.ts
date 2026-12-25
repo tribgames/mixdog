@@ -1,15 +1,6 @@
 import { realpath, stat } from 'node:fs/promises';
-import { filePreviewTypeForPath } from '../shared/file-preview';
-import {
-  isLocalWebPage,
-  localFileOpener,
-  requiresFileLaunchConfirmation,
-  type FileLaunchConfirmation,
-} from '../shared/local-files';
-
-/** Documents, media, archives and web pages: the OS hands them to a viewer. */
-const osOnlyShows = (path: string): boolean =>
-  filePreviewTypeForPath(path) !== null || localFileOpener(path) === 'os' || isLocalWebPage(path);
+import { osOnlyShows } from '../shared/file-preview';
+import { requiresFileLaunchConfirmation, type FileLaunchConfirmation } from '../shared/local-files';
 
 /** The response is a request for renderer confirmation, never permission to
  *  execute. Re-resolve on acceptance so a changed symlink needs a new answer. */

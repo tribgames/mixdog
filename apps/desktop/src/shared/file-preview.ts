@@ -1,4 +1,4 @@
-import { localFileOpener } from './local-files';
+import { isLocalWebPage, localFileOpener, requiresFileLaunchConfirmation } from './local-files';
 import { fileExtension } from './file-extension';
 import { IMAGE_TYPES } from './image-types.generated';
 import { MEDIA_FORMATS } from './media-formats';
@@ -80,4 +80,30 @@ export function filePreviewTypeForPath(path: string): DesktopFilePreviewType | n
  *  Scripts, shortcuts, unknown binaries and macro-enabled documents never auto-launch. */
 export function editorFileOpener(path: string): 'editor' | 'os' {
   return filePreviewTypeForPath(path) || documentPreviewFormatForPath(path) ? 'editor' : localFileOpener(path);
+}
+
+// Text no operating system runs, whatever app the user gave the type to.
+const PLAIN_TEXT_EXTENSIONS: ReadonlySet<string> = new Set([
+  'txt',
+  'log',
+  'md',
+  'mdx',
+  'csv',
+  'tsv',
+  'json',
+  'jsonl',
+  'xml',
+  'yaml',
+  'yml',
+  'toml',
+]);
+
+/** Documents, media, archives, web pages and plain text: the OS hands them to a viewer, never runs them. */
+export function osOnlyShows(path: string): boolean {
+  return (
+    PLAIN_TEXT_EXTENSIONS.has(fileExtension(path)) ||
+    filePreviewTypeForPath(path) !== null ||
+    isLocalWebPage(path) ||
+    (localFileOpener(path) === 'os' && !requiresFileLaunchConfirmation(path))
+  );
 }

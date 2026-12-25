@@ -16,6 +16,7 @@ import { resetBrowserPageIdentityCache } from './browser-page-identity';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts';
 import { healStreamingMarkdownTail } from './streaming-markdown';
 import StreamingMarkdownBody from './StreamingMarkdownBody';
+import { setLinkOpenPlace } from './link-open-place-preference';
 
 const CopyControl = () => null;
 function readableText(element) {
@@ -34,6 +35,8 @@ const renderers = {
 
 async function mount(t, render, text, project = 'C:/Project/conversation', configure = () => {}) {
   const { dom, root } = installTestDom(t, { rootId: 'root' });
+  // The first press asks where to open (link-open-question.test.mjs); these links open in Mixdog.
+  setLinkOpenPlace('inside');
   const local = [];
   const external = [];
   const popups = [];
@@ -1780,7 +1783,7 @@ for (const [pipeline, render] of Object.entries(streamingRenderers)) {
     assert.equal(f.external.length, 3);
   });
 
-  test(`${pipeline}: Ctrl/Meta/middle click and the menu send web links and local pages to the system browser`, async (t) => {
+  test(`${pipeline}: middle click sends web links and local pages to the system browser, Ctrl/Meta click to the other place`, async (t) => {
     const inSession = (text) =>
       React.createElement(MarkdownSessionContext.Provider, { value: 'sess-ext' }, render(text));
     const f = await mount(t, inSession, '[web](https://example.com/docs)\n\n[page](site/index.html)', PROJECT, (f) => {
@@ -1796,23 +1799,18 @@ for (const [pipeline, render] of Object.entries(streamingRenderers)) {
     assert.equal((await f.click(0, { button: 1 }, 'auxclick')).defaultPrevented, true);
     assert.equal((await f.click(1, { ctrlKey: true })).defaultPrevented, true);
     assert.equal((await f.click(1, { button: 1 }, 'auxclick')).defaultPrevented, true);
-    assert.deepEqual(f.external, [
-      ['https://example.com/docs'],
-      ['https://example.com/docs'],
-      ['https://example.com/docs'],
-      [served],
-      [served],
-    ]);
-    assert.deepEqual(revealed, []);
+    assert.deepEqual(f.external, [['https://example.com/docs'], [served], [served]]);
+    assert.deepEqual(revealed, ['sess-ext', 'sess-ext']);
+    revealed.length = 0;
     // A plain click on the served local page stays in the pane; the remote
     // web link goes to the system browser.
     await f.click(1);
     assert.deepEqual(revealed, ['sess-ext']);
-    assert.equal(f.external.length, 5);
+    assert.equal(f.external.length, 3);
     await f.click(0);
     assert.deepEqual(revealed, ['sess-ext']);
     assert.deepEqual(f.external.at(-1), ['https://example.com/docs']);
-    assert.equal(f.external.length, 6);
+    assert.equal(f.external.length, 4);
     // The HTML link's menu offers the system browser with the served URL.
     const menuItems = () => [...f.dom.window.document.querySelectorAll('[role="menu"] [role="menuitem"]')];
     await act(async () =>

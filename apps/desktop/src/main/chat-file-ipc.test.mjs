@@ -223,6 +223,17 @@ test('a launch offered for any file type opens a picture without asking', async 
   assert.deepEqual(f.opened, [await realpath(picture)]);
 });
 
+test('a launch offered for any file type opens plain text without asking, but not a workbook with macros', async (t) => {
+  const f = await fixture(t);
+  const note = join(f.directory, 'note.md');
+  const macros = join(f.directory, 'macros.xlsm');
+  await writeFile(note, '# note');
+  await writeFile(macros, 'xlsm');
+  assert.equal(await openOffered(f, note), undefined);
+  assert.deepEqual(await openOffered(f, macros), { confirmationPath: await realpath(macros) });
+  assert.deepEqual(f.opened, [await realpath(note)]);
+});
+
 test('a chat link to a server is described only for the user opening it', async (t) => {
   const f = await fixture(t);
   const describe = async (...args) => {

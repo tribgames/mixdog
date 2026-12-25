@@ -10,6 +10,7 @@ import { loadMarkdownMathSupport, parseMarkdownToHast } from './markdown-ast';
 import { linkedLocalPaths, localPathMentionHref } from './markdown-plugins';
 import { maskWindowsPaths, windowsPathEnd } from './markdown-windows-path';
 import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_BUDGET_MS } from './markdown-worker-client';
+import { setLinkOpenPlace } from './link-open-place-preference';
 import MarkdownBody from './MarkdownBody';
 import { MarkdownOpenFileContext } from './MarkdownLink';
 import { healStreamingMarkdownTail } from './streaming-markdown';
@@ -200,6 +201,7 @@ for (const [surface, relay] of [
   test(`${surface}: a path in a reply is a link that opens that file`, async (t) => {
     await preloadSyncMarkdownParser();
     const { dom, root } = installTestDom(t, { rootId: 'root' });
+    setLinkOpenPlace('inside');
     const asked = [];
     const opened = [];
     if (relay) dom.window.mixdogRemoteServer = relay;
@@ -314,6 +316,7 @@ for (const [surface, relay] of [
     await preloadSyncMarkdownParser();
     const { dom, root } = installTestDom(t, { rootId: 'root' });
     if (relay) dom.window.mixdogRemoteServer = relay;
+    setLinkOpenPlace('inside');
     const { api, calls } = recordingApi();
     dom.window.mixdogDesktop = api;
     const opened = [];

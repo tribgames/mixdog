@@ -13,6 +13,7 @@ import {
 import { desktopToolActivityBrowserPage } from './transcript-tool-core.ts';
 import { ToolActivityGroup } from './TranscriptView.tsx';
 import { resetBrowserPageIdentityCache } from './browser-page-identity.ts';
+import { setLinkOpenPlace } from './link-open-place-preference.ts';
 
 const browserCall = (id, args, extra = {}) => ({
   kind: 'tool',
@@ -225,6 +226,8 @@ test('the page card names the page and its button reveals the pane and delivers 
     await act(async () =>
       card.querySelector('button').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     );
+    assert.deepEqual(revealed, [], 'the first press asks where');
+    await act(async () => dom.window.document.querySelector('[data-action-id="inside"]').click());
     assert.deepEqual(revealed, ['sess-9']);
     const loaded = [];
     onBrowserPageAddressRequested('sess-9', (url) => loaded.push(url))();
@@ -235,6 +238,7 @@ test('Ctrl/Cmd-click and middle-click on the page card go to the system browser,
   withRevealedPageCard(async ({ dom, revealed }) => {
     const external = [];
     dom.window.mixdogDesktop = { openExternal: async (url) => void external.push(url) };
+    setLinkOpenPlace('inside');
     const openButton = () => dom.window.document.querySelector('.transcript-browser-page button');
     for (const init of [{ ctrlKey: true }, { metaKey: true }]) {
       await act(async () => openButton().dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, ...init })));
