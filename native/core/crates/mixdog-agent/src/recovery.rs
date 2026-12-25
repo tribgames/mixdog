@@ -19,6 +19,10 @@ use crate::run::Run;
 
 const MAX_REASON_CHARS: usize = 240;
 
+fn is_reasoning_item(item: &JsonValue) -> bool {
+    item.get("type").and_then(JsonValue::as_str) == Some("reasoning")
+}
+
 fn is_thinking_block(block: &JsonValue) -> bool {
     matches!(block.get("type").and_then(JsonValue::as_str), Some("thinking" | "redacted_thinking"))
 }
@@ -91,6 +95,50 @@ pub(crate) fn without_thinking_replay(message: &AgentMessage) -> Option<AgentMes
         });
         repaired
     })
+}
+
+/// `message` without the encrypted reasoning items of its replay, `None` when it has none.
+fn without_reasoning_items(message: &AgentMessage) -> Option<AgentMessage> {
+    let holds = |envelope: &ProviderReplay| envelope.items.as_array().is_some_and(|items| items.iter().any(is_reasoning_item));
+    if message.role() != Role::Assistant || !message.message.provider_replay().iter().any(|envelope| holds(envelope)) {
+        return None;
+    }
+    let mut repaired = message.clone();
+    repaired.message.retain_replay(|envelope| !holds(envelope));
+    for envelope in message.message.provider_replay().iter().filter(|envelope| holds(envelope)) {
+        let kept: Vec<JsonValue> = envelope.items.as_array().into_iter().flatten().filter(|item| !is_reasoning_item(item)).cloned().collect();
+        if !kept.is_empty() {
+            repaired.message.push_replay(ProviderReplay { owner: envelope.owner.clone(), items: JsonValue::Array(kept) });
+        }
+    }
+    repaired.stored = message.stored.as_ref().map(|row| {
+        let mut row = row.to_map();
+        if let Some(JsonValue::Array(items)) = row.get_mut("providerReplay").and_then(|r| r.get_mut("items")) {
+            items.retain(|item| !is_reasoning_item(item));
+        }
+        std::sync::Arc::new(row.into())
+    });
+    Some(repaired)
+}
+
+/// Drops the reasoning a refusal of `provider` ("could not be verified") can concern: that of the turns that do not say who
+/// served them, and only where there is none left, that of the turns `provider` served (under another key or organisation).
+/// What another provider served was never sent and stays. `false` when nothing was left to drop.
+pub(crate) fn repair_rejected_reasoning(messages: &mut [AgentMessage], provider: &str) -> bool {
+    for unsaid in [true, false] {
+        let mut changed = false;
+        for message in messages.iter_mut() {
+            let concerned = message.served_by().map_or(unsaid, |served| !unsaid && served.provider == provider);
+            if let Some(repaired) = concerned.then(|| without_reasoning_items(message)).flatten() {
+                *message = repaired;
+                changed = true;
+            }
+        }
+        if changed {
+            return true;
+        }
+    }
+    false
 }
 
 /// Everything a message puts on the wire, recorded replay included: what a
@@ -351,6 +399,19 @@ impl Run {
             self.env.sink.replace(&self.messages, &crate::env::Rewrite::default());
         }
         repaired_any
+    }
+
+    /// Drops the encrypted reasoning a refusal can concern ([`repair_rejected_reasoning`]), in place and persisted. Each
+    /// call removes some or answers `false`, so the refusals of one turn end.
+    pub(crate) fn repair_reasoning_replay(&mut self) -> bool {
+        let repaired = repair_rejected_reasoning(&mut self.messages, self.provider.id().as_str());
+        if repaired {
+            // A gateway's stored continuation carries the same items beside the messages.
+            self.provider_state_changed |= self.provider_state.take().is_some();
+            self.rewrote_transcript();
+            self.env.sink.replace(&self.messages, &crate::env::Rewrite::default());
+        }
+        repaired
     }
 
     /// The rejected tool of a `ToolSchemaRejected` error, when it names one of

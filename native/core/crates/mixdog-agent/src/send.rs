@@ -891,7 +891,7 @@ impl Run {
     /// The provider request is I/O: an agent job's slot goes back to the pool for its length.
     async fn attempt_once(&mut self, request: Arc<ModelRequest>) -> Result<Result<ModelResponse, Box<Failure>>, AgentError> {
         let epoch = self.call_epoch();
-        let builder = ResponseBuilder::new(&self.model, ToolCallIds::new(&self.messages).in_session(epoch));
+        let builder = ResponseBuilder::new(&self.model, ToolCallIds::new(&self.messages).in_session(epoch)).asked_of(self.provider.id().as_str(), &self.model);
         let request = match self.prepare_request(request).await? {
             Ok(request) => request,
             Err(error) => return Ok(fail(*error, builder, false, Shown::default())),
@@ -1832,6 +1832,9 @@ impl Run {
             }
             // The latest assistant turn carries reasoning replay the API will
             // not take back: drop it from that turn, in place, once.
+            ErrorKind::ReplayRejected if error.code.as_deref() == Some(mixdog_ai::providers::ENCRYPTED_REASONING_REFUSED) => {
+                self.repair_reasoning_replay().then_some(Recovery::Rebuilt)
+            }
             ErrorKind::ReplayRejected if !self.replay_repair_used && self.repair_thinking_replay() => {
                 self.replay_repair_used = true;
                 Some(Recovery::Rebuilt)

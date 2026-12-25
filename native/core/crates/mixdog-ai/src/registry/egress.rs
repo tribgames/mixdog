@@ -6,6 +6,7 @@
 //! question or a compaction fork's `send_forked`, the re-issue of a spent send, a cache warm's saved request, and the other-PC
 //! model proxy through `ModelBroker::send`) passes the same three methods below. Each one
 //!
+//! 0. leaves out the recorded reasoning this provider and model cannot read ([`replay_side`]);
 //! 1. captures every image occurrence of the request as it stands (an image part, an attachment reference, a `data:` URL, a link,
 //!    a file id, and any image block of a message's recorded provider form), before any projection; a request with none is
 //!    sent as it is;
@@ -26,6 +27,7 @@
 //! row for: the guard is outside the accounting wrapper.
 
 pub mod media;
+mod replay_side;
 
 use std::sync::Arc;
 
@@ -180,6 +182,7 @@ async fn prepare_with(
     refused: &media::Refused,
 ) -> Result<Prepared, ProviderError> {
     let mut left_out = LeftOut::default();
+    let request = replay_side::settle(adapter.id().as_str(), request);
     let request = prepare_images(adapter, request, &mut left_out).await?;
     if !media::holds_media(&request.messages) {
         left_out.raise(&request);

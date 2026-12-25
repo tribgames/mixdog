@@ -305,6 +305,28 @@ async fn an_agent_turn_attempt_carries_a_stored_tiff_as_its_png_rendition() {
     assert_eq!(Format::sniff(&images[0].1), Some(Format::Png));
 }
 
+/// The base adapter's id is `base`: a turn another provider served reaches it as its text, on every way in.
+#[tokio::test]
+async fn the_reasoning_of_another_provider_reaches_no_adapter() {
+    use mixdog_core_api::domain::provider::ServedBy;
+    let (recording, provider, _) = registered().await;
+    let mut request = user_with(vec![ContentPart::Text("look".into(), None)]);
+    for served in [provider.id().as_str(), "elsewhere"] {
+        let mut answer = Message::new(Role::Assistant, Content::Text("said".into()));
+        answer.thinking_blocks = Some(json!([{ "type": "thinking", "thinking": "t", "signature": "s" }]));
+        answer.served_by = Some(ServedBy { provider: served.into(), model: "m".into() });
+        request.messages.push(answer);
+    }
+    let _ = provider.attempt(Arc::new(request.clone())).await;
+    let _ = provider.recover_spent(Arc::new(request)).await;
+    let seen = recording.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for sent in seen.iter() {
+        assert_eq!([1, 2].map(|at| sent.messages[at].thinking_blocks.is_some()), [true, false]);
+        assert_eq!(sent.messages[2].content, Content::Text("said".into()));
+    }
+}
+
 #[tokio::test]
 async fn the_type_is_what_the_bytes_are_not_what_the_label_says() {
     let (recording, provider, _) = registered().await;

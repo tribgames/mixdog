@@ -123,7 +123,7 @@ pub async fn send_forked(
     let model = request.model.clone();
     let Some(attempt) = or_cancelled(cancel, provider.attempt(Arc::new(request))).await else { return Ok(None) };
     let mut stream = attempt?;
-    let mut builder = ResponseBuilder::new(&model, ToolCallIds::new(&[]));
+    let mut builder = ResponseBuilder::new(&model, ToolCallIds::new(&[])).asked_of(provider.id().as_str(), &model);
     loop {
         let Some(next) = or_cancelled(cancel, stream.next()).await else { return Ok(None) };
         match next {
