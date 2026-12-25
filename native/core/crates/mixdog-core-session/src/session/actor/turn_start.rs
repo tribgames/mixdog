@@ -459,6 +459,23 @@ impl SessionActor {
         self.accept_header(Some(HeaderChange { set, ..Default::default() }));
     }
 
+    /// Marks the session while its newest turn is one only notices started, so nothing the turn adds but a reply reads as unread
+    /// ([`mixdog_agent::notice_turn::NOTICE_TURN`]).
+    fn mark_notice_turn(&mut self, input: &Value) {
+        use mixdog_agent::notice_turn::{NOTICE_TURN, NoticeTurn, owes_report};
+        let notices = NoticeTurn::started_by([input], owes_report(&self.projected.header)).is_some();
+        if notices == self.projected.header.contains_key(NOTICE_TURN) {
+            return;
+        }
+        let mut change = HeaderChange::default();
+        if notices {
+            change.set.insert(NOTICE_TURN.into(), json!(true));
+        } else {
+            change.unset.push(NOTICE_TURN.into());
+        }
+        self.accept_header(Some(change));
+    }
+
     /// A person took part in the work of the newest admitted turn, `turn` (a typed steer it took): from now on that work, and
     /// what continues it, is the user's. Another turn's record, and a session that stored none (the user's already), are left
     /// as they are.
@@ -650,6 +667,7 @@ impl SessionActor {
         // admitted after it inherits it.
         let requester = requester_of(&input_body, wake, super::super::reads::turn_requester(&self.projected.header).1);
         self.store_requester(turn.as_str(), requester);
+        self.mark_notice_turn(&input_body);
         self.goal_retried_by_user = false;
         let started = Record::Run(RunRecord {
             rid: id(turn.as_str()),

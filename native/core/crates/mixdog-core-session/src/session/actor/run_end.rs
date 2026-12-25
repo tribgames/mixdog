@@ -267,6 +267,7 @@ impl SessionActor {
             hold.end_at(u64::try_from(ended_at).unwrap_or_default());
         }
         let turn_loop = self.close_loop(&turn, ended_at);
+        let quiet = matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Quiet));
         match error {
             Some(error) => {
                 // `transcriptMeta` carries the turn's `completionVerb` (`beginTurn`), which the failure's end and completion name.
@@ -315,6 +316,7 @@ impl SessionActor {
                         status,
                         verb: slot.verb,
                         result,
+                        quiet,
                         route_meta: &slot.route_meta,
                         last: slot.last_model.as_ref(),
                         started_at: slot.started_at,
@@ -325,18 +327,6 @@ impl SessionActor {
                         changes: changes.as_ref(),
                     };
                     self.close_done(&turn, done);
-                }
-                // A quiet end has no reply to record the completion on: the last message of the turn has it, so the turn does not
-                // read as still open.
-                if matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Quiet))
-                    && let Some(last) = &slot.last_model
-                {
-                    let elapsed = (ended_at - slot.started_at - slot.paused.total).max(0);
-                    let mut completion = json!({ "status": "done", "verb": slot.verb, "elapsedMs": elapsed });
-                    if let Some(checkpoint) = slot.transcript.get("checkpointId") {
-                        completion["checkpointId"] = checkpoint.clone();
-                    }
-                    self.amend_last_with(last, completion);
                 }
                 self.settle_goal(settle);
             }
@@ -385,7 +375,10 @@ impl SessionActor {
             // The settle's stamps are accepted before the record that ends the turn: Node writes the session record before it
             // reports the turn finished, so a list read after `turn/completed` already shows the stamped activity.
             let set = turn_end_stamps(&turn, phase, at);
-            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, ..Default::default() }) });
+            // Only a turn that ended quietly added nothing to read: any other end is news again.
+            let marked = !quiet && self.projected.header.contains_key(mixdog_agent::notice_turn::NOTICE_TURN);
+            let unset = marked.then(|| mixdog_agent::notice_turn::NOTICE_TURN.to_owned()).into_iter().collect();
+            let meta = Record::Meta(MetaRecord { op: None, change: Slot::Inline(HeaderChange { set, unset, ..Default::default() }) });
             self.coverage = Some(self.accept_record_entry(meta, Class::Control, Display::None, Vec::new(), Vec::new()));
             // `clearTurnCheckpoint` once the terminal save landed: the draft goes with nothing left to recover. Until it goes,
             // a value marked meanwhile is taken out of it, as while the run streamed.
@@ -420,8 +413,8 @@ impl SessionActor {
     /// `attachFailedTurnCompletion(session.messages, completion)` (`ask-turn-failure.mjs:176-177`,
     /// `ask-turn-settle.mjs:85-96`): a failed turn's end is recorded on the last message of the conversation, its
     /// tool result, last reply or the prompt itself, as `meta.transcript.completion` (an amend of that row's body), so
-    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`). A quiet end is
-    /// recorded there too. Not for a system message.
+    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`). Not for a system
+    /// message.
     fn amend_last_with(&mut self, last: &ItemRecord, completion: Value) {
         if let Slot::Inline(body) = &last.body
             && body.pointer("/meta/backgroundPending").and_then(Value::as_bool) == Some(true)
@@ -558,7 +551,8 @@ impl SessionActor {
 
     /// A finished or stopped turn's close (`publishTurnClose`): the turn's end is stored as a record of the turn, built
     /// from what the run showed (`turnDoneItem`, `turn.mjs:573`), unless a turn that finished normally did nothing
-    /// (`isNoOpTurn`). No message of the turn shows an end of its own, live or read back
+    /// (`isNoOpTurn`). A quiet end is stored too, as one no text answers: whoever waits for the turn's answer waits no more. No
+    /// message of the turn shows an end of its own, live or read back
     /// ([`Self::submit_encode`]): this record is the turn's one end. A `done` end takes the verb its reply's completion records
     /// (`pickDoneVerb`, stamped when the reply committed), else the turn's own; a `cancelled` end has no reply.
     /// `reclaimed` (the stopped turn's prompt handed back to the composer, `abort.mjs:65`) suppresses the end, as in Node.
@@ -567,7 +561,7 @@ impl SessionActor {
         let now = self.deps.clock.now_ms();
         done.live.close(now);
         let finished = done.status == "done";
-        if finished && done.live.is_no_op(done.result) {
+        if finished && !done.quiet && done.live.is_no_op(done.result) {
             return;
         }
         self.turns_closed += 1;
@@ -599,11 +593,14 @@ impl SessionActor {
             &facts,
             done.route_meta,
             done.status,
-            reply.as_ref().and_then(|(answer, _)| answer.as_deref()),
+            reply.as_ref().and_then(|(answer, _)| answer.as_deref()).filter(|_| !done.quiet),
             &serde_json::Map::new(),
             done.changes,
             &new_id(),
         );
+        if done.quiet {
+            row.insert("reacted".into(), json!(true));
+        }
         // A turn the user's message took over says so on its end, live and read back alike, whatever its input row shows.
         if done.interrupt_end == Some(InterruptEnd::Message) {
             row.insert("cause".into(), json!(MESSAGE_CAUSE));

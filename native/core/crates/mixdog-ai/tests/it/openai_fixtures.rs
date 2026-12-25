@@ -18,6 +18,7 @@ use mixdog_core_api::domain::provider::Message;
 use mixdog_core_api::domain::provider::ModelRequest;
 use mixdog_core_api::domain::provider::RequestOptions;
 use mixdog_core_api::domain::provider::Role;
+use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_core_api::domain::provider::ToolDefinition;
 use mixdog_core_api::domain::provider::WireCodec;
@@ -126,7 +127,7 @@ fn text_frames() -> Vec<String> {
 }
 
 #[test]
-fn a_text_stream_completes_with_its_usage_and_no_inferred_stop_reason() {
+fn a_text_stream_completes_with_its_usage_and_the_end_of_its_turn() {
     let mut frames = text_frames();
     frames.push(format!(
         r#"{{"type":"response.completed","response":{{"id":"resp_1","model":"gpt-fixture","status":"completed","usage":{{"input_tokens":20,"output_tokens":8}},"output":[{MESSAGE_DONE}]}}}}"#
@@ -136,7 +137,7 @@ fn a_text_stream_completes_with_its_usage_and_no_inferred_stop_reason() {
     let text: String = events.iter().filter_map(|e| if let StreamEvent::TextDelta(t) = e { Some(t.as_str()) } else { None }).collect();
     assert_eq!(text, "The result is 42.");
     assert!(events.iter().any(|e| matches!(e, StreamEvent::Usage(u) if u.input_tokens == 20 && u.output_tokens == 8)));
-    assert!(matches!(events.last(), Some(StreamEvent::Completed { stop: None, .. })));
+    assert!(matches!(events.last(), Some(StreamEvent::Completed { stop: Some(StopReason::EndTurn), .. })));
 }
 
 #[test]

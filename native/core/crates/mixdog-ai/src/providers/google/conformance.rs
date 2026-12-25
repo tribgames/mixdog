@@ -457,7 +457,7 @@ async fn an_empty_stop_is_reasked_unless_it_answers_a_tool_result() {
     after_tool.messages.push(result);
     let (events, err) = collect(&gemini_adapter(Scripted::new(vec![respond(200, wire)])), after_tool).await;
     assert!(err.is_none());
-    assert_eq!(fold(&events).3, None);
+    assert_eq!(fold(&events).3, Some(StopReason::EndTurn));
 }
 fn vertex_at(place: VertexPlace, http: &Arc<Scripted>) -> super::adapter::GoogleAdapter {
     super::vertex(place, Arc::new(super::auth::ApiKeyAuth::new("key-1")), String::new(), http.clone(), traits(), Arc::new(|_| None))

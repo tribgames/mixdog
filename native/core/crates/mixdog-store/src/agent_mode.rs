@@ -59,9 +59,14 @@ fn room_member_agent(session_id: &str) -> Option<String> {
     (room_member_session_id(room_id, &agent_id) == session_id).then_some(agent_id)
 }
 
-/// Whether the session wants the incoming tail: a bot's home thread or a room's log.
-pub fn wants_incoming_tail(session_id: &str) -> bool {
-    !agent_id_of_home_session(session_id).is_empty() || !room_id_of_session(session_id).is_empty()
+/// Header field of a session whose newest turn only the runtime's notices started, while it runs and once it ended with nothing to
+/// say: of what such a turn adds, only a reply is news.
+pub const NOTICE_TURN: &str = "noticeTurn";
+
+/// Whether the row of the session of `header` lists the messages that arrived, past which it is unread: a bot's home thread, a
+/// room's log, or a session on a turn only notices started ([`NOTICE_TURN`]).
+pub fn wants_incoming_tail<H: HeaderFields + ?Sized>(session_id: &str, header: &H) -> bool {
+    !agent_id_of_home_session(session_id).is_empty() || !room_id_of_session(session_id).is_empty() || truthy(header.field(NOTICE_TURN))
 }
 
 fn js_text(v: Option<&Value>) -> String {

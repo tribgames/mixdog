@@ -39,6 +39,11 @@ test("the latest completion carries the outcome and the final reply's markdown",
     model.latestCompletion([prompt('u1'), { kind: 'turndone', id: 'd', status: 'cancelled' }]).kind,
     'cancelled'
   );
+  assert.equal(
+    model.latestCompletion([...items, done('d2', 90, { reacted: true })]).key,
+    'd1',
+    'a turn that ended without a word leaves the reply before it'
+  );
 });
 
 test("a reply's markdown is kept for the bubble: control characters dropped, blank runs folded, bounded", () => {

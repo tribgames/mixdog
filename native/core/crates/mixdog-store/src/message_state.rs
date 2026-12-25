@@ -4,7 +4,6 @@
 
 use serde_json::Value;
 
-use crate::agent_mode::wants_incoming_tail;
 use crate::routine_result::is_routine_result_message;
 use crate::routine_result::routine_provenance;
 use crate::routine_result::routine_result_notice_text;
@@ -96,19 +95,12 @@ pub struct StatsRows {
 }
 
 impl StatsRows {
-    pub fn into_stats(self, session: &str) -> MessageStats {
+    pub fn into_stats(self, with_incoming: bool) -> MessageStats {
         let (last, last_routine) = match self.last {
             Some((line, routine)) => (line, serde_json::from_str(&routine).unwrap_or(Value::Null)),
             None => (String::new(), Value::Null),
         };
-        MessageStats {
-            count: self.count,
-            real: self.real,
-            incoming: wants_incoming_tail(session).then_some(self.incoming),
-            preview: self.preview,
-            last,
-            last_routine,
-        }
+        MessageStats { count: self.count, real: self.real, incoming: with_incoming.then_some(self.incoming), preview: self.preview, last, last_routine }
     }
 }
 
@@ -185,8 +177,8 @@ mod tests {
     fn an_unparsable_stored_routine_reads_as_null() {
         let rows =
             |routine: &str| StatsRows { count: 1, real: 1, incoming: Vec::new(), preview: String::new(), last: Some(("line".to_owned(), routine.to_owned())) };
-        let stats = rows("{not json").into_stats("s1");
+        let stats = rows("{not json").into_stats(false);
         assert_eq!((stats.last.as_str(), &stats.last_routine), ("line", &Value::Null));
-        assert_eq!(rows(r#"{"kind":"schedule"}"#).into_stats("s1").last_routine, json!({ "kind": "schedule" }));
+        assert_eq!(rows(r#"{"kind":"schedule"}"#).into_stats(false).last_routine, json!({ "kind": "schedule" }));
     }
 }

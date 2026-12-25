@@ -127,7 +127,8 @@ fn stats_of(lf: &[Live], session: &str) -> crate::summary::MessageStats {
     }
     let skip = incoming.len().saturating_sub(INCOMING_TAIL_MAX);
     incoming.drain(..skip);
-    StatsRows { count, real, incoming, preview, last }.into_stats(session)
+    let with_incoming = crate::agent_mode::wants_incoming_tail(session, &serde_json::Map::<String, serde_json::Value>::new());
+    StatsRows { count, real, incoming, preview, last }.into_stats(with_incoming)
 }
 
 struct World {

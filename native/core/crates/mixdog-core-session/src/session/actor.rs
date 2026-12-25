@@ -773,6 +773,8 @@ struct DoneClose<'a> {
     verb: &'static str,
     /// `turn.askResult.content`: what the run's final result says.
     result: &'a str,
+    /// The turn ended with nothing to say, which nobody asked it to ([`mixdog_agent::response::Termination::Quiet`]).
+    quiet: bool,
     /// The route the turn started with (`turn.routeMeta`).
     route_meta: &'a serde_json::Map<String, Value>,
     /// The turn's last model row: the final reply, whose completion names the turn's verb.

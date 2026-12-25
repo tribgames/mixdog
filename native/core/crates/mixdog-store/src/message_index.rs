@@ -112,7 +112,7 @@ pub(crate) fn has_pending_view(tx: &Transaction<'_>, session: &str) -> rusqlite:
 }
 
 /// The catalog stats of `session`: the live epoch's aggregates plus, for the root epoch of a
-/// fork, the inherited view. Seeks only. `incoming` is read for home and room sessions.
+/// fork, the inherited view. Seeks only. `incoming` is read `with_incoming` (`wants_incoming_tail`).
 pub(crate) fn read_stats(tx: &Transaction<'_>, session: &str, with_incoming: bool) -> rusqlite::Result<StatsRows> {
     let e = live_epoch(tx, session)?;
     let view = if e.start == 0 { live_view(tx, session)? } else { None };

@@ -725,7 +725,7 @@ impl GeminiDecoder {
             _ if self.incomplete_call => {
                 return Err(truncated("stream truncated: unfinished function call", self.exposure));
             }
-            FinishKind::Complete => None,
+            FinishKind::Complete => (!holds_calls).then_some(StopReason::EndTurn),
             // A failed candidate's calls are never dispatched: Node's `geminiIncompleteError` runs before
             // `emitGeminiToolCalls`, so a cut-off turn that carries whole calls still fails.
             // An output cut that showed text is the truncated answer the session keeps (Node throws
@@ -1086,7 +1086,7 @@ mod tests {
             panic!("no replay");
         };
         assert_eq!(replay.items["parts"].as_array().unwrap().len(), 3);
-        assert_eq!(events.last(), Some(&StreamEvent::Completed { stop: None, pricing_model: None, request_ms: None }));
+        assert_eq!(events.last(), Some(&StreamEvent::Completed { stop: Some(StopReason::EndTurn), pricing_model: None, request_ms: None }));
     }
 
     #[test]

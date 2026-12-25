@@ -31,6 +31,7 @@ use crate::message::ToolKind;
 use crate::notice_turn::NoticeTurn;
 use crate::response::ModelResponse;
 use crate::response::continuation_signal;
+use crate::response::ends_turn;
 use crate::response::intermediate_message;
 use crate::response::is_incomplete;
 use crate::response::is_output_limit;
@@ -335,7 +336,7 @@ impl Run {
         // empty terminal turn is the correct shape for them. Nor does a turn
         // whose kept answer only todo bookkeeping followed: that answer is its
         // reply. Nor does one that only notices started: nobody waits for it.
-        let unasked = self.no_tool.notice_turn.is_some() && !is_incomplete(response.stop.as_ref());
+        let unasked = self.no_tool.notice_turn.is_some() && ends_turn(response.stop.as_ref());
         if !has_content && !self.config.hidden_agent && !self.reaction_answers_latest() && !self.no_tool.report_stands && !unasked {
             return self.nudge_empty_turn(response).await;
         }

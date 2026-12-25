@@ -299,6 +299,12 @@ async fn a_turn_only_notices_started_may_end_without_an_answer() {
     }
     let h = Harness::new(vec![empty(), empty(), empty(), empty()]);
     assert_eq!(finish(started(&h, &ended, true)).await.termination, Some(Termination::Empty), "an agent owes the report of its task");
+    let stops = [Some(StopReason::ContentFilter), Some(StopReason::ToolUse), Some(StopReason::Other("reasoning_deadline_exceeded".into())), None];
+    for stop in stops {
+        let cut = || turn(vec![Step::Event(StreamEvent::Completed { stop: stop.clone(), pricing_model: None, request_ms: None })]);
+        let h = Harness::new(vec![cut(), cut(), cut(), cut()]);
+        assert_ne!(finish(started(&h, &check_in, false)).await.termination, Some(Termination::Quiet), "{stop:?} ends no turn");
+    }
     let h = Harness::new(vec![empty(), empty(), turn(vec![text("on it"), done(StopReason::EndTurn)])]);
     h.steer.push(DrainStage::Terminal, "and the docs?");
     let output = finish(started(&h, &check_in, false)).await;

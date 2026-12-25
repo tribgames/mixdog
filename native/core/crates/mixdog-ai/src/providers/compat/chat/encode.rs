@@ -250,6 +250,11 @@ fn lower_messages_with_meta(
             out.push(json!({"role": "user", "content": std::mem::take(&mut pending_media)}));
             non_tool_meta.push(LoweredMeta::default());
         }
+        // A turn that ended with nothing to say is closed by an empty reply, which endpoints refuse as a message.
+        let empty = matches!(&message.content, Content::Text(text) if text.is_empty());
+        if message.role == Role::Assistant && empty && message.tool_calls.is_empty() && message.provider_replay().is_empty() {
+            continue;
+        }
         let mut msg = JsonObject::new();
         msg.insert("role".into(), role_name(message.role, dialect).into());
         if message.role == Role::Assistant && !message.tool_calls.is_empty() {
@@ -621,6 +626,17 @@ mod tests {
         let responses = crate::providers::openai::input::lower(messages, options);
         assert!(chat.iter().any(|item| item["tool_call_id"] == id));
         assert!(responses.iter().any(|item| item["type"] == "function_call_output" && item["call_id"] == id));
+    }
+
+    /// The empty reply that closes a turn with nothing to say is no message of either wire.
+    #[test]
+    fn an_empty_closing_reply_is_not_sent() {
+        use super::{Message, ProviderId, Role};
+        let said = |role, text: &str| Message::new(role, super::Content::Text(text.to_owned().into()));
+        let messages = [said(Role::User, "notice"), said(Role::Assistant, ""), said(Role::User, "next")];
+        let owner = ProviderId::from("owner");
+        let chat = super::lower_messages(&super::CompatProfile::opencode_go().chat, &owner, &messages, false).unwrap();
+        assert_eq!(chat.iter().map(|item| item["role"].as_str().unwrap()).collect::<Vec<_>>(), ["user", "user"]);
     }
 
     /// A tool result whose only content is an image given by file id has no image on this wire; what stands for it is

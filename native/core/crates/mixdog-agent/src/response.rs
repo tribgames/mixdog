@@ -180,6 +180,16 @@ pub fn is_incomplete(stop: Option<&StopReason>) -> bool {
     }
 }
 
+/// The provider said the turn is over: `end_turn`, or the `stop` chat wires call it. A filter, a cut, a tool stop with no call
+/// and a response that names no reason are not that.
+pub fn ends_turn(stop: Option<&StopReason>) -> bool {
+    match stop {
+        Some(StopReason::EndTurn) => true,
+        Some(StopReason::Other(value)) => value == "stop",
+        _ => false,
+    }
+}
+
 /// A provider-declared continuation: the provider intends to keep sampling
 /// inside the same user turn. Structural only.
 pub fn continuation_signal(stop: Option<&StopReason>) -> Option<&'static str> {
@@ -197,8 +207,8 @@ pub enum Termination {
     Refusal,
     Truncated,
     Empty,
-    /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and it had nothing to say. The last
-    /// answer before it stands.
+    /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and the model ended it with nothing to
+    /// say. [`closing_message`] closes it, and the last answer before it stands.
     Quiet,
 }
 
@@ -268,6 +278,16 @@ pub fn intermediate_message(response: &ModelResponse) -> Option<AgentMessage> {
     echo(&mut message, response, keep_blocks);
     message.stop_reason = response.stop.clone();
     Some(message)
+}
+
+/// The row that closes a turn which ended quietly: the model's empty reply. The transcript shows no row of it, and a request
+/// after it keeps what the turn left apart from the message that follows. It names its completion, which a blank reply is not
+/// given, so the turn does not read as still open.
+pub fn closing_message() -> AgentMessage {
+    let mut message = AgentMessage::assistant(String::new(), Vec::new());
+    message.stop_reason = Some(StopReason::EndTurn);
+    message.transcript_meta = Some(serde_json::json!({ "completion": { "status": "done" } }));
+    message
 }
 
 /// The tool-call assistant turn. Its call list stays authoritative.

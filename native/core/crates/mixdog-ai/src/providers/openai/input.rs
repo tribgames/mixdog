@@ -600,6 +600,10 @@ pub fn lower_from(messages: &[Message], opts: &LowerOptions, extras: &LowerExtra
         }
         let media = if assistant { MediaRoute::default() } else { opts.media };
         let content = normalize_content(&message.content, assistant, &media);
+        // A turn that ended with nothing to say is closed by an empty reply: there is no message to send of it.
+        if assistant && message.tool_calls.is_empty() && replays.is_empty() && content.is_empty() {
+            continue;
+        }
         if assistant && !message.tool_calls.is_empty() {
             let has_content = match &message.content {
                 Content::Text(text) => !text.is_empty(),

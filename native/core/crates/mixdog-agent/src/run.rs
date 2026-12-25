@@ -1236,7 +1236,11 @@ impl Run {
         if termination == Some(Termination::Empty) && (reaction_answers || report_stands) {
             reaction_completed = reaction_answers;
             termination = None;
-        } else if unasked && !response.has_content() && matches!(termination, None | Some(Termination::Empty)) {
+        } else if unasked
+            && crate::response::ends_turn(response.stop.as_ref())
+            && !response.has_content()
+            && matches!(termination, None | Some(Termination::Empty))
+        {
             let answered = response.report_content.as_deref().is_some_and(|report| !mixdog_js::js_trim(report).is_empty());
             termination = (!answered).then_some(Termination::Quiet);
         }
