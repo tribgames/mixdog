@@ -123,12 +123,14 @@ fn resets_with(block: &Block, reset: i64) -> bool {
 }
 
 /// The most `usage` reads as used on the windows of the cycle `block` was refused in, or with none of them in the reading,
-/// on those in use that state no reset. `None`: it tells nothing of the refused cycle.
+/// on those that state no reset, an unused one only where nothing at all is used. `None`: it tells nothing of the refused
+/// cycle.
 fn refused_use(usage: &Option<Usage>, block: &Block) -> Option<f64> {
     let measured: Vec<(Option<i64>, f64)> =
         policy::block_evidence_windows(usage, block).iter().filter_map(|w| Some((w.reset_at.filter(|r| *r != 0), w.used_pct?))).collect();
     let refused = measured.iter().filter(|(reset, _)| reset.is_some_and(|r| resets_with(block, r))).map(|(_, used)| *used).reduce(f64::max);
-    refused.or_else(|| measured.iter().filter(|(reset, used)| reset.is_none() && *used > 0.0).map(|(_, used)| *used).reduce(f64::max))
+    let unstated = measured.iter().filter(|(reset, _)| reset.is_none()).map(|(_, used)| *used).reduce(f64::max);
+    refused.or(unstated.filter(|used| *used > 0.0 || measured.iter().all(|(_, used)| *used <= 0.0)))
 }
 
 /// A custom provider (`custom-<id>`) pools its API keys in the same roster.

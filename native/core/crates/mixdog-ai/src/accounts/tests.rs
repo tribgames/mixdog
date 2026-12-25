@@ -357,6 +357,12 @@ async fn a_refill_is_read_on_the_window_that_refused() {
     assert!(held(&s, ID_A).await);
     s.record_usage(AGY, ID_A, gemini((0.0, None), (3.0, Some(reset_7d)))).await.unwrap();
     assert!(!held(&s, ID_A).await);
+
+    // Refused with nothing used on any window: the meters do not tell of this refusal, and free it no sooner.
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (0.0, None))).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (0.0, None))).await.unwrap();
+    assert!(held(&s, ID_A).await);
 }
 
 /// An older build keeps the row's unknown fields when it records a block of its own: the height beside it is another
