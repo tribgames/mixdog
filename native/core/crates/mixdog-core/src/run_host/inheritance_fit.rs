@@ -203,6 +203,7 @@ impl MeasuredThreads for DirectoryThreads {
         let (directory, _) = self.next.bound()?;
         let handle = directory.upgrade()?.handle(thread)?;
         let header = handle.live_header().header();
-        Some(self.world.facts(thread, &header, rows).await.media)
+        // The settings decide which attachments a send takes out, never what one costs.
+        Some(self.world.facts(thread, &header, rows, &CompactSettings::default()).await.media)
     }
 }

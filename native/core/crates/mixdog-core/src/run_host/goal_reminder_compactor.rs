@@ -132,6 +132,10 @@ impl Compactor for GoalReminderCompactor {
         self.inner.preflight_attachments(messages).await
     }
 
+    fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
+        self.inner.refused_for_size(messages)
+    }
+
     fn request_media(&self, messages: &[AgentMessage]) -> bool {
         self.inner.request_media(messages)
     }
