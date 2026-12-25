@@ -13,10 +13,7 @@ import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/ro
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 // @ts-expect-error Shared runtime module is JavaScript.
-import {
-  parseTaskNotification,
-  shownTaskStart,
-} from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
+import { parseTaskNotification, shownTaskStart } from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
 
 export interface ToolHeaderFailure {
   kind: 'failed' | 'timeout' | 'stale' | 'cancelled';
