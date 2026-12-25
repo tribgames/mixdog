@@ -25,32 +25,32 @@ import {
   TranscriptRow,
 } from './test-support/approval-card-env.mjs';
 
-test('an outbound post: the question, the plate (service, target, editable text) and 거부 · 항상 허용 · 이번만 허용', async () => {
+test('an outbound post: the question and its service, the target and the editable text, then 거부 · 이 에이전트에 허용 · 이번만 허용', async () => {
   const c = card(comment);
   const ui = await mount(c.element);
   try {
     const prompt = ui.doc.querySelector('.approval-prompt');
     assert.equal(prompt.getAttribute('role'), 'alertdialog');
     assert.equal(ui.doc.getElementById(prompt.getAttribute('aria-labelledby')).textContent, 'Post this comment?');
-    // Title → plate → buttons, in that order.
+    // Head → body → foot, in that order.
     assert.deepEqual(
       [...prompt.children].map((node) => node.className),
-      ['approval-title-row', 'approval-preview', 'approval-actions']
+      ['composer-island-phead approval-head', 'approval-body', 'composer-island-panel-foot']
     );
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'github');
-    assert.equal(ui.doc.querySelector('.approval-preview-main').textContent, '22nsuk/mixdog#120');
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'GitHub');
+    assert.equal(ui.doc.querySelector('.approval-target > b').textContent, '22nsuk/mixdog#120');
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
     assert.equal(ui.row(2).dataset.tone, 'primary');
     assert.equal(ui.doc.activeElement, ui.row(2), 'the allow takes focus when nothing holds it');
     assert.deepEqual(
       [0, 1, 2].map((index) => ui.row(index).getAttribute('aria-keyshortcuts')),
       ['Escape', null, 'Enter']
     );
-    // No text lines under the card (reason, note, scope): what "Always allow"
+    // No text lines under the card (reason, note, scope): what the lasting allow
     // changes is that button's tooltip; the others keep their label.
     assert.equal(ui.doc.querySelector('.approval-reason, .approval-note, .approval-scope'), null);
     assert.equal(
-      ui.button('Always allow').title,
+      ui.button('Allow for this agent').title,
       "Post a comment from any tool won't ask again for github-watcher, in any conversation"
     );
     assert.equal(ui.button('Allow just once').title, 'Allow just once');
@@ -67,13 +67,13 @@ test('an outbound post: the question, the plate (service, target, editable text)
   }
 });
 
-test('a coding session names no requester; a bot chat names the bot', async () => {
+test('neither a coding session nor a bot chat names its own agent', async () => {
   const lead = { ...comment, id: 'l1', agentId: 'lead' };
   let ui = await mount(card(lead).element);
   try {
     assert.equal(ui.requester(), undefined);
     assert.equal(
-      ui.button('Always allow').title,
+      ui.button('Allow for this agent').title,
       "Post a comment from any tool won't ask again for Lead, in any conversation"
     );
   } finally {
@@ -81,29 +81,29 @@ test('a coding session names no requester; a bot chat names the bot', async () =
   }
   ui = await mount(card({ ...lead, id: 'l2' }, { agentMode: true }).element);
   try {
-    assert.equal(ui.requester(), 'Mixy');
+    assert.equal(ui.requester(), undefined);
+    assert.doesNotMatch(ui.doc.querySelector('.approval-head').textContent, /Mixy/);
   } finally {
     await ui.done();
   }
 });
 
-test('a bot connector-tool ask offers 항상 허용 naming that tool; without remember it is once-only', async () => {
+test('a bot connector-tool ask offers 이 에이전트에 허용 naming that tool; without remember it is once-only', async () => {
   const ask = { id: 't1', name: 'mcp__notion__create_page', kind: 'approval', agentId: 'github-watcher', args: {} };
   const c = card({ ...ask, remember: ['once', 'agent'] });
   let ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    assert.match(ui.button('Always allow').title, /create_page \(notion\) won't ask again for github-watcher/);
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Notion');
-    await ui.click(ui.button('Always allow'));
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
+    assert.match(ui.button('Allow for this agent').title, /create_page \(notion\) won't ask again for github-watcher/);
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Notion');
+    await ui.click(ui.button('Allow for this agent'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
   } finally {
     await ui.done();
   }
   ui = await mount(card({ ...ask, id: 't2' }).element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(ui.button('Always allow').disabled, true, 'shown, not offered');
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once'], 'what is not offered is not there');
     assert.equal(ui.doc.querySelector('.approval-scope'), null);
   } finally {
     await ui.done();
@@ -135,8 +135,8 @@ test("a held request row offers the scopes the gate gave it: a room seat's row c
     },
   };
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    await ui.click(ui.button('Always allow'));
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow for this agent', 'Allow just once']);
+    await ui.click(ui.button('Allow for this agent'));
     assert.deepEqual(answers, [['sess_home_github-watcher', 'held_1', { approved: true, remember: 'agent' }]]);
   } finally {
     delete dom.window.mixdogDesktop;
@@ -149,22 +149,21 @@ test("a held request row offers the scopes the gate gave it: a room seat's row c
   ]) {
     ui = await mount(rowOf(row));
     try {
-      assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-      assert.equal(ui.button('Always allow').disabled, true);
+      assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
     } finally {
       await ui.done();
     }
   }
 });
 
-test('항상 허용 resolves with the agent scope and shows no toast', async () => {
+test('이 에이전트에 허용 resolves with the agent scope and shows no toast', async () => {
   const toasts = [];
   const onToast = (event) => toasts.push(event.detail);
   dom.window.addEventListener('mixdog:desktop-toast', onToast);
   const c = card({ ...comment, id: 'a2' });
   const ui = await mount(c.element);
   try {
-    await ui.click(ui.button('Always allow'));
+    await ui.click(ui.button('Allow for this agent'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
     assert.deepEqual(toasts, []);
   } finally {
@@ -189,10 +188,9 @@ test('email shows account, to, cc, subject and the body', async () => {
   const ui = await mount(mail.element);
   try {
     assert.equal(ui.title(), 'Send this email?');
-    assert.match(ui.doc.querySelector('.approval-preview').textContent, /Sent as me@example\.com/);
     assert.equal(
       ui.doc.querySelector('.approval-fields').textContent,
-      'Tokim@example.comCcpark@example.comSubjectRelease'
+      'Tokim@example.comCcpark@example.comSubjectReleaseAccountme@example.com'
     );
     assert.equal(ui.doc.querySelector('.approval-edit textarea').value, 'Hello');
   } finally {
@@ -221,7 +219,8 @@ test('a payment card is a need-tone card without 항상 허용, allowed only by 
     assert.match(ui.doc.querySelector('.approval-amount b').textContent, /12,900/);
     assert.match(ui.doc.querySelector('.approval-amount').textContent, /KRW · monthly/);
     assert.deepEqual(ui.rows(), ['Deny', 'Allow payment']);
-    assert.equal(ui.row(1).dataset.tone, 'primary', 'the normal primary look, not danger');
+    assert.equal(ui.row(1).dataset.tone, 'primary', 'the main answer, not danger');
+    assert.ok(!ui.row(1).classList.contains('composer-island-button-primary'), 'what takes a click is never filled');
     assert.equal(ui.row(1).dataset.pointerOnly, 'true');
     assert.equal(ui.doc.activeElement, ui.row(0), 'focus starts on 거부');
     assert.equal(ui.row(1).getAttribute('aria-keyshortcuts'), null, 'no Enter shortcut on a danger allow');
@@ -279,7 +278,8 @@ test('a delete card shows the count and size and denies with one click', async (
   });
   const ui = await mount(del.element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-amount b').textContent, '48 items · 1.2GB');
+    assert.equal(ui.doc.querySelector('.approval-amount b').textContent, '2025 정산');
+    assert.equal(ui.doc.querySelector('.approval-amount small').textContent.trim(), '48 items · 1.2GB');
     assert.deepEqual(ui.rows(), ['Deny', 'Delete 48 permanently']);
     await ui.click(ui.button('Deny'));
     assert.deepEqual(del.decisions, [{ approved: false }]);
@@ -319,7 +319,7 @@ test('a shell gh write shows its whole command read-only, with no editor; Allow 
       const c = card(shellAsk(category, { id: `sh-${category}-${press}` }));
       const ui = await mount(c.element);
       try {
-        const detail = ui.doc.querySelector('.approval-preview pre.approval-detail');
+        const detail = ui.doc.querySelector('.approval-body pre.approval-detail');
         assert.equal(detail?.textContent, ghCommand, `${category}: the whole command, every line`);
         assert.equal(ui.doc.querySelector('.approval-edit, textarea, input'), null, `${category}: nothing to edit`);
         await ui.click(ui.button(press));
@@ -334,7 +334,7 @@ test('a shell gh write shows its whole command read-only, with no editor; Allow 
   try {
     assert.equal(ui.doc.querySelector('.approval-detail'), null);
     assert.equal(ui.doc.querySelector('.approval-edit textarea').value, 'LGTM');
-    assert.equal(ui.doc.querySelector('.approval-preview-main').textContent, '22nsuk/mixdog#120');
+    assert.equal(ui.doc.querySelector('.approval-target > b').textContent, '22nsuk/mixdog#120');
   } finally {
     await ui.done();
   }
@@ -363,7 +363,7 @@ test("a room run's held shell gh write shows its command read-only and answers t
   };
   const ui = await mount(React.createElement(HeldRequestCard, { held, sessionId: 'sess_home_github-watcher' }));
   try {
-    assert.equal(ui.doc.querySelector('.approval-preview pre.approval-detail')?.textContent, 'gh pr comment 7 -b LGTM');
+    assert.equal(ui.doc.querySelector('.approval-body pre.approval-detail')?.textContent, 'gh pr comment 7 -b LGTM');
     assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
     await ui.click(ui.button('Allow just once'));
     assert.deepEqual(answers, [['sess_home_github-watcher', 'held_sh', { approved: true }]]);
@@ -389,7 +389,7 @@ test("a paired phone shows a shell gh write's command read-only from the core's 
   const c = card(projected);
   const ui = await mount(c.element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-preview pre.approval-detail')?.textContent, ghCommand);
+    assert.equal(ui.doc.querySelector('.approval-body pre.approval-detail')?.textContent, ghCommand);
     assert.equal(ui.doc.querySelector('.approval-edit, textarea'), null);
     await ui.click(ui.button('Deny'));
     assert.deepEqual(c.decisions, [{ approved: false }]);
@@ -415,7 +415,7 @@ test('a trash card lists sender and subject, "외 N통" for the rest, and never 
   });
   const ui = await mount(trash.element);
   try {
-    const text = ui.doc.querySelector('.approval-preview').textContent;
+    const text = ui.doc.querySelector('.approval-body').textContent;
     assert.match(text, /Kim · Hello · 2026-01-02/);
     assert.match(text, /Park · Re: Plan/);
     assert.match(text, /and 2 more/);
@@ -431,11 +431,15 @@ test('one click on Deny ends the request: a single denial with no reason, and no
   const ui = await mount(c.element);
   try {
     assert.equal(ui.doc.querySelector('.approval-detail').textContent, 'npm ci');
-    // The reason the request gives, then the command; the plate says where it runs.
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Terminal');
-    assert.equal(ui.doc.querySelector('.approval-rows-scroll').firstElementChild.textContent, 'Hook asks');
-    assert.equal(ui.doc.querySelector('.approval-visual'), null, 'no page: rows alone');
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
+    // The command first, then the reason the request gives; the head says where it runs.
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Terminal');
+    const body = [...ui.doc.querySelector('.approval-body > .approval-scroll').children];
+    assert.deepEqual(
+      body.map((part) => part.textContent),
+      ['npm ci', 'Hook asks']
+    );
+    assert.equal(ui.doc.querySelector('.approval-visual'), null, 'no page: words alone');
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
     await ui.click(ui.button('Deny'));
     assert.equal(ui.doc.querySelector('.approval-deny'), null);
     assert.equal(ui.doc.querySelector('textarea[aria-label="What to do instead"]'), null);
@@ -445,13 +449,14 @@ test('one click on Deny ends the request: a single denial with no reason, and no
   }
 });
 
-test("a tool approval's runtime reason is the plate's first row even beside its call: a standing grant is never unstated", async () => {
+test("a tool approval's runtime reason stands beside its call: a standing grant is never unstated", async () => {
   const grant =
     "Approving lets this schedule's or webhook's runs act without asking, within the bot's permissions. Payments and permanent deletes are never done in runs.";
-  for (const [request, after] of [
+  for (const [request, reason, call] of [
     [
       { id: 'sa1', name: 'save_automation', args: { name: 'Daily digest', cron: '0 9 * * *' }, reason: grant },
-      'approval-detail',
+      '.approval-note',
+      '.approval-fields',
     ],
     [
       {
@@ -460,7 +465,8 @@ test("a tool approval's runtime reason is the plate's first row even beside its 
         args: { command: 'rm -rf build' },
         reason: "This agent's permission blocks this action.",
       },
-      'approval-detail',
+      '.approval-quiet',
+      '.approval-detail',
     ],
     [
       {
@@ -469,22 +475,21 @@ test("a tool approval's runtime reason is the plate's first row even beside its 
         args: { file_path: 'a.ts', old_string: 'a', new_string: 'b' },
         reason: 'Edits outside the project',
       },
-      'approval-files',
+      '.approval-quiet',
+      '.approval-diff',
     ],
   ]) {
     const ui = await mount(card({ kind: 'approval', ...request }).element);
     try {
-      const rows = [...ui.doc.querySelector('.approval-rows-scroll').children];
-      assert.equal(rows[0].className, 'approval-text', `${request.name}: the reason comes first`);
-      assert.equal(rows[0].textContent, request.reason);
-      assert.equal(rows[1].className, after, `${request.name}: then what the call does`);
+      assert.equal(ui.doc.querySelector(`.approval-body ${reason}`).textContent, request.reason, request.name);
+      assert.ok(ui.doc.querySelector(`.approval-body ${call}`), `${request.name}: and what the call does`);
     } finally {
       await ui.done();
     }
   }
 });
 
-test('a file edit puts its diff in the preview slot and its file, with counts, in the rows', async () => {
+test('a file edit shows its file with counts, then its diff; several files are named in the diff alone', async () => {
   const c = card({
     id: 'e1',
     name: 'edit',
@@ -494,19 +499,31 @@ test('a file edit puts its diff in the preview slot and its file, with counts, i
   });
   const ui = await mount(c.element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Edit files');
-    assert.ok(ui.doc.querySelector('.approval-preview').hasAttribute('data-visual'));
+    assert.equal(ui.title(), 'Edit this file?');
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Edit files');
     assert.deepEqual(
-      [...ui.doc.querySelectorAll('.approval-visual .approval-diff-line')].map((line) => line.textContent),
+      [...ui.doc.querySelectorAll('.approval-diff-line')].map((line) => line.textContent),
       ['-a - b - c', '+a - max(b, c)']
     );
-    assert.equal(ui.doc.querySelector('.approval-rows .approval-file').textContent, 'src/cart.ts');
-    assert.equal(ui.doc.querySelector('.approval-rows .approval-count').textContent, '+1−1');
+    assert.equal(ui.doc.querySelector('.approval-file').textContent, 'src/cart.ts');
+    assert.equal(ui.doc.querySelector('.approval-count').textContent, '+1−1');
+    assert.equal(ui.doc.querySelector('.approval-diff-file'), null, 'one file is named once');
     assert.equal(ui.doc.querySelector('.approval-detail'), null, 'the path is not repeated as a command');
-    await ui.click(ui.button('Always allow'));
+    await ui.click(ui.button('Allow for this conversation'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'session' }]);
   } finally {
     await ui.done();
+  }
+  const patch = '*** Begin Patch\n*** Update File: a.ts\n@@\n-1\n+2\n*** Update File: b.ts\n@@\n+3\n*** End Patch';
+  const several = await mount(card({ id: 'e2', name: 'apply_patch', kind: 'approval', args: { patch } }).element);
+  try {
+    assert.deepEqual(
+      [...several.doc.querySelectorAll('.approval-diff-file')].map((file) => file.textContent.trim()),
+      ['a.ts +1−1', 'b.ts +1']
+    );
+    assert.equal(several.doc.querySelector('.approval-file-row'), null, 'no second list');
+  } finally {
+    await several.done();
   }
 });
 
@@ -577,8 +594,8 @@ test('a permission request reads like every card (Deny · Always allow · Allow 
     // Each option's own label is its button's tooltip, never a line under the plate.
     assert.equal(ui.button('Always allow').title, 'Only once please');
     assert.equal(ui.button('Allow just once').title, 'Allow Always');
-    assert.doesNotMatch(ui.doc.querySelector('.approval-preview').textContent, /Only once please/);
-    assert.equal(ui.doc.querySelector('.approval-plate-head'), null, 'nothing to name: no header repeating the title');
+    assert.doesNotMatch(ui.doc.querySelector('.approval-body').textContent, /Only once please/);
+    assert.equal(ui.doc.querySelector('.approval-service'), null, 'nothing to name');
     await settle();
     ui.doc.activeElement.blur();
     await ui.key('Enter', {}, ui.doc.body);
@@ -592,8 +609,7 @@ test('a permission request with only an always option never lets Enter grant it'
   const c = card(permissionRequest([{ id: 'o2', kind: 'allow_always', label: 'Always' }]));
   const ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(ui.button('Allow just once').disabled, true, 'no once option: shown, disabled');
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow'], 'no once option: not there');
     assert.equal(ui.row(1).getAttribute('aria-keyshortcuts'), null);
     assert.equal(ui.doc.activeElement, ui.row(0), 'initial focus is Deny, never Always allow');
     await settle();
@@ -626,8 +642,10 @@ test('Always allow is never the initial focus nor the default Enter', async () =
     ])
   );
   const remembered = card({ ...comment, id: 'r1', remember: ['once', 'agent'] });
-  for (const c of [permission, remembered]) {
-    const grant = 'Always allow';
+  for (const [c, grant] of [
+    [permission, 'Always allow'],
+    [remembered, 'Allow for this agent'],
+  ]) {
     const ui = await mount(c.element);
     try {
       assert.deepEqual(ui.rows(), ['Deny', grant, 'Allow just once']);
@@ -648,12 +666,12 @@ test('Always allow is never the initial focus nor the default Enter', async () =
   }
 });
 
-test('a focused Always allow keeps the native Enter / Space activation', async () => {
+test('a focused lasting allow keeps the native Enter / Space activation', async () => {
   const c = card({ ...comment, id: 'r2', remember: ['once', 'agent'] });
   const ui = await mount(c.element);
   try {
     await settle();
-    const always = ui.button('Always allow');
+    const always = ui.button('Allow for this agent');
     always.focus();
     for (const [type, key] of [
       ['keydown', 'Enter'],
@@ -672,16 +690,16 @@ test('a focused Always allow keeps the native Enter / Space activation', async (
   }
 });
 
-test('tool approval titles say what is approved; other tools keep the generic title', async () => {
+test('tool approval titles ask what is approved; other tools ask it plainly, by no id', async () => {
   const { approvalCardModel } = await import('./ApprovalCard.tsx');
   const title = (name) => approvalCardModel({ id: 't', kind: 'approval', name, args: {} }).title;
-  assert.equal(title('shell'), 'Approval: Run a command');
-  assert.equal(title('apply_patch'), 'Approval: Edit files');
-  assert.equal(title('web_fetch'), 'Approval: Network request');
-  assert.equal(title('mcp__gmail__send'), 'Tool approval required');
+  assert.equal(title('shell'), 'Run this command?');
+  assert.equal(title('apply_patch'), 'Edit this file?');
+  assert.equal(title('web_fetch'), 'Send a request to this address?');
+  assert.equal(title('mcp__gmail__send'), 'Run this action?');
 });
 
-test('a permission request: the narrowest once option wins, ties go to the first listed, and a missing always option stays disabled', async () => {
+test('a permission request: the narrowest once option wins, ties go to the first listed, and a missing always option is not there', async () => {
   const c = card(
     permissionRequest([
       { id: 's1', kind: 'allow_session', label: 'This session' },
@@ -691,8 +709,7 @@ test('a permission request: the narrowest once option wins, ties go to the first
   );
   const ui = await mount(c.element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(ui.button('Always allow').disabled, true);
+    assert.deepEqual(ui.rows(), ['Deny', 'Allow just once']);
     await ui.click(ui.button('Allow just once'));
     assert.deepEqual(c.decisions, [{ approved: true, scope: 'n1' }]);
   } finally {
@@ -756,10 +773,10 @@ test('the takeover target identity reaches the card model', async () => {
   assert.equal(approvalCardModel({ kind: 'approval' }).takeoverTarget, null);
 });
 
-test("the plate's header names the connector, not the raw tool id (kept as the tooltip)", async () => {
+test('the head names the connector, not the raw tool id (kept as the tooltip)', async () => {
   let ui = await mount(card({ ...comment, id: 'cn1', name: 'mcp__gmail__send_email' }).element);
   try {
-    const service = ui.doc.querySelector('.approval-plate-title');
+    const service = ui.doc.querySelector('.approval-service');
     assert.equal(service.textContent, 'Gmail');
     assert.equal(service.title, 'mcp__gmail__send_email');
   } finally {
@@ -767,19 +784,19 @@ test("the plate's header names the connector, not the raw tool id (kept as the t
   }
   ui = await mount(card({ ...comment, id: 'cn2', name: 'mcp__gmail-2__send_email' }).element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'Gmail');
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'Gmail');
   } finally {
     await ui.done();
   }
   ui = await mount(card({ ...comment, id: 'cn3', name: 'mcp__shop__checkout' }).element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-plate-title').textContent, 'shop');
+    assert.equal(ui.doc.querySelector('.approval-service').textContent, 'shop');
   } finally {
     await ui.done();
   }
 });
 
-test("an external agent's untitled call is named by the agent on the plate and can be allowed for the conversation", async () => {
+test("an external agent's untitled call is named by the agent in the head and can be allowed for the conversation", async () => {
   // mixdog-acp turn.rs: no title, so no reason; the agent and `untitled` are the card's to word.
   const request = {
     id: 'acp1',
@@ -794,18 +811,18 @@ test("an external agent's untitled call is named by the agent on the plate and c
   const c = card(request);
   const ui = await mount(c.element);
   try {
-    // The command is the row; the header already says who runs it.
+    // The command says what it does; the head already says who runs it.
     assert.equal(ui.doc.querySelector('.approval-text'), null);
     assert.equal(ui.doc.querySelector('.approval-detail').textContent, 'npm test');
-    const service = ui.doc.querySelector('.approval-plate-title');
+    const service = ui.doc.querySelector('.approval-service');
     assert.equal(service.textContent, 'Antigravity');
     assert.equal(service.title, 'antigravity_execute');
-    await ui.click(ui.button('Always allow'));
+    await ui.click(ui.button('Allow for this conversation'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'session' }]);
   } finally {
     await ui.done();
   }
-  // Without a command, the card's own sentence is the row.
+  // Without a command, the card's own sentence says it.
   const bare = await mount(card({ ...request, id: 'acp2', args: undefined }).element);
   try {
     assert.equal(bare.doc.querySelector('.approval-text').textContent, 'Antigravity asks to run a tool');
@@ -830,8 +847,7 @@ test("an external agent's lasting-only call omits Allow just once, disables bare
   assert.equal(approvalEnterAllowsOnce(request), false);
   const ui = await mount(card(request).element);
   try {
-    assert.deepEqual(ui.rows(), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(ui.button('Allow just once').disabled, true, 'shown, not offered');
+    assert.deepEqual(ui.rows(), ['Deny', 'Always allow']);
     assert.equal(ui.doc.activeElement, ui.button('Deny'), 'a lasting allow never takes the focus');
     const desc = ui.button('Always allow').title;
     assert.match(desc, /Antigravity/);
@@ -911,11 +927,14 @@ test("a sub-agent's request shown in the top-level chat names its chain, links i
   );
   try {
     assert.match(ui.requester(), /^사무관 › Worker/);
-    assert.equal(ui.doc.querySelector('.approval-chip').title, '사무관 › Worker');
+    assert.equal(ui.doc.querySelector('.approval-asker').title, '사무관 › Worker');
     await ui.click(ui.doc.querySelector('.approval-who .approval-link'));
     assert.deepEqual(opened, ['sess_sub']);
-    assert.match(ui.button('Always allow').title, /Post a comment from any tool won't ask again for github-watcher/);
-    await ui.click(ui.button('Always allow'));
+    assert.match(
+      ui.button('Allow for this agent').title,
+      /Post a comment from any tool won't ask again for github-watcher/
+    );
+    await ui.click(ui.button('Allow for this agent'));
     assert.deepEqual(c.decisions, [{ approved: true, remember: 'agent' }]);
   } finally {
     await ui.done();
@@ -950,7 +969,7 @@ const handedRequest = {
   handoff: { title: 'Fix login' },
 };
 
-test('a request of a session this chat handed work to: the amber target chip beside who asks, its session one click away', async () => {
+test('a request of a session this chat handed work to: that session is named, one click away', async () => {
   const handed = handedRequest;
   const { ApprovalOpenSessionContext } = await import('./approval-prompt.tsx');
   const docked = [];
@@ -968,13 +987,11 @@ test('a request of a session this chat handed work to: the amber target chip bes
     )
   );
   try {
-    // The task session asks as in its own pane: the Lead, not the bot of this chat.
     assert.deepEqual(
-      [...ui.doc.querySelectorAll('.approval-who .approval-chip-name')].map((node) => node.textContent),
-      ['Lead', 'Fix login']
+      [...ui.doc.querySelectorAll('.approval-asker')].map((node) => node.textContent),
+      ['Fix login']
     );
-    const chip = ui.doc.querySelector('.approval-target-chip');
-    assert.equal(chip.title, 'Fix login');
+    assert.equal(ui.doc.querySelector('.approval-asker[data-session]').title, 'Fix login');
     await ui.click(ui.doc.querySelector('.approval-who .approval-link'));
     assert.deepEqual(opened, ['sess_task'], 'opened as any session');
     assert.deepEqual(docked, [], 'never as a sub-agent of this chat');
@@ -985,10 +1002,10 @@ test('a request of a session this chat handed work to: the amber target chip bes
   }
 });
 
-test("in the handed-off task session's own pane there is no target chip and no link to itself", async () => {
+test("in the handed-off task session's own pane it is not named and has no link to itself", async () => {
   const ui = await mount(card({ ...handedRequest, id: 'h2' }, { hostSessionId: 'sess_task' }).element);
   try {
-    assert.equal(ui.doc.querySelector('.approval-target-chip'), null);
+    assert.equal(ui.doc.querySelector('.approval-asker'), null);
     assert.equal(ui.doc.querySelector('.approval-who .approval-link'), null);
   } finally {
     await ui.done();
@@ -1008,10 +1025,10 @@ test("another bot's chat is named by that bot's name, once", async () => {
   const ui = await mount(card(botChat, { agentMode: true, hostSessionId: 'sess_home_mailer' }).element);
   try {
     assert.deepEqual(
-      [...ui.doc.querySelectorAll('.approval-who .approval-chip-name')].map((node) => node.textContent),
+      [...ui.doc.querySelectorAll('.approval-asker')].map((node) => node.textContent),
       ['github-watcher']
     );
-    assert.equal(ui.doc.querySelector('.approval-target-chip').title, 'github-watcher');
+    assert.equal(ui.doc.querySelector('.approval-asker[data-session]').title, 'github-watcher');
   } finally {
     await ui.done();
   }
@@ -1034,7 +1051,7 @@ test("a docked hand-off copy keeps the card's risk gates: a payment is pointer-o
   );
   const ui = await mount(pay.element);
   try {
-    assert.ok(ui.doc.querySelector('.approval-target-chip'), 'docked as a hand-off');
+    assert.ok(ui.doc.querySelector('.approval-asker[data-session]'), 'docked as a hand-off');
     assert.equal(ui.doc.querySelector('.approval-prompt').dataset.tone, 'need');
     const allow = ui.button('Allow payment');
     assert.equal(allow.dataset.tone, 'primary');
@@ -1238,8 +1255,8 @@ test('secret and browser hand-off cards render page title, favicon, and target-b
       dom.window.mixdogDesktop = isPhone ? {} : { secretInput: async () => ({ ok: true }) };
       const ui = await mount(card(secretCard).element);
       try {
-        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Sign in — Example');
-        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'auth.example.com');
+        assert.equal(ui.doc.querySelector('.approval-where-name')?.textContent, 'Sign in — Example');
+        assert.equal(ui.doc.querySelector('.approval-where-address')?.textContent, 'auth.example.com');
         assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
         assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
         const box = ui.doc.querySelector('.approval-target-box');
@@ -1265,10 +1282,10 @@ test('secret and browser hand-off cards render page title, favicon, and target-b
         dom.window.mixdogDesktop = isPhone ? host.api : { ...host.api, provideSecretInput: async () => true };
         const ui = await mount(card(signIn).element);
         try {
-          assert.equal(ui.doc.querySelector('.approval-site-icon img')?.getAttribute('src'), favicon);
+          assert.equal(ui.doc.querySelector('.approval-mark img')?.getAttribute('src'), favicon);
           assert.match(ui.doc.querySelector('.approval-site-line').textContent, /^(accounts|auth)\.example\.com$/);
           if (!isPhone || signIn.kind === 'takeover') assert.equal(ui.title(), 'Sign in to Example');
-          assert.equal(ui.doc.querySelector('.approval-preview, .approval-page-snapshot'), null);
+          assert.equal(ui.doc.querySelector('.approval-where, .approval-page-snapshot'), null);
         } finally {
           host.close();
           await ui.done();
@@ -1295,8 +1312,8 @@ test('secret and browser hand-off cards render page title, favicon, and target-b
       dom.window.mixdogDesktop = isPhone ? {} : { takeoverReady: async () => true };
       const ui = await mount(card(takeoverCard).element);
       try {
-        assert.equal(ui.doc.querySelector('.approval-plate-title')?.textContent, 'Verify Human');
-        assert.equal(ui.doc.querySelector('.approval-plate-address')?.textContent, 'shop.example.com/verify');
+        assert.equal(ui.doc.querySelector('.approval-where-name')?.textContent, 'Verify Human');
+        assert.equal(ui.doc.querySelector('.approval-where-address')?.textContent, 'shop.example.com/verify');
         assert.equal(ui.doc.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
         assert.equal(ui.doc.querySelector('.approval-page-snapshot img')?.getAttribute('src'), snapshot.dataUrl);
         assert.ok(ui.doc.querySelector('.approval-target-box'), `takeover targetBox rendered (phone=${isPhone})`);
@@ -1316,7 +1333,7 @@ test('secret and browser hand-off cards render page title, favicon, and target-b
     });
     const bareUi = await mount(card(bareTakeover).element);
     try {
-      assert.equal(bareUi.doc.querySelector('.approval-plate-title')?.textContent, 'Browser');
+      assert.equal(bareUi.doc.querySelector('.approval-where-name')?.textContent, 'Browser');
       assert.equal(bareUi.doc.querySelector('.approval-favicon'), null);
       assert.equal(bareUi.doc.querySelector('.approval-visual'), null);
     } finally {

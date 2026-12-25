@@ -1208,25 +1208,6 @@ html[data-mixdog-mobile-tabs] .markdown-table[data-overflowing]:is([data-fade-st
   width: 24px;
   height: 24px;
 }
-/* The review bar's inline diff box: same fill, hairline ring and corner.
-   .approval-detail is the call itself (the command, path or URL). */
-.approval-detail {
-  display: block;
-  max-height: min(24vh, 160px);
-  overflow: auto;
-  margin: 0;
-  padding: 6px 8px;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-bg-layer-1);
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border);
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-code);
-  line-height: var(--mx-line-meta);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
 /* Composer cluster: animated status text, compact message navigation, context,
    count-aware tools, and a dedicated critical tool-error surface. */
 [data-component="text-shimmer"] {

@@ -1,5 +1,6 @@
 import { CreditCard, FileText, Globe, KeyRound, Mail, Monitor, Plug, Send, SquareTerminal, Trash2 } from 'lucide-react';
 import {
+  Fragment,
   type KeyboardEvent,
   type ReactNode,
   useContext,
@@ -35,17 +36,22 @@ import { t } from './i18n';
 import { useDesktopStatus } from './settings/use-desktop-status';
 import {
   type ApprovalButton,
+  type ApprovalFact,
+  ApprovalFacts,
   ApprovalPageSnapshot,
-  type ApprovalPlateHead,
-  ApprovalPreviewRow,
+  ApprovalPicture,
   ApprovalPrompt,
+  ApprovalRaw,
+  ApprovalTarget,
+  ApprovalTop,
+  ApprovalWhere,
+  ApprovalWords,
   addressOf,
   clock,
   noteApprovalDecision,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
 } from './approval-prompt';
-import { PixelIcon, type PixelIconName } from './pixel-icon';
 import { carriedLatest } from './list-carry';
 import { asRecord, textOf } from './text-format';
 import { HeightSeat } from './transcript-height-motion';
@@ -57,11 +63,12 @@ import {
   approvalCardModel,
   approvalChainLabel,
   approvalDeadline,
-  connectorServiceLabel,
   mailAccountNote,
   amountText,
+  officeChoice,
   sizeText,
   toolActionNoun,
+  toolKind,
   actionQuestion,
   approvalCardRows,
   connectorChangeText,
@@ -100,7 +107,7 @@ function localPreviewUrl(path: unknown): string {
 function ApprovalPreviewImage({ path, alt }: { path: unknown; alt: string }) {
   const remoteUrl = useRemoteHostImageUrl(String(path || ''));
   const src = isRemoteHostRenderer() ? remoteUrl : localPreviewUrl(path);
-  return <img src={src || undefined} alt={alt} />;
+  return <ApprovalPicture src={src || ''} alt={alt} label={alt} name={alt} />;
 }
 
 const AGENT_KEYS = ['agents'] as const;
@@ -125,12 +132,11 @@ function useAgentName(agentId: string): string {
   return agentHomeTitle(agentHomeSessionId(agentId) || '', values.agents) || agentId;
 }
 
-/** Who the card names as the requester. A bot's chat (agent mode) names the bot,
- *  Mixy included; a coding session is the Lead's (the runtime tags it 'lead'), so
- *  it goes unnamed in the head and reads "Lead" in the remember row. Any other
- *  agent the request names is still named. A sub-agent's request names its
- *  chain from the top-level chat down ("사무관 › Worker", "Lead › Reviewer"),
- *  wherever the card shows. */
+/** Who asks. A bot's chat (agent mode) names the bot, Mixy included; a coding
+ *  session is the Lead's (the runtime tags it 'lead') and names nobody; any
+ *  other agent the request names is named, a sub-agent by its chain from the
+ *  top-level chat down ("사무관 › Worker", "Lead › Reviewer"). `agentName` is
+ *  whom a remembered allow is for; the pet's bubble shows `headAgent`. */
 export function useRequester(approval: Approval, agentMode: boolean): { agentName: string; headAgent: string } {
   const agentId = String(approval.agentId || '');
   const named = agentMode || (agentId !== '' && agentId !== MIXY_AGENT_ID);
@@ -475,8 +481,9 @@ function SignInCard({
   return (
     <ApprovalPrompt
       title={title}
-      site={{ favicon, icon: <Globe />, line, announce: step === 'refused' ? `${title}. ${line}` : '' }}
-      requester=""
+      favicon={favicon}
+      icon={<Globe />}
+      announce={step === 'refused' ? `${title}. ${line}` : ''}
       target={owner}
       queue={queue}
       buttons={buttons}
@@ -487,8 +494,9 @@ function SignInCard({
       busy={resolving}
       kind="sign-in"
       agentMode={agentMode}
-      data={{ 'data-step': step, 'data-fields': ['accounts', 'form', 'code'].includes(step) ? '' : undefined }}
+      data={{ 'data-step': step }}
     >
+      {line && <p className="approval-site-line">{line}</p>}
       {(step === 'form' || step === 'code') && (
         <SecretFields
           form={model.secretForm}
@@ -548,77 +556,52 @@ function SavedAccounts({
   );
 }
 
-/** The plate header's mark for an outbound action kind. */
-function outboundIcon(action: string): ReactNode {
-  if (['email', 'message'].includes(action)) return <Mail />;
-  if (action === 'payment') return <CreditCard />;
-  if (['delete', 'trash'].includes(action)) return <Trash2 />;
-  if (action === 'form') return <Globe />;
-  return <Send />;
+/** The mark before the title: what kind of thing the request touches. */
+function cardIcon(model: ApprovalModel): ReactNode {
+  if (model.kind === 'secret') return <KeyRound />;
+  if (model.kind === 'takeover') return model.surface === 'computer' ? <Monitor /> : <Globe />;
+  if (model.kind === 'outbound') {
+    if (['email', 'message'].includes(model.action)) return <Mail />;
+    if (model.action === 'payment') return <CreditCard />;
+    if (['delete', 'trash'].includes(model.action)) return <Trash2 />;
+    return model.action === 'form' ? <Globe /> : <Send />;
+  }
+  if (model.office || toolKind(model.callName) === 'edit') return <FileText />;
+  return model.toolId.startsWith('mcp__') ? <Plug /> : <SquareTerminal />;
 }
 
-/** The plate's header: what the request touches (a site, the terminal, a
- *  connector) and where (its address or folder), from the request alone. */
-function plateHead(
-  approval: Approval,
-  model: ApprovalModel,
-  service: string,
-  rawTool: string,
-  favicon: string | undefined
-): ApprovalPlateHead | undefined {
+const workFolder = (approval: Approval): string => {
+  const args = asRecord(approval.args);
+  return String(args?.cwd || args?.workdir || '');
+};
+
+/** The app or service at the head's right end; a command's or an edit's folder, where it has one, says where instead. */
+function cardService(approval: Approval, model: ApprovalModel): string {
+  const here = ['command', 'edit'].includes(toolKind(model.callName)) && !model.agentLabel;
+  return here && workFolder(approval) ? '' : model.service;
+}
+
+/** Where a secret or a hand-over happens: the page and its whole address, or the window. */
+function cardWhere(approval: Approval, model: ApprovalModel): { name: string; address: string } | null {
   if (model.kind === 'secret') {
     const secret = asRecord(approval.secret);
     const origin = String(secret?.origin || '');
     const pageTitle = String(secret?.pageTitle || '').trim();
     return {
-      favicon,
-      icon: <KeyRound />,
-      title: pageTitle || (origin ? loginSiteLabel(origin) : t('Secret value')),
+      name: pageTitle || (origin ? loginSiteLabel(origin) : t('Secret value')),
       address: origin ? addressOf(origin) : String(secret?.field || secret?.target || ''),
-      pinAddress: Boolean(origin),
     };
   }
-  if (model.kind === 'takeover') {
-    const takeover = asRecord(approval.takeover);
-    const url = String(takeover?.url || '');
-    const pageTitle = String(takeover?.pageTitle || '').trim();
-    const target = model.takeoverTarget;
-    if (model.surface === 'computer') {
-      return { icon: <Monitor />, title: target?.app || t('This PC'), address: target?.label ?? '' };
-    }
-    return {
-      favicon,
-      icon: <Globe />,
-      title: pageTitle || (url ? loginSiteLabel(url) : t('Browser')),
-      address: url ? addressOf(url) : (target?.label ?? ''),
-      pinAddress: Boolean(url),
-    };
-  }
-  const tooltip = rawTool !== service ? rawTool : undefined;
-  // An outbound action's target is its first row.
-  if (model.kind === 'outbound')
-    return service ? { icon: outboundIcon(model.action), title: service, tooltip } : undefined;
-  const name = model.callName.toLowerCase();
-  const args = asRecord(approval.args);
-  const folder = String(args?.cwd || args?.workdir || '');
-  if (!model.agentLabel && COMMAND_TOOLS.includes(name)) {
-    return { icon: <SquareTerminal />, title: t('Terminal'), tooltip: rawTool, address: folder };
-  }
-  if (!model.agentLabel && EDIT_TOOLS.includes(name)) {
-    return { icon: <FileText />, title: t('Edit files'), tooltip: rawTool, address: folder };
-  }
-  const title = service || toolActionNoun(name) || model.callName;
-  // Nothing to name but the card's own question: no header repeating it.
-  if (!title) return undefined;
-  return { icon: rawTool.startsWith('mcp__') ? <Plug /> : <SquareTerminal />, title, tooltip, address: folder };
-}
-
-/** The preview row's pixel icon for an action kind. */
-function actionIcon(action: string, outbound: boolean): PixelIconName {
-  if (['email', 'message', 'trash'].includes(action)) return 'mail';
-  if (action === 'payment') return 'card';
-  if (action === 'delete') return 'alert';
-  return outbound && action !== 'form' ? 'globe' : 'form';
+  if (model.kind !== 'takeover') return null;
+  const target = model.takeoverTarget;
+  if (model.surface === 'computer') return { name: target?.app || t('This PC'), address: target?.label ?? '' };
+  const takeover = asRecord(approval.takeover);
+  const url = String(takeover?.url || '');
+  const pageTitle = String(takeover?.pageTitle || '').trim();
+  return {
+    name: pageTitle || (url ? loginSiteLabel(url) : t('Browser')),
+    address: url ? addressOf(url) : (target?.label ?? ''),
+  };
 }
 
 type ApprovalModel = ReturnType<typeof approvalCardModel>;
@@ -633,75 +616,52 @@ function approvalSettledStatus(kind: ApprovalModel['kind'], settled: ApprovalCar
   return settled.approved ? t('Allowed from {{device}}', { device }) : t('Denied from {{device}}', { device });
 }
 
-/** What the action is about: a payment's amount, a deletion's size, the mails
- *  a trash moves, an email's fields, else the target; null when none applies. */
-function approvalActionBody(model: ApprovalModel, icon: ReactNode): ReactNode {
+/** Whom or what an outbound action reaches: a payment's amount, what a deletion removes, the mails a trash moves, else
+ *  the target; null when its facts or its command say it. */
+function outboundTarget(model: ApprovalModel): ReactNode {
+  const { details, target } = model;
   if (model.action === 'payment') {
-    return (
-      <div className="approval-amount">
-        <b>{amountText(model.details)}</b>
-        <small>{[model.target, model.details.currency, model.details.recurrence].filter(Boolean).join(' · ')}</small>
-      </div>
-    );
+    const terms = [target, details.currency, details.recurrence].filter(Boolean).join(' · ');
+    return <ApprovalTarget className="approval-amount" main={amountText(details)} sub={terms} />;
   }
   if (model.action === 'delete' && !model.unverified) {
-    return (
-      <div className="approval-amount">
-        <b>
-          {[t('{{n}} items', { n: model.details.count || '1' }), sizeText(model.details.size)]
-            .filter(Boolean)
-            .join(' · ')}
-        </b>
-        <small>{[model.target, t('Skips the trash and cannot be undone')].filter(Boolean).join(' · ')}</small>
-      </div>
-    );
+    const count = [t('{{n}} items', { n: details.count || '1' }), sizeText(details.size)].filter(Boolean).join(' · ');
+    return <ApprovalTarget className="approval-amount" main={target || count} sub={target ? count : undefined} />;
   }
-  if (model.action === 'trash' && model.details.messages) {
+  if (model.action === 'trash' && details.messages) {
     return (
-      <>
-        {model.details.messages.split('\n').map((line) => (
-          <ApprovalPreviewRow key={line} icon={icon} main={line} />
+      <ul className="approval-lines">
+        {details.messages.split('\n').map((line) => (
+          <li key={line}>{line}</li>
         ))}
-        {model.details.more && (
-          <small className="approval-preview-more">{t('and {{n}} more', { n: model.details.more })}</small>
+        {details.more && (
+          <li key="more" data-quiet="">
+            {t('and {{n}} more', { n: details.more })}
+          </li>
         )}
         {model.account && (
-          <small className="approval-preview-more">{t('Mail in {{account}}', { account: model.account })}</small>
+          <li key="account" data-quiet="">
+            {t('Mail in {{account}}', { account: model.account })}
+          </li>
         )}
-      </>
+      </ul>
     );
   }
-  if (model.action === 'email') {
-    return (
-      <>
-        <ApprovalPreviewRow
-          icon={icon}
-          main={model.details.to || model.target}
-          sub={model.account ? t('Sent as {{account}}', { account: model.account }) : undefined}
-        />
-        <dl className="approval-fields">
-          {(
-            [
-              [t('To'), model.details.to],
-              [t('Cc'), model.details.cc],
-              [t('Subject'), model.details.subject],
-            ] as const
-          )
-            .filter(([, value]) => value)
-            .map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
-                <dd>{value}</dd>
-              </div>
-            ))}
-        </dl>
-      </>
-    );
-  }
-  if (model.target) {
-    return <ApprovalPreviewRow icon={icon} main={model.target} sub={mailAccountNote(model.action, model.account)} />;
-  }
-  return null;
+  if (!target || model.action === 'email') return null;
+  return <ApprovalTarget main={target} sub={model.detail ? undefined : mailAccountNote(model.action, model.account)} />;
+}
+
+/** An email's envelope, and the account a command writes with. */
+function outboundFacts(model: ApprovalModel): ApprovalFact[] {
+  if (model.kind !== 'outbound') return [];
+  const email = model.action === 'email';
+  const { to, cc, subject } = model.details;
+  return [
+    { label: t('To'), value: email ? to || model.target : '' },
+    { label: t('Cc'), value: email ? cc : '' },
+    { label: t('Subject'), value: email ? subject : '' },
+    { label: t('Account'), value: email || model.detail ? model.account : '' },
+  ].filter((fact) => fact.value);
 }
 
 /** The editable text an outbound action sends, with the way back to the original. */
@@ -709,40 +669,46 @@ function ApprovalTextEditor({
   text,
   payload,
   disabled,
+  settled,
   onChange,
 }: {
   text: string;
   payload: string;
   disabled: boolean;
+  settled: boolean;
   onChange(text: string): void;
 }) {
   const edited = text !== payload;
   return (
-    <div className="approval-edit" data-edited={edited || undefined}>
-      <textarea
-        value={text}
-        maxLength={40_000}
-        rows={2}
-        disabled={disabled}
-        aria-label={t('Text to send, editable')}
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-      />
-      <div className="approval-edit-row">
-        <span className="approval-hint">
-          {edited ? t('Edited · the edited text is sent') : t('Click the text to edit it')}
-        </span>
-        {edited && (
-          <button type="button" className="approval-link" disabled={disabled} onClick={() => onChange(payload)}>
-            {t('Back to original')}
-          </button>
-        )}
-      </div>
-    </div>
+    <>
+      <ApprovalWords form="text" className="approval-edit">
+        <textarea
+          value={text}
+          maxLength={40_000}
+          rows={1}
+          disabled={disabled}
+          aria-label={t('Text to send, editable')}
+          spellCheck={false}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </ApprovalWords>
+      {!settled && (
+        <div className="approval-edit-row">
+          <span className="approval-hint">
+            {edited ? t('Edited · the edited text is sent') : t('Click the text to edit it')}
+          </span>
+          {edited && (
+            <button type="button" className="approval-more" disabled={disabled} onClick={() => onChange(payload)}>
+              {t('Back to original')}
+            </button>
+          )}
+        </div>
+      )}
+    </>
   );
 }
 
-/** Up to four preview pages of an office transaction: the plate's picture. */
+/** Up to four preview pages of an office transaction. */
 function officePreviewImages(args: Record<string, unknown> | null | undefined): Record<string, unknown>[] {
   const preview = asRecord(args?.preview);
   const visualDiff = asRecord(preview?.visualDiff);
@@ -777,72 +743,47 @@ function OfficeApprovalPages({ images }: { images: Record<string, unknown>[] }) 
   );
 }
 
-/** An office transaction's fields: document, transaction, change counts,
- *  preview output, visual diff. */
-function OfficeApprovalDetails({ args }: { args: Record<string, unknown> | null | undefined }) {
+/** An office review's facts: the document, how much changed, its preview file and how far it looks different. */
+function officeFacts(args: Record<string, unknown> | null | undefined): ApprovalFact[] {
   const transaction = asRecord(args?.transaction);
-  const diff = asRecord(transaction?.diff);
-  const summary = asRecord(diff?.summary);
+  const summary = asRecord(asRecord(transaction?.diff)?.summary);
   const preview = asRecord(args?.preview);
   const visualDiff = asRecord(preview?.visualDiff);
-  return (
-    <dl className="approval-fields">
-      {Boolean(args?.document) && (
-        <div>
-          <dt>{t('Document')}</dt>
-          <dd>
-            <code>{String(args?.document)}</code>
-          </dd>
-        </div>
-      )}
-      {Boolean(transaction?.id) && (
-        <div>
-          <dt>{t('Transaction')}</dt>
-          <dd>
-            <code>{String(transaction?.id)}</code>
-          </dd>
-        </div>
-      )}
-      {summary && (
-        <div>
-          <dt>{t('Changes')}</dt>
-          <dd>
-            {t('{{total}} paths · +{{added}} −{{removed}} ~{{modified}}', {
+  // The review's own id is for support, not for the answer: the document's tooltip.
+  const id = transaction?.id ? String(transaction.id) : undefined;
+  return [
+    ...(args?.document ? [{ label: t('Document'), value: String(args.document), code: true, title: id }] : []),
+    ...(summary
+      ? [
+          {
+            label: t('Changes'),
+            value: t('{{total}} paths · +{{added}} −{{removed}} ~{{modified}}', {
               total: Number(summary.total || 0),
               added: Number(summary.added || 0),
               removed: Number(summary.removed || 0),
               modified: Number(summary.modified || 0),
-            })}
-          </dd>
-        </div>
-      )}
-      {Boolean(preview?.output) && (
-        <div>
-          <dt>{t('Preview')}</dt>
-          <dd>
-            <code>{String(preview?.output)}</code>
-          </dd>
-        </div>
-      )}
-      {visualDiff?.available === true && (
-        <div>
-          <dt>{t('Visual diff')}</dt>
-          <dd>{t('{{percent}}% changed pixels', { percent: Number(visualDiff.changedPercent || 0) })}</dd>
-        </div>
-      )}
-    </dl>
-  );
+            }),
+          },
+        ]
+      : []),
+    ...(preview?.output ? [{ label: t('Preview'), value: String(preview.output), code: true }] : []),
+    ...(visualDiff?.available === true
+      ? [
+          {
+            label: t('Visual diff'),
+            value: t('{{percent}}% changed pixels', { percent: Number(visualDiff.changedPercent || 0) }),
+          },
+        ]
+      : []),
+  ];
 }
-
-const COMMAND_TOOLS = ['shell', 'bash', 'powershell', 'exec', 'run_command'];
-const EDIT_TOOLS = ['edit', 'write', 'multi_edit', 'apply_patch', 'patch', 'notebook_edit'];
 
 type EditFile = { path: string; added: number; removed: number; lines: string[] };
 
 /** A file edit's change as the call carries it: a patch's files, or one file
  *  from its replacements or its new content; null when nothing says. */
 function editFiles(tool: string, args: Record<string, unknown> | null): EditFile[] | null {
-  if (!args || !EDIT_TOOLS.includes(tool)) return null;
+  if (!args || toolKind(tool) !== 'edit') return null;
   const text = (value: unknown) => (typeof value === 'string' ? value : '');
   const patch = text(args.patch) || text(args.diff) || text(args.input);
   if (patch) {
@@ -887,46 +828,65 @@ function editFiles(tool: string, args: Record<string, unknown> | null): EditFile
   ];
 }
 
-/** The edit's diff, in the plate's picture slot. */
-function EditDiff({ files }: { files: EditFile[] }) {
+function EditCounts({ file }: { file: EditFile }) {
   return (
-    <div className="approval-diff">
-      {files.map((file) => (
-        <div key={file.path}>
-          <div className="approval-diff-file">{file.path}</div>
-          {file.lines.map((line, index) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are positional and never reorder
-            <div key={index} className="approval-diff-line" data-sign={line[0]}>
-              {line}
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
+    <span className="approval-count">
+      <b>+{file.added}</b>
+      {file.removed > 0 && <s>−{file.removed}</s>}
+    </span>
   );
 }
 
-/** The edit's files as rows: the folder dimmed, then the name and its counts. */
-function EditFileRows({ files }: { files: EditFile[] }) {
+/** The edit's change, whole; several files each under their name and counts. */
+function EditDiff({ files }: { files: EditFile[] }) {
   return (
-    <ul className="approval-files">
-      {files.map((file) => {
-        const cut = file.path.replace(/\\/g, '/').lastIndexOf('/') + 1;
-        return (
-          <li key={file.path} className="approval-file-row">
-            <FileText aria-hidden="true" />
-            <span className="approval-file" title={file.path}>
-              <span>{file.path.slice(0, cut)}</span>
-              {file.path.slice(cut)}
-            </span>
-            <span className="approval-count">
-              <b>+{file.added}</b>
-              {file.removed > 0 && <s>−{file.removed}</s>}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <ApprovalWords form="diff">
+      <div className="approval-diff">
+        {files.map((file) => (
+          <Fragment key={file.path}>
+            {files.length > 1 && (
+              <div className="approval-diff-file">
+                <span className="approval-file">{file.path}</span> <EditCounts file={file} />
+              </div>
+            )}
+            {file.lines.map((line, index) => (
+              // biome-ignore lint/suspicious/noArrayIndexKey: diff lines are positional and never reorder
+              <div key={index} className="approval-diff-line" data-sign={line[0]}>
+                {line}
+              </div>
+            ))}
+          </Fragment>
+        ))}
+      </div>
+    </ApprovalWords>
+  );
+}
+
+/** The one file an edit changes: its folder dimmed, then the name and its counts. */
+function EditFileName({ file }: { file: EditFile }) {
+  const cut = file.path.replace(/\\/g, '/').lastIndexOf('/') + 1;
+  return (
+    <p className="approval-file-row">
+      <span className="approval-file">
+        <span>{file.path.slice(0, cut)}</span>
+        {file.path.slice(cut)}
+      </span>{' '}
+      <EditCounts file={file} />
+    </p>
+  );
+}
+
+/** A short option (`--yes`) never breaks after its dashes. */
+function unbrokenOptions(command: string): ReactNode {
+  return command.split(/(\s+)/).map((part, index) =>
+    /^-\S{1,23}$/.test(part) ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the command's parts are positional and never reorder
+      <span key={index} className="approval-option">
+        {part}
+      </span>
+    ) : (
+      part
+    )
   );
 }
 
@@ -1070,10 +1030,9 @@ function SecretFields({
 // The one lasting choice 항상 허용 stands for, widest first.
 const LASTING_ORDER = ['always', 'agent', 'session'];
 
-/** The card's buttons in reading order: the page or import rows, deny, the
- *  choices, then the primary. A plain allow-or-deny card always shows the same
- *  three, 거부 · 항상 허용 · 이번만 허용; one the request does not offer stays
- *  shown, disabled. */
+/** The card's buttons in reading order: deny, then the lesser choices (the
+ *  page, an import, a lasting allow), then the primary. A choice the request
+ *  does not offer is not there. */
 function cardButtons(
   rows: CardRow[],
   {
@@ -1131,14 +1090,13 @@ function cardButtons(
       return rank < 0 ? LASTING_ORDER.length : rank;
     };
     const lasting = rows.filter(isAlways).sort((a, b) => lastingRank(a) - lastingRank(b))[0];
-    const always: ApprovalButton = lasting
-      ? { ...toButton(lasting, once ? undefined : 'primary'), label: t('Always allow'), always: true }
-      : { label: t('Always allow'), disabled: true, always: true };
-    const onceButton: ApprovalButton = once
-      ? clickHint(toButton(once, 'primary'))
-      : { label: t('Allow just once'), disabled: true };
+    const main = once ?? lasting;
     return {
-      buttons: [...denyButton, once ? always : clickHint(always), onceButton],
+      buttons: [
+        ...denyButton,
+        ...(once && lasting ? [toButton(lasting)] : []),
+        ...(main ? [clickHint(toButton(main, 'primary'))] : []),
+      ],
       denyDecision: denyRow?.decision,
     };
   }
@@ -1148,7 +1106,7 @@ function cardButtons(
     others.filter((row) => row.decision === decision).map((row) => toButton(row))
   );
   const choices = others.filter((row) => row !== denyRow && !ownRow(row)).map((row) => toButton(row));
-  const buttons: ApprovalButton[] = [...rowButtons, ...denyButton, ...choices, primaryButton];
+  const buttons: ApprovalButton[] = [...denyButton, ...rowButtons, ...choices, primaryButton];
   return { buttons, denyDecision: denyRow?.decision };
 }
 
@@ -1259,13 +1217,9 @@ function ToolApprovalCard({
   // A session this chat handed work to asks as it does in its own pane (a
   // bot's chat names its bot, a task session is the Lead's), not as this chat.
   const handoff = approvalHandoffTarget(approval, hostSessionId);
-  const { agentName, headAgent } = useRequester(approval, handoff ? Boolean(handoff.agentId) : agentMode);
+  const { agentName } = useRequester(approval, handoff ? Boolean(handoff.agentId) : agentMode);
   const handoffChip = useHandoffChip(handoff);
   const args = asRecord(approval.args);
-  const action = String(args?.action || '').toLowerCase();
-  let officeLabel = t('Discard recovery');
-  if (action === 'commit') officeLabel = t('Commit changes');
-  else if (action === 'rollback') officeLabel = t('Roll back');
   const decision = useApprovalDecision(id, resolve, settled);
   const { decide, decided, resolving, error, setError } = decision;
   const page = useHandoverPage(approval, hostSessionId, setError);
@@ -1289,11 +1243,12 @@ function ToolApprovalCard({
   useConversationReleaseHold(() => !settled && (edited || entry.typed()));
   // The desktop API supplies this method locally and over SSH; the paired API omits it.
   const secretEntry = typeof window !== 'undefined' && typeof window.mixdogDesktop?.provideSecretInput === 'function';
-  const owner = useOwnerChip(approval, hostSessionId, approvalChainLabel(approval.chain));
+  const chain = approvalChainLabel(approval.chain);
+  const owner = useOwnerChip(approval, hostSessionId, chain);
   const handsOver = model.kind === 'secret' || model.kind === 'takeover';
   const rows = approvalCardRows(model, {
     agentName,
-    officeLabel,
+    officeLabel: officeChoice(args).label,
     reimport: Boolean(page.importSession && window.mixdogDesktop?.browserProfileImportSources),
     controlReady,
     secretEntry,
@@ -1336,93 +1291,62 @@ function ToolApprovalCard({
     onDeny = (reason) => void decide(reason ? { ...denyDecision, reason } : denyDecision);
   }
   const status = approvalSettledStatus(model.kind, settled);
-  // The friendly service name; the raw tool id stays as its tooltip.
-  let rawTool = model.tool || (model.kind === 'outbound' ? String(approval.name || '') : '');
-  if (model.connector) rawTool = `mcp__${model.connector.server}__${model.connector.tool}`;
-  const service = model.agentLabel || connectorServiceLabel(rawTool) || rawTool;
   const ownSession = String(approval.sessionId || '');
   const surface = String(approval.surfaceSessionId || '');
   const sessionLink =
     !handsOver && ownSession && surface && ownSession !== surface && ownSession !== hostSessionId
       ? { sessionId: ownSession, label: t('Open session'), handoff: Boolean(handoff) }
       : null;
-  // Who asks next to the amber target chip; a bot's chat is named once, by its chip.
-  let requester = headAgent;
-  if (handoff) requester = handoff.agentId ? '' : headAgent || agentName;
-  // A secret or takeover card names only the asking session, and only where
-  // that is another conversation than the one showing it.
-  if (handsOver) requester = '';
-  const icon = <PixelIcon name={actionIcon(model.action, model.kind === 'outbound')} />;
+  // The conversation's own agent goes without saying. Another one asking in it is named: a delegated one by its chain,
+  // a session this chat handed work to by its own name, any other by its session's title.
+  const ownChat = ownSession !== '' && ownSession === hostSessionId;
+  let requester = handsOver || handoff?.agentId || ownChat ? '' : chain;
+  if (!requester && sessionLink && !handoffChip) requester = owner?.name ?? '';
 
-  const body = approvalActionBody(model, icon);
-  const editor = model.editable.length > 0 && (
-    <ApprovalTextEditor text={text} payload={model.payload} disabled={disabled} onChange={setText} />
-  );
-  const office = model.office && <OfficeApprovalDetails args={args} />;
-  const officePages = model.office ? officePreviewImages(args) : [];
   const edits = model.kind === 'approval' ? editFiles(model.callName.toLowerCase(), args) : null;
+  const command = !edits && !model.facts && Boolean(model.detail);
   const cardText = model.connector ? connectorChangeText(agentName, model.connector) : model.text;
-  // The runtime's reason says what the request grants: always the first row.
-  // Without one, a command or an edit is its own line and needs no sentence;
-  // a secret's fields need none either.
-  const reasonGiven = model.kind === 'approval' && Boolean(textOf(approval.reason).trim());
-  const ownText =
-    model.kind !== 'outbound' &&
-    model.kind !== 'secret' &&
-    (reasonGiven || !(model.kind === 'approval' && (model.detail || edits))) &&
-    cardText;
-  const secretFields = model.kind === 'secret' && secretEntry && (
-    <SecretFields
-      form={model.secretForm}
-      length={model.secretLength}
-      passwordLabel={model.secretForm === 'login' ? t('Password') : t('Secret value')}
-      disabled={disabled}
-      entry={entry}
-    />
-  );
-  const previewNode =
-    body || editor || office || ownText || model.requestAccount || model.detail || edits || secretFields ? (
-      <>
-        {ownText && <p className="approval-text">{cardText}</p>}
-        {body}
-        {editor}
-        {model.requestAccount && (
-          <dl className="approval-fields">
-            <div>
-              <dt>{t('Account')}</dt>
-              <dd>{model.requestAccount}</dd>
-            </div>
-          </dl>
-        )}
-        {edits ? <EditFileRows files={edits} /> : model.detail && <pre className="approval-detail">{model.detail}</pre>}
-        {office}
-        {secretFields}
-      </>
-    ) : null;
+  // The runtime's reason says what the request grants: always shown. Without one, a command, an edit or an app's
+  // arguments say what they do themselves.
+  const reason = model.kind === 'approval' && textOf(approval.reason).trim() ? cardText : '';
+  const sentence =
+    model.kind !== 'outbound' && model.kind !== 'secret' && !model.office && !edits && !model.detail ? cardText : '';
+  // A command's or an edit's folder and the reason, on one quiet line.
+  const quiet = command || edits ? [workFolder(approval), reason].filter(Boolean).join(' · ') : '';
+  let note = quiet || sentence ? '' : reason;
+  // Only the command itself says what an unknown change is.
+  if (model.action === 'remote_write') note = t('What this command changes could not be confirmed.');
+  const facts: ApprovalFact[] = [
+    ...outboundFacts(model),
+    ...(model.requestAccount ? [{ label: t('Account'), value: model.requestAccount }] : []),
+    ...(model.office ? officeFacts(args) : []),
+  ];
+  const where = cardWhere(approval, model);
   const pageSnapshot =
     model.kind === 'secret'
       ? parseApprovalPageSnapshot(asRecord(approval.secret)?.snapshot)
       : model.kind === 'takeover' && model.surface === 'browser'
         ? parseApprovalPageSnapshot(asRecord(approval.takeover)?.snapshot)
         : undefined;
+  const officePages = model.office ? officePreviewImages(args) : [];
   let visual: ReactNode;
-  if (edits) visual = <EditDiff files={edits} />;
-  else if (officePages.length) visual = <OfficeApprovalPages images={officePages} />;
+  if (officePages.length) visual = <OfficeApprovalPages images={officePages} />;
   else if (pageSnapshot) visual = <ApprovalPageSnapshot snapshot={pageSnapshot} label={model.title} />;
   let title = model.kind === 'outbound' ? actionQuestion(model.action) : model.title;
   if (model.kind === 'secret' && !secretEntry) title = t('Enter it on your PC');
   return (
     <ApprovalPrompt
       title={title}
+      favicon={siteIcon}
+      icon={cardIcon(model)}
+      service={cardService(approval, model)}
+      tooltip={model.toolId || undefined}
       requester={requester}
       target={handsOver ? owner : handoffChip}
       deadline={model.kind === 'secret' ? approvalDeadline(approval) : undefined}
       sessionLink={sessionLink}
       queue={queue}
       corner={meta}
-      head={plateHead(approval, model, service, rawTool, siteIcon)}
-      visual={visual}
-      preview={previewNode}
       buttons={buttons}
       focus={clickOnly ? 'deny' : 'primary'}
       enterAllows={!clickOnly}
@@ -1432,7 +1356,52 @@ function ToolApprovalCard({
       busy={disabled}
       kind={model.kind}
       agentMode={agentMode}
-    />
+    >
+      {command && (
+        <ApprovalWords form="mono">
+          <pre className="approval-detail">{unbrokenOptions(model.detail)}</pre>
+        </ApprovalWords>
+      )}
+      <ApprovalTop visual={visual}>
+        {where && <ApprovalWhere {...where} />}
+        {quiet && <p className="approval-quiet">{quiet}</p>}
+        {sentence && <p className="approval-text">{sentence}</p>}
+        {outboundTarget(model)}
+        {!model.facts && facts.length > 0 && <ApprovalFacts facts={facts} />}
+        {model.facts && (
+          <ApprovalWords form="facts">
+            <ApprovalFacts facts={[...facts, ...model.facts]} />
+          </ApprovalWords>
+        )}
+        {edits?.length === 1 && <EditFileName file={edits[0]} />}
+      </ApprovalTop>
+      {model.facts && <ApprovalRaw text={model.detail} />}
+      {edits && <EditDiff files={edits} />}
+      {model.editable.length > 0 && (
+        <ApprovalTextEditor
+          text={text}
+          payload={model.payload}
+          disabled={disabled}
+          settled={Boolean(settled)}
+          onChange={setText}
+        />
+      )}
+      {model.kind === 'secret' && secretEntry && (
+        <SecretFields
+          form={model.secretForm}
+          length={model.secretLength}
+          passwordLabel={model.secretForm === 'login' ? t('Password') : t('Secret value')}
+          disabled={disabled}
+          entry={entry}
+        />
+      )}
+      {note && <p className="approval-note">{note}</p>}
+      {model.action === 'delete' && !model.unverified && (
+        <p className="approval-note" data-danger="">
+          {t('Skips the trash and cannot be undone')}
+        </p>
+      )}
+    </ApprovalPrompt>
   );
 }
 
@@ -1442,7 +1411,11 @@ export function approvalRecordLabel(approval: Approval): string {
   const model = approvalCardModel(approval);
   if (model.kind === 'outbound') return actionLabel(model.action);
   if (model.signIn) return model.signIn.site;
-  return (model.kind === 'approval' && toolActionNoun(String(approval.name || ''))) || model.title;
+  if (model.office) return model.service;
+  if (model.kind === 'takeover') return t('Do it yourself');
+  if (model.kind === 'secret') return t('Enter a secret');
+  if (model.kind === 'permission' || model.kind === 'connector') return t('Permission request');
+  return toolActionNoun(String(approval.name || '')) || t('Tool approval required');
 }
 
 // Held requests: which pending home-thread rows already settled. The row that

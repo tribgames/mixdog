@@ -108,8 +108,8 @@ test('a sign-in secret asks 아이디 + 비밀번호 with the save box from save
         'www.dart.fss.or.kr',
         'the page’s own host'
       );
-      assert.equal(ui.doc.querySelector('.approval-who'), null, 'its own conversation: no who line');
-      assert.equal(ui.doc.querySelector('.approval-preview'), null, 'no plate repeats the site');
+      assert.equal(ui.doc.querySelector('.approval-asker'), null, 'its own conversation: nobody named');
+      assert.equal(ui.doc.querySelector('.approval-where'), null, 'nothing repeats the site');
       // Two fields, each named once by its placeholder: no caption above it, no note under them.
       assert.deepEqual(
         [...ui.doc.querySelectorAll('.approval-control input')].map((field) => field.placeholder),
@@ -259,7 +259,7 @@ test('a code whose page is not known keeps the plain secret card; 직접 하기 
   const eight = card(secretRequest('o2', { form: 'otp', length: 8 }));
   const ui8 = await mount(eight.element);
   try {
-    assert.equal(ui8.title(), 'Verification code, 8 digits');
+    assert.equal(ui8.title(), 'Enter the 8-digit verification code');
     assert.equal(ui8.doc.querySelectorAll('.approval-control input').length, 1);
     await ui8.click(ui8.button('Do it yourself'));
     assert.deepEqual(eight.decisions, [{ approved: false, response: 'skip', reason: 'self' }]);
@@ -352,7 +352,7 @@ test('a typed secret or code is never React state, props or markup; submit reads
   dom.window.mixdogDesktop = previous;
 });
 
-test('a sign-in card in the chat that delegated it names the asking session once; in its own chat, no who line', async () => {
+test('a sign-in card in the chat that delegated it names the asking session once; in its own chat, nobody', async () => {
   const previous = dom.window.mixdogDesktop;
   const desktop = loginDesktop();
   dom.window.mixdogDesktop = { ...desktop.api, ...secretDesktop().api };
@@ -363,7 +363,7 @@ test('a sign-in card in the chat that delegated it names the asking session once
     handoff: { title: '예측' },
     requestedAt: Date.now(),
   };
-  const names = (ui) => [...ui.doc.querySelectorAll('.approval-who .approval-chip-name')].map((n) => n.textContent);
+  const names = (ui) => [...ui.doc.querySelectorAll('.approval-asker')].map((n) => n.textContent);
   try {
     for (const request of [
       secretRequest('w1', { origin: 'https://dart.fss.or.kr', form: 'password' }, copy),
@@ -371,7 +371,7 @@ test('a sign-in card in the chat that delegated it names the asking session once
     ]) {
       let ui = await mount(card(request, { agentMode: true, hostSessionId: 'sess_home_mailer' }).element);
       try {
-        assert.deepEqual(names(ui), ['예측'], `${request.kind}: only the owner chip`);
+        assert.deepEqual(names(ui), ['예측'], `${request.kind}: only the owner`);
         assert.equal(ui.doc.querySelector('.approval-service'), null, 'no site under the title');
         assert.equal(ui.doc.querySelector('.approval-who .approval-link'), null);
       } finally {
@@ -379,7 +379,7 @@ test('a sign-in card in the chat that delegated it names the asking session once
       }
       ui = await mount(card({ ...request, id: `${request.id}b` }, { hostSessionId: 'sess_task' }).element);
       try {
-        assert.equal(ui.doc.querySelector('.approval-who'), null, `${request.kind}: its own chat omits the line`);
+        assert.equal(ui.doc.querySelector('.approval-asker'), null, `${request.kind}: its own chat names nobody`);
       } finally {
         await ui.done();
       }
@@ -612,8 +612,7 @@ test('a computer secret and a generic one keep the plain card and never offer a 
       const ui = await mount(card(secretRequest(`g-${rows.length}-${secret.surface}`, secret)).element);
       try {
         assert.deepEqual(ui.rows(), rows);
-        assert.ok(ui.doc.querySelector('.approval-plate-head'), 'its plate stays');
-        assert.equal(ui.doc.querySelector('.approval-site'), null);
+        assert.equal(ui.doc.querySelector('.approval-site-line'), null);
       } finally {
         await ui.done();
       }

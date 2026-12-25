@@ -219,7 +219,7 @@ test('each kind of write asks its own question, and only a delete asks about del
     ]
   );
   // A kind a later core adds: neutral, never a delete.
-  assert.equal(actionQuestion('something-new'), 'Tool approval required');
+  assert.equal(actionQuestion('something-new'), 'Run this action?');
 });
 
 test('an effect read from a command alone claims no items and is allowed once, by a click', () => {

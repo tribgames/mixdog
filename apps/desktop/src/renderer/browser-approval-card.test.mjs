@@ -105,12 +105,12 @@ test('a browser approval docks in its top-level chat; with no such chat open it 
     const docked = doc.getElementById('chat');
     assert.equal(doc.querySelector('#host .approval-prompt'), null, 'claimed: nothing floats');
     assert.equal(docked.querySelector('.approval-title').textContent, 'Submit this form?');
-    assert.equal(docked.querySelector('.approval-chip-name').textContent, 'Marketer › Worker');
+    assert.equal(docked.querySelector('.approval-asker').textContent, 'Marketer › Worker');
     assert.ok(docked.querySelector('.approval-link'), 'the asking session is one click away');
-    // The plate names the site and the page's address; the click is its row.
-    assert.equal(docked.querySelector('.approval-plate-title').textContent, 'staging.example');
-    assert.equal(docked.querySelector('.approval-plate-address').textContent, 'staging.example/signup');
-    assert.match(docked.querySelector('.approval-rows').textContent, /Create account/);
+    // The body names the site and the page's whole address; the click is a line of it.
+    assert.equal(docked.querySelector('.approval-where-name').textContent, 'staging.example');
+    assert.equal(docked.querySelector('.approval-where-address').textContent, 'staging.example/signup');
+    assert.match(docked.querySelector('.approval-body').textContent, /Create account/);
     assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once']);
     // No text lines under the card: what "Always allow" changes is its tooltip.
     assert.equal(docked.querySelector('.approval-note, .approval-scope, .approval-reason'), null);
@@ -300,14 +300,14 @@ test('an unconfirmed receiver or an outside file: focus on 거부; the allow say
   const { root, unmount } = await mountUnconfirmedUpload();
   try {
     assert.equal(root.querySelector('.approval-title').textContent, 'Upload these files?');
-    // Not rememberable: 항상 허용 stays on the card, disabled.
-    assert.deepEqual(labels(root), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(button(root, 'Always allow').disabled, true);
+    // Not rememberable: no 항상 허용; the allow says it is asked every time.
+    assert.deepEqual(labels(root), ['Deny', 'Allow just once']);
     assert.equal(doc.activeElement, button(root, 'Deny'));
     assert.equal(button(root, 'Allow just once').getAttribute('aria-keyshortcuts'), null, 'no Enter shortcut');
     // The click-only note is the allow's tooltip and its (visually hidden)
     // accessible description; no note line, and the once-only reason is gone.
-    const risk = 'This is not confirmed, so allowing takes a click; Enter does not allow.';
+    const risk =
+      'This is not confirmed, so allowing takes a click; Enter does not allow. This action is asked every time.';
     const allowOnce = button(root, 'Allow just once');
     assert.equal(allowOnce.title, risk);
     const described = doc.getElementById(allowOnce.getAttribute('aria-describedby'));
@@ -315,7 +315,7 @@ test('an unconfirmed receiver or an outside file: focus on 거부; the allow say
     assert.ok(described.hidden || described.classList.contains('sr-only'), 'visually hidden');
     assert.equal(root.querySelector('.approval-note, .approval-scope, .approval-reason'), null);
     assert.doesNotMatch(root.querySelector('.approval-prompt').textContent, /bot's own chat/);
-    assert.ok(root.querySelector('.approval-preview-row[data-warn]'));
+    assert.ok(root.querySelector('.approval-target[data-warn]'));
     assert.match(root.querySelector('.approval-tag').textContent, /Outside the project/);
   } finally {
     await unmount();
@@ -436,7 +436,7 @@ test('the sessions a chat handed work to dock there one at a time; 1/N counts ev
   await act(async () => host.render(React.createElement(BrowserApprovalHost)));
   const docked = doc.getElementById('chat');
   const queue = () => docked.querySelector('.approval-queue').textContent;
-  const target = () => docked.querySelector('.approval-target-chip .approval-chip-name')?.textContent;
+  const target = () => docked.querySelector('.approval-asker[data-session]')?.textContent;
   try {
     // Two task sessions wait: the first shows, the second waits behind it.
     await render({
@@ -620,8 +620,8 @@ test('on a paired device the remote shim delivers pending browser approvals as r
     assert.equal(attention('sess_home_marketer'), 'needs-you');
     assert.ok(docked.querySelector('.approval-prompt'), 'real browser approval card renders on the phone');
     assert.equal(docked.querySelector('.approval-title').textContent, 'Submit this form?');
-    assert.equal(docked.querySelector('.approval-plate-title').textContent, 'IndieHustles');
-    assert.equal(docked.querySelector('.approval-plate-address').textContent, 'indiehustles.com/submit');
+    assert.equal(docked.querySelector('.approval-where-name').textContent, 'IndieHustles');
+    assert.equal(docked.querySelector('.approval-where-address').textContent, 'indiehustles.com/submit');
     assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once']);
 
     // 2. Answering Always allow on the phone sends the protocol decision and removes the card.
@@ -659,7 +659,7 @@ test('on a paired device the remote shim delivers pending browser approvals as r
       });
     });
     assert.equal(attention('sess_home_marketer'), 'needs-you');
-    assert.equal(docked.querySelector('.approval-plate-title').textContent, 'JunkStartups');
+    assert.equal(docked.querySelector('.approval-where-name').textContent, 'JunkStartups');
     await act(async () => {
       emitEvent({ type: 'serverRequestResolved', params: { requestId: '19705' } });
       setMarks([]);
@@ -741,7 +741,7 @@ test("a question, or this device's own answer, leaves no flash", async () => {
   );
 });
 
-test('every browser card offers 거부 · 항상 허용 · 이번만 허용; a payment keeps 항상 허용 disabled and reads as a payment', async () => {
+test('a browser card offers 거부 · 항상 허용 · 이번만 허용; one asked every time has no 항상 허용 and says so, a payment reads as a payment', async () => {
   const api = desktop();
   const host = createRoot(doc.getElementById('host'));
   const chat = createRoot(doc.getElementById('chat'));
@@ -776,9 +776,9 @@ test('every browser card offers 거부 · 항상 허용 · 이번만 허용; a p
       })
     );
     assert.equal(docked.querySelector('.approval-title').textContent, 'Submit this form?');
-    assert.equal(docked.querySelector('.approval-plate-title').textContent, 'hackernoon.com');
-    assert.equal(docked.querySelector('.approval-plate-address').textContent, 'app.hackernoon.com/mobile/draft');
-    assert.match(docked.querySelector('.approval-rows').textContent, /Sends to receiver\.example/);
+    assert.equal(docked.querySelector('.approval-where-name').textContent, 'hackernoon.com');
+    assert.equal(docked.querySelector('.approval-where-address').textContent, 'app.hackernoon.com/mobile/draft');
+    assert.match(docked.querySelector('.approval-body').textContent, /Sends to receiver\.example/);
     // A filled field is its label and value; a submitting step keeps its sentence.
     const rows = [...docked.querySelectorAll('.approval-fields > div')].map((row) =>
       [...row.children].map((cell) => cell.textContent)
@@ -786,12 +786,12 @@ test('every browser card offers 거부 · 항상 허용 · 이번만 허용; a p
     assert.deepEqual(rows[0], ['Title', 'My Story']);
     assert.deepEqual(rows[1], ['Fill Add Tag… = "ai" and submit']);
     assert.deepEqual(rows.at(-1), ['and 2 more']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /p17-s670-e93/);
-    // The raw steps wait behind the header's chevron.
-    const toggle = docked.querySelector('.approval-plate-toggle');
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /p17-s670-e93/);
+    // The raw steps wait behind "Show more".
+    const toggle = docked.querySelector('.approval-more');
     assert.equal(toggle.getAttribute('aria-expanded'), 'false');
     await click(toggle);
-    assert.match(docked.querySelector('.approval-rows .approval-detail').textContent, /ref=p17-s670-e93/);
+    assert.match(docked.querySelector('.approval-body .approval-detail').textContent, /ref=p17-s670-e93/);
     await api.send({ id: 'h1', closed: true });
     // Ordinary rememberable action offers Always allow with per-kind hint.
     await api.send(prompt({ id: 'u1', action: 'click', remember: { kinds: ['post'] } }));
@@ -803,25 +803,15 @@ test('every browser card offers 거부 · 항상 허용 · 이번만 허용; a p
     );
     assert.equal(docked.querySelector('.approval-title').textContent, 'Send or post this?');
     await api.send({ id: 'u1', closed: true });
-    // Operator confirm (not a payment): Always allow is disabled with the real non-payment reason.
+    // Operator confirm (not a payment): no Always allow, with the real non-payment reason.
     await api.send(prompt({ id: 'c1', action: 'click', remember: null }));
-    assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(button(docked, 'Always allow').disabled, true);
-    assert.equal(
-      button(docked, 'Always allow').title,
-      'This action is asked every time.',
-      'says why confirm is disabled'
-    );
+    assert.deepEqual(labels(docked), ['Deny', 'Allow just once']);
+    assert.equal(button(docked, 'Allow just once').title, 'This action is asked every time.');
     await api.send({ id: 'c1', closed: true });
     // Certain payment: payment wording, once-only.
     await api.send(prompt({ id: 'p1', remember: null, payment: true }));
-    assert.deepEqual(labels(docked), ['Deny', 'Always allow', 'Allow just once']);
-    assert.equal(button(docked, 'Always allow').disabled, true);
-    assert.equal(
-      button(docked, 'Always allow').title,
-      'A payment is asked every time.',
-      'says why payment is disabled'
-    );
+    assert.deepEqual(labels(docked), ['Deny', 'Allow just once']);
+    assert.match(button(docked, 'Allow just once').title, /A payment is asked every time\.$/);
     assert.equal(docked.querySelector('.approval-title').textContent, 'Make this payment?');
     await api.send({ id: 'p1', closed: true });
     // Rule 8: unknown step verb renders a localized generic line, never raw English action text.
@@ -836,7 +826,7 @@ test('every browser card offers 거부 · 항상 허용 · 이번만 허용; a p
     );
     const otherRows = [...docked.querySelectorAll('.approval-fields > div')].map((row) => row.textContent);
     assert.deepEqual(otherRows, ['Browser action', 'Browser action and submit']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /weird_custom_verb|another_unknown/);
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /weird_custom_verb|another_unknown/);
     await api.send({ id: 'other1', closed: true });
   } finally {
     await act(async () => chat.unmount());
@@ -877,8 +867,8 @@ test('browser approval card renders page title, favicon, target-boxed snapshot, 
         ],
       })
     );
-    assert.equal(docked.querySelector('.approval-plate-title').textContent, 'Contact Support');
-    assert.equal(docked.querySelector('.approval-plate-address').textContent, 'shop.example.com/contact');
+    assert.equal(docked.querySelector('.approval-where-name').textContent, 'Contact Support');
+    assert.equal(docked.querySelector('.approval-where-address').textContent, 'shop.example.com/contact');
     assert.equal(docked.querySelector('.approval-favicon')?.getAttribute('src'), favicon);
     assert.equal(docked.querySelector('.approval-page-snapshot img')?.getAttribute('src'), shotUrl);
     const box = docked.querySelector('.approval-target-box');
@@ -929,7 +919,7 @@ test('payment cards focus Deny first and never allow on Enter, while non-payment
     api.decisions.length = 0;
     await api.send(prompt({ id: 'pay-certain', payment: true, remember: null }));
     assert.equal(doc.activeElement, button(docked, 'Deny'), 'pay-certain: initial focus must land on Deny, not Allow');
-    assert.equal(button(docked, 'Always allow').disabled, true, 'pay-certain: Always allow stays disabled');
+    assert.equal(button(docked, 'Always allow'), undefined, 'pay-certain: no Always allow');
     await settle();
     await key('Enter', doc.body);
     await key('Enter', button(docked, 'Allow just once'));
@@ -964,7 +954,7 @@ test('approval card strips query string and fragment from long URLs and shows si
         pageTitle: 'Sign in - Google Accounts',
       })
     );
-    const addr = docked.querySelector('.approval-plate-address');
+    const addr = docked.querySelector('.approval-where-address');
     assert.ok(addr);
     assert.equal(addr.textContent, 'accounts.google.com/signin/oauth/id');
     assert.ok(!addr.textContent.includes('?'), 'query string must never render on card');
@@ -1000,7 +990,7 @@ test('named button label reaches the card and unlabeled elements fall back to th
         steps,
       })
     );
-    const text = docked.querySelector('.approval-rows').textContent;
+    const text = docked.querySelector('.approval-body').textContent;
     assert.match(text, /Click "계속"/);
     assert.match(text, /Click button/);
     assert.match(text, /Click link/);
@@ -1017,7 +1007,7 @@ test('named button label reaches the card and unlabeled elements fall back to th
         steps,
       })
     );
-    const koText = docked.querySelector('.approval-rows').textContent;
+    const koText = docked.querySelector('.approval-body').textContent;
     assert.match(koText, /"계속" 클릭/);
     assert.match(koText, /버튼 클릭/);
     assert.match(koText, /링크 클릭/);
@@ -1142,7 +1132,7 @@ test('unknown element kinds refer to the marked spot only on the step whose box 
     // Multi-step sequence: ONLY the marked step says "marked spot"; earlier unlabeled click uses plain wording.
     await api.send(prompt({ id: 'unk-mark', steps: sequenceWithMarkedSubmit, snapshot: snapshotWithMark }));
     assert.deepEqual(rowTexts(docked), ['Click', 'Click the marked spot and submit']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /control/i);
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /control/i);
     await api.send({ id: 'unk-mark', closed: true });
 
     // When the drawn box belongs to a labeled submit button, an earlier unlabeled click must NOT say "marked spot".
@@ -1158,7 +1148,7 @@ test('unknown element kinds refer to the marked spot only on the step whose box 
     // Without screenshot: plain wording even if a step carried `marked: true`.
     await api.send(prompt({ id: 'unk-plain', steps: sequenceWithMarkedSubmit }));
     assert.deepEqual(rowTexts(docked), ['Click', 'Click and submit']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /marked spot|control/i);
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /marked spot|control/i);
     await api.send({ id: 'unk-plain', closed: true });
 
     // Korean locale: 표시된 위치 클릭 / 클릭, scoped only to the marked step.
@@ -1170,12 +1160,12 @@ test('unknown element kinds refer to the marked spot only on the step whose box 
 
     await api.send(prompt({ id: 'unk-mark-ko', steps: sequenceWithMarkedSubmit, snapshot: snapshotWithMark }));
     assert.deepEqual(rowTexts(docked), ['클릭', '표시된 위치 클릭 후 제출']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /컨트롤/);
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /컨트롤/);
     await api.send({ id: 'unk-mark-ko', closed: true });
 
     await api.send(prompt({ id: 'unk-plain-ko', steps: sequenceWithMarkedSubmit }));
     assert.deepEqual(rowTexts(docked), ['클릭', '클릭 후 제출']);
-    assert.doesNotMatch(docked.querySelector('.approval-rows').textContent, /표시된 위치|컨트롤/);
+    assert.doesNotMatch(docked.querySelector('.approval-body').textContent, /표시된 위치|컨트롤/);
     await api.send({ id: 'unk-plain-ko', closed: true });
   } finally {
     await i18next.changeLanguage('en');

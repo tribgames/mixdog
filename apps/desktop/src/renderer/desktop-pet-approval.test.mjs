@@ -32,7 +32,7 @@ test('the bubble offers the approval card rows and nothing else', async () => {
   const { approvalCardModel, approvalCardRows } = await import('./ApprovalCard');
   const item = petApproval(shell, who);
   assert.equal(item.inline, true);
-  assert.equal(item.title, 'Approval: Run a command');
+  assert.equal(item.title, 'Run this command?');
   assert.equal(item.requester, 'Worker');
   assert.equal(item.detail, 'npm run update');
   assert.equal(item.full, 'npm run update\n# restarts the app');
@@ -97,7 +97,7 @@ const approvalBubble = (...requests) => ({
 test('allow and deny from the bubble send the card rows, and a short result follows', async (t) => {
   const ui = await mountPet(t, approvalBubble(shell));
   const text = () => ui.doc.querySelector('.skin-companion-bubble').textContent;
-  assert.match(text(), /Approval: Run a command/);
+  assert.match(text(), /Run this command\?/);
   assert.match(text(), /Worker/);
   assert.deepEqual(ui.labels(), ['Allow just once', 'Deny', 'More details']);
   assert.equal(ui.doc.querySelector('.skin-companion-req').getAttribute('role'), 'group');
@@ -139,7 +139,7 @@ test('with several waiting, the bubble shows the current request with a 1/N coun
   const bubble = { ...approvalBubble(shell), total: 2 };
   const ui = await mountPet(t, bubble);
   const title = () => ui.doc.querySelector('.skin-companion-req-title').textContent;
-  assert.equal(title(), 'Approval: Run a command');
+  assert.equal(title(), 'Run this command?');
   assert.equal(ui.doc.querySelector('.skin-companion-req-pager').textContent, '1/2');
   assert.ok(!ui.labels().some((label) => label.includes('›')), 'no paging button');
 });

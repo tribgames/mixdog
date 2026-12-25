@@ -5,9 +5,15 @@ import { loginSiteLabel } from '../shared/login-site';
 import { actionLabel, actionQuestion, alwaysAllowScope } from './ApprovalCard';
 import {
   type ApprovalButton,
+  type ApprovalFact,
+  ApprovalFacts,
   ApprovalPageSnapshot,
-  ApprovalPreviewRow,
   ApprovalPrompt,
+  ApprovalRaw,
+  ApprovalTarget,
+  ApprovalTop,
+  ApprovalWhere,
+  ApprovalWords,
   addressOf,
   parseApprovalPageSnapshot,
   safeApprovalImageUrl,
@@ -23,7 +29,6 @@ import { pcCoreClient } from './core-direct/client';
 import { setBrowserApprovalSessionIds, setHostBrowserApprovalSessionIds } from './browser-approval-marks';
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
-import { PixelIcon } from './pixel-icon';
 
 /** The store action a kind of gated step is mapped to for its card title. */
 const KIND_ACTION: Record<string, string> = {
@@ -195,24 +200,23 @@ function answer(prompt: BrowserApprovalPrompt, decision: 'once' | 'session' | 'a
   void window.mixdogDesktop?.browserApprovalDecide?.(prompt.id, decision, reason || undefined);
 }
 
-/** One step as a row: a filled field as its label and value, any other step
+/** One step as a fact: a filled field as its label and value, any other step
  *  (a submit among them) as its sentence. */
-function stepRow(step: BrowserApprovalStepSummary, hasMarkedSpot: boolean): { label?: string; text: string } {
+function stepFact(step: BrowserApprovalStepSummary, hasMarkedSpot: boolean): ApprovalFact {
   const field = step.verb === 'fill' || step.verb === 'select';
   if (field && !step.submit && step.label && typeof step.value === 'string') {
-    return { label: step.label, text: step.value };
+    return { label: step.label, value: step.value };
   }
-  return { text: formatApprovalStep(step, { hasMarkedSpot }) };
+  return { value: formatApprovalStep(step, { hasMarkedSpot }) };
 }
 
-/** The steps as rows, low-risk ones capped with `and {{n}} more` (formatApprovalSteps' rule). */
-function StepRows({ steps, hasMarkedSpot }: { steps: BrowserApprovalStepSummary[]; hasMarkedSpot: boolean }) {
+/** The steps as facts, low-risk ones capped with `and {{n}} more` (formatApprovalSteps' rule). */
+function stepFacts(steps: BrowserApprovalStepSummary[], hasMarkedSpot: boolean): ApprovalFact[] {
   const markedIdx = markedStepIndex(steps, hasMarkedSpot);
   let lowRiskShown = 0;
   let hidden = 0;
-  const shown: Array<{ step: BrowserApprovalStepSummary; index: number }> = [];
-  for (let index = 0; index < steps.length; index++) {
-    const step = steps[index];
+  const facts: ApprovalFact[] = [];
+  for (const [index, step] of steps.entries()) {
     if (step.lowRisk) {
       if (lowRiskShown >= MAX_LOW_RISK_STEPS) {
         hidden += 1;
@@ -220,103 +224,77 @@ function StepRows({ steps, hasMarkedSpot }: { steps: BrowserApprovalStepSummary[
       }
       lowRiskShown += 1;
     }
-    shown.push({ step, index });
+    facts.push(stepFact(step, index === markedIdx));
   }
+  return hidden > 0 ? [...facts, { value: t('and {{n}} more', { n: hidden }) }] : facts;
+}
+
+/** Where it sends: a cross-site form's receiver, or an upload's. */
+function BrowserApprovalTarget({ prompt }: { prompt: BrowserApprovalPrompt }) {
+  const page = prompt.origin || prompt.url;
+  const receiver = prompt.receiverOrigin;
+  if (!prompt.files?.length) {
+    const site = receiver ? loginSiteLabel(receiver) : '';
+    if (!site || site === loginSiteLabel(prompt.url)) return null;
+    return <ApprovalTarget main={t('Sends to {{site}}', { site })} title={receiver} />;
+  }
+  if (!receiver) {
+    return (
+      <ApprovalTarget warn main={t('Receiving site not confirmed')} sub={t('Page: {{origin}}', { origin: page })} />
+    );
+  }
+  const framed = receiver !== prompt.origin;
   return (
-    <dl className="approval-fields">
-      {shown.map(({ step, index }) => {
-        const row = stepRow(step, index === markedIdx);
-        return (
-          <div key={index} data-sentence={row.label ? undefined : ''}>
-            {row.label && <dt title={row.label}>{row.label}</dt>}
-            <dd title={row.text}>{row.text}</dd>
-          </div>
-        );
-      })}
-      {hidden > 0 && (
-        <div data-sentence="">
-          <dd>{t('and {{n}} more', { n: hidden })}</dd>
-        </div>
-      )}
-    </dl>
+    <ApprovalTarget
+      main={receiver}
+      sub={framed ? t('Frame embedded in {{origin}}', { origin: page }) : t('Upload to')}
+    />
   );
 }
 
-/** The rows: where it sends (an upload's receiver, a cross-site form's
- *  target), what it does (the steps) and the files it touches. */
-function BrowserApprovalRows({ prompt, hasMarkedSpot }: { prompt: BrowserApprovalPrompt; hasMarkedSpot: boolean }) {
-  const files = prompt.files ?? [];
-  const page = prompt.origin || prompt.url;
-  const site = loginSiteLabel(prompt.url);
-  const receiverSite = prompt.receiverOrigin ? loginSiteLabel(prompt.receiverOrigin) : '';
-  const showCrossSiteReceiver = files.length === 0 && Boolean(receiverSite) && receiverSite !== site;
+/** What it fills in and does. */
+function BrowserApprovalSteps({ prompt, hasMarkedSpot }: { prompt: BrowserApprovalPrompt; hasMarkedSpot: boolean }) {
+  const steps = prompt.steps ?? [];
+  const facts = [
+    ...(prompt.formFields ?? []).map((field) => ({ label: field.label || t('field'), value: field.value })),
+    ...stepFacts(steps, hasMarkedSpot),
+  ];
+  const target = steps.length ? '' : localizeTargetText(prompt.target);
   return (
     <>
-      {showCrossSiteReceiver && (
-        <ApprovalPreviewRow
-          icon={<PixelIcon name="globe" />}
-          main={<span title={prompt.receiverOrigin}>{t('Sends to {{site}}', { site: receiverSite })}</span>}
-        />
+      {facts.length > 0 && (
+        <ApprovalWords form="facts">
+          <ApprovalFacts facts={facts} />
+        </ApprovalWords>
       )}
-      {files.length > 0 && (
-        <ApprovalPreviewRow
-          icon={<PixelIcon name={prompt.receiverOrigin ? 'globe' : 'alert'} />}
-          warn={!prompt.receiverOrigin}
-          main={prompt.receiverOrigin || t('Receiving site not confirmed')}
-          sub={
-            prompt.receiverOrigin
-              ? prompt.receiverOrigin !== prompt.origin
-                ? t('Frame embedded in {{origin}}', { origin: page })
-                : t('Upload to')
-              : t('Page: {{origin}}', { origin: page })
-          }
-        />
-      )}
-      {prompt.formFields?.length ? (
-        <dl className="approval-fields" data-form-fields="">
-          {prompt.formFields.map((field, index) => {
-            const label = field.label || t('field');
-            return (
-              // biome-ignore lint/suspicious/noArrayIndexKey: form fields are positional in DOM order
-              <div key={index}>
-                <dt title={label}>{label}</dt>
-                <dd title={field.value}>{field.value}</dd>
-              </div>
-            );
-          })}
-        </dl>
-      ) : null}
-      {prompt.steps?.length ? (
-        <StepRows steps={prompt.steps} hasMarkedSpot={hasMarkedSpot} />
-      ) : (
-        localizeTargetText(prompt.target) && <p className="approval-text">{localizeTargetText(prompt.target)}</p>
-      )}
-      {files.length > 0 ? (
-        <ul className="approval-files">
-          {files.map((file) => {
-            const thumb = safeApprovalImageUrl(file.thumbnail);
-            return (
-              <li key={file.path} className="approval-file-row" data-warn={file.outside || undefined}>
-                {thumb ? (
-                  <img className="approval-file-thumb" src={thumb} alt="" />
-                ) : (
-                  <PixelIcon name={file.outside ? 'alert' : 'file'} />
-                )}
-                <span className="approval-file" title={file.path}>
-                  {file.name}
-                </span>
-                {file.outside && <span className="approval-tag">{t('Outside the project')}</span>}
-                <span className="approval-file-meta" title={file.path}>
-                  {fileSize(file.size)} · {file.path}
-                </span>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        prompt.paths.map((path) => <ApprovalPreviewRow key={path} icon={<PixelIcon name="file" />} main={path} />)
-      )}
+      {target && <p className="approval-text">{target}</p>}
     </>
+  );
+}
+
+/** The files it uploads, whole: name, size and path. */
+function BrowserApprovalFiles({ prompt }: { prompt: BrowserApprovalPrompt }) {
+  if (!prompt.files?.length) {
+    return prompt.paths.map((path) => <ApprovalTarget key={path} main={path} />);
+  }
+  return (
+    <ul className="approval-files">
+      {prompt.files.map((file) => {
+        const thumb = safeApprovalImageUrl(file.thumbnail);
+        return (
+          <li key={file.path} className="approval-file-row">
+            {thumb && <img className="approval-file-thumb" src={thumb} alt="" />}
+            <span className="approval-file">
+              {file.name}
+              {file.outside && <span className="approval-tag">{t('Outside the project')}</span>}
+              <small className="approval-file-meta">
+                {fileSize(file.size)} · {file.path}
+              </small>
+            </span>
+          </li>
+        );
+      })}
+    </ul>
   );
 }
 
@@ -348,65 +326,59 @@ export function BrowserApprovalCard({
   else if (kind && KIND_ACTION[kind]) title = actionQuestion(KIND_ACTION[kind]);
   else if (prompt.action === 'fill' || prompt.action === 'sequence' || prompt.action === 'press')
     title = actionQuestion('browser_submit');
-  // The tooltips: what "Always allow" changes, and why an allow takes a click.
-  const riskNote = uploadRisky
-    ? t('This is not confirmed, so allowing takes a click; Enter does not allow.')
-    : paymentClickOnly
-      ? t('Allowing takes a click; Enter does not allow.')
-      : '';
+  // The allow's tooltip: why it takes a click, and that nothing remembers it.
+  let note = '';
+  if (uploadRisky) note = t('This is not confirmed, so allowing takes a click; Enter does not allow.');
+  else if (paymentClickOnly) note = t('Allowing takes a click; Enter does not allow.');
+  const everyTime = certainPayment ? t('A payment is asked every time.') : t('This action is asked every time.');
   const scope = prompt.remember ? alwaysAllowNote(requester, prompt.remember.kinds) : '';
-  // 거부 · 항상 허용 · 이번만 허용, always all three; a request that cannot be remembered keeps 항상 허용 disabled.
+  const hint = (...parts: string[]) => parts.filter(Boolean).join(' ') || undefined;
+  // A request that cannot be remembered offers no 항상 허용.
   const buttons: ApprovalButton[] = [
     { label: t('Approval: Deny'), deny: true },
-    {
-      label: t('Always allow'),
-      always: true,
-      disabled: !prompt.remember,
-      hint: prompt.remember
-        ? [scope, riskNote].filter(Boolean).join(' ')
-        : certainPayment
-          ? t('A payment is asked every time.')
-          : t('This action is asked every time.'),
-      onClick: () => answer(prompt, 'always'),
-    },
+    ...(prompt.remember
+      ? [
+          {
+            label: t('Always allow'),
+            always: true,
+            hint: hint(scope, note),
+            onClick: () => answer(prompt, 'always'),
+          },
+        ]
+      : []),
     {
       label: t('Allow just once'),
       tone: 'primary' as const,
-      hint: riskNote || undefined,
+      hint: hint(note, prompt.remember ? '' : everyTime),
       onClick: () => answer(prompt, 'once'),
     },
   ];
   const surface = surfaceOf(prompt);
-  const favicon = safeApprovalImageUrl(prompt.favicon);
+  const elsewhere = Boolean(prompt.sessionId && prompt.sessionId !== surface && prompt.sessionId !== hostSessionId);
   const snapshot = parseApprovalPageSnapshot(prompt.snapshot);
-  const hasMarkedSpot = Boolean(snapshot?.targetBox);
-  const headTitle = prompt.pageTitle?.trim() || grantSite || t('Browser');
+  const pageName = prompt.pageTitle?.trim() || grantSite || t('Browser');
   return (
     <ApprovalPrompt
       title={title}
-      requester={requester}
-      sessionLink={
-        prompt.sessionId && prompt.sessionId !== surface && prompt.sessionId !== hostSessionId
-          ? { sessionId: prompt.sessionId, label: t('Open session') }
-          : null
-      }
+      favicon={safeApprovalImageUrl(prompt.favicon)}
+      icon={<Globe />}
+      requester={elsewhere ? requester : undefined}
+      sessionLink={elsewhere ? { sessionId: prompt.sessionId, label: t('Open session') } : null}
       queue={queueLabel}
-      head={{
-        favicon,
-        icon: <Globe />,
-        title: headTitle,
-        address: addressOf(prompt.url),
-        pinAddress: Boolean(prompt.url),
-      }}
-      visual={snapshot ? <ApprovalPageSnapshot snapshot={snapshot} label={headTitle} /> : undefined}
-      preview={<BrowserApprovalRows prompt={prompt} hasMarkedSpot={hasMarkedSpot} />}
-      more={prompt.details ? <pre className="approval-detail">{prompt.details}</pre> : undefined}
       buttons={buttons}
       focus={pointerOnly ? 'deny' : 'primary'}
       enterAllows={!pointerOnly}
       onDeny={(reason) => answer(prompt, 'deny', reason)}
       kind="browser"
-    />
+    >
+      <ApprovalTop visual={snapshot && <ApprovalPageSnapshot snapshot={snapshot} label={pageName} />}>
+        <ApprovalWhere name={pageName} address={addressOf(prompt.url)} />
+        <BrowserApprovalTarget prompt={prompt} />
+        <BrowserApprovalSteps prompt={prompt} hasMarkedSpot={Boolean(snapshot?.targetBox)} />
+        <BrowserApprovalFiles prompt={prompt} />
+      </ApprovalTop>
+      {prompt.details && <ApprovalRaw text={prompt.details} />}
+    </ApprovalPrompt>
   );
 }
 

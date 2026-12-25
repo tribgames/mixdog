@@ -31,8 +31,8 @@ test('a browser takeover offers "Import again from Chrome" as its own button, wh
   });
   const ui = await mount(React.createElement(MarkdownSessionContext.Provider, { value: 'sess-t' }, c.element));
   try {
-    // First in the one row of buttons, before Cancel · Done.
-    assert.deepEqual(ui.rows(), ['Import again from Chrome', 'Cancel', 'Done']);
+    // Between Cancel and Done in the one row of buttons.
+    assert.deepEqual(ui.rows(), ['Cancel', 'Import again from Chrome', 'Done']);
     await ui.click(ui.button('Import again from Chrome'));
     assert.deepEqual(imports, ['sess-t']);
     assert.deepEqual(c.decisions, []);
@@ -136,8 +136,8 @@ test('a desktop browser takeover Open selects the page tab through the pane cont
   const selected = [];
   const ui = await mountOpenTakeover({ browserPageControl: async (owner, input) => selected.push([owner, input]) });
   try {
-    // 열기 · 취소 · 완료 in one row, the primary last.
-    assert.deepEqual(ui.rows(), ['Open', 'Cancel', 'Done']);
+    // 취소 · 열기 · 완료 in one row, the primary last.
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open', 'Done']);
     assert.equal(ui.button('Done').dataset.tone, 'primary');
     await ui.click(ui.button('Open'));
     assert.deepEqual(selected, [['sess-t', { type: 'select-tab', tabId: 'p14', follow: 'view', documentId: 'p14:0' }]]);
@@ -149,7 +149,7 @@ test('a desktop browser takeover Open selects the page tab through the pane cont
   }
 });
 
-test('a browser takeover with Chrome import lists Open and Import before Cancel · Done', async () => {
+test('a browser takeover with Chrome import lists Open and Import between Cancel and Done', async () => {
   const { onBrowserPageRevealRequested } = await import('./browser-page-request.ts');
   const stop = onBrowserPageRevealRequested(() => {});
   const ui = await mountOpenTakeover({
@@ -157,7 +157,7 @@ test('a browser takeover with Chrome import lists Open and Import before Cancel 
     browserProfileImportSources: async () => [],
   });
   try {
-    assert.deepEqual(ui.rows(), ['Open', 'Import again from Chrome', 'Cancel', 'Done']);
+    assert.deepEqual(ui.rows(), ['Cancel', 'Open', 'Import again from Chrome', 'Done']);
   } finally {
     stop();
     await ui.done();
@@ -471,7 +471,7 @@ test("a paired phone's failed browser takeover Open names the real cause with a 
 });
 
 const line = (ui) => ui.doc.querySelector('.approval-site-line')?.textContent ?? '';
-const siteIcon = (ui) => ui.doc.querySelector('.approval-site-icon img')?.getAttribute('src') ?? '';
+const siteIcon = (ui) => ui.doc.querySelector('.approval-mark img')?.getAttribute('src') ?? '';
 const tones = (ui) => ui.rows().map((_, index) => ui.row(index).dataset.tone);
 const step = (ui) => ui.doc.querySelector('.approval-prompt').dataset.step;
 

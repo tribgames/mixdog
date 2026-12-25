@@ -421,7 +421,7 @@ test('the buttons read the same whether or not the composer has the caret', asyn
     await settle();
     await focusOn(ui.row(2));
     const unfocused = read();
-    assert.deepEqual(unfocused, ['Deny', 'Always allow', 'Allow just once'], 'only the labels show');
+    assert.deepEqual(unfocused, ['Deny', 'Allow for this agent', 'Allow just once'], 'only the labels show');
     await focusOn(input);
     assert.equal(doc.activeElement, input);
     assert.deepEqual(read(), unfocused, 'the composer taking the caret changes nothing on the card');

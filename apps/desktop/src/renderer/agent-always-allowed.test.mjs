@@ -161,9 +161,9 @@ test('an upload whose receiving frame is the page itself shows that origin with 
 test('an upload whose receiving site is unconfirmed is never shown as the page origin being the destination', async () => {
   const { dock, prompt, send, unmount } = await mountUploadCard();
   await send({ ...prompt, receiverOrigin: '' });
-  const row = dock.querySelector('.approval-preview-row');
+  const row = dock.querySelector('.approval-target');
   assert.ok(row);
-  assert.equal(row.textContent, 'Receiving site not confirmedPage: https://app.example');
+  assert.equal(row.textContent, 'Receiving site not confirmed Page: https://app.example');
   await unmount();
 });
 function mountInFreshHost() {
