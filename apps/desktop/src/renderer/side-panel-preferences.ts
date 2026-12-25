@@ -11,8 +11,8 @@ export function readSidebarOpen(): boolean {
   }
 }
 
-const SIDE_PANEL_MODE_KEY = 'mixdog.desktop.side-panel-mode.v1';
-const CHANGE_EVENT = 'mixdog:side-panel-mode-changed';
+export const SIDE_PANEL_MODE_KEY = 'mixdog.desktop.side-panel-mode.v1';
+export const SIDE_PANEL_MODE_CHANGED = 'mixdog:side-panel-mode-changed';
 const DEFAULT_MODE: SidePanelMode = 'close-both';
 let fallbackMode: SidePanelMode = DEFAULT_MODE;
 
@@ -40,7 +40,7 @@ export function setSidePanelMode(mode: SidePanelMode): boolean {
     // The current renderer still applies the in-memory preference.
   }
   try {
-    window.dispatchEvent(new window.Event(CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(SIDE_PANEL_MODE_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -49,8 +49,8 @@ export function setSidePanelMode(mode: SidePanelMode): boolean {
 
 export function subscribeSidePanelMode(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(SIDE_PANEL_MODE_CHANGED, onChange);
+  return () => window.removeEventListener(SIDE_PANEL_MODE_CHANGED, onChange);
 }
 
 /** Where the per-pane side dock sits on desktop: beside the chat, below it, or
@@ -58,8 +58,8 @@ export function subscribeSidePanelMode(listener: () => void): () => void {
 export type SidePanelPosition = 'right' | 'bottom' | 'auto';
 export type SidePanelPlacement = 'right' | 'bottom';
 
-const SIDE_PANEL_POSITION_KEY = 'mixdog.desktop.side-panel-position.v1';
-const POSITION_CHANGE_EVENT = 'mixdog:side-panel-position-changed';
+export const SIDE_PANEL_POSITION_KEY = 'mixdog.desktop.side-panel-position.v1';
+export const SIDE_PANEL_POSITION_CHANGED = 'mixdog:side-panel-position-changed';
 const DEFAULT_POSITION: SidePanelPosition = 'right';
 /** Auto docks the panel BELOW the chat under this window width (CSS px), or
  *  whenever the window is portrait (taller than wide). Beside the chat the
@@ -93,7 +93,7 @@ export function setSidePanelPosition(position: SidePanelPosition): boolean {
     // The current renderer still applies the in-memory preference.
   }
   try {
-    window.dispatchEvent(new window.Event(POSITION_CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(SIDE_PANEL_POSITION_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -102,8 +102,8 @@ export function setSidePanelPosition(position: SidePanelPosition): boolean {
 
 export function subscribeSidePanelPosition(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(POSITION_CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(POSITION_CHANGE_EVENT, onChange);
+  window.addEventListener(SIDE_PANEL_POSITION_CHANGED, onChange);
+  return () => window.removeEventListener(SIDE_PANEL_POSITION_CHANGED, onChange);
 }
 
 /** Whether a session's info shows in the session panel on desktop (the pane
