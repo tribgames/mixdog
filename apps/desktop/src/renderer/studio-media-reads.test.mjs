@@ -480,6 +480,51 @@ test('a failed external run can be dismissed and stays dismissed while it remain
   );
 });
 
+test('the late picture of a timed-out run refreshes the gallery though its tile was dismissed, and the tile stays away', async (context) => {
+  const { core, state, drain, errors, refreshed } = await mountJobs(context);
+  await drain();
+  const timedOut = { status: 'failed', recovered: true, errorCode: 'MEDIA_TIMEOUT', error: 'timed out' };
+  core.set(job('late', timedOut));
+  await drain();
+  assert.equal(state.current.jobs[0].status, 'failed');
+  await act(async () => state.current.setJobs([]));
+  await drain();
+  assert.deepEqual(refreshed, []);
+  core.set(job('late', { status: 'done', recovered: true, progress: 100, assetId: 'late-1' }));
+  await drain();
+  assert.deepEqual(refreshed, ['image'], 'the open gallery reads the late picture');
+  assert.deepEqual(state.current.jobs, [], 'the dismissed tile does not come back');
+  core.set(job('other'));
+  await drain();
+  assert.deepEqual(refreshed, ['image'], 'the same result is read once');
+  assert.deepEqual(errors, []);
+});
+
+test('the late item of a batch refreshes the gallery after the batch landed or was listed as ended', async (context) => {
+  const partial = (id) => job(id, { status: 'done', recovered: true, progress: 100, assetId: 'a', assetIds: ['a', 'b'] });
+  const whole = (id) => ({ ...partial(id), assetIds: ['a', 'b', 'c'] });
+  const { core, state, drain, refreshed, setAssets } = await mountJobs(context, { initial: [partial('listed')] });
+  await drain();
+  assert.deepEqual(refreshed, []);
+  core.set(whole('listed'));
+  await drain();
+  assert.deepEqual(refreshed, ['image'], 'one that had ended before the pane opened');
+  core.set(partial('landed'));
+  await drain();
+  core.set(whole('landed'));
+  await drain();
+  assert.equal(refreshed.length, 3, 'one that landed here without a tile');
+  await act(async () => state.current.setJobs([job('shown')]));
+  await drain();
+  core.set(partial('shown'));
+  await drain();
+  core.set(whole('shown'));
+  await drain();
+  assert.equal(refreshed.length, 5, 'one whose tile still waits for its first picture');
+  await setAssets([{ id: 'a', kind: 'image' }]);
+  assert.deepEqual(state.current.jobs, []);
+});
+
 test('a run canceled outside this pane is dropped from pending jobs', async (context) => {
   const { core, state, drain } = await mountJobs(context);
   await drain();

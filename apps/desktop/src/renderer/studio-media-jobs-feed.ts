@@ -186,7 +186,9 @@ export function subscribeMediaJobsFeed({
       ({ value }) =>
         value.status === 'done' &&
         !landingDoneIds.has(value.id) &&
-        jobsRef.current.find((candidate) => candidate.id === value.id)?.status !== 'done'
+        // One that landed before and is told again has another result, or another warning on them.
+        (appliedRevisionsRef.current.has(value.id) ||
+          jobsRef.current.find((candidate) => candidate.id === value.id)?.status !== 'done')
     );
     const completedLanded = batch.landedDone.filter(({ value }) => !landingDoneIds.has(value.id));
     const completed = [...completedUpdates, ...completedLanded];
@@ -344,7 +346,14 @@ export function subscribeMediaJobsFeed({
           hostState.syncWatcher?.();
         }
       }
-      if (dismissedRef.current.has(id) || landingDoneIds.has(id)) continue;
+      if (landingDoneIds.has(id)) continue;
+      if (dismissedRef.current.has(id)) {
+        // Its tile stays away, but a result that comes late belongs in the open gallery.
+        if (value.status !== 'done' || appliedRevisionsRef.current.get(id) === entry.revision) continue;
+        if (feedReady && entry.fromSnapshot !== true) landedDone.push({ entry, value });
+        else appliedRevisionsRef.current.set(id, entry.revision);
+        continue;
+      }
       const existing = currentById.get(id);
       if (existing) {
         clearNullRead(id);
@@ -358,10 +367,12 @@ export function subscribeMediaJobsFeed({
         adopted.push({ entry, value });
       } else if (!feedReady || entry.fromSnapshot === true) {
         ignoredTerminalIds.add(id);
+        appliedRevisionsRef.current.set(id, entry.revision);
       } else if (value.status === 'failed' && !ignoredTerminalIds.has(id)) {
         clearNullRead(id);
         adopted.push({ entry, value });
-      } else if (value.status === 'done' && !ignoredTerminalIds.has(id)) {
+      } else if (value.status === 'done') {
+        // Also of a run ignored as ended: a batch that ended without one of its results brings it later.
         if (appliedRevisionsRef.current.get(id) !== entry.revision) {
           clearNullRead(id);
           landedDone.push({ entry, value });
