@@ -10,7 +10,7 @@ import { placeSharp, runElectronFixture } from './electron-fixture.test-helper.m
 
 const source = (path) => fileURLToPath(new URL(path, import.meta.url));
 
-const runFixture = (native) =>
+const runFixture = (native, scene = '') =>
   withTempWorkspace(
     'mixdog-part-windows-',
     async (directory) => {
@@ -22,6 +22,8 @@ const runFixture = (native) =>
           outfile: join(directory, 'pane.js'),
           ...{ bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'error' },
           plugins: [withoutSeparateSurfaces],
+          // The approval cards' code view loads the editor when one opens.
+          external: ['monaco-editor'],
           define: { 'process.env.NODE_ENV': '"production"' },
         }),
         build({
@@ -38,6 +40,7 @@ const runFixture = (native) =>
       return runElectronFixture(outfile, 'PART_WINDOWS', {
         PART_WINDOWS_DIRECTORY: directory,
         PART_WINDOWS_NATIVE: native ? '1' : '0',
+        PART_WINDOWS_CASE: scene,
       });
     },
     { maxRetries: 10, retryDelay: 150 }
@@ -56,6 +59,8 @@ for (const native of [false, true]) {
     assert.equal(seen.out.mainKept, true);
     assert.equal(seen.blanks, 0, 'a resize leaves no gap without a picture');
     assert.deepEqual(seen.reloaded, { drawn: 'moves', fits: true }, 'the main window started over');
+    assert.equal(seen.ownShown, false, 'its own window stays hidden after its fullscreen');
+    assert.equal(seen.worked, true, 'the agent went on while it moved');
     assert.match(seen.answered, /moves 700/, 'the agent drives it there');
     assert.equal(seen.withPopup.length, 2);
     assert.deepEqual(seen.mainTabs, ['stays', 'moves'], 'the pop-up is not the panel’s');
@@ -77,3 +82,20 @@ for (const native of [false, true]) {
     assert.equal(seen.counted.length, 3, 'and ran on through both moves');
   });
 }
+
+test('an empty page taken out shows as one, not as a display that stopped', {
+  timeout: 90_000,
+  skip: process.platform !== 'win32' && 'Windows only',
+}, async () => {
+  const seen = await runFixture(false, 'blank');
+  assert.equal(seen.url, 'about:blank');
+  for (const shown of [seen.panel, seen.window]) {
+    assert.deepEqual(
+      shown.filter((what) => !['none', 'picture'].includes(what)),
+      [],
+      'no notice'
+    );
+    assert.equal(shown.at(-1), 'picture');
+  }
+  assert.equal(seen.fits, true);
+});

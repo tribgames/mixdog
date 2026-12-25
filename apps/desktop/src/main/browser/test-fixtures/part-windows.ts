@@ -12,8 +12,8 @@ import { app, BrowserWindow, webContents, type WebContents } from 'electron';
 
 import { registerBrowserIpc } from '../../ipc-browser';
 import { createBrowserHost } from '../host';
-import { browserPageView } from '../page-window';
-import { type BrowserPart, type BrowserViewPart, type BrowserPartWindows, browserPartHost } from '../part-views';
+import { browserPageView, browserPageWindow } from '../page-window';
+import { type BrowserPart, type BrowserViewPart, type BrowserPartWindows, separateBrowserHost } from '../part-views';
 
 const directory = process.env.PART_WINDOWS_DIRECTORY as string;
 const native = process.env.PART_WINDOWS_NATIVE === '1';
@@ -88,7 +88,7 @@ async function run(): Promise<unknown> {
   });
   const serve = (window: BrowserWindow, part?: BrowserViewPart) =>
     registerBrowserIpc({
-      browserHost: part ? browserPartHost(host, part) : host,
+      browserHost: part ? separateBrowserHost(host, part) : host,
       handle: (channel, listener) => window.webContents.ipc.handle(channel, listener),
     });
   serve(main);
@@ -149,8 +149,41 @@ async function run(): Promise<unknown> {
     return opened;
   };
 
+  /** A tab nothing was opened in yet, taken out: what the panes show of it for longer than one that stalls is allowed. */
+  async function blankPage(): Promise<unknown> {
+    const page = await guest();
+    const watch = async (window: BrowserWindow) => {
+      const seen = new Set<string>();
+      for (const end = Date.now() + 6_500; Date.now() < end; await pause(50))
+        seen.add(
+          await inPage(
+            window.webContents,
+            `document.querySelector('.browser-remote-status')?.innerText ?? (document.querySelector('.browser-isolated-pixels > *') ? 'picture' : 'none')`
+          )
+        );
+      return [...seen];
+    };
+    const panel = await watch(main);
+    const tabId = (await host.browserPageMetadata('s')).tabs?.[0]?.id as string;
+    const part: BrowserPart = { kind: 'browser', sessionId: 's', tabIds: [tabId] };
+    const apart = shell(980, 760);
+    serve(apart, part);
+    watcher({ type: 'opened', part, contentsId: apart.webContents.id });
+    // The panel folds as its last tab goes: for a moment no window shows the page.
+    await main.loadURL('about:blank');
+    await pause(500);
+    await apart.loadURL(`${origin}/shell#${encodeURIComponent(JSON.stringify(part))}`);
+    const window = await watch(apart);
+    const result = { url: page.getURL(), panel, window, fits: await fits(apart, page) };
+    await host.dispose();
+    main.destroy();
+    apart.destroy();
+    return result;
+  }
+
   await main.loadURL(`${origin}/shell`);
   await until('the panel with its first page', async () => (await strip(main)).length === 1);
+  if (process.env.PART_WINDOWS_CASE === 'blank') return blankPage();
   const stays = await open('stays');
   await control({ type: 'new-tab' });
   const page = await open('moves');
@@ -176,6 +209,27 @@ async function run(): Promise<unknown> {
   await count();
   const before = await facts();
 
+  // Its fullscreen fills the window that shows it, never the hidden one it draws in.
+  await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
+  await inPage(page, 'document.exitFullscreen()');
+  await pause(300);
+  const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
+  await until('the size of the panel after it', async () => (await pageSize(page)) === mainSize);
+
+  // The agent works on it all the way out.
+  const agent = async (command: Record<string, unknown>) =>
+    (await host.commandRunner.execute(
+      { session_id: 's', turn_id: 1, tab: tabId, ...command } as never,
+      new AbortController().signal
+    )) as { text?: string };
+  await agent({ action: 'snapshot' });
+  let moving = true;
+  const work = (async () => {
+    const answers: string[] = [];
+    while (moving) answers.push((await agent({ action: 'evaluate', script: 'document.title' })).text ?? '');
+    return answers;
+  })();
+
   // Taken out.
   const part: BrowserPart = { kind: 'browser', sessionId: 's', tabIds: [tabId] };
   const apart = shell(980, 760);
@@ -185,6 +239,8 @@ async function run(): Promise<unknown> {
   await until('the page drawn in its window', async () => (await drawn(apart, page)) === 'moves');
   await until('the other page drawn in the panel', async () => (await drawn(main, stays)) === 'stays');
   await until('the size of its window', () => fits(apart, page));
+  moving = false;
+  const answers = await work;
   await count();
   const out = {
     facts: await facts(),
@@ -241,11 +297,6 @@ async function run(): Promise<unknown> {
     );
   await until('the letter typed', () => inPage(page, `document.getElementById('field').value.includes('Z')`));
   await inPage(page, `document.getElementById('field').value = 'half'; void 0`);
-  const agent = async (command: Record<string, unknown>) =>
-    (await host.commandRunner.execute(
-      { session_id: 's', turn_id: 1, tab: tabId, ...command } as never,
-      new AbortController().signal
-    )) as { text?: string };
   await agent({ action: 'snapshot' });
   const answered = await agent({ action: 'evaluate', script: `document.title + ' ' + scrollY` });
 
@@ -316,6 +367,8 @@ async function run(): Promise<unknown> {
   main.destroy();
   return {
     ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
+    ownShown,
+    worked: answers.length > 1 && answers.every((answer) => answer.includes('moves')),
     answered: answered.text,
     closed: closed > 0,
   };
