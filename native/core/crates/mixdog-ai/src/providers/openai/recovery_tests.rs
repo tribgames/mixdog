@@ -569,13 +569,19 @@ async fn a_refused_reasoning_context_is_left_out_and_remembered_on_either_transp
 
 #[tokio::test]
 async fn an_unrelated_400_is_the_answer_and_leaves_the_reasoning_context_alone() {
-    let http = Arc::new(Http::default());
-    let unrelated = json!({"error": {"code": "invalid_value", "param": "reasoning.effort", "message": "Invalid value for the context of this request."}});
-    http.replies.lock().unwrap().extend([(400, unrelated.to_string()), (200, sse(&[DONE]))]);
-    let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
-    assert_eq!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.and_then(|error| error.status), Some(400));
-    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
-    assert!(http.requests.lock().unwrap().iter().all(|body| body["reasoning"] == with_context()));
+    let unrelated = [
+        json!({"param": "reasoning.effort", "message": "Invalid value for the context of this request."}),
+        json!({"param": "input[0].content", "message": "Invalid text near 'all_turns' and 'reasoning.context'."}),
+        json!({"message": "Invalid text near 'all_turns'."}),
+    ];
+    for error in unrelated {
+        let http = Arc::new(Http::default());
+        http.replies.lock().unwrap().extend([(400, json!({ "error": error }).to_string()), (200, sse(&[DONE]))]);
+        let adapter = all_turns_adapter("openai", TransportKind::Http1, ScriptedDial::with(Vec::new()), http.clone());
+        assert_eq!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.and_then(|error| error.status), Some(400), "{error}");
+        assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+        assert!(http.requests.lock().unwrap().iter().all(|body| body["reasoning"] == with_context()), "{error}");
+    }
 }
 
 /// The public API states the field for the model and the sign-in route never sends it; each records what its response names.

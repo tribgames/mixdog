@@ -102,10 +102,11 @@ pub fn without_effort_updates(sent: &WireRequest, response: &ErrorResponse) -> O
     Some(WireRequest { body: serde_json::to_vec(&body).ok()?, ..sent.clone() })
 }
 
-/// Whether `error` refuses `reasoning.context` itself.
+/// Whether `error` refuses `reasoning.context` itself: the field it names decides, and its text only where it names none.
 pub(super) fn rejects_reasoning_context(error: &ProviderError, param: Option<&str>) -> bool {
+    const FIELD: &str = "reasoning.context";
     error.status.is_none_or(|status| status == 400)
-        && (param == Some("reasoning.context") || ["reasoning.context", super::profile::ALL_TURNS].iter().any(|part| error.message.contains(part)))
+        && param.filter(|param| !param.is_empty()).map_or_else(|| error.message.contains(FIELD), |param| param == FIELD)
 }
 
 /// Models that refused one optional field: it is not sent to them for the rest of the process.
