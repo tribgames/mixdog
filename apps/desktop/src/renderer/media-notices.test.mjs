@@ -31,9 +31,10 @@ const CORE = readFileSync(
   'utf8'
 );
 const CORE_CODES = [...CORE.matchAll(/MediaReason::[^\n]* => "(media-[a-z-]+)"/g)].map(([, code]) => code);
-const INTAKE = ['mixdog-core/src/run_host/prompt_intake.rs', 'mixdog-core-host-media/src/media.rs'].map((path) =>
-  readFileSync(new URL(`../../../../native/core/crates/${path}`, import.meta.url), 'utf8')
-);
+const INTAKE = [
+  '../../../../native/core/crates/mixdog-core/src/run_host/prompt_intake.rs',
+  '../../../../native/core/crates/mixdog-core-host-media/src/media.rs',
+].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
 const FILE_CODES = [
   'media-file-access',
   'media-file-missing',
