@@ -352,6 +352,7 @@ pub struct DaemonMcpSurface {
 impl DaemonMcpSurface {
     /// `cwd` reads `user-cwd.txt` of the data folder; `announce` is `announceStoredStateChange('plugins')`
     /// (`McpInputs`' `PluginSeams.announce`); `skills_changed` tells the clients.
+    #[allow(clippy::too_many_arguments, reason = "the surface's own parts, handed over once by the composition")]
     pub fn new(
         cwd: UserCwd,
         headers: Arc<dyn ThreadHeaders>,
