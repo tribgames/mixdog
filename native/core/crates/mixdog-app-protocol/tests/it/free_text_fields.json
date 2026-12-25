@@ -80,6 +80,15 @@
     "/draft/worktree": {
      "source": "native/core/crates/mixdog-core-session/src/session/new_task.rs (a truthy check, replaced with {})",
      "fields": []
+    },
+    "/initialInput/prompt/*/attachmentReference": {
+     "source": "native/core/crates/mixdog-core-host-media/src/attachment_placement.rs (a client's part that carries it is dropped)",
+     "open": {
+      "": {
+       "class": "refused",
+       "reason": "the core's own mark on a note it wrote, never a client's"
+      }
+     }
     }
    },
    "thread/delete": {
@@ -2104,6 +2113,17 @@
      "source": "native/core/crates/mixdog-core-session/src/session/tui_client_methods.rs heavy (reads only the truthiness of `heavy`)",
      "fields": []
     }
+   },
+   "turn/start": {
+    "/input/prompt/*/attachmentReference": {
+     "source": "native/core/crates/mixdog-core-host-media/src/attachment_placement.rs (a client's part that carries it is dropped)",
+     "open": {
+      "": {
+       "class": "refused",
+       "reason": "the core's own mark on a note it wrote, never a client's"
+      }
+     }
+    }
    }
   },
   "notification": {
@@ -3752,6 +3772,8 @@
     "request review/diff/get /oldPath",
     "request review/diff/get /path",
     "request room/send /input/options/pastedImages/*/sourcePath",
+    "request room/send /input/options/pastedTexts/*/sourcePath",
+    "request room/send /input/prompt/*/sourcePath",
     "request search/start /roots/*",
     "request skills/setDisabledSkills /names/*",
     "request skills/skillsStatus /options/cwd",
@@ -3766,6 +3788,8 @@
     "request thread/setCwd /path",
     "request thread/start /draft/projectPath",
     "request thread/start /initialInput/options/pastedImages/*/sourcePath",
+    "request thread/start /initialInput/options/pastedTexts/*/sourcePath",
+    "request thread/start /initialInput/prompt/*/sourcePath",
     "request thread/start /projectPath",
     "request thread/switchContext /input/cwd",
     "request thread/undo /forcePaths/*",
@@ -3787,6 +3811,8 @@
     "request transfer/trash/entry /rel",
     "request transfer/trash/info /path",
     "request turn/start /input/options/pastedImages/*/sourcePath",
+    "request turn/start /input/options/pastedTexts/*/sourcePath",
+    "request turn/start /input/prompt/*/sourcePath",
     "request transfer/serverDownload/begin /downloadsDir",
     "request transfer/serverDownload/begin /root",
     "request transfer/serverDownload/begin /rel",
@@ -4853,6 +4879,8 @@
     "request room/send /input/options/retryAttemptId",
     "request room/send /input/options/retryTurnId",
     "request room/send /input/prompt/*/attachmentRef",
+    "request room/send /input/prompt/*/attachmentReference/**",
+    "request room/send /input/prompt/*/reference",
     "request room/send /input/threadId",
     "request room/send /opId",
     "request room/update /input/members/*",
@@ -5044,6 +5072,8 @@
     "request thread/start /initialInput/options/retryAttemptId",
     "request thread/start /initialInput/options/retryTurnId",
     "request thread/start /initialInput/prompt/*/attachmentRef",
+    "request thread/start /initialInput/prompt/*/attachmentReference/**",
+    "request thread/start /initialInput/prompt/*/reference",
     "request thread/start /opId",
     "request thread/switchContext /opId",
     "request thread/switchContext /threadId",
@@ -5107,6 +5137,8 @@
     "request turn/start /input/options/retryAttemptId",
     "request turn/start /input/options/retryTurnId",
     "request turn/start /input/prompt/*/attachmentRef",
+    "request turn/start /input/prompt/*/attachmentReference/**",
+    "request turn/start /input/prompt/*/reference",
     "request turn/start /opId",
     "request turn/start /threadId",
     "request turn/steer /expectedTurnId",

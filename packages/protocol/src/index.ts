@@ -4600,7 +4600,11 @@ openedPopups: Array<string>, refusedRequests?: Array<BrowserRefusedRequest>, };
 /**
  * Today's `DesktopPastedText`.
  */
-export type PastedText = { id: number, text?: string, attachmentRef?: string, sizeBytes?: number, chars?: number, filename?: string, mimeType?: string, source?: string, };
+export type PastedText = { id: number, text?: string, attachmentRef?: string, sizeBytes?: number, chars?: number, filename?: string, mimeType?: string,
+/**
+ * Where the file was picked, on the PC the core runs on.
+ */
+sourcePath?: string, source?: string, };
 
 /**
  * Result of `pcAccess/approve`. `detail` is an English diagnostic for logs, never shown as copy; `exitCode` is
@@ -5270,16 +5274,40 @@ export type PromptHistoryChange = { "kind": "added", prompt: string, } | { "kind
 /**
  * One part of a prompt (today's `DesktopPromptContent` array form).
  */
-export type PromptPart = { "type": "text", text?: string, textKind?: string, attachmentRef?: string, sizeBytes?: number, mimeType?: string, filename?: string, } | { "type": "image",
+export type PromptPart = { "type": "text", text?: string, textKind?: string, attachmentRef?: string, sizeBytes?: number, mimeType?: string, filename?: string,
+/**
+ * Where the file was picked, on the PC the core runs on.
+ */
+sourcePath?: string,
+/**
+ * The core's own text the model gets in the content's place; a client's is replaced.
+ */
+reference?: string,
+/**
+ * The files a core-made note names: the model reads its text, the transcript does not show it.
+ */
+attachmentReference?: JsonValue, } | { "type": "image",
 /**
  * Base64 bytes; a part that names a stored `attachment_ref` instead has none.
  */
 data?: string, mimeType: string, attachmentRef?: string, sizeBytes?: number, filename?: string,
 /**
+ * Where the image was picked, on the PC the core runs on.
+ */
+sourcePath?: string,
+/**
  * The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order
  * either is in. Anything but a positive integer names no entry and is left out.
  */
-pasteId?: number, } | { "type": "file", data?: string, mimeType: string, filename?: string, attachmentRef?: string, sizeBytes?: number, };
+pasteId?: number, } | { "type": "file", data?: string, mimeType: string, filename?: string, attachmentRef?: string, sizeBytes?: number,
+/**
+ * Where the file was picked, on the PC the core runs on.
+ */
+sourcePath?: string,
+/**
+ * The core's own text the model gets in the content's place; a client's is replaced.
+ */
+reference?: string, };
 
 export type PromptPriority = "now" | "next" | "later";
 

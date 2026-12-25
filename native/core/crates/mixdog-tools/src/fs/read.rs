@@ -67,7 +67,7 @@ const IMAGE_WORKER_INPUT_LIMIT: u64 = 48 * 1024 * 1024;
 /// A paged PDF read spans at most this many pages (`READ_PDF_MAX_PAGES_PER_CALL`).
 pub const READ_PDF_MAX_PAGES_PER_CALL: u64 = 20;
 /// A PDF of up to this many pages is read whole; a longer one shows its first `PDF_PREVIEW_PAGES` (`PDF_WHOLE_READ_MAX_PAGES`).
-const PDF_WHOLE_READ_MAX_PAGES: u64 = 10;
+pub const PDF_WHOLE_READ_MAX_PAGES: u64 = 10;
 const PDF_PREVIEW_PAGES: u64 = 5;
 /// A page without a text layer renders at this width (`PDF_PAGE_IMAGE_WIDTH`).
 const PDF_PAGE_IMAGE_WIDTH: u64 = 1200;

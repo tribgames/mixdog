@@ -221,6 +221,26 @@ pub enum Inbound {
 #[cfg(feature = "replay-controls")]
 pub const REPLAY_STORES_SETTLED: &str = "replay/storesSettled";
 
+/// Where a file was picked means something only when a window of this PC says it: a prompt from any other connection names
+/// its files by what was stored of them alone.
+fn drop_picked_paths(method: &str, params: &mut Value) {
+    let input = match method {
+        "turn/start" | "room/send" => "input",
+        "thread/start" => "initialInput",
+        _ => return,
+    };
+    for files in ["prompt", "options/pastedImages", "options/pastedTexts"] {
+        let each: Vec<&mut Value> = match params.pointer_mut(&format!("/{input}/{files}")) {
+            Some(Value::Array(files)) => files.iter_mut().collect(),
+            Some(Value::Object(files)) => files.values_mut().collect(),
+            _ => continue,
+        };
+        for file in each.into_iter().filter_map(Value::as_object_mut) {
+            file.shift_remove("sourcePath");
+        }
+    }
+}
+
 /// The method-table origin of a registered connection, `None` for one that is gone or was
 /// never registered (the transport's `ConnectionHub::origin_of`). Asked on every request.
 pub type OriginOf = Arc<dyn Fn(ConnectionId) -> Option<Origin> + Send + Sync>;
@@ -675,6 +695,11 @@ impl Shared {
             drop(slot);
             self.reject(conn, &id, &data);
             return Inbound::Continue;
+        }
+        if origin != Origin::Local
+            && let Some(params) = &mut request.params
+        {
+            drop_picked_paths(spec.method, params);
         }
         // The owner decodes its own params from the raw value; the table decode below only
         // validates them and yields the scope and op.

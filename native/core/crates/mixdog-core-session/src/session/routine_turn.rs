@@ -328,6 +328,43 @@ mod tests {
         assert!(!directory.home_thread_open(&ThreadId::from("sess_none")).await.unwrap());
     }
 
+    /// A person's send and a routine's fire give the model their files as the intake placed them, and the row holds none of
+    /// their bytes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_reaches_the_model_placed_whichever_way_it_was_sent() {
+        let rig = Rig::new();
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let record = seen.clone();
+        rig.set_script(Arc::new(move |run| {
+            let record = record.clone();
+            Box::pin(async move {
+                run.port.input_durable().await.expect("input durable");
+                record.lock().unwrap().push(run.input_body["content"].clone());
+                crate::session::RunOutcome::Completed(Box::default())
+            })
+        }));
+        let mut deps = rig.deps_parts(rig.store.clone());
+        deps.prompt_intake = Arc::new(crate::session::testing::PlacesFiles);
+        deps.transcript = Arc::new(crate::session::transcript::RecordTranscript);
+        let directory = Arc::new(SessionDirectory::new(Arc::new(deps)));
+        let handle = start_thread(&directory).await;
+        let content =
+            json!([{ "type": "text", "text": "read it" }, { "type": "file", "data": "JVBERi0xLjQ=", "mimeType": "application/pdf", "filename": "a.pdf" }]);
+
+        let params = json!({ "threadId": handle.id, "opId": "op-file", "input": { "prompt": content } });
+        handle
+            .request(CoreRequest { method: Method("turn/start"), params, op: Some(OpId::from("op-file")), ctx: CallContext::internal("test") })
+            .await
+            .expect("sent");
+        eventually_on!(&[&handle.cell.stepped], || (seen.lock().unwrap().len() == 1 && idle(&handle)).then_some(())).await;
+        directory.run_routine_turn(RoutineTurn { content, ..routine("routine_1", &handle.id) }, Box::new(|| {}), CancellationToken::new()).await;
+        let sent = seen.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        for content in &sent {
+            assert_eq!((&content[1]["reference"], content[1].get("data")), (&json!("[kept on disk]"), None), "{content}");
+        }
+    }
+
     /// A wake is one turn with the prompt as its input row, the submission id and the hop in its
     /// transcript meta (no marker row); its receiver answers with the end status.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

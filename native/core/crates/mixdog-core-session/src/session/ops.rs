@@ -55,6 +55,14 @@ pub(crate) fn digest(params: &Value) -> String {
         // The core's own mark, made of the routes as they stand: a send again under other routes is the same send.
         fields.shift_remove(super::pending::WAITS_KEY);
     }
+    // Where the files were found at the intake, the core's own too: a send again after one is gone is the same send.
+    if let Some(Value::Array(parts)) = params.pointer_mut("/input/prompt") {
+        parts.retain(|part| part.get("attachmentReference").is_none());
+        for part in parts.iter_mut().filter_map(Value::as_object_mut) {
+            part.shift_remove("reference");
+            part.shift_remove("sourcePath");
+        }
+    }
     let bytes = serde_json::to_vec(&canonical(params)).expect("json serializes");
     let hash = Sha256::digest(&bytes);
     let mut out = String::with_capacity(71);
@@ -90,6 +98,21 @@ mod tests {
 
     fn op(id: &str) -> OpId {
         OpId::from(id.to_owned())
+    }
+
+    /// A picked file moved away between a send and its repeat: the repeat names the stored copy, and is still the same send.
+    #[test]
+    fn a_send_again_whose_file_is_gone_is_the_same_send() {
+        let sent = |parts: Value| digest(&serde_json::json!({ "input": { "prompt": parts } }));
+        let file = |extra: Value| {
+            let mut part = serde_json::json!({ "type": "file", "attachmentRef": "a", "mimeType": "application/pdf" });
+            part.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            part
+        };
+        let note = serde_json::json!({ "type": "text", "text": "[Attached files on this PC:\n- /p/a.pdf\n]", "attachmentReference": { "kind": "files" } });
+        let first = sent(serde_json::json!([file(serde_json::json!({ "sourcePath": "/p/a.pdf", "reference": "Path: /p/a.pdf" })), note]));
+        assert_eq!(first, sent(serde_json::json!([file(serde_json::json!({ "reference": "Path: /files/a.pdf" }))])));
+        assert_ne!(first, sent(serde_json::json!([file(serde_json::json!({ "filename": "other.pdf" }))])));
     }
 
     #[test]

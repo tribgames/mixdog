@@ -23,6 +23,12 @@ impl AttachmentText for StoreAttachments {
         self.media_part(part, native_pdf).await
     }
 
+    async fn kept_path(&self, path: &str) -> Option<String> {
+        let (store, named) = (self.store.clone(), path.to_owned());
+        let kept = on_lane_wait(self.interactive, &CancellationToken::new(), move |lane| store.kept_copy(lane, &named)).await;
+        kept.unwrap_or_else(|_| Some(path.to_owned()))
+    }
+
     async fn text_of(&self, part: &ContentPart) -> Result<Option<String>, Box<ProviderError>> {
         let ContentPart::File { source: BinarySource::AttachmentRef(reference), mime_type, filename, text: Some(text) } = part else {
             return Ok(None);
@@ -173,5 +179,50 @@ mod tests {
             ContentPart::File { source: BinarySource::AttachmentRef("0".repeat(64)), mime_type: "application/pdf".into(), filename: None, text: None };
         assert_eq!(store.text_of(&not_text).await.unwrap(), None);
         assert!(store.text_of(&part("not-a-digest".into(), None, None)).await.is_err());
+    }
+
+    /// A file sent by its path is read from the store's copy: one cleaned up since is made again, byte for byte, before the
+    /// request names it, one whose bytes are gone too is said to be unavailable, and a copy that is there is left alone.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_copy_that_was_removed_is_there_again_before_the_model_is_told_its_path() {
+        use mixdog_core_api::domain::provider::{Content, Message, Role};
+        let (_dir, store, hex) = stored("a long log").await;
+        let copy = |reference: &str| store.store.copies_dir().join(reference).join("server.log");
+        let named = |path: &std::path::Path| {
+            let meta = serde_json::json!({ "type": "file", "attachmentRef": "x", "filename": "server.log" });
+            ContentPart::Text(format!("[kept\nPath: {}\nread it]", path.display()), meta.as_object().cloned())
+        };
+        let note = |path: &std::path::Path| {
+            let meta =
+                serde_json::json!({ "kind": "files", "files": [{ "name": "server.log", "path": path }, { "name": "mine.txt", "path": "/home/me/mine.txt" }] });
+            ContentPart::Text(format!("[Attached files on this PC:\n- {}\n- /home/me/mine.txt\n]", path.display()), meta.as_object().cloned())
+        };
+        let sent = async |parts: Vec<ContentPart>| {
+            let messages = vec![Message::new(Role::User, Content::Parts(parts))];
+            mixdog_agent::attachments::resolve_text_attachments(messages, &store).await.unwrap().remove(0).content
+        };
+        let (kept, gone) = (copy(&hex), copy(&"0".repeat(64)));
+        assert_eq!(sent(vec![named(&kept), note(&kept)]).await, Content::Parts(vec![named(&kept), note(&kept)]), "the same words");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"a long log");
+        std::fs::write(&kept, b"worked on").unwrap();
+        sent(vec![named(&kept)]).await;
+        assert_eq!(std::fs::read(&kept).unwrap(), b"worked on");
+        let elsewhere = std::path::Path::new("/old/prompt-attachments/files").join(&hex).join("server.log");
+        assert_eq!(sent(vec![named(&elsewhere)]).await, sent(vec![named(&kept)]).await, "a moved data folder");
+        let store_files = [kept.clone(), store.store.path(&mixdog_store::blobs::digest_of_reference(&hex).unwrap())];
+        let beside = kept.parent().unwrap().join("..").join("..").join("origins");
+        let (blobs, owned) = (store.store.clone(), [&store_files[..], &[beside, "/etc/passwd".into()]].concat());
+        let own = on_lane_wait(store.interactive, &CancellationToken::new(), move |lane| {
+            owned.iter().map(|path| blobs.own_file(lane, &path.to_string_lossy()).is_some()).collect::<Vec<_>>()
+        })
+        .await;
+        assert_eq!(own.unwrap(), [true, true, false, false], "only the store's own files are linked for an agent");
+        let Content::Parts(parts) = sent(vec![named(&gone), note(&gone)]).await else { panic!("parts") };
+        let text = |part: &ContentPart| match part {
+            ContentPart::Text(text, _) => text.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(text(&parts[0]), "[attachment unavailable: server.log]");
+        assert_eq!(text(&parts[1]), "[Attached files on this PC:\n- [attachment unavailable: server.log]\n- /home/me/mine.txt\n]");
     }
 }

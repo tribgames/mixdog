@@ -407,6 +407,11 @@ impl Attachments for Stored {
         mixdog_core::run_host::attachment_store::stored_path(&self.blobs, reference).map(|path| path.to_string_lossy().into_owned())
     }
 
+    async fn file_at(&self, path: &str) -> Option<String> {
+        let (blobs, named) = (self.blobs.clone(), path.to_owned());
+        on_lane_wait(self.interactive, &CancellationToken::new(), move |lane| blobs.own_file(lane, &named)).await.ok()?
+    }
+
     async fn keep_image(&self, image: mixdog_acp::runs::ShownImage) -> Option<mixdog_acp::runs::KeptImage> {
         if image.bytes.is_empty() || image.bytes.len() as u64 > mixdog_acp::turn::PICTURE_MAX_BYTES {
             return None;

@@ -33,6 +33,40 @@ pub trait AttachmentText: Send + Sync {
         let _ = (part, native_pdf);
         Ok(None)
     }
+
+    /// `path` as this request can name it, when it is the store's own copy of an attachment: made again where it is gone,
+    /// `None` when it can never be read again. Any other path is answered as it is. Cancel-safe.
+    async fn kept_path(&self, path: &str) -> Option<String> {
+        Some(path.to_owned())
+    }
+}
+
+/// The text that stands for attached files, with every path in it one the model can read now. The paths of a files note are
+/// in its object; a single file's is the line that begins with `Path: `.
+async fn with_kept_paths(text: &str, meta: &serde_json::Map<String, serde_json::Value>, resolver: &dyn AttachmentText) -> Option<String> {
+    let field = |value: &serde_json::Value, key: &str| value.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned();
+    let named: Vec<(String, String)> = match meta.get("files").and_then(serde_json::Value::as_array) {
+        Some(files) => files.iter().map(|file| (field(file, "path"), field(file, "name"))).collect(),
+        None => {
+            let path = text.lines().find_map(|line| line.strip_prefix("Path: "))?;
+            vec![(path.to_owned(), meta.get("filename").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())]
+        }
+    };
+    let mut out = text.to_owned();
+    for (path, name) in named.into_iter().filter(|(path, _)| !path.is_empty()) {
+        match resolver.kept_path(&path).await {
+            Some(kept) if kept == path => {}
+            Some(kept) => out = out.replace(&path, &kept),
+            None => {
+                let gone = format!("[attachment unavailable: {}]", if name.is_empty() { "file" } else { &name });
+                if !meta.contains_key("files") {
+                    return Some(gone);
+                }
+                out = out.replace(&path, &gone);
+            }
+        }
+    }
+    (out != text).then_some(out)
 }
 
 fn is_reference(part: &ContentPart) -> bool {
@@ -70,12 +104,19 @@ pub async fn resolve_media_attachments(
     Ok(messages)
 }
 
-/// The messages with every text-attachment reference replaced, in place, by its text part.
+/// The messages with every text-attachment reference replaced, in place, by its text part, and every text that names a file
+/// the store keeps naming one that is there ([`AttachmentText::kept_path`]).
 pub async fn resolve_text_attachments(mut messages: Vec<Message>, resolver: &dyn AttachmentText) -> Result<Vec<Message>, Box<ProviderError>> {
     for message in &mut messages {
         let Content::Parts(parts) = &mut message.content else { continue };
-        for part in parts.iter_mut().filter(|p| is_reference(p)) {
-            if let Some(text) = resolver.text_of(part).await? {
+        for part in parts.iter_mut() {
+            if let ContentPart::Text(text, Some(meta)) = part {
+                if let Some(kept) = with_kept_paths(text, meta, resolver).await {
+                    *text = kept;
+                }
+            } else if is_reference(part)
+                && let Some(text) = resolver.text_of(part).await?
+            {
                 *part = ContentPart::Text(text, None);
             }
         }

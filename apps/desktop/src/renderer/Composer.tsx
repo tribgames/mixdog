@@ -26,7 +26,7 @@ import type { CommandSurface as CommandSurfaceName, SettingsSection } from './sl
 import { touchPrimaryPointer } from './surface-input-focus';
 import { useSuggestionSwipe } from './composer-suggestion-swipe';
 
-import { ATTACHMENT_ACCEPT, COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
+import { COMPOSER_PLACEHOLDERS, attachmentUnread } from './composer-support';
 import { useComposerMediaRefusal } from './composer-media-model';
 import { ComposerPastedTextDialog } from './ComposerPastedTextDialog';
 import type { PendingPromptItem } from './conversation-prompt-items';
@@ -1324,7 +1324,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           </div>
         </div>
         <ComposerFooter
-          attachAccept={ATTACHMENT_ACCEPT}
           fileInput={fileInput}
           onFilesChosen={(files) => {
             if (!undoLocked) void attachFiles(files);

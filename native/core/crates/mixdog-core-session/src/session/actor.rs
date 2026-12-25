@@ -862,7 +862,7 @@ fn prompt_text(input: &TurnInput) -> String {
         PromptContent::Parts(parts) => parts
             .iter()
             .filter_map(|part| match part {
-                PromptPart::Text { text: Some(text), attachment_ref: None, .. } => Some(text.as_str()),
+                PromptPart::Text { text: Some(text), attachment_ref: None, attachment_reference: None, .. } => Some(text.as_str()),
                 _ => None,
             })
             .collect(),

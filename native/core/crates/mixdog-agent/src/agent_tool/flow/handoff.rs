@@ -24,7 +24,7 @@ fn slice_units(text: String, max: usize) -> String {
 
 use mixdog_js::truthy_opt as truthy;
 
-/// `sanitizeHandoffParts`: only the reference fields of `parts`, never inline bytes or paths.
+/// `sanitizeHandoffParts`: only the reference fields of `parts` and where the file is, never inline bytes.
 pub fn sanitize_handoff_parts(parts: &[Value]) -> Vec<Value> {
     let mut out = Vec::new();
     for part in parts {
@@ -53,6 +53,9 @@ pub fn sanitize_handoff_parts(parts: &[Value]) -> Vec<Value> {
         entry.insert("sizeBytes".into(), size);
         entry.insert("mimeType".into(), slice_units(mime, 100).into());
         entry.insert("filename".into(), slice_units(name, 200).into());
+        if let Some(source) = part.get("sourcePath").and_then(Value::as_str).filter(|path| !path.is_empty()) {
+            entry.insert("sourcePath".into(), source.into());
+        }
         out.push(Value::Object(entry));
     }
     out

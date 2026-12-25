@@ -139,7 +139,6 @@ export const ComposerModelLine = memo(function ComposerModelLine({
 /** The composer card's bottom row: attach/skill/goal menu, dictation and the
  *  send/stop disc. */
 export function ComposerFooter({
-  attachAccept,
   fileInput,
   onFilesChosen,
   textarea,
@@ -185,7 +184,6 @@ export function ComposerFooter({
   /** Agent mode: no model or effort controls (the agent's profile sets them);
    *  the + menu keeps attachments and, in a room, "Call an agent". */
   agentMode?: boolean;
-  attachAccept: string;
   fileInput: RefObject<HTMLInputElement | null>;
   onFilesChosen: (files: FileList) => void;
   textarea: RefObject<HTMLTextAreaElement | null>;
@@ -259,7 +257,6 @@ export function ComposerFooter({
         type="file"
         hidden
         multiple
-        accept={attachAccept}
         onChange={(event) => {
           if (event.currentTarget.files) onFilesChosen(event.currentTarget.files);
           event.currentTarget.value = '';

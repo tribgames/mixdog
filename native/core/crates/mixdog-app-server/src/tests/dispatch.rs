@@ -247,6 +247,39 @@ async fn origin_rules_come_from_the_table() {
     assert!(phone.response(2).await.get("result").is_some());
 }
 
+/// A phone or another PC names a path of its own, or guesses one of this PC's: only a window of this PC says where a file
+/// was picked.
+#[tokio::test(start_paused = true)]
+async fn only_a_window_of_this_pc_says_where_a_file_was_picked() {
+    let rig = Rig::new();
+    rig.core.mock.directory().insert(ThreadId::from("x"));
+    let samples = Samples::new();
+    let file = |path: bool| {
+        let mut file = json!({ "type": "file", "data": "QUJD", "mimeType": "application/pdf", "filename": "a.pdf" });
+        let mut text = json!({ "id": 1, "text": "a", "source": "file" });
+        for named in [&mut file, &mut text] {
+            if path {
+                named["sourcePath"] = json!("C:/Users/me/.ssh/config");
+            }
+        }
+        json!({ "prompt": [{ "type": "text", "text": "see" }, file], "options": { "pastedTexts": { "1": text } } })
+    };
+    for (id, origin) in [(1, Origin::Local), (2, Origin::Ssh), (3, Origin::Relay)] {
+        let client = rig.connect(id, origin);
+        client.initialize(super::VERSION, json!({}));
+        client.response(0).await;
+        for (n, (method, input)) in [("turn/start", "input"), ("thread/start", "initialInput"), ("room/send", "input")].into_iter().enumerate() {
+            let mut params = samples.params(method);
+            params["opId"] = json!(format!("op-{id}-{n}"));
+            let mut expected = params.clone();
+            params[input] = file(true);
+            expected[input] = file(origin == Origin::Local);
+            client.request(n as i64 + 1, method, params);
+            assert_eq!(client.response(n as i64 + 1).await["result"]["params"], expected, "{method} from {origin:?}");
+        }
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn handoff_secrets_accept_local_and_ssh_desktops_but_refuse_relay() {
     let rig = Rig::new();

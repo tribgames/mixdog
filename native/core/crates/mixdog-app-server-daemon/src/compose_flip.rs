@@ -4431,6 +4431,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let prompt_intake: Arc<dyn mixdog_core_session::session::PromptIntake> = Arc::new(mixdog_core::run_host::prompt_intake::PdfPromptIntake {
                 reader: attachments.clone(),
                 docs: documents.clone(),
+                placement: mixdog_core::run_host::attachment_placement::AttachmentPlacement {
+                    files: attachment_files.clone(),
+                    facts: attachment_facts.clone(),
+                    docs: documents.clone(),
+                    reader: attachments.clone(),
+                    access: late_attachments.clone(),
+                    interactive: b.tokens.interactive_io,
+                    data_dir: b.data_dir.clone(),
+                },
                 native_pdf: {
                     let routes = route_traits.clone();
                     Arc::new(move |provider: &str| routes.native_pdf(provider))

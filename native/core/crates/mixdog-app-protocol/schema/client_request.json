@@ -8000,6 +8000,13 @@
             "null"
           ]
         },
+        "sourcePath": {
+          "description": "Where the file was picked, on the PC the core runs on.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "text": {
           "type": [
             "string",
@@ -9826,6 +9833,9 @@
                 "null"
               ]
             },
+            "attachmentReference": {
+              "description": "The files a core-made note names: the model reads its text, the transcript does not show it."
+            },
             "filename": {
               "type": [
                 "string",
@@ -9838,9 +9848,23 @@
                 "null"
               ]
             },
+            "reference": {
+              "description": "The core's own text the model gets in the content's place; a client's is replaced.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "sourcePath": {
+              "description": "Where the file was picked, on the PC the core runs on.",
+              "type": [
+                "string",
                 "null"
               ]
             },
@@ -9907,6 +9931,13 @@
                 "null"
               ]
             },
+            "sourcePath": {
+              "description": "Where the image was picked, on the PC the core runs on.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "enum": [
                 "image"
@@ -9943,9 +9974,23 @@
             "mimeType": {
               "type": "string"
             },
+            "reference": {
+              "description": "The core's own text the model gets in the content's place; a client's is replaced.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "sizeBytes": {
               "type": [
                 "number",
+                "null"
+              ]
+            },
+            "sourcePath": {
+              "description": "Where the file was picked, on the PC the core runs on.",
+              "type": [
+                "string",
                 "null"
               ]
             },

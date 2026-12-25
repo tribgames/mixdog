@@ -111,9 +111,9 @@ pub fn prompt_of(content: &Content) -> Prompt {
             parts
                 .iter()
                 .map(|part| match part {
-                    ContentPart::Text(text, _) => PromptPart::Text { text: Some(text.clone()), attachment_ref: None },
-                    // A stored text attachment keeps its body in the blob store: no typed text.
-                    ContentPart::File { text: Some(_), .. } => PromptPart::Text { text: None, attachment_ref: None },
+                    ContentPart::Text(text, None) => PromptPart::Text { text: Some(text.clone()), attachment_ref: None },
+                    // A stored text attachment keeps its body in the blob store, and a text that stands for a file is the core's: no typed text.
+                    ContentPart::Text(_, Some(_)) | ContentPart::File { text: Some(_), .. } => PromptPart::Text { text: None, attachment_ref: None },
                     _ => PromptPart::Other,
                 })
                 .collect(),

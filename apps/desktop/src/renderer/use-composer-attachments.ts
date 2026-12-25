@@ -292,6 +292,13 @@ async function ingestComposerFiles(
   };
 
   const attachOne = async (index: number, file: File, serverPath?: string): Promise<void> => {
+    // Native selections retain their OS path; materialized internal drops
+    // need the source path carried separately from their in-memory File.
+    const path =
+      sourcePaths?.get(file) ||
+      serverPath ||
+      (serverWindow ? '' : window.mixdogDesktop?.folderPathForFile?.(file)) ||
+      '';
     try {
       // A file no slot may be left for is not read before the earlier ones took theirs.
       await waitForBudget(index);
@@ -325,7 +332,9 @@ async function ingestComposerFiles(
               ...inline,
               metadataText: [inline.metadataText, `[Uploaded to the server: ${serverPath}]`].filter(Boolean).join('\n'),
             }
-          : inline;
+          : path
+            ? { ...inline, sourcePath: path }
+            : inline;
       const policy = attachmentPolicy(attachmentsRef.current, attachment);
       if (!policy.error && insertAttachment(attachment, new Set(ids.slice(index + 1)))) {
         settleSlot(index, 'attached');
@@ -338,14 +347,7 @@ async function ingestComposerFiles(
         droppedByIndex[index] = file;
         return;
       }
-      // Native selections retain their OS path; materialized internal drops
-      // need the source path carried separately from their in-memory File.
-      leaveOut(
-        index,
-        file,
-        reason,
-        sourcePaths?.get(file) || serverPath || (serverWindow ? '' : window.mixdogDesktop?.folderPathForFile?.(file))
-      );
+      leaveOut(index, file, reason, path);
     } finally {
       settleSlot(index, 'failed');
     }

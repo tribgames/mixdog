@@ -37,7 +37,7 @@ pub use mixdog_core_host_adapters::{
     local_models, model_proxy_pc, process, proxy_providers, quota_channel, quota_usage, reactions, session_cache_opts, single_flight, step_judge,
     thinking_binding, vault,
 };
-pub use mixdog_core_host_media::{attachment_reference, attachment_store, media};
+pub use mixdog_core_host_media::{attachment_placement, attachment_reference, attachment_store, media};
 pub mod agent_activity;
 pub mod agent_board;
 pub mod agent_inputs;

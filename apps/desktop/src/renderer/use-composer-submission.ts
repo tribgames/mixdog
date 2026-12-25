@@ -99,6 +99,8 @@ function base64Bytes(data: string): number {
   return Math.floor((data.length * 3) / 4) - padding;
 }
 
+const sourceOf = ({ sourcePath }: ComposerAttachment): { sourcePath?: string } => (sourcePath ? { sourcePath } : {});
+
 /** Expands chip-only tokens, keeps the attachments the text references and
  *  builds the wire content plus the pasted-item side tables. */
 export function buildSubmissionContent(submittedDraft: string, submittedAttachments: ComposerAttachment[]) {
@@ -121,6 +123,7 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
         filename: attachment.name,
         mimeType: attachment.mimeType,
         source: attachment.source || 'file',
+        ...sourceOf(attachment),
       };
     } else if (attachment.kind === 'image') {
       pastedImages[String(attachment.id)] = {
@@ -132,6 +135,7 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
         ...(attachment.originalRef
           ? { originalRef: attachment.originalRef, originalMediaType: attachment.originalMimeType }
           : {}),
+        ...sourceOf(attachment),
         ...(attachment.metadataText ? { metadataText: attachment.metadataText } : {}),
       };
     }
@@ -142,7 +146,13 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
   if (expandedText) contentParts.push({ type: 'text', text: expandedText });
   for (const attachment of imageAttachments) {
     if (attachment.metadataText) contentParts.push({ type: 'text', text: attachment.metadataText });
-    contentParts.push({ type: 'image', data: attachment.data, mimeType: attachment.mimeType, pasteId: attachment.id });
+    contentParts.push({
+      type: 'image',
+      data: attachment.data,
+      mimeType: attachment.mimeType,
+      pasteId: attachment.id,
+      ...sourceOf(attachment),
+    });
   }
   for (const attachment of fileAttachments) {
     contentParts.push({
@@ -150,6 +160,7 @@ export function buildSubmissionContent(submittedDraft: string, submittedAttachme
       data: attachment.data,
       mimeType: attachment.mimeType,
       filename: attachment.name,
+      ...sourceOf(attachment),
     });
   }
   const content: DesktopPromptContent = imageAttachments.length || fileAttachments.length ? contentParts : expandedText;

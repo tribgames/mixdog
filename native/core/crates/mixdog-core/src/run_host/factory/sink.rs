@@ -601,9 +601,11 @@ impl crate::run_host::steer::SteerCommitter for PortSink {
         if self.port.is_cancelled() {
             return Err(SteerCommitError::Aborted);
         }
+        let sent = Value::Array(permit.inputs().iter().filter_map(|input| input.content.as_array()).flatten().cloned().collect());
         let mut prepared = Vec::with_capacity(messages.len());
         for message in messages {
-            let row = row_of(&message);
+            let mut row = row_of(&message);
+            mixdog_agent::message_row::keep_file_fields(&mut row, &sent);
             let (mut row, visible, prompt) = tokio::select! {
                 biased;
                 () = self.port.cancelled() => return Err(SteerCommitError::Aborted),

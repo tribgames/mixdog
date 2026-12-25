@@ -2336,6 +2336,23 @@ impl super::PromptIntake for TakesFilesOn {
     }
 }
 
+/// An intake that sends every stored file by a path.
+pub struct PlacesFiles;
+
+#[async_trait::async_trait]
+impl super::PromptIntake for PlacesFiles {
+    async fn admit(&self, _: &ThreadId, _: &str, _: &str, _: &Value) -> Result<(), super::IntakeRefusal> {
+        Ok(())
+    }
+
+    async fn place(&self, _: &ThreadId, mut prompt: Value) -> Value {
+        for part in prompt.as_array_mut().into_iter().flatten().filter(|part| part["attachmentRef"].is_string()) {
+            part["reference"] = json!("[kept on disk]");
+        }
+        prompt
+    }
+}
+
 /// A task workspace that is a fixed path (no folder is made).
 pub struct FixedTaskWorkspace(pub &'static str);
 

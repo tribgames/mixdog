@@ -6,7 +6,7 @@ import { createRoot } from 'react-dom/client';
 import { JSDOM } from 'jsdom';
 
 import { useComposerAttachments } from './use-composer-attachments.ts';
-import { useComposerSubmission } from './use-composer-submission.ts';
+import { buildSubmissionContent, useComposerSubmission } from './use-composer-submission.ts';
 import { attachmentContextNotice } from './composer-attachments.ts';
 import { stashComposerAttachments, takeStashedComposerAttachments } from './composer-draft.ts';
 import { localFilesFromPaths, MIXDOG_ABSOLUTE_PATHS_MIME, MIXDOG_PROJECT_PATHS_MIME } from './file-drag.ts';
@@ -21,6 +21,7 @@ import {
   MAX_OFFICE_FILE_BYTES,
   MAX_PDF_FILE_BYTES,
 } from './composer-support.tsx';
+import { MAX_PROMPT_FILE_BYTES } from '../shared/prompt-limits.ts';
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://mixdog.test/' });
 const previous = new Map(
@@ -289,14 +290,13 @@ test('mixed files retain successful image, PDF and text attachments and every re
     [
       { name: 'photo.png', kind: 'image', data: Buffer.from('png').toString('base64') },
       { name: 'report.pdf', kind: 'pdf', data: Buffer.from('%PDF-1.4').toString('base64') },
+      { name: 'data.bin', kind: 'office', data: Buffer.from([0, 1, 2]).toString('base64') },
       { name: 'notes.txt', kind: 'text', data: 'notes' },
     ]
   );
   assert.equal(harness.current.draft.match(/C:\/files\/vector\.svg/g)?.length, 1);
-  assert.equal(harness.current.draft.match(/C:\/files\/data\.bin/g)?.length, 1);
-  assert.doesNotMatch(harness.current.draft, /C:\/files\/(?:photo\.png|report\.pdf|notes\.txt)/);
+  assert.doesNotMatch(harness.current.draft, /C:\/files\/(?:photo\.png|report\.pdf|data\.bin|notes\.txt)/);
   assert.match(harness.current.attachmentError, /vector\.svg: this file type can't be attached\. Its path was added/);
-  assert.match(harness.current.attachmentError, /data\.bin: this file type can't be attached\. Its path was added/);
 });
 
 test('files without an accessible local path show the limitation without inventing a path', async (t) => {
@@ -486,7 +486,7 @@ const OVERSIZED_FILES = [
   sizedFile('large.png', 'image/png', 12_000_001),
   sizedFile('large.pdf', 'application/pdf', MAX_PDF_FILE_BYTES + 1),
   sizedFile('large.docx', '', MAX_OFFICE_FILE_BYTES + 1),
-  sizedFile('large.txt', 'text/plain', MAX_INLINE_FILE_BYTES + 1),
+  sizedFile('large.txt', 'text/plain', MAX_PROMPT_FILE_BYTES + 1),
   sizedFile('large.mp4', 'video/mp4', MAX_MEDIA_FILE_BYTES + 1),
   sizedFile('recording', 'audio/mpeg', MAX_MEDIA_FILE_BYTES + 1),
 ];
@@ -512,6 +512,60 @@ test('oversized files on this computer go by their path, told as information and
   );
 });
 
+for (const [where, api, sourcePath] of [
+  ['on this computer', { folderPathForFile: (file) => `C:/files/${file.name}` }, (name) => `C:/files/${name}`],
+  ['on a phone', {}, () => undefined],
+]) {
+  test(`a large text file, an archive and a file of unknown type are cards ${where}`, async (t) => {
+    const harness = await mountComposer(t, { api });
+    const log = 'x'.repeat(MAX_INLINE_FILE_BYTES + 1);
+    await harness.attach([
+      new File([log], 'server.log', { type: '' }),
+      new File(['PK\u0003\u0004\0'], 'backup.zip', { type: 'application/zip' }),
+      new File([new Uint8Array([0, 1])], 'data.bin', { type: '' }),
+    ]);
+    assert.deepEqual(
+      harness.current.attachments.map((chip) => [chip.kind, chip.mimeType, chip.token, chip.sourcePath]),
+      [
+        ['office', 'text/plain', '[File #1: server.log]', sourcePath('server.log')],
+        ['office', 'application/zip', '[File #2: backup.zip]', sourcePath('backup.zip')],
+        ['office', 'application/octet-stream', '[File #3: data.bin]', sourcePath('data.bin')],
+      ]
+    );
+    assert.equal(Buffer.from(harness.current.attachments[0].data, 'base64').length, log.length);
+    assert.equal(harness.current.draft, '');
+    assert.equal(harness.current.attachmentError, '');
+    const { content } = buildSubmissionContent('look', harness.current.attachments);
+    assert.deepEqual(
+      content.slice(1).map(({ type, filename }) => [type, filename]),
+      [
+        ['file', 'server.log'],
+        ['file', 'backup.zip'],
+        ['file', 'data.bin'],
+      ]
+    );
+  });
+}
+
+test('a chip of a file on this computer keeps where it was picked, and a send tells it for every kind', async (t) => {
+  const harness = await mountComposer(t, { api: { folderPathForFile: (file) => `C:/files/${file.name}` } });
+  await harness.attach([
+    new File(['png'], 'photo.png', { type: 'image/png' }),
+    new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }),
+    new File(['notes'], 'notes.txt', { type: 'text/plain' }),
+  ]);
+  const { content, pastedImages, pastedTexts } = buildSubmissionContent('look', harness.current.attachments);
+  assert.deepEqual(
+    content.slice(1).map(({ type, sourcePath }) => [type, sourcePath]),
+    [
+      ['image', 'C:/files/photo.png'],
+      ['file', 'C:/files/report.pdf'],
+    ]
+  );
+  assert.equal(Object.values(pastedImages)[0].sourcePath, 'C:/files/photo.png');
+  assert.equal(Object.values(pastedTexts)[0].sourcePath, 'C:/files/notes.txt');
+});
+
 test('oversized files without a local path keep their size limit as the error', async (t) => {
   const harness = await mountComposer(t, { draft: 'keep this' });
   await harness.attach(OVERSIZED_FILES);
@@ -521,7 +575,7 @@ test('oversized files without a local path keep their size limit as the error', 
   assert.match(harness.current.attachmentError, /large\.png: use PNG, JPEG, GIF, or WebP under 12 MB/);
   assert.match(harness.current.attachmentError, /large\.pdf: PDFs must be under 20 MB/);
   assert.match(harness.current.attachmentError, /large\.docx: Office files must be under 20 MB/);
-  assert.match(harness.current.attachmentError, /large\.txt: text files must be under 750 KB/);
+  assert.match(harness.current.attachmentError, /large\.txt: files must be under 20 MB/);
   assert.match(harness.current.attachmentError, /large\.mp4: audio and video files must be under 20 MB/);
 });
 
@@ -1237,7 +1291,7 @@ test('a server window checks a file before uploading it: only what attaches or g
     },
   });
   await harness.attach([
-    new File([PNG_BYTES], 'tool.exe'),
+    new File(['<svg/>'], 'art.svg', { type: 'image/svg+xml' }),
     new File(['<html>'], 'fake.pdf'),
     new File([PNG_BYTES], 'photo.docx'),
     new File([PNG_BYTES], 'photo.txt'),
@@ -1245,17 +1299,18 @@ test('a server window checks a file before uploading it: only what attaches or g
     new File(['x'.repeat(MAX_INLINE_FILE_BYTES + 1)], 'long.log'),
     ...Array.from({ length: MAX_COMPOSER_ATTACHMENTS + 1 }, (_, index) => new File(['ID3'], `${index}.mp3`)),
   ]);
-  assert.deepEqual(uploaded, ['long.log', ...Array.from({ length: 8 }, (_, index) => `${index}.mp3`)]);
+  assert.deepEqual(uploaded, ['long.log', ...Array.from({ length: 7 }, (_, index) => `${index}.mp3`)]);
   assert.equal(harness.current.attachments.length, MAX_COMPOSER_ATTACHMENTS);
-  assert.equal(harness.current.draft, '/srv/long.log keep this');
+  assert.equal(harness.current.draft, 'keep this');
+  assert.equal(harness.current.attachments[0].name, 'long.log');
   assert.deepEqual(harness.current.attachmentError.split('\n'), [
-    "tool.exe: this file type can't be attached.",
+    "art.svg: this file type can't be attached.",
     'fake.pdf: this file is not a valid PDF.',
     'photo.docx: this file is not a valid Office file.',
     "photo.txt: this file's contents are not text, so it can't be attached.",
     'empty.md: the file is empty.',
     ATTACHABLE,
-    'Attach up to 8 items at a time. Not attached: 8.mp3.',
+    'Attach up to 8 items at a time. Not attached: 7.mp3, 8.mp3.',
   ]);
 });
 

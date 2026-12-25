@@ -277,6 +277,18 @@ pub enum PromptPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         filename: Option<String>,
+        /// Where the file was picked, on the PC the core runs on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        source_path: Option<String>,
+        /// The core's own text the model gets in the content's place; a client's is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        reference: Option<String>,
+        /// The files a core-made note names: the model reads its text, the transcript does not show it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        attachment_reference: Option<JsonValue>,
     },
     #[serde(rename_all = "camelCase")]
     Image {
@@ -294,6 +306,10 @@ pub enum PromptPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional))]
         filename: Option<String>,
+        /// Where the image was picked, on the PC the core runs on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        source_path: Option<String>,
         /// The id of the `pastedImages` entry this image is: what ties the entry's name and place to it, whatever order
         /// either is in. Anything but a positive integer names no entry and is left out.
         #[serde(default, deserialize_with = "paste_id", skip_serializing_if = "Option::is_none")]
@@ -315,6 +331,14 @@ pub enum PromptPart {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(feature = "codegen", ts(optional, type = "number"))]
         size_bytes: Option<serde_json::Number>,
+        /// Where the file was picked, on the PC the core runs on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        source_path: Option<String>,
+        /// The core's own text the model gets in the content's place; a client's is replaced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "codegen", ts(optional))]
+        reference: Option<String>,
     },
 }
 
@@ -389,6 +413,9 @@ pub struct PastedText {
     pub filename: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime_type: Option<String>,
+    /// Where the file was picked, on the PC the core runs on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
 }

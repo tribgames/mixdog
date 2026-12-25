@@ -43,6 +43,7 @@ pub use edit::WriteTool;
 pub use list::ListTool;
 pub use patch::ApplyPatchTool;
 pub use patch_review::check_edit_syntax_on_durability;
+pub use read::PDF_WHOLE_READ_MAX_PAGES;
 pub use read::READ_PDF_MAX_PAGES_PER_CALL;
 pub use read::ReadTool;
 pub(crate) use read::normalize_input_path;
@@ -111,6 +112,16 @@ pub fn admit_read_path(cwd: &std::path::Path, raw: &str) -> Result<std::path::Pa
         return Err(refusal);
     }
     Ok(full)
+}
+
+/// Text over this many tokens goes into a prompt as its path: whole, it would fill much of the context window and be sent
+/// again with every request, where the model needs only parts of it.
+const INLINE_TEXT_MAX_TOKENS: u64 = 25_000;
+/// A token holds at most four characters and a character at most four bytes, so a longer text is over the limit uncounted.
+const TEXT_MAX_BYTES_PER_TOKEN: u64 = 16;
+
+pub fn is_large_text(text: &str) -> bool {
+    text.len() as u64 > INLINE_TEXT_MAX_TOKENS * TEXT_MAX_BYTES_PER_TOKEN || mixdog_js::token_estimate::estimate_tokens(text) > INLINE_TEXT_MAX_TOKENS
 }
 
 /// A read locator that names a file without the executor's coordinate or glob expansion.
