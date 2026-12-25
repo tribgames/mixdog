@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Mixdog</title>
+    <!--mixdog-boot-signature-->
+    <!-- The plate of the part, painted before any bundle: what the frame shows until the part stands (separate/main.tsx).
+         Sizes and colours: --titlebar-height, --mx-sheet-gap, --mx-sheet-radius and --mx-workspace-sheet. -->
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+      }
+      #separate-cover {
+        position: fixed;
+        z-index: 10;
+        inset: 36px 2px 2px;
+        box-sizing: border-box;
+        overflow: hidden;
+        border: 1px solid rgb(255 255 255 / 0.08);
+        border-radius: 10px;
+        background: var(--mx-workspace-sheet, #111113);
+      }
+      html[data-mixdog-theme="light"] #separate-cover {
+        border-color: rgb(0 0 0 / 0.08);
+        background: var(--mx-workspace-sheet, #fcfcfc);
+      }
+      #separate-cover img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        object-position: top left;
+      }
+    </style>
+    <script src="./boot.js"></script>
+  </head>
+  <body>
+    <div id="separate-cover" aria-hidden="true"></div>
+    <div id="root"></div>
+    <script type="module" src="/separate/main.tsx"></script>
+  </body>
+</html>

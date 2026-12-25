@@ -1,6 +1,9 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { type SeparateHandover, type SeparatePart, separateKey } from '../../shared/separate-window';
+import { showErrorToast } from '../desktop-toasts';
+import { t } from '../i18n';
 import { terminalPaneModule } from '../lazy-widgets';
+import { resolveAbsoluteLocalPath } from '../local-link-resolver';
 import { SessionTerminalTabs } from '../SessionTerminalTabs';
 import {
   getSessionTerminalTabs,
@@ -11,6 +14,8 @@ import {
 } from '../session-terminal-tabs';
 import { setTerminalCarry, type TerminalCarry } from '../terminal-carry';
 import { requestTerminalFocus } from '../terminal-command-request';
+import { registerTerminalPathOpener, type TerminalPathRequest } from '../terminal-links';
+import { askMainWindow } from './conversation-requests';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 
 type TerminalPart = SeparatePart & { kind: 'terminal' };
@@ -56,7 +61,24 @@ function restore(part: TerminalPart, handover: SeparateHandover): void {
   if (activeId) requestTerminalFocus(part.sessionId, activeId);
 }
 
-function Surface({ part, handover, onClose }: SeparateSurfaceProps<TerminalPart>) {
+/** A file its terminals link to opens in the main window, which has the editor. */
+function openPath(sessionId: string, { path, line, column }: TerminalPathRequest): void {
+  resolveAbsoluteLocalPath(path, sessionId)
+    .then(({ directory, project, path: rel, accessToken }) => {
+      if (directory) return;
+      askMainWindow((message) => window.mixdogDesktop.separate?.self?.tell(message), 'open-file', {
+        sessionId,
+        project,
+        rel,
+        line,
+        accessToken,
+        column,
+      });
+    })
+    .catch((error: unknown) => showErrorToast(t('Unable to open file'), error));
+}
+
+function Surface({ part, handover, onClose, onToggleMaximize, maximized }: SeparateSurfaceProps<TerminalPart>) {
   const { sessionId } = part;
   const [taken, setTaken] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a window takes its part once, when it opens.
@@ -70,12 +92,22 @@ function Surface({ part, handover, onClose }: SeparateSurfaceProps<TerminalPart>
       }
     );
   }, []);
+  useEffect(() => registerTerminalPathOpener(sessionId, (request) => openPath(sessionId, request)), [sessionId]);
   const { tabs, activeId } = useSyncExternalStore(subscribeSessionTerminalTabs, () =>
     getSessionTerminalTabs(sessionId)
   );
   if (!taken) return null;
   const cwd = tabs.find((tab) => tab.id === activeId)?.cwd ?? null;
-  return <SessionTerminalTabs sessionId={sessionId} cwd={cwd} active onClose={onClose} />;
+  return (
+    <SessionTerminalTabs
+      sessionId={sessionId}
+      cwd={cwd}
+      active
+      expanded={maximized}
+      onToggleExpanded={onToggleMaximize}
+      onClose={onClose}
+    />
+  );
 }
 
 export const terminalSurface: SeparateSurface<TerminalPart> = { kind: 'terminal', Surface, collect, restore };

@@ -2,7 +2,6 @@
 import { useSyncExternalStore } from 'react';
 
 import {
-  type SeparateKind,
   type SeparatePanelKind,
   type SeparatePart,
   type SeparateWindowsApi,
@@ -10,7 +9,6 @@ import {
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
 import type { PaneHome } from './pane-places';
-import { separateSurfaceRegistered } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
 
 export interface OutPart {
@@ -72,9 +70,6 @@ export function separateWindows(): SeparateWindowsApi | null {
   const bridge = typeof window === 'undefined' ? undefined : window.mixdogDesktop?.separate;
   return bridge && !bridge.self ? bridge : null;
 }
-
-/** Whether this window can give a part of `kind` a window of its own. */
-export const separable = (kind: SeparateKind): boolean => separateWindows() !== null && separateSurfaceRegistered(kind);
 
 export function setOutPart(key: string, entry: OutPart | null): void {
   if (!entry && !current().has(key)) return;

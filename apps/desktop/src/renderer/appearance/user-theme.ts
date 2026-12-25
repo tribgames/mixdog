@@ -26,8 +26,8 @@ import { safeLocalStorage } from '../local-storage';
 
 export type StoredTheme = ThemeSource;
 
-const THEMES_KEY = 'mixdog.desktop.user-themes.v1';
-const ACTIVE_KEY = 'mixdog.desktop.user-theme.v1';
+export const USER_THEMES_KEY = 'mixdog.desktop.user-themes.v1';
+export const USER_THEME_KEY = 'mixdog.desktop.user-theme.v1';
 const CHANGE_EVENT = 'mixdog:user-theme-changed';
 const STYLE_ID = 'mixdog-user-theme';
 /** Imported themes kept per device (each is a few KB of JSON). */
@@ -36,7 +36,7 @@ const MAX_THEMES = 24;
 /** The imported themes (presets are not stored). */
 export function listUserThemes(): StoredTheme[] {
   try {
-    const parsed = JSON.parse(safeLocalStorage()?.getItem(THEMES_KEY) || '[]') as unknown;
+    const parsed = JSON.parse(safeLocalStorage()?.getItem(USER_THEMES_KEY) || '[]') as unknown;
     return Array.isArray(parsed) ? parsed.filter(isThemeSource) : [];
   } catch {
     return [];
@@ -49,11 +49,11 @@ export function listColorThemes(): ThemeEntry[] {
 }
 
 function saveThemes(themes: StoredTheme[]): void {
-  safeLocalStorage()?.setItem(THEMES_KEY, JSON.stringify(themes));
+  safeLocalStorage()?.setItem(USER_THEMES_KEY, JSON.stringify(themes));
 }
 
 export function getActiveUserThemeId(): string | null {
-  return findColorTheme(safeLocalStorage()?.getItem(ACTIVE_KEY), listUserThemes())?.id ?? null;
+  return findColorTheme(safeLocalStorage()?.getItem(USER_THEME_KEY), listUserThemes())?.id ?? null;
 }
 
 type Active =
@@ -79,7 +79,7 @@ function resolveRead(read: ThemeRead, theme: ParsedTheme, appearance: Appearance
 }
 
 function activeTheme(): Active | null {
-  const stored = findColorTheme(safeLocalStorage()?.getItem(ACTIVE_KEY), listUserThemes());
+  const stored = findColorTheme(safeLocalStorage()?.getItem(USER_THEME_KEY), listUserThemes());
   if (!stored) return null;
   const read = readTheme(stored.source);
   const { result } = read;
@@ -170,7 +170,8 @@ function paintTheme(): void {
   if (style.textContent !== text) style.textContent = text;
 }
 
-function changed(): void {
+/** Paints the stored theme, in its appearance, and tells the pickers. */
+export function takeStoredUserTheme(): void {
   // A single-appearance theme moves the app to its appearance (and back).
   reapplyDesktopThemePreference();
   paint();
@@ -198,8 +199,8 @@ export function importUserTheme(source: string): ImportResult {
   const id = previous?.id ?? `theme-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
   const next = [{ id, name: theme.name, source }, ...themes.filter((entry) => entry.id !== id)].slice(0, MAX_THEMES);
   saveThemes(next);
-  safeLocalStorage()?.setItem(ACTIVE_KEY, id);
-  changed();
+  safeLocalStorage()?.setItem(USER_THEME_KEY, id);
+  takeStoredUserTheme();
   return {
     ok: true,
     id,
@@ -211,17 +212,17 @@ export function importUserTheme(source: string): ImportResult {
 
 /** Turn a preset or an imported theme on, or back to the built-in theme with null. */
 export function setActiveUserTheme(id: string | null): void {
-  if (findColorTheme(id, listUserThemes())) safeLocalStorage()?.setItem(ACTIVE_KEY, id as string);
-  else safeLocalStorage()?.removeItem(ACTIVE_KEY);
-  changed();
+  if (findColorTheme(id, listUserThemes())) safeLocalStorage()?.setItem(USER_THEME_KEY, id as string);
+  else safeLocalStorage()?.removeItem(USER_THEME_KEY);
+  takeStoredUserTheme();
 }
 
 /** Remove an import; presets are read-only. */
 export function removeUserTheme(id: string): void {
   if (isPresetThemeId(id)) return;
   saveThemes(listUserThemes().filter((entry) => entry.id !== id));
-  if (safeLocalStorage()?.getItem(ACTIVE_KEY) === id) safeLocalStorage()?.removeItem(ACTIVE_KEY);
-  changed();
+  if (safeLocalStorage()?.getItem(USER_THEME_KEY) === id) safeLocalStorage()?.removeItem(USER_THEME_KEY);
+  takeStoredUserTheme();
 }
 
 /** The file "Export" writes: the active preset or import as it reads, else the

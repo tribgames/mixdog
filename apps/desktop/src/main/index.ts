@@ -71,7 +71,7 @@ import { createTurnAttention, type TurnAttention } from './turn-attention';
 import type { InitializeResponse, WindowFocusEntry } from '../../../../packages/protocol/src/index.ts';
 import { paintedSessionIds, screenSessionIds, watchScreenSessions, windowHasSessionOpen } from './screen-sessions';
 import { micaLibraryPath } from './window-mica';
-import { onProtocolAttached, publishScreenSessions } from './protocol/screen-sessions-publish';
+import { onProtocolAttached, publishScreenSessions, watchScreenWindow } from './protocol/screen-sessions-publish';
 import { adoptProfileIfBehind } from './protocol/profile-adopt';
 import { desktopIdentity } from './desktop-identity';
 import {
@@ -750,6 +750,16 @@ function pushToSeparateWindows(channel: string, ...args: unknown[]): void {
     if (rights.pushes.has(channel) && !window.isDestroyed()) window.webContents.send(channel, ...args);
   }
 }
+const separateScreenWatchers = new Set<() => void>();
+const separateScreens = {
+  windows: () => separateFrames.keys(),
+  watch(onChange: () => void): () => void {
+    separateScreenWatchers.add(onChange);
+    return () => {
+      separateScreenWatchers.delete(onChange);
+    };
+  },
+};
 let browserHost: BrowserHost | null = null;
 /** The always-on-top desktop pet (Settings → General → Desktop pet). */
 let desktopPet: DesktopPet | null = null;
@@ -910,6 +920,10 @@ function ensureVisualize(): Promise<DesktopVisualize> {
     }
     const created = mod.createDesktopVisualize({
       window: () => mainWindow,
+      separateWindows: () =>
+        [...separateFrames]
+          .filter(([, { pushes }]) => pushes.has(DESKTOP_IPC.visualizeChanged))
+          .map(([window]) => window),
       invokeDesktopOperation: (method, args) => localService.invokeDesktopOperation(method, args),
       browserAvailable: () => browserFeatureInstalled,
       watchBrowserTab: (sessionId, requestId) => {
@@ -984,7 +998,8 @@ function refreshCorePageOrigin(): void {
 // Keep-awake spans the app lifetime, not one window: agents keep working
 // while the window is closed on macOS and through renderer reloads.
 const awakeService = new AgentAwakeService(powerSaveBlocker);
-let turnAttention: TurnAttention | null = null;
+/** One each for this PC's main window and its separate ones. */
+const turnAttentions = new Map<BrowserWindow, TurnAttention>();
 let unsubscribeCoreWork: (() => void) | null = null;
 let unsubscribeServiceSettings: (() => void) | null = null;
 let unsubscribeUpdaterRelay: (() => void) | null = null;
@@ -2946,16 +2961,19 @@ function installLocalWindowFeatures(
   const stopScreenSessionsBase = publishScreenSessions(
     window,
     (method, params) => localProtocol?.notify(method, params),
-    (listener) => (localProtocol ? onProtocolAttached(localProtocol, listener) : () => {})
+    (listener) => (localProtocol ? onProtocolAttached(localProtocol, listener) : () => {}),
+    separateScreens
   );
   const syncVisualizeShown = (): void => {
-    latestVisualizeShownSessions = paintedSessionIds(window);
+    latestVisualizeShownSessions = [...new Set([window, ...separateFrames.keys()].flatMap(paintedSessionIds))];
     if (visualize) void visualize.setShownSessions(latestVisualizeShownSessions);
   };
   const stopVisualizeShown = watchScreenSessions(window, syncVisualizeShown);
+  const stopVisualizeBeside = separateScreens.watch(syncVisualizeShown);
   const stopScreenSessions = (): void => {
     stopScreenSessionsBase();
     stopVisualizeShown();
+    stopVisualizeBeside();
     latestVisualizeShownSessions = [];
     if (visualize) void visualize.setShownSessions([]);
   };
@@ -3074,15 +3092,12 @@ function createLocalBrowserHost(
   });
 }
 
-function attachLocalWindowLifecycle(
-  window: BrowserWindow,
-  target: LocalWindowTarget,
-  stopScreenSessions: () => void
-): void {
-  // Taskbar attention: flash/bounce when a turn this window has open finishes while
-  // it is unfocused; focusing it clears the signal.
-  turnAttention = createTurnAttention({
-    isFocused: () => !window.isDestroyed() && window.isFocused(),
+/** Taskbar attention: flash/bounce when a turn this window has open finishes while no window of this PC's is focused;
+ *  focusing it clears the signal. */
+function attendTurns(window: BrowserWindow): void {
+  const attention = createTurnAttention({
+    isFocused: () =>
+      [mainWindow, ...separateFrames.keys()].some((each) => each && !each.isDestroyed() && each.isFocused()),
     shows: (sessionId) => windowHasSessionOpen(window, sessionId),
     allows: (sessionId) => allowsTaskbarFlash(pcNotificationView(), notificationConversation(sessionId), Date.now()),
     flashFrame: (flag) => {
@@ -3096,9 +3111,16 @@ function attachLocalWindowLifecycle(
         }
       : {}),
   });
-  window.on('focus', () => {
-    turnAttention?.onFocus();
-  });
+  turnAttentions.set(window, attention);
+  window.on('focus', () => attention.onFocus());
+}
+
+function attachLocalWindowLifecycle(
+  window: BrowserWindow,
+  target: LocalWindowTarget,
+  stopScreenSessions: () => void
+): void {
+  attendTurns(window);
   // A renderer that starts over is told of the sign-ins still open.
   window.webContents.on('did-finish-load', () => takeovers.retell());
   window.on('close', (event) => {
@@ -3125,7 +3147,8 @@ function attachLocalWindowLifecycle(
         : Promise.resolve();
     browserHostDisposal = Promise.all([browserHostDisposal, disposeWindowHost]).then(() => undefined);
     mainWindow = null;
-    turnAttention = null;
+    turnAttentions.delete(window);
+    separateWindows.dispose();
   });
 }
 
@@ -3199,6 +3222,10 @@ function installSeparateWindow(
   const rights = SEPARATE_RIGHTS[part.kind];
   windowRoutes.register(window.webContents, LOCAL_CONNECTION_ID);
   separateFrames.set(window, rights);
+  watchScreenWindow(window, () => {
+    for (const watcher of separateScreenWatchers) watcher();
+  });
+  attendTurns(window);
   reportWindowFocusChanges(window);
   installDesktopWindowMaterial(window, writeBootDiagnostic);
   pinShellZoom(window);
@@ -3239,6 +3266,7 @@ function installSeparateWindow(
   installNavigationGuards(window, isAllowedNavigation);
   window.once('closed', () => {
     separateFrames.delete(window);
+    turnAttentions.delete(window);
     inputReporter.stop();
     userInputReporters.delete(inputReporter);
     ipcMain.removeListener(DESKTOP_IPC.rendererDiagnostic, onRendererDiagnostic);
@@ -3255,7 +3283,6 @@ function installSeparateWindowsLife(window: BrowserWindow): void {
   });
   window.webContents.on('render-process-gone', () => separateWindows.mainLeft());
   window.on('hide', () => separateWindows.mainHidden());
-  window.on('closed', () => separateWindows.dispose());
 }
 
 /** The server windows the core asked for (`host/window/open`): one record each (its endpoint is asked of this PC's core), and
@@ -3710,7 +3737,9 @@ function subscribeSessionLanes(): void {
     connection: localProtocol,
     subscribeSessions: (listener) => localService.subscribeSessions(listener),
     holdUntil: (until) => awakeService.holdUntil(until),
-    turnEnded: (sessionId) => turnAttention?.onTurnEnd(sessionId),
+    turnEnded: (sessionId) => {
+      for (const attention of turnAttentions.values()) attention.onTurnEnd(sessionId);
+    },
   });
   // Every session's roster, not just the active pane:
   // the final-answer rule needs background work as well as turn state.

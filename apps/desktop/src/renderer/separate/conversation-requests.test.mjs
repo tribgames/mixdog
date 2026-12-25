@@ -50,7 +50,7 @@ test('a page the user asks for opens in the main window; one an agent asks for i
   const stop = forwardShellRequests(tell);
   revealBrowserPane('chat');
   stop();
-  assert.deepEqual(told, [{ name: 'reveal-browser', detail: { sessionId: 'chat' } }]);
+  assert.deepEqual(told, [{ name: 'reveal-browser', detail: { sessionId: 'chat' }, raise: true }]);
   const shown = [];
   const off = onBrowserPageRevealRequested((request) => shown.push(request.sessionId));
   answer();

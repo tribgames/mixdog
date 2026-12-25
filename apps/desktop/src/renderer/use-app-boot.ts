@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { preloadAgentPool } from './agent-activity-model';
 import { loadOnboardingWizardModule } from './app-shell-components';
 import { prewarmUtilityDockGitState } from './utility-dock-git-state';
@@ -10,9 +10,6 @@ import { loadCommandSurfaceModule } from './command-surface-loader';
 import { type ChunkPrefetchName, downloadChunkGraph, fetchChunkGraph } from './chunk-prefetch';
 import { FIRST_SCREEN_DEFERRED_MODULES } from './first-screen-deferred';
 import { desktopFeatureEnabled, desktopSidebarDestinationEnabled } from './desktop-feature-config';
-import { applyDesktopThemePreference, getDesktopThemePreference } from './desktop-theme';
-import { applyStoredSkin } from './desktop-skin';
-import { installHostDisplaySync } from './host-display-sync';
 import type { RecordValue } from './desktop-types';
 import { prefetchSurfaceForSelection, setEditorChunkFetch } from './lazy-widgets';
 import { prefetchQuotaUsage } from './quota-usage-cache';
@@ -241,36 +238,6 @@ export function useAppAgentRailPreload() {
     ];
     return () => {
       for (const cancel of cancels) cancel();
-    };
-  }, []);
-}
-
-export function useAppThemePreference() {
-  // Before the first paint: a theme boot.js could not paint (no boot snapshot)
-  // never shows the default one first.
-  useLayoutEffect(() => {
-    let live = true;
-    const systemTheme =
-      typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
-    // Desktop theme is local; it never changes the engine/TUI preference.
-    const applyStoredPreference = () => {
-      const preference = getDesktopThemePreference();
-      if (!preference) return false;
-      applyDesktopThemePreference(preference);
-      return true;
-    };
-    const handleSystemThemeChange = () => {
-      if (live && getDesktopThemePreference() === 'system') applyStoredPreference();
-    };
-    systemTheme?.addEventListener('change', handleSystemThemeChange);
-    if (!applyStoredPreference()) applyDesktopThemePreference('dark');
-    applyStoredSkin();
-    // A paired browser with no theme/language of its own follows the host PC.
-    const stopHostDisplaySync = installHostDisplaySync();
-    return () => {
-      live = false;
-      stopHostDisplaySync();
-      systemTheme?.removeEventListener('change', handleSystemThemeChange);
     };
   }, []);
 }

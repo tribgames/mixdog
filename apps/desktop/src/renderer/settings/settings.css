@@ -2236,3 +2236,28 @@ html[data-mixdog-mobile-tabs] .settings-vertex-key > .settings-select.mx-select-
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
 }
+
+/* Settings in a window of their own fill its sheet: the window is their frame. */
+.mixdog-settings-layer[data-windowed] {
+  --settings-layer-safe-top: 0px;
+  position: absolute;
+  z-index: auto;
+  inset: 0;
+  width: auto;
+  height: auto;
+  display: block;
+  padding: 0;
+  background: none;
+  backdrop-filter: none;
+  animation: none;
+}
+.mixdog-settings-layer[data-windowed] > .mixdog-settings.mixdog-settings-v2 {
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  border-radius: calc(var(--mx-sheet-radius) - 1px);
+  box-shadow: none;
+  animation: none;
+}

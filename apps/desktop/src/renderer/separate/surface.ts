@@ -7,6 +7,9 @@ export interface SeparateSurfaceProps<P extends SeparatePart = SeparatePart> {
   handover: SeparateHandover;
   /** The content's own ✕: the part ends, and its window with it. */
   onClose: () => void;
+  /** The content's own expand button: the window fills the screen, or is as it was. */
+  onToggleMaximize: () => void;
+  maximized: boolean;
 }
 
 /** One kind of part as the frame of a separate window and the main window use it. */

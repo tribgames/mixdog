@@ -4,7 +4,8 @@ import type { WorkspaceSelection } from '../nav-types';
 import type { DockHeaderPart } from '../pane-dock-chrome';
 import { type Grip, gripProps, openPartWindow } from './carry';
 import { nativeCarry } from './native-carry';
-import { outPart, panelPart, separable, separateWindows } from './out-parts';
+import { outPart, panelPart, separateWindows } from './out-parts';
+import { canSeparate } from './surfaces';
 import { tabSlide } from './tab-slide';
 
 interface PartMenuItem {
@@ -27,7 +28,7 @@ export function partMenuItem(part: SeparatePart | null): PartMenuItem | null {
   }
   const key = separateKey(part);
   if (outPart(key)) return back(() => separateWindows()?.putBack(key));
-  if (!separable(kind)) return null;
+  if (!canSeparate(kind)) return null;
   return { id: 'window-open', label: t('Open in new window'), onSelect: () => openPartWindow(part) };
 }
 

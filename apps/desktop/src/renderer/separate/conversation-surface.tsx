@@ -19,7 +19,7 @@ import { type ComposerElementActions, ComposerElementActionsProvider } from '../
 import { forgetComposerScope } from '../composer-draft';
 import { collectConversation, restoreConversation, spendHandover } from '../conversation-handover';
 import { commandSurfaceSnapshotsEqual } from '../desktop-snapshot-store';
-import { DesktopToastRegion } from '../desktop-toasts';
+import { showDesktopToast } from '../desktop-toasts';
 import { EMPTY_SNAPSHOT } from '../desktop-types';
 import { emptyDraftPanePrefs } from '../draft-pane-prefs-store';
 import { t } from '../i18n';
@@ -37,7 +37,6 @@ import { setSessionPanelShown } from '../side-panel-preferences';
 import type { CommandSurface as CommandSurfaceName } from '../slash-commands';
 import { SurfaceActiveContext } from '../surface-activity';
 import { displayProject, navigationKey } from '../text-format';
-import { TooltipLayer } from '../TooltipLayer';
 import { useAppProjectCatalog } from '../use-app-project-catalog';
 import { usePaneTypingFocus } from '../use-composer-focus';
 import { useSidebarReferences } from '../sidebar-reference-cache';
@@ -219,6 +218,9 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
   const { sessions, row } = useOwnSession(sessionId, onClose);
   const { projects, registeredProjectPath } = useAppProjectCatalog(EMPTY_SNAPSHOT);
   const [error, setError] = useState('');
+  useEffect(() => {
+    if (error) showDesktopToast(error, 'error');
+  }, [error]);
   const { invokeResult, errors } = useAppInvocation({ error, connected: true, setError });
   const panel = useSessionPanel(cell);
   const commandSurface = useCommandSurface(sessionId);
@@ -303,67 +305,62 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
 
   return (
     <SurfaceActiveContext.Provider value={true}>
-      <main className="main-panel">
-        <div ref={cell} className="pane-cell is-focused" data-pane-id={PANE}>
-          <DownloadSessionContext.Provider value={sessionId}>
-            <WorkspaceTabStrip
-              tabs={[tab]}
-              activeKey={tab.key}
-              sessions={sessions}
-              focused
-              paneId={PANE}
-              single
-              trailing={
-                <PaneDockToggles
-                  groups={NO_VIEWS}
-                  descriptors={NO_DESCRIPTORS}
-                  activeRoot={null}
-                  sessionBound
-                  sessionPanel
-                  sessionId={sessionId}
-                  leafId={PANE}
-                  onSelect={noop}
-                  onClose={noop}
-                />
-              }
-              onSelectTab={() => {
-                if (isAgentHomeSessionId(sessionId)) openAgentProfile(sessionId);
-              }}
-              onCloseTab={noop}
-              onReorderTab={noop}
-              onNewTask={noop}
-              onRenameSession={(id, name) => window.mixdogDesktop.renameSession(id, name)}
-              onFavoriteSession={async (id, favorite) => window.mixdogDesktop.setSessionFavorite?.(id, favorite)}
-            />
-            <div className="pane-surface-stack">
-              <div className="pane-conversation-slot">
-                <div className="conversation-persistent-surface">
-                  <ComposerElementActionsProvider value={elementActions}>
-                    <PaneKeyContext.Provider value={PANE}>
-                      {renderConversation(selection, true, noop, PANE)}
-                    </PaneKeyContext.Provider>
-                  </ComposerElementActionsProvider>
-                </div>
+      <div ref={cell} className="pane-cell is-focused" data-pane-id={PANE}>
+        <DownloadSessionContext.Provider value={sessionId}>
+          <WorkspaceTabStrip
+            tabs={[tab]}
+            activeKey={tab.key}
+            sessions={sessions}
+            focused
+            paneId={PANE}
+            single
+            trailing={
+              <PaneDockToggles
+                groups={NO_VIEWS}
+                descriptors={NO_DESCRIPTORS}
+                activeRoot={null}
+                sessionBound
+                sessionPanel
+                sessionId={sessionId}
+                leafId={PANE}
+                onSelect={noop}
+                onClose={noop}
+              />
+            }
+            onSelectTab={() => {
+              if (isAgentHomeSessionId(sessionId)) openAgentProfile(sessionId);
+            }}
+            onCloseTab={noop}
+            onReorderTab={noop}
+            onNewTask={noop}
+            onRenameSession={(id, name) => window.mixdogDesktop.renameSession(id, name)}
+            onFavoriteSession={async (id, favorite) => window.mixdogDesktop.setSessionFavorite?.(id, favorite)}
+          />
+          <div className="pane-surface-stack">
+            <div className="pane-conversation-slot">
+              <div className="conversation-persistent-surface">
+                <ComposerElementActionsProvider value={elementActions}>
+                  <PaneKeyContext.Provider value={PANE}>
+                    {renderConversation(selection, true, noop, PANE)}
+                  </PaneKeyContext.Provider>
+                </ComposerElementActionsProvider>
               </div>
             </div>
-            <div className="pane-footer-slot" />
-            {panel.shown && (
-              <SessionRailCard
-                leafId={PANE}
-                sessionId={sessionId}
-                width={panel.fit.width}
-                reserve={panel.fit.reserve}
-                covered={panel.fit.width === 0}
-              />
-            )}
-          </DownloadSessionContext.Provider>
-        </div>
-      </main>
+          </div>
+          <div className="pane-footer-slot" />
+          {panel.shown && (
+            <SessionRailCard
+              leafId={PANE}
+              sessionId={sessionId}
+              width={panel.fit.width}
+              reserve={panel.fit.reserve}
+              covered={panel.fit.width === 0}
+            />
+          )}
+        </DownloadSessionContext.Provider>
+      </div>
       {commandSurface.element}
-      {/* The app's own notices stay in the main window: only what this conversation says shows here. */}
-      <DesktopToastRegion bridgeError={error} toasts={[]} onDismissBridgeError={() => setError('')} />
       <BrowserApprovalHost />
-      <TooltipLayer />
     </SurfaceActiveContext.Provider>
   );
 }

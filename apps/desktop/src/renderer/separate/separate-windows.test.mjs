@@ -11,12 +11,13 @@ const pointer = installPointerPage(window);
 
 const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useSeparateWindows } = await import('./use-separate-windows.ts');
-const { registerSeparateSurface } = await import('./surfaces.ts');
+const { standInSurface } = await import('./surfaces.ts');
 const { outParts, panelWindow, resetOutParts, useTabsHere } = await import('./out-parts.ts');
 const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
 const { closeWindowsOf } = await import('./out-parts.ts');
 const { navigationKey } = await import('../text-format.ts');
 
+const KINDS = ['conversation', 'studio', 'browser', 'terminal', 'visualize'];
 const LAYOUT = 'mixdog.desktop.pane-layout.v1';
 const h = React.createElement;
 const session = (id) => ({ kind: 'session', id });
@@ -38,7 +39,7 @@ function Page({ seen, sessions }) {
       else next.delete(id);
       return next;
     });
-  useSeparateWindows({
+  seen.side = useSeparateWindows({
     shell: {
       paneWorkspace: workspace,
       sessionPaneSurfaces: {
@@ -52,7 +53,7 @@ function Page({ seen, sessions }) {
       },
       sideDocks: {
         paneSideDocks: { setOpen: (...call) => seen.docks.push(call), select() {} },
-        sideViewPlaces: { takeOut() {} },
+        sideViewPlaces: { takeOut() {}, showTerminalInSidePanel: () => false },
         workbenchSideLayout: { sideOf: () => 'right' },
       },
     },
@@ -105,7 +106,7 @@ function Page({ seen, sessions }) {
   );
 }
 
-async function open(t, layout, { mode = 'multiple', kinds, sessions = ['a', 'b', 'c'], reload = false } = {}) {
+async function open(t, layout, { mode = 'multiple', kinds = KINDS, sessions = ['a', 'b', 'c'], reload = false } = {}) {
   const windows = reload || fakeSeparateWindows();
   if (!reload) {
     window.localStorage.clear();
@@ -115,10 +116,13 @@ async function open(t, layout, { mode = 'multiple', kinds, sessions = ['a', 'b',
   }
   resetOutParts();
   window.mixdogDesktop = { separate: windows.api };
-  const drop = (kinds ?? ['conversation', 'studio', 'browser', 'terminal', 'visualize']).map((kind) =>
-    registerSeparateSurface(kind, async () => ({ surface: { kind, collect: () => ({}), restore() {} } }))
+  const seen = { shown: [], docks: [], guests: [], views: [], waiting: [], restored: [], windows };
+  const drop = KINDS.map((kind) =>
+    standInSurface(
+      kind,
+      kinds.includes(kind) ? async () => ({ kind, collect: () => ({}), restore: () => seen.restored.push(kind) }) : null
+    )
   );
-  const seen = { shown: [], docks: [], guests: [], views: [], waiting: [], windows };
   const host = window.document.createElement('div');
   window.document.body.append(host);
   const root = createRoot(host);
@@ -322,6 +326,73 @@ test('Visualize whose conversation is out too shows again with it', async (t) =>
   assert.deepEqual(seen.waiting, [['a', 'visualize']]);
 });
 
+test("a panel asked for in its conversation's window stands beside the one shown, Visualize in its own", async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  await act(async () => seen.side.showPanelOfOut('terminal', 'a'));
+  assert.deepEqual(seen.guests, [['b', 'a', 'terminal']]);
+  await act(async () => seen.side.showPanelOfOut('visualize', 'a'));
+  await settle();
+  assert.equal(panelWindow('visualize', 'a'), 'visualize:a');
+});
+
+test('what needs the conversation here waits until it is back, and is dropped with its window', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const conversation = { kind: 'conversation', sessionId: 'a' };
+  const ran = [];
+  await act(async () => seen.windows.api.open(conversation));
+  await settle();
+  await act(async () => seen.side.bringHome('a', (leafId) => ran.push(leafId)));
+  await settle();
+  assert.deepEqual(ran, ['1']);
+  await act(async () => seen.windows.api.open(conversation));
+  await settle();
+  seen.windows.api.putBack = () => {};
+  await act(async () => seen.side.bringHome('a', (leafId) => ran.push(leafId)));
+  await act(async () => seen.windows.api.close('conversation:a'));
+  await settle();
+  await act(async () => seen.workspace.openInFocused(session('a'), '', { front: true }));
+  assert.deepEqual(seen.shape(), ['session:b', 'session:a']);
+  assert.deepEqual(ran, ['1']);
+});
+
+test('a part gives back what it left with wherever it does not get or keep a window', async (t) => {
+  const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
+  const hand = pointer(seen.tab('session:a'));
+  await hand.down(50, 20);
+  await hand.to(50, 90);
+  await hand.escape();
+  assert.deepEqual(seen.restored, ['conversation'], 'canceled');
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  await act(async () => seen.windows.api.close('conversation:a'));
+  await settle();
+  assert.equal(seen.restored.length, 2, 'closed');
+  seen.windows.api.begin = async () => {
+    throw new Error('no window');
+  };
+  const other = pointer(seen.tab('session:b'));
+  await other.down(50, 20);
+  await other.to(50, 90);
+  await settle();
+  assert.equal(seen.restored.length, 3, 'a window that was not made');
+  seen.windows.api.open = async () => {
+    throw new Error('no window');
+  };
+  await act(async () => tabMenuItem(session('b')).onSelect());
+  await settle();
+  assert.equal(seen.restored.length, 4, 'nor by the menu');
+  seen.windows.api.begin = async () => 'on-release';
+  const third = pointer(seen.tab('session:b'));
+  await third.down(50, 20);
+  await third.to(50, 90);
+  await third.escape();
+  await settle();
+  assert.equal(seen.restored.length, 5, 'canceled before the system let it go');
+  assert.deepEqual(seen.shape(), ['session:b']);
+});
+
 test('a tab of a panel takes itself, the free header the whole panel, a control nothing', async (t) => {
   const seen = await open(t, leaf('1', session('a')));
   const row = seen.host.querySelector('.dock-header-row');
@@ -370,7 +441,7 @@ test('without a surface or a bridge there is no grip and no entry', async (t) =>
   await hand.to(50, 300);
   assert.deepEqual(seen.windows.calls, []);
   await seen.close();
-  const forget = registerSeparateSurface('conversation', async () => ({}));
+  const forget = standInSurface('conversation', async () => ({}));
   t.after(forget);
   assert.equal(tabMenuItem(session('a')).id, 'window-open');
   window.mixdogDesktop = {};

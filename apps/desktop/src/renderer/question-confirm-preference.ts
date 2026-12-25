@@ -1,5 +1,5 @@
-const QUESTION_CONFIRM_KEY = 'mixdog.desktop.question-confirm.v1';
-const CHANGE_EVENT = 'mixdog:question-confirm-changed';
+export const QUESTION_CONFIRM_KEY = 'mixdog.desktop.question-confirm.v1';
+export const QUESTION_CONFIRM_CHANGED = 'mixdog:question-confirm-changed';
 let fallbackEnabled = false;
 
 export function getQuestionConfirm(): boolean {
@@ -22,7 +22,7 @@ export function setQuestionConfirm(enabled: boolean): boolean {
     // The current renderer still applies the in-memory preference.
   }
   try {
-    window.dispatchEvent(new window.Event(CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(QUESTION_CONFIRM_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -31,6 +31,6 @@ export function setQuestionConfirm(enabled: boolean): boolean {
 
 export function subscribeQuestionConfirm(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(QUESTION_CONFIRM_CHANGED, onChange);
+  return () => window.removeEventListener(QUESTION_CONFIRM_CHANGED, onChange);
 }
