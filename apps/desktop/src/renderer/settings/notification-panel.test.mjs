@@ -11,7 +11,8 @@ import { NotificationsPanel } from './notification-panel.tsx';
 import { SETTINGS_CATEGORIES, settingsCategoriesForSurface } from './settings-items.ts';
 
 const DOM = { rootId: 'root', expose: ['HTMLElement', 'Node', 'KeyboardEvent', 'Event', 'CustomEvent'] };
-const settle = () => act(async () => new Promise((done) => setTimeout(done, 0)));
+const realSetTimeout = setTimeout;
+const settle = () => act(async () => new Promise((done) => realSetTimeout(done, 0)));
 const flat = (text) => text.replace(/\s/g, ' ');
 
 const prefs = (over = {}) => ({
@@ -354,6 +355,25 @@ test('a late read cannot overwrite the notification scope announced by another w
   assert.equal(combo(document, 'Notification scope').textContent, 'Bot chats only');
 });
 
+/** The panel with its volume slider, on a held clock: a move is saved by itself only when the test lets time pass. */
+async function mountVolume(t, made) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  made.api.readSettings = () => Promise.resolve({ notificationVolume: 100 });
+  const { document, window } = await mountPanel(t, made, {}, { globals: { navigator: { userAgent: 'Windows' } } });
+  const slider = () => document.querySelector('input[type="range"]');
+  return {
+    document,
+    slider,
+    move: (value) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(slider(), value);
+        slider().dispatchEvent(new window.Event('input', { bubbles: true }));
+      }),
+    rest: () => act(async () => t.mock.timers.tick(300)),
+    play: () => clickEl([...document.querySelectorAll('button')].find((b) => b.textContent === 'Play test sound')),
+  };
+}
+
 test('leaving the panel saves the pending volume without playing the test sound', async (t) => {
   const made = makeApi();
   const saves = [];
@@ -385,21 +405,13 @@ test('leaving the panel saves the pending volume without playing the test sound'
 test('a failed older volume save does not undo a newer value', async (t) => {
   const made = makeApi();
   const saves = [];
-  made.api.readSettings = () => Promise.resolve({ notificationVolume: 100 });
   made.api.setNotificationVolume = (volume) => {
     const gate = Promise.withResolvers();
     saves.push({ volume, ...gate });
     return gate.promise;
   };
   made.api.previewNotificationSound = () => Promise.resolve('');
-  const { document, window } = await mountPanel(t, made, {}, { globals: { navigator: { userAgent: 'Windows' } } });
-  const slider = () => document.querySelector('input[type="range"]');
-  const move = (value) =>
-    act(async () => {
-      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(slider(), value);
-      slider().dispatchEvent(new window.Event('input', { bubbles: true }));
-    });
-  const play = () => clickEl([...document.querySelectorAll('button')].find((b) => b.textContent === 'Play test sound'));
+  const { slider, move, play } = await mountVolume(t, made);
   await move('250');
   await play();
   await move('300');
@@ -414,6 +426,41 @@ test('a failed older volume save does not undo a newer value', async (t) => {
   await act(async () => saves[1].resolve({ notificationVolume: 300 }));
   await settle();
   assert.equal(slider().value, '300');
+});
+
+test('the test sound joins the save of a rested slider instead of saving the volume again', async (t) => {
+  const made = makeApi();
+  const saves = [];
+  let previews = 0;
+  made.api.setNotificationVolume = (volume) => {
+    const gate = Promise.withResolvers();
+    saves.push({ volume, ...gate });
+    return gate.promise;
+  };
+  made.api.previewNotificationSound = async () => {
+    previews += 1;
+  };
+  const { slider, move, rest, play } = await mountVolume(t, made);
+  await move('250');
+  await rest();
+  await play();
+  assert.deepEqual(
+    saves.map((save) => save.volume),
+    [250]
+  );
+  assert.equal(previews, 0, 'it plays at the saved volume');
+  await act(async () => saves[0].resolve({ notificationVolume: 250 }));
+  assert.equal(previews, 1);
+
+  await move('300');
+  await rest();
+  await move('200');
+  await move('300');
+  await play();
+  assert.equal(saves.length, 2);
+  await act(async () => saves[1].reject(new Error('no')));
+  assert.equal(slider().value, '250', 'the joined save failed for the newest edit too');
+  assert.equal(previews, 1);
 });
 
 test('the device you are on stays selectable while unregistered, and keeps its registration control', async (t) => {
@@ -449,25 +496,13 @@ test('the device you are on stays selectable while unregistered, and keeps its r
 
 test('a rejected volume save puts the slider back on the saved volume', async (t) => {
   const made = makeApi();
-  made.api.readSettings = () => Promise.resolve({ notificationVolume: 100 });
   made.api.setNotificationVolume = () => Promise.reject(new Error('no'));
   made.api.previewNotificationSound = () => Promise.resolve('');
-  const { document, window } = await mountPanel(
-    t,
-    made,
-    {},
-    {
-      globals: { navigator: { userAgent: 'Windows' } },
-    }
-  );
-  const slider = () => document.querySelector('input[type="range"]');
+  const { document, slider, move, play } = await mountVolume(t, made);
   assert.equal(slider().value, '100');
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(slider(), '250');
-    slider().dispatchEvent(new window.Event('input', { bubbles: true }));
-  });
+  await move('250');
   assert.equal(slider().value, '250');
-  await clickEl([...document.querySelectorAll('button')].find((b) => b.textContent === 'Play test sound'));
+  await play();
   await settle();
   assert.equal(slider().value, '100');
   assert.equal(document.querySelector('.notification-volume-control output').textContent, '100%');

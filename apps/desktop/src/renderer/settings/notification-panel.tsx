@@ -201,6 +201,8 @@ function SoundVolumeRow({ api }: { api: NotificationsApi }) {
   const pendingSave = useRef<(() => void) | null>(null);
   // Bumped by every slider move: a failed save only rolls back when no newer edit exists.
   const editGeneration = useRef(0);
+  // The newest save still under way: asked again for the same volume, it is joined rather than sent twice.
+  const sending = useRef<{ volume: number; generation: number; done: Promise<void> } | null>(null);
   useEffect(() => {
     let live = true;
     const read = () =>
@@ -229,14 +231,24 @@ function SoundVolumeRow({ api }: { api: NotificationsApi }) {
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = null;
     const generation = editGeneration.current;
-    return writeDesktopStatus(api, 'settings', () => api.setNotificationVolume?.(next))
+    if (sending.current?.volume === next) {
+      sending.current.generation = generation;
+      return sending.current.done;
+    }
+    const done = writeDesktopStatus(api, 'settings', () => api.setNotificationVolume?.(next))
       .then((saved) => {
         if (saved) confirmed.current = saved.notificationVolume;
       })
       .catch((error) => {
-        if (generation === editGeneration.current) setVolume(confirmed.current);
+        if (save.generation === editGeneration.current) setVolume(confirmed.current);
         throw error;
+      })
+      .finally(() => {
+        if (sending.current === save) sending.current = null;
       });
+    const save = { volume: next, generation, done };
+    sending.current = save;
+    return done;
   };
   if (volume === null) return null;
   return (

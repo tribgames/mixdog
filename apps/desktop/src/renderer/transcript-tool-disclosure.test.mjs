@@ -321,7 +321,8 @@ test('ToolActivityItem keeps header flex children invariant and places FullToolO
   });
   window.matchMedia = () => ({ matches: true });
   window.mixdogDesktop = {
-    readTranscriptItem: async () => ({ id: 'call-item-1', result: 'full output' }),
+    // Unanswered: the idle prefetch reads the full output by itself, and the button goes once it has it.
+    readTranscriptItem: () => new Promise(() => {}),
   };
 
   const { ToolActivityGroup, resetToolDisclosureScope } = await import('./transcript-tool-ui.tsx');

@@ -25,6 +25,7 @@ const titled = (id, leafId) =>
   h(SideViewScope, { id, leafId, active: true }, h(SideViewHeader, {}, h(SideViewTitle, {}, id)));
 
 async function mount(t, { left = separate(), panel } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const { root, document, window } = installTestDom(t, {
     rootId: 'root',
     expose: ['navigator', 'Element', 'HTMLElement', 'Node', 'CustomEvent', 'Event', 'KeyboardEvent'],
@@ -52,9 +53,9 @@ async function mount(t, { left = separate(), panel } = {}) {
       bottom: top + height,
     });
     const column = this.closest('.session-rail') ?? this.closest('.workbench-side-panel-body');
-    if (!column || column.hidden) return at(0, 0, 0, 0);
+    if (!column || this.closest('[hidden]')) return at(0, 0, 0, 0);
     const x = column.matches('.session-rail') ? 1000 : 50;
-    const parts = [...column.querySelectorAll(':scope > [data-side-part]')];
+    const parts = [...column.querySelectorAll(':scope > [data-side-part]:not([hidden])')];
     const index = parts.indexOf(this);
     if (index < 0) return at(x, 0, 300, 800);
     return at(x, (index * 800) / parts.length, 300, 800 / parts.length);
@@ -115,6 +116,9 @@ async function mount(t, { left = separate(), panel } = {}) {
   }
   const render = () => act(async () => root.render(h(App)));
   await render();
+  // The left panel mounts its other views, hidden, once it has idled this long.
+  await act(async () => t.mock.timers.tick(400));
+  assert.ok(document.querySelector('.workbench-side-panel-body > [data-side-part][hidden]'));
 
   let transfer;
   const fire = async (node, type, x = 0, y = 0) => {
