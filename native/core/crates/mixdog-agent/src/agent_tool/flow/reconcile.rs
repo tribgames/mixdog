@@ -36,6 +36,7 @@ use crate::agent_tool::board::JobBoard;
 use crate::agent_tool::board::JobSnapshot;
 use crate::agent_tool::scope::Scope;
 use crate::agent_tool::watchdog::WATCHDOG_STOP_ERROR;
+use crate::response::Termination;
 use mixdog_tools::orch::agent::TaskResult;
 
 /// How a worker turn ended, as the runner tracks it (`finalStatus`).
@@ -101,7 +102,8 @@ impl JobHandle {
         self.cancel.get().cloned()
     }
 
-    /// The job's turn had nothing to run ([`super::seams::TurnError::wake_taken`]): its row leaves the board, told to nobody.
+    /// The job's turn has nothing to tell its owner: another turn took what it was for ([`super::seams::TurnError::wake_taken`]),
+    /// or a wake ended quietly ([`Termination::Quiet`]). Its row leaves the board, told to nobody.
     pub fn withdraw(&self) {
         self.board.withdraw(&self.task_id);
     }
@@ -300,6 +302,11 @@ impl TerminalHook {
     pub fn call(&self, terminal: &TurnResult) {
         if let Some(review) = &self.review {
             review.complete();
+        }
+        // The files such a turn produced are still a report.
+        if terminal.termination == Some(Termination::Quiet) && terminal.report_text().is_empty() && !self.job.is_cancelled() {
+            self.job.withdraw();
+            return;
         }
         let value = completion_value(&self.job.reported_identity(&self.identity), terminal, self.canonical, &self.agent);
         let value = naming_still_running(value, &self.sessions.running_tasks(&self.session_id));

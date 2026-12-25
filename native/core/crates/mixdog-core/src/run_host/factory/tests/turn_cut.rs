@@ -947,6 +947,62 @@ async fn a_call_id_given_again_after_a_restart_is_a_row_of_its_own() {
     reopened.shutdown().await;
 }
 
+/// A check-in's turn that ends without a word is over: it was sent once, shows and stores no reply, its input row records the end,
+/// the answer before it stays the session's result, and the next request holds the notice and the prompt, no blank reply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_ins_turn_may_end_without_a_word() {
+    use mixdog_tools::exec::TaskNotifier;
+
+    let say = |text: &str| (vec![StreamEvent::TextDelta(text.into()), done()], None);
+    let script = vec![say("the server runs"), (vec![StreamEvent::ReasoningDelta("still serving".into()), done()], None), say("yes")];
+    let turn = start_cut_turn(script, Vec::new()).await;
+    until_settled(&turn.handle).await;
+    let result = turn.handle.header_snapshot()["lastHandoffTurn"].clone();
+    turn.directory.finished(&turn.id, "shell", "task-1:check-in:5", "check-in", "task-1 wrote no output".into()).await;
+    let bodies = || -> Vec<Value> {
+        let records = turn.rig.store.records(&turn.id);
+        let body = |record: &Record| match record {
+            Record::Item(item) => match &item.body {
+                Slot::Inline(body) => Some(body.clone()),
+                Slot::Blob(_) => None,
+            },
+            Record::Amend(amend) => match &amend.body {
+                Slot::Inline(body) => Some(body.clone()),
+                Slot::Blob(_) => None,
+            },
+            _ => None,
+        };
+        records.iter().filter_map(|(_, record)| body(record)).filter(|body| body["role"].is_string()).collect()
+    };
+    let ended = |body: &Value| body["meta"]["source"] == "task-notification" && body["meta"]["transcript"]["completion"]["status"] == "done";
+    eventually_on_awaiting(
+        || format!("the check-in's end: {:?}", bodies()),
+        &[turn.handle.stepped()],
+        || (bodies().iter().any(ended) && !turn.handle.turn_busy()).then_some(()),
+    )
+    .await;
+    assert_eq!(lock(&turn.provider.requests).len(), 2, "sent once");
+    let header = turn.handle.header_snapshot();
+    assert_eq!((&header["lastHandoff"], &header["lastHandoffTurn"]), (&json!("the server runs"), &result));
+    assert_eq!(shown_rows(&turn.handle.view_items()), ["the server runs", "card ", "thinking [\"still serving\"]"], "no reply row");
+
+    turn.handle.request(request("turn/start", json!({ "threadId": turn.id, "opId": "op-2", "input": { "prompt": "up?" } }), "op-2")).await.expect("turn/start");
+    eventually_on_awaiting(
+        || "the next answer".to_owned(),
+        &[turn.handle.stepped()],
+        || (turn.handle.header_snapshot()["lastHandoff"] == json!("yes") && !turn.handle.turn_busy()).then_some(()),
+    )
+    .await;
+    let requests = lock(&turn.provider.requests).clone();
+    let sent = encode_messages(&anthropic_codec(), &requests[2]);
+    let replies: Vec<&Value> = sent.iter().filter(|message| message["role"] == "assistant").collect();
+    assert_eq!(replies.len(), 1, "{sent:?}");
+    let rest = json!(sent[sent.len() - 2..]).to_string();
+    assert!(rest.contains("wrote no output") && rest.contains("up?"), "{rest}");
+    let shown = shown_rows(&turn.handle.view_items());
+    assert_eq!(reopened_rows(turn).await, shown);
+}
+
 /// What a call shows of the arguments it streams reaches its card.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_arguments_of_a_streaming_call_show_on_its_card() {

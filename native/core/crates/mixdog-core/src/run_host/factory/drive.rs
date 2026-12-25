@@ -1,6 +1,7 @@
 //! One turn's drive: setup, the loop run and its outcome.
 
 use super::*;
+use mixdog_agent::response::Termination;
 
 pub(super) async fn flush_buffered_switches(switch_bus: Option<&Arc<RouteSwitchBus>>, port: &RunPort) {
     if let Some(bus) = switch_bus {
@@ -1238,6 +1239,9 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     );
     let input_text = input.text();
     let preloaded_after_input = committed_after_input.clone();
+    let agent = mixdog_store::agent_mode::is_agent_owner(&header);
+    let input_rows = std::iter::once(&input_body).chain(committed_after_input.iter().map(|(_, row)| row));
+    let notice_turn = mixdog_agent::notice_turn::NoticeTurn::started_by(input_rows, agent);
     let started = starting_messages(&sink, &header, stored_ids.into_iter().zip(prior), (input_item, input, input_body), committed_after_input);
     let messages = match started {
         Ok(messages) => messages,
@@ -1281,7 +1285,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
             let _ = search_tx.send(Shown::SearchUsage(delta));
         }),
     );
-    let agent_route = mixdog_store::agent_mode::is_agent_owner(&header).then(|| (liveness.clone(), thread.clone()));
+    let agent_route = agent.then(|| (liveness.clone(), thread.clone()));
     let observer = Arc::new(PortObserver {
         observed: observed.clone(),
         progress: progress_pub.clone(),
@@ -1356,7 +1360,8 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let result = run_agent_boxed(
         Run::new(env, cancel.clone(), provider, tools, tool_env, config, messages, carry)
             .with_compaction_guard(compaction_guard.clone())
-            .with_stop_continuations(stop_continuations),
+            .with_stop_continuations(stop_continuations)
+            .with_notice_turn(notice_turn),
     )
     .await;
     progress_pub.model_loop(false);
@@ -1403,10 +1408,11 @@ async fn record_run_end(
     if let Some(check) = guards.saved() {
         set.insert("todoCheck".into(), check);
     }
-    // The turn's result as its owner gets it, whether or not its last reply has text: what the stored readers return.
-    // A turn that did not finish leaves none, so they fall back to its rows.
+    // The turn's result as its owner gets it, whether or not its last reply has text: what the stored readers return. A quiet
+    // end leaves the one before it. A turn that did not finish leaves none, so they fall back to its rows.
     let mut unset = Vec::new();
     match result {
+        Ok(output) if output.termination == Some(Termination::Quiet) => {}
         Ok(output) => {
             let report = output.response.report_content.as_deref().unwrap_or(&output.response.content);
             set.insert("lastHandoff".into(), Value::String(ctx.context.redact_text(report)));
@@ -1467,7 +1473,9 @@ impl RunEnd {
             terminal.content.clone_from(segment);
         }
         let mut transcript = output.transcript.clone();
-        if let Some(mut message) = mixdog_agent::response::intermediate_message(&terminal) {
+        let quiet = output.termination == Some(Termination::Quiet);
+        // A quiet end leaves no row, whatever it reasoned.
+        if let Some(mut message) = mixdog_agent::response::intermediate_message(&terminal).filter(|_| !quiet) {
             message.message_id = Some(sink.message_id());
             message.turn_reminder.clone_from(&output.last_reminder);
             *lock(&sink.terminal) = Some((output.iterations, output.tool_calls_total));
@@ -1501,7 +1509,7 @@ impl RunEnd {
         // The `Stop` hook is not asked here: the agent loop asks it when the model ends its turn, so a block can
         // continue the turn (owner-approved difference from Node's `completeTurn`).
         sink.live.clear();
-        self.progress.done(output.response.content.trim().is_empty());
+        self.progress.done(!quiet && output.response.content.trim().is_empty());
         if let Some(state) = output.provider_state.clone() {
             let _ = self.end_port.save_provider_state(Some(state)).await;
         }

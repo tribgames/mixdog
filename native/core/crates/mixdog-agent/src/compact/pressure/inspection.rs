@@ -520,7 +520,7 @@ fn attachment_draft(items: &[Attachment], index: usize, identity: Option<(&str, 
     }
     let preview = items
         .iter()
-        .map(|i| [i.kind.to_owned(), i.label.clone(), format!("≈{}", grouped(i.tokens))].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))
+        .map(|i| [i.kind.to_owned(), i.label.clone(), grouped(i.tokens)].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · "))
         .collect::<Vec<_>>()
         .join("\n");
     let (role, ordinal, name) = identity.unwrap_or(("", 0.0, ""));

@@ -5136,7 +5136,7 @@
   "Rate {{rate}} per hour": "Tốc độ {{rate}} mỗi giờ",
   "Rate limits reset.": "Đã đặt lại hạn mức.",
   "rate-limited": "vượt giới hạn tốc độ",
-  "Raw estimate: ≈{{tokens}}": "Ước tính gốc: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "Ước tính gốc: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "Trình soạn thảo trực quan không hỗ trợ HTML thô.",
   "Razzle-dazzling": "Rực rỡ",
   "Razzmatazzing": "Làm hoa mắt",

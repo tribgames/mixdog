@@ -585,6 +585,21 @@ async fn a_background_build_holds_the_report_until_its_completion_turn_answers()
     assert_eq!(*finished.lock().unwrap(), ended("build passed", WAKE));
 }
 
+/// A completion's turn that ended without a word leaves the answer before it as the report, once.
+#[tokio::test(start_paused = true)]
+async fn a_completion_turn_that_said_nothing_leaves_the_answer_before_it() {
+    let host = Arc::new(Mock { messages: Mutex::new(Some(build_turn(true))), ..Mock::default() });
+    take_completion(&host, None);
+    let (follow, finished) = follow_of(Arc::clone(&host), "r1", false, None);
+    follow.check().await;
+    settle(Duration::from_secs(60)).await;
+    assert!(finished.lock().unwrap().is_empty(), "the completion's turn runs");
+    host.messages.lock().unwrap().as_mut().unwrap().last_mut().unwrap()["meta"]["transcript"]["completion"] = json!({"status": "done", "elapsedMs": 3});
+    follow.check().await;
+    settle(Duration::from_secs(60)).await;
+    assert_eq!(*finished.lock().unwrap(), ended("build started", WAKE));
+}
+
 /// A cancelled or failed build, started or not, reports by the same path: its completion holds the report until the turn that
 /// takes it answers, and that verdict is the report.
 #[tokio::test(start_paused = true)]

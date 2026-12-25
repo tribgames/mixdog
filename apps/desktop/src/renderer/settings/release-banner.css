@@ -17,6 +17,16 @@
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
 }
+.release-pages[tabindex] {
+  cursor: grab;
+  user-select: none;
+  outline: none;
+}
+/* The strip follows the mouse: it comes to stand on a page only once it is let go. */
+.release-pages[data-dragged] {
+  cursor: grabbing;
+  scroll-snap-type: none;
+}
 .release-page {
   flex: 0 0 100%;
   min-width: 0;
@@ -67,11 +77,6 @@
   row-gap: 4px;
   padding: 0 12px 12px;
 }
-.release-pager {
-  grid-area: 1 / 2;
-  display: flex;
-  align-items: center;
-}
 .release-banner-actions > .is-primary {
   grid-area: 1 / 3;
   justify-self: end;
@@ -84,24 +89,33 @@
 .release-banner-actions.is-stacked > .is-primary {
   grid-area: 2 / 1 / auto / -1;
 }
-.release-banner .release-pager > button[aria-disabled="true"]:is(*, :hover) {
-  opacity: 0.35;
-  cursor: default;
-  background: none;
-}
 .release-dots {
+  grid-area: 1 / 2;
   display: flex;
-  gap: 5px;
-  padding-inline: 2px;
 }
-.release-dots > i {
-  width: 5px;
-  height: 5px;
+.release-dots > button {
+  width: 18px;
+  height: 24px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--mx-radius-sm);
+  background: none;
+  cursor: pointer;
+}
+.release-dots > button::before {
+  content: "";
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--mx-text-muted);
-  opacity: 0.4;
+  opacity: 0.45;
 }
-.release-dots > i.is-shown {
+.release-dots > button:hover::before {
+  opacity: 0.8;
+}
+.release-dots > button[aria-current]::before {
   background: var(--mx-text);
   opacity: 1;
 }
@@ -169,8 +183,9 @@
 html[data-mixdog-mobile-tabs] .release-banner .mx-button {
   min-height: var(--mx-touch-min);
 }
-html[data-mixdog-mobile-tabs] .release-pager > button {
-  display: none;
+html[data-mixdog-mobile-tabs] .release-dots > button {
+  width: 28px;
+  height: var(--mx-touch-min);
 }
 html[data-mixdog-mobile-tabs] .release-banner-top {
   padding: 0 0 0 6px;

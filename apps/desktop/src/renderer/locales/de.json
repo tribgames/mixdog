@@ -5208,7 +5208,7 @@
   "Rate {{rate}} per hour": "Tempo {{rate}} pro Stunde",
   "Rate limits reset.": "Rate-Limits zurückgesetzt.",
   "rate-limited": "Ratenlimit erreicht",
-  "Raw estimate: ≈{{tokens}}": "Rohschätzung: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "Rohschätzung: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "Roh-HTML wird vom Rich-Editor nicht unterstützt.",
   "Razzle-dazzling": "Umwerfend",
   "Razzmatazzing": "Blenden",

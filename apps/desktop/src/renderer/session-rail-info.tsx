@@ -2444,7 +2444,7 @@ export function ContextSection({
       ? contextMix(status, usage.limit, usage.used ?? compacted, isAgentSession(snapshot), numeric)
       : null;
   // A window with no reading (an agent that reports none; after a compaction, until the next request): the head
-  // shows what its kinds are estimated to hold, marked as an estimate, so it and the rows under it agree.
+  // shows what its kinds are estimated to hold, so it and the rows under it agree.
   const estimate = !numeric && mix ? mix.held : null;
   const ranked = mix ? rankContextCategories(mix.categories) : [];
   // As the context window: a figure counted later moves no row of its reading.
@@ -2476,8 +2476,7 @@ export function ContextSection({
   const reservedContextHeight =
     reservedParts > 0 ? CONTEXT_METER_HEIGHT + reservedParts * CONTEXT_PART_ROW_HEIGHT : undefined;
   const share = (tokens: number) => (mix && mix.windowTokens > 0 ? (tokens / mix.windowTokens) * 100 : 0);
-  const usedPrefix = estimate === null ? '' : '~';
-  const usedLabel = used === null ? '—' : `${usedPrefix}${compactTokens(used)}`;
+  const usedLabel = used === null ? '—' : compactTokens(used);
   return (
     <RailSection
       category="context"
@@ -2558,9 +2557,7 @@ export function ContextSection({
             <i className="session-rail-swatch" aria-hidden="true" />
             <span className="session-rail-cut">{part.label}</span>
             <span className="session-rail-grow" />
-            <span className="session-rail-num">
-              {`${part.estimated && part.tokens > 0 ? '~' : ''}${compactTokens(part.tokens)}`}
-            </span>
+            <span className="session-rail-num">{compactTokens(part.tokens)}</span>
             <span className="session-rail-num session-rail-share">{`${share(part.tokens).toFixed(1)}%`}</span>
           </div>
         ))}

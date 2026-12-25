@@ -1,4 +1,4 @@
-import { CalendarClock, Clock, Pause, Webhook } from 'lucide-react';
+import { CalendarClock, Clock, Pause, SatelliteDish } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   agentHomeSessionId,
@@ -117,7 +117,7 @@ export function routineReadoutVariants(focus: RoutineFocus, now = Date.now()): R
     }
     case 'webhook':
       full = worded(t('Waiting for {{name}}', { name: focus.name }));
-      icon = { icon: Webhook, text: '', label: full.label, word: '' };
+      icon = { icon: SatelliteDish, text: '', label: full.label, word: '' };
       break;
     case 'paused':
       full = worded(t('All routines paused'));

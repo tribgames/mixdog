@@ -296,7 +296,7 @@ fn choice_line(row: &Value, selected: bool, width: usize) -> (String, Style) {
     } else {
         themed(Key::Text)
     };
-    let size = if deferred { "deferred".to_owned() } else { format!("\u{2248}{}", locale_number(to_number_of(field(Some(row), "tokens")))) };
+    let size = if deferred { "deferred".to_owned() } else { locale_number(to_number_of(field(Some(row), "tokens"))) };
     let state_note = match state {
         Some(state) if truthy(Some(state)) && state.as_str() != Some("deferred") && state.as_str() != Some("active") => {
             format!(" \u{b7} {}", template_text(Some(state)))
@@ -331,7 +331,7 @@ fn calibration_label(calibration: Option<&Value>) -> String {
             if truthy(value) { to_number_of(value) } else { fallback }
         };
         format!(
-            "Scaled to measured {} (\u{d7}{}) \u{b7} raw \u{2248}{}",
+            "Scaled to measured {} (\u{d7}{}) \u{b7} raw {}",
             locale_number(number("measuredTokens", 0.0)),
             to_fixed(number("ratio", 1.0), 2),
             locale_number(number("estimatedTokens", 0.0)),
@@ -563,7 +563,7 @@ mod tests {
     fn a_choice_row_says_size_state_tools_and_count() {
         let row = json!({ "label": "Tool results", "tokens": 1500, "state": "stale", "toolResults": [{ "name": "Bash" }, { "name": "Read" }], "count": 3 });
         let (text, _) = choice_line(&row, true, 100);
-        assert_eq!(text, "\u{203a} Tool results \u{b7} \u{2248}1,500 \u{b7} stale \u{b7} Bash, Read \u{b7} 3 items");
+        assert_eq!(text, "\u{203a} Tool results \u{b7} 1,500 \u{b7} stale \u{b7} Bash, Read \u{b7} 3 items");
         let deferred = json!({ "label": "Bash", "tokens": 5, "state": "deferred" });
         assert_eq!(choice_line(&deferred, false, 100).0, "  Bash \u{b7} deferred");
     }

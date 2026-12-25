@@ -39,8 +39,8 @@ test('measured bar keeps its actual total while colors express estimated categor
   assert.equal(bar.querySelector('[data-context-key="system"]').style.width, '75%');
   assert.equal(bar.querySelector('[data-context-key="messages"]').style.width, '25%');
   assert.equal(bar.title, t('Measured total; category colors show estimated proportions.'));
-  assert.equal(dom.querySelector('button[data-context-key="system"] strong').textContent, '≈1,500');
-  assert.equal(dom.querySelector('button[data-context-key="messages"] strong').textContent, '≈500');
+  assert.equal(dom.querySelector('button[data-context-key="system"] strong').textContent, '1,500');
+  assert.equal(dom.querySelector('button[data-context-key="messages"] strong').textContent, '500');
 });
 
 test('unknown measurements do not acquire a colored reading from estimates', () => {

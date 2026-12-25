@@ -48,7 +48,14 @@ async function mount(t, items) {
     t.after(() => before && Object.defineProperty(window.Element.prototype, name, before));
   };
   patch('clientWidth', { get: () => width });
-  patch('scrollTo', { value: (options) => scrolls.push(options), writable: true });
+  patch('scrollTo', {
+    value(options) {
+      scrolls.push(options);
+      if (options.behavior === 'instant') this.scrollLeft = options.left;
+    },
+    writable: true,
+  });
+  patch('setPointerCapture', { value() {} });
   t.after(async () => {
     await act(async () => root.unmount());
     container.remove();
@@ -65,15 +72,14 @@ async function mount(t, items) {
   );
   const one = (selector) => container.querySelector(selector);
   const strip = one('.release-pages');
-  const [previous, next] = container.querySelectorAll('.release-pager > button');
+  const dots = [...container.querySelectorAll('.release-dots > button')];
   const click = (node) => act(async () => node.click());
   return {
     calls,
     scrolls,
     banner: one('.release-banner'),
     strip,
-    previous,
-    next,
+    dots,
     go: one('.release-banner-actions > .is-primary'),
     notes: one('.release-banner-notes'),
     close: one('.release-banner-close'),
@@ -86,7 +92,19 @@ async function mount(t, items) {
         strip.dispatchEvent(new window.Event('scroll'));
       }),
     grab: () => act(async () => strip.dispatchEvent(new window.Event('touchstart', { bubbles: true }))),
-    key: (key, target = previous) =>
+    /** The mouse on the strip, by its place across it. */
+    mouse: (type, clientX) =>
+      act(async () =>
+        strip.dispatchEvent(
+          Object.assign(new window.Event(type, { bubbles: true }), {
+            pointerType: 'mouse',
+            button: 0,
+            pointerId: 1,
+            clientX,
+          })
+        )
+      ),
+    key: (key, target = dots[0]) =>
       act(async () =>
         target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
       ),
@@ -97,28 +115,47 @@ async function mount(t, items) {
       }),
     shown: () => ({
       page: [...strip.children].findIndex((page) => !page.hasAttribute('inert')),
-      dots: one('.release-dots').getAttribute('aria-label'),
-      ends: [previous, next].map((arrow) => arrow.getAttribute('aria-disabled')),
+      dot: dots.findIndex((dot) => dot.hasAttribute('aria-current')),
     }),
   };
 }
 
-test('several items page by arrows and keys, up to the ends', async (t) => {
-  const { banner, scrolls, shown, click, key, next, previous } = await mount(t, ITEMS);
+test('several items page by their dots and by the arrow keys, up to the ends', async (t) => {
+  const { banner, scrolls, shown, click, key, dots } = await mount(t, ITEMS);
   assert.equal(banner.getAttribute('role'), 'group');
   assert.ok(banner.hasAttribute('data-no-edge-swipe'), 'a sideways drag pages; it does not close the phone’s drawer');
-  assert.deepEqual(shown(), { page: 0, dots: '1/3', ends: ['true', 'false'] });
-  await click(previous);
+  assert.deepEqual(
+    dots.map((dot) => dot.getAttribute('aria-label')),
+    ITEMS.map((item) => item.title)
+  );
+  assert.deepEqual(shown(), { page: 0, dot: 0 });
+  await key('ArrowLeft');
   assert.equal(shown().page, 0);
-  await click(next);
-  assert.deepEqual(shown(), { page: 1, dots: '2/3', ends: ['false', 'false'] });
-  assert.equal(scrolls.at(-1).left, WIDTH);
-  await key('ArrowRight');
-  assert.deepEqual(shown(), { page: 2, dots: '3/3', ends: ['false', 'true'] });
+  await click(dots[2]);
+  assert.deepEqual(shown(), { page: 2, dot: 2 });
+  assert.equal(scrolls.at(-1).left, 2 * WIDTH);
   await key('ArrowRight');
   assert.equal(shown().page, 2);
   await key('ArrowLeft');
-  assert.equal(shown().page, 1);
+  assert.deepEqual(shown(), { page: 1, dot: 1 });
+});
+
+test('the mouse drags the strip along and leaves it on the next page, or on its own after a short way', async (t) => {
+  const { scrolls, shown, strip, mouse, scrollTo } = await mount(t, ITEMS);
+  await mouse('pointerdown', 200);
+  await mouse('pointermove', 190);
+  assert.deepEqual(scrolls.at(-1), { left: 10, behavior: 'instant' });
+  assert.ok(strip.hasAttribute('data-dragged'));
+  await mouse('lostpointercapture', 190);
+  assert.deepEqual([shown().page, scrolls.at(-1)], [0, { left: 0 }]);
+  await scrollTo(0);
+  assert.equal(strip.hasAttribute('data-dragged'), false, 'standing on a page, it snaps to pages again');
+  await mouse('pointerdown', 200);
+  await mouse('pointermove', 120);
+  await mouse('lostpointercapture', 120);
+  assert.deepEqual([shown().page, scrolls.at(-1)], [1, { left: WIDTH }]);
+  await mouse('pointermove', 60);
+  assert.deepEqual(scrolls.at(-1), { left: WIDTH }, 'let go, the mouse moves nothing');
 });
 
 test('a swipe turns the page where the strip comes to stand', async (t) => {
@@ -129,12 +166,12 @@ test('a swipe turns the page where the strip comes to stand', async (t) => {
   assert.equal(shown().page, 2);
 });
 
-test('while an arrow’s glide runs its page counts as shown, until a finger takes the strip over', async (t) => {
-  const { scrollTo, shown, click, next, grab } = await mount(t, ITEMS);
-  await click(next);
+test('while a glide runs its page counts as shown, until a finger takes the strip over', async (t) => {
+  const { scrollTo, shown, click, dots, grab } = await mount(t, ITEMS);
+  await click(dots[1]);
   await scrollTo(WIDTH * 0.2);
   assert.equal(shown().page, 1);
-  await click(next);
+  await click(dots[2]);
   await scrollTo(WIDTH * 0.6);
   assert.equal(shown().page, 2);
   await grab();
@@ -153,14 +190,14 @@ test('a panel hidden and shown again, or made wider, keeps the page', async (t) 
 });
 
 test('the shortcut opens its item’s place, and is not there for a place this device lacks', async (t) => {
-  const { go, notes, next, click, calls } = await mount(t, ITEMS);
+  const { go, notes, dots, click, calls } = await mount(t, ITEMS);
   await click(go);
   assert.deepEqual(calls, [['open', 'composer']]);
   go.focus();
-  await click(next);
+  await click(dots[1]);
   assert.equal(go.style.visibility, 'hidden', 'its room stays');
   assert.equal(document.activeElement, notes, 'the keyboard stands on nothing invisible');
-  await click(next);
+  await click(dots[2]);
   assert.equal(go.style.visibility, 'hidden', 'a page the settings do not list');
 
   const phone = await mount(t, [{ title: 'Only', text: 'One.', open: 'settings:mcp' }]);
@@ -184,7 +221,7 @@ test('a phone has the page of the composer, and the shortcut to it', async (t) =
   assert.deepEqual(calls, [['open', 'composer']]);
 });
 
-test('a shortcut too long for its side of the pages’ sign takes the next line', async (t) => {
+test('a shortcut too long for its side of the dots takes the next line', async (t) => {
   let goWidth = 60;
   Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', {
     configurable: true,
@@ -201,8 +238,8 @@ test('a shortcut too long for its side of the pages’ sign takes the next line'
 });
 
 test('the notes open at the item shown, and the X closes', async (t) => {
-  const { notes, close, next, click, calls } = await mount(t, ITEMS);
-  await click(next);
+  const { notes, close, dots, click, calls } = await mount(t, ITEMS);
+  await click(dots[1]);
   await click(notes);
   await click(close);
   assert.deepEqual(calls, [['notes', 1], ['close']]);
@@ -218,10 +255,10 @@ test('an item shows its picture with its words for it, or the common one', async
 });
 
 test('a release without items is announced by its version', async (t) => {
-  const { banner, strip, next, actions } = await mount(t, []);
+  const { banner, strip, dots, actions } = await mount(t, []);
   assert.equal(banner.getAttribute('role'), 'status');
   assert.equal(strip.querySelector('b').textContent, 'New version v4.1.0');
   assert.match(strip.querySelector('img').getAttribute('src'), /release-default\.png$/);
-  assert.equal(next, undefined);
+  assert.deepEqual(dots, []);
   assert.equal(actions, null);
 });

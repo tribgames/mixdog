@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="700" viewBox="0 0 1200 700" role="img" aria-labelledby="t d" font-family="Segoe UI Variable Display,Segoe UI,Inter,-apple-system,Helvetica Neue,Arial,sans-serif">
   <title id="t">Terminal-Bench 2.1: Mixdog vs Codex CLI on GPT-5.6 Sol xhigh</title>
-  <desc id="d">Same model and reasoning level, 445 trials each. Mixdog used 63 percent fewer tokens, matched the success rate (86.5 versus 86.1 percent), cost 39 percent less, sent a 67 percent smaller first request, ended with a 46 percent smaller context, and made 33 percent fewer model requests.</desc>
+  <desc id="d">Same model and reasoning level, 445 trials each. Mixdog used 63 percent fewer tokens, reached a similar success rate (86.5 versus 86.1 percent), cost 39 percent less, sent a 67 percent smaller first request, ended with a 46 percent smaller context, and made 33 percent fewer model requests.</desc>
   <defs>
     <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#FBBF24"/>
@@ -10,7 +10,7 @@
   <rect x="0.5" y="0.5" width="1199" height="699" rx="24" fill="#111114" stroke="#2A2A31"/>
 
   <text x="64" y="64" font-size="12" letter-spacing="2" font-weight="600" fill="#8A8779">TERMINAL-BENCH 2.1 · 89 TASKS × 5 TRIALS · GPT-5.6 SOL XHIGH</text>
-  <text x="64" y="108" font-size="34" font-weight="700" letter-spacing="-0.5" fill="#F5F3EE">Same score. <tspan fill="url(#bar)">63% fewer tokens.</tspan></text>
+  <text x="64" y="108" font-size="34" font-weight="700" letter-spacing="-0.5" fill="#F5F3EE">Similar score. <tspan fill="url(#bar)">63% fewer tokens.</tspan></text>
   <rect x="64" y="132" width="14" height="14" rx="3" fill="url(#bar)"/>
   <text x="86" y="144" font-size="14" font-weight="600" fill="#F5F3EE">Mixdog</text>
   <rect x="160" y="132" width="14" height="14" rx="3" fill="#34343C"/>
@@ -34,7 +34,7 @@
   <text x="893.6" y="290" font-size="14" font-weight="650" fill="#F5F3EE">86.5%</text>
   <rect x="330" y="302" width="551" height="22" rx="5" fill="#34343C"/>
   <text x="891" y="318" font-size="14" fill="#A8A39A">86.1%</text>
-  <text x="1136" y="306" text-anchor="end" font-size="22" font-weight="700" fill="#86EFAC">matched</text>
+  <text x="1136" y="306" text-anchor="end" font-size="22" font-weight="700" fill="#86EFAC">similar</text>
 
   <!-- Cost -->
   <text x="64" y="372" font-size="16" font-weight="650" fill="#F5F3EE">Cost per trial</text>

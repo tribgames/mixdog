@@ -135,6 +135,11 @@ pub(super) struct JobState {
     /// The execution id of the quiet check-in delivered for this running job ([`super::checkin`]), withdrawn from the
     /// owner's queue when the job ends.
     pub(super) check_in: Option<String>,
+    /// The stream (0 stdout, 1 stderr) the process last wrote to.
+    pub(super) last_stream: usize,
+    /// The last reading of what the processes use that a check-in was judged by, and when it was taken ([`super::activity`]).
+    pub(super) looked: Option<(u64, TreeUse)>,
+    pub(super) prompt: prompt::PromptLook,
 }
 
 impl JobState {
@@ -170,6 +175,9 @@ impl JobState {
             survivor_successor: None,
             spawned_ms: Some(0),
             check_in: None,
+            last_stream: 0,
+            looked: None,
+            prompt: prompt::PromptLook::default(),
         }
     }
 
@@ -180,6 +188,7 @@ impl JobState {
         target.push(bytes);
         self.viewer.push(index, bytes);
         self.last_output_ms = Some(now_ms);
+        self.last_stream = usize::from(index == 1);
         let over = !self.output_capped && self.stdout.end() + self.stderr.end() > cap;
         self.output_capped |= over;
         over
@@ -934,8 +943,31 @@ impl Job {
     }
 
     /// The check-in pushed to the owner of a running job that wrote nothing for `silent_ms` (not a completion): what to do
-    /// about it, the owner's other silent shells as `others` lines, and the silence the next check-in waits for (`next_ms`).
-    pub(super) fn check_in_notification(&self, silent_ms: u64, others: &[String], next_ms: u64) -> String {
+    /// about it, whether its processes work all the same (`working`), the owner's other silent shells as `others` lines, and
+    /// the silence the next check-in waits for (`next_ms`).
+    pub(super) fn check_in_notification(&self, silent_ms: u64, working: bool, others: &[String], next_ms: u64) -> String {
+        let working = if working { " Its processes are active: they use CPU time or move data, so it works or runs in an endless loop." } else { "" };
+        let mut result = format!(
+            "This is a check-in; the task is still running.{working} Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is making progress or is meant to keep running (a server, a watcher), leave it and end the turn without writing to the user. If another session is waiting for this one's result and the command is meant to keep running, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs. The next check-in comes after another {} minutes without output, later while its processes work.",
+            self.id,
+            next_ms / 60_000
+        );
+        if !others.is_empty() {
+            result.push_str(&format!("\n\nOther background shells without output:\n{}", others.join("\n")));
+        }
+        self.running_notification(silent_ms, &result)
+    }
+
+    /// The check-in of a job whose last output line is the prompt `line`, unanswered for `silent_ms`.
+    pub(super) fn prompt_notification(&self, silent_ms: u64, line: &str) -> String {
+        let result = format!(
+            "This is a check-in; the task is still running. It appears to wait for an answer: its last output line reads as a prompt, it wrote nothing since, and its processes are idle. Nobody can type into a background shell: cancel it (task cancel), then run it again with the answer given up front (a flag such as --yes, an argument, or piped input). If it needs no answer, leave it and end the turn without writing to the user.\n\nPrompt: {line}"
+        );
+        self.running_notification(silent_ms, &result)
+    }
+
+    /// The envelope of a check-in, with `result` as its guidance.
+    fn running_notification(&self, silent_ms: u64, result: &str) -> String {
         let has_logs = self.state().has_logs;
         let label = self.label();
         let command = if label.is_empty() { String::new() } else { format!(": {label}") };
@@ -950,15 +982,7 @@ impl Job {
         if has_logs {
             out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
         }
-        let mut result = vec![format!(
-            "This is a check-in; the task is still running. Read its output (task read task_id: {}, or its log file) and look at its processes. If it is stuck, cancel it (task cancel) and do the work another way. If it is progressing, leave it and end the turn; the final answer goes out once the task ends. If it is meant to keep running (a server, a watcher), leave it running too, but if another session is waiting for this one's result, first send that result (session tool, action \"report\"), because nothing reaches it while this command runs; then end the turn. The next check-in comes after another {} minutes without output.",
-            self.id,
-            next_ms / 60_000
-        )];
-        if !others.is_empty() {
-            result.push(format!("Other background shells without output:\n{}", others.join("\n")));
-        }
-        out.push(format!("<result>\n{}\n</result>", escape_field(&result.join("\n\n"))));
+        out.push(format!("<result>\n{}\n</result>", escape_field(result)));
         out.push("</task-notification>".to_owned());
         out.join("\n")
     }

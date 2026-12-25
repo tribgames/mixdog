@@ -5352,7 +5352,7 @@
   "Rate {{rate}} per hour": "Темп {{rate}} в час",
   "Rate limits reset.": "Лимиты сброшены.",
   "rate-limited": "превышен лимит запросов",
-  "Raw estimate: ≈{{tokens}}": "Исходная оценка: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "Исходная оценка: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "Необработанный HTML не поддерживается визуальным редактором.",
   "Razzle-dazzling": "Ослепительный",
   "Razzmatazzing": "Потрясающий",

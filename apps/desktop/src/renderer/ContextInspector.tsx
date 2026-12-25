@@ -108,22 +108,14 @@ export function isCounted(row: { tokenSource?: string }): boolean {
   return row.tokenSource === 'provider' || row.tokenSource === 'tokenizer';
 }
 
-/** A count is printed as it is; an estimate carries the approximation mark. */
-export function shownTokens(row: { tokens: number; tokenSource?: string }): string {
-  return isCounted(row) ? uiNumber(row.tokens) : `≈${uiNumber(row.tokens)}`;
-}
-
 /** What an entry takes of the context; one that takes none of what the figures measure has none. */
 function entryFigure(entry: Entry): string {
-  return entry.pending || entry.state === 'deferred' ? '—' : shownTokens(entry);
+  return entry.pending || entry.state === 'deferred' ? '—' : uiNumber(entry.tokens);
 }
 
-/** The total of a group's entries, a count only when every entry that costs anything is one. */
 function groupFigure(entries: readonly Entry[]): string {
   const rows = entries.filter((entry) => !entry.pending);
-  if (!rows.length || rows[0].group === 'deferred') return '—';
-  const counted = rows.some(isCounted) && rows.every((row) => row.tokens <= 0 || isCounted(row));
-  return shownTokens({ tokens: sumTokens(rows), tokenSource: counted ? 'tokenizer' : undefined });
+  return !rows.length || rows[0].group === 'deferred' ? '—' : uiNumber(sumTokens(rows));
 }
 
 function sumTokens(rows: readonly { tokens: number; pending?: boolean }[]): number {
@@ -255,7 +247,7 @@ function entryListContents({
         <i aria-hidden="true" data-context-key={category.key} />
         <h3>{t(category.label)}</h3>
         <span title={tokenTitle(category)}>
-          {t('{{count}} items', { count: category.count })} · {shownTokens(category)}
+          {t('{{count}} items', { count: category.count })} · {uiNumber(category.tokens)}
         </span>
         <button type="button" className="context-detail-icon" onClick={onClose} aria-label={t('Close entries')}>
           <X size={16} />
@@ -379,7 +371,7 @@ export function ContextInspector({
   const calibrated = calibration?.source === 'provider';
   const tokenTitle = (entry: { tokens: number; estimatedTokens?: number; pending?: boolean }) =>
     entry.estimatedTokens !== undefined && (entry.pending || (calibrated && entry.estimatedTokens !== entry.tokens))
-      ? t('Raw estimate: ≈{{tokens}}', { tokens: uiNumber(entry.estimatedTokens) })
+      ? t('Raw estimate: {{tokens}}', { tokens: uiNumber(entry.estimatedTokens) })
       : undefined;
   const entries = inspection.entries.filter((entry) => entry.category === category);
   const freeTokens = Math.max(0, windowTokens - measuredTokens);
@@ -391,20 +383,20 @@ export function ContextInspector({
   const cellKey = (node: EventTarget | null) => (node instanceof HTMLElement ? node.dataset.contextKey || '' : '');
   const cellSummary = (key: string) => {
     if (key === 'free') {
-      return [t('Free space'), percentLabel(freeTokens), `≈${uiNumber(freeTokens)}`].filter(Boolean).join(' · ');
+      return [t('Free space'), percentLabel(freeTokens), uiNumber(freeTokens)].filter(Boolean).join(' · ');
     }
     if (key === 'used') {
       return [
         t(unattributed ? 'Unattributed' : 'Used'),
         percentLabel(uncategorizedTokens),
-        `≈${uiNumber(uncategorizedTokens)}`,
+        uiNumber(uncategorizedTokens),
       ]
         .filter(Boolean)
         .join(' · ');
     }
     const row = rankedCategories.find((item) => item.key === key);
     if (!row) return '';
-    return [t(row.label), t('{{count}} items', { count: row.count }), percentLabel(row.tokens), shownTokens(row)]
+    return [t(row.label), t('{{count}} items', { count: row.count }), percentLabel(row.tokens), uiNumber(row.tokens)]
       .filter(Boolean)
       .join(' · ');
   };
@@ -522,7 +514,7 @@ export function ContextInspector({
               data-hot={hovered === row.key ? 'true' : undefined}
               aria-pressed={category === row.key}
               onClick={() => selectCategory(row.key)}
-              aria-label={`${t(row.label)} · ${t('{{count}} items', { count: row.count })} · ${shownTokens(row)}`}
+              aria-label={`${t(row.label)} · ${t('{{count}} items', { count: row.count })} · ${uiNumber(row.tokens)}`}
             >
               <i aria-hidden="true" />
               <span>
@@ -530,7 +522,7 @@ export function ContextInspector({
                 <small>{t('{{count}} items', { count: row.count })}</small>
               </span>
               <em>{percentLabel(row.tokens)}</em>
-              <strong title={tokenTitle(row)}>{shownTokens(row)}</strong>
+              <strong title={tokenTitle(row)}>{uiNumber(row.tokens)}</strong>
             </button>
           ))}
           {unattributed && uncategorizedTokens > 0 && (
@@ -538,7 +530,7 @@ export function ContextInspector({
               <i aria-hidden="true" />
               <span>{t('Unattributed')}</span>
               <em>{percentLabel(uncategorizedTokens)}</em>
-              <strong>{`≈${uiNumber(uncategorizedTokens)}`}</strong>
+              <strong>{uiNumber(uncategorizedTokens)}</strong>
             </div>
           )}
         </div>

@@ -71,6 +71,46 @@ async fn a_survivor_is_listed_and_its_end_wakes_the_waiter() {
     assert_eq!(watch.survivors(&h), None);
 }
 
+/// The use of a command counts the processes it started before anything looked at it, those that ended already included, and
+/// does not fall as more of them end.
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_use_of_a_command_keeps_what_its_ended_children_used() {
+    use mixdog_core_api::domain::process::ProcessManager;
+    let m = manager();
+    let watch = ProcessSurvivors::new(m.clone());
+    let h = handle("use-of-ended-children");
+    let command = if cfg!(windows) {
+        CommandSpec::Shell {
+            script: "$busy = { $end = (Get-Date).AddMilliseconds(1500); while ((Get-Date) -lt $end) {} }; \
+                     powershell -NoProfile -Command $busy; powershell -NoProfile -Command $busy; Start-Sleep 90"
+                .to_owned(),
+            shell: Some("powershell".to_owned()),
+        }
+    } else {
+        let busy = "sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'";
+        CommandSpec::Shell { script: format!("{busy}; {busy}; sleep 90"), shell: None }
+    };
+    let other = handle("use-of-nothing");
+    m.spawn(request(&h, command)).await.unwrap();
+    let mut last = 0;
+    let settled = async {
+        let mut still = 0;
+        // Idle in its sleep once a second passes without use, after both children worked.
+        while still < 4 {
+            mixdog_rt::time::sleep(Duration::from_millis(250)).await;
+            let read = watch.used(&[h.clone(), other.clone()]);
+            assert_eq!(read[1], None, "no such command");
+            let cpu = read[0].expect("a reading").cpu_us;
+            assert!(cpu >= last, "{cpu} after {last}");
+            still = if last > 200_000 && cpu - last < 5_000 { still + 1 } else { 0 };
+            last = cpu;
+        }
+    };
+    mixdog_rt::time::timeout(Duration::from_secs(60), settled).await.expect("the children end");
+    m.kill(&h).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn kill_ends_the_survivors_and_a_second_look_finds_none() {
     let m = manager();

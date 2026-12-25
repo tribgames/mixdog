@@ -63,9 +63,11 @@ mod imp {
     use windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_ASSOCIATE_COMPLETION_PORT;
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION;
+    use windows_sys::Win32::System::JobObjects::JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION;
     use windows_sys::Win32::System::JobObjects::JOBOBJECT_EXTENDED_LIMIT_INFORMATION;
     use windows_sys::Win32::System::JobObjects::JobObjectAssociateCompletionPortInformation;
     use windows_sys::Win32::System::JobObjects::JobObjectBasicAccountingInformation;
+    use windows_sys::Win32::System::JobObjects::JobObjectBasicAndIoAccountingInformation;
     use windows_sys::Win32::System::JobObjects::JobObjectExtendedLimitInformation;
     use windows_sys::Win32::System::JobObjects::QueryInformationJobObject;
     use windows_sys::Win32::System::JobObjects::SetInformationJobObject;
@@ -74,6 +76,7 @@ mod imp {
 
     use super::ShutdownOutcome;
     use super::Waited;
+    use crate::usage::TreeUse;
 
     /// `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` (winnt.h), which windows-sys does not export: the
     /// last process of a job ended.
@@ -287,6 +290,33 @@ mod imp {
                 Some(0) if self.has_terminating() => Some(1),
                 other => other,
             }
+        }
+
+        /// What every process that was ever in each of `trees`' jobs used; `None` for one that is closed or could not be
+        /// asked.
+        pub(crate) fn used(trees: &[Option<Arc<Self>>]) -> Vec<Option<TreeUse>> {
+            let used = |tree: &Arc<Self>| {
+                let job = tree.handle();
+                if job.is_null() {
+                    return None;
+                }
+                let mut info = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+                let ok = unsafe {
+                    QueryInformationJobObject(
+                        *job,
+                        JobObjectBasicAndIoAccountingInformation,
+                        std::ptr::addr_of_mut!(info).cast(),
+                        std::mem::size_of::<JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION>() as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                // Times are in 100 ns.
+                (ok != 0).then(|| TreeUse {
+                    cpu_us: (info.BasicInfo.TotalUserTime + info.BasicInfo.TotalKernelTime).unsigned_abs() / 10,
+                    io_bytes: info.IoInfo.ReadTransferCount.saturating_add(info.IoInfo.WriteTransferCount),
+                })
+            };
+            trees.iter().map(|tree| tree.as_ref().and_then(used)).collect()
         }
 
         /// After a root that ended: the console hosts it leaves are given time to signal their own exit
@@ -592,6 +622,9 @@ mod imp {
     use crate::tree::Tree;
     use tokio_util::sync::CancellationToken;
 
+    use crate::usage::Followed;
+    use crate::usage::TreeUse;
+
     use super::ShutdownOutcome;
     use super::Waited;
 
@@ -599,19 +632,28 @@ mod imp {
     /// [`Tree`] follows it by identity, whether the group still has members or not.
     pub struct Containment {
         tree: OnceLock<Tree<OsReader, OsSignals, TokioClock>>,
+        followed: OnceLock<Followed>,
     }
 
     impl Containment {
         /// `breakaway_ok` and `no_child_processes` are Windows job-object limits. On Linux, callers
         /// suppress browser launches via `env.remove`; macOS stays as it is.
         pub fn create(_breakaway_ok: bool, _no_child_processes: bool) -> std::io::Result<Self> {
-            Ok(Self { tree: OnceLock::new() })
+            Ok(Self { tree: OnceLock::new(), followed: OnceLock::new() })
         }
 
         /// `pid` is our own child, just spawned and not yet reaped: the one moment its start token is
         /// known to be its own.
         pub fn adopt(&self, pid: u32) {
-            let _ = self.tree.set(Tree::new(OsReader, OsSignals, TokioClock, pid, OsReader::identity(pid)));
+            let token = OsReader::identity(pid);
+            let _ = self.followed.set(Followed::new(pid, token.clone()));
+            let _ = self.tree.set(Tree::new(OsReader, OsSignals, TokioClock, pid, token));
+        }
+
+        /// What the processes of each of `trees` used, over one read of the process table.
+        pub(crate) fn used(trees: &[Option<std::sync::Arc<Self>>]) -> Vec<Option<TreeUse>> {
+            let roots: Vec<Option<&Followed>> = trees.iter().map(|tree| tree.as_ref()?.followed.get()).collect();
+            crate::usage::used(&roots)
         }
 
         /// The root has been reaped: its pid and group id are free for reuse from now on.

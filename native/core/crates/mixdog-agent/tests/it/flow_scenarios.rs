@@ -86,6 +86,7 @@ pub(crate) fn turn_result(v: &Value) -> TurnResult {
             "truncated" => Termination::Truncated,
             "empty" => Termination::Empty,
             "refusal" => Termination::Refusal,
+            "quiet" => Termination::Quiet,
             other => panic!("termination {other}"),
         }),
         iterations: v.get("iterations").and_then(Value::as_u64).unwrap_or(1) as u32,

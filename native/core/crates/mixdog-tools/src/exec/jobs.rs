@@ -76,12 +76,15 @@ use super::text::strip_ansi;
 use super::wake::WakeHub;
 use crate::policy::CommandPolicy;
 
+mod activity;
 mod checkin;
+mod prompt;
 mod registry;
 mod state;
 mod stream;
 mod viewer;
 
+pub use activity::TreeUse;
 pub use checkin::CHECK_IN_FIRST_MS;
 pub use checkin::CHECK_IN_LONGEST_MS;
 pub use checkin::CHECK_IN_STATUS;
@@ -226,6 +229,11 @@ pub trait SurvivorWatch: Send + Sync {
     async fn wait_gone(&self, handle: &ProcessHandle, abort: &CancellationToken) -> bool;
     /// Terminates them; `true` when a re-observation found every one gone.
     async fn kill(&self, handle: &ProcessHandle) -> bool;
+    /// What the processes of each of the running commands `handles` used since it started; `None` where it cannot be told.
+    /// Blocking.
+    fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
+        vec![None; handles.len()]
+    }
 }
 
 /// The process layer's own observation (`mixdog_spawn::survivors`), which lists a command's
@@ -243,6 +251,11 @@ impl SurvivorWatch for mixdog_spawn::survivors::ProcessSurvivors {
 
     async fn kill(&self, handle: &ProcessHandle) -> bool {
         mixdog_spawn::survivors::ProcessSurvivors::kill(self, handle).await
+    }
+
+    fn used(&self, handles: &[ProcessHandle]) -> Vec<Option<TreeUse>> {
+        let used = mixdog_spawn::survivors::ProcessSurvivors::used(self, handles);
+        used.into_iter().map(|used| used.map(|used| TreeUse { cpu_us: used.cpu_us, io_bytes: used.io_bytes })).collect()
     }
 }
 
@@ -893,7 +906,7 @@ mod tests {
                 ("note", job.notification("[stdout]\nok\n")),
                 ("survivors", job.survivors_notification()),
                 ("card", job.notice_card("completed").to_string()),
-                ("check-in", job.check_in_notification(60_000, &[], 60_000)),
+                ("check-in", job.check_in_notification(60_000, false, &[], 60_000)),
                 ("task read", job.render(false, None)),
             ] {
                 assert!(!text.contains("hunter2") && !text.contains("swordfish"), "{lead} {what}: {text}");

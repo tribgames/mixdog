@@ -942,6 +942,11 @@ impl Run {
     }
 
     pub(crate) async fn inject_steering(&mut self, taken: TakenSteering, stage: DrainStage) -> Result<(), AgentError> {
+        if let Some(turn) = self.no_tool.notice_turn
+            && !taken.merged.iter().all(|entry| entry.task_notification && turn.keeps(entry.execution.as_ref().and_then(|execution| execution.get("id"))))
+        {
+            self.no_tool.notice_turn = None;
+        }
         if let Some(batch) = taken.batch {
             let mut prepared = Vec::with_capacity(taken.merged.len());
             let mut messages = Vec::with_capacity(taken.merged.len());
@@ -1215,6 +1220,7 @@ impl Run {
         let input_excludes_cache = self.input_excludes_cache();
         let reaction_answers = self.reaction_answers_latest();
         let report_stands = self.no_tool.report_stands();
+        let unasked = self.no_tool.notice_turn.is_some();
         let response = self.response.unwrap_or_default();
         let last_turn_usage = response.usage.clone();
         let usage = self.last_usage.unwrap_or_else(|| last_turn_usage.clone());
@@ -1225,15 +1231,14 @@ impl Run {
         let mut termination = classify_termination(&response, self.config.hidden_agent);
         // A reaction-only turn is a successful completion, never an empty
         // finish; so is an empty end after a kept answer only todo bookkeeping
-        // followed.
+        // followed, and one of a turn nobody asked anything.
         let mut reaction_completed = false;
-        if termination == Some(Termination::Empty) {
-            if reaction_answers {
-                reaction_completed = true;
-                termination = None;
-            } else if report_stands {
-                termination = None;
-            }
+        if termination == Some(Termination::Empty) && (reaction_answers || report_stands) {
+            reaction_completed = reaction_answers;
+            termination = None;
+        } else if unasked && !response.has_content() && matches!(termination, None | Some(Termination::Empty)) {
+            let answered = response.report_content.as_deref().is_some_and(|report| !mixdog_js::js_trim(report).is_empty());
+            termination = (!answered).then_some(Termination::Quiet);
         }
         RunOutput {
             input_excludes_cache,

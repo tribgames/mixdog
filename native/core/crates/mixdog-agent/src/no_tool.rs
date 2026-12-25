@@ -28,6 +28,7 @@ use crate::limits::STOP_CONTINUATION_LIMIT;
 use crate::message::AgentMessage;
 use crate::message::Source;
 use crate::message::ToolKind;
+use crate::notice_turn::NoticeTurn;
 use crate::response::ModelResponse;
 use crate::response::continuation_signal;
 use crate::response::intermediate_message;
@@ -82,6 +83,8 @@ pub struct NoToolState {
     parts_before_input: usize,
     /// The newest kept answer was followed by nothing but todo bookkeeping.
     report_stands: bool,
+    /// Set while nothing but the runtime's notices asked anything of the turn.
+    pub(crate) notice_turn: Option<NoticeTurn>,
     /// Successful reactions: the input each was left against and whether it
     /// answered that input.
     reactions: Vec<(String, bool)>,
@@ -128,6 +131,12 @@ impl Run {
     /// on from there, within the turn's one budget.
     pub fn with_stop_continuations(mut self, made: u32) -> Self {
         self.no_tool.stop_continuations = made;
+        self
+    }
+
+    /// What the turn's input says of it ([`NoticeTurn::started_by`]).
+    pub fn with_notice_turn(mut self, turn: Option<NoticeTurn>) -> Self {
+        self.no_tool.notice_turn = turn;
         self
     }
 }
@@ -325,8 +334,9 @@ impl Run {
         // Hidden roles define a different output contract: a text-only or
         // empty terminal turn is the correct shape for them. Nor does a turn
         // whose kept answer only todo bookkeeping followed: that answer is its
-        // reply.
-        if !has_content && !self.config.hidden_agent && !self.reaction_answers_latest() && !self.no_tool.report_stands {
+        // reply. Nor does one that only notices started: nobody waits for it.
+        let unasked = self.no_tool.notice_turn.is_some() && !is_incomplete(response.stop.as_ref());
+        if !has_content && !self.config.hidden_agent && !self.reaction_answers_latest() && !self.no_tool.report_stands && !unasked {
             return self.nudge_empty_turn(response).await;
         }
         // Pending-input rule: queued user input is folded into the turn

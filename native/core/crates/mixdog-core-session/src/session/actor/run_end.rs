@@ -326,6 +326,18 @@ impl SessionActor {
                     };
                     self.close_done(&turn, done);
                 }
+                // A quiet end has no reply to record the completion on: the last message of the turn has it, so the turn does not
+                // read as still open.
+                if matches!(&outcome, RunOutcome::Completed(result) if result.termination == Some(mixdog_agent::response::Termination::Quiet))
+                    && let Some(last) = &slot.last_model
+                {
+                    let elapsed = (ended_at - slot.started_at - slot.paused.total).max(0);
+                    let mut completion = json!({ "status": "done", "verb": slot.verb, "elapsedMs": elapsed });
+                    if let Some(checkpoint) = slot.transcript.get("checkpointId") {
+                        completion["checkpointId"] = checkpoint.clone();
+                    }
+                    self.amend_last_with(last, completion);
+                }
                 self.settle_goal(settle);
             }
         }
@@ -350,10 +362,11 @@ impl SessionActor {
         }
         if !slot.start_failed {
             if let RunOutcome::Completed(result) = &outcome {
-                let termination = result.termination.map(|termination| match termination {
-                    mixdog_agent::response::Termination::Refusal => "refusal",
-                    mixdog_agent::response::Termination::Truncated => "truncated",
-                    mixdog_agent::response::Termination::Empty => "empty",
+                let termination = result.termination.and_then(|termination| match termination {
+                    mixdog_agent::response::Termination::Refusal => Some("refusal"),
+                    mixdog_agent::response::Termination::Truncated => Some("truncated"),
+                    mixdog_agent::response::Termination::Empty => Some("empty"),
+                    mixdog_agent::response::Termination::Quiet => None,
                 });
                 self.completed_reasons = Some((turn.as_str().to_owned(), result.stop_reason.clone(), termination.map(str::to_owned)));
             }
@@ -407,8 +420,8 @@ impl SessionActor {
     /// `attachFailedTurnCompletion(session.messages, completion)` (`ask-turn-failure.mjs:176-177`,
     /// `ask-turn-settle.mjs:85-96`): a failed turn's end is recorded on the last message of the conversation, its
     /// tool result, last reply or the prompt itself, as `meta.transcript.completion` (an amend of that row's body), so
-    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`).
-    /// Not for a system message.
+    /// a retry finds the failed turn's identity and provenance (`failedTurnMessage`, `cache-warm.mjs:508-527`). A quiet end is
+    /// recorded there too. Not for a system message.
     fn amend_last_with(&mut self, last: &ItemRecord, completion: Value) {
         if let Slot::Inline(body) = &last.body
             && body.pointer("/meta/backgroundPending").and_then(Value::as_bool) == Some(true)

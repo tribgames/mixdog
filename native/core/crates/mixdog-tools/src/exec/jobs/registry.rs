@@ -1348,6 +1348,7 @@ impl ExecRuntime {
     pub fn promote(&self, id: &str) {
         let _ = self.config.tasks.promote(id);
         if let Some(job) = self.get_by_id(id) {
+            self.note_activity(&job);
             self.watch_check_ins(&job.owner);
         }
     }

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
 
 import { appVersion, releasePictureUrl } from '../app-meta';
 import { t } from '../i18n';
@@ -16,7 +16,9 @@ export async function prepareReleaseBanner(): Promise<ChangelogRelease | undefin
 }
 
 export function ReleasePicture({ picture = DEFAULT_PICTURE, alt = '' }: Pick<ReleaseItem, 'picture' | 'alt'>) {
-  return <img className="release-picture" src={releasePictureUrl(picture)} alt={alt} loading="lazy" />;
+  return (
+    <img className="release-picture" src={releasePictureUrl(picture)} alt={alt} loading="lazy" draggable={false} />
+  );
 }
 
 export function ReleaseCopy({ title, text }: Pick<ReleaseItem, 'title' | 'text'>) {
@@ -28,31 +30,60 @@ export function ReleaseCopy({ title, text }: Pick<ReleaseItem, 'title' | 'text'>
   );
 }
 
-/** The strip of pages: the one a finger, a trackpad or an arrow leaves in sight is the page shown. */
+/** The strip of pages: the one a finger, a trackpad, the mouse or a dot leaves in sight is the page shown. */
 function usePages(count: number, strip: RefObject<HTMLDivElement | null>) {
   const [shown, setShown] = useState(0);
-  // The page an arrow's glide is on its way to: it counts as shown, so a second press goes on from there.
+  // The page a glide is on its way to: it counts as shown, so a second press goes on from there.
   const heading = useRef<number | null>(null);
-  const turn = (step: number) => {
-    const next = shown + step;
-    if (!strip.current || next < 0 || next >= count) return;
-    heading.current = next;
-    setShown(next);
-    strip.current.scrollTo({ left: next * strip.current.clientWidth });
+  const drag = useRef<{ page: number; x: number; left: number } | null>(null);
+  const arrive = () => {
+    heading.current = null;
+    delete strip.current?.dataset.dragged;
+  };
+  const goTo = (page: number) => {
+    if (!strip.current || page < 0 || page >= count) return;
+    const left = page * strip.current.clientWidth;
+    if (strip.current.scrollLeft === left) arrive();
+    else heading.current = page;
+    setShown(page);
+    strip.current.scrollTo({ left });
   };
   const onScroll = () => {
     if (!strip.current?.clientWidth) return;
-    const inSight = Math.round(strip.current.scrollLeft / strip.current.clientWidth);
-    if (inSight === heading.current) heading.current = null;
-    if (heading.current === null) setShown(inSight);
+    const at = strip.current.scrollLeft / strip.current.clientWidth;
+    if (heading.current !== null && Math.abs(at - heading.current) < 0.01) arrive();
+    if (heading.current === null) setShown(Math.round(at));
   };
-  const takeOver = () => {
-    heading.current = null;
+  const onPointerDown = (event: PointerEvent) => {
+    if (!strip.current) return;
+    arrive();
+    if (event.pointerType !== 'mouse' || event.button !== 0) return;
+    strip.current.setPointerCapture(event.pointerId);
+    drag.current = { page: shown, x: event.clientX, left: strip.current.scrollLeft };
+  };
+  const onPointerMove = (event: PointerEvent) => {
+    if (!drag.current || !strip.current) return;
+    strip.current.dataset.dragged = '';
+    strip.current.scrollTo({ left: drag.current.left + drag.current.x - event.clientX, behavior: 'instant' });
+  };
+  const letGo = () => {
+    if (!drag.current || !strip.current) return;
+    const { page, left } = drag.current;
+    drag.current = null;
+    const moved = strip.current.scrollLeft - left;
+    goTo(Math.abs(moved) > strip.current.clientWidth / 5 ? page + Math.sign(moved) : page);
   };
   return {
     shown,
-    turn,
-    stripProps: { onScroll, onWheel: takeOver, onTouchStart: takeOver, onPointerDown: takeOver },
+    goTo,
+    stripProps: {
+      onScroll,
+      onWheel: arrive,
+      onTouchStart: arrive,
+      onPointerDown,
+      onPointerMove,
+      onLostPointerCapture: letGo,
+    },
   };
 }
 
@@ -72,13 +103,18 @@ export function ReleaseBanner({
   const { version } = release;
   const items = release.items.length
     ? release.items
-    : [{ title: t('New version v{{version}}', { version: version.slice(1) }), text: t('See what changed in this version.') }];
+    : [
+        {
+          title: t('New version v{{version}}', { version: version.slice(1) }),
+          text: t('See what changed in this version.'),
+        },
+      ];
   const several = items.length > 1;
   const strip = useRef<HTMLDivElement>(null);
-  const pager = useRef<HTMLDivElement>(null);
+  const dots = useRef<HTMLDivElement>(null);
   const go = useRef<HTMLButtonElement>(null);
   const notes = useRef<HTMLButtonElement>(null);
-  const { shown, turn, stripProps } = usePages(items.length, strip);
+  const { shown, goTo, stripProps } = usePages(items.length, strip);
   const { has } = useSettingsPages();
   const pageOf = ({ open }: ReleaseItem): SettingsCategory | null => {
     const page = open?.replace(/^settings:/, '');
@@ -94,9 +130,9 @@ export function ReleaseBanner({
     const width = strip.current?.clientWidth;
     if (!width) return;
     strip.current?.scrollTo({ left: shown * width, behavior: 'instant' });
-    // The pages' sign keeps the middle: a shortcut too long for the room beside it takes the next line.
-    if (go.current && pager.current) {
-      setStacked(go.current.offsetWidth + 2 > (width - 24 - pager.current.offsetWidth) / 2);
+    // The dots keep the middle: a shortcut too long for the room beside them takes the next line.
+    if (go.current && dots.current) {
+      setStacked(go.current.offsetWidth + 2 > (width - 24 - dots.current.offsetWidth) / 2);
     }
   });
   useLayoutEffect(() => {
@@ -110,7 +146,7 @@ export function ReleaseBanner({
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    turn(event.key === 'ArrowLeft' ? -1 : 1);
+    goTo(shown + (event.key === 'ArrowLeft' ? -1 : 1));
   };
   return (
     <section
@@ -140,27 +176,17 @@ export function ReleaseBanner({
       {(several || page) && (
         <div className={`release-banner-actions${stacked ? ' is-stacked' : ''}`}>
           {several && (
-            <div ref={pager} className="release-pager">
-              <IconButton
-                size="sm"
-                icon="chevron-left"
-                label={t('Previous')}
-                aria-disabled={shown === 0}
-                onClick={() => turn(-1)}
-              />
-              <span className="release-dots" role="img" aria-label={`${shown + 1}/${items.length}`}>
-                {items.map((_, index) => (
+            <div ref={dots} className="release-dots">
+              {items.map((item, index) => (
+                <button
                   // biome-ignore lint/suspicious/noArrayIndexKey: a dot is its place in the row.
-                  <i key={index} className={index === shown ? 'is-shown' : undefined} />
-                ))}
-              </span>
-              <IconButton
-                size="sm"
-                icon="chevron-right"
-                label={t('Next')}
-                aria-disabled={shown === items.length - 1}
-                onClick={() => turn(1)}
-              />
+                  key={index}
+                  type="button"
+                  aria-label={item.title}
+                  aria-current={index === shown || undefined}
+                  onClick={() => goTo(index)}
+                />
+              ))}
             </div>
           )}
           {items.some(pageOf) && (

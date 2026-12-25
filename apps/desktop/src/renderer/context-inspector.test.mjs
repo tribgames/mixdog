@@ -5,20 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { JSDOM } from 'jsdom';
 import { ContextBody } from './ContextBody.tsx';
-import { contextPreviewMarkdown, shownTokens, toolResultLine } from './ContextInspector.tsx';
+import { contextPreviewMarkdown, toolResultLine } from './ContextInspector.tsx';
 import MarkdownBody from './MarkdownBody.tsx';
 import { CopyControl } from './transcript-primitives.tsx';
 import { parseStreamingMarkdownAst } from './markdown-worker-client.ts';
 import { t } from './i18n.ts';
 import { requiredDesktopCapabilityRequest } from '../main/ipc-capability-request.ts';
 
-test("a category counted with the model's vocabulary is listed as a count, an estimated one with the approximation mark", () => {
-  for (const tokenSource of ['tokenizer', 'provider']) {
-    assert.equal(shownTokens({ tokens: 12, tokenSource }), '12');
-  }
-  for (const tokenSource of [undefined, 'tokenizer_approx', 'mixed']) {
-    assert.equal(shownTokens({ tokens: 12, tokenSource }), '≈12');
-  }
+test('every figure is a plain number, a count and an estimate alike', () => {
   const status = {
     contextWindow: 10000,
     measurement: { source: 'last_api_request', tokens: 300 },
@@ -36,7 +30,7 @@ test("a category counted with the model's vocabulary is listed as a count, an es
   const { document } = new JSDOM(html).window;
   const shown = (key) => document.querySelector(`.context-mix-row[data-context-key="${key}"] strong`).textContent;
   assert.equal(shown('system'), '200');
-  assert.equal(shown('tools'), '≈100');
+  assert.equal(shown('tools'), '100');
 });
 
 test('counts that arrive for a reading on screen change its figures and move no row; another reading is ranked anew', async (context) => {
@@ -123,7 +117,7 @@ test('reasoning uses current occupancy for category percentages and maps, never 
         reasoningTokens > 0
       );
       if (inspection && reasoningTokens > 0) {
-        assert.equal(row.querySelector('strong').textContent, `≈${reasoningTokens.toLocaleString()}`);
+        assert.equal(row.querySelector('strong').textContent, `${reasoningTokens.toLocaleString()}`);
         assert.equal(row.querySelector('em').textContent, `${reasoningTokens / 100}%`);
       }
       if (inspection) {
@@ -401,7 +395,7 @@ test('role groups stay closed until their heads are clicked and name the tool re
   const labels = [...document.querySelectorAll(`${ENTRY_BUTTON} > span`)].map((node) => node.textContent);
   assert.deepEqual(labels, [`${t('User')} 1`, `${t('Assistant')} 1read`]);
   assert.equal(document.querySelector('.context-entry-tools').textContent, 'read');
-  assert.equal(document.querySelector(ENTRY_BUTTON).title, t('Raw estimate: ≈{{tokens}}', { tokens: '40' }));
+  assert.equal(document.querySelector(ENTRY_BUTTON).title, t('Raw estimate: {{tokens}}', { tokens: '40' }));
   await click('.context-entry-group-head');
   assert.equal(document.querySelectorAll(ENTRY_BUTTON).length, 1);
   assert.equal(document.querySelector('.context-inspector-toggle'), null);
@@ -470,18 +464,18 @@ test('external agent self-compaction (negative hostInspectionGap) reconciles Con
   );
   // Header shows 21% usage; inspector must match 21% used / 79% free with zero overflow.
   assert.match(document.querySelector('.context-usage-heading').textContent, /210k \/ 1\.0m · 21%/);
-  assert.equal(document.querySelector('[data-context-key="system"] strong').textContent, '≈20,000');
+  assert.equal(document.querySelector('[data-context-key="system"] strong').textContent, '20,000');
   assert.equal(
     document.querySelector('[data-context-key="tools"] strong').textContent,
-    '≈15,000',
+    '15,000',
     'provider HTTP overhead entry is omitted on external agent sessions'
   );
   assert.equal(
     document.querySelector('[data-context-key="tools"] small').textContent,
     t('{{count}} items', { count: 1 })
   );
-  assert.equal(document.querySelector('[data-context-key="mcp"] strong').textContent, '≈10,000');
-  assert.equal(document.querySelector('[data-context-key="messages"] strong').textContent, '≈165,000');
+  assert.equal(document.querySelector('[data-context-key="mcp"] strong').textContent, '10,000');
+  assert.equal(document.querySelector('[data-context-key="messages"] strong').textContent, '165,000');
   assert.equal(document.querySelector('.context-mix-row[data-context-key="free"]'), null);
   const map = document.querySelector('.context-block-map');
   assert.doesNotMatch(map.getAttribute('aria-label'), /Estimated content exceeds the context window\./);
@@ -514,7 +508,7 @@ test('external agent inspection uses the same categories as normal sessions with
   assert.equal(document.querySelector('.context-mix-row[data-context-key="host"]'), null, 'no ACP-only host row');
   assert.equal(document.querySelector('.context-block-map i[data-context-key="host"]'), null);
   assert.equal(document.querySelector('.context-mix-row[data-context-key="free"]'), null);
-  assert.equal(document.querySelector('button[data-context-key="system"] strong').textContent, '≈900');
+  assert.equal(document.querySelector('button[data-context-key="system"] strong').textContent, '900');
   assert.ok(document.querySelector('.context-block-map i[data-context-key="free"]'));
 });
 
@@ -557,10 +551,10 @@ test('reconcileAgentInspection subtracts entry.estimatedTokens from category.est
     )
   );
   const toolsStrong = document.querySelector('[data-context-key="tools"] strong');
-  assert.equal(toolsStrong.textContent, '≈300');
+  assert.equal(toolsStrong.textContent, '300');
   assert.equal(
     toolsStrong.title,
-    t('Raw estimate: ≈{{tokens}}', { tokens: '200' }),
+    t('Raw estimate: {{tokens}}', { tokens: '200' }),
     'raw category estimatedTokens subtracted overhead estimatedTokens (40), not calibrated tokens (30)'
   );
 });
@@ -628,11 +622,11 @@ test('a measured usage above the category estimates fills the map to it and list
     `${measured} of ${windowTokens} occupies ${occupied} of ${cells.length} cells`
   );
   assert.ok(Math.abs(count('used') - (cells.length * unattributed) / windowTokens) < 1);
-  assert.equal(document.querySelector('button[data-context-key="messages"] strong').textContent, '≈73,537');
+  assert.equal(document.querySelector('button[data-context-key="messages"] strong').textContent, '73,537');
   const row = document.querySelector('.context-mix-list .context-mix-row[data-context-key="used"]');
   assert.equal(row.tagName, 'DIV', 'the unattributed row is not selectable');
   assert.equal(row.querySelector('span').textContent, t('Unattributed'));
-  assert.equal(row.querySelector('strong').textContent, `≈${unattributed.toLocaleString('en-US')}`);
+  assert.equal(row.querySelector('strong').textContent, `${unattributed.toLocaleString('en-US')}`);
   assert.equal(row.querySelector('em').textContent, `${Math.round((unattributed / windowTokens) * 1000) / 10}%`);
   assert.equal(document.querySelectorAll('.context-mix-list .context-mix-row').length, categories.length + 1);
   const bar = document.querySelector('.context-main-bar > span');
@@ -685,10 +679,10 @@ test('the measured total wins over larger parts: counts that fit stay, the estim
   };
   const status = { contextWindow: 1000, measurement: { source: 'last_api_request', tokens: 300 }, inspection };
   await act(() => root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) })));
-  assert.deepEqual([inspectorFigure('system'), inspectorFigure('user')], ['200', '≈100']);
+  assert.deepEqual([inspectorFigure('system'), inspectorFigure('user')], ['200', '100']);
   assert.equal(inspectorFigure('used'), undefined, 'nothing is left unattributed');
   await click('button[data-context-key="user"]');
-  assert.deepEqual(groupFigures(), ['≈60', '40']);
+  assert.deepEqual(groupFigures(), ['60', '40']);
 });
 
 test('counts above the measured total are shown as estimated shares of it, in the list, the map and the bar', async (context) => {
@@ -712,7 +706,7 @@ test('counts above the measured total are shown as estimated shares of it, in th
   await act(() => root.render(React.createElement(ContextBody, { status, snapshot: {}, request: async () => ({}) })));
   assert.deepEqual(
     ['system', 'attachments', 'user'].map((key) => inspectorFigure(key)),
-    ['≈250', '≈200', '≈50']
+    ['250', '200', '50']
   );
   const cells = [...document.querySelectorAll('.context-block-map i')];
   const free = cells.filter((cell) => cell.dataset.contextKey === 'free').length;
@@ -724,7 +718,7 @@ test('counts above the measured total are shown as estimated shares of it, in th
   const segment = document.querySelector('.context-main-bar b[data-context-key="system"]');
   assert.equal(segment.title, `System messages · ${t('Estimated share: {{percent}}%', { percent: 50 })}`);
   await click('button[data-context-key="attachments"]');
-  assert.deepEqual(groupFigures(), ['≈150', '≈50']);
+  assert.deepEqual(groupFigures(), ['150', '50']);
 });
 
 test('entries newer than the measured request keep their rows but no figure, and groups sum to the category', async (context) => {
@@ -746,7 +740,7 @@ test('entries newer than the measured request keep their rows but no figure, and
       const measured = snapshot.provider ? 50 : 100;
       const status = { contextWindow: 1000, measurement: { source: 'last_api_request', tokens: measured }, inspection };
       await act(() => root.render(React.createElement(ContextBody, { status, snapshot, request: async () => ({}) })));
-      const share = (tokens) => `≈${(tokens * measured) / 100}`;
+      const share = (tokens) => `${(tokens * measured) / 100}`;
       assert.equal(inspectorFigure('user'), share(100));
       await click('button[data-context-key="user"]');
       assert.deepEqual(groupFigures(), [share(60), share(40), '—']);
@@ -755,7 +749,7 @@ test('entries newer than the measured request keep their rows but no figure, and
       assert.deepEqual(rows, [share(60), '—']);
       assert.equal(
         document.querySelectorAll(ENTRY_BUTTON)[1].title,
-        t('Raw estimate: ≈{{tokens}}', { tokens: '700' }),
+        t('Raw estimate: {{tokens}}', { tokens: '700' }),
         'the size it was estimated at stays readable'
       );
     });
