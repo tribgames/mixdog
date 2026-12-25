@@ -1,8 +1,8 @@
 import { MessagesSquare } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
-import type { DesktopSessionSummary } from '../../shared/contract';
+import { useMemo } from 'react';
 import { projectIdentity, sessionProjectKey } from '../../shared/project-identity';
 import { StepRing } from '../AgentTodoMark';
+import { useListedSessions } from '../app-session-catalog';
 import { useHeldWorkingIds } from '../app-shell-session-title';
 import { useConversationRuns } from '../conversation-run-store';
 import { t } from '../i18n';
@@ -11,7 +11,6 @@ import { HeadFigures, StateMark } from '../island-marks';
 import { MxIcon } from '../MxIcon';
 import { displayProjectTitle } from '../project-folder-label';
 import { useSessionAttentionIndex } from '../session-attention-index';
-import { readCachedSessionCatalog } from '../session-catalog-cache';
 import { useSessionTitle } from '../session-glance-store';
 import { SessionAttentionGlyph } from '../session-status-mark';
 import { useSidebarReferences } from '../sidebar-reference-cache';
@@ -22,32 +21,21 @@ import './others.css';
 
 const PROJECTS = ['projects'] as const;
 
-/** Each conversation's row by id: the catalog as this device keeps it, then what the host pushes while the panel is open. */
-function useCatalogRows(): ReadonlyMap<string, DesktopSessionSummary> {
-  const [rows, setRows] = useState(() => new Map(readCachedSessionCatalog().map((row) => [row.id, row])));
-  useEffect(
-    () =>
-      window.mixdogDesktop?.subscribeSessions?.((pushed) =>
-        setRows((held) => new Map([...held, ...pushed.map((row) => [row.id, row] as const)]))
-      ),
-    []
+/** The names of the Sessions list's projects by their identity. */
+function useProjectNames(): ReadonlyMap<string, string> {
+  const { projects } = useSidebarReferences(window.mixdogDesktop, PROJECTS).values;
+  return useMemo(
+    () => new Map(projects.map((project) => [projectIdentity(project.path), displayProjectTitle(project)])),
+    [projects]
   );
-  return rows;
 }
 
 /** The name of the project a conversation belongs to in the Sessions list; '' without one. */
-function useProjectNameOf(): (sessionId: string) => string {
-  const rows = useCatalogRows();
-  const { projects } = useSidebarReferences(window.mixdogDesktop, PROJECTS).values;
-  return useMemo(() => {
-    const names = new Map(projects.map((project) => [projectIdentity(project.path), project]));
-    const keys = [...names.keys()];
-    return (sessionId) => {
-      const row = rows.get(sessionId);
-      const project = row && names.get(sessionProjectKey(row, keys));
-      return project ? displayProjectTitle(project) : '';
-    };
-  }, [projects, rows]);
+function useProjectName(sessionId: string, names: ReadonlyMap<string, string>): string {
+  return useListedSessions((rows) => {
+    const row = rows.find((each) => each.id === sessionId);
+    return (row && names.get(sessionProjectKey(row, [...names.keys()]))) ?? '';
+  });
 }
 
 type Need = 'needs-you' | 'asking' | '';
@@ -55,17 +43,18 @@ type Need = 'needs-you' | 'asking' | '';
 function ConversationRow({
   sessionId,
   need,
-  project,
+  projectNames,
   readOnly,
   onOpen,
 }: {
   sessionId: string;
   need: Need;
-  project: string;
+  projectNames: ReadonlyMap<string, string>;
   readOnly: boolean;
   onOpen(sessionId: string): void;
 }) {
   const title = useSessionTitle(sessionId, t('Untitled session'));
+  const project = useProjectName(sessionId, projectNames);
   let state = t('In progress');
   if (need) state = need === 'asking' ? t('Waiting for your answer') : t('Waiting for approval');
   return (
@@ -105,7 +94,7 @@ export default function OthersPanel({ sessionId, readOnly, close }: ComposerPane
   const { listed, working } = useConversationRuns();
   const held = useHeldWorkingIds(working);
   const { needsUser, asking, waiting } = useSessionAttentionIndex();
-  const projectNameOf = useProjectNameOf();
+  const projectNames = useProjectNames();
   const needOf = (id: string): Need => {
     if (!needsUser.has(id)) return '';
     return asking.has(id) ? 'asking' : 'needs-you';
@@ -147,7 +136,7 @@ export default function OthersPanel({ sessionId, readOnly, close }: ComposerPane
               key={id}
               sessionId={id}
               need={needOf(id)}
-              project={projectNameOf(id)}
+              projectNames={projectNames}
               readOnly={readOnly}
               onOpen={open}
             />

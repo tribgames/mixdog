@@ -13,10 +13,11 @@ window.mixdogDesktop = {};
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
+const { markPartialCatalog } = await import('../../shared/session-catalog.ts');
 const { OPEN_TASK_SESSION_EVENT } = await import('../agent-task-events.ts');
+const { useSessionCatalog } = await import('../app-session-catalog.ts');
 const { publishConversationRuns } = await import('../conversation-run-store.ts');
 const { publishCatalogApprovalSessions } = await import('../session-catalog-approvals.ts');
-const { writeCachedSessionCatalog } = await import('../session-catalog-cache.ts');
 const { publishSessionGlances } = await import('../session-glance-store.ts');
 const { defaultSessionLaneStore } = await import('../session-lane-store.ts');
 const { updateSidebarReference } = await import('../sidebar-reference-cache.ts');
@@ -117,11 +118,43 @@ const publish = (rows) =>
     publishConversationRuns(rows);
     publishCatalogApprovalSessions(rows);
   });
+
+/** A window's catalog over its host, which lists `rows`; without a startup cache, as in a conversation's own window. */
+async function catalog(t, rows, startupCache = false) {
+  const listeners = new Set();
+  const api = {
+    listSessions: async () => rows,
+    subscribeSessions(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  window.mixdogDesktop = api;
+  let held;
+  const Owner = () => {
+    held = useSessionCatalog(() => {}, undefined, undefined, startupCache);
+    return null;
+  };
+  const root = createRoot(document.createElement('div'));
+  await act(async () => root.render(h(Owner)));
+  t.after(async () => {
+    await act(async () => held.setSessions([]));
+    await publish([]);
+    await act(async () => root.unmount());
+  });
+  return {
+    api,
+    listeners,
+    refresh: () => act(async () => held.refreshSessions()),
+    push: (next) =>
+      act(async () => {
+        for (const listener of listeners) listener(next);
+      }),
+  };
+}
 const rowTexts = (panel) => panel.all('.agent-pool-row').map((row) => row.textContent);
 
 test('others: those that wait for the user first, then those at work, each with its project and its state', async (t) => {
-  t.after(() => publish([]));
-  await listProjects(PROJECTS);
   const rows = [
     conversation('s1', 'This one', { leadWorking: true }),
     conversation('s2', 'Release notes', { leadWorking: true, cwd: 'C:/Project/homepage/docs' }),
@@ -130,14 +163,10 @@ test('others: those that wait for the user first, then those at work, each with 
     conversation('s5', 'Naming', { awaitingApproval: true, awaitingQuestion: true }),
     conversation('s6', 'Resting'),
   ];
-  writeCachedSessionCatalog(rows);
-  await publish(rows);
-  let push;
-  const subscribeSessions = (listener) => {
-    push = listener;
-    return () => {};
-  };
-  const panel = await open(t, OthersPanel, {}, { subscribeSessions });
+  const held = await catalog(t, rows);
+  await held.refresh();
+  const panel = await open(t, OthersPanel, {}, held.api);
+  await listProjects(PROJECTS);
   assert.equal(panel.head(), 'Other conversations4');
   assert.equal(panel.all('.composer-island-tab .composer-island-attention').length, 1);
   assert.deepEqual(rowTexts(panel), [
@@ -152,15 +181,58 @@ test('others: those that wait for the user first, then those at work, each with 
   );
 
   const moved = conversation('s3', 'Tidy up', { agentWorking: true, projectPath: 'C:/Project/notes' });
-  await act(async () => push([moved]));
+  await held.push(rows.map((row) => (row.id === 's3' ? moved : row)));
   assert.equal(rowTexts(panel).at(-1), 'Tidy upnotes·In progress');
 
-  await publish([moved]);
+  await held.push([moved]);
   assert.equal(panel.head(), 'Other conversations1');
   assert.equal(panel.all('.composer-island-tab .composer-island-pulse').length, 1);
-  await publish([]);
+  await held.push([]);
   assert.equal(panel.head(), 'Other conversations');
   assert.equal(panel.body().textContent, 'No other conversation is in progress.');
+});
+
+test("others: a conversation's own window and the phone's stored list name the projects, with no startup cache", async (t) => {
+  const rows = [conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/Project/notes' })];
+  for (const [where, startupCache, arrive] of [
+    ['own window', false, (held) => held.refresh()],
+    ['phone', true, (held) => held.push(markPartialCatalog([...rows]))],
+  ]) {
+    await t.test(where, async (t) => {
+      const held = await catalog(t, rows, startupCache);
+      await arrive(held);
+      const panel = await open(t, OthersPanel, {}, held.api);
+      await listProjects(PROJECTS);
+      assert.deepEqual(rowTexts(panel), ['Release notesnotes·In progress']);
+      assert.equal(held.listeners.size, 1, 'the panel subscribes to no list of its own');
+    });
+  }
+});
+
+test('others: a catalog that changes nothing shown renders nothing again', async (t) => {
+  const rows = [
+    conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/Project/notes' }),
+    conversation('s3', 'Resting'),
+  ];
+  const held = await catalog(t, rows);
+  await held.refresh();
+  let commits = 0;
+  const onRender = () => {
+    commits += 1;
+  };
+  const Counted = (props) => h(React.Profiler, { id: 'others', onRender }, h(OthersPanel, props));
+  const panel = await open(t, Counted, {}, held.api);
+  await listProjects(PROJECTS);
+  commits = 0;
+  const [working, resting] = rows;
+  await held.push([{ ...working, updatedAt: 2, messageCount: 2 }, resting]);
+  await held.push([
+    { ...working, updatedAt: 3 },
+    { ...resting, projectPath: 'C:/Project/mixdog' },
+  ]);
+  assert.equal(commits, 0);
+  await held.push([{ ...working, projectPath: 'C:/Project/mixdog' }, resting]);
+  assert.deepEqual([commits, rowTexts(panel)], [1, ['Release notesmixdog·In progress']]);
 });
 
 test('others: a press opens the conversation as the Sessions list does and closes the panel', async (t) => {
