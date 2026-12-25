@@ -46,7 +46,8 @@ function Page({ seen, sessions }) {
         sessionPanelViews: new Map(),
         sessionSurfaceSources: new Map(),
         setSessionSideSurface: setSurface,
-        setSessionPanelView() {},
+        setSessionPanelView: (id, view) => seen.views.push([id, view]),
+        queueDockReveal: (id, view) => seen.waiting.push([id, view]),
         showSessionSurface: (host, id, surface) => seen.guests.push([host, id, surface]),
       },
       sideDocks: {
@@ -114,10 +115,10 @@ async function open(t, layout, { mode = 'multiple', kinds, sessions = ['a', 'b',
   }
   resetOutParts();
   window.mixdogDesktop = { separate: windows.api };
-  const drop = (kinds ?? ['conversation', 'studio', 'browser', 'terminal']).map((kind) =>
+  const drop = (kinds ?? ['conversation', 'studio', 'browser', 'terminal', 'visualize']).map((kind) =>
     registerSeparateSurface(kind, async () => ({ surface: { kind, collect: () => ({}), restore() {} } }))
   );
-  const seen = { shown: [], docks: [], guests: [], windows };
+  const seen = { shown: [], docks: [], guests: [], views: [], waiting: [], windows };
   const host = window.document.createElement('div');
   window.document.body.append(host);
   const root = createRoot(host);
@@ -307,6 +308,18 @@ test('a panel whose conversation is out too returns beside the one shown', async
   await act(async () => seen.windows.api.putBack('terminal:a'));
   await settle();
   assert.deepEqual(seen.guests, [['b', 'a', 'terminal']]);
+});
+
+test('Visualize whose conversation is out too shows again with it', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'visualize', sessionId: 'a' }));
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  await act(async () => seen.windows.api.putBack('visualize:a'));
+  await settle();
+  assert.deepEqual(seen.shape(), ['session:b']);
+  assert.deepEqual(seen.views, [['a', 'visualize']]);
+  assert.deepEqual(seen.waiting, [['a', 'visualize']]);
 });
 
 test('a tab of a panel takes itself, the free header the whole panel, a control nothing', async (t) => {

@@ -250,16 +250,21 @@ export function useSeparateWindows({
     place: SeparatePlace | null,
     landing: Landing | undefined
   ) => {
+    if (kind === 'visualize' && tabWindow({ kind: 'session', id: sessionId })) {
+      sessionPaneSurfaces.setSessionPanelView(sessionId, kind, { front: true });
+      sessionPaneSurfaces.queueDockReveal(sessionId, kind);
+      return;
+    }
     const pane = paneFor(sessionId, place?.leafId);
     if (!pane) return;
     paneWorkspace.focusLeaf(pane.leafId);
     if (pane.conversation !== sessionId) {
       if (kind === 'terminal') sessionPaneSurfaces.showSessionSurface(pane.conversation, sessionId, 'terminal');
-      else if (kind === 'browser') {
+      else {
         const ownerName = sessions.find(({ id }) => id === sessionId)?.title ?? '';
         showBorrowedBrowserTab(pane.conversation, { ownerSessionId: sessionId, ownerName, tabId: '' });
         sessionPaneSurfaces.setSessionSideSurface(pane.conversation, 'browser');
-      } else return;
+      }
       paneSideDocks.select(pane.leafId, kind);
       return;
     }
