@@ -246,8 +246,25 @@ fn shows_every_flag(stage: &Stage, args: &[Word], powershell: bool) -> bool {
     !stage.open && args.iter().all(|word| word.expands || word.is_literal(powershell))
 }
 
+/// Whether a word that expands may carry a flag of a [`GhVerb`] row.
+type Carried<'a> = &'a dyn Fn(&GhVerb) -> bool;
+
+/// Whether the text of `stages` around the arguments of the one at `own` spells a flag of `verb` that a variable, a splat or a
+/// pipeline may bring there. An option of a git, `gh` or reader stage is that program's own.
+fn carries_flag(stages: &[Stage], own: usize, verb: &GhVerb, powershell: bool) -> bool {
+    stages.iter().enumerate().any(|(at, stage)| {
+        let words = program_on(stage, powershell);
+        let before = &stage.words[..stage.words.len() - words.len()];
+        let name = words.first().map(|word| program_name(&word.text)).unwrap_or_default();
+        let assigned = before.iter().any(|word| word.text.contains('=')) && at != own;
+        let own_options = !assigned && (name == "git" || name == "gh" || PIPE_READERS.contains(&name.as_str()));
+        let words = if at == own { &[] } else { words };
+        before.iter().chain(words.iter().filter(|word| !(own_options && word.text.starts_with('-')))).any(|word| verb.is_spelled_in(&word.text))
+    })
+}
+
 /// What the `gh` of a stage does with `args`; `None` where that is not certain.
-fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<ActionKind>> {
+fn gh_kind(stage: &Stage, words: &[Word], powershell: bool, carried: Carried<'_>) -> Option<Option<ActionKind>> {
     let args = &words[1..];
     let literal = |words: &[Word]| words.iter().all(|word| word.is_literal(powershell));
     let texts = |words: &[Word]| words.iter().map(|word| word.text.clone()).collect::<Vec<_>>();
@@ -266,7 +283,7 @@ fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<Act
     }
     let Some(verb) = GhVerb::of(&command) else { return (command.sure && is_harmless(group, action)).then_some(None) };
     let judged = verb.judged?;
-    if verb.applies(&given) {
+    if verb.applies(&given) || args.iter().any(|word| word.expands) && carried(verb) {
         return Some(Some(judged));
     }
     // Without its flag it is no held write.
@@ -274,10 +291,13 @@ fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<Act
 }
 
 /// What the `gh` of a stage changes ([`effect`]); `None` where its request or its command is not certain.
-fn gh_effect(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<ActionKind>> {
+fn gh_effect(stage: &Stage, words: &[Word], powershell: bool, carried: Carried<'_>) -> Option<Option<ActionKind>> {
     let literal = |words: &[Word]| words.iter().all(|word| word.is_literal(powershell));
     let given: Vec<String> = words.iter().map(|word| word.text.clone()).collect();
     let command = GhCommand::read(&given[1..]);
+    if let Some(verb) = GhVerb::of(&command).filter(|verb| !verb.applies(&given) && words.iter().any(|word| word.expands) && carried(verb)) {
+        return Some(Some(verb.asks));
+    }
     let certain = if command.words == ["api"] {
         !stage.open && literal(words)
     } else {
@@ -289,22 +309,23 @@ fn gh_effect(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<A
 
 /// What each `gh` of `command` changes when its reading is certain, `None` when it is not.
 pub(super) fn plain_effects(command: &str, powershell: bool) -> Option<Vec<ActionKind>> {
-    read_plain(command, powershell, |stage, words| gh_effect(stage, words, powershell))
+    read_plain(command, powershell, |stage, words, carried| gh_effect(stage, words, powershell, carried))
 }
 
 /// The `gh` writes of `command` when its reading is certain, `None` when it is not. Text that names `gh` is data only while no
 /// program of the command could run it and no file takes it.
 pub(super) fn plain_writes(command: &str, powershell: bool) -> Option<Vec<ActionKind>> {
-    read_plain(command, powershell, |stage, words| gh_kind(stage, words, powershell))
+    read_plain(command, powershell, |stage, words, carried| gh_kind(stage, words, powershell, carried))
 }
 
 /// What `judge` makes of each `gh` stage of `command`, `None` where the command's reading or one of its stages is not certain.
-fn read_plain(command: &str, powershell: bool, judge: impl Fn(&Stage, &[Word]) -> Option<Option<ActionKind>>) -> Option<Vec<ActionKind>> {
+fn read_plain(command: &str, powershell: bool, judge: impl Fn(&Stage, &[Word], Carried<'_>) -> Option<Option<ActionKind>>) -> Option<Vec<ActionKind>> {
     if command_texts(command).iter().skip(1).any(|text| mentions_gh(text)) {
         return None;
     }
     let (mut kinds, mut named, mut may_run) = (Vec::new(), false, false);
-    for stage in &stages(command, powershell)? {
+    let stages = stages(command, powershell)?;
+    for (at, stage) in stages.iter().enumerate() {
         may_run |= stage.writes_file;
         let words = program_on(stage, powershell);
         let Some((program, args)) = words.split_first() else { continue };
@@ -312,7 +333,7 @@ fn read_plain(command: &str, powershell: bool, judge: impl Fn(&Stage, &[Word]) -
         let names_gh = args.iter().any(|word| mentions_gh(&word.text));
         named |= names_gh;
         if name == "gh" {
-            kinds.extend(judge(stage, words)?);
+            kinds.extend(judge(stage, words, &|verb| carries_flag(&stages, at, verb, powershell))?);
         } else if !only_text(&name, args) {
             if names_gh || mentions_gh(&program.text) {
                 return None;

@@ -12,6 +12,7 @@ use super::guard::gh_outbound_kind;
 use super::guard::loose_runs;
 use super::guard::program_name;
 use super::guard::program_stages;
+use super::guard::states_flagged_delete;
 use super::plain::is_harmless;
 use super::plain::plain_effects;
 
@@ -74,7 +75,11 @@ pub(crate) fn gh_question(command: &str, shells: &[bool]) -> Option<ActionKind> 
         None => {
             let states_delete = |words: &Vec<String>| words.first().is_some_and(|word| program_name(word) == "gh") && effect(words) == Some(ActionKind::Delete);
             let stages = shells.iter().flat_map(|&powershell| program_stages(command, "gh", powershell));
-            vec![if stages.chain(loose_runs(command)).any(|words| states_delete(&words)) { ActionKind::Delete } else { ActionKind::RemoteWrite }]
+            vec![if states_flagged_delete(command) || stages.chain(loose_runs(command)).any(|words| states_delete(&words)) {
+                ActionKind::Delete
+            } else {
+                ActionKind::RemoteWrite
+            }]
         }
     };
     Some(GRAVITY.into_iter().find(|kind| effects.contains(kind)).unwrap_or(ActionKind::RemoteWrite))

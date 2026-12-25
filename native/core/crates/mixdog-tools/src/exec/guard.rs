@@ -422,20 +422,57 @@ impl GhVerb {
         self.flags.is_empty() || args.iter().any(|arg| self.flags.iter().any(|flag| gives_flag(arg, flag)))
     }
 
-    /// Whether the loose scan's `words` may run this row: a word that is no flag holds its name. A row with flags needs one of
-    /// them: a long one, or where `short_flags` count a short one after its group and its name.
-    fn may_run(&self, words: &[&str], short_flags: bool) -> bool {
+    /// Whether `text` holds one of its flags as a word, a long one also as the name a splat gives it by.
+    pub(super) fn is_spelled_in(&self, text: &str) -> bool {
+        loose_variants(text).iter().any(|variant| loose_words(variant).into_iter().any(|word| self.is_flag_word(word)))
+    }
+
+    fn is_flag_word(&self, word: &str) -> bool {
+        self.flags.iter().any(|flag| word == *flag || flag.strip_prefix("--").is_some_and(|name| word.trim_start_matches('-') == name))
+    }
+
+    /// Whether the loose scan's `words` of `variant` may run this row: a word that is no flag holds its name. A row with flags
+    /// needs one of them: a long one, or where `short_flags` count a short one after its group and its name, or one a variable
+    /// is given and may bring there.
+    fn may_run(&self, variant: &str, words: &[&str], short_flags: bool) -> bool {
         if self.flags.is_empty() {
             return self.actions.iter().any(|name| words.iter().any(|word| !word.starts_with('-') && !STATE_WORDS.contains(word) && word.contains(name)));
         }
         let given =
             |words: &[&str], long: bool| words.iter().any(|word| self.flags.iter().any(|flag| flag.starts_with("--") == long && gives_flag(word, flag)));
-        let named = |words: &[&str]| {
-            words.iter().any(|word| self.actions.iter().any(|name| word.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))))
-        };
-        let in_group = words.iter().position(|word| self.groups.contains(word)).map(|at| &words[at..]);
-        given(words, true) || short_flags && in_group.is_some_and(|words| named(words) && given(words, false))
+        given(words, true) || self.names_command(words).is_some_and(|words| short_flags && given(words, false) || self.is_assigned_in(variant))
     }
+
+    /// The words from its group on, where its name follows.
+    fn names_command<'w, 'a>(&self, words: &'w [&'a str]) -> Option<&'w [&'a str]> {
+        let words = &words[words.iter().position(|word| self.groups.contains(word))?..];
+        let named = |word: &&str| self.actions.iter().any(|name| word.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric)));
+        words.iter().any(named).then_some(words)
+    }
+
+    /// Whether `variant` uses a variable or splat and gives one a flag of this row: in a statement that starts with an
+    /// assignment, or right behind a `=`, `(` or `,`.
+    fn is_assigned_in(&self, variant: &str) -> bool {
+        let is_flag = |text: &str| loose_words(text).first().is_some_and(|word| self.is_flag_word(word));
+        variant.contains(['$', '@', '%'])
+            && variant.split([';', '&', '|', '\n', '\r']).any(|statement| {
+                let assigns = statement.split_whitespace().next().is_some_and(|word| word.contains(['=', '$']));
+                assigns && loose_words(statement).into_iter().any(|word| self.is_flag_word(word))
+                    || statement.match_indices(['=', '(', ',']).any(|(at, _)| is_flag(&statement[at + 1..]))
+            })
+    }
+}
+
+/// Whether the loose scan finds a command of [`GH_VERBS`] that is a deletion only by a flag, with that flag.
+pub(super) fn states_flagged_delete(command: &str) -> bool {
+    command_texts(command).iter().flat_map(|text| loose_variants(text)).any(|variant| {
+        let variant = variant.to_lowercase();
+        let words = loose_words(&variant);
+        let states = |verb: &GhVerb| {
+            !verb.flags.is_empty() && verb.asks == ActionKind::Delete && verb.names_command(&words).is_some() && verb.may_run(&variant, &words, false)
+        };
+        has_gh(&words) && GH_VERBS.iter().any(states)
+    })
 }
 
 /// Whether `arg` gives the boolean `flag`: a short one also with others or a value behind it, a long one unless it says false.
@@ -796,7 +833,7 @@ fn loose_kinds(command: &str) -> Vec<ActionKind> {
             if !has_gh(&words) {
                 continue;
             }
-            kinds.extend(GH_VERBS.iter().filter(|verb| verb.judged.is_some() && verb.may_run(&words, short_flags)).filter_map(|verb| verb.judged));
+            kinds.extend(GH_VERBS.iter().filter(|verb| verb.judged.is_some() && verb.may_run(&variant, &words, short_flags)).filter_map(|verb| verb.judged));
             let sends = |word: &&str| {
                 GH_API_METHOD_FLAGS.iter().chain(&GH_API_FIELD_FLAGS).any(|flag| match flag.strip_prefix("--") {
                     Some(long) => word.strip_prefix("--") == Some(long),
@@ -1679,6 +1716,56 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Regression: a word that expands hid a flag the command's own text gives it. Every flag of the table, however it is brought.
+    #[test]
+    fn a_flag_an_expanding_word_may_carry_is_held_as_given() {
+        let mut wrong = Vec::new();
+        for verb in GH_VERBS.iter().filter(|verb| verb.judged.is_some()) {
+            for flag in verb.flags {
+                let gh = format!("gh {} {} 7", verb.groups[0], verb.actions[0]);
+                let mut forms = vec![
+                    format!("flag={flag}; {gh} $flag"),
+                    format!("$f = '{flag}'; {gh} $f"),
+                    format!("a='-c x {flag}'; {gh} $a"),
+                    format!("export f={flag} && {gh} $f"),
+                    format!("set -- {flag}; {gh} $@"),
+                    format!("$a = @('{flag}'); {gh} @a"),
+                    format!("'{flag}' | ForEach-Object {{ {gh} $_ }}"),
+                    format!("f={flag}; {gh} ${{f}}"),
+                    format!("args=({flag}); {gh} \"${{args[@]}}\""),
+                    format!("$f = '{flag}'; {gh} $f # note"),
+                    format!("bash -c 'f={flag}; {gh} $f'"),
+                ];
+                if let Some(name) = flag.strip_prefix("--") {
+                    forms.push(format!("$a = @{{ '{name}' = $true }}; {gh} @a"));
+                }
+                for command in forms {
+                    for shells in EVERY_SHELL {
+                        let got = (gh_outbound_kind(&command, shells), super::super::gh_effect::gh_question(&command, shells));
+                        if got != (verb.judged, Some(verb.asks)) {
+                            wrong.push(format!("{command:?} {shells:?}: {got:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+        for command in [
+            "gh pr close $n",
+            "$n = 7; gh pr close $n",
+            "gh pr close $n -c 'drop -d'",
+            "gh pr list --json number | ConvertFrom-Json | ForEach-Object { gh pr close $_.number }",
+            "gh pr list | cut -d, -f1 | ForEach-Object { gh pr close $_ }",
+            "git branch -d x; gh pr close $n",
+            "git branch -D x; gh pr close ${n}",
+            "gh pr create -d -t x; gh pr close $n",
+        ] {
+            for shells in EVERY_SHELL {
+                assert_eq!(gh_outbound_kind(command, shells), None, "{command:?} {shells:?}");
+            }
+        }
     }
 
     /// The gate classifies `gh` alone: a delete by any other program is not asked here.
