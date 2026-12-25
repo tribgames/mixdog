@@ -443,9 +443,14 @@ impl ChannelAdmin {
 
     // ---- the settings and the runtime --------------------------------------------------
 
-    /// Re-reads the runtime in the background, as the app does after any change, and has the clients read the routines again.
+    /// After a change: has the clients read the routines again, and the runtime.
     fn reload_soon(&self) {
         (self.d.routines_changed)();
+        self.reload_runtime_soon();
+    }
+
+    /// Re-reads the runtime in the background, as the app does after any change.
+    fn reload_runtime_soon(&self) {
         let runtime = Arc::clone(&self.d.runtime);
         tokio::spawn(async move {
             if let Err(error) = runtime.reload_runtime().await {
@@ -526,7 +531,7 @@ impl ChannelAdmin {
     /// Moves a schedule row while no run of it can start or be in flight. The name is
     /// reserved against this process's runs; while the runtime is up the scheduler's owner
     /// performs the run check and the move in one step.
-    async fn rename_schedule_row(&self, old: &str, def: &Schedule, timing_changed: bool) -> Done<Option<Schedule>> {
+    pub(super) async fn rename_schedule_row(&self, old: &str, def: &Schedule, timing_changed: bool) -> Done<Option<Schedule>> {
         let _reserved = self.d.routines.runs().begin(RoutineKind::Schedule, old).ok_or_else(|| ScheduleError::RenameRunning { name: old.to_string() })?;
         if !self.d.runtime.automation_running() {
             return Ok(self.d.schedules.rename(old, def, timing_changed).await?);
@@ -538,7 +543,7 @@ impl ChannelAdmin {
             Ok(saved) => Ok(Some(serde_json::from_value(saved).map_err(|e| e.to_string())?)),
             Err(error) => {
                 // Whatever it did, have the runtime re-read the schedules.
-                self.reload_soon();
+                self.reload_runtime_soon();
                 Err(error.into())
             }
         }
@@ -563,7 +568,9 @@ impl ChannelAdmin {
             return Err(format!("the routines of \"{agent_id}\" cannot be deleted with a bot").into());
         }
         let removed = self.d.owned.delete_owned_by(agent_id).await?;
-        (self.d.routines_changed)();
+        if !(removed.schedules.is_empty() && removed.webhooks.is_empty()) {
+            (self.d.routines_changed)();
+        }
         Ok(json!({"schedules": removed.schedules, "webhooks": removed.webhooks}))
     }
 

@@ -219,6 +219,13 @@ async fn mixy_made_removed_or_given_a_face_is_told_to_the_clients() {
     rig.send("agent/setLeadCreated", json!({ "created": false })).await.unwrap();
     assert_eq!(told(), 3);
     assert_eq!(rig.published.0.load(Ordering::SeqCst), 0, "no prompt changed");
+    for file in std::fs::read_dir(rig.data.join("agents/lead")).unwrap().map(|entry| entry.unwrap().path()) {
+        if file.file_name().unwrap().to_string_lossy().starts_with("agent.json") {
+            std::fs::write(file, b"{ damaged").unwrap();
+        }
+    }
+    rig.send("agent/setLeadCreated", json!({ "created": true })).await.unwrap();
+    assert_eq!(told(), 3, "a damaged manifest is left alone");
 }
 
 #[tokio::test]

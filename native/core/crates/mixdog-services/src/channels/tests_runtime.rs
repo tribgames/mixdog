@@ -269,7 +269,21 @@ async fn every_change_of_a_routine_is_told_to_the_clients_and_a_refused_one_is_n
     e.admin.delete_webhook("gh").await.unwrap();
     assert_eq!(told(), 1, "webhook deleted");
     e.admin.delete_owned_routines("gh-bot").await.unwrap();
+    assert_eq!(told(), 0, "a bot with no routines leaves none to read again");
+    e.schedules.upsert(&Schedule { owner_agent_id: "gh-bot".into(), ..sched("theirs") }).await.unwrap();
+    e.admin.delete_owned_routines("gh-bot").await.unwrap();
     assert_eq!(told(), 1, "a bot's routines deleted with it");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rename_the_running_scheduler_refuses_is_not_told_to_the_clients() {
+    let e = env().await;
+    e.schedules.upsert(&sched("a")).await.unwrap();
+    e.schedules.upsert(&sched("b")).await.unwrap();
+    e.runtime.start_automation().await.unwrap();
+    e.admin.rename_schedule_row("a", &sched("b"), false).await.unwrap_err();
+    assert_eq!(e.told.load(Ordering::SeqCst), 0);
+    e.runtime.stop_owned_runtime("test").await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -256,19 +256,21 @@ impl AgentDefinitions {
         let turn = lifecycle(&self.folders.data, MIXY_AGENT_ID).await;
         let job = one_line(Some(description));
         let (done, _turn) = self
-            .write_job(&writes, turn, move |_, lane| -> Result<(), CoreError> {
+            .write_job(&writes, turn, move |_, lane| -> Result<bool, CoreError> {
                 let Ok(mut manifest) = edit::read_manifest_coded(lane, &dir) else {
-                    return Ok(());
+                    return Ok(false);
                 };
                 manifest.insert("created".into(), Value::Bool(created));
                 if !job.is_empty() {
                     manifest.insert("description".into(), Value::String(job));
                 }
-                edit::write_manifest_coded(lane, &dir.join("agent.json"), &manifest)
+                edit::write_manifest_coded(lane, &dir.join("agent.json"), &manifest)?;
+                Ok(true)
             })
             .await?;
-        done.map_err(AgentsError::Lane)?;
-        writes.effects.lead_status_changed().await;
+        if done.map_err(AgentsError::Lane)? {
+            writes.effects.lead_status_changed().await;
+        }
         Ok(self.lead_status().await?.to_json())
     }
 }
