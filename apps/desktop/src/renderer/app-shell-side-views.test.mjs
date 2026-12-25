@@ -22,7 +22,7 @@ test('useSideViewSelection routes right-side views to paneSideDocks.select and l
   };
 
   const actions = {
-    sideOf: (id) => (id === 'browser' || id === 'terminal' ? 'right' : 'left'),
+    sideOf: (id) => (id === 'terminal' ? 'right' : 'left'),
     groupFor: (id) => [id],
     showInSidePanel: () => false,
     showAtHome() {},
@@ -95,6 +95,12 @@ test('useSideViewSelection routes right-side views to paneSideDocks.select and l
     });
     assert.equal(selectedPaneLeafId, 'leaf-2');
     assert.equal(selectedDockViewId, 'terminal');
+
+    // No layout holds the browser where its feature is not installed; a page opened from a link still has its dock.
+    await act(async () => {
+      selectFn('browser', 'leaf-1');
+    });
+    assert.deepEqual([selectedPaneLeafId, selectedDockViewId], ['leaf-1', 'browser']);
   } finally {
     await act(async () => {
       root.unmount();

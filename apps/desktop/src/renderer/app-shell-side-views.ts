@@ -174,8 +174,8 @@ function useSelectSideViewNow({
 >) {
   return useCallback(
     (id: WorkbenchSideViewId, paneLeafId?: string) => {
-      // The browser flows to the right-side branch as the pane dock's own child.
-      let side = sideOf(id);
+      // The browser is the pane dock's own child, also where its feature is not installed and no layout holds it.
+      let side = id === 'browser' ? 'right' : sideOf(id);
       if (id === 'browser' || id === 'terminal' || id === 'visualize') {
         const shown = paneLeavesRef.current.find(
           ({ id: leafId }) => leafId === (paneLeafId ?? focusedLeafIdRef.current)
