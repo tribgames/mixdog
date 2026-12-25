@@ -410,22 +410,28 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
 }
-/* A refused save: one muted line, the reload as an inline text button. */
-.agent-profile-conflict {
+/* An entry changed by another client: one muted line, the reload as an inline text button, also among a dialog
+   footer's plates (hence the doubled class). */
+.changed-elsewhere {
+  width: 100%;
   margin: 0;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
 }
-.agent-profile-conflict > button {
+.changed-elsewhere.changed-elsewhere > button,
+.changed-elsewhere.changed-elsewhere > button:is(:hover, :active):not(:disabled) {
+  display: inline;
+  min-height: 0;
   padding: 0;
   border: 0;
   color: var(--mx-text);
   background: transparent;
+  box-shadow: none;
   font: inherit;
   text-decoration: underline;
   cursor: pointer;
 }
-html[data-mixdog-mobile-tabs] .agent-profile-conflict > button {
+html[data-mixdog-mobile-tabs] .changed-elsewhere.changed-elsewhere > button {
   min-height: var(--mx-touch);
 }
 /* Pinned to the panel's bottom edge (the scroller is not its containing

@@ -25,6 +25,7 @@ import {
   toolModulesSource,
   type,
 } from './agent-profile-fixtures.mjs';
+import { publishAgentModeSessions } from './agent-chat-mode.ts';
 import { announceSetupChange } from './setup-change-refresh.ts';
 import { hasUnsentInput } from './unsent-input.ts';
 
@@ -308,7 +309,7 @@ test('a save over an agent changed elsewhere is refused; the edits stay until "�
   await settle();
   const sent = calls.find(([name]) => name === 'saveAgentDefinition')[1];
   assert.equal(sent.expectedRevision, 'rev-1', 'the profile sends back the revision it loaded');
-  const notice = document.querySelector('.agent-profile-conflict');
+  const notice = document.querySelector('.changed-elsewhere');
   assert.ok(notice, 'the conflict is shown');
   assert.match(notice.textContent, /Changed elsewhere · Load again/);
   assert.equal(persona().value, '내 편집', 'the unsaved edit stays visible');
@@ -318,7 +319,7 @@ test('a save over an agent changed elsewhere is refused; the edits stay until "�
   await act(async () => notice.querySelector('button').click());
   await settle();
   assert.equal(loads(), 2);
-  assert.equal(document.querySelector('.agent-profile-conflict'), null);
+  assert.equal(document.querySelector('.changed-elsewhere'), null);
   assert.equal(persona().value, '', 'the reload shows the stored profile');
 });
 
@@ -339,19 +340,87 @@ test('a bot another client changed shows at once, and an edit being typed here i
   const name = () => document.querySelector('input[name="agent-name"]').value;
   await changedElsewhere({ name: 'Renamed', revision: 'rev-2' });
   assert.equal(name(), 'Renamed');
-  assert.equal(document.querySelector('.agent-profile-conflict'), null);
+  assert.equal(document.querySelector('.changed-elsewhere'), null);
 
   await type(persona(), '내 편집');
   await changedElsewhere({});
-  assert.equal(document.querySelector('.agent-profile-conflict'), null, 'nothing changed: nothing to tell');
+  assert.equal(document.querySelector('.changed-elsewhere'), null, 'nothing changed: nothing to tell');
   await changedElsewhere({ name: 'Again', revision: 'rev-3' });
   assert.equal(persona().value, '내 편집', 'the typing stays');
-  assert.match(document.querySelector('.agent-profile-conflict').textContent, /Changed elsewhere · Load again/);
+  assert.match(document.querySelector('.changed-elsewhere').textContent, /Changed elsewhere · Load again/);
   assert.equal(calls.filter(([call]) => call === 'getAgentDefinition').length, 4);
   await act(async () => button('Cancel').click());
   await settle();
   assert.equal(name(), 'Again', 'giving the edit up shows the stored bot');
-  assert.equal(document.querySelector('.agent-profile-conflict'), null);
+  assert.equal(document.querySelector('.changed-elsewhere'), null);
+});
+
+test('edits taken back by hand: the next change loads the bot and ends the notice', async (t) => {
+  const render = harness(t);
+  const definition = { ...WATCHER, id: 'taken-back', revision: 'rev-1' };
+  const { api } = fakeApi(definition);
+  await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_taken-back', active: true, api, models }));
+  await settle();
+  const changedElsewhere = async (next) => {
+    Object.assign(definition, next);
+    await act(async () => announceSetupChange('settings_changed'));
+    await settle();
+  };
+  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  await type(persona(), 'My edit');
+  await changedElsewhere({ name: 'Theirs', revision: 'rev-2' });
+  assert.ok(document.querySelector('.changed-elsewhere'));
+  await type(persona(), '');
+  await changedElsewhere({ name: 'Theirs again', revision: 'rev-3' });
+  assert.equal(document.querySelector('input[name="agent-name"]').value, 'Theirs again');
+  assert.equal(document.querySelector('.changed-elsewhere'), null);
+});
+
+test('a change by another client while a save runs here is read once that save has failed', async (t) => {
+  const render = harness(t);
+  const definition = { ...WATCHER, id: 'busy-bot', revision: 'rev-1' };
+  const { api } = fakeApi(definition);
+  const invoke = api.invokeCapability;
+  let fail;
+  api.invokeCapability = (request) =>
+    request.capability === 'saveAgentDefinition'
+      ? new Promise((_resolve, reject) => {
+          fail = () => reject(new Error('the disk is full'));
+        })
+      : invoke(request);
+  await render(React.createElement(AgentProfilePane, { sessionId: 'sess_home_busy-bot', active: true, api, models }));
+  await settle();
+  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  await type(persona(), 'My edit');
+  await act(async () =>
+    document
+      .querySelector('.agent-profile-form')
+      .dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }))
+  );
+  Object.assign(definition, { name: 'Theirs', revision: 'rev-2' });
+  await act(async () => announceSetupChange('settings_changed'));
+  await settle();
+  assert.equal(document.querySelector('.changed-elsewhere'), null);
+  await act(async () => fail());
+  await settle();
+  assert.equal(persona().value, 'My edit');
+  assert.match(document.querySelector('.changed-elsewhere')?.textContent ?? '', /Changed elsewhere · Load again/);
+});
+
+test('a bot deleted elsewhere while it is being edited keeps the edits, with nothing to apply them to', async (t) => {
+  const render = harness(t);
+  const { api } = fakeApi({ ...WATCHER, id: 'deleted-elsewhere' });
+  await render(
+    React.createElement(AgentProfilePane, { sessionId: 'sess_home_deleted-elsewhere', active: true, api, models })
+  );
+  await settle();
+  const persona = () => document.querySelector('textarea[aria-label="PERSONA.md"]');
+  await type(persona(), 'My edit');
+  t.after(() => publishAgentModeSessions([]));
+  await act(async () => publishAgentModeSessions([{ id: 'sess_home_deleted-elsewhere', agentDeleted: true }]));
+  assert.equal(persona()?.value, 'My edit');
+  assert.equal(document.querySelector('.changed-elsewhere').textContent, 'This bot was deleted.');
+  assert.equal(button('Apply').disabled, true);
 });
 
 test('the bot profile model picker names a custom provider by its setup name, like the composer picker', async (t) => {

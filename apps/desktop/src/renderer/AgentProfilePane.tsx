@@ -33,6 +33,7 @@ import {
   customAvatarPayload,
 } from './agent-face-editor';
 import { useDeletedBotSession } from './agent-chat-mode';
+import { ChangedElsewhere } from './changed-elsewhere';
 import { AgentInstructionEditors } from './agent-instruction-editors';
 import { ConnectorSwitchList, prefetchConnectorSwitches } from './connector-switches';
 import { AlwaysAllowedList, prefetchAlwaysAllowed } from './agent-always-allowed';
@@ -182,6 +183,7 @@ export function AgentProfileForm({
   busy,
   error,
   conflict = false,
+  deleted = false,
   prepareImage,
   onReload,
   edited,
@@ -194,8 +196,10 @@ export function AgentProfileForm({
   providerNames?: Record<string, string>;
   busy: boolean;
   error: ScreenNotice;
-  /** The last save was refused: the stored agent changed elsewhere. */
+  /** The stored agent changed elsewhere since this load. */
   conflict?: boolean;
+  /** Deleted elsewhere: the edits stay to be read, with nothing to save them to. */
+  deleted?: boolean;
   /** Turns a picked file into a state upload (tests stub it). */
   prepareImage?(file: File): Promise<AvatarStateUpload>;
   /** Discard these edits and load the stored profile again. */
@@ -262,7 +266,7 @@ export function AgentProfileForm({
   };
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (ready && !busy) onSave(changes);
+    if (ready && !busy && !deleted) onSave(changes);
   };
   let preview = <AgentAvatar agentId={agentId} avatar={profile.avatar} className="agent-profile-avatar" />;
   if (custom && draft.idle) {
@@ -367,13 +371,12 @@ export function AgentProfileForm({
           }
         />
       </section>
-      {conflict && (
-        <p className="agent-profile-conflict" role="alert">
-          {t('Changed elsewhere')} ·{' '}
-          <button type="button" disabled={busy} onClick={onReload}>
-            {t('Load again')}
-          </button>
+      {deleted ? (
+        <p className="changed-elsewhere" role="alert">
+          {t('This bot was deleted.')}
         </p>
+      ) : (
+        conflict && <ChangedElsewhere busy={busy} onReload={onReload} />
       )}
       {dirty && (
         <footer className="agent-profile-footer">
@@ -383,7 +386,7 @@ export function AgentProfileForm({
           <button type="button" className="secondary" disabled={busy} onClick={reset}>
             {t('Cancel')}
           </button>
-          <button type="submit" disabled={busy || !ready}>
+          <button type="submit" disabled={busy || deleted || !ready}>
             {t('Apply')}
           </button>
         </footer>
@@ -553,12 +556,12 @@ export function AgentProfilePane({
       }),
     [agentId, reload]
   );
-  // Another client may have changed this bot; this one's own save reloads by itself.
+  // Another client may have changed this bot; one heard while busy here is read once that ends.
   useEffect(() => {
-    if (!active || busy) return undefined;
+    if (!active) return undefined;
     return subscribeSetupChanges(() => {
       changedElsewhere.current = true;
-      setReloads((value) => value + 1);
+      if (!busy) setReloads((value) => value + 1);
     });
   }, [active, busy]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `reloads` re-reads after a save or an action
@@ -581,9 +584,11 @@ export function AgentProfilePane({
         restartForm.current = false;
         const current = profileCurrent.current;
         const same = current?.sessionId === sessionId;
-        if (!restart && same && JSON.stringify(current.profile) === JSON.stringify(next)) return;
-        if (!restart && same && edited.current) setConflict(true);
-        else setLoaded((last) => ({ sessionId, profile: next, count: (last?.count ?? 0) + 1 }));
+        const unchanged = same && JSON.stringify(current.profile) === JSON.stringify(next);
+        const conflicts = !restart && same && !unchanged && edited.current;
+        setConflict(conflicts);
+        if (conflicts || (unchanged && !restart)) return;
+        setLoaded((last) => ({ sessionId, profile: next, count: (last?.count ?? 0) + 1 }));
       })
       .catch((reason) => {
         if (live) setError(caughtNotice(reason, t("Couldn't load this profile.")));
@@ -592,6 +597,10 @@ export function AgentProfilePane({
       live = false;
     };
   }, [active, agentId, api, sessionId, reloads, deleted]);
+  // After the effect above: this client's own save has read the change already.
+  useEffect(() => {
+    if (active && !busy && changedElsewhere.current) setReloads((value) => value + 1);
+  }, [active, busy]);
   const save = async (edited: RecordValue) => {
     if (!profile) return;
     const changes = edited.route
@@ -679,7 +688,9 @@ export function AgentProfilePane({
   }, [hasProfile, mixy, deleted, api, confirm, agentId, sessionId, profileName, profileDisabled, busy, changed]);
   usePublishDockPanelActions(leafId, active && shown, headerActions);
   if (!agentId) return null;
-  if (deleted)
+  // The form with its edits is still up when the bot goes elsewhere.
+  const editsLeft = deleted && !deletedHere && !stale && edited.current;
+  if (deleted && !editsLeft)
     return (
       <p className="utility-dock-empty mx-empty-state" ref={emptyStateHost}>
         {t('This bot was deleted.')}
@@ -701,16 +712,21 @@ export function AgentProfilePane({
         busy={busy}
         error={error}
         conflict={conflict}
+        deleted={deleted}
         onReload={reload}
         edited={edited}
         onSave={(changes) => void save(changes)}
       />
-      <HeartbeatSwitch api={api} agentId={pageAgent} active={active} />
-      <section className="agent-create-section agent-profile-connectors">
-        <h3>{t('Connectors')}</h3>
-        <ConnectorSwitchList api={api} kind="agent" target={pageAgent} active={active} />
-      </section>
-      <AlwaysAllowedList api={api} agentId={pageAgent} active={active} />
+      {!deleted && (
+        <>
+          <HeartbeatSwitch api={api} agentId={pageAgent} active={active} />
+          <section className="agent-create-section agent-profile-connectors">
+            <h3>{t('Connectors')}</h3>
+            <ConnectorSwitchList api={api} kind="agent" target={pageAgent} active={active} />
+          </section>
+          <AlwaysAllowedList api={api} agentId={pageAgent} active={active} />
+        </>
+      )}
     </div>
   );
 }

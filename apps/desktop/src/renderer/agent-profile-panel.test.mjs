@@ -199,11 +199,7 @@ test('a save or delete that ends after the panel moved to another bot lands on t
   const secondReads = calls.filter(([name, id]) => name === 'getAgentDefinition' && id === 'land-second').length;
   await act(async () => gates.save.resolve());
   await settle();
-  assert.equal(
-    document.querySelector('.agent-profile-conflict'),
-    null,
-    "the first bot's refused save stays off the second"
-  );
+  assert.equal(document.querySelector('.changed-elsewhere'), null, "the first bot's refused save stays off the second");
   assert.doesNotMatch(document.body.textContent, /Couldn't save/);
   assert.equal(
     calls.filter(([name, id]) => name === 'getAgentDefinition' && id === 'land-second').length,
