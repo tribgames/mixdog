@@ -6,6 +6,7 @@ import { ActivityRail } from './ActivityRail.tsx';
 import { press } from './test-support/pointer-press.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { waitFor } from './test-support/wait-for.mjs';
+import { SideUsageSlot } from './side-usage-slot.tsx';
 import { publishUsageDashboard } from './usage-dashboard-store.ts';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -113,6 +114,36 @@ test('the usage flyout closes on Escape and on a press outside it, not on a pres
   assert.equal(popup(), null, 'Escape closes it');
 });
 
+test('while the usage list shows on a side the rail leaves it out, and has it again once that side is folded or it is taken out', async (t) => {
+  const { root, props } = await mountRail(t);
+  const show = (side) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          React.Fragment,
+          null,
+          React.createElement(ActivityRail, props),
+          side && React.createElement(SideUsageSlot, side)
+        )
+      )
+    );
+  const onRail = () => Boolean(document.querySelector('.sidebar-usage-toggle') && brand('claude'));
+  await openFlyout();
+  await show({ active: true });
+  assert.equal(document.querySelector('.sidebar-usage-toggle, [data-usage-pin]'), null);
+  assert.equal(document.querySelector('.rail-usage-popup'), null, 'nor its popup');
+  await waitFor(() => document.querySelector('.side-usage-slot .sidebar-usage'));
+  for (const [how, side] of [
+    ['folded', { active: false }],
+    ['taken out', null],
+  ]) {
+    await show({ active: true });
+    assert.equal(onRail(), false);
+    await show(side);
+    assert.equal(onRail(), true, how);
+    assert.equal(document.querySelector('.rail-usage-popup'), null);
+  }
+});
 test('the rail draws one bar per brand by default and saves the chosen two-bar mode in settings', async (t) => {
   const { root, props, stored } = await mountRail(t);
   // One bar for the long window under the mark, no figure; the values live in

@@ -48,21 +48,20 @@ const titled = (value, id = 'usage') =>
 const menuItems = (document) =>
   [...document.querySelectorAll('[role="menu"] [role="menuitem"]')].map((item) => item.textContent);
 
-test('an attached view has its icon, a take-out button and a menu that the keyboard opens too', async (t) => {
+test('an attached view has its icon and a menu, which the keyboard opens too, and no button of its own', async (t) => {
   const { document, render } = mount(t);
   const calls = [];
   await render(titled(arrangement({ panel: ['usage'] }, calls)));
   const row = document.querySelector('[data-side-view-title="usage"]');
   assert.ok(row.querySelector('[data-icon]'));
-  await act(async () => row.querySelector('.side-view-take-out').click());
-  assert.deepEqual(calls, [['takeOut', 'usage']]);
+  assert.equal(row.querySelector('button'), null);
 
   const title = row.querySelector('[role="button"]');
   assert.equal(title.tabIndex, 0);
   await act(async () => title.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
   assert.deepEqual(menuItems(document), ['Take out', 'Move to the left', 'Back to the first arrangement']);
-  await act(async () => document.querySelectorAll('[role="menu"] [role="menuitem"]')[1].click());
-  assert.deepEqual(calls.at(-1), ['moveTo', 'usage', 'left']);
+  await act(async () => document.querySelectorAll('[role="menu"] [role="menuitem"]')[0].click());
+  assert.deepEqual(calls, [['takeOut', 'usage']]);
 });
 
 test('a menu opened by the pointer takes no focus to the title, so that none is handed back to it', async (t) => {
@@ -107,7 +106,7 @@ test('a text field open in the title is a text field: its text is not dragged as
   assert.equal(header.draggable, true);
 });
 
-test('a view alone in its place has neither icon nor take-out button, and is offered the other side only where it fits', async (t) => {
+test('a view alone in its place has no icon, and is offered the other side only where it fits', async (t) => {
   const { document, render } = mount(t);
   const openMenu = () =>
     act(async () =>
@@ -116,7 +115,6 @@ test('a view alone in its place has neither icon nor take-out button, and is off
         .dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
     );
   await render(titled(arrangement({}), 'sessions'));
-  assert.equal(document.querySelector('.side-view-take-out'), null);
   assert.equal(document.querySelector('[data-icon]'), null);
   await openMenu();
   assert.deepEqual(menuItems(document), ['Move to the right', 'Back to the first arrangement']);

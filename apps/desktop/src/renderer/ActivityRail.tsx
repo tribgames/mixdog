@@ -265,6 +265,9 @@ function useUsageFlyout(attached: boolean) {
   const closeUsage = useCallback(() => setUsageOpen(false), []);
   useDismissOnOutsidePress(usageOpen, closeUsage);
   useEffect(() => {
+    if (attached) closeUsage();
+  }, [attached, closeUsage]);
+  useEffect(() => {
     if (!usageOpen) preparedUsageAnchor.current = null;
   }, [usageOpen]);
   const toggleUsage = (element: HTMLButtonElement) => {
@@ -334,6 +337,8 @@ export const ActivityRail = memo(function ActivityRail({
   const usageIcon = useRef<HTMLSpanElement | null>(null);
   const plainBrowserChrome = usePlainBrowserChrome();
   const usageEnabled = desktopFeatureEnabled('usage');
+  // The list on a side says it all while it is on screen.
+  const usageOnRail = usageEnabled && !attachedShown;
   // The cached rows only: the rail asks for live usage itself, when its meter is pinned or open (below).
   const usageSnapshot = useSyncExternalStore(subscribeUsageDashboardCache, getUsageDashboardSnapshot);
   const railRef = useRef<HTMLElement | null>(null);
@@ -440,7 +445,7 @@ export const ActivityRail = memo(function ActivityRail({
       </nav>
       <div className="activity-rail-spacer" />
       {newsVersion && onOpenNews && <RailNewsMark version={newsVersion} onOpen={onOpenNews} />}
-      {usageEnabled && usagePinScroll.hasPrev && (
+      {usageOnRail && usagePinScroll.hasPrev && (
         <div className="rail-usage-pin-step-row">
           <button
             type="button"
@@ -453,11 +458,11 @@ export const ActivityRail = memo(function ActivityRail({
           </button>
         </div>
       )}
-      {usageEnabled && (
+      {usageOnRail && (
         <button
           type="button"
           onWheel={stepOnWheel}
-          className={`sidebar-usage-toggle ${usageOpen || attachedShown ? 'is-active' : ''}${usagePinRows.length ? ' is-pinned' : ''}`}
+          className={`sidebar-usage-toggle ${usageOpen ? 'is-active' : ''}${usagePinRows.length ? ' is-pinned' : ''}`}
           aria-label={t('Usage')}
           aria-description={usagePinDescription(usagePinRows)}
           aria-expanded={usageOpen}
@@ -479,7 +484,7 @@ export const ActivityRail = memo(function ActivityRail({
           {usagePinGlyph(usagePinRows, usagePinLoading, railPercent ? (railBars === 'short-long' ? 'two' : 'one') : '')}
         </button>
       )}
-      {usageEnabled && usagePinScroll.hasNext && (
+      {usageOnRail && usagePinScroll.hasNext && (
         <div className="rail-usage-pin-step-row">
           <button
             type="button"

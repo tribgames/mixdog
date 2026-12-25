@@ -76,9 +76,6 @@
   flex: none;
   color: var(--mx-icon-muted);
 }
-.side-view-take-out {
-  flex: none;
-}
 [data-side-view-title][data-menu-open] {
   background: var(--mx-hover);
 }

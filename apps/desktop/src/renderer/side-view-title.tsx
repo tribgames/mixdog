@@ -1,6 +1,5 @@
-// The title row of a side view that can stand under another one: its icon while it does, the × that takes it out, and
-// the menu that moves it. Without an arrangement around it (the usage popup, the phone) a title is a plain one.
-import { X } from 'lucide-react';
+// The title row of a side view that can stand under another one: its icon while it does, and the menu that moves it or
+// takes it out. Without an arrangement around it (the usage popup, the phone) a title is a plain one.
 import {
   type ComponentPropsWithoutRef,
   createContext,
@@ -149,7 +148,7 @@ type TitleParts = { icon: ReactNode; label: HTMLAttributes<HTMLElement> | null }
 const PLAIN_TITLE: TitleParts = { icon: null, label: null };
 const TitleContext = createContext<TitleParts>(PLAIN_TITLE);
 
-/** The view's title row: what it holds, then its × at the end. `editing`: a text field is open in it, whose text the
+/** The view's title row. `editing`: a text field is open in it, whose text the
  *  pointer selects, so the row does not pick the view up. */
 export function SideViewHeader({
   children,
@@ -198,17 +197,6 @@ export function SideViewHeader({
         }}
       >
         <TitleContext.Provider value={parts}>{children}</TitleContext.Provider>
-        {isSideViewAttached(layout, id) && (
-          <button
-            type="button"
-            className="session-panel-action side-view-take-out"
-            aria-label={t('Take out')}
-            data-tooltip={t('Take out')}
-            onClick={() => arrangement.takeOut(id)}
-          >
-            <X size={14} aria-hidden="true" />
-          </button>
-        )}
       </header>
       {menu}
     </>

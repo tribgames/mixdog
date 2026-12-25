@@ -276,7 +276,7 @@ test('a view moved, taken out or put back from the keyboard leaves the focus on 
   assert.equal(focused(), nameOf(titleIn('panel', 'usage')), 'moved: the view itself');
   await pick(titleIn('panel', 'usage'), 'Take out');
   assert.equal(focused(), nameOf(titleIn('panel', 'search')), 'the view that stays beside it');
-  await press(titleIn('panel', 'search').querySelector('.side-view-take-out'), 'Enter');
+  await pick(titleIn('panel', 'search'), 'Take out');
   assert.equal(focused(), document.querySelector('.pane-dock-toggle'), 'the last one: the panel button');
 
   await run(({ place }) => place('usage', { host: 'left', leafId: '', target: 'sessions', placement: 'after' }));
@@ -287,7 +287,7 @@ test('a view moved, taken out or put back from the keyboard leaves the focus on 
   await run(({ place }) => place('usage', { host: 'left', leafId: '', target: 'sessions', placement: 'after' }));
   document.activeElement.blur();
   document.dispatchEvent(new window.Event('pointerdown'));
-  await act(async () => titleIn('left', 'usage').querySelector('.side-view-take-out').click());
+  await run(({ takeOut }) => takeOut('usage'));
   assert.equal(focused(), document.body);
   uninstall();
 });
