@@ -460,6 +460,24 @@ function withDeadline(promise, deadline, moduleUrl, ms) {
   return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
+/** A socket that fails rejects with its event, which a report prints as {}. */
+function connectError(error, endpoint, pid) {
+  if (error instanceof Error) return error;
+  let alive = true;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    alive = false;
+  }
+  const why = error?.error?.code ?? (error?.message || error?.type || String(error));
+  return new Error(
+    `${why}: no connection to the leased browser at ${endpoint} (pid ${pid}, ${alive ? 'running' : 'gone'})`,
+    {
+      cause: error?.error,
+    }
+  );
+}
+
 async function lease(puppeteer, { host, port, moduleUrl, processOptions, options }) {
   const timeoutMs = options.timeout === undefined ? DEFAULT_LAUNCH_TIMEOUT_MS : options.timeout;
   const deadline = typeof timeoutMs === 'number' && timeoutMs > 0 ? Date.now() + timeoutMs : null;
@@ -494,7 +512,9 @@ async function lease(puppeteer, { host, port, moduleUrl, processOptions, options
     const { endpoint, pid, error } = await withDeadline(reply(), deadline, moduleUrl, timeoutMs);
     if (error) throw await deserializeError(error, moduleUrl);
     browser = await withDeadline(
-      puppeteer.connect({ browserWSEndpoint: endpoint, ...pick(options, CONNECTION_OPTIONS) }),
+      puppeteer.connect({ browserWSEndpoint: endpoint, ...pick(options, CONNECTION_OPTIONS) }).catch((error) => {
+        throw connectError(error, endpoint, pid);
+      }),
       deadline,
       moduleUrl,
       timeoutMs

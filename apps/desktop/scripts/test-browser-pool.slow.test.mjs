@@ -231,6 +231,20 @@ test('concurrent leases never share a browser and a killed browser is not handed
   assert.equal(await (await replacement.newPage()).evaluate(() => 1 + 1), 2);
 });
 
+test('a leased browser that cannot be reached says why, where and whether it still runs', async (t) => {
+  const { pool } = await createPrivatePoolClient(t);
+  const client = {
+    launch: puppeteer.launch.bind(puppeteer),
+    connect: (options) =>
+      puppeteer.connect({ ...options, browserWSEndpoint: 'ws://127.0.0.1:1/devtools/browser/none' }),
+  };
+  leaseLaunches(client, PUPPETEER_URL, pool.env);
+  await assert.rejects(client.launch(LAUNCH), (error) => {
+    assert.ok(error instanceof Error);
+    assert.match(error.message, /ECONNREFUSED: no connection to the leased browser at ws:\/\/\S+ \(pid \d+, running\)/);
+    return true;
+  });
+});
 test('pooled launch honours timeout and throws puppeteer TimeoutError', async (t) => {
   const { client } = await createPrivatePoolClient(t);
   await assert.rejects(
