@@ -339,6 +339,11 @@ export function visualizeFeedbackFor(sessionId: string | undefined): VisualizeFe
   return (sessionId && feedback.get(sessionId)) || EMPTY;
 }
 
+/** The session's unsent feedback as it stood in the window it comes from; empty where it moved away. */
+export function adoptVisualizeFeedback(sessionId: string, held: VisualizeFeedback): void {
+  update(sessionId, held);
+}
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

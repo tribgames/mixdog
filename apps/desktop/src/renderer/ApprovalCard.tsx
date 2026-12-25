@@ -19,6 +19,7 @@ import { loginSiteLabel } from '../shared/login-site';
 import { SECRET_SAVE_SUFFIX, SECRET_USERNAME_SUFFIX } from '../shared/secret-slots';
 import { agentHomeTitle } from './agent-contacts-model';
 import { browserPageRequestsAvailable, requestBrowserImport, revealBrowserPane } from './browser-page-request';
+import { takeHandedOver, useHandedOver } from './conversation-handed-over';
 import { showBrowserPage } from './browser-page-view';
 import { clearBorrowedBrowserTab, showBorrowedBrowserTab } from './browser-pane-borrowed-tab';
 import { isMobileRemoteSurface } from './mobile-surface';
@@ -1279,9 +1280,10 @@ function ToolApprovalCard({
     [browserTakeover, takeoverSessionId, takeoverTab]
   );
   const openScreen = remoteScreenAvailable(desktopApi(), isMobileRemoteSurface());
-  const [text, setText] = useState(model.payload);
+  const [text, setText] = useState(() => takeHandedOver<string>(hostSessionId, `approval:${id}`) ?? model.payload);
   const entry = useSecretEntry(model, decision);
   const edited = model.editable.length > 0 && text !== model.payload;
+  useHandedOver(hostSessionId, `approval:${id}`, () => (!settled && edited ? text : undefined));
   // Changed text or a partly filled sign-in form not sent yet keeps the
   // conversation; a field's value is only tested for emptiness, never kept.
   useConversationReleaseHold(() => !settled && (edited || entry.typed()));

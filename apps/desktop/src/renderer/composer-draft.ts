@@ -183,8 +183,17 @@ export function resolveComposerSubmissionRecovery(id: string): void {
 }
 
 export function takeRejectedComposerSubmissionRecoveries(scope: string): ComposerSubmissionRecovery[] {
+  return takeRecoveries((recovery) => recovery.scope === scope && !lentComposerScopes.has(recovery.sessionId ?? ''));
+}
+
+/** The refused submissions of `sessionId` nobody has taken back yet, for the window the conversation moves to. */
+export function takeRejectedSessionRecoveries(sessionId: string): ComposerSubmissionRecovery[] {
+  return takeRecoveries((recovery) => recovery.sessionId === sessionId);
+}
+
+function takeRecoveries(taken: (recovery: StoredComposerSubmissionRecovery) => boolean): ComposerSubmissionRecovery[] {
   const recoveries = [...composerSubmissionRecoveries.values()]
-    .filter((recovery) => recovery.rejected && recovery.scope === scope)
+    .filter((recovery) => recovery.rejected && taken(recovery))
     .sort((left, right) => left.sequence - right.sequence);
   for (const recovery of recoveries) composerSubmissionRecoveries.delete(recovery.id);
   return recoveries.map(({ id, scope: recoveryScope, text, attachments }) => ({
@@ -211,41 +220,80 @@ const composerDraftsByScope = new Map<string, string>();
 const PERSISTED_DRAFTS_KEY = 'mixdog.composer-drafts';
 const PERSISTED_DRAFTS_LIMIT = 50;
 let persistedDraftsLoaded = false;
+/** The key is every window's. One writes the drafts parked in it and takes away those it dropped; the ones it only read
+ *  stay as the window that holds them left them. */
+const parkedDraftScopes = new Set<string>();
+const droppedDraftScopes = new Set<string>();
+/** Conversations that stand in another window, each with the reading of its chips' payloads for that window: their unsent
+ *  content is that window's, and nothing of it is kept, stored or sent here until it comes back. */
+const lentComposerScopes = new Map<string, Promise<unknown>>();
+
+function storedDrafts(): [string, string][] {
+  const stored: unknown = JSON.parse(globalThis.localStorage?.getItem(PERSISTED_DRAFTS_KEY) ?? '[]');
+  if (!Array.isArray(stored)) return [];
+  return stored.filter(
+    (entry): entry is [string, string] =>
+      Array.isArray(entry) && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+  );
+}
 
 function loadPersistedDrafts(): void {
   if (persistedDraftsLoaded) return;
   persistedDraftsLoaded = true;
   try {
-    const stored: unknown = JSON.parse(globalThis.localStorage?.getItem(PERSISTED_DRAFTS_KEY) ?? '[]');
-    if (!Array.isArray(stored)) return;
-    for (const entry of stored) {
-      if (
-        Array.isArray(entry) &&
-        typeof entry[0] === 'string' &&
-        typeof entry[1] === 'string' &&
-        !composerDraftsByScope.has(entry[0])
-      ) {
-        composerDraftsByScope.set(entry[0], entry[1]);
-      }
+    for (const [scope, text] of storedDrafts()) {
+      if (!composerDraftsByScope.has(scope)) composerDraftsByScope.set(scope, text);
     }
   } catch {
     /* unreadable storage: start with the in-memory stash only */
   }
 }
 
-/** Writes every parked draft to storage, newest last, bounded. False when some text could not be stored. */
+/** Writes this window's parked drafts to storage, newest last, bounded. False when some text could not be stored. */
 export function persistComposerDrafts(): boolean {
   loadPersistedDrafts();
+  const parkedDrafts = [...composerDraftsByScope].filter(([scope]) => parkedDraftScopes.has(scope));
   try {
+    let others: [string, string][] = [];
+    try {
+      others = storedDrafts().filter(([scope]) => !parkedDraftScopes.has(scope) && !droppedDraftScopes.has(scope));
+    } catch {
+      /* unreadable storage holds nobody's draft */
+    }
     globalThis.localStorage.setItem(
       PERSISTED_DRAFTS_KEY,
-      JSON.stringify([...composerDraftsByScope].slice(-PERSISTED_DRAFTS_LIMIT))
+      JSON.stringify([...others, ...parkedDrafts].slice(-PERSISTED_DRAFTS_LIMIT))
     );
+    droppedDraftScopes.clear();
     return true;
   } catch {
     /* storage full or blocked: the in-memory stash still serves tab switches */
-    return composerDraftsByScope.size === 0;
+    return parkedDrafts.length === 0;
   }
+}
+
+/** The conversation leaves for another window with its unsent content; `read` settles once its chips' payloads are read. */
+export function lendComposerScope(scope: string, read: Promise<unknown> = Promise.resolve()): void {
+  loadPersistedDrafts();
+  lentComposerScopes.set(scope, read);
+  composerDraftsByScope.delete(scope);
+  parkedDraftScopes.delete(scope);
+  droppedDraftScopes.delete(scope);
+  discardParkedPayloads(dropParkedAttachments(scope) ?? []);
+  dropParkedTags(scope);
+}
+
+/** `superseded`: the draft came back, and what a window stored of it before no longer stands. */
+export function reclaimComposerScope(scope: string, superseded: boolean): void {
+  loadPersistedDrafts();
+  lentComposerScopes.delete(scope);
+  if (!superseded) return;
+  composerDraftsByScope.delete(scope);
+  noteDraftDropped(scope);
+}
+
+export function composerScopeLent(scope: string): boolean {
+  return lentComposerScopes.has(scope);
 }
 
 // A mounted composer stores its text as the page goes; text parked by one since closed goes with none mounted.
@@ -256,13 +304,32 @@ const FORGOTTEN_SCOPES_LIMIT = 500;
 
 export function stashComposerDraft(scope: string, text: string): void {
   loadPersistedDrafts();
-  composerDraftsByScope.delete(scope);
-  if (forgottenComposerScopes.has(scope)) return;
-  if (text.trim()) composerDraftsByScope.set(scope, text);
+  if (lentComposerScopes.has(scope)) return;
+  const held = composerDraftsByScope.delete(scope);
+  if (!forgottenComposerScopes.has(scope) && text.trim()) {
+    composerDraftsByScope.set(scope, text);
+    parkedDraftScopes.add(scope);
+    droppedDraftScopes.delete(scope);
+  } else if (held) noteDraftDropped(scope);
 }
 
+function noteDraftDropped(scope: string): void {
+  parkedDraftScopes.delete(scope);
+  droppedDraftScopes.add(scope);
+}
+
+/** A composer opens with it. One lent to a window that ended without giving it back is read from storage again, where
+ *  that window left it. */
 export function stashedComposerDraft(scope: string): string {
   loadPersistedDrafts();
+  if (lentComposerScopes.delete(scope)) {
+    try {
+      const stored = storedDrafts().find((entry) => entry[0] === scope);
+      if (stored) composerDraftsByScope.set(scope, stored[1]);
+    } catch {
+      /* unreadable storage: nothing came back */
+    }
+  }
   return composerDraftsByScope.get(scope) ?? '';
 }
 
@@ -270,7 +337,9 @@ export function stashedComposerDraft(scope: string): string {
  *  stays parked nowhere. Storage is rewritten now: a restart may come before any hide. */
 export function dropComposerDraft(scope: string): void {
   loadPersistedDrafts();
-  if (composerDraftsByScope.delete(scope)) persistComposerDrafts();
+  if (!composerDraftsByScope.delete(scope)) return;
+  noteDraftDropped(scope);
+  persistComposerDrafts();
 }
 
 const composerAttachmentsByScope = new Map<string, ComposerAttachment[]>();
@@ -319,6 +388,11 @@ registerBudgetedCache({
 });
 
 export function stashComposerAttachments(scope: string, attachments: readonly ComposerAttachment[]): void {
+  const lending = lentComposerScopes.get(scope);
+  if (lending) {
+    void lending.then(() => discardParkedPayloads(attachments));
+    return;
+  }
   const previous = dropParkedAttachments(scope) ?? [];
   if (forgottenComposerScopes.has(scope)) {
     discardParkedPayloads(attachments);
@@ -371,7 +445,7 @@ registerBudgetedCache({
 
 export function stashComposerTags(scope: string, memberIds: readonly string[]): void {
   dropParkedTags(scope);
-  if (!memberIds.length || forgottenComposerScopes.has(scope)) return;
+  if (!memberIds.length || forgottenComposerScopes.has(scope) || lentComposerScopes.has(scope)) return;
   const copy = [...memberIds];
   const chars = measureComposerTags(scope, copy);
   composerTagsByScope.set(scope, copy);
@@ -443,7 +517,8 @@ function pruneAppliedPromptRestores(): void {
 export function forgetComposerScope(scope: string): void {
   if (!scope) return;
   loadPersistedDrafts();
-  composerDraftsByScope.delete(scope);
+  if (composerDraftsByScope.delete(scope)) noteDraftDropped(scope);
+  lentComposerScopes.delete(scope);
   forgetReplyQuotes(scope);
   discardParkedPayloads(dropParkedAttachments(scope) ?? []);
   // A send can outlive both its session and the cached draft-to-transcript namespace.
@@ -478,7 +553,7 @@ export function noteComposerContent(scope: string, hasContent: boolean): void {
 export function composerScopeHasContent(scope: string): boolean {
   return (
     composerScopesWithContent.has(scope) ||
-    Boolean(stashedComposerDraft(scope).trim()) ||
+    (!lentComposerScopes.has(scope) && Boolean(stashedComposerDraft(scope).trim())) ||
     composerAttachmentsByScope.has(scope)
   );
 }
@@ -598,6 +673,18 @@ export function nextComposerSubmissionId(): string {
 
 export function wasSubmittedHere(id: string): boolean {
   return ownSubmissionIds.has(id);
+}
+
+/** The ids minted here, for the window a conversation moves to: a prompt handed back is applied by who sent it. */
+export function ownSubmissionIdsNow(): string[] {
+  return [...ownSubmissionIds];
+}
+
+export function adoptSubmissionIds(ids: readonly string[]): void {
+  for (const id of ids) ownSubmissionIds.add(id);
+  while (ownSubmissionIds.size > OWN_SUBMISSION_LIMIT) {
+    ownSubmissionIds.delete(ownSubmissionIds.values().next().value as string);
+  }
 }
 
 /** Prompt text handed back to the composer of the device that sent it: it is
