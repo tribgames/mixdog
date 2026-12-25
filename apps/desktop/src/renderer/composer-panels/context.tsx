@@ -1,8 +1,10 @@
 import { FoldVertical, ListTree } from 'lucide-react';
+import type { ComponentProps, ReactElement } from 'react';
 import { contextSlice, usePaneSlice } from '../desktop-snapshot-store';
 import { t } from '../i18n';
 import { IslandPanelFoot, IslandPanelHead } from '../IslandPanelFoot';
 import { ContextSection } from '../session-rail-info';
+import type { RailSection } from '../session-rail-parts';
 import { ContextGauge, useContextUsage } from '../transcript-status';
 import { useOpenContextDetails } from './context-details';
 import type { ComposerPanelProps } from './contract';
@@ -11,7 +13,8 @@ import './context.css';
 
 const staysOpen = () => undefined;
 
-/** The Context category's two actions for a model whose window size is not known, which that category does not list. */
+/** The side panel's two actions of the Context category. That category is not there for a model whose window size is not
+ *  known; these are. */
 function ContextActions({
   compact,
   compactRefused,
@@ -38,8 +41,8 @@ function ContextActions({
   );
 }
 
-/** How full the conversation's context window is and with what: the side panel's Context category laid out as an island
- *  panel (context.css), its figures in the head and its actions as the foot. */
+/** How full the conversation's context window is and with what: what the side panel's Context category tells, its figures
+ *  in the head and its bar and rows as the body. */
 export default function ContextPanel({ sessionId, readOnly, close }: ComposerPanelProps) {
   const lane = usePaneSlice(sessionId, contextSlice);
   // A link that is down refuses Compact as a running command does.
@@ -50,6 +53,14 @@ export default function ContextPanel({ sessionId, readOnly, close }: ComposerPan
     close();
     openDetails();
   };
+  // Called, not mounted: mounted, it would bring the side panel's own head with it, a button that folds and is dragged. Its
+  // figures come from here alone, for after a compaction they are the rows' own estimate.
+  const section = ContextSection({
+    open: true,
+    onToggle: staysOpen,
+    snapshot,
+    onViewDetails: viewDetails,
+  }) as ReactElement<ComponentProps<typeof RailSection>> | null;
   return (
     <>
       <IslandPanelHead
@@ -66,15 +77,13 @@ export default function ContextPanel({ sessionId, readOnly, close }: ComposerPan
             {t('Context')}
           </>
         }
-        meta={usage.limit > 0 || !usage.text ? undefined : <b title={usage.title}>{usage.text}</b>}
+        meta={section ? section.props.meta : usage.text && <b title={usage.title}>{usage.text}</b>}
         onClose={close}
       />
-      {usage.limit > 0 && (
-        <div className="composer-context-section">
-          <ContextSection open onToggle={staysOpen} snapshot={snapshot} onViewDetails={viewDetails} />
-        </div>
+      {section && (
+        <div className="composer-island-pbody composer-island-jobs composer-context-list">{section.props.children}</div>
       )}
-      {usage.limit === 0 && usage.text && (
+      {(section || usage.text) && (
         <ContextActions
           compact={() => void usage.compact()}
           compactRefused={!usage.compactApplies || usage.compactBusy}

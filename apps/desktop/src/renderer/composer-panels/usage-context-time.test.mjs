@@ -223,12 +223,14 @@ test.describe('context', () => {
     composition: [row('system', 12_000), row('messages', 72_000)],
   };
   let calls = [];
+  let answer = status;
   test.beforeEach(() => {
     calls = [];
+    answer = status;
     window.mixdogDesktop = {
       invokeCapability: async (request) => {
         calls.push(request.capability);
-        return { value: request.capability === 'contextStatus' ? status : null };
+        return { value: request.capability === 'contextStatus' ? answer : null };
       },
     };
   });
@@ -253,7 +255,8 @@ test.describe('context', () => {
 
     await press(button);
     assert.equal(tab(), 'panel:context');
-    assert.equal(text(host.querySelector('.session-rail-sm')), '84k / 200k · 42.0%');
+    assert.equal(text(host.querySelector('.composer-island-phead-meta')), '84k / 200k · 42.0%');
+    assert.equal(host.querySelector('.composer-island-panel [draggable]'), null, 'nor the side panel’s own head');
     assert.deepEqual(all('.session-rail-part').map(text), ['Messages72k36.0%', 'System prompt12k6.0%']);
     assert.deepEqual(actionsOf(all), [
       ['Compact', false],
@@ -294,6 +297,22 @@ test.describe('context', () => {
     assert.deepEqual(actionsOf(down.all), refused);
     await press(down.all('.composer-island-button')[0]);
     assert.equal(calls.includes('compact'), false);
+  });
+
+  test('after a compaction the head tells what its rows are estimated to hold', async (t) => {
+    answer = {
+      usedTokens: 20_000,
+      usedSource: 'post_compact',
+      composition: [
+        { key: 'system', tokens: 12_000 },
+        { key: 'messages', tokens: 8_000 },
+      ],
+    };
+    const stats = { currentContextTokens: null, currentContextSource: 'pending' };
+    const { sessionId } = conversation({ ...LANE, stats });
+    const { host, all } = await open(t, 'context', { sessionId });
+    assert.equal(text(host.querySelector('.composer-island-phead-meta')), '20k / 200k · 10.0%');
+    assert.deepEqual(all('.session-rail-part').map(text), ['System prompt12k6.0%', 'Messages8.0k4.0%']);
   });
 
   test('a window of unknown size tells what it holds and no share of it', async (t) => {
