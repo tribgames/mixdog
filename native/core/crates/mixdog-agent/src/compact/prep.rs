@@ -14,8 +14,9 @@ use crate::env::{CompactError, SummaryRouteUsed, SummarySpend, SummarySpendLog};
 use crate::message::AgentMessage;
 
 /// The share of the verbatim messages' allowance a summary starts ahead of the trigger: the rest is for the step that
-/// passes it. At a 500,000 limit that is 45,000 tokens. Writing a summary took 42-129 s, 80 s at the median (82 live ones,
-/// 12-19 to 12-24); starting further ahead bought no real cut in the waiting there.
+/// passes it. At a 500,000 limit that is 11,250 tokens. Writing a summary took 42-129 s, 80 s at the median (82 live ones,
+/// 12-19 to 12-24), in which a session grew by 9,600 at the median: about half the compactions wait for the rest of it, and
+/// starting further ahead only gives the messages since to a second summary.
 pub const PREP_LEAD_SHARE: f64 = 0.75;
 /// How many requests of the session's own growth ahead of the trigger a summary starts, where that is further.
 pub const PREP_LEAD_REQUESTS: u64 = 3;
@@ -42,6 +43,8 @@ pub struct PrepLimits {
     pub trigger_tokens: u64,
     /// The compaction target, in estimated tokens as the transcript is metered.
     pub budget_tokens: u64,
+    /// What a compaction keeps word for word, in estimated tokens: the messages after a held summary take their room there.
+    pub verbatim_tokens: u64,
     /// The provider's tokens to one estimated token.
     pub token_calibration: f64,
 }
@@ -50,8 +53,9 @@ impl PrepLimits {
     /// What the verbatim messages after a held summary are planned to take and the most they may, in the provider's tokens.
     fn tail(&self) -> (f64, f64) {
         let budget = self.budget_tokens as f64 * self.token_calibration;
-        let planned = (budget * PREP_TAIL_SHARE).min(self.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE);
-        (planned, planned.max(budget * PREP_TAIL_LEAST_SHARE))
+        let verbatim = self.verbatim_tokens as f64 * self.token_calibration;
+        let planned = (budget * PREP_TAIL_SHARE).min(self.trigger_tokens as f64 * PREP_TAIL_TRIGGER_SHARE).min(verbatim);
+        (planned, planned.max(budget * PREP_TAIL_LEAST_SHARE).min(verbatim))
     }
 
     /// The most the verbatim messages after a held summary may take, in estimated tokens.
@@ -635,7 +639,7 @@ mod tests {
         }
     }
 
-    const LIMITS: PrepLimits = PrepLimits { trigger_tokens: 170_000, budget_tokens: 25_000, token_calibration: 1.0 };
+    const LIMITS: PrepLimits = PrepLimits { trigger_tokens: 170_000, budget_tokens: 25_000, verbatim_tokens: 25_000, token_calibration: 1.0 };
 
     fn point<'a>(
         messages: &'a [AgentMessage],
@@ -922,7 +926,8 @@ mod tests {
     }
 
     /// Whatever the limit, the calibration and the growth: a summary that starts still fits when the session goes on growing
-    /// as it did, and none starts later than three requests ahead where one started there still fitted 40% of the target.
+    /// as it did, and none starts later than three requests ahead where one started there still fitted 40% of the target and the
+    /// allowance.
     #[test]
     fn a_steadily_growing_session_keeps_its_summary_at_every_limit() {
         let sizes = [
@@ -945,7 +950,7 @@ mod tests {
                         let lead = limits.lead_tokens(growth);
                         assert!(kept(lead) <= limits.tail_tokens() as f64 + 1.0, "{at}: {lead} is thrown away");
                         let three = (growth * 3).min(60_000);
-                        if kept(three) <= limits.budget_tokens as f64 * 0.4 {
+                        if kept(three) <= (limits.budget_tokens as f64 * 0.4).min(limits.verbatim_tokens as f64) {
                             assert!(lead >= three, "{at}: {lead} is later than {three}");
                         }
                     }
@@ -970,12 +975,12 @@ mod tests {
         started
     }
 
-    /// Regression (live): the session grew by 1,000-3,000 a request, three requests of it were 6,600 tokens, and its
-    /// summary started on the last request before the trigger; the compaction then waited 115 s for it.
+    /// The session grows by 1,000-3,000 a request: its summary starts where the messages after it still fit the allowance,
+    /// not three requests ahead.
     #[tokio::test]
     async fn a_slowly_growing_session_starts_its_summary_well_before_the_trigger() {
         let prompts = [458_454, 458_754, 461_156, 467_304, 474_447, 477_824, 479_616, 481_310, 482_510, 484_169, 485_180, 486_623, 492_054, 496_712];
-        assert_eq!(starts(&prompts, limits(500_000, 1_000_000, None, 0, 1.4)).await, [458_454], "the first request within 45,000 of the trigger");
+        assert_eq!(starts(&prompts, limits(500_000, 1_000_000, None, 0, 1.4)).await, [492_054], "the first request within 11,250 of the trigger");
     }
 
     /// On a small limit the lead shrinks with it: a compacted session starts nothing until it nears the trigger again, and
@@ -990,14 +995,14 @@ mod tests {
     }
 
     /// The allowance and what it is held against are one unit: a bound taken from the provider-counted trigger was 40% too
-    /// wide for estimated messages. Regression (live): 21,700-24,000 tokens after a summary at a 500,000 limit fit.
+    /// wide for estimated messages. It is the allowance of any compaction, however early the summary started.
     #[tokio::test]
-    async fn the_verbatim_tail_fits_a_burst_and_leaves_room_below_a_low_limit() {
+    async fn the_messages_after_a_summary_get_the_allowance_of_any_compaction() {
         for (limits, most) in [
-            (limits(500_000, 1_000_000, None, 0, 1.4), 42_856),
-            (limits(200_000, 200_000, None, 0, 1.0), 24_000),
-            (limits(1_000_000, 1_000_000, Some(200_000), 0, 1.4), 42_856),
-            (limits(64_000, 64_000, None, 15_000, 1.4), 6_000),
+            (limits(500_000, 1_000_000, None, 0, 1.4), 10_714),
+            (limits(200_000, 200_000, None, 0, 1.0), 10_000),
+            (limits(1_000_000, 1_000_000, Some(200_000), 0, 1.4), 10_714),
+            (limits(64_000, 64_000, None, 15_000, 1.4), 3_200),
         ] {
             for (tail, fits) in [(most, true), (most + 2, false)] {
                 let messages = conversation(3);

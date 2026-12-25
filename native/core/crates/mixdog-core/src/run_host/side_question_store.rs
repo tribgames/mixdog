@@ -1498,7 +1498,7 @@ mod tests {
             messages: &[],
             provider: "p",
             model: "m",
-            limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, budget_tokens: 10_000, token_calibration: 1.0 },
+            limits: mixdog_agent::compact::prep::PrepLimits { trigger_tokens: 100_000, budget_tokens: 10_000, verbatim_tokens: 10_000, token_calibration: 1.0 },
             tail_tokens: &|_| 0,
         }
     }

@@ -121,7 +121,8 @@ async fn execution_dump_holds_sensitive_values_redacted() {
     .iter()
     .map(node_message)
     .collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false }).await.expect("tail");
+    let out =
+        build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() }).await.expect("tail");
     let files = written.0.lock().unwrap().clone();
     assert!(files.len() >= 2, "the dump and the large result's blob: {}", files.len());
     for file in &files {
@@ -147,7 +148,7 @@ async fn a_wide_latest_group_compacts_to_one_reference_into_the_archive() {
     ];
     rows.extend((0..40).map(|i| serde_json::json!({ "role": "tool", "toolCallId": format!("c{i}"), "content": format!("result-{i} {}", "x".repeat(400)) })));
     let messages: Vec<_> = rows.iter().map(node_message).collect();
-    let options = TailOptions { context_window: 40_000, preserve_conversation: false };
+    let options = TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() };
     let out = build_execution_tail(&ctx, &messages, &options).await.expect("a wide latest group must still compact");
     assert_eq!(out.retained_groups, 1);
     assert!(out.messages.iter().all(|m| m.tool_calls().is_empty()), "the stand-in holds no call of its own");
@@ -268,14 +269,13 @@ async fn a_closed_turn_that_loses_its_replay_rebinds_the_thinking_after_it() {
     assert_pairs(&body);
 }
 
-/// Regression (#371): the open round's only signed step is omitted from the tail (its arguments do
+/// Regression (#371): the open round's only signed step is omitted from the tail (its text does
 /// not fit the budget); the unsigned newest step survives, and the round is still ended.
 #[tokio::test]
 async fn an_omitted_signed_step_ends_the_open_round() {
     let mut rows = signed_round();
     let wide = "x".repeat(40_000);
-    rows[1]["toolCalls"][0]["arguments"]["path"] = serde_json::json!(wide);
-    rows[1]["providerReplay"]["items"][1]["input"]["path"] = serde_json::json!(wide);
+    rows[1]["content"] = serde_json::json!(wide);
     let compacted = compact_active_turn(&rows, 40_000).await;
     assert!(compacted.iter().all(|m| m.tool_calls().iter().all(|c| c.id != "a")), "the signed step is omitted");
     let body = wire_of(&compacted);
@@ -285,7 +285,7 @@ async fn an_omitted_signed_step_ends_the_open_round() {
     assert_pairs(&body);
 }
 
-/// Regression (#343): in a 4,096-token window the recovery reminder and a reference to the latest
+/// Regression (#343): in a 3,300-token window the recovery reminder and a reference to the latest
 /// group do not both fit the tool-history budget; the reminder names the group's archived lines
 /// itself, and they lead back to the original calls and results.
 #[tokio::test]
@@ -299,10 +299,10 @@ async fn a_wide_latest_group_compacts_in_a_window_too_small_for_two_notices() {
     let mut rows = vec![serde_json::json!({ "role": "user", "content": "go" }), serde_json::json!({ "role": "assistant", "content": "", "toolCalls": calls })];
     rows.extend((0..40).map(|i| serde_json::json!({ "role": "tool", "toolCallId": format!("c{i}"), "content": format!("result-{i}") })));
     let messages: Vec<_> = rows.iter().map(node_message).collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 4_096, preserve_conversation: false })
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 3_300, preserve_conversation: false, ..Default::default() })
         .await
         .expect("a wide latest group must compact in any window");
-    assert!(out.tool_tokens <= tool_history_budget(4_096), "{} tokens", out.tool_tokens);
+    assert!(out.tool_tokens <= tool_history_budget(3_300), "{} tokens", out.tool_tokens);
     assert_eq!(out.retained_groups, 1);
     assert!(out.messages.iter().all(|m| m.tool_calls().is_empty() && m.role() != mixdog_core_api::domain::provider::Role::Tool));
     let reminder = out.messages.iter().map(|m| m.text()).find(|t| t.contains("The latest execution group")).expect("the named range");
@@ -404,7 +404,9 @@ async fn another_providers_replay_is_left_as_recorded() {
     .iter()
     .map(node_message)
     .collect();
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 200_000, preserve_conversation: false }).await.expect("tail");
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 200_000, preserve_conversation: false, ..Default::default() })
+        .await
+        .expect("tail");
     assert_eq!(out.messages.len(), 3, "no ack was added");
     assert_eq!(out.messages[1].message.provider_replay().len(), 1, "the recorded function-call parts stay");
 }
@@ -456,7 +458,7 @@ async fn reconciled_dedup_stub_growth_is_counted_before_fitting() {
     let rows = vec![
         serde_json::json!({ "role": "system", "content": "rules" }),
         serde_json::json!({ "role": "user", "content": "go" }),
-        serde_json::json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "a", "name": "read", "arguments": { "path": wide } }] }),
+        serde_json::json!({ "role": "assistant", "content": wide, "toolCalls": [{ "id": "a", "name": "read", "arguments": { "path": "a" } }] }),
         serde_json::json!({ "role": "tool", "toolCallId": "a", "content": "first" }),
         serde_json::json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "b", "name": "read", "arguments": { "path": "b" } }] }),
         serde_json::json!({ "role": "tool", "toolCallId": "b", "content": "[duplicate-of tool_use_id=a]" }),
@@ -539,7 +541,7 @@ async fn retained_answered_instruction_keeps_its_plain_assistant_reply() {
         serde_json::json!({ "role": "user", "content": "what is 2+2?" }),
         serde_json::json!({ "role": "assistant", "content": "4" }),
         serde_json::json!({ "role": "user", "content": "<task-notification>worker finished</task-notification>", "meta": { "source": "task-notification" } }),
-        serde_json::json!({ "role": "assistant", "content": "reading large file", "toolCalls": [{ "id": "c1", "name": "read", "arguments": { "path": wide } }] }),
+        serde_json::json!({ "role": "assistant", "content": wide, "toolCalls": [{ "id": "c1", "name": "read", "arguments": { "path": "a.txt" } }] }),
         serde_json::json!({ "role": "tool", "toolCallId": "c1", "content": "large result" }),
         serde_json::json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "c2", "name": "read", "arguments": { "path": "b.txt" } }] }),
         serde_json::json!({ "role": "tool", "toolCallId": "c2", "content": "ok" }),
@@ -547,7 +549,7 @@ async fn retained_answered_instruction_keeps_its_plain_assistant_reply() {
     .iter()
     .map(node_message)
     .collect();
-    let options = TailOptions { context_window: 40_000, preserve_conversation: false };
+    let options = TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() };
 
     let out = build_execution_tail(&ctx, &messages, &options).await.expect("tail");
     assert_eq!(out.retained_groups, 1);
@@ -922,7 +924,7 @@ fn handoff_strips_unreachable_archive_pointers_by_structure_and_keeps_retained_r
 
 /// Regression: when the tool-history budget is tight, older groups that do not fit verbatim are omitted
 /// instead of turned into hollow stubs, and the latest group archives only the oversized outlier(s) so
-/// its other recent reads stay verbatim; archived stubs never invite re-reading.
+/// its other recent reads stay verbatim; an older read is cut, never a stub; archived stubs never invite re-reading.
 #[tokio::test]
 async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_invites_reread() {
     use mixdog_agent::compact::execution_tail::{TailOptions, build_execution_tail};
@@ -933,7 +935,7 @@ async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_
     let written = Written(std::sync::Mutex::new(Vec::new()));
     let ctx = TailContext { meter: &meter, rows: &Rows, archive: &written, redactor: &compact_support::NoRedaction, preview: false };
 
-    // Older group: a large read (~2,100 tokens) that cannot fit verbatim in the 2,000-token budget.
+    // Older group: a large read (~2,100 tokens) that cannot fit whole in the 2,000-token budget, and does cut.
     let old_read = format!("OLDER_READ_FINDING\n{}", "old line of code\n".repeat(500));
     // Latest group: one huge outlier (~16k tokens) + one moderate recent read (~900 tokens, > ARCHIVE_THRESHOLD_TOKENS=512).
     let huge_read = format!("HUGE_OUTLIER_START\n{}", "huge dump line 0123456789abcdef\n".repeat(2_000));
@@ -959,13 +961,16 @@ async fn execution_tail_keeps_recent_reads_verbatim_skips_older_stubs_and_never_
     .collect();
 
     // Context window 40_000 -> tool-history budget ~4,000 tokens: fits recovery + archived big1 + verbatim rec1,
-    // but neither huge_read verbatim nor old_read verbatim.
-    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false }).await.expect("tail builds");
-    assert_eq!(out.retained_groups, 1, "older non-fitting group must be omitted, not stubbed");
-    assert_eq!(out.omitted_groups, 1);
+    // but neither huge_read whole nor old_read whole.
+    let out = build_execution_tail(&ctx, &messages, &TailOptions { context_window: 40_000, preserve_conversation: false, ..Default::default() })
+        .await
+        .expect("tail builds");
+    assert_eq!((out.retained_groups, out.omitted_groups), (2, 0));
 
     let tool_rows: Vec<(&str, String)> = out.messages.iter().filter_map(|m| m.tool_call_id().map(|id| (id, m.text()))).collect();
-    assert!(!tool_rows.iter().any(|(id, _)| *id == "old1"), "older group must not enter tail as a stub: {tool_rows:?}");
+    let (_, old_text) = tool_rows.iter().find(|(id, _)| *id == "old1").expect("old1 retained");
+    assert!(old_text.starts_with("OLDER_READ_FINDING") && old_text.contains(" chars omitted]"), "cut to its start and end: {old_text}");
+    assert!(!old_text.contains("archived"), "never a stub: {old_text}");
     let (_, big_text) = tool_rows.iter().find(|(id, _)| *id == "big1").expect("big1 retained as stub");
     assert!(big_text.contains("archived without interpretation"), "the outlier is the one result archived: {big_text}");
     let (_, rec_text) = tool_rows.iter().find(|(id, _)| *id == "rec1").expect("rec1 retained verbatim");
@@ -1016,6 +1021,28 @@ fn file_restore_budget_takes_half_the_post_compaction_target_up_to_fifty_thousan
     assert_eq!(restore_budget_tokens(4_000), 2_000, "a small window keeps half its target for the work");
 }
 
+/// `messages` with `filler` moved from the results it pads into the text of the step that called them: a long result is cut
+/// and its step kept, a step with a long text of its own is left out whole.
+fn filler_as_step_text(mut messages: Vec<mixdog_agent::message::AgentMessage>, filler: &str) -> Vec<mixdog_agent::message::AgentMessage> {
+    use mixdog_core_api::domain::provider::Content;
+
+    let mut step = 0;
+    for index in 0..messages.len() {
+        if !messages[index].tool_calls().is_empty() {
+            step = index;
+        }
+        let text = messages[index].text();
+        if index != step
+            && let Some(rest) = text.strip_suffix(filler)
+        {
+            messages[index].message.content = Content::Text(rest.trim_end().to_owned().into());
+            let grown = format!("{}{filler}", messages[step].text());
+            messages[step].message.content = Content::Text(grown.into());
+        }
+    }
+    messages
+}
+
 /// Six edited files omitted from the kept tail, each about 3,300 tokens on disk.
 #[allow(clippy::disallowed_methods, reason = "test-only: writes temporary fixture files on disk")]
 fn six_edited_files(root: &std::path::Path) -> Vec<mixdog_agent::message::AgentMessage> {
@@ -1042,11 +1069,11 @@ fn six_edited_files(root: &std::path::Path) -> Vec<mixdog_agent::message::AgentM
     }
     rows.push(json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "r_tail", "name": "read", "arguments": { "file_path": "src/tail.rs" } }] }));
     rows.push(json!({ "role": "tool", "toolCallId": "r_tail", "content": "tail" }));
-    rows.iter().map(node_message).collect()
+    filler_as_step_text(rows.iter().map(node_message).collect(), &filler)
 }
 
 #[tokio::test]
-async fn fresh_compaction_restores_five_whole_files_of_up_to_five_thousand_tokens_and_scales_down_on_a_small_target() {
+async fn fresh_compaction_restores_whole_files_within_what_the_kept_work_leaves_of_the_allowance() {
     use mixdog_agent::compact::file_restore::DiskFileRestorer;
     use mixdog_agent::compact::fresh::fresh_context_compact_messages_with_file_restore;
     use mixdog_agent::message::Source;
@@ -1073,7 +1100,10 @@ async fn fresh_compaction_restores_five_whole_files_of_up_to_five_thousand_token
 
     let roomy = fresh_context_compact_messages_with_file_restore(&ctx, &messages, 200_000, &opts, Some(&restorer)).await.expect("compacts");
     let restore = roomy.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("restore row").text();
-    assert_eq!(restored_files(&restore), 5, "five files are restored: {restore}");
+    let restore_tokens = |row: &mixdog_agent::message::AgentMessage| meter.messages(std::slice::from_ref(row));
+    let roomy_row = roomy.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).unwrap();
+    assert!(restored_files(&restore) >= 2, "what 10,000 tokens hold is restored: {restore}");
+    assert!(restore_tokens(roomy_row) <= 10_000, "a 200k window's allowance bounds the excerpts: {}", restore_tokens(roomy_row));
     assert!(
         (1..=6).any(|n| restore.contains(&format!("### src/f{n}.rs [lines 1-120 of 120]")) && restore.contains(&format!("file{n}_line_120_"))),
         "a ~3,300-token file is restored whole: {restore}"
@@ -1082,8 +1112,8 @@ async fn fresh_compaction_restores_five_whole_files_of_up_to_five_thousand_token
     let small = fresh_context_compact_messages_with_file_restore(&ctx, &messages, 10_000, &opts, Some(&restorer)).await.expect("compacts small");
     let restore_row = small.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("restore row");
     let restore = restore_row.text();
-    let restore_tokens = meter.messages(std::slice::from_ref(restore_row));
-    assert!(restored_files(&restore) < 5, "a 10k target cannot hold five files: {restore}");
+    let restore_tokens = restore_tokens(restore_row);
+    assert!(restored_files(&restore) >= 1, "a small target still restores the newest: {restore}");
     assert!(restore_tokens <= 5_000 + 600, "excerpts stay within half the target (plus the index): {restore_tokens}");
 }
 
@@ -1199,6 +1229,7 @@ async fn fresh_compaction_restores_omitted_disk_files_with_ranges_skips_tail_and
     .iter()
     .map(node_message)
     .collect();
+    let messages = filler_as_step_text(messages, &filler);
 
     let opts = FreshOptions {
         force: true,
@@ -1306,13 +1337,14 @@ async fn fresh_compaction_file_restore_respects_require_reduction_guard() {
     let messages: Vec<_> = [
         json!({ "role": "user", "content": "Check big.rs" }),
         json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "r_old", "name": "read", "arguments": { "file_path": "big.rs" } }] }),
-        json!({ "role": "tool", "toolCallId": "r_old", "content": older_body }),
+        json!({ "role": "tool", "toolCallId": "r_old", "content": &older_body }),
         json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "r_last", "name": "list", "arguments": { "path": "." } }] }),
         json!({ "role": "tool", "toolCallId": "r_last", "content": "big.rs" }),
     ]
     .iter()
     .map(node_message)
     .collect();
+    let messages = filler_as_step_text(messages, &older_body);
 
     let before_tokens = meter.messages(&messages);
     let opts = FreshOptions {
@@ -1460,6 +1492,7 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
     .iter()
     .map(node_message)
     .collect();
+    let messages = filler_as_step_text(messages, &filler);
 
     let opts = FreshOptions {
         force: true,
@@ -1515,6 +1548,7 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
     .iter()
     .map(node_message)
     .collect();
+    let range_msgs = filler_as_step_text(range_msgs, &filler);
     let range_out = fresh_context_compact_messages_with_file_restore(&ctx, &range_msgs, 80_000, &opts, Some(&restorer)).await.expect("range compact");
     let range_text = range_out.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).unwrap().text();
     assert!(range_text.contains("### src/coord.rs [lines 20-20 of 40]"), "#L20 must restore exactly 1 line: {range_text}");
@@ -1585,13 +1619,14 @@ async fn fresh_compaction_file_restore_unifies_abs_rel_paths_keeps_globs_coords_
             "content": "",
             "toolCalls": [{ "id": "b1", "name": "read", "arguments": { "file_path": ["src/f1.rs", "src/f2.rs", "src/f3.rs", "src/f4.rs", "src/f5.rs"] } }]
         }),
-        json!({ "role": "tool", "toolCallId": "b1", "content": format!("read 5\n{filler}\n{filler}") }),
+        json!({ "role": "tool", "toolCallId": "b1", "content": format!("read 5\n{filler}") }),
         json!({ "role": "assistant", "content": "", "toolCalls": [{ "id": "l1", "name": "list", "arguments": { "path": "src" } }] }),
         json!({ "role": "tool", "toolCallId": "l1", "content": "f1.rs\nf2.rs\nf3.rs\nf4.rs\nf5.rs" }),
     ]
     .iter()
     .map(node_message)
     .collect();
+    let batch_msgs = filler_as_step_text(batch_msgs, &filler);
     let baseline = fresh_context_compact_messages_with_file_restore(&ctx, &batch_msgs, 25_000, &batch_opts, Some(&restorer))
         .await
         .expect("baseline")
@@ -1663,6 +1698,7 @@ async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_pars
     .iter()
     .map(node_message)
     .collect();
+    let reread_msgs = filler_as_step_text(reread_msgs, &filler);
     let reread_out = fresh_context_compact_messages_with_file_restore(&ctx, &reread_msgs, 80_000, &opts, Some(&restorer)).await.expect("reread compact");
     let reread_text = reread_out.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("restore row").text();
     assert!(reread_text.contains("`big.rs`"), "big.rs stays in index: {reread_text}");
@@ -1679,6 +1715,7 @@ async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_pars
     .iter()
     .map(node_message)
     .collect();
+    let preview_msgs = filler_as_step_text(preview_msgs, &filler);
     let preview_out = fresh_context_compact_messages_with_file_restore(&ctx, &preview_msgs, 80_000, &opts, Some(&restorer)).await.expect("preview compact");
     let preview_text = preview_out.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("restore row").text();
     assert!(!preview_text.contains("### big.rs"), "headerless truncated tail reread must not duplicate big.rs: {preview_text}");
@@ -1715,6 +1752,7 @@ async fn fresh_compaction_file_restore_suppresses_truncated_tail_reread_and_pars
     .iter()
     .map(node_message)
     .collect();
+    let batch_msgs = filler_as_step_text(batch_msgs, &filler);
     let batch_out = fresh_context_compact_messages_with_file_restore(&ctx, &batch_msgs, 80_000, &opts, Some(&restorer)).await.expect("batch compact");
     let batch_text = batch_out.messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("restore row").text();
     assert!(batch_text.contains("`big.rs`"), "truncated [ok] batch entry must survive partial failure: {batch_text}");
@@ -1818,6 +1856,7 @@ async fn fresh_compaction_index_only_with_cwd_unifies_paths_keeps_bracket_route_
     .iter()
     .map(node_message)
     .collect();
+    let messages = filler_as_step_text(messages, &filler);
 
     for restorer in [&index_only as &dyn FileRestorer, &spy as &dyn FileRestorer] {
         let round1 = fresh_context_compact_messages_with_file_restore(&ctx, &messages, 60_000, &opts, Some(restorer)).await.expect("round1 index-only compact");

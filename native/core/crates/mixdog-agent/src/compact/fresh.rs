@@ -349,19 +349,15 @@ pub struct FreshOptions {
     /// Ephemeral per-request tail reminder (`send.rs` `TailReminder`) appended on the next send,
     /// when known (`None` for manual/between-turns compaction).
     pub tail_reminder: Option<String>,
-    /// More messages follow the compacted list (a held summary's head): its trailing tool round is left open.
-    pub open_end: bool,
+    /// The provider's tokens to one estimated token; 0 reads as 1.
+    pub token_calibration: f64,
+    /// A held summary stands for the messages before this one only: those from here on are kept, in the same allowance.
+    pub summary_ends: Option<usize>,
 }
 
 /// How the compacted list's trailing tool round closes when its signed thinking no longer binds.
 fn round_end(opts: &FreshOptions) -> RoundEnd {
-    if opts.open_end {
-        RoundEnd::Open
-    } else if opts.active_turn {
-        RoundEnd::Continue
-    } else {
-        RoundEnd::Close
-    }
+    if opts.active_turn { RoundEnd::Continue } else { RoundEnd::Close }
 }
 
 #[derive(Debug)]
@@ -515,7 +511,7 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
     let mut live_input_indices = preserves_indices.then(|| Vec::with_capacity(conversation.len()));
     for (index, (m, orig_idx)) in conversation.into_iter().zip(conversation_indices).enumerate() {
         let kept = if Some(index) == latest_user { m } else { ctx.attachments.reference_media(&strip_runtime_user_context(&m)).await };
-        if !is_summary_message(&kept) && !matches!(kept.source, Some(Source::CompactSkillWindow | Source::CompactFileRestore)) {
+        if stays_live(&kept) {
             live.push(kept);
             if let Some(indices) = &mut live_input_indices {
                 indices.push(orig_idx);
@@ -523,6 +519,17 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
         }
     }
     Source_ { protected_prefix, previous_summary, previous_ack, previous_file_restore, live, live_input_indices, skill_window_start }
+}
+
+fn stays_live(m: &AgentMessage) -> bool {
+    !is_summary_message(m) && !matches!(m.source, Some(Source::CompactSkillWindow | Source::CompactFileRestore))
+}
+
+/// Where in `source.live` the messages a held summary does not stand for start.
+fn uncovered_from(source: &Source_, messages: &[AgentMessage], opts: &FreshOptions) -> Option<usize> {
+    let after = sanitized(messages.get(opts.summary_ends?..)?);
+    let kept = after.iter().filter(|m| m.role() != Role::System && stays_live(m)).count();
+    Some(source.live.len().saturating_sub(kept))
 }
 
 fn sha16(text: &str) -> String {
@@ -641,6 +648,8 @@ struct Tail {
     turn_input: bool,
     volatile: Vec<AgentMessage>,
     omitted_groups: usize,
+    /// What the kept messages leave of the allowance they share with restored file excerpts.
+    room_left: u64,
 }
 
 struct Layout {
@@ -868,10 +877,12 @@ async fn fresh_layout(
 ) -> Result<Layout, FreshError> {
     let handoff = mixdog_js::js_trim(&opts.handoff_text);
     let replace_conversation = replaces_conversation(opts);
+    let uncovered = uncovered_from(source, messages, opts);
+    let covered = &source.live[..uncovered.unwrap_or(source.live.len())];
     let (summary, summary_body_bytes, summary_body_tokens) = if replace_conversation {
         // A preview names the path the dump would take, so it measures the same header the real pass writes.
         let transcript = transcript_dump(&ctx.tail, &source.live).await;
-        let (message, body_bytes, body_tokens) = fresh_context_summary_message_measured(ctx, &source.live, handoff, transcript.as_ref());
+        let (message, body_bytes, body_tokens) = fresh_context_summary_message_measured(ctx, covered, handoff, transcript.as_ref());
         (Some(message), body_bytes, body_tokens)
     } else {
         (source.previous_summary.clone(), 0, 0)
@@ -879,9 +890,14 @@ async fn fresh_layout(
     let extra_room_bytes = if opts.preview && replace_conversation { min_handoff_room_bytes.unwrap_or(0).saturating_sub(summary_body_bytes) } else { 0 };
     let latest_user = latest_actual_user_instruction_index(&source.live).map(|i| source.live[i].clone());
     let turn_input = latest_user.is_some() || !pending_task_notification_indexes(&source.live).is_empty();
-    let continuation = if turn_input && opts.active_turn { active_turn_continuation(&source.live) } else { None };
-    let tail_options =
-        TailOptions { context_window: if opts.context_window > 0 { opts.context_window } else { budget_tokens }, preserve_conversation: !replace_conversation };
+    // The turn goes on in the messages after a held summary: only the round they end on is closed.
+    let continuation = if turn_input && opts.active_turn && uncovered.is_none() { active_turn_continuation(&source.live) } else { None };
+    let tail_options = TailOptions {
+        context_window: if opts.context_window > 0 { opts.context_window } else { budget_tokens },
+        preserve_conversation: !replace_conversation,
+        token_calibration: opts.token_calibration,
+        uncovered,
+    };
     let tail_reminder = opts.tail_reminder.as_deref();
     let measure_closure = max_replay_bytes.map(|_| {
         let summary = &summary;
@@ -898,7 +914,7 @@ async fn fresh_layout(
     let replay_fit = max_replay_bytes.zip(measure_closure.as_ref()).map(|(limit, f)| (f as &(dyn Fn(&[AgentMessage]) -> usize + Sync), limit));
     let execution = build_execution_tail_fitting(&ctx.tail, &source.live, &tail_options, replay_fit).await?;
     let volatile = post_process_tail(execution.messages, skills, &latest_user, &continuation, opts);
-    let tail = Tail { latest_user, turn_input, volatile, omitted_groups: execution.omitted_groups };
+    let tail = Tail { latest_user, turn_input, volatile, omitted_groups: execution.omitted_groups, room_left: execution.room_left };
     Ok(build_layout(ctx, messages, base, source, summary, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, round_end(opts)))
 }
 
@@ -1004,28 +1020,6 @@ pub(super) async fn fresh_context_compact_messages_with_skills(
     file_restorer: Option<&dyn FileRestorer>,
 ) -> Result<FreshResult, FreshError> {
     fresh_context_compact_messages_with_skills_and_room(ctx, messages, budget_tokens, opts, resolver, file_restorer, None).await.map(|planned| planned.result)
-}
-
-/// A held summary over `messages[..anchor]`, laid out as a compaction at the anchor would have laid it out, and the
-/// messages from the anchor on after it verbatim: the head fits what the target leaves them.
-pub(super) async fn fresh_context_compact_anchored(
-    ctx: &FreshContext<'_>,
-    messages: &[AgentMessage],
-    anchor: usize,
-    budget_tokens: u64,
-    opts: &FreshOptions,
-    resolver: Option<&dyn CurrentSkills>,
-    file_restorer: Option<&dyn FileRestorer>,
-) -> Result<FreshResult, FreshError> {
-    let (covered, verbatim) = messages.split_at(anchor.min(messages.len()));
-    let head_budget = budget_tokens.saturating_sub(ctx.tail.meter.compact_messages(verbatim)).max(1);
-    // The turn goes on in the verbatim messages: the head takes no active-turn continuation and leaves its last round open;
-    // the round the whole request ends on is closed once, over the assembled list.
-    let head_opts = FreshOptions { active_turn: false, open_end: true, ..opts.clone() };
-    let head = fresh_context_compact_messages_with_skills(ctx, covered, head_budget, &head_opts, resolver, file_restorer).await?;
-    let mut assembled = head.messages;
-    assembled.extend_from_slice(verbatim);
-    Ok(FreshResult { messages: finalize_assembled(messages, messages, &assembled, round_end(opts)), fresh_context: head.fresh_context })
 }
 
 /// The handoff's fresh replay must leave the room its summary needs within the Antigravity CLI byte `limit`.
@@ -1167,10 +1161,10 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
         let after_skills_tokens = meter.compact_messages(&after_skills);
         let available_budget = budget.saturating_sub(after_skills_tokens);
-        // Cap disk excerpts to half the tokens reclaimed by compaction (including forced ACP
+        // Cap disk excerpts to what the kept messages leave of the allowance and to half the tokens reclaimed by compaction (including forced ACP
         // rollovers where `require_reduction: false`) so short traces never inflate with excerpts,
         // while allowing the bounded exploration index itself to survive within `available_budget`.
-        let reclaimed_cap = before_tokens.saturating_sub(after_skills_tokens) / 2;
+        let reclaimed_cap = (before_tokens.saturating_sub(after_skills_tokens) / 2).min(layout.tail.room_left);
         let restore_opts = RestoreOptions { target_tokens: target, available_budget, reclaimed_cap, preview: opts.preview };
         let try_file_candidate = |file_msg: AgentMessage| -> Option<Vec<AgentMessage>> {
             let mut stable = layout.stable_head.clone();

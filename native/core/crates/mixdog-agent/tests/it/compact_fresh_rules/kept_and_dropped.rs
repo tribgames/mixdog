@@ -139,3 +139,94 @@ async fn a_pass_with_no_budget_is_refused() {
     let Err(error) = fresh_context_compact_messages(&ctx, &conversation(), 0, &options("")).await else { panic!("accepted") };
     assert!(error.message().contains("budgetTokens must be > 0"));
 }
+
+fn text_of<'a>(messages: &'a [AgentMessage], id: &str) -> &'a AgentMessage {
+    messages.iter().find(|m| m.tool_call_id() == Some(id)).unwrap_or_else(|| panic!("result {id} is kept"))
+}
+
+/// The newest two steps keep their results whole, the ones before are cut to their start and end, and all of it stays in
+/// 15,000 tokens as the provider counts them, however large the window.
+#[tokio::test]
+async fn only_the_newest_two_steps_keep_whole_results_in_one_allowance() {
+    fresh!(meter, ctx, &NoAttachments);
+    let mut messages = vec![system("rules"), AgentMessage::user("do the long job")];
+    for n in 1..=60 {
+        messages.extend(group(&format!("c{n}"), &format!("start {n} {} end {n}", "data ".repeat(1_000))));
+    }
+    let opts = FreshOptions { context_window: 1_000_000, token_calibration: 1.4, ..options(&valid_summary("job")) };
+    let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &opts).await.unwrap().messages;
+    for (id, whole) in [("c60", true), ("c59", true), ("c58", false), ("c57", false)] {
+        let text = text_of(&out, id).text();
+        let n = &id[1..];
+        assert!(text.starts_with(&format!("start {n} ")) && text.ends_with(&format!(" end {n}")), "{id}: {text}");
+        assert_eq!(!text.contains(" chars omitted]"), whole, "{id}: {text}");
+    }
+    let kept: Vec<AgentMessage> = out.iter().filter(|m| m.role() == Role::Tool || !m.tool_calls().is_empty()).cloned().collect();
+    let tokens = meter.messages(&kept) as f64 * 1.4;
+    assert!((12_000.0..=15_000.0).contains(&tokens), "the kept steps take {tokens}");
+    assert!(out.iter().any(|m| m.source == Some(Source::CompactExecutionRecovery)), "the cut results are archived");
+}
+
+/// The messages after a held summary are all there, in the allowance any compaction has: what they take, the steps the
+/// summary covers do not get.
+#[tokio::test]
+async fn an_early_summary_does_not_enlarge_what_is_kept() {
+    fresh!(meter, ctx, &NoAttachments);
+    let mut messages = vec![system("rules"), AgentMessage::user("do the long job")];
+    for n in 1..=60 {
+        messages.extend(group(&format!("c{n}"), &"data ".repeat(1_000)));
+    }
+    let opts = FreshOptions { context_window: 1_000_000, active_turn: true, ..options(&valid_summary("job")) };
+    let mut sizes = Vec::new();
+    for ends in [messages.len(), messages.len() - 2, messages.len() - 20] {
+        let held = FreshOptions { summary_ends: Some(ends), ..opts.clone() };
+        let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &held).await.unwrap().messages;
+        let kept = call_ids(&out);
+        for message in &messages[ends..] {
+            assert!(message.tool_calls().iter().all(|call| kept.contains(&call.id)), "{:?} came after the summary", message.tool_calls());
+        }
+        assert!(pairs_whole(&out));
+        let covered = ends - 1;
+        assert!(out[1].text().contains(&format!("messages={covered} ")), "the summary stands for what it covers only: {}", out[1].text());
+        sizes.push(meter.messages(&out));
+    }
+    assert!(sizes.iter().all(|size| size.abs_diff(sizes[0]) < 1_000), "{sizes:?}");
+}
+
+/// Old arguments are cut inside their fields, so the call still names its file.
+#[tokio::test]
+async fn an_older_steps_long_argument_is_cut_and_its_path_kept() {
+    fresh!(_meter, ctx, &NoAttachments);
+    let mut messages = vec![AgentMessage::user("write it")];
+    messages.push(AgentMessage::assistant(
+        String::new(),
+        vec![call("w", "write", json!({ "file_path": "src/new.rs", "content": "line of code\n".repeat(2_000) }))],
+    ));
+    messages.push(AgentMessage::tool_text("w", "written", ToolKind::Normal));
+    messages.extend(group("c1", "one"));
+    messages.extend(group("c2", "two"));
+    let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("write"))).await.unwrap().messages;
+    let kept = out.iter().flat_map(|m| m.tool_calls()).find(|call| call.id == "w").expect("the older call is kept");
+    assert_eq!(kept.arguments["file_path"], "src/new.rs");
+    let content = kept.arguments["content"].as_str().unwrap();
+    assert!(content.starts_with("line of code") && content.contains(" chars omitted]") && content.len() < 2_500, "{content}");
+}
+
+/// An instruction kept from far back does not read as unanswered: the reply that ended it is kept, cut where it has no room.
+#[tokio::test]
+async fn a_kept_instruction_keeps_its_reply_short_where_the_allowance_is_full() {
+    fresh!(_meter, ctx, &NoAttachments);
+    let mut messages = vec![AgentMessage::user("first request")];
+    messages.extend(group("c0", "zero"));
+    messages.push(AgentMessage::assistant(format!("first answer {} done", "words ".repeat(1_000)), Vec::new()));
+    messages.push(AgentMessage::user("second request"));
+    for n in 1..=12 {
+        messages.extend(group(&format!("c{n}"), &"data ".repeat(600)));
+    }
+    let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("two"))).await.unwrap().messages;
+    let texts = texts(&out);
+    let first = texts.iter().position(|t| t == "first request").expect("the user's words stay");
+    assert!(texts[first + 1].starts_with("first answer ") && texts[first + 1].ends_with(" done"), "{texts:#?}");
+    assert!(texts[first + 1].contains(" chars omitted]") && texts[first + 1].len() < 700, "{}", texts[first + 1]);
+    assert!(texts.iter().any(|t| t == "second request"));
+}

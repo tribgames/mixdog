@@ -39,6 +39,8 @@ mod old_result;
 use batch_read::parse_batch_read_header;
 use batch_read::trim_batch_read_body;
 use batch_read::trim_search_body;
+use old_result::OLD_RESULT_HEAD_CHARS;
+use old_result::OLD_RESULT_TAIL_CHARS;
 use old_result::REPORT_HEAD_CHARS;
 use old_result::REPORT_MAX_CHARS;
 use old_result::REPORT_TAIL_CHARS;
@@ -279,6 +281,44 @@ fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'sta
         BodyKind::Output { reads_files: name == "shell" && command.is_some_and(reads_files) }
     };
     (status, shown, Some(kind))
+}
+
+/// An older result a compaction keeps, cut as the isolated summary reads an old one; `None` where it stays as it is.
+pub(super) fn shortened_result(call: &ToolCall, result: &AgentMessage) -> Option<AgentMessage> {
+    let text_only = match &result.message.content {
+        Content::Text(_) => true,
+        Content::Parts(parts) => parts.iter().all(|part| matches!(part, ContentPart::Text(..))),
+    };
+    let (_, body, kind) = project_tool_result(call, Some(result));
+    let cut = cut_old_result(&body, kind.filter(|_| text_only)?)?;
+    let mut out = result.clone();
+    out.message.content = match &result.message.content {
+        Content::Text(_) => Content::Text(cut.into()),
+        Content::Parts(_) => Content::Parts(vec![ContentPart::Text(cut, None)]),
+    };
+    Some(out)
+}
+
+/// A call's arguments with every long text in them cut to its start and end, in the shape they had; `None` where none is.
+pub(super) fn shortened_arguments(arguments: &serde_json::Value) -> Option<serde_json::Value> {
+    fn cut(value: &serde_json::Value) -> serde_json::Value {
+        match value {
+            serde_json::Value::String(text) => {
+                serde_json::Value::String(head_tail_bounded(text, SUMMARY_OLD_RESULT_MAX_CHARS, OLD_RESULT_HEAD_CHARS, OLD_RESULT_TAIL_CHARS))
+            }
+            serde_json::Value::Array(items) => serde_json::Value::Array(items.iter().map(cut).collect()),
+            serde_json::Value::Object(fields) => serde_json::Value::Object(fields.iter().map(|(name, value)| (name.clone(), cut(value))).collect()),
+            other => other.clone(),
+        }
+    }
+    let shorter = match arguments {
+        serde_json::Value::String(text) => {
+            let parsed = serde_json::from_str::<serde_json::Value>(text).ok().filter(serde_json::Value::is_object)?;
+            serde_json::Value::String(mixdog_js::json_stringify(&cut(&parsed)))
+        }
+        other => cut(other),
+    };
+    (arguments_text(&shorter).len() < arguments_text(arguments).len()).then_some(shorter)
 }
 
 /// One older tool record projected from a real tool call, carrying its exact result-body offset, prefix digest, and kind so

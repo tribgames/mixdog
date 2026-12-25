@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use mixdog_agent::cancel::Cancel;
 use mixdog_agent::compact::blob_reads::BlobReads;
 use mixdog_agent::compact::estimate::MessageMeter;
+use mixdog_agent::compact::execution_tail::verbatim_allowance;
 use mixdog_agent::compact::prep::{PrepLimits, SwapPoint};
 use mixdog_agent::compact::pressure::{
     Archived, CommitInput, CompactionPlan, Route, StatusInput, SummaryFacts, TRANSCRIPT_MOVED_ERROR, TranscriptSigner, UsageSnapshotArgs, commit_compaction,
@@ -494,7 +495,12 @@ fn replacement_rows(context: &[(ItemId, Value)], output: &CompactOutput) -> (Vec
 }
 
 fn prep_limits(plan: &CompactionPlan) -> PrepLimits {
-    PrepLimits { trigger_tokens: plan.trigger_tokens as u64, budget_tokens: plan.budget as u64, token_calibration: plan.token_calibration }
+    PrepLimits {
+        trigger_tokens: plan.trigger_tokens as u64,
+        budget_tokens: plan.budget as u64,
+        verbatim_tokens: verbatim_allowance(plan.boundary as u64, plan.token_calibration),
+        token_calibration: plan.token_calibration,
+    }
 }
 
 /// The summary the idle auto-clear swaps in: the one written before the cache expired, when it still covers this history.
@@ -508,7 +514,7 @@ async fn take_prepared(
     cancel: &Cancel,
 ) -> Option<mixdog_agent::compact::prep::PreparedSummary> {
     let (provider, model) = route_of(header);
-    let tail_tokens = |tail: &[AgentMessage]| compactor.estimate_tokens(tail);
+    let tail_tokens = |tail: &[AgentMessage]| compactor.held_tokens(tail);
     let point = SwapPoint { session: thread.as_str(), messages, provider: &provider, model: &model, limits: prep_limits(plan), tail_tokens: &tail_tokens };
     tokio::select! {
         biased;
@@ -746,7 +752,7 @@ impl HostManualCompaction {
         // is sent.
         let wanted = || still_idle() && parts.config.run_settings(thread, &snapshot.header).compact.is_some_and(|settings| settings.idle_precompute);
         let meter = compactor.clone();
-        let tail_tokens = |tail: &[AgentMessage]| meter.estimate_tokens(tail);
+        let tail_tokens = |tail: &[AgentMessage]| meter.held_tokens(tail);
         let point = SwapPoint {
             session: thread.as_str(),
             messages: &messages,

@@ -22,6 +22,8 @@ use super::split_points;
 
 /// UTF-16 units an old result keeps, beside its kept lines.
 pub const SUMMARY_OLD_RESULT_MAX_CHARS: usize = 2_000;
+pub(super) const OLD_RESULT_HEAD_CHARS: usize = 1_200;
+pub(super) const OLD_RESULT_TAIL_CHARS: usize = 700;
 /// The same of what an agent or explorer reports, the only record of its work.
 pub(super) const REPORT_MAX_CHARS: usize = 6_000;
 pub(super) const REPORT_HEAD_CHARS: usize = 4_000;
@@ -47,7 +49,9 @@ impl Limits {
         let lines = |max: usize| SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS - max;
         match kind {
             BodyKind::Report => Self { max: REPORT_MAX_CHARS, head: REPORT_HEAD_CHARS, tail: REPORT_TAIL_CHARS, lines: lines(REPORT_MAX_CHARS) },
-            _ => Self { max: SUMMARY_OLD_RESULT_MAX_CHARS, head: 1_200, tail: 700, lines: lines(SUMMARY_OLD_RESULT_MAX_CHARS) },
+            _ => {
+                Self { max: SUMMARY_OLD_RESULT_MAX_CHARS, head: OLD_RESULT_HEAD_CHARS, tail: OLD_RESULT_TAIL_CHARS, lines: lines(SUMMARY_OLD_RESULT_MAX_CHARS) }
+            }
         }
     }
 }
