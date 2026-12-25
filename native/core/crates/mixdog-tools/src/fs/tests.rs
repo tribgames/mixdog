@@ -808,9 +808,6 @@ mod read_delivery_tests;
 #[path = "line_edit_tests.rs"]
 mod line_edit_tests;
 
-#[path = "left_out_tests.rs"]
-mod left_out_tests;
-
 /// The local file service, except that stating a file with one of `names` fails, one with a name of the third list
 /// never answers (a dead mount) and one named in the control's `delays` answers after that many virtual milliseconds.
 pub(super) struct StatFails(

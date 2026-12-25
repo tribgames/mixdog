@@ -16,7 +16,6 @@ use std::sync::Mutex;
 use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use mixdog_core_api::domain::provider::Content;
-use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::ToolCall;
 use mixdog_rt::TaskClass;
 
@@ -687,7 +686,6 @@ impl Run {
             answer_by: self.answer_by.clone(),
             // An outside agent's model does not read the session's rows, so its calls name no response of the loop's.
             response: (!self.outside).then_some(self.response_number),
-            seen_results: (!self.outside).then(|| Arc::new(self.seen_results())),
             native_pdf: self.provider.native_pdf(),
             sees_images: self.config.vision.as_ref().is_none_or(|vision| vision.sees_images(self.provider.id().as_str(), &self.model)),
             computer_coordinate_space: self
@@ -698,17 +696,6 @@ impl Run {
             background: self.background.clone(),
             artifacts: self.env.artifacts.clone(),
         })
-    }
-
-    /// The tool results the model reads whole in its context: an offloaded one is a preview.
-    fn seen_results(&self) -> Vec<mixdog_protocol::SharedText> {
-        let results = self.messages.iter().filter(|message| message.role() == Role::Tool);
-        results
-            .filter_map(|message| match &message.message.content {
-                Content::Text(text) if !crate::offload::is_offloaded(text) => Some(text.clone()),
-                _ => None,
-            })
-            .collect()
     }
 
     /// The session's folder now, else the turn's.

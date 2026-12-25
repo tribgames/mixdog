@@ -1420,8 +1420,7 @@ async fn tail_visible_read_windows(tail: &[AgentMessage], cwd: Option<&Path>, re
         }
         let text = message_text(&msg.message.content);
         let trimmed = js_trim(&text);
-        // An answer that left rows out stands for more than it shows.
-        if trimmed.is_empty() || is_compacted_stub_result(msg, trimmed) || mixdog_tools::fs::leaves_rows_out(trimmed) {
+        if trimmed.is_empty() || is_compacted_stub_result(msg, trimmed) {
             continue;
         }
         let args = call_arguments(raw_args);
@@ -1484,21 +1483,6 @@ mod view_header_tests {
         let headers = super::parse_batch_read_headers("read 2 (1 failed)\n\n[app/[id]/a.rs#0A1B2C3D]\n1\tbody\n\nb.rs [error]\nError: missing", None).unwrap();
         assert!(headers.ok_keys.contains(&super::canonical_path_key("app/[id]/a.rs", None)));
         assert!(super::batch_entry_failed(Some(&headers), &super::canonical_path_key("b.rs", None)));
-    }
-
-    #[tokio::test]
-    async fn a_read_that_left_rows_out_shows_no_window_of_the_file() {
-        for (note, windows) in [("", 1), ("[lines 1-90 left out: unchanged since shown above in #0A1B2C3D]\n", 0)] {
-            let call = mixdog_core_api::domain::provider::ToolCall {
-                id: "c".into(),
-                name: "read".into(),
-                arguments: serde_json::json!({ "file_path": "a.rs", "limit": 100 }),
-                native_type: None,
-            };
-            let asks = super::AgentMessage::assistant("", vec![call]);
-            let answer = super::AgentMessage::tool_text("c", format!("[a.rs#0A1B2C3D]\n{note}91\tx"), super::ToolKind::Normal);
-            assert_eq!(super::tail_visible_read_windows(&[asks, answer], None, None).await.len(), windows, "{note}");
-        }
     }
 
     #[test]

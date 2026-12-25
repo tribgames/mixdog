@@ -790,7 +790,6 @@ mod tests {
             outside: false,
             answer_by: Default::default(),
             response: None,
-            seen_results: None,
             computer_coordinate_space: Default::default(),
             ignore_user_input_wake: false,
             mirrored_plan: false,
@@ -1077,8 +1076,6 @@ pub(crate) struct CallEnv {
     pub(crate) answer_by: AnswerBy,
     /// The model response the calls came in ([`CallOptions::response`]).
     pub(crate) response: Option<u64>,
-    /// The tool results the model has whole in its context ([`CallOptions::seen_results`]).
-    pub(crate) seen_results: Option<Arc<Vec<mixdog_protocol::SharedText>>>,
     /// Pointer coordinate convention declared for the active model/route on `computer` calls.
     pub(crate) computer_coordinate_space: mixdog_core_api::domain::computer::CoordinateSpace,
     /// Passive tool waits ignore queued `UserInput` wakes ([`CallOptions::ignore_user_input_wake`]).
@@ -1321,8 +1318,7 @@ pub async fn run_nested(
         approvals: Arc::clone(&ctx.approvals),
         files: Arc::clone(&ctx.files),
         processes: Arc::clone(&ctx.processes),
-        // What a nested call answers is the calling tool's, which may not pass it on whole.
-        options: CallOptions { connector_account: target.connector_account.clone(), seen_results: None, ..ctx.options.clone() },
+        options: CallOptions { connector_account: target.connector_account.clone(), ..ctx.options.clone() },
         review: ctx.review.clone(),
     };
     let mut args = target.args.clone();
@@ -1449,7 +1445,6 @@ fn tool_context(
             user_invoked: false,
             mirrored_plan: env.mirrored_plan,
             response: env.response,
-            seen_results: if spec.name == "read" { env.seen_results.clone() } else { None },
             ignore_user_input_wake: env.ignore_user_input_wake,
             background: None,
         },

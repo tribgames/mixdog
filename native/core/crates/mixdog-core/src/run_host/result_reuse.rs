@@ -472,12 +472,6 @@ impl ToolResultReuse {
         Some((scoped_key("read", args, cwd), paths))
     }
 
-    /// While line views are on, what `read` answers depends on the rows the model still has: no earlier answer stands for
-    /// it.
-    fn reads_answer_by_context(&self) -> bool {
-        self.snapshots.as_ref().is_some_and(|snapshots| snapshots.line_edits())
-    }
-
     /// `_bySession.get(sessionId)`: the session's cache as it is now, None when the id holds none (a lookup never creates one).
     fn with<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> Option<R> {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -675,7 +669,7 @@ impl ResultReuse for ToolResultReuse {
         let tool = strip_mcp(&call.name);
         let key = scoped_key(tool, &call.arguments, cwd);
         self.with(|inner| match tool {
-            "read" => !self.reads_answer_by_context() && inner.read.position(&key).is_some(),
+            "read" => inner.read.position(&key).is_some(),
             "glob" | "list" | "grep" => inner.scoped.position(&key).is_some(),
             _ => false,
         })
@@ -688,7 +682,7 @@ impl ResultReuse for ToolResultReuse {
         }
         let cwd = cwd.to_str()?;
         match strip_mcp(&call.name) {
-            "read" if !self.reads_answer_by_context() => self.lookup_read(call, cwd, touch).await,
+            "read" => self.lookup_read(call, cwd, touch).await,
             tool @ ("glob" | "list" | "grep") => self.lookup_scoped(tool, call, cwd, touch).await,
             _ => None,
         }
@@ -701,9 +695,6 @@ impl ResultReuse for ToolResultReuse {
         let tool = strip_mcp(&call.name);
         let cwd_text = cwd.to_str()?;
         let (key, target, epoch) = if tool == "read" {
-            if self.reads_answer_by_context() {
-                return None;
-            }
             let (key, paths) = Self::read_target(&call.arguments, cwd_text)?;
             if paths.is_empty() {
                 return None;

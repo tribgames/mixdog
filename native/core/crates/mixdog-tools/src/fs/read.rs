@@ -1340,10 +1340,7 @@ struct PendingView {
     key: String,
     lines: Arc<super::view::Lines>,
     raw: super::view::Hash,
-    /// Every row the answer stands for, those left out of it included.
     rows: super::view::Shown,
-    /// The rows left out: the model has them in its context.
-    left_out: Vec<(u64, u64)>,
 }
 
 tokio::task_local! {
@@ -1675,22 +1672,16 @@ impl ReadTool {
         let held: usize = PENDING_VIEWS.with(|views| views.borrow().iter().map(|view| view.lines.bytes()).sum());
         let lines = Arc::new(super::view::Lines::within(text.into_boxed_str(), super::view::MAX_TOTAL_BYTES.saturating_sub(held))?);
         let rows = super::view::shown_by_rows(body, &lines)?;
-        let shown_path = read_display_path(abs.as_path(), &ctx.cwd);
-        let header = super::view::header(&shown_path, &super::view::tag_of_lines(&lines));
-        let (key, raw) = (super::read_state::canonical_key(&fwd(abs.as_path())), super::view::digest_bytes(&bytes));
-        let shortened = match (&ctx.options.seen_results, ctx.options.response) {
-            (Some(results), Some(now)) => {
-                let (showings, asked) = self.views()?.showings(&scope_of(ctx), &key, &raw, now);
-                super::left_out::shorten(&shown_path, body, results, &showings, &asked)
-            }
-            _ => None,
+        let header = super::view::header(&read_display_path(abs.as_path(), &ctx.cwd), &super::view::tag_of_lines(&lines));
+        let tagged = format!("{header}\n{body}");
+        let pending = PendingView {
+            header,
+            texts: [tagged.clone(), rows_for_model(&tagged)],
+            key: super::read_state::canonical_key(&fwd(abs.as_path())),
+            lines,
+            raw: super::view::digest_bytes(&bytes),
+            rows,
         };
-        let (tagged, left_out) = match shortened {
-            Some(short) if short.all => (short.text, short.rows),
-            Some(short) => (format!("{header}\n{}", short.text), short.rows),
-            None => (format!("{header}\n{body}"), Vec::new()),
-        };
-        let pending = PendingView { header, texts: [tagged.clone(), rows_for_model(&tagged)], key, lines, raw, rows, left_out };
         PENDING_VIEWS.with(|views| views.borrow_mut().push(pending));
         Some(tagged)
     }
@@ -1716,7 +1707,6 @@ impl ReadTool {
             {
                 if let Some(response) = ctx.options.response {
                     views.note_delivery(&scope, &view.key, &tag, &view.rows, response, ctx.call_id.as_str());
-                    views.note_left_out(&scope, &view.key, &view.rows, &view.left_out, response);
                 }
                 kept.insert(view.header.as_str());
             }

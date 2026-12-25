@@ -7,7 +7,6 @@ mod edit_lines;
 mod edit_plan;
 mod grep_context;
 mod hints;
-mod left_out;
 #[cfg(test)]
 mod legacy_regression_tests;
 mod list;
@@ -41,7 +40,6 @@ mod view;
 
 pub use edit::EditTool;
 pub use edit::WriteTool;
-pub use left_out::leaves_rows_out;
 pub use list::ListTool;
 pub use patch::ApplyPatchTool;
 pub use patch_review::check_edit_syntax_on_durability;
