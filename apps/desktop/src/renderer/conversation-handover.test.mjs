@@ -296,3 +296,30 @@ test('typed and attached in its own window, then closed there: it stands in the 
   await pane.close();
   assert.equal(storedIn(pane, 'sess_closed'), undefined);
 });
+
+test('a draft whose window was closed is there after the app started again', async (t) => {
+  const pane = await mountConversation(t);
+  const { separateSurface } = await import('./separate/conversation-surface.tsx');
+  const { spendHandover, forgetComposerScope, persistComposerDrafts } = await modules();
+  const chat = { shown: 'sess_x', selected: 'sess_x' };
+  const part = { kind: 'conversation', sessionId: 'sess_x' };
+  await pane.show(chat);
+  await pane.type('written in its window');
+  const left = await collected('sess_x');
+  await pane.close();
+  assert.equal(storedIn(pane, 'sess_x'), undefined);
+  separateSurface.store(part, left);
+  persistComposerDrafts();
+  const restarted = await import('./composer-draft.ts?restarted');
+  assert.equal(restarted.stashedComposerDraft('sess_x'), 'written in its window');
+
+  separateSurface.store(part, { ...left, message: { ...left.message, text: '' } });
+  assert.equal(storedIn(pane, 'sess_x'), undefined, 'emptied there');
+  spendHandover(left.id);
+  separateSurface.store(part, left);
+  assert.equal(storedIn(pane, 'sess_x'), undefined, 'sent there');
+  separateSurface.store(part, { ...left, id: 'later' });
+  forgetComposerScope('sess_x');
+  persistComposerDrafts();
+  assert.equal(storedIn(pane, 'sess_x'), undefined, 'gone with its session');
+});

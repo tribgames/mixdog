@@ -23,12 +23,14 @@ export const isBrowserViewPart = (part: SeparatePart): part is BrowserViewPart =
 
 const PART_VIEWER = /^(.+)--part-(?:all|conversation|p\d+)$/;
 
+export const isBrowserTabId = (id: string): boolean => /^p\d+$/.test(id);
+
 /** The viewer of a part: a tab stands in one window at a time, so its first tab names it. */
 export function browserPartViewer(part: BrowserViewPart): string {
   if (part.kind === 'conversation') return `${part.sessionId}--part-conversation`;
   const { sessionId, tabIds } = part;
   const first = tabIds?.[0] ?? 'all';
-  if (tabIds?.length && !/^p\d+$/.test(first)) throw new TypeError('A browser tab id is invalid.');
+  if (tabIds?.length && !isBrowserTabId(first)) throw new TypeError('A browser tab id is invalid.');
   return `${sessionId}--part-${first}`;
 }
 

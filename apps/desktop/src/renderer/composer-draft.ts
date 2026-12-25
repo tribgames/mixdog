@@ -280,40 +280,42 @@ function loadPersistedDrafts(): void {
   }
 }
 
+/** Puts `drafts` in the place of the stored ones that are `replaced`, newest last. */
+function writeStoredDrafts(replaced: (scope: string) => boolean, drafts: [string, string][]): void {
+  let others: [string, string][] = [];
+  try {
+    others = storedDrafts().filter(([scope]) => !replaced(scope));
+  } catch {
+    /* unreadable storage holds nobody's draft */
+  }
+  globalThis.localStorage.setItem(
+    PERSISTED_DRAFTS_KEY,
+    JSON.stringify([...others, ...drafts].slice(-PERSISTED_DRAFTS_LIMIT))
+  );
+}
+
+/** The text of a conversation whose window was closed: it stays lent until the conversation is opened again, and an app that
+ *  ends before that has it in storage alone. */
+export function storeLentDraft(scope: string, text: string): void {
+  if (forgottenComposerScopes.has(scope)) return;
+  try {
+    writeStoredDrafts((other) => other === scope, text.trim() ? [[scope, text]] : []);
+  } catch {
+    /* storage full or blocked: it waits for as long as this window does */
+  }
+}
+
 /** Writes this window's parked drafts to storage, newest last, bounded. False when some text could not be stored. */
 export function persistComposerDrafts(): boolean {
   loadPersistedDrafts();
   const parkedDrafts = [...composerDraftsByScope].filter(([scope]) => parkedDraftScopes.has(scope));
   try {
-    let others: [string, string][] = [];
-    try {
-      others = storedDrafts().filter(([scope]) => !parkedDraftScopes.has(scope) && !droppedDraftScopes.has(scope));
-    } catch {
-      /* unreadable storage holds nobody's draft */
-    }
-    globalThis.localStorage.setItem(
-      PERSISTED_DRAFTS_KEY,
-      JSON.stringify([...others, ...parkedDrafts].slice(-PERSISTED_DRAFTS_LIMIT))
-    );
+    writeStoredDrafts((scope) => parkedDraftScopes.has(scope) || droppedDraftScopes.has(scope), parkedDrafts);
     droppedDraftScopes.clear();
     return true;
   } catch {
     /* storage full or blocked: the in-memory stash still serves tab switches */
     return parkedDrafts.length === 0;
-  }
-}
-
-/** The text of a conversation that is open in no window, for a restart: as with any other draft it is all that outlives one. */
-export function storeClosedDraft(scope: string, text: string): void {
-  if (!text.trim()) return;
-  try {
-    const others = storedDrafts().filter((entry) => entry[0] !== scope);
-    localStorage.setItem(
-      PERSISTED_DRAFTS_KEY,
-      JSON.stringify([...others, [scope, text]].slice(-PERSISTED_DRAFTS_LIMIT))
-    );
-  } catch {
-    /* storage full or blocked: it waits for as long as this page does */
   }
 }
 
@@ -562,8 +564,8 @@ function pruneAppliedPromptRestores(): void {
 export function forgetComposerScope(scope: string): void {
   if (!scope) return;
   loadPersistedDrafts();
-  if (composerDraftsByScope.delete(scope)) noteDraftDropped(scope);
-  lentComposerScopes.delete(scope);
+  const lent = lentComposerScopes.delete(scope);
+  if (composerDraftsByScope.delete(scope) || lent) noteDraftDropped(scope);
   forgetReplyQuotes(scope);
   discardParkedPayloads(dropParkedAttachments(scope) ?? []);
   // A send can outlive both its session and the cached draft-to-transcript namespace.

@@ -28,6 +28,7 @@ let answer: ((ask: BrowserPaneAsk) => void) | null = null;
 /** The parts that stand in other windows. */
 const away = new Map<string, BrowserStand>();
 let channel: BroadcastChannel | null = null;
+let stopEnded: (() => void) | undefined;
 
 function take(note: BrowserNote): void {
   if (note.type === 'who') {
@@ -42,6 +43,16 @@ function connected(): BroadcastChannel | null {
   if (channel || typeof window === 'undefined' || !window.BroadcastChannel || !isElectronRenderer()) return channel;
   channel = new window.BroadcastChannel('mixdog:browser');
   channel.onmessage = (event: MessageEvent) => take(event.data as BrowserNote);
+  // A window that ends is gone before its page can say so.
+  const separate = window.mixdogDesktop?.separate;
+  if (separate && !separate.self)
+    stopEnded = separate.on((event) => {
+      if (event.type !== 'closed' && event.type !== 'putBack' && event.type !== 'moved') return;
+      const part = away.get(event.key);
+      if (!part) return;
+      away.delete(event.key);
+      tell({ type: 'stands', part, on: false });
+    });
   // A window that loaded again learns what stands apart from it.
   channel.postMessage({ type: 'who' } satisfies BrowserNote);
   return channel;
@@ -97,6 +108,8 @@ export function askBrowserPane(sessionId: string, ask: BrowserPaneAsk, here: () 
 export function resetBrowserWindows(): void {
   channel?.close();
   channel = null;
+  stopEnded?.();
+  stopEnded = undefined;
   own = null;
   answer = null;
   away.clear();

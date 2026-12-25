@@ -141,7 +141,7 @@ export function keepClosedPart(entry: ClosedPart): void {
   loadParts(partsOf(entry))?.catch(() => {});
   const { part, handover } = entry;
   restoreLoaded([part], () => {
-    if (closedParts().get(separateKey(part)) === entry) separateSurfaceNow(part.kind)?.keep?.(part, handover);
+    if (closedParts().get(separateKey(part)) === entry) separateSurfaceNow(part.kind)?.store?.(part, handover);
   });
 }
 

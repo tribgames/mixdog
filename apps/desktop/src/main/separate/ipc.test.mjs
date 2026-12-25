@@ -21,6 +21,7 @@ function setup(register, starts = createStudioStarts(async () => null)) {
     starts,
     ipcMain: { handle: (_channel, listener) => (answer = listener), on: (_channel, listener) => (listen = listener) },
     windows: {
+      prepare: record('prepare'),
       begin: record('begin'),
       open: record('open'),
       end: record('end'),
@@ -95,6 +96,7 @@ test('a report of another shape is refused where it arrives, and its page goes o
   t.mock.method(console, 'error', () => {});
   const main = setup(registerSeparateMainIpc);
   main.report(main.own, { type: 'prepare', part: { kind: 'shell' } });
+  main.report(main.own, { type: 'prepare', part: { kind: 'browser', sessionId: 's', tabIds: ['first'] } });
   main.report(main.own, { type: 'move', screen: { x: 'left' } });
   main.report(main.own, { type: 'studio-heard' });
   const separate = setup(registerSeparateSelfIpc);
@@ -156,6 +158,7 @@ test('a part is named by its own fields alone', () => {
     { kind: 'terminal' },
     { kind: 'shell', sessionId: 's' },
     { kind: 'browser', sessionId: 's', tabIds: [1] },
+    { kind: 'browser', sessionId: 's', tabIds: ['p1', 'first'] },
   ])
     assert.throws(() => requiredPart(bad), TypeError);
 });

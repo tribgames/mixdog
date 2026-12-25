@@ -11,7 +11,7 @@ const pointer = installPointerPage(window);
 
 const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useSeparateWindows } = await import('./use-separate-windows.ts');
-const { standInSurface } = await import('./surfaces.ts');
+const { loadSeparateSurface, standInSurface } = await import('./surfaces.ts');
 const { outParts, panelWindow, partsLoaded, resetOutParts, useTabsHere } = await import('./out-parts.ts');
 const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
 const { closeWindowsOf, focusPanelWindow, notePutAway, setOutPart, tabWindow } = await import('./out-parts.ts');
@@ -143,6 +143,7 @@ async function open(
     waiting: [],
     restored: [],
     gave: [],
+    kept: [],
     suppressed: new Set(),
     parts: [],
     closed: [],
@@ -162,6 +163,7 @@ async function open(
                 seen.restored.push(kind);
                 seen.gave.push([kind, handover]);
               },
+              store: (_part, handover) => seen.kept.push([kind, handover]),
             };
           }
         : null
@@ -651,12 +653,17 @@ test('a part gives back what it left with wherever it does not get or keep a win
 
 test("the window's X closes a conversation, and opened again it has all it had there", async (t) => {
   const seen = await open(t, leaf('1', session('a'), session('b')));
+  // As the window it was taken out of has it.
+  await loadSeparateSurface('conversation');
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
   await settle();
   const held = [{ part: { kind: 'terminal', sessionId: 'a' }, handover: { top: 3 } }];
   const left = { text: 'half a thought', panels: { open: 'browser', dock: null, held } };
   seen.windows.handovers.set('conversation:a', left);
-  await act(async () => seen.windows.shut('conversation:a'));
+  await act(async () => {
+    seen.windows.shut('conversation:a');
+    assert.deepEqual(seen.kept, [['conversation', left]], 'for an app that ends now');
+  });
   await settle();
   assert.deepEqual(seen.shape(), ['session:b'], 'nothing opens by itself');
   assert.deepEqual(outParts(), []);

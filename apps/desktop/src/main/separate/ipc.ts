@@ -14,6 +14,7 @@ import {
   type SeparateReport,
   type SeparateRequest,
 } from '../../shared/separate-window';
+import { isBrowserTabId } from '../browser/part-views';
 import type { DesktopIpcMain } from '../ipc';
 import { requiredDesktopCapabilityRequest } from '../ipc-capability-request';
 import type { SeparateWindows } from './registry';
@@ -43,7 +44,8 @@ export function requiredPart(value: unknown): SeparatePart {
   if (!text(sessionId)) return refuse('a session');
   if (kind === 'conversation') return { kind, sessionId };
   if (!PANEL_KINDS.has(kind)) return refuse('a known part');
-  if (tabIds !== undefined && !(Array.isArray(tabIds) && tabIds.length <= 100 && tabIds.every(text))) {
+  const tabId = (id: unknown): boolean => text(id) && (kind !== 'browser' || isBrowserTabId(id));
+  if (tabIds !== undefined && !(Array.isArray(tabIds) && tabIds.length <= 100 && tabIds.every(tabId))) {
     return refuse('the ids of its tabs');
   }
   return { kind, sessionId, ...(tabIds?.length ? { tabIds } : {}) } as SeparatePart;

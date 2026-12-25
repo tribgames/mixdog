@@ -15,6 +15,8 @@ import type { SeparateMainWindow, SeparateWindow, SeparateWindowEvents } from '.
 
 /** The opacity of a window held over one that takes it. */
 const VEIL = 0.85;
+/** A page that hangs does not keep the app from quitting. */
+const LEAVE_MS = 1_000;
 
 /** Whether an app may place its own windows: on Linux only under X11 (XWayland included). */
 export function windowsPlaceable(
@@ -172,6 +174,18 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
     },
     send,
     reload: () => alive() && contents.reload(),
+    leave: () =>
+      new Promise((resolve) => {
+        if (!alive()) return resolve();
+        ending = true;
+        const limit = setTimeout(() => window.destroy(), LEAVE_MS);
+        window.once('closed', () => {
+          clearTimeout(limit);
+          resolve();
+        });
+        // `destroy` gives the page no `pagehide`, in which the drafts are stored.
+        window.close();
+      }),
     destroy: () => {
       if (!alive()) return;
       ending = true;

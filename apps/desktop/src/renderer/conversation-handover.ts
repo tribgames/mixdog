@@ -14,8 +14,8 @@ import {
   rejectComposerSubmissionRecovery,
   resolveComposerSubmissionRecovery,
   retainComposerSubmissionRecovery,
-  storeClosedDraft,
   type SendingSubmission,
+  storeLentDraft,
   takeRejectedSessionRecoveries,
   takeSendingSubmissions,
   trackSendingPrompt,
@@ -185,10 +185,10 @@ export function spendHandover(id: string): void {
   }
 }
 
-/** The conversation is closed with its window: `handover` waits until it is opened next. */
-export function keepConversation(sessionId: string, handover: SeparateHandover): void {
+/** The conversation's window was closed: of what it had, the text outlives the app, as that of this window's own composers. */
+export function storeClosedConversation(sessionId: string, handover: SeparateHandover): void {
   if (isConversationHandover(handover) && !spentHandovers().includes(handover.id))
-    storeClosedDraft(sessionId, handover.message.text);
+    storeLentDraft(sessionId, handover.message.text);
 }
 
 /** Puts a conversation's own state where it is read as the conversation is shown. Called before it is. A handover without
