@@ -18,6 +18,7 @@ const {
   readoutVariants,
   usageReadoutParts,
   composerReadoutParts,
+  costReadoutItem,
   sessionUsageTotals,
   outputTokensPerSecond,
   totalTokens,
@@ -530,14 +531,14 @@ test("the session panel's usage row: its worded line always carries the cache hi
     list.map((items) => items.map((item) => (item.separator ? `${item.text} ·` : item.text)).join(' '));
   // Before any cache read the hit reads 0.0%, so the worded line has its three parts; no cost, no cost variants.
   const cold = { stats: { usageReadout: { ...totals, cacheRead: 0 } } };
-  assert.deepEqual(texts(usageWithCostVariants(cold)), [
+  assert.deepEqual(texts(usageWithCostVariants(cold, null)), [
     '4.1k tokens · 48 tok/s · Cache hit 0.0%',
     '4.1k 48/s 0.0%',
     '4.1k 48/s',
     '48/s',
   ]);
   // With a cost: worded with it, worded without it, the icon form with it, then the icon forms without it.
-  const priced = usageWithCostVariants({ stats: { usageReadout: totals, costUsd: 1.25 } });
+  const priced = usageWithCostVariants({ stats: { usageReadout: totals } }, costReadoutItem('$1.25'));
   assert.deepEqual(texts(priced), [
     '42.1k tokens · 48 tok/s · Cache hit 92.0% · $1.25',
     '42.1k tokens · 48 tok/s · Cache hit 92.0%',

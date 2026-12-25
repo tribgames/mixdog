@@ -2,7 +2,6 @@ import { ChartPie } from 'lucide-react';
 import { Fragment, useLayoutEffect, useRef } from 'react';
 import { useComposerElementActions } from '../composer-element-actions';
 import {
-  costReadoutItem,
   FittedReadout,
   liveTokensPerSecond,
   readoutVariants,
@@ -14,9 +13,9 @@ import { usageSlice, usePaneSlice, usePaneSpinner } from '../desktop-snapshot-st
 import { t } from '../i18n';
 import { IslandPanelFoot, IslandPanelHead } from '../IslandPanelFoot';
 import { ProviderIcon } from '../provider-display';
+import { sessionCostItem, useSessionCost } from '../session-ledger-cost';
 import { useClockForNext } from '../use-clock';
 import { type ModelInUse, type ProviderLimit, type ProviderUsage, useProviderUsages } from '../use-provider-usage';
-import { usageMoney } from '../usage-format';
 import { subscriptionOf } from '../usage-pin-entries';
 import { nextUsageResetTextAt } from '../usage-reset-time';
 import { focusQuotaUsage, useUsageSurfaceMode } from '../usage-surface-mode';
@@ -138,8 +137,7 @@ function SessionUsage({ sessionId, close }: Pick<ComposerPanelProps, 'sessionId'
   const [, chooseMode] = useUsageSurfaceMode(false);
   const { stats } = usePaneSlice(sessionId, usageSlice);
   const speed = liveTokensPerSecond(usePaneSpinner(sessionId, undefined, sameLiveSample));
-  const usd = Number(stats?.costUsd);
-  const cost = usd > 0 ? costReadoutItem(usageMoney(usd)) : null;
+  const cost = sessionCostItem(useSessionCost(sessionId, stats));
   const variants = readoutVariants(
     // The amount alone, in every form; its tooltip names it.
     { ...usageReadoutParts(sessionUsageTotals(stats), speed), cost: cost && { ...cost, word: cost.text } },

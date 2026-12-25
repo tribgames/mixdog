@@ -117,7 +117,12 @@ const STATS = {
     requestMs: 1000,
     requestOutputTokens: 62,
   },
-  costUsd: 3.4,
+};
+/** What the ledger answers for each conversation. */
+const ledger = new Map();
+const priced = (sessionId, costUsd) => {
+  ledger.set(sessionId, { turns: 1, costUsd, costUnpricedTurns: 0, unmeasuredTurns: 0 });
+  return sessionId;
 };
 
 test.describe('usage', () => {
@@ -139,6 +144,10 @@ test.describe('usage', () => {
       ],
     })
   );
+  test.before(() => {
+    window.mixdogDesktop = { invokeCapability: async ({ sessionId }) => ({ value: ledger.get(sessionId) ?? null }) };
+  });
+  test.after(() => delete window.mixdogDesktop);
   test.afterEach(() => clearQuotaFocus());
 
   test('each provider’s limits with their share and reset, and what is not known left out', async (t) => {
@@ -164,7 +173,8 @@ test.describe('usage', () => {
 
   test('a limit opens its own quota and the foot the token usage, each closing the panel', async (t) => {
     const actions = usageActions();
-    const { sessionId } = conversation({ stats: STATS });
+    const { sessionId } = conversation({ stats: { ...STATS, costUsd: 0 } });
+    priced(sessionId, 3.4);
     const { all, press, foot, tab } = await open(t, 'usage', {
       actions,
       sessionId,
@@ -186,7 +196,7 @@ test.describe('usage', () => {
   test('a new task has no foot, a session without a cost or a cache hit no word of them', async (t) => {
     assert.equal((await open(t, 'usage')).foot(), null);
     const stats = { usageReadout: { ...STATS.usageReadout, cacheRead: 0 }, costUsd: 0 };
-    const { foot } = await open(t, 'tokens', { sessionId: conversation({ stats }).sessionId });
+    const { foot } = await open(t, 'tokens', { sessionId: priced(conversation({ stats }).sessionId, 0) });
     assert.equal(text(foot()), '140.0k tokens·62 tok/s');
   });
 

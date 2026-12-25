@@ -295,10 +295,9 @@ const CONTEXT_STATS_FIELDS = [
   'currentEstimatedContextTokens',
   'currentContextSource',
   'currentContextUpdatedAt',
-  'costUsd',
 ] as const;
 // The session's cumulative cache/speed totals, replaced (never mutated) on every model call.
-const USAGE_STATS_FIELDS = ['usageReadout', 'costUsd'] as const;
+const USAGE_STATS_FIELDS = ['usageReadout'] as const;
 
 function statsEqual(left: Snapshot, right: Snapshot, fields: readonly string[]): boolean {
   if (left.stats === right.stats) return true;

@@ -1753,7 +1753,7 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
     defaultSessionLaneStore.apply({
       sessionId,
       frameSource: 'live',
-      snapshot: { sessionId, stats: { usageReadout: { input: 1200, output: 300 }, costUsd: 1.25 } },
+      snapshot: { sessionId, stats: { usageReadout: { input: 1200, output: 300 }, costUsd: 0 } },
     });
   const element = (sessionId) =>
     React.createElement(InfoSection, {
@@ -1784,7 +1784,10 @@ test("Info's usage row opens usage; a bot's home thread or a room reads its rout
       onFlash: noop,
       onOpenCommandSurface: (surface) => opened.push(surface),
     });
-  const { document, root } = await mount(t, element(LEAD));
+  const ledger = async ({ capability }) => ({
+    value: capability === 'getSessionUsage' ? { turns: 1, costUsd: 1.25, costUnpricedTurns: 0, unmeasuredTurns: 0 } : null,
+  });
+  const { document, root } = await mount(t, element(LEAD), { invokeCapability: ledger });
   assertUsageIconOnly(document);
   await act(async () => {
     usageOf(LEAD);

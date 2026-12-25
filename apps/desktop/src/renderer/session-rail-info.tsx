@@ -55,6 +55,7 @@ import {
   sessionCompactEpoch,
   useEffectiveSessionCompactEpoch,
 } from './session-glance-store';
+import { sessionCostItem, useSessionCost } from './session-ledger-cost';
 import { groupProjectSessions } from './session-sidebar-sections';
 import { sessionProjectMove } from './session-project-move';
 import { defaultSessionLaneStore } from './session-lane-store';
@@ -513,7 +514,8 @@ function EmptyUsageRow() {
 function RailUsageRow({ sessionId, onOpen }: { sessionId: string; onOpen(): void }) {
   const snapshot = useRailSlice(sessionId, usageSlice);
   const liveSpeed = liveTokensPerSecond(usePaneSpinner(sessionId, undefined, sameLiveSample));
-  const usage = usageWithCostVariants(snapshot, liveSpeed);
+  const cost = sessionCostItem(useSessionCost(sessionId, snapshot.stats));
+  const usage = usageWithCostVariants(snapshot, cost, liveSpeed);
   if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (
     <button type="button" className="session-rail-row session-rail-usage" title={t('Open usage')} onClick={onOpen}>

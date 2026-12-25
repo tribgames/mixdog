@@ -289,14 +289,26 @@ test('project: its name in a conversation that has one', async (t) => {
   assert.equal(view.node(), null, 'a new task has its own picker');
 });
 
-test('cost: the estimate the conversation carries', async (t) => {
-  const view = await mount(t, 'cost');
-  await lane('s1', { stats: { costUsd: 0 } });
-  assert.equal(view.node(), null);
-  // A change of the stats alone reaches the readers with the next frame.
-  const heard = new Promise((resolve) => t.after(defaultSessionLaneStore.subscribe('s1', resolve)));
-  await lane('s1', { stats: { costUsd: 3.4 } });
-  await act(async () => heard);
+test('cost: the usage ledger’s, whatever the live stats count', async (t) => {
+  const asked = [];
+  const { invokeCapability } = window.mixdogDesktop;
+  t.after(() => Object.assign(window.mixdogDesktop, { invokeCapability }));
+  window.mixdogDesktop.invokeCapability = async (request) => {
+    asked.push(request);
+    const costUsd = request.sessionId === 'ledger-cost' ? 3.4 : 0;
+    return { value: { turns: 2, costUsd, costUnpricedTurns: 0, unmeasuredTurns: 0 } };
+  };
+  await lane('s1', { stats: { costUsd: 9 } });
+  const free = await mount(t, 'cost');
+  assert.equal(free.node(), null);
+  const view = await mount(t, 'cost', { sessionId: 'ledger-cost' });
+  assert.deepEqual(
+    asked.map(({ capability, sessionId }) => [capability, sessionId]),
+    [
+      ['getSessionUsage', 's1'],
+      ['getSessionUsage', 'ledger-cost'],
+    ]
+  );
   assert.equal(view.text(), '$3.40');
   assert.equal(view.node().title, '$3.40 est. cost');
   await view.click();

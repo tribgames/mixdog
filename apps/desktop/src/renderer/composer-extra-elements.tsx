@@ -12,14 +12,13 @@ import { PullElement } from './composer-element-pull';
 import { ScheduleElement } from './composer-element-schedule';
 import { StudioElement } from './composer-element-studio';
 import { TimeElement } from './composer-element-time';
-import { costReadoutItem } from './composer-usage-readout';
 import { useConversationRuns } from './conversation-run-store';
 import { usageSlice, usePaneSlice } from './desktop-snapshot-store';
 import { t } from './i18n';
 import { usePaneKey } from './pane-key-context';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from './routines-tile';
 import { useSessionAttentionIndex } from './session-attention-index';
-import { usageMoney } from './usage-format';
+import { sessionCostItem, useSessionCost } from './session-ledger-cost';
 import { useVisualizeState } from './visualize-store';
 
 /** How many outputs the conversation shows. */
@@ -71,9 +70,9 @@ function ProjectElement({ compact, sessionId, projectLabel }: ComposerElementPro
 
 /** The conversation's estimated cost, as the session panel's Usage row words it. */
 function CostElement({ compact, sessionId }: ComposerElementProps) {
-  const usd = Number(usePaneSlice(sessionId, usageSlice).stats?.costUsd);
-  if (!(usd > 0)) return null;
-  const { text, label } = costReadoutItem(usageMoney(usd));
+  const cost = sessionCostItem(useSessionCost(sessionId, usePaneSlice(sessionId, usageSlice).stats));
+  if (!cost) return null;
+  const { text, label } = cost;
   return (
     <ElementSegment compact={compact} title={label} panel="cost">
       {text}

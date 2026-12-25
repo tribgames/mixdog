@@ -15,7 +15,6 @@ import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { useSurfaceActive } from './surface-activity';
 import { asRecord } from './text-format';
-import { usageMoney } from './usage-format';
 import { useStableEvent } from './use-stable-event';
 
 /** Layout placement token provided by enclosing rows (e.g. ComposerModelLine) so
@@ -249,13 +248,15 @@ export function costReadoutItem(cost: string): ReadoutItem {
  *  with its cache hit (0.0% until a cache read lands), and the session's
  *  estimated cost after it where the row has the room. The cost is the first
  *  to go: the worded line without it comes before any icon form. */
-export function usageWithCostVariants(snapshot: Snapshot, liveSpeed: number | null = null): ReadoutItem[][] {
+export function usageWithCostVariants(
+  snapshot: Snapshot,
+  cost: ReadoutItem | null,
+  liveSpeed: number | null = null
+): ReadoutItem[][] {
   const parts = usageReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed);
   if (parts.total && !parts.hit) parts.hit = cacheHitReadoutItem(formatHitPercent(0));
   const variants = readoutVariants(parts);
-  const usd = Number(asRecord(snapshot.stats)?.costUsd);
-  if (!variants.length || !Number.isFinite(usd) || usd <= 0) return variants;
-  const cost = costReadoutItem(usageMoney(usd));
+  if (!variants.length || !cost) return variants;
   const [worded, icons, ...fewer] = variants;
   return [
     [
