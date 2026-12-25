@@ -26,6 +26,25 @@ test('phone drawer rail scrolls instead of clipping and keeps every item whole',
   );
 });
 
+test('the icon of an extension card stands as far from its title on a phone as on the desktop', (t) => {
+  const dom = new JSDOM(`<!doctype html><html><body>
+    <section class="schedules-dialog extensions-dialog" role="dialog"><header>
+      <span class="extensions-dialog-icon"></span><h2>Connector</h2>
+      <div class="schedules-dialog-header-actions"><button><svg class="dialog-close-back"></svg></button></div>
+    </header></section></body></html>`);
+  t.after(() => dom.window.close());
+  const { document } = dom.window;
+  const style = document.createElement('style');
+  style.textContent = ['30-dialogs.css', 'extension-dialog.css', '07-mobile-chrome.css'].map(css).join('\n');
+  document.head.append(style);
+  const distance = () =>
+    Number.parseFloat(dom.window.getComputedStyle(document.querySelector('header')).gap) +
+    Number.parseFloat(dom.window.getComputedStyle(document.querySelector('.extensions-dialog-icon')).marginRight);
+  assert.equal(distance(), 8);
+  document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+  assert.equal(distance(), 8);
+});
+
 // Source-text on purpose: the rule sits inside `@media (max-width: 640px)`, which jsdom's getComputedStyle does not
 // evaluate, so the stylesheet text is the only surface that holds it.
 test('remote browser toolbar gives the address field the phone width', () => {

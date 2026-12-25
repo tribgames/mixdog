@@ -1681,6 +1681,10 @@ html[data-mixdog-mobile-tabs]
   gap: 4px;
   padding-inline: 4px 16px;
 }
+/* The icon stands as far from its title as on the desktop, where the header's gap is 12px. */
+html[data-mixdog-mobile-tabs] .extensions-dialog > header:has(.dialog-close-back) > .extensions-dialog-icon {
+  margin-right: 4px;
+}
 /* Cards that pad themselves: the header becomes the same row, and the
    connection card's arrow steps out to that 4px edge. */
 html[data-mixdog-mobile-tabs] :is(.conn-dialog, .browser-import-dialog) > header:has(.dialog-close-back) {
