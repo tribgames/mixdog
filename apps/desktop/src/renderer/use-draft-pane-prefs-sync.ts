@@ -58,12 +58,15 @@ export function useHostMainRoute({
   lastNewTaskPrefs,
   setNewTaskModelSelection,
   repaintDrafts,
+  active = true,
 }: {
   selectionRef: MutableRefObject<NavigationSelection>;
   draftPanePrefs: DraftPrefsMap;
   lastNewTaskPrefs: LastPrefs;
   setNewTaskModelSelection(selection: DesktopModelSelection | null): void;
   repaintDrafts(): void;
+  /** Off while the window shows no draft and holds none. */
+  active?: boolean;
 }) {
   const hostMainRoute = useRef<HostMainRoute>(undefined);
   const newest = useRef<ReturnType<typeof newestOnly> | null>(null);
@@ -83,6 +86,7 @@ export function useHostMainRoute({
       .catch(() => {});
   }, [draftPanePrefs, lastNewTaskPrefs, repaintDrafts, selectionRef, setNewTaskModelSelection]);
   useEffect(() => {
+    if (!active) return undefined;
     refreshHostMainRoute();
     const unsubscribe = subscribeSetupChanges(refreshHostMainRoute);
     const unfollow = subscribePresetsPushes(window.mixdogDesktop, refreshHostMainRoute);
@@ -92,7 +96,7 @@ export function useHostMainRoute({
       unfollow();
       window.removeEventListener('focus', refreshHostMainRoute);
     };
-  }, [refreshHostMainRoute]);
+  }, [active, refreshHostMainRoute]);
   return { hostMainRoute, refreshHostMainRoute };
 }
 

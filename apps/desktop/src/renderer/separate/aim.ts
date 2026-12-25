@@ -8,6 +8,7 @@ import type { PaneDropZone, usePaneWorkspace } from '../pane-workspace-state';
 import { readSharedDockWidth } from '../pane-side-dock-model';
 import { markSideViewDrop, sidePanelDropAt, type SideViewDrop } from '../side-view-drag';
 import { navigationKey } from '../text-format';
+import { conversationTab } from './draft-part';
 import { type OutPart, outPart } from './out-parts';
 
 /** The place as it is reached; `SeparatePlace` names it for the other process. */
@@ -30,7 +31,7 @@ type Workspace = ReturnType<typeof usePaneWorkspace>;
 
 /** The tab a conversation or the Studio is in the panes. */
 export function tabOf(part: SeparatePart, entry?: OutPart): WorkspaceSelection | null {
-  if (part.kind === 'conversation') return entry?.tab ?? { kind: 'session', id: part.sessionId };
+  if (part.kind === 'conversation') return entry?.tab ?? conversationTab(part.sessionId);
   if (part.kind === 'studio') return entry?.tab ?? { kind: 'studio', id: 'studio' };
   return null;
 }

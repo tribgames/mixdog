@@ -111,6 +111,8 @@ let own: {
   page: string;
   given: boolean;
   onReleased?: () => void;
+  /** Lets go of the lock that says the window's page lives. */
+  letGo(): void;
 } | null = null;
 /** What the separate windows hold, as the main window last read it. */
 let windows: Map<string, WindowTabs> | null = null;
@@ -271,12 +273,15 @@ export async function takeTerminalTabs(
   sessionId: string,
   { ids, activeId, onReleased }: { ids?: readonly string[]; activeId?: string; onReleased?: () => void }
 ): Promise<void> {
+  let letGo = (): void => undefined;
   await new Promise<void>((resolve) => {
-    // Held until the window closes.
+    // Held until the window closes, or goes on without them.
     if (!navigator.locks) return resolve();
     void navigator.locks.request(WINDOW_KEY + key, () => {
       resolve();
-      return new Promise(() => undefined);
+      return new Promise<void>((done) => {
+        letGo = done;
+      });
     });
   });
   // What this window read before it held the lock can have changed since.
@@ -287,7 +292,15 @@ export async function takeTerminalTabs(
   const state = before ?? heldState(sessionId);
   const away = awayIds(sessionId);
   const tabs = before ? before.tabs : state.tabs.filter((tab) => !away.has(tab.id) && (!ids || ids.includes(tab.id)));
-  own = { key, sessionId, closed: [...(before?.closed ?? [])], page: crypto.randomUUID(), given: false, onReleased };
+  own = {
+    key,
+    sessionId,
+    closed: [...(before?.closed ?? [])],
+    page: crypto.randomUUID(),
+    given: false,
+    onReleased,
+    letGo,
+  };
   shown = new Map();
   const active = tabs.find((tab) => tab.id === activeId) ?? tabs.find((tab) => tab.id === state.activeId) ?? tabs[0];
   commit(sessionId, { tabs, activeId: active?.id ?? '', nextN: state.nextN });
@@ -299,6 +312,16 @@ export function giveTerminalTabs(): WindowTabs | null {
   own.given = true;
   const { sessionId, closed, page } = own;
   return { ...heldState(sessionId), sessionId, closed, page };
+}
+
+/** The window goes on with another conversation: the terminals it held are the main window's, which was given them. */
+export function leaveTerminalTabs(): void {
+  if (!own) return;
+  const { sessionId, letGo } = own;
+  own = null;
+  states.delete(sessionId);
+  shown = new Map();
+  letGo();
 }
 
 /** This window's list with the tabs of a separate one at their places again, those made there after them. */

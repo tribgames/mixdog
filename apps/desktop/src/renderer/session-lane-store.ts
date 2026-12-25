@@ -3,7 +3,7 @@
 // subscribed to session A never re-renders for session B's traffic.
 import { useCallback, useRef, useSyncExternalStore } from 'react';
 
-import type { DesktopSessionStateUpdate, DesktopStreamPosition } from '../shared/contract';
+import type { DesktopSessionStateUpdate, DesktopStreamPosition, SessionSnapshot } from '../shared/contract';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { SessionLaneCache } from './session-lane-cache';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
@@ -1187,6 +1187,14 @@ export function createSessionLaneStore({
 
 /** Shared store for the app renderer; components use the hook below. */
 export const defaultSessionLaneStore = createSessionLaneStore({ budget: true });
+
+/** The first state of a session this window's own operation created (a new task's start, a fork), as that operation answered. */
+export function seedCreatedSessionLane(sessionId: string, next: SessionSnapshot | null): void {
+  if (!sessionId || !next || typeof next !== 'object') return;
+  const returnedSessionId = String((next as Snapshot).sessionId || '');
+  if (returnedSessionId && returnedSessionId !== sessionId) return;
+  defaultSessionLaneStore.seedCreatedSession(sessionId, next);
+}
 
 /** The lane's authoritative content revision (the publication envelope's,
  *  not anything inside the snapshot); re-renders only when it moves. */

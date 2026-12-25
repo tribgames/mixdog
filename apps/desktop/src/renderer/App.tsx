@@ -32,7 +32,7 @@ export function App() {
     activatePaneSurface: hubs.activatePaneSurface,
     selectSideView: hubs.selectWorkbenchSideView,
   });
-  useConversationRequests(separate, shell, lifecycle, commands, tabWorkflow, hubs);
+  useConversationRequests(separate, shell, nav, lifecycle, commands, tabWorkflow, hubs);
   const surfaces = useAppPaneSurfaces(shell, nav, lifecycle, commands, context, tabWorkflow, hubs);
   const views = useAppWorkbenchViewWiring(
     shell,

@@ -32,7 +32,7 @@ interface BrowserGuestLifecycleHost {
   /** The window of its own a page of the session stands in, if any (part-views). */
   apart?(sessionId: string, tabId?: string): { whole: boolean; raise(): void } | null;
   /** Where the session's panel stands, when that is not the main window (part-views). */
-  home?(sessionId: string): { window: BrowserWindow; raise(): void } | null;
+  home?(sessionId: string): { window: BrowserWindow; raise(): void; whenUp(tell: () => void): void } | null;
   wholeWindow?(sessionId: string): BrowserWindow | null;
   /** Whether work is still running against the session's visible page. */
   isPageBusy?(sessionId: string): boolean;

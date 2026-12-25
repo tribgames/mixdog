@@ -222,7 +222,7 @@ test('a separate window reaches its own session alone, a takeover’s bound fill
       browserCredentialFill: record('fill'),
       browserHistorySearch: record('history'),
     },
-    part('p2', 'p3')
+    () => part('p2', 'p3')
   );
   await host.browserPageMetadata(S);
   await host.browserCredentialFill(S, 'login');
@@ -252,6 +252,12 @@ test('the window of a browser or of a conversation is given its own view of the 
   }
   assert.deepEqual(calls, ['session--part-p2', 'session--part-conversation']);
   assert.equal(separateBrowserHost(host, { kind: 'settings' }), host);
+  let shown = { kind: 'conversation', sessionId: S };
+  const own = separateBrowserHost(host, shown, () => shown);
+  shown = { kind: 'conversation', sessionId: 'next' };
+  await own.browserPageMetadata('next');
+  assert.equal(calls.at(-1), 'next--part-conversation', 'the window went on with another conversation');
+  await assert.rejects(async () => own.browserPageMetadata(S), /another session/);
 });
 
 test('the host follows the windows that are open already, and those that come and go', () => {
@@ -352,6 +358,51 @@ test('a conversation that comes back first changes nothing in the browser window
   assert.deepEqual(seen(apart), ['[two]']);
 });
 
+test('what the agent shows while the window of the conversation loads reaches it once it is up, or the main one', () => {
+  for (const end of ['live', 'closed']) {
+    const { views, sessions, log } = fixture();
+    let change;
+    const sent = [];
+    const shell = (name) => ({
+      isDestroyed: () => false,
+      webContents: { isDestroyed: () => false, send: (_channel, { handoff }) => sent.push([name, handoff === true]) },
+    });
+    const own = shell('conversation');
+    followBrowserParts(
+      views,
+      {
+        list: () => [],
+        holder: () => null,
+        watch: (watcher) => {
+          change = watcher;
+          return () => {};
+        },
+      },
+      () => own
+    );
+    const { requestBrowserSurface } = createBrowserSurfaceRequests({
+      window: shell('main'),
+      sessions,
+      state: {},
+      apart: views.apart,
+      home: views.home,
+    });
+    const conversation = { kind: 'conversation', sessionId: S };
+    change({ type: 'opened', part: conversation, contentsId: 7 });
+    requestBrowserSurface(S, true, { tabId: 'p1' });
+    requestBrowserSurface(S, 'handoff', { tabId: 'p1' });
+    assert.deepEqual(sent, [], 'nobody would hear it');
+    assert.deepEqual(log, [['raise', own]]);
+    change({ type: end, part: conversation, contentsId: 7 });
+    const to = end === 'live' ? 'conversation' : 'main';
+    assert.deepEqual(sent.splice(0), [
+      [to, false],
+      [to, true],
+    ]);
+    requestBrowserSurface(S, true, { tabId: 'p1' });
+    assert.deepEqual(sent, [[to, false]], 'at once from then on');
+  }
+});
 test('a hidden browser is told to the window that shows the whole panel too', () => {
   const { views, sessions } = fixture();
   views.open(part(), 'apart');

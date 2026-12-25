@@ -1,9 +1,10 @@
 // A conversation alone in a window: its title, its messages and composer, and its session panel. It shows them as a pane of
-// the main window does, and what it opens outside itself it asks the main window for (conversation-requests.ts).
+// the main window does, and what it opens outside itself it asks the main window for (conversation-requests.ts). What takes
+// its place there, a new task or a session made from it, takes it here.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { DesktopModelSelection } from '../../shared/contract';
+import type { DesktopModelSelection, SessionSnapshot } from '../../shared/contract';
 import { isAgentHomeSessionId } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
-import type { SeparateMessage, SeparatePart } from '../../shared/separate-window';
+import type { SeparateHandover, SeparateMessage, SeparatePart } from '../../shared/separate-window';
 import { isDeletedBotSession } from '../agent-chat-mode';
 import { agentHomeTitle } from '../agent-contacts-model';
 import { openAgentProfile } from '../agent-panel-tab';
@@ -11,13 +12,14 @@ import { createPaneConversationRenderer } from '../app-root/app-conversation-pan
 import { useAppInvocation } from '../app-root/use-app-invocation';
 import { useUnreadViewedSession } from '../app-root/use-unread-viewed-session';
 import { setOpenSessionViews, useSessionCatalog } from '../app-session-catalog';
+import { inheritSessionInPlace } from '../app-session-inheritance';
 import { useUnreadSessions } from '../app-unread-sessions';
 import { useWorkspaceShortcuts } from '../app-workspace-shortcuts';
 import { BrowserApprovalHost } from '../BrowserApprovalHost';
 import { takeBrowserPartBack } from '../browser-windows';
 import { loadCommandSurfaceModule } from '../command-surface-loader';
 import { type ComposerElementActions, ComposerElementActionsProvider } from '../composer-element-actions';
-import { forgetComposerScope } from '../composer-draft';
+import { forgetComposerScope, sessionOfPromotedDraft } from '../composer-draft';
 import { collectConversation, keepConversation, restoreConversation, spendHandover } from '../conversation-handover';
 import { commandSurfaceSnapshotsEqual } from '../desktop-snapshot-store';
 import { showDesktopToast } from '../desktop-toasts';
@@ -33,7 +35,8 @@ import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { DownloadSessionContext } from '../project-file-download';
 import { DesktopLoadingSurface } from '../RendererRecovery';
 import { sessionDisplayTitle } from '../session-display-title';
-import { defaultSessionLaneStore, useSessionLane } from '../session-lane-store';
+import { defaultSessionLaneStore, seedCreatedSessionLane, useSessionLane } from '../session-lane-store';
+import { requestSessionRead } from '../session-read-request';
 import { registerSessionRailRoom, sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
 import { SessionRailCard } from '../SessionRailCard';
 import type { CommandSurface as CommandSurfaceName } from '../slash-commands';
@@ -45,13 +48,16 @@ import { useSidebarReferences } from '../sidebar-reference-cache';
 import { useStableEvent } from '../use-stable-event';
 import { useScreenSessions, useVisibleSessions } from '../use-visible-sessions';
 import { takeVisualizePartBack } from '../visualize-windows';
+import { adoptWorktreeChoice, draftWorktreeChoice } from '../worktree-branch-model';
 import { WorkspaceTabStrip } from '../WorkspaceTabStrip';
 import { collectArrivedPanels } from './arrived-panels';
 import { askMainWindow, type ConversationRequests, forwardShellRequests } from './conversation-requests';
+import { conversationTab, draftOf } from './draft-part';
 import { useEngagedSession } from './engaged-sessions';
 import { separateSelf } from './self';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 import { useConversationDock, useDockAtOnce } from './use-conversation-dock';
+import { useWindowDraft } from './use-window-draft';
 
 type ConversationPart = Extract<SeparatePart, { kind: 'conversation' }>;
 
@@ -59,6 +65,7 @@ const CommandSurface = lazy(() => loadCommandSurfaceModule().then((module) => ({
 
 /** The key this window's only pane goes by. */
 const PANE = 'separate-conversation';
+const conversation = (sessionId: string): ConversationPart => ({ kind: 'conversation', sessionId });
 const TITLE_REFERENCES = ['agents'] as const;
 const NO_REFERENCES: Parameters<typeof useSidebarReferences>[1] = [];
 const noop = (): void => undefined;
@@ -68,19 +75,19 @@ function tellMainWindow(message: SeparateMessage): void {
 }
 
 /** The conversation's row, its read marks, and the end of the window with its session. */
-function useOwnSession(sessionId: string, onClose: () => void) {
+function useOwnSession(sessionId: string, selection: NavigationSelection, onClose: () => void) {
   const viewed = useRef(sessionId);
   const unreadViewed = useRef(sessionId);
-  const screen = useRef<readonly string[]>([sessionId]);
+  const screen = useRef<readonly string[]>([]);
   const unread = useUnreadSessions({ viewedSessionRef: unreadViewed, screenSessionIdsRef: screen, separate: true });
-  const { sessions, refreshSessions, subscribeRemoved } = useSessionCatalog(
+  const { sessions, refreshSessions, stageCreatedSession, subscribeRemoved } = useSessionCatalog(
     unread.reconcileUnreadSessions,
     unread.promoteUnreadSessions,
     unread.forgetUnreadSession,
     false
   );
   useUnreadViewedSession({
-    navigationSelection: useMemo(() => ({ kind: 'session', id: sessionId }), [sessionId]),
+    navigationSelection: selection,
     requestedSessionId: '',
     sidebarOpen: false,
     dockOpen: false,
@@ -107,14 +114,14 @@ function useOwnSession(sessionId: string, onClose: () => void) {
   );
   const row = sessions.find((session) => session.id === sessionId);
   // An archived conversation opened as one stays; one archived while it stands here is put away.
-  const archived = useRef<boolean | null>(null);
+  const archived = useRef<{ id: string; is: boolean } | null>(null);
   useEffect(() => {
     if (!row) return;
     const before = archived.current;
-    archived.current = row.archived === true;
-    if (before === false && archived.current) close();
+    archived.current = { id: row.id, is: row.archived === true };
+    if (before?.id === row.id && !before.is && archived.current.is) close();
   }, [close, row]);
-  return { sessions, row };
+  return { sessions, row, refreshSessions, stageCreatedSession };
 }
 
 /** The session panel beside the conversation, as wide as the window leaves it (session-rail-layout.ts); a dock that is
@@ -142,7 +149,9 @@ function useSessionPanel(cell: { current: HTMLElement | null }, docked: boolean)
   return { shown, fit };
 }
 
-function useCommandSurface(sessionId: string) {
+type Inherit = (sessionId: string, route: DesktopModelSelection, options?: { compact: boolean }) => Promise<void>;
+
+function useCommandSurface(sessionId: string, inherit: Inherit) {
   const [surface, setSurface] = useState<CommandSurfaceName | null>(null);
   const lane = useSessionLane(surface ? sessionId : '', defaultSessionLaneStore, commandSurfaceSnapshotsEqual);
   const close = useCallback(() => setSurface(null), []);
@@ -158,7 +167,14 @@ function useCommandSurface(sessionId: string) {
         open
         sessionId={surface === 'stats' ? '' : sessionId}
         snapshot={lane ?? EMPTY_SNAPSHOT}
-        onInherit={surface === 'inherit' ? inheritInMainWindow : undefined}
+        onInherit={
+          surface === 'inherit'
+            ? async (...asked) => {
+                await inherit(...asked);
+                close();
+              }
+            : undefined
+        }
         onOpenSettings={surface === 'doctor' ? openSettings : undefined}
         onClose={close}
       />
@@ -172,16 +188,15 @@ function askSettings(section: ConversationRequests['open-settings']['section'] =
 }
 
 /** The app's own keymap over a window with one tab: what it opens outside the conversation opens in the main window. */
-function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, toggleDock: () => void, onClose: () => void): void {
+function useOwnShortcuts(tab: WorkspaceTab, toggleDock: () => void, onClose: () => void): void {
   const palette = (mode: ConversationRequests['open-palette']['mode']) => () =>
     askMainWindow(tellMainWindow, 'open-palette', { mode });
   useWorkspaceShortcuts({
     tabs: [tab],
     activeTabKey: tab.key,
     navigateTab: noop,
-    startTask: () => askMainWindow(tellMainWindow, 'new-task', { sessionId, inherit: false }),
-    startProjectlessTask: () =>
-      askMainWindow(tellMainWindow, 'new-task', { sessionId, inherit: false, projectless: true }),
+    startTask: () => askMainWindow(tellMainWindow, 'new-task', {}),
+    startProjectlessTask: () => askMainWindow(tellMainWindow, 'new-task', { projectless: true }),
     openSettings: askSettings,
     toggleSidebar: noop,
     toggleDock,
@@ -202,89 +217,162 @@ function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, toggleDock: () =>
   }, [close]);
 }
 
-/** A fork was put into the session list by the core; its draft is in this window (message-undo.tsx). */
-function openForksInMainWindow(): () => void {
-  const open = async (event: Event) => {
-    const { sessionId } = (event as CustomEvent<OpenImportedSessionDetail>).detail;
-    askMainWindow(tellMainWindow, 'open-fork', { sessionId, handover: await collectConversation(sessionId) });
-  };
-  window.addEventListener(OPEN_IMPORTED_SESSION_EVENT, open);
-  return () => window.removeEventListener(OPEN_IMPORTED_SESSION_EVENT, open);
+/** What waits for the conversation, put where it is read as it is shown. */
+function restoreOwn({ sessionId }: ConversationPart, handover: SeparateHandover): void {
+  restoreConversation(sessionId, handover);
+  const choice = handover.worktree as ReturnType<typeof draftWorktreeChoice> | undefined;
+  if (choice) adoptWorktreeChoice(draftOf(sessionId), choice);
 }
 
-async function inheritInMainWindow(
-  sessionId: string,
-  route: DesktopModelSelection,
-  options?: { compact: boolean }
-): Promise<void> {
-  askMainWindow(tellMainWindow, 'inherit-session', { sessionId, route, ...options });
+/** What the window brought for the conversation it has, restored before anything reads it. What it is given later is a
+ *  panel's. */
+function useBrought(part: ConversationPart, given: SeparateHandover): SeparateHandover {
+  const brought = useRef<{ owner: string; handover: SeparateHandover } | null>(null);
+  if (brought.current?.owner !== part.sessionId) {
+    restoreOwn(part, given);
+    brought.current = { owner: part.sessionId, handover: given };
+  }
+  return brought.current.handover;
+}
+
+/** The pane's conversation is mounted anew for another one, and stays for the session its own draft became. */
+function useConversationKey(owner: string): string {
+  const shown = useRef({ owner, key: owner });
+  if (shown.current.owner !== owner) {
+    const { owner: before, key } = shown.current;
+    shown.current = { owner, key: sessionOfPromotedDraft(before) === owner ? key : owner };
+  }
+  return shown.current.key;
+}
+
+/** The window goes on with a session made from its conversation: an inherited one, or a fork. */
+function useSuccessors({
+  leaf,
+  title,
+  refreshSessions,
+  onGoOn,
+  setError,
+}: {
+  leaf: PaneLeaf;
+  title: string;
+  refreshSessions: ReturnType<typeof useSessionCatalog>['refreshSessions'];
+  onGoOn: SeparateSurfaceProps<ConversationPart>['onGoOn'];
+  setError(error: string): void;
+}): Inherit {
+  const now = useRef(leaf);
+  now.current = leaf;
+  const inherit = useStableEvent(async (...[source, route, options]: Parameters<Inherit>): Promise<void> => {
+    let gone: Promise<void> | undefined;
+    await inheritSessionInPlace(
+      source,
+      route,
+      {
+        inherit: (...asked) => window.mixdogDesktop.inheritSession(...asked),
+        leaves: () => [now.current],
+        focusedLeafId: () => PANE,
+        sourceTitle: () => title,
+        refreshSessions,
+        readSession: requestSessionRead,
+        snapshot: (id) => defaultSessionLaneStore.get(id) as SessionSnapshot,
+        prepare: seedCreatedSessionLane,
+        replace: (_leafId, next) => {
+          gone = onGoOn({ part: conversation(next.id) });
+        },
+      },
+      options
+    );
+    await gone;
+  });
+  const openFork = useStableEvent(async (event: Event) => {
+    const { sessionId } = (event as CustomEvent<OpenImportedSessionDetail>).detail;
+    try {
+      await Promise.all([refreshSessions().catch(noop), requestSessionRead(sessionId)]);
+      await onGoOn({ part: conversation(sessionId) });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  });
+  useEffect(() => {
+    window.addEventListener(OPEN_IMPORTED_SESSION_EVENT, openFork);
+    return () => window.removeEventListener(OPEN_IMPORTED_SESSION_EVENT, openFork);
+  }, [openFork]);
+  return inherit;
 }
 
 function Surface(props: SeparateSurfaceProps<ConversationPart>) {
-  useDockAtOnce(props.handover);
+  useDockAtOnce(props.part.sessionId, props.handover);
   return <ConversationSurface {...props} />;
 }
 
-function ConversationSurface({
-  part: { sessionId },
-  handover: given,
-  onClose,
-}: SeparateSurfaceProps<ConversationPart>) {
-  // Before anything below reads what it brings. One given later brings a panel alone.
-  const [handover] = useState(() => {
-    restoreConversation(sessionId, given);
-    return given;
-  });
+function ConversationSurface({ part, handover: given, onClose, onGoOn }: SeparateSurfaceProps<ConversationPart>) {
+  const { sessionId: owner } = part;
+  const draftId = draftOf(owner);
+  const sessionId = draftId ? '' : owner;
+  const handover = useBrought(part, given);
+  const conversationKey = useConversationKey(owner);
+  const selection = useMemo(() => conversationTab(owner), [owner]);
+  const leaf = useMemo<PaneLeaf>(
+    () => ({ type: 'leaf', id: PANE, tabs: [selection], activeKey: navigationKey(selection) }),
+    [selection]
+  );
+  const shown = useMemo(() => (sessionId ? [sessionId] : []), [sessionId]);
   useLayoutEffect(() => {
     defaultSessionLaneStore.start();
-    setOpenSessionViews([sessionId]);
-  }, [sessionId]);
+    setOpenSessionViews(shown);
+  }, [shown]);
   useEffect(() => forwardShellRequests(tellMainWindow), []);
-  useEffect(openForksInMainWindow, []);
-  useVisibleSessions([sessionId]);
-  useScreenSessions([sessionId]);
-  useEngagedSession(sessionId);
-  usePaneTypingFocus(PANE, 'session');
+  useVisibleSessions(shown);
+  useScreenSessions(shown);
+  useEngagedSession(owner);
+  usePaneTypingFocus(PANE, selection.kind);
   const cell = useRef<HTMLDivElement>(null);
-  const { sessions, row } = useOwnSession(sessionId, onClose);
-  const { projects, registeredProjectPath } = useAppProjectCatalog(EMPTY_SNAPSHOT);
+  const { sessions, row, refreshSessions, stageCreatedSession } = useOwnSession(sessionId, selection, onClose);
+  const catalog = useAppProjectCatalog(EMPTY_SNAPSHOT);
+  const { projects, registeredProjectPath } = catalog;
   const [error, setError] = useState('');
   useEffect(() => {
     if (error) showDesktopToast(error, 'error');
   }, [error]);
   const { invokeResult, errors } = useAppInvocation({ error, connected: true, setError });
-  const [leaf] = useState<PaneLeaf>(() => {
-    const selection = { kind: 'session', id: sessionId } as const;
-    return { type: 'leaf', id: PANE, tabs: [selection], activeKey: navigationKey(selection) };
+  // Another conversation is typed into at once, as in a pane.
+  const [focusRequest, setFocusRequest] = useState(0);
+  const goOn = useStableEvent(async (...[next, how]: Parameters<typeof onGoOn>): Promise<void> => {
+    await onGoOn(next, how);
+    if (how !== 'became') setFocusRequest((asked) => asked + 1);
   });
+  const draft = useWindowDraft({ selection, leaf, catalog, stageCreatedSession, tell: tellMainWindow, onGoOn: goOn });
   const { ask, dock, ...panels } = useConversationDock({
     leaf,
-    sessionId,
+    owner,
     handover: given,
     sessions,
     registeredProjectPath,
+    projectPath: draft.prefs?.projectPath,
   });
   const panel = useSessionPanel(cell, dock !== null);
-  const commandSurface = useCommandSurface(sessionId);
 
   const { values: references } = useSidebarReferences(
     window.mixdogDesktop,
     isAgentHomeSessionId(sessionId) ? TITLE_REFERENCES : NO_REFERENCES,
     isAgentHomeSessionId(sessionId)
   );
-  const title =
+  const sessionTitle =
     (isDeletedBotSession(sessionId) ? null : agentHomeTitle(sessionId, references.agents)) ??
     sessionDisplayTitle(row, t('Untitled session'));
-  const selection: NavigationSelection = { kind: 'session', id: sessionId };
+  const title = draftId ? t('New task') : sessionTitle;
   const tab: WorkspaceTab = { key: navigationKey(selection), title, selection };
-  useOwnShortcuts(sessionId, tab, () => ask((beside) => beside.toggle()), onClose);
+  useOwnShortcuts(tab, () => ask((beside) => beside.toggle()), onClose);
+  const inherit = useSuccessors({ leaf, title, refreshSessions, onGoOn: goOn, setError });
+  const commandSurface = useCommandSurface(sessionId, inherit);
 
   const submit = useCallback<ReturnType<Parameters<typeof createPaneConversationRenderer>[0]['paneSubmitFor']>>(
     async (content, options) => {
       spendHandover(String(handover.id ?? ''));
-      return window.mixdogDesktop.submitToSession(sessionId, content, options);
+      return sessionId
+        ? window.mixdogDesktop.submitToSession(sessionId, content, options)
+        : draft.submit(content, options);
     },
-    [sessionId, handover.id]
+    [sessionId, handover.id, draft.submit]
   );
   const elementActions = useMemo<ComposerElementActions>(
     () => ({
@@ -301,7 +389,7 @@ function ConversationSurface({
   );
   const renderConversation = createPaneConversationRenderer({
     conversationHandoff: null,
-    resolvedDraftPrefsFor: emptyDraftPanePrefs,
+    resolvedDraftPrefsFor: () => draft.prefs ?? emptyDraftPanePrefs(),
     sessions,
     registeredProjectPath,
     projectChromeLabel: (path) => displayProject(path).name,
@@ -320,20 +408,20 @@ function ConversationSurface({
     paneDraftSubmitFor: () => submit,
     submit,
     applySnapshot: noop,
-    composerFocusRequest: 0,
-    conversationNewTask: () => askMainWindow(tellMainWindow, 'new-task', { sessionId, inherit: false }),
-    conversationClearToNewTask: () => askMainWindow(tellMainWindow, 'new-task', { sessionId, inherit: true }),
-    conversationClearProject: noop,
+    composerFocusRequest: focusRequest,
+    conversationNewTask: () => askMainWindow(tellMainWindow, 'new-task', {}),
+    conversationClearToNewTask: (id) => void draft.clear(id),
+    conversationClearProject: () => draft.stage({ projectPath: '' }),
     conversationResumeSession: (id) => askMainWindow(tellMainWindow, 'open-session', { sessionId: id }),
     openSidebar: () => askMainWindow(tellMainWindow, 'open-sessions', {}),
     conversationOpenProjects: () => askMainWindow(tellMainWindow, 'open-projects', {}),
     openSettings: askSettings,
     projects,
-    stageNewTaskModelSelection: noop,
+    stageNewTaskModelSelection: draft.stageModel,
     rememberSessionRouteForNextTask: noop,
-    stageNewTaskWorkflow: noop,
-    stageNewTaskOrchestrationMode: noop,
-    conversationSelectProject: noop,
+    stageNewTaskWorkflow: (workflow) => draft.stage({ workflow }),
+    stageNewTaskOrchestrationMode: (orchestrationMode) => draft.stage({ orchestrationMode }),
+    conversationSelectProject: (path) => draft.stage({ projectPath: path.trim() }),
     openConversationCommandSurface: commandSurface.open,
     openFileTab: noop,
     openFileInSideDock: (_leafId, project, rel, line, accessToken, column) =>
@@ -341,7 +429,7 @@ function ConversationSurface({
     openFolderInSideDock: (_leafId, project, rel) => ask((beside) => beside.openFolder(project, rel)),
     openSessionDiffInSideDock: () => panels.select('session-diff'),
     openAgentSession: (id) => askMainWindow(tellMainWindow, 'open-session', { sessionId: id }),
-    replaceWithInheritedSession: inheritInMainWindow,
+    replaceWithInheritedSession: inherit,
     moveSessionToProject: async (id, projectPath) => window.mixdogDesktop.setSessionProject?.(id, projectPath),
     addProject: () => askMainWindow(tellMainWindow, 'add-project', {}),
   });
@@ -361,7 +449,7 @@ function ConversationSurface({
               <PaneDockToggles
                 {...panels.strip}
                 descriptors={panels.descriptors}
-                sessionBound
+                sessionBound={!draftId}
                 sessionPanel
                 sessionId={sessionId}
                 leafId={PANE}
@@ -380,7 +468,7 @@ function ConversationSurface({
           />
           <div className="pane-surface-stack">
             <div className="pane-conversation-slot">
-              <div className="conversation-persistent-surface">
+              <div key={conversationKey} className="conversation-persistent-surface">
                 <ComposerElementActionsProvider value={elementActions}>
                   <PaneKeyContext.Provider value={PANE}>
                     {renderConversation(selection, true, noop, PANE)}
@@ -395,6 +483,7 @@ function ConversationSurface({
             <SessionRailCard
               leafId={PANE}
               sessionId={sessionId}
+              draftId={draftId}
               width={panel.fit.width}
               reserve={panel.fit.reserve}
               covered={panel.fit.width === 0}
@@ -412,17 +501,19 @@ export const separateSurface: SeparateSurface<ConversationPart> = {
   kind: 'conversation',
   Surface,
   collect: async ({ sessionId }) => {
+    const draftId = draftOf(sessionId);
+    const worktree = draftId ? draftWorktreeChoice(draftId) : null;
     // The main window's panels are collected beside its conversation (part-state.ts).
     const [handover, panels] = await Promise.all([
       collectConversation(sessionId),
       separateSelf() ? collectArrivedPanels() : null,
     ]);
-    return panels ? { ...handover, panels } : handover;
+    return { ...handover, ...(worktree ? { worktree } : {}), ...(panels ? { panels } : {}) };
   },
   restore: (part, handover) => {
     takeVisualizePartBack(part);
     takeBrowserPartBack(part);
-    restoreConversation(part.sessionId, handover);
+    restoreOwn(part, handover);
   },
   keep: ({ sessionId }, handover) => keepConversation(sessionId, handover),
 };

@@ -88,7 +88,7 @@ async function run(): Promise<unknown> {
   });
   const serve = (window: BrowserWindow, part?: BrowserViewPart) =>
     registerBrowserIpc({
-      browserHost: part ? browserPartHost(host, part) : host,
+      browserHost: part ? browserPartHost(host, () => part) : host,
       handle: (channel, listener) => window.webContents.ipc.handle(channel, listener),
     });
   serve(main);
@@ -296,6 +296,7 @@ async function run(): Promise<unknown> {
   const beside = shell(720, 640);
   serve(beside, conversation);
   watcher({ type: 'opened', part: conversation, contentsId: beside.webContents.id });
+  watcher({ type: 'live', part: conversation, contentsId: beside.webContents.id });
   await main.loadURL('about:blank');
   await beside.loadURL(`${origin}/shell#${encodeURIComponent(JSON.stringify(conversation))}`);
   await until('the panel drawn beside its conversation', async () => (await drawn(beside, stays)) === 'stays');
@@ -303,10 +304,22 @@ async function run(): Promise<unknown> {
   await agent({ action: 'open', tab: 'agent' });
   const agents = await guest();
   await until('the page of the agent there', async () => (await drawn(beside, agents)) === 'moves');
-  const conversationShows = {
-    fits: await until('its size there', () => fits(beside, agents)),
-    tabs: await strip(beside),
-  };
+  const besideFits = await until('its size there', () => fits(beside, agents));
+  const sizeBefore = await pageSize(agents);
+  beside.setSize(900, 520);
+  await until(
+    'the new size beside it',
+    async () => (await fits(beside, agents)) && (await pageSize(agents)) !== sizeBefore
+  );
+  await until('the page drawn at that size there', async () => (await drawn(beside, agents)) === 'moves');
+  await inPage(
+    beside.webContents,
+    `(async () => {
+      const { documentId } = await window.mixdogDesktop.browserPageMetadata('s');
+      await window.mixdogDesktop.browserPageControl('s', { type: 'zoom', factor: 1.5, documentId });
+    })()`
+  );
+  const conversationShows = { fits: besideFits, tabs: await strip(beside), zoom: agents.getZoomFactor() };
   watcher({ type: 'closed', part: conversation, contentsId: beside.webContents.id });
   beside.destroy();
   await main.loadURL(`${origin}/shell`);

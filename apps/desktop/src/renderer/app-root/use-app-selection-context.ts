@@ -1,13 +1,12 @@
 import type { NavigationSelection } from '../navigation';
 import { paneActiveSessionIds } from '../pane-layout';
-import { defaultSessionLaneStore, useSessionLane } from '../session-lane-store';
+import { defaultSessionLaneStore, seedCreatedSessionLane, useSessionLane } from '../session-lane-store';
 import { navigationKey } from '../text-format';
 import { useAppSubmitRouting } from '../use-app-submit-routing';
 import { useWorkbenchWorkspace } from '../workbench-workspace';
 import { useAppSessionTitle } from '../app-shell-session-title';
 import { useAppToolProject } from '../app-shell-tool-project';
 import { useLaunchTabMeasurements } from '../use-app-boot';
-import { seedCreatedSessionLane } from './use-app-task-lifecycle';
 import { useTranscriptRendererPreload } from './use-transcript-renderer-preload';
 import { useUnreadViewedSession } from './use-unread-viewed-session';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';

@@ -14,7 +14,8 @@ const { useSeparateWindows } = await import('./use-separate-windows.ts');
 const { standInSurface } = await import('./surfaces.ts');
 const { outParts, panelWindow, partsLoaded, resetOutParts, useTabsHere } = await import('./out-parts.ts');
 const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
-const { closeWindowsOf, focusPanelWindow, notePutAway, setOutPart } = await import('./out-parts.ts');
+const { closeWindowsOf, focusPanelWindow, notePutAway, setOutPart, tabWindow } = await import('./out-parts.ts');
+const { reopenDraft } = await import('./part-state.ts');
 const { closeSessionTerminalTab, getSessionTerminalTabs, openSessionTerminalTab } = await import(
   '../session-terminal-tabs.ts'
 );
@@ -522,24 +523,93 @@ test('a panel asked for in the window of its conversation comes to the front whe
   assert.equal(panelWindow('terminal', 'a'), null);
 });
 
-test('what needs the conversation here waits until it is back, and is dropped with its window', async (t) => {
-  const seen = await open(t, leaf('1', session('a'), session('b')));
-  const conversation = { kind: 'conversation', sessionId: 'a' };
-  const ran = [];
-  await act(async () => seen.windows.api.open(conversation));
+test('a window that goes on with another session keeps its place here, and the former waits closed with what it had', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b'), session('c')));
+  const [from, to] = ['a', 'next'].map((sessionId) => ({ kind: 'conversation', sessionId }));
+  await act(async () => seen.windows.api.open(from));
   await settle();
-  await act(async () => seen.side.bringHome('a', (leafId) => ran.push(leafId)));
+  const left = { text: 'half a thought', panels: { open: 'terminal', dock: null, held: [] } };
+  await act(async () => seen.windows.become('conversation:a', to, left));
   await settle();
-  assert.deepEqual(ran, ['1']);
-  await act(async () => seen.windows.api.open(conversation));
+  assert.deepEqual(
+    outParts().map(({ part }) => part),
+    [to]
+  );
+  assert.equal(tabWindow(session('a')), null);
+  assert.deepEqual(seen.shape(), ['session:b', 'session:c'], 'nothing opens here');
+  assert.deepEqual(seen.gave, []);
+  await act(async () => seen.workspace.openInFocused(session('next'), '', { front: true }));
+  assert.deepEqual(seen.asked('focus').at(-1), ['focus', 'conversation:next']);
+
+  await act(async () => seen.windows.api.putBack('conversation:next'));
   await settle();
-  seen.windows.api.putBack = () => {};
-  await act(async () => seen.side.bringHome('a', (leafId) => ran.push(leafId)));
-  await act(async () => seen.windows.api.close('conversation:a'));
-  await settle();
+  assert.deepEqual(seen.shape(), ['session:next', 'session:b', 'session:c'], 'where the first one left');
+  seen.gave.length = 0;
   await act(async () => seen.workspace.openInFocused(session('a'), '', { front: true }));
-  assert.deepEqual(seen.shape(), ['session:b', 'session:a']);
-  assert.deepEqual(ran, ['1']);
+  await settle();
+  assert.deepEqual(seen.gave, [['conversation', left]]);
+  assert.equal(seen.surfaces.get('a'), 'terminal');
+});
+
+test('its X keeps what the window has now, under the session it went on with', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+  await settle();
+  await act(async () => seen.windows.become('conversation:a', { kind: 'conversation', sessionId: 'next' }, {}));
+  const left = { text: 'written to the new one' };
+  seen.windows.handovers.set('conversation:next', left);
+  await act(async () => seen.windows.shut('conversation:next'));
+  await settle();
+  assert.deepEqual(outParts(), []);
+  await act(async () => seen.workspace.openInFocused(session('next'), '', { front: true }));
+  assert.deepEqual(seen.gave, [['conversation', left]]);
+});
+
+test('a new task closed with its window is the next new task here if it was begun, and none if not', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const draft = { kind: 'conversation', sessionId: 'draft:d1' };
+  const message = (text) => ({ message: { text, attachments: [], loads: { files: [], paths: [] } } });
+  const clear = async () => {
+    await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));
+    await settle();
+    await act(async () => seen.windows.become('conversation:a', draft, {}));
+  };
+  await clear();
+  seen.windows.handovers.set('conversation:draft:d1', message(''));
+  await act(async () => seen.windows.shut('conversation:draft:d1'));
+  assert.equal(reopenDraft(), null);
+
+  await clear();
+  seen.windows.handovers.set('conversation:draft:d1', message('begin again'));
+  await act(async () => seen.windows.shut('conversation:draft:d1'));
+  let next;
+  await act(async () => {
+    next = reopenDraft();
+    seen.workspace.openInFocused(next, '', { front: true });
+  });
+  assert.deepEqual(next, { kind: 'new', draftId: 'd1' });
+  assert.deepEqual(seen.gave.at(-1), ['conversation', message('begin again')]);
+  assert.equal(reopenDraft(), null, 'once');
+});
+
+test('a new task in its window comes back as the task it is, and as the session it became', async (t) => {
+  const seen = await open(t, leaf('1', session('a'), session('b')));
+  const draft = { kind: 'conversation', sessionId: 'draft:d1' };
+  const clear = async (id) => {
+    await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: id }));
+    await settle();
+    await act(async () => seen.windows.become(`conversation:${id}`, draft, {}));
+  };
+  await clear('a');
+  await act(async () => seen.windows.api.putBack('conversation:draft:d1'));
+  await settle();
+  assert.deepEqual(seen.shape(), ['new:d1', 'session:b']);
+  await clear('b');
+  await act(async () => seen.windows.become('conversation:draft:d1', { kind: 'conversation', sessionId: 'begun' }));
+  assert.equal(reopenDraft(), null, 'it became the session');
+  await act(async () => seen.windows.api.putBack('conversation:begun'));
+  await settle();
+  assert.deepEqual(seen.shape(), ['session:begun'], 'over the empty task, as any session opened there');
 });
 
 test('a part gives back what it left with wherever it does not get or keep a window', async (t) => {

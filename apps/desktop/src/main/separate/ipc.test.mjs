@@ -30,6 +30,7 @@ function setup(register, starts = createStudioStarts(async () => null)) {
         tell: record('own.tell'),
         end: record('own.end'),
         needs: record('own.needs'),
+        become: record('own.become'),
       },
     },
   });
@@ -77,6 +78,17 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   ]);
   const main = setup(registerSeparateMainIpc);
   assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
+});
+
+test('a window names the part it goes on with, and what it leaves of the former one', () => {
+  const { report, own, calls } = setup(registerSeparateSelfIpc);
+  const part = { kind: 'conversation', sessionId: 'next' };
+  report(own, { type: 'self-become', part: { ...part, preload: 'x' }, left: { text: 'unsent' } });
+  report(own, { type: 'self-become', part, left: null });
+  assert.deepEqual(calls, [
+    ['own.become', 5, part, { text: 'unsent' }],
+    ['own.become', 5, part, null],
+  ]);
 });
 
 test('a report of another shape is refused where it arrives, and its page goes on', (t) => {

@@ -2,6 +2,7 @@
 // first shown, and goes on with the conversation as it came if it never is.
 import type { SeparateHandover, SeparatePanelKind } from '../../shared/separate-window';
 import { requestPaneDockClose } from '../pane-dock-chrome';
+import { leaveTerminalTabs } from '../session-terminal-tabs';
 import { flushEditorBackups } from '../use-editor-backup';
 import { type ConversationPanels, type JoiningPanel, panelCame, type PanelPart, panelsIn } from './conversation-panels';
 import { separateSelf } from './self';
@@ -116,8 +117,9 @@ export async function collectArrivedPanels(): Promise<ConversationPanels> {
   return { open, dock, held };
 }
 
-/** Test seam. */
-export function resetArrivedPanels(): void {
+/** The window goes on with another conversation: this one's panels went with it (collectArrivedPanels). */
+export function leavePanels(): void {
+  leaveTerminalTabs();
   for (const map of [waiting, standing, bringing]) map.clear();
   ready.clear();
   arrived = null;

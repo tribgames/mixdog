@@ -32,8 +32,17 @@ export function fakeSeparateWindows() {
     windows.delete(key);
     emit({ type: 'closed', key, part, handover: handovers.get(key) ?? {} });
   };
+  /** The window goes on with `to`; `left` is what the part before it had, for one that was closed for it. */
+  const become = (key, to, left) => {
+    const part = windows.get(key);
+    windows.delete(key);
+    handovers.delete(key);
+    windows.set(separateKey(to), to);
+    emit({ type: 'became', key, part, to, ...(left ? { handover: left } : {}) });
+  };
   return {
     shut,
+    become,
     calls,
     windows,
     handovers,

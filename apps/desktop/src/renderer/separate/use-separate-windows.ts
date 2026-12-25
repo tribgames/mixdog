@@ -29,6 +29,7 @@ import {
   splitLeafAtState,
 } from '../pane-workspace-state';
 import type { PaneWorkspaceState } from '../pane-workspace-storage';
+import { paneDockOwnerOf } from '../pane-side-dock-model';
 import { getSessionTabMode } from '../session-tab-mode';
 import { getSessionTerminalTabs } from '../session-terminal-tabs';
 import { setSessionPanelShown } from '../side-panel-preferences';
@@ -41,6 +42,7 @@ import type { WorkbenchSideViewId } from '../workbench-side-view-model';
 import { type Landing, tabOf } from './aim';
 import { dropOver, endCarryOf, holdOver, openPartWindow, partRead, setCarryWorkspace, takeLanding } from './carry';
 import { type ConversationPanels, type PanelPart, panelsIn, readPanelsBeside } from './conversation-panels';
+import { conversationTab, draftOf, holdsMessage } from './draft-part';
 import {
   type OutPart,
   focusPanelWindow,
@@ -130,8 +132,6 @@ export function landTab(
 export interface SeparateWindowsSide {
   /** The panel of a session whose conversation stands in a window of its own, as the user asks for it there. */
   showPanelOfOut(kind: SeparatePanelKind, sessionId: string): void;
-  /** Runs `then` once the conversation stands in a pane of this window again. */
-  bringHome(sessionId: string, then: (leafId: string) => void): void;
 }
 
 /** Keeps this window's panes, docks and side panel to what stands in it while parts of it stand in windows of their own. */
@@ -439,7 +439,7 @@ export function useSeparateWindows({
   };
   const panelsHome = (sessionId: string, panels: ConversationPanels | null) => {
     const stood = guestsHome(sessionId);
-    if (panels) awaitHome(sessionId, (leafId) => showPanels(leafId, sessionId, panels, stood), true);
+    if (panels) awaitHome(sessionId, (leafId) => showPanels(leafId, sessionId, panels, stood));
   };
   const reopened = useStableEvent((part: SeparatePart, handover: SeparateHandover) => {
     if (part.kind === 'conversation') panelsHome(part.sessionId, panelsIn(handover));
@@ -452,7 +452,7 @@ export function useSeparateWindows({
   const showPanels = (leafId: string, sessionId: string, panels: ConversationPanels, stood: boolean) => {
     paneSideDocks.setPart(leafId, sessionId, panels.dock);
     const { open } = panels;
-    if (stood) return;
+    if (stood || draftOf(sessionId)) return;
     if (open === 'terminal' || open === 'browser' || open === 'visualize' || open === 'session-diff') {
       selectSideView(open, leafId);
       return;
@@ -466,30 +466,28 @@ export function useSeparateWindows({
   };
 
   const awaitedHome = useRef(new Map<string, ((leafId: string) => void)[]>());
-  const awaitHome = (sessionId: string, then: (leafId: string) => void, first = false) => {
-    const waiting = awaitedHome.current.get(sessionId) ?? [];
-    awaitedHome.current.set(sessionId, first ? [then, ...waiting] : [...waiting, then]);
-  };
+  const awaitHome = (owner: string, then: (leafId: string) => void) =>
+    awaitedHome.current.set(owner, [...(awaitedHome.current.get(owner) ?? []), then]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: read again whenever a pane shows something else
   useEffect(() => {
-    for (const { conversation } of shownPanes())
-      reopenTab(separateKey({ kind: 'conversation', sessionId: conversation }));
+    const shown = paneWorkspace.now().leaves.flatMap((leaf) => {
+      const owner = paneDockOwnerOf(paneActiveSelection(leaf));
+      return owner ? [{ leafId: leaf.id, owner }] : [];
+    });
+    for (const { owner } of shown) reopenTab(separateKey({ kind: 'conversation', sessionId: owner }));
     if (!awaitedHome.current.size) return;
-    for (const { leafId, conversation } of shownPanes()) {
-      if (tabWindow({ kind: 'session', id: conversation })) continue;
-      const waiting = awaitedHome.current.get(conversation);
-      awaitedHome.current.delete(conversation);
+    for (const { leafId, owner } of shown) {
+      if (tabWindow(conversationTab(owner))) continue;
+      const waiting = awaitedHome.current.get(owner);
+      awaitedHome.current.delete(owner);
       for (const then of waiting ?? []) then(leafId);
     }
   }, [paneWorkspace.leaves]);
-  const bringHome = useStableEvent((sessionId: string, then: (leafId: string) => void) => {
-    awaitHome(sessionId, then);
-    separateWindows()?.putBack(separateKey({ kind: 'conversation', sessionId }));
-  });
 
   const heard = useStableEvent((event: SeparateEvent) => {
     if (event.type === 'opened') void opened(event.key, event.part);
     else if (event.type === 'putBack') void returned(event.part, event.handover, event.place, event.canceled === true);
+    else if (event.type === 'became') became(event.key, event.part, event.to, event.handover);
     else if (event.type === 'moved') {
       endCarryOf(event.key);
       joined(event.key, event.part);
@@ -501,11 +499,32 @@ export function useSeparateWindows({
     } else if (event.type === 'held') holdOver(event.part, event.point, event.window);
     else if (event.type === 'dropped') dropOver(event.part, event.point, event.window);
   });
-  /** The part is closed as by its own X here, and opens with what it had in its window. Without a handover it is gone. */
-  const closed = useStableEvent(async (key: string, part: SeparatePart, handover: SeparateHandover | undefined) => {
+  /** The part was still on its way out of its pane as its window ended or went on with another. */
+  const takeLeaving = (key: string) => {
     const entry = outPart(key);
     const tab = entry?.leaving ? (entry.tab ?? tabOf(entry.part)) : null;
     if (entry && tab) takeTab(key, entry, tab);
+  };
+  /** What the part had in its window waits here for its next opening. A draft without anything in it has none. */
+  const keep = (part: SeparatePart, handover: SeparateHandover, along: readonly PanelPart[]) => {
+    if (part.kind === 'conversation' && draftOf(part.sessionId) && !holdsMessage(handover)) return;
+    keepClosed({ part, handover, along });
+  };
+  /** The window shows `to` in place of `part`, from the same home. */
+  const became = (key: string, part: SeparatePart, to: SeparatePart, handover: SeparateHandover | undefined) => {
+    endCarryOf(key);
+    takeLeaving(key);
+    snapshots.delete(key);
+    if (part.kind === 'conversation') awaitedHome.current.delete(part.sessionId);
+    const { home, panels = [] } = outPart(key) ?? {};
+    setOutPart(key, null);
+    setOutPart(separateKey(to), { part: to, ...(home ? { home } : {}) });
+    if (handover) keep(part, handover, panels);
+  };
+  /** The part is closed as by its own X here, and opens with what it had in its window. Without a handover it is gone. */
+  const closed = useStableEvent(async (key: string, part: SeparatePart, handover: SeparateHandover | undefined) => {
+    const entry = outPart(key);
+    takeLeaving(key);
     setOutPart(key, null);
     if (part.kind === 'settings') return;
     const along = entry?.panels ?? [];
@@ -513,7 +532,7 @@ export function useSeparateWindows({
       await restorePart(part, await partRead(key), along);
       return;
     }
-    keepClosed({ part, handover, along });
+    keep(part, handover, along);
     if (part.kind === 'studio' || part.kind === 'conversation') return;
     const { kind, sessionId, tabIds } = part;
     if (!tabIds && !entry?.putAway) {
@@ -540,6 +559,7 @@ export function useSeparateWindows({
     const stop = api.on((event) => {
       if (event.type === 'opened' || event.type === 'closed' || event.type === 'moved' || event.type === 'putBack')
         settled.add(event.key);
+      else if (event.type === 'became') settled.add(event.key).add(separateKey(event.to));
       heard(event);
     });
     void api.list().then(
@@ -553,7 +573,7 @@ export function useSeparateWindows({
       stop();
     };
   }, [heard, reconcile]);
-  return { showPanelOfOut, bringHome };
+  return { showPanelOfOut };
 }
 
 const snapshots = new Map<string, { before: PaneWorkspaceState; after: PaneWorkspaceState }>();

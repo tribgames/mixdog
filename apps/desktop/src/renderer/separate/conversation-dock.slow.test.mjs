@@ -21,6 +21,8 @@ const dock = (p) =>
   });
 const isOpen = (p, open) =>
   p.page.waitForFunction((at) => (document.querySelector('.pane-side-dock')?.dataset.open === 'true') === at, {}, open);
+const settle = (p) =>
+  p.run(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve)))));
 const panelsOf = async (p) => JSON.parse(await p.run(() => window.rig.leave('A'))).panels;
 const toggle = (p, view) => p.page.click(`.pane-dock-toggle[data-view="${view}"]`);
 const heldFile = (rel) => ({
@@ -58,6 +60,103 @@ test('a panel opened from its strip stands in the window, asks for its room and 
   await isOpen(own, false);
   assert.equal(await own.run(() => window.rig.needs().at(-1)), null);
   assert.equal((await panelsOf(own)).open, null);
+});
+
+test("the session's diff opens beside the conversation in its window", async (t) => {
+  const own = await rig(t, HARNESS);
+  await own.run(() => {
+    window.rig.core.seed('A', 1, { writes: { 1: 'src/a.ts' } });
+    window.rig.core.changes('A-u1', ['src/a.ts']);
+  });
+  await own.run(() => window.rig.separate('A', '{}'));
+  await own.page.waitForSelector('.turn-changes-view');
+  await own.page.click('.turn-changes-view');
+  await isOpen(own, true);
+  assert.equal((await panelsOf(own)).open, 'session-diff');
+  assert.deepEqual(await own.run(() => window.rig.told()), []);
+});
+
+const PAGE = '.browser-isolated-surface';
+/** The window of A on a PC with the browser. */
+async function withBrowser(t) {
+  const own = await rig(t, HARNESS);
+  await own.run(() => {
+    window.rig.core.seed('A', 20);
+    window.rig.browser('A');
+  });
+  await own.run(() => window.rig.separate('A', '{}'));
+  await own.page.waitForSelector('.pane-cell textarea');
+  return own;
+}
+/** The page stands over the dock and was last asked for the size it has there. */
+const pageFits = (p) =>
+  p.page.waitForFunction(
+    (at) => {
+      const box = document.querySelector(at)?.getBoundingClientRect();
+      const dock = document.querySelector('.pane-side-dock').getBoundingClientRect();
+      if (!(box?.width > 100) || box.left < dock.left - 1 || box.right > dock.right + 1) return false;
+      const size = window.rig.browserAsked().findLast(({ type }) => type === 'resize');
+      return Math.abs(size?.width - box.width) <= 1 && Math.abs(size?.height - box.height) <= 1;
+    },
+    {},
+    PAGE
+  );
+
+test("the agent's page opens in the window at the size and zoom it has there; a hand-over opens it where it was closed", async (t) => {
+  const own = await withBrowser(t);
+  const reveal = (more) =>
+    own.run((given) => window.rig.askBrowser({ sessionId: 'A', reveal: true, tabId: 't', ...given }), more ?? {});
+  await reveal();
+  await isOpen(own, true);
+  await pageFits(own);
+  assert.equal((await panelsOf(own)).open, 'browser');
+  const asked = () => own.run(() => window.rig.browserAsked());
+  const before = await asked();
+  assert.ok(before.some(({ type, factor }) => type === 'zoom' && factor > 0));
+  assert.ok(before.every(({ sessionId }) => sessionId === 'A'));
+
+  await own.page.setViewport({ width: 1500, height: 640 });
+  await pageFits(own);
+  assert.notDeepEqual(
+    (await asked()).findLast(({ type }) => type === 'resize'),
+    before.findLast(({ type }) => type === 'resize')
+  );
+
+  await toggle(own, 'browser');
+  await isOpen(own, false);
+  await reveal();
+  await settle(own);
+  await isOpen(own, false);
+  await reveal({ handoff: true });
+  await isOpen(own, true);
+  await own.page.waitForSelector(PAGE);
+  assert.deepEqual(await own.run(() => window.rig.told()), [], 'nothing of the main window');
+});
+
+test('a browser window let go over that of its conversation stands in it, whole or one tab of it', async (t) => {
+  for (const tabIds of [undefined, ['t']]) {
+    const own = await withBrowser(t);
+    const part = { kind: 'browser', sessionId: 'A', ...(tabIds ? { tabIds } : {}) };
+    await own.run((given) => window.rig.panel(given, {}), part);
+    await isOpen(own, true);
+    await pageFits(own);
+    const { open, held } = await panelsOf(own);
+    assert.deepEqual([open, held.map((panel) => panel.part.kind)], ['browser', ['browser']]);
+  }
+});
+
+test('the window goes on with another conversation without the panels of the former, which wait with that', async (t) => {
+  const own = await opened(t, { panels: heldFile('src/a.ts') });
+  await own.run(() => window.rig.forked('F', ''));
+  await own.page.waitForFunction(() => window.rig.became().length === 1);
+  const [{ left }] = await own.run(() => window.rig.became());
+  assert.deepEqual([left.panels.open, left.panels.dock.files.map(({ rel }) => rel)], ['file', ['src/a.ts']]);
+  await own.page.waitForFunction(() => /Task F/.test(document.querySelector('.workspace-tabs-shell').textContent));
+  assert.ok(!(await dock(own))?.open);
+  assert.deepEqual(await panelsOf(own), { open: null, dock: null, held: [] });
+  await toggle(own, 'visualize');
+  await isOpen(own, true);
+  assert.equal((await panelsOf(own)).open, 'visualize');
 });
 
 test('the files beside a conversation are open in the first frame of its window and go back with it', async (t) => {

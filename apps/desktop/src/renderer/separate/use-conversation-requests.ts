@@ -1,15 +1,13 @@
 // What a conversation in a window of its own opens outside itself, done here as for the conversations of this window.
 import { useEffect, useRef } from 'react';
 
+import type { AppNavigationShell } from '../app-root/use-app-navigation-shell';
 import type { AppSessionCommands } from '../app-root/use-app-session-commands';
 import type { AppSessionLifecycle } from '../app-root/use-app-session-lifecycle';
 import type { AppTabWorkflow } from '../app-root/use-app-tab-workflow';
 import type { AppWorkbenchHubs } from '../app-root/use-app-workbench-hubs';
 import type { AppWorkspaceShell } from '../app-root/use-app-workspace-shell';
 import { useComposerElementActionValues } from '../app-root/use-composer-element-actions';
-import { t } from '../i18n';
-import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from '../import-conversation-events';
-import { showErrorToast } from '../notifications';
 import { requestOpenDockTab } from '../open-dock-tab-event';
 import { useStableEvent } from '../use-stable-event';
 import {
@@ -18,12 +16,12 @@ import {
   type ConversationRequests,
 } from './conversation-requests';
 import { separateWindows } from './out-parts';
-import { restorePart } from './part-state';
 import type { SeparateWindowsSide } from './use-separate-windows';
 
 export function useConversationRequests(
-  { showPanelOfOut, bringHome }: SeparateWindowsSide,
+  { showPanelOfOut }: SeparateWindowsSide,
   shell: AppWorkspaceShell,
+  nav: AppNavigationShell,
   lifecycle: AppSessionLifecycle,
   commands: AppSessionCommands,
   tabWorkflow: AppTabWorkflow,
@@ -36,22 +34,9 @@ export function useConversationRequests(
   const handlers = useRef({} as ConversationRequestHandlers);
   Object.assign(handlers.current, {
     'open-session': ({ sessionId }) => taskLifecycle.conversationResumeSession(sessionId),
-    'open-fork': async ({ sessionId, handover }) => {
-      await restorePart({ kind: 'conversation', sessionId }, handover);
-      const detail: OpenImportedSessionDetail = { sessionId };
-      window.dispatchEvent(new CustomEvent(OPEN_IMPORTED_SESSION_EVENT, { detail }));
-    },
-    'new-task': ({ sessionId, inherit, projectless }) => {
-      if (inherit) bringHome(sessionId, () => taskLifecycle.conversationClearToNewTask(sessionId));
-      else if (projectless) taskLifecycle.startProjectlessTask();
-      else taskLifecycle.conversationNewTask();
-    },
-    'inherit-session': ({ sessionId, route, compact }) =>
-      bringHome(sessionId, () => {
-        taskLifecycle
-          .replaceWithInheritedSession(sessionId, route, compact === undefined ? undefined : { compact })
-          .catch((error: unknown) => showErrorToast(t('The inherited session was not created.'), error));
-      }),
+    'new-task': ({ projectless }) =>
+      projectless ? taskLifecycle.startProjectlessTask() : taskLifecycle.conversationNewTask(),
+    'stage-draft': ({ draftId, prefs }) => nav.rememberDraftPanePrefs(prefs, true, draftId),
     'open-file': ({ project, rel, line, accessToken, column }) => {
       if (sideDocks.workbenchSideLayout.layout.right.length)
         tabWorkflow.openFileInSideDock(pane(), project, rel, line, accessToken, column);

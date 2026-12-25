@@ -16,8 +16,8 @@ interface BrowserSurfaceRequestsHost {
   state: BrowserGuestStateStore;
   /** The window of its own the page `tabId`, else the session's selected one, stands in. */
   apart?(sessionId: string, tabId?: string): { whole: boolean; raise(): void } | null;
-  /** The conversation's own window, whose panel is asked instead of the main one's. */
-  home?(sessionId: string): { window: BrowserWindow; raise(): void } | null;
+  /** The conversation's own window, whose panel is asked instead of the main one's, once its page is up. */
+  home?(sessionId: string): { window: BrowserWindow; raise(): void; whenUp(tell: () => void): void } | null;
   /** The window that shows the session's whole panel and nothing else. */
   wholeWindow?(sessionId: string): BrowserWindow | null;
   /** True once a panel (or native view) on this PC shows the page; false
@@ -49,7 +49,10 @@ export function createBrowserSurfaceRequests(host: BrowserSurfaceRequestsHost) {
         target.webContents.send(DESKTOP_IPC.browserOpenRequested, told);
     };
     // The page is seen in its own window: the panel, with other tabs, does not open for it.
-    tell(home?.window ?? window, apart && !apart.whole ? { sessionId, reveal: false } : request);
+    const panel = () =>
+      tell(host.home?.(sessionId)?.window ?? window, apart && !apart.whole ? { sessionId, reveal: false } : request);
+    if (home) home.whenUp(panel);
+    else panel();
     const whole = request.hide ? host.wholeWindow?.(sessionId) : null;
     if (whole) tell(whole, request);
     // A failed open reveals nothing, so the core is not told.

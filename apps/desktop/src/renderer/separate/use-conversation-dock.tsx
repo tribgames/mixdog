@@ -18,9 +18,10 @@ import { useStableEvent } from '../use-stable-event';
 import { onVisualizeRevealRequested } from '../visualize-store';
 import { standVisualizePart } from '../visualize-windows';
 import { useWorkbenchSideViewLayout, type WorkbenchSideViewId } from '../workbench-side-view-model';
-import { arrivePanels, joinPanel } from './arrived-panels';
+import { arrivePanels, joinPanel, leavePanels } from './arrived-panels';
 import type { DockControls, DockShown } from './conversation-dock';
 import { type JoiningPanel, joiningIn } from './conversation-panels';
+import { draftOf } from './draft-part';
 import { focusPanelWindow, panelWindow } from './out-parts';
 import { separateSelf } from './self';
 
@@ -52,55 +53,86 @@ function useOwnLayout() {
 }
 
 let gaveUp = false;
+let panelsOf = '';
+/** What came with the conversation; the panels of the one the window had before it are left. */
+function arrive(owner: string, handover: SeparateHandover) {
+  if (panelsOf && panelsOf !== owner) leavePanels();
+  panelsOf = owner;
+  return arrivePanels(handover);
+}
+
 /** Suspends until the dock is there for a conversation that comes with an open panel: it stands in the first frame. */
-export function useDockAtOnce(handover: SeparateHandover): void {
+export function useDockAtOnce(owner: string, handover: SeparateHandover): void {
   const { inPanel } = useOwnLayout();
-  if ((!inPanel && arrivePanels(handover).open === null) || dockModule.peek() || gaveUp) return;
+  if ((!inPanel && arrive(owner, handover).open === null) || dockModule.peek() || gaveUp) return;
   throw dockModule.load().catch(() => {
     gaveUp = true;
   });
 }
 
+/** The dock of the conversation the window has now, as far as it was asked for. */
+function useDockOf(owner: string, handover: SeparateHandover) {
+  const come = () => ({ owner, brought: handover, wanted: arrive(owner, handover).open !== null, shown: CLOSED });
+  const [held, setHeld] = useState(come);
+  let now = held;
+  if (held.owner !== owner) {
+    now = come();
+    setHeld(now);
+  }
+  const want = useCallback(() => setHeld((current) => ({ ...current, wanted: true })), []);
+  const onShown = useCallback((shown: DockShown) => setHeld((current) => ({ ...current, shown })), []);
+  return { ...now, want, onShown };
+}
+
 export function useConversationDock({
   leaf,
-  sessionId,
+  owner,
   handover,
   sessions,
   registeredProjectPath,
+  projectPath,
 }: {
   leaf: PaneLeaf;
-  sessionId: string;
+  /** The session, or the scope of a draft (draft-part.ts). */
+  owner: string;
   handover: SeparateHandover;
   sessions: ReturnType<typeof useSessionCatalog>['sessions'];
   registeredProjectPath: (path: string) => string;
+  /** A draft's project. */
+  projectPath?: string;
 }) {
+  const sessionId = draftOf(owner) ? '' : owner;
   const { right, attached, inPanel } = useOwnLayout();
-  const [brought] = useState(handover);
-  const [wanted, setWanted] = useState(() => arrivePanels(brought).open !== null);
+  const { brought, wanted, shown, want, onShown } = useDockOf(owner, handover);
   const opened = wanted || inPanel;
   const module = useDeferredModule(dockModule, { load: opened });
-  const [shown, setShown] = useState(CLOSED);
   const controls = useRef<DockControls | null>(null);
   const waiting = useRef<((dock: DockControls) => void)[]>([]);
-  const ask = useCallback((request: (dock: DockControls) => void) => {
-    if (controls.current) request(controls.current);
-    else {
-      waiting.current.push(request);
-      setWanted(true);
-    }
-  }, []);
+  const ask = useCallback(
+    (request: (dock: DockControls) => void) => {
+      if (controls.current) request(controls.current);
+      else {
+        waiting.current.push(request);
+        want();
+      }
+    },
+    [want]
+  );
   const onControls = useCallback((dock: DockControls) => {
     controls.current = dock;
     for (const request of waiting.current.splice(0)) request(dock);
   }, []);
 
   useLayoutEffect(() => {
-    const part = { kind: 'conversation', sessionId } as const;
+    const part = { kind: 'conversation', sessionId: owner } as const;
     const stops = [standVisualizePart(part), standBrowserPanel(part)];
     return () => {
       for (const stop of stops) stop();
+      // Its dock goes in the same commit.
+      controls.current = null;
+      waiting.current = [];
     };
-  }, [sessionId]);
+  }, [owner]);
 
   // The dock hears these itself once it is there.
   const whileAway = useStableEvent((request: (dock: DockControls) => void) => {
@@ -155,7 +187,7 @@ export function useConversationDock({
 
   const select = useCallback(
     (view: WorkbenchSideViewId) => {
-      if (isPanel(view) && focusPanelWindow(view, sessionId)) return;
+      if (isPanel(view) && (!sessionId || focusPanelWindow(view, sessionId))) return;
       ask((dock) => dock.select(view));
     },
     [ask, sessionId]
@@ -190,15 +222,17 @@ export function useConversationDock({
     /** Null until a panel was first opened: the conversation's own card is all that stands beside it. */
     dock: Dock ? (
       <Dock
+        key={owner}
         leaf={leaf}
-        sessionId={sessionId}
+        owner={owner}
         handover={brought}
         offered={OFFERED}
         descriptors={descriptors}
         sessions={sessions}
         registeredProjectPath={registeredProjectPath}
+        projectPath={projectPath}
         onControls={onControls}
-        onShown={setShown}
+        onShown={onShown}
       />
     ) : null,
   };

@@ -41,6 +41,7 @@ import { DEFAULT_PROBLEMS_PANEL_FILTER, WorkbenchProblemsPane } from '../Workben
 import { aimBeside, markPlace } from './aim';
 import { arrivePanels, tellArrangement } from './arrived-panels';
 import type { ConversationPanels } from './conversation-panels';
+import { draftOf } from './draft-part';
 import { separateSelf } from './self';
 
 export { prefetchSideView } from '../app-shell-side-views';
@@ -70,12 +71,15 @@ export interface DockControls {
 
 export interface ConversationDockProps {
   leaf: PaneLeaf;
-  sessionId: string;
+  /** The session, or the scope of a draft (draft-part.ts). */
+  owner: string;
   handover: SeparateHandover;
   offered: ReadonlySet<WorkbenchSideViewId>;
   descriptors: ReadonlyMap<WorkbenchSideViewId, WorkbenchSideViewDescriptor>;
   sessions: ReturnType<typeof useSessionCatalog>['sessions'];
   registeredProjectPath: (path: string) => string;
+  /** A draft's project. */
+  projectPath?: string;
   onControls(controls: DockControls): void;
   onShown(shown: DockShown): void;
 }
@@ -102,20 +106,22 @@ function carriedOpen(front: string | null): ConversationPanels['open'] {
 
 export default function ConversationDock({
   leaf,
-  sessionId,
+  owner,
   handover,
   offered,
   descriptors,
   sessions,
   registeredProjectPath,
+  projectPath: draftProjectPath,
   onControls,
   onShown,
 }: ConversationDockProps) {
+  const sessionId = draftOf(owner) ? '' : owner;
   const paneWorkspace = useMemo(
     () => ({ leaves: [leaf], focusedLeafId: leaf.id, focusLeaf: noop, promoteInLeaf: noop }),
     [leaf]
   );
-  const surfaces = useSessionPaneSurfaces([sessionId]);
+  const surfaces = useSessionPaneSurfaces(sessionId ? [sessionId] : []);
   const docks = useAppSideDocks({ paneWorkspace, sessionSurfaces: surfaces, applySidebarOpen: noop, offered });
   const { paneSideDocks, workbenchSideLayout, sideViewPlaces, closePaneRightRegion } = docks;
   const { entry } = docks.displayedDockEntry(leaf.id, sessionId);
@@ -163,7 +169,7 @@ export default function ConversationDock({
   const renameProjectEntry = useProjectEntryRename(entrySync);
   const moveProjectEntry = useProjectEntryMove(entrySync);
 
-  const owners = useMemo(() => [{ leafId: leaf.id, sessionId }], [leaf.id, sessionId]);
+  const owners = useMemo(() => (sessionId ? [{ leafId: leaf.id, sessionId }] : []), [leaf.id, sessionId]);
   const ownerSources = () => ({ sessions, pool: agentPoolStore(window.mixdogDesktop).getSnapshot() ?? [] });
   const browserRequests = useAgentBrowserSurfaceRequests({
     owners,
@@ -184,12 +190,12 @@ export default function ConversationDock({
 
   const arrangement = useStableEvent(() => ({
     open: entry.open ? carriedOpen(entry.surface || entry.view) : null,
-    dock: paneSideDocks.partOf(sessionId),
+    dock: paneSideDocks.partOf(owner),
   }));
   // What came along stands before anything is asked of the dock.
   const arrange = useStableEvent(() => {
     const { open, dock } = arrivePanels(handover);
-    if (dock) paneSideDocks.setPart(leaf.id, sessionId, dock);
+    if (dock) paneSideDocks.setPart(leaf.id, owner, dock);
     if (open === 'terminal' || open === 'browser' || open === 'visualize' || open === 'session-diff')
       selectSideView(open, leaf.id);
     else if (open === null) paneSideDocks.setOpen(leaf.id, false);
@@ -241,7 +247,7 @@ export default function ConversationDock({
   }, [beside, leaf.id]);
 
   const row = sessions.find((session) => session?.id === sessionId);
-  const projectPath = registeredProjectPath(String(row?.projectPath || ''));
+  const projectPath = draftProjectPath ?? registeredProjectPath(String(row?.projectPath || ''));
   const [collapseNonce] = useState(0);
   const { pendingUnsavedClose } = unsaved;
   return (

@@ -16,22 +16,15 @@ import type { SettingsCategory } from '../settings/settings-items';
 import type { SettingsSection } from '../slash-commands';
 import { onTerminalRevealRequested, revealSessionTerminalTab } from '../terminal-command-request';
 import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
-import type { DesktopModelSelection } from '../../shared/contract';
-import type {
-  SeparateHandover,
-  SeparateMessage,
-  SeparatePanelKind,
-  SeparateWindowsApi,
-} from '../../shared/separate-window';
+import type { SeparateMessage, SeparatePanelKind, SeparateWindowsApi } from '../../shared/separate-window';
+import type { DraftPanePrefs } from '../draft-pane-prefs-store';
 import { panelWindow } from './out-parts';
 
 export interface ConversationRequests {
   'open-session': { sessionId: string };
-  /** `handover` is what the fork's draft got in this window: the prompt it was cut before. */
-  'open-fork': { sessionId: string; handover: SeparateHandover };
-  /** A new task in place of the conversation: with `inherit` it takes over its settings (/clear). */
-  'new-task': { sessionId: string; inherit: boolean; projectless?: boolean };
-  'inherit-session': { sessionId: string; route: DesktopModelSelection; compact?: boolean };
+  'new-task': { projectless?: true };
+  /** What a draft in the window is to start with: the main window keeps that of every draft, and seeds the next one. */
+  'stage-draft': { draftId: string; prefs: Partial<DraftPanePrefs> };
   'open-file': {
     sessionId: string;
     project: string;
@@ -59,6 +52,7 @@ export type ConversationRequestHandlers = {
 
 /** News for the main window, which shows nothing for it. */
 const GIT_CHANGED = 'mixdog:git-changed';
+const QUIET: ReadonlySet<string> = new Set([GIT_CHANGED, 'stage-draft']);
 const SHELL_EVENTS: ReadonlySet<string> = new Set([
   OPEN_AGENTS_VIEW_EVENT,
   OPEN_AUTH_SETTINGS_EVENT,
@@ -81,7 +75,7 @@ export function askMainWindow<Name extends RequestName>(
   name: Name,
   detail: ConversationRequests[Name]
 ): void {
-  tell({ name, detail, raise: true });
+  tell({ name, detail, ...(QUIET.has(name) ? {} : { raise: true }) });
 }
 
 /** In the conversation's own window: what its parts ask of an app shell goes to the main one. */
@@ -89,7 +83,7 @@ export function forwardShellRequests(tell: Tell): () => void {
   const forward = (event: Event) => {
     const { type, detail } = event as CustomEvent<unknown>;
     const message = { name: 'event', detail: { type, detail: detail ?? null } };
-    tell(type === GIT_CHANGED ? message : { ...message, raise: true });
+    tell(QUIET.has(type) ? message : { ...message, raise: true });
   };
   for (const type of SHELL_EVENTS) window.addEventListener(type, forward);
   const stop = onTerminalRevealRequested((sessionId) => {

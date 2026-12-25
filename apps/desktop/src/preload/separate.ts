@@ -149,6 +149,8 @@ function createSelf(
   return {
     key: separateKey(part),
     part,
+    shows: () => request<SeparatePart>({ type: 'self-shows' }),
+    become: (next, left) => report({ type: 'self-become', part: next, left }),
     handover: () => request<SeparateHandover>({ type: 'self-handover' }),
     picture: () => request<string | null>({ type: 'self-picture' }),
     live: () => report({ type: 'self-live' }),

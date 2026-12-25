@@ -361,6 +361,7 @@ export function useDraftPanePreferences({
     newTaskWorkflow: focused.workflow,
     newTaskOrchestrationMode: activeDraftKey ? resolvedDraftPrefsFor(activeDraftKey).orchestrationMode : null,
     persistDraftPanePrefs,
+    rememberDraftPanePrefs,
     rememberSessionRouteForNextTask,
     renameDraft,
     forgetDraftName,

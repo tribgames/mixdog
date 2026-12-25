@@ -73,3 +73,16 @@ test('each named request finds its handler, and another kind of part none', asyn
   answer({ kind: 'file' });
   assert.deepEqual(calls, []);
 });
+
+test('the choices of a new task in the window reach the main one without bringing it to the front', async (t) => {
+  const { told, tell, calls, answer, askMainWindow } = await setup(t);
+  askMainWindow(tell, 'open-settings', { section: null });
+  const prefs = { workflow: { id: 'w' } };
+  askMainWindow(tell, 'stage-draft', { draftId: 'd1', prefs });
+  assert.deepEqual(
+    told.map(({ raise }) => raise === true),
+    [true, false]
+  );
+  answer();
+  assert.deepEqual(calls.at(-1), ['stage-draft', { draftId: 'd1', prefs }]);
+});

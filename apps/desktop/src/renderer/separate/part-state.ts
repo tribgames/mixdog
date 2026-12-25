@@ -4,7 +4,9 @@ import {
   type SeparatePart,
   separateKey,
 } from '../../shared/separate-window';
+import type { NavigationSelection } from '../nav-types';
 import { collectPanels, type PanelPart, panelsIn } from './conversation-panels';
+import { conversationTab, draftOf } from './draft-part';
 import { loadSeparateSurface, separateSurfaceNow } from './surfaces';
 import type { SeparateReturn, SeparateSurface } from './surface';
 
@@ -167,6 +169,16 @@ export function reopenTab(key: string): void {
     void restorePart(entry.part, entry.handover, entry.along);
     reopened?.(entry.part, entry.handover);
   });
+}
+
+/** A draft that was closed with its window and stands in no list: the next new task goes on with it. */
+export function reopenDraft(): NavigationSelection | null {
+  for (const [key, { part }] of closedParts()) {
+    if (part.kind !== 'conversation' || !draftOf(part.sessionId)) continue;
+    reopenTab(key);
+    return conversationTab(part.sessionId);
+  }
+  return null;
 }
 
 /** Called before this window shows the panel, all of it that waits: closed by itself, or with its conversation. */

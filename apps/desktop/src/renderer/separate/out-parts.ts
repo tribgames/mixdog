@@ -8,6 +8,7 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
+import { paneDockOwnerOf } from '../pane-side-dock-model';
 import { panelAway, type PanelPart, publishPanelsAway, subscribePanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
 import { closedPanels, keepClosedPart, loadClosedParts, reopenPanel, reopenTab, resetClosedParts } from './part-state';
@@ -230,7 +231,8 @@ function focusOut(key: string | null): boolean {
 
 const tabKey = (selection: WorkspaceSelection): string => {
   if (selection.kind === 'studio') return 'studio';
-  return selection.kind === 'session' ? separateKey({ kind: 'conversation', sessionId: selection.id }) : '';
+  const owner = paneDockOwnerOf(selection);
+  return owner && separateKey({ kind: 'conversation', sessionId: owner });
 };
 
 /** Brings the part's window to the front in place of opening the part here. False: the part is this window's, which opens it

@@ -396,6 +396,46 @@ test('a panel goes into the window of its own conversation, which is told where 
   assert.equal(windows.panelHolder('browser', 's2'), null);
 });
 
+test('a window goes on with another conversation: its key, its X and its way back are that one’s', async () => {
+  const { windows, made, told, changes, live } = setup();
+  const [first, next, last] = ['s1', 's2', 's3'].map((sessionId) => ({ kind: 'conversation', sessionId }));
+  await windows.open(1, first, false);
+  live(made[0], { text: 'for the next' });
+  windows.own.become(1, next, { text: 'left of the first' });
+  assert.deepEqual(told.at(-1), {
+    type: 'became',
+    key: 'conversation:s1',
+    part: first,
+    to: next,
+    handover: { text: 'left of the first' },
+  });
+  assert.deepEqual(windows.list(), [{ key: 'conversation:s2', part: next }]);
+  assert.deepEqual(windows.own.shows(1), next);
+  assert.equal(windows.panelHolder('browser', 's2'), 1);
+  assert.equal(windows.panelHolder('browser', 's1'), null);
+  assert.deepEqual(changes.slice(-3), [
+    ['closed', 1, true],
+    ['opened', 1, true],
+    ['live', 1, true],
+  ]);
+  windows.own.become(1, { kind: 'studio' }, null);
+  assert.deepEqual(windows.own.shows(1), next, 'the kind stays');
+  // Closed while it goes on: the X takes what the last one has.
+  made[0].events.close();
+  windows.own.become(1, last, null);
+  await settled();
+  assert.deepEqual(told.at(-1), {
+    type: 'closed',
+    key: 'conversation:s3',
+    part: last,
+    handover: { text: 'for the next' },
+  });
+  assert.deepEqual(windows.list(), []);
+  // The first opens anew, in a window of its own.
+  await windows.open(2, first, false);
+  assert.equal(made.length, 2);
+});
+
 test('the tab taken out alone is shown by its window, the others by their conversation', async () => {
   const { windows } = setup();
   await windows.open(1, { kind: 'conversation', sessionId: 's1' }, false);

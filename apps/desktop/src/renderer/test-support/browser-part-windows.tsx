@@ -19,6 +19,7 @@ createRoot(document.getElementById('root') as HTMLElement).render(
       handover={{}}
       maximized={false}
       onToggleMaximize={() => undefined}
+      onGoOn={async () => undefined}
       onClose={() => {
         fixture.partEnded += 1;
       }}

@@ -372,6 +372,26 @@ export function resolveDraftPrefs({
   };
 }
 
+/** What the new task in place of a cleared conversation (/clear) starts from: that one's project and workflow. */
+export function clearedSessionDraftPrefs(
+  source: SessionSnapshot | Snapshot | null | undefined,
+  inherited: DraftPanePrefs,
+  effectiveDraftProjectPath: (candidate: string) => string
+): DraftPanePrefs {
+  return {
+    projectPath: effectiveDraftProjectPath(
+      String(source?.currentProject || source?.project || '') || inherited.projectPath || ''
+    ),
+    // The cleared session's model is not a pick made in the new draft: the
+    // draft inherits the host's Main route (a session's own effort may be
+    // older than a Lead edit and must not be written back over it).
+    modelSelection: null,
+    workflow:
+      (asRecord(source?.workflow) ? (source?.workflow as unknown as DesktopWorkflowState) : null) ?? inherited.workflow,
+    orchestrationMode: source?.orchestrationMode ?? inherited.orchestrationMode,
+  };
+}
+
 /** After the catalog validates, every explicit stored project is re-resolved
  *  against it. An inheriting entry has nothing to re-resolve, and writing ""
  *  into it would convert it into an explicit No project. Mutates the map;

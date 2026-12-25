@@ -1,16 +1,7 @@
-import {
-  Component,
-  type ErrorInfo,
-  type PointerEvent,
-  type ReactNode,
-  Suspense,
-  useEffect,
-  useLayoutEffect,
-  useState,
-} from 'react';
+import { Component, type ErrorInfo, type PointerEvent, type ReactNode, useEffect, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import type { SeparateHandover, SeparateKind, SeparateSelf } from '../../shared/separate-window';
+import type { SeparateKind, SeparateSelf } from '../../shared/separate-window';
 import { applyFontSettings, stepUiScale } from '../appearance/font-settings';
 import { applyStoredUserTheme } from '../appearance/user-theme';
 import '../bootstrap-styles';
@@ -28,8 +19,7 @@ import { TooltipLayer } from '../TooltipLayer';
 import { Button } from '../ui/primitives';
 import { useAppThemePreference } from '../use-app-theme-preference';
 import './separate.css';
-import type { SeparateSurface } from './surface';
-import { loadSeparateSurface } from './surfaces';
+import { Content, Stands } from './content';
 
 function partName(kind: SeparateKind): string {
   switch (kind) {
@@ -78,59 +68,6 @@ class ContentBoundary extends Component<{ self: SeparateSelf; children: ReactNod
       </Stands>
     );
   }
-}
-
-/** Its children are what the window is for: the cover goes in the frame that shows them. */
-function Stands({ self, children }: { self: SeparateSelf; children: ReactNode }) {
-  useEffect(() => {
-    let frame = window.requestAnimationFrame(() => {
-      document.getElementById('separate-cover')?.remove();
-      frame = window.requestAnimationFrame(() => self.live());
-    });
-    return () => window.cancelAnimationFrame(frame);
-  }, [self]);
-  return children;
-}
-
-function Content({ self }: { self: SeparateSelf }) {
-  const { part } = self;
-  const [content, setContent] = useState<{ surface: SeparateSurface; handover: SeparateHandover } | null>(null);
-  const [failure, setFailure] = useState<{ error: unknown } | null>(null);
-  useEffect(() => {
-    let mounted = true;
-    Promise.all([loadSeparateSurface(part.kind), self.handover()]).then(
-      ([surface, handover]) => {
-        if (!mounted) return;
-        if (surface) setContent({ surface, handover });
-        else self.putBack();
-      },
-      (error: unknown) => mounted && setFailure({ error })
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [self, part]);
-  const surface = content?.surface;
-  useEffect(() => surface && self.onCollect(() => surface.collect(part)), [self, part, surface]);
-  const [maximized, setMaximized] = useState(false);
-  useEffect(() => self.onState((state) => setMaximized(state.maximized)), [self]);
-  useEffect(() => self.onHandover((handover) => setContent((current) => current && { ...current, handover })), [self]);
-  if (failure) throw failure.error;
-  if (!content) return null;
-  const { Surface } = content.surface;
-  return (
-    <Suspense fallback={null}>
-      <Stands self={self}>
-        <Surface
-          part={part}
-          handover={content.handover}
-          onClose={self.end}
-          onToggleMaximize={self.toggleMaximize}
-          maximized={maximized}
-        />
-      </Stands>
-    </Suspense>
-  );
 }
 
 /** The title bar where the page moves the window: a press on the bar itself, not on a button in it. */

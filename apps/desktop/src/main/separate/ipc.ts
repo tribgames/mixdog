@@ -169,6 +169,7 @@ export function registerSeparateSelfIpc(options: SeparateIpcOptions): void {
   const lane = guarded(options);
   const id = options.window.webContents.id;
   lane.answer((request) => {
+    if (request.type === 'self-shows') return own.shows(id);
     if (request.type === 'self-handover') return own.handover(id);
     if (request.type === 'self-picture') return own.picture(id);
     throw new Error('IPC call rejected.');
@@ -177,6 +178,9 @@ export function registerSeparateSelfIpc(options: SeparateIpcOptions): void {
     switch (report.type) {
       case 'self-live':
         own.live(id);
+        break;
+      case 'self-become':
+        own.become(id, requiredPart(report.part), fields(report.left));
         break;
       case 'self-collected':
         own.collected(id, requestId(report.id), handoverOf(report.handover));

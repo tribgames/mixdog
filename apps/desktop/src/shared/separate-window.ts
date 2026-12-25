@@ -65,7 +65,7 @@ export interface SeparateMessage {
   raise?: true;
 }
 
-/** To the main window. Each `opened` is followed by one `putBack`, one `moved` or one `closed`. */
+/** To the main window. Each `opened` is followed by one `putBack`, one `moved`, one `became` or one `closed`. */
 export type SeparateEvent =
   | { type: 'opened'; key: string; part: SeparatePart }
   /** Its window was closed. The main window keeps the `handover` until the part is opened there; without one the part is gone,
@@ -82,6 +82,9 @@ export type SeparateEvent =
     }
   /** The panel stands in the window of its conversation with the key `to`, which was given its handover. */
   | { type: 'moved'; key: string; part: SeparatePart; to: string }
+  /** The window shows `to` from now on, which counts as its `opened`, and has the key of that. With a `handover` the former
+   *  part was closed for it, as by the window's X; without one it is `to` that it has become. */
+  | { type: 'became'; key: string; part: SeparatePart; to: SeparatePart; handover?: SeparateHandover }
   /** A separate window is carried over the main one, at `point`; null once it is not. With `window`, the key of the window
    *  of the conversation the panel belongs to, it is over that one, and `point` is in it. */
   | { type: 'held'; key: string; part: SeparatePart; point: SeparatePoint | null; window?: string }
@@ -137,8 +140,14 @@ export interface SeparateWindowsApi {
 
 /** What the frame of a separate window uses; surfaces get theirs through `SeparateSurfaceProps`. */
 export interface SeparateSelf {
+  /** Of the part the window was made for, as is `part`: its kind stays, what it shows may change (`shows`). */
   readonly key: string;
   readonly part: SeparatePart;
+  /** The part the window has now. */
+  shows(): Promise<SeparatePart>;
+  /** The window goes on with `part`, of the same kind. `left` is what the former one had, which the main window keeps for its
+   *  next opening; null where it is `part` that it has become. */
+  become(part: SeparatePart, left: SeparateHandover | null): void;
   /** What the part was given as it left. */
   handover(): Promise<SeparateHandover>;
   /** The picture of the part in the window it left, or null. */
@@ -190,6 +199,7 @@ export type SeparateRequest =
   | { type: 'open'; id: number; part: SeparatePart; given: boolean }
   | { type: 'list' }
   | StudioStartRequest
+  | { type: 'self-shows' }
   | { type: 'self-handover' }
   | { type: 'self-picture' };
 
@@ -205,6 +215,7 @@ export type SeparateReport =
   | { type: 'close'; key: string }
   | { type: 'studio-heard'; start: string }
   | { type: 'self-live' }
+  | { type: 'self-become'; part: SeparatePart; left: SeparateHandover | null }
   | { type: 'self-collected'; id: number; handover: SeparateHandover }
   | { type: 'self-tell'; message: SeparateMessage }
   | { type: 'self-putBack' }

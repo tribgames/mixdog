@@ -1,14 +1,16 @@
 import type React from 'react';
 import { useCallback, useEffect, useState } from 'react';
-import type { DesktopModelSelection, DesktopWorkflowState, SessionSnapshot } from '../../shared/contract';
+import type { DesktopModelSelection, SessionSnapshot } from '../../shared/contract';
 import { sessionDisplayTitle } from '../session-display-title';
 import type { NavigationSelection, WorkspaceTab } from '../navigation';
 import { canSplitPaneSize, type PaneLeaf } from '../pane-layout';
 import { sessionOpenReplaceKey, type usePaneWorkspace } from '../pane-workspace-state';
-import { defaultSessionLaneStore } from '../session-lane-store';
+import { reopenDraft } from '../separate/part-state';
+import { defaultSessionLaneStore, seedCreatedSessionLane } from '../session-lane-store';
 import { t } from '../i18n';
-import { asRecord, displayProject, navigationKey, newDraftSelection } from '../text-format';
+import { displayProject, navigationKey, newDraftSelection } from '../text-format';
 import type { ConversationHandoff } from '../use-pane-tab-close';
+import { clearedSessionDraftPrefs } from '../draft-pane-prefs-store';
 import { resolvedStoredProjectPath, type DraftPanePrefs } from '../use-draft-pane-preferences';
 import { inheritSessionInPlace } from '../app-session-inheritance';
 import { useStableEvent } from '../use-stable-event';
@@ -32,14 +34,6 @@ import { paneDockOwnerOf } from '../pane-side-dock-model';
 import { useUnsentInput } from '../use-unsent-input';
 
 export const LAST_SESSION_KEY = 'mixdog.desktop-last-session.v1';
-
-/** The first state of a session this window's own operation created (a new task's start, a fork), as that operation answered. */
-export function seedCreatedSessionLane(sessionId: string, next: SessionSnapshot | null): void {
-  if (!sessionId || !next || typeof next !== 'object') return;
-  const returnedSessionId = String((next as Snapshot).sessionId || '');
-  if (returnedSessionId && returnedSessionId !== sessionId) return;
-  defaultSessionLaneStore.seedCreatedSession(sessionId, next);
-}
 
 /** Adds the tab, or updates the one with the same key; `replaceKey` names a tab this one takes the place of. */
 function upsertWorkspaceTab(
@@ -277,7 +271,8 @@ export function useAppTaskLifecycle({
   }, [finishPendingConversationHandoff, navigationEpoch, setRequestedSessionId]);
 
   const startTask = useCallback(
-    (draft?: NavigationSelection, requestComposerFocus = true, projectless = false) => {
+    (given?: NavigationSelection, requestComposerFocus = true, projectless = false) => {
+      const draft = given ?? (projectless ? undefined : (reopenDraft() ?? undefined));
       closeSidebarForNavigation();
       supersedeNavigation();
       const alreadyActive = selectionRef.current.kind === 'new';
@@ -355,21 +350,11 @@ export function useAppTaskLifecycle({
         leaves.find(
           (leaf) => leaf.id === focusedLeafIdRef.current && leaf.tabs.some((tab) => navigationKey(tab) === sessionKey)
         ) ?? leaves.find((leaf) => leaf.tabs.some((tab) => navigationKey(tab) === sessionKey));
-      const source = defaultSessionLaneStore.get(sessionId);
-      const inherited = inheritedDraftPrefs();
-      const seeded: DraftPanePrefs = {
-        projectPath: effectiveDraftProjectPath(
-          String(source?.currentProject || source?.project || '') || inherited.projectPath
-        ),
-        // The cleared session's model is not a pick made in the new draft: the
-        // draft inherits the host's Main route (a session's own effort may be
-        // older than a Lead edit and must not be written back over it).
-        modelSelection: null,
-        workflow:
-          (asRecord(source?.workflow) ? (source?.workflow as unknown as DesktopWorkflowState) : null) ??
-          inherited.workflow,
-        orchestrationMode: source?.orchestrationMode ?? inherited.orchestrationMode,
-      };
+      const seeded = clearedSessionDraftPrefs(
+        defaultSessionLaneStore.get(sessionId),
+        inheritedDraftPrefs(),
+        effectiveDraftProjectPath
+      );
       const draftSelection = newDraftSelection();
       const draftPrefsKey = draftSelection.kind === 'new' ? draftSelection.draftId || 'default' : 'default';
       draftPanePrefs.current.set(draftPrefsKey, seeded);

@@ -531,6 +531,19 @@ export function setBranchIntent(key: string, branch: string, create: boolean) {
   emitIntent();
 }
 
+/** What the user chose for the draft `key`, as it goes to another window with it; null for nothing. */
+export function draftWorktreeChoice(key: string) {
+  return chosenIntents.has(key) ? { worktree: getWorktreeIntent(key), branch: branchIntents.get(key) } : null;
+}
+
+export function adoptWorktreeChoice(
+  key: string,
+  { worktree, branch }: NonNullable<ReturnType<typeof draftWorktreeChoice>>
+) {
+  if (branch) setBranchIntent(key, branch.branch, branch.create);
+  else chooseWorktreeIntent(key, worktree);
+}
+
 export function getBranchIntent(key: string) {
   return branchIntents.get(key);
 }

@@ -1,12 +1,22 @@
 import type { ComponentType } from 'react';
 import type { SeparateHandover, SeparateKind, SeparatePart } from '../../shared/separate-window';
 
+/** What a window goes on with. */
+export interface SeparateNext<P extends SeparatePart = SeparatePart> {
+  part: P;
+  /** What it starts from, where this page has it. */
+  handover?: SeparateHandover;
+}
+
 export interface SeparateSurfaceProps<P extends SeparatePart = SeparatePart> {
   part: P;
   /** What `collect` returned in the window the part comes from. */
   handover: SeparateHandover;
   /** The content's own ✕: the window closes, as by its X. */
   onClose: () => void;
+  /** The window goes on with another part, null once it does not. `became`: the part itself goes by another name now;
+   *  otherwise it is closed, and what `collect` has of it waits in the main window. */
+  onGoOn: (next: SeparateNext<P> | Promise<SeparateNext<P> | null>, how?: 'became') => Promise<void>;
   /** The content's own expand button: the window fills the screen, or is as it was. */
   onToggleMaximize: () => void;
   maximized: boolean;

@@ -12,7 +12,8 @@ import {
 } from './navigation-history.ts';
 import { useEditorNavigation } from './use-editor-navigation.ts';
 import { useAppSessionOpen } from './app-shell-session-open.ts';
-import { seedCreatedSessionLane, useAppTaskLifecycle } from './app-root/use-app-task-lifecycle.ts';
+import { useAppTaskLifecycle } from './app-root/use-app-task-lifecycle.ts';
+import { seedCreatedSessionLane } from './session-lane-store.ts';
 import { useAppTabActions } from './app-root/use-app-tab-actions.ts';
 import { setSessionTabMode } from './session-tab-mode.ts';
 

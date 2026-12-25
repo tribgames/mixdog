@@ -32,12 +32,12 @@ export function browserPartViewer(part: BrowserViewPart): string {
   return `${sessionId}--part-${first}`;
 }
 
-/** What a separate window reaches of the host: its own part, under the session id its page knows. */
-export function browserPartHost(host: BrowserIpcHost, part: BrowserViewPart): BrowserIpcHost {
-  const viewer = browserPartViewer(part);
+/** What a separate window reaches of the host: the part it has now, under the session id its page knows. */
+export function browserPartHost(host: BrowserIpcHost, shows: () => BrowserViewPart): BrowserIpcHost {
   const own = (sessionId: string): string => {
+    const part = shows();
     if (sessionId !== part.sessionId) throw new Error('This browser window shows another session.');
-    return viewer;
+    return browserPartViewer(part);
   };
   return {
     ...host,
@@ -59,9 +59,12 @@ export function browserPartHost(host: BrowserIpcHost, part: BrowserViewPart): Br
   };
 }
 
-/** The host as the window of `part` is given it. */
-export const separateBrowserHost = (host: BrowserIpcHost, part: SeparatePart): BrowserIpcHost =>
-  isBrowserViewPart(part) ? browserPartHost(host, part) : host;
+/** The host as the window of `part` is given it; `shows` is the part it has by then. */
+export const separateBrowserHost = (
+  host: BrowserIpcHost,
+  part: SeparatePart,
+  shows: () => SeparatePart = () => part
+): BrowserIpcHost => (isBrowserViewPart(part) ? browserPartHost(host, () => shows() as BrowserViewPart) : host);
 
 interface PartView<W> {
   viewer: string;
@@ -73,6 +76,8 @@ interface PartView<W> {
   tabs: Set<string> | null;
   /** The tabs it was opened with, which the main window's own strip leaves out. */
   named: ReadonlySet<string>;
+  /** What its page is told once it is up; null from then on. */
+  waiting: (() => void)[] | null;
 }
 
 export interface BrowserPartViewsHost<W> {
@@ -174,9 +179,25 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       return view && !view.home ? { whole: !view.tabs, raise: () => host.raise(view.window) } : null;
     },
     /** The conversation's own window, asked for the session's panel instead of the main one. */
-    home(sessionId: string): { window: W; raise(): void } | null {
+    home(sessionId: string): { window: W; raise(): void; whenUp(tell: () => void): void } | null {
       const view = homeView(sessionId);
-      return view && { window: view.window, raise: () => host.raise(view.window) };
+      return (
+        view && {
+          window: view.window,
+          raise: () => host.raise(view.window),
+          whenUp: (tell) => {
+            if (view.waiting) view.waiting.push(tell);
+            else tell();
+          },
+        }
+      );
+    },
+    /** The page in the part's window is up. */
+    up(part: BrowserViewPart): void {
+      const view = views.get(browserPartViewer(part));
+      const told = view?.waiting ?? [];
+      if (view) view.waiting = null;
+      for (const tell of told) tell();
     },
     /** The window that shows the session's whole panel and nothing else. */
     wholeWindow: (sessionId: string): W | null => wholeView(sessionId)?.window ?? null,
@@ -184,8 +205,8 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       movedListeners.add(listener);
     },
 
-    /** The part stands in `window` from now on. */
-    open(part: BrowserViewPart, window: W): void {
+    /** The part stands in `window` from now on; `up` is false while its page still loads. */
+    open(part: BrowserViewPart, window: W, up = true): void {
       const { sessionId } = part;
       const home = part.kind === 'conversation';
       const tabIds = home ? undefined : part.tabIds;
@@ -196,7 +217,7 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       const named = new Set(tabIds);
       const tabs = tabIds?.length ? new Set(tabIds.filter((id) => there.has(id))) : null;
       if (before) lasts.set(home ? viewer : panel, before);
-      views.set(viewer, { viewer, sessionId, window, home, tabs, named });
+      views.set(viewer, { viewer, sessionId, window, home, tabs, named, waiting: up ? null : [] });
       announce(
         sessionId,
         pagesOf(sessionId).filter((guest) => viewerOf(guest) === viewer)
@@ -217,6 +238,7 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       else if (shown) sessions.selectGuest(view.sessionId, shown);
       if (!viewsOf(view.sessionId).length) lasts.delete(view.sessionId);
       announce(view.sessionId, guests, viewer);
+      for (const tell of view.waiting ?? []) tell();
     },
     /** `guest` was opened from `opener`: it stands beside it. */
     join(opener: WebContents, guest: WebContents): void {
@@ -296,21 +318,23 @@ export interface BrowserPartWindows {
 
 /** Follows the separate windows that show pages, those open already first. */
 export function followBrowserParts<W>(
-  views: Pick<BrowserPartViews<W>, 'open' | 'close'>,
+  views: Pick<BrowserPartViews<W>, 'open' | 'up' | 'close'>,
   windows: BrowserPartWindows,
   windowOf: (contentsId: number) => W | null
 ): () => void {
-  const opened = (part: SeparatePart, contentsId: number): void => {
+  const opened = (part: SeparatePart, contentsId: number, up: boolean): void => {
     const window = isBrowserViewPart(part) ? windowOf(contentsId) : null;
-    if (window && isBrowserViewPart(part)) views.open(part, window);
+    if (window && isBrowserViewPart(part)) views.open(part, window, up);
   };
   const stop = windows.watch(({ type, part, contentsId }) => {
-    if (type === 'opened') opened(part, contentsId);
-    else if (type === 'closed' && isBrowserViewPart(part)) views.close(part);
+    if (type === 'opened') opened(part, contentsId, false);
+    else if (!isBrowserViewPart(part)) return;
+    else if (type === 'live') views.up(part);
+    else if (type === 'closed') views.close(part);
   });
   for (const { part } of windows.list()) {
     const contentsId = windows.holder((held) => held === part);
-    if (contentsId !== null) opened(part, contentsId);
+    if (contentsId !== null) opened(part, contentsId, true);
   }
   return stop;
 }

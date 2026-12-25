@@ -141,22 +141,92 @@ test('its window has the title, the composer and the session panel, asks the mai
   assert.ok(!(await settled(own)).rail?.width, 'the session panel is put away');
 });
 
-test('a fork from its window opens in the main window, with the prompt it was cut before', async (t) => {
-  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
+const FIELD = '.pane-cell textarea';
+const field = (p) => p.run((at) => document.querySelector(at).value, FIELD);
+const strip = (p) => p.run(() => document.querySelector('.workspace-tabs-shell').textContent);
+const became = (p) => p.run(() => window.rig.became());
+/** The window has gone on with `owner`, which stands there. */
+async function goneOn(p, owner) {
+  await p.page.waitForFunction((id) => window.rig.became().at(-1)?.part.sessionId === id, {}, owner);
+  await p.page.waitForSelector(FIELD);
+  if (!owner.startsWith('draft:')) await settled(p);
+  return (await became(p)).at(-1);
+}
+/** Conversation A in its window, with a message begun there. */
+async function begun(t, text) {
+  const own = await rig(t, HARNESS);
   await history(own);
   await own.run(() => window.rig.separate('A', '{}'));
   await settled(own);
-  await own.run(() => window.rig.forked('F', 'ask it another way'));
-  await own.page.waitForFunction(() => window.rig.told().length === 1);
-  const [{ name, detail }] = await own.run(() => window.rig.told());
-  assert.deepEqual([name, detail.sessionId], ['open-fork', 'F']);
+  if (text) await own.page.type(FIELD, text);
+  return own;
+}
 
-  await from.act((handover) => {
-    window.rig.core.seed('F', 4);
-    return window.rig.back('F', handover);
-  }, JSON.stringify(detail.handover));
-  await from.act(() => window.rig.ws.open(window.rig.ws.session('F')));
-  assert.equal(await from.run(() => document.querySelector('.pane-cell textarea').value), 'ask it another way');
+test('a fork goes on in the window with the prompt it was cut before, and what was begun stays with the former conversation', async (t) => {
+  const own = await begun(t, 'half a thought');
+  await own.run(() => window.rig.forked('F', 'ask it another way'));
+  const { part, left } = await goneOn(own, 'F');
+  assert.deepEqual(part, { kind: 'conversation', sessionId: 'F' });
+  assert.equal(left.message.text, 'half a thought');
+  assert.equal((await settled(own)).session, 'F');
+  assert.match(await strip(own), /Task F/);
+  assert.equal(await field(own), 'ask it another way');
+  assert.equal(
+    JSON.parse(await own.run(() => window.rig.leave())).message.text,
+    'ask it another way',
+    'its X keeps it'
+  );
+  assert.deepEqual(await own.run(() => window.rig.told()), []);
+  await own.run(() => window.rig.deleted('A'));
+  await settled(own);
+  assert.equal(await own.run(() => window.rig.closed()), 0, 'the former one is no more its own');
+  await own.run(() => window.rig.deleted('F'));
+  await own.page.waitForFunction(() => window.rig.closed() === 1);
+});
+
+test('a conversation carried over to a new session goes on in the window', async (t) => {
+  const own = await begun(t);
+  await own.page.type(FIELD, '/fork');
+  await own.page.keyboard.press('Enter');
+  await goneOn(own, 'heir');
+  assert.equal((await settled(own)).session, 'heir');
+  assert.match(await strip(own), /Task heir/);
+  assert.deepEqual(await own.run(() => window.rig.told()), []);
+});
+
+test('/clear goes on in the window with a new task, whose first message makes its session there', async (t) => {
+  const own = await begun(t);
+  await own.page.type(FIELD, '/clear');
+  await own.page.keyboard.press('Enter');
+  await own.page.waitForFunction(() => window.rig.became().length === 1);
+  const [{ part, left }] = await became(own);
+  assert.match(part.sessionId, /^draft:/);
+  assert.equal(left.message?.text ?? '', '', 'the command stays with nobody');
+  assert.doesNotMatch(await strip(own), /Task A/);
+  assert.deepEqual(
+    await own.run(() => window.rig.told().map(({ name, raise }) => [name, raise === true])),
+    [['stage-draft', false]],
+    'the main window keeps its choices and stays behind'
+  );
+
+  await own.page.waitForSelector(FIELD);
+  await own.page.type(FIELD, 'begin again');
+  await own.page.keyboard.press('Enter');
+  assert.equal((await goneOn(own, 'begun')).left, null, 'the draft has become the session');
+  assert.deepEqual(await own.run(() => window.rig.started()), ['begin again']);
+  assert.equal((await settled(own)).session, 'begun');
+  assert.equal(await field(own), '');
+  await own.page.type(FIELD, 'and then');
+  assert.equal(JSON.parse(await own.run(() => window.rig.leave())).message.text, 'and then');
+});
+
+test('its X keeps what was written for the new task after /clear', async (t) => {
+  const own = await begun(t, '/clear');
+  await own.page.keyboard.press('Enter');
+  await own.page.waitForFunction(() => window.rig.became().length === 1);
+  await own.page.waitForSelector(FIELD);
+  await own.page.type(FIELD, 'begin again');
+  assert.equal(JSON.parse(await own.run(() => window.rig.leave())).message.text, 'begin again');
 });
 
 test('a card the reader opened stands open in the new window', async (t) => {

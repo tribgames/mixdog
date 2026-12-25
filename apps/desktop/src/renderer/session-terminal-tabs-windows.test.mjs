@@ -248,3 +248,21 @@ test('a tab let go over the window of its conversation stands there with the oth
   await main.run((tabs) => tabs.returnTerminalTabs('conversation', home, true));
   assert.deepEqual(main.shown(), [[1, 2, 3], id(3)]);
 });
+
+test('a window that goes on with another conversation leaves its terminals to the main window, and may take them again', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const conversation = await pc.open('separate', 'conversation:s');
+  await conversation.run((tabs) => tabs.takeTerminalTabs('terminal:s', SID, {}));
+  const made = await conversation.run((tabs) => tabs.openSessionTerminalTab(SID));
+  assert.deepEqual(main.shown()[0], []);
+  await conversation.run((tabs) => {
+    tabs.giveTerminalTabs();
+    tabs.leaveTerminalTabs();
+  });
+  await tick();
+  assert.deepEqual(main.shown()[0], [1, 2, 3, made.n]);
+  await conversation.run((tabs) => tabs.takeTerminalTabs('terminal:s', SID, {}));
+  assert.deepEqual(conversation.shown()[0], [1, 2, 3, made.n]);
+  assert.deepEqual(main.shown()[0], []);
+});

@@ -103,8 +103,8 @@ const COLLECT_MS = 1_000;
 const DRAG_START = 4;
 
 interface Entry {
-  readonly key: string;
-  readonly part: SeparatePart;
+  key: string;
+  part: SeparatePart;
   readonly window: SeparateWindow;
   phase: 'prepared' | 'carried' | 'open' | 'ending';
   /** What the content starts from: as given by the main window, later as last collected. */
@@ -529,7 +529,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     if (over?.entry === entry) hold(entry, null);
     const [handover] = await Promise.all([collect(entry), entry.announced]);
     gone(entry);
-    giveBack(key, entry.part, handover, to);
+    giveBack(entry.key, entry.part, handover, to);
   }
 
   /** To the window of its conversation where `place` names it and it still stands, else to the main one. */
@@ -543,6 +543,19 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     }
     tell({ type: 'putBack', key, part, handover, place });
     giveFocusBack();
+  }
+
+  /** The window goes on with another part of its kind, and is that one's from now on: for main's own parts as well. */
+  function become(entry: Entry, part: SeparatePart, left: SeparateHandover | null): void {
+    const { key: formerKey, part: former } = entry;
+    const key = separateKey(part);
+    if (entries.get(formerKey) !== entry || part.kind !== former.kind || entries.has(key)) return;
+    changed(entry, 'closed');
+    entries.delete(formerKey);
+    Object.assign(entry, { key, part, handover: Promise.resolve({}) });
+    add(entry);
+    if (entry.live) changed(entry, 'live');
+    tell({ type: 'became', key: formerKey, part: former, to: part, ...(left ? { handover: left } : {}) });
   }
 
   /** The system gives the keyboard of a closed window to whichever window lies under it, of any app. */
@@ -563,7 +576,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     if (over?.entry === entry) hold(entry, null);
     const [handover] = await Promise.all([entry.dropped ? {} : collect(entry), entry.announced]);
     gone(entry);
-    tell({ type: 'closed', key, part: entry.part, ...(entry.dropped ? {} : { handover }) });
+    tell({ type: 'closed', key: entry.key, part: entry.part, ...(entry.dropped ? {} : { handover }) });
     giveFocusBack();
   }
 
@@ -656,6 +669,11 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
     /** The window of a part, as its own page asks for it. */
     own: {
+      shows: (contentsId: number): SeparatePart | null => ofContents(contentsId)?.part ?? null,
+      become(contentsId: number, part: SeparatePart, left: SeparateHandover | null): void {
+        const entry = ofContents(contentsId);
+        if (entry) become(entry, part, left);
+      },
       handover: async (contentsId: number): Promise<SeparateHandover> => (await ofContents(contentsId)?.handover) ?? {},
       picture: async (contentsId: number): Promise<string | null> => (await ofContents(contentsId)?.picture) ?? null,
       live(contentsId: number): void {

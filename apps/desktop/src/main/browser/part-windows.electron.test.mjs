@@ -69,6 +69,7 @@ for (const native of [false, true]) {
     assert.deepEqual(seen.left, [['stays', true]]);
     assert.equal(seen.loads['/moves'], 1, 'loaded once');
     assert.equal(seen.conversationShows.fits, true);
+    assert.ok(Math.abs(seen.conversationShows.zoom - 1.5) < 0.01, 'its zoom is that of the panel there');
     assert.deepEqual(
       seen.conversationShows.tabs.find(([, selected]) => selected),
       ['moves', true],

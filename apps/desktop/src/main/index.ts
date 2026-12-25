@@ -3256,7 +3256,12 @@ function installSeparateWindow(
   const disposeIpc = installWindowIpc(
     window,
     localConnection,
-    mainWindow && separateBrowserHost(createBrowserIpcProxy(mainWindow), part),
+    mainWindow &&
+      separateBrowserHost(
+        createBrowserIpcProxy(mainWindow),
+        part,
+        () => separateWindows.own.shows(window.webContents.id) ?? part
+      ),
     // A page that lost its storage starts over in a new process and reads it again: the main window holds the rescue.
     {
       lost: () => !window.isDestroyed() && window.webContents.forcefullyCrashRenderer(),
