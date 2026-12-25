@@ -110,6 +110,45 @@ test('the header keeps only Comment and the external open outside; Versions and 
   }
 });
 
+test('the notice of Comment mode names no key on a touch screen, and goes with the mode and with the panel', async (t) => {
+  let touch = false;
+  window.matchMedia = (query) => ({ matches: touch && query === '(pointer: coarse)', addEventListener() {} });
+  t.after(() => delete window.matchMedia);
+  const notices = new Map();
+  const shown = (event) => notices.set(event.detail.id, event.detail.text);
+  const gone = (event) => notices.delete(event.detail);
+  window.addEventListener('mixdog:desktop-toast', shown);
+  window.addEventListener('mixdog:desktop-toast-dismiss', gone);
+  t.after(() => {
+    window.removeEventListener('mixdog:desktop-toast', shown);
+    window.removeEventListener('mixdog:desktop-toast-dismiss', gone);
+  });
+  putTab({
+    id: 't-notice',
+    label: 'a.html',
+    revision: 0,
+    panes: [{ kind: 'html', label: 'a.html', target: 'a.html', url: 'http://127.0.0.1:1/a.html' }],
+  });
+  const seen = 'mixdog:visualize-comment-hint-seen';
+  const root = await mount();
+  t.after(() => act(async () => root.unmount()));
+  const toggle = () => click(document.querySelector('button[aria-label="Comment"]'));
+  window.localStorage.removeItem(seen);
+  await toggle();
+  assert.deepEqual([...notices.values()], ['Click element · Drag area · Alt↑ Parent element · Esc End comments']);
+  await toggle();
+  assert.deepEqual([...notices.values()], [], 'gone with the mode');
+
+  touch = true;
+  window.localStorage.removeItem(seen);
+  await toggle();
+  assert.deepEqual([...notices.values()], ['Tap element · Drag area']);
+  await act(async () =>
+    root.render(React.createElement(VisualizePane, { sessionId: 's1', active: false, onClose() {} }))
+  );
+  assert.deepEqual([...notices.values()], [], 'gone with the panel');
+});
+
 test('a pasted (inline) visualization has no file outside: its external open is dimmed', async (t) => {
   // The inline renderer reads the page theme.
   globalThis.getComputedStyle = window.getComputedStyle.bind(window);

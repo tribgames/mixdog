@@ -22,6 +22,7 @@ import {
 import { showDesktopToast } from './desktop-toasts';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
+import { touchPrimaryPointer } from './surface-input-focus';
 import { takeVisualizeElementPin, useVisualizeElementPinPending } from './visualize-elements-store';
 import { useVisualizeCommentCardPlace, VisualizeCommentCard } from './visualize-comment-card';
 import { type CommentDraft, commentDraftLabel, fullNotice, pinElement } from './visualize-comment-draft';
@@ -75,24 +76,30 @@ const PIN_TIME_WINDOW_S = 0.5;
 
 export const VISUALIZE_COMMENT_HINT_SEEN_KEY = 'mixdog:visualize-comment-hint-seen';
 
-/** What Comment mode accepts for these pane kinds, and the way out, as one line. */
+/** What Comment mode accepts for these pane kinds, and the way out, as one line; no key is named on a touch screen. */
 export function visualizeCommentHintText(kinds: readonly string[]): string {
-  const actions = visualizeCommentHints(kinds).map((hint) =>
-    [hint.keys?.join(''), t(hint.text)].filter(Boolean).join(' ')
-  );
+  const hints = visualizeCommentHints(kinds);
+  if (touchPrimaryPointer()) {
+    return hints
+      .filter((hint) => !hint.keys)
+      .map((hint) => t(hint.touchText ?? hint.text))
+      .join(' · ');
+  }
+  const actions = hints.map((hint) => [hint.keys?.join(''), t(hint.text)].filter(Boolean).join(' '));
   return [...actions, `Esc ${t('End comments')}`].join(' · ');
 }
 
 /** The mode explains itself once (a toast, never a bar under the toolbar);
- *  after that the Comment button's pressed state is the only sign. */
-export function announceVisualizeCommentMode(kinds: readonly string[]): void {
+ *  after that the Comment button's pressed state is the only sign. Returns
+ *  the toast's id. */
+export function announceVisualizeCommentMode(kinds: readonly string[]): string | undefined {
   try {
-    if (window.localStorage.getItem(VISUALIZE_COMMENT_HINT_SEEN_KEY)) return;
+    if (window.localStorage.getItem(VISUALIZE_COMMENT_HINT_SEEN_KEY)) return undefined;
     window.localStorage.setItem(VISUALIZE_COMMENT_HINT_SEEN_KEY, '1');
   } catch {
     // Storage unavailable: the hint shows each time.
   }
-  showDesktopToast(visualizeCommentHintText(kinds), 'info', { scope: 'visualize-comment' });
+  return showDesktopToast(visualizeCommentHintText(kinds), 'info', { scope: 'visualize-comment' });
 }
 
 export { visualizeCardPlace } from './visualize-comment-card';

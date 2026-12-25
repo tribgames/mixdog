@@ -20,6 +20,8 @@ export interface VisualizeCommentHint {
   id: 'click' | 'drag' | 'parent' | 'play' | 'seek';
   keys?: readonly string[];
   text: string;
+  /** What a touch screen reads instead; a hint with `keys` is not for it. */
+  touchText?: string;
 }
 
 /** What a label is built from: an element the page described, or a region
@@ -191,7 +193,7 @@ const INLINE_NAMES: Record<VisualizeInlineKind, string> = {
   markdown: 'Markdown',
 };
 
-const HINT_CLICK: VisualizeCommentHint = { id: 'click', text: 'Click element' };
+const HINT_CLICK: VisualizeCommentHint = { id: 'click', text: 'Click element', touchText: 'Tap element' };
 const HINT_DRAG: VisualizeCommentHint = { id: 'drag', text: 'Drag area' };
 const HINT_PARENT: VisualizeCommentHint = { id: 'parent', keys: ['Alt', '↑'], text: 'Parent element' };
 const HINT_PLAY: VisualizeCommentHint = { id: 'play', keys: ['Space'], text: 'Play/pause' };

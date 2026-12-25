@@ -16,6 +16,7 @@ import type { DesktopApi } from '../shared/contract';
 import { type VisualizePaneView, visualizeProblemLocation } from '../shared/visualize';
 import { visualizePaneMarks } from '../shared/visualize-annotations';
 import { t } from './i18n';
+import { dismissDesktopToast } from './desktop-toasts';
 import { useMobileBack } from './mobile-back';
 import { SurfaceActiveContext, useSurfaceActive } from './surface-activity';
 import { VisualizeIcon } from './visualize-icon';
@@ -745,7 +746,12 @@ function useReportPanelSize(element: HTMLElement | null, active: boolean) {
 /** Comment mode: off by default and per session; Esc or the toggle ends it.
  *  `commenting` is the mode on a tab with something to comment on; the toolbar
  *  action is there only for such a tab. */
-function useVisualizeCommentMode(sessionId: string, tab: VisualizeTab | null, body: HTMLDivElement | null) {
+function useVisualizeCommentMode(
+  sessionId: string,
+  tab: VisualizeTab | null,
+  body: HTMLDivElement | null,
+  onScreen: boolean
+) {
   const [comment, setComment] = useState(false);
   useEffect(() => setComment(arrivingVisualizeView(sessionId)?.comment === true), [sessionId]);
   // A comment left half-written on this tab's page is still open on it.
@@ -755,12 +761,14 @@ function useVisualizeCommentMode(sessionId: string, tab: VisualizeTab | null, bo
   }, [sessionId, tabId]);
   const commentKinds = (tab?.panes ?? []).filter((pane) => visualizeCommentKind(pane.kind)).map((pane) => pane.kind);
   const commentable = commentKinds.length > 0;
-  // The mode explains itself once, as a toast; no bar stays under the header.
+  // The mode explains itself once, as a toast that goes with the mode and the panel; no bar stays under the header.
   const commenting = comment && commentable;
   // biome-ignore lint/correctness/useExhaustiveDependencies: turning the mode on is the trigger
   useEffect(() => {
-    if (commenting) announceVisualizeCommentMode(commentKinds);
-  }, [commenting]);
+    if (!commenting || !onScreen) return undefined;
+    const notice = announceVisualizeCommentMode(commentKinds);
+    return () => dismissDesktopToast(notice);
+  }, [commenting, onScreen]);
   useVisualizeFeedbackBridge({ sessionId, tab, body, comment: commenting, setComment });
   const commentAction = commentable
     ? [
@@ -1457,7 +1465,7 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
   });
   const { scale: zoom, setScale: setZoom } = zoomControl;
 
-  const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, chromeTab, body);
+  const { commenting, setComment, commentAction } = useVisualizeCommentMode(sessionId, chromeTab, body, onScreen);
 
   useVisualizeSoloKeys({ active: active && !commenting && !missing, solo, sessionId, tabId, paneCount });
 
