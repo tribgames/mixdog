@@ -273,6 +273,8 @@ test('the rows shown while a turn runs: the settled rows an event brings and the
         afterEndTurnKey: '',
         hasSettledItem: () => false,
         hasRowKey: () => false,
+        hasGroupKey: () => false,
+        groupKeyMemory: { keys: new Map(), leaving: new Set() },
       };
       shown = appendLiveTranscriptRows({ sessionKey: 's', settled, thinking: true, turnRunning: true, prior: shown });
     };

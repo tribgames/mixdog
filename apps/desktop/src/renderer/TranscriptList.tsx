@@ -1865,7 +1865,15 @@ export function TranscriptList({
     const shifts: { index: number; delta: number }[] = [];
     for (const [key, group] of groups) {
       const boxes = easingRowsRef.current.get(key) ?? new Set<HTMLElement>();
+      const row = currentRows[group.index];
+      // The band's room, kept for a turn that has not come, stays under a coding transcript's rows as the end's: they do
+      // not come down for it.
+      const roomLeaves =
+        surfaceRef.current === 'coding' &&
+        leaving.has(key) &&
+        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && !row.active));
       for (const step of group.steps) {
+        if (roomLeaves) giveEndRoom(Math.max(0, step.before - step.height));
         if (step.landed) {
           boxes.delete(step.box);
           easingBoxRowsRef.current.delete(step.box);

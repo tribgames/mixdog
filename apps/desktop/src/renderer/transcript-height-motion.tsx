@@ -175,6 +175,27 @@ function schedule(view: Window): void {
   scheduled = { view, id: view.requestAnimationFrame(step) };
 }
 
+/** The moving boxes `box` stands in, within its transcript row, nearest first. */
+function motionsAround(box: HTMLElement): HTMLElement[] {
+  const around: HTMLElement[] = [];
+  for (let node = box; !node.classList.contains('transcript-virtual-row') && node.parentElement; ) {
+    node = node.parentElement;
+    if (motions.has(node)) around.push(node);
+  }
+  return around;
+}
+
+/** `box` and the moving boxes around it are `by` px taller at once, and ease on from there as they did. */
+function growMotions(box: HTMLElement, by: number): void {
+  for (const moving of [box, ...motionsAround(box)]) {
+    const motion = motions.get(moving);
+    if (!motion || motion.to !== null) continue;
+    motion.from = Math.max(0, motion.from + by);
+    motion.shown = Math.max(0, motion.shown + by);
+    moving.style.height = `${laidOutLength(motion.shown)}px`;
+  }
+}
+
 function step(now: number): void {
   scheduled = null;
   // Every target is read before any height is written: one layout for the reads, one for the list after the writes.
@@ -187,13 +208,21 @@ function step(now: number): void {
   const moved = new Map<HeightMotionHost['frame'], HeightMotionStep[]>();
   const landed: Motion[] = [];
   let view: Window | null = null;
-  for (const { motion, target, atOnce } of due) {
+  // What a box moving inside another has just grown by is written before the outer one's height, and passed on to it whole:
+  // held back by the outer one's own motion, it would push down what stands under the inner box.
+  const passedOn = new Map<HTMLElement, number>();
+  const nested = due.map((entry) => ({ ...entry, around: motionsAround(entry.motion.box) }));
+  nested.sort((a, b) => b.around.length - a.around.length);
+  for (const { motion, target: read, atOnce, around } of nested) {
     const { box } = motion;
     if (!box.isConnected) {
       motions.delete(box);
       motion.host?.drop(box);
       continue;
     }
+    const grown = motion.to === null ? (passedOn.get(box) ?? 0) : 0;
+    const target = read + grown;
+    motion.from += grown;
     const before = motion.shown;
     const progress = Math.min(1, Math.max(0, (now - motion.start) / HEIGHT_MOTION_MS));
     const done = progress >= 1 || atOnce;
@@ -213,6 +242,8 @@ function step(now: number): void {
       box.style.height = `${laidOutLength(motion.shown)}px`;
       view = box.ownerDocument.defaultView;
     }
+    const outer = around[0];
+    if (outer) passedOn.set(outer, (passedOn.get(outer) ?? 0) + motion.shown - before);
     if (motion.host) {
       const step = { box, height: motion.shown, before, target, fixed: motion.to !== null, landed: done };
       const steps = moved.get(motion.host.frame);
@@ -462,6 +493,9 @@ export interface HeightSeatProps {
   /** While it shuts, what the row above gains between two paints (a turn's end line, a bubble's time) comes out of the
    *  room it still takes. Mounted with an `initialHeight` or changed, so does what the rows above it take in that commit. */
   yields?: boolean;
+  /** Selects the last of the parts the content shows one under another. What comes over the one painted last is there
+   *  at once, and only what comes under it eases: eased too, it would push that part down first. */
+  lastPart?: string;
   /** Holds a turn's end cards: a disclosure the reader opens here keeps its reading point. */
   turnEnd?: boolean;
   /** Called once a change has landed (at once under reduced motion). */
@@ -495,6 +529,10 @@ export class HeightSeat extends Component<HeightSeatProps> {
   private beforeTrial: number | null = null;
   /** The content's height before a change of `step` while the seat eases. */
   private beforeStep: number | null = null;
+  /** The step over the row's content (`topStep`) before the change being made. */
+  private beforeTopStep: number | null = null;
+  /** The last part shown before the change being made (`lastPart`), and how far down the content it stood. */
+  private beforeLastPart: { part: Element; at: number } | null = null;
   /** The end line painted before the change being made. */
   private beforeEndLine: number | undefined;
   /** The window whose reader input this seat keeps watched. */
@@ -522,20 +560,41 @@ export class HeightSeat extends Component<HeightSeatProps> {
   }
 
   /** Whether this seat, mounting now, grows from nothing: told so, come into a transcript row that arrived live, or
-   *  added to a row already shown; and not inside another seat that is new (mounted with it) or moving (it takes this
-   *  one in as it goes). */
+   *  added to a row already shown; and not inside another seat that is new (mounted with it) or, unless told so, moving (it
+   *  takes this one in as it goes). */
   private appears(box: HTMLElement): boolean {
     const row = this.context?.rowOf(box) ?? null;
     if (!this.props.appear && row !== 'arrived' && !(this.props.arrives && row === 'shown')) return false;
     for (let node = box.parentElement; node; node = node.parentElement) {
-      if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || node.style.height)) return false;
+      if (node.hasAttribute(SEAT_MARK) && (!placedSeats.has(node) || (node.style.height && !this.props.appear))) return false;
       if (node.classList.contains('transcript-virtual-row')) break;
     }
     return true;
   }
 
+  /** The room a transcript row's content keeps over itself (12-transcript.css); null for any other seat, and for the
+   *  band's row, whose room is counted with the rows above it (`yields`). */
+  private topStep(): number | null {
+    const content = this.content.current;
+    const view = content?.ownerDocument.defaultView;
+    if (!content || !view || !this.props.rowContent || this.props.yields || this.props.collapsed) return null;
+    return Number.parseFloat(view.getComputedStyle(content).paddingTop) || 0;
+  }
+
+  private lastPartNow(): { part: Element; at: number } | null {
+    const { lastPart } = this.props;
+    const content = this.content.current;
+    const part = lastPart && !this.props.collapsed ? content?.querySelector(lastPart) : null;
+    return part && content ? { part, at: this.placeIn(content, part) } : null;
+  }
+
+  private placeIn(content: HTMLElement, part: Element): number {
+    return part.getBoundingClientRect().top - content.getBoundingClientRect().top;
+  }
+
   override getSnapshotBeforeUpdate(previous: HeightSeatProps): number | null {
     const box = this.box.current;
+    this.beforeLastPart = null;
     if (this.props.trial) {
       if (!previous.trial && box?.isConnected) {
         this.beforeTrial = box.getBoundingClientRect().height;
@@ -551,6 +610,13 @@ export class HeightSeat extends Component<HeightSeatProps> {
         ? (this.content.current?.getBoundingClientRect().height ?? null)
         : null;
     if (
+      box &&
+      this.props.lastPart &&
+      (motions.has(box) || !Object.is(previous.motionKey, this.props.motionKey) || motionsAround(box).length > 0)
+    ) {
+      this.beforeLastPart = this.lastPartNow();
+    }
+    if (
       fromTrial === null &&
       Object.is(previous.motionKey, this.props.motionKey) &&
       Boolean(previous.collapsed) === Boolean(this.props.collapsed)
@@ -561,6 +627,7 @@ export class HeightSeat extends Component<HeightSeatProps> {
     // The control that revealed a held card may itself leave in this commit.
     if (this.context && setOffByReader(box)) readerMoved.add(box);
     const from = fromTrial ?? box.getBoundingClientRect().height;
+    this.beforeTopStep = this.topStep();
     // Held before the change reaches the page: no layout in between (a seat inside, the list) sees the row at its new
     // height, which near the end would pull the view's offset in with it.
     box.style.height = `${from}px`;
@@ -580,6 +647,24 @@ export class HeightSeat extends Component<HeightSeatProps> {
     if (box && from === null && this.beforeStep !== null) {
       const moved = (this.content.current?.getBoundingClientRect().height ?? this.beforeStep) - this.beforeStep;
       if (Math.abs(moved) >= 0.5) from = Math.max(0, box.getBoundingClientRect().height + moved);
+    }
+    // The step over the content is taken or given at once: eased with the rest, it would push the text down on the first
+    // frame and take it back up as the row grows.
+    if (from !== null && this.beforeTopStep !== null) {
+      from = Math.max(0, from + (this.topStep() ?? 0) - this.beforeTopStep);
+    }
+    this.beforeTopStep = null;
+    const last = this.beforeLastPart;
+    this.beforeLastPart = null;
+    if (box && last && this.content.current?.contains(last.part)) {
+      const moved = this.placeIn(this.content.current, last.part) - last.at;
+      if (Math.abs(moved) >= 0.5) {
+        if (from !== null) {
+          from = Math.max(0, from + moved);
+          const [around] = motionsAround(box);
+          if (around) growMotions(around, moved);
+        } else growMotions(box, moved);
+      }
     }
     // A height no longer held was let go of in this commit already (`FootHandover`).
     if (from === null || !box?.style.height) return;

@@ -1086,7 +1086,9 @@ export function outputFactsOf(
     {
       name: modeledName,
       args: item.args,
-      result: item.result,
+      // A call says the same of its exit while its card is live as once it is stored: a line said by one of them alone
+      // would come or go under the reader as the call is stored.
+      result: shellExitHeadTaken(item) ? item.rawResult : item.result,
       rawResult: item.rawResult,
       isError: item.isError,
       errorCount: item.errorCount,

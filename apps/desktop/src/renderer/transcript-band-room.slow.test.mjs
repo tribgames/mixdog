@@ -357,14 +357,13 @@ test("a turn's end told after the session is idle takes the band's room: no row 
   }
 });
 
-test('a session idle over a turn whose end never comes keeps the room a while, then closes it in one eased move', async (t) => {
+test("a session idle over a turn whose end never comes: the band's row goes after a while, and no row moves", async (t) => {
   for (const turn of [does['no tools'], { replies: true, blank: true }, {}]) {
-    const { p, height, down } = await working(t, CODING, turn);
+    const { p, down } = await working(t, CODING, turn);
     const path = [];
     path.push(...(await down(() => window.goes.idle())));
     for (let more = 0; more < 2; more += 1) path.push(...(await down(() => {})));
-    assertStill(path.slice(0, 110));
-    assertEasedDown(path.slice(110), height);
+    assertStill(path);
     assert.equal(await p.run(() => document.querySelectorAll('[data-tag="Thinking"]').length), 0);
   }
 });
@@ -427,7 +426,7 @@ test('a report that sets off no turn holds no room under it, nor once its sessio
   }
 });
 
-test("a report that came before the turn's end keeps the band's room for the turn it sets off, then the room closes in one eased move", async (t) => {
+test("a report that came before the turn's end keeps the band's room for the turn it sets off, and no row comes down once that turn has not come", async (t) => {
   const { p, down } = await working(t, CODING, { replies: true, woken: true });
   await p.act(({ core } = window.rig) => {
     core.reply('sess_coding_1');
@@ -438,12 +437,7 @@ test("a report that came before the turn's end keeps the band's room for the tur
   for (let more = 0; more < 2; more += 1) path.push(...(await down(() => {})));
   const stood = path.map((at) => at - before.at(-1));
   const steps = stood.map((at, frame) => at - (stood[frame - 1] ?? 0));
-  assert.ok(Math.max(...steps.slice(0, 110)) < 0.5, `never down while the room stands (${stood.join(' ')})`);
-  const kept = stood[109];
-  assertEasedDown(
-    stood.slice(109).map((at) => at - kept),
-    40
-  );
+  assert.ok(Math.max(...steps) < 0.5, `never down (${stood.join(' ')})`);
   assert.equal(await underReport(p), 0);
 });
 

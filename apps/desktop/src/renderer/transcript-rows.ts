@@ -105,14 +105,35 @@ function transcriptRowKey(sessionKey: string, item: TranscriptItem | undefined, 
     : `${sessionKey}:${item?.kind || 'row'}-${index}`;
 }
 
+/** Each tool group's key by the ids of the calls it held, so a group keeps its key, and its row its element, as calls join
+ *  it at either end: a skill's call is drawn once it is loaded, before the calls drawn since. One pane's projection owns
+ *  it, and the calls drawn after a live text use it too: calls move between the two lists. */
+interface GroupKeyMemory {
+  keys: Map<string, string>;
+  /** Ids the settled items hold no more, forgotten at their next projection unless a group takes them up. */
+  leaving: Set<string>;
+}
+
+const newGroupKeyMemory = (): GroupKeyMemory => ({ keys: new Map(), leaving: new Set() });
+
+/** The ids a tool item's calls go by: its own (a card's is its first call's) and each call's of a card. */
+function groupIdsOf(item: TranscriptItem | undefined): string[] {
+  if (item?.kind !== 'tool') return [];
+  const members = Array.isArray(item.toolMembers) ? (item.toolMembers as ({ rowId?: unknown } | null)[]) : [];
+  return [item.id, ...members.map((member) => member?.rowId)]
+    .filter((id) => id !== undefined && id !== null)
+    .map(String);
+}
+
 interface TranscriptRowBuilder {
   rows: TranscriptRowModel[];
   currentTurnKey: string;
   previousRowWasUser: boolean;
   /** Tool group keys already used in this projection. */
   toolGroupKeys: Set<string>;
-  /** Each tool group's key by the ids it held, so a group keeps its key as items arrive; one pane's projection owns it. */
-  groupKeyMemory: Map<string, string>;
+  /** Whether a tool group placed before this builder started carries the key. */
+  priorGroupKey?: (key: string) => boolean;
+  groupKeyMemory: GroupKeyMemory;
   /** Message row keys this builder placed. */
   rowKeys: Set<string>;
   /** Message row keys placed before this builder started (the settled rows
@@ -278,27 +299,29 @@ function toolActivityRowKey(
   pending: readonly PendingToolActivityItem[]
 ): string {
   const first = pending[0] as PendingToolActivityItem;
-  const ids = pending
-    .map(({ item }) => item?.id)
-    .filter((id) => id !== undefined && id !== null)
-    .map(String);
+  const ids = pending.flatMap(({ item }) => groupIdsOf(item));
   const own = `${transcriptRowKey(sessionKey, first.item, first.index)}:tool-activity`;
   if (ids.length === 0) return own;
-  const memory = builder.groupKeyMemory;
+  const { keys, leaving } = builder.groupKeyMemory;
+  const placed = (candidate: string) =>
+    builder.toolGroupKeys.has(candidate) || builder.priorGroupKey?.(candidate) === true;
   let key: string | undefined;
   for (const id of ids) {
-    const remembered = memory.get(id);
+    const remembered = keys.get(id);
     // One key per row within a projection, whatever the memory says.
-    if (remembered && !builder.toolGroupKeys.has(remembered)) {
+    if (remembered && !placed(remembered)) {
       key = remembered;
       break;
     }
   }
   if (key === undefined) {
     key = own;
-    for (let copy = 2; builder.toolGroupKeys.has(key); copy += 1) key = `${own}:${copy}`;
+    for (let copy = 2; placed(key); copy += 1) key = `${own}:${copy}`;
   }
-  for (const id of ids) memory.set(id, key);
+  for (const id of ids) {
+    keys.set(id, key);
+    leaving.delete(id);
+  }
   return key;
 }
 
@@ -348,6 +371,9 @@ interface SettledTranscriptProjection {
   hasSettledItem(id: unknown): boolean;
   /** Whether a settled message row carries `key`. */
   hasRowKey(key: string): boolean;
+  /** Whether a settled tool group carries `key`. */
+  hasGroupKey(key: string): boolean;
+  groupKeyMemory: GroupKeyMemory;
 }
 
 function pushFailureRow(
@@ -464,7 +490,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
   let version = 0;
   let rowKeys = new Set<string>();
   let toolGroupKeys = new Set<string>();
-  let groupKeyMemory = new Map<string, string>();
+  let groupKeyMemory = newGroupKeyMemory();
   /** How many settled items carry each id. */
   let itemIds = new Map<unknown, number>();
   /** The marks, oldest first: the item each stands before, the rows placed by then, and the builder's state there. */
@@ -488,7 +514,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
     held = null;
     rowKeys = new Set();
     toolGroupKeys = new Set();
-    groupKeyMemory = new Map();
+    groupKeyMemory = newGroupKeyMemory();
     itemIds = new Map();
     markItems = [];
     markRows = [];
@@ -617,9 +643,6 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         }
       }
     }
-    for (const item of oldItems.slice(kept)) {
-      if (item?.id != null && !itemIds.has(item.id)) groupKeyMemory.delete(String(item.id));
-    }
     // A turn's end folds into its last reply, and moves there when the reply or the ends change.
     for (const [turnKey, before] of turnsBefore) {
       const after = turns.get(turnKey);
@@ -695,6 +718,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
     markRows.length = mark + 1;
     markTurns.length = mark + 1;
     markAfterUser.length = mark + 1;
+    for (const id of groupKeyMemory.leaving) groupKeyMemory.keys.delete(id);
     const builder: TranscriptRowBuilder = {
       rows: priorRows.slice(0, rowsKept),
       currentTurnKey: mark >= 0 ? (markTurns[mark] as string) : '',
@@ -868,6 +892,8 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       }
     }
     flushToolActivity();
+    groupKeyMemory.leaving = new Set(oldItems.slice(kept).flatMap(groupIdsOf));
+    for (const item of items.slice(kept)) for (const id of groupIdsOf(item)) groupKeyMemory.leaving.delete(id);
 
     // The rows placed again that are the rows held leave the list as it was.
     let unchanged = prior !== null && !workerOpens && builder.rows.length === priorRows.length;
@@ -878,6 +904,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
     const made = version;
     let ownIds: Set<unknown> | null = null;
     let ownKeys: Set<string> | null = null;
+    let ownGroupKeys: Set<string> | null = null;
     const last = closingEnd(items);
     const lastItem = last >= 0 ? items[last] : undefined;
     const lastTurnKey = last >= 0 ? keyAt(last) : '';
@@ -904,6 +931,12 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         );
         return ownKeys.has(key);
       },
+      hasGroupKey(key) {
+        if (made === version) return toolGroupKeys.has(key);
+        ownGroupKeys ??= new Set(rows.flatMap((row) => (row._tag === 'ToolActivity' ? [row.key] : [])));
+        return ownGroupKeys.has(key);
+      },
+      groupKeyMemory,
     };
     held = { input, rows, output };
     return output;
@@ -975,7 +1008,8 @@ export function appendLiveTranscriptRows({
     currentTurnKey: settled.currentTurnKey,
     previousRowWasUser: settled.previousRowWasUser,
     toolGroupKeys: new Set(),
-    groupKeyMemory: new Map(),
+    priorGroupKey: (key) => settled.hasGroupKey(key),
+    groupKeyMemory: settled.groupKeyMemory,
     rowKeys: new Set(),
     priorRowKey: (key) => settled.hasRowKey(key),
   };

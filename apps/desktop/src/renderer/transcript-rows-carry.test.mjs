@@ -581,6 +581,40 @@ test('a sum, a last match and the first places read from a list carried on are t
   assert.equal(fileChangeKey(running.slice()), key);
 });
 
+test('a tool group keeps its key as a call is drawn before the ones it had, also as its calls move under a live text and back', () => {
+  const call = (id) => ({ id, kind: 'tool', name: 'shell', result: 'ok' });
+  const card = (...ids) => ({
+    ...call(ids[0]),
+    aggregate: true,
+    toolMembers: ids.map((id) => ({ rowId: id, name: 'shell', result: 'ok' })),
+  });
+  const user = { id: 'u', kind: 'user', text: 'go' };
+  const reply = { id: 'r', kind: 'assistant', text: 'I look.' };
+  const projector = createSettledProjector();
+  const keys = (items, live = {}) => {
+    const settled = projector.project({
+      sessionKey: 's',
+      items,
+      turnKeys: items.map(() => 't1'),
+      failedTurns: new Set(),
+    });
+    return appendLiveTranscriptRows({ sessionKey: 's', settled, turnRunning: true, ...live })
+      .filter((row) => row._tag === 'ToolActivity')
+      .map((row) => row.key);
+  };
+  const under = (...callsAfterLive) => ({ liveItem: { ...reply, streaming: true }, callsAfterLive });
+  assert.deepEqual(keys([user, reply, call('b')]), ['s:b:tool-activity']);
+  assert.deepEqual(keys([user, reply, card('a', 'b')]), ['s:b:tool-activity'], 'a call drawn before it');
+  assert.deepEqual(keys([user], under(card('a', 'b'))), ['s:b:tool-activity'], 'its calls under a live text');
+  assert.deepEqual(keys([user], under(card('z', 'a', 'b'))), ['s:b:tool-activity'], 'and one more before them there');
+  assert.deepEqual(keys([user, reply, card('z', 'a', 'b')]), ['s:b:tool-activity'], 'and back');
+  assert.deepEqual(
+    keys([user, reply, card('z', 'a')], under(call('b'))),
+    ['s:b:tool-activity', 's:b:tool-activity:2'],
+    'one group alone has the key'
+  );
+});
+
 test('a tool group does not keep the key of an item the transcript no longer holds', () => {
   const tool = (id) => ({ id, kind: 'tool', name: 'shell', result: 'ok' });
   const user = { id: 'u', kind: 'user', text: 'go' };

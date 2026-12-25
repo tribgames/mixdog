@@ -1076,7 +1076,9 @@ export function desktopToolActivityItemPresentation(
   const wireItem = reportedGeneration(row);
   // A bridged call presents as the tool it runs; the transcript keeps the wire call.
   const identity = desktopToolDisplayIdentity(wireItem.name, wireItem.args);
-  const item: TranscriptItem = identity.via ? { ...wireItem, name: identity.name, args: identity.args } : wireItem;
+  const wired: TranscriptItem = identity.via ? { ...wireItem, name: identity.name, args: identity.args } : wireItem;
+  // Read as its stored row will be, so the call stands as tall while its card is live as once it is stored.
+  const item = shellExitHeadTaken(wired) ? { ...wired, result: wired.rawResult } : wired;
   const call = presentationCall(wireItem, item, nowMs);
   const { name, originalName, normalizedName, model, facts } = call;
   const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, cancelReceipt } = presentationRawOutput(

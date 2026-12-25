@@ -709,6 +709,7 @@ function toolActivityRowNode(
         <HeightSeat motionKey={shape}>
           <ToolActivityGroup
             items={kept ? row.items : only}
+            groupKey={row.key}
             disclosureScope={disclosureScope}
             turnKey={row.turnKey}
             liveOutput={row.open === true ? liveOutput : undefined}
@@ -718,6 +719,7 @@ function toolActivityRowNode(
     );
   }
   const lastPart = parts.at(-1);
+  const firstTools = parts.find((part) => part.tools);
   const seenKeys = new Map<string, number>();
   return (
     <ToolTurnProvider {...record} visualized={turnCards?.visualized}>
@@ -729,6 +731,7 @@ function toolActivityRowNode(
               <ToolActivityGroup
                 key={key}
                 items={part.tools}
+                groupKey={part === firstTools ? row.key : undefined}
                 disclosureScope={disclosureScope}
                 turnKey={row.turnKey}
                 liveOutput={row.open === true && part === lastPart ? liveOutput : undefined}

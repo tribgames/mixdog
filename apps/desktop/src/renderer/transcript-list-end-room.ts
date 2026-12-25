@@ -6,7 +6,8 @@ import type { TranscriptRowModel } from './transcript-rows';
 /** The room under a followed transcript's rows that the strip above the composer had and gave up as it closed. A send
  *  raises the rows and the strip often closes right after it (the finished list, job or change it carried is gone): with
  *  the end taken back to the composer at once, the rows would drop by what they had just risen. They stay instead, and
- *  what comes next under them, rows or a taller dock, takes the room before it moves anything. A layout that is no such
+ *  what comes next under them, rows or a taller dock, takes the room before it moves anything. The room the working line's
+ *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`). A layout that is no such
  *  growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends it. Once the
  *  reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave them at
  *  the end without it. It ends as they scroll above it, or come back to the end from above it. */

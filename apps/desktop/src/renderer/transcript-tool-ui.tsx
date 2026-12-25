@@ -175,8 +175,13 @@ export function adoptToolDisclosures(entries: readonly (readonly [string, boolea
 
 // The expansion view is part of the key: switching it starts from its own
 // defaults, and switching back to a saved mode finds the rows as they were left.
-function toolActivityDisclosureKey(items: readonly TranscriptItem[], scope: string, viewKey: string): string {
-  const id = String(items[0]?.id ?? '').trim();
+function toolActivityDisclosureKey(
+  items: readonly TranscriptItem[],
+  scope: string,
+  viewKey: string,
+  groupKey?: string
+): string {
+  const id = groupKey || String(items[0]?.id ?? '').trim();
   return id ? `${scope}:${viewKey}:tool-activity:${id}` : '';
 }
 
@@ -298,6 +303,8 @@ function useToolActivityDisclosure(
 
 interface ToolActivityGroupProps {
   items: readonly TranscriptItem[];
+  /** What the group goes by whichever call it begins with: a call drawn before the others would shut what is open. */
+  groupKey?: string;
   disclosureScope?: string;
   /** The turn the group belongs to; scopes what is asked once per task. */
   turnKey?: string;
@@ -333,6 +340,7 @@ export function liveTailLines(text: string | undefined, maxLines = 5): string {
 function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: ToolActivityGroupProps): boolean {
   if ((previous.disclosureScope ?? '') !== (next.disclosureScope ?? '')) return false;
   if ((previous.turnKey ?? '') !== (next.turnKey ?? '')) return false;
+  if (previous.groupKey !== next.groupKey) return false;
   if (previous.liveOutput !== next.liveOutput) return false;
   if (previous.items === next.items) return true;
   return (
@@ -478,13 +486,14 @@ function groupLineCounts(calls: readonly TranscriptItem[]): LineCounts {
 /** Memoized: every TranscriptList render re-invokes renderRow for each row. */
 export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items,
+  groupKey,
   disclosureScope = '',
   turnKey = '',
   liveOutput,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
-  const disclosureKey = toolActivityDisclosureKey(items, disclosureScope, viewKey);
+  const disclosureKey = toolActivityDisclosureKey(items, disclosureScope, viewKey, groupKey);
   const calls = useMemo(() => flattenedToolActivityItems(items), [items]);
   const lastCall = calls.at(-1);
   // Before the rows render: they name a visualize tab by the title it opened with.
@@ -570,6 +579,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           motionKey={lastCall && activityItemKey(lastCall, calls.length - 1)}
           collapsed={!open}
           appear={appear}
+          lastPart=".tool-activity-details > .tool-activity-item:last-child"
           onLanded={onLanded}
         >
           <div className="tool-activity-content" id={contentId}>
