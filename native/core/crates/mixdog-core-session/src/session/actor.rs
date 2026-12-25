@@ -360,6 +360,8 @@ struct HeaderMoves {
     choice: bool,
     /// The record's Project move or its failure: the workspace the state shows carries them.
     project_move: bool,
+    /// The record takes the header's context reading away: a route change resets it for the new model.
+    reading_reset: bool,
 }
 
 impl HeaderMoves {
@@ -383,6 +385,8 @@ impl HeaderMoves {
                 || held,
             choice: moved(&["contextPercent", "contextTokens"]),
             project_move: moved(&[super::thread_settings::PENDING_PROJECT_MOVE, super::thread_settings::PROJECT_MOVE_FAILED]),
+            reading_reset: matches!(record, Record::Meta(MetaRecord { change: Slot::Inline(change), .. })
+                if change.set.get("lastContextTokens").and_then(Value::as_f64) == Some(0.0)),
         }
     }
 }
@@ -3165,6 +3169,10 @@ impl SessionActor {
         if moves.window && (self.projected.header.get("contextWindow").cloned(), self.projected.header.get("rawContextWindow").cloned()) != *window_before {
             self.held_display = None;
         }
+        if moves.reading_reset && self.stats.outdated() {
+            let context = mixdog_app_protocol::v2::thread::ThreadContext { stats: Some(self.stats.json(self.turns_closed)), ..Default::default() };
+            self.accept_view_after(Some(entry), Change::Section(Section::Context(context)), Vec::new(), Vec::new());
+        }
         let figures = match self.route_status.take().filter(|_| moves.window) {
             Some(Some((pass, status))) => {
                 self.apply_measurement(pass, &status);
@@ -4862,7 +4870,7 @@ impl SessionActor {
 
     /// A compaction changed the context: the reading it published measured the context before it.
     pub(super) fn context_compacted(&mut self) {
-        if self.stats.compacted() {
+        if self.stats.outdated() {
             self.publish_stats();
         }
     }

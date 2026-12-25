@@ -140,10 +140,9 @@ impl SessionStats {
         changed
     }
 
-    /// A compaction changed the context: the last request's reading no longer measures it, so the reading is pending until the
-    /// next call measures the compacted context (a compaction after the reading). Returns whether the
-    /// stats changed.
-    pub(crate) fn compacted(&mut self) -> bool {
+    /// The last request's reading no longer measures the next one: a compaction changed the context, or another model takes it
+    /// over. The reading is pending until the next call measures it. Returns whether the stats changed.
+    pub(crate) fn outdated(&mut self) -> bool {
         let changed = self.measurement != Measurement::Pending;
         self.measurement = Measurement::Pending;
         changed

@@ -316,3 +316,48 @@ async fn a_compaction_inside_a_turn_leaves_the_reading_pending_until_the_next_ca
     release.notify_one();
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
 }
+
+/// The reading of a finished turn is of the model that answered it: a route change resets the header's, and the session shows
+/// none until the new model has counted a request, not the old model's tokens over the new model's window.
+#[tokio::test(start_paused = true)]
+async fn a_model_switch_leaves_the_reading_pending_until_the_new_model_counts() {
+    let rig = Rig::new();
+    rig.set_script(Arc::new(move |run| {
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            run.port
+                .usage(crate::session::UsageReport {
+                    iteration: 1,
+                    usage: mixdog_core_api::domain::provider::Usage { input_tokens: 477_000, output_tokens: 1, ..Default::default() },
+                    model: "m".into(),
+                    requested_model: "m".into(),
+                    delta_tool_calls: 0,
+                    request_ms: 0,
+                    delta_prompt: 477_000,
+                    send_tools: Default::default(),
+                    reasoning_tokens: None,
+                    reasoning_tokens_complete: false,
+                    outgoing: Vec::new().into(),
+                    sent_at_ms: 0,
+                    input_excludes_cache: false,
+                    tail_book: None,
+                })
+                .await
+                .expect("usage");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "go", "op-1").await;
+    let stats = |handle: &super::super::SessionHandle| handle.cell.view.load_full().state.context.clone().and_then(|context| context.stats).unwrap_or_default();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && stats(&handle)["currentContextTokens"] == json!(477_000)).then_some(())).await;
+    let params = json!({ "threadId": handle.id, "set": {
+        "provider": "openai", "model": "small", "contextWindow": 272_000, "rawContextWindow": 272_000,
+        "lastContextTokens": 0, "lastContextTokensUpdatedAt": 9_000, "lastContextTokensStaleAfterCompact": false,
+    }, "unset": [] });
+    handle.request(CoreRequest { method: Method("thread/header/patch"), params, op: None, ctx: CallContext::internal("test") }).await.expect("switched");
+    eventually_on!(&[&handle.cell.stepped], || (stats(&handle)["currentContextSource"] == json!("pending")).then_some(())).await;
+    assert_eq!(stats(&handle)["currentContextTokens"], Value::Null, "the old model's figure is gone");
+    assert_eq!(stats(&handle)["promptTokens"], json!(477_000), "what the session spent stays");
+}
