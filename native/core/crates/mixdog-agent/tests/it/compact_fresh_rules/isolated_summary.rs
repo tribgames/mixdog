@@ -1,6 +1,9 @@
 //! Isolated summary projection, bounds, routing, and incremental update.
 
 use super::*;
+use mixdog_core_api::domain::provider::BinarySource;
+use mixdog_core_api::domain::provider::ContentPart;
+use mixdog_core_api::domain::provider::ImageSource;
 
 #[tokio::test]
 async fn empty_assistant_text_delivers_decisive_outcome_past_300_and_tail_failure_with_args_and_task() {
@@ -1294,18 +1297,18 @@ async fn a_cold_summary_keeps_the_errors_inside_an_old_result_that_succeeded() {
 /// batch of many files the names of those in it.
 #[tokio::test]
 async fn a_cut_result_keeps_what_failed_and_the_files_it_was_of() {
-    let filler = "   Compiling some-crate v0.1.0\n".repeat(150);
+    let filler = "\n   Compiling some-crate v0.1.0\n".repeat(150);
     let failures = [
         "error[E0308]: mismatched types",
-        "thread 'rules::keeps' panicked at src/rules.rs:41:9:\nthe tail was dropped",
-        "  left: 3\n right: 4",
+        "thread 'rules::keeps' panicked at src/rules.rs:41:9:\nassertion `left == right` failed: the tail\n  left: 3\n right: 4",
         "        FAIL [   0.2s] mixdog-agent rules::keeps",
         "TypeError: x is not a function",
-        "빌드 실패: 파일을 찾을 수 없습니다",
+        "오류: 파일을 찾을 수 없습니다",
         "process exited with code 101",
+        "test result: ok. 41 passed; 0 failed",
     ];
     let log = format!("[exit code: 1]\n\n{filler}{}\n{filler}", failures.join(&format!("\n{filler}")));
-    let one_line = format!("{}Error: disk full{}", "a ".repeat(4_000), " b".repeat(4_000));
+    let one_line = format!("{}\nError: disk full{}{}", "a ".repeat(4_000), " b".repeat(4_000), "\nc".repeat(800));
     let rows = "1\tlet error: Failed = failed();\n".repeat(100);
     let many: String = (0..12).map(|i| format!("\n\nsrc/part_{i:02}.rs [ok]\n{rows}")).collect();
     let batch = format!("read 13 (1 failed){many}\n\nsrc/gone.rs [error]\nError: cannot read src/gone.rs (ENOENT)");
@@ -1332,18 +1335,159 @@ async fn a_cut_result_keeps_what_failed_and_the_files_it_was_of() {
     for failure in failures {
         assert!(kept.contains(failure), "{failure} missing:\n{kept}");
     }
-    let listed: usize = failures.iter().map(|failure| failure.chars().count() + 1).sum();
+    let shown: usize = failures.iter().flat_map(|failure| failure.lines()).map(|line| line.chars().count()).sum();
     let omitted: usize = kept.split_once("… [").and_then(|(_, rest)| rest.split_once(" chars omitted]")).expect("a mark").0.parse().expect("a count");
     let head_and_tail = kept.split_once("\n… [").unwrap().0.chars().count() + kept.rsplit_once("\n…\n").unwrap().1.chars().count();
-    assert_eq!(omitted + head_and_tail + listed - failures.len() - 2, log.trim_end().chars().count(), "the mark counts what is missing");
+    assert_eq!(omitted + head_and_tail + shown, log.trim_end().chars().count(), "the mark counts what is missing");
 
     let line = result_of(prompt, "line");
-    assert!(line.contains("Error: disk full") && line.len() < 2_500, "the words that report the failure, not the whole line");
+    assert!(line.contains("Error: disk full") && line.len() < 2_500, "the start of the line that reports the failure, not all of it");
 
     let files = result_of(prompt, "batch");
     assert!((0..12).all(|i| files.contains(&format!("src/part_{i:02}.rs [ok]"))), "every file read is named");
     assert!(files.contains("src/gone.rs [error]\nError: cannot read src/gone.rs (ENOENT)"));
     assert!(files.len() < 3_000, "code that speaks of errors is not a failure");
+}
+
+/// What an isolated summary reads of `old` results, each `(id, tool, arguments, result)`, with newer ones after them.
+async fn cold_prompt(old: Vec<(&str, &str, Value, AgentMessage)>) -> String {
+    let mut messages = vec![AgentMessage::user("go")];
+    for (id, name, args, result) in old {
+        messages.push(AgentMessage::assistant(String::new(), vec![call(id, name, args)]));
+        messages.push(result);
+    }
+    for i in 0..WHOLE_GROUPS {
+        messages.extend(group(&format!("newer_{i}"), "1\tnew"));
+    }
+    messages.push(AgentMessage::user("carry on"));
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("cold")]));
+    let resolver = Arc::new(MapResolver(vec![own_route(&sender)]));
+    planned_handoff(summary_run::SummaryMode::Session, 2_000_000, 1, resolver).summarize(&messages, 500_000).await.expect("summarizes");
+    sender.prompts().remove(0)
+}
+
+fn answered(id: &str, body: impl AsRef<str>) -> AgentMessage {
+    AgentMessage::tool_text(id, body.as_ref(), ToolKind::Normal)
+}
+
+/// Defect caught: a header split by the end of the head, with less room left for it than the head already shows, ended the
+/// compaction in a panic.
+#[tokio::test]
+async fn a_header_split_by_the_head_never_ends_the_compaction() {
+    let mut old = Vec::new();
+    let ids: Vec<String> = (0..60).map(|room| format!("grep_{room}")).collect();
+    for (room, id) in ids.iter().enumerate() {
+        let header = format!("# grep src/{}", "h".repeat(100));
+        let lead = format!("# grep src/first\n{}\n\n", "a".repeat(1_120 - 17));
+        let failure = format!("Error: {}", "e".repeat(6_000 - room - 1 - 7));
+        let body = format!("{lead}{header}\n{failure}\n{}", "row\n".repeat(400));
+        old.push((id.as_str(), "grep", json!({ "pattern": "x" }), answered(id, body)));
+    }
+    let prompt = cold_prompt(old).await;
+    for id in &ids {
+        assert!(result_of(&prompt, id).contains("Error: eee"));
+    }
+}
+
+/// Defect caught: the note naming the file that holds the whole of a cut output was itself cut out.
+#[tokio::test]
+async fn a_cut_result_still_names_the_file_with_the_whole_output() {
+    let rows = "a row of output\n".repeat(130);
+    let marker = "[… 696 lines, 21.8 KB omitted: lines 11-706 — read with offset/limit or grep, full log: C:/data/jobs/task-1.stdout.log]";
+    let notes = [
+        marker,
+        "[full stdout: C:/data/tool-results/ab.txt (90000 bytes) — use read to recover]",
+        "[preview of 8000 chars; full output: C:/data/tool-results/cd.txt]",
+        "[full output saved at C:/data/tool-results/ef.txt; this agent's inline text limit is 16 KB.]",
+        "[tool output offloaded: grep → C:/data/tool-results/gh.txt (90 KB, 1200 lines)]",
+        "log: C:/data/scratch/jobs/task-2.{stdout,stderr}.log",
+    ];
+    let noisy = format!("[exit code: 1]\n\n{rows}{marker}\n{}\n{rows}", (0..400).map(|i| format!("error: case {i} went wrong\n")).collect::<String>());
+    let mut old = vec![("noisy", "shell", json!({ "command": "cargo test" }), answered("noisy", noisy))];
+    let ids: Vec<String> = (0..notes.len()).map(|i| format!("note_{i}")).collect();
+    for (id, note) in ids.iter().zip(notes) {
+        let tool = if note.starts_with("[tool output") { "grep" } else { "shell" };
+        old.push((id.as_str(), tool, json!({ "command": "run" }), answered(id, format!("{rows}{note}\n{rows}"))));
+    }
+    let prompt = cold_prompt(old).await;
+    assert!(result_of(&prompt, "noisy").contains(marker), "failures do not push it out");
+    for (id, note) in ids.iter().zip(notes) {
+        let kept = result_of(&prompt, id);
+        assert!(kept.contains(note) && kept.contains("chars omitted]"), "{note} missing:\n{kept}");
+    }
+}
+
+/// Defect caught: counts of no failure, a zero exit code, prose and printed source were kept as failures, and filled the room
+/// before the failure the command ended on.
+#[tokio::test]
+async fn a_cut_result_keeps_the_failures_a_command_ended_on_and_no_noise() {
+    let filler = "   Compiling some-crate v0.1.0\n".repeat(80);
+    let noise = [
+        "0 failed, 0 errors",
+        "exit code: 0",
+        "the retry failed once and then it went on",
+        "    Err(error) => return Err(format!(\"failed: {error}\")),",
+        "실패한 요청은 다시 보낸다",
+    ];
+    let quiet = format!("[exit code: 0]\n\n{filler}{}\n{filler}", noise.join("\n"));
+    let late = "error[E0425]: cannot find value `tail` in this scope";
+    let crowded: String = (0..600).map(|i| format!("error: expected by case {i}\n")).collect();
+    let crowded = format!("[exit code: 101]\n\n{filler}{crowded}{late}\n{filler}");
+    let diff = format!("[exit code: 0]\n\n{filler}+    error: None,\n-FAILED = 1\nsrc/a.rs:12: panicked at x\n40\terror: text\n{filler}");
+    let shell = |command: &str| json!({ "command": command });
+    let prompt = cold_prompt(vec![
+        ("quiet", "shell", shell("cargo test"), answered("quiet", quiet)),
+        ("crowded", "shell", shell("cargo build"), answered("crowded", &crowded)),
+        ("diff", "shell", shell("git --no-pager diff HEAD~1; rg -n error src"), answered("diff", diff)),
+    ])
+    .await;
+    for id in ["quiet", "diff"] {
+        assert!(!result_of(&prompt, id).contains("lines kept from there"), "{id}:\n{}", result_of(&prompt, id));
+    }
+    let kept = result_of(&prompt, "crowded");
+    assert!(kept.contains(late) && kept.contains("by case 599\n") && !kept.contains("by case 0\n"), "{kept}");
+    assert!(mixdog_js::utf16_len(kept) <= 8_100);
+}
+
+/// Defect caught: an answer of the user that came over the tool bridge was cut, a report lost most of an agent's work, and a
+/// result with parts the marks of its files.
+#[tokio::test]
+async fn answers_reports_and_the_marks_of_media_stay() {
+    let report = |tag: &str, rows: usize| format!("{tag}_HEAD\n{}{tag}_MIDDLE\n{}{tag}_TAIL", "found it here\n".repeat(rows), "found it here\n".repeat(rows));
+    let bridged = |name: &str| json!({ "name": name, "arguments": { "question": "Which?", "query": "where" } });
+    let text = |text: String| ContentPart::Text(text, None);
+    let mut parts = answered("parts", "");
+    let pdf = ContentPart::File {
+        source: BinarySource::Base64("JVBERi0=".into()),
+        mime_type: "application/pdf".into(),
+        filename: Some("plan.pdf".into()),
+        text: None,
+    };
+    let image = ContentPart::Image(ImageSource::Url("https://example.com/a.png".into()));
+    parts.message.content = Content::Parts(vec![text("row\n".repeat(700)), image, pdf, text("row\n".repeat(700))]);
+    let prompt = cold_prompt(vec![
+        ("asked", "call_tool", bridged("ask_user"), answered("asked", report("ASKED", 400))),
+        ("handed", "mcp__plugin_mixdog_mixdog__handoff_user", json!({}), answered("handed", report("HANDED", 400))),
+        ("explored", "call_tool", bridged("explore"), answered("explored", report("EXPLORED", 200))),
+        ("agent", "agent", json!({ "type": "read" }), answered("agent", report("AGENT", 200))),
+        ("long", "explore", json!({ "query": "where" }), answered("long", report("LONG", 600))),
+        ("parts", "browser", json!({}), parts),
+    ])
+    .await;
+    for (id, tag, rows) in [("asked", "ASKED", 400), ("handed", "HANDED", 400), ("explored", "EXPLORED", 200), ("agent", "AGENT", 200)] {
+        assert_eq!(result_of(&prompt, id), report(tag, rows), "{id} is whole");
+    }
+    let long = result_of(&prompt, "long");
+    assert!(long.contains("LONG_HEAD") && long.contains("LONG_TAIL") && (5_800..=6_000).contains(&long.len()), "{}", long.len());
+    let kept = result_of(&prompt, "parts");
+    assert!(kept.contains("chars omitted]") && kept.contains("[image]") && kept.contains("[PDF: plan.pdf]"), "{kept}");
+
+    let note = |body: &str| AgentMessage::sourced(Source::TaskNotification, format!("<agent tag=\"rev\" status=\"completed\">\n{body}\n</agent>"));
+    let sender = Arc::new(Scripted::answering(vec![valid_summary("cold")]));
+    let resolver = Arc::new(MapResolver(vec![own_route(&sender)]));
+    let messages = [AgentMessage::user("go"), note(&report("NOTE", 200)), AgentMessage::assistant("read it", Vec::new()), AgentMessage::user("carry on")];
+    planned_handoff(summary_run::SummaryMode::Session, 2_000_000, 1, resolver).summarize(&messages, 500_000).await.expect("summarizes");
+    assert!(sender.prompts()[0].contains(&report("NOTE", 200)), "a report that came as a notification is whole");
 }
 
 /// Defect caught: a warm conversation whose summary goes to another model sent that model everything, because its cache was

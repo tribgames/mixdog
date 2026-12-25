@@ -39,10 +39,14 @@ mod old_result;
 use batch_read::parse_batch_read_header;
 use batch_read::trim_batch_read_body;
 use batch_read::trim_search_body;
+use old_result::REPORT_HEAD_CHARS;
+use old_result::REPORT_MAX_CHARS;
+use old_result::REPORT_TAIL_CHARS;
 pub use old_result::SUMMARY_OLD_RESULT_MAX_CHARS;
 use old_result::cut_old_result;
+use old_result::reads_files;
 
-/// What the summary reads of runtime conversation rows.
+/// What the summary reads of runtime conversation rows, but for an agent's report.
 const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
 /// Isolated summary projection limits for the active request, which every first batch carries whole (UTF-16 units).
 const SUMMARY_TEXT_MAX_CHARS: usize = 6_000;
@@ -207,7 +211,12 @@ pub(crate) enum BodyKind {
     /// Any other successful read or search.
     Search,
     /// What a command, an edit or any other tool answered, and every failed call.
-    Output,
+    Output {
+        /// It is of a command that prints what files hold, whose code speaks of errors without failing.
+        reads_files: bool,
+    },
+    /// What an agent or an explorer answered.
+    Report,
 }
 
 struct ProjectedToolRecord {
@@ -250,21 +259,24 @@ fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'sta
     if js_trim(&redacted).is_empty() {
         return (if failed { " (failed)" } else { " (empty)" }, "(empty result)".to_owned(), None);
     }
-    if matches!(call.name.as_str(), "ask_user" | "handoff_user") {
+    let (name, arguments) = crate::limits::unwrap_tool_call(&call.name, &call.arguments);
+    if matches!(name, "ask_user" | "handoff_user") {
         return (status, redacted, None);
     }
     let shown = head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
-    let searched =
-        !failed && matches!(call.name.as_str(), "read" | "grep" | "code_graph" | "glob" | "find" | "list") && !is_error_or_absent_result_body(&shown);
+    let searched = !failed && matches!(name, "read" | "grep" | "code_graph" | "glob" | "find" | "list") && !is_error_or_absent_result_body(&shown);
     let first_line = shown.split('\n').next().unwrap_or_default();
-    let batch = call.name == "read"
-        && (call.arguments.get("file_path").is_some_and(serde_json::Value::is_array)
+    let batch = name == "read"
+        && (arguments.get("file_path").is_some_and(serde_json::Value::is_array)
             || matches!(r.message.content, Content::Parts(_))
             || parse_batch_read_header(first_line).is_some());
-    let kind = match (searched, batch) {
-        (true, true) => BodyKind::BatchRead,
-        (true, false) => BodyKind::Search,
-        (false, _) => BodyKind::Output,
+    let kind = if searched {
+        if batch { BodyKind::BatchRead } else { BodyKind::Search }
+    } else if matches!(name, "agent" | "explore") {
+        BodyKind::Report
+    } else {
+        let command = arguments.get("command").and_then(serde_json::Value::as_str);
+        BodyKind::Output { reads_files: name == "shell" && command.is_some_and(reads_files) }
     };
     (status, shown, Some(kind))
 }
@@ -332,7 +344,12 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
         if is_compact_conversation_row(m) {
             // A notification can carry a background command's output: the
             // summary reads it redacted like a tool outcome.
-            let text = bounded(&redact_raw_secret_string(&content), SUMMARY_RUNTIME_ROW_CHARS);
+            let text = redact_raw_secret_string(&content);
+            let text = if text.starts_with("<agent ") {
+                head_tail_bounded(&text, REPORT_MAX_CHARS, REPORT_HEAD_CHARS, REPORT_TAIL_CHARS)
+            } else {
+                bounded(&text, SUMMARY_RUNTIME_ROW_CHARS)
+            };
             if !text.is_empty() {
                 let mut record = single_record(Role::User, text);
                 record.source = m.source;
@@ -500,7 +517,11 @@ pub(crate) fn trim_summary_history<'a>(
     let Some(plan) = trim_plan.filter(|plan| plan.rows_offset == 0 && head.len() == plan.expected_len) else {
         return untrimmed(0);
     };
-    let candidates = || plan.candidates.iter().filter(|candidate| candidate.old || (target_tokens.is_some() && candidate.kind != BodyKind::Output));
+    let candidates = || {
+        plan.candidates
+            .iter()
+            .filter(|candidate| candidate.old || (target_tokens.is_some() && matches!(candidate.kind, BodyKind::BatchRead | BodyKind::Search)))
+    };
     if candidates().next().is_none() {
         return untrimmed(0);
     }

@@ -38,7 +38,7 @@ const OUTCOME_LINE_MAX_CHARS: usize = 500;
 /// The outcome lines shown for what precedes a tail replay.
 const EARLIER_OUTCOME_CHARS: usize = 1_500;
 /// Lines after a failure that carry its message or place.
-pub(super) const DETAIL_LINES: usize = 2;
+pub const DETAIL_LINES: usize = 2;
 /// Fewest lines in a run of repeated or progress lines that folds: the first, the marker, the last.
 const RUN_LINES_FOLDED: usize = 4;
 
