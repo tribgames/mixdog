@@ -15,8 +15,11 @@ if [ "$family" = debian ]; then
 	apt-get install -y --no-install-recommends xvfb xauth libgtk-3-0 libnss3 libasound2 libxss1 libxtst6 \
 		libgbm1 libdrm2 libxkbcommon0 libatspi2.0-0 libsecret-1-0 libnotify4 xdg-utils ca-certificates
 else
-	dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth gtk3 nss alsa-lib libXScrnSaver libXtst mesa-libgbm \
-		libdrm libxkbcommon at-spi2-core libsecret libnotify xdg-utils which
+	packages=(xorg-x11-server-Xvfb xorg-x11-xauth gtk3 nss alsa-lib libXScrnSaver libXtst mesa-libgbm
+		libdrm libxkbcommon at-spi2-core libsecret libnotify xdg-utils which)
+	# One mirror served the 37 MB package index at 62 KB/s for ten minutes of a release (run 51506459518): below this rate
+	# dnf takes the next one. Where every mirror is that slow, its own limit applies.
+	dnf install -y --setopt=minrate=300k "${packages[@]}" || dnf install -y "${packages[@]}"
 fi
 chmod +x /w/pkg/*.AppImage
 # Every bundled native tool must load and run here: a glibc newer than this
