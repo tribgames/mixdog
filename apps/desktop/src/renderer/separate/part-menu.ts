@@ -115,7 +115,7 @@ export function rowGrip(sessionId: string, held: boolean): ReturnType<typeof gri
           part: { kind: 'conversation', sessionId },
           strip:
             currentTarget.closest('.session-sidebar') ??
-            currentTarget.closest('.pane-side-dock, .side-panel-view-place, [data-side-part]'),
+            currentTarget.closest('.composer-island-panel, .pane-side-dock, .side-panel-view-place, [data-side-part]'),
           inner: nativeCarry(currentTarget),
           opens: true,
         }

@@ -378,6 +378,10 @@ export function useSeparateWindows({
       const landing = takeLanding(key);
       endCarryOf(key);
       if (part.kind === 'settings') return;
+      if (landing?.to === 'shut') {
+        await closed(key, part, handover);
+        return;
+      }
       if (part.kind !== 'studio' && part.kind !== 'conversation' && joins(part)) {
         join(key, part, handover);
         return;

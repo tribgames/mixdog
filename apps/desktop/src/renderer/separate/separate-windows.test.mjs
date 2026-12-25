@@ -109,6 +109,11 @@ function Page({ seen, sessions }) {
       )
     ),
     h(
+      'section',
+      { className: 'composer-island-panel', 'data-box': '100 500 200 60' },
+      h('button', { 'data-agent': 'b', ...rowGrip('b', true) })
+    ),
+    h(
       'aside',
       { className: 'session-sidebar', 'data-box': '1000 0 300 800' },
       sessions.map(({ id }, at) =>
@@ -620,6 +625,49 @@ test('the button of a panel takes it out, open or not, and a press only presses 
   await again.up();
   assert.equal(seen.asked('begin').length, 2, 'one that is out is not taken out again');
 });
+test('an agent of the list over the composer comes out of that list', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const agent = seen.host.querySelector('[data-agent="b"]');
+  for (const [to, out] of [
+    [[150, 520], 0],
+    [[600, 300], 1],
+  ]) {
+    const hand = pointer(agent);
+    await hand.down(150, 520);
+    await hand.to(150, 580);
+    assert.equal(outParts().length, 1);
+    await hand.to(...to);
+    await hand.up();
+    await settle();
+    assert.equal(outParts().length, out);
+  }
+  assert.deepEqual(seen.shape(), ['session:a']);
+});
+
+test('a panel closed with its window is closed again when its button is given up', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const button = seen.host.querySelector('[data-view="visualize"]');
+  const out = async () => {
+    const hand = pointer(button);
+    await hand.down(900, 20);
+    await hand.to(900, 300);
+    return hand;
+  };
+  await (await out()).up();
+  seen.windows.handovers.set('visualize:a', { at: 'page 3' });
+  await act(async () => seen.windows.shut('visualize:a'));
+  await settle();
+  assert.equal(panelShut('visualize', 'a'), true);
+  await (await out()).escape();
+  await settle();
+  assert.equal(panelShut('visualize', 'a'), true);
+  assert.deepEqual(seen.restored, []);
+
+  await (await out()).up();
+  assert.equal(panelShut('visualize', 'a'), false);
+  assert.deepEqual(seen.windows.handovers.get('visualize:a'), { at: 'page 3' }, 'with what it had');
+});
+
 test('a part that is out opens nowhere else', async (t) => {
   const seen = await open(t, leaf('1', session('a'), session('b')));
   await act(async () => seen.windows.api.open({ kind: 'conversation', sessionId: 'a' }));

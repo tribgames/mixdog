@@ -12,7 +12,7 @@ import {
 } from '../../shared/separate-window';
 import { type Aim, aimAt, atAnEdge, type Landing, markPlace } from './aim';
 import { carriesNative, type InnerCarry } from './native-carry';
-import { outPart, separateWindows } from './out-parts';
+import { keepClosed, outPart, panelShut, separateWindows } from './out-parts';
 import { collectPart, restorePart } from './part-state';
 import { canSeparate, loadSeparateSurface } from './surfaces';
 import './carry.css';
@@ -154,6 +154,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const { pointerId, pointerType } = down;
   const start = pointOf(down);
   const strip = grip.strip?.getBoundingClientRect();
+  const shut = part.kind !== 'conversation' && 'sessionId' in part && panelShut(part.kind, part.sessionId);
   const off = pointerType === 'touch' ? CLEAR_TOUCH_PX : CLEAR_PX;
   const begins = grip.opens ? OPENS_BEGIN_PX : BEGIN_PX;
   let ready = !grip.opens;
@@ -229,19 +230,24 @@ export function hold(down: PointerEvent, grip: Grip): void {
       ...(box?.width ? { from: { x: box.left, y: box.top, width: box.width, height: box.height } } : {}),
     };
     const reading = readPart(part);
+    const stay = async () => {
+      landings.delete(key);
+      if (shut) keepClosed({ part, handover: await reading, along: [] });
+      else await keepPart(part, reading);
+    };
     canceled = () => {
       dropped = true;
-      if (begun === 'on-release') void keepPart(part, reading);
+      if (begun === 'on-release') void stay();
     };
     void api.begin(carry, reading).then(
       (answer) => {
         begun = answer;
         if (answer === 'open') end();
-        else if (answer === 'on-release' && dropped) void keepPart(part, reading);
+        else if (answer === 'on-release' && dropped) void stay();
       },
       () => {
         end();
-        void keepPart(part, reading);
+        void stay();
       }
     );
   };
@@ -281,6 +287,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const cancel = () => {
     if (phase === 'inside') inner?.cancel();
     if (phase === 'out') {
+      if (shut) landings.set(key, { to: 'shut' });
       api.cancel();
       canceled();
     }
