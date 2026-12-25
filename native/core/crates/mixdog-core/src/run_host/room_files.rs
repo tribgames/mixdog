@@ -21,6 +21,7 @@ use mixdog_store::schema::bounded::Digest;
 use super::media::{MAX_PDF_BYTES, pdf_intake_facts};
 use mixdog_core_base::rooms::ids::room_member_of_session;
 use mixdog_core_rooms::rooms::live::{LogLine, RoomFiles};
+use mixdog_core_rooms::rooms::member_turn::SubmitRefusal;
 use mixdog_core_session::session::SessionDirectory;
 use mixdog_js::to_number_of;
 use mixdog_rt::{CancellationToken, DurabilityIo, LaneToken};
@@ -361,7 +362,7 @@ fn take_upload<L: WriteLane + IoLane>(store: &Store<'_, L>, text: &str, upload: 
 
 impl SessionFiles {
     /// `preparePromptSubmissionForProvider(.., { nativePdf: false })`: each PDF checked, its page counts kept on the part.
-    async fn check_pdfs(&self, room_id: &str, prompt: &mut [Value], staged: &[(String, Vec<u8>)]) -> Result<(), String> {
+    async fn check_pdfs(&self, room_id: &str, prompt: &mut [Value], staged: &[(String, Vec<u8>)]) -> Result<(), SubmitRefusal> {
         let thread = ThreadId::from(format!("sess_room_{room_id}"));
         for part in prompt.iter_mut() {
             let mime = first_text(&[part.get("mimeType"), part.get("mediaType")], "", usize::MAX).to_lowercase();
@@ -371,7 +372,9 @@ impl SessionFiles {
                 continue;
             };
             let (bytes, size) = self.pdf_bytes(part, reference, staged).await?;
-            let facts = pdf_intake_facts(self.docs.as_ref(), &thread, &base64::engine::general_purpose::STANDARD.encode(&bytes), size).await?;
+            let facts = pdf_intake_facts(self.docs.as_ref(), &thread, &base64::engine::general_purpose::STANDARD.encode(&bytes), size)
+                .await
+                .map_err(|refused| SubmitRefusal { code: refused.code.unwrap_or_default().into(), reason: refused.message })?;
             part["pageCount"] = json!(facts.page_count.unwrap_or(0));
             part["textPages"] = json!(facts.text_pages.unwrap_or(0));
             part["textChars"] = json!(facts.text_chars.unwrap_or(0));
@@ -412,7 +415,7 @@ impl SessionFiles {
 
     /// `storedRow(row)`: a user row's `upload` taken in as a chat prompt's files are; the row keeps the stored
     /// references (`parts`), their attachment records and the bubble's image chips, never the bytes.
-    async fn stored_row(&self, room_id: &str, row: Value) -> Result<Value, String> {
+    async fn stored_row(&self, room_id: &str, row: Value) -> Result<Value, SubmitRefusal> {
         let Value::Object(mut rest) = row else { return Ok(row) };
         let upload = rest.shift_remove("upload").unwrap_or(Value::Null);
         // `String(row.text ?? '')`.
@@ -440,7 +443,7 @@ impl SessionFiles {
 
 #[async_trait]
 impl RoomFiles for SessionFiles {
-    async fn take_in(&self, room_id: &str, row: Value) -> Result<Value, String> {
+    async fn take_in(&self, room_id: &str, row: Value) -> Result<Value, SubmitRefusal> {
         let kind = row.get("kind").and_then(Value::as_str);
         // `row.upload && typeof row.upload === 'object'`.
         if kind == Some("user") && row.get("upload").is_some_and(|upload| upload.is_object() || upload.is_array()) {
@@ -622,24 +625,27 @@ pub(crate) mod tests {
     async fn a_refused_upload_stores_nothing_and_says_why_as_node_does() {
         let over_text = "x".repeat(MAX_PROMPT_TEXT_BYTES as usize + 1);
         let refusals = [
-            ("text over 1 MiB", upload_row(over_text, vec![], None), "prompt text exceeds the 1 MiB input limit"),
+            ("text over 1 MiB", upload_row(over_text, vec![], None), "", "prompt text exceeds the 1 MiB input limit"),
             (
                 "a file over 64 MiB",
                 upload_row("t".into(), vec![json!({ "type": "file", "data": b64(&vec![7u8; MAX_BLOB_BYTES + 1]), "filename": "big.bin" })], None),
+                "",
                 "prompt attachment exceeds the 64 MiB input limit",
             ),
             (
                 "an empty file",
                 upload_row("[File #1]".into(), vec![], Some(json!({ "1": { "text": "", "source": "file", "filename": "empty.txt" } }))),
+                "",
                 "prompt attachment is empty",
             ),
             (
                 "a PDF the parser refuses",
                 upload_row("t".into(), vec![json!({ "type": "file", "data": b64(b"%PDF-1.7 not a document"), "filename": "bad.pdf" })], None),
+                "media-pdf-unreadable",
                 "Invalid PDF structure.",
             ),
         ];
-        for (what, row, message) in refusals {
+        for (what, row, code, message) in refusals {
             let dir = tempfile::tempdir().unwrap();
             let rig = Rig::new();
             let lane = mixdog_rt::testing::tokens().durability_io;
@@ -651,7 +657,7 @@ pub(crate) mod tests {
                 Arc::new(BadPdf),
                 Arc::new(|_: &str| {}),
             );
-            assert_eq!(files.take_in("room01", row).await, Err(message.to_owned()), "{what}");
+            assert_eq!(files.take_in("room01", row).await, Err(SubmitRefusal { code: code.into(), reason: message.into() }), "{what}");
             let held: Vec<String> = mixdog_testkit::tree(dir.path()).into_iter().map(|(path, _)| path).collect();
             // A refusal found before the image is reached stores nothing at all, as Node's.
             assert!(
@@ -676,7 +682,7 @@ pub(crate) mod tests {
         );
         let more: Vec<Value> = (0..64u32).map(|n| json!({ "type": "file", "data": b64(&n.to_be_bytes()), "filename": format!("f{n}.bin") })).collect();
         let row = files.take_in("room01", upload_row("t".into(), more.clone(), None)).await;
-        assert_eq!(row, Err("a message can carry at most 64 files, and this one has 65".to_owned()));
+        assert_eq!(row, Err("a message can carry at most 64 files, and this one has 65".to_owned().into()));
         let held: Vec<String> = mixdog_testkit::tree(dir.path()).into_iter().map(|(path, _)| path).collect();
         assert_eq!(held, vault_import_of(bytes(PNG)).await, "nothing of the refused message is stored but its image's import");
         let row = files.take_in("room01", upload_row("t".into(), more[..63].to_vec(), None)).await.unwrap();

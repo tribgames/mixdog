@@ -287,6 +287,10 @@ test('removing the file, or a listing that now takes it, lifts the block', async
 for (const [code, headline] of [
   ['media-model-unknown', "This model isn't known to take audio or video."],
   ['media-too-long', 'An attached audio or video file is too long for this model.'],
+  [
+    'media-file-access',
+    "An attached file of this type can only be read from disk, and this session doesn't allow that.",
+  ],
   ['media-codec', ''],
 ]) {
   test(`a send the core refuses with ${code} says why and brings the draft back whole`, async (t) => {

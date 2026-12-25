@@ -7,6 +7,7 @@
 import { type AllowedCodes, appendCodedTrailer, carriedErrorDetails, readCodedTrailer } from './error-trailer';
 import { CHANNEL_CODES, channelErrorCode } from './channel-error-codes';
 import { fileErrorCode } from './file-error-codes';
+import { JUDGE_CODES, judgeErrorCode } from './judge-error-codes';
 import { MCP_CODES, mcpErrorCode } from './mcp-error-codes';
 import { isMediaCode, mediaErrorCode } from './media-error-codes';
 import { MEMORY_RUNTIME_CODES, memoryErrorCode } from './memory-error-codes';
@@ -27,6 +28,7 @@ const PAGE_CODES: ReadonlySet<string> = new Set([
   ...VOICE_CODES,
   ...MCP_CODES,
   ...CHANNEL_CODES,
+  ...JUDGE_CODES,
 ]);
 
 /** The codes a page decides on, so the only ones whose message carries a trailer. */
@@ -56,7 +58,7 @@ export function codedErrorParams(code: unknown, value: unknown): CodedErrorParam
   return Object.keys(params).length ? params : undefined;
 }
 
-/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice, MCP, media or channel),
+/** The structured code an error carries (file, room, remote, schedule, memory runtime, voice, MCP, media, channel or judge),
  *  or undefined. */
 export function codedErrorCode(error: unknown): string | undefined {
   return (
@@ -68,7 +70,8 @@ export function codedErrorCode(error: unknown): string | undefined {
     voiceErrorCode(error) ??
     mcpErrorCode(error) ??
     mediaErrorCode(error) ??
-    channelErrorCode(error)
+    channelErrorCode(error) ??
+    judgeErrorCode(error)
   );
 }
 

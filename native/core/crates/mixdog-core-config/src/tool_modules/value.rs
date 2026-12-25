@@ -6,6 +6,8 @@ use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
+use super::ToolModulesError;
+
 pub(super) type Doc = Map<String, Value>;
 
 pub const INSTRUCTION_FILES_MODES: [&str; 4] = ["all", "agents", "claude", "off"];
@@ -271,15 +273,25 @@ impl EffortJudgeChoice {
     }
 }
 
+/// The refusals of a judge's address a client words by their code.
+pub(super) const JUDGE_ADDRESS_INVALID: &str = "JUDGE_ADDRESS_INVALID";
+const JUDGE_ADDRESS_INSECURE: &str = "JUDGE_ADDRESS_INSECURE";
+
 /// The judge's address is held to the rule of a custom provider's: plain HTTP reaches this computer only.
-pub fn check_judge_address(text: &str) -> Result<(), String> {
-    let refused = || "The judge address must be an http or https URL without a user name, query or fragment.".to_owned();
+pub fn check_judge_address(text: &str) -> Result<(), ToolModulesError> {
+    let refused = || ToolModulesError::Refused {
+        code: JUDGE_ADDRESS_INVALID,
+        message: "The judge address must be an http or https URL without a user name, query or fragment.".into(),
+    };
     let url = url::Url::parse(text).map_err(|_| refused())?;
     let plain = url.username().is_empty() && url.password().is_none() && url.query().is_none() && url.fragment().is_none();
     if !matches!(url.scheme(), "http" | "https") || !url.has_host() || !plain {
         return Err(refused());
     }
-    mixdog_ai::providers::custom::config::assert_safe_base_url(text).map_err(|_| "The judge address must use https unless it is on this computer.".to_owned())
+    mixdog_ai::providers::custom::config::assert_safe_base_url(text).map_err(|_| ToolModulesError::Refused {
+        code: JUDGE_ADDRESS_INSECURE,
+        message: "The judge address must use https unless it is on this computer.".into(),
+    })
 }
 
 fn judge_origin(address: &str) -> Option<String> {
@@ -299,8 +311,9 @@ pub fn judge_key_for<'a>(address: &str, secret: &'a str) -> Option<&'a str> {
 }
 
 /// The stored choice with `patch` applied; only the choice's own fields are kept.
-pub(super) fn patched_effort_judge(stored: Option<&Value>, patch: &Value) -> Result<Value, String> {
-    let patch = patch.as_object().ok_or("The judge choice must be an object.")?;
+pub(super) fn patched_effort_judge(stored: Option<&Value>, patch: &Value) -> Result<Value, ToolModulesError> {
+    let invalid = |message: &str| ToolModulesError::InvalidArgument(message.to_owned());
+    let patch = patch.as_object().ok_or_else(|| invalid("The judge choice must be an object."))?;
     let mut next = stored.and_then(Value::as_object).cloned().unwrap_or_default();
     for (key, value) in patch {
         let text = value.as_str().map(str::trim);
@@ -318,13 +331,13 @@ pub(super) fn patched_effort_judge(stored: Option<&Value>, patch: &Value) -> Res
                 next.insert(key.clone(), json!(text));
             }
             ("route", None) if value.is_object() => {
-                let route = mixdog_ai::service::admin_route::normalize_workflow_route(value, &json!({}), true)?;
-                let route = route.as_ref().and_then(Value::as_object).ok_or("The judge route must name a provider and a model.")?;
+                let route = mixdog_ai::service::admin_route::normalize_workflow_route(value, &json!({}), true).map_err(ToolModulesError::InvalidArgument)?;
+                let route = route.as_ref().and_then(Value::as_object).ok_or_else(|| invalid("The judge route must name a provider and a model."))?;
                 let mut route = mixdog_ai::service::admin_route::primary_route_fields(route);
                 route.retain(|key, _| matches!(key.as_str(), "provider" | "model" | "effort" | "fast" | "modelParameters" | "account"));
                 next.insert(key.clone(), Value::Object(route));
             }
-            _ => return Err(format!("The judge choice has no such {key}.")),
+            _ => return Err(ToolModulesError::InvalidArgument(format!("The judge choice has no such {key}."))),
         }
     }
     Ok(Value::Object(next))

@@ -230,8 +230,8 @@ mod tests {
             async fn folders(&self, _: &ThreadId) -> Vec<String> {
                 Vec::new()
             }
-            async fn read_unasked(&self, _: &ThreadId, _: &std::path::Path, _: &str) -> Result<(), String> {
-                self.0.clone()
+            async fn read_unasked(&self, _: &ThreadId, _: &std::path::Path, _: &str) -> Option<Result<(), String>> {
+                Some(self.0.clone())
             }
         }
         let caller = Arc::new(Caller(verdict));

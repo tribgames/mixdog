@@ -225,13 +225,11 @@ test('no identity or an unknown identity resolves no data (no token-only fallbac
   assert.deepEqual(ids(sentFileSource(chip, 'msg-other')), []);
 });
 
-test('a never-accepted submission registers nothing (registration is explicit)', () => {
+test('one submission reads nothing registered for another, even under the same token', () => {
   const chip = { token: '[File #5: r.txt]', tokenKind: 'File', name: 'r.txt' };
-  // The composer calls registerSentAttachments only after `accepted === true`;
-  // a rejected id therefore stays unresolvable even if the token is reused.
-  registerSentAttachments('accepted-1', sentAttachmentData([{ ...pending, token: chip.token, data: 'ok' }]));
-  assert.equal(sentFileSource(chip, 'rejected-1').text, undefined);
-  assert.equal(sentFileSource(chip, 'accepted-1').text, 'ok');
+  registerSentAttachments('sent-1', sentAttachmentData([{ ...pending, token: chip.token, data: 'ok' }]));
+  assert.equal(sentFileSource(chip, 'sent-2').text, undefined);
+  assert.equal(sentFileSource(chip, 'sent-1').text, 'ok');
 });
 
 test('sentAttachmentData skips images and tokenless attachments', () => {

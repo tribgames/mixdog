@@ -127,12 +127,10 @@ impl CallerReads for PipelineDispatcher {
         self.sessions.session(thread).map(|live| session_folders(&live.header.header())).unwrap_or_default()
     }
 
-    async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Result<(), String> {
-        let Some(live) = self.sessions.session(thread) else {
-            return Err(format!("session {} is not running", thread.as_str()));
-        };
+    async fn read_unasked(&self, thread: &ThreadId, cwd: &Path, path: &str) -> Option<Result<(), String>> {
+        let live = self.sessions.session(thread)?;
         let gate = self.gate(live, thread, cwd, Arc::new(NeverAsked), CancellationToken::new());
-        gate.runs_unasked(&format!("handoff-read-{}", uuid::Uuid::now_v7()), "read", serde_json::json!({ "file_path": path }), cwd).await
+        Some(gate.runs_unasked(&format!("handoff-read-{}", uuid::Uuid::now_v7()), "read", serde_json::json!({ "file_path": path }), cwd).await)
     }
 }
 

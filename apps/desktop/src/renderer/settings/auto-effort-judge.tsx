@@ -11,8 +11,9 @@ import { useSidebarReferences } from '../sidebar-reference-cache';
 import type { CapabilityApi, RecordValue } from './capability-data';
 import { ExtensionAction, ExtensionItemRow } from './extension-detail';
 
-/** Saves the changed fields, and the API key where one is given; resolves whether it was saved. */
-export type SaveJudge = (patch: RecordValue, key?: string) => Promise<boolean>;
+/** Saves the changed fields, and the API key where one is given. `refused`: why the address was not taken, in words; any
+ *  other failure is told by its toast. */
+export type SaveJudge = (patch: RecordValue, key?: string) => Promise<{ saved: boolean; refused?: string }>;
 
 const API_ADDRESS = 'https://api.typesafe.ai';
 const API_MODEL = 'jev-latest';
@@ -63,25 +64,30 @@ function JudgeModel({
   );
 }
 
-/** A text setting saved on Enter or when the field is left. */
+/** A text setting saved on Enter or when the field is left; a refused one stays in the field to be corrected. */
 function JudgeText({
   label,
   value,
   placeholder,
   disabled,
+  onEdit,
   onSave,
 }: {
   label: string;
   value: string;
   placeholder: string;
   disabled: boolean;
-  onSave(value: string): Promise<boolean>;
+  onEdit?(): void;
+  onSave(value: string): ReturnType<SaveJudge>;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const save = () => {
     if (draft === null) return;
     if (draft.trim() === value) setDraft(null);
-    else void onSave(draft.trim()).finally(() => setDraft(null));
+    else
+      void onSave(draft.trim()).then(({ refused }) => {
+        if (!refused) setDraft(null);
+      });
   };
   return (
     <span className="auto-effort-judge-field">
@@ -92,7 +98,10 @@ function JudgeText({
         spellCheck={false}
         autoComplete="off"
         disabled={disabled}
-        onChange={(event) => setDraft(event.currentTarget.value)}
+        onChange={(event) => {
+          setDraft(event.currentTarget.value);
+          onEdit?.();
+        }}
         onBlur={save}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur();
@@ -122,7 +131,7 @@ function JudgeKey({
   const save = () => {
     if (!key.trim()) return;
     // The key belongs to the address shown here, which another device may have changed since.
-    void onSave({ address }, key.trim()).then((done) => {
+    void onSave({ address }, key.trim()).then(({ saved: done }) => {
       if (done) close();
     });
   };
@@ -181,6 +190,12 @@ export function AutoEffortJudgeRows({
 }) {
   const external = judge.kind === 'external';
   const usesApi = judge.source === 'api';
+  const [addressFault, setAddressFault] = useState<string>();
+  const save: SaveJudge = async (patch, key) => {
+    const result = await onSave(patch, key);
+    if ('address' in patch) setAddressFault(result.refused);
+    return result;
+  };
   return (
     <>
       <ExtensionItemRow
@@ -207,7 +222,7 @@ export function AutoEffortJudgeRows({
               { value: 'local', label: t('Default model') },
               { value: 'external', label: t('External model') },
             ]}
-            onChange={(kind) => void onSave({ kind })}
+            onChange={(kind) => void save({ kind })}
           />
         }
       />
@@ -224,7 +239,7 @@ export function AutoEffortJudgeRows({
                 { value: 'model', label: t('Connected model') },
                 { value: 'api', label: t('API') },
               ]}
-              onChange={(source) => void onSave({ source })}
+              onChange={(source) => void save({ source })}
             />
           }
         />
@@ -232,20 +247,22 @@ export function AutoEffortJudgeRows({
       {external && !usesApi ? (
         <ExtensionItemRow
           title={t('Model')}
-          control={<JudgeModel api={api} route={record(judge.route)} disabled={disabled} onSave={onSave} />}
+          control={<JudgeModel api={api} route={record(judge.route)} disabled={disabled} onSave={save} />}
         />
       ) : null}
       {external && usesApi ? (
         <>
           <ExtensionItemRow
             title={t('Address')}
+            fault={addressFault}
             control={
               <JudgeText
                 label={t('Address')}
                 value={String(judge.address || '')}
                 placeholder={API_ADDRESS}
                 disabled={disabled}
-                onSave={(address) => onSave({ address })}
+                onEdit={() => setAddressFault(undefined)}
+                onSave={(address) => save({ address })}
               />
             }
           />
@@ -257,7 +274,7 @@ export function AutoEffortJudgeRows({
                 value={String(judge.model || '')}
                 placeholder={API_MODEL}
                 disabled={disabled}
-                onSave={(model) => onSave({ model })}
+                onSave={(model) => save({ model })}
               />
             }
           />
@@ -267,8 +284,9 @@ export function AutoEffortJudgeRows({
               <JudgeKey
                 address={String(judge.address || '')}
                 saved={judge.keySaved === true}
-                disabled={disabled}
-                onSave={onSave}
+                // A refused address stands in its field, unsaved: a key given now would go to the address saved before.
+                disabled={disabled || addressFault !== undefined}
+                onSave={save}
               />
             }
           />

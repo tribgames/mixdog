@@ -31,6 +31,16 @@ const CORE = readFileSync(
   'utf8'
 );
 const CORE_CODES = [...CORE.matchAll(/MediaReason::[^\n]* => "(media-[a-z-]+)"/g)].map(([, code]) => code);
+const INTAKE = ['mixdog-core/src/run_host/prompt_intake.rs', 'mixdog-core-host-media/src/media.rs'].map((path) =>
+  readFileSync(new URL(`../../../../native/core/crates/${path}`, import.meta.url), 'utf8')
+);
+const FILE_CODES = [
+  'media-file-access',
+  'media-file-missing',
+  'media-pdf-pages',
+  'media-pdf-size',
+  'media-pdf-unreadable',
+];
 
 async function inEvery(languages, check) {
   try {
@@ -106,6 +116,20 @@ test('every media notice and refusal is worded in every language', () =>
       }
     }
   ));
+
+test('a file the core refused is worded in every language, by its reason', () => {
+  const named = new Set(INTAKE.flatMap((source) => source.match(/media-(?:file|pdf)-[a-z]+/g)));
+  assert.deepEqual([...named].sort(), FILE_CODES, 'the reasons the core gives');
+  const english = FILE_CODES.map((code) => mediaRefusalText(code, 'core words'));
+  assert.ok(!english.includes('core words'), english.join('\n'));
+  return inEvery(
+    LANGUAGES.filter((value) => value !== 'en'),
+    (language) => {
+      const texts = FILE_CODES.map((code) => mediaRefusalText(code, 'core words'));
+      assert.equal(new Set([...texts, ...english]).size, 2 * FILE_CODES.length, `${language}: ${texts.join('\n')}`);
+    }
+  );
+});
 
 test('a refusal is worded by its code; a code this build does not know shows the words of the core', () => {
   assert.equal(mediaRefusalText('media-model', 'x'), "This model can't take the attached audio or video.");

@@ -113,7 +113,7 @@ export function useComposerMediaRefusal({
   const refuse = useCallback(
     (error: unknown, sent: readonly ComposerAttachment[]) => {
       const reason = composerSubmitErrorText(error);
-      // The core's own words name the file, the model and its limit.
+      // The core's own words name the file, and the model with its limit.
       const words = displayErrorMessage(error);
       setRefused({ reason, target, files: sent.filter(isMedia).map(({ data }) => data) });
       notice.current = showNotice(reason, 'error', { headline: true, ...(words === reason ? {} : { details: words }) });

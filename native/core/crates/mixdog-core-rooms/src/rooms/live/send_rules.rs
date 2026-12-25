@@ -48,6 +48,18 @@ async fn a_message_to_a_room_that_is_not_hosted_is_refused() {
     assert!(rig.daemon.appended.lock().unwrap().is_empty());
 }
 
+/// The sender's client words a refused file by its code, as in a conversation.
+#[tokio::test]
+async fn a_message_whose_file_is_refused_answers_the_refusals_code_and_words() {
+    let rig = rig(&["a", "b"]).await;
+    rig.live.bind_relays(Arc::new(|_: &str, _: &str| {}));
+    let calls = RoomCalls::new(Arc::new(Fake::default()), Arc::new(|_: &str| {}));
+    let error = rig.live.send(&rig.rooms, &calls, &message("sess_room_room01", "broken", "sub-1")).await.expect_err("refused");
+    let mixdog_core_api::CoreError::DomainError { code, message, .. } = crate::rooms::service::failure(error) else { panic!("a coded refusal") };
+    assert_eq!((code.as_deref(), message.as_deref()), (Some("media-pdf-unreadable"), Some("Invalid PDF structure.")));
+    assert!(rig.daemon.appended.lock().unwrap().is_empty() && stored(&rig).await.submissions.is_empty());
+}
+
 #[tokio::test]
 async fn the_room_keeps_only_the_newest_sixty_four_submission_ids() {
     let rig = rig(&["a", "b"]).await;

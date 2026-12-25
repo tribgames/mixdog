@@ -56,8 +56,8 @@ struct Reads(bool);
 
 #[async_trait]
 impl ReadAccess for Reads {
-    async fn may_read(&self, _: &ThreadId, _: &str) -> bool {
-        self.0
+    async fn may_read(&self, _: &ThreadId, _: &str) -> Option<bool> {
+        Some(self.0)
     }
 }
 

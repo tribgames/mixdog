@@ -646,7 +646,8 @@ export function useComposerSubmission({
           .join('\n');
         const priorRetry = submissionRetryRef.current;
         const submissionId = priorRetry?.key === retryKey ? priorRetry.id : nextComposerSubmissionId();
-        // Keyed by this submission, unique across chats: attachment ids restart at 1.
+        // Keyed by this submission, unique across chats: attachment ids restart at 1. Before the submit, whose bubble and
+        // row can be drawn (and are not drawn again) before the host's answer is back.
         registerSentImages(
           submissionId,
           imageAttachments.map((attachment) => ({
@@ -655,6 +656,7 @@ export function useComposerSubmission({
             dataUrl: attachmentDataUrl(attachment),
           }))
         );
+        registerSentAttachments(submissionId, sentAttachmentData(committedAttachments));
         retainComposerSubmissionRecovery(
           {
             id: submissionId,
@@ -721,7 +723,6 @@ export function useComposerSubmission({
               onTrayCleared?.('store');
             }
           }
-          registerSentAttachments(submissionId, sentAttachmentData(committedAttachments));
           if (selectedSkill) onSkillSubmitted?.(selectedSkill);
           resolveComposerSubmissionRecovery(submissionId);
           if (submissionRetryRef.current?.id === submissionId) submissionRetryRef.current = null;

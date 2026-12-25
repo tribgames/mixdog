@@ -338,7 +338,7 @@ fn require_boolean(args: &Value, field: &str) -> Result<bool, PortError> {
 
 fn from_modules(error: ToolModulesError) -> PortError {
     match error {
-        ToolModulesError::InvalidArgument(message) => invalid("args", message),
+        ToolModulesError::InvalidArgument(message) | ToolModulesError::Refused { message, .. } => invalid("args", message),
         ToolModulesError::Failed(message) => PortError::Failed { capability: "setup".into(), message },
         ToolModulesError::Config(error) => PortError::Failed { capability: "config".into(), message: error.to_string() },
     }

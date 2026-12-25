@@ -63,13 +63,19 @@ fn file_part(part: &Value) -> Option<ContentPart> {
     Some(ContentPart::File { source, mime_type: mime_type.to_owned(), filename: filename.map(str::to_owned), text: None })
 }
 
+const FILE_GONE: &str = "media-file-missing";
+
+fn refusal(code: &'static str, message: String) -> IntakeRefusal {
+    IntakeRefusal { code: Some(code), message }
+}
+
 impl PdfPromptIntake {
-    async fn bytes_of(&self, source: &BinarySource) -> Result<Vec<u8>, String> {
+    async fn bytes_of(&self, source: &BinarySource) -> Result<Vec<u8>, IntakeRefusal> {
         match source {
-            BinarySource::Base64(data) => STANDARD.decode(data).map_err(|error| error.to_string()),
+            BinarySource::Base64(data) => STANDARD.decode(data).map_err(|error| error.to_string().into()),
             BinarySource::AttachmentRef(reference) => self.reader.read(reference).await.map_err(|error| match error {
-                ReadError::Permanent => format!("attachment {reference} is missing"),
-                ReadError::Other(message) => message,
+                ReadError::Permanent => refusal(FILE_GONE, format!("attachment {reference} is missing")),
+                ReadError::Other(message) => message.into(),
             }),
         }
     }
@@ -85,23 +91,27 @@ impl PdfPromptIntake {
                 continue;
             }
             let bytes = self.bytes_of(source).await?;
-            if no_inline_form(mime_type, name, &STANDARD.encode(&bytes)) && !self.placement.reads_stored(thread, &bytes).await {
+            if no_inline_form(mime_type, name, &STANDARD.encode(&bytes)) && self.placement.refuses_stored(thread, &bytes).await {
                 refused.push(if name.is_empty() { "The file" } else { name });
             }
         }
         if refused.is_empty() || (self.media_support)(provider, model).await.is_none() {
             return Ok(());
         }
-        Err(format!("{}: not sent. The model can open this type of file only with its read tool, which this session does not allow.", refused.join(", "))
-            .into())
+        Err(refusal(
+            "media-file-access",
+            format!("{}: not sent. The model can open this type of file only with its read tool, which this session does not allow.", refused.join(", ")),
+        ))
     }
 
-    async fn admit_pdf(&self, thread: &ThreadId, provider: &str, source: &BinarySource) -> Result<(), String> {
+    async fn admit_pdf(&self, thread: &ThreadId, provider: &str, source: &BinarySource) -> Result<(), IntakeRefusal> {
         let bytes = self.bytes_of(source).await?;
-        let facts = pdf_intake_facts(&*self.docs, thread, &STANDARD.encode(&bytes), bytes.len() as u64).await?;
+        let facts = pdf_intake_facts(&*self.docs, thread, &STANDARD.encode(&bytes), bytes.len() as u64)
+            .await
+            .map_err(|refused| IntakeRefusal { code: refused.code, message: refused.message })?;
         let pages = facts.page_count.unwrap_or(0);
-        if pages > MAX_PDF_PAGES && (self.native_pdf)(provider) && !self.placement.reads_stored(thread, &bytes).await {
-            return Err(format!("PDF has {pages} pages; maximum supported attachment is {MAX_PDF_PAGES} pages"));
+        if pages > MAX_PDF_PAGES && (self.native_pdf)(provider) && self.placement.refuses_stored(thread, &bytes).await {
+            return Err(refusal("media-pdf-pages", format!("PDF has {pages} pages; maximum supported attachment is {MAX_PDF_PAGES} pages")));
         }
         Ok(())
     }
@@ -120,7 +130,7 @@ impl PdfPromptIntake {
             if let MediaBytes::Stored(reference) = part.bytes
                 && !learn_stored(self.reader.as_ref(), reference, part.mime, part.name).await?
             {
-                return Err(format!("attachment {reference} is missing").into());
+                return Err(refusal(FILE_GONE, format!("attachment {reference} is missing")));
             }
             let Some(item) = part.item() else {
                 refused.push(("media-format", format!("{name} was not sent to {model}: its data is not readable {}.", part.kind.name())));
@@ -179,8 +189,8 @@ mod tests {
     struct Reads(bool);
     #[async_trait]
     impl ReadAccess for Reads {
-        async fn may_read(&self, _: &ThreadId, _: &str) -> bool {
-            self.0
+        async fn may_read(&self, _: &ThreadId, _: &str) -> Option<bool> {
+            Some(self.0)
         }
     }
 
@@ -255,7 +265,7 @@ mod tests {
         );
         assert_eq!(admit("gemini", "hears", CLIP).await, Ok(()));
         assert_eq!(admit("acp", "deaf", CLIP).await, Ok(()), "an agent decides for itself");
-        assert_eq!(admit("gemini", "hears", GONE).await, Err(format!("attachment {GONE} is missing").into()));
+        assert_eq!(admit("gemini", "hears", GONE).await, Err(refusal("media-file-missing", format!("attachment {GONE} is missing"))));
         let words = json!({ "input": { "prompt": [{ "type": "text", "text": "hi" }] } });
         assert_eq!(intake().admit(&thread, "gemini", "deaf", &words).await, Ok(()));
     }
@@ -275,7 +285,7 @@ mod tests {
         // A session that may not read the path is told no path: the refusal stands where the provider is sent the PDF itself.
         let blind = intake_in(dir.path(), false);
         let params = json!({ "input": { "prompt": [{ "type": "file", "data": data, "mimeType": "application/pdf", "filename": "book.pdf" }] } });
-        let refused = Err("PDF has 101 pages; maximum supported attachment is 100 pages".to_owned().into());
+        let refused = Err(refusal("media-pdf-pages", "PDF has 101 pages; maximum supported attachment is 100 pages".to_owned()));
         assert_eq!(blind.admit(&thread, "anthropic", "m", &params).await, refused);
         assert_eq!(blind.admit(&thread, "gemini", "m", &params).await, Ok(()), "sent as its text");
         let stored = json!([{ "type": "file", "attachmentRef": stored, "mimeType": "application/pdf", "filename": "book.pdf" }]);
@@ -291,13 +301,11 @@ mod tests {
         let zip = file(b"PK\x03\x04", "application/zip", "backup.zip");
         let admit = async |reads: bool, provider: &str, parts: Value| {
             let intake = intake_in(dir.path(), reads);
-            intake.admit(&thread, provider, "m", &json!({ "input": { "prompt": parts } })).await.map_err(|refusal| refusal.message)
+            intake.admit(&thread, provider, "m", &json!({ "input": { "prompt": parts } })).await
         };
         let refused = admit(false, "gemini", json!([zip, file(b"\0\x01", "application/octet-stream", "data.bin")])).await;
-        assert_eq!(
-            refused,
-            Err("backup.zip, data.bin: not sent. The model can open this type of file only with its read tool, which this session does not allow.".to_owned())
-        );
+        let words = "backup.zip, data.bin: not sent. The model can open this type of file only with its read tool, which this session does not allow.";
+        assert_eq!(refused, Err(refusal("media-file-access", words.to_owned())));
         assert_eq!(admit(true, "gemini", json!([zip])).await, Ok(()));
         assert_eq!(admit(false, "acp", json!([zip])).await, Ok(()), "an agent opens the file with its own tools");
         let inline = json!([file(b"notes", "text/plain", "a.txt"), file(b"PK", "application/zip", "plan.docx"), file(b"x", "application/msword", "old.doc")]);
