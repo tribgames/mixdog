@@ -2050,6 +2050,7 @@
   "Costs more than the {{credits}} credits left.": "Стоит больше оставшихся {{credits}} кредитов.",
   "Costs more than the {{credits}} credits one run may spend.": "Стоит больше {{credits}} кредитов, доступных на одну генерацию.",
   "could not be loaded.": "не удалось загрузить.",
+  "Could not be read": "Не удалось прочитать",
   "Could not cancel — this generation was already submitted and will be charged.": "Не удалось отменить — эта генерация уже отправлена и будет списана.",
   "Could not check whether agent tasks are running. Installing now may stop them.": "Не удалось проверить, выполняются ли задачи агентов. Установка сейчас может остановить их.",
   "Could not complete the connection.": "Не удалось завершить подключение.",

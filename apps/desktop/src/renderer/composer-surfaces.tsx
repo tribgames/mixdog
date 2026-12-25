@@ -378,6 +378,7 @@ export function AttachmentChips({
               !unread && attachment.contentDigest?.of === attachment.data ? attachment.contentDigest.sha256 : undefined
             }
             meta={unread ? preview?.meta : composerCardMeta(attachment)}
+            problem={attachment.parked?.lost ? t('Could not be read') : undefined}
             menu={
               unread
                 ? menuProps(composerAttachmentSource({ ...attachment, data: ' ' }), () =>

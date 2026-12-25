@@ -17,7 +17,7 @@ import { BrowserApprovalHost } from '../BrowserApprovalHost';
 import { loadCommandSurfaceModule } from '../command-surface-loader';
 import { type ComposerElementActions, ComposerElementActionsProvider } from '../composer-element-actions';
 import { forgetComposerScope } from '../composer-draft';
-import { collectConversation, restoreConversation } from '../conversation-handover';
+import { collectConversation, restoreConversation, spendHandover } from '../conversation-handover';
 import { commandSurfaceSnapshotsEqual } from '../desktop-snapshot-store';
 import { showDesktopToast } from '../desktop-toasts';
 import { EMPTY_SNAPSHOT } from '../desktop-types';
@@ -57,19 +57,10 @@ const TITLE_REFERENCES = ['agents'] as const;
 const NO_REFERENCES: Parameters<typeof useSidebarReferences>[1] = [];
 const NO_VIEWS: ComposerElementActions['views'] = [];
 const NO_DESCRIPTORS: ComposerElementActions['descriptors'] = new Map();
-const TAKEN_KEY = 'mixdog.separate-conversation-taken';
 const noop = (): void => undefined;
 
 function tellMainWindow(message: SeparateMessage): void {
   window.mixdogDesktop?.separate?.self?.tell(message);
-}
-
-/** Taken once: a page loaded again in its window is given the same handover, whose message may have been sent since. */
-function takeHandover(sessionId: string, handover: SeparateSurfaceProps['handover']): void {
-  const id = String(handover.id ?? '');
-  if (id && sessionStorage.getItem(TAKEN_KEY) === id) return;
-  restoreConversation(sessionId, handover);
-  if (id) sessionStorage.setItem(TAKEN_KEY, id);
 }
 
 /** The conversation's row, its read marks, and the end of the window with its session. */
@@ -213,7 +204,7 @@ async function inheritInMainWindow(
 
 function ConversationSurface({ part: { sessionId }, handover, onClose }: SeparateSurfaceProps<ConversationPart>) {
   // Before anything below reads what it brings.
-  useState(() => takeHandover(sessionId, handover));
+  useState(() => restoreConversation(sessionId, handover));
   useLayoutEffect(() => {
     defaultSessionLaneStore.start();
     setOpenSessionViews([sessionId]);
@@ -247,8 +238,11 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
   useOwnShortcuts(sessionId, tab, panel.shown, onClose);
 
   const submit = useCallback<ReturnType<Parameters<typeof createPaneConversationRenderer>[0]['paneSubmitFor']>>(
-    async (content, options) => window.mixdogDesktop.submitToSession(sessionId, content, options),
-    [sessionId]
+    async (content, options) => {
+      spendHandover(String(handover.id ?? ''));
+      return window.mixdogDesktop.submitToSession(sessionId, content, options);
+    },
+    [sessionId, handover.id]
   );
   const elementActions = useMemo<ComposerElementActions>(
     () => ({

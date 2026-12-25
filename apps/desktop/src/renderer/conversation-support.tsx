@@ -48,7 +48,7 @@ import { PreviewedTurnChangesCard, type TurnPreviewContext } from './transcript-
 import { ToolTurnProvider, TurnChangesFooterPill } from './TurnChangesCard';
 import { turnRecordOf, type TurnChangesRef } from './turn-changes-model';
 import { desktopPromptDisplayText, pendingPromptImages, type PendingPromptItem } from './conversation-prompt-items';
-import { nextComposerSubmissionId, trackSendingPrompt } from './composer-draft';
+import { nextComposerSubmissionId, submissionHasComposer, trackSendingPrompt } from './composer-draft';
 
 declareDrawnFromProps(ToolTurnProvider, TranscriptAssistantRow);
 
@@ -235,10 +235,13 @@ export function useConversationComposerActions({
   // biome-ignore lint/correctness/useExhaustiveDependencies: stable refs and state setters, read at call time.
   const composerSubmit = useCallback(async (content: DesktopPromptContent, options?: DesktopSubmitOptions) => {
     const submissionId = String(options?.id || '').trim() || nextComposerSubmissionId();
-    const optimistic = optimisticPromptFor(content, options, {
-      id: submissionId,
-      queuedBehindTurn: queuedBehindTurnAtSubmit.current,
-    });
+    const queuedBehindTurn = queuedBehindTurnAtSubmit.current;
+    const retry = { content, options: { ...options, id: submissionId } };
+    const optimistic: PendingPromptItem = {
+      ...optimisticPromptFor(content, options, { id: submissionId, queuedBehindTurn }),
+      // "Send again" on a bubble: the bubble alone holds the message.
+      ...(options?.retryFailedTurn || submissionHasComposer(submissionId) ? {} : { retry }),
+    };
     const trackedSubmittedAt = optimistic.submittedAt;
     const materializingDraft = draftModeRef.current;
     if (materializingDraft) suppressDraftSubmitPaintHandoff.current = true;
@@ -256,11 +259,7 @@ export function useConversationComposerActions({
     // it as sent.
     const keepFailedSteer = () => {
       setOptimisticPrompts((current) =>
-        current.map((item) =>
-          String(item.id) === submissionId
-            ? { ...item, steer: 'failed' as const, retry: { content, options: { ...options, id: submissionId } } }
-            : item
-        )
+        current.map((item) => (String(item.id) === submissionId ? { ...item, steer: 'failed' as const, retry } : item))
       );
       return true;
     };
@@ -270,17 +269,13 @@ export function useConversationComposerActions({
     };
     let accepted: unknown;
     try {
-      const send = () =>
-        composerActions.current.submit(content, {
-          ...options,
-          id: submissionId,
-          submittedAt: trackedSubmittedAt,
-        });
+      const sentOptions = { ...retry.options, submittedAt: trackedSubmittedAt };
+      const send = () => composerActions.current.submit(content, sentOptions);
       // An idle refusal belongs to the composer that restores the draft; the
       // global invocation handler would announce it and turn it into a second refusal.
       const result =
         optimistic.queuedBehindTurn || options?.retryFailedTurn ? composerActions.current.invokeResult(send) : send();
-      if (!materializingDraft && !optimistic.queuedBehindTurn) trackSendingPrompt(optimistic, result);
+      if (!materializingDraft) trackSendingPrompt({ prompt: optimistic, content, options: sentOptions }, result);
       accepted = await result;
     } catch (error) {
       rollbackPendingFlags();

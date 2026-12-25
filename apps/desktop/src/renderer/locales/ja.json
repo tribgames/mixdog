@@ -1885,6 +1885,7 @@
   "Costs more than the {{credits}} credits left.": "残りの{{credits}}クレジットを超えます。",
   "Costs more than the {{credits}} credits one run may spend.": "1回に使える{{credits}}クレジットを超えます。",
   "could not be loaded.": "読み込めませんでした。",
+  "Could not be read": "読み取れません",
   "Could not cancel — this generation was already submitted and will be charged.": "キャンセルできませんでした。この生成はすでに送信済みのため課金されます。",
   "Could not check whether agent tasks are running. Installing now may stop them.": "エージェントのタスクが実行中か確認できませんでした。今インストールすると停止する可能性があります。",
   "Could not complete the connection.": "接続を完了できませんでした。",

@@ -1940,6 +1940,7 @@
   "Costs more than the {{credits}} credits left.": "Kostet mehr als die verbleibenden {{credits}} Credits.",
   "Costs more than the {{credits}} credits one run may spend.": "Kostet mehr als die {{credits}} Credits, die eine Generierung ausgeben darf.",
   "could not be loaded.": "konnte nicht geladen werden.",
+  "Could not be read": "Nicht lesbar",
   "Could not cancel — this generation was already submitted and will be charged.": "Abbruch nicht möglich – diese Generierung wurde bereits übermittelt und wird berechnet.",
   "Could not check whether agent tasks are running. Installing now may stop them.": "Es konnte nicht geprüft werden, ob Agent-Aufgaben laufen. Eine sofortige Installation kann sie beenden.",
   "Could not complete the connection.": "Die Verbindung konnte nicht abgeschlossen werden.",

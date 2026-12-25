@@ -36,6 +36,8 @@ export function handedOverOf(sessionId: string): [string, unknown][] {
   });
 }
 
+/** A part that stood here all along kept its own. */
 export function adoptHandedOver(sessionId: string, parts: readonly (readonly [string, unknown])[]): void {
-  arrived.set(sessionId, new Map(parts));
+  const standing = holders.get(sessionId);
+  arrived.set(sessionId, new Map(parts.filter(([name]) => !standing?.has(name))));
 }
