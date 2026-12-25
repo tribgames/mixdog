@@ -482,7 +482,6 @@ test('the window shows its list at the left at the full height, at its first siz
     await page.evaluate(() => window.showSurface({}));
     await standing(page);
     await tilesBecome(page, ['work-0', 'work-1', 'work-2', 'work-3', 'work-4', 'work-5']);
-    if (process.env.STUDIO_SHOTS) await page.screenshot({ path: `${process.env.STUDIO_SHOTS}/${width}.png` });
     const { list, pane, composer } = await page.evaluate(() => {
       const box = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
       return {
