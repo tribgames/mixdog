@@ -72,15 +72,31 @@ export function turnPages(
 
   const { on, off } = listening(banner);
   let drag: Drag | null = null;
+  /** The last press carried the strip: a click it still ends in, as on iOS, presses nothing. */
+  let carried = false;
   on('pointerdown', ({ button, isPrimary, pointerId, clientX, clientY, timeStamp }) => {
+    carried = false;
     if (button !== 0 || !isPrimary) return;
     drag = { id: pointerId, x: clientX, y: clientY, at: timeStamp, from: 0, trail: [] };
   });
-  on('pointermove', ({ pointerId, buttons, clientX: x, clientY: y, timeStamp: at }) => {
+  const endDrag = ({ pointerId, type, timeStamp }: PointerEvent) => {
     if (pointerId !== drag?.id) return;
-    // Let go outside the banner, before the drag took the pointer.
-    if (!buttons) {
-      drag = null;
+    const { trail, from, x } = drag;
+    drag = null;
+    const end = trail.at(-1);
+    if (!end) return;
+    carried = true;
+    delete banner.dataset.carried;
+    const first = trail.find((place) => timeStamp - place.at < 100) ?? end;
+    const speed = type === 'pointerup' ? (end.x - first.x) / Math.max(1, timeStamp - first.at) : 0;
+    letGo(from + end.x - x, speed);
+  };
+  on('pointermove', (event) => {
+    const { pointerId, buttons, clientX: x, clientY: y, timeStamp: at } = event;
+    if (pointerId !== drag?.id) return;
+    // Its button came up unseen: outside the banner before the drag took the pointer, or while another one was down.
+    if (!(buttons & 1)) {
+      endDrag(event);
       return;
     }
     if (!drag.trail.length) {
@@ -98,19 +114,22 @@ export function turnPages(
     drag.trail = [...drag.trail.filter((place) => at - place.at < 80), { x, at }];
     carry(drag.from + x - drag.x);
   });
-  const onPointerEnd = ({ pointerId, type, timeStamp }: PointerEvent) => {
-    if (pointerId !== drag?.id) return;
-    const { trail, from, x } = drag;
-    drag = null;
-    const end = trail.at(-1);
-    if (!end) return;
-    delete banner.dataset.carried;
-    const first = trail.find((place) => timeStamp - place.at < 100) ?? end;
-    const speed = type === 'pointercancel' ? 0 : (end.x - first.x) / Math.max(1, timeStamp - first.at);
-    letGo(from + end.x - x, speed);
-  };
-  on('pointerup', onPointerEnd);
-  on('pointercancel', onPointerEnd);
+  on('pointerup', endDrag);
+  on('pointercancel', endDrag);
+  on('lostpointercapture', (event) => {
+    // What a finger came down on loses it to the banner first.
+    if (event.target === banner) endDrag(event);
+  });
+  on(
+    'click',
+    (event) => {
+      // A key's click counts no presses.
+      if (!carried || !event.detail) return;
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    { capture: true }
+  );
 
   let roll: { away: number; quiet?: ReturnType<typeof setTimeout> } | null = null;
   // What a trackpad still sends after a swipe that turned the page is not the next swipe.

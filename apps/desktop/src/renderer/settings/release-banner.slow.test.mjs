@@ -50,8 +50,11 @@ const ENTRY = `
       })));
 `;
 
+/** Long enough for a drag to stand still before it is let go. */
+const REST = 160;
+
 let assets;
-async function open(t, { phone = false, reduced = false } = {}) {
+async function open(t, { phone = false, reduced = false, dir = 'ltr' } = {}) {
   const resolveDir = fileURLToPath(new URL('..', import.meta.url));
   assets ??= Promise.all([
     appStyles(),
@@ -78,7 +81,7 @@ async function open(t, { phone = false, reduced = false } = {}) {
   await page.setViewport({ width: 390, height: 760, hasTouch: phone });
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }]);
   await page.setContent(
-    `<!doctype html><html lang="en"${phone ? ' data-mixdog-mobile-tabs' : ''}><head></head><body><div id="root"></div></body></html>`
+    `<!doctype html><html lang="en" dir="${dir}"${phone ? ' data-mixdog-mobile-tabs' : ''}><head></head><body><div id="root"></div></body></html>`
   );
   await page.addStyleTag({ content: `${styles}\n${file('.css')}` });
   await page.evaluate(
@@ -102,15 +105,18 @@ async function open(t, { phone = false, reduced = false } = {}) {
   const picture = await box('.release-pages');
   /** On the picture, `x` points from its left edge. */
   const at = (x) => [picture.x + x, picture.y + 100];
-  const travel = async (send, [x, y], dx, dy, { steps = 8, rest = 0 }) => {
-    for (let step = 1; step <= steps; step += 1) {
-      await delay(16);
-      await send(x + (dx * step) / steps, y + (dy * step) / steps);
+  /** A quick stroke by its own clock, so a slow machine does not make it a slow one: 16 ms a step. */
+  const stroke = async (send, [x, y], dx, dy) => {
+    let time = Date.now() / 1000;
+    await send('start', x, y, time);
+    for (let step = 1; step <= 4; step += 1) {
+      time += 0.016;
+      await send('move', x + (dx * step) / 4, y + (dy * step) / 4, time);
     }
-    await delay(rest);
+    await send('end', x + dx, y + dy, time + 0.008);
   };
-  const finger = (type, x, y) =>
-    cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const FINGER = { start: 'touchStart', move: 'touchMove', end: 'touchEnd' };
+  const MOUSE = { start: 'mousePressed', move: 'mouseMoved', end: 'mouseReleased' };
   return {
     page,
     box,
@@ -130,23 +136,46 @@ async function open(t, { phone = false, reduced = false } = {}) {
         const strip = document.querySelector('.release-strip');
         return !strip.getAnimations().length && !strip.closest('[data-carried]');
       }),
-    drag: async (from, dx, dy = 0, { drop = true, ...way } = {}) => {
-      await page.mouse.move(...from);
+    /** Carries with the mouse and stands still; `drop` lets go there. */
+    drag: async ([x, y], dx, { drop = true } = {}) => {
+      await page.mouse.move(x, y);
       await page.mouse.down();
-      await travel((x, y) => page.mouse.move(x, y), from, dx, dy, way);
+      await page.mouse.move(x + dx, y, { steps: 8 });
+      await delay(REST);
       if (drop) await page.mouse.up();
     },
-    swipe: async (from, dx, dy = 0, way = {}) => {
-      await finger('touchStart', ...from);
-      await travel((x, y) => finger('touchMove', x, y), from, dx, dy, way);
-      await finger('touchEnd');
-    },
+    flick: (from, dx) =>
+      stroke(
+        (type, x, y, timestamp) =>
+          cdp.send('Input.dispatchMouseEvent', {
+            type: MOUSE[type],
+            x,
+            y,
+            timestamp,
+            button: 'left',
+            buttons: type === 'end' ? 0 : 1,
+            clickCount: 1,
+          }),
+        from,
+        dx,
+        0
+      ),
+    swipe: (from, dx, dy = 0) =>
+      stroke(
+        (type, x, y, timestamp) =>
+          cdp.send('Input.dispatchTouchEvent', {
+            type: FINGER[type],
+            timestamp,
+            touchPoints: type === 'end' ? [] : [{ x, y }],
+          }),
+        from,
+        dx,
+        dy
+      ),
     list: () => page.$eval('.session-sidebar-scroll', (node) => node.scrollTop),
     calls: () => page.evaluate(() => calls),
   };
 }
-
-const REST = 160;
 
 for (const phone of [false, true]) {
   test(`the dots and the shortcut stand in one place on every page (${phone ? 'phone' : 'PC'})`, async (t) => {
@@ -203,20 +232,20 @@ test('the words over a white picture keep 4.5:1', async (t) => {
 });
 
 test('the mouse carries the strip along: a flick or a long way turns, a short way springs back, and the ends hold', async (t) => {
-  const { state, settled, drag, at, width, page } = await open(t);
-  await drag(at(200), -50, 0, { drop: false, rest: REST });
+  const { state, settled, drag, flick, at, width, page } = await open(t);
+  await drag(at(200), -50, { drop: false });
   const held = await state();
   assert.deepEqual([held.shown, held.beside < -40 && held.beside >= -50], [0, true], 'it follows');
   await page.mouse.up();
   await settled();
   assert.deepEqual(await state(), { shown: 0, dot: 0, beside: 0 }, 'a short way');
-  await drag(at(200), -width / 2, 0, { rest: REST });
+  await drag(at(200), -width / 2);
   await settled();
   assert.deepEqual(await state(), { shown: 1, dot: 1, beside: 0 }, 'a long way');
-  await drag(at(200), -50, 0, { steps: 3 });
+  await flick(at(200), -50);
   await settled();
   assert.deepEqual(await state(), { shown: 2, dot: 2, beside: 0 }, 'a flick');
-  await drag(at(200), -150, 0, { drop: false, rest: REST });
+  await drag(at(200), -150, { drop: false });
   const past = await state();
   assert.deepEqual([past.shown, past.beside < 0 && past.beside > -100], [2, true], 'past the end it follows less');
   await page.mouse.up();
@@ -227,11 +256,82 @@ test('the mouse carries the strip along: a flick or a long way turns, a short wa
 test('what was dragged was not pressed', async (t) => {
   const { box, drag, settled, calls, state, page } = await open(t);
   const { x, y, width, height } = await box('.release-banner-notes');
-  await drag([x + width - 4, y + height / 2], -(width - 10), 0, { rest: REST });
+  await drag([x + width - 4, y + height / 2], -(width - 10));
   await settled();
   assert.deepEqual([await calls(), (await state()).shown], [[], 1]);
   await page.mouse.click(x + 10, y + height / 2);
   assert.deepEqual(await calls(), ['notes 1'], 'a press after it counts');
+});
+
+test('a finger’s flick over a button turns the page and presses nothing', async (t) => {
+  const { page, box, swipe, settled, calls, state } = await open(t, { phone: true });
+  const middle = ({ x, y, width, height }) => [x + width / 2, y + height / 2];
+  const flicks = [
+    ['.release-banner-actions > .is-primary', -40, 1],
+    ['.release-banner-notes', 40, 0],
+    ['.release-banner-close', -40, 1],
+    ['.release-dots > button:nth-child(3)', 40, 0],
+  ];
+  for (const [button, dx, shown] of flicks) {
+    const place = middle(await box(button));
+    await swipe(place, dx);
+    // iOS ends a short flick in a click on what the finger came down on; Chrome sends none.
+    await page.$eval(
+      button,
+      (node, clientX) =>
+        node.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1, clientX })),
+      place[0]
+    );
+    await settled();
+    assert.deepEqual([await calls(), await state()], [[], { shown, dot: shown, beside: 0 }], button);
+  }
+  await page.touchscreen.tap(...middle(await box('.release-banner-notes')));
+  await page.waitForFunction(() => calls.length);
+  assert.deepEqual(await calls(), ['notes 0'], 'a press after it counts');
+});
+
+test('a drag that loses the mouse, as when the window loses the focus, lets the strip go', async (t) => {
+  const { page, state, settled, drag, at } = await open(t);
+  await page.evaluate(() => {
+    document.addEventListener('gotpointercapture', ({ target, pointerId }) => {
+      window.loseCapture = () => target.releasePointerCapture(pointerId);
+    });
+  });
+  await drag(at(200), -50, { drop: false });
+  await page.evaluate(() => loseCapture());
+  await page.mouse.move(...at(140));
+  await settled();
+  assert.deepEqual(await state(), { shown: 0, dot: 0, beside: 0 });
+  await page.mouse.up();
+});
+
+test('a drag let go while the right button is down ends there', async (t) => {
+  const { page, state, settled, drag, at } = await open(t);
+  await drag(at(200), -50, { drop: false });
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.up();
+  await page.mouse.move(...at(100));
+  await settled();
+  assert.deepEqual(await state(), { shown: 0, dot: 0, beside: 0 });
+  await page.mouse.up({ button: 'right' });
+});
+
+test('where the text runs from right to left the pages and their dots still follow one another to the right', async (t) => {
+  const { page, box, state, settled, drag, at, width } = await open(t, { dir: 'rtl' });
+  const window = await box('.release-pages');
+  const pageAt = async (index) => (await box(`.release-page:nth-child(${index})`)).x - window.x;
+  assert.deepEqual([await pageAt(1), await pageAt(2)], [0, width]);
+  await drag(at(200), -width / 2);
+  await settled();
+  assert.deepEqual(await state(), { shown: 1, dot: 1, beside: 0 });
+  assert.equal(await pageAt(2), 0, 'the second page is in sight');
+  const dots = await Promise.all([1, 2, 3].map((index) => box(`.release-dots > button:nth-child(${index})`)));
+  assert.ok(dots[0].x < dots[1].x && dots[1].x < dots[2].x, 'the right arrow goes to the dot on the right');
+  await page.focus('.release-dots > button[aria-current]');
+  await page.keyboard.press('ArrowRight');
+  await settled();
+  assert.deepEqual([(await state()).shown, await pageAt(3)], [2, 0]);
+  assert.equal(await page.$eval('.release-copy', (copy) => getComputedStyle(copy).direction), 'rtl');
 });
 
 test('a mouse let go outside the banner carries nothing when it comes back', async (t) => {
@@ -275,7 +375,7 @@ test('a trackpad’s swipe turns by one however long it runs on, and up or down 
 
 test('with reduced motion a swipe turns at once and nothing slides', async (t) => {
   const { page, state, drag, at } = await open(t, { reduced: true });
-  await drag(at(200), -140, 0, { drop: false, rest: REST });
+  await drag(at(200), -140, { drop: false });
   assert.deepEqual(await state(), { shown: 0, dot: 0, beside: 0 }, 'it stands still under the mouse');
   await page.mouse.up();
   assert.deepEqual(await state(), { shown: 1, dot: 1, beside: 0 });

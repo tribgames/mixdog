@@ -22,6 +22,10 @@
 .release-strip {
   display: flex;
 }
+/* The pages and their dots go to the right whichever way the text runs: the drag and the arrow keys count on it. */
+:is(.release-strip, .release-dots):dir(rtl) {
+  flex-direction: row-reverse;
+}
 .release-page {
   flex: 0 0 100%;
   min-width: 0;
