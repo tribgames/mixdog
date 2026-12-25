@@ -1,0 +1,17 @@
+/* The lists of others.tsx and outputs.tsx (others-list.tsx): the agents' rows of 15-composer.css, with no foot under them.
+   Outside the list's box, so a list cut at a whole row shows none of the next (useWholeRowList). */
+.composer-island-panel:is([data-panel="others"], [data-panel="outputs"]) > .agent-pool-list {
+  margin-bottom: 12px;
+}
+/* A row's end is words, with nothing to line up down the list: each name has the room its own row leaves. */
+[data-panel="others"] .agent-pool-row {
+  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto;
+}
+[data-panel="others"] .agent-row-steps {
+  max-width: 160px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-mixdog-mobile-tabs] [data-panel="others"] .agent-row-steps {
+  max-width: 88px;
+}

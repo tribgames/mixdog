@@ -1,0 +1,69 @@
+/* The Outputs panel (outputs.tsx): the agents' rows of 15-composer.css with the X of the session panel's Outputs rows
+   (session-rail-outputs.css), which stands in the age's place while the row is pointed at. */
+[data-panel="outputs"] .session-outputs-row {
+  position: relative;
+}
+[data-panel="outputs"] .agent-pool-row {
+  grid-row: 1;
+}
+[data-panel="outputs"] .agent-pool-row[aria-current] {
+  color: var(--mx-row-title-ink-active);
+  background: var(--mx-pressed);
+}
+[data-panel="outputs"] .agent-row-ring {
+  color: var(--mx-icon-muted);
+}
+[data-panel="outputs"] .agent-pool-heading > .agent-row-steps {
+  flex: none;
+  margin-left: 6px;
+}
+[data-panel="outputs"] .agent-activity-status > .session-outputs-state {
+  flex: none;
+}
+.composer-output-thumb {
+  width: 34px;
+  height: 22px;
+  flex: none;
+  margin-right: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--mx-hover);
+  box-shadow: 0 0 0 1px var(--mx-border);
+}
+.composer-output-thumb > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: top;
+}
+[data-panel="outputs"] .session-outputs-close {
+  right: -2px;
+}
+[data-panel="outputs"] .session-outputs-close:disabled {
+  color: var(--mx-text-faint);
+  cursor: default;
+}
+/* A phone has no pointer to rest on a row: the X keeps a column of its own beside the age. */
+html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="outputs"] > .agent-pool-list {
+  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto auto;
+}
+html[data-mixdog-mobile-tabs] [data-panel="outputs"] .agent-activity-status {
+  grid-column: 3;
+}
+html[data-mixdog-mobile-tabs] [data-panel="outputs"] .session-outputs-row .session-outputs-state {
+  opacity: 1;
+  visibility: visible;
+}
+html[data-mixdog-mobile-tabs] [data-panel="outputs"] .session-outputs-close {
+  position: static;
+  width: 32px;
+  height: 100%;
+  grid-column: 4;
+  grid-row: 1;
+  margin-right: -6px;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+}

@@ -1,0 +1,16 @@
+/* The Project panel (project.tsx) on the branch menu's rows (15-worktree-branch.css). Its list scrolls itself, so the body
+   has no gutter and gives way in height with it. */
+.composer-island .composer-island-panel[data-panel="project"] > .composer-island-branch-panel {
+  display: flex;
+  flex-direction: column;
+  scrollbar-gutter: auto;
+  padding-inline: var(--island-panel-inset);
+  overflow: hidden;
+}
+[data-panel="project"] .branch-menu-body {
+  min-height: 0;
+  flex: 0 1 auto;
+}
+[data-panel="project"] .branch-menu-empty {
+  padding-inline: 6px;
+}
