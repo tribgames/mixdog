@@ -14,6 +14,8 @@ import {
   useSyncExternalStore,
 } from 'react';
 import { type ContextFace, DEFAULT_CONTEXT_FACE } from './composer-layout';
+import { useOffersContextDetails } from './composer-panels/context-details';
+import { useComposerPanelTrigger } from './composer-panels/trigger';
 import { ContextFaceView } from './composer-usage-face';
 import { resolveContextDisplayUsage } from './context-usage';
 import type { Snapshot, TranscriptItem } from './desktop-types';
@@ -558,8 +560,11 @@ export function ContextUsageIndicator({
   const { busy: actionBusy, applies: compactApplies, compact } = useCompactAction(snapshot);
   const cost = Math.max(0, Number(asRecord(snapshot.stats)?.costUsd || 0));
   const face = useContext(ContextFaceContext);
+  const panel = useComposerPanelTrigger('context');
+  useOffersContextDetails(onViewDetails);
   // An element of the composer with nothing to tell is not there (its zone asks for no room for it).
   if (face && !context) return null;
+  const percent = context?.percent ?? null;
   return (
     <div
       className="session-context-indicator"
@@ -571,20 +576,21 @@ export function ContextUsageIndicator({
     >
       <button
         type="button"
-        {...popover.triggerProps}
-        aria-label={context ? t('Context usage') : t('Context unavailable')}
         aria-expanded={popoverOpen}
+        {...(panel ?? popover.triggerProps)}
+        aria-label={context ? t('Context usage') : t('Context unavailable')}
         aria-describedby={context ? descriptionId : undefined}
+        title={panel && percent !== null ? t('Context {{value0}}% used', { value0: percent }) : undefined}
         disabled={!context}
       >
-        <ContextGauge
-          face={face}
-          percent={context?.percent ?? null}
-          used={context?.used ?? null}
-          limit={context?.limit ?? 0}
-        />
+        <ContextGauge face={face} percent={percent} used={context?.used ?? null} limit={context?.limit ?? 0} />
       </button>
-      {context && (
+      {context && panel && (
+        <span id={descriptionId} className="sr-only">
+          {contextUsageText(context)}
+        </span>
+      )}
+      {context && !panel && (
         <ContextUsagePopover
           context={context}
           id={descriptionId}

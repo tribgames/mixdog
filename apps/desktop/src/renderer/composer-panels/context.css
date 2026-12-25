@@ -1,0 +1,110 @@
+/* The ring while its panel is open: the wash every element with an open panel wears. On a phone its button is a touch
+   box, too large for one. */
+html:not([data-mixdog-mobile-tabs]) .session-context-indicator > button[aria-expanded="true"][data-panel-trigger] {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+/* The ring as the panel's own mark. */
+.session-context-indicator.composer-context-mark {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+.composer-context-mark > svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+}
+.composer-context-mark circle {
+  fill: none;
+  stroke-width: 3;
+}
+/* The side panel's Context category as an island panel: its head gives only its figures, at the end of the panel's own
+   head, its body scrolls and its foot is the panel's foot. */
+.composer-island-panel[data-panel="context"] {
+  --session-rail-row: 32px;
+  --session-rail-inset: var(--island-panel-inset);
+  position: relative;
+}
+.composer-context-section,
+.composer-context-section > .session-rail-sec {
+  display: contents;
+}
+.composer-island-panel[data-panel="context"] .composer-context-section .session-rail-hd {
+  position: absolute;
+  top: 0;
+  right: 42px;
+  height: 42px;
+  padding: 0;
+  pointer-events: none;
+}
+.composer-context-section .session-rail-tg {
+  visibility: hidden;
+  padding: 0;
+}
+.composer-context-section .session-rail-tg > :not(.session-rail-sm) {
+  display: none;
+}
+.composer-context-section .session-rail-sm {
+  visibility: visible;
+  margin: 0;
+  pointer-events: auto;
+  cursor: default;
+  user-select: text;
+}
+.composer-context-section .session-rail-context-percent {
+  font-weight: var(--mx-weight-medium);
+}
+.composer-island-panel[data-panel="context"] .composer-context-section .session-rail-bd {
+  min-height: 0;
+  max-height: min(320px, 40dvh);
+  flex: 1 1 auto;
+  padding: 8px calc(var(--island-panel-inset) - var(--mx-scrollbar-gutter, 8px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+}
+/* The rows wear no wash here, so they end where their text does. */
+.composer-context-section .session-rail-part {
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.composer-context-section .session-rail-part > .session-rail-num {
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
+}
+.composer-context-section .session-rail-part > .session-rail-share {
+  display: flex;
+  justify-content: space-between;
+  width: 52px;
+  font-weight: var(--mx-weight-regular);
+}
+.composer-context-section .session-rail-share::before {
+  content: "·";
+}
+.composer-island-panel[data-panel="context"] .composer-context-section .session-rail-ft {
+  flex: none;
+  min-height: 44px;
+  box-sizing: border-box;
+  gap: 8px 12px;
+  padding: 7px var(--island-panel-inset) 8px;
+  border-top: var(--mx-hairline) solid var(--composer-island-rule);
+  background: color-mix(in srgb, var(--mx-card-header-surface) 70%, transparent);
+}
+/* The phone's scrollbars are hidden, its head and foot stand on touch heights (15-composer.css). */
+html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="context"] .composer-context-section .session-rail-hd {
+  right: 54px;
+  height: 44px;
+}
+html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="context"] .composer-context-section .session-rail-bd {
+  max-height: min(360px, 40dvh);
+  padding-inline: var(--island-panel-inset);
+  scrollbar-gutter: auto;
+}
+html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="context"] .composer-context-section .session-rail-ft {
+  min-height: 56px;
+  column-gap: 8px;
+}
