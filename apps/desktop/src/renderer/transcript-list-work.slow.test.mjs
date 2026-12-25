@@ -206,7 +206,10 @@ test('a view shown again at its end mounts the rows it paints, and those past it
   t.diagnostic(JSON.stringify(got));
   const { before, revealed, after, reach } = got;
   assert.equal(revealed.inView, before.inView, 'the view is full as it is shown');
-  assert.ok(revealed.above <= 300 + revealed.tallest, `${revealed.above} px of rows above the view are mounted with it`);
+  assert.ok(
+    revealed.above <= 300 + revealed.tallest,
+    `${revealed.above} px of rows above the view are mounted with it`
+  );
   assert.ok(revealed.rendered <= revealed.rows * 2, `${revealed.rows} rows are rendered ${revealed.rendered} times`);
   assert.equal(after.rows, before.rows, 'the rows past the view are mounted again');
   assert.deepEqual(reach, { up: 0, down: 0 }, 'px of the view one step would paint without rows');

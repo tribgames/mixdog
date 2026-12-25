@@ -298,16 +298,19 @@ test('tuning the same model as the next-task model still merges', async (t) => {
 // route, so an effort the draft only inherited from the last-used cache
 // (written before the Lead was edited) replaced the Lead's saved effort.
 // An unpicked draft now paints and runs on the Main route the host holds and
-// sends no route; only a pick made in that draft is sent, for that task alone.
+// sends no route; a pick made in that draft is sent, for that task alone.
 const LAST_PREFS_KEY = 'mixdog.desktop-last-new-task-prefs.v2';
 const CACHED_HIGH = { provider: 'p', model: 'astra', effort: 'high' };
 
 /** A host whose Main route can be rewritten from outside this window. */
 function installHost(effort) {
-  const host = { main: { provider: 'p', model: 'astra', effort } };
+  const host = { main: { provider: 'p', model: 'astra', effort }, presets: [], default: null };
   window.mixdogDesktop = {
     rendererDiagnostic() {},
-    invokeCapability: async () => ({ value: [], snapshot: host.main }),
+    invokeCapability: async ({ capability }) =>
+      capability === 'getOnboardingStatus'
+        ? { value: { default: host.default }, snapshot: null }
+        : { value: host.presets, snapshot: host.main },
   };
   return host;
 }
@@ -391,6 +394,79 @@ test('an explicit pick in the draft is the one thing sent, and a host change doe
   assert.deepEqual(submittedDraftRoute(resolved(drafts)), pick);
 });
 
+// With no Main model saved the host has nothing of its own to run a task on:
+// the last pick, which every new draft paints, has to travel with the message.
+test('with no Main model saved, every draft sends the model it paints, also after another conversation and a reload', async (t) => {
+  window.localStorage.clear();
+  const host = installHost();
+  host.main = null;
+  const sent = (drafts, draftKey) => submittedDraftRoute(drafts.api().resolvedDraftPrefsFor(draftKey));
+  const first = await mountDrafts(PROJECT);
+  await settle();
+  assert.equal(sent(first, 'default'), null, 'nothing chosen: nothing painted, nothing sent');
+  assert.equal(resolved(first).modelSelection, null);
+
+  await act(async () => first.api().stageNewTaskModelSelection(ASTRA));
+  assert.deepEqual(first.api().resolvedDraftPrefsFor('d2').modelSelection, ASTRA);
+  assert.deepEqual(sent(first, 'd2'), ASTRA, 'New task pressed again');
+  await act(async () => first.api().rememberSessionRouteForNextTask({ provider: 'p', model: 'sol' }));
+  assert.deepEqual(sent(first, 'd3'), ASTRA, "another conversation's tuning is not the pick");
+  await first.unmount();
+
+  const reloaded = await mountDrafts(PROJECT);
+  t.after(() => reloaded.unmount());
+  await settle();
+  assert.deepEqual(reloaded.api().resolvedDraftPrefsFor('d4').modelSelection, ASTRA);
+  assert.deepEqual(sent(reloaded, 'd4'), ASTRA);
+
+  host.main = { provider: 'p', model: 'nova' };
+  await act(async () => announceSetupChange('set_route'));
+  await settle();
+  assert.equal(reloaded.api().resolvedDraftPrefsFor('d4').modelSelection.model, 'nova');
+  assert.equal(sent(reloaded, 'd4'), null, "a saved Main model is the host's to apply");
+
+  host.main = null;
+  await act(async () => announceSetupChange('set_route'));
+  await settle();
+  assert.deepEqual(reloaded.api().newTaskModelSelection, ASTRA, 'Main removed: the open draft paints the last pick');
+  assert.deepEqual(sent(reloaded, 'd4'), ASTRA);
+});
+
+// Unknown is not "none": a user with a saved Main model, on a slow start or a
+// failed read, must not have a task started on an older cached pick.
+test('until the host has said whether it holds a Main model, a draft sends no route', async (t) => {
+  const silent = () => new Promise(() => {});
+  const failing = async () => {
+    throw new Error('connection closed');
+  };
+  for (const [label, capability, answer] of [
+    ['not answered', 'listPresets', silent],
+    ['read failed', 'listPresets', failing],
+    ['default not answered', 'getOnboardingStatus', silent],
+    ['default read failed', 'getOnboardingStatus', failing],
+  ]) {
+    installHost().main = null;
+    const { invokeCapability } = window.mixdogDesktop;
+    window.mixdogDesktop.invokeCapability = (request) =>
+      request.capability === capability ? answer() : invokeCapability(request);
+    const drafts = await mountInheriting();
+    assert.deepEqual(resolved(drafts).modelSelection, CACHED_HIGH, `${label}: the cached pick is painted`);
+    assert.equal(submittedDraftRoute(resolved(drafts)), null, label);
+    await act(async () => drafts.api().stageNewTaskModelSelection(ASTRA));
+    assert.deepEqual(submittedDraftRoute(resolved(drafts)), ASTRA, `${label}: a pick made in the draft is sent`);
+    await drafts.unmount();
+  }
+
+  const host = installHost();
+  host.main = null;
+  host.presets = [{ id: 'opus-mid', name: 'OPUS MID', provider: 'p', model: 'opus', effort: 'medium' }];
+  host.default = 'opus-mid';
+  const drafts = await mountInheriting();
+  t.after(() => drafts.unmount());
+  assert.equal(resolved(drafts).modelSelection.model, 'opus', 'an older config names another preset as Main');
+  assert.equal(submittedDraftRoute(resolved(drafts)), null);
+});
+
 test('a startup backfill answered late never replaces the Lead published meanwhile', async (t) => {
   const host = installHost('high');
   let answer = null;
@@ -443,7 +519,7 @@ test("a pick named for another pane's draft stages that draft, not the focused o
   });
   const other = drafts.api().resolvedDraftPrefsFor('pane-b');
   assert.equal(other.projectPath, 'C:/Project/other');
-  assert.equal(other.explicitModelSelection.model, 'sol');
+  assert.equal(other.sentModelSelection.model, 'sol');
   assert.deepEqual(other.workflow, { id: 'review', name: 'Review' });
   assert.equal(other.orchestrationMode, 'swarm');
   const focused = drafts.api().draftPanePrefs.current.get('default');

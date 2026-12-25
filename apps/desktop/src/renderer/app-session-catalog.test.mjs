@@ -209,7 +209,11 @@ test('the list a phone stored is painted when pushed; the whole list after it is
     listing.resolve([row('a', 'fresh'), row('c')]);
     await reading;
   });
-  assert.deepEqual(catalog.sessions.map(({ title }) => title).sort(), ['c', 'fresh'], 'a read under way is not dropped for it');
+  assert.deepEqual(
+    catalog.sessions.map(({ title }) => title).sort(),
+    ['c', 'fresh'],
+    'a read under way is not dropped for it'
+  );
 });
 
 /** A host that tells deletions, and answers a listing with `answer()`; `publishFirst` sends the whole list to subscribers

@@ -17,6 +17,7 @@ import {
   type DockAction,
 } from './pane-dock-chrome';
 import {
+  moveToPanelActions,
   type SideViewArrangement,
   SideViewArrangementProvider,
   SideViewHeader,
@@ -501,7 +502,6 @@ export function SessionTerminalTabs({
       </button>
     </div>
   );
-  const movable = !attached && place?.arrangement.canMoveTo('terminal', 'panel');
   const actions: DockAction[] = [
     ...shellActions,
     // A single attached tab has no strip to carry its own menu.
@@ -510,17 +510,7 @@ export function SessionTerminalTabs({
           { id: 'restart', label: t('Restart'), separatorBefore: true, onSelect: () => restartTab(state.activeId) },
           { id: 'clear', label: t('Clear'), onSelect: () => clearTab(state.activeId) },
         ]
-      : []),
-    ...(movable
-      ? [
-          {
-            id: 'move-panel',
-            label: t('Move to the side panel'),
-            separatorBefore: true,
-            onSelect: () => place?.arrangement.moveTo('terminal', 'panel'),
-          },
-        ]
-      : []),
+      : moveToPanelActions(place?.arrangement, 'terminal')),
   ];
 
   return (

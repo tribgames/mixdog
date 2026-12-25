@@ -1395,7 +1395,6 @@ function Restore-CachedElectronOutput {
     $targetHash = [string]$Plan.groups.$Target.hash
     $packageHash = [string]$Plan.groups.package.hash
     if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return $false }
-    $mode = 'minified'
     $cacheRoot = Get-ElectronOutputCacheRoot
     $cacheDir = Join-Path $cacheRoot $Target
     $metaPath = Join-Path $cacheRoot "$Target.meta.json"
@@ -1484,7 +1483,7 @@ try {
 }
 '@
     try {
-        & node -e $verifyScript $metaPath $repoRoot $mode $targetHash $packageHash 2>$null | Out-Null
+        & node -e $verifyScript $metaPath $repoRoot 'minified' $targetHash $packageHash 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) { return $false }
         $destination = Join-Path $desktopDir "out\$Target"
         if (Test-Path -LiteralPath $destination) {
@@ -1519,7 +1518,6 @@ function Save-CachedElectronOutput {
     $targetHash = [string]$Plan.groups.$Target.hash
     $packageHash = [string]$Plan.groups.package.hash
     if ([string]::IsNullOrWhiteSpace($targetHash) -or [string]::IsNullOrWhiteSpace($packageHash)) { return }
-    $mode = 'minified'
     $cacheRoot = Get-ElectronOutputCacheRoot
     $cacheDir = Join-Path $cacheRoot $Target
     $metaPath = Join-Path $cacheRoot "$Target.meta.json"
@@ -1612,7 +1610,7 @@ fs.writeFileSync(
     try {
         New-Item -ItemType Directory -Path $cacheRoot -Force | Out-Null
         if (Test-Path -LiteralPath $tempMetaPath) { Remove-Item -LiteralPath $tempMetaPath -Force -ErrorAction SilentlyContinue }
-        & node -e $metaScript $BuildInputsManifestPath $Target $repoRoot $mode $targetHash $packageHash $tempMetaPath 2>$null | Out-Null
+        & node -e $metaScript $BuildInputsManifestPath $Target $repoRoot 'minified' $targetHash $packageHash $tempMetaPath 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $tempMetaPath -PathType Leaf)) { return }
         if (Test-Path -LiteralPath $metaPath) { Remove-Item -LiteralPath $metaPath -Force -ErrorAction Stop }
         if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }

@@ -98,11 +98,11 @@ function mountHook(t, { available = VIEWS, single = false } = {}) {
   }
   const render = (props = {}) =>
     act(async () => root.render(React.createElement(Harness, { available, single, ...props })));
-  return { hook, render, unmount: () => act(async () => root.unmount()) };
+  return { hook, render };
 }
 
 test('the arrangement is stored, follows another window, and resets to the first one', async (t) => {
-  const { hook, render, unmount } = mountHook(t);
+  const { hook, render } = mountHook(t);
   await render();
   await act(async () => {
     assert.equal(hook.current.attach('terminal', 'panel', null, 'after'), true);
@@ -118,32 +118,29 @@ test('the arrangement is stored, follows another window, and resets to the first
 
   await act(async () => void hook.current.reset());
   assert.deepEqual(hook.current.layout, FIRST);
-  await unmount();
 });
 
 test('a window without a view keeps where it stands for the windows that have it', async (t) => {
-  const { hook, render, unmount } = mountHook(t, { available: VIEWS.filter((id) => id !== 'ports') });
+  const { hook, render } = mountHook(t, { available: VIEWS.filter((id) => id !== 'ports') });
   window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(under(FIRST, 'ports', 'sessions')));
   await render();
   assert.deepEqual(hook.current.layout.left[0], ['sessions']);
   await act(async () => void hook.current.attach('search', 'panel', null, 'after'));
   assert.deepEqual(JSON.parse(window.localStorage.getItem(LAYOUT_KEY)).left[0], ['sessions', 'ports']);
-  await unmount();
 });
 
 test('the phone shows every view in its own place and changes nothing that is stored', async (t) => {
-  const { hook, render, unmount } = mountHook(t, { single: true });
+  const { hook, render } = mountHook(t, { single: true });
   const stored = JSON.stringify(toPanel(under(FIRST, 'usage', 'sessions'), 'search'));
   window.localStorage.setItem(LAYOUT_KEY, stored);
   await render();
   assert.deepEqual(hook.current.layout, FIRST);
   assert.equal(hook.current.attach('agents', 'panel', null, 'after'), false);
   assert.equal(window.localStorage.getItem(LAYOUT_KEY), stored);
-  await unmount();
 });
 
 test('a view the side panel has no room for shows in its own place without moving', async (t) => {
-  const { hook, render, unmount } = mountHook(t);
+  const { hook, render } = mountHook(t);
   window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(toPanel(FIRST, 'search')));
   await render();
   await act(async () => hook.current.showAtHome('search'));
@@ -151,5 +148,4 @@ test('a view the side panel has no room for shows in its own place without movin
   assert.equal(hook.current.sideOf('search'), 'panel');
   await act(async () => hook.current.showAtHome(null));
   assert.deepEqual(hook.current.layout.panel, ['search']);
-  await unmount();
 });

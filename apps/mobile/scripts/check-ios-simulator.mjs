@@ -7,10 +7,11 @@
 //   node scripts/check-ios-simulator.mjs <App.app> [--require-ios=<major>] [--evidence=<folder>]
 //
 // Before the app is installed, Safari has to show a page of that server: until it does, the simulator cannot show any web
-// page and the app is not judged; another simulator is then made, once. A link that does not arrive in time fails the check; the check then goes on waiting only
-// to say whether the link was late (a slow start) or never came, and asks Safari again. One failure stops neither the other
-// cold link nor the other iOS. The evidence folder gets the screenshots, the log of the app and its web processes (WebKit's
-// process launches, page loads and script calls) and the Mac's processes.
+// page and the app is not judged; another simulator is then made, once. A link that does not arrive in time fails the
+// check; the check then goes on waiting only to say whether the link was late (a slow start) or never came, and asks
+// Safari again. One failure stops neither the other cold link nor the other iOS. The evidence folder gets the
+// screenshots, the log of the app and its web processes (WebKit's process launches, page loads and script calls) and the
+// Mac's processes.
 import { execFileSync, spawn } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -162,6 +163,7 @@ async function check(runtime, type, label) {
 
   /** Opens a link that has to start the app, and waits for its page. */
   async function coldLink(name, device) {
+    const fileName = name.replaceAll(' ', '-');
     const before = webProcessLaunches().length;
     await openLink(device);
     const opened = Date.now();
@@ -178,15 +180,15 @@ async function check(runtime, type, label) {
         return;
       }
       say(`${name}: reached the page after ${seconds()} s (web process launches: ${launches()})`);
-      shot(name.replaceAll(' ', '-'));
+      shot(fileName);
     } catch (error) {
-      shot(`${name.replaceAll(' ', '-')}-failed`);
-      processes(name.replaceAll(' ', '-'));
+      shot(`${fileName}-failed`);
+      processes(fileName);
       const verdict = await arrives(device, 'loaded', LATE_MS).then(
         () => `it came late, ${seconds()} s after the link was opened`,
         () => `it had not come ${seconds()} s after the link was opened`
       );
-      shot(`${name.replaceAll(' ', '-')}-later`);
+      shot(`${fileName}-later`);
       const safari = await safariShows(`${device.slice(1)}f`, ARRIVES_MS).then(
         () => 'Safari showed a page afterwards',
         (failure) => `Safari showed no page either (${failure.message})`

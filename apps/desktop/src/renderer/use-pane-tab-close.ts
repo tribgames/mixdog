@@ -9,7 +9,7 @@ import { paneDockOwnerOf, paneDockOwners, unsavedWithoutPlace, type PaneSideDock
 import type { usePaneWorkspace } from './pane-workspace-state';
 import { getSessionTabMode, isSingleTabView } from './session-tab-mode';
 import { sideFileDirtyKey, sideFileTabDirtyKey } from './side-file-tabs';
-import { navigationKey, newDraftSelection } from './text-format';
+import { fileBaseName, navigationKey, newDraftSelection } from './text-format';
 import { useStableEvent } from './use-stable-event';
 
 type PaneWorkspace = ReturnType<typeof usePaneWorkspace>;
@@ -39,8 +39,6 @@ interface PendingUnsavedClose {
   files: readonly UnsavedFile[];
   proceed: () => void;
 }
-
-const baseName = (rel: string) => rel.split('/').at(-1) || rel;
 
 /** A tab that shows a conversation (a draft, a session or a project's). */
 function isConversationKind(kind: string): boolean {
@@ -232,7 +230,7 @@ export function usePaneTabClose({
         paneDockOwners(paneWorkspace.after(change)),
         closed,
         (fileKey) => isUnsaved(sideFileTabDirtyKey(fileKey))
-      ).map((file) => ({ key: sideFileDirtyKey(file), title: baseName(file.rel) }));
+      ).map((file) => ({ key: sideFileDirtyKey(file), title: fileBaseName(file.rel) }));
       if (main && isUnsaved(main.key)) files.unshift(main);
       if (!files.length) run();
       else
@@ -281,7 +279,7 @@ export function usePaneTabClose({
       open();
       return;
     }
-    const title = shown.kind === 'file' ? baseName(shown.rel) : '';
+    const title = shown.kind === 'file' ? fileBaseName(shown.rel) : '';
     closeTab(focusedLeafId, { key: navigationKey(shown), title, selection: shown }, open);
   };
 
@@ -312,7 +310,7 @@ export function usePaneTabClose({
 
   /** The same question for a side-dock file; `proceed` runs once its edits are saved or discarded. */
   const confirmSideFileExit = (key: string, target: { project: string; rel: string }, proceed: () => void) =>
-    askUnsaved([{ key, title: baseName(target.rel) }], proceed);
+    askUnsaved([{ key, title: fileBaseName(target.rel) }], proceed);
 
   const discardAndClosePendingTab = async () => {
     const pending = pendingUnsavedClose;

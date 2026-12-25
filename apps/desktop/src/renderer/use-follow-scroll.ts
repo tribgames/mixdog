@@ -128,8 +128,7 @@ export function useFollowScrollJudge({
       // What the reader moved the followed view by is measured from where follow held it, not from an end the view
       // may already rest short of.
       const held = followingRef.current ? (keptTop.current ?? previousNativeTop) : nativeTop;
-      keptTop.current =
-        followingRef.current && (top > previousTop || distance <= END_TOLERANCE_PX) ? nativeTop : held;
+      keptTop.current = followingRef.current && (top > previousTop || distance <= END_TOLERANCE_PX) ? nativeTop : held;
       const touchDown = fingerOnGlass();
       const inFlight = touchDown || barHeld;
       // A followed view arrives nowhere: its moves are the end kept. Keep an

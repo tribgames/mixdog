@@ -1,9 +1,9 @@
 import { AlertCircle } from 'lucide-react';
 import { useMemo, useRef } from 'react';
+import { type AgentRoutesApi, useAgentRoutes } from './agent-routes';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
 import { openAttachmentSource, useAttachmentContextMenu } from './attachment-context-menu';
 import { composerAttachmentSource } from './attachment-menu';
-import { useAutomationRoute } from './automation-agent-picker';
 import {
   attachmentFromFile,
   fileExtension,
@@ -123,40 +123,35 @@ async function fileBase64(file: File): Promise<string> {
   return url.slice(url.indexOf(',') + 1);
 }
 
-type BinaryCheck = { kind: AutomationAttachment['kind']; mimeType: string } | { error: string };
-
 /** A picked file, its bytes in hand. */
 type ReadAttachment = AutomationAttachment & { data: string };
 
 async function readDocumentFile(
   file: File,
   name: string,
-  ...type: [imageType: string, isPdf: boolean, officeMime: string]
-): Promise<ReadAttachment | { error: string }> {
-  const checked = await checkBinaryFile(file, name, ...type);
-  return 'error' in checked ? checked : { ...checked, name, data: await fileBase64(file) };
-}
-
-async function checkBinaryFile(
-  file: File,
-  name: string,
   imageType: string,
   isPdf: boolean,
   officeMime: string
-): Promise<BinaryCheck> {
+): Promise<ReadAttachment | { error: string }> {
+  const read = async (kind: AutomationAttachment['kind'], mimeType: string) => ({
+    kind,
+    name,
+    mimeType,
+    data: await fileBase64(file),
+  });
   if (imageType.startsWith('image/')) {
     if (!SUPPORTED_IMAGE_TYPES.test(imageType) || file.size > MAX_IMAGE_FILE_BYTES) {
       return { error: t('{{name}}: use PNG, JPEG, GIF, or WebP under 12 MB.', { name }) };
     }
-    return { kind: 'image', mimeType: imageType };
+    return read('image', imageType);
   }
   if (isPdf) {
     if (file.size > MAX_PDF_FILE_BYTES) return { error: t('{{name}}: PDFs must be under 20 MB.', { name }) };
     if (!(await hasPdfHeader(file))) return { error: t('{{name}}: this file is not a valid PDF.', { name }) };
-    return { kind: 'pdf', mimeType: PDF_MIME_TYPE };
+    return read('pdf', PDF_MIME_TYPE);
   }
   if (file.size > MAX_OFFICE_FILE_BYTES) return { error: t('{{name}}: Office files must be under 20 MB.', { name }) };
-  return { kind: 'office', mimeType: officeMime };
+  return read('office', officeMime);
 }
 
 /** An audio or video file read as the composer reads it: its type, its limits and its reasons. */
@@ -339,7 +334,7 @@ export function AutomationMediaRefusal({
   agent,
   executor,
 }: {
-  api: Parameters<typeof useAutomationRoute>[0];
+  api: AgentRoutesApi;
   attachments: AutomationAttachment[];
   /** The bot id. */
   agent: string;
@@ -351,7 +346,8 @@ export function AutomationMediaRefusal({
     [attachments]
   );
   const hasMedia = files.some(({ kind }) => kind === 'media');
-  const route = useAutomationRoute(api, agent, executor, hasMedia);
+  // The files go to the executor when there is one; the bot then relays its report alone.
+  const [route] = useAgentRoutes(api, [executor || agent], hasMedia);
   const refusal = useMediaModelRefusal(files, String(route.provider || ''), String(route.model || ''));
   if (!refusal) return null;
   return (

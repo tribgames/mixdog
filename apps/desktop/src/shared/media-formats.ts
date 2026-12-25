@@ -44,12 +44,16 @@ export const MEDIA_FORMATS: readonly MediaFormat[] = [
   format('video/ogg', 'ogv'),
 ];
 
-/** The format of a MIME type, canonical or an alias, in any case and with any parameters (`audio/webm;codecs=opus`). */
-export function mediaFormat(mimeType: string): MediaFormat | undefined {
-  const base = String(mimeType || '')
+/** A MIME type in lower case, without its parameters (`audio/webm;codecs=opus`). */
+export const baseMimeType = (mimeType: string): string =>
+  String(mimeType || '')
     .split(';', 1)[0]
     .trim()
     .toLowerCase();
+
+/** The format of a MIME type, canonical or an alias, in any case and with any parameters. */
+export function mediaFormat(mimeType: string): MediaFormat | undefined {
+  const base = baseMimeType(mimeType);
   return MEDIA_FORMATS.find((entry) => entry.mime === base || entry.aliases.includes(base));
 }
 

@@ -8,16 +8,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { appStyles } from './test-support/app-styles.mjs';
-import { build } from './test-support/cached-build.mjs';
-
-const noLazyChunks = {
-  name: 'no-lazy-chunks',
-  setup(builder) {
-    builder.onResolve({ filter: /.*/ }, (args) =>
-      args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
-    );
-  },
-};
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 
 const HARNESS = `
   import "./process-shim";

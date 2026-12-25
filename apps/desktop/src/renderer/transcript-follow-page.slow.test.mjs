@@ -82,7 +82,11 @@ for (const [label, anewly] of [
     ]);
     const left = frames.at(-1);
     assert.ok(left.height > rest.height + PX, 'the page landed');
-    assert.deepEqual([left.following, Math.round(left.gap)], [false, 41], 'they have left the end by what they scrolled');
+    assert.deepEqual(
+      [left.following, Math.round(left.gap)],
+      [false, 41],
+      'they have left the end by what they scrolled'
+    );
   });
 
 for (const [when, turned] of [
@@ -134,7 +138,8 @@ for (const px of [36, 100])
               landed = views.length;
               setTimeout(() => rig.core.release());
             }
-            if (landed && view.height > views[0].height + tall && views.length > landed + 60) resolve({ views, landed });
+            if (landed && view.height > views[0].height + tall && views.length > landed + 60)
+              resolve({ views, landed });
             else requestAnimationFrame(frame);
           };
           frame();

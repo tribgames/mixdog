@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from './test-support/cached-build.mjs';
+import { build, noLazyChunks } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -84,14 +84,6 @@ async function fling(cdp, x, fromY, toY) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-const noLazyChunks = {
-  name: 'no-lazy-chunks',
-  setup(builder) {
-    builder.onResolve({ filter: /.*/ }, (args) =>
-      args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
-    );
-  },
-};
 
 test('a re-sort by activity during a phone fling holds until the list rests, then keeps the reader’s rows', async (t) => {
   const resolveDir = fileURLToPath(new URL('.', import.meta.url));

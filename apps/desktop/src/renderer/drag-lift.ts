@@ -216,8 +216,7 @@ function shownWithin(node: Element): { left: number; top: number; right: number;
 /** The mark `node` wears, drawn at the same spot. */
 function drawnMark(node: Element, box: string, paint: readonly string[]): HTMLElement {
   const style = window.getComputedStyle(node, box || null);
-  const at = node.getBoundingClientRect();
-  let { left, top, width, height } = at;
+  let { left, top, width, height } = node.getBoundingClientRect();
   if (box) {
     left += node.clientLeft + px(style.left);
     top += node.clientTop + px(style.top);

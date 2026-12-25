@@ -12,13 +12,10 @@ import { isSshConnectionWindow } from './desktop-connection';
 import { useLocalCoreLink, useLocalCoreLinkFailure } from './local-core-link';
 import { ownScrollWrites } from './own-scroll-writes';
 import { noteScrollJumpEvent } from './transcript-scroll-jump-log';
+import { useStoredViewShown } from './RemoteConnectionBanner';
 import { DesktopBootFailure, DesktopLoadingSurface } from './RendererRecovery';
 import { t } from './i18n';
-import {
-  currentRemoteConnectionState,
-  isStoredViewShown,
-  subscribeRemoteConnectionState,
-} from './remote-connection-state';
+import { currentRemoteConnectionState, subscribeRemoteConnectionState } from './remote-connection-state';
 import { connectionTimeline } from './remote-connection-timeline';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { releaseStartupReads } from './startup-reads';
@@ -289,7 +286,7 @@ export function DesktopBootGate({
   const bootFailure = useBootFailure();
   const bootUpdating = useBootUpdating();
   // What this phone stored of its last view needs no connection to be looked at (remote-stored-view.ts).
-  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const storedView = useStoredViewShown();
   // A window with a local core waits for its link to open; one whose first open failed keeps the cover, which says why.
   const connectionReady = remote
     ? connectionState === 'connected' || storedView

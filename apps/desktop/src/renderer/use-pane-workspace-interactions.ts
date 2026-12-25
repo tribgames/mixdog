@@ -215,7 +215,9 @@ export function useSinglePaneMode(layout: PaneNode) {
   const treeMinimum = layout.type === 'split' ? paneNodeMinimumSize(layout) : null;
   const crowded = () => {
     const { width, height } = panelSize.current;
-    return treeMinimum !== null && width > 0 && height > 0 && (treeMinimum.width > width || treeMinimum.height > height);
+    return (
+      treeMinimum !== null && width > 0 && height > 0 && (treeMinimum.width > width || treeMinimum.height > height)
+    );
   };
   const answer = crowded();
   const shown = useRef({ answer, crowded });

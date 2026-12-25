@@ -193,16 +193,12 @@ test('the saved-PC list shows the offline last PC as offline, and a tap opens an
   const b = await offlineList();
   assert.equal(b.navigations.length, 0, 'the offline PC is not opened');
   assert.deepEqual(b.actions(), LIST);
-  const rows = [...b.screen.querySelectorAll<HTMLElement>('.mxp-pc')];
-  assert.deepEqual(
-    rows.map((row) => [row.querySelector('.mxp-pc-name')?.textContent, row.querySelector('.mxp-pc-meta')?.textContent]),
-    [
-      ['Desk', 'Last used · Offline'],
-      ['Office', 'Online'],
-    ]
-  );
-  rows[1].click();
-  for (let i = 0; i < 100 && b.navigations.length === 0; i += 1) await new Promise((r) => setImmediate(r));
+  assert.deepEqual(pcRows(b), [
+    ['Desk', 'Last used · Offline'],
+    ['Office', 'Online'],
+  ]);
+  b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[1].click();
+  await settleUntil(() => b.navigations.length > 0);
   assert.equal(b.navigations.length, 1);
   assert.equal(JSON.parse(b.mx.stored ?? '{}').last, OFFICE, 'the tapped PC becomes the last one');
 });
@@ -482,17 +478,7 @@ test('a PC picked from the list opens without the mark, the offline last PC incl
 });
 
 test('the list a launch is sent back to keeps the last PC, shown offline, and opens it on a tap', async () => {
-  const b = await boot({
-    saved: SAVED_TWO,
-    search: '?manage=1',
-    presence: { [ID]: false, [ID2]: true },
-    settle: (x) => pcRows(x)[0]?.[1] === 'Last used · Offline',
-  });
-  assert.deepEqual(pcRows(b), [
-    ['Desk', 'Last used · Offline'],
-    ['Office', 'Online'],
-  ]);
-  assert.equal(b.navigations.length, 0, 'the list opens nothing by itself');
+  const b = await offlineList();
   assert.equal(opened(b), false);
   b.screen.querySelectorAll<HTMLButtonElement>('.mxp-pc')[0].click();
   await settleUntil(() => b.navigations.length > 0);

@@ -41,7 +41,7 @@ export const WORKTREE_PREFIX = '.mixdog-gate-worktree-';
 
 const SHA_RE = /^[0-9a-f]{40}$/;
 const GATE_WORKTREE_NAME_RE = /^\.mixdog-gate-worktree-(?:[0-9a-f]{4,40}|head)-(\d+)-[0-9a-f]+$/;
-const CHANGELOG_LOCALE_RE = /^changelog\/(?:[^/]+\.md$|pictures\/)/;
+const CHANGELOG_FILE_RE = /^changelog\/(?:[^/]+\.md$|pictures\/)/;
 const DOCS_PATH_RE = /^docs\//;
 const repoDefaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -111,7 +111,7 @@ const repoPath = (filePath) =>
   String(filePath ?? '')
     .replace(/\\/g, '/')
     .replace(/^\.\//, '');
-const isChangelogPath = (normalized) => normalized === 'CHANGELOG.md' || CHANGELOG_LOCALE_RE.test(normalized);
+const isChangelogPath = (normalized) => normalized === 'CHANGELOG.md' || CHANGELOG_FILE_RE.test(normalized);
 
 export function isGateNoOpPath(filePath) {
   const normalized = repoPath(filePath);

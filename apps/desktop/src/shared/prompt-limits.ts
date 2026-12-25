@@ -1,6 +1,6 @@
 // Prompt attachment limits shared by the composer (which must never accept
 // more than this) and the IPC validator (which enforces it).
-import { mediaFormat } from './media-formats';
+import { baseMimeType, mediaFormat } from './media-formats';
 
 export const MAX_PROMPT_FILES = 8;
 export const MAX_PROMPT_IMAGES = 8;
@@ -52,12 +52,10 @@ export const OFFICE_ACCEPT: readonly string[] = [
 /** Canonical-case MIME type for a PDF or Office type (matched
  *  case-insensitively, parameters ignored), else ''. */
 export function canonicalDocumentMimeType(mimeType: string): string {
-  const base = String(mimeType || '')
-    .split(';', 1)[0]
-    .trim()
-    .toLowerCase();
+  const base = baseMimeType(mimeType);
   if (base === PDF_MIME_TYPE) return PDF_MIME_TYPE;
-  return HANGUL_MIME_ALIASES[base] || OFFICE_MIME_TYPES.find((candidate) => candidate.toLowerCase() === base) || '';
+  if (Object.hasOwn(HANGUL_MIME_ALIASES, base)) return HANGUL_MIME_ALIASES[base];
+  return OFFICE_MIME_TYPES.find((candidate) => candidate.toLowerCase() === base) || '';
 }
 
 /** The same for every type a `file` prompt part carries: PDF, Office, audio and video. */

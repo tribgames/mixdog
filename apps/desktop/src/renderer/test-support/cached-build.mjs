@@ -281,3 +281,13 @@ export async function build(
     }
   }
 }
+
+/** A build plugin that leaves every lazily imported chunk out of the bundle. */
+export const noLazyChunks = {
+  name: 'no-lazy-chunks',
+  setup(builder) {
+    builder.onResolve({ filter: /.*/ }, (args) =>
+      args.kind === 'dynamic-import' ? { path: args.path, external: true } : null
+    );
+  },
+};

@@ -16,6 +16,7 @@ import './side-view-parts.css';
 
 /** One arrow press on a sash, as on the panels' width edges. */
 const HEIGHT_STEP = 16;
+const MIN_PART_PX = 96;
 
 export function normalizeSideSplitSizes(value: unknown, count: number): number[] {
   if (count <= 0) return [];
@@ -24,7 +25,6 @@ export function normalizeSideSplitSizes(value: unknown, count: number): number[]
   const sizes = value.map(Number);
   if (sizes.some((size) => !Number.isFinite(size) || size <= 0)) return equal;
   const total = sizes.reduce((sum, size) => sum + size, 0);
-  if (total <= 0) return equal;
   return sizes.map((size) => (size / total) * 100);
 }
 
@@ -32,15 +32,14 @@ export function resizeSideSplitSizes(
   sizes: readonly number[],
   index: number,
   deltaPx: number,
-  totalPx: number,
-  minPx = 96
+  totalPx: number
 ): number[] {
   if (index < 0 || index >= sizes.length - 1 || totalPx <= 0) return [...sizes];
   const next = normalizeSideSplitSizes(sizes, sizes.length);
   const firstPx = (next[index] / 100) * totalPx;
   const secondPx = (next[index + 1] / 100) * totalPx;
   const pairPx = firstPx + secondPx;
-  const appliedMin = Math.min(minPx, pairPx / 2);
+  const appliedMin = Math.min(MIN_PART_PX, pairPx / 2);
   const resizedFirst = Math.max(appliedMin, Math.min(pairPx - appliedMin, firstPx + deltaPx));
   next[index] = (resizedFirst / totalPx) * 100;
   next[index + 1] = ((pairPx - resizedFirst) / totalPx) * 100;
@@ -161,7 +160,7 @@ export function useSideViewSplit(
   return { sizes, sashProps };
 }
 
-export type SideViewSashProps = ReturnType<ReturnType<typeof useSideViewSplit>['sashProps']>;
+type SideViewSashProps = ReturnType<ReturnType<typeof useSideViewSplit>['sashProps']>;
 
 /** The line between two parts: dragged, or moved by the arrow keys, it gives one's height to the other. */
 export function SideViewSash({ 'aria-valuenow': share, ...props }: SideViewSashProps) {

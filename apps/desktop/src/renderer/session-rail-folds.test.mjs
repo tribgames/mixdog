@@ -13,6 +13,7 @@ installTestDom(null, {
 
 const { useSessionRailFolds } = await import('./session-rail-folds.ts');
 const KEY = 'mixdog.desktop.session-rail-folds.v2';
+const HIDDEN = 'mixdog.desktop.session-rail-hidden.v1';
 
 async function mount(sessionId) {
   const host = document.createElement('div');
@@ -58,7 +59,6 @@ test('folds that could not be stored are read back from memory', async () => {
 });
 
 test('another window’s choice of sections, their order and their folds show at once, and a change here keeps it', async (t) => {
-  const HIDDEN = 'mixdog.desktop.session-rail-hidden.v1';
   const ORDER = 'mixdog.desktop.session-rail-order.v1';
   t.after(() => window.localStorage.clear());
   // Two windows of the app: a store each over the one storage, which tells the other window of a write.
@@ -107,7 +107,6 @@ test('another window’s choice of sections, their order and their folds show at
 });
 
 test('hidden sections are this device’s: read back on the next start, an unknown one dropped, any other shown', async () => {
-  const HIDDEN = 'mixdog.desktop.session-rail-hidden.v1';
   const stored = () => JSON.parse(window.localStorage.getItem(HIDDEN));
   try {
     window.localStorage.setItem(HIDDEN, JSON.stringify(['git', 'worktrees', 'goal']));

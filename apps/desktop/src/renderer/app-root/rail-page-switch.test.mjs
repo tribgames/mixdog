@@ -73,6 +73,9 @@ test('Sessions → Bots → Sessions keeps the active tab, the strip, the draft 
     const [sidebarOpen, setSidebarOpen] = React.useState(true);
     const selectView = useSideViewSelection({
       sideOf: () => 'left',
+      groupFor: (id) => [id],
+      showInSidePanel: () => false,
+      showAtHome() {},
       selectDock() {},
       activeSideViews,
       setActiveSideViews,

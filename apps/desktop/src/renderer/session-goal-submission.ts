@@ -5,7 +5,7 @@ export const GoalSubmissionContext = createContext('');
 
 /** What the island's Goal segment shows: the goal and the to-do list, or, beside the session panel with its Goal
  *  section hidden, only a goal not finished yet. */
-export type GoalIslandShows = 'all' | 'unfinished';
+type GoalIslandShows = 'all' | 'unfinished';
 export const GoalIslandShowsContext = createContext<GoalIslandShows>('all');
 
 // Kept outside SessionGoalIsland so the composer island can provide the

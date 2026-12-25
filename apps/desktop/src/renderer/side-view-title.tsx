@@ -55,7 +55,20 @@ export function useSideViewArrangement(): SideViewArrangement | null {
   return useContext(ArrangementContext);
 }
 
-export function sideViewMenuItems(arrangement: SideViewArrangement, id: WorkbenchSideViewId): ScmContextMenuItem[] {
+/** A dock's own menu entry that moves its view `id` to the side panel; none where that cannot be. */
+export function moveToPanelActions(arrangement: SideViewArrangement | null | undefined, id: WorkbenchSideViewId) {
+  if (!arrangement?.canMoveTo(id, 'panel')) return [];
+  return [
+    {
+      id: 'move-panel',
+      label: t('Move to the side panel'),
+      separatorBefore: true,
+      onSelect: () => arrangement.moveTo(id, 'panel'),
+    },
+  ];
+}
+
+function sideViewMenuItems(arrangement: SideViewArrangement, id: WorkbenchSideViewId): ScmContextMenuItem[] {
   const { layout } = arrangement;
   const items: ScmContextMenuItem[] = [];
   if (isSideViewAttached(layout, id))

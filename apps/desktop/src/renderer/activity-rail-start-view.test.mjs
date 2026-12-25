@@ -64,6 +64,9 @@ function setup(t) {
       // The real sidebar selection (rail click / drawer toggle), wired as the hub does.
       const selectView = useSideViewSelection({
         sideOf: sideDocks.workbenchSideLayout.sideOf,
+        groupFor: sideDocks.workbenchSideLayout.groupFor,
+        showInSidePanel: sideDocks.sideViewPlaces.showInSidePanel,
+        showAtHome: sideDocks.workbenchSideLayout.showAtHome,
         selectDock: sideDocks.paneSideDocks.select,
         activeSideViews: sideDocks.activeSideViews,
         setActiveSideViews: sideDocks.setActiveSideViews,

@@ -327,6 +327,8 @@ export function useAppTaskLifecycle({
     const key = draft.kind === 'new' ? draft.draftId || 'default' : 'default';
     draftPanePrefs.current.set(key, {
       ...inheritedDraftPrefs(),
+      // Not a pick made in this draft: it stays inherited.
+      modelSelection: null,
       projectPath: effectiveDraftProjectPath(projectPath),
     });
     persistDraftPanePrefs();

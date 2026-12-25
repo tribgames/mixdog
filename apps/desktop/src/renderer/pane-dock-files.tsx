@@ -9,7 +9,7 @@ import { displayProjectFolder } from './project-folder-label';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import { revealFileFromWindow } from './server-transfers';
 import { isSshConnectionWindow } from './desktop-connection';
-import { SideViewHeader, SideViewTitle, useSideViewArrangement } from './side-view-title';
+import { moveToPanelActions, SideViewHeader, SideViewTitle, useSideViewArrangement } from './side-view-title';
 
 const NO_CHANGED_FILES = new Set<string>();
 const ignoreReadyChange = () => {};
@@ -92,14 +92,7 @@ export const PaneDockFilesSurface = memo(function PaneDockFilesSurface({
   if (!onClose && external) {
     actions.push({ id: 'reveal', label: external.label, separatorBefore: true, onSelect: external.onOpen });
   }
-  if (onClose && arrangement?.canMoveTo('files', 'panel')) {
-    actions.push({
-      id: 'move-panel',
-      label: t('Move to the side panel'),
-      separatorBefore: true,
-      onSelect: () => arrangement.moveTo('files', 'panel'),
-    });
-  }
+  if (onClose) actions.push(...moveToPanelActions(arrangement, 'files'));
   const path = folder.rel ? `${folder.project}/${folder.rel}` : folder.project;
   return (
     <div className="pane-dock-files">

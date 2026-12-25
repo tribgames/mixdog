@@ -362,7 +362,9 @@ function replacePreviewTab(
   return { ...leaf, tabs, activeKey: key, previewKey: key };
 }
 
-type NewTaskSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
+export type DraftSelection = Extract<WorkspaceSelection, { kind: 'new' }>;
+/** Whether a New Task tab stays open beside what opens over it. */
+export type KeepDraft = (draft: DraftSelection) => boolean;
 
 function replaceLonePlaceholder(
   leaf: PaneLeaf,
@@ -370,7 +372,7 @@ function replaceLonePlaceholder(
   key: string,
   preview: boolean,
   replaceKey: string,
-  keepDraft?: (draft: NewTaskSelection) => boolean
+  keepDraft?: KeepDraft
 ): PaneLeaf | null {
   const [lone] = leaf.tabs;
   if (replaceKey || selection.kind === 'new' || leaf.tabs.length !== 1 || lone.kind !== 'new') return null;
@@ -408,7 +410,7 @@ export function openTabInPaneLeaf(
   leafId: string,
   selection: WorkspaceSelection,
   replaceKey = '',
-  options: { preview?: boolean; index?: number; keepDraft?: (draft: NewTaskSelection) => boolean } = {}
+  options: { preview?: boolean; index?: number; keepDraft?: KeepDraft } = {}
 ): PaneNode {
   return mapPaneLeaf(root, leafId, (leaf) => {
     const key = navigationKey(selection);

@@ -40,20 +40,7 @@ test("a category counted with the model's vocabulary is listed as a count, an es
 });
 
 test('counts that arrive for a reading on screen change its figures and move no row; another reading is ranked anew', async (context) => {
-  const dom = new JSDOM('<!doctype html><main></main>');
-  const before = ['window', 'document', 'HTMLElement', 'IS_REACT_ACT_ENVIRONMENT'].map((key) => [key, globalThis[key]]);
-  Object.assign(globalThis, {
-    window: dom.window,
-    document: dom.window.document,
-    HTMLElement: dom.window.HTMLElement,
-    IS_REACT_ACT_ENVIRONMENT: true,
-  });
-  const root = createRoot(document.querySelector('main'));
-  context.after(async () => {
-    await act(async () => root.unmount());
-    dom.window.close();
-    Object.assign(globalThis, Object.fromEntries(before));
-  });
+  const root = installContextDom(context);
   const show = async (revision, system, tools) => {
     const status = {
       contextWindow: 10000,

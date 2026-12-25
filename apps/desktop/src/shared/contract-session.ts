@@ -180,6 +180,7 @@ export type DesktopUndoErrorDetail =
 /** Why the runtime refused a turn's undo or reapply (`turnReviewRefused`); a refusal's error carries it as its `code`. */
 export type DesktopTurnReviewErrorCode = TurnReviewErrorCode;
 export type DesktopUndoPromptOffer = UndoPromptOffer;
+export type DesktopInheritOptions = { compact?: boolean; beforePosition?: string; throughPosition?: string };
 /** A new session a conversation was carried into; `restoredPrompt` is the message it was forked ahead of, as the composer
  *  restores one. */
 export type DesktopInheritResult = {

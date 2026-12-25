@@ -25,10 +25,10 @@ import type { WorkbenchSideViewId } from './workbench-side-view-layout';
 
 interface SideViewRoutingActions {
   sideOf: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['sideOf'];
-  groupFor?: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['groupFor'];
+  groupFor: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['groupFor'];
   /** A view attached in the side panel: shown there, or in its own place on the left while the panel has no room. */
-  showInSidePanel?: ReturnType<typeof useAppSideDocks>['sideViewPlaces']['showInSidePanel'];
-  showAtHome?: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['showAtHome'];
+  showInSidePanel: ReturnType<typeof useAppSideDocks>['sideViewPlaces']['showInSidePanel'];
+  showAtHome: ReturnType<typeof useAppSideDocks>['workbenchSideLayout']['showAtHome'];
   selectDock: ReturnType<typeof useAppSideDocks>['paneSideDocks']['select'];
   activeSideViews: ReturnType<typeof useAppSideDocks>['activeSideViews'];
   setActiveSideViews: ReturnType<typeof useAppSideDocks>['setActiveSideViews'];
@@ -179,9 +179,9 @@ function useSelectSideViewNow({
         if (panel === 'projects') void refreshProjects().catch(() => undefined);
       }
       if (side === 'panel') {
-        if (showInSidePanel?.(id, paneLeafId)) return;
+        if (showInSidePanel(id, paneLeafId)) return;
         side = isConversationView(id) ? 'right' : 'left';
-        if (side === 'left') showAtHome?.(id);
+        if (side === 'left') showAtHome(id);
       }
       if (side === 'right') {
         // A pane strip passes ITS leaf; window-level entry points (commands,
@@ -223,7 +223,7 @@ function useSelectSideViewNow({
       }
       setActiveSideViews((current) => (current.left === id ? current : { ...current, left: id }));
       applySidebarOpen(true);
-      if (groupFor && groupFor(id).length > 1) leadToSideView(id);
+      if (groupFor(id).length > 1) leadToSideView(id);
     },
     [
       activeSideViews,

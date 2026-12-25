@@ -134,7 +134,7 @@ test('a package takes a kept mixdogd only when it has the digest of the run’s 
   assert.match(run, /for program in mixdogd mixdog-askpass; do/);
 });
 
-// Run 51506459518: `mixdogd-*` also took the digests of the programs, and the job staged that artifact as a target.
+// The action stages every artifact its pattern takes as a target.
 test('the stage-mixdogd action takes the mixdogd-<target> artifacts and can match no other artifact', () => {
   const ANY = Symbol('any');
   const braces = (pattern) => {

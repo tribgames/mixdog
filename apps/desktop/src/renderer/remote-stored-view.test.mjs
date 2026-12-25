@@ -43,7 +43,7 @@ const live = (sessionId, more = {}) => ({
 function phone({ keyStore = true } = {}) {
   const keys = new Map();
   const indexedDB = fakeIndexedDB();
-  return {
+  const device = {
     keys,
     indexedDB,
     native: {
@@ -61,7 +61,10 @@ function phone({ keyStore = true } = {}) {
       },
     },
     records: () => indexedDB.databases.get('mixdog-remote-stored-view')?.get('views') ?? new Map(),
+    /** The one record of a phone paired with one PC. */
+    record: () => [...device.records().values()][0],
   };
+  return device;
 }
 
 /** One start of the relay's page in the phone's app (or in its browser), paired with one PC. */
@@ -95,6 +98,13 @@ function startPage(t, device, { deviceId = HOME, material = MATERIAL, app = true
   };
 }
 
+/** A start that has read what the phone stored. */
+async function restorePage(t, device, options) {
+  const page = startPage(t, device, options);
+  await page.ctx.storedView.restore();
+  return page;
+}
+
 const until = async (check) => {
   const end = Date.now() + 5_000;
   while (!check()) {
@@ -118,8 +128,7 @@ async function visit(t, device, { rows = [row('s1'), row('s2')], state = live('s
 test('a start shows the conversation left open and the list before the PC answers', async (t) => {
   const device = phone();
   await visit(t, device);
-  const page = startPage(t, device);
-  await page.ctx.storedView.restore();
+  const page = await restorePage(t, device);
   assert.equal(isStoredViewShown(), true);
   assert.deepEqual(
     page.lists.map((rows) => [rows.map(({ id }) => id), isPartialCatalog(rows)]),
@@ -148,8 +157,7 @@ test('what lies on the phone tells nothing without the key of the system store',
   for (const [key, value] of Object.entries(localStorage)) assert.doesNotMatch(`${key} ${value}`, /secret question|Title/u);
 
   device.keys.clear();
-  const page = startPage(t, device);
-  await page.ctx.storedView.restore();
+  const page = await restorePage(t, device);
   assert.deepEqual([isStoredViewShown(), page.lists], [false, []]);
 });
 
@@ -161,9 +169,8 @@ for (const [what, spoil] of [
   test(`a stored view ${what} is dropped silently`, async (t) => {
     const device = phone();
     await visit(t, device);
-    spoil([...device.records().values()][0], device.records());
-    const page = startPage(t, device);
-    await page.ctx.storedView.restore();
+    spoil(device.record(), device.records());
+    const page = await restorePage(t, device);
     assert.deepEqual([isStoredViewShown(), page.lists, page.states], [false, [], []]);
   });
 }
@@ -176,8 +183,7 @@ test('another PC, or another pairing with the same PC, never shows it', async (t
     { material: { ...MATERIAL, pairingSecret: 'C'.repeat(43) } },
     { material: { ...MATERIAL, serverPublicKey: 'D'.repeat(87) } },
   ]) {
-    const page = startPage(t, device, other);
-    await page.ctx.storedView.restore();
+    const page = await restorePage(t, device, other);
     assert.deepEqual([isStoredViewShown(), page.lists], [false, []], JSON.stringify(Object.keys(other)));
   }
 });
@@ -223,8 +229,7 @@ test('it goes when the pairing ends, also when a write is under way', async (t) 
 test('a stored view on the screen goes with its pairing', async (t) => {
   const device = phone();
   await visit(t, device);
-  const page = startPage(t, device);
-  await page.ctx.storedView.restore();
+  const page = await restorePage(t, device);
   page.ctx.storedView.forget();
   assert.deepEqual(page.lists.at(-1), []);
   await until(() => page.states.at(-1)?.laneEnd === 'gone');
@@ -235,16 +240,15 @@ test('a conversation archived, deleted or left for another does not come back', 
   const rows = [row('s1'), row('s2')];
   const page = await visit(t, device, { rows });
   const stored = async () => {
-    const next = startPage(t, device);
-    await next.ctx.storedView.restore();
+    const next = await restorePage(t, device);
     await idle();
     return { ids: next.lists.at(-1)?.map(({ id }) => id), sessions: next.states.map(({ sessionId }) => sessionId) };
   };
   assert.deepEqual(await stored(), { ids: ['s1', 's2'], sessions: ['s1'] });
 
-  const before = [...device.records().values()][0].iv;
+  const before = device.record().iv;
   page.ctx.sessionsCatalog.publish([row('s1', { archived: true }), row('s2')]);
-  await until(() => [...device.records().values()][0].iv.join() !== before.join());
+  await until(() => device.record().iv.join() !== before.join());
   assert.deepEqual(await stored(), { ids: ['s2'], sessions: [] }, 'at once, not at the next leaving');
 });
 
@@ -275,7 +279,7 @@ test('a conversation the PC answers it does not have is told deleted, also to an
   await until(() => page.states.length > 0);
   page.connect();
 
-  const before = [...device.records().values()][0].iv;
+  const before = device.record().iv;
   page.ctx.sessionGone('s1');
   await until(() => page.states.at(-1).laneEnd === 'gone');
   assert.equal(page.states.at(-1).sessionId, 's1');
@@ -289,8 +293,7 @@ test('a conversation the PC answers it does not have is told deleted, also to an
   assert.deepEqual([told, late], [['s1', 's2'], []], 'each once');
 
   await until(() => ![...device.records().values()].some(({ iv }) => iv.join() === before.join()));
-  const next = startPage(t, device);
-  await next.ctx.storedView.restore();
+  const next = await restorePage(t, device);
   await idle();
   assert.deepEqual([next.lists, next.states], [[], []], 'without the PC’s list');
 });
@@ -308,17 +311,12 @@ test('a view read back after the PC answered is not shown', async (t) => {
 test('nothing shown from the phone can be acted on; reads and drafts can', async (t) => {
   const device = phone();
   await visit(t, device);
+  // What a tap calls: remote-stored-view-actions.test.mjs.
   const acts = [
-    ['submitToSession', ['s1', 'text']],
-    ['submitNewTask', [{}]],
-    ['abortSession', ['s1']],
     ['stopShellJob', ['s1', 'j']],
     ['setSessionArchived', ['s1', true]],
-    ['deleteSession', ['s1']],
-    ['resolveToolApprovalForSession', ['s1', 'a1', 'allow']],
     ['gitPush', ['C:/work']],
     ['termWrite', ['t1', 'rm']],
-    ['visualizeCommand', [{ action: 'close' }]],
     ['a method not known here', []],
     ['invokeCapability', [{ capability: 'resolveToolApproval', args: [] }]],
     ['invokeCapability', [{ capability: 'compact', args: [] }]],
@@ -345,8 +343,6 @@ test('nothing shown from the phone can be acted on; reads and drafts can', async
   assert.deepEqual(new Set(refused()), new Set([true]));
   for (const [method, params] of [
     ['getSnapshot', []],
-    ['listProjects', []],
-    ['prefetchSession', ['s2']],
     ['termAttach', ['t1']],
     ['answerApprovalNotification', ['s1', 'a1', 'allow']],
     ['githubRequest', ['C:/work', { action: 'issue.list' }]],
