@@ -202,8 +202,17 @@ function dividedAmong<T extends { tokens: number }>(estimated: T[], total: numbe
   return estimated.map((category, index) => ({ ...category, tokens: whole[index] }));
 }
 
+/** The least part of what the estimates say that a rest beside the counts can be and still be theirs, as the core judges a
+ *  reading (`CALIBRATION_MIN`). */
+const LEAST_REST = 0.25;
+
+/** Whether `left`, what the counts leave of a total, can hold the parts estimated at `estimates`. */
+function restHolds(left: number, estimates: number): boolean {
+  return left >= estimates * LEAST_REST;
+}
+
 /** `rows` as they add up to `total`: counts stay beside the estimates, which divide what the counts leave. Counts that
- *  are not `kept` cannot be right, so every row is an estimated share of `total`. */
+ *  are not `kept`, or that leave the estimates no room, cannot be right, so every row is an estimated share of `total`. */
 function fittedTo<T extends { tokens: number; estimatedTokens?: number; tokenSource?: string }>(
   rows: T[],
   total: number,
@@ -212,9 +221,10 @@ function fittedTo<T extends { tokens: number; estimatedTokens?: number; tokenSou
   if (!tokenTotal(rows)) return rows;
   const stays = (row: T) => kept && isCounted(row);
   const open = rows.filter((row) => !stays(row));
+  const estimates = tokenTotal(open);
   const left = total - tokenTotal(rows.filter(stays));
-  if (left < 0 || !tokenTotal(open)) return kept ? fittedTo(rows, total, false) : rows;
-  const divided = dividedAmong(open, left, tokenTotal(open)).values();
+  if (kept && (!estimates || !restHolds(left, estimates))) return fittedTo(rows, total, false);
+  const divided = dividedAmong(open, left, estimates).values();
   return rows.map((row) => {
     const share = stays(row) ? undefined : divided.next().value;
     if (!share) return row;
@@ -232,8 +242,10 @@ function fittedTo<T extends { tokens: number; estimatedTokens?: number; tokenSou
  *  and their entries alike. What it holds beyond them stays unattributed. */
 function inspectionWithin(inspection: ContextInspection, used: number): ContextInspection {
   const categories = inspection.categories.filter((category) => category.key !== 'host');
-  if (tokenTotal(categories) <= used) return inspection;
-  const kept = tokenTotal(categories.filter(isCounted)) <= used;
+  const total = tokenTotal(categories);
+  if (total <= used) return inspection;
+  const counted = tokenTotal(categories.filter(isCounted));
+  const kept = restHolds(used - counted, total - counted);
   const fitted = fittedTo(categories, used, kept);
   const entries = new Map<Entry, Entry>();
   for (const [index, category] of fitted.entries()) {
@@ -264,8 +276,8 @@ function shownInspection(status: unknown, used: number | null, agent: boolean): 
 }
 
 /** `used` divided beside the counted parts, which stay as they are: the estimates say only how the rest divides. Of a
- *  measured total, a lone estimate is what the counts leave, a real figure too. Counts above the total describe another
- *  request, so everything is estimated then. */
+ *  measured total, a lone estimate is what the counts leave, a real figure too. Counts above the total, or so near it that
+ *  the estimates cannot fit beside them, describe another request, so everything is estimated then. */
 function dividedBesideCounts(
   categories: MixCategory[],
   used: number,
@@ -273,7 +285,7 @@ function dividedBesideCounts(
   measured: boolean
 ): MixCategory[] {
   const counted = categories.reduce((sum, category) => sum + category.counted, 0);
-  if (counted > used)
+  if (!restHolds(used - counted, categorized - counted))
     return dividedAmong(categories, used, categorized).map((category) => ({
       ...category,
       estimated: category.tokens > 0,

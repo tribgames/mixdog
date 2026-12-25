@@ -1,4 +1,4 @@
-//! What the context breakdown says of the reasoning a request carries.
+//! What the context breakdown says of the reasoning a request carries, and of the parts beside it.
 
 use crate::compact_status_rules::NoImages;
 use crate::compact_status_rules::TextOnly;
@@ -28,6 +28,16 @@ const MODEL: &str = "claude-opus-5-6";
 
 fn annotations(_: &str) -> ToolAnnotations {
     ToolAnnotations::default()
+}
+
+fn tool(name: &str) -> ToolDefinition {
+    ToolDefinition {
+        name: name.into(),
+        description: "Searches the tracker for the tickets a query names".into(),
+        input_schema: json!({ "type": "object", "properties": { "query": { "type": "string" } } }),
+        defer_loading: false,
+        freeform: None,
+    }
 }
 
 /// A stored tool turn whose thinking block holds no text, only `signature` characters, with what the provider reported of it.
@@ -146,4 +156,23 @@ fn reasoning_nobody_measured_is_estimated_from_what_the_request_carries_of_it() 
     let mut foreign = turn("c1", 7_780, Some(1_689));
     foreign["providerMetadata"]["servedBy"] = json!({ "provider": "some-gateway", "model": MODEL });
     assert_eq!(category(&shown(&rows(foreign), &[], 4_000, &[]), "reasoning"), (0.0, None));
+}
+
+#[test]
+fn a_part_that_holds_something_is_not_pressed_into_what_the_counts_leave_over() {
+    let rows = [
+        json!({ "role": "system", "content": "# Session\nCwd: /w" }),
+        json!({ "role": "user", "content": "fix the parser" }),
+        turn("c1", 7_780, None),
+        result("c1"),
+    ];
+    let tools = [tool("read"), tool("mcp__jira__search")];
+    let estimated = shown(&rows, &tools, 4_000, &[]);
+    // The counts take the whole reading but for 4 tokens, which are not what the other parts hold.
+    let pressed = shown(&rows, &tools, 4_000, &[("system", 3_996.0)]);
+    for key in ["reasoning", "mcp", "tools", "assistant", "toolResults"] {
+        let (before, now) = (category(&estimated, key).0, category(&pressed, key).0);
+        assert!(now > before / 4.0, "{key}: {before} estimated, {now} beside the count");
+    }
+    assert_eq!(total(&pressed), 4_000.0);
 }

@@ -987,9 +987,9 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
     // describes this request is judged on the whole, and the estimates past its coverage follow the whole too.
     let counted = drafts.iter().any(|d| matches!(d.source, Source::Counted | Source::Measured | Source::Reported));
     let judged = if counted { coverage.tokens / (fixed + scalable_raw) } else { ratio };
-    // The reading is the request's size whatever its parts are taken to weigh: above it they are its shares, and no count
-    // among them can be right.
-    if coverage.measured && (ratio < 0.0 || judged < CALIBRATION_MIN) {
+    // The reading is the request's size whatever its parts are taken to weigh: above it, or so near it that the estimates
+    // would be pressed into a rest they cannot be, all are its shares, and no count among them can be right.
+    if coverage.measured && ratio < CALIBRATION_MIN {
         let own: Vec<usize> = (0..drafts.len()).filter(|&i| covered(&drafts[i])).collect();
         let shares = context_shares(&own.iter().map(|&i| drafts[i].tokens).collect::<Vec<_>>(), round(coverage.tokens));
         for (&i, share) in own.iter().zip(shares) {
@@ -1004,7 +1004,7 @@ fn calibrate(drafts: &mut [Draft], coverage: Option<&Coverage>) -> Value {
             "estimatedTokens": num(raw_total),
         });
     }
-    if ratio < 0.0 || !(CALIBRATION_MIN..=CALIBRATION_MAX).contains(&judged) {
+    if ratio < CALIBRATION_MIN || judged > CALIBRATION_MAX {
         return json!({ "source": "estimate", "estimatedTokens": num(raw_total), "rejectedRatio": num(round(judged * 1000.0) / 1000.0) });
     }
     let weights: Vec<f64> = scalable.iter().map(|&i| drafts[i].tokens).collect();

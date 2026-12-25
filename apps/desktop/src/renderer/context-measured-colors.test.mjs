@@ -109,6 +109,44 @@ test('counts above the measured total describe another request, so every categor
   assert.deepEqual(mix, { system: [300, true], messages: [100, true] });
 });
 
+test('a part that holds something is never pressed into the few tokens the counts leave over', () => {
+  const parts = [
+    ['system', 3000, 'provider'],
+    ['toolResults', 5000, 'tokenizer'],
+    ['reasoning', 900],
+    ['mcp', 300],
+  ];
+  const inspection = {
+    revision: 'pressed',
+    entries: [],
+    categories: parts.map(([key, tokens, tokenSource]) => ({ key, label: key, tokens, tokenSource, count: 1 })),
+    estimatedTokens: 9200,
+  };
+  const composition = parts.map(([key, tokens, source]) =>
+    row(key.replace('toolResults', 'messages'), tokens, source && tokens)
+  );
+  for (const status of [{ inspection }, { composition }]) {
+    const mix = contextMix(status, 10000, 8002);
+    const tokens = Object.fromEntries(mix.categories.map((category) => [category.key, category.tokens]));
+    assert.deepEqual([tokens.reasoning, tokens.mcp], [783, 261]);
+    assert.equal(
+      mix.categories.reduce((sum, category) => sum + category.tokens, 0),
+      8002
+    );
+  }
+});
+
+test('reasoning the provider reported stands as reported, beside the window and in it', () => {
+  const categories = [
+    { key: 'assistant', label: 'Assistant messages', tokens: 9000, count: 2 },
+    { key: 'reasoning', label: 'Reasoning tokens', tokens: 1709, tokenSource: 'provider', count: 2 },
+  ];
+  const status = { inspection: { revision: 'reported', entries: [], categories, estimatedTokens: 10709 } };
+  assert.deepEqual(shown(contextMix(status, 20000, 10000)), { assistant: [8291, true], reasoning: [1709, false] });
+  const dom = render({ source: 'last_api_request', tokens: 9900 }, categories);
+  assert.equal(dom.querySelector('button[data-context-key="reasoning"] strong').textContent, '1,709');
+});
+
 test('a core that states no composition still shows its categories, all as estimates', () => {
   const status = {
     messages: { semantic: { system: { tokens: 100 }, chat: { tokens: 300 } } },
