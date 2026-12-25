@@ -566,14 +566,7 @@ fn read_unknown_input(conn: &Connection, query: &RollupQuery, from_ts: i64, to_t
         day = day_text_sql("c"),
     ))?;
     let rows = stmt.query_map(params![from_ts, to_ts, query.from_day, query.to_day], |row| {
-        Ok(UnknownInputRow {
-            day: row.get(0)?,
-            provider: row.get(1)?,
-            model: row.get(2)?,
-            source_type: row.get(3)?,
-            tier: row.get(4)?,
-            turns: row.get(5)?,
-        })
+        Ok(UnknownInputRow { day: row.get(0)?, provider: row.get(1)?, model: row.get(2)?, source_type: row.get(3)?, tier: row.get(4)?, turns: row.get(5)? })
     })?;
     Ok(rows.collect::<std::result::Result<_, _>>()?)
 }

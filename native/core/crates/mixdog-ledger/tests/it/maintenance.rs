@@ -267,11 +267,7 @@ async fn requests_of_unknown_input_are_counted_on_every_day_and_a_day_stored_wit
     assert_eq!((step(&mut conn, now), step(&mut conn, now)), (1, 0));
     let written = append_batch(&mut conn, &[record("x", NOON_JAN_1 + 86_400_000, "2026-01-02", "p", Some(0.1), "catalog")]).unwrap();
     assert_eq!((written, step(&mut conn, now)), (1, 1));
-    conn.execute(
-        "UPDATE rollup_days SET value=json_set(json_remove(value,'$.countsUnknownInput'),'$.unmeasuredTurns',0) WHERE day='2026-01-01'",
-        [],
-    )
-    .unwrap();
+    conn.execute("UPDATE rollup_days SET value=json_set(json_remove(value,'$.countsUnknownInput'),'$.unmeasuredTurns',0) WHERE day='2026-01-01'", []).unwrap();
     assert_eq!(stale_days(&conn, now).unwrap(), ["2026-01-01"], "the day stored without the counts, and no other");
     let other = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
     expect(&other.rollup(RollupQuery::default()).await.unwrap());

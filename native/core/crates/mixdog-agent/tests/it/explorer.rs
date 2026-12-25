@@ -301,7 +301,8 @@ async fn every_request_of_an_explorer_names_its_source_and_the_session_that_call
         Arc::new(Unpriced),
         Arc::new(move || Some(sink.clone() as Arc<dyn mixdog_ai::registry::accounting::UsageSink>)),
     );
-    let provider = Provider::new(vec![StreamEvent::TextDelta("src/a.rs:1".into()), StreamEvent::Completed { stop: None, pricing_model: None, request_ms: None }], false);
+    let provider =
+        Provider::new(vec![StreamEvent::TextDelta("src/a.rs:1".into()), StreamEvent::Completed { stop: None, pricing_model: None, request_ms: None }], false);
     let adapter = mixdog_ai::registry::accounted::AccountedAdapter::wrap(provider, "openai", Arc::new(deps));
     let explorer = AgentExplorer::new(Arc::new(Accounted(adapter)), &env(), tool_env());
     let cwd = mixdog_core_api::domain::common::AbsPath::new(std::env::temp_dir()).unwrap();

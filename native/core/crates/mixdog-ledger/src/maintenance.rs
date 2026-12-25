@@ -87,7 +87,8 @@ pub fn stale_days(conn: &Connection, now_ms: i64) -> Result<Vec<String>> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<std::result::Result<_, _>>()?;
     let emptied = cached.keys().filter(|day| !fingerprints.contains_key(*day));
-    let moved = fingerprints.iter().filter(|(day, fingerprint)| **day < today && cached.get(*day).and_then(Option::as_ref) != Some(*fingerprint)).map(|(day, _)| day);
+    let moved =
+        fingerprints.iter().filter(|(day, fingerprint)| **day < today && cached.get(*day).and_then(Option::as_ref) != Some(*fingerprint)).map(|(day, _)| day);
     Ok(emptied.chain(moved).take(RECOMPUTE_STEP_DAYS).cloned().collect())
 }
 
