@@ -59,6 +59,11 @@ function setup({ placeable = true } = {}) {
         toggleMaximize: () => window.log.push('maximize'),
         send: (event) => window.sent.push(event),
         reload: () => window.log.push('reload'),
+        leave: async () => {
+          await settled();
+          window.log.push('left');
+          window.alive = false;
+        },
         destroy: () => {
           window.alive = false;
         },
@@ -69,7 +74,7 @@ function setup({ placeable = true } = {}) {
     bounds: {
       last: (kind) => kept.get(kind),
       remember: (kind, rect) => kept.set(kind, rect),
-      flush: async () => 'written',
+      flush: async () => kept.set('written', true),
     },
     screens: { workAreaFor: () => area },
     cursor: () => ({ ...cursor }),
@@ -239,7 +244,7 @@ test("the main window's reload keeps the windows, its hiding ends settings alone
     made.map(({ alive }) => alive),
     [true, false]
   );
-  windows.dispose();
+  await windows.dispose();
   assert.equal(made[0].alive, false);
 });
 
@@ -282,7 +287,7 @@ test('a window whose page crashes under its own drag is let go', async () => {
 });
 
 test('the main window goes to the tray or the app quits: nothing follows the pointer any more', async () => {
-  const { windows, made, point } = setup();
+  const { windows, made, kept, point } = setup();
   await windows.begin(1, carry);
   point(1500, 300);
   windows.prepare({ kind: 'studio' });
@@ -297,7 +302,9 @@ test('the main window goes to the tray or the app quits: nothing follows the poi
   const last = made[2].rect;
   point(10, 10);
   assert.deepEqual(made[2].rect, last);
-  assert.equal(await stopped, 'written', 'the places are on the disk');
+  await stopped;
+  assert.equal(kept.get('written'), true, 'the places are on the disk');
+  assert.deepEqual([made[0].log.at(-1), made[2].log.at(-1)], ['left', 'left'], 'each page has stored what it had');
 });
 
 test("a page answers only for its own window's part", async () => {

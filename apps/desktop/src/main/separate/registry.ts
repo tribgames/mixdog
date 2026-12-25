@@ -48,6 +48,8 @@ export interface SeparateWindow extends SeparateGround {
   toggleMaximize(): void;
   send(event: SeparateSelfEvent): void;
   reload(): void;
+  /** Closed as the app's own window is: its page stores what it does as it goes. */
+  leave(): Promise<void>;
   destroy(): void;
 }
 
@@ -487,13 +489,17 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     else shown.handover = handover;
   }
 
-  function gone(entry: Entry): void {
+  function forget(entry: Entry): void {
     if (entries.get(entry.key) === entry) {
       changed(entry, 'closed');
       entries.delete(entry.key);
     }
-    entry.window.destroy();
     entry.finish();
+  }
+
+  function gone(entry: Entry): void {
+    forget(entry);
+    entry.window.destroy();
   }
 
   /** What the content would leave with now; as last known where it cannot say. */
@@ -716,19 +722,20 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       void end('settings');
     },
     /** The main window is gone, or the app quits: its parts go with it, and are in it again when it is made anew.
-     *  Resolves once their places are written. */
-    dispose(): Promise<void> {
+     *  Resolves once their pages have stored what they had and their places are written. */
+    async dispose(): Promise<void> {
       dropPrepared();
       waiting = null;
       letGo();
-      for (const entry of [...entries.values()]) {
+      const left = [...entries.values()].map((entry) => {
         remember(entry);
         entry.phase = 'ending';
-        gone(entry);
-      }
+        forget(entry);
+        return entry.window.leave();
+      });
       awaited.clear();
       collecting.clear();
-      return deps.bounds.flush();
+      await Promise.all([deps.bounds.flush(), ...left]);
     },
   };
 }

@@ -17,7 +17,12 @@ import { BrowserApprovalHost } from '../BrowserApprovalHost';
 import { loadCommandSurfaceModule } from '../command-surface-loader';
 import { type ComposerElementActions, ComposerElementActionsProvider } from '../composer-element-actions';
 import { forgetComposerScope } from '../composer-draft';
-import { collectConversation, restoreConversation, spendHandover } from '../conversation-handover';
+import {
+  collectConversation,
+  restoreConversation,
+  spendHandover,
+  storeClosedConversation,
+} from '../conversation-handover';
 import { commandSurfaceSnapshotsEqual } from '../desktop-snapshot-store';
 import { showDesktopToast } from '../desktop-toasts';
 import { EMPTY_SNAPSHOT } from '../desktop-types';
@@ -370,4 +375,5 @@ export const separateSurface: SeparateSurface<ConversationPart> = {
   Surface: ConversationSurface,
   collect: ({ sessionId }) => collectConversation(sessionId),
   restore: ({ sessionId }, handover) => restoreConversation(sessionId, handover),
+  store: ({ sessionId }, handover) => storeClosedConversation(sessionId, handover),
 };
