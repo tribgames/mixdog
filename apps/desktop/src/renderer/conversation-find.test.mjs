@@ -721,11 +721,13 @@ test('a live reply’s markdown not parsed yet is no match: only what the reply 
   const { findPass, FindReading } = await import('./conversation-find-model.ts');
   const { LiveMarkdownDocument } = await import('./markdown-document.ts');
   const { syncMarkdownParser } = await import('./markdown-worker-client.ts');
+  const { pageParseBudget } = await import('./live-parse-budget.ts');
   const opens = [];
   const parsers = {
     block: () => new Promise(() => {}),
     open: (text) => new Promise((resolve) => opens.push(() => resolve(syncMarkdownParser()(text)))),
     sync: () => null,
+    budget: pageParseBudget,
   };
   let landed = 0;
   // The live row's own document: it renders, then publishes what it rendered.

@@ -13,10 +13,21 @@ import {
   SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS,
   syncMarkdownParser,
 } from './markdown-worker-client';
+import { drawnBudget } from './test-support/live-markdown-reveal.mjs';
 import { countCharacterWork } from './test-support/character-work.mjs';
 
 const never = () => new Promise(() => {});
-const liveDocument = () => new LiveMarkdownDocument(() => {}, { block: never, open: never, sync: syncMarkdownParser });
+/** A live reply whose every delivery comes in a frame of its own, its parses off the render never landing. */
+function liveDocument(sync = syncMarkdownParser) {
+  const { budget, frame } = drawnBudget();
+  const doc = new LiveMarkdownDocument(() => {}, { block: never, open: never, sync, budget });
+  const update = doc.update.bind(doc);
+  doc.update = (text) => {
+    frame();
+    return update(text);
+  };
+  return doc;
+}
 
 const textOf = (node) => (node.type === 'text' ? String(node.value ?? '') : (node.children ?? []).map(textOf).join(''));
 /** The text the pages show: each unit's parse, or its text while that waits. */
@@ -61,13 +72,9 @@ test('a long open paragraph growing a few characters a frame parses about what w
   await preloadSyncMarkdownParser();
   const parse = syncMarkdownParser();
   let parsed = 0;
-  const doc = new LiveMarkdownDocument(() => {}, {
-    block: never,
-    open: never,
-    sync: () => (text) => {
-      parsed += text.length;
-      return parse(text);
-    },
+  const doc = liveDocument(() => (text) => {
+    parsed += text.length;
+    return parse(text);
   });
   let text = 'Intro.\n\n';
   while (text.length < 3_000) text += 'Words of a **long** paragraph that keeps on going. ';

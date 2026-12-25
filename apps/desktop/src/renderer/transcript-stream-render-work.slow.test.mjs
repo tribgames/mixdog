@@ -6,7 +6,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { installTestDom } from './test-support/test-dom.mjs';
 
-import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_BUDGET_MS } from './markdown-worker-client';
+import { preloadSyncMarkdownParser, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS } from './markdown-worker-client';
 import { preloadMarkdownBody } from './markdown-body-loader';
 import { PAGE_FANOUT, PAGE_LEVELS } from './markdown-document';
 import { MarkdownResponse } from './MarkdownResponse';
@@ -39,7 +39,7 @@ await preloadSyncMarkdownParser();
 /** What one update of a live reply from `before` to `after` costs: what React
  *  rendered and visited, the block boundaries the splitter looked at, and the
  *  block entries parking looked at. */
-async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
+async function workOfOneUpdate(before, after) {
   const scroller = dom.window.document.getElementById('scroller');
   const host = dom.window.document.createElement('div');
   host.className = 'transcript-virtual-row';
@@ -47,12 +47,7 @@ async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
   scroller.replaceChildren(host);
   const root = createRoot(host);
   const realNow = performance.now.bind(performance);
-  let clockMs = 0;
-  let stepMs = beforeParseStepMs;
-  performance.now = () => {
-    clockMs += stepMs;
-    return clockMs;
-  };
+  performance.now = () => 0;
   try {
     const render = (text) =>
       act(async () => root.render(React.createElement(MarkdownResponse, { text, streaming: true })));
@@ -62,7 +57,6 @@ async function workOfOneUpdate(before, after, { beforeParseStepMs = 0 } = {}) {
     await act(async () => {});
     assert.equal(dom.window.document.querySelector('[data-transcript-pending]'), null, 'initial reply settled');
     const joined = { ...markdownWorkCounts };
-    stepMs = 0;
     resetRenderCount();
     resetMarkdownWorkCounts();
     await render(after);
@@ -135,10 +129,9 @@ test('text added inside an open fence looks at no boundary of the blocks before 
 
 test('an open block handed off to async parsing shows its new text with the update, then its parse once it lands, at the same cost however long the reply', async () => {
   const update = (count) => {
-    const open = `${paragraphs(count)}\n\n\`\`\`js\nconst a = 1;\n`;
-    return workOfOneUpdate(open, `${open}const b = 2;\n`, {
-      beforeParseStepMs: SYNC_MARKDOWN_PARSE_BUDGET_MS + 1,
-    });
+    const code = 'const a = 1;\n'.repeat(SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS / 8);
+    const open = `${paragraphs(count)}\n\n\`\`\`js\n${code}`;
+    return workOfOneUpdate(open, `${open}const b = 2;\n`);
   };
   const short = await update(3);
   const long = await update(90);
