@@ -984,6 +984,15 @@
             "type": "string",
             "description": "One-shot datetime (not with time)."
           },
+          "everyMinutes": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Fixed interval in minutes (305 = every 5h 5m), instead of time/at; a cron cannot do one that does not divide the day."
+          },
+          "firstAt": {
+            "type": "string",
+            "description": "First run of everyMinutes (datetime); default one interval from now."
+          },
           "timezone": {
             "type": "string"
           },

@@ -7,9 +7,14 @@ use super::model::{PAUSE_AFTER_FAILURES, Schedule, ScheduleStatus};
 use super::store::Ts;
 
 /// Claims one slot: only an active, enabled row whose last claimed slot is older takes it.
+/// An interval's slot is not before the due one: a catch-up run's slot is the instant it ran, so two late arms name different ones.
 /// `started_at` is set for a run (not for a skipped slot's cursor move).
 pub fn claim(s: &mut Schedule, scheduled_at: Ts, started_at: Option<Ts>, next: Option<Ts>) -> bool {
-    if s.status != ScheduleStatus::Active || !s.enabled || s.last_scheduled_at.is_some_and(|t| t >= scheduled_at) {
+    if s.status != ScheduleStatus::Active
+        || !s.enabled
+        || s.last_scheduled_at.is_some_and(|t| t >= scheduled_at)
+        || s.interval_due().is_some_and(|due| scheduled_at < due)
+    {
         return false;
     }
     s.last_scheduled_at = Some(scheduled_at);
@@ -44,14 +49,38 @@ pub fn armed(s: &Schedule) -> bool {
     s.enabled && s.status != ScheduleStatus::Done
 }
 
+/// Moves an interval past the slots that went by while it was not to run: they are no missed runs.
+fn pass_elapsed(s: &mut Schedule, now: Ts) {
+    if let Some(slot) = s.interval_elapsed(now) {
+        s.last_scheduled_at = Some(slot);
+        s.next_fire_at = s.interval_due();
+    }
+}
+
+/// An interval saved with the timing `old` has keeps its rhythm; a new timing counts from its first run.
+fn set_rhythm(row: &mut Schedule, old: Option<&Schedule>, now: Ts) {
+    if row.interval().is_none() {
+        return;
+    }
+    let same = old.filter(|o| o.interval() == row.interval());
+    row.last_scheduled_at = same.and_then(|o| o.last_scheduled_at);
+    row.next_fire_at = row.interval_due();
+    if !same.is_some_and(|o| o.enabled) {
+        pass_elapsed(row, now);
+    }
+}
+
 /// A save: the row `def` describes. A redefinition clears the stale runtime state and
-/// reactivates, so the re-registered schedule is due again; undelivered results survive.
+/// reactivates, so the re-registered schedule is due again; undelivered results and an unchanged interval's
+/// rhythm survive.
 pub fn redefined(def: &Schedule, existing: Option<&Schedule>, now: Ts) -> Schedule {
-    Schedule {
+    let mut row = Schedule {
         name: def.name.clone(),
         description: def.description.clone(),
         when_at: def.when_at,
         when_cron: def.when_cron.clone(),
+        every_minutes: def.every_minutes,
+        first_at: def.first_at,
         timezone: def.timezone.clone(),
         cwd: def.cwd.clone(),
         attachments: def.attachments.clone(),
@@ -66,7 +95,9 @@ pub fn redefined(def: &Schedule, existing: Option<&Schedule>, now: Ts) -> Schedu
         created_at: existing.and_then(|e| e.created_at).or(Some(now)),
         updated_at: Some(now),
         ..Schedule::default()
-    }
+    };
+    set_rhythm(&mut row, existing, now);
+    row
 }
 
 fn owner_of(def: &Schedule) -> String {
@@ -82,6 +113,8 @@ pub fn renamed(old: &Schedule, def: &Schedule, timing_changed: bool, now: Ts) ->
         description: def.description.clone(),
         when_at: def.when_at,
         when_cron: def.when_cron.clone(),
+        every_minutes: def.every_minutes,
+        first_at: def.first_at,
         timezone: def.timezone.clone(),
         cwd: def.cwd.clone(),
         attachments: def.attachments.clone(),
@@ -100,11 +133,15 @@ pub fn renamed(old: &Schedule, def: &Schedule, timing_changed: bool, now: Ts) ->
         row.last_fired_at = None;
         row.last_scheduled_at = None;
     }
+    set_rhythm(&mut row, Some(old), now);
     row
 }
 
 /// Switching a schedule back on clears its failure streak.
-pub fn enabled(s: &mut Schedule, on: bool) {
+pub fn enabled(s: &mut Schedule, on: bool, now: Ts) {
+    if on && !s.enabled {
+        pass_elapsed(s, now);
+    }
     s.enabled = on;
     if on {
         s.consecutive_failures = 0;
@@ -177,7 +214,7 @@ mod tests {
             failure(&mut s, at("2025-01-01T00:00:00Z"));
         }
         assert!(!s.enabled);
-        enabled(&mut s, true);
+        enabled(&mut s, true, at("2025-01-01T00:00:00Z"));
         assert_eq!((s.enabled, s.consecutive_failures), (true, 0));
     }
 
@@ -189,6 +226,56 @@ mod tests {
         assert!(!claim(&mut s, slot, Some(slot), None));
         s.enabled = false;
         assert!(!claim(&mut s, at("2025-01-02T09:00:00Z"), None, None));
+    }
+
+    fn every_305(first: &str) -> Schedule {
+        Schedule { name: "limit".into(), prompt: "p".into(), every_minutes: Some(305), first_at: Some(at(first)), ..Default::default() }
+    }
+
+    #[test]
+    fn an_interval_keeps_its_rhythm_unless_its_timing_changes() {
+        let mut old = redefined(&every_305("2025-01-01T15:00:00Z"), None, at("2025-01-01T14:20:00Z"));
+        assert_eq!(old.next_fire_at, Some(at("2025-01-01T15:00:00Z")));
+        // A catch-up run at 03:00 moved the rhythm off the grid of the first run.
+        let ran = at("2025-01-02T03:00:00Z");
+        assert!(claim(&mut old, ran, Some(ran), None));
+        let now = at("2025-01-02T04:00:00Z");
+        let next = Some(at("2025-01-02T08:05:00Z"));
+        let mut def = every_305("2025-01-01T15:00:00Z");
+        def.prompt = "other text".into();
+        assert_eq!(redefined(&def, Some(&old), now).interval_due(), next);
+        def.name = "renamed".into();
+        assert_eq!(renamed(&old, &def, false, now).interval_due(), next);
+        // Off over three slots and on again: the next slot of the same rhythm, no catch-up.
+        let mut off = old.clone();
+        enabled(&mut off, false, now);
+        let mut saved_on = def.clone();
+        saved_on.name = off.name.clone();
+        let later = at("2025-01-02T19:00:00Z");
+        assert_eq!(redefined(&saved_on, Some(&off), later).interval_due(), Some(at("2025-01-02T23:20:00Z")));
+        enabled(&mut off, true, later);
+        assert_eq!((off.interval_due(), off.next_fire_at), (Some(at("2025-01-02T23:20:00Z")), Some(at("2025-01-02T23:20:00Z"))));
+        // A run missed while it was on stays due when it is switched on once more.
+        let mut on = old.clone();
+        enabled(&mut on, true, later);
+        assert_eq!(on.interval_due(), next);
+        // A new interval or first run counts from the first run, the past slots not run.
+        def.every_minutes = Some(60);
+        for row in [redefined(&def, Some(&old), now), renamed(&old, &def, true, now)] {
+            assert_eq!(row.interval_due(), Some(at("2025-01-02T05:00:00Z")));
+        }
+        def.first_at = Some(at("2025-01-03T00:30:00Z"));
+        assert_eq!(redefined(&def, Some(&old), now).interval_due(), def.first_at);
+    }
+
+    #[test]
+    fn an_interval_slot_before_the_due_one_is_not_claimed() {
+        let mut s = every_305("2025-01-01T15:00:00Z");
+        assert!(!claim(&mut s, at("2025-01-01T14:59:00Z"), None, None));
+        let late = at("2025-01-02T03:00:00Z");
+        assert!(claim(&mut s, late, Some(late), None));
+        assert!(!claim(&mut s, at("2025-01-02T03:00:01Z"), None, None), "a second late arm of the same missed slot");
+        assert!(claim(&mut s, at("2025-01-02T08:05:00Z"), None, None));
     }
 
     #[test]

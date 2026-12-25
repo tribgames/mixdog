@@ -214,13 +214,13 @@ fn resolve_schedule_timezone(value: Option<&Value>, local: Tz) -> Done<String> {
 }
 
 /// `new Date(at)`: whatever `Date.parse` reads, with local time in `local`.
-fn parse_at_datetime(at: &str, local: Tz) -> Done<DateTime<Utc>> {
+fn parse_at_datetime(field: &str, at: &str, local: Tz) -> Done<DateTime<Utc>> {
     let raw = mixdog_js::js_trim(at);
     if raw.is_empty() {
-        return Err("at must be a datetime".into());
+        return Err(format!("{field} must be a datetime").into());
     }
     let ms = mixdog_js::time::date_parse_in(local, raw);
-    DateTime::from_timestamp_millis(ms as i64).filter(|_| ms.is_finite()).ok_or_else(|| AdminError::from(format!("at \"{at}\" is not a valid datetime")))
+    DateTime::from_timestamp_millis(ms as i64).filter(|_| ms.is_finite()).ok_or_else(|| AdminError::from(format!("{field} \"{at}\" is not a valid datetime")))
 }
 
 /// Failures in a row and the results of finished runs still not queued for the owner.
@@ -255,10 +255,14 @@ fn schedule_to_display(s: &Schedule, next: Option<DateTime<Utc>>, owner_problem:
     let mut out = Map::new();
     out.insert("name".into(), s.name.clone().into());
     out.insert("description".into(), s.description.clone().into());
-    let time = s.when_cron.clone().or_else(|| s.when_at.map(|t| format!("at {}", iso(t)))).unwrap_or_default();
+    let time = s.when_cron.clone().or_else(|| s.interval_text()).or_else(|| s.when_at.map(|t| format!("at {}", iso(t)))).unwrap_or_default();
     out.insert("time".into(), time.into());
     put(&mut out, "whenAt", iso_or_none(s.when_at));
     put(&mut out, "whenCron", s.when_cron.clone());
+    if let Some(minutes) = s.every_minutes {
+        out.insert("everyMinutes".into(), minutes.into());
+    }
+    put(&mut out, "firstAt", iso_or_none(s.first_at));
     put(&mut out, "timezone", s.timezone.clone().filter(|t| !t.is_empty()));
     put(&mut out, "cwd", s.cwd.clone().filter(|c| !c.is_empty()));
     if let Some(attachments) = s.attachments.clone().filter(|a| !a.is_null()) {
@@ -318,19 +322,19 @@ fn skipped_run_message(name: &str, skip: Skip) -> String {
     }
 }
 
-/// Whether `a` fires when `b` does: the same cron in the same zone, or the same instant.
-fn same_timing(existing: &Schedule, when_cron: &Option<String>, when_at: Option<DateTime<Utc>>, timezone: &Option<String>, local: Tz) -> bool {
-    if &existing.when_cron != when_cron {
+/// Whether `existing` fires when `def` does: the same cron in the same zone, the same interval, or the same instant.
+fn same_timing(existing: &Schedule, def: &Schedule, local: Tz) -> bool {
+    if existing.when_cron != def.when_cron || existing.interval() != def.interval() {
         return false;
     }
-    if when_cron.is_some() {
+    if def.when_cron.is_some() {
         // A stored row without a zone runs in the default one.
         let stored = existing.timezone.clone().filter(|t| !mixdog_js::js_trim(t).is_empty()).unwrap_or_else(|| local.name().to_string());
-        if Some(&stored) != timezone.as_ref() {
+        if Some(&stored) != def.timezone.as_ref() {
             return false;
         }
     }
-    existing.when_at == when_at
+    existing.when_at == def.when_at
 }
 
 impl ChannelAdmin {
@@ -577,12 +581,25 @@ impl ChannelAdmin {
     }
 
     /// Registers or updates a schedule. Recurring input maps `time` (+ optional `days`) to a
-    /// cron; one-shot input maps an `at` datetime; the two are mutually exclusive.
+    /// cron; one-shot input maps an `at` datetime; `everyMinutes` (+ optional `firstAt`) repeats at a
+    /// fixed interval; the three are mutually exclusive.
     pub async fn save_schedule(&self, entry: &Value) -> Done {
         let saved = self.save_schedule_row(entry).await?;
         self.reload_soon();
         self.schedule_automation_start();
         Ok(saved)
+    }
+
+    /// The minutes and first run of an interval save. Without a `firstAt`, an unchanged interval keeps its own and any
+    /// other first runs one interval from now.
+    fn schedule_interval(&self, entry: &Value, first_at: &str, existing: Option<&Schedule>) -> Done<(u32, DateTime<Utc>)> {
+        let minutes = trimmed(entry.get("everyMinutes"));
+        let minutes = minutes.parse::<u32>().ok().filter(|m| *m > 0).ok_or_else(|| format!("everyMinutes \"{minutes}\" is not a whole number of 1 or more"))?;
+        if !first_at.is_empty() {
+            return Ok((minutes, parse_at_datetime("firstAt", first_at, self.d.local_tz)?));
+        }
+        let kept = existing.filter(|row| row.every_minutes == Some(minutes)).and_then(|row| row.first_at);
+        Ok((minutes, kept.unwrap_or_else(|| self.d.clock.now() + chrono::Duration::minutes(minutes.into()))))
     }
 
     async fn save_schedule_row(&self, entry: &Value) -> Done {
@@ -595,11 +612,15 @@ impl ChannelAdmin {
         }
         let has_time = entry.get("time").is_some_and(|v| !v.is_null()) && !trimmed(entry.get("time")).is_empty();
         let has_at = entry.get("at").is_some_and(|v| !v.is_null()) && !trimmed(entry.get("at")).is_empty();
-        if has_time && has_at {
-            return Err("provide either `time` (recurring) or `at` (one-shot), not both".into());
+        let has_every = !trimmed(entry.get("everyMinutes")).is_empty();
+        let first_at = trimmed(entry.get("firstAt"));
+        match [has_time, has_at, has_every].into_iter().filter(|given| *given).count() {
+            0 => return Err("one of `time` (recurring cron), `at` (one-shot datetime) or `everyMinutes` (fixed interval) is required".into()),
+            1 => {}
+            _ => return Err("provide only one of `time` (recurring), `at` (one-shot) and `everyMinutes` (fixed interval)".into()),
         }
-        if !has_time && !has_at {
-            return Err("either `time` (recurring cron) or `at` (one-shot datetime) is required".into());
+        if !first_at.is_empty() && !has_every {
+            return Err("`firstAt` belongs to `everyMinutes`".into());
         }
         let existing = self.d.schedules.get(&id).await?;
         if renaming && existing.is_none() {
@@ -618,14 +639,17 @@ impl ChannelAdmin {
         let executor = self.routine_executor(entry.get("executorAgentId"), existing.as_ref().and_then(|e| e.executor_agent_id.as_deref())).await?;
         let when_cron =
             if has_time { Some(validate_schedule_cron(&fold_days_into_cron(&normalize_cron(entry.get("time"))?, entry.get("days"))?)?) } else { None };
-        let when_at = if has_at { Some(parse_at_datetime(&js_text(entry.get("at")), self.d.local_tz)?) } else { None };
+        let when_at = if has_at { Some(parse_at_datetime("at", &js_text(entry.get("at")), self.d.local_tz)?) } else { None };
         let timezone = if has_time { Some(resolve_schedule_timezone(entry.get("timezone"), self.d.local_tz)?) } else { None };
+        let interval = if has_every { Some(self.schedule_interval(entry, &first_at, existing.as_ref())?) } else { None };
         let def = Schedule {
             name: rename_to.clone(),
             description: trimmed(entry.get("description")),
-            when_cron: when_cron.clone(),
+            when_cron,
             when_at,
-            timezone: timezone.clone(),
+            every_minutes: interval.map(|(minutes, _)| minutes),
+            first_at: interval.map(|(_, first)| first),
+            timezone,
             cwd: truthy(entry.get("cwd")).then(|| trimmed(entry.get("cwd"))),
             attachments: normalize_on_lane(self.d.interactive, entry.get("attachments")).await?,
             delivery: Some("app".into()),
@@ -640,7 +664,7 @@ impl ChannelAdmin {
             if self.d.schedules.get(&rename_to).await?.is_some() {
                 return Err(ScheduleError::NameTaken { name: rename_to }.into());
             }
-            let timing_changed = !same_timing(existing.as_ref().expect("checked above"), &when_cron, when_at, &timezone, self.d.local_tz);
+            let timing_changed = !same_timing(existing.as_ref().expect("checked above"), &def, self.d.local_tz);
             self.rename_schedule_row(&id, &def, timing_changed).await?.ok_or_else(|| format!("schedule \"{id}\" does not exist"))?
         } else {
             self.d.schedules.upsert(&def).await?

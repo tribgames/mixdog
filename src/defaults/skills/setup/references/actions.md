@@ -560,7 +560,11 @@ markers are read with `status desktop`.
 - A Project removal unregisters it only.
 - Inspect schedules/webhooks before editing. `overwrite:true` updates an
   existing named entry and preserves omitted fields; a new schedule needs
-  instructions and exactly one of cron `time` or one-shot `at`.
+  instructions and exactly one of cron `time`, one-shot `at` or `everyMinutes`.
+- "Every 5 hours", "every 90 minutes": use `everyMinutes` (with `firstAt` for
+  the first run), never a `*/5` cron, which starts over at midnight. The runs
+  are counted from the first run; those missed while the PC was off give one
+  run when it is back, and the next comes one interval after it.
 - Routine instructions say what to check and report; add a reply format only
   when the user asks. Never add a "nothing new" line ("say 변동 없음"): a run
   with nothing to tell stays silent on its own.

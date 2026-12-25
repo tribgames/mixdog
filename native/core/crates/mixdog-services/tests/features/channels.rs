@@ -326,6 +326,33 @@ async fn an_overwritten_schedule_keeps_its_one_shot_time_unless_the_save_names_a
 }
 
 #[tokio::test]
+async fn an_overwritten_schedule_keeps_or_replaces_its_interval() {
+    let first = "2031-05-06T07:08:09.000Z";
+    let state = json!({"schedules": [
+        {"name": "limit", "owner": "reviewer", "time": "every 5h 5m", "everyMinutes": 305, "firstAt": first, "instructions": "x"},
+        {"name": "daily", "owner": "reviewer", "time": "0 9 * * *", "whenCron": "0 9 * * *", "timezone": "Asia/Seoul", "instructions": "x"},
+        {"name": "once", "owner": "reviewer", "time": "at x", "whenAt": first, "instructions": "x"}
+    ], "webhooks": []});
+    let save = |entry: Value| {
+        let setup = setup_over(state.clone());
+        async move {
+            let args = json!({"automationKind": "schedule", "entry": entry});
+            let saved = setup.run("save_automation", &args, &ThreadId::from("t"), &AccessScope::Human).await.unwrap();
+            ["time", "at", "timezone", "everyMinutes", "firstAt"].map(|key| saved.get(key).cloned().unwrap_or_default())
+        }
+    };
+    let none = Value::Null;
+    let kept = save(json!({"name": "limit", "overwrite": true, "instructions": "y"})).await;
+    assert_eq!(kept, [none.clone(), none.clone(), none.clone(), json!(305), json!(first)]);
+    let to_cron = save(json!({"name": "limit", "overwrite": true, "time": "0 9 * * *"})).await;
+    assert_eq!(to_cron, [json!("0 9 * * *"), none.clone(), none.clone(), none.clone(), none.clone()]);
+    for name in ["daily", "once"] {
+        let to_interval = save(json!({"name": name, "overwrite": true, "everyMinutes": 30})).await;
+        assert_eq!(to_interval, [none.clone(), none.clone(), none.clone(), json!(30), none.clone()], "{name}");
+    }
+}
+
+#[tokio::test]
 async fn a_saved_webhook_reports_its_secret_as_set_and_never_returns_it() {
     let saved = setup_over(json!({"schedules": [], "webhooks": []}))
         .run(

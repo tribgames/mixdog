@@ -451,6 +451,101 @@ async fn overdue_one_shot_fires_while_next_fire_write_is_pending() {
     ran.expect("the overdue turn should start before the next-fire write returns");
 }
 
+fn interval_row(minutes: u32, first: &str) -> Schedule {
+    Schedule { name: "limit".into(), prompt: "hi".into(), every_minutes: Some(minutes), first_at: Some(at(first)), ..Default::default() }
+}
+
+async fn settle(minutes: i64) {
+    mixdog_rt::time::sleep(Duration::minutes(minutes).to_std().unwrap()).await;
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+}
+
+fn jump_clock(base: &str) -> Arc<JumpClock> {
+    Arc::new(JumpClock { base: at(base), start: tokio::time::Instant::now(), jump: Mutex::new(Duration::zero()) })
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_runs_from_its_first_run_across_midnight() {
+    let f = fixture_clock(vec![interval_row(305, "2025-01-01T15:00:00Z")], Script::default(), jump_clock("2025-01-01T14:20:00Z"));
+    f.sched.start();
+    settle(39).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 0);
+    for slot in ["2025-01-01T15:00:00Z", "2025-01-01T20:05:00Z", "2025-01-02T01:10:00Z", "2025-01-02T06:15:00Z"] {
+        settle(if slot.contains("T15") { 2 } else { 305 }).await;
+        assert_eq!(f.store.get("limit").await.unwrap().unwrap().last_scheduled_at, Some(at(slot)));
+    }
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 4);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-02T11:20:00.000Z"));
+    assert_eq!(f.sched.status()[0].time.as_deref(), Some("every 5h 5m"));
+    f.sched.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_missed_while_asleep_runs_once_and_goes_on_from_that_run() {
+    let clock = jump_clock("2025-01-01T14:59:00Z");
+    let f = fixture_clock(vec![interval_row(305, "2025-01-01T15:00:00Z")], Script::default(), clock.clone());
+    f.sched.start();
+    settle(2).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
+    // Three slots pass while the PC sleeps.
+    *clock.jump.lock().unwrap() = Duration::hours(17);
+    settle(2).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 2, "one run for all that was missed");
+    let ran = f.store.get("limit").await.unwrap().unwrap().last_scheduled_at.unwrap();
+    assert!(ran >= at("2025-01-02T08:01:00Z") && ran <= at("2025-01-02T08:03:00Z"), "{ran}");
+    settle(300).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 2);
+    settle(6).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 3);
+    assert_eq!(f.store.get("limit").await.unwrap().unwrap().last_scheduled_at, Some(ran + Duration::minutes(305)));
+    f.sched.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_interval_missed_while_the_core_was_off_runs_once_and_a_restart_sends_nothing_twice() {
+    let missed = Schedule { last_scheduled_at: Some(at("2025-01-01T15:00:00Z")), ..interval_row(305, "2025-01-01T15:00:00Z") };
+    let f = fixture_clock(vec![missed.clone()], Script::default(), jump_clock("2025-01-02T08:00:00Z"));
+    f.sched.start();
+    settle(0).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
+    f.sched.restart();
+    settle(1).await;
+    // A reload of the row as it was read before the run was claimed.
+    f.sched.reload_config(vec![missed], true);
+    settle(1).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-02T13:05:00.000Z"));
+    f.sched.stop();
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_now_and_a_run_longer_than_the_interval_leave_the_rhythm() {
+    let gate = Arc::new(Notify::new());
+    let f = fixture_clock(
+        vec![interval_row(5, "2025-01-01T15:00:00Z")],
+        Script { gate: Some(gate.clone()), ..Default::default() },
+        jump_clock("2025-01-01T14:58:00Z"),
+    );
+    f.sched.start();
+    settle(0).await;
+    f.sched.trigger_manual("limit").await;
+    settle(1).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 1);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-01T15:00:00.000Z"));
+    // Still running at 15:00 and 15:05: both are skips, as for a cron.
+    settle(8).await;
+    let row = f.store.get("limit").await.unwrap().unwrap();
+    assert_eq!((row.last_scheduled_at, row.consecutive_failures), (Some(at("2025-01-01T15:05:00Z")), 0));
+    assert!(row.last_skipped_at.is_some());
+    gate.notify_one();
+    settle(4).await;
+    assert_eq!(f.runner.runs.load(Ordering::SeqCst), 2);
+    assert_eq!(f.sched.status()[0].next_fire.as_deref(), Some("2025-01-01T15:15:00.000Z"));
+    f.sched.stop();
+}
+
 async fn prompt_run(row: Schedule, dir: &std::path::Path) -> Vec<String> {
     let name = row.name.clone();
     let store = Arc::new(MemoryScheduleStore::with(vec![row.clone()]));

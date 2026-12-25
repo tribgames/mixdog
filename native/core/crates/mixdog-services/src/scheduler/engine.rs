@@ -1,4 +1,4 @@
-//! The scheduler: arms cron jobs and one-shot timers, claims each slot once, and runs the
+//! The scheduler: arms cron jobs, intervals and one-shot timers, claims each slot once, and runs the
 //! fire under the overlap, rename and failure rules.
 //!
 //! Locking: one short `std::sync::Mutex` over in-memory sets, never held across an await.
@@ -127,13 +127,25 @@ fn whole_seconds(t: Ts) -> Ts {
     Ts::from_timestamp(t.timestamp(), 0).unwrap_or(t)
 }
 
-/// When `s` runs next, as [`Inner::arm_cron`] arms it from `now`: a cron's next slot, else the stored instant. A row stored
-/// or switched on since the last reload, which the scheduler has not stamped yet, says it too.
+/// When `s` runs next, as [`Inner::arm_cron`] arms it from `now`: a cron's next slot, an interval's due one, else the
+/// stored instant. A row stored or switched on since the last reload, which the scheduler has not stamped yet, says it too.
 pub(crate) fn next_run(s: &Schedule, local: Tz, now: Ts) -> Option<Ts> {
+    if s.interval().is_some() {
+        let due = s.interval_due()?;
+        return if super::rows::armed(s) { Some(due.max(now)) } else { s.interval_elapsed(now).map_or(Some(due), |slot| next_slot(s, slot, local)) };
+    }
     match s.when_cron.as_deref() {
         Some(cron) if super::rows::armed(s) => CronExpr::parse_node_cron(cron).ok()?.next_after(whole_seconds(now), zone_of(s, local).ok()?),
         _ => s.next_fire_at,
     }
+}
+
+/// The slot of a recurring `s` that follows `after`.
+fn next_slot(s: &Schedule, after: Ts, local: Tz) -> Option<Ts> {
+    if let Some((every, _)) = s.interval() {
+        return after.checked_add_signed(every);
+    }
+    CronExpr::parse_node_cron(s.when_cron.as_deref()?).ok()?.next_after(after, zone_of(s, local).ok()?)
 }
 
 fn std_delay(ms: i64) -> StdDuration {
@@ -258,7 +270,7 @@ impl Scheduler {
             .iter()
             .map(|s| ScheduleStatusRow {
                 name: s.name.clone(),
-                time: s.when_cron.clone().or_else(|| s.when_at.map(iso)),
+                time: s.when_cron.clone().or_else(|| s.interval_text()).or_else(|| s.when_at.map(iso)),
                 running: st.running.contains(&s.name),
                 last_fired: s.last_fired_at.map(iso),
                 last_success: s.last_success_at.map(iso),
@@ -268,7 +280,7 @@ impl Scheduler {
             .collect()
     }
 
-    /// "Run now": fires without claiming a cron slot; the message mirrors the outcome.
+    /// "Run now": fires without claiming a slot; the message mirrors the outcome.
     pub async fn trigger_manual(&self, name: &str) -> String {
         if self.find_schedule(name).is_none() {
             return format!("schedule \"{name}\" not found");
@@ -282,7 +294,7 @@ impl Scheduler {
         }
     }
 
-    /// Fires a cron slot as the armed timer would; public for hosts that own the timing.
+    /// Fires a cron or interval slot as the armed timer would; public for hosts that own the timing.
     pub async fn fire_cron_slot(&self, name: &str, scheduled_at: Ts) {
         self.inner.on_cron_fire(name, scheduled_at).await;
     }
@@ -425,6 +437,8 @@ impl Inner {
         for s in schedules {
             if let Some(cron) = s.when_cron.clone() {
                 self.arm_cron(&s, &cron);
+            } else if s.interval().is_some() {
+                self.arm_interval(&s);
             } else if s.when_at.is_some() {
                 self.arm_one_shot(&s);
             }
@@ -493,6 +507,47 @@ impl Inner {
         });
     }
 
+    /// Waits for each due slot of an interval. A slot found within one beat wait of its time keeps the rhythm; one that
+    /// passed while the PC was off or asleep runs once, now, and the rhythm goes on from that run.
+    fn arm_interval(self: &Arc<Self>, schedule: &Schedule) {
+        let (Some(armed), Some(mut due)) = (schedule.interval(), schedule.interval_due()) else { return };
+        let name = schedule.name.clone();
+        let inner = Arc::clone(self);
+        self.update(&name, |s| s.next_fire_at = Some(due));
+        self.spawn_task(&schedule.name, async move {
+            loop {
+                let wait = (due - inner.clock.now()).num_milliseconds();
+                if wait > 0 {
+                    mixdog_rt::time::sleep(std_delay(wait.min(MAX_BEAT_WAIT_MS))).await;
+                    continue;
+                }
+                // The loaded copy can be older than a claim made while it was loaded: the stored row says what is due.
+                match inner.store.get(&name).await {
+                    Ok(Some(row)) if row.interval() == Some(armed) => {
+                        if let Some(stored) = row.interval_due().filter(|stored| *stored != due) {
+                            due = stored;
+                            inner.update(&name, |s| {
+                                s.last_scheduled_at = row.last_scheduled_at;
+                                s.next_fire_at = Some(stored);
+                            });
+                            continue;
+                        }
+                    }
+                    // Deleted or given another timing: the reload that follows arms what is stored.
+                    Ok(_) => return,
+                    Err(err) => mixdog_rt::node_stderr!("mixdog scheduler: {name}: schedule unreadable ({err})"),
+                }
+                let now = inner.clock.now();
+                let late = (now - due).num_milliseconds();
+                let elapsed = due + Duration::milliseconds(late - late % armed.0.num_milliseconds());
+                let slot = if late <= MAX_BEAT_WAIT_MS || inner.skip_until(&name).is_some() { elapsed } else { now };
+                due = slot + armed.0;
+                let (fire, n) = (Arc::clone(&inner), name.clone());
+                tokio::spawn(async move { fire.on_cron_fire(&n, slot).await });
+            }
+        });
+    }
+
     fn arm_one_shot(self: &Arc<Self>, schedule: &Schedule) {
         let Some(at) = schedule.when_at else { return };
         self.arm_one_shot_at(&schedule.name, at, at);
@@ -524,11 +579,7 @@ impl Inner {
     async fn on_cron_fire(self: &Arc<Self>, name: &str, scheduled_at: Ts) {
         let started_at = self.clock.now();
         let Some(armed) = self.find(name) else { return };
-        let next = armed
-            .when_cron
-            .as_deref()
-            .and_then(|c| CronExpr::parse_node_cron(c).ok())
-            .and_then(|c| c.next_after(scheduled_at, zone_of(&armed, self.local_tz).ok()?));
+        let next = next_slot(&armed, scheduled_at, self.local_tz);
         self.update(name, |s| s.next_fire_at = next);
         if self.skip_until(name).is_some() {
             if let Err(err) = self.store.advance_cursor(name, scheduled_at, next).await {
@@ -701,8 +752,9 @@ impl Inner {
                 return Ok(false);
             }
         };
-        let current =
-            row.as_ref().is_some_and(|r| r.enabled && r.status != ScheduleStatus::Done && r.when_at == armed.when_at && r.when_cron == armed.when_cron);
+        let current = row.as_ref().is_some_and(|r| {
+            r.enabled && r.status != ScheduleStatus::Done && r.when_at == armed.when_at && r.when_cron == armed.when_cron && r.interval() == armed.interval()
+        });
         if !current {
             mixdog_rt::node_stderr!("mixdog scheduler: {name}: not fired — deleted or changed since it was armed");
             let now = self.clock.now();

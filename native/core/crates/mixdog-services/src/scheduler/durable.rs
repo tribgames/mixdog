@@ -163,8 +163,9 @@ impl ScheduleRecords for StateScheduleStore {
     }
 
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<Option<Schedule>, ScheduleError> {
+        let now = self.clock.now();
         self.edit(name, move |s| {
-            rows::enabled(s, enabled);
+            rows::enabled(s, enabled, now);
             s.clone()
         })
         .await

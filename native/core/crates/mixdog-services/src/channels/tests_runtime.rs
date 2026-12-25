@@ -314,6 +314,33 @@ async fn a_one_shot_takes_an_instant_and_a_cron_needs_a_valid_zone() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interval_is_saved_listed_renamed_and_resumed_in_its_rhythm() {
+    let e = env().await;
+    let first = "2031-05-06T15:00:00.000Z";
+    let entry = json!({"name": "limit", "everyMinutes": 305, "firstAt": first, "instructions": "Hi."});
+    let saved = e.admin.save_schedule(&entry).await.unwrap();
+    assert_eq!(
+        (saved["everyMinutes"].as_u64(), saved["firstAt"].as_str(), saved["nextFireAt"].as_str(), saved["time"].as_str()),
+        (Some(305), Some(first), Some(first), Some("every 5h 5m"))
+    );
+    assert!(saved.get("whenCron").is_none() && saved.get("whenAt").is_none());
+    assert_eq!(e.admin.list_schedules().await.unwrap(), vec![saved]);
+    // It ran later than its slot; an edit of the text, a rename and a pause leave the rhythm.
+    let ran: chrono::DateTime<chrono::Utc> = "2031-05-07T03:00:00Z".parse().unwrap();
+    assert!(e.schedules.claim_run("limit", ran, ran, None).await.unwrap());
+    let next = "2031-05-07T08:05:00.000Z";
+    let edit = json!({"name": "limit", "everyMinutes": 305, "instructions": "Hello.", "overwrite": true});
+    assert_eq!(e.admin.save_schedule(&edit).await.unwrap()["nextFireAt"], next);
+    let rename = json!({"name": "limit", "newName": "five", "everyMinutes": 305, "firstAt": first, "instructions": "Hello.", "overwrite": true});
+    assert_eq!(e.admin.save_schedule(&rename).await.unwrap()["nextFireAt"], next);
+    e.admin.set_schedule_enabled("five", false).await.unwrap();
+    e.admin.set_schedule_enabled("five", true).await.unwrap();
+    assert_eq!(e.admin.list_schedules().await.unwrap()[0]["nextFireAt"], next);
+    let retimed = json!({"name": "five", "everyMinutes": 60, "firstAt": first, "instructions": "Hello.", "overwrite": true});
+    assert_eq!(e.admin.save_schedule(&retimed).await.unwrap()["nextFireAt"], first);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bad_save_is_refused_with_the_reason() {
     let e = env().await;
     let refuse = |entry: Value| {
@@ -324,10 +351,15 @@ async fn a_bad_save_is_refused_with_the_reason() {
     let bad_char = refuse(json!({"name": "a/b", "instructions": "x"})).await;
     assert!(bad_char.contains("\"/\"") && bad_char.contains("middle dots (·)"), "{bad_char}");
     assert_eq!(refuse(json!({"name": "a"})).await, "schedule instructions are required");
-    assert_eq!(refuse(json!({"name": "a", "instructions": "x"})).await, "either `time` (recurring cron) or `at` (one-shot datetime) is required");
+    assert_eq!(
+        refuse(json!({"name": "a", "instructions": "x"})).await,
+        "one of `time` (recurring cron), `at` (one-shot datetime) or `everyMinutes` (fixed interval) is required"
+    );
+    assert_eq!(refuse(json!({"name": "a", "instructions": "x", "everyMinutes": 0})).await, "everyMinutes \"0\" is not a whole number of 1 or more");
+    assert_eq!(refuse(json!({"name": "a", "instructions": "x", "time": "0 9 * * *", "firstAt": "2031-01-01"})).await, "`firstAt` belongs to `everyMinutes`");
     assert_eq!(
         refuse(json!({"name": "a", "instructions": "x", "time": "0 9 * * *", "at": "2031-01-01"})).await,
-        "provide either `time` (recurring) or `at` (one-shot), not both"
+        "provide only one of `time` (recurring), `at` (one-shot) and `everyMinutes` (fixed interval)"
     );
     let refuse_cron = |time: &'static str| {
         let admin = e.admin.clone();

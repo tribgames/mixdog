@@ -13,13 +13,15 @@ pub const AUTOMATION_ACTIONS: &[&str] = &["save_automation", "delete_automation"
 
 /// `SETUP_EXTENDED_PROPERTIES.entry.properties`, in declaration order: the keys an automation
 /// entry carries (the order is the order of the result's keys).
-const ENTRY_KEYS: [&str; 15] = [
+const ENTRY_KEYS: [&str; 17] = [
     "name",
     "newName",
     "description",
     "instructions",
     "time",
     "at",
+    "everyMinutes",
+    "firstAt",
     "timezone",
     "days",
     "parser",
@@ -332,7 +334,7 @@ impl AutomationSetup {
     }
 
     async fn save(&self, thread: &ThreadId, scope: &AccessScope, kind: &str, input: &Value) -> Result<Value, PortError> {
-        if kind == "webhook" && ["time", "at", "timezone", "days"].iter().any(|k| own(input, k)) {
+        if kind == "webhook" && ["time", "at", "everyMinutes", "firstAt", "timezone", "days"].iter().any(|k| own(input, k)) {
             return Err(error("Schedule fields (timing) are not accepted for webhooks"));
         }
         if kind == "webhook" && own(input, "newName") {
@@ -378,9 +380,25 @@ fn merged_entry(thread: &ThreadId, kind: &str, input: &Value, previous: &Value, 
         next.shift_remove("executorAgentId");
     }
     if kind == "schedule" {
+        // An interval row's `time` is its wording, never a cron to save again.
+        if own(previous, "everyMinutes") && !own(input, "time") {
+            next.shift_remove("time");
+        }
+        if own(input, "time") || own(input, "at") {
+            for key in ["everyMinutes", "firstAt"] {
+                if !own(input, key) {
+                    next.shift_remove(key);
+                }
+            }
+        } else if own(input, "everyMinutes") {
+            for key in ["time", "at", "days", "timezone"] {
+                next.shift_remove(key);
+            }
+        }
         if let Some(when) = previous.get("whenAt").and_then(Value::as_str).filter(|w| !w.is_empty())
             && !own(input, "time")
             && !own(input, "at")
+            && !own(input, "everyMinutes")
         {
             let at = iso(when).ok_or_else(|| error("Invalid time value"))?;
             next.insert("at".into(), at.into());

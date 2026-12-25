@@ -37,19 +37,23 @@ pub struct StatusSnapshot {
 }
 
 /// `computeSnapshot`: the armed schedule that fires first, the deferred ones, the hook's public URL.
-/// `skipped` is the scheduler's `shouldSkip`; cron entries are looked at before one-shots, and the
+/// `skipped` is the scheduler's `shouldSkip`; cron entries are looked at first, then intervals, then one-shots, and the
 /// earlier of two equal instants wins.
 fn snapshot(schedules: &[Schedule], skipped: impl Fn(&str) -> bool, now_ms: i64, public_url: Option<String>) -> Value {
     let crons = schedules
         .iter()
         .filter(|s| s.when_cron.is_some() && !skipped(&s.name))
         .filter_map(|s| Some((s.name.as_str(), s.next_fire_at?.timestamp_millis(), "cron")));
+    let intervals = schedules
+        .iter()
+        .filter(|s| s.interval().is_some() && !skipped(&s.name))
+        .filter_map(|s| Some((s.name.as_str(), s.next_fire_at?.timestamp_millis(), "interval")));
     let one_shots = schedules
         .iter()
         .filter(|s| s.when_cron.is_none() && !skipped(&s.name))
         .filter_map(|s| Some((s.name.as_str(), s.when_at?.timestamp_millis(), "one-shot")));
     let mut next: Option<(&str, i64, &str)> = None;
-    for candidate in crons.chain(one_shots) {
+    for candidate in crons.chain(intervals).chain(one_shots) {
         if next.is_none_or(|(_, at, _)| candidate.1 < at) {
             next = Some(candidate);
         }
@@ -105,6 +109,11 @@ mod tests {
         // Equal instants: the cron entry, which Node looks at first, wins.
         let tie = [Schedule { name: "once".into(), when_at: at(2_000), ..Schedule::default() }, cron("cron", 2_000)];
         assert_eq!(snapshot(&tie, |_| false, 0, None)["schedules"]["next"]["name"], "cron");
+        let interval = Schedule { name: "limit".into(), every_minutes: Some(305), first_at: at(500), next_fire_at: at(1_200), ..Schedule::default() };
+        assert_eq!(
+            snapshot(&[cron("cron", 2_000), interval], |_| false, 0, None)["schedules"]["next"],
+            json!({ "name": "limit", "fireAt": 1_200, "kind": "interval" })
+        );
         assert_eq!(snapshot(&[], |_| false, 0, None)["schedules"]["next"], Value::Null);
         assert_eq!(snapshot(&[], |_| false, 0, None)["hook"]["publicUrl"], Value::Null);
     }

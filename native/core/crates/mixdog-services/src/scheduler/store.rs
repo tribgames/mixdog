@@ -189,8 +189,9 @@ impl ScheduleRecords for MemoryScheduleStore {
     }
     async fn set_enabled(&self, name: &str, enabled: bool) -> Result<Option<Schedule>, ScheduleError> {
         Ok(self.rows.lock().unwrap().get_mut(name).map(|s| {
-            rows::enabled(s, enabled);
-            s.updated_at = Some(Utc::now());
+            let now = Utc::now();
+            rows::enabled(s, enabled, now);
+            s.updated_at = Some(now);
             s.clone()
         }))
     }
