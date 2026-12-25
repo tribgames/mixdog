@@ -82,6 +82,14 @@ Each rule below was a slow or intermittent test in this repository. The general 
 - The console summary omits passing test names; failures, warnings, skip/todo
   reasons, totals and slow-file timings remain. `Full test log:` points to an
   unfiltered report in a unique temporary directory.
+- A `[slowdown]` line names a test file, lane or crate that has become clearly
+  slower than its own recent runs, with both times. It never fails a run. Tests
+  are compared by the CPU time of their process, then by elapsed time relative to
+  the run's other files, so a busy machine names nothing; the history is
+  `node_modules/.cache/mixdog-test-history.jsonl` of the package. The local build
+  gate compares the CPU time of the crates it compiled and names a proc macro that
+  keeps libraries out of the shared build cache (`scripts/build-slowdown.mjs`).
+  Every limit is in `LIMITS`, `scripts/lib/duration-history.mjs`.
 - The runner supplies a temporary `MIXDOG_TEST_OOXML_CACHE_DIR` for the pinned
   Office schema validator; downloads are lazy and serialized across processes.
 - The desktop tests that bundle the renderer call `build` from
