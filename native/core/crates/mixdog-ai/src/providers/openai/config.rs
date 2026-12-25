@@ -54,7 +54,8 @@ pub enum PromptCacheLifetime {
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ModelFacts {
     pub reasoning: Option<bool>,
-    pub reasoning_summaries: Option<bool>,
+    /// The Codex route's, as [`Self::codex_fast_tier`]: whether the roster's row takes `reasoning.summary`.
+    pub codex_reasoning_summaries: Option<bool>,
     pub verbosity: Option<bool>,
     pub native_tool_search: Option<bool>,
     /// The model takes top-level `instructions` after the input, where no later request reads them from the prompt cache.
@@ -182,21 +183,58 @@ pub struct OpenAiConfig {
     pub facts: Arc<dyn ModelFactsSource>,
     pub context: Arc<dyn WireContext>,
     pub(super) cache_lanes: super::cache_key::LaneConfig,
+    /// Shared by the clones of one configuration, so by both transports of a route and by no other route.
+    pub(super) summary_refusals: Arc<SummaryRefusals>,
+}
+
+/// What refused `reasoning.summary` on one route: the API gives summaries to verified organisations alone and refuses the
+/// whole request of any other, which `effort` without a summary answers. Kept as long as the provider stays built.
+#[derive(Default, Debug)]
+pub(super) struct SummaryRefusals(std::sync::Mutex<Refused>);
+
+#[derive(Default, Debug)]
+struct Refused {
+    organization: bool,
+    models: std::collections::HashSet<String>,
+}
+
+impl SummaryRefusals {
+    /// Whether `error` refuses the summary a request for `model` asked for, which is then not asked for again.
+    pub(super) fn note(&self, error: &mixdog_core_api::domain::provider::ProviderError, param: Option<&str>, model: &str) -> bool {
+        let unverified = error.message.contains("verified to generate reasoning summaries");
+        if error.status.is_some_and(|status| status != 400) || !(unverified || param == Some("reasoning.summary")) {
+            return false;
+        }
+        let mut refused = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        refused.organization |= unverified;
+        refused.models.insert(model.to_owned());
+        true
+    }
+
+    fn covers(&self, model: &str) -> bool {
+        let refused = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        refused.organization || refused.models.contains(model)
+    }
 }
 
 impl OpenAiConfig {
     pub fn api_key(store: bool, facts: Arc<dyn ModelFactsSource>, context: Arc<dyn WireContext>) -> Self {
-        Self { target: Target::ApiKey, store, facts, context, cache_lanes: Default::default() }
+        Self { target: Target::ApiKey, store, facts, context, cache_lanes: Default::default(), summary_refusals: Default::default() }
     }
 
     pub fn codex(store: bool, identity: CodexIdentity, facts: Arc<dyn ModelFactsSource>, context: Arc<dyn WireContext>) -> Self {
-        Self { target: Target::Codex(identity), store, facts, context, cache_lanes: Default::default() }
+        Self { target: Target::Codex(identity), store, facts, context, cache_lanes: Default::default(), summary_refusals: Default::default() }
     }
 
     /// Keep only the provider's prompt-cache lane settings, not its credentials or other config.
     pub fn with_prompt_cache_lanes(mut self, config: &Value) -> Self {
         self.cache_lanes = super::cache_key::LaneConfig::from_provider(config);
         self
+    }
+
+    /// Whether a request for `model` asks for a reasoning summary, as far as the route's refusals go.
+    pub(super) fn asks_summary(&self, model: &str) -> bool {
+        !self.summary_refusals.covers(model)
     }
 
     pub fn route(&self) -> Route {
@@ -217,12 +255,12 @@ pub(super) struct Capabilities {
 }
 
 impl Capabilities {
-    pub(super) fn resolve(route: Route, facts: &ModelFacts) -> Self {
+    pub(super) fn resolve(route: Route, facts: &ModelFacts, asks_summary: bool) -> Self {
         let public = route == Route::ApiKey;
         let only_if_declared = |declared: Option<bool>| !public || declared == Some(true);
         Self {
             reasoning: !public || facts.reasoning == Some(true),
-            reasoning_summaries: facts.reasoning_summaries.unwrap_or(true),
+            reasoning_summaries: asks_summary && (public || facts.codex_reasoning_summaries.unwrap_or(true)),
             verbosity: only_if_declared(facts.verbosity),
             native_tool_search: only_if_declared(facts.native_tool_search),
         }

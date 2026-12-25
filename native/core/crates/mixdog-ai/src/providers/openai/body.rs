@@ -66,7 +66,7 @@ fn service_tier(facts: &ModelFacts, request: &ModelRequest, route: Route) -> Opt
 pub(super) fn known_tool_names(config: &OpenAiConfig, request: &ModelRequest) -> std::collections::HashSet<String> {
     let route = config.route();
     let facts = config.facts.facts(&request.model);
-    let caps = Capabilities::resolve(route, &facts);
+    let caps = Capabilities::resolve(route, &facts, false);
     let lowering = if caps.native_tool_search { ToolLowering::NativeClient } else { ToolLowering::Function };
     super::profile::known_tool_names(request, lowering, true, "[openai] tool", None)
 }
@@ -85,6 +85,7 @@ pub fn build_with(config: &OpenAiConfig, request: &ModelRequest, effort: Option<
 /// pre-exposure retry or reconnect runs.
 pub(super) struct WsBodyRecipe {
     facts: ModelFacts,
+    asks_summary: bool,
     now_ms: u64,
     disable_reasoning_replay: bool,
     oauth_send_max_output_tokens: bool,
@@ -97,6 +98,7 @@ pub(super) struct WsBodyRecipe {
 
 struct ResolvedBuild<'a> {
     facts: &'a ModelFacts,
+    asks_summary: bool,
     now_ms: u64,
     disable_reasoning_replay: bool,
     oauth_send_max_output_tokens: bool,
@@ -109,7 +111,7 @@ struct ResolvedBuild<'a> {
 fn build_resolved(config: &OpenAiConfig, request: &ModelRequest, resolved: &ResolvedBuild<'_>) -> (Map<String, Value>, Option<&'static str>) {
     let route = config.route();
     let facts = resolved.facts;
-    let caps = Capabilities::resolve(route, facts);
+    let caps = Capabilities::resolve(route, facts, resolved.asks_summary);
     let codex = route == Route::Codex;
     let tier = service_tier(facts, request, route);
 
@@ -184,7 +186,8 @@ pub(super) fn build_with_tool_outputs(
 ) -> BuiltBody {
     let route = config.route();
     let facts = config.facts.facts(&request.model);
-    let caps = Capabilities::resolve(route, &facts);
+    let asks_summary = config.asks_summary(&request.model);
+    let caps = Capabilities::resolve(route, &facts, asks_summary);
     let codex = route == Route::Codex;
     let disable_reasoning_replay = caps.reasoning && config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY");
     let oauth_send_max_output_tokens = codex && config.context.flag("MIXDOG_OPENAI_OAUTH_SEND_MAX_OUTPUT_TOKENS");
@@ -203,6 +206,7 @@ pub(super) fn build_with_tool_outputs(
         request,
         &ResolvedBuild {
             facts: &facts,
+            asks_summary,
             now_ms: now,
             disable_reasoning_replay,
             oauth_send_max_output_tokens,
@@ -224,6 +228,7 @@ pub(super) fn build_counted(config: &OpenAiConfig, request: &ModelRequest) -> Ma
     let facts = config.facts.facts(&request.model);
     let resolved = ResolvedBuild {
         facts: &facts,
+        asks_summary: config.asks_summary(&request.model),
         now_ms: config.context.now_unix_ms(),
         disable_reasoning_replay: false,
         oauth_send_max_output_tokens: false,
@@ -242,7 +247,8 @@ pub(super) fn build_counted(config: &OpenAiConfig, request: &ModelRequest) -> Ma
 pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest, effort: Option<&EffortProjection>) -> (BuiltBody, WsBodyRecipe) {
     let route = config.route();
     let facts = config.facts.facts(&request.model);
-    let caps = Capabilities::resolve(route, &facts);
+    let asks_summary = config.asks_summary(&request.model);
+    let caps = Capabilities::resolve(route, &facts, asks_summary);
     let codex = route == Route::Codex;
     let disable_reasoning_replay = caps.reasoning && config.context.flag("MIXDOG_OAI_DISABLE_REASONING_REPLAY");
     let oauth_send_max_output_tokens = codex && config.context.flag("MIXDOG_OPENAI_OAUTH_SEND_MAX_OUTPUT_TOKENS");
@@ -264,6 +270,7 @@ pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest
         request,
         &ResolvedBuild {
             facts: &facts,
+            asks_summary,
             now_ms: now,
             disable_reasoning_replay,
             oauth_send_max_output_tokens,
@@ -283,6 +290,7 @@ pub(super) fn build_ws_with_recipe(config: &OpenAiConfig, request: &ModelRequest
     });
     let recipe = WsBodyRecipe {
         facts: facts.clone(),
+        asks_summary,
         now_ms: now,
         disable_reasoning_replay,
         oauth_send_max_output_tokens,
@@ -303,6 +311,7 @@ pub(super) fn rebuild_ws_body(config: &OpenAiConfig, request: &ModelRequest, rec
         request,
         &ResolvedBuild {
             facts: &recipe.facts,
+            asks_summary: recipe.asks_summary,
             now_ms: recipe.now_ms,
             disable_reasoning_replay: recipe.disable_reasoning_replay,
             oauth_send_max_output_tokens: recipe.oauth_send_max_output_tokens,

@@ -288,10 +288,10 @@ async fn reasoning_summaries_follow_the_cached_codex_row() {
     on.supports_reasoning_summaries = Some(true);
     let silent = ModelRecord::new(ProviderId::from("openai-oauth"), "gpt-6-luna");
     let facts = CatalogOpenAiFacts::new(catalog_with(dir.path(), vec![off, on, silent]).await);
-    assert_eq!(facts.facts("gpt-6-sol").reasoning_summaries, Some(false));
-    assert_eq!(facts.facts("gpt-6-astra").reasoning_summaries, Some(true));
-    assert_eq!(facts.facts("gpt-6-luna").reasoning_summaries, None);
-    assert_eq!(facts.facts("gpt-6-terra").reasoning_summaries, None);
+    assert_eq!(facts.facts("gpt-6-sol").codex_reasoning_summaries, Some(false));
+    assert_eq!(facts.facts("gpt-6-astra").codex_reasoning_summaries, Some(true));
+    assert_eq!(facts.facts("gpt-6-luna").codex_reasoning_summaries, None);
+    assert_eq!(facts.facts("gpt-6-terra").codex_reasoning_summaries, None);
 }
 /// GPT 6.2 and later take top-level instructions after the input; a dated snapshot and a fine-tune read as their model.
 #[tokio::test]

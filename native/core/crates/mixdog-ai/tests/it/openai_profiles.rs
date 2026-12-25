@@ -138,7 +138,7 @@ fn server_search_declares_one_server_tool_and_marks_deferred_tools() {
 struct Facts;
 impl ModelFactsSource for Facts {
     fn facts(&self, _model: &str) -> ModelFacts {
-        ModelFacts { reasoning: Some(true), reasoning_summaries: Some(true), verbosity: Some(true), native_tool_search: Some(true), ..Default::default() }
+        ModelFacts { reasoning: Some(true), codex_reasoning_summaries: Some(true), verbosity: Some(true), native_tool_search: Some(true), ..Default::default() }
     }
 }
 

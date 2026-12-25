@@ -458,6 +458,80 @@ async fn rejected_effort_rebuilds_the_http_request_and_is_remembered_by_normaliz
     }
 }
 
+const UNVERIFIED: &str =
+    "Your organization must be verified to generate reasoning summaries. Please go to: https://platform.openai.com/settings/organization/general";
+
+fn with_effort(model: &str) -> ModelRequest {
+    let mut asked = request();
+    asked.model = model.into();
+    asked.options.effort = Some("low".into());
+    asked
+}
+
+/// Its answer comes without the summary, and the refusal is paid once: the next send, of any model, asks for none.
+#[tokio::test]
+async fn an_unverified_organisation_gets_its_answer_without_a_summary() {
+    let http = Arc::new(Http::default());
+    http.replies.lock().unwrap().extend([
+        (
+            400,
+            json!({"error": {"type": "invalid_request_error", "code": "unsupported_value", "param": "reasoning.summary", "message": UNVERIFIED}}).to_string(),
+        ),
+        (200, sse(&[DONE])),
+        (200, sse(&[DONE])),
+    ]);
+    let adapter = adapter(TransportKind::Http1, TransportMode::Auto, context(None), Arc::new(Keys::default()), ScriptedDial::with(Vec::new()), http.clone());
+    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+    assert!(result(&adapter, with_effort("gpt-6-luna")).await.1.is_none());
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[0]["reasoning"], json!({"effort": "low", "summary": "auto"}));
+    for body in &requests[1..] {
+        assert_eq!(body["reasoning"], json!({"effort": "low"}));
+    }
+}
+
+/// The refusal the conversation is repaired for, by its code on either transport.
+#[tokio::test]
+async fn refused_encrypted_reasoning_is_a_replay_refusal() {
+    const CODE: &str = crate::providers::ENCRYPTED_REASONING_REFUSED;
+    let refusal = json!({"error": {"type": "invalid_request_error", "code": CODE, "message": "The encrypted content could not be verified."}});
+    let http = Arc::new(Http::default());
+    http.replies.lock().unwrap().push_back((400, refusal.to_string()));
+    let over_http = adapter(TransportKind::Http1, TransportMode::Auto, context(None), Arc::new(Keys::default()), ScriptedDial::with(Vec::new()), http);
+    let frame = json!({"type": "error", "status": 400, "error": refusal["error"]}).to_string();
+    let dial = ScriptedDial::with(vec![socket(&[&frame])]);
+    let over_socket = adapter(TransportKind::WebSocket, TransportMode::WsDelta, context(None), Arc::new(Keys::default()), dial, Arc::new(Http::default()));
+    for adapter in [over_http, over_socket] {
+        let error = result(&adapter, request()).await.1.expect("refused");
+        assert_eq!((error.kind, error.code.as_deref()), (ErrorKind::ReplayRejected, Some(CODE)));
+    }
+}
+
+/// What the ChatGPT roster says of a model is the sign-in's own setting.
+#[test]
+fn the_signed_in_roster_does_not_decide_the_api_keys_summary() {
+    use crate::providers::openai::config::{Capabilities, Route};
+    let facts = ModelFacts { reasoning: Some(true), codex_reasoning_summaries: Some(false), ..ModelFacts::default() };
+    assert!(Capabilities::resolve(Route::ApiKey, &facts, true).reasoning_summaries);
+    assert!(!Capabilities::resolve(Route::Codex, &facts, true).reasoning_summaries);
+}
+
+#[tokio::test]
+async fn a_summary_refused_over_the_socket_is_left_out_too() {
+    let refused =
+        json!({"type": "error", "status": 400, "error": {"code": "unsupported_value", "param": "reasoning.summary", "message": UNVERIFIED}}).to_string();
+    let dial = ScriptedDial::with(vec![socket(&[&refused]), socket(&[DONE])]);
+    let adapter = adapter(TransportKind::WebSocket, TransportMode::WsDelta, context(None), Arc::new(Keys::default()), dial.clone(), Arc::new(Http::default()));
+    assert!(result(&adapter, with_effort("gpt-6.1-sol")).await.1.is_none());
+    let reasoning: Vec<Value> = dial
+        .wire()
+        .into_iter()
+        .filter_map(|entry| if let SocketWire::Frame(text) = entry { Some(serde_json::from_str::<Value>(&text).unwrap()["reasoning"].clone()) } else { None })
+        .collect();
+    assert_eq!(reasoning, [json!({"effort": "low", "summary": "auto"}), json!({"effort": "low"})]);
+}
+
 #[tokio::test]
 async fn an_effort_error_indexes_the_sent_websocket_delta_and_reissues_full_input() {
     const REJECTED: &str = r#"{"type":"response.failed","response":{"error":{"status":400,"param":"input[0].type","message":"Unknown value"}}}"#;
