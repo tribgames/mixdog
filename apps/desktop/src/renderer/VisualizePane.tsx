@@ -48,11 +48,13 @@ import { useVisualizeInlinePane, visualizeInlineDeferred } from './visualize-inl
 import {
   activateVisualizeTab,
   allowVisualizeReveal,
+  awaitVisualizeStateReady,
   closeVisualizeTab,
   markVisualizePanelHidden,
   markVisualizePanelShown,
   reportVisualizeRender,
   setVisualizePanelOnScreen,
+  useVisualizeEmptyReason,
   useVisualizeMissingTarget,
   useVisualizeState,
   useVisualizeUpdatedTabs,
@@ -1278,6 +1280,25 @@ function useVisualizePanelLifecycle(sessionId: string, active: boolean, tabCount
   }, [sessionId, active, tabCount]);
 }
 
+/** The panel without a tab: whether its tabs are still on their way, could not be read, or there are none. */
+function VisualizeEmptyPanel({ sessionId }: { sessionId: string }) {
+  const reason = useVisualizeEmptyReason(sessionId);
+  return (
+    <div className="visualize-empty mx-empty-state" ref={emptyStateHost} role="status">
+      {reason === 'loading' ? t('Loading…') : null}
+      {reason === 'none' ? t('Results the agent shows will appear here.') : null}
+      {reason === 'failed' ? (
+        <>
+          {t('Failed to load page')}
+          <button type="button" className="mx-button" onClick={() => void awaitVisualizeStateReady(sessionId)}>
+            {t('Retry')}
+          </button>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
 export function VisualizePane({ sessionId, active, onClose }: { sessionId: string; active: boolean; onClose(): void }) {
   const state = useVisualizeState(sessionId);
   // Present only on a paired remote client.
@@ -1447,11 +1468,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
             notice={missingNotice}
           />
         ) : (
-          (missingNotice ?? (
-            <div className="visualize-empty mx-empty-state" ref={emptyStateHost}>
-              {t('Results the agent shows will appear here.')}
-            </div>
-          ))
+          (missingNotice ?? <VisualizeEmptyPanel sessionId={sessionId} />)
         )}
         {chromeTab && ((zoomable && zoomBarVisible) || paneCount > 1) && (
           <VisualizeZoomPill

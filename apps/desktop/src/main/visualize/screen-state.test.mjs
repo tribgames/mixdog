@@ -196,6 +196,7 @@ test('a held open asks the window and the sessions its renderer paints whether t
   writeFileSync(join(cwd, 'site', 'index.html'), '<h1>hi</h1>');
   const { window, state } = fakeWindow();
   let remote = false;
+  let remoteChat = '';
   const service = createDesktopVisualize({
     window: () => window,
     invokeDesktopOperation: async () => {
@@ -203,6 +204,7 @@ test('a held open asks the window and the sessions its renderer paints whether t
     },
     browserAvailable: () => true,
     remoteViewing: async () => remote,
+    remoteConversation: async (sessionId) => remoteChat === sessionId,
   });
   const open = async () =>
     (await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } })).text;
@@ -210,6 +212,15 @@ test('a held open asks the window and the sessions its renderer paints whether t
     await service.setTurnActive('s1', true);
     reportScreenSessions(window, ['other']);
     assert.match(await open(), /but this session is not open in the Mixdog window/);
+    const onPhone = /as tab v1; the user has this conversation open on a paired device \(a phone\), where the tab is/;
+    remoteChat = 's2';
+    assert.match(await open(), /but this session is not open in the Mixdog window/, 'the phone shows another one');
+    remoteChat = 's1';
+    assert.match(await open(), onPhone, 'the window shows another conversation, the phone this one');
+    state.minimized = true;
+    assert.match(await open(), onPhone, 'the window is minimized');
+    state.minimized = false;
+    remoteChat = '';
     reportScreenSessions(window, ['other', 's1']);
     assert.match(await open(), /as tab v1; the side panel shows it when this turn ends \(/);
     state.focused = false;

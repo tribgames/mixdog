@@ -128,11 +128,24 @@ export async function notificationPreferencesState(
   });
 }
 
-/** `visualizeRemoteViewing(sessionId)`: whether a paired device shows the session. The core
- *  publishes the sessions they show as `hostState` key `remoteViewing` = { sessionIds }. */
+/** `visualizeRemoteViewing(sessionId)`: whether a paired device shows the session's visualize panel. The core
+ *  publishes `hostState` key `remoteViewing` = { sessionIds, conversationIds }. */
 export function visualizeRemoteViewing(snapshot: DesktopSectionsSnapshot, args: readonly unknown[]): boolean {
-  const shown = record(held(snapshot, 'hostState', 'remoteViewing')).sessionIds;
-  return Array.isArray(shown) && shown.includes(String(args[0] || ''));
+  return remoteViewingNames(snapshot, 'sessionIds', args[0]);
+}
+
+/** `visualizeRemoteConversation(sessionId)`: whether a paired device has the conversation in view, its panel open or not. */
+export function visualizeRemoteConversation(snapshot: DesktopSectionsSnapshot, args: readonly unknown[]): boolean {
+  return remoteViewingNames(snapshot, 'conversationIds', args[0]);
+}
+
+function remoteViewingNames(
+  snapshot: DesktopSectionsSnapshot,
+  list: 'sessionIds' | 'conversationIds',
+  sessionId: unknown
+): boolean {
+  const shown = record(held(snapshot, 'hostState', 'remoteViewing'))[list];
+  return Array.isArray(shown) && shown.includes(String(sessionId || ''));
 }
 
 /** The value of a whole section the connection holds. A section the core has not pushed is an error, never an empty

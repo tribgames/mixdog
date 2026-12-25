@@ -1024,8 +1024,9 @@ test('setNotificationPreferences refuses a device that is not paired before writ
   assert.deepEqual(calls, []);
 });
 
-test('visualizeRemoteViewing reads the hostState remoteViewing section and sends nothing', async () => {
-  const viewing = { section: 'hostState', key: 'remoteViewing', revision: 2, value: { sessionIds: ['s1', 's2'] } };
+test('the remote viewing reads answer from the hostState remoteViewing section and send nothing', async () => {
+  const value = { sessionIds: ['s1', 's2'], conversationIds: ['s2', 's3'] };
+  const viewing = { section: 'hostState', key: 'remoteViewing', revision: 2, value };
   const { lane, calls } = laneWith(
     {},
     [],
@@ -1034,6 +1035,10 @@ test('visualizeRemoteViewing reads the hostState remoteViewing section and sends
   assert.equal(await lane.invoke('visualizeRemoteViewing', ['s2']), true);
   assert.equal(await lane.invoke('visualizeRemoteViewing', ['s3']), false);
   assert.equal(await laneWith({}).lane.invoke('visualizeRemoteViewing', ['s1']), false);
+  assert.equal(await lane.invoke('visualizeRemoteConversation', ['s3']), true);
+  assert.equal(await lane.invoke('visualizeRemoteConversation', ['s1']), false);
+  const olderCore = laneWith({}, [], [{ ...viewing, value: { sessionIds: ['s1'] } }]).lane;
+  assert.equal(await olderCore.invoke('visualizeRemoteConversation', ['s1']), false);
   assert.deepEqual(calls, []);
   assert.ok(SECTION_READ_DESKTOP_OPERATIONS.includes('visualizeRemoteViewing'));
 });
