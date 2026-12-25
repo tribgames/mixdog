@@ -4081,6 +4081,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         warmer: warmer.clone(),
         messages: Arc::new(mixdog_core::run_host::compose_parts::LateThreads(late.clone())),
         accounts: account_gate.clone(),
+        uncached: {
+            let catalog = b.catalog.clone();
+            Arc::new(move |provider, model| catalog.states_no_prompt_caching(provider, model))
+        },
     });
     let surface_host = Arc::new(
         mixdog_core::run_host::surface_host::LeadSurfaceHost::new(mixdog_core::run_host::surface_host::SurfaceSources {

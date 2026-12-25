@@ -1,6 +1,6 @@
 //! The bytes a running conversation's requests lead with, across everything that moves the tool list under it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use mixdog_core_api::domain::tool::{StoredTool, ToolAnnotations, ToolContext, ToolOutcome, ToolSpec};
 use mixdog_core_session::session::ResumedTools as _;
@@ -57,7 +57,7 @@ fn def(name: &str, build: &str, reads: bool) -> Arc<dyn Tool> {
 type Pool = Vec<Arc<dyn Tool>>;
 
 fn pool(names: &[&str], build: &str) -> Pool {
-    names.iter().map(|name| def(name, build, !matches!(*name, "edit" | "shell"))).collect()
+    names.iter().map(|name| def(name, build, !matches!(*name, "edit" | "shell" | "scribe"))).collect()
 }
 
 struct Servers(Mutex<Pool>);
@@ -85,9 +85,18 @@ impl ToolSurfaceHost for Registry {
 struct Cache {
     lapsed: AtomicBool,
     moved: AtomicBool,
+    now: AtomicI64,
+}
+impl Clock for Cache {
+    fn now_ms(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
 }
 #[async_trait]
 impl SentPrefix for Cache {
+    fn now_ms(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
     fn lapsed(&self, _: &Header) -> bool {
         self.lapsed.load(Ordering::SeqCst)
     }
@@ -163,7 +172,7 @@ impl Core {
             prompt: memory.clone(),
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(Registry(pool.clone())),
-            clock: Arc::new(Now),
+            clock: cache.clone(),
             sent_prefix: cache.clone(),
             threads: store.clone(),
             messages: Arc::new(NoMessages),
@@ -243,7 +252,7 @@ const BUILT_INS: [&str; 7] = ["read", "grep", "shell", "load_tool", "call_tool",
 
 /// A conversation seeded and sent by the build `v1`, whose cache the provider still holds.
 async fn sent_by_v1(route: (&str, &str), marks: Value) -> Core {
-    let core = Core::new(Arc::new(Store(Mutex::new(Header::new()))), pool(&[&BUILT_INS[..], &["machine"]].concat(), "v1"));
+    let core = Core::new(Arc::new(Store(Mutex::new(Header::new()))), pool(&[&BUILT_INS[..], &["machine", "scribe"]].concat(), "v1"));
     *core.servers.0.lock().expect("servers") = vec![def("mcp__srv__echo", "v1", true)];
     let mut header = json!({
         "id": THREAD, "provider": route.0, "model": route.1, "toolMode": "lead", "toolSpec": "full", "callerDisallowedTools": [],
@@ -281,7 +290,7 @@ async fn sent_by_v1(route: (&str, &str), marks: Value) -> Core {
 /// The routes a tool list goes out on: Anthropic's and OpenAI's own deferred tools, and the bridge.
 const ROUTES: [(&str, &str); 3] = [("anthropic-oauth", "claude-opus-5-5"), ("openai-oauth", "gpt-5"), ("xai", "grok")];
 
-/// The core of the next build: `machine` retired, every definition changed, `recall` new.
+/// The core of the next build: `machine` and the deferred `scribe` retired, every definition changed, `recall` new.
 fn updated(from: &Core) -> Core {
     let next = Core::new(from.store.clone(), pool(&[&BUILT_INS[..], &["recall"]].concat(), "v2"));
     *next.servers.0.lock().expect("servers") = from.servers.0.lock().expect("servers").clone();
@@ -301,7 +310,7 @@ async fn an_app_update_leaves_a_live_prefix_as_it_was_sent_and_tells_the_model_o
             assert_eq!(new.request().await, sent, "{route:?} {owner}: the resume");
             let (bytes, told) = new.turn().await;
             assert_eq!(bytes, sent, "{route:?} {owner}: the first turn after the update");
-            for line in ["- recall", "- machine", "Changed tools", "- grep"] {
+            for line in ["- recall", "- machine", "- scribe", "Changed tools", "- grep"] {
                 assert!(told.contains(line), "{route:?} {owner}: {line} of {told}");
             }
             assert!(names(&new.header(), "deferredLateToolCatalog").contains(&"recall".to_owned()), "a new tool is offered as deferred");
@@ -435,11 +444,12 @@ async fn read_only_mode_refuses_at_once_and_keeps_the_sent_list() {
     restarted.resume().await;
     let (bytes, told) = restarted.turn().await;
     assert_eq!(bytes, sent);
-    assert!(told.contains("- shell"), "{told}");
+    assert!(told.contains("- shell") && told.contains("- scribe"), "{told}");
     assert!(refused(&restarted).is_some(), "the held list opens nothing");
     restarted.set("compactionFoldPending", json!(true));
     restarted.turn().await;
     assert!(!restarted.listed().contains(&"shell".to_owned()));
+    assert_eq!(restarted.turn().await.1, "", "a list built in read-only mode names what it refuses");
 
     // Back in full mode the tools the read-only list lacks are offered at once.
     restarted.set("toolMode", json!("full"));
@@ -461,6 +471,83 @@ async fn an_emptied_core_memory_is_told_and_leaves_the_live_prompt() {
     core.cache.lapsed.store(true, Ordering::SeqCst);
     assert!(!core.turn().await.0.contains("the user likes tea"));
     assert!(core.header().get("promptSettingsNotice").is_none(), "the prompt says it now");
+}
+
+/// Another route or account is never sent a prompt that reads otherwise now, though every tool still matches.
+#[tokio::test]
+async fn a_changed_prompt_does_not_follow_the_conversation_to_another_route() {
+    for account in [false, true] {
+        for now in ["", "the user likes coffee"] {
+            let core = sent_by_v1(ROUTES[0], json!({})).await;
+            *core.memory.0.lock().expect("memory") = now;
+            core.turn().await;
+            assert!(core.header().get(TOOL_LIST_OWED).is_none());
+            if account {
+                core.cache.moved.store(true, Ordering::SeqCst);
+            } else {
+                core.set("routeChangedAt", json!(2));
+            }
+            let (bytes, _) = core.turn().await;
+            assert!(!bytes.contains("the user likes tea") && bytes.contains(now), "account={account}: {bytes}");
+        }
+    }
+}
+
+/// A deferred tool that is gone is told and owed though every listed tool still matches.
+#[tokio::test]
+async fn a_retired_deferred_tool_is_told_where_the_list_itself_matches() {
+    let old = sent_by_v1(ROUTES[0], json!({})).await;
+    let new = Core::new(old.store.clone(), pool(&[&BUILT_INS[..], &["machine"]].concat(), "v1"));
+    *new.servers.0.lock().expect("servers") = old.servers.0.lock().expect("servers").clone();
+    new.resume().await;
+    let (_, told) = new.turn().await;
+    assert!(told.contains("Removed deferred tools") && told.contains("- scribe"), "{told}");
+    assert!(new.header().contains_key(TOOL_LIST_OWED));
+    assert_eq!(new.turn().await.1, "", "told once");
+}
+
+/// A front that differs is renewed seven days after it first did, whatever is sent or changed meanwhile.
+#[tokio::test]
+async fn a_front_that_differs_is_held_seven_days_at_most() {
+    const DAY: i64 = 24 * 3_600_000;
+    for mut marks in [json!({}), json!({ "owner": "agent", "agent": "worker" })] {
+        marks["frontBuild"] = json!(mixdog_rt::app_version());
+        let core = sent_by_v1(ROUTES[1], marks).await;
+        let sent = core.request().await;
+        *core.memory.0.lock().expect("memory") = "";
+        for day in 1..=7 {
+            core.cache.now.store(day * DAY, Ordering::SeqCst);
+            assert_eq!(core.turn().await.0, sent, "day {day}");
+            core.gates.set(GateSnapshot { harness: vec![if day % 2 == 0 { "grep" } else { "task" }.into()], ..GateSnapshot::default() });
+        }
+        core.cache.now.store(8 * DAY, Ordering::SeqCst);
+        let (renewed, _) = core.turn().await;
+        assert!(!renewed.contains("the user likes tea") && !core.listed().contains(&"task".to_owned()), "{renewed}");
+        core.cache.now.store(9 * DAY, Ordering::SeqCst);
+        assert_eq!(core.turn().await.0, renewed);
+    }
+}
+
+/// A new conversation is stamped as it is made: its first turn may load the tool and an update may follow it.
+#[tokio::test]
+async fn a_new_conversation_records_what_a_later_build_needs() {
+    use mixdog_ai::providers::action_input::advertise_action_input_union;
+    let nested = json!({ "type": "object", "properties": {
+        "action": { "type": "string", "enum": ["look"] },
+        "input": { "type": "object", "anyOf": [{ "title": "look", "type": "object", "properties": { "seeded": { "type": "string" } } }] },
+    } });
+    let screen =
+        Arc::new(Def { spec: ToolSpec { input_schema: advertise_action_input_union(&nested), ..def("screen", "v1", true).spec().clone() }, server: None });
+    let tools: Pool = pool(&BUILT_INS, "v1").into_iter().chain([screen as Arc<dyn Tool>]).collect();
+    let core = Core::new(Arc::new(Store(Mutex::new(Header::new()))), tools);
+    let header = |value: Value| value.as_object().cloned().expect("header");
+    let lead = core.host.seed(&ThreadId::from(THREAD), &header(json!({ "toolSpec": "full" }))).await.expect("a lead");
+    let agent =
+        core.host.seed_agent(&ThreadId::from("t-agent"), &header(json!({ "owner": "agent", "agent": "worker", "toolSpec": "full" }))).await.expect("an agent");
+    for seeded in [lead, agent] {
+        assert_eq!(seeded["actionInputUnions"], json!([nested]));
+        assert_eq!(seeded["frontBuild"], json!(mixdog_rt::app_version()));
+    }
 }
 
 /// A fork of a conversation reads its source's cache: it leads with the same bytes, and is told what the source was not.

@@ -923,7 +923,6 @@ impl LeadSurfaceHost {
         let map = session.as_object_mut().expect("session object");
         stamp_class(map, snap.class);
         stamp_tool_loading(map, &snap.loading);
-        sent_list::stamp_safety(map);
         surface.apply(&mut session, reapplied_mode(header, owner_is_agent), &standalone, &options);
         if let Some(composed) = prompt {
             // `applyInitialDeferredToolManifestToBp2(session, pool, { rebuild: true })`.
@@ -945,7 +944,7 @@ impl LeadSurfaceHost {
             self.definition_candidates(thread, header).await?
         };
         stage_tool_availability_with_harness(map, &snap.feature_only, &self.file_write, &snap.harness, &candidates, s.clock.now_ms());
-        sent_list::keep_input_unions(map);
+        sent_list::stamp_front(map);
         Ok((header_diff(header, map), Some(key)))
     }
 
@@ -1074,22 +1073,21 @@ impl LeadSurfaceHost {
         let s = &self.sources;
         loop {
             let header = s.threads.header(thread).await.map_err(|error| port(thread, error))?;
-            if let FoldPoint::TurnStart { owed } = point
-                && !sent_list::compaction_unsent(&header)
-                && !s.sent_prefix.lapsed(&header)
-                && sent_list::safe(&header)
-                && !(owed && self.prefix_gone(thread, &header).await)
-                && !self.reminder_dropped(thread, &header).await?
-            {
-                return Ok(None);
-            }
+            let reason = match point {
+                FoldPoint::TurnStart { owed } => match self.front_lost(thread, &header, owed).await? {
+                    Some(reason) => reason,
+                    None => return Ok(None),
+                },
+                FoldPoint::Compacted => "compaction",
+            };
             let (composed, denied) = match precomposed.take() {
                 Some((for_header, composed, denied)) if for_header == header => (composed, denied),
                 _ => self.composed(thread, &header).await.map_err(|message| failed("tools", message))?,
             };
             let owed = matches!(point, FoldPoint::TurnStart { owed: true }) || sent_list::owed(&header);
             let current = if owed { Some(self.served_definitions(thread, &header).await.map_err(|message| failed("tools", message))?) } else { None };
-            let (next, _) = self.folded_prompt(thread, &header, &composed, &denied, current.as_deref(), point).map_err(|message| failed("tools", message))?;
+            let (next, moved) =
+                self.folded_prompt(thread, &header, &composed, &denied, current.as_deref(), point).map_err(|message| failed("tools", message))?;
             let change = header_diff(&header, &next);
             // The stored header may already be the folded one (another writer's fold, or this one's after a lost race): the
             // caller holds its own copy of the prompt and compares with that.
@@ -1098,9 +1096,25 @@ impl LeadSurfaceHost {
             }
             let expect = expected(&header, &change);
             if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
+                if moved {
+                    sent_list::log_renewed(thread, &header, reason, s.clock.now_ms());
+                }
                 return Ok(Some(next));
             }
         }
+    }
+
+    /// Why a turn that starts on `header` writes its front anew, tools and prompt alike; `None` while the sent one stays. A
+    /// thread that sent nothing yet is folded only where its tools are owed.
+    async fn front_lost(&self, thread: &ThreadId, header: &Header, owed: bool) -> Result<Option<&'static str>, CoreError> {
+        let s = &self.sources;
+        if let Some(reason) = sent_list::lost(header, s.sent_prefix.as_ref()).filter(|reason| owed || *reason != sent_list::UNSENT) {
+            return Ok(Some(reason));
+        }
+        if sent_list::difference(header).is_some() && s.sent_prefix.account_moved(thread, header).await {
+            return Ok(Some("account"));
+        }
+        Ok(self.reminder_dropped(thread, header).await?.then_some("reminder"))
     }
 
     /// `reminderDropped` of `cacheCold`: a workflow or mode switch whose reminder is neither pending nor still in the
@@ -1156,8 +1170,7 @@ impl LeadSurfaceHost {
         }
         note_presented(&mut next, &composed.sections);
         sent_list::drop_told_by_list(&mut next);
-        sent_list::stamp_safety(&mut next);
-        sent_list::keep_input_unions(&mut next);
+        sent_list::stamp_front(&mut next);
         let moved = request_prefix(header) != request_prefix(&next);
         if !moved {
             match header.get("updatedAt") {
@@ -1275,6 +1288,9 @@ impl LeadSurfaceHost {
             }
             !defined || !permitted_by_session_policy(&session, &name) || (skills_off && name == "Skill") || (readonly && !readonly_selectable(doc))
         };
+        // A list built in read-only mode names what that mode refuses, and the mode told the model so.
+        let built_readonly = header.get("deferredSurfaceMode").and_then(Value::as_str) == Some("readonly");
+        let closed_before = |doc: &Value| built_readonly && !readonly_selectable(doc);
         let current: Vec<Value> = current
             .into_iter()
             .filter(|doc| {
@@ -1287,7 +1303,8 @@ impl LeadSurfaceHost {
             next.insert("toolSpec".to_owned(), tool_spec_for_mode(mode));
             next.insert("deferredSurfaceMode".to_owned(), json!(deferred_mode(mode)));
         }
-        let served = sent_list::Served { current: &current, off: &off, offer_new: resumed || widened, tell, reported, denied_before };
+        let served =
+            sent_list::Served { current: &current, off: &off, closed_before: &closed_before, offer_new: resumed || widened, tell, reported, denied_before };
         sent_list::stage(&mut next, &served, s.clock.now_ms());
         next
     }
@@ -1312,6 +1329,7 @@ impl LeadSurfaceHost {
             }
             let expect = expected(&header, &change);
             if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
+                sent_list::log_held(thread, &header, &next);
                 return Ok(owed);
             }
         }
@@ -1346,8 +1364,9 @@ impl LeadSurfaceHost {
                 next.shift_remove(key);
             }
             sent_list::drop_told_by_list(&mut next);
-            sent_list::keep_input_unions(&mut next);
-            if request_prefix(&header) != request_prefix(&next) {
+            sent_list::stamp_front(&mut next);
+            let moved = request_prefix(&header) != request_prefix(&next);
+            if moved {
                 self.mark_moved(&header, &mut next, point);
             }
             let change = header_diff(&header, &next);
@@ -1356,6 +1375,14 @@ impl LeadSurfaceHost {
             }
             let expect = expected(&header, &change);
             if s.threads.patch_header_if(thread, expect, change.set, change.unset).await.map_err(|error| port(thread, error))?.is_none() {
+                if moved {
+                    let reason = if matches!(point, FoldPoint::Compacted) {
+                        "compaction"
+                    } else {
+                        sent_list::lost(&header, s.sent_prefix.as_ref()).unwrap_or("account")
+                    };
+                    sent_list::log_renewed(thread, &header, reason, s.clock.now_ms());
+                }
                 return Ok(next);
             }
         }
@@ -1934,6 +1961,7 @@ impl NewThreadTools for LeadSurfaceHost {
             "promptIdentity".to_owned(),
             json!({ "systemPrompt": "", "skipAgentRules": false, "profileSkip": {}, "agent": if agent.is_empty() { Value::Null } else { json!(agent) } }),
         );
+        sent_list::stamp_front(&mut seeded);
         Ok(seeded)
     }
 
@@ -1996,6 +2024,7 @@ impl LeadSurfaceHost {
         // The stamp of the profile files the prompt was composed from (`agentProfileRevision`): Mixy's own thread and a
         // bot's home thread change with their `agent.json`, `AGENT.md` and `PERSONA.md`; a coding Lead's is a constant.
         stamp_profile_revisions(&mut seeded, &profile_revision, roster);
+        sent_list::stamp_front(&mut seeded);
         Ok(seeded)
     }
 

@@ -283,12 +283,22 @@ async fn a_fork_knows_its_prefixs_last_send_and_a_rewind_has_the_tool_list_told_
     eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && held(&handle, TOOL_LIST_OWED).is_some()).then_some(())).await;
 
     let last = handle.history_context().read().await.expect("context").last().expect("a row").0.as_str().to_owned();
-    let through = json!({ "threadId": handle.id, "opId": "op-fork", "throughPosition": super::super::reads::record_position(&last) });
-    let Reply::Value(fork) = handle.request(request("thread/fork", through, "op-fork")).await.expect("fork") else { panic!("fork reply") };
-    let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
-    let heir = directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork");
+    let through = super::super::reads::record_position(&last);
+    let fork = async |op: &'static str| {
+        let params = json!({ "threadId": handle.id, "opId": op, "throughPosition": through });
+        let Reply::Value(fork) = handle.request(request("thread/fork", params, op)).await.expect("fork") else { panic!("fork reply") };
+        let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
+        directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork")
+    };
+    let heir = fork("op-fork").await;
     assert_eq!((held(&heir, PREFIX_SENT_AT), held(&heir, "lastProviderSendAt")), (Some(json!(7)), None));
     assert_eq!(held(&heir, TOOL_LIST_OWED), Some(owed), "its rows hold what told it");
+
+    turn(&handle, "two", "op-2").await;
+    eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
+    let untold = json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true });
+    let early = fork("op-early").await;
+    assert_eq!(held(&early, TOOL_LIST_OWED), Some(untold), "a turn left out may be what told it");
 
     let first = handle.view_items()[0].id().clone();
     handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-rewind", "itemId": first }), "op-rewind")).await.expect("rewind");

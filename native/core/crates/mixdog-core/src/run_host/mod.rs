@@ -30,6 +30,8 @@ pub mod rules;
 pub mod run_approvals;
 pub mod sent_list;
 pub mod session_tools;
+#[cfg(test)]
+mod shipped_front_tests;
 pub mod tool_exposure;
 pub mod tool_surface;
 pub mod usage_stats_feed;

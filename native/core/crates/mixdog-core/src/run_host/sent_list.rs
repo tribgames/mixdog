@@ -34,6 +34,13 @@ pub(super) const ROUTE_CHANGED_AT: &str = "routeChangedAt";
 const PREFIX_SAFETY_REVISION: u64 = 0;
 const SAFETY_KEY: &str = "prefixSafetyRevision";
 
+/// Header: the app version whose texts and definitions the conversation leads with.
+const FRONT_BUILD: &str = "frontBuild";
+/// Header: when what the conversation leads with was first seen to differ from what the core would send now.
+pub(super) const FRONT_HELD_SINCE: &str = "frontHeldSince";
+/// A front that differs is held no longer than this, however warm its cache is kept.
+const HOLD_LIMIT_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
+
 const CHANGED: &str = "changed";
 const OFF: &str = "off";
 const UNTOLD: &str = "untold";
@@ -41,7 +48,8 @@ const UNTOLD: &str = "untold";
 /// What the header alone does not tell of the cache its last request left.
 #[async_trait]
 pub trait SentPrefix: Send + Sync + 'static {
-    /// Whether the route's own cache lifetime ran out since the prefix was last read; `false` where the route names none.
+    fn now_ms(&self) -> i64;
+    /// Whether the route's own cache lifetime ran out since the prefix was last read.
     fn lapsed(&self, header: &Header) -> bool;
     /// Whether the next send would go to another account than the one that served the last answer.
     async fn account_moved(&self, _thread: &ThreadId, _header: &Header) -> bool {
@@ -49,9 +57,13 @@ pub trait SentPrefix: Send + Sync + 'static {
     }
 }
 
-/// When the prefix the session leads with was last sent: by itself, else by the conversation it was forked from.
+/// When the prefix the session leads with was last sent: by itself, else by the conversation it was forked from, else as a
+/// model's first streamed event tells (`lastHeartbeatAt`) of a request whose turn was stopped before it reported its usage.
 fn sent_at(header: &Header) -> Option<f64> {
-    ["lastProviderSendAt", PREFIX_SENT_AT].into_iter().map(|key| mixdog_js::to_number_of(header.get(key))).find(|at| at.is_finite() && *at > 0.0)
+    ["lastProviderSendAt", PREFIX_SENT_AT, "lastHeartbeatAt"]
+        .into_iter()
+        .map(|key| mixdog_js::to_number_of(header.get(key)))
+        .find(|at| at.is_finite() && *at > 0.0)
 }
 
 pub(super) fn was_sent(header: &Header) -> bool {
@@ -61,13 +73,16 @@ pub(super) fn was_sent(header: &Header) -> bool {
 /// [`SentPrefix`] by a clock and the header's own last send.
 pub struct ByLastSend(pub Arc<dyn Clock>);
 
-fn lapsed_at(header: &Header, now_ms: i64, warmed_at: Option<u64>) -> bool {
-    sent_at(header).is_some_and(|sent| written_prefix_lapsed(header, sent, now_ms.max(0) as u64, warmed_at))
+fn lapsed_at(header: &Header, now_ms: i64, warmed_at: Option<u64>, uncached: bool) -> bool {
+    sent_at(header).is_some_and(|sent| written_prefix_lapsed(header, sent, now_ms.max(0) as u64, warmed_at, uncached))
 }
 
 impl SentPrefix for ByLastSend {
+    fn now_ms(&self) -> i64 {
+        self.0.now_ms()
+    }
     fn lapsed(&self, header: &Header) -> bool {
-        lapsed_at(header, self.0.now_ms(), None)
+        lapsed_at(header, self.0.now_ms(), None, false)
     }
 }
 
@@ -78,6 +93,8 @@ pub struct WrittenPrefix {
     pub warmer: Arc<Warmer>,
     pub messages: Arc<dyn ThreadMessages>,
     pub accounts: Arc<AccountGate>,
+    /// Whether the catalog states that a provider's model caches no prompt.
+    pub uncached: Arc<dyn Fn(&str, &str) -> bool + Send + Sync>,
 }
 
 /// The account a stored answer of `provider` was served by.
@@ -88,8 +105,13 @@ fn served_account<'a>(row: &'a Value, provider: &str) -> Option<&'a str> {
 
 #[async_trait]
 impl SentPrefix for WrittenPrefix {
+    fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
     fn lapsed(&self, header: &Header) -> bool {
-        lapsed_at(header, self.clock.now_ms(), super::run_seams::warmed_at(&self.warmer, header))
+        let uncached = (self.uncached)(&clean(header.get("provider")), &clean(header.get("model")));
+        lapsed_at(header, self.clock.now_ms(), super::run_seams::warmed_at(&self.warmer, header), uncached)
     }
 
     async fn account_moved(&self, thread: &ThreadId, header: &Header) -> bool {
@@ -127,19 +149,88 @@ pub(super) fn safe(header: &Header) -> bool {
     safe_at(header, PREFIX_SAFETY_REVISION)
 }
 
-pub(super) fn stamp_safety(header: &mut Header) {
-    if !safe(header) {
-        header.insert(SAFETY_KEY.to_owned(), json!(PREFIX_SAFETY_REVISION));
+fn stamp_safety_at(header: &mut Header, revision: u64) {
+    if !safe_at(header, revision) {
+        header.insert(SAFETY_KEY.to_owned(), json!(revision));
     }
 }
 
-/// Whether the provider can still hold the prefix the session was last sent with: sent on this route, not compacted away
-/// since, its lifetime not over. A prefix that must not be sent again ([`safe`]) is worth nothing.
+/// Marks `header` as leading with what this build composes now.
+pub(super) fn stamp_front(header: &mut Header) {
+    stamp_safety_at(header, PREFIX_SAFETY_REVISION);
+    header.insert(FRONT_BUILD.to_owned(), json!(mixdog_rt::app_version()));
+    header.shift_remove(FRONT_HELD_SINCE);
+    keep_input_unions(header);
+}
+
+fn held_since(header: &Header) -> Option<f64> {
+    header.get(FRONT_HELD_SINCE).and_then(Value::as_f64)
+}
+
+/// What the held front of `header` differs in: the tools, the prompt's settings, or only the build that composed it.
+pub(super) fn difference(header: &Header) -> Option<&'static str> {
+    if owed(header) {
+        Some("tools")
+    } else if header.get("promptFoldPending") == Some(&Value::Bool(true)) {
+        Some("prompt")
+    } else {
+        (header.get(FRONT_BUILD).and_then(Value::as_str) != Some(mixdog_rt::app_version())).then_some("build")
+    }
+}
+
+/// Notes when the front was first seen to differ; later differences and requests leave that time.
+pub(super) fn note_difference(header: &mut Header, now: i64) {
+    if difference(header).is_none() {
+        header.shift_remove(FRONT_HELD_SINCE);
+    } else if held_since(header).is_none() {
+        header.insert(FRONT_HELD_SINCE.to_owned(), json!(now));
+    }
+}
+
+fn built_by(header: &Header) -> &str {
+    header.get(FRONT_BUILD).and_then(Value::as_str).unwrap_or("unrecorded")
+}
+
+/// The log's line of a front that began to differ between `before` and `after`.
+pub(super) fn log_held(thread: &ThreadId, before: &Header, after: &Header) {
+    if held_since(before).is_none()
+        && held_since(after).is_some()
+        && let Some(reason) = difference(after)
+    {
+        tracing::info!(thread = thread.as_str(), built_by = built_by(after), reason, "[prompt-front] held: it differs from the current one");
+    }
+}
+
+/// The log's line of a front renewed for `reason`; `before` is the header that held it.
+pub(super) fn log_renewed(thread: &ThreadId, before: &Header, reason: &str, now: i64) {
+    let held_ms = held_since(before).map_or(0, |since| (now - since as i64).max(0));
+    tracing::info!(thread = thread.as_str(), built_by = built_by(before), held_ms, reason, "[prompt-front] renewed");
+}
+
+/// Why the provider holds nothing worth keeping of the prefix the session was last sent with; `None` while it can: sent on
+/// this route, not compacted away since, its lifetime not over. A prefix that must not be sent again ([`safe`]) or has
+/// differed for [`HOLD_LIMIT_MS`] is worth nothing.
+pub(super) fn lost(header: &Header, prefix: &dyn SentPrefix) -> Option<&'static str> {
+    if compaction_unsent(header) {
+        return Some("compaction");
+    }
+    if !safe(header) {
+        return Some("safety");
+    }
+    let Some(sent) = sent_at(header) else { return Some(UNSENT) };
+    if mixdog_js::to_number_of(header.get(ROUTE_CHANGED_AT)) >= sent {
+        return Some("route");
+    }
+    if prefix.lapsed(header) {
+        return Some("expired");
+    }
+    held_since(header).is_some_and(|since| prefix.now_ms() as f64 - since >= HOLD_LIMIT_MS).then_some("limit")
+}
+
+pub(super) const UNSENT: &str = "unsent";
+
 pub(super) fn alive(header: &Header, prefix: &dyn SentPrefix) -> bool {
-    let Some(sent) = sent_at(header) else { return false };
-    let moved = mixdog_js::to_number_of(header.get(ROUTE_CHANGED_AT));
-    let on_this_route = moved.is_nan() || moved < sent;
-    on_this_route && safe(header) && !compaction_unsent(header) && !prefix.lapsed(header)
+    lost(header, prefix).is_none()
 }
 
 /// Whether this build cannot serve the stored list at all, so it is rebuilt whatever its cache is worth: a list of another
@@ -194,7 +285,7 @@ pub(super) fn register_input_unions(header: &Header) {
     }
 }
 
-pub(super) fn keep_input_unions(header: &mut Header) {
+fn keep_input_unions(header: &mut Header) {
     register_input_unions(header);
     let mut unions: Vec<Value> = Vec::new();
     for tool in ["tools", "deferredToolCatalog", "deferredLateToolCatalog"].into_iter().flat_map(|key| entries(header, key)) {
@@ -264,6 +355,8 @@ pub(super) struct Served<'a> {
     pub current: &'a [Value],
     /// Whether a call of this listed tool is refused now.
     pub off: &'a dyn Fn(&Value) -> bool,
+    /// Whether the catalog's tool was closed already when the model was given the list.
+    pub closed_before: &'a dyn Fn(&Value) -> bool,
     /// The session may have missed tools of a newer build or a wider mode: one it holds nowhere is offered as deferred.
     pub offer_new: bool,
     /// The model reads the sent list for a while yet: it is told. Otherwise the current list goes in with this turn.
@@ -301,7 +394,13 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
     let mut refreshed: Vec<&Value> = Vec::new();
     for tool in entries(header, "deferredToolCatalog").iter().chain(entries(header, "deferredLateToolCatalog")) {
         let name = tool_name(tool);
-        if !held_names.insert(name.clone()) || (served.off)(tool) {
+        if !held_names.insert(name.clone()) {
+            continue;
+        }
+        if (served.off)(tool) {
+            if !(served.closed_before)(tool) {
+                next.off.push(name);
+            }
             continue;
         }
         if name.starts_with("mcp__") {
@@ -363,7 +462,7 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
             .filter(|name| (held.untold || !held.off.contains(name)) && !reported(|moved| &moved.removed, name) && !denied(name))
             .cloned()
             .collect();
-        for name in held.off.iter().filter(|name| !held.untold && listed.contains(*name) && !next.off.contains(name)) {
+        for name in held.off.iter().filter(|name| !held.untold && held_names.contains(*name) && !next.off.contains(name)) {
             if !reported(|moved| &moved.added, name) {
                 added.push((name.clone(), String::new()));
             }
@@ -375,6 +474,7 @@ pub(super) fn stage(header: &mut Header, served: &Served<'_>, now: i64) {
     }
     next.write(header);
     keep_input_unions(header);
+    note_difference(header, now);
 }
 
 /// The connected servers' `live` definitions against those the session holds (`shown`): which the model's copy of is out of
@@ -451,6 +551,38 @@ mod tests {
         assert!(!safe_at(&header, 1));
         header.insert(SAFETY_KEY.into(), json!(1));
         assert!(safe_at(&header, 1) && !safe_at(&header, 2));
+        stamp_safety_at(&mut header, 2);
+        assert_eq!(header[SAFETY_KEY], json!(2));
+        stamp_safety_at(&mut header, 1);
+        assert_eq!(header[SAFETY_KEY], json!(2), "a newer build's stamp is kept");
+    }
+
+    /// Hours since the last request, on routes whose caches state no lifetime of their own.
+    #[test]
+    fn a_prefix_nothing_reads_for_a_day_is_gone_on_every_route() {
+        struct At(i64);
+        impl Clock for At {
+            fn now_ms(&self) -> i64 {
+                self.0
+            }
+        }
+        const HOUR: i64 = 3_600_000;
+        for provider in ["openai-oauth", "xai", "gemini", "deepseek", "openrouter", "local"] {
+            let mut header = Header::new();
+            header.insert("provider".into(), json!(provider));
+            header.insert("lastProviderSendAt".into(), json!(HOUR));
+            let at = |hours: i64| ByLastSend(Arc::new(At(hours * HOUR)));
+            assert_eq!(lost(&header, &at(25)), None, "{provider}");
+            assert_eq!(lost(&header, &at(26)), Some("expired"), "{provider}");
+        }
+    }
+
+    #[test]
+    fn a_first_request_stopped_while_its_answer_streamed_counts_as_sent() {
+        let mut header = Header::new();
+        assert!(!was_sent(&header));
+        header.insert("lastHeartbeatAt".into(), json!(5));
+        assert!(was_sent(&header));
     }
 
     #[test]
@@ -484,6 +616,9 @@ mod tests {
     fn a_route_change_ends_the_prefix_until_the_next_send() {
         struct Never;
         impl SentPrefix for Never {
+            fn now_ms(&self) -> i64 {
+                0
+            }
             fn lapsed(&self, _: &Header) -> bool {
                 false
             }

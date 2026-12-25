@@ -812,16 +812,25 @@ pub fn tail_cache_lifetime_ms(provider: &str, strategy: Option<&Value>) -> Optio
     (mixdog_js::js_trim(provider).to_lowercase() == "openai").then_some(OPENAI_TAIL_LIFETIME_MS)
 }
 
-/// How long a session's tools and system prompt stay readable: the longest lifetime of a breakpoint they lie before, the
-/// message tail's or their own. A route without breakpoints as in [`tail_cache_lifetime_ms`].
-pub fn prefix_cache_lifetime_ms(provider: &str, strategy: Option<&Value>) -> Option<u64> {
+/// The longest any provider documents keeping an automatically cached prefix nothing reads: 24 hours, by OpenAI
+/// (<https://developers.openai.com/api/docs/guides/prompt-caching>, `prompt_cache_retention`; GPT-5.6's `ttl` is a minimum) and
+/// Gemini (<https://ai.google.dev/gemini-api/docs/caching>, implicit caching). DeepSeek says "a few hours to a few days"
+/// (<https://api-docs.deepseek.com/guides/kv_cache>); xAI (<https://docs.x.ai/developers/advanced-api-usage/prompt-caching>),
+/// OpenRouter for the providers behind it, and ChatGPT's own backend state no figure.
+const AUTOMATIC_CACHE_LONGEST_MS: u64 = 24 * 60 * 60_000;
+
+/// How long a session's tools and system prompt can stay readable with no request: the longest lifetime of a breakpoint they
+/// lie before, else [`AUTOMATIC_CACHE_LONGEST_MS`]. 0 where nothing is cached: no breakpoint written, or a model stated
+/// (`uncached`) to cache nothing.
+pub fn prefix_cache_lifetime_ms(provider: &str, strategy: Option<&Value>, uncached: bool) -> u64 {
     if writes_tail_breakpoint(provider, strategy) {
-        return crate::providers::anthropic::written_prefix_ttl(strategy).map(|ttl| match ttl {
-            crate::providers::anthropic::CacheTtl::OneHour => ANTHROPIC_TAIL_1H_MS,
-            crate::providers::anthropic::CacheTtl::FiveMinutes => ANTHROPIC_TAIL_5M_MS,
-        });
+        return match crate::providers::anthropic::written_prefix_ttl(strategy) {
+            Some(crate::providers::anthropic::CacheTtl::OneHour) => ANTHROPIC_TAIL_1H_MS,
+            Some(crate::providers::anthropic::CacheTtl::FiveMinutes) => ANTHROPIC_TAIL_5M_MS,
+            None => 0,
+        };
     }
-    tail_cache_lifetime_ms(provider, strategy)
+    if uncached { 0 } else { AUTOMATIC_CACHE_LONGEST_MS }
 }
 
 /// `requestCacheLifetimeMs`: how long the cache a saved request wrote or read stays readable. A route with a tail

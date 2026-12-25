@@ -151,6 +151,19 @@ fn the_tail_lifetime_is_the_written_strategys() {
     assert!(writes_tail_breakpoint("custom-gw", Some(&tail("1h"))));
 }
 
+/// Every route's prefix runs out: as its breakpoints were written, at 24 h without a request where the provider caches by
+/// itself, and at once where nothing is cached.
+#[test]
+fn no_routes_prefix_outlives_the_longest_documented_lifetime() {
+    let layers = |system: &str, messages: &str| serde_json::json!({ "tools": "none", "system": system, "tier3": system, "messages": messages });
+    assert_eq!(prefix_cache_lifetime_ms("anthropic-oauth", Some(&layers("1h", "5m")), false), 3_600_000);
+    assert_eq!(prefix_cache_lifetime_ms("anthropic", Some(&layers("none", "none")), false), 0);
+    for provider in ["openai", "openai-oauth", "xai", "gemini", "deepseek", "openrouter", "local", "acp-antigravity"] {
+        assert_eq!(prefix_cache_lifetime_ms(provider, None, false), 86_400_000, "{provider}");
+        assert_eq!(prefix_cache_lifetime_ms(provider, None, true), 0, "{provider}");
+    }
+}
+
 #[test]
 fn the_cache_is_warm_inside_its_lifetime_less_a_margin() {
     let sent = 1_000_000;

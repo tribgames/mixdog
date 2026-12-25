@@ -239,7 +239,7 @@ impl SessionHandle {
             {
                 header.insert(PREFIX_SENT_AT.into(), sent.clone());
             }
-            if let Some(change) = prompt.as_ref().and_then(|_| retell_tool_list(&header)) {
+            if let Some(change) = (prompt.is_some() || !left.is_empty()).then(|| retell_tool_list(&header)).flatten() {
                 mixdog_store::header_patch::apply(&mut header, &change);
             }
         }

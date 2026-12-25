@@ -406,6 +406,12 @@ impl CatalogService {
         }
     }
 
+    /// Whether the model's catalog row states that its provider caches no prompt; a row that states nothing says neither.
+    pub fn states_no_prompt_caching(&self, provider: &str, model: &str) -> bool {
+        let snapshot = self.catalog.snapshot();
+        snapshot.models_of(&ProviderId::from(provider)).iter().any(|record| record.id == model && record.prompt_caching == Capability::No)
+    }
+
     /// `providerCachedModelsSync(provider)` (`provider-catalog-cache.mjs:86`): the provider's
     /// live-roster rows, each id once, read from the data directory.
     pub fn cached_models(&self, provider: &str) -> Vec<serde_json::Value> {
