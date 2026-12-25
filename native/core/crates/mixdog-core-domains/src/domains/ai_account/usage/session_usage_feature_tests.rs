@@ -239,6 +239,25 @@ async fn the_callers_cache_hit_rate_is_its_conversations_own() {
     assert_eq!((asked["sessions"]["other"]["cacheHitRate"].as_f64(), asked["agents"]["cacheHitRate"].as_f64()), (Some(0.0), Some(0.0)));
 }
 
+/// A conversation that read nothing from the cache has no rate, also when a summary of its compactions did.
+#[tokio::test]
+async fn a_cache_read_of_a_summary_alone_gives_the_caller_no_cache_hit_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let readout = json!({ "input": 600, "cacheRead": 400, "cacheWrite": 0, "output": 9, "summaryPrompt": 500, "summaryCacheRead": 400 });
+    let extra = [("lead".to_owned(), json!({ "usageReadout": readout }))].into_iter().collect();
+    let service = service(&dir, Arc::new(Records { extra, ..Records::default() })).await;
+    let summary: mixdog_ledger::append::UsageRecord = serde_json::from_value(json!({
+        "id": "s", "ts": 1_767_268_800_000_i64, "day": "2026-01-01", "provider": "p", "model": "m", "kind": "api", "sessionId": "lead",
+        "sourceType": "compact", "input": 100, "output": 9, "cacheRead": 400, "cacheWrite": 0, "costUsd": null, "costSource": "unpriced",
+        "origin": "live", "durationMs": 1,
+    }))
+    .unwrap();
+    let mut ledger = mixdog_ledger::db::Connection::open(dir.path().join("ledger.sqlite")).unwrap();
+    mixdog_ledger::append::append_batch(&mut ledger, &[summary]).unwrap();
+    let asked = usage_of(&service, "lead", None).await;
+    assert_eq!((asked["cacheRead"].as_f64(), &asked["cacheHitRate"]), (Some(400.0), &Value::Null));
+}
+
 #[tokio::test]
 async fn the_sessions_and_agents_asked_for_are_answered_beside_the_callers_own() {
     let dir = tempfile::tempdir().unwrap();

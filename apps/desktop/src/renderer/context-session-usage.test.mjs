@@ -57,7 +57,7 @@ test('the context dialog closes on the session spend, in the statistics terms', 
 
 test('a session with a call that reported no usage shows the measured figures as floors', () => {
   const node = footer({
-    sessionUsage: { ...sessionUsage, unmeasuredTurns: 3, costUnpricedTurns: 3, cacheHitRate: null },
+    sessionUsage: { ...sessionUsage, unmeasuredTurns: 3, costUnpricedTurns: 3 },
   });
   const note = t(
     'Some usage was not reported by its provider or has no known price; figures marked ≥ are a lower bound.'
@@ -66,7 +66,7 @@ test('a session with a call that reported no usage shows the measured figures as
   assert.deepEqual(figureCells(node), [
     [`≥ ${statsMoney(sessionUsage)}`, note],
     [
-      statsPercent(3_420_000 / (182_000 + 3_420_000 + 241_000)),
+      statsPercent(0.89),
       t('The rate covers only the calls whose usage was reported.'),
     ],
     [`≥ ${statsTokens(182_000)}`, note],
@@ -74,6 +74,13 @@ test('a session with a call that reported no usage shows the measured figures as
     [`≥ ${statsTokens(3_420_000)}`, note],
     [`≥ ${statsTokens(241_000)}`, note],
   ]);
+});
+
+test('a conversation without a cache hit rate shows none, whatever its ledger totals read', () => {
+  for (const unmeasuredTurns of [0, 3]) {
+    const [, hit] = figureCells(footer({ sessionUsage: { ...sessionUsage, unmeasuredTurns, cacheHitRate: null } }));
+    assert.deepEqual(hit, ['—', null]);
+  }
 });
 
 test('a turn without a known price marks the cost alone as a floor; nothing priced is no cost', () => {

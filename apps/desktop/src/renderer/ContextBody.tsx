@@ -104,12 +104,9 @@ function SessionUsageFooter({ usage, compactions }: { usage: unknown; compaction
   const totals = record(usage);
   if (!(statsNumber(totals.turns) > 0)) return null;
   const floor = usageFloor(totals);
-  const prompt = statsNumber(totals.input) + statsNumber(totals.cacheRead) + statsNumber(totals.cacheWrite);
-  // The ledger leaves the rate out once any call went unmeasured; it is still the measured calls' rate.
-  const hitRate = totals.cacheHitRate ?? (floor && prompt > 0 ? statsNumber(totals.cacheRead) / prompt : null);
   const marked = (label: string, value: string, isFloor = floor): [string, string, string | undefined] =>
     isFloor && value !== '—' ? [label, floorFigure(value, true), floorNote()] : [label, value, undefined];
-  const hit = statsPercent(hitRate);
+  const hit = statsPercent(totals.cacheHitRate);
   const costFloor = floor || unpricedTurns(totals) > 0;
   // A floor of nothing is no figure, as for the tokens.
   const cost = costFloor && !(statsNumber(totals.costUsd) > 0) ? '—' : statsMoney(totals);
