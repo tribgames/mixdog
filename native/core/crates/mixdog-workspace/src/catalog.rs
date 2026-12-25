@@ -7,6 +7,8 @@
 
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use mixdog_core_base::ops::{OpState, PayloadDigest, set_op_row_outcome};
 use mixdog_store::registry::ProjectEntry;
@@ -17,6 +19,7 @@ use mixdog_store::state::OpRow;
 use mixdog_store::state::ProjectRow;
 use serde_json::Value;
 use serde_json::json;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::Reason;
@@ -41,6 +44,8 @@ pub struct OpRecord {
 pub struct Catalog {
     state: CoreState,
     lanes: Lanes,
+    /// Notified after each registry change committed here.
+    changed: OnceLock<Arc<Notify>>,
 }
 
 fn store(error: mixdog_store::sqlite::DbError) -> WsError {
@@ -145,7 +150,12 @@ fn finish(mut op: OpRecord, outcome: &Value) -> OpRecord {
 
 impl Catalog {
     pub fn new(state: CoreState, lanes: Lanes) -> Self {
-        Self { state, lanes }
+        Self { state, lanes, changed: OnceLock::new() }
+    }
+
+    /// `changed` hears of every registry change made through this handle; a second binding is ignored.
+    pub fn tell(&self, changed: Arc<Notify>) {
+        let _ = self.changed.set(changed);
     }
 
     /// The one-time step that makes the `projects` rows the registry of a profile that came from Node: `<home>/projects.json` (Node's registry,
@@ -228,7 +238,11 @@ impl Catalog {
                 Ok(())
             })
             .await
-            .map_err(store)
+            .map_err(store)?;
+        if let Some(changed) = self.changed.get() {
+            changed.notify_one();
+        }
+        Ok(())
     }
 
     /// `ensureProjectIdMarker` for the project's current name, after its registry change

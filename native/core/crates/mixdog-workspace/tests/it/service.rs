@@ -132,6 +132,48 @@ fn outside_the_project<T>(result: &Result<T, CoreError>) -> bool {
     matches!(result, Err(CoreError::DomainError { code: None, message, .. }) if message.as_deref() == Some("Path is outside the project."))
 }
 
+/// A project another client added, renamed or removed is pushed to every client as the whole list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_change_of_the_registry_pushes_the_projects_section() {
+    use mixdog_core_api::state::SectionChange;
+    use mixdog_core_api::state::StatePublisher;
+
+    struct Pushed(tokio::sync::mpsc::UnboundedSender<Value>);
+    impl StatePublisher for Pushed {
+        fn publish(&self, section: mixdog_protocol::SectionName, key: Option<String>, change: SectionChange) {
+            assert_eq!((section, key), (mixdog_protocol::SectionName::Projects, None));
+            let SectionChange::Set(value) = change else { panic!("not a value: {change:?}") };
+            self.0.send(serde_json::from_slice(&value).unwrap()).unwrap();
+        }
+    }
+
+    let env = env();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    env.service.catalog().tell(changed.clone());
+    let (sink, mut pushed) = tokio::sync::mpsc::unbounded_channel();
+    let cancel = CancellationToken::new();
+    let tokens = mixdog_rt::testing::tokens();
+    let lanes = Lanes { interactive: tokens.interactive_io, durability: tokens.durability_io, maintenance: tokens.maintenance_io, cpu_bulk: tokens.cpu_bulk };
+    let listed = Arc::new(mixdog_workspace::catalog::Catalog::new(env.state.clone(), lanes));
+    mixdog_workspace::projects_section::spawn(listed, changed, Arc::new(Pushed(sink)), cancel.clone());
+    let mut next = async || {
+        let list = tokio::time::timeout(Duration::from_secs(10), pushed.recv()).await.expect("the list is pushed").unwrap();
+        list.as_array().unwrap().iter().map(|row| row["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+    };
+    assert_eq!(next().await, ["project"], "at start");
+
+    let other = env.root.parent().unwrap().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let path = other.to_string_lossy().into_owned();
+    env.service.catalog().add(&path, &CancellationToken::new(), None).await.unwrap();
+    assert_eq!(next().await, ["other", "project"], "added");
+    env.service.catalog().rename(&path, "Renamed", None).await.unwrap();
+    assert_eq!(next().await, ["Renamed", "project"], "renamed");
+    env.service.catalog().remove(&path, None).await.unwrap();
+    assert_eq!(next().await, ["project"], "removed");
+    cancel.cancel();
+}
+
 struct NoneGone;
 
 #[async_trait::async_trait]

@@ -27,6 +27,7 @@ pub mod openedpath;
 pub mod pageserver;
 pub mod pathguard;
 pub mod preview;
+pub mod projects_section;
 pub mod rank;
 pub mod readwindow;
 pub mod recovery;

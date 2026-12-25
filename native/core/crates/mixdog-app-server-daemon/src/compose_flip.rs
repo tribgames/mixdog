@@ -5228,6 +5228,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         secret_folders: vec![mixdog_home.clone(), b.data_dir.clone()],
     })
     .map_err(ComposeError::Workspace)?;
+    // The `projects` section: the registry has two handles, the workspace's and the one the worktree clean-ups write.
+    let projects_changed = Arc::new(tokio::sync::Notify::new());
+    workspace.catalog().tell(projects_changed.clone());
+    project_registry.tell(projects_changed.clone());
+    mixdog_workspace::projects_section::spawn(project_registry.clone(), projects_changed, state.publisher.clone(), b.cancel.child_token());
     reuses.bind_watcher(workspace.watcher());
     workspace.spawn_idle_sweeper(); // abandoned uploads go at their idle deadline, as Node's per-upload timer
     workspace.set_task_folder(workspace_task_folder);
