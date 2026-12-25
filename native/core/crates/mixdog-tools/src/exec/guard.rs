@@ -364,8 +364,118 @@ fn git_refusal(command: &str, powershell: bool) -> Option<String> {
 
 // ---- GitHub writes through gh ----
 
-/// The options of a `gh` command that take a value before its subcommand: the repository it acts on.
-const GH_REPO_FLAGS: [&str; 2] = ["-R", "--repo"];
+/// A `gh` command that changes something: the one table the plain reading, the precise reading, the loose scan and the card's
+/// question all read.
+pub(super) struct GhVerb {
+    /// The command groups it stands in; any when empty.
+    groups: &'static [&'static str],
+    /// Its names, also as a part of a hyphenated one (`delete-asset`).
+    actions: &'static [&'static str],
+    /// It is this write only with one of these flags; always when empty.
+    flags: &'static [&'static str],
+    /// What the card asks about it.
+    pub(super) asks: ActionKind,
+    /// What the gate judges it by; `None` where it is not held by itself.
+    pub(super) judged: Option<ActionKind>,
+}
+
+const GH_VERBS: [GhVerb; 9] = {
+    use ActionKind::{Comment, Delete, Merge, Publish, Review, Setting};
+    const fn verb(
+        groups: &'static [&'static str],
+        actions: &'static [&'static str],
+        flags: &'static [&'static str],
+        asks: ActionKind,
+        judged: Option<ActionKind>,
+    ) -> GhVerb {
+        GhVerb { groups, actions, flags, asks, judged }
+    }
+    [
+        verb(&[], &["delete"], &[], Delete, Some(Delete)),
+        verb(&["pr"], &["close"], &["-d", "--delete-branch"], Delete, Some(Delete)),
+        verb(&["pr"], &["merge"], &[], Merge, Some(Delete)),
+        verb(&["issue", "pr"], &["comment"], &[], Comment, Some(Comment)),
+        verb(&["pr"], &["review"], &[], Review, Some(Review)),
+        verb(&["release"], &["create", "edit", "upload"], &[], Publish, None),
+        verb(&["gist"], &["create"], &[], Publish, None),
+        verb(&["repo"], &["archive", "edit", "rename", "unarchive"], &[], Setting, None),
+        verb(&["label", "secret", "variable"], &["clone", "create", "edit", "set"], &[], Setting, None),
+    ]
+};
+
+impl GhVerb {
+    /// The row of `command`, whatever its flags.
+    pub(super) fn of(command: &GhCommand<'_>) -> Option<&'static Self> {
+        let (group, action) = match command.words.as_slice() {
+            ["repo", "autolink" | "deploy-key", action, ..] => ("repo", *action),
+            [group, action, ..] => (*group, *action),
+            _ => return None,
+        };
+        GH_VERBS.iter().find(|verb| {
+            (verb.groups.is_empty() || verb.groups.contains(&group))
+                && verb.actions.iter().any(|name| *name == action || action.split('-').any(|part| part == *name))
+        })
+    }
+
+    /// Whether a command of this row with `args` is its write.
+    pub(super) fn applies(&self, args: &[String]) -> bool {
+        self.flags.is_empty() || args.iter().any(|arg| self.flags.iter().any(|flag| gives_flag(arg, flag)))
+    }
+
+    /// Whether the loose scan's `words` may run this row: a word that is no flag holds its name. A row with flags needs one of
+    /// them: a long one, or where `short_flags` count a short one after its group and its name.
+    fn may_run(&self, words: &[&str], short_flags: bool) -> bool {
+        if self.flags.is_empty() {
+            return self.actions.iter().any(|name| words.iter().any(|word| !word.starts_with('-') && !STATE_WORDS.contains(word) && word.contains(name)));
+        }
+        let given =
+            |words: &[&str], long: bool| words.iter().any(|word| self.flags.iter().any(|flag| flag.starts_with("--") == long && gives_flag(word, flag)));
+        let named = |words: &[&str]| {
+            words.iter().any(|word| self.actions.iter().any(|name| word.strip_prefix(name).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))))
+        };
+        let in_group = words.iter().position(|word| self.groups.contains(word)).map(|at| &words[at..]);
+        given(words, true) || short_flags && in_group.is_some_and(|words| named(words) && given(words, false))
+    }
+}
+
+/// Whether `arg` gives the boolean `flag`: a short one also with others or a value behind it, a long one unless it says false.
+fn gives_flag(arg: &str, flag: &str) -> bool {
+    match arg.strip_prefix(flag) {
+        Some("") => true,
+        Some(rest) if flag.starts_with("--") => rest.strip_prefix('=').is_some_and(|value| !["0", "f", "false"].contains(&value.to_ascii_lowercase().as_str())),
+        rest => rest.is_some(),
+    }
+}
+
+/// The command `gh`'s arguments name.
+pub(super) struct GhCommand<'a> {
+    /// Its words up to the third (`api` alone), flags and the repository they name stepped over.
+    pub(super) words: Vec<&'a str>,
+    /// Where the arguments go on after each of them.
+    pub(super) ends: Vec<usize>,
+    /// Only the repository's flags stand before the action: any other may take the next word as its value.
+    pub(super) sure: bool,
+}
+
+impl<'a> GhCommand<'a> {
+    pub(super) fn read(args: &'a [String]) -> Self {
+        let mut command = Self { words: Vec::new(), ends: Vec::new(), sure: true };
+        let mut at = 0;
+        while let Some(word) = args.get(at) {
+            at += if word == "-R" || word == "--repo" { 2 } else { 1 };
+            if !word.starts_with('-') {
+                command.words.push(word);
+                command.ends.push(at);
+                if command.words.len() == 3 || command.words == ["api"] {
+                    break;
+                }
+            } else if command.words.len() < 2 && !word.starts_with("-R") && word != "--repo" && !word.starts_with("--repo=") {
+                command.sure = false;
+            }
+        }
+        command
+    }
+}
 /// The options of `gh api` that take a value, and which of them make it send fields (a POST unless a method is given).
 const GH_API_VALUE_FLAGS: [&str; 17] = [
     "-X",
@@ -386,6 +496,7 @@ const GH_API_VALUE_FLAGS: [&str; 17] = [
     "--preview",
     "--cache",
 ];
+const GH_API_METHOD_FLAGS: [&str; 2] = ["-X", "--method"];
 const GH_API_FIELD_FLAGS: [&str; 5] = ["-f", "--raw-field", "-F", "--field", "--input"];
 /// The options of `gh api` that take no value.
 const GH_API_PLAIN_FLAGS: [&str; 6] = ["-i", "--include", "--paginate", "--silent", "--slurp", "--verbose"];
@@ -407,25 +518,39 @@ impl GhApi {
         let mut words = args.iter();
         while let Some(word) = words.next() {
             let (flag, attached) = match word.split_once('=') {
-                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_owned())),
-                _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 2 && word.is_char_boundary(2) => (&word[..2], Some(word[2..].to_owned())),
-                _ => (word.as_str(), None),
+                Some((flag, value)) if flag.starts_with("--") => (flag.to_owned(), Some(value.to_owned())),
+                _ if !word.starts_with("--") && word.starts_with('-') && word.len() > 1 => {
+                    // Short flags stand together (`-iX`), the last one with its value behind it, after a `=` or not.
+                    let mut short = &word[1..];
+                    while short.len() > 1 && short.starts_with('i') {
+                        short = &short[1..];
+                    }
+                    let name = short.chars().next().unwrap_or_default();
+                    let value = &short[name.len_utf8()..];
+                    (format!("-{name}"), (!value.is_empty()).then(|| value.strip_prefix('=').unwrap_or(value).to_owned()))
+                }
+                _ => (word.clone(), None),
             };
+            let flag = flag.as_str();
             if GH_API_VALUE_FLAGS.contains(&flag) {
                 let value = attached.or_else(|| words.next().cloned());
                 api.unknown |= value.as_ref().is_none_or(|value| value.to_lowercase().contains("method-override"));
-                if flag == "-X" || flag == "--method" {
-                    api.method = value.map(|value| value.trim_start_matches('=').to_uppercase());
+                if GH_API_METHOD_FLAGS.contains(&flag) {
+                    api.method = value.map(|value| value.to_uppercase());
                 } else if GH_API_FIELD_FLAGS.contains(&flag) {
                     api.fields.push((flag.to_owned(), value.unwrap_or_default()));
                 }
             } else if !word.starts_with('-') && api.endpoint.is_none() {
                 api.endpoint = Some(word.clone());
             } else {
-                api.unknown |= !GH_API_PLAIN_FLAGS.contains(&word.as_str());
+                api.unknown |= attached.is_some() || !GH_API_PLAIN_FLAGS.contains(&flag);
             }
         }
         api
+    }
+
+    pub(super) fn is_unknown(&self) -> bool {
+        self.unknown
     }
 
     /// Its method and its endpoint's path.
@@ -441,9 +566,10 @@ impl GhApi {
             Some("GET" | "HEAD") => true,
             None if self.fields.is_empty() => true,
             None | Some("POST") if endpoint.trim_start_matches('/') == "graphql" => {
-                let mut documents = self.fields.iter().filter_map(|(_, value)| value.strip_prefix("query=")).map(str::trim_start).peekable();
+                let reads = |text: &str| (text.starts_with("query") || text.starts_with('{')) && !text.contains("mutation");
+                let mut documents = self.fields.iter().filter(|(_, value)| value.starts_with("query=") || value.starts_with("query[")).peekable();
                 documents.peek().is_some()
-                    && documents.all(|text| (text.starts_with("query") || text.starts_with('{')) && !text.contains("mutation"))
+                    && documents.all(|(_, value)| value.strip_prefix("query=").is_some_and(|text| reads(text.trim_start())))
                     && self.fields.iter().all(|(flag, _)| flag != "--input")
             }
             _ => false,
@@ -478,11 +604,6 @@ pub(super) fn asks_help(args: &[String]) -> bool {
         .any(|(index, arg)| (arg == "--help" || arg == "-h") && (index == 0 || !takes_value(&args[index - 1])))
 }
 
-/// Whether the `args` of `gh pr close` delete the branch too.
-pub(super) fn deletes_branch(args: &[String]) -> bool {
-    args.iter().any(|arg| arg == "--delete-branch" || arg == "--delete-branch=true" || arg.starts_with("-d"))
-}
-
 /// What the `gh` a stage's `words` run would do outside the machine, whether or not it only asks for its help page: an issue or
 /// pull-request comment, a review, or a merge or deletion, which takes the kind schedule and webhook runs never do; and whether
 /// a standalone `-h`/`--help` makes it a help request. Any other form is none.
@@ -492,24 +613,10 @@ pub(super) fn gh_write_of(words: &[String]) -> Option<GhWrite> {
     }
     let args = words.get(1..).unwrap_or_default();
     let help = asks_help(args);
-    let mut plain: Vec<(usize, &str)> = Vec::new();
-    let mut index = 0;
-    while let Some(word) = args.get(index) {
-        index += if GH_REPO_FLAGS.contains(&word.as_str()) { 2 } else { 1 };
-        if !word.starts_with('-') {
-            plain.push((index, word.as_str()));
-            if plain.len() == 2 || word == "api" {
-                break;
-            }
-        }
-    }
-    let kind = match plain.as_slice() {
-        [(after, "api")] => gh_api_kind(args.get(*after..).unwrap_or_default()),
-        [(_, "issue" | "pr"), (_, "comment")] => Some(ActionKind::Comment),
-        [(_, "pr"), (_, "review")] => Some(ActionKind::Review),
-        [(_, "pr"), (_, "merge")] | [(_, "cache" | "release" | "repo"), (_, "delete")] => Some(ActionKind::Delete),
-        [(_, "pr"), (_, "close")] if deletes_branch(args) => Some(ActionKind::Delete),
-        _ => None,
+    let command = GhCommand::read(args);
+    let kind = match command.words.as_slice() {
+        ["api"] => gh_api_kind(args.get(command.ends[0]..).unwrap_or_default()),
+        _ => GhVerb::of(&command).filter(|verb| verb.applies(args)).and_then(|verb| verb.judged),
     };
     kind.map(|kind| (kind, help))
 }
@@ -625,14 +732,13 @@ fn without_reader_stages(text: &str) -> &str {
 const STATE_WORDS: [&str; 8] = ["deleted", "merged", "mergeable", "mergecommit", "mergedat", "mergedby", "mergestatestatus", "potentialmergecommit"];
 
 /// `text` as the loose scan reads it, without the shell's grammar: its ANSI-C and PowerShell escapes decoded, its quotes
-/// ([`is_loose_quote`]) removed and lower-cased, with its line continuations (backslash or backtick before a line end) joined or
+/// ([`is_loose_quote`]) removed, with its line continuations (backslash or backtick before a line end) joined or
 /// not, and with a backslash dropped (an escape) or read as a separator (a Windows path).
 fn loose_variants(text: &str) -> [String; 4] {
     let text = powershell_unicode_decoded(&ansi_c_decoded(text));
     let joined = text.replace("\\\r\n", "").replace("\\\n", "").replace("`\r\n", "").replace("`\n", "");
-    [(&text, false), (&text, true), (&joined, false), (&joined, true)].map(|(variant, backslash_splits)| {
-        variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).flat_map(char::to_lowercase).collect()
-    })
+    [(&text, false), (&text, true), (&joined, false), (&joined, true)]
+        .map(|(variant, backslash_splits)| variant.chars().filter(|c| !is_loose_quote(*c) && (backslash_splits || *c != '\\')).collect())
 }
 
 /// The words of a loose variant: they end at spaces, separators, redirections, braces, `=`, `,`, `/` and `:`.
@@ -653,36 +759,54 @@ pub(super) fn mentions_gh(text: &str) -> bool {
     loose_variants(text).iter().any(|variant| has_gh(&loose_words(variant)))
 }
 
+/// Each `gh` of `command` with the words behind it in its statement, read as the loose scan reads them, so also the one inside a
+/// text another program may run. What is quoted loses its borders: good to find what the words state, not what they are data of.
+pub(super) fn loose_runs(command: &str) -> Vec<Vec<String>> {
+    let mut runs = Vec::new();
+    for variant in command_texts(command).iter().flat_map(|text| loose_variants(text)) {
+        for statement in variant.split([';', '&', '|', '(', ')', '<', '>', '\n', '\r']) {
+            let words: Vec<&str> = statement.split(|c: char| c.is_whitespace() || matches!(c, '{' | '}' | ',')).filter(|word| !word.is_empty()).collect();
+            for (at, word) in words.iter().enumerate() {
+                if program_name(word.rsplit(['=', '$']).next().unwrap_or_default()) == "gh" {
+                    runs.push(std::iter::once("gh").chain(words[at + 1..].iter().copied()).map(str::to_owned).collect());
+                }
+            }
+        }
+    }
+    runs
+}
+
 /// The writes `command` may make through `gh`, read without the shell's grammar so that no quoting, escape, comment, heredoc,
 /// redirection, brace or line continuation the precise reading misreads hides one. Each text ([`command_texts`]) is read in its
-/// [`loose_variants`]. When a word of it is a `gh` program, `--delete-branch` and a word that is neither a flag nor one of
-/// [`STATE_WORDS`] and holds `merge` or `delete` count as a deletion, `comment` as a comment, `review` as a review, and an `api` with a method or field
-/// flag, also bundled with other short flags (`-iX`), as a deletion; that flag is not looked for in the trailing stages
-/// [`without_reader_stages`] drops. A mention is read as the write.
+/// [`loose_variants`], lower-cased. When a word of it is a `gh` program, every held row of [`GH_VERBS`] its words may run counts
+/// ([`GhVerb::may_run`]), and an `api` with a method or field flag, also bundled with other short flags (`-iX`), as a deletion;
+/// no short flag is looked for in the trailing stages [`without_reader_stages`] drops. A mention is read as the write.
+///
+/// What comes here is every command [`plain_writes`](super::plain::plain_writes) cannot read for certain: a `gh` inside the text
+/// or the arguments of another program (`bash -c`, `cmd /c`, `pwsh -Command`, `xargs`, `Start-Process`, an encoded command, a
+/// script piped or written to a file), inside a substitution in quotes or backticks, beside a comment, a heredoc, an escape or a
+/// continuation, and a `gh` whose command word or request holds a variable, a bracket or a flag the plain reading does not know.
 fn loose_kinds(command: &str) -> Vec<ActionKind> {
     let mut kinds = Vec::new();
     let texts = command_texts(command);
-    for (text, sends_count) in texts.iter().flat_map(|text| [(text.as_str(), false), (without_reader_stages(text), true)]) {
+    for (text, short_flags) in texts.iter().flat_map(|text| [(text.as_str(), false), (without_reader_stages(text), true)]) {
         for variant in loose_variants(text) {
+            let variant = variant.to_lowercase();
             let words = loose_words(&variant);
             if !has_gh(&words) {
                 continue;
             }
-            let mentions = |needle: &str| words.iter().any(|word| !word.starts_with('-') && !STATE_WORDS.contains(word) && word.contains(needle));
-            if mentions("merge") || mentions("delete") || words.contains(&"--delete-branch") {
-                kinds.push(ActionKind::Delete);
-            }
-            if mentions("comment") {
-                kinds.push(ActionKind::Comment);
-            }
-            if mentions("review") {
-                kinds.push(ActionKind::Review);
-            }
-            let sends = |word: &&str| match word.strip_prefix("--") {
-                Some(long) => ["method", "field", "raw-field", "input"].contains(&long),
-                None => word.strip_prefix('-').is_some_and(|short| short.chars().take_while(char::is_ascii_alphabetic).any(|c| c == 'x' || c == 'f')),
+            kinds.extend(GH_VERBS.iter().filter(|verb| verb.judged.is_some() && verb.may_run(&words, short_flags)).filter_map(|verb| verb.judged));
+            let sends = |word: &&str| {
+                GH_API_METHOD_FLAGS.iter().chain(&GH_API_FIELD_FLAGS).any(|flag| match flag.strip_prefix("--") {
+                    Some(long) => word.strip_prefix("--") == Some(long),
+                    None => word.strip_prefix('-').is_some_and(|short| {
+                        !short.starts_with('-')
+                            && short.chars().take_while(char::is_ascii_alphabetic).any(|c| flag[1..].eq_ignore_ascii_case(c.encode_utf8(&mut [0; 4])))
+                    }),
+                })
             };
-            if sends_count && words.contains(&"api") && words.iter().any(sends) {
+            if short_flags && words.contains(&"api") && words.iter().any(sends) {
                 kinds.push(ActionKind::Delete);
             }
         }
@@ -1432,6 +1556,12 @@ mod tests {
             "gh pr list -R awesomedata/awesome-public-datasets --state merged --limit 8 --json number,title,url; gh api repos/awesomedata/awesome-public-datasets/contents/Datasets --jq '.[].name'",
             "gh pr list --state merged --limit $n # recent",
             "gh pr list --search merge",
+            "gh pr list --search \"delete\"",
+            "gh pr list --json title --jq '.[] | select(.title | test(\"delete|merge|close\"))'",
+            "gh pr list --state closed --json number # then cut -d, -f1",
+            "gh pr list --search \"close $n\" | cut -d, -f1",
+            "gh api -iX GET repos/o/r",
+            "gh --repo=o/r pr list --state merged",
             "gh pr list --search 'delete OR merge' --json number,mergedAt,mergeStateStatus",
             "gh pr list --state merged --json number | ConvertFrom-Json | ForEach-Object { $_.number }",
             "$prs = gh pr list --state merged --json number 2>$null; $prs.Count",
@@ -1499,6 +1629,10 @@ mod tests {
             ("cd repo; gh.exe pr merge 7 2>&1 | Select-Object -First 5", Delete),
             ("gh pr comment 7 -b 'please merge, then delete the branch'", Comment),
             ("gh pr review 7 --approve -b 'ok to merge'", Review),
+            ("gh api graphql -f query='query { x }' -f=query='mutation { y }'", Delete),
+            ("gh api graphql -f query='query { x }' -if query='mutation { y }'", Delete),
+            ("gh api graphql -f query='query { x }' -f 'query[]=mutation { y }'", Delete),
+            ("echo hi\rgh repo delete o/r --yes", Delete),
         ] {
             for shells in EVERY_SHELL {
                 assert_eq!(gh_outbound_kind(command, shells), Some(kind), "{command:?} {shells:?}");
@@ -1506,11 +1640,55 @@ mod tests {
         }
     }
 
+    /// Every held row of the table is held in every form that reaches the loose scan, by each of its flags, and a deletion asks as one.
+    #[test]
+    fn every_held_verb_and_flag_is_held_in_every_form_the_plain_reading_leaves() {
+        let mut wrong = Vec::new();
+        for verb in GH_VERBS.iter().filter(|verb| verb.judged.is_some()) {
+            let group = verb.groups.first().copied().unwrap_or("release");
+            for flag in if verb.flags.is_empty() { &[""] } else { verb.flags } {
+                let run = |target: &str| format!("gh {group} {} {target} {flag}", verb.actions[0]);
+                let base = run("7");
+                let forms = [
+                    base.clone(),
+                    format!("gh --repo=o/r {group} {} 7 {flag}", verb.actions[0]),
+                    format!("gh {group} -R o/r {} 7 {flag}", verb.actions[0]),
+                    format!("gh pr list --json number | ConvertFrom-Json | ForEach-Object {{ {} }}", run("$_.number")),
+                    format!("gh pr list --json number --jq '.[].number' | xargs -I{{}} {}", run("{}")),
+                    format!("bash -c '{base}'"),
+                    format!("cmd /c \"{base}\""),
+                    format!("pwsh -Command \"{base}\""),
+                    format!("Start-Process gh -ArgumentList '{group}','{}','7','{flag}'", verb.actions[0]),
+                    format!("echo \"$({base})\""),
+                    format!("echo \"`{base}`\""),
+                    format!("echo '{base}' | sh"),
+                    format!("{base} # note"),
+                    format!("cat <<EOF > x.sh\n{base}\nEOF"),
+                    format!("echo hi\r{base}"),
+                    base.replace(' ', " \\\n"),
+                    base.replace(' ', " `\n"),
+                ];
+                for command in forms {
+                    for shells in EVERY_SHELL {
+                        let (kind, question) = (gh_outbound_kind(&command, shells), super::super::gh_effect::gh_question(&command, shells));
+                        if kind != verb.judged || (verb.asks == ActionKind::Delete && question != Some(ActionKind::Delete)) {
+                            wrong.push(format!("{command:?} {shells:?}: {kind:?}, asks {question:?}"));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
     /// The gate classifies `gh` alone: a delete by any other program is not asked here.
     #[test]
     fn deletes_outside_the_gh_commands_are_not_this_gates() {
         for command in [
             "gh pr close 7",
+            "gh pr close 7 --delete-branch=false",
+            "gh pr close 7 -c 'merge later' && git branch -d x",
+            "gh pr close $n; git branch -D x",
             "git clean -fd",
             "git branch -D x",
             "git push origin --delete x",

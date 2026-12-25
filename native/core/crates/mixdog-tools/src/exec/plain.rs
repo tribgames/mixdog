@@ -7,10 +7,11 @@ use mixdog_core_api::domain::approval::ActionKind;
 
 use super::gh_effect::effect;
 use super::guard::GhApi;
+use super::guard::GhCommand;
+use super::guard::GhVerb;
 use super::guard::LEADING_WORDS;
 use super::guard::PIPE_READERS;
 use super::guard::command_texts;
-use super::guard::deletes_branch;
 use super::guard::gh_write_of;
 use super::guard::is_loose_quote;
 use super::guard::mentions_gh;
@@ -155,7 +156,7 @@ fn stages(command: &str, powershell: bool) -> Option<Vec<Stage>> {
                 }
             }
             '\n' | ';' | '|' | ')' | '}' => reader.end_stage()?,
-            '\r' if powershell => reader.end_word(),
+            '\r' if powershell => reader.end_stage()?,
             ' ' | '\t' => reader.end_word(),
             '&' if next != Some('>') => reader.end_stage()?,
             '{' if !powershell
@@ -240,6 +241,11 @@ fn only_text(name: &str, args: &[Word]) -> bool {
     }
 }
 
+/// Whether a flag `args` do not show is not given: no bracket and no moved word border may hide one.
+fn shows_every_flag(stage: &Stage, args: &[Word], powershell: bool) -> bool {
+    !stage.open && args.iter().all(|word| word.expands || word.is_literal(powershell))
+}
+
 /// What the `gh` of a stage does with `args`; `None` where that is not certain.
 fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<ActionKind>> {
     let args = &words[1..];
@@ -249,40 +255,41 @@ fn gh_kind(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<Act
     if whole && gh_write_of(&texts(words)).is_some_and(|(_, help)| help) {
         return Some(None);
     }
-    let mut at = 0;
-    while args.get(at).is_some_and(|word| word.text == "-R" || word.text == "--repo") {
-        at += 2;
+    let given = texts(args);
+    let command = GhCommand::read(&given);
+    if command.words == ["api"] {
+        return (command.ends == [1] && whole && GhApi::read(&given[1..]).only_reads()).then_some(None);
     }
-    let group = args.get(at)?.text.as_str();
-    if group == "api" {
-        return (at == 0 && whole && GhApi::read(&texts(&args[1..])).only_reads()).then_some(None);
-    }
-    let action = args.get(at + 1)?.text.as_str();
-    if !literal(&args[..at + 2]) {
+    let [group, action, ..] = command.words.as_slice() else { return None };
+    if !literal(&args[..command.ends[1]]) {
         return None;
     }
-    match (group, action) {
-        ("issue" | "pr", "comment") => Some(Some(ActionKind::Comment)),
-        ("pr", "review") => Some(Some(ActionKind::Review)),
-        ("pr", "merge") | ("cache" | "release" | "repo", "delete") => Some(Some(ActionKind::Delete)),
-        ("pr", "close") => (whole && deletes_branch(&texts(args))).then_some(Some(ActionKind::Delete)),
-        _ => is_harmless(group, action).then_some(None),
+    let Some(verb) = GhVerb::of(&command) else { return (command.sure && is_harmless(group, action)).then_some(None) };
+    let judged = verb.judged?;
+    if verb.applies(&given) {
+        return Some(Some(judged));
     }
+    // Without its flag it is no held write.
+    shows_every_flag(stage, args, powershell).then_some(None)
 }
 
-/// What the `gh` of a stage changes ([`effect`]); not known where its request or its command is not certain.
-fn gh_effect(stage: &Stage, words: &[Word], powershell: bool) -> Option<ActionKind> {
+/// What the `gh` of a stage changes ([`effect`]); `None` where its request or its command is not certain.
+fn gh_effect(stage: &Stage, words: &[Word], powershell: bool) -> Option<Option<ActionKind>> {
     let literal = |words: &[Word]| words.iter().all(|word| word.is_literal(powershell));
-    let api = words.get(1).is_some_and(|word| word.text == "api");
-    if !literal(&words[..words.len().min(3)]) || api && (stage.open || !literal(words)) {
-        return Some(ActionKind::RemoteWrite);
-    }
-    effect(&words.iter().map(|word| word.text.clone()).collect::<Vec<_>>())
+    let given: Vec<String> = words.iter().map(|word| word.text.clone()).collect();
+    let command = GhCommand::read(&given[1..]);
+    let certain = if command.words == ["api"] {
+        !stage.open && literal(words)
+    } else {
+        command.ends.get(1).is_some_and(|end| literal(&words[..=*end]))
+            && (GhVerb::of(&command).is_none_or(|verb| verb.applies(&given)) || shows_every_flag(stage, &words[1..], powershell))
+    };
+    certain.then(|| effect(&given))
 }
 
 /// What each `gh` of `command` changes when its reading is certain, `None` when it is not.
 pub(super) fn plain_effects(command: &str, powershell: bool) -> Option<Vec<ActionKind>> {
-    read_plain(command, powershell, |stage, words| Some(gh_effect(stage, words, powershell)))
+    read_plain(command, powershell, |stage, words| gh_effect(stage, words, powershell))
 }
 
 /// The `gh` writes of `command` when its reading is certain, `None` when it is not. Text that names `gh` is data only while no

@@ -5,9 +5,11 @@
 use mixdog_core_api::domain::approval::ActionKind;
 
 use super::guard::GhApi;
+use super::guard::GhCommand;
+use super::guard::GhVerb;
 use super::guard::asks_help;
-use super::guard::deletes_branch;
 use super::guard::gh_outbound_kind;
+use super::guard::loose_runs;
 use super::guard::program_name;
 use super::guard::program_stages;
 use super::plain::is_harmless;
@@ -23,24 +25,13 @@ pub(super) fn effect(words: &[String]) -> Option<ActionKind> {
     if asks_help(args) {
         return None;
     }
-    let mut at = 0;
-    while args.get(at).is_some_and(|word| word == "-R" || word == "--repo") {
-        at += 2;
+    let command = GhCommand::read(args);
+    if command.words == ["api"] {
+        return api_effect(&GhApi::read(&args[command.ends[0]..]));
     }
-    let command: Vec<&str> = args.get(at..).unwrap_or_default().iter().map(String::as_str).take_while(|word| !word.starts_with('-')).collect();
-    match command.as_slice() {
-        ["api", ..] => api_effect(&GhApi::read(&args[at + 1..])),
-        ["issue" | "pr", "comment", ..] => Some(ActionKind::Comment),
-        ["pr", "review", ..] => Some(ActionKind::Review),
-        ["pr", "merge", ..] => Some(ActionKind::Merge),
-        ["pr", "close", ..] if deletes_branch(args) => Some(ActionKind::Delete),
-        ["repo", "autolink" | "deploy-key", "delete", ..] => Some(ActionKind::Delete),
-        [_, action, ..] if action.split('-').any(|part| part == "delete") => Some(ActionKind::Delete),
-        ["release", "create" | "edit" | "upload", ..] | ["gist", "create", ..] => Some(ActionKind::Publish),
-        ["repo", "archive" | "edit" | "rename" | "unarchive", ..] | ["secret" | "variable", "set", ..] | ["label", "clone" | "create" | "edit", ..] => {
-            Some(ActionKind::Setting)
-        }
-        [group, action, ..] if is_harmless(group, action) => None,
+    match (GhVerb::of(&command), command.words.as_slice()) {
+        (Some(verb), _) if verb.applies(args) => Some(verb.asks),
+        (None, [group, action, ..]) if command.sure && is_harmless(group, action) => None,
         _ => Some(ActionKind::RemoteWrite),
     }
 }
@@ -53,6 +44,7 @@ fn api_effect(api: &GhApi) -> Option<ActionKind> {
     let path: Vec<&str> = path.split('/').filter(|segment| !segment.is_empty()).collect();
     let kind = match (method.as_str(), path.as_slice()) {
         ("DELETE", _) => ActionKind::Delete,
+        _ if api.is_unknown() => ActionKind::RemoteWrite,
         ("PUT", ["repos", _, _, "pulls", _, "merge"]) | ("POST", ["repos", _, _, "merges"]) => ActionKind::Merge,
         ("POST", ["repos", _, _, "commits" | "issues" | "pulls", _, "comments"] | ["repos", _, _, "pulls", _, "comments", _, "replies"]) => ActionKind::Comment,
         ("POST", ["repos", _, _, "pulls", _, "reviews"] | ["repos", _, _, "pulls", _, "reviews", _, "events"]) => ActionKind::Review,
@@ -70,8 +62,8 @@ fn api_effect(api: &GhApi) -> Option<ActionKind> {
 }
 
 /// What the card asks about `command`, `None` where the gate holds nothing. A comment or a review it judges as one asks as one.
-/// A command whose words are not certain in every shell of `shells` asks as a deletion only where a stage runs one, and
-/// otherwise as a write whose effect is not known.
+/// A command whose words are not certain in every shell of `shells` asks as a deletion where the words of one of its `gh` state
+/// one, and otherwise as a write whose effect is not known.
 pub(crate) fn gh_question(command: &str, shells: &[bool]) -> Option<ActionKind> {
     let judged = gh_outbound_kind(command, shells)?;
     if judged != ActionKind::Delete {
@@ -80,9 +72,9 @@ pub(crate) fn gh_question(command: &str, shells: &[bool]) -> Option<ActionKind> 
     let effects = match shells.iter().map(|&powershell| plain_effects(command, powershell)).collect::<Option<Vec<_>>>() {
         Some(plain) => plain.concat(),
         None => {
-            let deletes = |words: Vec<String>| words.first().is_some_and(|word| program_name(word) == "gh") && effect(&words) == Some(ActionKind::Delete);
-            let runs_one = shells.iter().any(|&powershell| program_stages(command, "gh", powershell).into_iter().any(deletes));
-            vec![if runs_one { ActionKind::Delete } else { ActionKind::RemoteWrite }]
+            let states_delete = |words: &Vec<String>| words.first().is_some_and(|word| program_name(word) == "gh") && effect(words) == Some(ActionKind::Delete);
+            let stages = shells.iter().flat_map(|&powershell| program_stages(command, "gh", powershell));
+            vec![if stages.chain(loose_runs(command)).any(|words| states_delete(&words)) { ActionKind::Delete } else { ActionKind::RemoteWrite }]
         }
     };
     Some(GRAVITY.into_iter().find(|kind| effects.contains(kind)).unwrap_or(ActionKind::RemoteWrite))
@@ -124,6 +116,26 @@ mod tests {
             ("gh pr close 7 --delete-branch", Delete),
             ("gh pr close 7 -d", Delete),
             ("gh pr close $n -d", Delete),
+            ("gh pr list --json number | ConvertFrom-Json | ForEach-Object { gh pr close $_.number -d }", Delete),
+            ("gh pr list --json number --jq '.[].number' | xargs -I{} gh pr close {} -d", Delete),
+            ("bash -c 'gh pr close 7 -d'", Delete),
+            ("cmd /c \"gh pr close 7 -d\"", Delete),
+            ("echo \"$(gh pr close 7 -d)\"", Delete),
+            ("gh api -X DELETE repos/o/r/issues/comments/$id", Delete),
+            ("gh api -X DELETE repos/{owner}/{repo}/releases/1", Delete),
+            ("gh api repos/{owner}/{repo}/releases/1 -X DELETE", Delete),
+            ("gh api -X DELETE \"repos/$r/releases/1\"", Delete),
+            ("gh --repo=o/r repo delete o/r --yes", Delete),
+            ("gh release -R o/r delete v1", Delete),
+            ("gh api -iX DELETE repos/o/r/releases/1", Delete),
+            ("gh api -iXDELETE repos/o/r/releases/1", Delete),
+            ("bash -c 'gh repo delete o/r --yes'", Delete),
+            ("bash -c 'gh api --method=DELETE repos/o/r'", Delete),
+            ("gh release list --json tagName --jq '.[].tagName' | xargs -I{} gh release delete {} --yes", Delete),
+            ("$x=gh repo delete o/r --yes", Delete),
+            ("gh api -H 'X-HTTP-Method-Override: DELETE' -X POST repos/o/r/issues/3/comments -f body=hi", RemoteWrite),
+            ("gh api --unheard-of x repos/o/r/issues/3/comments -f body=hi", RemoteWrite),
+            ("gh api graphql -f query='query { x }' -f=query='mutation { y }'", RemoteWrite),
         ] {
             for shells in [&[false][..], &[true], &[true, false]] {
                 assert_eq!(gh_outbound_kind(command, shells), Some(Delete), "judged: {command:?} {shells:?}");
