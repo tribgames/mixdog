@@ -10,11 +10,15 @@ const facts = (name, args, extra = {}) =>
     value,
   ]);
 
-test('a value reads under the shortest end of its path that names it and is its own in the card', async () => {
+test('a value reads under its path, less the wrappers that say nothing and any name said twice', async () => {
   await i18n.changeLanguage('en');
   assert.deepEqual(facts('mcp__repo__update', { settings: { private: false } }), [['Private', 'Off']]);
   assert.deepEqual(facts('mcp__repo__delete', { options: { force_delete: true } }), [['Force delete', 'On']]);
-  // A name, a value, an id, a type, a date's start or a switch says nothing alone; no part is said twice.
+  // What a flag stands under says what it lets happen.
+  assert.deepEqual(facts('mcp__repo__apply', { delete: { all: true }, force_push: { allow: true } }), [
+    ['Delete › All', 'On'],
+    ['Force push › Allow', 'On'],
+  ]);
   assert.deepEqual(
     facts('mcp__notion__update_page', {
       page_id: 'p1',
@@ -32,11 +36,15 @@ test('a value reads under the shortest end of its path that names it and is its 
   );
 });
 
-test('rows that would read the same say as much of their path as tells them apart', () => {
+test('rows that would read the same are told apart by the whole path', () => {
   assert.deepEqual(facts('mcp__repo__rules', { rules: [{ allow: true }, { allow: false }], only: [{ path: 'a' }] }), [
     ['Rules 1 › Allow', 'On'],
     ['Rules 2 › Allow', 'Off'],
-    ['Path', 'a'],
+    ['Only › Path', 'a'],
+  ]);
+  assert.deepEqual(facts('mcp__repo__set', { settings: { private: true }, options: { private: false } }), [
+    ['Settings › Private', 'On'],
+    ['Options › Private', 'Off'],
   ]);
   assert.deepEqual(facts('mcp__repo__copy', { from: { repo: { branch: 'a' } }, to: { repo: { branch: 'b' } } }), [
     ['From › Repo › Branch', 'a'],
@@ -66,16 +74,16 @@ test('a secret keeps its name and loses its value, at any depth, in the list and
   };
   assert.deepEqual(facts('mcp__http__send', args), [
     ['API key', MASK],
-    ['Authorization', MASK],
-    ['Cookie', MASK],
-    ['Accept', 'text/plain'],
+    ['Headers › Authorization', MASK],
+    ['Headers › Cookie', MASK],
+    ['Headers › Accept', 'text/plain'],
     ['Env 1 › Name', 'GITHUB_TOKEN'],
     ['Env 1 › Value', MASK],
     ['Env 2 › Name', 'CI'],
     ['Env 2 › Value', 'yes'],
-    ['Session', MASK],
-    ['Client Secret', `${MASK}, ${MASK}`],
-    ['Password', 'None'],
+    ['Auth › Cookies › Session', MASK],
+    ['Auth › Client Secret', `${MASK}, ${MASK}`],
+    ['Auth › Password', 'None'],
   ]);
   const model = approvalCardModel({ id: 'a', kind: 'approval', name: 'mcp__http__send', args });
   assert.doesNotMatch(JSON.stringify(model), /sk-\d/);
@@ -98,7 +106,7 @@ test('a secret beside the words a card shows is masked, and in an address as the
       `https://a.test/?q=1&api_key=${MASK}`,
       [
         ['API key', MASK],
-        ['Authorization', MASK],
+        ['Headers › Authorization', MASK],
       ],
     ]
   );
@@ -110,6 +118,52 @@ test('a secret beside the words a card shows is masked, and in an address as the
       ['Owner Password', MASK],
     ],
   ]);
+});
+
+test('what only mentions a secret is shown: a switch, a count, a reference, the entries of a list, design tokens', () => {
+  assert.deepEqual(
+    facts('mcp__repo__protect', {
+      requirePassword: false,
+      max_tokens: 4096,
+      bearer_token_env_var: 'GH_TOKEN',
+      password: 1234,
+      secrets: [
+        { name: 'PROD', value: 'sk-1' },
+        { name: 'DEV', value: 'sk-2' },
+      ],
+      cookies: [{ name: 'sid', value: 'sk-3', domain: 'a.test', httpOnly: true }],
+      access: { api_key: { key: 'sk-4' }, tokens: { id: 'sk-5', name: 'sk-6' } },
+    }),
+    [
+      ['Require Password', 'Off'],
+      ['Max tokens', '4096'],
+      ['Bearer token env var', 'GH_TOKEN'],
+      ['Password', MASK],
+      ['Secrets 1 › Name', 'PROD'],
+      ['Secrets 1 › Value', MASK],
+      ['Secrets 2 › Name', 'DEV'],
+      ['Secrets 2 › Value', MASK],
+      ['Cookies › Name', 'sid'],
+      ['Cookies › Value', MASK],
+      ['Cookies › Domain', 'a.test'],
+      ['Cookies › Http Only', 'On'],
+      ['Access › API key › Key', MASK],
+      ['Access › Tokens › Id', MASK],
+      ['Access › Tokens › Name', MASK],
+    ]
+  );
+  const office = { path: 'a.pptx', tokens: { colors: { primary: '#112233' } }, password: 'pw-1' };
+  const model = approvalCardModel({ id: 'a', kind: 'approval', name: 'office', args: office });
+  assert.deepEqual(
+    model.leftOut.map(({ label, value }) => [label, value]),
+    [
+      ['Tokens › Colors › Primary', '#112233'],
+      ['Password', MASK],
+    ]
+  );
+  const { path: _path, ...pathless } = office;
+  const { detail } = approvalCardModel({ id: 'b', kind: 'approval', name: 'office', args: pathless });
+  assert.deepEqual(JSON.parse(detail), { tokens: office.tokens, password: MASK });
 });
 
 test('an empty group, list or text is said to be empty', () => {
@@ -155,6 +209,6 @@ test('a setup call says what its title does not: another action, its groups, an 
   ]);
   assert.deepEqual(facts('setup', { action: 'set_desktop_settings', desktop: { a: 1 } }, { agent: { label: 'X' } }), [
     ['Action', 'Set desktop settings'],
-    ['A', '1'],
+    ['Desktop › A', '1'],
   ]);
 });

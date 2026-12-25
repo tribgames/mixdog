@@ -86,11 +86,11 @@ function setupParts({ action, automationKind, ...sent }: Record<string, unknown>
   return out;
 }
 
-/** Names that say nothing without what they stand under. */
-const BARE_KEYS = [
-  ...['name', 'value', 'id', 'type', 'kind', 'key', 'text', 'content'],
-  ...['date', 'start', 'end', 'enabled', 'disabled'],
-];
+/** Groups that say nothing of what stands in them. */
+const WRAPPER_KEYS = new Set([
+  ...['properties', 'settings', 'options', 'config', 'configuration', 'attributes', 'fields'],
+  ...['params', 'parameters', 'args', 'arguments', 'input'],
+]);
 
 const tally = (labels: string[]) => {
   const counts = new Map<string, number>();
@@ -98,28 +98,28 @@ const tally = (labels: string[]) => {
   return (label: string) => counts.get(label) ?? 0;
 };
 
-/** What each part reads under: the shortest end of its path, no name in it twice, that says what it is and is no other
- *  row's; the whole path, then the keys themselves, where two would still read alike. `taken`: the card's other rows. */
+/** What each part reads under: its path, since a flag alone does not say what it lets happen ("Delete › All"), less the bare
+ *  wrappers and any name said again further in; the whole path, then the keys themselves, where two would read alike.
+ *  `taken`: the labels of the card's other rows. */
 function rowLabels(parts: Sent[], taken: string[]): string[] {
   const read = (path: string[]) => path.join(' › ');
-  const bare = new Set(BARE_KEYS.map(factName));
-  const paths = parts.map(({ names }) => names.filter((name, index) => !names.includes(name, index + 1)));
-  const ends = tally([...taken, ...paths.flatMap((path) => path.map((_, index) => read(path.slice(index))))]);
-  let labels = paths.map((path) => {
-    let from = path.length - 1;
-    while (from > 0 && (bare.has(path[from].replace(/ \d+$/, '')) || ends(read(path.slice(from))) > 1)) from -= 1;
-    return read(path.slice(from));
-  });
+  let labels = parts.map(({ names, keys }) =>
+    read(
+      names.filter(
+        (name, index) =>
+          index === names.length - 1 || !(WRAPPER_KEYS.has(keys[index]) || names.includes(name, index + 1))
+      )
+    )
+  );
   for (const longer of ['names', 'keys'] as const) {
     const shown = tally([...taken, ...labels]);
     labels = labels.map((label, index) => (shown(label) > 1 ? read(parts[index][longer]) : label));
   }
   return labels;
 }
-
 /** `sent` as names and values, its secrets masked. `taken`: the labels of the card's other rows. */
 export function sentFacts(tool: string, given: Record<string, unknown>, taken: string[] = []): ApprovalFact[] {
-  const sent = asRecord(toolActivityMaskSecrets(given)) ?? {};
+  const sent = asRecord(toolActivityMaskSecrets(given, tool)) ?? {};
   const parts: Sent[] = [];
   if (tool === 'setup') parts.push(...setupParts(sent));
   else {
