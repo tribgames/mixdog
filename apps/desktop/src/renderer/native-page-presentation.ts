@@ -1,6 +1,7 @@
 import type { OverPagePlace } from '../shared/browser-over-page';
 import { appDragging, onAppDrag } from './app-drag';
 import { copyOverPage, type OverPageCopy } from './over-page';
+import { onPersonAsked, personAskedOver } from './waits-for-person';
 
 /** How long something that opens over the page waits for the page's picture to stand in for it. A page that draws gives
  *  one in well under this; one that does not must not keep the app's own UI out of sight. */
@@ -39,7 +40,9 @@ export function presentPageNatively(options: {
   let animation = 0;
   let shown = false;
   let sent = '';
-  let wanted: { rect: Rect | null; over: OverPagePlace[] } | null = null;
+  let wanted: { rect: Rect | null; over: OverPagePlace[]; asked: boolean } | null = null;
+  /** Ends the wait for the page's picture. */
+  let hurry = () => {};
   let inFlight = false;
   const copies = new Map<HTMLElement, OverPageCopy>();
 
@@ -49,7 +52,7 @@ export function presentPageNatively(options: {
   const freeRect = (): Rect | null => {
     const page = options.page();
     if (!clear || !page || page.dialog || page.fileChooser || document.visibilityState === 'hidden') return null;
-    if (appDragging()) return null;
+    if (appDragging() || personAskedOver(face)) return null;
     // Typed text in the making stays where it began.
     if (composing && !shown) return null;
     // An open menu of a floating control belongs over the page too.
@@ -85,11 +88,14 @@ export function presentPageNatively(options: {
     options.shown(next);
     if (next) schedule();
   };
-  const park = async () => {
-    if (shown && document.visibilityState !== 'hidden') {
+  const park = async (asked: boolean) => {
+    if (shown && !asked && document.visibilityState !== 'hidden') {
       await Promise.race([
         options.picture().catch(() => {}),
         new Promise((resolve) => window.setTimeout(resolve, PICTURE_WAIT_MS)),
+        new Promise<void>((resolve) => {
+          hurry = resolve;
+        }),
       ]);
       if (stopped || wanted) return;
     }
@@ -107,10 +113,10 @@ export function presentPageNatively(options: {
   };
   const flush = () => {
     if (stopped || inFlight || !wanted) return;
-    const { rect, over } = wanted;
+    const { rect, over, asked } = wanted;
     wanted = null;
     inFlight = true;
-    (rect ? place(rect, over) : park())
+    (rect ? place(rect, over) : park(asked))
       .catch(() => {
         if (!stopped) report(false);
       })
@@ -122,12 +128,16 @@ export function presentPageNatively(options: {
   const check = () => {
     animation = 0;
     if (stopped) return;
+    const page = options.page();
+    // What the person has to answer takes the place at once, with or without a picture of the page.
+    const asked = Boolean(page?.dialog || page?.fileChooser) || personAskedOver(face);
+    if (asked) hurry();
     const rect = freeRect();
     const over = rect && shown ? places() : [];
-    const key = rect ? JSON.stringify([options.page()?.webContentsId, rect, over]) : '';
+    const key = rect ? JSON.stringify([page?.webContentsId, rect, over]) : '';
     if (key === sent) return;
     sent = key;
-    wanted = { rect, over };
+    wanted = { rect, over, asked };
     flush();
   };
   function schedule() {
@@ -162,8 +172,13 @@ export function presentPageNatively(options: {
     document.addEventListener('visibilitychange', schedule);
     const fallback = window.setInterval(schedule, GEOMETRY_FALLBACK_MS);
     const unheard = onAppDrag(schedule);
+    const unasked = onPersonAsked(() => {
+      window.cancelAnimationFrame(animation);
+      check();
+    });
     unwatch = () => {
       unheard();
+      unasked();
       window.clearInterval(fallback);
       mutations.disconnect();
       resizes.disconnect();

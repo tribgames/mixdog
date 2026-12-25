@@ -31,6 +31,7 @@ async function pane(t, host = {}) {
   window.cancelAnimationFrame = globalThis.cancelAnimationFrame;
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
   document.hasFocus = () => true;
+  window.Element.prototype.checkVisibility = () => true;
   const at = (id) => document.getElementById(id);
   const box = (rect) => ({
     ...rect,
@@ -73,7 +74,15 @@ async function pane(t, host = {}) {
     restore();
   });
   await waitFor(() => cover);
-  return { at, cover, page, shown, steps, views, window, presentation, names: () => steps.map(([step]) => step) };
+  /** Puts what asks the person into the document, where `rect` says. */
+  const ask = (html, rect) => {
+    const element = document.createElement('div');
+    element.innerHTML = html;
+    element.firstChild.getBoundingClientRect = () => box(rect);
+    document.body.append(element.firstChild);
+    return document.body.lastChild;
+  };
+  return { at, ask, cover, page, shown, steps, views, window, presentation, names: () => steps.map(([step]) => step) };
 }
 
 test('nothing over the pane: the page itself, with what floats on it in a view above', async (t) => {
@@ -131,6 +140,37 @@ test('the page gives way to anything dragged, wherever that is, until it is let 
   await waitFor(() => p.shown.at(-1) === false);
   letGo();
   await waitFor(() => p.shown.at(-1) === true);
+});
+
+test('what asks the person takes the place at once, though the page gives no picture', async (t) => {
+  const p = await pane(t, { picture: new Promise(() => {}) });
+  p.cover(false);
+  await waitFor(() => p.views.length === 1);
+  const approval = '<section class="approval-prompt" role="alertdialog"></section>';
+  const beside = p.ask(approval, { ...RECT, x: 400 });
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(p.shown.at(-1), true, 'one beside the page leaves it alone');
+  beside.remove();
+  for (const [what, place] of [
+    [approval, { ...RECT, height: 30 }],
+    ['<article class="question-card"></article>', RECT],
+    ['<div role="dialog" aria-modal="true"></div>', { ...RECT, x: 400 }],
+  ]) {
+    p.steps.length = 0;
+    const asked = p.ask(what, place);
+    await Promise.resolve();
+    assert.deepEqual(p.names(), ['park'], `gone before ${what} is painted, without a picture`);
+    await waitFor(() => p.shown.at(-1) === false);
+    if (what === approval) asked.setAttribute('data-settled', 'true');
+    else asked.remove();
+    await waitFor(() => p.shown.at(-1) === true);
+  }
+  // It ends the wait that a menu began.
+  p.cover(true);
+  await waitFor(() => p.names().at(-1) === 'picture');
+  p.ask(approval, RECT);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(p.names().at(-1), 'park');
 });
 
 test('typing goes on where the page goes: into its picture, and back into the page', async (t) => {

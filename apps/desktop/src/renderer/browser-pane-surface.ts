@@ -6,6 +6,7 @@ import { createBrowserAgentFollow } from './browser-agent-follow';
 import type { BrowserPageElement } from './browser-page-client';
 import { onBrowserPaneRevealed } from './browser-page-request';
 import { useMobileBack } from './mobile-back';
+import { whatAsksPerson } from './waits-for-person';
 
 /** The shown tab follows the page the agent drives (see browser-agent-follow). */
 export function useBrowserAgentFollow(sessionId: string, webviewRef: RefObject<BrowserPageElement | null>) {
@@ -21,9 +22,6 @@ export function useBrowserAgentFollow(sessionId: string, webviewRef: RefObject<B
     return view ? agentFollow.attach(view) : undefined;
   }, [webviewRef, agentFollow]);
 }
-
-/** What waits for the person: an approval not yet answered, and a dialog that blocks the app. */
-const WAITS_FOR_PERSON = '.approval-prompt:not([data-settled]), [aria-modal="true"], dialog[open]';
 
 /** Whether the session's page is in element fullscreen (a video's own button):
  *  the host made the window fullscreen and the pane fills it until the page
@@ -41,9 +39,7 @@ export function useBrowserFullscreen(sessionId: string, pane: RefObject<HTMLElem
   useEffect(() => {
     if (!fullscreen) return undefined;
     const look = () => {
-      const waits = [...document.querySelectorAll(WAITS_FOR_PERSON)].some(
-        (asking) => !pane.current?.contains(asking) && asking.checkVisibility({ visibilityProperty: true })
-      );
+      const waits = whatAsksPerson().some((asking) => !pane.current?.contains(asking));
       if (waits) void window.mixdogDesktop?.browserLeaveFullscreen?.(sessionId).catch(() => {});
     };
     const changes = new MutationObserver(look);

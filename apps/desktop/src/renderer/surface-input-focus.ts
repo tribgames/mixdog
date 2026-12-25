@@ -92,7 +92,7 @@ export function shouldFocusSurfaceInput(
   return !selection || selection.isCollapsed;
 }
 
-const PARKED_SURFACE_SELECTOR = '[inert],[aria-hidden="true"],[data-surface-active="false"]';
+export const PARKED_SURFACE_SELECTOR = '[inert],[aria-hidden="true"],[data-surface-active="false"]';
 
 /** Every mounted `aria-modal="true"` element, registered as it mounts,
  *  unmounts or flips the attribute: the keydown path never scans the document. */
