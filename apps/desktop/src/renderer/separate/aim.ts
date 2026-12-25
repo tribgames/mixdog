@@ -67,6 +67,11 @@ function bodyOf(pane: Element): Sides {
   return { left, right, bottom, top: title?.height ? title.bottom : top };
 }
 
+/** Whether the point is at an edge of a pane, taken there or not. */
+export function atAnEdge(point: SeparatePoint): boolean {
+  return [...document.querySelectorAll('.main-panel, .pane-leaf')].some((pane) => edgeAt(bodyOf(pane), point) !== null);
+}
+
 /** The middle of an edge: a drop there takes that side, whatever third of it the pointer is at. */
 function middleOf(edge: PaneDropZone, { left, right, top, bottom }: Sides): SeparatePoint {
   const middle = { x: (left + right) / 2, y: (top + bottom) / 2 };

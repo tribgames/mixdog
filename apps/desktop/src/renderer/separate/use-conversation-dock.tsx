@@ -187,7 +187,8 @@ export function useConversationDock({
           joins({ part, handover: given });
       }),
       self.onHeld((_part, point) => {
-        if (point || controls.current) ask((dock) => dock.mark(point !== null));
+        // Also off again before the dock that was asked to mark it stands.
+        if (point || controls.current || waiting.current.length) ask((dock) => dock.mark(point !== null));
       }),
     ];
     return () => {

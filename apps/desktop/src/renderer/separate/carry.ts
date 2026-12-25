@@ -10,7 +10,7 @@ import {
   type SeparatePoint,
   separateKey,
 } from '../../shared/separate-window';
-import { type Aim, aimAt, type Landing, markPlace } from './aim';
+import { type Aim, aimAt, atAnEdge, type Landing, markPlace } from './aim';
 import { carriesNative, type InnerCarry } from './native-carry';
 import { outPart, separateWindows } from './out-parts';
 import { collectPart, restorePart } from './part-state';
@@ -185,7 +185,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
   const aimHere = (): Aim | null => {
     if (heldIn) return null;
     const target = aim(key, part, at);
-    free ||= !target?.edge;
+    free ||= !target?.edge && !atAnEdge(at);
     return target?.edge && !free ? null : target;
   };
   const begin = () => {

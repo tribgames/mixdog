@@ -320,6 +320,28 @@ test('all over the panes a held window stands free: only a title row and an edge
   assert.deepEqual(seen.shape(), ['session:b']);
 });
 
+test('the only tab of the only pane comes off down along the edge without being taken by it', async (t) => {
+  const seen = await open(t, leaf('1', session('b')));
+  const begin = seen.windows.api.begin;
+  let leaves;
+  seen.windows.api.begin = async (...call) => {
+    await new Promise((resolve) => (leaves = resolve));
+    return begin(...call);
+  };
+  const hand = pointer(seen.tab('session:b'));
+  await hand.down(20, 20);
+  for (const y of [56, 60, 64]) await hand.to(20, y);
+  assert.deepEqual(seen.shape(), ['session:b'], 'the part has not left its pane yet');
+  await act(async () => leaves());
+  await settle();
+  assert.deepEqual(seen.shape(), ['session:c']);
+  for (const y of [66, 200, 400]) {
+    await hand.to(20, y);
+    assert.equal(markOn(), null, `${y} px`);
+  }
+  await hand.up();
+  assert.deepEqual(seen.asked('drop'), [['drop', null]]);
+});
 test('a window moved by its title bar over the panes stays a window', async (t) => {
   const seen = await open(t, leaf('1', session('a')));
   const part = { kind: 'conversation', sessionId: 'b' };

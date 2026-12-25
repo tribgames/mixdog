@@ -103,7 +103,7 @@ const FOLLOW_MS = 8;
 /** A content that hangs does not keep its window's X from working. */
 const COLLECT_MS = 1_000;
 /** The title rows of a conversation's window, in its page's own pixels. */
-const TITLE_ROWS = 72;
+const TITLE_ROWS = 80;
 /** How far a press on a title bar goes before it moves the window: the system's own measure (SM_CXDRAG). */
 const DRAG_START = 4;
 
