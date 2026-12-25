@@ -15,6 +15,7 @@ import {
   endBrowserApprovalSession,
   requestBrowserApproval,
   setBrowserApprovalHooks,
+  showBrowserApprovals,
 } from './approval-dialog.ts';
 
 function fakeWindow(focused) {
@@ -184,6 +185,44 @@ test('a focused window shows the card without a notification', async () => {
   assert.equal(notified, 0);
   decideBrowserApproval(window.contents, window.sent[0].payload.id, 'once');
   assert.equal(await pending, true);
+  setBrowserApprovalHooks({});
+});
+
+test('the card is in every window that shows the session, and the first answer closes it in all', async () => {
+  const main = fakeWindow(false);
+  const apart = fakeWindow(true);
+  const later = fakeWindow(false);
+  let notified = 0;
+  const asked = [];
+  setBrowserApprovalHooks({
+    resolveRequester: async () => ({ name: 'bot' }),
+    surfaceSessionId: () => 'home',
+    cardWindows: (sessionIds) => {
+      asked.push(sessionIds);
+      return [apart];
+    },
+    notify: () => {
+      notified += 1;
+    },
+  });
+  const pending = requestBrowserApproval(main, request());
+  await settle();
+  const { id } = apart.sent[0].payload;
+  assert.deepEqual(asked, [['home', 'sess_home_bot']]);
+  assert.deepEqual(main.sent, apart.sent);
+  assert.equal(notified, 0, 'one of them is in front');
+  showBrowserApprovals(later, 'another');
+  assert.deepEqual(later.sent, []);
+  // The conversation moves to a window made since, and its old one ends: the card goes on waiting.
+  showBrowserApprovals(later, 'home');
+  assert.equal(later.sent[0].payload.id, id);
+  apart.emit('closed');
+  main.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  decideBrowserApproval(apart.contents, id, 'deny');
+  decideBrowserApproval(later.contents, id, 'once');
+  assert.equal(await pending, true);
+  assert.deepEqual(later.sent.at(-1).payload, { id, closed: true });
+  for (const window of [main, apart, later]) assert.equal(listenerCount(window), 0);
   setBrowserApprovalHooks({});
 });
 

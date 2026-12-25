@@ -250,6 +250,46 @@ test('a held open asks the window and the sessions its renderer paints whether t
   }
 });
 
+test('a held open is reachable in the window of its conversation, and while another window of the app is in front', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mixdog-visualize-screen-'));
+  const cwd = join(root, 'project');
+  mkdirSync(join(cwd, 'site'), { recursive: true });
+  writeFileSync(join(cwd, 'site', 'index.html'), '<h1>hi</h1>');
+  const main = fakeWindow();
+  const apart = fakeWindow();
+  apart.state.bodyAbsent = true;
+  let browserInFront = false;
+  const service = createDesktopVisualize({
+    window: () => main.window,
+    separateWindows: () => [apart.window],
+    appInFront: () => main.state.focused || apart.state.focused || browserInFront,
+    invokeDesktopOperation: async () => {
+      throw new Error('unused');
+    },
+    browserAvailable: () => true,
+  });
+  t.after(() => {
+    clearScreenSessions(main.window);
+    clearScreenSessions(apart.window);
+    service.dispose();
+    rmSync(root, { recursive: true, force: true });
+  });
+  const open = async () =>
+    (await service.execute({ sessionId: 's1', cwd, action: 'open', input: { targets: ['site/index.html'] } })).text;
+  const shown = /the side panel shows it when this turn ends \(/;
+  await service.setTurnActive('s1', true);
+  reportScreenSessions(apart.window, ['s1']);
+  main.state.minimized = true;
+  assert.match(await open(), shown, 'the conversation in its window, the main one minimized');
+  apart.state.focused = false;
+  main.state.focused = false;
+  assert.match(await open(), /the Mixdog window is in the background/);
+  browserInFront = true;
+  assert.match(await open(), shown, 'beside the browser in front');
+  reportScreenSessions(apart.window, ['other']);
+  assert.match(await open(), /this session is not open in the Mixdog window/);
+});
+
 test('open names what stands between the tab and the user, per screen state', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mixdog-visualize-screen-'));
   const cwd = join(root, 'project');

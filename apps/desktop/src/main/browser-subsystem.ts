@@ -1,6 +1,6 @@
 // Lazy-loaded boundary for the embedded Browser Use, remote screen, WebRTC and secure-desktop subsystems.
 export { agentInputInFlight } from './browser/agent-input';
-export { decideBrowserApproval, setBrowserApprovalHooks } from './browser/approval-dialog';
+export { decideBrowserApproval, setBrowserApprovalHooks, showBrowserApprovals } from './browser/approval-dialog';
 export { createBrowserApprovalGrants } from './browser/approval-grants';
 export { approvalSurfaceSessionId, createApprovalRequesterResolver } from './browser/approval-requester';
 export { createBrowserHost } from './browser/host';

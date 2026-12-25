@@ -33,7 +33,10 @@ export interface SeparateWindow extends SeparateGround {
   readonly contentsId: number;
   /** Its frame has painted. */
   readonly painted: Promise<void>;
+  /** As it stands when it is not maximised. */
   bounds(): Rectangle;
+  /** As it stands now. */
+  frame(): Rectangle;
   setBounds(bounds: Rectangle): void;
   show(options: { active: boolean }): void;
   hide(): void;
@@ -81,9 +84,10 @@ export interface SeparateWindowEvents {
   lost(): void;
 }
 
-/** For main's own parts of a window (browser pages, terminals): `closed` comes while the window still stands. */
+/** For main's own parts of a window (browser pages, terminals): `live` once its page is up, also a page loaded again;
+ *  `closed` comes while the window still stands. */
 export interface SeparateChange {
-  type: 'opened' | 'resized' | 'closed';
+  type: 'opened' | 'live' | 'resized' | 'closed';
   part: SeparatePart;
   contentsId: number;
 }
@@ -92,6 +96,8 @@ export interface SeparateChange {
 const FOLLOW_MS = 8;
 /** A content that hangs does not keep its window's X from working. */
 const COLLECT_MS = 1_000;
+/** How far a press on a title bar goes before it moves the window: the system's own measure (SM_CXDRAG). */
+const DRAG_START = 4;
 
 interface Entry {
   readonly key: string;
@@ -121,8 +127,8 @@ interface Carry {
   grip: SeparatePoint;
   size: { width: number; height: number };
   timer: ReturnType<typeof setInterval>;
-  /** Moved by its own title bar, not taken out of the main window. */
-  own?: true;
+  /** Pressed at its own title bar, not taken out of the main window: where, and whether it moves by now. */
+  own?: { from: SeparatePoint; moves: boolean };
   /** Where a touch or a pen is, which moves no cursor. */
   pointer: SeparatePoint | null;
   at: SeparatePoint | null;
@@ -136,7 +142,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
   let waiting: { id: number; carry: SeparateCarry; handover: Promise<SeparateHandover> } | null = null;
   /** The handovers still on their way from the main window, by the id of the request they belong to. */
   const awaited = new Map<number, (handover: SeparateHandover) => void>();
-  const collecting = new Map<number, (handover: SeparateHandover) => void>();
+  const collecting = new Map<number, { entry: Entry; answer(handover: SeparateHandover): void }>();
   let collectIds = 0;
   /** The window held over the main one, or over its conversation's (`to`), and where. */
   let over: { entry: Entry; to: Entry | null; point: SeparatePoint } | null = null;
@@ -303,12 +309,13 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
   function grab(entry: Entry): void {
     if (entry.phase !== 'open' || carry || !deps.placeable) return;
     const at = deps.cursor();
-    const { x, y, width, height } = entry.window.bounds();
-    const grip = { x: at.x - x, y: at.y - y };
+    const { x, y, width: shown } = entry.window.frame();
+    const { width, height } = entry.window.bounds();
     carry = {
       entry,
-      own: true,
-      grip,
+      own: { from: at, moves: false },
+      // A maximised window comes down to its own size under the pointer.
+      grip: { x: Math.round(((at.x - x) * width) / shown), y: at.y - y },
       size: { width, height },
       timer: setInterval(follow, FOLLOW_MS),
       pointer: null,
@@ -340,6 +347,11 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     const at = carry.pointer ?? deps.cursor();
     if (carry.at?.x === at.x && carry.at.y === at.y) return;
     carry.at = at;
+    const { own } = carry;
+    if (own && !own.moves) {
+      if (Math.hypot(at.x - own.from.x, at.y - own.from.y) < DRAG_START) return;
+      own.moves = true;
+    }
     carry.entry.window.setBounds(under(at, carry));
     hold(carry.entry, at);
   }
@@ -357,8 +369,9 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
   /** The window stays where the pointer left it. */
   function rest(active: boolean): void {
+    const pressed = carry?.own?.moves === false;
     const entry = letGo();
-    if (!entry) return;
+    if (!entry || pressed) return;
     entry.phase = 'open';
     entry.window.setBounds(restingBounds(entry.window.bounds(), deps.screens));
     remember(entry);
@@ -489,9 +502,12 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     const id = ++collectIds;
     const answer = await new Promise<SeparateHandover | null>((resolve) => {
       const limit = setTimeout(() => resolve(null), COLLECT_MS);
-      collecting.set(id, (handover) => {
-        clearTimeout(limit);
-        resolve(handover);
+      collecting.set(id, {
+        entry,
+        answer(handover) {
+          clearTimeout(limit);
+          resolve(handover);
+        },
       });
       entry.window.send({ type: 'collect', id });
     });
@@ -555,30 +571,35 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       return;
     }
     if (entry.phase === 'ending') return;
+    // The page that would say when its title bar is let go is gone.
+    if (carry?.own && carry.entry === entry) rest(false);
     const { failures, action } = rendererRecoveryDecision(entry.crashes, reason);
     entry.crashes = failures;
     entry.live = false;
     deps.diagnose('separate-window-crashed', { kind: entry.part.kind, reason, recovery: action });
     if (action === 'reload') entry.window.reload();
     else if (entry.part.kind === 'settings') void end(entry.key);
-    else {
-      rest(false);
-      void putBack(entry.key, null);
-    }
+    else void putBack(entry.key, null);
   }
 
   function lost(entry: Entry): void {
     if (prepared === entry) prepared = null;
     entry.live = false;
     if (entry.part.kind === 'settings') void end(entry.key);
-    else {
-      if (carry?.entry === entry) rest(false);
-      void putBack(entry.key, null);
-    }
+    else void putBack(entry.key, null);
   }
 
-  const holder = (matches: (part: SeparatePart) => boolean): number | null =>
-    [...entries.values()].find(({ phase, part }) => phase !== 'ending' && matches(part))?.window.contentsId ?? null;
+  const holders = (matches: (part: SeparatePart) => boolean): number[] =>
+    [...entries.values()]
+      .filter(({ phase, part }) => phase !== 'ending' && matches(part))
+      .map(({ window }) => window.contentsId);
+  const holder = (matches: (part: SeparatePart) => boolean): number | null => holders(matches)[0] ?? null;
+
+  /** The main window's pointer holds nothing any more; a window pressed at its own title bar is held by its own page. */
+  function mainLetsGo(): void {
+    dropPrepared();
+    if (!carry?.own) rest(false);
+  }
 
   const ofContents = (contentsId: number): Entry | null => {
     for (const entry of entries.values()) if (entry.window.contentsId === contentsId) return entry;
@@ -613,6 +634,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
     /** The page whose window holds the first part that `matches`. */
     holder,
+    holders,
     /** The page that shows a panel of the session (its tab `tabId`): that of the panel's own window, else of its
      *  conversation's; null for the main window's. */
     panelHolder: (kind: SeparatePanelKind, sessionId: string, tabId?: string): number | null =>
@@ -638,10 +660,12 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
         if (!entry || entry.live) return;
         entry.live = true;
         entry.picture = Promise.resolve(null);
+        if (entries.get(entry.key) === entry) changed(entry, 'live');
         deps.diagnose('separate-window-live', { kind: entry.part.kind, durationMs: Date.now() - entry.askedAt });
       },
       collected(contentsId: number, id: number, handover: SeparateHandover): void {
-        if (ofContents(contentsId)) collecting.get(id)?.(handover);
+        const asked = collecting.get(id);
+        if (asked && asked.entry === ofContents(contentsId)) asked.answer(handover);
       },
       tell(contentsId: number, message: SeparateMessage): void {
         const entry = ofContents(contentsId);
@@ -681,18 +705,19 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
 
     /** The main window's page starts over or ended: nobody holds a window any more, and no handover arrives. */
     mainLeft(): void {
-      dropPrepared();
+      mainLetsGo();
       waiting = null;
-      rest(false);
       for (const settle of awaited.values()) settle({});
       awaited.clear();
     },
     /** The main window went to the tray: settings are its own, the other parts stay. */
     mainHidden(): void {
+      mainLetsGo();
       void end('settings');
     },
-    /** The main window is gone, or the app quits: its parts go with it, and are in it again when it is made anew. */
-    dispose(): void {
+    /** The main window is gone, or the app quits: its parts go with it, and are in it again when it is made anew.
+     *  Resolves once their places are written. */
+    dispose(): Promise<void> {
       dropPrepared();
       waiting = null;
       letGo();
@@ -703,6 +728,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       }
       awaited.clear();
       collecting.clear();
+      return deps.bounds.flush();
     },
   };
 }

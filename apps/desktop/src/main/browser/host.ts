@@ -523,6 +523,7 @@ export function createBrowserHost(
     remoteSession: options.remoteSession,
     onDiagnostic: options.onDiagnostic,
     requestApproval: options.requestApproval,
+    onRendererEvent: options.onRendererEvent,
     hidDevices: options.hidDevices,
     permissionPolicy: options.permissionPolicy,
     onPartitionReady: () => activateCookieAutoImport(),
