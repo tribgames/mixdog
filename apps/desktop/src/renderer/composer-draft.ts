@@ -4,9 +4,11 @@ import type { PendingPromptItem } from './conversation-prompt-items';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { forgetReplyQuotes } from './reply-quotes';
+import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contract';
 import { sha256Hex } from '../shared/sha256';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { holdsKeptInput, holdsUnsentInput } from './unsent-input';
+import type { VisualizeFeedback } from './visualize-feedback-store';
 
 let submissionSequence = 0;
 let recoverySequence = 0;
@@ -16,13 +18,27 @@ type ComposerSubmissionRecovery = {
   scope: string;
   text: string;
   attachments: ComposerAttachment[];
+  /** What the send took from beside the editor, which a refusal puts back there. */
+  beside?: { quotes: readonly string[]; feedback: VisualizeFeedback; skill: string };
+  /** Sent again for a conversation that came from another window: a composer's own call of before it left is not its
+   *  answer. */
+  resumed?: true;
 };
+
+/** What was handed to the core of a submission it has not answered yet. */
+type SubmittedMessage = {
+  prompt: PendingPromptItem;
+  content: DesktopPromptContent;
+  options: DesktopSubmitOptions & { id: string };
+};
+
+export type SendingSubmission = Omit<ComposerSubmissionRecovery, 'scope' | 'resumed'> & SubmittedMessage;
 
 type StoredComposerSubmissionRecovery = ComposerSubmissionRecovery & {
   sessionId?: string;
   rejected: boolean;
   sequence: number;
-  sending?: { prompt: PendingPromptItem; result: Promise<unknown> };
+  sending?: SubmittedMessage & { result: Promise<unknown> };
 };
 
 const composerSubmissionRecoveries = new Map<string, StoredComposerSubmissionRecovery>();
@@ -152,21 +168,36 @@ export function retainComposerSubmissionRecovery(recovery: ComposerSubmissionRec
   if (previous) discardReplacedPayloads(previous.attachments, recovery.attachments);
 }
 
-export function trackSendingPrompt(prompt: PendingPromptItem, result: Promise<unknown>): void {
-  const recovery = composerSubmissionRecoveries.get(String(prompt.id));
-  if (recovery?.sessionId) recovery.sending = { prompt, result };
+export function trackSendingPrompt(message: SubmittedMessage, result: Promise<unknown>): void {
+  const recovery = composerSubmissionRecoveries.get(message.options.id);
+  if (recovery?.sessionId) recovery.sending = { ...message, result };
 }
 
+/** The sends a pane shows until the core answers them; one behind a running turn stands in the core's queue. */
 export function sendingPromptsFor(sessionId: string) {
   return [...composerSubmissionRecoveries.values()].flatMap((entry) =>
-    entry.sessionId === sessionId && entry.sending ? [entry.sending] : []
+    entry.sessionId === sessionId && entry.sending && !entry.sending.prompt.queuedBehindTurn ? [entry.sending] : []
   );
 }
 
+/** Takes the sends of `sessionId` the core has not answered: the window the conversation moves to sends each again under its
+ *  id, which the core runs once, and hears the answer. */
+export function takeSendingSubmissions(sessionId: string): SendingSubmission[] {
+  return [...composerSubmissionRecoveries.values()].flatMap(({ id, text, attachments, beside, sending, ...entry }) => {
+    if (entry.sessionId !== sessionId || !sending) return [];
+    composerSubmissionRecoveries.delete(id);
+    const { prompt, content, options } = sending;
+    return [{ id, text, attachments, beside, prompt, content, options }];
+  });
+}
+
+/** Whether a composer waits for the answer to this submission and takes it back when it is refused. */
+export const submissionHasComposer = (id: string): boolean => composerSubmissionRecoveries.has(id);
+
 /** A refused submission waits for its conversation to be shown again: its payloads go to the store meanwhile. */
-export function rejectComposerSubmissionRecovery(id: string): boolean {
+export function rejectComposerSubmissionRecovery(id: string, resumed = false): boolean {
   const recovery = composerSubmissionRecoveries.get(id);
-  if (!recovery || recovery.rejected) return false;
+  if (!recovery || recovery.rejected || Boolean(recovery.resumed) !== resumed) return false;
   delete recovery.sending;
   recovery.rejected = true;
   parkPayloads(recovery.attachments, () => composerSubmissionRecoveries.get(id) === recovery);

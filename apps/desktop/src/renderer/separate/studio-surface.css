@@ -1,0 +1,21 @@
+/* The Studio alone in its window: its list, then its pane, each at the window's full height. */
+.studio-window {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+}
+/* The window's sheet has the edge the main window's sidebar draws itself. */
+:root .separate-frame .studio-window > .workbench-side-panel[data-side="left"] {
+  height: 100%;
+  margin: 0;
+  border-width: 0 1px 0 0;
+  border-radius: calc(var(--mx-sheet-radius) - 1px) 0 0 calc(var(--mx-sheet-radius) - 1px);
+}
+.studio-window .workbench-side-panel .session-sidebar {
+  padding: 0 8px 8px;
+}
+.studio-window > .pane-cell {
+  flex: 1 1 0;
+  min-width: 0;
+}

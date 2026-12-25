@@ -48,24 +48,31 @@ export function answerText(result: unknown): string {
   return typeof text === 'string' ? text : '';
 }
 
+/** The card with the follow-up begun under it, as it goes to another window. */
+export type SideChatHandover = { card: BtwCardState; reply: string };
+
 export function createBtwController(invoke: BtwInvoke, onChange: (state: BtwCardState | null) => void) {
   let state: BtwCardState | null = null;
   let ticket = 0;
+  let reply = '';
   let pendingSession = '';
   const publish = (next: BtwCardState | null) => {
     state = next;
     onChange(next);
   };
-  const cancelPending = () => {
+  const cancelPending = async (): Promise<void> => {
     ticket += 1;
-    if (state?.status !== 'pending') return;
+    if (state?.status !== 'pending' || !pendingSession) return;
+    const session = pendingSession;
+    pendingSession = '';
     // The late result is dropped by the ticket; a failed cancel changes nothing here.
-    void Promise.resolve(invoke({ capability: 'cancelSide', sessionId: pendingSession })).catch(() => undefined);
+    await Promise.resolve(invoke({ capability: 'cancelSide', sessionId: session })).catch(() => undefined);
   };
   const send = (sessionId: string, question: string, quote: string, earlier: BtwTurn[]) => {
-    cancelPending();
+    void cancelPending();
     const mine = ticket;
     pendingSession = sessionId;
+    reply = '';
     const turn = { question, ...(quote ? { quote } : {}), ...(earlier.length ? { earlier } : {}) };
     publish({ ...turn, status: 'pending', text: '', error: '' });
     const args = [sideQuestionText(question, quote, earlier)];
@@ -95,9 +102,55 @@ export function createBtwController(invoke: BtwInvoke, onChange: (state: BtwCard
       state ? send(sessionId, state.question, state.quote ?? '', state.earlier ?? []) : Promise.resolve(),
     /** Close or cancel: cancels a pending ask, drops any late result. */
     close: () => {
-      cancelPending();
+      void cancelPending();
+      reply = '';
       if (state) publish(null);
+    },
+    reply: () => reply,
+    setReply: (text: string) => {
+      reply = text;
+    },
+    /** The card for the window the conversation moves to. A question still out is asked again there: it ends here first,
+     *  since the core ends it by its session. */
+    leave: async (): Promise<SideChatHandover | null> => {
+      const left = state && { card: state, reply };
+      await cancelPending();
+      return left;
+    },
+    arrive: (sessionId: string, { card, reply: begun }: SideChatHandover) => {
+      if (card.status === 'pending') return send(sessionId, card.question, card.quote ?? '', card.earlier ?? []);
+      reply = begun;
+      publish(card);
+      return Promise.resolve();
     },
     current: () => state,
   };
+}
+
+type BtwController = ReturnType<typeof createBtwController>;
+const shown = new Map<string, BtwController>();
+const arrivals = new Map<string, SideChatHandover>();
+
+/** The session's side chat is this controller's until the returned call. */
+export function showSideChat(sessionId: string, controller: BtwController): () => void {
+  shown.set(sessionId, controller);
+  const arrival = arrivals.get(sessionId);
+  arrivals.delete(sessionId);
+  if (arrival) void controller.arrive(sessionId, arrival);
+  return () => {
+    if (shown.get(sessionId) === controller) shown.delete(sessionId);
+  };
+}
+
+export async function leaveSideChat(sessionId: string): Promise<SideChatHandover | null> {
+  const waiting = arrivals.get(sessionId);
+  arrivals.delete(sessionId);
+  return waiting ?? (await shown.get(sessionId)?.leave()) ?? null;
+}
+
+export function arriveSideChat(sessionId: string, handover: SideChatHandover | null): void {
+  const controller = shown.get(sessionId);
+  if (!handover) arrivals.delete(sessionId);
+  else if (controller) void controller.arrive(sessionId, handover);
+  else arrivals.set(sessionId, handover);
 }

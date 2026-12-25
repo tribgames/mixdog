@@ -11,16 +11,17 @@ import {
 import { takeVisualizePages, type VisualizePagesTaken, visualizePagesOf } from '../visualize-page-memory';
 import { arriveVisualizePanel, standingVisualizePanel, type VisualizePanelView } from '../visualize-panel-view';
 import { setVisualizeSoloPane, visualizeSoloPanes } from '../visualize-solo-pane';
-import { seedVisualizeState, takeVisualizePanelHold, visualizePanelHold, visualizeStateFor } from '../visualize-store';
-import { takeVisualizeTweakValues, visualizeTweakValuesOf } from '../visualize-tweaks-store';
 import {
-  standVisualizePart,
-  takeVisualizePartBack,
-  tellVisualizeWindows,
-  type VisualizePart,
-} from '../visualize-windows';
+  activateVisualizeTab,
+  seedVisualizeState,
+  takeVisualizePanelHold,
+  visualizePanelHold,
+  visualizeStateFor,
+} from '../visualize-store';
+import { takeVisualizeTweakValues, visualizeTweakValuesOf } from '../visualize-tweaks-store';
+import { standVisualizePart, takeVisualizePartBack, type VisualizePart } from '../visualize-windows';
 import { VisualizePane } from '../VisualizePane';
-import type { SeparateSurface, SeparateSurfaceProps } from './surface';
+import type { SeparateReturn, SeparateSurface, SeparateSurfaceProps } from './surface';
 
 interface VisualizeHandover {
   state: VisualizeSessionState;
@@ -57,8 +58,8 @@ async function collect(part: VisualizePart): Promise<SeparateHandover> {
   return { ...handover };
 }
 
-/** Puts back what the panel had; its next mount shows it. */
-function takeOver(part: VisualizePart, handover: SeparateHandover): Partial<VisualizeHandover> {
+/** Puts back what the panel had; its next mount shows it, or the one that stands, made anew. */
+function takeOver(part: VisualizePart, handover: SeparateHandover, stays = false): Partial<VisualizeHandover> {
   const { sessionId } = part;
   const moved = moves(part);
   const taken = handover as Partial<VisualizeHandover>;
@@ -69,14 +70,18 @@ function takeOver(part: VisualizePart, handover: SeparateHandover): Partial<Visu
   for (const [tabId, index] of solo) setVisualizeSoloPane(sessionId, tabId, index);
   takeVisualizeTweakValues(sessionId, taken.tweaks ?? [], moved);
   if (taken.state) seedVisualizeState(taken.state);
-  if (taken.hold) takeVisualizePanelHold(sessionId, taken.hold);
-  arriveVisualizePanel(sessionId, taken.view);
+  if (taken.hold) takeVisualizePanelHold(sessionId, stays ? { updated: taken.hold.updated } : taken.hold);
+  if (!stays) arriveVisualizePanel(sessionId, taken.view);
   return taken;
 }
 
-function restore(part: VisualizePart, handover: SeparateHandover): void {
+function restore(part: VisualizePart, handover: SeparateHandover, how: SeparateReturn = 'shown'): void {
+  const { sessionId, tabIds } = part;
+  // The panel here shows its other tabs all the while.
+  const here = how === 'kept' && tabIds ? (standingVisualizePanel(sessionId)?.view().tabId ?? '') : '';
+  if (here && visualizeStateFor(sessionId).active !== here) activateVisualizeTab(sessionId, here);
   takeVisualizePartBack(part);
-  takeOver(part, handover);
+  takeOver(part, handover, here !== '');
 }
 
 function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<VisualizePart>) {
@@ -91,13 +96,8 @@ function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<Visual
     setStood(true);
     return leave;
   }, [part]);
-  const close = () => {
-    if (!part.tabIds && visualizeStateFor(part.sessionId).tabs.length)
-      tellVisualizeWindows({ type: 'closed', sessionId: part.sessionId });
-    onClose();
-  };
   // The panel's first look at its tabs is at the ones that stand here.
-  return stood ? <VisualizePane sessionId={part.sessionId} active onClose={close} /> : null;
+  return stood ? <VisualizePane sessionId={part.sessionId} active onClose={onClose} /> : null;
 }
 
 export const visualizeSurface: SeparateSurface<VisualizePart> = { kind: 'visualize', Surface, collect, restore };

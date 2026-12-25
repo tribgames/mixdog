@@ -13,6 +13,7 @@ import { rawNotice, type ScreenNotice } from './ErrorNotice';
 export function useStudioSelection({
   api,
   boardId,
+  initialChecked = null,
   kind,
   referenceStore,
   reloadAssetKind,
@@ -25,6 +26,8 @@ export function useStudioSelection({
   api: StudioApi | undefined;
   /** The open board: selection and cleanup stay inside it ('' = every result). */
   boardId: string;
+  /** The works checked as the pane opens, already selecting; null: not selecting. */
+  initialChecked?: readonly string[] | null;
   kind: MediaKind;
   referenceStore: StudioReferenceStore | undefined;
   reloadAssetKind: (assetKind: MediaKind, removedIds: readonly string[]) => Promise<unknown>;
@@ -34,8 +37,8 @@ export function useStudioSelection({
   setJobs: Dispatch<SetStateAction<StudioMediaJob[]>>;
   setSelected: (asset: MediaAsset | null) => void;
 }) {
-  const [selecting, setSelecting] = useState(false);
-  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [selecting, setSelecting] = useState(initialChecked !== null);
+  const [checkedIds, setCheckedIds] = useState<ReadonlySet<string>>(() => new Set(initialChecked));
   // The work a Shift-click checks a range from: the last one clicked without Shift.
   const anchorId = useRef('');
   // Moves on whenever the selection is changed by hand or left: a Select all answered after that is stale.

@@ -24,7 +24,13 @@ export type ParkedPayloadPreview = {
 };
 
 /** Where a parked chip's payload waits, and the length its `data` has when read back. */
-export type ParkedPayload = { id: string; length: number; preview: ParkedPayloadPreview };
+export type ParkedPayload = {
+  id: string;
+  length: number;
+  preview: ParkedPayloadPreview;
+  /** The payload did not come along from the window the chip was in: its card says so. */
+  lost?: true;
+};
 
 export interface ParkedPayloadBackend {
   put(id: string, owner: string, data: string): Promise<void>;

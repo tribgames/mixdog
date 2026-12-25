@@ -2,7 +2,9 @@
 // `rig.separate`, the window of one conversation with the app's own surface in it.
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
+import { separateKey } from '../../shared/separate-window';
 import { separateSurface } from '../separate/conversation-surface';
+import { setOutPart } from '../separate/out-parts';
 import { keepReaderPlaces } from '../transcript-list-reader-place';
 import { surfaceView } from './session-switch-harness';
 
@@ -42,6 +44,8 @@ Object.assign(rig, {
   /** What the conversation's window gives away, as the bridge hands it over. */
   leave: async (id) => JSON.stringify(await separateSurface.collect(part(id))),
   back: (id, handover) => separateSurface.restore(part(id), JSON.parse(handover)),
+  /** Whether conversation `id` stands in a window of its own, as the main window knows it. */
+  out: (id, stands) => setOutPart(separateKey(part(id)), stands ? { part: part(id) } : null),
   /** This page becomes the window of conversation `id`. */
   separate(id, handover) {
     rig.separated = id;

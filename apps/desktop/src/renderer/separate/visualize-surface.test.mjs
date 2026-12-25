@@ -119,6 +119,18 @@ test('a player goes on where it stood in the other window, not where this one la
   await elsewhere();
 });
 
+test('tabs whose window is closed come back behind the one shown here', async () => {
+  const apart = { ...PART, tabIds: ['clip'] };
+  applyVisualizeEvent({ sessionId: 's1', state: STATE });
+  await pane();
+  const handover = JSON.parse(JSON.stringify(await visualizeSurface.collect(apart)));
+  handover.view = { ...(await collect()).view, tabId: 'clip' };
+  await act(async () => applyVisualizeEvent({ sessionId: 's1', state: { ...STATE, active: 'split' } }));
+  await act(async () => visualizeSurface.restore(apart, handover, 'kept'));
+  assert.equal($('.browser-tab.is-active').dataset.visualizeTabId, 'split');
+  await elsewhere();
+});
+
 test('a panel that stayed mounted under the window it went to shows what comes back', async () => {
   applyVisualizeEvent({ sessionId: 's1', state: STATE });
   await pane();

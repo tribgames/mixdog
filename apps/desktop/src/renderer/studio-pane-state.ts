@@ -24,14 +24,23 @@ import {
   type StudioOptions,
 } from './studio-support';
 
+/** The draft another window's pane had. */
+export type StudioArrivedDraft = {
+  kind: MediaKind;
+  routes: Partial<Record<MediaKind, StudioKindRoute>>;
+  options: StudioOptions;
+  prompt: string;
+};
+
 /** The composer draft — mode, per-kind lane and model, options, prompt — restored from
  *  the last session and saved while the pane is active. */
-export function useStudioDraft(active: boolean, api?: StudioApi) {
-  const [restoredDraft] = useState(() => readStudioDraftMetadata());
+export function useStudioDraft(active: boolean, api?: StudioApi, arrived: StudioArrivedDraft | null = null) {
+  const [restoredDraft] = useState(() => (arrived ? null : readStudioDraftMetadata()));
   const [route, setRoute] = useState<{
     kind: MediaKind;
     routes: Partial<Record<MediaKind, StudioKindRoute>>;
   }>(() => {
+    if (arrived) return { kind: arrived.kind, routes: arrived.routes };
     const restoredRoute = readStudioRoutePreference();
     const draftRoutes: Partial<Record<MediaKind, StudioKindRoute>> = { ...(restoredDraft?.routes ?? {}) };
     if (restoredDraft && (restoredDraft.laneId || restoredDraft.model) && !draftRoutes[restoredDraft.kind]) {
@@ -48,6 +57,8 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
   const laneId = route.routes[kind]?.laneId ?? '';
   const model = route.routes[kind]?.model ?? '';
   const hydratedDefaultsForApi = useRef<StudioApi | null>(null);
+  // What came from another window is the choice made last: only a default changed after that replaces it.
+  const keepsChoice = useRef(arrived !== null);
   const lastCoreDefaults = useRef<Partial<Record<MediaKind, StudioKindRoute>>>({});
   useEffect(() => {
     if (!active || !api) return;
@@ -76,6 +87,10 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
         const changed = !prev || prev.laneId !== saved.laneId || prev.model !== saved.model;
         lastCoreDefaults.current[entry] = saved;
         if (firstHydration || changed) updates.push([entry, saved]);
+      }
+      if (keepsChoice.current) {
+        keepsChoice.current = false;
+        return;
       }
       if (!updates.length) return;
       setRoute((current) => {
@@ -129,9 +144,9 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
   }, []);
   const [options, setOptions] = useState<StudioOptions>(() => ({
     ...DEFAULT_STUDIO_OPTIONS,
-    ...(restoredDraft?.options || {}),
+    ...((arrived ?? restoredDraft)?.options || {}),
   }));
-  const [prompt, setPrompt] = useState(restoredDraft?.prompt || '');
+  const [prompt, setPrompt] = useState((arrived ?? restoredDraft)?.prompt || '');
   useEffect(() => {
     if (!active) return;
     writeStudioRoutePreference({ kind, routes: route.routes });
@@ -159,19 +174,22 @@ export function useStudioDraft(active: boolean, api?: StudioApi) {
 export function useStudioDetailView(
   visibleAssets: readonly MediaAsset[],
   paneRef: RefObject<HTMLElement | null>,
-  ownsPage: boolean
+  ownsPage: boolean,
+  arrived: { selected: MediaAsset | null; promptOpen: boolean } | null = null
 ) {
-  const [selected, setSelected] = useState<MediaAsset | null>(null);
+  const [selected, setSelected] = useState<MediaAsset | null>(arrived?.selected ?? null);
   // ABB: the media detail viewer closes on hardware back.
   useMobileBack(Boolean(selected), () => setSelected(null));
   useStudioDetailKeyboardNav(selected, visibleAssets, setSelected, paneRef, ownsPage);
   // Compact detail sheet: the prompt is clamped to two lines and expands on tap.
-  const [promptOpen, setPromptOpen] = useState(false);
+  const [promptOpen, setPromptOpen] = useState(arrived?.promptOpen ?? false);
+  const promptOf = useRef(selected?.id);
   // ABB: an expanded prompt folds before the detail itself closes.
   useMobileBack(Boolean(selected) && promptOpen, () => setPromptOpen(false));
   // A newly opened asset starts with its prompt collapsed again.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the collapse must rerun when the opened asset id changes, though the effect body reads no dependency
   useEffect(() => {
+    if (promptOf.current === selected?.id) return;
+    promptOf.current = selected?.id;
     setPromptOpen(false);
   }, [selected?.id]);
   return {
