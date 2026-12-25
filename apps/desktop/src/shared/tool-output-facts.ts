@@ -1,4 +1,5 @@
 import { patchLineCounts } from './patch-digests.mjs';
+import { sha256Bytes } from './sha256';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { toolCallDisplayIdentity } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
@@ -102,7 +103,9 @@ export const TOOL_ACTIVITY_ROUTINE_RESULT =
   /^(?:ok|done|success(?:ful)?|completed|finished|updated|written|applied|saved|loaded|cancelled)[.!]?$/i;
 const TASK_ENVELOPE_TOOLS = /^(?:task|agent)$/;
 const MACHINE_ID = /\b[a-z]+_\d{10,}_([0-9a-f]{4,})\b/gi;
-const TOOL_USE_ID = /\b(?:task-)?toolu_[A-Za-z0-9]{10,}([A-Za-z0-9]{6})\b/g;
+const TOOL_USE_ID = /(?<!task-)\btoolu_[A-Za-z0-9]{10,}([A-Za-z0-9]{6})\b/g;
+/** A task's id among other words, by what no other word starts with; one that goes on to an extension names a file. */
+const TASK_ID = /\btask(?:-(?:toolu|call)|_call)_[\w~]+(?![\w~]|\.\w)/g;
 const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
 
 const DESKTOP_TOOL_ACTIVITY_ALIASES = new Map([
@@ -126,12 +129,36 @@ function oneLine(value: unknown, max = 180): string {
   return text.length > max ? `${text.slice(0, Math.max(1, max - 1)).trimEnd()}…` : text;
 }
 
-/** `job_1790959235138_971b88` reads as `971b88`, and a tool-use task id
- *  (`task-toolu_01Ghcu…W1Sk2`) by its last six characters: the prefix is
- *  noise and the suffix is what tells two background tasks apart. Short ids
- *  (`a1`) are already readable and stay as they are. */
+/** `job_1790959235138_971b88` reads as `971b88` and a tool use's id
+ *  (`toolu_01Ghcu…W1Sk2`) by its last six characters: the prefix is noise and
+ *  the suffix is what tells two apart. A task's id is the one of
+ *  `shortTaskId`. Short ids (`a1`) are already readable and stay as they are. */
 export function shortMachineId(text: string): string {
-  return text.replace(MACHINE_ID, '$1').replace(TOOL_USE_ID, '$1');
+  return text.replace(TASK_ID, shortTaskId).replace(MACHINE_ID, '$1').replace(TOOL_USE_ID, '$1');
+}
+
+const SHORT_ID_DIGITS = 6;
+const SHORT_TASK_IDS_MAX = 500;
+const shortTaskIds = new Map<string, string>();
+
+/** The id a model reads for the task `id` (`short_id` of mixdog-protocol `short_note.rs`), so a card, the model's words
+ *  and its next call name a task alike. An id with no such form is shortened as in any text. */
+export function shortTaskId(id: string): string {
+  const kind = id.startsWith('task_call_') ? 'c' : id.startsWith('task-') ? 'b' : '';
+  if (!kind) return shortMachineId(id);
+  let short = shortTaskIds.get(id);
+  if (!short) {
+    let left = new DataView(sha256Bytes(new TextEncoder().encode(id)).buffer).getBigUint64(0);
+    const radix = BigInt(36);
+    short = kind;
+    for (let digit = 0; digit < SHORT_ID_DIGITS; digit += 1) {
+      short += (left % radix).toString(36);
+      left /= radix;
+    }
+    if (shortTaskIds.size >= SHORT_TASK_IDS_MAX) shortTaskIds.clear();
+    shortTaskIds.set(id, short);
+  }
+  return short;
 }
 
 export function boundedTextOf(value: unknown, maxLength = 100_000): string {
@@ -564,6 +591,53 @@ function plainStatusLabel(status: string): string {
   }
 }
 
+/** What the app writes where a run or a read has no output. */
+const NO_OUTPUT = /^\((?:no output|no new output|no result body — use read for full output)\)$/;
+
+/** `text`, or nothing where it is only the app's word that there is no output. */
+export function toolActivityDropNoOutput(text: string): string {
+  return NO_OUTPUT.test(text.trim()) ? '' : text;
+}
+
+/** The line the app opens the result of a command it waited for with, where no exit code tells how it ended. */
+const SHELL_RUN_END =
+  /^Error: \[shell-run-failed\] \[(?:missing exit status|(?:timeout: (\d+)ms)? ?(?:signal: (\w+))? ?(?:cause: (?:timeout|(cancellation)(; process exit not confirmed)?))?)\][^\n]*(?:\n+|$)/;
+
+export interface ShellRunEnd {
+  /** What the command printed. */
+  output: string;
+  timeoutMs: number;
+  cancelled: boolean;
+  /** It was told to end and has not been seen to. */
+  unconfirmed: boolean;
+  signal: string;
+}
+
+export function shellRunEnd(text: string): ShellRunEnd | null {
+  const head = SHELL_RUN_END.exec(text);
+  if (!head) return null;
+  return {
+    output: text.slice(head[0].length),
+    timeoutMs: Number(head[1] ?? 0),
+    cancelled: Boolean(head[3]),
+    unconfirmed: Boolean(head[4]),
+    signal: head[2] ?? '',
+  };
+}
+
+/** An error that only words the state its task has already. */
+const STATE_ERROR = /^(?:timed out after \d+ ms|cancelled by task control)$/;
+
+/** The line the app opens a finished command's result with (`exit code: 0, duration: 4.6s`), and the output after it. */
+const COMPLETION_LEAD =
+  /^(?:exit code: (-?\d+)(?:, duration: ([\d.]+s|\d+m \d+s))?|duration: ([\d.]+s|\d+m \d+s))(?:\n|$)/;
+
+function completionResult(result: string, exitCode: string): { duration: string; output: string } {
+  const lead = COMPLETION_LEAD.exec(result);
+  if (!lead || (lead[1] !== undefined && lead[1] !== exitCode)) return { duration: '', output: result };
+  return { duration: lead[2] ?? lead[3] ?? '', output: result.slice(lead[0].length) };
+}
+
 export interface ParsedBackgroundTask {
   source: 'notification' | 'block';
   taskId: string;
@@ -574,6 +648,8 @@ export interface ParsedBackgroundTask {
   summary: string;
   command: string;
   shellSummary: boolean;
+  /** How long a finished command took, as the app writes it (`4.6s`, `2m 5s`). */
+  duration: string;
   error: string;
   code: string;
   signal: string;
@@ -616,12 +692,19 @@ function failedExitCode(raw: unknown): string {
 }
 
 function notificationTask(notification: Record<string, unknown>): ParsedBackgroundTask {
-  const code = failedExitCode(notification.exitCode);
+  const exit = failedExitCode(notification.exitCode);
   const status = String(notification.status || '');
   const normalizedStatus = statusKey(status);
-  const timeout = /^(?:timeout|timed_out)$/.test(normalizedStatus);
   const summary = String(notification.summary || '');
   const shell = /^Shell task [^(]*\(exit [^)]*\)(?::\s*([\s\S]*))?$/.exec(summary);
+  const error = String(notification.error || '');
+  const timeout = /^(?:timeout|timed_out)$/.test(normalizedStatus) || /^timed out after \d+ ms$/.test(error);
+  // The code of a command the app itself ended is of its own kill.
+  const code = shell && (timeout || /^cancell?ed$/.test(normalizedStatus)) ? '' : exit;
+  const result = String(notification.result || '');
+  const { duration, output } = shell
+    ? completionResult(result, String(notification.exitCode ?? '').trim())
+    : { duration: '', output: result };
   return {
     source: 'notification',
     taskId: String(notification.taskId || ''),
@@ -632,13 +715,14 @@ function notificationTask(notification: Record<string, unknown>): ParsedBackgrou
     summary,
     command: (shell?.[1] || '').trim(),
     shellSummary: Boolean(shell),
-    error: String(notification.error || ''),
+    duration,
+    error: STATE_ERROR.test(error) ? '' : error,
     code,
     signal: '',
     timeout,
-    failed: Boolean(code) || timeout || normalizedStatus === 'failed',
+    failed: Boolean(exit) || timeout || normalizedStatus === 'failed',
     running: false,
-    bodyText: toolActivityDropEmptySections(toolActivityStripInstructions(String(notification.result || ''))),
+    bodyText: toolActivityDropNoOutput(toolActivityDropEmptySections(toolActivityStripInstructions(output))),
   };
 }
 
@@ -661,6 +745,7 @@ function backgroundBlockTask(lines: string[]): ParsedBackgroundTask {
   const normalizedStatus = statusKey(status);
   const timeout = meta.get('timed_out') === 'true' || /^(?:timeout|timed_out)$/.test(normalizedStatus);
   const signal = meta.get('signal') || '';
+  const error = meta.get('error') || '';
   return {
     source: 'block',
     taskId: meta.get('task_id') || '',
@@ -671,13 +756,16 @@ function backgroundBlockTask(lines: string[]): ParsedBackgroundTask {
     summary: '',
     command: '',
     shellSummary: false,
-    error: meta.get('error') || '',
+    duration: '',
+    error: STATE_ERROR.test(error) ? '' : error,
     code,
     signal,
     timeout,
     failed: Boolean(code) || timeout || Boolean(signal) || normalizedStatus === 'failed',
     running: status === 'running',
-    bodyText: toolActivityDropEmptySections(toolActivityStripInstructions(lines.slice(index).join('\n'))),
+    bodyText: toolActivityDropNoOutput(
+      toolActivityDropEmptySections(toolActivityStripInstructions(lines.slice(index).join('\n')))
+    ),
   };
 }
 
@@ -716,7 +804,7 @@ export function toolActivityShellFailureFacts(output: string): { exit: string; r
   const first = output
     .split('\n')
     .map((line) => line.trim())
-    .find((line) => line && !/^\[[a-z_ ]+(?::[^\]]*)?\]$/i.test(line));
+    .find((line) => line && !NO_OUTPUT.test(line) && !/^\[[a-z_ ]+(?::[^\]]*)?\]$/i.test(line));
   return { exit: exit?.[1] ?? '', reason: toolActivityShortError(first ?? '') };
 }
 

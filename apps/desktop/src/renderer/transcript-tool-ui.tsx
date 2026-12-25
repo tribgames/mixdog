@@ -108,6 +108,8 @@ import {
   desktopToolActivityBrowserPage,
   desktopToolActivityCategory,
   desktopToolActivityItemPresentation,
+  rememberTaskCommands,
+  startedTaskCommand,
   diffTargetPath,
   flattenedToolActivityItems,
   isHookApprovalDenialToolItem,
@@ -472,6 +474,8 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const lastCall = calls.at(-1);
   // Before the rows render: they name a visualize tab by the title it opened with.
   useMemo(() => rememberVisualizeTabTitles(disclosureScope, items), [disclosureScope, items]);
+  // And a completion its command, as the call that started it gave it.
+  useMemo(() => rememberTaskCommands(disclosureScope, items), [disclosureScope, items]);
   const [open, toggleOpen] = useRememberedDisclosure(
     disclosureKey,
     calls.some((item) => toolActivityCallExpands(item, mode))
@@ -826,7 +830,7 @@ export function ToolRowOutcome({
 }) {
   // A row that cannot open, or names no subject, has nowhere else to keep its
   // status and id: they ride here, beside the verb ("실행 · 완료 · 971b88").
-  if (metaBesideVerb && presentation.tone === 'neutral' && presentation.metaText) {
+  if ((metaBesideVerb || presentation.metaOnRow) && presentation.tone === 'neutral' && presentation.metaText) {
     const meta = verbMetaLine(presentation);
     if (meta) return <span className="tool-activity-item-result">{meta}</span>;
   }
@@ -836,7 +840,7 @@ export function ToolRowOutcome({
   // A failed command's row stays one short line: its red verb already says it
   // failed, so the row adds only the exit ("종료 코드 2"); the error itself
   // (often a long interpreter path) is in the output below.
-  if (presentation.command && presentation.tone === 'error') {
+  if (presentation.command && presentation.tone === 'error' && !presentation.metaOnRow) {
     return <span className="tool-activity-item-result">{presentation.outputNote || t('Failed')}</span>;
   }
   if (presentation.tone !== 'neutral') {
@@ -1207,7 +1211,10 @@ function renderToolActivityDetails(
   const output = mode === 'lines' ? previewOutputLines(full.outputText) : { text: presentation.outputText, hidden: 0 };
   const rawMetaLine = toolActivityMetaLine(full);
   const headerAlreadyShowsMeta =
-    !full.headerSubject && full.tone === 'neutral' && Boolean(full.metaText) && rawMetaLine === verbMetaLine(full);
+    (full.metaOnRow || !full.headerSubject) &&
+    full.tone === 'neutral' &&
+    Boolean(full.metaText) &&
+    rawMetaLine === verbMetaLine(full);
   const metaLine = headerAlreadyShowsMeta ? '' : rawMetaLine;
   return (
     <HeightSeat
@@ -1377,10 +1384,11 @@ function ToolActivityItemRow({
   const item = fullOutput.item;
   const outcomeUnknown = useToolOutcomeUnknown()(item.id);
   const visualizeTabTitle = visualizeCallTabTitle(scope, item);
+  const startedCommand = startedTaskCommand(scope, item);
   const presentation = useMemo(() => {
-    const base = desktopToolActivityItemPresentation(item, undefined, { visualizeTabTitle });
+    const base = desktopToolActivityItemPresentation(item, undefined, { visualizeTabTitle, startedCommand });
     return outcomeUnknown && base.pending ? outcomeUnknownPresentation(base) : base;
-  }, [item, outcomeUnknown, visualizeTabTitle]);
+  }, [item, outcomeUnknown, visualizeTabTitle, startedCommand]);
   // A settled file change opens in place; its path line also opens the side
   // diff pane on that file (with the way back to the list), where a session
   // has that pane: on that turn's own changes, once the turn has recorded them

@@ -16,7 +16,7 @@ import { localizedAttachmentName } from './attachment-name';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { MxIcon } from './MxIcon';
-import { sha256Hex } from './sha256';
+import { sha256Hex } from '../shared/sha256';
 import { byteSize } from './text-format';
 
 type AttachmentCardKind = 'image' | 'pasted' | 'text' | 'pdf' | 'office' | 'media';

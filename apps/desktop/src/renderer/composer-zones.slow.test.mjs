@@ -382,14 +382,8 @@ test('arranging the conversation leaves a new task as it was, and the reverse', 
 test('the first message changes a new task over to the conversation in one commit: the same field, where it was', async (t) => {
   const page = await dockPage(t);
   const talk = (await show(page, {})).below;
-  // In a narrow pane the line gives its second row back, once: the field goes down with the dock's foot.
-  for (const [width, down] of [
-    [768, 0],
-    [600, 0],
-    [420, 32],
-    [380, 32],
-    [330, 32],
-  ]) {
+  // In a narrow pane the line gives its second row back, whose room stays under it.
+  for (const width of [768, 600, 420, 380, 330]) {
     await show(page, { draft: true, width });
     await page.type('form.composer textarea', 'and then');
     const seen = await page.evaluate(async () => {
@@ -418,7 +412,7 @@ test('the first message changes a new task over to the conversation in one commi
       };
     });
     const { below, ...held } = seen;
-    assert.deepEqual(held, { same: true, down: [down], text: 'and then', pickers: 0 }, `${width}px`);
+    assert.deepEqual(held, { same: true, down: [0], text: 'and then', pickers: 0 }, `${width}px`);
     if (width === 768) assert.deepEqual(below, talk, 'the conversation has its line at once');
   }
 });
@@ -749,6 +743,42 @@ test('what gave way waits for room to spare, and other elements never run over f
   assert.deepEqual(await line(null, 130, { shells: 60, goal: 60, model: 60 }), { hidden: ['shells'], over: 0 });
 });
 
+test('every dot stands in the middle of what it parts, whatever the figures read, on a PC and on a phone', async (t) => {
+  const gaps = (page) =>
+    page.evaluate(() => {
+      const zone = document.querySelector('#root .composer-model-line');
+      const drawn = [];
+      const walker = document.createTreeWalker(zone, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+        if (node === element && node.tagName !== 'svg') continue;
+        if (!element.checkVisibility({ visibilityProperty: true })) continue;
+        const range = document.createRange();
+        range.selectNode(node);
+        const { left, right } = range.getBoundingClientRect();
+        if (right > left) drawn.push({ text: node.textContent.trim(), left, right });
+      }
+      drawn.sort((a, b) => a.left - b.left);
+      return drawn.flatMap(({ text, left, right }, at) =>
+        text === '·' ? [[left - drawn[at - 1].right, drawn[at + 1].left - right]] : []
+      );
+    });
+  for (const phone of [undefined, { width: 412, height: 915 }]) {
+    const page = await dockPage(t, { phone });
+    for (const scene of phone ? [{ untouched: true, style: 'basic' }, { preset: 'basic' }] : [{}, { preset: 'two' }]) {
+      await show(page, scene);
+      for (const outputTokens of [84_000, 7_000, 131_000]) {
+        await page.evaluate((tokens) => window.stream(tokens), outputTokens);
+        await page.evaluate(() => window.settled());
+        const at = `${phone ? 'phone' : 'PC'} ${JSON.stringify(scene)}, ${outputTokens}`;
+        const dots = await gaps(page);
+        assert.ok(dots.length > 0, `${at}: a dot shows`);
+        for (const [before, after] of dots) assert.ok(Math.abs(before - after) <= 1, `${at}: ${before} and ${after}`);
+      }
+    }
+  }
+});
+
 test('typing and a streamed speed fit no zone', async (t) => {
   const page = await dockPage(t);
   await show(page, {});
@@ -837,8 +867,8 @@ test('a phone that arranged nothing draws its own fixed look; one that did draws
   });
 });
 
-/** The rows a phone's composer can have over, in and under its field, in a new task and in a conversation. */
-const PHONE_DRAFTS = {
+/** The rows a composer can have over, in and under its field, in a new task and in a conversation. */
+const DRAFTS = {
   'its own look': { preset: 'two' },
   'one line': { preset: 'basic' },
   'the branch below': {
@@ -850,24 +880,41 @@ const PHONE_DRAFTS = {
 const PHONE_TALKS = {
   'its own look': { untouched: true },
   'the earlier Simple style': { untouched: true, style: 'simple' },
+};
+const TALKS = {
+  'two rows': { preset: 'two' },
   'one line': { preset: 'detail' },
   'the model in the field alone': { places: { 'composer-left': [['model']] } },
   'nothing at all': { places: {} },
 };
 
-test('a phone’s first message moves the field neither way, whichever has more rows', async (t) => {
-  const page = await dockPage(t, { phone: { width: 360, height: 760 } });
-  await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
-  for (const [talkName, talk] of Object.entries(PHONE_TALKS))
-    for (const [draftName, draft] of Object.entries(PHONE_DRAFTS)) {
-      await show(page, talk);
-      await show(page, { draft: true, ...draft });
-      const { sent, back, afresh } = await page.evaluate(async () => {
+for (const [where, phone, talks, rooms] of [
+  ['a phone', { width: 360, height: 760 }, { ...PHONE_TALKS, ...TALKS }, { 'full width': {} }],
+  ['a PC', undefined, TALKS, { wide: {}, narrow: { width: 400 }, 'beside the side panel': { panel: true } }],
+])
+  test(`the first message on ${where} moves the field neither way, whichever has more rows`, async (t) => {
+    const page = await dockPage(t, { phone });
+    await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'no-preference' }]);
+    const looks = Object.entries(talks).flatMap(([talkName, talk]) =>
+      Object.entries(DRAFTS).flatMap(([draftName, draft]) =>
+        Object.entries(rooms).map(([roomName, room]) => [
+          `${draftName}, then ${talkName}, ${roomName}`,
+          draft,
+          talk,
+          room,
+        ])
+      )
+    );
+    for (const [name, draft, talk, room] of looks) {
+      await show(page, { ...room, ...talk });
+      await show(page, { ...room, draft: true, ...draft });
+      const { sent, back, afresh, ahead } = await page.evaluate(async (own) => {
         const lineOf = () => {
           const field = document.querySelector('#root form.composer textarea');
           return field.getBoundingClientRect().top + Number.parseFloat(getComputedStyle(field).paddingTop);
         };
         const before = lineOf();
+        const ahead = document.querySelectorAll('#root .composer-room-ahead').length;
         window.firstSend();
         const sent = [Math.round(lineOf() - before)];
         for (let frames = 0; frames < 30; frames += 1) {
@@ -879,19 +926,19 @@ test('a phone’s first message moves the field neither way, whichever has more 
         const dock = document.querySelector('#root .composer-region');
         await Promise.all(dock.getAnimations().map(({ finished }) => finished));
         const back = lineOf();
-        await window.reshow({});
-        return { sent: [...new Set(sent)], back, afresh: lineOf() };
-      });
-      const name = `${draftName}, then ${talkName}`;
+        await window.reshow(own);
+        return { sent: [...new Set(sent)], back, afresh: lineOf(), ahead };
+      }, room);
       assert.deepEqual(sent, [0], name);
+      if (room.panel) assert.equal(ahead, 0, `${name}: no room for what the panel shows`);
       assert.ok(Math.abs(back - afresh) < 1, `${name}: what it kept is gone once it was off the screen`);
     }
-});
+  });
 
 test('a conversation opened from a new task keeps nothing of it', async (t) => {
   const page = await dockPage(t, { phone: { width: 360, height: 760 } });
   await show(page, { untouched: true, style: 'simple' });
-  await show(page, { draft: true, ...PHONE_DRAFTS['the branch below'] });
+  await show(page, { draft: true, ...DRAFTS['the branch below'] });
   const room = await page.evaluate(async () => {
     const foot = () =>
       window.innerHeight - document.querySelector('#root form.composer').getBoundingClientRect().bottom;

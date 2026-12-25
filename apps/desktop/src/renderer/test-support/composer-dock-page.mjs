@@ -10,7 +10,7 @@ import { pageAssets } from './page-assets.mjs';
 import { freshPage } from './shared-chrome.mjs';
 
 const PAGE = `
-import React, { useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { publishAgentRooms } from './agent-room-store.ts';
@@ -22,10 +22,11 @@ import { composerView } from './composer-surface-layout.ts';
 import { useZoneFit } from './composer-zone-fit.ts';
 import { ZonePlaces } from './composer-zones.tsx';
 import { ComposerUsageReadout } from './composer-usage-readout.tsx';
-import { ConversationComposerDock } from './conversation-pane-composer-dock.tsx';
+import { ConversationComposerDock, preloadSessionRail } from './conversation-pane-composer-dock.tsx';
 import { requestOpenModelPicker } from './model-picker-event.ts';
 import { publishInheritedOrchestrationMode } from './orchestration-mode-store.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
+import { publishSessionRailSlot } from './session-rail-layout.ts';
 import { ComposerStudioPanel } from './settings/composer-studio.tsx';
 import { SurfaceActiveContext } from './surface-activity.ts';
 import { installTouchGestures } from './touch-gestures.ts';
@@ -109,6 +110,13 @@ const studio = createRoot(document.getElementById('studio'));
 let outputTokens = 84000;
 let shows = 0;
 let active = true;
+const panel = document.createElement('div');
+/** The side panel names the conversation in a commit of its own, as SessionRailCard does. */
+function SidePanel({ sessionId, draftId }) {
+  useLayoutEffect(() => publishSessionRailSlot('', { element: panel, sessionId, draftId }), [sessionId, draftId]);
+  useLayoutEffect(() => () => publishSessionRailSlot('', null), []);
+  return null;
+}
 const draw = () => {
   const draft = Boolean(scene.draft);
   const sessionId = draft ? '' : 's1';
@@ -123,6 +131,7 @@ const draw = () => {
         snapshot={snapshot} routeSnapshot={snapshot} sessionAddress={sessionId} selectedSessionId={sessionId}
         transitioning={false} composerFocusRequest={0} projects={[{ path: CWD, name: 'mixdog', alias: '' }]}
         showProjectSelector={draft} activeProjectPath={CWD} activeProjectLabel="mixdog" onClearProject={noop} onSelectProject={noop}
+        promotedDraftId={scene.promoted ? 'd1' : ''}
         draftWorkflow={null} draftOrchestrationMode={draft ? 'swarm' : null} draftModelSelection={null}
         onDraftModelSelection={draft ? noop : undefined} onDraftWorkflow={noop} onDraftOrchestrationMode={noop}
         contextIndicator={<PaneContextIndicator sessionId={sessionId} hidden={false} onViewDetails={noop} />}
@@ -136,6 +145,7 @@ const draw = () => {
         submission={{ goalSubmissionId: '', reviewItems: [{ kind: 'turndone', id: 'done' }], steerItems: [], pendingPromptIds: [],
           holdSlashCommand: noop, actions }}
       />
+      {scene.panel && <SidePanel sessionId={sessionId} draftId={draft ? 'd1' : ''} />}
     </main>
     </SurfaceActiveContext.Provider>
   );
@@ -162,6 +172,7 @@ window.reshow = async (next) => {
 };
 window.show = async (next) => {
   active = true;
+  if (next.panel) await preloadSessionRail();
   publishAgentRooms(next.room ? [{ id: 's1', agentRoom: { id: 'r1', name: 'Room', members: ['gh'], memberNames: { gh: 'GitHub' } } }] : []);
   const kind = next.draft ? 'new-task' : 'conversation';
   const { preset = PHONE ? 'two' : next.draft ? 'basic' : 'detail', places, hiding } = next;
@@ -179,6 +190,7 @@ window.show = async (next) => {
 /** The new task on screen becomes the conversation its first message opens, in one commit. */
 window.firstSend = () => {
   noteDraftPromotion('d1', 's1');
+  scene = { ...scene, promoted: true };
   window.openAnother();
 };
 /** The composer of the new task goes on to a conversation that was there already. */

@@ -20,9 +20,11 @@ import {
   desktopToolActivityCategory,
   desktopToolActivityModeledName,
   desktopToolActivityRowVerb,
+  desktopToolActivitySurface,
   desktopToolActivityUnitLabel,
   desktopToolDisplayIdentity,
   carriedOutputFacts,
+  flattenedToolActivityItems,
   reportedGeneration,
   toolCallOutcome,
   toolItemDone,
@@ -36,6 +38,8 @@ import {
   outputFactsOf as sharedOutputFactsOf,
   shellExitHead,
   shellFailureOutput,
+  shellRunEnd,
+  toolActivityDropNoOutput,
   type DeferredText,
   type ToolOutputFacts,
   type ToolOutputFactsFormatters,
@@ -68,11 +72,14 @@ import {
   localizeToolHeaderFailure,
   toolActivityBackgroundFailureHint,
   toolActivityBackgroundTask,
+  toolActivityCancelReceipt,
   toolActivityCleanOutput,
   toolActivityIsCompleted,
   toolActivityOutputText,
   toolActivityResultValue,
   toolActivityLocalizeTaskList,
+  toolActivityNoteTime,
+  toolActivityRunEndLabel,
   toolActivityShellFailureLabel,
   toolActivityStripInstructions,
   toolActivityStructuredRows,
@@ -141,6 +148,8 @@ interface DesktopToolActivityItemPresentation {
   /** The part of the closed-row outcome that may ellipsize (an error's first line). */
   outcomeReason: string;
   metaText: string;
+  /** A finished command's own card: its closed row tells its state, time and id beside its command. */
+  metaOnRow: boolean;
   outputLanguage: string;
   previewText: string;
   beforeText: string;
@@ -259,8 +268,35 @@ export function toolOutputFacts(wireItem: TranscriptItem, nowMs = Date.now()): T
 
 type PresentationBackgroundTask = ReturnType<typeof toolActivityBackgroundTask>;
 
+const COMMAND_CALL_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait|git)$/;
+const STARTED_COMMANDS_MAX = 500;
+/** The commands that went on in the background as their calls gave them, by conversation and task: a completion names what
+ *  the app ran, which may be the file it wrote the call's script to, and only its start. */
+const startedCommands = new Map<string, string>();
+
+/** Remembers the command of every task the group's calls started. */
+export function rememberTaskCommands(sessionId: string, items: readonly TranscriptItem[]): void {
+  for (const item of flattenedToolActivityItems(items)) {
+    if (typeof item.result !== 'string' || !item.result.startsWith('background task\n')) continue;
+    const taskId = /^task_id: (\S+)$/m.exec(item.result)?.[1];
+    const surface = desktopToolActivitySurface(item.name, item.args);
+    const command = COMMAND_CALL_TOOLS.test(surface.normalizedName) ? toolActivityCommand(surface.args) : '';
+    if (!taskId || !command) continue;
+    startedCommands.set(`${sessionId}\0${taskId}`, command);
+    if (startedCommands.size > STARTED_COMMANDS_MAX) startedCommands.delete(startedCommands.keys().next().value ?? '');
+  }
+}
+
+/** The remembered command of the task a completion reports; '' when unknown. */
+export function startedTaskCommand(sessionId: string, item: TranscriptItem): string {
+  const taskId = asRecord(item.args)?.task_id;
+  return typeof taskId === 'string' ? (startedCommands.get(`${sessionId}\0${taskId}`) ?? '') : '';
+}
+
 function toolActivityFailureOutcome(input: {
   state: ToolCallOutcome['state'];
+  tone: string;
+  command: string;
   backgroundTask: PresentationBackgroundTask;
   foregroundShellFailure: boolean;
   rawResult: string;
@@ -268,9 +304,10 @@ function toolActivityFailureOutcome(input: {
   resultLabel: string;
   /** The whole output's exit code and reason (`ToolOutputFacts.shellFailure`). */
   shellFailure: ToolOutputFacts['shellFailure'];
-}): { resultLabel: string; outputText: string; reason: string } {
+}): { resultLabel: string; outputText: string; outputNote: string; reason: string } {
   const { state, backgroundTask, foregroundShellFailure, rawResult } = input;
   let { outputText, resultLabel } = input;
+  let outputNote = '';
   let reason = '';
   if (state === 'unknown') {
     resultLabel = t('Interrupted');
@@ -288,7 +325,17 @@ function toolActivityFailureOutcome(input: {
     outputText = shellFailureOutput(rawResult, outputText);
     ({ label: resultLabel, reason } = toolActivityShellFailureLabel(input.shellFailure, resultLabel));
   }
-  return { resultLabel, outputText, reason };
+  const runEnd = input.command && input.tone !== 'neutral' && !backgroundTask ? shellRunEnd(outputText) : null;
+  if (runEnd) {
+    outputText = runEnd.output;
+    reason = '';
+    if (state !== 'stopped') {
+      resultLabel = toolActivityRunEndLabel(runEnd);
+      outputNote = resultLabel;
+    }
+    if (runEnd.unconfirmed) outputNote = t('The stop request was sent, but the command has not ended yet.');
+  }
+  return { resultLabel, outputText, outputNote, reason };
 }
 
 /** The shared agent title opens with an English action word ("Spawn (r)"). */
@@ -498,7 +545,8 @@ function presentationRawOutput(
     restoredNotice && String(args.status ?? '').toLowerCase() === 'check-in'
       ? execCheckInElapsed(String(item.rawResult ?? ''), rawOutputText)
       : null;
-  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn };
+  const cancelReceipt = normalizedName === 'task' ? toolActivityCancelReceipt(rawOutputText) : null;
+  return { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, cancelReceipt };
 }
 
 /** A silent shell's check-in (mixdog-tools `check_in_notification`): its envelope's summary names the silence; its
@@ -551,11 +599,16 @@ function presentationOutputBody(input: {
   backgroundTask: PresentationBackgroundTask;
   restoredNotice: boolean;
   checkIn: string | null;
+  cancelReceipt: string | null;
 }): { outputText: string; outputNote: string } {
-  const { normalizedName, backgroundTask, restoredNotice, checkIn } = input;
+  const { normalizedName, backgroundTask, restoredNotice, checkIn, cancelReceipt } = input;
+  if (cancelReceipt !== null) return { outputText: cancelReceipt, outputNote: '' };
   if (checkIn !== null) {
     return checkIn
-      ? { outputText: t('Running without output · {{elapsed}}', { elapsed: checkIn }), outputNote: '' }
+      ? {
+          outputText: t('Running without output · {{elapsed}}', { elapsed: toolActivityNoteTime(checkIn) }),
+          outputNote: '',
+        }
       : { outputText: '', outputNote: t('Running in the background · a notice appears when it completes') };
   }
   const extracted = extractToolOutputBody({
@@ -679,6 +732,7 @@ function presentationResultLabel(input: {
 }): { resultLabel: string; patchSummary: RegExpExecArray | null } {
   const { normalizedName, category, tone, subject, backgroundTask, restoredNotice } = input;
   let { label, localize } = input;
+  label = toolActivityDropNoOutput(label);
   // A clean exit is the default; the row only reports the ones that are not.
   if (/^Exit 0$/i.test(label)) label = '';
   // A finished shell task restates its command and exit; the row's subject and
@@ -722,7 +776,7 @@ function presentationOutcome(input: {
   /** What the label reads of the shown output; blank when none is shown. */
   shown: ShownOutputFacts;
   shellFailure: ToolOutputFacts['shellFailure'];
-}): { resultLabel: string; outputText: string; reason: string; patchSummary: RegExpExecArray | null } {
+}): ReturnType<typeof toolActivityFailureOutcome> & { patchSummary: RegExpExecArray | null } {
   const { model, normalizedName, args, category, subject, command, tone, state, shown } = input;
   const { foregroundShellFailure, backgroundTask, restoredNotice, structuredRows, rawResult, outputText } = input;
   const base = presentationBaseResultLabel({ model, tone, normalizedName, args, shown, structuredRows });
@@ -747,6 +801,8 @@ function presentationOutcome(input: {
   });
   const failure = toolActivityFailureOutcome({
     state,
+    tone,
+    command,
     backgroundTask,
     foregroundShellFailure,
     rawResult: typeof rawResult === 'string' ? rawResult : '',
@@ -767,14 +823,13 @@ const NO_SHOWN_OUTPUT: ShownOutputFacts = { errorSummary: '', line: '', staged: 
 function presentationCommandOutput(input: {
   normalizedName: string;
   command: string;
-  tone: string;
   outputText: string;
   outputNote: string;
   diffPatch: string;
   /** The call's result before any trimming, which a patch is read from. */
   rawOutput: unknown;
 }): { outputText: string; outputNote: string; diffPatch: string } {
-  const { normalizedName, command, tone, diffPatch, rawOutput } = input;
+  const { normalizedName, command, diffPatch, rawOutput } = input;
   let { outputText, outputNote } = input;
   // A clean exit is the default; only a failing code is worth a line, as a
   // quiet note. A difference or conflict the shell reported is no failure.
@@ -784,9 +839,9 @@ function presentationCommandOutput(input: {
       outputText = outputText.slice(exit.text.length);
       if (exit.code !== 0 && !exit.reported) outputNote = t('Exit code {{code}}', { code: exit.code });
     }
-    // A clean run that printed nothing shows its command alone; the shell's
+    // A run that printed nothing shows its command alone; the shell's
     // "(no output)" placeholder is not something the command said.
-    if (tone === 'neutral' && /^\((?:no|no new) output\)$/.test(outputText.trim())) outputText = '';
+    outputText = toolActivityDropNoOutput(outputText);
   }
   // `git diff` output is a patch: it renders as the diff card, not as text;
   // the commit headers `git show` prints around it stay text.
@@ -973,14 +1028,31 @@ function presentationSubjectKind(
 export function desktopToolActivityItemPresentation(
   row: TranscriptItem,
   nowMs = Date.now(),
-  /** `visualizeTabTitle`: the title of the tab a visualize call acts on. */
-  options: { visualizeTabTitle?: string } = {}
+  /** `visualizeTabTitle`: the title of the tab a visualize call acts on. `startedCommand`: the command of the task a
+   *  completion reports, as the call that started it gave it. */
+  options: { visualizeTabTitle?: string; startedCommand?: string } = {}
 ): DesktopToolActivityItemPresentation {
   const wireItem = reportedGeneration(row);
   // A bridged call presents as the tool it runs; the transcript keeps the wire call.
   const identity = desktopToolDisplayIdentity(wireItem.name, wireItem.args);
   const item: TranscriptItem = identity.via ? { ...wireItem, name: identity.name, args: identity.args } : wireItem;
-  const { name, originalName, normalizedName, args, model, facts } = presentationCall(wireItem, item, nowMs);
+  const call = presentationCall(wireItem, item, nowMs);
+  const { name, originalName, normalizedName, model, facts } = call;
+  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn, cancelReceipt } = presentationRawOutput(
+    item,
+    model.displayedResultBodyText,
+    normalizedName,
+    call.args
+  );
+  const completion = Boolean(backgroundTask?.completion) && COMMAND_CALL_TOOLS.test(normalizedName);
+  // Its envelope alone names the command, and says its error already.
+  const args = completion
+    ? {
+        ...call.args,
+        command: toolActivityCommand(call.args) || options.startedCommand || backgroundTask?.command,
+        error: undefined,
+      }
+    : call.args;
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
   const title = desktopToolActivityUnitLabel(name, item.args);
@@ -999,10 +1071,7 @@ export function desktopToolActivityItemPresentation(
   );
   // A batch of commands lists them as targets; its output keeps the per-command
   // sections the tool already wrote.
-  const command =
-    /^(?:shell|bash|bash_session|shell_command|job_wait|git)$/.test(normalizedName) && !targets.length
-      ? toolActivityCommand(args)
-      : '';
+  const command = COMMAND_CALL_TOOLS.test(normalizedName) && !targets.length ? toolActivityCommand(args) : '';
   const category = desktopToolActivityCategory(name, item.args);
   const targetPath = toolActivityFirstText(args, 'file_path', 'filePath', 'path', 'file', 'target');
   const callDiffPatch = presentationDiffPatch(item, args, normalizedName, targetPath);
@@ -1012,12 +1081,6 @@ export function desktopToolActivityItemPresentation(
   const callDiffPresence = callDiffPatch || (callDigest ? 'digest' : '');
   const editTexts = presentationEditTexts(originalName, normalizedName, args, callDiffPresence, targetPath);
   const { previewText, beforeText, afterText } = editTexts;
-  const { rawOutput, rawOutputText, backgroundTask, restoredNotice, checkIn } = presentationRawOutput(
-    item,
-    model.displayedResultBodyText,
-    normalizedName,
-    args
-  );
   const { tone, state, foregroundShellFailure } = presentationTone(item, model, normalizedName, backgroundTask);
   // A report that did not go through keeps its error as the output and its text as an argument.
   const reportText = tone === 'neutral' ? sessionReportText(normalizedName, args) : null;
@@ -1028,10 +1091,15 @@ export function desktopToolActivityItemPresentation(
     backgroundTask,
     restoredNotice,
     checkIn,
+    cancelReceipt,
   });
+  const metaOnRow = completion && Boolean(command);
+  // The row names the task already.
+  const missingTask = normalizedName === 'task' && /^Error: task not found: \S+$/.test(rawOutputText.trim());
   const bodyText = suppressRoutineOutput({
     normalizedName,
-    outputText: body.outputText,
+    // A failure with no output names its command instead, which stands on the row.
+    outputText: missingTask || (metaOnRow && body.outputText === backgroundTask?.command) ? '' : body.outputText,
     tone,
     structuredKind: structured.kind,
     diffPatch: callDiffPresence,
@@ -1065,10 +1133,10 @@ export function desktopToolActivityItemPresentation(
     diffPatch,
   } = presentationCommandOutput({
     normalizedName,
-    command,
-    tone,
+    // A completion's output is the program's alone: no marker of the shell opens it.
+    command: metaOnRow ? '' : command,
     outputText: callOutputText,
-    outputNote: body.outputNote,
+    outputNote: outcome.outputNote || body.outputNote,
     diffPatch: callDiffPatch,
     rawOutput,
   });
@@ -1117,6 +1185,11 @@ export function desktopToolActivityItemPresentation(
   );
   const headerTarget = patchSummary ? localizePatchTarget(patchSummary[1]) : fileHeaderSubject(subject, targetPath);
   const headerSubject = importedCount ? `×${importedCount}` : rowSubject(normalizedName, headerTarget);
+  // The row of a completion and of a cancel says how it ended; a line of the text it says it with is no second outcome.
+  const saidOnRow = cancelReceipt !== null || (metaOnRow && tone === 'neutral');
+  let resultLabel = saidOnRow || reportText !== null ? '' : outcome.resultLabel;
+  if (missingTask) resultLabel = t('Not found');
+  if (describe) resultLabel = describeResultLabel(describe);
   return {
     category,
     title,
@@ -1124,7 +1197,7 @@ export function desktopToolActivityItemPresentation(
     verb: lateResult ? t('Result of {{call}}', { call: callVerb }) : callVerb,
     subject,
     targets,
-    resultLabel: describe ? describeResultLabel(describe) : reportText === null ? outcome.resultLabel : '',
+    resultLabel,
     pending: model.pending,
     tone,
     command,
@@ -1138,6 +1211,7 @@ export function desktopToolActivityItemPresentation(
     outputNotice,
     outcomeReason: outcome.reason,
     metaText: backgroundTask ? backgroundTask.meta : '',
+    metaOnRow,
     outputLanguage,
     previewText,
     beforeText,

@@ -10,7 +10,7 @@ import {
   type ContextRequest,
   type Entry,
 } from './ContextInspector';
-export { rankContextCategories } from './ContextInspector';
+export { rankContextCategories, useRowOrder } from './ContextInspector';
 import {
   floorFigure,
   floorNote,
@@ -145,8 +145,10 @@ function SessionUsageFooter({ usage, compactions }: { usage: unknown; compaction
 }
 
 type EstimatedCategory = { key: string; label: string; tokens: number };
-/** `counted`: how many of the tokens are a real count. `estimated`: the figure shown is not one. */
-type MixCategory = EstimatedCategory & { counted: number; estimated: boolean };
+/** `estimated`: the figure shown is no real count. */
+type ShownCategory = EstimatedCategory & { estimated: boolean };
+/** `counted`: how many of the tokens are a real count. */
+type MixCategory = ShownCategory & { counted: number };
 
 /** The categories as the core files and counts them; a core that states no composition leaves them all estimates. */
 function composedCategories(composition: unknown, estimated: EstimatedCategory[]): MixCategory[] {
@@ -246,6 +248,20 @@ function inspectionWithin(inspection: ContextInspection, used: number): ContextI
     entries: inspection.entries.map((entry) => entries.get(entry) ?? entry),
     estimatedTokens: used,
   };
+}
+
+/** What a compaction left the window holding (`usedSource: post_compact`), until a request measures it. */
+export function postCompactTokens(status: unknown): number | null {
+  const context = record(status);
+  const tokens = Number(context.usedTokens);
+  return context.usedSource === 'post_compact' && tokens > 0 ? tokens : null;
+}
+
+/** The inspection of `status` as every surface lists it: within `used`, and of an agent's session what that sent. */
+function shownInspection(status: unknown, used: number | null, agent: boolean): ContextInspection | undefined {
+  const inspection = record(status).inspection as ContextInspection | undefined;
+  if (inspection && agent) return reconcileAgentInspection(inspection, used);
+  return inspection && used !== null ? inspectionWithin(inspection, used) : inspection;
 }
 
 /** `used` divided beside the counted parts, which stay as they are: the estimates say only how the rest divides. Of a
@@ -430,7 +446,9 @@ function reconcileAgentInspection(rawInspection: ContextInspection, used: number
  *  same category set. When an external agent compacts its own history while
  *  Mixdog's local transcript stays uncompacted (`estimate > used`), standing
  *  inputs keep their sizes while the remaining count divides across local
- *  conversation rows. */
+ *  conversation rows.
+ *  A status with an inspection is composed of the categories the context window lists, and what of `used` they do not
+ *  cover is `unattributed`. */
 export function contextMix(
   status: unknown,
   windowTokens: number,
@@ -438,6 +456,22 @@ export function contextMix(
   agent = false,
   measured = true
 ) {
+  const inspection = shownInspection(status, used, agent);
+  if (inspection) {
+    const categories = inspection.categories
+      .filter((category) => category.key !== 'host')
+      .map((category): ShownCategory => ({ ...category, label: t(category.label), estimated: !isCounted(category) }));
+    const categorized = tokenTotal(categories);
+    const held = used ?? categorized;
+    return {
+      categories,
+      categorized,
+      unattributed: agent ? 0 : Math.max(0, held - categorized),
+      held,
+      free: Math.max(0, windowTokens - held),
+      windowTokens: Math.max(windowTokens, held),
+    };
+  }
   const context = record(status);
   const request = record(context.request);
   const composed = composedCategories(
@@ -446,7 +480,7 @@ export function contextMix(
   );
   const categorized = composed.reduce((sum, category) => sum + category.tokens, 0);
   const held = used ?? categorized;
-  let categories = composed;
+  let categories: ShownCategory[] = composed;
   if (used !== null && categorized > 0) {
     categories =
       agent && categorized > used
@@ -456,6 +490,7 @@ export function contextMix(
   return {
     categories,
     categorized,
+    unattributed: 0,
     held,
     free: Math.max(0, windowTokens - held),
     windowTokens: Math.max(windowTokens, held),
@@ -512,31 +547,20 @@ export function ContextBody({
 }) {
   const context = record(status);
   const agent = isAgentSession(snapshot);
-  const rawInspection = context.inspection as ContextInspection | undefined;
   const usage = contextDisplayUsage(status, snapshot);
   const used = usage.used;
-  let inspection = rawInspection;
-  if (rawInspection && agent) inspection = reconcileAgentInspection(rawInspection, used);
-  else if (rawInspection && used != null) inspection = inspectionWithin(rawInspection, used);
+  const held = used ?? postCompactTokens(status);
+  const inspection = shownInspection(status, held, agent);
   const windowTokens = usage.limit;
   const usedPercent = contextPercent(used, windowTokens) || 0;
   const label = readingLabel(usage.source, agent);
-  const mix = contextMix(status, windowTokens, used, agent);
-  const { categories, categorized: categorizedTokens } = mix;
-  const rankedCategories = rankContextCategories(categories);
-  const measuredCategories = rankContextCategories(
-    (inspection?.categories ?? categories).filter((category) => category.key !== 'host')
-  );
-  const measuredCategoryTotal = measuredCategories.reduce((sum, category) => sum + category.tokens, 0);
-  const unattributedTokens = !agent && used != null && used > measuredCategoryTotal ? used - measuredCategoryTotal : 0;
-  const estimatedKeys = new Set(
-    inspection
-      ? inspection.categories.filter((category) => !isCounted(category)).map((category) => category.key)
-      : categories.filter((category) => category.estimated).map((category) => category.key)
-  );
+  const mix = contextMix(status, windowTokens, held, agent, used !== null);
+  const { categorized: categorizedTokens, unattributed: unattributedTokens } = mix;
+  const measuredCategories = rankContextCategories(mix.categories);
+  const measuredCategoryTotal = tokenTotal(measuredCategories);
   const barSegments =
     unattributedTokens > 0
-      ? [...measuredCategories, { key: 'used', label: t('Unattributed'), tokens: unattributedTokens }]
+      ? [...measuredCategories, { key: 'used', label: t('Unattributed'), tokens: unattributedTokens, estimated: true }]
       : measuredCategories;
   const barTotal = measuredCategoryTotal + unattributedTokens;
   // With an unattributed part the list's percentages are of the window, so the bar's say the same.
@@ -544,7 +568,7 @@ export function ContextBody({
     unattributedTokens > 0 && windowTokens > 0 ? tokens / windowTokens : tokens / barTotal;
   const barPercent = (tokens: number) => Math.round(barShare(tokens) * 1000) / 10;
   const measuredBarDescription =
-    used != null && measuredCategories.some((category) => estimatedKeys.has(category.key))
+    used != null && measuredCategories.some((category) => category.estimated)
       ? t('Measured total; category colors show estimated proportions.')
       : label;
   const categoryWindowTokens = mix.windowTokens;
@@ -558,7 +582,7 @@ export function ContextBody({
       <ContextInspector
         inspection={inspection}
         windowTokens={windowTokens}
-        measuredUsage={agent ? null : used}
+        measuredUsage={agent ? null : held}
         request={inspectRequest}
       />
     );
@@ -572,7 +596,7 @@ export function ContextBody({
       </section>
     );
   } else {
-    breakdown = <EstimatedMix categories={rankedCategories} windowTokens={categoryWindowTokens} />;
+    breakdown = <EstimatedMix categories={measuredCategories} windowTokens={categoryWindowTokens} />;
   }
 
   return (
@@ -611,7 +635,7 @@ export function ContextBody({
                     data-context-key={category.key}
                     style={{ width: `${(category.tokens / barTotal) * 100}%` }}
                     title={`${category.label} · ${
-                      category.key === 'used' || estimatedKeys.has(category.key)
+                      category.estimated
                         ? t('Estimated share: {{percent}}%', { percent: barPercent(category.tokens) })
                         : `${barPercent(category.tokens)}%`
                     }`}

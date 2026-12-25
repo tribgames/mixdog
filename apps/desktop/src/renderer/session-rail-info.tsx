@@ -24,7 +24,14 @@ import { roomIdOfSession } from '../shared/core-src/runtime/agent/orchestrator/s
 import { ServerAccountBadge, useAgentChatRouteApplied } from './ComposerFooter';
 import { ComposerRouteChoices } from './composer-route-choices';
 import { ComposerRoutineReadout } from './composer-routine-readout';
-import { compactTokens, contextMix, isAgentSession, rankContextCategories } from './ContextBody';
+import {
+  compactTokens,
+  contextMix,
+  isAgentSession,
+  postCompactTokens,
+  rankContextCategories,
+  useRowOrder,
+} from './ContextBody';
 import { projectContextChoice } from './composer-support';
 import { FittedReadout, liveTokensPerSecond, sameLiveSample, usageWithCostVariants } from './composer-usage-readout';
 import { usageSlice, usePaneSpinner } from './desktop-snapshot-store';
@@ -38,6 +45,7 @@ import { ModelSelector, useDraftRouteChoices } from './model-controls';
 import { showLocalizedErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
 import { projectIdentity } from './project-catalog-cache';
+import { record } from './record-utils';
 import { RendererLruCache } from './renderer-lru-cache';
 import type { RouteSessionChoice } from './route-editor-panes';
 import { isSessionRailSectionShown } from './session-rail-folds';
@@ -666,6 +674,50 @@ const contextStatuses = new RendererLruCache<string, CachedContextStatus>({
   maxChars: 256 * 1024,
   measure: (entry, key) => key.length + JSON.stringify(entry.value ?? null).length,
 });
+
+const inspectionOf = (status: unknown) => record(record(status).inspection);
+
+/** Asks for a session's context status with the categories the context window lists; `whenCounted` waits until the core
+ *  has counted what it can of them. Of the entries only the request's own framing is kept, which an agent's session
+ *  leaves out of its figures: no row lists the rest. */
+function readContextStatus(sessionId: string, whenCounted?: true): Promise<unknown> {
+  return Promise.resolve(
+    window.mixdogDesktop.invokeCapability({
+      capability: 'contextStatus',
+      sessionId,
+      args: [whenCounted ? { inspect: true, whenCounted } : { inspect: true }],
+    })
+  ).then((result) => {
+    const value = result?.value ?? null;
+    const { entries } = inspectionOf(value);
+    if (!Array.isArray(entries)) return value;
+    const framing = entries.filter((entry) => record(entry).group === 'overhead');
+    return { ...record(value), inspection: { ...inspectionOf(value), entries: framing } };
+  });
+}
+
+/** `status` with the figures the core was still counting, from the read it answers once it has them; without an answer the
+ *  estimates stay. */
+function useCountedContext(sessionId: string, status: unknown): unknown {
+  const [counted, setCounted] = useState<{ of: unknown; status: unknown } | null>(null);
+  useEffect(() => {
+    if (inspectionOf(status).counting !== true) return undefined;
+    let current = true;
+    readContextStatus(sessionId, true).then(
+      (value) => {
+        if (!current || inspectionOf(value).revision !== inspectionOf(status).revision) return;
+        const cached = contextStatuses.peek(sessionId);
+        if (cached && cached.value === status) contextStatuses.set(sessionId, { ...cached, value });
+        setCounted({ of: status, status: value });
+      },
+      () => undefined
+    );
+    return () => {
+      current = false;
+    };
+  }, [sessionId, status]);
+  return counted && counted.of === status ? counted.status : status;
+}
 
 const contextStatusInFlight = new Map<string, Set<PrefetchEntry>>();
 const contextStatusPrefetched = new Map<string, Set<PrefetchEntry>>();
@@ -1564,8 +1616,7 @@ export function prefetchContextStatus(
       return options?.unleased ? () => {} : leasePrefetchEntry(promotable, options?.owner);
     }
   }
-  const invoke = window.mixdogDesktop?.invokeCapability;
-  if (typeof invoke !== 'function') return () => {};
+  if (typeof window.mixdogDesktop?.invokeCapability !== 'function') return () => {};
   for (const staleInFlight of inFlightEntries(sessionId)) {
     if (!staleInFlight.adopted && staleInFlight.ownerRefs.size === 0) {
       cancelPrefetchEntry(staleInFlight);
@@ -1590,9 +1641,9 @@ export function prefetchContextStatus(
     cancelled: false,
     waiters: new Set(),
   };
-  entry.request = Promise.resolve(invoke({ capability: 'contextStatus', sessionId }))
+  entry.request = readContextStatus(sessionId)
     .then(
-      (result): PrefetchOutcome => ({ ok: true, value: result?.value ?? null }),
+      (value): PrefetchOutcome => ({ ok: true, value }),
       (): PrefetchOutcome => ({ ok: false, value: null })
     )
     .then((outcome) => {
@@ -1981,9 +2032,9 @@ function useContextStatus(
     });
     const fetchFresh = (): Promise<PrefetchOutcome> => {
       const freshGen = nextContextStatusGen(sessionId);
-      return Promise.resolve(window.mixdogDesktop.invokeCapability({ capability: 'contextStatus', sessionId }))
+      return readContextStatus(sessionId)
         .then(
-          (result): PrefetchOutcome => ({ ok: true, value: result?.value ?? null }),
+          (value): PrefetchOutcome => ({ ok: true, value }),
           (): PrefetchOutcome => ({ ok: false, value: null })
         )
         .then((outcome) => {
@@ -2334,13 +2385,6 @@ function useContextStatus(
   return { status: null, loading: Boolean(open && sessionId), incompatible: false, compactEpoch };
 }
 
-/** What a compaction left the window holding (`usedSource: post_compact`), until a request measures it. */
-function postCompactTokens(status: unknown): number | null {
-  const context = status && typeof status === 'object' ? (status as Record<string, unknown>) : {};
-  const tokens = Number(context.usedTokens);
-  return context.usedSource === 'post_compact' && tokens > 0 ? tokens : null;
-}
-
 const CONTEXT_METER_HEIGHT = 14;
 const CONTEXT_PART_ROW_HEIGHT = 26;
 
@@ -2378,7 +2422,7 @@ export function ContextSection({
     snapshot.sessionModel ?? snapshot.model
   );
   const {
-    status,
+    status: readStatus,
     loading: statusLoading,
     incompatible: statusIncompatible,
     compactEpoch,
@@ -2392,6 +2436,8 @@ export function ContextSection({
     routeKey,
     effectiveOwner
   );
+  const status = useCountedContext(sessionId, readStatus);
+  const inOrder = useRowOrder(String(inspectionOf(status).revision ?? ''));
   const busy = Boolean(snapshot.busy);
   const numeric = usage.used !== null;
   const epoch = compactEpoch ?? 0;
@@ -2406,7 +2452,11 @@ export function ContextSection({
   // A window with no reading (an agent that reports none; after a compaction, until the next request): the head
   // shows what its kinds are estimated to hold, marked as an estimate, so it and the rows under it agree.
   const estimate = !numeric && mix ? mix.held : null;
-  const held = mix ? rankContextCategories(mix.categories) : [];
+  const ranked = mix ? rankContextCategories(mix.categories) : [];
+  // As the context window: a figure counted later moves no row of its reading.
+  const held = inspectionOf(status).revision ? inOrder(ranked, (category) => category.key) : ranked;
+  if (mix && mix.unattributed > 0)
+    held.push({ key: 'used', label: t('Unattributed'), tokens: mix.unattributed, estimated: true });
   const parts = mix && (mix.categorized > 0 || mix.held === 0) ? held : [];
   const prevFloor = turnFloorRef.current;
   const inheritedFloor =

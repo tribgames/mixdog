@@ -1,5 +1,5 @@
 import { VISUALIZE_INLINE_KINDS } from '../shared/visualize';
-import { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT } from '../shared/tool-output-facts';
+import { shortMachineId, shortTaskId, TOOL_ACTIVITY_ROUTINE_RESULT } from '../shared/tool-output-facts';
 import { t } from './i18n';
 import { asRecord, formatElapsed, oneLine } from './text-format';
 import { boundedTextOf } from './transcript-tool-core';
@@ -158,9 +158,14 @@ const TOOL_ACTIVITY_OPERATIONAL_ARGS = new Set([
   'mode',
 ]);
 
+/** The result of a command that goes on in the background says that it does. */
+const BACKGROUND_FLAGS = new Set(['background', 'run_in_background']);
+
 /** Options that only tune how a given tool searches or pages; named per tool
  *  so a meaningful boolean elsewhere (dry-run, force…) stays visible. */
 const TOOL_ACTIVITY_OPERATIONAL_ARGS_BY_TOOL: Record<string, ReadonlySet<string>> = {
+  shell: BACKGROUND_FLAGS,
+  bash: BACKGROUND_FLAGS,
   grep: new Set(['include_noise', 'text', 'context', 'type', 'multiline']),
   glob: new Set(['include_noise']),
   find: new Set(['include_noise']),
@@ -963,7 +968,7 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
     (args) =>
       toolActivityCompact([
         toolActivityActionLabel(toolActivityFirstText(args, 'action')),
-        shortMachineId(toolActivityFirstText(args, 'task_id', 'id')),
+        shortTaskId(toolActivityFirstText(args, 'task_id', 'id')),
       ]),
   ],
   [
@@ -1157,6 +1162,7 @@ export function toolActivityFieldValue(key: string, value: unknown): string {
   if (key === 'timeout_ms' && Number(value) > 0) {
     return formatElapsed(Number(value));
   }
+  if (key === 'task_id' && typeof value === 'string') return shortTaskId(value);
   if (typeof value === 'boolean') return value ? t('Yes') : t('No');
   if (Array.isArray(value) && value.every((entry) => typeof entry === 'string')) {
     return shortMachineId(value.join(', '));

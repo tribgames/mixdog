@@ -142,7 +142,7 @@ export interface ReadoutItem {
   /** The widest `text` / `word` a changing value takes: the line's form is
    *  chosen against these, so a value ticking by never flips it. */
   fit?: { text: string; word: string };
-  /** The text whose room the value is drawn in, so its changing never moves the items beside it. */
+  /** The text whose room the value is drawn in, so that one of as many digits never moves the items beside it. */
   room?: { text: string; word: string };
 }
 
@@ -213,9 +213,7 @@ export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: n
   const speed = liveSpeed ?? outputTokensPerSecond(usage);
   const hit = cacheHitShare(usage);
   const speedValue = speed === null ? '' : String(Math.round(speed));
-  // Reserve three digits so switching between live and average rates keeps the line's form.
-  const widestSpeed = '0'.repeat(Math.max(3, speedValue.length));
-  const speedRoom = { text: `${widestSpeed}/s`, word: `${widestSpeed} tok/s` };
+  const speedOf = (digits: number) => ({ text: `${'0'.repeat(digits)}/s`, word: `${'0'.repeat(digits)} tok/s` });
   return {
     total: total === null ? null : totalReadoutItem(total),
     speed: speedValue
@@ -224,8 +222,10 @@ export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: n
           text: `${speedValue}/s`,
           label: t('Output speed {{speed}}', { speed: `${speedValue} tok/s` }),
           word: `${speedValue} tok/s`,
-          fit: speedRoom,
-          room: speedRoom,
+          // Counted at three digits, so switching between live and average rates keeps the line's form; drawn as wide
+          // as its own, so the dots beside it stand in the middle.
+          fit: speedOf(Math.max(3, speedValue.length)),
+          room: speedOf(speedValue.length),
         }
       : null,
     hit: hit === null ? null : cacheHitReadoutItem(formatHitPercent(hit)),

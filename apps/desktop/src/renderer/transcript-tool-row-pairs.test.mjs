@@ -509,7 +509,7 @@ test(
     assert.equal(row('media', { action: 'list', kind: 'video' }).subject, '목록 · 영상');
     assert.equal(
       row('task', { action: 'wait', task_id: 'task-toolu_01GhcuCTMDNAR4Dy3qeW1Sk2' }).subject,
-      '대기 · eW1Sk2'
+      '대기 · bx69ogb'
     );
   })
 );

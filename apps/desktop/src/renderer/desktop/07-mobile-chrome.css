@@ -430,15 +430,15 @@ html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"]
   .composer-region:has(> form.composer[data-card], > .composer-room-ahead) {
   padding-bottom: 2px;
 }
-/* A new task in one line whose conversation will have the card: from the text down the card is 38 longer, and the line
-   under it 4 shorter. With a line of its own and none to come the new task is the longer one already. */
-.composer-room-ahead {
+/* A phone's sizes of 15-composer.css: from the text down the card is 38 longer, and the line under it 4 shorter. With a
+   line of its own and none to come the new task is the longer one already. */
+html[data-mixdog-mobile-tabs] .composer-room-ahead {
   height: 38px;
 }
-.composer-model-line ~ .composer-room-ahead {
+html[data-mixdog-mobile-tabs] .composer-model-line ~ .composer-room-ahead {
   height: 0;
 }
-.composer-model-line ~ .composer-room-ahead[data-line] {
+html[data-mixdog-mobile-tabs] .composer-model-line ~ .composer-room-ahead[data-line] {
   height: 34px;
 }
 /* New session: Project / Workflow / Delegation / Branch in a line of their

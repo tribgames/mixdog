@@ -4,7 +4,7 @@ import type { PendingPromptItem } from './conversation-prompt-items';
 import { withoutIslandGitRequests } from './island-git-request-text';
 import { enforceRendererCacheBudget, registerBudgetedCache } from './renderer-cache-budget';
 import { forgetReplyQuotes } from './reply-quotes';
-import { sha256Hex } from './sha256';
+import { sha256Hex } from '../shared/sha256';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
 import { holdsKeptInput, holdsUnsentInput } from './unsent-input';
 

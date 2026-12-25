@@ -58,7 +58,7 @@ export type ContextInspection = {
 type RowOrder = <T>(rows: T[], keyOf: (row: T) => string) => T[];
 
 /** Keeps rows where a reading first showed them: figures that arrive for it later move none. */
-function useRowOrder(revision: string): RowOrder {
+export function useRowOrder(revision: string): RowOrder {
   const shown = useRef({ revision, places: new Map<string, number>() });
   if (shown.current.revision !== revision) shown.current = { revision, places: new Map() };
   const { places } = shown.current;

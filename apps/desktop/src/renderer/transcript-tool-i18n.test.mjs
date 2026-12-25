@@ -6,10 +6,15 @@ import test from 'node:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import i18n, { t } from './i18n';
+import { shortTaskId } from '../shared/tool-output-facts.ts';
 import { TOOL_DETAIL_LABELS, shortMachineId, toolActivityFieldValue } from './transcript-tool-format.ts';
 import { toolActivityStripInstructions, toolStatusLabel } from './transcript-tool-result.ts';
-import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
-import { toolActivityMetaLine, toolActivityOutcomeText } from './transcript-tool-ui.tsx';
+import {
+  desktopToolActivityItemPresentation,
+  rememberTaskCommands,
+  startedTaskCommand,
+} from './transcript-tool-model.ts';
+import { toolActivityMetaLine, toolActivityOutcomeText, ToolRowOutcome } from './transcript-tool-ui.tsx';
 import { toolActivityItemTone } from './transcript-tool-core.ts';
 const live = JSON.parse(readFileSync(new URL('./transcript-tool-live-rows.fixture.json', import.meta.url), 'utf8'));
 import { CodeDiff } from './transcript-diff.tsx';
@@ -152,6 +157,209 @@ test('one formatter shortens machine ids and leaves short ids alone', () => {
   assert.equal(shortMachineId(JOB), '971b88');
   assert.equal(shortMachineId(`wait ${JOB} and a1`), 'wait 971b88 and a1');
   assert.equal(shortMachineId('a1'), 'a1');
+});
+
+test('a task goes by the id the model reads, in every place that names it', () => {
+  // `short_id` of mixdog-protocol `short_note.rs`, whose own tests hold these two.
+  assert.equal(shortTaskId('task-same'), 'bpzv7sn');
+  assert.equal(shortTaskId('task-call_11'), 'bf8cjx5');
+  assert.equal(shortTaskId('task_call_11'), 'c6fgztk');
+  for (const own of ['bf8cjx5', 'a1', 'rev']) assert.equal(shortTaskId(own), own);
+  assert.equal(shortTaskId(JOB), '971b88');
+  // In a text only what can be nothing but a task's id is one: not a file's name, nor a word of the user's.
+  assert.equal(shortMachineId('wait task-call_11, then task-call_11.'), 'wait bf8cjx5, then bf8cjx5.');
+  assert.equal(shortMachineId('jobs/task-call_11.stdout.log task-same'), 'jobs/task-call_11.stdout.log task-same');
+  assert.equal(toolActivityFieldValue('task_id', 'task-same'), 'bpzv7sn');
+});
+
+const completion = (id, status, exit, command, lead, body, error = '') => ({
+  kind: 'tool',
+  id: `row-${id}`,
+  name: 'shell',
+  args: { type: 'result', status, task_id: id, surface: 'shell', ...(error ? { error } : {}) },
+  result: `${lead}\n${body}`,
+  rawResult: [
+    '<task-notification>',
+    `<task-id>${id}</task-id>`,
+    `<status>${status}</status>`,
+    `<exit-code>${exit}</exit-code>`,
+    `<summary>Shell task ${status === 'cancelled' ? 'was cancelled' : status} (exit ${exit}): ${command}</summary>`,
+    `<output-file>C:/jobs/${id}.stdout.log</output-file>`,
+    `<result>\n${lead}\n${body}\n</result>`,
+    ...(error ? [`<error>${error}</error>`] : []),
+    '</task-notification>',
+  ].join('\n'),
+  isError: status !== 'completed',
+  completedAt: 1,
+});
+/** The closed row, left to right, and what opening it shows. */
+const cardOf = (item) => {
+  const presentation = desktopToolActivityItemPresentation(item);
+  const outcome = renderToStaticMarkup(React.createElement(ToolRowOutcome, { presentation })).replace(/<[^>]*>/g, '');
+  return {
+    row: [presentation.verb, presentation.headerSubject, outcome].filter(Boolean).join(' | '),
+    opened: presentation.hasDetails ? [presentation.command, presentation.outputText].filter(Boolean) : null,
+  };
+};
+
+test('a finished command says its command, state, time and id once, on its row, in the UI language', async () => {
+  await inKorean(() => {
+    assert.deepEqual(
+      cardOf(
+        completion('task-call_8', 'completed', 0, 'npm run build', 'exit code: 0, duration: 4.6s', '[stdout]\n완료\n')
+      ),
+      { row: '커맨드 실행 | npm run build | 완료 · 4.6초 · bwjn3ek', opened: ['npm run build', '완료'] }
+    );
+    assert.deepEqual(
+      cardOf(
+        completion('task-call_9', 'completed', 3, 'node a.cjs', 'exit code: 3, duration: 2m 5s', '[stderr]\n오류\n')
+      ),
+      { row: '커맨드 실행 | node a.cjs | 실패 · 종료 3 · 2분 05초 · b69rj9y', opened: ['node a.cjs', '[stderr]\n오류'] }
+    );
+    assert.deepEqual(
+      cardOf(
+        completion('task-call_11', 'cancelled', 137, 'node a.cjs', 'exit code: 137, duration: 15.4s', '(no output)')
+      ),
+      { row: '커맨드 실행 | node a.cjs | 취소됨 · 15.4초 · bf8cjx5', opened: null }
+    );
+    const late = 'timed out after 2495 ms';
+    assert.deepEqual(
+      cardOf(
+        completion(
+          'task-call_10',
+          'failed',
+          124,
+          'node a.cjs',
+          'exit code: 124, duration: 2.5s',
+          '(no new output)',
+          late
+        )
+      ),
+      { row: '커맨드 실행 | node a.cjs | 시간 초과 · 2.5초 · bpk28gf', opened: null }
+    );
+    // What a program printed stays as it is, whatever it looks like.
+    const printed = 'exit code: 5\n[exit code: 5]\n(no output)\ncancelled: shell/shell';
+    assert.deepEqual(
+      cardOf(completion('task-call_8', 'completed', 0, 'cat log', 'exit code: 0, duration: 4.6s', printed)).opened,
+      ['cat log', printed]
+    );
+  });
+});
+
+test('a cancel says what it cancelled on its row, and what is left to say in the UI language', async () => {
+  await inKorean(() => {
+    const cancel = (status, rest) =>
+      toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, `status: ${status}\ntask_id: task-call_11\n${rest}`);
+    const done = desktopToolActivityItemPresentation(cancel('completed', 'cancelled: shell/shell'));
+    assert.deepEqual(cardOf(cancel('completed', 'cancelled: shell/shell')), {
+      row: '작업 | 취소 · bf8cjx5',
+      opened: null,
+    });
+    assert.equal(done.resultLabel, '');
+    const pending = desktopToolActivityItemPresentation(
+      cancel(
+        'cancel-pending',
+        'the kill was sent and the command itself exited, but processes it started are still alive.'
+      )
+    );
+    const unconfirmed = desktopToolActivityItemPresentation(
+      cancel('cancel-unconfirmed', 'the cancellation was delivered but the process has not exited yet.')
+    );
+    assert.equal(
+      pending.outputText,
+      '커맨드는 끝났지만 커맨드가 실행한 프로세스가 아직 남아 있습니다. 계속 종료하는 중입니다.'
+    );
+    assert.equal(unconfirmed.outputText, '중지 요청을 보냈지만 커맨드가 아직 끝나지 않았습니다.');
+    for (const { resultLabel, outputText } of [pending, unconfirmed])
+      assert.doesNotMatch(`${resultLabel} ${outputText}`, /status|task_id|cancel/);
+  });
+});
+
+test('a run or a read with no output never says so in English', async () => {
+  await inKorean(() => {
+    const failed = { ...toolItem('shell', { command: 'x' }, '[exit code: 2]\n\n(no output)'), isError: true };
+    assert.equal(desktopToolActivityItemPresentation(failed).outputText, '');
+    const read = (status, body) =>
+      desktopToolActivityItemPresentation(
+        toolItem(
+          'task',
+          { action: 'read', task_id: 'bf8cjx5' },
+          `background task\ntask_id: task-call_11\nsurface: shell\nstatus: ${status}\n\n${body}`
+        )
+      );
+    assert.equal(read('running', '(no new output)').outputText, '');
+    assert.equal(read('completed', '(no output)').outputText, '');
+    assert.equal(read('completed', '(no result body — use read for full output)').outputText, '');
+    assert.equal(toolActivityMetaLine(read('completed', '(no output)')), '완료', 'the row has the id already');
+  });
+});
+
+test('a command the app waited for says on its row how it was ended, and keeps its own output alone', async () => {
+  await inKorean(() => {
+    const ended = (head, printed) => {
+      const { row, opened } = cardOf({
+        ...toolItem('shell', { command: 'npm test' }, `Error: [shell-run-failed] [${head}\n\n${printed}`),
+        isError: true,
+      });
+      return [row.replace('커맨드 실행 | npm test | ', ''), ...opened.slice(1)];
+    };
+    const timeout = (ms) =>
+      `timeout: ${ms}ms signal: SIGKILL cause: timeout] — command killed; partial effects may remain`;
+    assert.deepEqual(ended(timeout(1500), '(no output)'), ['시간 초과 · 1.5초']);
+    assert.deepEqual(ended(timeout(120000), '1개 통과'), ['시간 초과 · 2분', '1개 통과']);
+    assert.deepEqual(ended('signal: SIGKILL cause: cancellation]', '시작'), ['취소됨', '시작']);
+    assert.deepEqual(ended('cause: cancellation; process exit not confirmed]', '(no output)'), [
+      '중지 요청을 보냈지만 커맨드가 아직 끝나지 않았습니다.',
+    ]);
+    assert.deepEqual(ended('signal: SIGSEGV]', '시작'), ['실패 · SIGSEGV', '시작']);
+    assert.deepEqual(ended('missing exit status]', '시작'), ['실패', '시작']);
+  });
+});
+test('a task that is not there is said once, in the UI language', async () => {
+  await inKorean(() => {
+    const missing = desktopToolActivityItemPresentation({
+      ...toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, 'Error: task not found: bf8cjx5'),
+      isError: true,
+    });
+    assert.deepEqual(
+      [missing.subject, missing.resultLabel, missing.outputText],
+      ['취소 · bf8cjx5', '찾을 수 없음', '']
+    );
+  });
+});
+
+test('a command that goes on in the background says so once', async () => {
+  await inKorean(() => {
+    const started = desktopToolActivityItemPresentation(
+      toolItem(
+        'shell',
+        { command: 'npm run dev', background: true },
+        'background task\ntask_id: task-call_11\nsurface: shell\nstatus: running'
+      )
+    );
+    assert.equal(started.metaText, '백그라운드 · bf8cjx5');
+    assert.deepEqual(started.fields, []);
+  });
+});
+
+test('a completion names the command its card started, not the file the app ran it from', () => {
+  const started = {
+    ...toolItem('shell', { command: 'node -e "work()"' }, 'background task\ntask_id: task-call_9\nstatus: running'),
+    id: 'start',
+  };
+  rememberTaskCommands('sess-a', [started]);
+  const done = completion(
+    'task-call_9',
+    'completed',
+    0,
+    'node "C:/tmp/mixdog-inline-1.cjs"',
+    'exit code: 0, duration: 2.0s',
+    'ok'
+  );
+  const shown = (session) =>
+    desktopToolActivityItemPresentation(done, undefined, { startedCommand: startedTaskCommand(session, done) }).subject;
+  assert.equal(shown('sess-a'), 'node -e "work()"');
+  assert.equal(shown('sess-b'), 'node "C:/tmp/mixdog-inline-1.cjs"', 'another conversation’s task of the same id');
 });
 
 test('an open background shell row reads verb, background, short id', async () => {
@@ -331,7 +539,7 @@ test('a failed task keeps its error detail, its signal and a single outcome', as
     assert.equal(toolActivityOutcomeText(shell), '실패 · 종료 2 · 971b88');
     assert.equal(toolActivityMetaLine(shell), '');
     const summaryOnly = present('shell', { command: 'make' }, notice('', ''));
-    assert.equal(summaryOnly.outputText, 'make');
+    assert.deepEqual([summaryOnly.subject, summaryOnly.outputText], ['make', ''], 'the row names the command');
     const explicit = present('shell', { command: 'make' }, notice('<error>disk full</error>\n', ''));
     assert.match(explicit.outputText, /disk full/);
     assert.equal(explicit.resultLabel, '실패 · disk full');
@@ -673,7 +881,7 @@ test(
       meta: { at: 5, ext: { execution: { id: 'job_a1', surface: 'shell', status: 'check-in' } } },
     });
     const row = desktopToolActivityItemPresentation(card);
-    assert.equal(row.outputText, '출력 없이 실행 중 · 5m');
+    assert.equal(row.outputText, '출력 없이 실행 중 · 5분');
     assert.doesNotMatch(JSON.stringify(row), /check-in/i);
   })
 );
@@ -731,18 +939,16 @@ test(
 );
 
 test(
-  'live dev-profile row: a background failure notice reads 실패 · 종료 1 · id, with only the command as body',
+  'live dev-profile row: a background failure notice reads its command and 실패 · 종료 1 · id, with nothing under it',
   ko(() => {
     const row = desktopToolActivityItemPresentation(live.failedNotice);
     assert.equal(row.verb, '커맨드 실행');
     assert.equal(row.tone, 'error');
     assert.equal(row.resultLabel, '실패 · 종료 1');
     assert.equal(row.metaText, '실패 · 종료 1 · 711cd8');
-    assert.equal(
-      row.outputText,
-      live.failedNotice.args.command ?? 'powershell -NoProfile -Command "Start-Sleep 20; Write-Error \'boom\'; exit 3"'
-    );
-    assert.doesNotMatch(row.outputText, /실패/);
+    assert.equal(row.subject, 'powershell -NoProfile -Command "Start-Sleep 20; Write-Error \'boom\'; exit 3"');
+    assert.equal(row.outputText, '');
+    assert.equal(row.hasDetails, false);
     assert.equal(toolActivityMetaLine(row), '');
     assert.equal(toolActivityOutcomeText(row), '실패 · 종료 1 · 711cd8');
   })

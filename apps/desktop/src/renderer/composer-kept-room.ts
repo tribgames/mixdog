@@ -25,7 +25,7 @@ function footOf(field: HTMLElement): number {
 
 /** What a new task has more of from its text down than the conversation its first message opens: the conversation keeps
  *  it, as an empty row of the field and as `room` under everything, until it has been off screen or is arranged anew.
- *  `on`: on a phone, and on screen. */
+ *  `on`: on screen. */
 export function useKeptRoom(
   field: RefObject<HTMLElement | null>,
   drawn: Drawn,

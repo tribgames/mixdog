@@ -1958,7 +1958,7 @@ test("Context is a category of its own: the share, a bar and the two actions; ab
   await act(async () => root.render(element({ sessionId: LEAD, contextTokens: 200000, stats: reading })));
   const section = document.querySelector('[data-category="context"]');
   // Non-zero kinds ranked descending by tokens; zero-token kinds and free space are omitted from the list.
-  assert.deepEqual(asked, [{ capability: 'contextStatus', sessionId: LEAD }]);
+  assert.deepEqual(asked, [{ capability: 'contextStatus', sessionId: LEAD, args: [{ inspect: true }] }]);
   assert.deepEqual(
     [...section.querySelectorAll('[role="meter"] b')].map((part) => part.dataset.contextKey),
     ['messages', 'system', 'tools']
@@ -2076,6 +2076,88 @@ test('Context marks the estimated kinds of a reading and prints the counted ones
       ['system', '12k'],
       ['skills', '3.0k'],
     ]
+  );
+});
+
+test('Context fills in what the core still counts while it stays open, row for row as the context window lists it', async (t) => {
+  const { ContextSection } = await import('./session-rail-info.tsx');
+  const { ContextBody } = await import('./ContextBody.tsx');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const category = (key, label, tokens, tokenSource) => ({ key, label, tokens, tokenSource, count: 1 });
+  const status = (categories, counting) => ({
+    sessionId: 'sess_counting',
+    contextWindow: 100000,
+    measurement: { source: 'last_api_request', tokens: 12000 },
+    composition: [
+      { key: 'system', tokens: 3000, countedTokens: 0 },
+      { key: 'messages', tokens: 4000, countedTokens: 0 },
+    ],
+    inspection: { revision: 'r1', counting, entries: [], categories, estimatedTokens: 9000 },
+  });
+  const counted = Promise.withResolvers();
+  const asked = [];
+  const snapshot = {
+    sessionId: 'sess_counting',
+    contextTokens: 100000,
+    contextWindow: 100000,
+    stats: { currentContextTokens: 12000, currentContextSource: 'last_api_request' },
+  };
+  const { document } = await mount(
+    t,
+    React.createElement(ContextSection, { open: true, onToggle() {}, snapshot, onViewDetails() {} }),
+    {
+      invokeCapability: ({ args }) => {
+        asked.push(args);
+        return args?.[0]?.whenCounted
+          ? counted.promise
+          : Promise.resolve({
+              value: status(
+                [category('system', 'System messages', 3000), category('user', 'User messages', 3400)],
+                true
+              ),
+            });
+      },
+    }
+  );
+  const rows = () =>
+    [...document.querySelectorAll('[data-category="context"] .session-rail-part')].map((row) => [
+      row.dataset.contextKey,
+      row.querySelector('.session-rail-cut').textContent,
+      row.querySelector('.session-rail-num').textContent,
+    ]);
+  assert.deepEqual(rows(), [
+    ['user', 'User messages', '~3.4k'],
+    ['system', 'System messages', '~3.0k'],
+    ['used', 'Unattributed', '~5.6k'],
+  ]);
+  const finished = status([
+    category('system', 'System messages', 4278, 'tokenizer'),
+    category('user', 'User messages', 1980, 'tokenizer'),
+    category('toolResults', 'Tool results', 900),
+  ]);
+  await act(async () => counted.resolve({ value: finished }));
+  assert.deepEqual(asked, [[{ inspect: true }], [{ inspect: true, whenCounted: true }]]);
+  assert.deepEqual(rows(), [
+    ['user', 'User messages', '2.0k'],
+    ['system', 'System messages', '4.3k'],
+    ['toolResults', 'Tool results', '~900'],
+    ['used', 'Unattributed', '~4.8k'],
+  ]);
+  const details = document.createElement('div');
+  details.innerHTML = renderToStaticMarkup(React.createElement(ContextBody, { status: finished, snapshot }));
+  const listed = [...details.querySelectorAll('.context-mix-row')].map((row) => [
+    row.dataset.contextKey,
+    row.querySelector('strong').textContent,
+  ]);
+  assert.deepEqual(
+    listed.sort(),
+    [
+      ['system', '4,278'],
+      ['toolResults', '≈900'],
+      ['used', '≈4,842'],
+      ['user', '1,980'],
+    ],
+    'the same parts, in full figures'
   );
 });
 
@@ -2390,7 +2472,7 @@ test('Context mounted on an unmeasured window shows its rows and their estimated
   const section = document.querySelector('[data-category="context"]');
   assert.ok(section, 'a fresh card on a compacted session still shows');
   assert.equal(section.querySelector('.session-rail-sm').textContent, '~9.6k / 500k · 1.9%');
-  assert.deepEqual(asked, [{ capability: 'contextStatus', sessionId: 'compacted-rail' }]);
+  assert.deepEqual(asked, [{ capability: 'contextStatus', sessionId: 'compacted-rail', args: [{ inspect: true }] }]);
   assert.equal(
     section.querySelector('.session-rail-part[data-context-key="messages"] .session-rail-num').textContent,
     '~9.6k'

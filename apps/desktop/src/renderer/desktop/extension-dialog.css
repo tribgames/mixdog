@@ -351,6 +351,9 @@
   background: var(--mx-bg-base);
   box-shadow: var(--mx-button);
 }
+.auto-effort-judge-route > .route-editor > .model-trigger > svg:last-child {
+  margin-left: auto;
+}
 .auto-effort-judge-route > .route-editor > .model-trigger:is(:hover:not(:disabled), [aria-expanded="true"]) {
   background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
 }

@@ -51,8 +51,8 @@ const NOTIFICATION = [
   '</task-notification>',
 ].join('\n');
 
-// Each row as it was stored: a background run's completion carries no command
-// (its detail is its status and id), and a search still running has no result yet.
+// Each row as it was stored: a background run's completion names its command in
+// its envelope alone, and a search still running has no result yet.
 const ROWS = [
   {
     item: {
@@ -69,7 +69,8 @@ const ROWS = [
       completedAt: 2,
     },
     verb: '커맨드 실행',
-    detail: '완료 · NT9Jhm~329',
+    detail: "$f = Join-Path $env:TEMP 'follow-live2.js';",
+    outcome: '완료 · 5.5초 · b6igslx',
   },
   {
     item: { kind: 'tool', id: 'grep-running', name: 'grep', args: GREP },
@@ -128,6 +129,10 @@ const PAGE = `
         verbWhole: verb.scrollWidth <= verb.clientWidth,
         detail: detail ? detail.textContent : '',
         detailWidth: detail ? detail.clientWidth : 0,
+        outcome: [...header.querySelectorAll('.tool-activity-item-result')]
+          .filter((result) => result.scrollWidth <= result.clientWidth)
+          .map((result) => result.textContent)
+          .join(),
         right: header.getBoundingClientRect().right,
       };
     });
@@ -183,7 +188,7 @@ async function page(t) {
 
 test('every tool row keeps its verb whole and shows its detail, wide and narrow', async (t) => {
   const tab = await page(t);
-  for (const width of [720, 260]) {
+  for (const width of [720, 300, 260]) {
     await tab.evaluate((w) => {
       document.getElementById('root').style.width = `${w}px`;
     }, width);
@@ -193,9 +198,17 @@ test('every tool row keeps its verb whole and shows its detail, wide and narrow'
         verb: row.verb,
         verbWhole: row.verbWhole,
         detail: row.detail.startsWith(ROWS[index].detail) && row.detailWidth > 0,
+        // A phone's row and up shows how a command ended whole.
+        outcome: width < 300 ? '' : row.outcome,
         inColumn: row.right <= width,
       })),
-      ROWS.map((row) => ({ verb: row.verb, verbWhole: true, detail: true, inColumn: true })),
+      ROWS.map((row) => ({
+        verb: row.verb,
+        verbWhole: true,
+        detail: true,
+        outcome: width < 300 ? '' : (row.outcome ?? ''),
+        inColumn: true,
+      })),
       `${width}px: ${JSON.stringify(rows.map((row) => row.detail))}`
     );
   }

@@ -104,6 +104,28 @@ for (const [name, scene] of [
   });
 }
 
+test('the sample conversation stands clear of the scene switch and of the island in every look', async (t) => {
+  const page = await dockPage(t);
+  for (const width of [648, 900])
+    for (const preset of ['simple', 'basic', 'detail', 'two']) {
+      await page.$eval('#studio', (node, wide) => (node.style.width = `${wide}px`), width);
+      await show(page, { todo: true, studio: true, preset });
+      const { bars, over } = await page.evaluate(() => {
+        const boxOf = (node) => node.getBoundingClientRect();
+        const bars = [...document.querySelectorAll('.composer-studio-talk > i')].map(boxOf);
+        const others = ['.composer-studio-stage > .skin-seg', '.composer-studio-island'].map((selector) =>
+          boxOf(document.querySelector(selector))
+        );
+        const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom + 4 && b.top < a.bottom + 4;
+        return {
+          bars: bars.length,
+          over: bars.flatMap((bar, at) => others.filter((box) => meets(bar, box)).map(() => at)),
+        };
+      });
+      assert.ok(bars > 1, 'a question and its answer');
+      assert.deepEqual(over, [], `${preset}, ${width}px: bars that touch what is over them`);
+    }
+});
 /** The page with all of the settings in sight, under the pointer. */
 async function handPage(t) {
   const page = await dockPage(t);

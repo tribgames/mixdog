@@ -64,10 +64,11 @@
   border-radius: 6px;
   background: color-mix(in srgb, var(--mx-text) 8%, transparent);
 }
+/* The question stands beside the choice of scene, the answer under both. */
 .composer-studio-talk > i:first-child {
   width: 130px;
   height: 22px;
-  margin: 0 0 2px auto;
+  margin: 0 0 13px auto;
   border-radius: 12px;
 }
 .composer-studio-talk > i:nth-child(3) {

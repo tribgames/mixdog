@@ -103,7 +103,7 @@ import { ComposerContextChips } from './composer-context-chips';
 import { useKeptRoom } from './composer-kept-room';
 import { placeOf, type Zone } from './composer-layout';
 import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
-import { useComposerView } from './composer-zones';
+import { useComposerLayout, useComposerView } from './composer-zones';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { ComposerTray, EASED_BOX_STYLE, useEasedHeight } from './ComposerTray';
 import { useSurfaceActive } from './surface-activity';
@@ -1097,18 +1097,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const { look } = view;
   // Two rows: the phone's own look, or a field that holds something of the user's layout.
   const ownCard = look ? !roomMembers : !bare && zoneHolds(view, 'composer');
-  // On a phone the first message moves the field neither way. What its conversation will have more a new task has the
-  // room of; what the new task had more its conversation keeps.
-  const fresh = phone && Boolean(surface?.draft);
-  const talk = useComposerView({ phone });
-  const keepsRow = (zone: Zone) => fresh && zoneDraws(talk, zone);
-  const roomAhead = fresh && !ownCard && (talk.look !== null || zoneHolds(talk, 'composer'));
-  const keeps = useKeptRoom(
-    textarea,
-    { scope: identityScope, draft: fresh, card: ownCard },
-    talk.layout,
-    phone && surfaceActive
-  );
+  // The first message moves the field neither way. What its conversation will have more a new task has the room of; what
+  // the new task had more its conversation keeps. Bare, neither has a row the other lacks.
+  const fresh = Boolean(surface?.draft);
+  const talkLayout = useComposerLayout('conversation', phone);
+  const talk = useComposerView({ ...surface, draft: false, phone });
+  const keepsRow = (zone: Zone) => fresh && !bare && zoneDraws(talk, zone);
+  const roomAhead = fresh && !bare && !ownCard && (talk.look !== null || zoneHolds(talk, 'composer'));
+  const keeps = useKeptRoom(textarea, { scope: identityScope, draft: fresh, card: ownCard }, talkLayout, surfaceActive);
   const card = ownCard || keeps.card;
   const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
   const dockChromeKey = `${attachments.length}:${heldItems?.length ?? 0}:${btw.card ? 1 : 0}:${card ? 1 : 0}:${keeps.kept ? 1 : 0}:${feedbackPending ? 1 : 0}:${replyQuotes.length}:${inputTraySnap}:${heldTraySnap ?? 0}`;

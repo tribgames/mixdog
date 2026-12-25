@@ -438,8 +438,8 @@ test('the composer readout holds a calm live tok/s through a turn and returns to
   assert.equal(speedShown(turnSpinner(firstCall)), '131 tok/s·', 'a tool call keeps the turn’s figure');
   assert.equal(speedShown(turnSpinner(bothCalls)), '119 tok/s·');
   assert.equal(speedShown({ active: false }), '48 tok/s·');
-  // The live figure keeps to the room of three digits whatever it reads, so its neighbours never move.
-  const reserved = [9, 64, 413].map((speed) =>
+  // The figure has the room of its own digits, so its neighbours move only as it gains or loses one.
+  const reserved = [9, 64, 413, 131].map((speed) =>
     readoutVariants(composerReadoutParts(sessionUsageTotals({ usageReadout: totals }), speed)).map(
       (items) =>
         renderToStaticMarkup(React.createElement(FittedReadout, { variants: [items], title: 'Usage' })).match(
@@ -447,9 +447,11 @@ test('the composer readout holds a calm live tok/s through a turn and returns to
         )?.[1]
     )
   );
-  assert.deepEqual(reserved[0], ['000 tok/s', '000/s', '000/s', '000/s']);
-  assert.deepEqual(reserved[1], reserved[0]);
-  assert.deepEqual(reserved[2], reserved[0]);
+  assert.deepEqual(reserved[0], ['0 tok/s', '0/s', '0/s', '0/s']);
+  assert.deepEqual(reserved[1], ['00 tok/s', '00/s', '00/s', '00/s']);
+  assert.deepEqual(reserved[2], ['000 tok/s', '000/s', '000/s', '000/s']);
+  assert.deepEqual(reserved[3], reserved[2]);
+  assert.equal(composerReadoutParts(sessionUsageTotals({ usageReadout: totals }), 9).speed.fit.word, '000 tok/s');
   const css = readFileSync(new URL('./desktop/15-composer.css', import.meta.url), 'utf8');
   assert.match(css, /\.composer-readout-steady::after \{[^}]*content: attr\(data-fit\);[^}]*visibility: hidden;/);
 });

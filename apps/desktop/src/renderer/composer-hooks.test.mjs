@@ -22,7 +22,7 @@ const { useComposerAttachments } = await import('./use-composer-attachments.ts')
 const { useComposerSubmission } = await import('./use-composer-submission.ts');
 const { useComposerKeyboard } = await import('./use-composer-keyboard.ts');
 const { submissionRetryKey, takeRejectedComposerSubmissionRecoveries } = await import('./composer-draft.ts');
-const { sha256Bytes, sha256Hex } = await import('./sha256.ts');
+const { sha256Bytes, sha256Hex } = await import('../shared/sha256.ts');
 const hex = (bytes) => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 const { useComposerShareIntake } = await import('./use-composer-share-intake.ts');
 const { publishSharedIntake, resetSharedIntake } = await import('./share-target-intake.ts');
