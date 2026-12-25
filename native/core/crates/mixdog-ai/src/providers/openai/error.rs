@@ -26,7 +26,7 @@ pub fn connection_limit(error: &ProviderError) -> bool {
 }
 
 /// Precedence when a code and a type disagree: the most specific wins.
-const KIND_RANK: [ErrorKind; 13] = [
+const KIND_RANK: [ErrorKind; 14] = [
     ErrorKind::Policy,
     ErrorKind::Billing,
     ErrorKind::Entitlement,
@@ -36,6 +36,7 @@ const KIND_RANK: [ErrorKind; 13] = [
     ErrorKind::Auth,
     ErrorKind::Permission,
     ErrorKind::ServiceTierUnavailable,
+    ErrorKind::ReplayRejected,
     ErrorKind::Overloaded,
     ErrorKind::RateLimited,
     ErrorKind::Transient,
@@ -78,6 +79,7 @@ pub(super) fn kind_from_code(code: &str) -> Option<ErrorKind> {
             ErrorKind::Overloaded
         }
         "flex_unavailable" => ErrorKind::ServiceTierUnavailable,
+        crate::providers::ENCRYPTED_REASONING_REFUSED => ErrorKind::ReplayRejected,
         "rate_limit_exceeded" | "rate_limit_error" | "rate_limited" | "slow_down" | "too_many_requests" => ErrorKind::RateLimited,
         "server_error"
         | "api_error"

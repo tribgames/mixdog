@@ -280,6 +280,8 @@ pub struct GeminiDecoder {
     sources: Vec<String>,
     citations: Vec<Value>,
     open: Option<ItemKind>,
+    /// The last thought text relayed ended its line.
+    thought_line_ended: bool,
     calls: usize,
     whole_calls: usize,
     incomplete_call: bool,
@@ -351,6 +353,7 @@ impl GeminiDecoder {
             sources: Vec::new(),
             citations: Vec::new(),
             open: None,
+            thought_line_ended: false,
             calls: 0,
             whole_calls: 0,
             incomplete_call: false,
@@ -564,8 +567,10 @@ impl GeminiDecoder {
             return;
         };
         if part.get("thought") == Some(&json!(true)) {
+            let apart = self.open == Some(ItemKind::Reasoning) && !self.thought_line_ended && opens_with_heading(text);
             self.open_item(ItemKind::Reasoning, out);
-            out.push(StreamEvent::ReasoningDelta(text.to_owned()));
+            self.thought_line_ended = text.ends_with('\n');
+            out.push(StreamEvent::ReasoningDelta(if apart { format!("\n\n{text}") } else { text.to_owned() }));
         } else if self.leak.enabled() {
             // The chunk's answer text goes through the guard as one piece (`geminiChunkText`).
             self.chunk_text.push_str(text);
@@ -1009,6 +1014,14 @@ impl WireDecoder for GeminiDecoder {
     }
 }
 
+/// Whether a thought opens with a bold line of its own, as each summary does; bold words inside a sentence are no heading.
+fn opens_with_heading(text: &str) -> bool {
+    text.strip_prefix("**")
+        .and_then(|rest| rest.lines().next())
+        .and_then(|line| line.trim_end().strip_suffix("**"))
+        .is_some_and(|title| !title.is_empty() && !title.contains("**"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1061,6 +1074,24 @@ mod tests {
         let mut events = d.feed(wire.as_bytes())?;
         events.extend(d.finish()?);
         Ok(events)
+    }
+
+    #[test]
+    fn a_thought_summary_starts_a_paragraph_and_its_fragments_do_not() {
+        let part = |text: &str| json!({ "text": text, "thought": true });
+        let chunk = |parts: &[Value]| format!("data: {}\n\n", json!({ "candidates": [{ "content": { "parts": parts } }] }));
+        let end = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Hi\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let wire = [
+            chunk(&[part("**Reading**\n\nThe file is "), part("**large** and old.")]),
+            chunk(&[part("**Planning**\n\nNext.\n\n\n"), part("**Editing**\n\nDone.")]),
+            end.to_owned(),
+        ]
+        .concat();
+        let events = run(&mut decoder(false), &wire).unwrap();
+        let reasoning: String = events.iter().filter_map(|e| if let StreamEvent::ReasoningDelta(t) = e { Some(t.as_str()) } else { None }).collect();
+        assert_eq!(reasoning, "**Reading**\n\nThe file is **large** and old.\n\n**Planning**\n\nNext.\n\n\n**Editing**\n\nDone.");
+        let Some(StreamEvent::ReasoningReplay(replay)) = events.iter().find(|e| matches!(e, StreamEvent::ReasoningReplay(_))) else { panic!("no replay") };
+        assert_eq!(replay.items["parts"][2]["text"], "**Planning**\n\nNext.\n\n\n", "what goes back is what came");
     }
 
     #[test]

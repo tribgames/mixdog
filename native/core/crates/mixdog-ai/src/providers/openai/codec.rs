@@ -150,6 +150,11 @@ impl OpenAiCodec {
         self.config.route()
     }
 
+    /// What this route refused a reasoning summary to.
+    pub(super) fn summary_refusals(&self) -> &super::config::SummaryRefusals {
+        &self.config.summary_refusals
+    }
+
     /// The facts source the request bodies are shaped from.
     pub fn facts(&self) -> &std::sync::Arc<dyn super::config::ModelFactsSource> {
         &self.config.facts

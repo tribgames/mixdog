@@ -148,21 +148,19 @@ fn gemini_wire_replay(message: &Message) -> Option<&ProviderReplay> {
     message.replay_for(&GEMINI_OWNER).chain(message.replay_for(&ANTIGRAVITY_OWNER)).next()
 }
 
-/// `hasForeignReplay`: the turn's envelope was recorded by a model outside the Gemini family, or, for a Gemini API
-/// envelope, by another model; neither it nor the signed metadata of the same response may reach the request.
-fn foreign_replay(message: &Message, model: &str, traits: &dyn ModelTraits) -> bool {
+/// `hasForeignReplay`: the turn's envelope was recorded by a model outside the Gemini family, or by another model than the one
+/// asked; neither it nor the signed metadata of the same response may reach the request. Antigravity takes the parts its own
+/// other models recorded.
+fn foreign_replay(message: &Message, dialect: &Dialect, model: &str, traits: &dyn ModelTraits) -> bool {
     let Some(replay) = gemini_wire_replay(message) else { return false };
-    replay
-        .items
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|recorded| !recorded.is_empty())
-        .is_some_and(|recorded| !traits.is_gemini_family(recorded) || (replay.owner == *GEMINI_OWNER && !model.is_empty() && recorded != model))
+    replay.items.get("model").and_then(Value::as_str).filter(|recorded| !recorded.is_empty()).is_some_and(|recorded| {
+        !traits.is_gemini_family(recorded) || ((replay.owner == *GEMINI_OWNER || !dialect.family_gated) && !model.is_empty() && recorded != model)
+    })
 }
 
 /// The recorded model parts of an assistant turn (`orderedReplay`), unless the envelope is foreign.
-fn replayed_parts(message: &Message, model: &str, traits: &dyn ModelTraits) -> Option<Vec<Value>> {
-    if foreign_replay(message, model, traits) {
+fn replayed_parts(message: &Message, dialect: &Dialect, model: &str, traits: &dyn ModelTraits) -> Option<Vec<Value>> {
+    if foreign_replay(message, dialect, model, traits) {
         return None;
     }
     let parts = gemini_wire_replay(message)?.items.get("parts")?.as_array()?.clone();
@@ -299,8 +297,8 @@ fn metadata_text_parts(message: &Message) -> Option<Vec<Value>> {
 }
 
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
-fn rebuilt_model_parts(message: &Message, model: &str, traits: &dyn ModelTraits) -> Result<Vec<Value>, ProviderError> {
-    let metadata = !foreign_replay(message, model, traits);
+fn rebuilt_model_parts(message: &Message, dialect: &Dialect, model: &str, traits: &dyn ModelTraits) -> Result<Vec<Value>, ProviderError> {
+    let metadata = !foreign_replay(message, dialect, model, traits);
     let text_parts = || if metadata { metadata_text_parts(message) } else { None };
     let mut parts = if message.tool_calls.is_empty() {
         match text_parts() {
@@ -340,9 +338,9 @@ fn sign_thoughts(parts: &mut [Value], recorded: bool) {
 fn model_content(message: &Message, dialect: &Dialect, model: &str, traits: &dyn ModelTraits) -> Result<Option<Value>, ProviderError> {
     let own = if dialect.family_gated { antigravity_own_parts(message, dialect, model) } else { None };
     let recorded = own.is_some();
-    let mut parts = match own.or_else(|| replayed_parts(message, model, traits)) {
+    let mut parts = match own.or_else(|| replayed_parts(message, dialect, model, traits)) {
         Some(parts) => parts,
-        None => rebuilt_model_parts(message, model, traits)?,
+        None => rebuilt_model_parts(message, dialect, model, traits)?,
     };
     if dialect.family_gated {
         if antigravity_claude(model) {

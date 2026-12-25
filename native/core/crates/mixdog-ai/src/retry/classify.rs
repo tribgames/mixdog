@@ -193,6 +193,7 @@ pub fn kind_from_code(code: &str) -> Option<ErrorKind> {
         | "model_not_found"
         | "model_not_supported"
         | "unsupported_parameter" => ErrorKind::InvalidRequest,
+        crate::providers::ENCRYPTED_REASONING_REFUSED => ErrorKind::ReplayRejected,
         _ => return None,
     })
 }

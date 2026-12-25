@@ -78,6 +78,8 @@ const STRUCTURAL: &[&str] = &[
     "favoriteAt",
     "retiredAt",
     "readState",
+    "quietEndedAt",
+    "newsEndedAt",
     "archivedAt",
     "state",
     "stage",

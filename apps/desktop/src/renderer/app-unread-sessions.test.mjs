@@ -619,3 +619,29 @@ test('a missing or invalid count never lowers a seen count', async () => {
   ]);
   assert.deepEqual(real.after, ['', '', 'bot']);
 });
+
+test('a turn that ends with nothing to read adds no dot and takes none away', async () => {
+  const rest = { messageCount: 4, readMessageCount: 4, readRevision: 2, newsEndedAt: 10 };
+  const working = { ...rest, working: true };
+  const failed = { ...rest, newsEndedAt: 20 };
+  const quiet = { messageCount: 5, readMessageCount: 5, quietEndedAt: 30 };
+  const run = async (...rows) => (await unfocusedRun({ seen: { top: 4 } }, rows.map((fields) => [top(fields)]))).after;
+
+  assert.deepEqual(await run(working, { ...rest, ...quiet }), ['', '']);
+  assert.deepEqual(
+    await run(working, failed, { ...failed, working: true }, { ...failed, ...quiet }),
+    ['', 'top', 'top', 'top'],
+    'the failure nobody looked at stays marked'
+  );
+  assert.deepEqual(await run(working, { ...failed, ...quiet }), ['', 'top'], 'a failure within the same work');
+  assert.deepEqual(
+    await run(working, { ...rest, messageCount: 5 }, { ...rest, ...quiet }),
+    ['', 'top', ''],
+    'the row that said it late'
+  );
+  assert.deepEqual(
+    await run(working, failed, { ...failed, ...quiet, readRevision: 3 }),
+    ['', 'top', ''],
+    'read on another surface'
+  );
+});

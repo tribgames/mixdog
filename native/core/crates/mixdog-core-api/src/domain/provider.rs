@@ -119,6 +119,13 @@ pub struct AccountRouting {
     pub session_account_id: Option<String>,
 }
 
+/// `providerMetadata.servedBy`: the provider and the model a message was asked of, stored with the reasoning it recorded.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ServedBy {
+    pub provider: String,
+    pub model: String,
+}
+
 /// A provider-opaque replay envelope. Only its owner reads it back.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ProviderReplay {
@@ -754,6 +761,9 @@ pub struct Message {
     /// Assistant only: the roster account that served this turn, as its stored `providerMetadata.accountRouting`
     /// names it. An account pool passes this message's replay state to that account alone.
     pub account_routing: Option<AccountRouting>,
+    /// Assistant only: who can read the reasoning this message recorded; `None` on a turn that recorded none, or was stored
+    /// before the record existed. Never part of any wire body.
+    pub served_by: Option<ServedBy>,
     /// Assistant only: the roster row Node's `replayAccount` names, the stored `providerReplay.accountId`, else the
     /// message's own `providerAccountId`. An account pool reads it for a message without [`Self::account_routing`].
     pub replay_account: Option<String>,
@@ -871,6 +881,7 @@ impl Message {
             source: None,
             turn_reminder: None,
             account_routing: None,
+            served_by: None,
             replay_account: None,
             gemini_metadata: None,
             media_taken: None,

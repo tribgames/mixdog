@@ -6367,6 +6367,14 @@
             "null"
           ]
         },
+        "newsEndedAt": {
+          "description": "When the last other turn ended.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "parentThreadId": {
           "type": [
             "string",
@@ -6385,6 +6393,14 @@
         "provider": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "quietEndedAt": {
+          "description": "When the last turn ended that left nothing to read, nobody having asked it anything.",
+          "format": "int64",
+          "type": [
+            "integer",
             "null"
           ]
         },

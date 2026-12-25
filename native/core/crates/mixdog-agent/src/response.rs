@@ -4,6 +4,7 @@
 use mixdog_core_api::domain::provider::AccountRouting;
 use mixdog_core_api::domain::provider::ProviderReplay;
 use mixdog_core_api::domain::provider::ProviderState;
+use mixdog_core_api::domain::provider::ServedBy;
 use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_core_api::domain::provider::ToolCall;
@@ -54,6 +55,8 @@ pub struct ModelResponse {
     pub request_ms: Option<u64>,
     /// The roster account that served the answer (Node `providerMetadata.accountRouting`).
     pub account_routing: Option<AccountRouting>,
+    /// The provider and the model the request was made to ([`ResponseBuilder::asked_of`]).
+    pub served_by: Option<ServedBy>,
 }
 
 impl ModelResponse {
@@ -78,6 +81,12 @@ pub struct ResponseBuilder {
 impl ResponseBuilder {
     pub fn new(model: &str, ids: ToolCallIds) -> Self {
         Self { response: ModelResponse { model: model.to_owned(), ..ModelResponse::default() }, ids, completed: false }
+    }
+
+    /// The answer is `provider`'s to a request for `model`: the turn it becomes says who can read its reasoning.
+    pub fn asked_of(mut self, provider: &str, model: &str) -> Self {
+        self.response.served_by = Some(ServedBy { provider: provider.to_owned(), model: model.to_owned() });
+        self
     }
 
     pub fn push(&mut self, event: StreamEvent) {
@@ -250,19 +259,30 @@ fn echo(message: &mut AgentMessage, response: &ModelResponse, keep_blocks: bool)
     message.provider_metadata = response.provider_metadata.clone().filter(JsonValue::is_object);
     // `recordServingAccount`: the message stores which account served it (`providerMetadata.accountRouting`).
     if let Some(routing) = &response.account_routing {
-        let mut metadata = match message.provider_metadata.take() {
-            Some(JsonValue::Object(map)) => map,
-            _ => serde_json::Map::new(),
-        };
         let mut row = serde_json::Map::new();
         row.insert("provider".into(), routing.provider.clone().into());
         row.insert("accountId".into(), routing.account_id.clone().into());
         if let Some(session) = &routing.session_account_id {
             row.insert("sessionAccountId".into(), session.clone().into());
         }
-        metadata.insert("accountRouting".into(), JsonValue::Object(row));
-        message.provider_metadata = Some(JsonValue::Object(metadata));
+        record_metadata(message, "accountRouting", JsonValue::Object(row));
     }
+    let recorded = !message.message.provider_replay().is_empty()
+        || message.message.thinking_blocks.is_some()
+        || message.message.assistant_blocks.is_some()
+        || message.provider_metadata.as_ref().is_some_and(|metadata| metadata.get("gemini").is_some());
+    if let Some(served) = response.served_by.as_ref().filter(|_| recorded) {
+        record_metadata(message, "servedBy", serde_json::json!({ "provider": served.provider, "model": served.model }));
+    }
+}
+
+fn record_metadata(message: &mut AgentMessage, key: &str, value: JsonValue) {
+    let mut metadata = match message.provider_metadata.take() {
+        Some(JsonValue::Object(map)) => map,
+        _ => serde_json::Map::new(),
+    };
+    metadata.insert(key.to_owned(), value);
+    message.provider_metadata = Some(JsonValue::Object(metadata));
 }
 
 /// The intermediate (no client tool call) assistant turn: max-output partials,

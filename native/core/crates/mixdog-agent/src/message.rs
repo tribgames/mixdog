@@ -308,6 +308,7 @@ impl AgentMessage {
         message.source = self.source.and_then(Source::wire);
         message.turn_reminder = self.turn_reminder.clone().filter(|text| !text.is_empty());
         message.account_routing = self.account_routing();
+        message.served_by = self.served_by();
         message.message_id = self.message_id.clone();
         message.gemini_metadata = self.provider_metadata.as_ref().and_then(|m| m.get("gemini")).cloned();
         message.media_taken = self.provider_metadata.as_ref().and_then(|m| m.get("media")).cloned();
@@ -327,6 +328,13 @@ impl AgentMessage {
             account_id: text("accountId")?,
             session_account_id: text("sessionAccountId"),
         })
+    }
+
+    /// The stored `providerMetadata.servedBy` (`{ provider, model }`).
+    pub(crate) fn served_by(&self) -> Option<mixdog_core_api::domain::provider::ServedBy> {
+        let served = self.provider_metadata.as_ref()?.get("servedBy")?;
+        let text = |key: &str| served.get(key).and_then(mixdog_protocol::JsonValue::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+        Some(mixdog_core_api::domain::provider::ServedBy { provider: text("provider")?, model: text("model")? })
     }
 
     /// Ids of the tool calls an assistant message carries: its call list

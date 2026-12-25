@@ -1058,6 +1058,7 @@ impl OpenAiAdapter {
             wire_kind,
             auth: std::mem::take(auth),
             effort_reissued: false,
+            summary_reissued: false,
             refresh: Arc::clone(refresh),
             closing: std::collections::VecDeque::new(),
             deadline_renewed: false,
@@ -1100,13 +1101,15 @@ struct Failed {
     error: ProviderError,
     bare_compact_upgrade: bool,
     effort_rejected: bool,
+    /// The endpoint refused the reasoning summary the request asked for.
+    summary_refused: bool,
     /// The refusal names a part of the request other than a tool result it sent.
     names_other: bool,
 }
 
 impl From<ProviderError> for Failed {
     fn from(error: ProviderError) -> Self {
-        Self { error, bare_compact_upgrade: false, effort_rejected: false, names_other: false }
+        Self { error, bare_compact_upgrade: false, effort_rejected: false, summary_refused: false, names_other: false }
     }
 }
 
@@ -1157,6 +1160,8 @@ struct ResponsesSend {
     visible_progress: bool,
     auth: AuthRetry,
     effort_reissued: bool,
+    /// The send went again without the reasoning summary the endpoint refused.
+    summary_reissued: bool,
     /// The send's one catalog refresh, spent by a refusal before the stream opened or by one inside it.
     refresh: Arc<RefreshOnce>,
     /// The events that end the turn in place of a stream: a persistent deadline that ran out.
@@ -1198,6 +1203,7 @@ impl ResponsesSend {
         &mut self,
         mut error: ProviderError,
         effort_rejected: bool,
+        summary_refused: bool,
         names_other: bool,
         rejected_key: Option<Attempt>,
     ) -> Result<(), ProviderError> {
@@ -1243,12 +1249,12 @@ impl ResponsesSend {
             self.adapter.trace_compact_refresh(&self.request, &error);
             return self.resend_after_refresh().await;
         }
-        self.resume(Some(Failed { error, bare_compact_upgrade: false, effort_rejected, names_other }), false).await
+        self.resume(Some(Failed { error, bare_compact_upgrade: false, effort_rejected, summary_refused, names_other }), false).await
     }
 
     async fn resume(&mut self, mut failed: Option<Failed>, mut fresh: bool) -> Result<(), ProviderError> {
         loop {
-            if let Some(Failed { mut error, bare_compact_upgrade, effort_rejected, names_other }) = failed.take() {
+            if let Some(Failed { mut error, bare_compact_upgrade, effort_rejected, summary_refused, names_other }) = failed.take() {
                 self.may_have_submitted |= error.delivery != DeliveryState::NotSent;
                 error.unsafe_to_retry |= self.output_exposed;
                 if persistent::ends_turn(&error) {
@@ -1262,6 +1268,9 @@ impl ResponsesSend {
                 }
                 if effort_rejected {
                     self.reissue_without_effort_updates(error)?;
+                    fresh = true;
+                } else if summary_refused && !std::mem::replace(&mut self.summary_reissued, true) {
+                    self.begin_anew(error)?;
                     fresh = true;
                 } else if self.renew_late_results(&error, names_other) {
                     self.deadline_renewed = true;
@@ -1290,12 +1299,21 @@ impl ResponsesSend {
 
     /// The endpoint refused the request's effort updates: the send is encoded and begun anew without them, once, and only
     /// while nothing of the response was shown.
-    fn reissue_without_effort_updates(&mut self, mut error: ProviderError) -> Result<(), ProviderError> {
+    fn reissue_without_effort_updates(&mut self, error: ProviderError) -> Result<(), ProviderError> {
         if !replay_safe(&error) || self.visible_progress {
             return Err(error);
         }
         self.adapter.context.effort_updates.mark_rejected(self.adapter.id.as_str(), &self.request.model);
-        if self.effort_reissued {
+        if std::mem::replace(&mut self.effort_reissued, true) {
+            return Err(error);
+        }
+        self.begin_anew(error)
+    }
+
+    /// Encodes and begins the send again after a refusal of something the encoder leaves out from now on, while nothing of
+    /// the response was shown.
+    fn begin_anew(&mut self, mut error: ProviderError) -> Result<(), ProviderError> {
+        if !replay_safe(&error) || self.visible_progress {
             return Err(error);
         }
         let sent = &self.request.options.send_identity;
@@ -1305,7 +1323,6 @@ impl ResponsesSend {
             }
             sent.note_dispatched_speed_tier("");
         }
-        self.effort_reissued = true;
         self.retry = mixdog_core_api::domain::retry::RetryState::new(mixdog_core_api::domain::retry::RetryClass::Midstream, self.request.model.clone());
         self.first_failure = None;
         sent.restart_attempts();
@@ -1481,9 +1498,10 @@ impl ModelStream for ResponsesSend {
                     let param = stream.decoder.failure_param();
                     let effort_rejected = stream.updates.rejected(&error, param);
                     let names_other = stream.updates.names_other(param);
+                    let summary_refused = self.adapter.codec.summary_refusals().note(&error, param, &self.request.model);
                     let rejected_key = stream.credential.take();
                     self.stream = None;
-                    if let Err(error) = self.recover_from(error, effort_rejected, names_other, rejected_key).await {
+                    if let Err(error) = self.recover_from(error, effort_rejected, summary_refused, names_other, rejected_key).await {
                         self.wire = None;
                         return Some(Err(error));
                     }
@@ -2568,6 +2586,7 @@ impl OpenAiAdapter {
         let body = (rejected.status == Some(400)).then(|| serde_json::from_slice::<Value>(&rejected.body).ok()).flatten();
         let param = body.as_ref().and_then(|b| b.get("error").unwrap_or(b).get("param")).and_then(Value::as_str);
         let effort_rejected = !handshake && request.options.effort_projection.is_some() && rejected.status == Some(400) && http_updates.rejected(&err, param);
+        let summary_refused = !handshake && rejected.status == Some(400) && self.codec.summary_refusals().note(&err, param, &request.model);
         // A refused upgrade refuses no tool results.
         let names_other = match wire {
             EncodedWire::Http(_) => http_updates.names_other(param),
@@ -2598,7 +2617,7 @@ impl OpenAiAdapter {
             err.delivery = DeliveryState::NotSent;
         }
         let bare_compact_upgrade = compact && err.status == Some(403) && super::error::classify_compact_403(rejected, &mut err) && handshake;
-        Failed { error: err, bare_compact_upgrade, effort_rejected, names_other }
+        Failed { error: err, bare_compact_upgrade, effort_rejected, summary_refused, names_other }
     }
 
     async fn exchange(

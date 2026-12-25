@@ -1040,6 +1040,10 @@ impl Run {
                 crate::send::SendResult::Proceed(response) => *response,
             };
             self.settle_send(&response)?;
+            // A turn that said something to the user is one with an answer, whoever started it.
+            if response.has_content() {
+                self.no_tool.notice_turn = None;
+            }
             self.consider_summary_prep();
             if crate::no_tool::deadline_reached(response.stop.as_ref()) {
                 return self.end_at_deadline(response).await;

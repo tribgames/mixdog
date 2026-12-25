@@ -119,6 +119,7 @@ impl std::fmt::Debug for MessageDigestView<'_> {
             .field("source", &m.source)
             .field("turn_reminder", &m.turn_reminder)
             .field("account_routing", &m.account_routing)
+            .field("served_by", &m.served_by)
             .field("replay_account", &m.replay_account)
             .field("gemini_metadata", &m.gemini_metadata)
             .field("media_taken", &none_id)
@@ -311,6 +312,7 @@ fn same_wire_message(a: &Message, b: &Message) -> bool {
         && a.source == b.source
         && a.turn_reminder == b.turn_reminder
         && a.account_routing == b.account_routing
+        && a.served_by == b.served_by
         && a.replay_account == b.replay_account
         && a.typed == b.typed
         && content_eq_ordered(&a.content, &b.content)

@@ -172,7 +172,7 @@ impl ModelFactsSource for CatalogOpenAiFacts {
         ModelFacts {
             reasoning: Some(reasoning),
             // `_codexModelSupportsReasoningSummaries`: an id the roster does not hold takes summaries.
-            reasoning_summaries: codex_row.and_then(|r| r.supports_reasoning_summaries),
+            codex_reasoning_summaries: codex_row.and_then(|r| r.supports_reasoning_summaries),
             codex_fast_tier: codex_tier("priority"),
             codex_ultrafast_tier: codex_tier("ultrafast"),
             verbosity: Some(at_least(version, 5, 0)),

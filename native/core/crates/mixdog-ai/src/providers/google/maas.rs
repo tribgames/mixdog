@@ -95,13 +95,12 @@ pub fn vertex_model(model: &str) -> Result<VertexModel, ProviderError> {
 }
 
 /// The Chat Completions engine of one location base (`VertexMaasRoute._engine`): the shared OpenAI-compatible
-/// transport with no profile of its own (`vertex-ai` has none) on `<base>/endpoints/openapi`.
-fn engine(base: &str) -> CompatChatCodec {
-    CompatChatCodec::new(
-        CompatProfile::plain("vertex-ai", "", CredentialKind::Keyless),
-        CompatConfig { base_url: Some(format!("{base}/endpoints/openapi")), ..CompatConfig::default() },
-    )
-    .without_media()
+/// transport with no profile of its own (`vertex-ai` has none) on `<base>/endpoints/openapi`. An open model's
+/// `reasoning_content` goes back to it with the calls it led to; Grok returns none and documents no such field.
+fn engine(base: &str, model: Option<&VertexModel>) -> CompatChatCodec {
+    let mut profile = CompatProfile::plain("vertex-ai", "", CredentialKind::Keyless);
+    profile.chat.replay_reasoning = model.is_some_and(|model| model.publisher != "xai");
+    CompatChatCodec::new(profile, CompatConfig { base_url: Some(format!("{base}/endpoints/openapi")), ..CompatConfig::default() }).without_media()
 }
 
 /// The request as the engine sends it: the model is `publisher/model`.
@@ -111,19 +110,25 @@ fn engine_request(request: &ModelRequest, model: &VertexModel) -> ModelRequest {
     sent
 }
 
-/// `MAAS_CHAT_PROFILE.applyParams`: gpt-oss takes `reasoning_effort` low/medium/high, set where the profile hook runs,
-/// before the stream fields (openai-compat-chat-send.mjs:127, :145-146).
+/// `MAAS_CHAT_PROFILE.applyParams`, before the stream fields (openai-compat-chat-send.mjs:127, :145-146). Each open model has
+/// its own documented control: gpt-oss `reasoning_effort` low/medium/high; Gemma 4 thinks only when its template is told to;
+/// GLM 5.2 thinks unless told not to.
 fn apply_effort(body: &mut serde_json::Map<String, Value>, request: &ModelRequest, model: &VertexModel) {
-    if !starts_with_ignore_case(&model.qualified(), "openai/gpt-oss-") {
-        return;
-    }
     let effort = mixdog_js::js_trim(request.options.effort.as_deref().unwrap_or_default()).to_lowercase();
-    if !matches!(effort.as_str(), "low" | "medium" | "high") {
+    let off = matches!(effort.as_str(), "none" | "off");
+    let is = |prefix: &str| starts_with_ignore_case(&model.qualified(), prefix);
+    let (key, value) = if is("openai/gpt-oss-") && matches!(effort.as_str(), "low" | "medium" | "high") {
+        ("reasoning_effort", Value::from(effort))
+    } else if is("google/gemma-4-") && !off {
+        ("chat_template_kwargs", serde_json::json!({ "enable_thinking": true }))
+    } else if is("zai-org/glm-5.2-") && off {
+        ("chat_template_kwargs", serde_json::json!({ "enable_thinking": false }))
+    } else {
         return;
-    }
+    };
     let stream = body.shift_remove("stream");
     let options = body.shift_remove("stream_options");
-    body.insert("reasoning_effort".into(), effort.into());
+    body.insert(key.into(), value);
     body.extend(stream.map(|v| ("stream".to_owned(), v)));
     body.extend(options.map(|v| ("stream_options".to_owned(), v)));
 }
@@ -132,7 +137,7 @@ fn apply_effort(body: &mut serde_json::Map<String, Value>, request: &ModelReques
 #[allow(clippy::result_large_err, reason = "Keep the canonical structured failure by value and preserve this contract without an extra boxing allocation")]
 pub fn wire(request: &ModelRequest, model: &VertexModel, base: &str) -> Result<WireRequest, ProviderError> {
     let sent = engine_request(request, model);
-    let mut wire = engine(base).encode(&sent)?;
+    let mut wire = engine(base, Some(model)).encode(&sent)?;
     let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&wire.body).unwrap_or_default();
     apply_effort(&mut body, request, model);
     wire.body = serde_json::to_vec(&body).unwrap_or_default();
@@ -150,9 +155,9 @@ pub fn classify(response: &ErrorResponse) -> ProviderError {
     match first {
         Some(first) => {
             let unwrapped = ErrorResponse { body: first.to_string().into_bytes(), ..response.clone() };
-            engine("").classify(&unwrapped)
+            engine("", None).classify(&unwrapped)
         }
-        None => engine("").classify(response),
+        None => engine("", None).classify(response),
     }
 }
 
@@ -169,7 +174,7 @@ pub struct MaasDecoder {
 }
 
 pub fn decoder(request: &ModelRequest, model: &VertexModel) -> MaasDecoder {
-    let engine = engine("");
+    let engine = engine("", Some(model));
     let known = engine.known_tools_for_model(&model.qualified(), request);
     MaasDecoder {
         inner: ChatDecoder::new(engine.profile().clone(), mixdog_protocol::ProviderId::from("vertex-ai")).with_known_tools(known),
@@ -207,5 +212,63 @@ impl WireDecoder for MaasDecoder {
 
     fn exposure(&self) -> Exposure {
         self.inner.exposure()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use mixdog_core_api::domain::provider::Content;
+    use mixdog_core_api::domain::provider::Message;
+    use mixdog_core_api::domain::provider::RequestOptions;
+    use mixdog_core_api::domain::provider::Role;
+    use serde_json::json;
+
+    use super::*;
+
+    fn body(model: &str, effort: Option<&str>, history: Vec<Message>) -> Value {
+        let mut messages = vec![Message::new(Role::User, Content::Text("go".into()))];
+        messages.extend(history);
+        let options = RequestOptions { effort: effort.map(str::to_owned), ..RequestOptions::default() };
+        let request = ModelRequest { model: model.into(), messages, tools: Vec::new(), options };
+        serde_json::from_slice(&wire(&request, &vertex_model(model).unwrap(), "https://v.invalid").unwrap().body).unwrap()
+    }
+
+    #[test]
+    fn each_open_model_is_asked_for_thinking_its_own_way() {
+        let thinks = |model: &str, effort| body(model, effort, Vec::new())["chat_template_kwargs"]["enable_thinking"].clone();
+        let gemma = "google/gemma-4-26b-a4b-it-maas";
+        assert_eq!([thinks(gemma, None), thinks(gemma, Some("high")), thinks(gemma, Some("none"))], [json!(true), json!(true), Value::Null]);
+        let glm = "zai-org/glm-5.2-maas";
+        assert_eq!([thinks(glm, None), thinks(glm, Some("none"))], [Value::Null, json!(false)]);
+        assert_eq!(body("openai/gpt-oss-120b-maas", Some("high"), Vec::new())["reasoning_effort"], "high");
+        let deepseek = body("deepseek-ai/deepseek-v3.2-maas", Some("high"), Vec::new());
+        assert!(deepseek.get("reasoning_effort").is_none() && deepseek.get("chat_template_kwargs").is_none());
+    }
+
+    #[test]
+    fn the_reasoning_of_a_tool_turn_goes_back_with_its_call() {
+        let model = "moonshotai/kimi-k2-thinking-maas";
+        let request = ModelRequest { model: model.into(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        let mut decoder = decoder(&request, &vertex_model(model).unwrap());
+        let chunk = |delta: Value, finish: Value| format!("data: {}\n\n", json!({ "choices": [{ "index": 0, "delta": delta, "finish_reason": finish }] }));
+        let call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "type": "function", "function": { "name": "read", "arguments": "{}" } }] });
+        let stream = chunk(json!({ "reasoning_content": "Look first." }), Value::Null)
+            + &chunk(call, Value::Null)
+            + &chunk(json!({}), json!("tool_calls"))
+            + "data: [DONE]\n\n";
+        let mut events = decoder.feed(stream.as_bytes()).unwrap();
+        events.extend(decoder.finish().unwrap());
+        let mut turn = Message::new(Role::Assistant, Content::Text(String::new().into()));
+        for event in events {
+            match event {
+                StreamEvent::ToolCallDone(call) => turn.tool_calls.push(call),
+                StreamEvent::ReasoningReplay(replay) => turn.push_replay(replay),
+                _ => {}
+            }
+        }
+        let mut result = Message::new(Role::Tool, Content::Text("ok".into()));
+        result.tool_call_id = Some("c1".into());
+        assert_eq!(body(model, None, vec![turn.clone(), result.clone()])["messages"][1]["reasoning_content"], "Look first.");
+        assert!(body("xai/grok-4.7", None, vec![turn, result])["messages"][1].get("reasoning_content").is_none());
     }
 }

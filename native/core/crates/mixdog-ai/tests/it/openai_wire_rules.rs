@@ -475,7 +475,7 @@ struct Reasoning {
 
 impl ModelFactsSource for Reasoning {
     fn facts(&self, _model: &str) -> ModelFacts {
-        ModelFacts { reasoning: Some(true), reasoning_summaries: Some(false), persistent_reasoning: self.persistent, ..ModelFacts::default() }
+        ModelFacts { reasoning: Some(true), codex_reasoning_summaries: Some(false), persistent_reasoning: self.persistent, ..ModelFacts::default() }
     }
 }
 
@@ -494,31 +494,39 @@ fn persistent_reasoning_goes_out_only_where_the_model_is_known_to_take_it() {
     let clocks = |body: &Value| body["tools"].as_array().map_or(0, |tools| tools.iter().filter(|t| t["type"] == "clock").count());
 
     let sent = body(&public(true), &persistent);
-    assert_eq!(sent["reasoning"], json!({"experimental": {"persistent": {"deadline": "24h"}}}));
+    assert_eq!(sent["reasoning"], json!({"experimental": {"persistent": {"deadline": "24h"}}, "summary": "auto"}));
     assert_eq!(clocks(&sent), 1);
     assert!(sent["tools"].as_array().unwrap().iter().any(|t| t["name"] == "lookup"), "the route's own tools stay");
 
-    for (route, codec) in [("unknown model", public(false)), ("subscription", oauth)] {
+    // The subscription's roster says the model gives no summary; that is not the API key's setting.
+    for (route, codec, summary) in [("unknown model", public(false), Some("auto")), ("subscription", oauth, None)] {
+        let reasoning = |effort: &str| {
+            let mut asked = json!({"effort": effort});
+            if let Some(summary) = summary {
+                asked["summary"] = summary.into();
+            }
+            asked
+        };
         let sent = body(&codec, &persistent);
-        assert_eq!(sent["reasoning"], json!({"effort": "high"}), "{route}");
+        assert_eq!(sent["reasoning"], reasoning("high"), "{route}");
         assert_eq!(clocks(&sent), 0, "{route}");
         let mut plain = persistent.clone();
         plain.options.effort = Some("max".into());
         let sent = body(&codec, &plain);
-        assert_eq!(sent["reasoning"], json!({"effort": "max"}), "{route}");
+        assert_eq!(sent["reasoning"], reasoning("max"), "{route}");
         assert_eq!(clocks(&sent), 0, "{route}");
     }
     let mut plain = persistent.clone();
     plain.options.effort = Some("max".into());
     let sent = body(&public(true), &plain);
-    assert_eq!((sent["reasoning"].clone(), clocks(&sent)), (json!({"effort": "max"}), 0));
+    assert_eq!((sent["reasoning"].clone(), clocks(&sent)), (json!({"effort": "max", "summary": "auto"}), 0));
 }
 
 struct Subscription;
 
 impl ModelFactsSource for Subscription {
     fn facts(&self, _: &str) -> ModelFacts {
-        ModelFacts { reasoning_summaries: Some(false), instructions_after_input: true, ..ModelFacts::default() }
+        ModelFacts { codex_reasoning_summaries: Some(false), instructions_after_input: true, ..ModelFacts::default() }
     }
 
     fn codex_persistent(&self, _: &str) -> Option<CodexPersistent> {

@@ -716,7 +716,8 @@ fn manual_budget(request: &ModelRequest) -> Option<u64> {
 
 fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCaps) -> Option<&'static str> {
     let takes = |feature| claude_floors::enabled(feature, cfg.floors, &request.model);
-    if !cfg.first_party || cfg.custom_endpoint || !takes(claude_floors::Feature::ThinkingDisplay) {
+    // Vertex AI serves the field as it serves the models: no header, so no progress updates either.
+    if !(cfg.first_party || cfg.floors == "vertex-ai") || cfg.custom_endpoint || !takes(claude_floors::Feature::ThinkingDisplay) {
         return None;
     }
     // Such a model writes its notes to the user as thinking blocks, which only this display tells from its reasoning.
@@ -728,6 +729,12 @@ fn thinking_display(cfg: &BodyConfig<'_>, request: &ModelRequest, caps: &ModelCa
     supports_display.then_some("summarized")
 }
 
+/// The turn asks for no thinking and its model can be sent that; the later models refuse `disabled` and keep thinking.
+fn thinking_disabled(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
+    let off = request.options.effort.as_deref().is_some_and(|effort| matches!(effort.trim().to_lowercase().as_str(), "none" | "off"));
+    off && cfg.gateway_effort.is_none() && claude_floors::accepts_disabled_thinking(&request.model)
+}
+
 /// Whether [`build_body_map`] asks for thinking display progress updates (`thinking-display-updates` beta) for
 /// `request`, without lowering messages or encoding the body.
 pub(crate) fn relays_display_updates(cfg: &BodyConfig<'_>, request: &ModelRequest) -> bool {
@@ -737,7 +744,7 @@ pub(crate) fn relays_display_updates(cfg: &BodyConfig<'_>, request: &ModelReques
     let Some(caps) = cfg.caps else {
         return false;
     };
-    if manual_budget(request).is_some() || !(caps.adaptive_thinking && caps.supports_effort()) {
+    if manual_budget(request).is_some() || !(caps.adaptive_thinking && caps.supports_effort()) || thinking_disabled(cfg, request) {
         return false;
     }
     thinking_display(cfg, request, caps) == Some("updates")
@@ -759,6 +766,10 @@ fn reasoning(cfg: &BodyConfig<'_>, request: &ModelRequest, effort: Option<&str>,
     }
     let effort = effort.map(str::trim).filter(|raw| !raw.is_empty()).and_then(|raw| normalize_effort(raw, caps));
     if caps.adaptive_thinking && caps.supports_effort() {
+        if thinking_disabled(cfg, request) {
+            // Left out, the field means adaptive thinking on these models from version 5 on.
+            return Ok(Reasoning { thinking: Some(json!({ "type": "disabled" })), effort_beta: true, ..Reasoning::default() });
+        }
         let display = thinking_display(cfg, request, caps);
         let display_updates = display == Some("updates");
         let thinking = match display {

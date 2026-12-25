@@ -159,6 +159,14 @@ pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub read_revision: Option<i64>,
+    /// When the last turn ended that left nothing to read, nobody having asked it anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub quiet_ended_at: Option<i64>,
+    /// When the last other turn ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub news_ended_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub working: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

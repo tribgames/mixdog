@@ -1,6 +1,6 @@
 //! End-to-end tests for Antigravity ACP home session cleanup (single-session delete, daemon startup reconcile,
 //! partial/failed catalog safety, and `mixdog exec` exclusion + shared-lock protection).
-#![allow(clippy::disallowed_methods, reason = "test fixture setup under tempdir only")]
+#![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "test fixture setup under tempdir only")]
 
 use std::path::Path;
 use std::path::PathBuf;
