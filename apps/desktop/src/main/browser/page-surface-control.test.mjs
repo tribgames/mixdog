@@ -3,7 +3,9 @@ import test from 'node:test';
 
 import { engineLane } from '../host/browser-engine/engine-lane.test-helper.mjs';
 import { createBrowserCdpCalls } from './cdp-calls.ts';
-import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
+import { BrowserGuestStateStore, browserLoadId } from './host-state.ts';
+import { createBrowserLocalPageControl } from './local-page-control.ts';
+import { createBrowserPageSurface } from './page-surface.ts';
 import { createPageInputDispatcher } from './page-surface-control.ts';
 
 /** A person's pane on one page: `onSend` sees every event before the page takes it. */
@@ -21,9 +23,9 @@ function personPane(onSend = () => {}) {
     },
   });
   const input = (action) => {
-    const documentId = browserDocumentId(state, page);
+    const documentId = browserLoadId(state, page);
     return dispatch(page, { documentId, ...action }, () => {
-      if (browserDocumentId(state, page) !== documentId) throw new Error('Browser page changed; input was not sent.');
+      if (browserLoadId(state, page) !== documentId) throw new Error('Browser page changed; input was not sent.');
     });
   };
   return { state, page, input, held: () => state.holdsUnfinishedWork(page, false) };
@@ -107,7 +109,7 @@ test("the person's and the agent's input over the same CDP transport, even at on
     assertUrl: async () => {},
   });
   const agent = engineLane({ state, cdp: { sendCdpInput: calls.sendCdpInput } });
-  const person = (action) => dispatch(page, { documentId: browserDocumentId(state, page), ...action }, () => {});
+  const person = (action) => dispatch(page, { documentId: browserLoadId(state, page), ...action }, () => {});
 
   const wheel = person({ type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 40 });
   await new Promise(setImmediate);
@@ -122,7 +124,7 @@ test("the person's and the agent's input over the same CDP transport, even at on
     { type: 'text', text: 'mine' },
     { type: 'key', key: 'Backspace' },
   ]) {
-    await dispatch(other, { documentId: browserDocumentId(state, other), ...action }, () => {});
+    await dispatch(other, { documentId: browserLoadId(state, other), ...action }, () => {});
   }
   assert.equal(state.for(other).userEdits, true);
   assert.equal(state.for(other).agentEdits, false, 'a person’s typing is never the agent’s');
@@ -135,4 +137,61 @@ test('an edit that went with a document replaced while it was sent holds nothing
   });
   await pane.input({ type: 'text', text: 'hi' });
   assert.equal(pane.held(), false);
+});
+
+test('every key, click and syllable counts while the page changes its own address, and none after it loaded another', async () => {
+  const state = new BrowserGuestStateStore();
+  const page = {
+    isDestroyed: () => false,
+    isOffscreen: () => false,
+    getZoomFactor: () => 1,
+    getURL: () => 'https://a.example/',
+    getTitle: () => '',
+    isLoadingMainFrame: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+  };
+  const taken = [];
+  const surface = createBrowserPageSurface({
+    ensureGuest: async () => page,
+    currentGuest: () => page,
+    state,
+    viewport: () => ({ width: 800, height: 600, zoom: 1, pixels: { width: 800, height: 600 } }),
+    cdp: {
+      waitForIdle: async () => {},
+      guestDebugger: async () => ({}),
+      sendCdpInput: async (_guest, _cdp, _method, params, _signal, _session, guard) => {
+        guard?.();
+        taken.push(params);
+        // An editor that keeps its draft in the address.
+        state.beginDocument(page, true);
+      },
+    },
+  });
+  const pane = createBrowserLocalPageControl({
+    currentGuest: () => page,
+    state,
+    retainGuest() {},
+    queue: { executeLocal: (_command, run) => run(), interruptForLocal() {} },
+    control: surface.control,
+    bounded: (work) => work,
+  });
+  const { documentId } = await surface.metadata('s');
+  const release = { ...press, phase: 'mouseReleased', buttons: 0 };
+  for (const action of [
+    press,
+    release,
+    { type: 'key', key: 'a' },
+    { type: 'composition', text: '하', selectionStart: 1, selectionEnd: 1 },
+    { type: 'composition-end', text: '한' },
+    { type: 'text', text: 'b' },
+  ]) {
+    const before = taken.length;
+    await pane('s', { ...action, documentId });
+    assert.ok(taken.length > before, JSON.stringify(action));
+  }
+  assert.equal((await surface.metadata('s')).documentId, documentId, 'the pane keeps the composition it is in');
+  state.beginDocument(page);
+  const before = taken.length;
+  await assert.rejects(pane('s', { type: 'key', key: 'a', documentId }), /page changed/);
+  assert.equal(taken.length, before);
 });

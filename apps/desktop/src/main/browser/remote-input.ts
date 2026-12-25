@@ -2,7 +2,7 @@ import type { WebContents } from 'electron';
 
 import { BROWSER_INPUT_FOCUS_MOVED } from '../../shared/browser-input-policy';
 import type { DesktopRemoteBrowserFocusedField, DesktopRemoteBrowserPageInput } from '../../shared/contract-browser';
-import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
+import { browserLoadId, type BrowserGuestStateStore } from './host-state';
 import type { BrowserRemoteControlHost } from './remote-stream';
 
 type PageInputType = 'pointer' | 'wheel' | 'text' | 'key' | 'composition' | 'composition-end' | 'choose-option';
@@ -35,7 +35,7 @@ export function pageInputGuard(
       guest.isDestroyed() ||
       state.for(guest).crashed ||
       host.currentGuest(sessionId) !== guest ||
-      documentId !== browserDocumentId(state, guest)
+      documentId !== browserLoadId(state, guest)
     ) {
       throw new Error('Remote Browser Use page changed; input was not sent.');
     }

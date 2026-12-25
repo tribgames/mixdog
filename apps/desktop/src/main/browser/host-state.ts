@@ -360,7 +360,7 @@ export class BrowserGuestStateStore {
   }
 }
 
-/** The identity every input, display frame and approval binds itself to:
+/** The identity the agent's acts and their approvals bind themselves to:
  *  which page, and which document generation inside that page. A reload or
  *  navigation retires it, so nothing observed before can act afterwards. */
 export function browserDocumentId(state: Pick<BrowserGuestStateStore, 'pageId' | 'for'>, guest: WebContents): string {
@@ -368,7 +368,9 @@ export function browserDocumentId(state: Pick<BrowserGuestStateStore, 'pageId' |
 }
 
 /** The document a page loaded: a reload or navigation retires it, an address
- *  changed inside the document (a hash, pushState, replaceState) does not. */
+ *  changed inside the document (a hash, pushState, replaceState) does not. The
+ *  pictures a person sees and their input bind themselves to it: an editor may
+ *  change its address with every key they type. */
 export function browserLoadId(state: Pick<BrowserGuestStateStore, 'pageId' | 'for'>, guest: WebContents): string {
   return `${state.pageId(guest)}:${state.for(guest).loadGeneration}`;
 }

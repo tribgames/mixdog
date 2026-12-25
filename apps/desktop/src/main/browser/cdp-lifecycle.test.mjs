@@ -6,7 +6,7 @@ import { createBrowserGuestCdp } from './cdp.ts';
 import { CHROME_LIKENESS_SCRIPT } from './chrome-likeness.ts';
 import { DIALOG_BRIDGE_SCRIPT } from './dialog-bridge.ts';
 import { createBrowserRemoteHostMethods } from './host-methods.ts';
-import { browserDocumentId, BrowserGuestStateStore } from './host-state.ts';
+import { browserLoadId, BrowserGuestStateStore } from './host-state.ts';
 import { MAX_CHILD_CDP_SESSIONS } from './host-types.ts';
 import { createBrowserLocalPageControl } from './local-page-control.ts';
 import { createPageSurfaceControl } from './page-surface-control.ts';
@@ -1047,7 +1047,7 @@ test('phone and PC relayed takeover with an agent lease still held wait for WebA
     });
     const sessions = { currentGuest: () => f.guest };
     const pageId = f.state.pageId(f.guest);
-    const documentId = browserDocumentId(f.state, f.guest);
+    const documentId = browserLoadId(f.state, f.guest);
     const connection = {
       notify() {},
       handleNotification() {},

@@ -4,7 +4,7 @@ import type {
   DesktopRemoteBrowserStreamOptions,
 } from '../../shared/contract';
 import type { RemoteWebrtcGeometry, RemoteWebrtcResize, RemoteWebrtcVideoLimit } from '../../shared/remote-webrtc';
-import { browserDocumentId } from './host-state';
+import { browserLoadId } from './host-state';
 import { navigatePage } from './page-surface-control';
 import { createSecretInput, isPageInputControl, pageInputGuard } from './remote-input';
 import { createRemoteStreamEngine } from './remote-stream-engine';
@@ -177,7 +177,7 @@ export function createBrowserRemoteControl(
     if (!stream) return null;
     const guest = host.currentGuest(sessionId);
     return {
-      documentId: guest && !guest.isDestroyed() ? browserDocumentId(state, guest) : null,
+      documentId: guest && !guest.isDestroyed() ? browserLoadId(state, guest) : null,
       geometry: stream.geometry?.geometry ?? null,
     };
   }

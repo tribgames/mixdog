@@ -20,7 +20,7 @@ import { createBrowserDialogReport } from './dialog-report';
 import type { createBrowserDocuments } from './documents';
 import { createBrowserDownloads } from './downloads';
 import { createBrowserEmulation, createPaneFrames } from './emulation';
-import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
+import { browserLoadId, type BrowserGuestStateStore } from './host-state';
 import { createBrowserInitScripts } from './init-scripts';
 import { createBrowserInputDriver } from './input';
 import { createBrowserInputDispatch } from './input-dispatch';
@@ -57,7 +57,7 @@ function createBrowserReadingTools(state: BrowserGuestStateStore, cdp: Cdp, docu
   const diagnosticsFor = (guest: WebContents) => state.for(guest);
   const dispatchInput = createBrowserInputDispatch({
     cdp,
-    documentId: (guest) => browserDocumentId(state, guest),
+    documentId: (guest) => browserLoadId(state, guest),
     frames: (guest) => state.for(guest).cdpSessions,
     frameOffset: (guest, sessionId, signal) => snapshots.frameOffsetForSession(guest, sessionId, signal),
   });

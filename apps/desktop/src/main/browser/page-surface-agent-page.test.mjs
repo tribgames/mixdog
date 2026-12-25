@@ -26,7 +26,7 @@ test('the display frame carries the agent page while it exists and drops it with
     lastUsedAt: 0,
     window: { isDestroyed: () => false },
   });
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const surface = createBrowserPageSurface({
     ensureGuest: async () => blank,
     agentPage: (sessionId) => sessions.agentPage(sessionId),

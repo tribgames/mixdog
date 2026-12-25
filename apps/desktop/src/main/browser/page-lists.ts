@@ -13,7 +13,7 @@ import {
   type BrowserListRequest,
 } from '../../shared/browser-list';
 import type { DesktopBrowserPageList } from '../../shared/contract';
-import { type BrowserGuestStateStore, browserDocumentId } from './host-state';
+import { type BrowserGuestStateStore, browserLoadId } from './host-state';
 import type { SessionTabStrip } from './tabs-close-result';
 
 /** A frame that runs no preload never answers. */
@@ -149,7 +149,7 @@ export function createBrowserPageLists(host: {
       local: finite(report.id),
       frame,
       place: previous?.frame === frame ? previous.place : null,
-      documentId: browserDocumentId(state, guest),
+      documentId: browserLoadId(state, guest),
       box: boxOf(report.box),
       list: {
         kind: report.kind === 'suggestions' ? 'suggestions' : 'select',
@@ -226,7 +226,7 @@ export function createBrowserPageLists(host: {
     ): DesktopBrowserPageList | undefined {
       const entry = opened.get(guest);
       if (!entry?.place || entry.viewer !== viewer) return undefined;
-      if (entry.documentId !== browserDocumentId(state, guest) || entry.frame.isDestroyed()) {
+      if (entry.documentId !== browserLoadId(state, guest) || entry.frame.isDestroyed()) {
         opened.delete(guest);
         return undefined;
       }

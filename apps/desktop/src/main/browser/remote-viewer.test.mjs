@@ -5,7 +5,7 @@ import { setImmediate as flush } from 'node:timers/promises';
 
 import { BROWSER_TAB_GONE_MESSAGE } from '../../shared/browser-page-control.ts';
 import { createBrowserRemoteHostMethods } from './host-methods.ts';
-import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
+import { BrowserGuestStateStore, browserLoadId } from './host-state.ts';
 import { createBrowserRemoteControl } from './remote-control.ts';
 
 async function settle() {
@@ -240,7 +240,7 @@ test('a closed tab is refused by name; a new tab sent to its address is streamed
   f.screencastFrame(f.b);
   await settle();
   const frame = f.frames.at(-1);
-  assert.equal(frame.documentId, browserDocumentId(f.state, f.b));
+  assert.equal(frame.documentId, browserLoadId(f.state, f.b));
   assert.deepEqual(
     frame.tabs.map((tab) => tab.id),
     ['p2'],
@@ -314,7 +314,7 @@ test('every screencast frame is acked and published with its document and viewpo
     f.calls.some(([id, method, params]) => id === 1 && method === 'Page.screencastFrameAck' && params.sessionId === 41)
   );
   assert.equal(f.frames.length, 2);
-  assert.equal(f.frames[1].documentId, browserDocumentId(f.state, f.a));
+  assert.equal(f.frames[1].documentId, browserLoadId(f.state, f.a));
   assert.equal(f.frames[1].url, 'https://a.test/');
   assert.equal(f.frames[1].viewportWidth, 400);
   assert.equal(f.frames[1].image.mimeType, 'image/jpeg');
@@ -507,7 +507,7 @@ test('from the viewer’s own input on, each frame is acknowledged at once for a
     tabs: { list: () => [], create() {}, select() {}, close() {} },
   });
   const page = chromium(f, f.a);
-  const documentId = browserDocumentId(f.state, f.a);
+  const documentId = browserLoadId(f.state, f.a);
   const animated = async () => {
     const before = page.captured.length;
     await animate(f, page, 480);
@@ -601,7 +601,7 @@ test('so is the last paint of a movement when Chromium never sends it, though ev
   const f = fixture(t);
   const page = chromium(f, f.a);
   await f.remote.remoteBrowserStream('s', SIZE);
-  const documentId = browserDocumentId(f.state, f.a);
+  const documentId = browserLoadId(f.state, f.a);
   await f.control('s', { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 5, documentId });
   await animate(f, page, 48);
   page.inFlight = 3;
@@ -630,7 +630,7 @@ test('a tab switch and a navigation each push a frame with the new document and 
     'restarted on the new guest'
   );
   const afterSwitch = f.frames.at(-1);
-  assert.equal(afterSwitch.documentId, browserDocumentId(f.state, f.b));
+  assert.equal(afterSwitch.documentId, browserLoadId(f.state, f.b));
   assert.notEqual(afterSwitch.documentId, first.documentId);
   assert.equal(afterSwitch.url, 'https://b.test/');
   assert.equal(afterSwitch.image, undefined, 'metadata-only until the new image arrives');
@@ -647,7 +647,7 @@ test('a tab switch and a navigation each push a frame with the new document and 
   const afterNavigation = f.frames.at(-1);
   assert.equal(afterNavigation.url, 'https://b.test/next');
   assert.notEqual(afterNavigation.documentId, afterSwitch.documentId);
-  assert.equal(afterNavigation.documentId, browserDocumentId(f.state, f.b));
+  assert.equal(afterNavigation.documentId, browserLoadId(f.state, f.b));
 });
 
 /** A page whose navigation waits for its server: Chromium does its own part of a command at once and answers it once `free`d. */
@@ -715,7 +715,7 @@ for (const [name, chosen] of [
     f.screencastFrame(f.a, 2, undefined, 'OLD');
     f.screencastFrame(f.b, 1, undefined, 'NEW');
     await f.advance(100);
-    const documentId = browserDocumentId(f.state, f.b);
+    const documentId = browserLoadId(f.state, f.b);
     assert.deepEqual(
       [images(f).at(-1), f.frames.at(-1).documentId, f.frames.at(-1).fitSettled],
       ['NEW', documentId, true]
@@ -751,7 +751,7 @@ test('a page left while it was captured is stopped at once, and none of its pict
   assert.deepEqual(captures(f, 1), ['Page.stopScreencast']);
   await f.advance(1_000);
   assert.deepEqual(images(f), []);
-  assert.equal(f.frames.at(-1).documentId, browserDocumentId(f.state, f.b));
+  assert.equal(f.frames.at(-1).documentId, browserLoadId(f.state, f.b));
 });
 
 test('switching back and forth ends on the last chosen tab, also when that is the page that answers nothing', async (t) => {
@@ -774,7 +774,7 @@ test('switching back and forth ends on the last chosen tab, also when that is th
   assert.deepEqual(methods(f, 1).slice(-2), ['drive.apply', 'Page.startScreencast']);
   f.screencastFrame(f.a, 5, undefined, 'STILL');
   await f.advance(100);
-  const documentId = browserDocumentId(f.state, f.a);
+  const documentId = browserLoadId(f.state, f.a);
   assert.deepEqual([images(f).at(-1), f.frames.at(-1).documentId], ['STILL', documentId], 'what it shows meanwhile');
   assert.equal(f.frames.at(-1).fitSettled, undefined, 'its fit is not confirmed yet');
   await f.control('s', { type: 'pointer', phase: 'mousePressed', x: 1, y: 1, buttons: 1, documentId });
@@ -864,7 +864,7 @@ test('after a navigation no frame describes the old document’s picture before 
   assert.ok(facts.length > 0);
   assert.equal(facts.at(-1).title, 'Next');
   for (const frame of facts) {
-    assert.equal(frame.documentId, browserDocumentId(f.state, f.a));
+    assert.equal(frame.documentId, browserLoadId(f.state, f.a));
     assert.deepEqual(
       [frame.image, frame.width, frame.height, frame.viewportWidth, frame.viewportHeight],
       [undefined, 0, 0, 0, 0],
@@ -1480,7 +1480,7 @@ async function secretPage(t) {
     await f.advance(200);
     return f.frames.at(-1).focusedField.id;
   };
-  const documentId = browserDocumentId(f.state, f.a);
+  const documentId = browserLoadId(f.state, f.a);
   const type = async (secretField, control = { type: 'text', text: 'hunter2' }) => {
     const before = f.dispatched.length;
     const refused = await f.control('s', { ...control, documentId, secretField }).then(
@@ -1574,7 +1574,7 @@ test('a fresh stream carries a pending dialog before any pixels, so the client c
   const card = f.frames.at(-1);
   assert.deepEqual(card.dialog, shown.dialog);
   assert.equal(card.image, undefined);
-  assert.equal(card.documentId, browserDocumentId(f.state, f.a), 'answerable for the page’s document');
+  assert.equal(card.documentId, browserLoadId(f.state, f.a), 'answerable for the page’s document');
 
   // Answered, the page paints again and its first image arrives with its size.
   shown.dialog = undefined;
@@ -1603,7 +1603,7 @@ test('a dialog holding back debugger initialization still reaches the client, an
     [undefined, 0, 0, 0, 0],
     'no picture is described'
   );
-  assert.equal(f.frames[0].documentId, browserDocumentId(f.state, f.a));
+  assert.equal(f.frames[0].documentId, browserLoadId(f.state, f.a));
   assert.equal(
     f.calls.some(([, method]) => method === 'Page.startScreencast'),
     false
@@ -1642,7 +1642,7 @@ test("remote toolbar navigation is a leave request like the pane's", async (t) =
 
 test('input for a superseded document is rejected, current input is dispatched', async (t) => {
   const f = fixture(t);
-  const documentId = browserDocumentId(f.state, f.a);
+  const documentId = browserLoadId(f.state, f.a);
   const wheel = { type: 'wheel', x: 1, y: 1, deltaX: 0, deltaY: 5 };
   await f.remote.remoteBrowserControl('s', { ...wheel, documentId });
   assert.deepEqual(f.dispatched, [[1, 'wheel']]);
@@ -1653,7 +1653,26 @@ test('input for a superseded document is rejected, current input is dispatched',
   assert.equal(f.dispatched.length, 1);
   f.current.guest = f.b;
   await assert.rejects(
-    f.remote.remoteBrowserControl('s', { ...wheel, documentId: browserDocumentId(f.state, f.a) }),
+    f.remote.remoteBrowserControl('s', { ...wheel, documentId: browserLoadId(f.state, f.a) }),
     /page changed/
   );
+});
+
+test('an address the page changes by itself while a person types stops neither their input nor the picture', async (t) => {
+  const f = fixture(t);
+  await f.remote.remoteBrowserStream('s', SIZE);
+  f.screencastFrame(f.a);
+  await settle();
+  const { documentId } = f.frames.at(-1);
+  const began = () => f.calls.filter(([, method]) => method === 'Page.startScreencast').length;
+  const starts = began();
+  await f.control('s', { type: 'composition', text: '하', selectionStart: 1, selectionEnd: 1, documentId });
+  f.a.url = 'https://a.test/draft/1';
+  f.state.beginDocument(f.a, true);
+  await f.control('s', { type: 'composition-end', text: '한', documentId });
+  assert.deepEqual(f.dispatched.at(-1), [1, 'composition-end']);
+  await f.advance(200);
+  assert.equal(f.frames.at(-1).url, 'https://a.test/draft/1');
+  assert.equal(f.frames.at(-1).documentId, documentId, 'the viewer keeps what it holds for the page');
+  assert.equal(began(), starts, 'the capture goes on');
 });

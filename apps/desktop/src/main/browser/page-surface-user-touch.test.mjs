@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createBrowserPageSurface } from './page-surface.ts';
 
 function surfaceWith(touched) {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = { isDestroyed: () => false, copy() {} };
   return createBrowserPageSurface({
     ensureGuest: async () => guest,
@@ -19,7 +19,7 @@ test("a person's address on a fresh tab loads only once the page's debugger and 
   // the debugger attach mid-navigation, and Chromium's renderer crashes.
   const attached = Promise.withResolvers();
   const loads = [];
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = {
     isDestroyed: () => false,
     loadURL: async (url) => {
@@ -45,7 +45,7 @@ test("a person's address on a fresh tab loads only once the page's debugger and 
 test("a person's new press or key supersedes an earlier dialog answer as the gesture behind a window", async () => {
   // Answered an alert, then clicked a button that opens one window now and
   // another from a timer: only the click's own (Chromium) gesture counts.
-  const record = { documentGeneration: 1, personDialogAnswerAt: Date.now() };
+  const record = { loadGeneration: 1, personDialogAnswerAt: Date.now() };
   const guest = { isDestroyed: () => false };
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,

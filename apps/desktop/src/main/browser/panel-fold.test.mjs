@@ -196,7 +196,7 @@ test('an address the person enters while the panel folds opens normally', async 
   const f = fixture(60_000);
   lose(f);
   const stale = f.paneRead('s');
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   // The pane's control path, over guest-lifecycle's ensureGuest.
   const surface = createBrowserPageSurface({
     ensureGuest: (sessionId, options) =>

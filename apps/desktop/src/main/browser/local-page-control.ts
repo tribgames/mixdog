@@ -4,7 +4,7 @@ import { type Leases, userInputReason } from '../host/browser-engine/lease';
 import type { createBrowserGuestCdp } from './cdp';
 import { COMMAND_TIMEOUT_MS } from './host-types';
 import type { createBrowserCommandQueue } from './command-queue';
-import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
+import { browserLoadId, type BrowserGuestStateStore } from './host-state';
 import { browserLocalInputOptions } from './host-policy';
 import type { createBrowserPageSurface } from './page-surface';
 import { type BrowserSessionRegistry, browserSessionId } from './session-registry';
@@ -39,7 +39,7 @@ export function createBrowserLocalPageControl(options: {
     if (
       !guest ||
       guest.isDestroyed() ||
-      (!isSessionTabControl(input) && input.documentId !== browserDocumentId(state, guest))
+      (!isSessionTabControl(input) && input.documentId !== browserLoadId(state, guest))
     ) {
       return Promise.reject(new Error('Browser page changed; input was not sent.'));
     }

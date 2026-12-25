@@ -6,7 +6,7 @@ import test from 'node:test';
 import { setImmediate as flush } from 'node:timers/promises';
 
 import { createBrowserEmulation } from './emulation.ts';
-import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
+import { BrowserGuestStateStore, browserLoadId } from './host-state.ts';
 import { createBrowserRemoteControl } from './remote-control.ts';
 import { createBrowserRemoteDrive } from './remote-drive.ts';
 
@@ -311,7 +311,7 @@ function world(t) {
       paint(shown);
       await tick(200);
       const last = frames.at(-1);
-      assert.equal(last.documentId, browserDocumentId(state, shown.guest), say('the picture is of the page shown'));
+      assert.equal(last.documentId, browserLoadId(state, shown.guest), say('the picture is of the page shown'));
       assert.ok(last.image, say('there is a picture'));
       if (wanted) assert.equal(last.fitSettled, true, say('the fit is settled'));
       const { cssWidth, deviceScaleFactor } = geometries.at(-1);

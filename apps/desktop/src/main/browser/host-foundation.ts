@@ -16,7 +16,7 @@ import { createBrowserCookieJar } from './cookie-jar';
 import { createBrowserDisplayTextures } from './display-textures';
 import { createBrowserDisplayTracking } from './display-tracking';
 import { createBrowserDocuments } from './documents';
-import { browserDocumentId, BrowserGuestStateStore } from './host-state';
+import { browserLoadId, BrowserGuestStateStore } from './host-state';
 import { createBrowserHostPageIdentity } from './host-page-identity';
 import { browserUrlPolicyFromEnvironment } from './host-policy';
 import { createBrowserIntercept } from './intercept';
@@ -372,7 +372,7 @@ function createBrowserHostTextures(
   state: BrowserGuestStateStore
 ) {
   return createBrowserDisplayTextures({
-    document: (guest) => browserDocumentId(state, guest),
+    document: (guest) => browserLoadId(state, guest),
     importTexture: (texture, released) =>
       sharedTexture.importSharedTexture({
         textureInfo: texture.textureInfo,

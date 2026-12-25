@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { BrowserGuestStateStore, browserDocumentId } from './host-state.ts';
+import { BrowserGuestStateStore, browserLoadId } from './host-state.ts';
 import { buildFrame, frameSignature } from './remote-frame.ts';
 import { schedulePublish } from './remote-frame-publish.ts';
 import { isPageInputControl, pageInputGuard } from './remote-input.ts';
@@ -156,7 +156,7 @@ test('pageInputGuard throws once the page, document or crash state changed', () 
   const state = new BrowserGuestStateStore();
   const guest = guestOf();
   state.for(guest);
-  const documentId = browserDocumentId(state, guest);
+  const documentId = browserLoadId(state, guest);
   let current = guest;
   const host = { currentGuest: () => current };
   const assertCurrent = pageInputGuard(state, host, 's', guest, documentId);

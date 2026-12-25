@@ -7,7 +7,7 @@ import { createBrowserInputDriver } from './input';
 import { controlSessionTab, isSessionTabControl } from './tabs-close-result';
 import { normalizePageUrl } from './url-policy';
 import { BROWSER_DIALOG_BLOCKING, browserEditingInput, browserTypingInput } from '../../shared/browser-input-policy';
-import { beginEdit, browserDocumentId } from './host-state';
+import { beginEdit, browserLoadId } from './host-state';
 import type { BrowserListViewer } from './page-lists';
 import type { BrowserPageSurfaceHost } from './page-surface';
 import type { PageSurfaceState } from './page-surface-state';
@@ -156,11 +156,11 @@ export function createPageInputDispatcher(
           return started(sent);
         },
         () => {
-          const documentId = browserDocumentId(host.state, guest);
+          const documentId = browserLoadId(host.state, guest);
           return started(
             repeat(
               sender(() => {
-                if (guest.isDestroyed() || browserDocumentId(host.state, guest) !== documentId) {
+                if (guest.isDestroyed() || browserLoadId(host.state, guest) !== documentId) {
                   throw new Error('Browser page changed; input was not sent.');
                 }
                 assertUnblocked();

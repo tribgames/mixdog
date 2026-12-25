@@ -5,7 +5,7 @@ import { normalizeBrowserPageControl } from '../../shared/browser-page-control.t
 
 test('human copy shortcuts use the selected page native edit command without typing or retargeting', async () => {
   for (const key of ['Control+c', 'Control+C', 'Meta+c', 'Meta+C']) {
-    const record = { documentGeneration: 1 };
+    const record = { loadGeneration: 1 };
     let copies = 0;
     let changeDuringWait = false;
     const guest = {
@@ -20,7 +20,7 @@ test('human copy shortcuts use the selected page native edit command without typ
       state: { pageId: () => 'p1', for: () => record, invalidateInteraction() {} },
       cdp: {
         waitForIdle: async () => {
-          if (changeDuringWait) record.documentGeneration++;
+          if (changeDuringWait) record.loadGeneration++;
         },
         guestDebugger: async () => ({}),
         sendCdpInput: async () => assert.fail('copy must not become a synthetic key or text input'),
@@ -35,7 +35,7 @@ test('human copy shortcuts use the selected page native edit command without typ
 });
 
 test('GPU reads transfer exact frame identities, including a newly attached client facing a dialog', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = {
     id: 7,
     isDestroyed: () => false,
@@ -86,7 +86,7 @@ test('GPU reads transfer exact frame identities, including a newly attached clie
 });
 
 test('a popup whose opener shows a dialog is presented without asking its blocked renderer', async () => {
-  const record = { documentGeneration: 1, pendingDialog: null };
+  const record = { loadGeneration: 1, pendingDialog: null };
   const guest = {
     id: 8,
     isDestroyed: () => false,
@@ -137,7 +137,7 @@ test('a popup whose opener shows a dialog is presented without asking its blocke
 test('a dialog that opens while a frame read waits on the page answers with the dialog, not a timeout', async () => {
   // A popup selected as it opens alerts while the pane first reads it: the
   // metrics request waits on the renderer the alert now holds.
-  const record = { documentGeneration: 1, pendingDialog: null };
+  const record = { loadGeneration: 1, pendingDialog: null };
   const guest = {
     id: 9,
     isDestroyed: () => false,
@@ -190,7 +190,7 @@ test('a dialog that opens while a frame read waits on the page answers with the 
 });
 
 test('viewport changes discard old captures and cached images instead of stretching them into new geometry', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = {
     id: 7,
     isDestroyed: () => false,
@@ -245,7 +245,7 @@ test('debugger initialization cannot retarget a local edit or bypass a newly ope
   ];
   for (const reason of ['document', 'selection', 'dialog', 'cancel']) {
     for (const input of inputs) {
-      const record = { documentGeneration: 1 };
+      const record = { loadGeneration: 1 };
       const guest = { isDestroyed: () => false };
       let selected = guest;
       const sent = [];
@@ -257,7 +257,7 @@ test('debugger initialization cannot retarget a local edit or bypass a newly ope
         cdp: {
           waitForIdle: async () => {},
           guestDebugger: async () => {
-            if (reason === 'document') record.documentGeneration++;
+            if (reason === 'document') record.loadGeneration++;
             if (reason === 'selection') selected = {};
             if (reason === 'dialog') record.pendingDialog = {};
             if (reason === 'cancel') controller.abort(new Error('cancelled'));
@@ -286,7 +286,7 @@ test('geometry updates bypass blocked execution but still respect document and s
       zoom = factor;
     },
   };
-  const record = { documentGeneration: 1, pendingDialog: {} };
+  const record = { loadGeneration: 1, pendingDialog: {} };
   let selected = guest;
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,
@@ -331,7 +331,7 @@ test('while a phone drives the page, pane resize and zoom are remembered and onl
       zoom = factor;
     },
   };
-  const record = { documentGeneration: 1, pendingDialog: null };
+  const record = { loadGeneration: 1, pendingDialog: null };
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,
     currentGuest: () => guest,
@@ -368,7 +368,7 @@ test('native recovery bypasses cleanup and dialogs but still checks document own
     stop: () => sent.push('stop'),
     reload: () => sent.push('reload'),
   };
-  const record = { documentGeneration: 1, pendingDialog: {} };
+  const record = { loadGeneration: 1, pendingDialog: {} };
   let selected = guest;
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,
@@ -431,7 +431,7 @@ test('a rejected display sample serves the last good frame until the outage outl
   const realNow = Date.now;
   Date.now = () => now;
   try {
-    const record = { documentGeneration: 1 };
+    const record = { loadGeneration: 1 };
     const guest = {
       id: 7,
       isDestroyed: () => false,
@@ -474,7 +474,7 @@ test('a rejected display sample serves the last good frame until the outage outl
     now += 500;
     const reusedAgain = await surface.frame('owner', first.frameId);
     assert.equal(reusedAgain.frameId, first.frameId, 'recovery resets the grace window');
-    record.documentGeneration += 1;
+    record.loadGeneration += 1;
     await assert.rejects(
       surface.frame('owner', first.frameId),
       /UnknownVizError/,
@@ -493,7 +493,7 @@ test('a rejected display sample serves the last good frame until the outage outl
 test('navigation, tab selection, or cancellation during a cleanup wait prevents every local input effect', async () => {
   for (const reason of ['navigation', 'selection', 'cancel']) {
     const controller = new AbortController();
-    const record = { documentGeneration: 1 };
+    const record = { loadGeneration: 1 };
     const sent = [];
     const guest = { isDestroyed: () => false, getZoomFactor: () => 1 };
     let selected = guest;
@@ -503,7 +503,7 @@ test('navigation, tab selection, or cancellation during a cleanup wait prevents 
       state: { pageId: () => 'p1', for: () => record, invalidateInteraction: () => sent.push('invalidate') },
       cdp: {
         async waitForIdle() {
-          if (reason === 'navigation') record.documentGeneration += 1;
+          if (reason === 'navigation') record.loadGeneration += 1;
           else if (reason === 'selection') selected = {};
           else controller.abort(new Error('cancelled'));
         },
@@ -520,7 +520,7 @@ test('navigation, tab selection, or cancellation during a cleanup wait prevents 
 });
 
 test('display metadata remains available while page execution is fenced and never cancels that execution', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = {
     id: 7,
     isDestroyed: () => false,
@@ -588,7 +588,7 @@ test('a scaled display samples at the window pixel size while input keeps CSS ge
   const requested = [];
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,
-    state: { pageId: () => 'p1', for: () => ({ documentGeneration: 1 }) },
+    state: { pageId: () => 'p1', for: () => ({ loadGeneration: 1 }) },
     cdp: {
       guestDebugger: async () => ({ sendCommand: async () => ({ cssVisualViewport: { scale: 1 } }) }),
       bounded: async (work) => work,
@@ -633,7 +633,7 @@ test('a capture that fails after a resize is read again once the page has painte
   let texture;
   const surface = createBrowserPageSurface({
     ensureGuest: async () => guest,
-    state: { pageId: () => 'p1', for: () => ({ documentGeneration: 1 }) },
+    state: { pageId: () => 'p1', for: () => ({ loadGeneration: 1 }) },
     cdp: {
       guestDebugger: async () => ({ sendCommand: async () => ({ cssVisualViewport: { scale: 1 } }) }),
       bounded: async (work) => work,
@@ -654,7 +654,7 @@ test('a capture that fails after a resize is read again once the page has painte
 });
 
 test('a pane resize that lands a DIP off at a fractional scale presents as the requested surface', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const guest = {
     id: 7,
     isDestroyed: () => false,
@@ -695,7 +695,7 @@ test('a pane resize that lands a DIP off at a fractional scale presents as the r
 });
 
 test('a primary display scale change re-sizes presented offscreen pages and keeps the requested surface', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const page = (offscreen) => ({
     id: offscreen ? 7 : 8,
     isOffscreen: () => offscreen,
@@ -749,7 +749,7 @@ test('a primary display scale change re-sizes presented offscreen pages and keep
 });
 
 test('a page not presented during a scale change is re-scaled when it is shown again', async () => {
-  const record = { documentGeneration: 1 };
+  const record = { loadGeneration: 1 };
   const page = (id) => ({
     id,
     isOffscreen: () => true,
@@ -815,7 +815,7 @@ test('a page not presented during a scale change is re-scaled when it is shown a
 
 test('a GPU frame that lands after the session moved on is refused and released', async () => {
   for (const change of ['selection', 'document']) {
-    const record = { documentGeneration: 1 };
+    const record = { loadGeneration: 1 };
     const guest = {
       id: 7,
       isDestroyed: () => false,
@@ -844,7 +844,7 @@ test('a GPU frame that lands after the session moved on is refused and released'
         height: 600,
         send: async () => {
           if (change === 'selection') selected = {};
-          else record.documentGeneration += 1;
+          else record.loadGeneration += 1;
         },
         release: () => {
           releases++;

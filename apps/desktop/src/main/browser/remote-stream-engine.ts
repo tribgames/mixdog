@@ -3,7 +3,7 @@ import type { WebContents } from 'electron';
 import { BROWSER_DIALOG_BLOCKING } from '../../shared/browser-input-policy';
 import type { DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
-import { browserDocumentId } from './host-state';
+import { browserLoadId } from './host-state';
 import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
 import { dropNewestFrame, freeFrames, handOffEnded, pictureMade } from './remote-capture-pace';
 import { createFocusMemory, type FocusMemory, type FocusReaderPage, readFocus } from './remote-field';
@@ -252,7 +252,7 @@ function createStreamFeed(
     const { guest } = run;
     if (!shown(sessionId, stream, run) || guest.isDestroyed()) return false;
     // A frame from before a navigation must not carry the new document's id.
-    if (browserDocumentId(state, guest) !== run.documentId) return false;
+    if (browserLoadId(state, guest) !== run.documentId) return false;
     run.view = { size: jpegSize(data) ?? viewport, viewport };
     composeFrame(
       sessionId,
@@ -274,7 +274,7 @@ function createStreamFeed(
     if (streams.get(sessionId) !== stream) return;
     const guest = host.currentGuest(sessionId);
     if (!guest || guest.isDestroyed()) return;
-    const documentId = browserDocumentId(state, guest);
+    const documentId = browserLoadId(state, guest);
     const run = stream.run;
     const live =
       !!run && shown(sessionId, stream, run) && run.documentId === documentId && run.size === sizeKey(stream);
@@ -362,7 +362,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     const port = await answered(cdp.guestDebugger(guest));
     /** The page and the stream as they are now: both move on while an answer is waited for. */
     const aim = () => {
-      const page = { guest, documentId: browserDocumentId(state, guest), commits: state.for(guest).documentCommits };
+      const page = { guest, documentId: browserLoadId(state, guest), commits: state.for(guest).documentCommits };
       return { ...page, port, size: sizeKey(stream), fit: stream.fit, fitted: fitHolds(stream, page) };
     };
     if (runMatches(stream.run, aim())) return;
@@ -427,7 +427,7 @@ export function createRemoteStreamEngine(host: StreamEngineHost, streams: Readon
     if (state.for(guest).pendingDialog) throw new Error(BROWSER_DIALOG_BLOCKING);
     await cdp.waitForIdle(guest, signal);
     const port = await cdp.guestDebugger(guest);
-    const memory = focusMemory(guest, browserDocumentId(state, guest));
+    const memory = focusMemory(guest, browserLoadId(state, guest));
     return cdp.bounded(readFocus(focusPage(guest, port), memory), CDP_REQUEST_TIMEOUT_MS, 'focused field', signal);
   }
 

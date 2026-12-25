@@ -2,7 +2,7 @@
  *  image, geometry revisions, in-flight viewport changes, pane sizes, and which
  *  guest a session currently presents. */
 import type { WebContents } from 'electron';
-import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
+import { browserLoadId, type BrowserGuestStateStore } from './host-state';
 import type { BrowserScreenshotCapture } from './screenshot';
 
 export type Size = { width: number; height: number };
@@ -60,7 +60,7 @@ export function createPageSurfaceState(host: PageSurfaceStateHost) {
       ? request.requested
       : content;
   };
-  const documentId = (guest: WebContents) => browserDocumentId(host.state, guest);
+  const documentId = (guest: WebContents) => browserLoadId(host.state, guest);
   /** Pixels and input belong to one client only while this session still shows
    *  this document on this page; anything else is a frame from the past. */
   const presenting = (sessionId: string, guest: WebContents, token: string): boolean =>
