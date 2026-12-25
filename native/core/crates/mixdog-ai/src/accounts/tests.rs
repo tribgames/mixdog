@@ -329,6 +329,36 @@ async fn a_block_recorded_with_no_reading_of_its_cycle_waits_for_one_to_fall_fro
     assert!(held(&s, ID_A).await);
 }
 
+/// Only the window that refused tells of its refill, not the others read beside it.
+#[tokio::test]
+async fn a_refill_is_read_on_the_window_that_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = at("2026-12-25T00:00:00Z");
+    let s = store_at(&dir, now);
+    s.register(AGY, ID_A, "A", false).await.unwrap();
+    let (reset_5h, reset_7d) = (now + 3_600_000, now + 3 * 86_400_000);
+
+    // Known at the refusal: an unused 5H window and the weekly one of the cycle before.
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (100.0, Some(now - 1_000)))).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (0.0, Some(reset_7d)))).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+
+    // Known: the weekly window alone, fuller than the lagging 5H window that refused.
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (98.0, Some(reset_7d)))).await.unwrap();
+    s.block(AGY, ID_A, reset_5h, NEON, named_reset()).await.unwrap();
+    s.record_usage(AGY, ID_A, gemini((95.0, Some(reset_5h)), (99.0, Some(reset_7d)))).await.unwrap();
+    assert!(held(&s, ID_A).await);
+
+    // Refilled while the 5H window is full: free once that one has room, whatever was used since.
+    s.clear_quota_state(AGY, ID_A).await.unwrap();
+    s.block(AGY, ID_A, reset_7d, NEON, named_reset()).await.unwrap();
+    s.record_usage(AGY, ID_A, gemini((100.0, Some(reset_5h)), (0.0, Some(reset_7d)))).await.unwrap();
+    assert!(held(&s, ID_A).await);
+    s.record_usage(AGY, ID_A, gemini((0.0, None), (3.0, Some(reset_7d)))).await.unwrap();
+    assert!(!held(&s, ID_A).await);
+}
+
 /// An older build keeps the row's unknown fields when it records a block of its own: the height beside it is another
 /// block's.
 #[tokio::test]

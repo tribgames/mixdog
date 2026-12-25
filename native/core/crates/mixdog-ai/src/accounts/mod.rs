@@ -122,14 +122,13 @@ fn resets_with(block: &Block, reset: i64) -> bool {
     (reset - block.blocked_until).abs() <= RESET_MATCH_MS
 }
 
-/// The most `usage` reads as used on the windows that may have refused `block`: those of the refused cycle, or with none
-/// of them in the reading, every gating window whose cycle still runs.
-fn refused_use(usage: &Option<Usage>, block: &Block, now: i64) -> Option<f64> {
-    let windows = policy::block_evidence_windows(usage, block);
-    let measured = || windows.iter().filter_map(|w| Some((w.reset_at.filter(|r| *r != 0), w.used_pct?)));
-    let refused = |reset: Option<i64>| reset.is_some_and(|r| resets_with(block, r));
-    let named = measured().any(|(reset, _)| refused(reset));
-    measured().filter(|(reset, _)| if named { refused(*reset) } else { reset.is_none_or(|r| r > now) }).map(|(_, used)| used).reduce(f64::max)
+/// The most `usage` reads as used on the windows of the cycle `block` was refused in, or with none of them in the reading,
+/// on those in use that state no reset. `None`: it tells nothing of the refused cycle.
+fn refused_use(usage: &Option<Usage>, block: &Block) -> Option<f64> {
+    let measured: Vec<(Option<i64>, f64)> =
+        policy::block_evidence_windows(usage, block).iter().filter_map(|w| Some((w.reset_at.filter(|r| *r != 0), w.used_pct?))).collect();
+    let refused = measured.iter().filter(|(reset, _)| reset.is_some_and(|r| resets_with(block, r))).map(|(_, used)| *used).reduce(f64::max);
+    refused.or_else(|| measured.iter().filter(|(reset, used)| reset.is_none() && *used > 0.0).map(|(_, used)| *used).reduce(f64::max))
 }
 
 /// A custom provider (`custom-<id>`) pools its API keys in the same roster.
@@ -812,12 +811,16 @@ impl AccountStore {
                         let resets = || measured.iter().filter_map(|w| w.reset_at);
                         let later_cycle = !resets().any(|reset| resets_with(&block, reset)) && resets().any(|reset| reset > block.blocked_until);
                         if !later_cycle {
-                            let used = refused_use(&usage, &block, now);
+                            // Read without the refused cycle, the windows that still run tell instead.
+                            let refused = refused_use(&usage, &block);
+                            let running = || measured.iter().filter(|w| w.reset_at.is_none_or(|r| r == 0 || r > now)).filter_map(|w| w.used_pct);
+                            let used = refused.or_else(|| running().reduce(f64::max));
                             let refilled = used.is_some_and(|used| peak.map_or(used <= 0.0, |peak| used < peak));
                             if room && refilled {
                                 return None;
                             }
-                            let used_pct = peak.into_iter().chain(used).reduce(f64::max);
+                            // Refilled while another gating window is full: from then on room alone lifts it.
+                            let used_pct = if refilled { Some(100.0) } else { peak.into_iter().chain(refused).reduce(f64::max) };
                             block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct });
                             return Some(block);
                         }
@@ -884,7 +887,7 @@ impl AccountStore {
                 blocked_peak: None,
             };
             if options.reset {
-                block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct: refused_use(&row.usage, &block, now) });
+                block.blocked_peak = Some(PeakUse { until: block.blocked_until, used_pct: refused_use(&row.usage, &block) });
             }
             let mut blocks: Vec<Block> =
                 row.blocks().into_iter().filter(|b| b.blocked_until > now && b.blocked_model.as_deref().unwrap_or("") != scope).collect();
