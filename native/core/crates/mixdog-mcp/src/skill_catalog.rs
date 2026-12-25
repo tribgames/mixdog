@@ -248,9 +248,10 @@ impl SkillCatalog {
         self.fresh().map(|every| self.in_use(&every))
     }
 
-    /// The names of the built-in skills a load the model makes at `cwd` delivers, from the list last collected under the current
-    /// settings, without a wait. Unlike [`cached`](Self::cached) it still answers after a change or where a root could not be
-    /// watched: a skill call's card cannot wait for the next collection. `None` until the first one.
+    /// The names of the built-in skills a load the model makes at `cwd` may deliver, from the list last collected under the current
+    /// settings, without a wait: one left to the user too, which loads once the user invoked it in the conversation. Unlike
+    /// [`cached`](Self::cached) it still answers after a change or where a root could not be watched: a skill call's card cannot
+    /// wait for the next collection. `None` until the first one.
     pub fn last_builtin_at(&self, cwd: &Path) -> Option<Vec<String>> {
         if skills_disabled_by_env() {
             return Some(Vec::new());
@@ -258,12 +259,7 @@ impl SkillCatalog {
         let every = self.last.load_full()?;
         let settings = self.settings.current();
         let in_use = settings.gate.in_use_where(&every, |s| settings.scopes.skill_allowed_for_cwd(s, cwd));
-        let loads = |s: &&&Arc<Skill>| {
-            s.source == SkillSource::Builtin
-                && settings.gate.refusal(s).is_none()
-                && !settings.gate.user_only(s)
-                && settings.scopes.skill_allowed_for_cwd(s, cwd)
-        };
+        let loads = |s: &&&Arc<Skill>| s.source == SkillSource::Builtin && settings.gate.refusal(s).is_none() && settings.scopes.skill_allowed_for_cwd(s, cwd);
         Some(in_use.iter().filter(loads).map(|s| s.name.clone()).collect())
     }
 

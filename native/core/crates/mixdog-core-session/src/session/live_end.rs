@@ -19,11 +19,13 @@ use serde_json::json;
 use super::failure_record::Facts;
 
 /// The names of the built-in skills a load at `cwd` delivers without a card, trimmed and lower-cased (`skillsStatus().skills`
-/// with `source === 'builtin'`, `builtinSkillNamesFor`, `turn-tool-cards.mjs:39-55`): the ones the `Skill` tool would load there
-/// now, not one another source's skill of the name stands before, nor one it would refuse. A live turn reads them when it makes a
-/// skill call, to know before the result exists whether the call has a card. `None`: the status could not be read.
+/// with `source === 'builtin'`, `builtinSkillNamesFor`, `turn-tool-cards.mjs:39-55`): the ones the `Skill` tool may load there
+/// now, not one another source's skill of the name stands before, nor one it would refuse whoever invoked it. A live turn reads
+/// them when it makes a skill call, to know before the result exists whether the call has a card. `None`: the status could not be read.
 pub trait BuiltinSkills: Send + Sync + 'static {
     fn names(&self, cwd: &std::path::Path) -> Option<HashSet<String>>;
+    /// A turn starts: a list never read, or changed since, is read again without holding the turn, for the calls to come.
+    fn refresh(&self);
 }
 
 /// `TURN_DONE_VERBS` (`tui/session/labels.mjs`).
@@ -509,6 +511,8 @@ mod tests {
         fn names(&self, _: &std::path::Path) -> Option<HashSet<String>> {
             self.0.clone()
         }
+
+        fn refresh(&self) {}
     }
 
     fn here() -> &'static std::path::Path {

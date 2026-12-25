@@ -410,13 +410,14 @@ async fn positioned_provisional_tool_call_keeps_id_and_started_at_across_commit_
 }
 
 /// A batch that loads a user's skill and a built-in one between reads: the user skill's card stands in its place from the call
-/// on and is marked so through the commit, the result and the record read again; the built-in load never brings one.
+/// on and is marked so through the commit, the result and the record read again; the built-in load never brings one. The skill
+/// list is first read as the turn starts.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_user_skills_card_stands_from_the_call_on_and_a_built_in_load_never_has_one() {
     let data = tempfile::tempdir().expect("data dir");
     let store = crate::session::tests::real_store(data.path()).await;
     let rig = Rig::new();
-    *rig.builtin_skills.0.lock().unwrap() = Some(["pdf".to_owned()].into());
+    *rig.builtin_skills.1.lock().unwrap() = Some(["pdf".to_owned()].into());
     let (stage_tx, mut stage_rx) = mpsc::unbounded_channel::<&'static str>();
     let (go_tx, go_rx) = mpsc::unbounded_channel::<()>();
     let steps = Arc::new(Mutex::new(Some((stage_tx, go_rx))));

@@ -697,6 +697,7 @@ impl SessionActor {
         #[cfg(any(test, feature = "test-support"))]
         self.ledger(format!("run:admitted:{}", work.id));
         self.reset_wake_state();
+        self.deps.builtin_skills.refresh();
         self.agent_idle_at = None;
         let started_at = self.deps.clock.now_ms();
         let opening = self.turn_loop.is_none();

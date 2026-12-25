@@ -109,6 +109,15 @@ impl mixdog_core_session::session::BuiltinSkills for CatalogBuiltinSkills {
     fn names(&self, cwd: &std::path::Path) -> Option<std::collections::HashSet<String>> {
         self.0.last_builtin_at(cwd).map(|names| names.iter().map(|name| name.trim().to_lowercase()).collect())
     }
+
+    fn refresh(&self) {
+        let catalog = self.0.clone();
+        mixdog_rt::spawn("skills.refresh", mixdog_rt::TaskClass::Work, async move {
+            if let Err(error) = catalog.every_skill().await {
+                tracing::warn!("the skill list could not be read for the turn's skill cards: {error}");
+            }
+        });
+    }
 }
 
 /// The connection table as the terminal run notice's audience on the app feed.

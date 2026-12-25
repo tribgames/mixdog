@@ -683,7 +683,11 @@ fn is_transcript_hidden_tool_row(value: &Value) -> bool {
     if is_transcript_hidden_control_tool_name(&target.name) || is_task_wait_tool_call(&target.name, &target.args) {
         return true;
     }
-    if ["imported", "skillShown"].iter().any(|key| fld(Some(value), key) == Some(&Value::Bool(true))) {
+    if fld(Some(value), "imported") == Some(&Value::Bool(true)) {
+        return false;
+    }
+    // The mark speaks for a call without a result; the result, once there, decides alone.
+    if fld(Some(value), "skillShown") == Some(&Value::Bool(true)) && mixdog_js::js_trim(text(fld(Some(value), "result"))).is_empty() {
         return false;
     }
     is_transcript_hidden_tool_item(value)
@@ -2011,9 +2015,14 @@ mod tests {
         assert_eq!(user_skill.len(), 1);
         let failed_skill = merged(&[skill("s-fail", "failed", Some("Error: unknown skill"), true)]);
         assert_eq!(failed_skill.len(), 1);
-        let mut shown = skill("s-shown", "interrupted", None, false);
-        shown["meta"]["ext"] = json!({ "skillShown": true });
-        assert_eq!(merged(&[shown]).len(), 1, "a card shown from the call on stays without a result");
+        let marked = |status: &str, output: Option<&str>| {
+            let mut item = skill("s-shown", status, output, output.is_some());
+            item["meta"]["ext"] = json!({ "skillShown": true });
+            merged(&[item]).len()
+        };
+        assert_eq!(marked("interrupted", None), 1, "a card shown from the call on stays without a result");
+        assert_eq!(marked("completed", Some("Loaded skill: mine")), 1);
+        assert_eq!(marked("completed", Some("Loaded built-in skill: pdf")), 0, "the result says what was loaded");
 
         let marker = "[ran tools: Skill ×1]";
         let imported = json!({

@@ -138,6 +138,7 @@ test("a user skill's card stands in its place from the call on; its result adds,
   // A built-in load is told as none: the reads around it are one card before and after its result.
   assert.deepEqual(ids(batch()), ['r1']);
   assert.deepEqual(ids(batch('Loaded built-in skill: pdf')), ['r1']);
+  assert.deepEqual(ids(batch('Loaded built-in skill: pdf', told)), ['r1'], 'the result decides over the mark');
 });
 
 test('the records a merge draws nothing for stand at the row merged after them', () => {

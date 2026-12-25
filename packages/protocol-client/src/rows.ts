@@ -480,8 +480,8 @@ function toolMetaField(value: unknown): Obj {
 
 /** A tool row the transcript does not show: a control tool, a task wait, a pending/unanswered skill call or a built-in skill
  * load, a `call_tool` bridge request judged as the tool it runs. An uncommitted provisional call shows as the row its commit
- * keeps. Imported runs carry counts only (never results) and stay shown. `skillShown`: the core knew as the call was made that
- * the skill is no built-in one, so its row stands from the call on, not from its result. */
+ * keeps. Imported runs carry counts only (never results) and stay shown. `skillShown`: the core took the skill for no built-in
+ * one as the call was made, so its row stands from the call on; the result, once there, decides alone. */
 export function isTranscriptHiddenToolRow(row: {
   name?: unknown;
   args?: unknown;
@@ -504,7 +504,7 @@ export function isTranscriptHiddenToolRow(row: {
     node.isTaskWaitToolCall(String(target.name ?? ''), target.args)
   )
     return true;
-  if (row.imported === true || row.skillShown === true) return false;
+  if (row.imported === true || (row.skillShown === true && !text(row.result).trim())) return false;
   return node.isTranscriptHiddenToolItem({ name: target.name, result: row.result });
 }
 

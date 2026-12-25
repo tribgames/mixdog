@@ -104,8 +104,8 @@ impl mixdog_mcp::skill_catalog::SkillSettingsSource for Settings {
     }
 }
 
-/// The names of the skills whose load shows no card, read from the kept list: a built-in the model's load would deliver, not
-/// one turned off, left to the user or replaced by the user's own skill of the name.
+/// The names of the skills whose load shows no card, read from the kept list: a built-in the model's load may deliver, one left
+/// to the user included (it loads once the user invoked it), not one turned off or replaced by the user's own skill of the name.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_kept_list_names_the_built_in_skills_a_load_delivers() {
     let dir = tempfile::tempdir().unwrap();
@@ -136,9 +136,10 @@ async fn the_kept_list_names_the_built_in_skills_a_load_delivers() {
     watch.attach(Arc::new(FolderWatcher::new(watch.sink()).unwrap()));
     assert_eq!(catalog.last_builtin_at(&base), None, "nothing is read yet");
     catalog.skills().await.unwrap();
-    assert_eq!(catalog.last_builtin_at(&base), Some(vec!["docx".to_owned()]));
+    let kept = Some(vec!["docx".to_owned(), "mine-only".to_owned()]);
+    assert_eq!(catalog.last_builtin_at(&base), kept);
     catalog.invalidate();
-    assert_eq!(catalog.last_builtin_at(&base), Some(vec!["docx".to_owned()]), "a list to collect again still answers");
+    assert_eq!(catalog.last_builtin_at(&base), kept, "a list to collect again still answers");
 }
 
 /// The skill list follows outside edits: a skills root that does not exist when the list is first read, then a skill
