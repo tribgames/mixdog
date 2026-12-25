@@ -16,6 +16,7 @@ mod clock_control;
 mod integration;
 mod markers;
 mod profiles;
+mod prompt_line;
 mod replay;
 mod tab;
 
@@ -64,6 +65,7 @@ pub use markers::MarkerScanner;
 pub use markers::Utf8Decoder;
 pub use profiles::ShellProfile;
 pub use profiles::ShellProfileInfo;
+pub use prompt_line::PromptLine;
 pub use replay::REPLAY_BUFFER_LIMIT;
 pub use replay::Replay;
 pub use replay::ReplayBuffer;
@@ -714,12 +716,12 @@ impl TerminalTabs {
             output: std::sync::OnceLock::new(),
             shell: shell.id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| shell_label(&shell.path)),
             cwd: request.cwd.clone().filter(|c| !c.is_empty()),
-            tells_width: cfg!(windows) && plan.integration == Some(Integration::Powershell),
             state: Mutex::new(TabState {
                 buffer,
                 scanner: plan.integration.map(|_| MarkerScanner::default()),
                 decoder: Utf8Decoder::default(),
                 activity: ActivityTracker::new(plan.integration == Some(Integration::Cmd)),
+                line: None,
                 exited: false,
                 paused_by: BTreeSet::new(),
                 size: (cols, rows),
@@ -918,6 +920,9 @@ impl TerminalTabs {
     fn note_input(tab: &Tab, data: &str) {
         let mut state = tab.lock();
         if state.scanner.is_some() {
+            if let Some(line) = state.line.as_mut() {
+                line.typed(data);
+            }
             let change = state.activity.input(data);
             tab.publish_after_output(&mut state, change);
         }

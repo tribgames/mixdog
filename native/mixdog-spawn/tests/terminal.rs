@@ -511,32 +511,116 @@ impl Rig {
     }
 }
 
+/// A real PowerShell of this machine behind a prompt of 62 cells, started 40 columns wide. Ctrl+G reports, in the window's title, what
+/// PSReadLine holds and the cursor's column; Ctrl+U clears the line, Ctrl+P steps back through the history and Ctrl+B
+/// selects a word back, each with a report, because a key a resize overtakes can get lost in the console. Its first line keeps the test out of the user's own history (and, naming a "key", is kept out
+/// itself).
+#[cfg(windows)]
+struct ReadLine {
+    rig: Rig,
+    id: &'static str,
+    reports: usize,
+}
+
+#[cfg(windows)]
+impl ReadLine {
+    const REPORT: &str = "function report { $line = $null; $at = 0; \
+        [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$at); \
+        [Console]::Title = \"REPORT$((++$global:reports))=$line@$([Console]::CursorLeft)\" + 'END' }; \
+        Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { report }; \
+        Set-PSReadLineKeyHandler -Chord Ctrl+p -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::PreviousHistory(); report }; \
+        Set-PSReadLineKeyHandler -Chord Ctrl+b -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::SelectBackwardWord(); report }; \
+        Set-PSReadLineKeyHandler -Chord Ctrl+u -ScriptBlock { [Microsoft.PowerShell.PSConsoleReadLine]::RevertLine(); report }";
+    async fn open(shell: &str, id: &'static str) -> Option<Self> {
+        let mut rig = rig(id).await;
+        rig.tabs.profiles().await.iter().find(|profile| profile.id == shell)?;
+        rig.profile = rig.tabs.resolve_profile(shell).await.expect("a listed profile resolves");
+        rig.tabs.ensure(Some(id), EnsureRequest { cols: Some(40), ..rig.request() }).await.unwrap();
+        let mut line = Self { rig, id, reports: 0 };
+        line.type_in(&format!("Set-PSReadLineOption -HistorySaveStyle SaveNothing; $global:__mixdogUserPrompt = {{ 'q' * 60 + '> ' }}; {}\r", Self::REPORT));
+        line.rig.wait_text(id, &"q".repeat(40)).await;
+        assert_eq!(line.report().await, "@22");
+        Some(line)
+    }
+
+    fn type_in(&self, data: &str) {
+        assert!(self.rig.tabs.write(self.id, data).is_none(), "the terminal's input has room");
+    }
+
+    fn resize(&self, cols: u32) {
+        self.rig.tabs.resize(self.id, cols, 30, "");
+    }
+
+    /// The line and the cursor's column once all input typed so far is handled.
+    async fn report(&mut self) -> String {
+        self.press("\x07").await
+    }
+
+    /// The same once `key`, one that reports, is handled.
+    async fn press(&mut self, key: &str) -> String {
+        self.reports += 1;
+        self.type_in(key);
+        let report = format!("REPORT{}=", self.reports);
+        self.rig.wait_text(self.id, &report).await;
+        let text = self.rig.tabs.snapshot(self.id, None).unwrap().text;
+        text.rsplit(&report).next().unwrap().split("END").next().unwrap().to_owned()
+    }
+}
 /// The console wraps a prompt anew at a new width and PSReadLine forgets how long it was: the line typed next must still stand behind the
-/// whole prompt, not over it.
+/// whole prompt, not over it. A changed edit mode drops the key PSReadLine is told of the width by.
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_line_typed_at_a_new_width_stands_behind_a_prompt_that_was_wrapped() {
-    let mut rig = rig("new-width").await;
-    let profiles = rig.tabs.profiles().await;
-    let powershell = profiles.iter().find(|profile| profile.id == "pwsh" || profile.id == "windows-powershell").expect("Windows has a PowerShell");
-    rig.profile = rig.tabs.resolve_profile(&powershell.id).await.expect("a listed profile resolves");
-    let id = "term_new_width";
-    rig.tabs.ensure(Some(id), EnsureRequest { cols: Some(40), ..rig.request() }).await.unwrap();
-    // A prompt of 62 cells, and a key that tells the cursor's column in the window title.
-    let setup = "$global:__mixdogPrompt = { 'q' * 60 + '> ' }; Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { [Console]::Title = \
-                 \"$([Console]::CursorLeft)COLUMN\" + 'AT' }\r";
-    let write = |data: &str| assert!(rig.tabs.write(id, data).is_none(), "the terminal's input has room");
-    write(setup);
-    rig.wait_text(id, &"q".repeat(40)).await;
+    for (shell, id) in [("pwsh", "term_width_7"), ("windows-powershell", "term_width_5")] {
+        let Some(mut line) = ReadLine::open(shell, id).await else { continue };
+        line.resize(100);
+        line.type_in("ab");
+        assert_eq!(line.report().await, "ab@64", "{shell}: two characters behind a prompt of 62");
 
-    rig.tabs.resize(id, 100, 30, "");
-    write("ab\x07");
-    rig.wait_text(id, "COLUMNAT").await;
-    let text = rig.tabs.snapshot(id, None).unwrap().text;
-    let before = text.split("COLUMNAT").next().unwrap();
-    assert_eq!(before.rsplit(';').next(), Some("64"), "the cursor's column after two characters typed behind a prompt of 62");
+        line.press("\x15").await;
+        line.type_in(&format!("Set-PSReadLineOption -EditMode Emacs; {}\r", ReadLine::REPORT));
+        assert_eq!(line.report().await, "@62", "{shell}");
+        line.resize(40);
+        line.type_in("a");
+        assert_eq!(line.report().await, "a@23", "{shell}: in another edit mode");
+        line.resize(100);
+        line.type_in("b");
+        assert_eq!(line.report().await, "ab@64", "{shell}: in another edit mode");
+    }
 }
 
+/// PSReadLine ends a selection and a step through the history with the next key that does not go on with it: a new width must not be one.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_width_leaves_a_selection_and_a_step_through_the_history() {
+    for (shell, id) in [("pwsh", "term_steps_7"), ("windows-powershell", "term_steps_5")] {
+        let Some(mut line) = ReadLine::open(shell, id).await else { continue };
+        line.resize(100);
+        for command in ["'one'\r", "'two'\r", "'three'\r"] {
+            line.type_in(command);
+            line.report().await;
+        }
+        for (width, wraps) in [(80, "fits"), (40, "wraps")] {
+            line.resize(100);
+            assert_eq!(line.press("\x15").await, "@62", "{shell}: an empty line");
+            line.press("\x10").await;
+            let second_last = line.press("\x10").await;
+            assert!(second_last.starts_with("'two'@"), "{shell}: {second_last}");
+            line.resize(width);
+            let report = line.press("\x10").await;
+            assert!(report.starts_with("'one'@"), "{shell}: a step back from the second last command where the prompt {wraps}: {report}");
+
+            line.resize(100);
+            assert_eq!(line.press("\x15").await, "@62", "{shell}: an empty line");
+            line.type_in("hello world");
+            line.press("\x02").await;
+            line.resize(width);
+            line.type_in("X");
+            let report = line.report().await;
+            assert!(report.starts_with("hello X@"), "{shell}: a character replaces the selection where the prompt {wraps}: {report}");
+        }
+    }
+}
 /// Node's size-owner claim model (`terminal-manager.ts` `resize`): a phone's claim sets the size and the
 /// newest claim owns, a claim of zero size releases it, a resize without a claim is ignored while any
 /// claim stands, and a connection closing releases nothing (the lease does).

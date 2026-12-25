@@ -3,6 +3,7 @@
 //!   ESC ] 697 ; P BEL        a prompt is showing
 //!   ESC ] 697 ; C BEL        the line just entered starts running
 //!   ESC ] 697 ; D ; <n> BEL  the command finished with exit code n
+//!   ESC ] 697 ; W ; <width> ; <length> ; <keys> BEL  a line is read behind a prompt (see [`PromptLine`])
 //! (ST = ESC \ is accepted in place of BEL.) The scanner removes every complete marker from the
 //! stream before it is buffered or shown, so a replay trimmed mid-sequence can never expose
 //! marker text. It works on bytes, on the reader thread.
@@ -13,11 +14,14 @@ use std::time::Duration;
 
 use mixdog_rt::TimerHandle;
 
+use super::prompt_line::PromptLine;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Marker {
     Prompt,
     Start,
     Done { exit_code: Option<i64> },
+    Line(PromptLine),
 }
 
 const PREFIX: &[u8] = b"\x1b]697;";
@@ -29,6 +33,7 @@ fn parse(body: &[u8]) -> Option<Marker> {
         b"P" => Some(Marker::Prompt),
         b"C" => Some(Marker::Start),
         b"D" => Some(Marker::Done { exit_code: None }),
+        _ if body.starts_with(b"W;") => PromptLine::parse(std::str::from_utf8(&body[2..]).ok()?).map(Marker::Line),
         _ => {
             let digits = body.strip_prefix(b"D;")?;
             let negative = digits.first() == Some(&b'-');

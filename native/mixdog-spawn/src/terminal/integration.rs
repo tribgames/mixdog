@@ -58,18 +58,73 @@ if (Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction Silentl
 }
 "##;
 
-/// What [`Tab::sync_size`](super::tab::Tab::sync_size) types at a Windows PowerShell prompt after a resize: Ctrl+Alt+Shift+F12.
+/// What [`Tab::sync_size`](super::tab::Tab::sync_size) types at a Windows PowerShell prompt that a new width puts elsewhere: Ctrl+Alt+Shift+F12.
 pub(super) const POWERSHELL_RESIZED_KEY: &str = "\x1b[24;8~";
 
-/// PSReadLine keeps the column its prompt ends in and, at a new width, only takes the remainder of it by that width. Once the prompt has
-/// been wrapped the row it ends in is forgotten, and the line typed next is written over the prompt. The console wrapped the prompt anew
-/// itself and its cursor is right, so the prompt's end is found back from the cursor. PSReadLine learns it from a prompt that prints nothing
-/// but moves there; the user's own prompt does not run again. The resize and the key reach the console by different pipes: the key waits
-/// for the width to change.
+/// Tells [`PromptLine`](super::prompt_line::PromptLine) of every line PSReadLine starts to read, and handles the key it asks for.
+///
+/// A changed edit mode drops every key binding, so the key is bound again before the line is told of; where it cannot be, or the user has
+/// it for something else, nothing is told. The prompt's cells are those of its text when it ends where the cursor is; a prompt that
+/// prints by other means is wrapped where the row above ends in a character.
+///
+/// The console wrapped the prompt anew itself and its cursor is right, so the prompt's end is found back from the cursor. PSReadLine learns
+/// it from a prompt that prints nothing but moves there; the user's own prompt does not run again. PSReadLine ends a selection, a step
+/// through the history or a completion with a key that did not go on with it, which it sees by a count of its own: the counts that run are
+/// raised. The resize and the key reach the console by different pipes: the key waits for the width to change.
 const POWERSHELL_RESIZED_SCRIPT: &str = r##"
 if ($global:__mixdogReadLine) {
-  $global:__mixdogWidth = $Host.UI.RawUI.BufferSize.Width
+  $global:__mixdogUserPrompt = $global:__mixdogPrompt
+  $global:__mixdogPrompt = { ($global:__mixdogPrompted = & $global:__mixdogUserPrompt) }
+  $global:__mixdogUserReadLine = $global:__mixdogReadLine
+  $global:__mixdogReadLine = {
+    $ok = $?
+    & $global:__mixdogTellLine
+    if (-not $ok) { Write-Error -Message 'failed' -ErrorAction Ignore }
+    & $global:__mixdogUserReadLine
+  }
+  $global:__mixdogTellLine = {
+    if ($Host.IsRunspacePushed) { return }
+    try {
+      $bound = 0
+      $opening = 0
+      foreach ($key in [Microsoft.PowerShell.PSConsoleReadLine]::GetKeyHandlers($true, $false)) {
+        if ($key.Function -eq 'MixdogResized') { $bound++; continue }
+        if ($key.Key -match '^<?(Shift\+Ctrl\+Alt|Ctrl\+Alt\+Shift|Ctrl\+Shift\+Alt)\+F12>?$') { return }
+        if ($key.Key -notmatch '.,' -and $key.Function -notin 'MenuComplete', 'ReverseSearchHistory', 'ForwardSearchHistory') { continue }
+        if ($key.Key -match '^<?Ctrl\+([a-z])\b') { $opening = $opening -bor (1 -shl ([int][char]$Matches[1].ToLower() - 96)) }
+        elseif ($key.Key -match '^<?Tab\b') { $opening = $opening -bor (1 -shl 9) }
+        elseif ($key.Key -match '^<?Ctrl\+(Spacebar|@)') { $opening = $opening -bor 1 }
+      }
+      $vi = [int]((Get-PSReadLineOption).EditMode -eq 'Vi')
+      if ($bound -lt 1 + $vi) {
+        $key = @{ Chord = 'Ctrl+Alt+Shift+F12'; BriefDescription = 'MixdogResized'; ScriptBlock = $global:__mixdogResized }
+        Set-PSReadLineKeyHandler @key
+        if ($vi) { Set-PSReadLineKeyHandler @key -ViMode Command }
+      }
+      $screen = $Host.UI.RawUI
+      $width = $global:__mixdogWidth = $screen.BufferSize.Width
+      $x = $screen.CursorPosition.X
+      $text = (-join $global:__mixdogPrompted) -replace '\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|[\[(][0-?]*[ -/]*[@-~])'
+      $length = $screen.LengthInBufferCells(($text -split "`n")[-1])
+      if ($length -ne $x -and $length -lt $width) {
+        $length = $x
+        for ($y = $screen.CursorPosition.Y - 1; $y -ge 0; $y--) {
+          $edge = New-Object System.Management.Automation.Host.Rectangle ($width - 1), $y, ($width - 1), $y
+          if ($screen.GetBufferContents($edge)[0, 0].Character -eq ' ') { break }
+          $length += $width
+        }
+      }
+      & $global:__mixdogMark ('W;{0};{1};{2:x}' -f $width, $length, $opening)
+    } catch { }
+  }
   $global:__mixdogResized = {
+    try {
+      $reader = [Microsoft.PowerShell.PSConsoleReadLine].GetField('_singleton', 'NonPublic, Static').GetValue($null)
+      foreach ($name in 'visualSelection', 'anyHistory', 'recallHistory', 'searchHistory', 'tab', 'kill', 'yank', 'yankLastArg', 'moveToLine', 'moveToEndOfLine') {
+        $count = $reader.GetType().GetField("_${name}CommandCount", 'NonPublic, Instance')
+        if ($count -and $count.GetValue($reader) -gt 0) { $count.SetValue($reader, $count.GetValue($reader) + 1) }
+      }
+    } catch { }
     if ($Host.IsRunspacePushed) { return }
     $prompt = $function:prompt
     try {
@@ -105,10 +160,6 @@ if ($global:__mixdogReadLine) {
     } finally {
       $function:global:prompt = $prompt
     }
-  }
-  Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock $global:__mixdogResized
-  if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
-    Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ViMode Command -ScriptBlock $global:__mixdogResized
   }
 }
 "##;

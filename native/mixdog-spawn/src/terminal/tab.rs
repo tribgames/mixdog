@@ -1,4 +1,5 @@
 use super::integration::POWERSHELL_RESIZED_KEY;
+use super::prompt_line::PromptLine;
 use super::*;
 use crate::manager::OutputFilter;
 
@@ -8,6 +9,8 @@ pub(super) struct TabState {
     pub(super) scanner: Option<MarkerScanner>,
     pub(super) decoder: Utf8Decoder,
     pub(super) activity: ActivityTracker,
+    /// The line PowerShell reads now, when it is to be told of a new width.
+    pub(super) line: Option<PromptLine>,
     pub(super) exited: bool,
     /// Connections that hold the producer paused (their ids are the `client` keys of `connection_closed`): the PTY reader is one
     /// per tab, so it runs only while no connection holds it. One connection's resume cannot release another's pause.
@@ -76,8 +79,6 @@ pub(super) struct Tab {
     pub(super) output: std::sync::OnceLock<Arc<Feed>>,
     pub(super) shell: String,
     pub(super) cwd: Option<String>,
-    /// The shell is told of a new width at its prompt ([`POWERSHELL_RESIZED_KEY`]).
-    pub(super) tells_width: bool,
     /// Lock order, outermost first: `TerminalTabs::tabs`, `TerminalTabs::cursor_floors`,
     /// `Tab::pty_gate`, the process feed's state (the reader admitting a chunk, [`TabFilter::admitted`]), `Tab::state`. No code holds
     /// `state` while calling the process manager or taking an earlier lock: it copies what it needs out and drops the guard first.
@@ -285,23 +286,23 @@ impl Tab {
     /// lock.
     pub(super) fn sync_size(&self) {
         let _gate = self.gate();
-        let ((cols, rows), exited, before) = {
+        let ((cols, rows), exited) = {
             let state = self.lock();
-            (state.size, state.exited, state.buffer.grid())
+            (state.size, state.exited)
         };
         // A racing exit is not an error.
         if !exited && self.manager.resize_pty(&self.handle, PtySize { cols, rows }).is_ok() {
             // After the OS took the size: output admitted before is the old grid's. Output the shell wrote before the resize and the
             // pump has not admitted yet (in the PTY's pipe or the reader's hand) is admitted after and named the new grid: no OS call
             // tells it apart.
-            let at_prompt = {
+            let keys = {
                 let mut state = self.lock();
                 state.buffer.set_grid(cols, rows);
-                matches!(state.activity.state(), Some(ActivityState::Idle | ActivityState::Finished))
+                state.line.as_mut().map_or(0, |line| line.resized(cols))
             };
-            if self.tells_width && at_prompt && before.is_some_and(|grid| grid.cols != cols) {
+            if keys > 0 {
                 // Input that finds no room is dropped: the line being typed then stands as the shell puts it.
-                let _ = self.manager.write_input(&self.handle, POWERSHELL_RESIZED_KEY.as_bytes().to_vec());
+                let _ = self.manager.write_input(&self.handle, POWERSHELL_RESIZED_KEY.repeat(keys).into_bytes());
             }
         }
     }
@@ -344,6 +345,13 @@ impl TabFilter {
         }
         let mut changed = false;
         for marker in self.markers.drain(..) {
+            state.line = match marker {
+                Marker::Line(line) => Some(line),
+                _ => None,
+            };
+            if state.line.is_some() {
+                continue;
+            }
             let change = state.activity.marker(marker);
             changed |= change.is_some();
             self.tab.publish_after_output(&mut state, change);

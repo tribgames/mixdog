@@ -57,11 +57,6 @@ impl ReplayBuffer {
         self.grids.push_back(ReplayGrid { at: self.appended, cols, rows });
     }
 
-    /// The PTY's grid now.
-    pub fn grid(&self) -> Option<ReplayGrid> {
-        self.grids.back().copied()
-    }
-
     pub fn append(&mut self, text: &str) {
         let units: Vec<u16> = text.encode_utf16().collect();
         if units.is_empty() {

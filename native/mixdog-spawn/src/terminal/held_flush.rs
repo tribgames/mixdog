@@ -20,12 +20,12 @@ fn tab() -> Arc<Tab> {
         output: std::sync::OnceLock::new(),
         shell: "pwsh".to_owned(),
         cwd: None,
-        tells_width: false,
         state: Mutex::new(TabState {
             buffer: ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0),
             scanner: Some(MarkerScanner::default()),
             decoder: Utf8Decoder::default(),
             activity: ActivityTracker::new(false),
+            line: None,
             exited: false,
             paused_by: BTreeSet::new(),
             size: (80, 24),

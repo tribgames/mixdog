@@ -17,6 +17,8 @@ type Paragraph = {
   widths: number[];
   /** Characters before the cursor, when the cursor is in it. */
   cursor?: number;
+  /** Characters up to its last visible one, or to the cursor: blank ones may follow. */
+  shown: number;
 };
 type Screen = { cols: number; rows: number; paragraphs: Paragraph[] };
 
@@ -36,12 +38,25 @@ function textEnd(line: IBufferLine, cols: number): number {
   return 0;
 }
 
+/** Whether the blanks at the end of a row were printed: the pseudoconsole prints them only on a row it wrapped, and clears them on any other.
+ *  It prints up to eight there anyway, and all of those with a look of their own. */
+function blanksPrinted(line: IBufferLine, cols: number): boolean {
+  for (let x = cols - 1; x >= Math.max(0, cols - 9); x -= 1) {
+    const cell = line.getCell(x);
+    if (cell?.getChars() !== ' ' || !cell.isAttributeDefault()) return false;
+  }
+  return true;
+}
+
 /** The screen as the pseudoconsole has it: its first row starts a line there, also where xterm's scrollback has the start of it. */
 function readScreen(buffer: IBuffer, cols: number, rows: number): Screen {
   const paragraphs: Paragraph[] = [];
   const line = (row: number) => buffer.getLine(buffer.baseY + row);
   // Blank rows a line was wrapped over count as text there: PSReadLine leaves them where it cleared what it had shown.
-  const wrapsOn = (row: number) => row < rows - 1 && line(row + 1)?.isWrapped === true;
+  const wrapsOn = (row: number) => {
+    const at = line(row);
+    return at !== undefined && ((row < rows - 1 && line(row + 1)?.isWrapped === true) || blanksPrinted(at, cols));
+  };
   let last = buffer.cursorY;
   for (let row = rows - 1; row > last; row -= 1) {
     const at = line(row);
@@ -50,22 +65,30 @@ function readScreen(buffer: IBuffer, cols: number, rows: number): Screen {
   for (let row = 0; row <= last; row += 1) {
     const at = line(row);
     if (!at) break;
-    const next = wrapsOn(row) ? line(row + 1) : undefined;
-    let end = textEnd(at, cols);
-    if (next) {
+    const visible = textEnd(at, cols);
+    let end = visible;
+    if (wrapsOn(row)) {
       // A wide character that did not fit left the last column empty.
-      const pushed = !at.getCell(cols - 1)?.getChars() && next.getCell(0)?.getWidth() === 2;
+      const pushed =
+        !at.getCell(cols - 1)?.getChars() &&
+        line(row + 1)
+          ?.getCell(0)
+          ?.getWidth() === 2;
       end = pushed ? cols - 1 : cols;
     }
     let paragraph = paragraphs.at(-1);
-    if (!paragraph || !at.isWrapped) {
-      paragraph = { row, widths: [] };
+    const above = row > 0 ? line(row - 1) : undefined;
+    if (!paragraph || !(at.isWrapped || (above && blanksPrinted(above, cols)))) {
+      paragraph = { row, widths: [], shown: 0 };
       paragraphs.push(paragraph);
     }
     if (row === buffer.cursorY) {
       paragraph.cursor = paragraph.widths.length + rowWidths(at, buffer.cursorX).length;
       end = Math.max(end, buffer.cursorX);
+      paragraph.shown = paragraph.cursor;
     }
+    if (visible > 0)
+      paragraph.shown = Math.max(paragraph.shown, paragraph.widths.length + rowWidths(at, visible).length);
     paragraph.widths.push(...rowWidths(at, end));
   }
   return { cols, rows, paragraphs };
@@ -86,10 +109,25 @@ function wrap({ widths, cursor }: Paragraph, cols: number): { height: number; cu
   if (cursor === widths.length) place = at.x < cols ? { ...at } : { x: 0, y: at.y + 1 };
   return { height: Math.max(at.y, place.y) + 1, cursor: place };
 }
-/** Where the pseudoconsole's first row is after the resize: `rows` further into `paragraph`. */
+
+/** Where the pseudoconsole's first row is after the resize: `rows` further into `paragraph`. It takes a lower height
+ *  after the new width: the last row of the last line, when it is empty, is gone by then. The row with the cursor stays. */
 function firstRow(screen: Screen, cols: number, rows: number): { paragraph: number; rows: number } {
-  const heights = screen.paragraphs.map((paragraph) => wrap(paragraph, cols).height);
-  let gone = Math.max(0, heights.reduce((sum, height) => sum + height, 0) - rows);
+  const wrapped = screen.paragraphs.map((paragraph) => wrap(paragraph, cols));
+  const heights = wrapped.map(({ height }) => height);
+  let total = 0;
+  let cursor = 0;
+  screen.paragraphs.forEach((paragraph, index) => {
+    if (paragraph.cursor !== undefined) cursor = total + wrapped[index].cursor.y;
+    total += heights[index];
+  });
+  let gone = Math.min(cursor, Math.max(0, total - Math.max(rows, screen.rows)));
+  if (rows < screen.rows) {
+    const last = screen.paragraphs[heights.length - 1];
+    const shown = wrap({ ...last, widths: last.widths.slice(0, last.shown) }, cols).height;
+    if (cols !== screen.cols && shown < heights[heights.length - 1]) total -= 1;
+    gone = Math.max(gone, Math.min(cursor, total - rows));
+  }
   let paragraph = 0;
   while (gone >= heights[paragraph] && paragraph < heights.length - 1) {
     gone -= heights[paragraph];
