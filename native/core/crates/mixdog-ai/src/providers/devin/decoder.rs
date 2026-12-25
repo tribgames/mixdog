@@ -67,6 +67,7 @@ pub struct DevinDecoder {
     calls: Vec<Call>,
     active_call: Option<usize>,
     usage: Option<Usage>,
+    reasoning_tokens: Option<u64>,
     credits: Option<Value>,
     stop_reason: i32,
     exposure: Exposure,
@@ -108,6 +109,7 @@ impl DevinDecoder {
             calls: Vec::new(),
             active_call: None,
             usage: None,
+            reasoning_tokens: None,
             credits: None,
             stop_reason: stop::UNSPECIFIED,
             exposure: Exposure::default(),
@@ -145,7 +147,8 @@ impl DevinDecoder {
     }
 
     fn report_billing(&mut self, msg: &ChatResponse, events: &mut Vec<StreamEvent>) {
-        let reported_usage = msg.usage.is_some();
+        let reported_usage = msg.usage.is_some() || msg.reasoning_tokens.is_some();
+        self.reasoning_tokens = msg.reasoning_tokens.or(self.reasoning_tokens);
         if let Some(stats) = &msg.usage {
             let read = stats.cache_read_tokens;
             let write = stats.cache_write_tokens;
@@ -187,6 +190,7 @@ impl DevinDecoder {
         if (reported_usage || cost != 0 || committed != 0 || acu != 0.0)
             && let Some(mut usage) = self.usage.clone()
         {
+            usage.reasoning_tokens = self.reasoning_tokens;
             if let (Some(raw), Some(credits)) = (usage.raw.as_mut(), self.credits.as_ref()) {
                 raw["credits"] = credits.clone();
             }
@@ -471,6 +475,36 @@ mod progress_tests {
         assert_eq!((usage.input_tokens, usage.output_tokens), (7, 3));
         assert_eq!(usage.raw.as_ref().unwrap()["credits"]["cost"], 5);
         assert_eq!(decoder.signatures, ["sig"]);
+    }
+
+    /// The count arrives in the response's own metrics, in the usage's frame or a later one.
+    #[test]
+    fn the_reasoning_part_of_the_output_is_counted() {
+        use crate::providers::connect::pb::Writer;
+
+        let mut metric = Writer::new();
+        metric.string(1, "Reasoning tokens");
+        metric.fixed32(2, 41.0);
+        let mut dimension = Writer::new();
+        dimension.message(4, metric);
+        dimension.string(5, "reasoning_tokens");
+        let mut group = Writer::new();
+        group.string(1, "Token Usage");
+        group.message(2, dimension);
+        let mut usage = Writer::new();
+        usage.varint(3, 50);
+        let (mut first, mut second) = (Writer::new(), Writer::new());
+        first.message(7, usage);
+        second.message(28, group);
+
+        let mut decoder = DevinDecoder::new(ProviderId::from("devin"), "m", Vec::new());
+        let mut events = Vec::new();
+        for frame in [first, second] {
+            decoder.apply(ChatResponse::decode(&frame.finish()).unwrap(), &mut events);
+        }
+        let counts: Vec<_> =
+            events.iter().filter_map(|e| if let StreamEvent::Usage(u) = e { Some((u.output_tokens, u.reasoning_tokens)) } else { None }).collect();
+        assert_eq!(counts, [(50, None), (50, Some(41))]);
     }
 
     fn message(wire: &Value) -> ChatResponse {

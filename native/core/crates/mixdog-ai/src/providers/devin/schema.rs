@@ -327,6 +327,39 @@ pub struct ChatResponse {
     pub delta_signature_type: String,
     pub committed_acu_cost: f64,
     pub actual_model_uid: String,
+    /// The reasoning part of the output count, which `usage` has no field for; a response's metrics may state it.
+    pub reasoning_tokens: Option<u64>,
+}
+
+/// The value of a `ResponseDimensionGroup`'s cumulative metric that counts reasoning tokens.
+fn reasoning_metric(group: &[u8]) -> Result<Option<u64>, PbError> {
+    let mut found = None;
+    let mut dimensions = Reader::new(group);
+    while let Some((n, dimension)) = dimensions.next_field()? {
+        if n != 2 {
+            continue;
+        }
+        let (mut uid, mut value) = (String::new(), None);
+        let mut fields = Reader::new(dimension.bytes());
+        while let Some((n, v)) = fields.next_field()? {
+            match n {
+                4 => {
+                    let mut metric = Reader::new(v.bytes());
+                    while let Some((n, v)) = metric.next_field()? {
+                        if n == 2 {
+                            value = Some(v.as_f32().round() as u64);
+                        }
+                    }
+                }
+                5 => uid = v.text(),
+                _ => {}
+            }
+        }
+        if matches!(uid.as_str(), "reasoning_tokens" | "output_reasoning_tokens") {
+            found = value.or(found);
+        }
+    }
+    Ok(found)
 }
 
 impl ChatResponse {
@@ -347,6 +380,7 @@ impl ChatResponse {
                 21 => out.delta_signature_type = v.text(),
                 22 => out.committed_acu_cost = v.as_f64(),
                 23 => out.actual_model_uid = v.text(),
+                28 => out.reasoning_tokens = reasoning_metric(v.bytes())?.or(out.reasoning_tokens),
                 _ => {}
             }
         }
