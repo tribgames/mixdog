@@ -21,6 +21,7 @@ mod hygiene;
 mod invocation;
 mod jobs;
 pub mod path_locks;
+mod plain;
 mod psfix;
 pub(crate) mod scan;
 pub(crate) mod settle;

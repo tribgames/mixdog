@@ -69,7 +69,7 @@ fn a_shell_cards_command_reaches_the_row_whole() {
     let card = |command: &str| OutboundCard::build("shell", &json!({ "command": command }), ActionKind::Delete).to_json();
     let row =
         |outbound: Value| normalize_tool_approval_request(json!({ "kind": "outbound", "name": "shell", "outbound": outbound }).as_object().unwrap(), "1", 0);
-    assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command }));
+    assert_eq!(row(card(&command))["outbound"]["details"], json!({ "command": command, "effect": "unverified" }));
     let long = "z".repeat(40_005);
     assert_eq!(row(card(&long))["outbound"]["details"]["command"], json!("z".repeat(40_000)));
     let mail = json!({ "category": "email", "target": "t", "account": "a", "payload": "", "editable": [], "details": { "to": format!(" a\n{} ", "b".repeat(250)), "note": "x" } });
