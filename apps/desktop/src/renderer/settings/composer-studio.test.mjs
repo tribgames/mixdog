@@ -492,6 +492,21 @@ test('each zone has an order of hiding of its own, changed by the keys and by a 
   );
 });
 
+test('what does not fit at the whole width stands dimmed in the order of hiding, under the tray', async (t) => {
+  await renderStudio(t, { layout: three });
+  assert.equal(find('.composer-studio-hiding'), null, 'all of it fits');
+  // Room for one piece in each row.
+  rowWidth = 50;
+  await press(find('.composer-studio-tray [data-studio-id="context"]'));
+  assert.ok(find('.composer-studio-tray'), 'there is more to add');
+  const dimmed = (zone) => ranks(zone).filter((id) => find(`[data-studio-rank="${id}"]`).hasAttribute('data-hidden'));
+  assert.deepEqual([dimmed('island').length, dimmed('below').length], [3, 2]);
+  assert.deepEqual(
+    [dimmed('island'), dimmed('below')].map((ids) => ids.sort()),
+    [outOf('island').sort(), outOf('below').sort()]
+  );
+});
+
 test('a press on usage opens its settings in place of the tray: what is picked is stored for that provider alone', async (t) => {
   await renderStudio(t, {
     usage: HOST_ROWS,

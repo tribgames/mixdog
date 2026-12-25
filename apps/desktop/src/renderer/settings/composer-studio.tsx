@@ -277,7 +277,16 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
       onChange={save}
     />
   );
-  let controls = width === null ? pieces : hiding;
+  // An element too many for the whole width is in neither the preview nor the tray: the order of hiding shows it.
+  const crowded = Object.values(hidden).some((ids) => ids.some(isListed));
+  const both = (
+    <>
+      {pieces}
+      {hiding}
+    </>
+  );
+  let controls = hiding;
+  if (width === null) controls = crowded ? both : pieces;
   if (open)
     controls = (
       <StudioFaces
@@ -298,13 +307,7 @@ function ComposerStudio({ snapshot }: Pick<PanelContext, 'snapshot'>) {
         onBack={close}
       />
     );
-  else if (phone)
-    controls = (
-      <>
-        {pieces}
-        {hiding}
-      </>
-    );
+  else if (phone) controls = both;
 
   return (
     <div
