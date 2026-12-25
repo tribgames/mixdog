@@ -12,6 +12,7 @@ import { app, BrowserWindow, screen, webContents, type WebContents } from 'elect
 
 import { registerBrowserIpc } from '../../ipc-browser';
 import { createBrowserHost } from '../host';
+import { overPageWindow } from '../over-page-view';
 import { browserPageView, browserPageWindow } from '../page-window';
 import { type BrowserPart, type BrowserViewPart, type BrowserPartWindows, separateBrowserHost } from '../part-views';
 
@@ -72,6 +73,7 @@ async function run(): Promise<unknown> {
     window.webContents.on('console-message', ({ level, message }) => {
       if (level === 'error') console.error(message);
     });
+    window.webContents.setWindowOpenHandler((details) => overPageWindow(window, details) ?? { action: 'deny' });
     if (native) window.showInactive();
     return window;
   };

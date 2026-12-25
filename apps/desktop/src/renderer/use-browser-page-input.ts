@@ -7,7 +7,6 @@ import type {
   FocusEvent,
   FormEvent,
   CompositionEvent,
-  WheelEvent,
 } from 'react';
 import type { DesktopBrowserPageAction } from '../shared/contract';
 import { remoteBrowserImagePoint } from '../shared/remote-browser';
@@ -24,6 +23,21 @@ export interface BrowserPageInputClient {
   fire(action: DesktopBrowserPageAction, token?: string): void;
   shortcut(shortcut: string): void;
   inputToken(): string;
+}
+
+/** Scrolling over `surface` is the page's and never the app's. React's own wheel listener is passive and cannot say so. */
+export function usePageWheel(surface: RefObject<HTMLElement | null>, onWheel: (event: WheelEvent) => void): void {
+  const latest = useRef(onWheel);
+  latest.current = onWheel;
+  useEffect(() => {
+    const element = surface.current;
+    if (!element) return undefined;
+    const listener = (event: WheelEvent) => {
+      if (!(event.target as Element).closest('[data-over-page]')) latest.current(event);
+    };
+    element.addEventListener('wheel', listener, { passive: false });
+    return () => element.removeEventListener('wheel', listener);
+  }, [surface]);
 }
 
 const POINTER_BUTTONS: Partial<Record<number, 'middle' | 'right'>> = { 1: 'middle', 2: 'right' };
@@ -177,7 +191,8 @@ export function useBrowserPageInput(
     onKeyUp: () => {
       if (sendAtOnce.current) bar.keyUp();
     },
-    onWheel: (event: WheelEvent<HTMLDivElement>) => {
+    /** For `usePageWheel`. */
+    onWheel: (event: WheelEvent) => {
       const position = point(event.clientX, event.clientY);
       if (!position) return;
       event.preventDefault();
@@ -187,7 +202,7 @@ export function useBrowserPageInput(
       }
       let unit = 1;
       if (event.deltaMode === 1) unit = 16;
-      else if (event.deltaMode === 2) unit = event.currentTarget.clientHeight;
+      else if (event.deltaMode === 2) unit = (event.currentTarget as HTMLElement).clientHeight;
       const frame = client.frame()!;
       const bounds = image.current!.getBoundingClientRect();
       const scale = Math.min(bounds.width / frame.width, bounds.height / frame.height);

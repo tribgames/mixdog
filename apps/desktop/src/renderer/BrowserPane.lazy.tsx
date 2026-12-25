@@ -559,7 +559,7 @@ function DesktopBrowserPane({
             // A load failure only covers the page: the display keeps reading
             // it, so a navigation from anywhere else clears the failure.
             active={active && !importOpen}
-            native={!fixedViewport}
+            native={!fixedViewport && !remoteDriving && !pageFailure && painted && Boolean(currentUrl)}
           />
           <BrowserPageOverlays
             painted={painted}

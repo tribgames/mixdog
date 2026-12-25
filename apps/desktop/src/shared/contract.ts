@@ -49,6 +49,7 @@ import type {
   DesktopCapabilityResult,
 } from './contract-capabilities';
 import type { BrowserPermissionPolicy } from './browser-permission-policy';
+import type { OverPagePlace } from './browser-over-page';
 import type { DesktopSettingKey, DesktopSettings, SessionRetentionSettingKey } from './contract-settings';
 import type {
   DesktopPetAppLayout,
@@ -1240,8 +1241,15 @@ export interface DesktopApi {
    *  present pages natively; the pane then keeps its pixel display. */
   browserPresentNative?(
     sessionId: string,
-    rect: { x: number; y: number; width: number; height: number } | null
-  ): Promise<{ enabled: boolean; shown: boolean }>;
+    rect: { x: number; y: number; width: number; height: number } | null,
+    /** `focus`: the page takes the keyboard. `over`: the views over the page (shared/browser-over-page.ts). */
+    placement?: { focus?: boolean; over?: OverPagePlace[] }
+  ): Promise<{
+    enabled: boolean;
+    shown: boolean;
+    /** The page that left the window had the keyboard. */
+    focused?: boolean;
+  }>;
   /** Apply pane-owned device emulation to the exact visible Browser guest. */
   browserConfigureGuestViewport?(
     sessionId: string,

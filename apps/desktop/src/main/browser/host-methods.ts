@@ -90,14 +90,14 @@ export function createBrowserHostDisplayMethods(options: {
       options.fullscreen?.reconcile(browserSessionId(sessionId));
       return options.pageSurface.metadata(browserSessionId(sessionId));
     },
-    browserPresentNative(sessionId, rect) {
+    browserPresentNative(sessionId, rect, placement) {
       if (!nativeViews) return { enabled: false, shown: false };
       const owner = browserSessionId(sessionId);
       if (views.isGone(owner)) return { enabled: true, shown: false };
       const guest = rect ? views.currentGuest(owner) : null;
-      const shown = nativeViews.present(owner, rect);
+      const { shown, focused } = nativeViews.present(owner, rect, placement);
       display.setNativeShown(owner, shown ? guest : null);
-      return { enabled: true, shown };
+      return { enabled: true, shown, focused };
     },
     setGuestActive(sessionId, webContentsId, active, pixels = active) {
       const owner = browserSessionId(sessionId);

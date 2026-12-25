@@ -4,14 +4,20 @@ import { registerHooks } from 'node:module';
 import test from 'node:test';
 
 let ids = 0;
+/** Which page has the keyboard. */
+let focused = null;
 class Contents extends EventEmitter {
   id = ++ids;
   destroyed = false;
   isDestroyed = () => this.destroyed;
   isOffscreen = () => false;
-  isFocused = () => false;
+  isFocused = () => focused === this;
   getZoomFactor = () => 1;
-  focus() {}
+  focus() {
+    focused = this;
+    this.emit('focus');
+  }
+  setWindowOpenHandler() {}
   close() {
     if (this.destroyed) return;
     this.destroyed = true;
@@ -19,7 +25,9 @@ class Contents extends EventEmitter {
   }
 }
 class View {
-  webContents = new Contents();
+  constructor({ webContents = new Contents() } = {}) {
+    this.webContents = webContents;
+  }
   setBackgroundColor() {}
   setBounds(bounds) {
     this.bounds = bounds;
@@ -40,10 +48,14 @@ class Window extends EventEmitter {
     this.contentView = {
       children,
       // A view has one parent: one still in another window is a mistake Electron answers with a crash or a stray view.
-      addChildView(view) {
+      addChildView(view, index = children.length) {
+        if (view.parent === this) {
+          this.removeChildView(view);
+          if (view.webContents === focused) focused = null;
+        }
         assert.equal(view.parent ?? null, null, 'the view is still in another window');
         view.parent = this;
-        children.push(view);
+        children.splice(index, 0, view);
       },
       removeChildView(view) {
         assert.equal(view.parent, this);
@@ -54,6 +66,8 @@ class Window extends EventEmitter {
   }
   isDestroyed = () => this.destroyed;
   isVisible = () => this.visible;
+  active = true;
+  isFocused = () => this.active;
   isMinimized = () => this.minimized;
   getContentSize = () => this.size;
   setContentSize(width, height) {
@@ -87,6 +101,7 @@ registerHooks({
 });
 const { createBrowserNativeViews } = await import('./native-view.ts');
 const { browserPageView, createBrowserPageWindow } = await import('./page-window.ts');
+const { overPageWindow } = await import('./over-page-view.ts');
 
 const RECT = { x: 10, y: 20, width: 500, height: 400 };
 const WIDE = { x: 0, y: 60, width: 900, height: 700 };
@@ -124,17 +139,17 @@ function fixture() {
 
 test('a page goes to a window of its own and back as the same view, whatever the main window does meanwhile', () => {
   const { main, apart, guest, view, views, where, stand } = fixture();
-  assert.equal(views.present('main', RECT), true);
+  assert.equal(views.present('main', RECT).shown, true);
   assert.equal(where(), 'main');
 
   stand('apart');
   assert.equal(where(), 'own', 'it runs on between the two');
-  assert.equal(views.present('apart', WIDE), true);
+  assert.equal(views.present('apart', WIDE).shown, true);
   assert.equal(where(), 'apart');
   assert.deepEqual(view.bounds, WIDE);
 
   // The main window's pane still asks for it until it folds, and is hidden, shown, reloaded and folded.
-  assert.equal(views.present('main', RECT), false);
+  assert.equal(views.present('main', RECT).shown, false);
   main.set({ visible: false }, 'hide');
   main.set({ visible: true }, 'show');
   main.webContents.emit('did-start-navigation', {}, 'app://', false, true);
@@ -156,7 +171,7 @@ test('a page goes to a window of its own and back as the same view, whatever the
   views.present('apart', null);
   assert.equal(where(), 'own');
   apart.destroy();
-  assert.equal(views.present('main', RECT), true);
+  assert.equal(views.present('main', RECT).shown, true);
   assert.equal(where(), 'main');
   assert.deepEqual(view.bounds, RECT);
   assert.equal(guest.isDestroyed(), false);
@@ -181,6 +196,99 @@ test('a separate window whose page starts over parks its own page and no other',
   assert.equal(where(), 'apart');
   apart.webContents.emit('render-process-gone');
   assert.equal(where(), 'own');
-  assert.equal(views.present('apart', WIDE), true);
+  assert.equal(views.present('apart', WIDE).shown, true);
   assert.equal(where(), 'apart');
+});
+
+test('the keyboard follows the page: told of when it leaves the window, given back as it returns', async () => {
+  const { main, guest, views } = fixture();
+  views.present('main', RECT);
+  assert.equal(guest.isFocused(), false, 'only when asked');
+  guest.focus();
+  assert.deepEqual(views.present('main', null), { shown: false, focused: true });
+  assert.equal(main.webContents.isFocused(), true);
+  assert.deepEqual(views.present('main', RECT, { focus: true }), { shown: true, focused: false });
+  assert.equal(guest.isFocused(), true);
+  // The system takes the focus from a window before it says it is minimised.
+  focused = null;
+  main.set({ minimized: true, active: false }, 'minimize');
+  main.set({ minimized: false }, 'restore');
+  main.webContents.focus();
+  main.set({ active: true }, 'focus');
+  await new Promise(setImmediate);
+  assert.equal(guest.isFocused(), true, 'a window brought back is typed in where it was');
+  // Its own renderer may be the one to take the page out, and the user may turn to the shell meanwhile.
+  for (const used of [false, true]) {
+    guest.focus();
+    focused = null;
+    main.active = false;
+    views.present('main', null);
+    main.webContents.focus();
+    main.active = true;
+    if (used) main.webContents.emit('input-event', {}, { type: 'mouseDown' });
+    views.present('main', RECT);
+    await new Promise(setImmediate);
+    assert.equal(guest.isFocused(), !used);
+  }
+  assert.equal(views.present('main', null).focused, false);
+});
+
+test('the renderer opens no window but an empty view over its pages, which takes the keyboard from nobody', async () => {
+  const { main, guest, view, views } = fixture();
+  const name = 'mixdog-over-page-1';
+  for (const details of [
+    { url: 'https://a.example/', frameName: name },
+    { url: 'about:blank', frameName: '' },
+    { url: 'about:blank', frameName: 'other' },
+  ]) {
+    assert.equal(overPageWindow(main, details), null, JSON.stringify(details));
+  }
+  const over = overPageWindow(main, { url: 'about:blank', frameName: name }).createWindow({
+    webContents: new Contents(),
+  });
+  const above = main.contentView.children.find(({ webContents }) => webContents === over);
+  const rect = { x: 90, y: 170, width: 100, height: 48 };
+  views.present('main', RECT, {
+    over: [
+      { name, rect },
+      { name: 'mixdog-over-page-gone', rect },
+    ],
+  });
+  assert.deepEqual(above.bounds, rect);
+  assert.deepEqual(main.contentView.children, [view, above], 'over the page, whichever came first');
+
+  guest.focus();
+  over.emit('before-mouse-event');
+  over.focus();
+  await new Promise(setImmediate);
+  assert.equal(guest.isFocused(), true);
+
+  over.close();
+  assert.deepEqual(main.contentView.children, [view]);
+});
+
+test('a page in fullscreen fills its window whatever its pane asks, and goes back where it is wanted', () => {
+  const { main, guest, view, views, where } = fixture();
+  views.present('main', RECT);
+  const other = { parent: null };
+  main.contentView.addChildView(other);
+  main.size = [1200, 800];
+  guest.emit('enter-html-full-screen');
+  assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1200, height: 800 });
+  assert.equal(main.contentView.children.at(-1), view, 'over what floats on the page');
+  main.set({ size: [1920, 1080] }, 'resize');
+  views.present('main', WIDE);
+  views.present('main', null);
+  assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1920, height: 1080 });
+  views.present('main', WIDE);
+  guest.focus();
+  guest.emit('leave-html-full-screen');
+  assert.deepEqual(view.bounds, WIDE);
+  assert.equal(guest.isFocused(), true);
+  assert.deepEqual(main.contentView.children, [view, other]);
+
+  guest.emit('enter-html-full-screen');
+  views.present('main', null);
+  guest.emit('leave-html-full-screen');
+  assert.equal(where(), 'own', 'nobody shows it any more');
 });

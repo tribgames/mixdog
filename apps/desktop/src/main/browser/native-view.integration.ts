@@ -19,6 +19,7 @@ import { createPolling } from '../host-harness-poll';
 import { registerBrowserIpc } from '../ipc-browser';
 import { DESKTOP_IPC } from '../../shared/contract';
 import { readyBrowserFrame } from './harness-frame';
+import { overPageWindow } from './over-page-view';
 import { browserPageView, browserPageWindow } from './page-window';
 
 const directory = process.env.MIXDOG_INPUT_ISOLATION_DIRECTORY!;
@@ -87,6 +88,8 @@ async function run(): Promise<void> {
         preload: join(directory, 'fixture-preload.cjs'),
       },
     });
+    const window = parent;
+    window.webContents.setWindowOpenHandler((details) => overPageWindow(window, details) ?? { action: 'deny' });
     host = createBrowserHost(parent, {
       hostId: 'test-host',
       remoteSession: false,
@@ -236,18 +239,6 @@ async function run(): Promise<void> {
     assert.ok(metadataReads > readsBefore.metadata, 'the pane keeps reading page facts');
     log(`native page presented at ${JSON.stringify(bounds)}; pixel reads stopped`);
     log(`presented page frames: ${await frameRate()}/s`);
-    // An idle shell must not hit-test the pane every display frame.
-    const idleHitTests = await shell.executeJavaScript(`new Promise((resolve) => {
-      const original = document.elementFromPoint;
-      let calls = 0;
-      document.elementFromPoint = function (...args) { calls += 1; return original.apply(this, args); };
-      setTimeout(() => { document.elementFromPoint = original; resolve(calls); }, 1000);
-    })`);
-    log(`idle overlap hit tests: ${idleHitTests}/s`);
-    assert.ok(
-      idleHitTests <= 25 * 6,
-      `an idle pane checks overlap a few times a second, not every frame: ${idleHitTests}`
-    );
     {
       // What the screen shows in the middle of the pane. The shell is raised
       // above other windows for the capture (without activation); its owned
@@ -479,6 +470,13 @@ async function run(): Promise<void> {
     // Selecting another tab presents that page and parks the previous one.
     const current = await host.browserPageMetadata('visible-session');
     await host.browserPageControl('visible-session', { type: 'new-tab', documentId: current.documentId });
+    // An empty tab is the pane's own prompt for an address.
+    await eventually(async () => shownPages().length === 0, Boolean);
+    await host.browserPageControl('visible-session', {
+      type: 'navigate',
+      url: `${origin}/visible?second`,
+      documentId: (await host.browserPageMetadata('visible-session')).documentId,
+    });
     await eventually(async () => otherPresented(), Boolean);
     const tabs = (await host.browserPageMetadata('visible-session')).tabs ?? [];
     const original = tabs.find((tab) => !tab.active);

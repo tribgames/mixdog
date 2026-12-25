@@ -150,6 +150,7 @@ import { reportDefaultsSeparation } from './protocol/defaults-separation';
 import { ensurePrivateRuntimeRoot, resolveRuntimeRoot } from '../shared/core-src/runtime/shared/runtime-root.mjs';
 import { conversationsOver } from '../shared/surface-owner';
 import type { BrowserHost } from './browser/host-types';
+import { overPageWindow } from './browser/over-page-view';
 import { browserPaneReports } from './browser/pane-reports';
 import { isBrowserViewPart, separateBrowserHost } from './browser/part-views';
 import { claimResources } from './host/claim-resources';
@@ -2603,9 +2604,9 @@ function installRendererHangRecovery(window: BrowserWindow): void {
   });
 }
 
-/** The renderer stays on the document it was opened with, and opens no others. */
+/** The renderer stays on the document it was opened with, and opens no others but the views over its native pages. */
 function installNavigationGuards(window: BrowserWindow, isAllowedNavigation: (candidate: string) => boolean): void {
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.setWindowOpenHandler((details) => overPageWindow(window, details) ?? { action: 'deny' });
   window.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedNavigation(url)) event.preventDefault();
   });

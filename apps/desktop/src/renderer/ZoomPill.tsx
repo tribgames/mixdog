@@ -144,6 +144,8 @@ export function ZoomPill({
     <div
       ref={rootRef}
       className="browser-zoom-pill"
+      // A native page would hide it: native-page-presentation.ts.
+      data-over-page=""
       role="group"
       aria-label={t('Zoom')}
       // Pointer events on the pill must never reach the surface below: the

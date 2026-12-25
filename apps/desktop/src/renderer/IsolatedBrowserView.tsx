@@ -1,6 +1,6 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { createBrowserPageClient, type BrowserPageElement } from './browser-page-client';
-import { useBrowserPageInput } from './use-browser-page-input';
+import { useBrowserPageInput, usePageWheel } from './use-browser-page-input';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
 import { reportBrowserPanelShown } from './browser-panel-presence';
 import { t } from './i18n';
@@ -12,13 +12,12 @@ import { createBrowserDisplayHealth } from './browser-display-health';
 import { createBrowserPresentationLoop } from './browser-presentation-loop';
 import { createBrowserPixelPresentation } from './browser-pixel-presentation';
 import { BrowserPageList } from './BrowserPageList';
+import { presentPageNatively } from './native-page-presentation';
 import { BrowserPagePrompts } from './BrowserPagePrompts';
 import './desktop/browser-isolated-view.css';
 
 /** Metadata cadence while the page draws itself natively. */
 const NATIVE_METADATA_INTERVAL_MS = 100;
-/** Overlap re-check for shell UI that moves without a DOM change. */
-const NATIVE_OVERLAP_FALLBACK_MS = 250;
 /** Visibility and timers for the presentation loops. */
 const WINDOW_CLOCK = {
   visible: () => document.visibilityState !== 'hidden',
@@ -44,6 +43,7 @@ export const IsolatedBrowserView = forwardRef<
 >(function IsolatedBrowserView({ sessionId, active, className, native = false }, ref) {
   const element = useRef<HTMLDivElement | null>(null);
   const surface = useRef<HTMLDivElement | null>(null);
+  const cover = useRef<HTMLDivElement | null>(null);
   const [nativeShown, setNativeShown] = useState(false);
   const nativeShownRef = useRef(false);
   const wakeDisplay = useRef<() => void>(() => {});
@@ -105,6 +105,7 @@ export const IsolatedBrowserView = forwardRef<
     };
   }, [client, sessionId, canvasId]);
   const input = useBrowserPageInput(client, image, keyboard);
+  usePageWheel(surface, input.onWheel);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -184,108 +185,35 @@ export const IsolatedBrowserView = forwardRef<
     };
   }, [active, client, presentation]);
 
-  // A native page always paints above the shell, so any shell overlap parks it and the pixel display takes over.
-  // The overlap check runs on change events, not every frame: at 165 Hz that alone kept the shell and GPU busy on a static page.
+  // The app's own notices over the page are drawn over its picture.
+  const notice = Boolean(failure || metadataFailure || actionFailure || unconfirmedText);
+  const nativeAllowed = active && native && !notice;
   useEffect(() => {
     const present = window.mixdogDesktop?.browserPresentNative;
-    if (!active || !native || !present) return undefined;
-    type Rect = { x: number; y: number; width: number; height: number };
-    let stopped = false;
-    let animation = 0;
-    let fallback = 0;
-    const mutations = new MutationObserver(() => schedule());
-    const resizes = new ResizeObserver(() => schedule());
-    const stop = () => {
-      stopped = true;
-      window.cancelAnimationFrame(animation);
-      window.clearInterval(fallback);
-      mutations.disconnect();
-      resizes.disconnect();
-      window.removeEventListener('resize', schedule);
-      document.removeEventListener('scroll', schedule, true);
-      document.removeEventListener('visibilitychange', schedule);
-      recheckNative.current = () => {};
-    };
-    let sent: string | undefined;
-    let wanted: { rect: Rect | null } | null = null;
-    let inFlight = false;
-    const show = (shown: boolean) => {
-      if (nativeShownRef.current === shown) return;
-      nativeShownRef.current = shown;
-      setNativeShown(shown);
+    const face = surface.current;
+    if (!nativeAllowed || !present || !face || !cover.current) return undefined;
+    const shown = (next: boolean) => {
+      nativeShownRef.current = next;
+      setNativeShown(next);
       wakeDisplay.current();
     };
-    const clearRect = (): Rect | null => {
-      const face = surface.current;
-      const page = client.metadata();
-      if (!face || !page || page.dialog || page.fileChooser || document.visibilityState === 'hidden') return null;
-      const bounds = face.getBoundingClientRect();
-      const left = Math.max(0, bounds.left);
-      const top = Math.max(0, bounds.top);
-      const right = Math.min(window.innerWidth, bounds.right);
-      const bottom = Math.min(window.innerHeight, bounds.bottom);
-      if (right - left < 2 || bottom - top < 2) return null;
-      for (let row = 0; row < 5; row++) {
-        for (let column = 0; column < 5; column++) {
-          const hit = document.elementFromPoint(
-            left + 1 + ((right - left - 2) * column) / 4,
-            top + 1 + ((bottom - top - 2) * row) / 4
-          );
-          if (!hit || !face.contains(hit)) return null;
-        }
-      }
-      return { x: left, y: top, width: right - left, height: bottom - top };
-    };
-    const flush = () => {
-      if (stopped || inFlight || !wanted) return;
-      const { rect } = wanted;
-      wanted = null;
-      inFlight = true;
-      present(sessionId, rect)
-        .then(
-          (result) => {
-            if (stopped) return;
-            if (!result.enabled) stop();
-            show(result.enabled && result.shown);
-          },
-          () => {
-            if (!stopped) show(false);
-          }
-        )
-        .finally(() => {
-          inFlight = false;
-          flush();
-        });
-    };
-    const check = () => {
-      animation = 0;
-      if (stopped) return;
-      const rect = clearRect();
-      const key = rect ? `${client.metadata()?.webContentsId}:${rect.x}:${rect.y}:${rect.width}:${rect.height}` : '';
-      if (key === sent) return;
-      sent = key;
-      wanted = { rect };
-      flush();
-    };
-    function schedule() {
-      if (!stopped && !animation) animation = window.requestAnimationFrame(check);
-    }
-    mutations.observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
-    if (surface.current) resizes.observe(surface.current);
-    window.addEventListener('resize', schedule);
-    document.addEventListener('scroll', schedule, true);
-    document.addEventListener('visibilitychange', schedule);
-    // CSS animations and transitions move shell UI without touching the DOM.
-    fallback = window.setInterval(schedule, NATIVE_OVERLAP_FALLBACK_MS);
-    recheckNative.current = schedule;
-    check();
+    const presentation = presentPageNatively({
+      face,
+      cover: cover.current,
+      keyboard: () => keyboard.current,
+      page: client.metadata,
+      present: (rect, placement) => present(sessionId, rect, placement),
+      picture: () => client.poll(true),
+      shown,
+    });
+    recheckNative.current = presentation.recheck;
     return () => {
-      stop();
+      recheckNative.current = () => {};
+      presentation.stop();
       void present(sessionId, null).catch(() => {});
-      nativeShownRef.current = false;
-      setNativeShown(false);
+      shown(false);
     };
-  }, [active, native, client, sessionId]);
+  }, [nativeAllowed, client, sessionId]);
   // A new page frame (tab switch, page dialog) can change what may be shown.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new frame is the trigger; the body only calls the latest recheck.
   useEffect(() => recheckNative.current(), [frame]);
@@ -328,7 +256,6 @@ export const IsolatedBrowserView = forwardRef<
         onPointerUp={input.onPointerUp}
         onPointerCancel={input.onPointerCancel}
         onLostPointerCapture={input.onPointerCancel}
-        onWheel={input.onWheel}
         onContextMenu={(event) => event.preventDefault()}
       >
         <div className="browser-isolated-pixels" ref={pixels} />
@@ -348,6 +275,7 @@ export const IsolatedBrowserView = forwardRef<
           onCompositionEnd={input.onCompositionEnd}
         />
       </div>
+      <div ref={cover} className="browser-isolated-cover" aria-hidden="true" />
       {frame && (
         <BrowserPagePrompts
           key={`${frame.documentId}:${frame.dialog?.id ?? frame.fileChooser?.id ?? ''}`}

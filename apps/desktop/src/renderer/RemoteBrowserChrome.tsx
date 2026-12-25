@@ -28,7 +28,7 @@ import type { RemoteZoom } from './remote-browser-view';
 import type { createPhoneTouchController } from './remote-browser-touch';
 import { SEND_BAR_SENTINEL } from './remote-send-bar';
 import { REMOTE_WEBRTC_REJECTED_MESSAGE } from './remote-webrtc-viewer';
-import type { PageTypingField, useBrowserPageInput } from './use-browser-page-input';
+import { type PageTypingField, type useBrowserPageInput, usePageWheel } from './use-browser-page-input';
 import type { StreamFrameMeta } from './use-remote-browser-stream';
 import { useTypingLine } from './use-typing-line';
 import { useZoomBarVisible } from './zoom-bar-pref';
@@ -482,6 +482,7 @@ export function RemoteBrowserContent({
       ? new WordedError(t('Input was not sent.'))
       : actionFailure;
   useTouchContactReader(contentRef, touch);
+  usePageWheel(contentRef, input.onWheel);
   const pointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.pointerType !== 'touch') {
       finishComposition();
@@ -518,7 +519,6 @@ export function RemoteBrowserContent({
         if (event.pointerType !== 'touch') input.onPointerCancel();
         else touchLost?.(event.pointerId);
       }}
-      onWheel={input.onWheel}
       onContextMenu={(event) => event.preventDefault()}
     >
       {imageUrl && (

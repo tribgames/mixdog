@@ -80,6 +80,14 @@
   inset: 0;
 }
 
+/* Over the page and what floats on it (the zoom pill's 3), under everything that covers them. */
+.browser-isolated-cover {
+  position: absolute;
+  z-index: 4;
+  inset: 0;
+  pointer-events: none;
+}
+
 .browser-isolated-pixels {
   position: absolute;
   inset: 0;

@@ -406,12 +406,14 @@ test('mouse maps to hover and press/release for the shown document', async () =>
 test('the mouse wheel maps to page wheel input', async () => {
   await withPane(async ({ state }) => {
     const content = await showFrame(state);
+    const wheel = new window.WheelEvent('wheel', {
+      ...{ bubbles: true, cancelable: true, clientX: 50, clientY: 25, deltaY: 40 },
+    });
     await act(async () => {
-      content.dispatchEvent(
-        new window.WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 50, clientY: 25, deltaY: 40 })
-      );
+      content.dispatchEvent(wheel);
     });
     await flush();
+    assert.equal(wheel.defaultPrevented, true, 'the page scrolls, the app does not');
     assert.equal(state.controls.at(-1).input.type, 'wheel');
     assert.equal(state.controls.at(-1).input.deltaY, 40);
   });

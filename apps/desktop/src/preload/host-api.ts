@@ -222,7 +222,8 @@ export function createHostApi({
     browserReleasePage: (pageId) => invokeIpc(DESKTOP_IPC.browserReleasePage, pageId),
     browserPageControl: (sessionId, input) => invokeIpc(DESKTOP_IPC.browserPageControl, sessionId, input),
     browserPageMetadata: (sessionId) => invokeIpc(DESKTOP_IPC.browserPageMetadata, sessionId),
-    browserPresentNative: (sessionId, rect) => invokeIpc(DESKTOP_IPC.browserPresentNative, sessionId, rect),
+    browserPresentNative: (sessionId, rect, placement) =>
+      invokeIpc(DESKTOP_IPC.browserPresentNative, sessionId, rect, placement),
     browserConfigureGuestViewport: (sessionId, webContentsId, config) =>
       invokeIpc(DESKTOP_IPC.browserConfigureGuestViewport, sessionId, webContentsId, config),
     onBrowserGuestViewportChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserGuestViewportChanged, listener),

@@ -12,6 +12,7 @@ import type { BrowserHost } from './browser/host-types';
 import { normalizeSignedInSite } from './browser/signed-in-site-name';
 import type { IpcHandle as Handle } from './ipc';
 import { normalizeBrowserPageControl } from '../shared/browser-page-control';
+import type { OverPagePlace } from '../shared/browser-over-page';
 import {
   normalizeBrowserCredentialId,
   normalizeBrowserHistoryQuery,
@@ -145,6 +146,18 @@ function nativeRect(value: unknown): { x: number; y: number; width: number; heig
   return rect;
 }
 
+function nativePlacement(value: unknown): { focus: boolean; over: OverPagePlace[] } {
+  const { focus, over } = (value ?? {}) as { focus?: unknown; over?: unknown };
+  return {
+    focus: focus === true,
+    over: (Array.isArray(over) ? over.slice(0, 8) : []).map((place) => {
+      const rect = nativeRect(place?.rect);
+      if (!rect || typeof place.name !== 'string') throw new TypeError('Browser native placement is invalid.');
+      return { name: place.name, rect };
+    }),
+  };
+}
+
 function requiredGuestId(value: unknown): number {
   if (!Number.isSafeInteger(value) || Number(value) <= 0) {
     throw new TypeError('Browser guest id is invalid.');
@@ -213,9 +226,9 @@ export function registerBrowserIpc(options: BrowserIpcOptions): void {
     const pageId = requiredSessionId(sessionId);
     return guarded(pageId, () => browserHost.browserPageMetadata(pageId));
   });
-  handle(DESKTOP_IPC.browserPresentNative, (_event, sessionId, rect) => {
+  handle(DESKTOP_IPC.browserPresentNative, (_event, sessionId, rect, placement) => {
     if (!browserHost) return { enabled: false, shown: false };
-    return browserHost.browserPresentNative(requiredSessionId(sessionId), nativeRect(rect));
+    return browserHost.browserPresentNative(requiredSessionId(sessionId), nativeRect(rect), nativePlacement(placement));
   });
   const host = (feature: string): BrowserIpcHost => {
     if (!browserHost) throw new Error(`${feature} is unavailable in this app surface.`);

@@ -61,7 +61,7 @@ import { createBrowserLocalPageControl } from './local-page-control';
 import { closePage } from './leave-confirmation';
 import { readSignInPage, signInStarts } from './imported-sign-in';
 import { loginNavigationUrl, reloadPageAfterSignIn } from './login-takeover';
-import type { BrowserNativeRect } from './native-view';
+import type { BrowserNativePlacement, BrowserNativeRect } from './native-view';
 import { createNewTabWaiters, type NewTabWatch } from './new-tab-waiters';
 import { type BrowserPartWindows, followBrowserParts } from './part-views';
 import { createHandedOverPage, type TakeoverPage } from './user-takes-page';
@@ -124,7 +124,11 @@ export interface BrowserHost {
   browserPageMetadata(sessionId: string): Promise<DesktopBrowserPageFrame>;
   /** Show the session's current page natively at `rect` (shell CSS pixels), or
    *  park it. `enabled` is false when native presentation is not turned on. */
-  browserPresentNative(sessionId: string, rect: BrowserNativeRect | null): { enabled: boolean; shown: boolean };
+  browserPresentNative(
+    sessionId: string,
+    rect: BrowserNativeRect | null,
+    placement?: BrowserNativePlacement
+  ): { enabled: boolean; shown: boolean; focused?: boolean };
   /** Opt-in agent bridge: on serves the runtime's `browser` tool, off tears
    *  it down (server, discovery file, agent offscreen pages). The browser
    *  pane infrastructure stays live either way. */
