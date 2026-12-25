@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import {
+  buildSlowdownLines,
+  LIMITS,
+  parseCompiles,
+  readRuns,
+  recordRun,
+  slowerCrates,
+  slowerFiles,
+  slowerSuite,
+  testSlowdownLines,
+} from './duration-history.mjs';
+
+const FILES = Array.from({ length: 12 }, (_, index) => `f${index}.test.mjs`);
+// One run of the twelve files, 10 s elapsed and 5 s of CPU each, on a machine `elapsed`/`cpu` times slower.
+const run = ({ elapsed = 1, cpu = 1, changed = {}, suite } = {}) => ({
+  suite,
+  files: {
+    ...Object.fromEntries(FILES.map((file) => [file, [10_000 * elapsed, 5_000 * cpu]])),
+    ...changed,
+  },
+});
+const usual = Array.from({ length: 6 }, () => run({ suite: 'fast' }));
+
+test('a file over its CPU limit twice running is named with what it was; once is not', () => {
+  const slow = run({ changed: { 'f3.test.mjs': [20_000, 15_000] } });
+  assert.deepEqual(slowerFiles([...usual, slow]), []);
+  assert.deepEqual(testSlowdownLines([...usual, slow, slow]), [
+    '[slowdown] tests: f3.test.mjs 15.0 s CPU, normally 5.0 (x3.0)',
+  ]);
+});
+
+test('a busy machine slows every file and names none, and does not hide the one that grew', () => {
+  const busy = { elapsed: 3, cpu: 1.5 };
+  assert.deepEqual(slowerFiles([...usual, run(busy), run(busy)]), []);
+  const grew = run({ ...busy, changed: { 'f3.test.mjs': [30_000, 22_500] } });
+  assert.deepEqual(
+    slowerFiles([...usual, grew, grew]).map(({ name, now }) => [name, now]),
+    [['f3.test.mjs', 15_000]]
+  );
+});
+
+test('a file that waits longer without using more CPU is named by its elapsed time, only where a run can tell', () => {
+  const waits = run({ changed: { 'f3.test.mjs': [40_000, 5_000] } });
+  assert.deepEqual(
+    slowerFiles([...usual, waits, waits]).map(({ name, unit }) => [name, unit]),
+    [['f3.test.mjs', 's']]
+  );
+  const alone = { files: { 'f3.test.mjs': [40_000, 5_000] } };
+  assert.deepEqual(slowerFiles([...usual, alone, alone]), []);
+});
+
+test('too short a history names nothing', () => {
+  const slow = run({ suite: 'fast', changed: { 'f3.test.mjs': [90_000, 90_000] } });
+  assert.deepEqual(testSlowdownLines([...usual.slice(0, LIMITS.file.minRuns - 1), slow, slow]), []);
+  assert.deepEqual(testSlowdownLines([]), []);
+});
+
+test('a lane that grew by added files is named with them, against runs of the same lane only', () => {
+  const added = { 'new.test.mjs': [40_000, 40_000] };
+  const grown = run({ suite: 'fast', changed: added });
+  assert.equal(slowerSuite([...usual, grown, run({ suite: 'slow', changed: added })]), null);
+  const found = slowerSuite([...usual, grown, grown]);
+  assert.deepEqual([found.normal, found.now, found.added], [60_000, 100_000, 1]);
+  assert.equal(found.grew[0].name, 'new.test.mjs');
+});
+
+test('the shards of one gate run are one run, and a package without node_modules keeps no history', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'duration-history-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  await recordRun({ run: 'a', files: { 'x.test.mjs': [1, 1] } }, dir);
+  assert.deepEqual(await readRuns('a', dir), []);
+  mkdirSync(join(dir, 'node_modules'));
+  await recordRun({ run: 'a', files: { 'x.test.mjs': [1, 1] } }, dir);
+  await recordRun({ run: 'b', files: { 'x.test.mjs': [2, 2] } }, dir);
+  await recordRun({ run: 'a', suite: 'gate:local', files: { 'y.test.mjs': [3, 3] } }, dir);
+  assert.deepEqual(await readRuns('a', dir), [
+    { files: { 'x.test.mjs': [2, 2] } },
+    { suite: 'gate:local', files: { 'x.test.mjs': [1, 1], 'y.test.mjs': [3, 3] } },
+  ]);
+});
+
+const TARGET = 'D:\\pool\\a-target';
+const compile = (end, cpu, { crate = 'mixdog_core', code = 0, target = TARGET } = {}) =>
+  `${end}\t9.9\t${crate}\tlib\t${code}\t${target}\t${cpu}\t512`;
+
+test('a crate is slower when its recent compiles are, and only a run that compiled it says so', () => {
+  const { minRuns, recent } = LIMITS.crate;
+  const rows = [
+    ...Array.from({ length: minRuns }, (_, index) => compile(index, index % 2 ? 40 : 8)),
+    ...Array.from({ length: recent }, (_, index) => compile(1_000 + index, index % 2 ? 80 : 8)),
+    `${'\0'.repeat(40)}${compile(1_000 + recent, 80)}`,
+    compile(1_000 + recent, 900, { code: 101 }),
+  ];
+  const log = rows.join('\n');
+  const since = 1_000 + recent;
+  assert.deepEqual(buildSlowdownLines(log, '', { since, target: TARGET }), [
+    `[slowdown] build (upper quartile of the last ${recent} compiles): mixdog_core lib 80.0 s CPU, normally 40.0 (x2.0)`,
+  ]);
+  assert.deepEqual(slowerCrates(parseCompiles(log), { since, target: 'D:\\pool\\b-target' }), []);
+  assert.deepEqual(slowerCrates(parseCompiles(log), { since: since + 1, target: TARGET }), []);
+});
+
+test('libraries the shared cache refuses for an unlisted proc macro are counted for this run', () => {
+  const skipped = (at, target = TARGET) =>
+    `${at}.5\tmixdog_ai\tstore-skipped\tproc macro new_derive-1.0.0 is not known to read only its input\t9\t${target}`;
+  const log = [skipped(10), skipped(20), skipped(21), skipped(22, 'D:\\pool\\b-target')].join('\n');
+  assert.deepEqual(buildSlowdownLines('', log, { since: 20, target: TARGET }), [
+    "[slowdown] build: 2 libraries are compiled again in every checkout: proc macro new_derive-1.0.0 is not in the shared cache's list (PROC_MACROS)",
+  ]);
+});

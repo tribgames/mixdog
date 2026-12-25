@@ -352,6 +352,16 @@ function hasChangeSelection(options) {
   );
 }
 
+function runsWholeLane(options) {
+  const narrowed =
+    options.filters.length > 0 ||
+    options.excludeLanes ||
+    options.excludePaths ||
+    options.shardWeights ||
+    options.nodeArgs.some((arg) => arg.startsWith('--test-shard'));
+  return !narrowed && !hasChangeSelection(options);
+}
+
 function resolveChangedFiles(changes, options, cwd = process.cwd()) {
   if (options.changed) return changes.changedFiles(cwd);
   if (options.changedSince !== undefined) return changes.changedFiles(cwd, options.changedSince);
@@ -480,6 +490,7 @@ async function run(options) {
       testTimeoutMs: options.lane === 'fast' ? DEFAULT_TEST_TIMEOUT_MS : LONG_TEST_TIMEOUT_MS,
       orderByDuration: options.lane !== 'fast',
       durationHints,
+      suite: runsWholeLane(options) ? options.lane : undefined,
     }
   );
 }

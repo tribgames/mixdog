@@ -9,6 +9,9 @@ export const FAILURE_RECORDS_ENV = 'MIXDOG_TEST_FAILURE_RECORDS';
 // a process the run started from one that merely names its directories.
 export const spawnLedgerPath = (recordsPath) => (recordsPath ? `${recordsPath}.spawns` : '');
 
+// The CPU time each test file's process used, one JSON line per file (scripts/lib/test-spawn-ledger.mjs).
+export const cpuRecordsPath = (recordsPath) => `${recordsPath}.cpu`;
+
 // Ancestor names are tracked per file: node:test runs files concurrently, so
 // one flat stack would mix their nestings.
 export function failureRecord(event, stacks) {

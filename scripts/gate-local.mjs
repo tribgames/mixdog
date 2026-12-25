@@ -25,6 +25,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readRuns, recordRun, RUN_ENV, testSlowdownLines } from './lib/duration-history.mjs';
 import { beginGateRun, endGateRun, gatePassFilePath, resolveGitCommonDir } from './lib/gate-pass-record.mjs';
 import {
   DEFAULT_ESTIMATE_MS,
@@ -193,7 +194,13 @@ const laneNames = [...laneCounts.keys()];
 const laneLog = (name) => path.join(logDir, `${name}.log`);
 
 // Every unit is one worker: a shard runs its files one at a time.
-const env = { ...process.env, MIXDOG_TEST_CONCURRENCY: '1', MIXDOG_TEST_OOXML_CACHE_DIR: resourceDir };
+const historyRun = `gate-${started}-${process.pid}`;
+const env = {
+  ...process.env,
+  MIXDOG_TEST_CONCURRENCY: '1',
+  MIXDOG_TEST_OOXML_CACHE_DIR: resourceDir,
+  [RUN_ENV]: historyRun,
+};
 function run(command, args, options, fd) {
   return new Promise((resolve) => {
     const child = spawn(command, args, { env, ...options, windowsHide: true, stdio: ['ignore', fd, fd] });
@@ -358,6 +365,22 @@ try {
   );
   const saveError = historyPath && saveTimingHistory(historyPath, isPreflight ? { ...history, ...measured } : next);
   if (saveError) console.warn(`[gate:local] warning: timings not saved (${saveError.message})`);
+}
+
+// The shards recorded their files under this run (run-node-tests.mjs); the build and type checks join the root package's.
+try {
+  const suite = !isPreflight && units.every((unit) => unit.ok) ? 'gate:local' : undefined;
+  const commands = commandUnits.filter((unit) => unit.ok).map((unit) => [unit.key, [measured[unit.key], null]]);
+  for (const [pkg, files] of [
+    ['.', Object.fromEntries(commands)],
+    ['apps/desktop', {}],
+  ]) {
+    const dir = path.join(root, pkg);
+    await recordRun({ run: historyRun, suite, files }, dir);
+    for (const line of testSlowdownLines(await readRuns(historyRun, dir))) console.log(line);
+  }
+} catch (error) {
+  console.warn(`[gate:local] warning: durations not compared (${error.message})`);
 }
 
 console.log(
