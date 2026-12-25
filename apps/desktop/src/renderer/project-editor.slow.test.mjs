@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { build } from './test-support/cached-build.mjs';
+import { build, noPaneChunks } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 
 test('project memory opens from one catalog, survives tabs and refreshes all scopes after writes', async (t) => {
@@ -100,17 +100,8 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
       'process.env.NODE_ENV': '"production"',
       'import.meta.url': '"http://mixdog.test/assets/index.js"',
     },
-    plugins: [
-      {
-        // The project list reaches the panes' lazy chunks, Monaco among them; the fixture renders no pane.
-        name: 'no-pane-chunks',
-        setup(builder) {
-          builder.onResolve({ filter: /.*/ }, ({ kind, importer, path }) =>
-            kind === 'dynamic-import' && /[\\/]lazy-widgets\.ts$/.test(importer) ? { path, external: true } : null
-          );
-        },
-      },
-    ],
+    // The project list reaches the panes' chunks.
+    plugins: [noPaneChunks],
   });
   const browser = await puppeteer.launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),

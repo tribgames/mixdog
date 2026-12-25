@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
+import { build, noPaneChunks } from './test-support/cached-build.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
-import { build } from 'esbuild';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -14,6 +14,7 @@ test('/goal and the add menu open the same goal editor without creating or faili
     jsdom: { pretendToBeVisual: true },
     expose: [
       'Node',
+      'Element',
       'HTMLElement',
       'HTMLInputElement',
       'HTMLTextAreaElement',
@@ -46,9 +47,10 @@ test('/goal and the add menu open the same goal editor without creating or faili
   const root = createRoot(host);
   try {
     const outfile = join(directory, 'composer.mjs');
-    await build({
+    const { outputFiles } = await build({
       entryPoints: [fileURLToPath(new URL('./Composer.tsx', import.meta.url))],
-      outfile,
+      outfile: 'composer.mjs',
+      write: false,
       bundle: true,
       platform: 'node',
       format: 'esm',
@@ -68,36 +70,21 @@ test('/goal and the add menu open the same goal editor without creating or faili
           },
         },
         {
-          // The side-question card renders markdown, and the attachment menu loads
-          // the image viewer (whose MarkdownLink reaches lazy-widgets); both lead to
-          // the editor, diff, browser and terminal panes (Monaco, xterm: not linkable
-          // in Node). The goal editor renders none of them, so they are stubbed.
-          name: 'stub-markdown-body-and-panes',
+          // The side-question card renders markdown, which the goal editor does not.
+          name: 'stub-markdown-body',
           setup(pluginBuild) {
-            pluginBuild.onResolve({ filter: /\/(MarkdownBody|lazy-widgets)$/ }, (args) => ({
-              path: args.path,
-              namespace: args.path.endsWith('lazy-widgets') ? 'stub-panes' : 'stub',
-            }));
+            pluginBuild.onResolve({ filter: /\/MarkdownBody$/ }, ({ path }) => ({ path, namespace: 'stub' }));
             pluginBuild.onLoad({ filter: /.*/, namespace: 'stub' }, () => ({
               contents: 'export default function MarkdownBody() { return null; }',
               loader: 'js',
             }));
-            pluginBuild.onLoad({ filter: /.*/, namespace: 'stub-panes' }, () => ({
-              contents: [
-                'const pane = () => null;',
-                'const prefetch = async () => {};',
-                'export const DiffView = pane, TerminalPane = pane, EditorPane = pane, BrowserPane = pane, SideMarkdownPreview = pane;',
-                'export const disposeTerminalPane = prefetch, prefetchDiffView = prefetch, prefetchTerminalPane = prefetch;',
-                'export const prefetchBrowserPane = prefetch, prefetchEditorPane = prefetch;',
-                'export const prefetchSurfaceForSelection = () => {}, scheduleEditorPanePrefetch = () => {};',
-                'export const cancelEditorPanePrefetch = () => {};',
-              ].join('\n'),
-              loader: 'js',
-            }));
           },
         },
+        // The attachment menu's image viewer reaches the panes' chunks, not linkable in Node.
+        noPaneChunks,
       ],
     });
+    writeFileSync(outfile, outputFiles.find(({ path }) => path.endsWith('.mjs')).contents);
     const { Composer } = await import(pathToFileURL(outfile).href);
     const noop = () => {};
     const props = {

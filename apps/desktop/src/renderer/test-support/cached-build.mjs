@@ -309,3 +309,14 @@ export const noLazyChunks = {
     );
   },
 };
+
+/** A build plugin that leaves only the panes' chunks (editor, diff, terminal, browser) out of the bundle: a test that opens
+ *  no pane has no use for Monaco and xterm. */
+export const noPaneChunks = {
+  name: 'no-pane-chunks',
+  setup(builder) {
+    builder.onResolve({ filter: /.*/ }, ({ kind, importer, path }) =>
+      kind === 'dynamic-import' && /[\\/]lazy-widgets\.ts$/.test(importer) ? { path, external: true } : null
+    );
+  },
+};
