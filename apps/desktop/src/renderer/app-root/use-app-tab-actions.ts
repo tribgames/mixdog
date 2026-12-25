@@ -17,6 +17,7 @@ import { beginStudioLoad, reportStudioLoadStage } from '../renderer-load-metrics
 import { loadStudioViewModule } from '../studio-loader';
 import { prefetchBrowserPane, prefetchDiffView, prefetchEditorPane, prefetchTerminalPane } from '../lazy-widgets';
 import { conversationBehindStudio, findStudioTab } from '../studio-panel-model';
+import { focusPanelWindow, focusTabWindow } from '../separate/out-parts';
 import { getSessionTabMode } from '../session-tab-mode';
 import { useAgentBrowserSurfaceRequests } from '../use-agent-browser-surface-requests';
 import {
@@ -108,6 +109,7 @@ export function useAppTabActions({
 
   const openStudioTab = (leafId = paneWorkspace.focusedLeafId) => {
     closeSidebarPanels();
+    if (focusTabWindow(newStudioSelection())) return '';
     const metricToken = beginStudioLoad();
     void loadStudioViewModule()
       .then(() => reportStudioLoadStage('module', '', false, metricToken))
@@ -156,6 +158,7 @@ export function useAppTabActions({
     const leaf = paneWorkspace.leaves.find((candidate) => candidate.id === leafId);
     const selection = leaf ? paneActiveSelection(leaf) : null;
     if (selection?.kind === 'session') {
+      if (focusPanelWindow('terminal', selection.id)) return;
       const created = openSessionTerminalTab(selection.id);
       requestTerminalFocus(selection.id, created.id);
       if (showTerminalInSidePanel?.(leafId, selection.id, selection.id)) return;
@@ -393,6 +396,7 @@ function useSessionSurfaceReveals({
   /** User-initiated reveal: show `sessionId`'s terminal in the dock (or the side panel, attached there) of the
    *  pane currently showing its owner chain. Never parks a reveal for later. */
   const revealSessionTerminal = useStableEvent((sessionId: string) => {
+    if (focusPanelWindow('terminal', sessionId)) return;
     void prefetchTerminalPane().catch(() => {});
     const chain = surfaceOwnerChain(sessionId, ownerSources());
     const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
@@ -429,6 +433,7 @@ function useSessionSurfaceReveals({
   useEffect(() => window.mixdogDesktop?.onTerminalRunRequested?.(observeTerminalRun), [observeTerminalRun]);
 
   const revealSessionVisualize = useStableEvent((sessionId: string) => {
+    if (focusPanelWindow('visualize', sessionId)) return;
     sessionPaneSurfaces.setSessionPanelView(sessionId, 'visualize', { agent: true, front: true });
     const { leafId } = browserSurfaceRevealPlan(sessionOwners, sessionId, paneWorkspace.focusedLeafId);
     if (leafId) paneSideDocks.select(leafId, 'visualize');

@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
 
-const entry = fileURLToPath(new URL('./session-switch-harness.jsx', import.meta.url));
+const HARNESS = 'session-switch-harness.jsx';
 const assets = {
   '.woff': 'dataurl',
   '.woff2': 'dataurl',
@@ -24,12 +24,13 @@ const assets = {
 /** The phone app's own sheet (bootstrap-styles.ts), which no other surface's rules read. */
 const PHONE_SHEET = new URL('../mobile-web-runtime.css', import.meta.url);
 
-let built;
-function bundle() {
-  built ??= Promise.all([
+const built = new Map();
+function bundle(harness) {
+  if (built.has(harness)) return built.get(harness);
+  const bundled = Promise.all([
     build({
-      entryPoints: [entry],
-      outfile: 'session-switch.js',
+      entryPoints: [fileURLToPath(new URL(harness, import.meta.url))],
+      outfile: harness.replace(/-harness\.jsx$/, '.js'),
       bundle: true,
       write: false,
       format: 'iife',
@@ -64,7 +65,8 @@ function bundle() {
     })),
     appStyles(),
   ]).then(([{ script, imported }, styles]) => pageAssets(script, `${styles}\n${imported}`));
-  return built;
+  built.set(harness, bundled);
+  return bundled;
 }
 
 const PAGE =
@@ -87,15 +89,16 @@ export function launchSwitchBrowser({ virtualTime = false, dpr = 0 } = {}) {
  *  before it returns, as the app has them before it shows a transcript. `virtualTime`, for a case that waits out a
  *  deadline of the product: the page's time is virtual and passes only while a `run` is under way. Not for a case that
  *  reads composited frames, a running motion's state, or input typed while frames go by. `phoneApp`, with `phone`: the
- *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio. */
+ *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio.
+ *  `harness`: another entry, which loads the rig's own and adds to it. */
 export async function openSwitchPage(
   browser,
-  { width = 1180, height = 820, phone = false, phoneApp = false, virtualTime = false } = {}
+  { width = 1180, height = 820, phone = false, phoneApp = false, virtualTime = false, harness = HARNESS } = {}
 ) {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
-  const [page, installAssets] = await Promise.all([profile.newPage(), bundle()]);
+  const [page, installAssets] = await Promise.all([profile.newPage(), bundle(harness)]);
   const errors = [];
   let leftOut;
   // Rejects every wait on the page as soon as a case reaches a library left out of the bundle.

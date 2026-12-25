@@ -7,6 +7,7 @@ import { usePaneTabNavigation } from '../use-pane-tab-navigation';
 import { useSideFileGuardOpeners } from './use-side-file-guard';
 import { bindAppFrameSideFileGuard } from './app-frame-side-file-guard';
 import { useAppTabActions } from './use-app-tab-actions';
+import { focusTabWindow } from '../separate/out-parts';
 import { LAST_SESSION_KEY } from './use-app-task-lifecycle';
 import { getSessionTabMode } from '../session-tab-mode';
 import { navigationKey } from '../text-format';
@@ -171,6 +172,7 @@ export function useAppTabWorkflow(
   });
   // What the sidebar and the new-task shortcuts open takes the place of a view in front.
   const openSessionInPlace = useStableEvent(async (sessionId: string, force?: boolean, title?: string) => {
+    if (focusTabWindow({ kind: 'session', id: sessionId })) return;
     openOverShownView(
       navigationKey({ kind: 'session', id: sessionId }),
       () => void openSession(sessionId, force, title)

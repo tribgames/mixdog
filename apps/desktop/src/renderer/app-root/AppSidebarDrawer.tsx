@@ -23,6 +23,7 @@ import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import type { useAppSettingsRouter } from './use-app-settings-router';
+import { closeSettingsWindow, settingsHaveWindow } from '../separate/settings-window';
 import { useReleaseNews } from './use-release-news';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
@@ -134,14 +135,14 @@ export function AppSidebarDrawer({
   useEdgeSwipeDrawers({ sidebarOpen, openSidebar, applySidebarOpen });
   const { request: requestSettingsOpen, cancel: cancelSettingsOpen } = useSettingsOpenRequest({
     module: settingsViewModule,
-    waits: () => desktopFeatureEnabled('settings'),
+    waits: () => desktopFeatureEnabled('settings') && !settingsHaveWindow(),
     settingsOpen,
   });
-  const openSettingsFromRail = useStableEvent((section?: Parameters<typeof openSettings>[0]) => {
+  const openSettingsFromRail = useStableEvent((...request: Parameters<typeof openSettings>) => {
     news.cancelNotes();
     requestSettingsOpen(() => {
       closeSidebarForNavigation('instant');
-      openSettings(section);
+      openSettings(...request);
     });
   });
   /** The user goes elsewhere: nothing asked for before opens over it. */
@@ -159,6 +160,7 @@ export function AppSidebarDrawer({
   const closeSettings = useStableEvent(() => {
     cancelSettingsOpen();
     setSettingsOpen(false);
+    closeSettingsWindow();
   });
   const selectSideView = useStableEvent((id: WorkbenchSideViewId) => {
     cancelOpens();

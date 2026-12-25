@@ -1,0 +1,46 @@
+/* The frame of a separate window over the app's shell sheets: its title bar row, its one sheet, and what stands there when the
+   content failed. */
+.separate-frame .topbar {
+  column-gap: 0;
+}
+.separate-frame .topbar[data-page-moves] {
+  -webkit-app-region: no-drag;
+}
+.separate-return {
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  flex: 0 0 46px;
+  padding: 0;
+  border: 0;
+  color: var(--mx-icon);
+  background: transparent;
+}
+.separate-return:hover,
+.separate-return:focus-visible {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+.separate-return:focus-visible {
+  outline-offset: -2px;
+}
+.separate-failure {
+  flex: 1;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 16px;
+  padding: 32px;
+  color: var(--mx-text);
+}
+.separate-failure h1 {
+  margin: 0;
+  font-size: var(--mx-font-page-title);
+  font-weight: var(--mx-weight-semibold);
+  line-height: var(--mx-line-page-title);
+}
+.separate-failure-actions {
+  display: flex;
+  gap: 8px;
+}

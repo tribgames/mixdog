@@ -3,12 +3,11 @@ import { useCallback, useMemo } from 'react';
 import type { WorkspaceSelection } from './nav-types';
 import { paneDropDirection, paneDropPosition } from './pane-drop-zone';
 import { createNewTaskPaneLeaf, type PaneWorkspaceState } from './pane-workspace-storage';
-import { usePaneWorkspaceState } from './use-pane-workspace-restore';
+import { draftHoldsWork, usePaneWorkspaceState } from './use-pane-workspace-restore';
 import { navigationKey } from './text-format';
 import { isAgentChatSession } from './agent-chat-mode';
 import { isMobileRemoteSurface } from './mobile-surface';
-import { composerScopeHasContent } from './composer-draft';
-import { draftHasName } from './draft-pane-prefs-store';
+import { focusTabWindow } from './separate/out-parts';
 import { getSessionTabMode } from './session-tab-mode';
 import { paneDockOwnerOf } from './pane-side-dock-model';
 import {
@@ -36,7 +35,6 @@ import {
   updateTabSelectionInPaneLeaf,
   setPaneSplitRatio,
   splitPaneLeaf,
-  type DraftSelection,
   type KeepDraft,
   type PaneDirection,
   type PaneLeaf,
@@ -71,19 +69,13 @@ function isSoleNewTaskPane(layout: PaneNode, leafId: string): boolean {
 // The workspace commands as pure state transitions; usePaneWorkspace applies
 // each through setState.
 
-/** A draft someone typed into or named: single-tab mode keeps it open behind. */
-function draftHoldsWork(draft: DraftSelection): boolean {
-  const draftKey = draft.draftId || 'default';
-  return composerScopeHasContent(`draft:${draftKey}`) || draftHasName(draftKey);
-}
-
 /** Single-tab mode: the conversation in front of `leaf` (its session, or a
  *  draft with nothing typed and no name) that a session or draft opened there
  *  takes the place of, so the pane keeps one conversation; with another kind of
  *  tab in front, the conversation behind it. '' when `leaf` already holds the
  *  view or has no such conversation (only a draft with work, which stays open
  *  behind). A replaced session keeps running. */
-function singleTabFrontConversation(
+export function singleTabFrontConversation(
   leaf: PaneLeaf,
   selection: WorkspaceSelection,
   keepDraft: KeepDraft = draftHoldsWork
@@ -181,7 +173,7 @@ export function agentChatSlotKey(leaf: PaneLeaf | null, selection: WorkspaceSele
   return held ? navigationKey(held) : '';
 }
 
-function openInLeafState(
+export function openInLeafState(
   prev: PaneWorkspaceState,
   leafId: string,
   selection: WorkspaceSelection,
@@ -270,7 +262,7 @@ function closeLeafState(prev: PaneWorkspaceState, leafId: string): PaneWorkspace
   return { layout, focusedLeafId };
 }
 
-function splitLeafAtState(
+export function splitLeafAtState(
   prev: PaneWorkspaceState,
   leafId: string,
   zone: PaneDropZone,
@@ -446,6 +438,7 @@ export function usePaneWorkspace(
 
   const openInFocused = useCallback(
     (selection: WorkspaceSelection, replaceKey = '', options: { preview?: boolean; front?: boolean } = {}) => {
+      if (focusTabWindow(selection)) return;
       setState((prev) => openInFocusedState(prev, selection, replaceKey, { ...options, keepDraft }));
     },
     [setState, keepDraft]
@@ -456,6 +449,7 @@ export function usePaneWorkspace(
    *  With a single tab it takes the place of the group's conversation. */
   const openInLeaf = useCallback(
     (leafId: string, selection: WorkspaceSelection, index?: number) => {
+      if (focusTabWindow(selection)) return;
       const single = getSessionTabMode() === 'single';
       setState((prev) => openInLeafState(prev, leafId, selection, index, single, keepDraft));
     },
@@ -550,6 +544,7 @@ export function usePaneWorkspace(
       selection: WorkspaceSelection = { kind: 'new' },
       availableSize?: { width: number; height: number }
     ) => {
+      if (focusTabWindow(selection)) return;
       if (availableSize && !canSplitPaneSize(direction, availableSize.width, availableSize.height)) return;
       setState((prev) => {
         const leaf = createPaneLeaf(selection);
@@ -577,6 +572,7 @@ export function usePaneWorkspace(
 
   const splitLeafAt = useCallback(
     (leafId: string, zone: PaneDropZone, selection: WorkspaceSelection, sourceLeafId = '') => {
+      if (focusTabWindow(selection)) return;
       setState((prev) => splitLeafAtState(prev, leafId, zone, selection, sourceLeafId));
     },
     [setState]
@@ -649,6 +645,8 @@ export function usePaneWorkspace(
     },
     [setState]
   );
+  /** The workspace as it is now, for a change made of several. */
+  const whole = useCallback(() => current.current, [current]);
   const leaves = useMemo(() => paneLeaves(state.layout), [state.layout]);
   const focusedLeaf: PaneLeaf | null = useMemo(
     () => findPaneLeaf(state.layout, state.focusedLeafId) ?? leaves[0] ?? null,
@@ -663,6 +661,8 @@ export function usePaneWorkspace(
       focusedLeaf,
       focusedLeafId: focusedLeaf?.id ?? '',
       now,
+      whole,
+      change: setState,
       after,
       changePanes,
       focusLeaf,
@@ -695,6 +695,8 @@ export function usePaneWorkspace(
       leaves,
       focusedLeaf,
       now,
+      whole,
+      setState,
       after,
       changePanes,
       focusLeaf,

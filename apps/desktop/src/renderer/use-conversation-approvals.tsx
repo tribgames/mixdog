@@ -11,6 +11,7 @@ import {
   releaseApprovalCardState,
   retainHeldSettlements,
 } from './ApprovalCard';
+import { takeHandedOver, useHandedOver } from './conversation-handed-over';
 import { BrowserApprovalCard, useBrowserApprovals } from './BrowserApprovalHost';
 import { QuestionCard } from './QuestionCard';
 import { AskUserRecord, formatLocalAskUserResult } from './ask-user-record';
@@ -140,8 +141,11 @@ export function useConversationApprovals(
   const draftsApprovalId = useRef('');
   if (draftsApprovalId.current !== pendingApprovalId) {
     draftsApprovalId.current = pendingApprovalId;
-    questionDrafts.current = [];
+    questionDrafts.current = takeHandedOver<QuestionDraft[]>(decidedSessionId, `question:${pendingApprovalId}`) ?? [];
   }
+  useHandedOver(decidedSessionId, `question:${pendingApprovalId}`, () =>
+    questionDrafts.current.some(questionDraftAnswered) ? questionDrafts.current : undefined
+  );
   // The approval this device's accepted answer settled and that answer, held
   // only while that same pending instance stays in the snapshot: a render
   // without it (gone, or another id) ends the hold, so a reissued id can be

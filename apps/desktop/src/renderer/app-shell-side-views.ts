@@ -1,3 +1,4 @@
+import { focusPanelWindow } from './separate/out-parts';
 import { useCallback, useLayoutEffect, useMemo, useRef, type MutableRefObject } from 'react';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from './sidebar-view-layout';
 import { loadSidebarPanelModule, type SidebarPanelKey } from './app-shell-components';
@@ -170,6 +171,13 @@ function useSelectSideViewNow({
     (id: WorkbenchSideViewId, paneLeafId?: string) => {
       // The browser flows to the right-side branch as the pane dock's own child.
       let side = sideOf(id);
+      if (id === 'browser' || id === 'terminal' || id === 'visualize') {
+        const shown = paneLeavesRef.current.find(
+          ({ id: leafId }) => leafId === (paneLeafId ?? focusedLeafIdRef.current)
+        );
+        const conversation = shown && paneActiveSelection(shown);
+        if (conversation?.kind === 'session' && focusPanelWindow(id, conversation.id)) return;
+      }
       if (id === 'sessions') {
         closeSidebarPanels();
       } else if (DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey)) {

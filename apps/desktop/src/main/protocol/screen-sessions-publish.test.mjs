@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import test from 'node:test';
 
 import { registerScreenSessions } from '../screen-sessions.ts';
-import { onProtocolAttached, publishScreenSessions } from './screen-sessions-publish.ts';
+import { onProtocolAttached, publishScreenSessions, watchScreenWindow } from './screen-sessions-publish.ts';
 
 function harness() {
   const window = Object.assign(new EventEmitter(), {
@@ -105,4 +105,42 @@ test('a report before the window is focused is kept until it is', () => {
   assert.deepEqual(sent.at(-1)[1], []);
   set({ focused: true }, 'focus');
   assert.deepEqual(sent.at(-1)[1], ['a']);
+});
+
+test('what a window beside it shows is part of the set', () => {
+  const windowOf = (focused) =>
+    Object.assign(new EventEmitter(), {
+      focused,
+      isDestroyed: () => false,
+      isVisible: () => true,
+      isMinimized: () => false,
+      isFocused() {
+        return this.focused;
+      },
+      webContents: new EventEmitter(),
+    });
+  const main = windowOf(false);
+  const beside = windowOf(true);
+  const ipc = new EventEmitter();
+  for (const window of [main, beside]) registerScreenSessions(window, ipc);
+  const sent = [];
+  let changed;
+  publishScreenSessions(
+    main,
+    (_method, { sessionIds }) => sent.push(sessionIds),
+    () => () => {},
+    {
+      windows: () => [beside],
+      watch: (onChange) => {
+        changed = onChange;
+        return () => {};
+      },
+    }
+  );
+  watchScreenWindow(beside, () => changed());
+  ipc.emit('mixdog:report-screen-sessions', { sender: beside.webContents }, ['b']);
+  assert.deepEqual(sent.at(-1), ['b']);
+  beside.focused = false;
+  beside.emit('blur');
+  assert.deepEqual(sent.at(-1), []);
 });

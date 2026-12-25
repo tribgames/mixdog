@@ -15,6 +15,8 @@ import {
   requestPaneDockClose,
   scrollTabListByWheel,
   type DockAction,
+  type DockHeaderPart,
+  withWindowAction,
 } from './pane-dock-chrome';
 import {
   moveToPanelActions,
@@ -31,11 +33,14 @@ import {
   openSessionTerminalTab,
   renameSessionTerminalTab,
   selectSessionTerminalTab,
+  sessionTerminalTabsAway,
   subscribeSessionTerminalTabs,
   takePendingTerminalInput,
   type SessionTerminalTab,
   terminalRootLabel,
 } from './session-terminal-tabs';
+import { useTabsHere } from './separate/out-parts';
+import { panelGrip } from './separate/part-menu';
 import { requestTerminalFocus } from './terminal-command-request';
 import { forgetTerminalRun } from './terminal-run-status';
 import {
@@ -311,6 +316,7 @@ export function SessionTerminalTabs({
   expanded = false,
   onToggleExpanded,
   place,
+  onClose,
 }: {
   sessionId: string;
   cwd: string | null;
@@ -321,9 +327,17 @@ export function SessionTerminalTabs({
   expanded?: boolean;
   onToggleExpanded?(): void;
   place?: SessionTerminalPlace;
+  /** In a window of its own: ends the panel, whose tabs then keep the folders they have. */
+  onClose?(): void;
 }) {
   const attached = place?.attachedLeafId !== undefined;
-  const state = useSyncExternalStore(subscribeSessionTerminalTabs, () => getSessionTerminalTabs(sessionId));
+  const all = useSyncExternalStore(subscribeSessionTerminalTabs, () => getSessionTerminalTabs(sessionId));
+  const tabsHere = useTabsHere('terminal', sessionId, all.tabs);
+  // The selected tab can stand in a window of its own.
+  const state = {
+    tabs: tabsHere,
+    activeId: tabsHere.some((tab) => tab.id === all.activeId) ? all.activeId : (tabsHere.at(-1)?.id ?? ''),
+  };
   const activity = useSyncExternalStore(subscribeTerminalActivity, getTerminalActivityStates);
   // The selected tab of a shown terminal in a focused, visible window is the
   // one the user is looking at: it holds focus, so it never turns "finished".
@@ -338,6 +352,7 @@ export function SessionTerminalTabs({
   const hasUnboundTab = state.tabs.some((tab) => !tab.cwd);
   // biome-ignore lint/correctness/useExhaustiveDependencies: hasTabs/hasUnboundTab bind newly opened tabs to the session execution root without reselecting.
   useEffect(() => {
+    if (onClose) return;
     followSessionTerminalRoot(sessionId, cwd, followedRoot.current !== null && followedRoot.current !== cwd);
     followedRoot.current = cwd;
   }, [sessionId, cwd, hasTabs, hasUnboundTab]);
@@ -345,6 +360,18 @@ export function SessionTerminalTabs({
   useEffect(() => {
     if (active && !getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId, '', cwd ?? '');
   }, [active, sessionId, cwd]);
+  const closePanel = onClose ?? (() => requestPaneDockClose('terminal', sessionId));
+  // The dock closes with its last tab; the attached terminal stays, on a new one.
+  const leaveEmpty = () => {
+    if (attached) openSessionTerminalTab(sessionId, '', cwd ?? '');
+    else closePanel();
+  };
+  const hadTabs = useRef(hasTabs);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the last tab going to another window is the trigger.
+  useEffect(() => {
+    if (hadTabs.current && !hasTabs && active && !onClose && sessionTerminalTabsAway(sessionId)) leaveEmpty();
+    hadTabs.current = hasTabs;
+  }, [hasTabs]);
   const [shells, setShells] = useShellProfiles();
   const profiles = shells.status === 'ready' ? shells.profiles : null;
   useEffect(() => {
@@ -376,14 +403,15 @@ export function SessionTerminalTabs({
   const tabTitles = terminalTabTitles(state.tabs, profiles, knownDefaultLabel);
   const closeTab = (id: string) => {
     if (!closeSessionTerminalTab(sessionId, id)) return;
-    if (!getSessionTerminalTabs(sessionId).tabs.length) {
-      // The dock closes with its last tab; the attached terminal stays, on a new one.
-      if (attached) openSessionTerminalTab(sessionId, '', cwd ?? '');
-      else requestPaneDockClose('terminal', sessionId);
-    }
+    const last = !getSessionTerminalTabs(sessionId).tabs.length;
+    // A window of its own goes with the panel: only once the shell is ended.
+    if (last && !onClose) leaveEmpty();
     // Dispose after the pane has unmounted so its cleanup cannot re-persist
     // the disposed terminal's view state.
-    setTimeout(() => void disposeTerminalPane(id), 0);
+    setTimeout(() => {
+      const ended = disposeTerminalPane(id);
+      if (last && onClose) void ended.finally(onClose);
+    }, 0);
     forgetTerminalRun(sessionId, id);
   };
   const tabIds = state.tabs.map((tab) => tab.id);
@@ -513,23 +541,25 @@ export function SessionTerminalTabs({
       : moveToPanelActions(place?.arrangement, 'terminal')),
   ];
 
+  const part: DockHeaderPart = { kind: 'terminal', sessionId };
   return (
     <div className="session-terminal-tabs">
       {place?.attachedLeafId !== undefined ? (
         <SideViewArrangementProvider value={place.arrangement}>
           <SideViewScope id="terminal" leafId={place.attachedLeafId} active={active}>
-            <SideViewHeader className="session-panel-header" editing={renamingId !== ''}>
+            <SideViewHeader className="session-panel-header" editing={renamingId !== ''} {...panelGrip(part)}>
               <SideViewTitle className="session-panel-title">{t('Terminal')}</SideViewTitle>
               {state.tabs.length > 1 && toolbar}
               <div className="session-panel-header-actions">
-                <DockOverflowMenu items={actions} />
+                <DockOverflowMenu items={withWindowAction(actions, part)} />
               </div>
             </SideViewHeader>
           </SideViewScope>
         </SideViewArrangementProvider>
       ) : (
         <DockHeaderRow
-          onClose={() => requestPaneDockClose('terminal', sessionId)}
+          part={part}
+          onClose={closePanel}
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}
           expandLabel={t('Expand terminal')}

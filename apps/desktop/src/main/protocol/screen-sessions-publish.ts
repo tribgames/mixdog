@@ -24,16 +24,34 @@ export function onProtocolAttached(protocol: Pick<ProtocolConnection, 'onEvent'>
   });
 }
 
+/** Calls `onChange` whenever what `window` shows may have changed; returns the stop. */
+export function watchScreenWindow(window: ScreenSessionsWindow, onChange: () => void): () => void {
+  for (const event of WINDOW_EVENTS) window.on(event, onChange);
+  const stopWatching = watchScreenSessions(window, onChange);
+  return () => {
+    stopWatching();
+    if (!window.isDestroyed()) for (const event of WINDOW_EVENTS) window.removeListener(event, onChange);
+  };
+}
+
+/** The other windows on the same connection: what they show is part of the set. */
+export interface ScreenWindowsBeside {
+  windows(): Iterable<ScreenWindow>;
+  watch(onChange: () => void): () => void;
+}
+
 /** Sends the window's on-screen set when the UI attaches (now, and again at every `attached`) and after each change
  *  of it. A send while the link is down is dropped; the next attach carries the current set. Returns the stop. */
 export function publishScreenSessions(
   window: ScreenSessionsWindow,
   notify: (method: 'ui/screenSessions/changed', params: UiScreenSessionsChangedParams) => void,
-  attached: (listener: () => void) => () => void
+  attached: (listener: () => void) => () => void,
+  beside?: ScreenWindowsBeside
 ): () => void {
   let sent = '';
   const send = (force: boolean): void => {
-    const sessionIds = screenSessionIds(window).sort();
+    const windows = [window, ...(beside?.windows() ?? [])];
+    const sessionIds = [...new Set(windows.flatMap(screenSessionIds))].sort();
     const key = JSON.stringify(sessionIds);
     if (!force && key === sent) return;
     sent = key;
@@ -44,13 +62,13 @@ export function publishScreenSessions(
     }
   };
   const onChange = (): void => send(false);
-  for (const event of WINDOW_EVENTS) window.on(event, onChange);
-  const stopWatching = watchScreenSessions(window, onChange);
+  const stopWatching = watchScreenWindow(window, onChange);
+  const stopBeside = beside?.watch(onChange);
   const stopAttached = attached(() => send(true));
   send(true);
   return () => {
     stopAttached();
     stopWatching();
-    if (!window.isDestroyed()) for (const event of WINDOW_EVENTS) window.removeListener(event, onChange);
+    stopBeside?.();
   };
 }

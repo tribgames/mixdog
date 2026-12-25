@@ -21,6 +21,11 @@ type BootPlan = {
   apps: readonly string[];
   /** Modules whose on-demand imports are panes of the mounted app. The other modules' may run before it is mounted. */
   opensPanes: readonly string[];
+  /**
+   * Pages that show one part of the app without mounting it. They take the chunks of the start as they are, with what
+   * they do not need in them, so that the start stays in as few files; only what would mount the app is kept from them.
+   */
+  guests: { pages: readonly string[]; mounts: readonly string[] };
   /** Chunk names of modules the first-screen hints and the shell look up. */
   names: Record<string, string>;
   /** Packages with a chunk of their own, dependencies included; an earlier one keeps what two of them share. */
@@ -71,7 +76,21 @@ function assignChunks(plan: BootPlan, { getModuleIds, getModuleInfo }: ManualChu
     return reached;
   };
 
-  const pages = Object.entries(plan.pages).map(([name, steps]) => ({ name, steps: steps.map((step) => step.map(find)) }));
+  /** Modules and everything they can ever load. */
+  const onDemandClosure = (starts: readonly string[]): Set<string> => {
+    const reached = new Set(starts);
+    for (const id of reached) {
+      for (const next of [...importsOf(id), ...(getModuleInfo(id)?.dynamicallyImportedIds ?? [])]) {
+        if (known.has(next)) reached.add(next);
+      }
+    }
+    return reached;
+  };
+
+  const pages = Object.entries(plan.pages).map(([name, steps]) => ({
+    name,
+    steps: steps.map((step) => step.map(find)),
+  }));
   const planned = new Set(pages.flatMap((page) => page.steps.flat()));
   const openers = new Set(plan.opensPanes.map(find));
   const demandedBy = (importers: Iterable<string>): OnDemand[] => {
@@ -84,7 +103,9 @@ function assignChunks(plan: BootPlan, { getModuleIds, getModuleInfo }: ManualChu
     }
     return [...found].map(([id, from]) => ({ id, from }));
   };
-  const early = new Map(pages.map((page) => [page.name, demandedBy(page.steps.flat().filter((id) => !openers.has(id)))]));
+  const early = new Map(
+    pages.map((page) => [page.name, demandedBy(page.steps.flat().filter((id) => !openers.has(id)))])
+  );
   const panes = demandedBy(openers);
   const demanded = demandedBy(ids).map(({ id }) => id);
 
@@ -93,7 +114,10 @@ function assignChunks(plan: BootPlan, { getModuleIds, getModuleInfo }: ManualChu
   /** The ones that can load a module for an importer that does not have it. */
   const loading = (list: readonly OnDemand[], id: string, running = (_importer: string) => true): string[] =>
     list
-      .filter((entry) => closure(entry.id).has(id) && entry.from.some((importer) => running(importer) && !closure(importer).has(id)))
+      .filter(
+        (entry) =>
+          closure(entry.id).has(id) && entry.from.some((importer) => running(importer) && !closure(importer).has(id))
+      )
       .map((entry) => entry.id);
 
   /** Where a page loads a module: the step, the first of it that reaches the module, and what may load it sooner. */
@@ -139,7 +163,10 @@ function assignChunks(plan: BootPlan, { getModuleIds, getModuleInfo }: ManualChu
       if (!brought || !group.has(sheet)) continue;
       const carriers = [...group].filter((id) => importsOf(id).includes(sheet) && loading(panes, id).length > 0);
       const along = new Set([sheet, ...carriers.flatMap((id) => [...closure(id)].filter((next) => group.has(next)))]);
-      groups.set(key, [...group].filter((id) => !along.has(id)));
+      groups.set(
+        key,
+        [...group].filter((id) => !along.has(id))
+      );
       groups.set(`${key} sheet=${brought}`, [...(groups.get(`${key} sheet=${brought}`) ?? []), ...along]);
     }
   }
@@ -159,6 +186,12 @@ function assignChunks(plan: BootPlan, { getModuleIds, getModuleInfo }: ManualChu
     const name = names.find(({ id }) => members.has(id))?.name ?? ownName(shared.map(label));
     for (const id of members) chunks.set(id, name);
   }
+  keepFromGuests(chunks, {
+    reached: onDemandClosure(plan.guests.pages.map(find)),
+    mounts: plan.guests.mounts.map(find),
+    importsOf,
+    name: (modules) => ownName(modules.map(label)),
+  });
   assertAcyclic(chunks, importsOf);
   return chunks;
 }
@@ -168,6 +201,47 @@ function ownName(paths: readonly string[]): string {
   const [first] = [...paths].sort();
   const digest = createHash('sha256').update(first).digest('hex').slice(0, 8);
   return `${paths.every((path) => STYLESHEET.test(path)) ? basename(first, '.css') : 'boot'}-${digest}`;
+}
+
+/** Splits each chunk that a guest loads for a part of it and that would bring a mount along: the part goes in one of its own. */
+function keepFromGuests(
+  chunks: Map<string, string>,
+  {
+    reached,
+    mounts,
+    importsOf,
+    name,
+  }: {
+    reached: ReadonlySet<string>;
+    mounts: readonly string[];
+    importsOf: (id: string) => readonly string[];
+    name: (modules: readonly string[]) => string;
+  }
+): void {
+  for (;;) {
+    const importers = new Map<string, Set<string>>();
+    const members = new Map<string, string[]>();
+    for (const [id, chunk] of chunks) {
+      members.set(chunk, [...(members.get(chunk) ?? []), id]);
+      for (const next of importsOf(id)) {
+        const target = chunks.get(next);
+        if (target && target !== chunk) importers.set(target, (importers.get(target) ?? new Set()).add(chunk));
+      }
+    }
+    const mounting = new Set(mounts.flatMap((id) => chunks.get(id) ?? []));
+    for (const chunk of mounting) for (const importer of importers.get(chunk) ?? []) mounting.add(importer);
+    let split = false;
+    for (const chunk of mounting) {
+      const taken = (members.get(chunk) ?? []).filter((id) => reached.has(id));
+      if (taken.length === 0) continue;
+      if (taken.length === members.get(chunk)?.length)
+        throw new Error(`boot chunks: a guest page mounts the app through ${chunk}`);
+      const own = name(taken);
+      for (const id of taken) chunks.set(id, own);
+      split = true;
+    }
+    if (!split) return;
+  }
 }
 
 /** Of two chunks that import each other, one is evaluated before what it needs. */
@@ -183,7 +257,8 @@ function assertAcyclic(chunks: ReadonlyMap<string, string>, importsOf: (id: stri
   }
   const done = new Set<string>();
   const visit = (name: string, path: readonly string[]): void => {
-    if (path.includes(name)) throw new Error(`boot chunks import each other: ${[...path.slice(path.indexOf(name)), name].join(' > ')}`);
+    if (path.includes(name))
+      throw new Error(`boot chunks import each other: ${[...path.slice(path.indexOf(name)), name].join(' > ')}`);
     if (done.has(name)) return;
     for (const target of edges.get(name) ?? []) visit(target, [...path, name]);
     done.add(name);

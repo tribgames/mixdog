@@ -73,6 +73,11 @@ interface SettingsViewProps {
   initialSection?: SettingsSection | null;
   onCompose?: (text: string) => void;
   onClose(): void;
+  /** In a window of its own: the page alone, without the dialog's layer, modality and X. */
+  windowed?: boolean;
+  /** Which opening `initialSection` belongs to: another one goes to its page, also to the one it asked for before. */
+  opening?: unknown;
+  onCategory?(category: SettingsCategory): void;
 }
 
 const CATEGORY_ICONS = {
@@ -236,6 +241,9 @@ export const SettingsView = memo(function SettingsView({
   initialSection = null,
   onCompose,
   onClose,
+  windowed = false,
+  opening,
+  onCategory,
 }: SettingsViewProps) {
   const {
     pages: visibleCategories,
@@ -302,19 +310,20 @@ export const SettingsView = memo(function SettingsView({
     lastListCategoryRef.current = null;
     pendingPhoneFocusRef.current = null;
     if (bodyRef.current) bodyRef.current.scrollTop = 0;
-  }, [open, initialSection, remoteSettings, hostOpenAccess]);
+  }, [open, initialSection, opening, remoteSettings, hostOpenAccess]);
+  useLayoutEffect(() => onCategory?.(category), [category, onCategory]);
   // Windows caption controls are native chrome, outside the DOM backdrop.
   // Hold their matching composited colors for the full settings lifetime.
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open || windowed) return undefined;
     return acquireTitleBarDim();
-  }, [open]);
+  }, [open, windowed]);
   // Re-sample once the mounted dialog's scrim is live (and let jsdom tests see
   // the composited color without relying on the rAF follow window).
   useEffect(() => {
-    if (!open) return;
+    if (!open || windowed) return;
     refreshTitleBarDim();
-  }, [open]);
+  }, [open, windowed]);
   useSettingsWarmup(api, open, category);
   // biome-ignore lint/correctness/useExhaustiveDependencies: category is the trigger: scroll to the top on every page change.
   useLayoutEffect(() => {
@@ -337,7 +346,7 @@ export const SettingsView = memo(function SettingsView({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: restoreFocus only reads refs, so one registration per open is enough.
   useLayoutEffect(() => {
-    if (!open) return undefined;
+    if (!open || windowed) return undefined;
     priorFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
     const restoreBackground = dialog ? openModal(dialog) : () => {};
@@ -346,8 +355,13 @@ export const SettingsView = memo(function SettingsView({
       restoreBackground();
       restoreFocus();
     };
-  }, [open]);
-  useConversationCover(open, dialogRef, layerRef);
+  }, [open, windowed]);
+  // The keys of a window start at the page it opened on.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: an opening is the trigger.
+  useEffect(() => {
+    if (windowed) railRef.current?.querySelector<HTMLButtonElement>('button[aria-current="page"]')?.focus();
+  }, [windowed, opening]);
+  useConversationCover(open && !windowed, dialogRef, layerRef);
 
   useLayoutEffect(() => {
     if (!open || !phoneLayout) {
@@ -406,7 +420,7 @@ export const SettingsView = memo(function SettingsView({
         return;
       }
       if (event.key !== 'Tab') return;
-      if (!dialog) return;
+      if (!dialog || (windowed && !nestedDialog)) return;
       const focusRoot = nestedDialog || dialog;
       const queried = Array.from(focusRoot.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR));
       const controls =
@@ -417,7 +431,7 @@ export const SettingsView = memo(function SettingsView({
     };
     document.addEventListener('keydown', handleKey, true);
     return () => document.removeEventListener('keydown', handleKey, true);
-  }, [open, onClose, backToList, returnToList]);
+  }, [open, windowed, onClose, backToList, returnToList]);
 
   const railButton = (item: { value: SettingsCategory; label: string }) => {
     const Icon = CATEGORY_ICONS[item.value];
@@ -445,14 +459,15 @@ export const SettingsView = memo(function SettingsView({
     );
   };
 
-  return createPortal(
+  const layer = (
     <div
       ref={layerRef}
       className="mixdog-settings-layer stable-surface-preserved"
       data-surface-active={open ? 'true' : 'false'}
       inert={open ? undefined : true}
       aria-hidden={open ? undefined : true}
-      {...scrimDismiss(requestClose)}
+      data-windowed={windowed ? '' : undefined}
+      {...(windowed ? {} : scrimDismiss(requestClose))}
     >
       {/* A CLOSED settings dialog stays mounted for a warm reopen, so it must
         stop claiming to be modal — the workbench keymap treats any live
@@ -461,8 +476,7 @@ export const SettingsView = memo(function SettingsView({
         ref={dialogRef}
         className="mixdog-settings mixdog-settings-v2"
         data-settings-view={phoneLayout ? (listShown ? 'list' : 'page') : undefined}
-        role="dialog"
-        aria-modal={open ? 'true' : 'false'}
+        {...(windowed ? {} : { role: 'dialog', 'aria-modal': open })}
         aria-labelledby="mixdog-settings-title"
         tabIndex={-1}
       >
@@ -524,16 +538,18 @@ export const SettingsView = memo(function SettingsView({
                 </span>
               )}
             </div>
-            <button
-              ref={closeRef}
-              type="button"
-              className="mixdog-settings__close"
-              onClick={backToList ? returnToList : requestClose}
-              aria-label={backToList ? t('Back') : t('Close settings')}
-            >
-              <X aria-hidden="true" size={16} className="mixdog-settings__close-x" />
-              <ArrowLeft aria-hidden="true" size={16} className="mixdog-settings__close-back" />
-            </button>
+            {!windowed && (
+              <button
+                ref={closeRef}
+                type="button"
+                className="mixdog-settings__close"
+                onClick={backToList ? returnToList : requestClose}
+                aria-label={backToList ? t('Back') : t('Close settings')}
+              >
+                <X aria-hidden="true" size={16} className="mixdog-settings__close-x" />
+                <ArrowLeft aria-hidden="true" size={16} className="mixdog-settings__close-back" />
+              </button>
+            )}
           </header>
           <div
             ref={bodyRef}
@@ -554,7 +570,7 @@ export const SettingsView = memo(function SettingsView({
           </div>
         </div>
       </section>
-    </div>,
-    document.body
+    </div>
   );
+  return windowed ? layer : createPortal(layer, document.body);
 });

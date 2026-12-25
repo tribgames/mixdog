@@ -32,6 +32,7 @@ import { installDecorativeMotionSync } from './decorative-motion-sync';
 import { installChatTextSize } from './chat-text-size-preference';
 import { applyFontSettings } from './appearance/font-settings';
 import { applyStoredUserTheme } from './appearance/user-theme';
+import { installPreferenceSync } from './preference-sync';
 import { installScrollbarMetrics } from './scrollbar-metrics';
 import { markBootStage } from './boot-metrics';
 import { installRendererPerfProbe } from './renderer-perf-probe';
@@ -78,6 +79,7 @@ window.addEventListener('beforeunload', removeChatTextSize, { once: true });
 // theme repaints itself once the light/dark attribute lands.
 applyFontSettings();
 applyStoredUserTheme();
+window.addEventListener('beforeunload', installPreferenceSync(), { once: true });
 
 // Listen before React mounts. Persisted pane session ids are not registered
 // here: usePaneWorkspace first authorizes them against the durable catalog.

@@ -45,6 +45,7 @@ import {
   type VisualizePanelView,
 } from './visualize-panel-view';
 import { useVisualizeTabsHere } from './visualize-windows';
+import { useTabsHere } from './separate/out-parts';
 import { releaseVisualizeProposals } from './visualize-feedback-gate';
 import { markTabStripFades, scrollTabStripByWheel } from './tab-strip-fades';
 import { ScmContextMenu } from './ScmContextMenu';
@@ -505,7 +506,7 @@ function VisualizeTabStrip({
   onToggleProblems,
 }: {
   sessionId: string;
-  tabs: VisualizeTab[];
+  tabs: readonly VisualizeTab[];
   activeId: string | undefined;
   /** The session's own selected tab, also while the panel still shows another or names a gone file. */
   wantedId: string | undefined;
@@ -1377,6 +1378,7 @@ export function VisualizePane(props: VisualizePaneProps) {
 function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
   const [arrived] = useState(() => arrivingVisualizeView(sessionId));
   const state = useVisualizeTabsHere(useVisualizeState(sessionId), arrived?.tabId);
+  const stripTabs = useTabsHere('visualize', sessionId, state.tabs);
   // Present only on a paired remote client.
   const remoteSource = window.mixdogDesktop?.visualizePaneSource;
   const wanted = state.tabs.find((candidate) => candidate.id === state.active) ?? state.tabs.at(-1) ?? null;
@@ -1498,7 +1500,7 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
   const left = (
     <VisualizeTabStrip
       sessionId={sessionId}
-      tabs={state.tabs}
+      tabs={stripTabs}
       activeId={missing ? undefined : tab?.id}
       wantedId={wanted?.id}
       strip={strip}
@@ -1512,6 +1514,7 @@ function VisualizePanel({ sessionId, active, onClose }: VisualizePaneProps) {
       <section ref={setPanel} className="visualize-pane" aria-label={t('Visualize')} hidden={!active || undefined}>
         <DockHeaderRow
           className="session-diff-header"
+          part={{ kind: 'visualize', sessionId }}
           ariaLabel={t('Visualize')}
           left={left}
           actions={visualizeHeaderActions([

@@ -22,6 +22,9 @@ import { anchoredPanelGeometry, anchoredPanelStyle, paneBounds } from './anchore
 import { t } from './i18n';
 import { MenuCheck } from './menu-check';
 import { useMobileBack } from './mobile-back';
+import type { SeparatePanelKind } from '../shared/separate-window';
+import { useOutParts } from './separate/out-parts';
+import { panelGrip, panelMenuItem } from './separate/part-menu';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { useRowMenuClamp } from './row-menu-geometry';
 import { useMobileRemoteSurface } from './mobile-surface';
@@ -69,6 +72,20 @@ export interface DockAction {
 export interface DockExternalOpen {
   label: string;
   onOpen?(): void;
+}
+
+/** The panel a header stands on, where the panel can have a window of its own. */
+export interface DockHeaderPart {
+  kind: SeparatePanelKind;
+  sessionId: string;
+}
+
+/** `actions` led by the panel's way into a window of its own, or back from it. */
+export function withWindowAction(actions: readonly DockAction[], part: DockHeaderPart | undefined): DockAction[] {
+  const item = part && panelMenuItem(part);
+  if (!item) return [...actions];
+  const [first, ...rest] = actions;
+  return [item, ...(first ? [{ ...first, separatorBefore: true }] : []), ...rest];
 }
 
 /** In-flow dock surfaces (file, diff, Changes) share the dock's expanded
@@ -445,6 +462,7 @@ export function DockHeaderRow({
   className,
   ariaLabel,
   external,
+  part,
 }: {
   /** Accessible name for the row when it carries no visible title. */
   ariaLabel?: string;
@@ -452,6 +470,8 @@ export function DockHeaderRow({
   left: ReactNode;
   actions?: readonly DockAction[];
   external?: DockExternalOpen;
+  /** Held by the row, the panel comes off into a window; a tab of it takes only itself. */
+  part?: DockHeaderPart;
   onClose?(): void;
   closeLabel?: string;
   expanded?: boolean;
@@ -473,7 +493,8 @@ export function DockHeaderRow({
   const phoneSwitch = usePhoneDockSwitchActions(phone);
   const split = splitDockActions(actions);
   const inline = split.inline;
-  const menu = [...split.menu, ...phoneSwitch];
+  useOutParts();
+  const menu = [...withWindowAction(split.menu, part), ...phoneSwitch];
   const closeText = closeLabel ?? t('Close panel');
   const expandText = isExpanded ? (restoreLabel ?? t('Restore')) : (expandLabel ?? t('Expand'));
   return (
@@ -483,6 +504,7 @@ export function DockHeaderRow({
       data-dock-header=""
       role={ariaLabel ? 'group' : undefined}
       aria-label={ariaLabel}
+      {...panelGrip(part)}
     >
       <div className="dock-header-left">{left}</div>
       <div className="dock-header-controls">

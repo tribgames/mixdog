@@ -53,6 +53,7 @@ import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
 import { AutoCleanupSetting } from './auto-cleanup-setting';
 import { NARROW_SHELL_QUERY, TOUCH_POINTER_QUERY, useMediaBand } from '../use-responsive-shell-bands';
+import { reloadPage } from '../separate/reload-page';
 import { desktopBridge } from './desktop-bridge';
 
 function UiLanguageChoices({ pending }: Pick<PanelContext, 'pending'>) {
@@ -74,7 +75,7 @@ function UiLanguageChoices({ pending }: Pick<PanelContext, 'pending'>) {
           }
           setError('');
           setPreference(selected);
-          if (resolveUiLanguage(selected) !== previous) window.location.reload();
+          if (resolveUiLanguage(selected) !== previous) reloadPage();
         }}
       />
       {error && <p role="alert">{error}</p>}
@@ -105,7 +106,7 @@ function TimeFormatChoice({ pending }: Pick<PanelContext, 'pending'>) {
             return;
           }
           setError('');
-          window.location.reload();
+          reloadPage();
         }}
       />
       {error && <p role="alert">{error}</p>}

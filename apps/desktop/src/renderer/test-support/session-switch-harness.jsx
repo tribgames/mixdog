@@ -1443,7 +1443,7 @@ function drawnOf(leafId) {
 }
 
 /** A conversation surface as painted now: a pane's (`cell`: its cell), or the side dock's agent session panel's. */
-function surfaceView(pane, surface, cell) {
+export function surfaceView(pane, surface, cell) {
   const view = surface?.querySelector('.transcript');
   if (!view) return { pane, session: null };
   const box = view.getBoundingClientRect();
