@@ -67,6 +67,7 @@ const NODE_RUNTIME_TESTS = ['mixdog-entry', 'mixdog-office', 'mixdog-tui'];
 export const INPUT_READERS = [
   { inputs: /^packages\/protocol\//, tests: ['mixdog-app-protocol', ...NODE_RUNTIME_TESTS] },
   { inputs: /^packages\/protocol-client\//, tests: NODE_RUNTIME_TESTS },
+  { inputs: /^packages\/protocol-client\/test\/rows\//, tests: ['mixdog-view-model'] },
   {
     inputs: /^packages\/protocol-client\/conformance\//,
     tests: ['mixdog-app-server-client', 'mixdog-connections', 'mixdog-protocol', 'mixdog-session-view'],
