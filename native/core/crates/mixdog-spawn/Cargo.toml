@@ -41,6 +41,8 @@ core = [
     "windows-sys/Win32_System_Pipes",
     "windows-sys/Win32_NetworkManagement_IpHelper",
     "windows-sys/Win32_Networking_WinSock",
+    "windows-sys/Wdk_System_SystemServices",
+    "windows-sys/Win32_System_SystemInformation",
 ]
 lease-clock = ["core"]
 scripted-shell = ["core"]

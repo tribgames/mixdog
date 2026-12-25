@@ -521,3 +521,32 @@ test('stable fitting coalesces changing grids and suppresses duplicate PTY resiz
   flushFrame();
   assert.equal(fitCalls.length, 2);
 });
+
+test('a grid fitted before a terminal is bound is sent by the next fit', () => {
+  const frames = [];
+  const emitted = [];
+  let bound = false;
+  const grid = { cols: 50, rows: 58 };
+  const scheduler = new StableTerminalFitScheduler({
+    isActive: () => true,
+    isMeasurable: () => true,
+    currentGrid: () => grid,
+    proposeGrid: () => grid,
+    fit: () => {},
+    emitResize: (sent) => bound && emitted.push(sent) > 0,
+    onSettled: () => {},
+    requestFrame: (callback) => frames.push(callback),
+    cancelFrame: () => {},
+  });
+  const fit = () => {
+    scheduler.schedule();
+    frames.shift()(0);
+  };
+
+  fit();
+  bound = true;
+  fit();
+  fit();
+
+  assert.deepEqual(emitted, [grid]);
+});

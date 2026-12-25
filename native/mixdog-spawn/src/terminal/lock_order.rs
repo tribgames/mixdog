@@ -32,6 +32,7 @@ fn a_respawn_and_a_dispose_of_one_tab_id_do_not_deadlock() {
         output: std::sync::OnceLock::new(),
         shell: "sh".to_owned(),
         cwd: None,
+        tells_width: false,
         state: Mutex::new(TabState {
             buffer: ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0),
             scanner: None,
@@ -154,6 +155,7 @@ fn relay_tab(events: Arc<dyn TerminalEvents>, manager: LocalProcessManager, hand
         output: std::sync::OnceLock::new(),
         shell: "pwsh".to_owned(),
         cwd: None,
+        tells_width: false,
         state: Mutex::new(TabState {
             buffer: ReplayBuffer::new(REPLAY_BUFFER_LIMIT, 0),
             scanner: Some(MarkerScanner::default()),

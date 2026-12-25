@@ -58,6 +58,61 @@ if (Get-Command PSConsoleHostReadLine -CommandType Function -ErrorAction Silentl
 }
 "##;
 
+/// What [`Tab::sync_size`](super::tab::Tab::sync_size) types at a Windows PowerShell prompt after a resize: Ctrl+Alt+Shift+F12.
+pub(super) const POWERSHELL_RESIZED_KEY: &str = "\x1b[24;8~";
+
+/// PSReadLine keeps the column its prompt ends in and, at a new width, only takes the remainder of it by that width. Once the prompt has
+/// been wrapped the row it ends in is forgotten, and the line typed next is written over the prompt. The console wrapped the prompt anew
+/// itself and its cursor is right, so the prompt's end is found back from the cursor. PSReadLine learns it from a prompt that prints nothing
+/// but moves there; the user's own prompt does not run again. The resize and the key reach the console by different pipes: the key waits
+/// for the width to change.
+const POWERSHELL_RESIZED_SCRIPT: &str = r##"
+if ($global:__mixdogReadLine) {
+  $global:__mixdogWidth = $Host.UI.RawUI.BufferSize.Width
+  $global:__mixdogResized = {
+    if ($Host.IsRunspacePushed) { return }
+    $prompt = $function:prompt
+    try {
+      $screen = $Host.UI.RawUI
+      for ($wait = 0; $wait -lt 20 -and $screen.BufferSize.Width -eq $global:__mixdogWidth; $wait++) { Start-Sleep -Milliseconds 5 }
+      $width = $global:__mixdogWidth = $screen.BufferSize.Width
+      $line = $null
+      $cursor = 0
+      [Microsoft.PowerShell.PSConsoleReadLine]::GetBufferState([ref]$line, [ref]$cursor)
+      if ($line.Substring(0, $cursor).Contains("`n")) { return }
+      $x = $screen.CursorPosition.X
+      $y = $screen.CursorPosition.Y
+      $next = 1
+      for ($i = $cursor - 1; $i -ge 0; $i--) {
+        $cells = $screen.LengthInBufferCells($line[$i])
+        if ($x -lt $cells) {
+          $x = $width
+          $y--
+          # A wide character that did not fit left the last column empty.
+          if ($next -eq 2 -and $y -ge 0 -and $line[$i] -ne ' ') {
+            $edge = New-Object System.Management.Automation.Host.Rectangle ($width - 1), $y, ($width - 1), $y
+            if ($screen.GetBufferContents($edge)[0, 0].Character -eq ' ') { $x-- }
+          }
+        }
+        $x -= $cells
+        $next = $cells
+      }
+      if ($y -lt 0) { return }
+      $global:__mixdogColumn = $x + 1
+      $function:global:prompt = { "$([char]27)[$($global:__mixdogColumn)G" }
+      [Microsoft.PowerShell.PSConsoleReadLine]::InvokePrompt($null, $y)
+    } catch {
+    } finally {
+      $function:global:prompt = $prompt
+    }
+  }
+  Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ScriptBlock $global:__mixdogResized
+  if ((Get-PSReadLineOption).EditMode -eq 'Vi') {
+    Set-PSReadLineKeyHandler -Chord 'Ctrl+Alt+Shift+F12' -ViMode Command -ScriptBlock $global:__mixdogResized
+  }
+}
+"##;
+
 /// bash adds PROMPT_COMMAND and PS0 hooks; PS0 needs bash 4.4, so older bash gets no markers.
 const BASH_SCRIPT: &str = r##"# Mixdog terminal integration (bash)
 if [ -z "$__mixdog_bash" ]; then
@@ -179,13 +234,14 @@ fn unchanged(spawn: &SpawnProfile) -> SpawnPlan {
     SpawnPlan { path: spawn.path.clone(), args: spawn.args.clone(), env: spawn.env.clone(), integration: None }
 }
 
-fn plan_powershell(spawn: &SpawnProfile) -> SpawnPlan {
+fn plan_powershell(spawn: &SpawnProfile, windows: bool) -> SpawnPlan {
     if !spawn.args.is_empty() {
         return unchanged(spawn);
     }
     use base64::Engine;
     // An encoded command is not subject to the script execution policy, and the user's profile still loads before it.
-    let utf16: Vec<u8> = POWERSHELL_SCRIPT.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let resized = if windows { POWERSHELL_RESIZED_SCRIPT } else { "" };
+    let utf16: Vec<u8> = POWERSHELL_SCRIPT.encode_utf16().chain(resized.encode_utf16()).flat_map(u16::to_le_bytes).collect();
     SpawnPlan {
         path: spawn.path.clone(),
         args: vec!["-NoExit".into(), "-EncodedCommand".into(), base64::engine::general_purpose::STANDARD.encode(utf16)],
@@ -258,7 +314,7 @@ pub fn plan_shell_integration(spawn: &SpawnProfile, root: Option<&Path>, base_en
     let normalized = spawn.path.replace('\\', "/");
     let name = normalized.rsplit('/').next().unwrap_or("").to_lowercase().trim_end_matches(".exe").to_owned();
     match (name.as_str(), root) {
-        ("pwsh" | "powershell", _) => plan_powershell(spawn),
+        ("pwsh" | "powershell", _) => plan_powershell(spawn, windows),
         ("cmd", _) if windows => plan_cmd(spawn, base_env),
         (_, None) => unchanged(spawn),
         ("bash", Some(root)) => plan_bash(spawn, root, base_env, windows),

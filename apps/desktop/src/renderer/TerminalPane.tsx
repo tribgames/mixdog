@@ -80,6 +80,7 @@ import {
   type TerminalCarry,
   waitingTerminalCarry,
 } from './terminal-carry';
+import { followConptyResize } from './terminal-conpty-resize';
 import { type TerminalScreenState, trackTerminalScreen } from './terminal-snapshot';
 import type { createTerminalApi } from './core-direct/api-terminal';
 import { ScmContextMenu, pointerMenuPoint, type ScmContextMenuState } from './ScmContextMenu';
@@ -615,6 +616,7 @@ export function prewarmTerminal(terminalId: string): Promise<boolean> {
       const attachedGen = getTerminalSessionGeneration(attached);
       if (attachedGen !== undefined) view.feedGen = attachedGen;
       view.handedOffPtyIds.delete(attached.id);
+      followConptyResize(view.term, attached.conptyBuild);
       applyEnsuredSizeOwner(view, attached.sizeOwner);
       // The replay is parsed at the grids the PTY wrote it at, and xterm left at its grid for the output after it, an empty replay
       // too; a core that does not name them leaves the saved grid's guess.
@@ -916,8 +918,9 @@ export default function TerminalPane({
       },
       emitResize: ({ cols, rows }) => {
         // A followed grid is the phone's: never send it back as our own.
-        if (view.id && !view.followSize)
-          window.mixdogDesktop.termResize?.(view.id, cols, rows, isMobileRemoteSurface());
+        if (!view.id || view.followSize) return false;
+        window.mixdogDesktop.termResize?.(view.id, cols, rows, isMobileRemoteSurface());
+        return true;
       },
       onSettled: () => {
         if (viewStateReady) writeTerminalViewState(key, view);
@@ -1070,7 +1073,10 @@ export default function TerminalPane({
       }
       if (disposed || !ensured) return;
       // An answer without `sizeOwner` means nobody owns the size: a follower that missed the release stops following.
-      if (!alreadyAttached) applyEnsuredSizeOwner(view, ensured.sizeOwner);
+      if (!alreadyAttached) {
+        followConptyResize(term, ensured.conptyBuild);
+        applyEnsuredSizeOwner(view, ensured.sizeOwner);
+      }
       view.shell = shell;
       terminalShells.set(key, shell);
       if (isNewPty || ensured.spawned === true) fitScheduler.invalidateResize();

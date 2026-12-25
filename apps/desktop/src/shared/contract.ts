@@ -882,7 +882,7 @@ export interface DesktopApi {
   /** Dock terminal: create or reattach the shared PTY (main-process owned). `size` is the pane's grid a shell this call starts
    *  starts at (the core's default without it); a running shell keeps its own. `spawned`: this call started the shell.
    *  `replayGrids`: the core's `[{at, cols, rows}]`, the grids the replay was written at (read by `terminalReplayGrids`); absent
-   *  from a core that does not record them. */
+   *  from a core that does not record them. `conptyBuild`: the Windows build whose pseudoconsole runs the shell; absent elsewhere. */
   termEnsure?(
     id: string | null,
     cwd?: string | null,
@@ -894,6 +894,7 @@ export interface DesktopApi {
     sizeOwner?: { cols: number; rows: number; own: boolean };
     replayGrids?: unknown;
     spawned?: unknown;
+    conptyBuild?: unknown;
   }>;
   /** Warm-ups: attach to a PTY that is already running (its replay), or null
    *  when it is not running. Never starts or changes a process. */
@@ -902,6 +903,7 @@ export interface DesktopApi {
     replay: string;
     sizeOwner?: { cols: number; rows: number; own: boolean };
     replayGrids?: unknown;
+    conptyBuild?: unknown;
   } | null>;
   /** Detach this window's output feed subscription for a hidden terminal without ending its PTY. */
   termDetach?(id: string): void;

@@ -11,7 +11,8 @@ type StableTerminalFitOptions<RestoreState> = {
   currentGrid(): TerminalGrid;
   proposeGrid(): TerminalGrid | null;
   fit(restore: RestoreState | null): void;
-  emitResize(grid: TerminalGrid): void;
+  /** False when the grid was not sent (no terminal is bound yet): the next fit sends it. */
+  emitResize(grid: TerminalGrid): boolean;
   onSettled(): void;
   requestFrame(callback: FrameCallback): number;
   cancelFrame(id: number): void;
@@ -100,9 +101,8 @@ export class StableTerminalFitScheduler<RestoreState> {
     try {
       this.options.fit(restore);
       const fitted = this.options.currentGrid();
-      if (!sameTerminalGrid(this.lastEmittedGrid, fitted)) {
+      if (!sameTerminalGrid(this.lastEmittedGrid, fitted) && this.options.emitResize(fitted)) {
         this.lastEmittedGrid = fitted;
-        this.options.emitResize(fitted);
       }
       this.options.onSettled();
     } catch {

@@ -97,6 +97,8 @@ pub(crate) struct PtyParts {
 #[cfg(windows)]
 pub(crate) use windows::Pty;
 #[cfg(windows)]
+pub(crate) use windows::build_number;
+#[cfg(windows)]
 pub(crate) use windows::spawn;
 
 #[cfg(unix)]
@@ -122,6 +124,17 @@ mod windows {
     use windows_sys::Win32::System::Console::HPCON;
     use windows_sys::Win32::System::Console::ResizePseudoConsole;
     use windows_sys::Win32::System::Pipes::CreatePipe;
+
+    /// The Windows build whose pseudo-console runs the terminals.
+    pub(crate) fn build_number() -> Option<u32> {
+        use windows_sys::Wdk::System::SystemServices::RtlGetVersion;
+        use windows_sys::Win32::System::SystemInformation::OSVERSIONINFOW;
+        // SAFETY: `OSVERSIONINFOW` is plain integers and an array, valid all-zero.
+        let mut info: OSVERSIONINFOW = unsafe { std::mem::zeroed() };
+        info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOW>() as u32;
+        // SAFETY: `info` is a valid out-pointer with its size field set.
+        (unsafe { RtlGetVersion(&mut info) } == 0).then_some(info.dwBuildNumber)
+    }
 
     /// The pseudo-console. Closing it ends the output stream once the host has flushed.
     pub(crate) struct Pty {

@@ -511,6 +511,32 @@ impl Rig {
     }
 }
 
+/// The console wraps a prompt anew at a new width and PSReadLine forgets how long it was: the line typed next must still stand behind the
+/// whole prompt, not over it.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_line_typed_at_a_new_width_stands_behind_a_prompt_that_was_wrapped() {
+    let mut rig = rig("new-width").await;
+    let profiles = rig.tabs.profiles().await;
+    let powershell = profiles.iter().find(|profile| profile.id == "pwsh" || profile.id == "windows-powershell").expect("Windows has a PowerShell");
+    rig.profile = rig.tabs.resolve_profile(&powershell.id).await.expect("a listed profile resolves");
+    let id = "term_new_width";
+    rig.tabs.ensure(Some(id), EnsureRequest { cols: Some(40), ..rig.request() }).await.unwrap();
+    // A prompt of 62 cells, and a key that tells the cursor's column in the window title.
+    let setup = "$global:__mixdogPrompt = { 'q' * 60 + '> ' }; Set-PSReadLineKeyHandler -Chord Ctrl+g -ScriptBlock { [Console]::Title = \
+                 \"$([Console]::CursorLeft)COLUMN\" + 'AT' }\r";
+    let write = |data: &str| assert!(rig.tabs.write(id, data).is_none(), "the terminal's input has room");
+    write(setup);
+    rig.wait_text(id, &"q".repeat(40)).await;
+
+    rig.tabs.resize(id, 100, 30, "");
+    write("ab\x07");
+    rig.wait_text(id, "COLUMNAT").await;
+    let text = rig.tabs.snapshot(id, None).unwrap().text;
+    let before = text.split("COLUMNAT").next().unwrap();
+    assert_eq!(before.rsplit(';').next(), Some("64"), "the cursor's column after two characters typed behind a prompt of 62");
+}
+
 /// Node's size-owner claim model (`terminal-manager.ts` `resize`): a phone's claim sets the size and the
 /// newest claim owns, a claim of zero size releases it, a resize without a claim is ignored while any
 /// claim stands, and a connection closing releases nothing (the lease does).

@@ -714,6 +714,7 @@ impl TerminalTabs {
             output: std::sync::OnceLock::new(),
             shell: shell.id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| shell_label(&shell.path)),
             cwd: request.cwd.clone().filter(|c| !c.is_empty()),
+            tells_width: cfg!(windows) && plan.integration == Some(Integration::Powershell),
             state: Mutex::new(TabState {
                 buffer,
                 scanner: plan.integration.map(|_| MarkerScanner::default()),
