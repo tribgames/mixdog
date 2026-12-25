@@ -425,6 +425,8 @@ type ToolActivityBackgroundTask = {
   completion: boolean;
   meta: string;
   body: string;
+  /** The task left nothing to read: `body` is the failure in words, or empty. */
+  silent: boolean;
   failed: boolean;
   running: boolean;
   outcome: string;
@@ -449,6 +451,7 @@ export function toolActivityBackgroundTask(text: string): ToolActivityBackground
       shortTaskId(parsed.taskId),
     ]),
     body: toolActivityFailureBody(parsed.bodyText, parsed.error, failureHint),
+    silent: !toolActivityFailureBody(parsed.bodyText, parsed.error, ''),
     failed: result.failed,
     running: parsed.running,
     outcome: result.outcome,

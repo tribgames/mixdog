@@ -314,6 +314,50 @@ for (const [code, headline] of [
   });
 }
 
+for (const [code, words, other] of [
+  [
+    'media-file-access',
+    'a, b.zip: not sent. The model can open this type of file only with its read tool, which this session does not allow.',
+    () => new File(['PK'], 'a, b.zip', { type: 'application/zip' }),
+  ],
+  [
+    'media-pdf-unreadable',
+    'Invalid PDF structure.',
+    () => new File(['%PDF-1.4'], 'torn.pdf', { type: 'application/pdf' }),
+  ],
+]) {
+  test(`a refusal with ${code} belongs to its own file, not to the audio beside it`, async (t) => {
+    let sends = 0;
+    const composer = await mount(t, `refused-beside-${code}`, async () => {
+      sends += 1;
+      throw Object.assign(new Error(words), { code });
+    });
+    const remove = (name) =>
+      act(async () =>
+        [...composer.host.querySelectorAll('.attachment-card')]
+          .find((card) => card.textContent.includes(name))
+          .querySelector('.attachment-card-remove')
+          .click()
+      );
+    await composer.render('unknown');
+    await composer.type('listen');
+    await composer.attach(mp3());
+    const file = other();
+    await composer.attach(file);
+    await toastOf(composer.send);
+    await composer.settle(() => composer.chips().length === 2);
+    assert.notEqual(composer.status(), '');
+    await remove('memo.mp3');
+    assert.notEqual(composer.status(), '', 'the audio was not refused');
+    await composer.attach(mp3());
+    await remove(file.name);
+    assert.equal(composer.status(), '');
+    await composer.send();
+    await composer.settle(() => sends === 2);
+    assert.equal(sends, 2);
+  });
+}
+
 test('a refused file is not sent again to the same model; another model or its removal ends the refusal', async (t) => {
   let sends = 0;
   let refuses = true;

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { displayErrorMessage } from '../shared/coded-error';
+import { mediaErrorCode } from '../shared/media-error-codes';
 import { useAgentRoutes } from './agent-routes';
 import { composerSubmitErrorText } from './composer-submit-error';
 import type { ComposerAttachment } from './composer-support';
@@ -21,6 +22,19 @@ function filesNotTaken(attachments: readonly AttachedFile[], provider: string, m
   return attachments.filter(
     (file) => isMedia(file) && (isAudio(file) ? row?.supportsAudioInput : row?.supportsVideoInput) === false
   );
+}
+
+/** The files among `sent` that the core's refusal is about. */
+function refusedFiles(error: unknown, words: string, sent: readonly ComposerAttachment[]): ComposerAttachment[] {
+  const code = mediaErrorCode(error) ?? '';
+  if (code === 'media-file-access') {
+    const named = `, ${words.split(': not sent.')[0]}, `;
+    return sent.filter(({ name }) => named.includes(`, ${name}, `));
+  }
+  if (code.startsWith('media-pdf-')) return sent.filter(({ kind }) => kind === 'pdf');
+  // The core names the stored copy that is gone, not the file.
+  if (code === 'media-file-missing') return [...sent];
+  return sent.filter(isMedia);
 }
 
 const namesOf = (files: readonly AttachedFile[]) => files.map(({ name }) => name).join(', ');
@@ -115,7 +129,7 @@ export function useComposerMediaRefusal({
       const reason = composerSubmitErrorText(error);
       // The core's own words name the file, and the model with its limit.
       const words = displayErrorMessage(error);
-      setRefused({ reason, target, files: sent.filter(isMedia).map(({ data }) => data) });
+      setRefused({ reason, target, files: refusedFiles(error, words, sent).map(({ data }) => data) });
       notice.current = showNotice(reason, 'error', { headline: true, ...(words === reason ? {} : { details: words }) });
     },
     [target, showNotice]
