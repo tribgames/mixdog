@@ -129,6 +129,8 @@ export interface BrowserHost {
     rect: BrowserNativeRect | null,
     placement?: BrowserNativePlacement
   ): { enabled: boolean; shown: boolean; focused?: boolean };
+  /** The session's page in element fullscreen, if any, gives the window back. */
+  browserLeaveFullscreen(sessionId: string): void;
   /** Opt-in agent bridge: on serves the runtime's `browser` tool, off tears
    *  it down (server, discovery file, agent offscreen pages). The browser
    *  pane infrastructure stays live either way. */

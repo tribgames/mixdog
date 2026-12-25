@@ -25,7 +25,7 @@ function watchBrowserGuest(
     displayTextures: ReturnType<typeof createBrowserDisplayTextures>;
     nativeViews: ReturnType<typeof createBrowserNativeViews> | null;
     views: BrowserHostFoundation['views'];
-    fullscreen: ReturnType<typeof createPageFullscreen> | null;
+    fullscreen: ReturnType<typeof createPageFullscreen>;
     leave: ReturnType<typeof createBrowserLeaveConfirmation>;
     pageIdentity: ReturnType<typeof createBrowserHostPageIdentity>;
     linkedSignIns: BrowserHostFoundation['linkedSignIns'];
@@ -38,7 +38,7 @@ function watchBrowserGuest(
   watchers.linkedSignIns.watch(guest);
   watchers.displayTextures.attach(guest);
   watchers.nativeViews?.watch(guest);
-  watchers.fullscreen?.watch(guest);
+  watchers.fullscreen.watch(guest);
   // Without a listener Electron keeps the page silently; a person's
   // request is asked about instead (see leave-confirmation).
   guest.on('will-prevent-unload', (event) => leave.vetoed(guest, () => event.preventDefault()));
@@ -163,25 +163,22 @@ export function createBrowserHostPages(options: {
         },
       })
     : null;
-  // A natively presented page is the shell's own view; Electron fullscreens it.
-  const fullscreen = base.nativeView
-    ? null
-    : createPageFullscreen({
-        shellOf: views.windowOfGuest,
-        viewerOf: views.viewerOf,
-        currentGuest: views.currentGuest,
-        // Another window of the session shows another page: it is not told.
-        changed: (viewer, active, shell) => {
-          if (!views.isGone(viewer)) {
-            base.sendToWindow(shell, DESKTOP_IPC.browserFullscreenChanged, {
-              sessionId: views.sessionOf(viewer),
-              active,
-            });
-          }
-        },
-      });
+  const fullscreen = createPageFullscreen({
+    shellOf: views.windowOfGuest,
+    viewerOf: views.viewerOf,
+    currentGuest: views.currentGuest,
+    // Another window of the session shows another page: it is not told.
+    changed: (viewer, active, shell) => {
+      if (!views.isGone(viewer)) {
+        base.sendToWindow(shell, DESKTOP_IPC.browserFullscreenChanged, {
+          sessionId: views.sessionOf(viewer),
+          active,
+        });
+      }
+    },
+  });
   views.onMoved((_sessionId, guests, ended) => {
-    fullscreen?.moved(guests);
+    fullscreen.moved(guests);
     // Its window goes with every view still in it.
     if (ended) nativeViews?.present(ended, null);
     nativeViews?.moved();

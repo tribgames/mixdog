@@ -332,6 +332,7 @@ export const HOST_KEYS = {
     'browserPageControl',
     'browserPageMetadata',
     'browserPresentNative',
+    'browserLeaveFullscreen',
     'browserConfigureGuestViewport',
     'onBrowserGuestViewportChanged',
     'onBrowserRemoteViewerChanged',

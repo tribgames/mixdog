@@ -27,10 +27,20 @@ export function createPageFullscreen(host: PageFullscreenHost) {
     if (!guest.isDestroyed()) void guest.executeJavaScript('document.exitFullscreen()').catch(() => {});
   };
 
+  /** The window is given back at once: a page that hangs never answers. */
+  const drop = (guest: WebContents): void => {
+    exit(guest);
+    leave(guest);
+  };
+
   function hold(shell: BrowserWindow): FullscreenShell {
     const pages = new Set<WebContents>();
     const exitAll = (): void => {
-      for (const guest of pages) exit(guest);
+      for (const guest of pages) drop(guest);
+    };
+    /** The pane that filled the window goes with its document. */
+    const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }): void => {
+      if (details.isMainFrame && !details.isSameDocument) exitAll();
     };
     /** Esc is the person's, not the page's: it leaves fullscreen and goes no further. */
     const onShellInput = (event: Event, input: Input): void => {
@@ -40,6 +50,8 @@ export function createPageFullscreen(host: PageFullscreenHost) {
     };
     const before = shell.isFullScreen();
     shell.webContents.on('before-input-event', onShellInput);
+    shell.webContents.on('did-start-navigation', onNavigation);
+    shell.webContents.on('render-process-gone', exitAll);
     // Leaving the window's fullscreen by hand leaves the page's too.
     shell.on('leave-full-screen', exitAll);
     return {
@@ -47,6 +59,8 @@ export function createPageFullscreen(host: PageFullscreenHost) {
       before,
       release() {
         shell.webContents.off('before-input-event', onShellInput);
+        shell.webContents.off('did-start-navigation', onNavigation);
+        shell.webContents.off('render-process-gone', exitAll);
         shell.off('leave-full-screen', exitAll);
       },
     };
@@ -93,16 +107,16 @@ export function createPageFullscreen(host: PageFullscreenHost) {
     /** A tab switch took the viewer off the fullscreen page: it leaves. */
     reconcile(viewer: string): void {
       for (const [guest, place] of shown) {
-        if (place.viewer === viewer && host.currentGuest(viewer) !== guest) exit(guest);
+        if (place.viewer === viewer && host.currentGuest(viewer) !== guest) drop(guest);
       }
+    },
+    /** Something of the app needs the window: the viewer's page gives it back. */
+    leave(viewer: string): void {
+      for (const [guest, place] of shown) if (place.viewer === viewer) drop(guest);
     },
     /** The pages go to another window: they fill neither. */
     moved(guests: readonly WebContents[]): void {
-      for (const guest of guests) {
-        if (!shown.has(guest)) continue;
-        exit(guest);
-        leave(guest);
-      }
+      for (const guest of guests) if (shown.has(guest)) drop(guest);
     },
   };
 }

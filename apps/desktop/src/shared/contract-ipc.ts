@@ -146,6 +146,7 @@ export const DESKTOP_IPC = {
   browserPageControl: 'mixdog:browser-page-control',
   browserPageMetadata: 'mixdog:browser-page-metadata',
   browserPresentNative: 'mixdog:browser-present-native',
+  browserLeaveFullscreen: 'mixdog:browser-leave-fullscreen',
   browserConfigureGuestViewport: 'mixdog:browser-configure-guest-viewport',
   browserGuestViewportChanged: 'mixdog:browser-guest-viewport-changed',
   browserRemoteViewerChanged: 'mixdog:browser-remote-viewer-changed',

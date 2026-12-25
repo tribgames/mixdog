@@ -1250,6 +1250,8 @@ export interface DesktopApi {
     /** The page that left the window had the keyboard. */
     focused?: boolean;
   }>;
+  /** The session's page, if it is in element fullscreen, gives the window back. */
+  browserLeaveFullscreen?(sessionId: string): Promise<void>;
   /** Apply pane-owned device emulation to the exact visible Browser guest. */
   browserConfigureGuestViewport?(
     sessionId: string,

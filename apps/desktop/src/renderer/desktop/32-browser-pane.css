@@ -159,6 +159,8 @@ html[data-mx-input="pointer"] .browser-pane-address:focus {
 }
 
 .browser-pane-content {
+  /* What floats here (browser-isolated-cover above all) stands over nothing outside. */
+  isolation: isolate;
   position: relative;
   display: flex;
   flex: 1;

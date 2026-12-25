@@ -399,6 +399,50 @@ test('main browser tab renders the nav row with a ⋯ menu and no dock header or
   }
 });
 
+test('a page in fullscreen gives the window back for an approval or a dialog of the app, and for nothing else', async () => {
+  setUserAgent('Mozilla/5.0 Electron/30');
+  window.Element.prototype.checkVisibility = function () {
+    return !this.closest('[hidden]');
+  };
+  let tell;
+  const left = [];
+  const view = await mountPane(
+    { sessionId: 'full', mode: 'main' },
+    { current: frame() },
+    {
+      onBrowserFullscreenChanged: (listener) => {
+        tell = listener;
+        return () => {};
+      },
+      browserLeaveFullscreen: async (sessionId) => void left.push(sessionId),
+    }
+  );
+  const put = (markup) => {
+    const box = document.body.appendChild(document.createElement('div'));
+    box.innerHTML = markup;
+    return box;
+  };
+  const added = [put('<div hidden><section class="approval-prompt"></section></div>')];
+  try {
+    await painted(view);
+    await act(async () => tell({ sessionId: 'full', active: true }));
+    added.push(put('<section class="approval-prompt" data-settled="true"></section>'), put('<div role="tooltip"></div>'));
+    await act(async () => {});
+    assert.deepEqual(left, []);
+    for (const waiting of ['<section class="approval-prompt"></section>', '<div role="dialog" aria-modal="true"></div>']) {
+      const asking = put(waiting);
+      await waitFor(() => left.length > 0);
+      assert.deepEqual(new Set(left.splice(0)), new Set(['full']));
+      asking.remove();
+      await act(async () => {});
+      left.length = 0;
+    }
+  } finally {
+    for (const box of added) box.remove();
+    await view.unmount();
+  }
+});
+
 const navImportApi = { browserProfileImportSources: async () => [] };
 const navProps = { sessionId: 'main-browser-nav', mode: 'main', initialUrl: 'https://example.test/page' };
 

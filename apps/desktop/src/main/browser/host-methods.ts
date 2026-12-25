@@ -39,7 +39,7 @@ export function createBrowserHostDisplayMethods(options: {
   pageSurface: Presentation['pageSurface'];
   remoteDrive: Presentation['remoteDrive'];
   nativeViews: NativeViews;
-  fullscreen: Pick<ReturnType<typeof createPageFullscreen>, 'reconcile'> | null;
+  fullscreen: Pick<ReturnType<typeof createPageFullscreen>, 'reconcile' | 'leave'>;
   display: Display;
   pageIdentity: PageIdentity['store'];
   pagePreviews: PageIdentity['previews'];
@@ -48,6 +48,7 @@ export function createBrowserHostDisplayMethods(options: {
   | 'browserPageFrame'
   | 'browserPageMetadata'
   | 'browserPresentNative'
+  | 'browserLeaveFullscreen'
   | 'setGuestActive'
   | 'configureGuestViewport'
   | 'browserPageIdentity'
@@ -83,11 +84,11 @@ export function createBrowserHostDisplayMethods(options: {
   return {
     browserPageFrame(sessionId, previousFrameId = '', texture = false) {
       const owner = browserSessionId(sessionId);
-      options.fullscreen?.reconcile(owner);
+      options.fullscreen.reconcile(owner);
       return options.presentationReads.read(owner, previousFrameId, texture);
     },
     browserPageMetadata(sessionId) {
-      options.fullscreen?.reconcile(browserSessionId(sessionId));
+      options.fullscreen.reconcile(browserSessionId(sessionId));
       return options.pageSurface.metadata(browserSessionId(sessionId));
     },
     browserPresentNative(sessionId, rect, placement) {
@@ -98,6 +99,9 @@ export function createBrowserHostDisplayMethods(options: {
       const { shown, focused } = nativeViews.present(owner, rect, placement);
       display.setNativeShown(owner, shown ? guest : null);
       return { enabled: true, shown, focused };
+    },
+    browserLeaveFullscreen(sessionId) {
+      options.fullscreen.leave(browserSessionId(sessionId));
     },
     setGuestActive(sessionId, webContentsId, active, pixels = active) {
       const owner = browserSessionId(sessionId);

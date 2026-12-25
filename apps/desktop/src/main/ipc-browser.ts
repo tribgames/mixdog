@@ -50,6 +50,7 @@ export type BrowserIpcHost = Pick<
   browserPresentNative: (
     ...args: Parameters<BrowserHost['browserPresentNative']>
   ) => MaybePromise<ReturnType<BrowserHost['browserPresentNative']>>;
+  browserLeaveFullscreen: (...args: Parameters<BrowserHost['browserLeaveFullscreen']>) => MaybePromise<void>;
   browserPageIdentity: (
     ...args: Parameters<BrowserHost['browserPageIdentity']>
   ) => MaybePromise<ReturnType<BrowserHost['browserPageIdentity']>>;
@@ -230,6 +231,9 @@ export function registerBrowserIpc(options: BrowserIpcOptions): void {
     if (!browserHost) return { enabled: false, shown: false };
     return browserHost.browserPresentNative(requiredSessionId(sessionId), nativeRect(rect), nativePlacement(placement));
   });
+  handle(DESKTOP_IPC.browserLeaveFullscreen, (_event, sessionId) =>
+    browserHost?.browserLeaveFullscreen(requiredSessionId(sessionId))
+  );
   const host = (feature: string): BrowserIpcHost => {
     if (!browserHost) throw new Error(`${feature} is unavailable in this app surface.`);
     return browserHost;

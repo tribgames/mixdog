@@ -62,6 +62,7 @@ export function browserPartHost(
     browserPageControl: async (sessionId, ...args) => host.browserPageControl(own(sessionId), ...args),
     browserPageMetadata: async (sessionId) => host.browserPageMetadata(own(sessionId)),
     browserPresentNative: (sessionId, ...args) => host.browserPresentNative(own(sessionId), ...args),
+    browserLeaveFullscreen: (sessionId) => host.browserLeaveFullscreen(own(sessionId)),
     setGuestActive: (sessionId, ...args) => host.setGuestActive(own(sessionId), ...args),
     browserPanelShown: (sessionId, ...args) => host.browserPanelShown(own(sessionId), ...args),
     configureGuestViewport: async (sessionId, ...args) => host.configureGuestViewport(own(sessionId), ...args),

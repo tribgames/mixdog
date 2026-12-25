@@ -224,6 +224,7 @@ export function createHostApi({
     browserPageMetadata: (sessionId) => invokeIpc(DESKTOP_IPC.browserPageMetadata, sessionId),
     browserPresentNative: (sessionId, rect, placement) =>
       invokeIpc(DESKTOP_IPC.browserPresentNative, sessionId, rect, placement),
+    browserLeaveFullscreen: (sessionId) => invokeIpc(DESKTOP_IPC.browserLeaveFullscreen, sessionId),
     browserConfigureGuestViewport: (sessionId, webContentsId, config) =>
       invokeIpc(DESKTOP_IPC.browserConfigureGuestViewport, sessionId, webContentsId, config),
     onBrowserGuestViewportChanged: (listener) => subscribeIpc(DESKTOP_IPC.browserGuestViewportChanged, listener),

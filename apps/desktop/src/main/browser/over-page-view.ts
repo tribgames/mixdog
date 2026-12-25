@@ -43,11 +43,20 @@ export function overPageWindow(
       const close = () => {
         if (!contents.isDestroyed()) contents.close();
       };
+      const opener = window.webContents;
+      // The document that opened it is the only one to close it.
+      const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+        if (details.isMainFrame && !details.isSameDocument) close();
+      };
       window.once('closed', close);
+      opener.on('did-start-navigation', onNavigation);
+      opener.on('render-process-gone', close);
       contents.once('destroyed', () => {
         named.delete(frameName);
         if (window.isDestroyed()) return;
         window.off('closed', close);
+        opener.off('did-start-navigation', onNavigation);
+        opener.off('render-process-gone', close);
         window.contentView.removeChildView(view);
       });
       return contents;

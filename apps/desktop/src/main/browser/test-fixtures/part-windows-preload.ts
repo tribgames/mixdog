@@ -7,17 +7,21 @@ const call =
   (...args: unknown[]) =>
     ipcRenderer.invoke(channel, ...args);
 
+const heard = (channel: string) => (listener: (value: unknown) => void) => {
+  const receive = (_event: unknown, value: unknown) => listener(value);
+  ipcRenderer.on(channel, receive);
+  return () => ipcRenderer.removeListener(channel, receive);
+};
+
 contextBridge.exposeInMainWorld('mixdogDesktop', {
   ...createBrowserTextureBridge(),
   browserPageControl: call(DESKTOP_IPC.browserPageControl),
   browserPageMetadata: call(DESKTOP_IPC.browserPageMetadata),
   browserPresentNative: call(DESKTOP_IPC.browserPresentNative),
+  browserLeaveFullscreen: call(DESKTOP_IPC.browserLeaveFullscreen),
   browserSetActiveGuest: call(DESKTOP_IPC.browserSetActiveGuest),
   browserPanelShown: call(DESKTOP_IPC.browserPanelShown),
   browserConfigureGuestViewport: call(DESKTOP_IPC.browserConfigureGuestViewport),
-  onBrowserOpenRequested: (listener: (request: unknown) => void) => {
-    const receive = (_event: unknown, request: unknown) => listener(request);
-    ipcRenderer.on(DESKTOP_IPC.browserOpenRequested, receive);
-    return () => ipcRenderer.removeListener(DESKTOP_IPC.browserOpenRequested, receive);
-  },
+  onBrowserOpenRequested: heard(DESKTOP_IPC.browserOpenRequested),
+  onBrowserFullscreenChanged: heard(DESKTOP_IPC.browserFullscreenChanged),
 });

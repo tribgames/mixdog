@@ -90,6 +90,7 @@ const BROWSER = rights(
     DESKTOP_IPC.browserPageControl,
     DESKTOP_IPC.browserPageMetadata,
     DESKTOP_IPC.browserPresentNative,
+    DESKTOP_IPC.browserLeaveFullscreen,
     DESKTOP_IPC.browserSetActiveGuest,
     DESKTOP_IPC.browserPanelShown,
     DESKTOP_IPC.browserReleasePage,

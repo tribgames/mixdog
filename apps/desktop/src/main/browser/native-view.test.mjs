@@ -267,28 +267,39 @@ test('the renderer opens no window but an empty view over its pages, which takes
   assert.deepEqual(main.contentView.children, [view]);
 });
 
-test('a page in fullscreen fills its window whatever its pane asks, and goes back where it is wanted', () => {
-  const { main, guest, view, views, where } = fixture();
-  views.present('main', RECT);
-  const other = { parent: null };
-  main.contentView.addChildView(other);
-  main.size = [1200, 800];
-  guest.emit('enter-html-full-screen');
-  assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1200, height: 800 });
-  assert.equal(main.contentView.children.at(-1), view, 'over what floats on the page');
-  main.set({ size: [1920, 1080] }, 'resize');
-  views.present('main', WIDE);
-  views.present('main', null);
-  assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1920, height: 1080 });
-  views.present('main', WIDE);
-  guest.focus();
-  guest.emit('leave-html-full-screen');
-  assert.deepEqual(view.bounds, WIDE);
-  assert.equal(guest.isFocused(), true);
-  assert.deepEqual(main.contentView.children, [view, other]);
+test('a page in fullscreen gives way as any other: parked when asked, tabs switched, or its window starts over', () => {
+  for (const take of [
+    ({ views }) => assert.equal(views.present('main', null).shown, false),
+    ({ stand }) => stand('apart'),
+    ({ main }) => main.webContents.emit('did-start-navigation', {}, 'app://', false, true),
+    ({ main }) => main.webContents.emit('render-process-gone'),
+  ]) {
+    const scene = fixture();
+    scene.views.present('main', RECT);
+    scene.guest.emit('enter-html-full-screen');
+    scene.views.present('main', WIDE);
+    assert.deepEqual(scene.view.bounds, WIDE, 'where its pane is');
+    take(scene);
+    assert.equal(scene.where(), 'own');
+  }
+});
 
-  guest.emit('enter-html-full-screen');
-  views.present('main', null);
-  guest.emit('leave-html-full-screen');
-  assert.equal(where(), 'own', 'nobody shows it any more');
+test('the views over the page go with the document that opened them', () => {
+  for (const end of [
+    (contents) => contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }, 'app://', false, true),
+    (contents) => contents.emit('render-process-gone'),
+  ]) {
+    const { main } = fixture();
+    const opened = [1, 2].map((at) =>
+      overPageWindow(main, { url: 'about:blank', frameName: `mixdog-over-page-${at}` }).createWindow({
+        webContents: new Contents(),
+      })
+    );
+    main.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true }, 'app://#a', true, true);
+    main.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false }, 'x://', false, false);
+    assert.equal(main.contentView.children.length, 2);
+    end(main.webContents);
+    assert.deepEqual(main.contentView.children, []);
+    assert.ok(opened.every((contents) => contents.isDestroyed()));
+  }
 });

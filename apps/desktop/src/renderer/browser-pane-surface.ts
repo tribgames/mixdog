@@ -22,10 +22,14 @@ export function useBrowserAgentFollow(sessionId: string, webviewRef: RefObject<B
   }, [webviewRef, agentFollow]);
 }
 
+/** What waits for the person: an approval not yet answered, and a dialog that blocks the app. */
+const WAITS_FOR_PERSON = '.approval-prompt:not([data-settled]), [aria-modal="true"], dialog[open]';
+
 /** Whether the session's page is in element fullscreen (a video's own button):
  *  the host made the window fullscreen and the pane fills it until the page
- *  leaves; Esc is handled there, not by the page or this pane. */
-export function useBrowserFullscreen(sessionId: string): boolean {
+ *  leaves; Esc is handled there, not by the page or this pane. The pane covers
+ *  the whole app then, so the page leaves for what waits for the person. */
+export function useBrowserFullscreen(sessionId: string, pane: RefObject<HTMLElement | null>): boolean {
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(
     () =>
@@ -34,6 +38,19 @@ export function useBrowserFullscreen(sessionId: string): boolean {
       }),
     [sessionId]
   );
+  useEffect(() => {
+    if (!fullscreen) return undefined;
+    const look = () => {
+      const waits = [...document.querySelectorAll(WAITS_FOR_PERSON)].some(
+        (asking) => !pane.current?.contains(asking) && asking.checkVisibility({ visibilityProperty: true })
+      );
+      if (waits) void window.mixdogDesktop?.browserLeaveFullscreen?.(sessionId).catch(() => {});
+    };
+    const changes = new MutationObserver(look);
+    changes.observe(document.body, { subtree: true, childList: true, attributes: true });
+    look();
+    return () => changes.disconnect();
+  }, [fullscreen, sessionId, pane]);
   return fullscreen;
 }
 

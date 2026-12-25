@@ -2943,6 +2943,7 @@ function createBrowserIpcProxy(window: BrowserWindow): BrowserIpcHost {
     browserPageControl: (...args) => ready().then((host) => host.browserPageControl(...args)),
     browserPageMetadata: (...args) => ready().then((host) => host.browserPageMetadata(...args)),
     browserPresentNative: (...args) => ready().then((host) => host.browserPresentNative(...args)),
+    browserLeaveFullscreen: (...args) => ready().then((host) => host.browserLeaveFullscreen(...args)),
     browserPageIdentity: (...args) => ready().then((host) => host.browserPageIdentity(...args)),
     browserSignedInSites: () => ready().then((host) => host.browserSignedInSites()),
     browserSignOutSite: (...args) => ready().then((host) => host.browserSignOutSite(...args)),

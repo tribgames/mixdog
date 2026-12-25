@@ -73,15 +73,6 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
   const typedIn = new Map<BrowserWindow, WebContents>();
   /** The page that went while its window was left so, and gets the keyboard back with it, unless the shell is used first. */
   const owed = new Map<BrowserWindow, WebContents>();
-  /** The window each page in fullscreen fills: above everything of it until the page leaves fullscreen. */
-  const filling = new Map<WebContents, BrowserWindow>();
-  const fill = (guest: WebContents, shell: BrowserWindow): void => {
-    const view = browserPageView(guest);
-    if (!view || shell.isDestroyed()) return;
-    const [width, height] = shell.getContentSize();
-    shell.contentView.addChildView(view);
-    view.setBounds({ x: 0, y: 0, width, height });
-  };
   /** The window that has the page's view, unless its own does. */
   const adopter = (guest: WebContents): BrowserWindow | null => {
     const view = browserPageView(guest);
@@ -97,7 +88,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
    *  unfocusable, far outside the desktop, and as a tool window never listed
    *  in Alt+Tab or the taskbar. True when the page had the keyboard. */
   function park(guest: WebContents): boolean {
-    const owner = guest.isDestroyed() || filling.has(guest) ? null : browserPageWindow(guest);
+    const owner = guest.isDestroyed() ? null : browserPageWindow(guest);
     const view = owner && browserPageView(guest);
     if (!owner || !view) return false;
     const shell = adopter(guest);
@@ -128,7 +119,6 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       park(guest);
       return true;
     }
-    if (filling.has(guest)) return filling.get(guest) === shell;
     const holder = adopter(guest);
     if (holder !== shell) {
       (holder ?? owner).contentView.removeChildView(view);
@@ -192,9 +182,6 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     };
     // Of these, the focus comes last to a window brought back, and goes to the shell's own page.
     for (const event of ['show', 'restore', 'hide', 'minimize', 'focus'] as const) shell.on(event as 'show', follow);
-    shell.on('resize', () => {
-      for (const [guest, filled] of filling) if (filled === shell) fill(guest, shell);
-    });
     shell.once('closed', () => {
       shells.delete(shell);
       typedIn.delete(shell);
@@ -252,27 +239,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         const shell = adopter(guest);
         if (shell) typedIn.set(shell, guest);
       });
-      guest.on('enter-html-full-screen', () => {
-        const shell = adopter(guest);
-        if (!shell) return;
-        filling.set(guest, shell);
-        fill(guest, shell);
-      });
-      guest.on('leave-html-full-screen', () => {
-        const shell = filling.get(guest);
-        const view = browserPageView(guest);
-        if (!shell || !view) return;
-        filling.delete(guest);
-        const focused = guest.isFocused();
-        if (!shell.isDestroyed()) shell.contentView.addChildView(view, 0);
-        const wanted = [...presented].find(([, entry]) => entry.guest === guest);
-        if (wanted) settle(...wanted);
-        else park(guest);
-        // A view that changes its place among the others loses the keyboard.
-        if (focused && wanted) guest.focus();
-      });
       guest.once('destroyed', () => {
-        filling.delete(guest);
         for (const [viewer, entry] of presented) if (entry.guest === guest) presented.delete(viewer);
         const view = browserPageView(guest);
         if (view) adopter(guest)?.contentView.removeChildView(view);

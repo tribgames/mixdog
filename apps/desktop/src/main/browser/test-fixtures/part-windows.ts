@@ -214,13 +214,31 @@ async function run(): Promise<unknown> {
   const before = await facts();
 
   // Its fullscreen fills the window that shows it, never the hidden one it draws in.
-  await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
-  const filled =
-    !native ||
-    (await until('its fullscreen', async () => {
-      const { width } = screen.getDisplayMatching(main.getBounds()).bounds;
-      return main.isFullScreen() && Number((await pageSize(page)).split('x')[0]) === width;
-    }));
+  const fill = async () => {
+    await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
+    return (
+      !native ||
+      until('its fullscreen', async () => {
+        const { width } = screen.getDisplayMatching(main.getBounds()).bounds;
+        return main.isFullScreen() && Number((await pageSize(page)).split('x')[0]) === width;
+      })
+    );
+  };
+  const filled = await fill();
+  // A page that takes no part in it gives the window back all the same.
+  if (native) {
+    await inPage(page, 'document.exitFullscreen = () => new Promise(() => {}); void 0');
+    await inPage(
+      main.webContents,
+      `document.body.insertAdjacentHTML('beforeend', '<div id="asks" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">?</div>')`
+    );
+    await until('the window back for a dialog', async () => !main.isFullScreen() && (await drawn(main, page)) === null);
+    await inPage(main.webContents, `document.getElementById('asks').remove()`);
+    await until('the page back in its pane', async () => (await drawn(main, page)) === 'moves' && fits(main, page));
+    await inPage(page, 'delete document.exitFullscreen; document.exitFullscreen()');
+    await until('its own fullscreen over', () => inPage(page, '!document.fullscreenElement'));
+    await fill();
+  }
   await inPage(page, 'document.exitFullscreen()');
   await pause(300);
   const ownShown = !native && browserPageWindow(page)?.isVisible() === true;
@@ -228,7 +246,7 @@ async function run(): Promise<unknown> {
     'the size of the panel after it',
     async () => !main.isFullScreen() && (await fits(main, page)) && (native || (await pageSize(page)) === mainSize)
   );
-  // Electron gives a window it took to fullscreen itself back with its frame added to its size.
+  // Electron gives a window back from fullscreen with its frame added to its size.
   mainSize = await pageSize(page);
 
   // The agent works on it all the way out.

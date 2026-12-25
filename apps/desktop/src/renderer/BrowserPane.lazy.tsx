@@ -345,7 +345,8 @@ function DesktopBrowserPane({
   // A streaming phone sizes the page meanwhile; the pane's preset returns after.
   const remoteDriving = useBrowserRemoteDriving(sessionId);
   useEscapeRestore(active && expanded && !importOpen, onToggleExpanded);
-  const pageFullscreen = useBrowserFullscreen(sessionId);
+  const paneRef = useRef<HTMLDivElement | null>(null);
+  const pageFullscreen = useBrowserFullscreen(sessionId, paneRef);
   const [guestBook] = useState(newBrowserGuestBook);
   const { agentViewport, agentViewports, setAgentViewport } = useAgentViewport(sessionId, webviewRef, guestBook);
   const frameWidth = agentViewport?.width ?? viewportPreset.width;
@@ -423,6 +424,7 @@ function DesktopBrowserPane({
     : undefined;
   return (
     <div
+      ref={paneRef}
       className={`browser-pane${pageFullscreen ? ' is-page-fullscreen' : ''}`}
       data-pane-instance={paneSessionId}
       data-browser-mode={mode}

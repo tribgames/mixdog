@@ -12,6 +12,7 @@ const THIS_PC_FEATURES = [
       'browserPageControl',
       'browserPageMetadata',
       'browserPresentNative',
+      'browserLeaveFullscreen',
       'browserSetActiveGuest',
       'browserPanelShown',
       'browserReleasePage',
