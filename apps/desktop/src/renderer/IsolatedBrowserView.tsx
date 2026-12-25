@@ -11,6 +11,7 @@ import { browserCaptureTransient, browserPageTransition } from './browser-page-r
 import { createBrowserDisplayHealth } from './browser-display-health';
 import { createBrowserPresentationLoop } from './browser-presentation-loop';
 import { createBrowserPixelPresentation } from './browser-pixel-presentation';
+import { BrowserPageList } from './BrowserPageList';
 import { BrowserPagePrompts } from './BrowserPagePrompts';
 import './desktop/browser-isolated-view.css';
 
@@ -353,6 +354,17 @@ export const IsolatedBrowserView = forwardRef<
           frame={frame}
           control={client.control}
           active={active}
+        />
+      )}
+      {frame?.list && active && !nativeShown && (
+        <BrowserPageList
+          key={frame.list.id}
+          list={frame.list}
+          frame={frame}
+          picture={image}
+          page={surface}
+          keyboard={keyboard}
+          choose={(requestId, index) => client.fire({ type: 'choose-option', requestId, index })}
         />
       )}
       {(failure || metadataFailure || actionFailure || unconfirmedText) && (

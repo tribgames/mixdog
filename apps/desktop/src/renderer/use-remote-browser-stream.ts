@@ -207,7 +207,9 @@ export function useRemoteBrowserStream({
     };
     const unsubscribe = api.onRemoteBrowserFrame((next) => {
       if (next.sessionId !== ownerSessionId) return;
-      applyMetadata(next);
+      // The service sends facts at once but a picture's with the picture, so newer facts may have come before it.
+      const overtaken = next.image && latest?.documentId === next.documentId && next.seq < latest.seq;
+      if (!overtaken) applyMetadata(next);
       // The fit could not be applied: no settled frame will come, so the
       // take-over stops waiting and shows the page as when watching.
       if (takeoverRef.current.fit && next.fitFailed === true) abandonFit(true);

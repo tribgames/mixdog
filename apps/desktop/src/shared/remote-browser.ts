@@ -129,7 +129,8 @@ export function normalizeRemoteBrowserControl(value: unknown): DesktopRemoteBrow
     type === 'key' ||
     type === 'composition' ||
     type === 'composition-end' ||
-    type === 'answer-dialog'
+    type === 'answer-dialog' ||
+    type === 'choose-option'
   ) {
     if (
       typeof input.documentId !== 'string' ||

@@ -779,6 +779,7 @@ export function createBrowserHost(
       remoteTabs: shown.remoteTabs,
       userReclaimTimer,
       stopFollowingScale: shown.stopFollowingScale,
+      lists: shown.lists,
       presentationReads: shown.presentationReads,
       stopSessionAutosave: base.stopSessionAutosave,
       sessionStore: base.sessionStore,

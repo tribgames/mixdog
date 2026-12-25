@@ -5,7 +5,7 @@ import type { DesktopRemoteBrowserFocusedField, DesktopRemoteBrowserPageInput } 
 import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
 import type { BrowserRemoteControlHost } from './remote-stream';
 
-type PageInputType = 'pointer' | 'wheel' | 'text' | 'key' | 'composition' | 'composition-end';
+type PageInputType = 'pointer' | 'wheel' | 'text' | 'key' | 'composition' | 'composition-end' | 'choose-option';
 
 /** A control that is a person's input to the page, sent document-bound. */
 export function isPageInputControl<T extends { type: string }>(
@@ -17,7 +17,8 @@ export function isPageInputControl<T extends { type: string }>(
     control.type === 'text' ||
     control.type === 'key' ||
     control.type === 'composition' ||
-    control.type === 'composition-end'
+    control.type === 'composition-end' ||
+    control.type === 'choose-option'
   );
 }
 

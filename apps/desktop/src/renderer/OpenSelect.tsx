@@ -1,5 +1,14 @@
 import { anchoredPanelGeometry, anchoredPanelStyle, onAnchorEdges, paneBounds } from './anchored-panel';
-import React, { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import React, {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
@@ -52,6 +61,10 @@ interface OpenSelectProps {
   tiles?: number;
   /** Rendered after the options inside the menu (an inline entry row). */
   footer?: React.ReactNode;
+  /** The menu is open from the start, for a choice whose trigger is elsewhere (a page's own select). */
+  autoOpen?: boolean;
+  /** The menu closed, with a choice (after `onChange`) or without one. */
+  onClose?: () => void;
 }
 
 type MenuPosition = CSSProperties & { transformOrigin?: string };
@@ -84,6 +97,8 @@ export function OpenSelect({
   multiple = false,
   values = [],
   footer,
+  autoOpen = false,
+  onClose,
   onChange,
 }: OpenSelectProps) {
   const isChosen = (option: string) => (multiple ? values.includes(option) : option === current);
@@ -183,6 +198,21 @@ export function OpenSelect({
     });
   };
   const toggleMenu = () => commitMenuOpen(!open);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: opens once, as it mounts, over the options it mounts with.
+  useLayoutEffect(() => {
+    if (!autoOpen) return;
+    const selectedIndex = options.findIndex((option) => option.value === current && !option.disabled);
+    updatePosition();
+    setActive(selectedIndex >= 0 ? selectedIndex : (enabledIndexes[0] ?? 0));
+    setOpen(true);
+  }, []);
+  const wasOpen = useRef(false);
+  const closed = useRef(onClose);
+  closed.current = onClose;
+  useEffect(() => {
+    if (wasOpen.current && !open) closed.current?.();
+    wasOpen.current = open;
+  }, [open]);
 
   const select = (next: string, viaKeyboard = false) => {
     if (multiple) {
@@ -344,7 +374,9 @@ export function OpenSelect({
     const field = footerField(event.target);
     // A one-line input has no use for Up/Down, so they still walk the options; a multi-line field keeps them.
     if (field && !(field.tagName === 'INPUT' && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))) return;
-    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && event.key !== ' ') {
+    // Within a word being typed a space is part of it, as in the system's own lists.
+    const typing = event.key !== ' ' || typeahead.current.value !== '';
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey && typing) {
       const nextQuery = `${typeahead.current.value}${event.key}`.toLocaleLowerCase();
       typeahead.current.value = nextQuery;
       window.clearTimeout(typeahead.current.timer);
@@ -361,7 +393,7 @@ export function OpenSelect({
           commitMenuOpen(true);
           return;
         }
-        setActive(match);
+        focusOption(match);
       }
       return;
     }

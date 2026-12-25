@@ -2490,3 +2490,30 @@ test('stored-login suggestions come from the host and filling names only the cre
     await pane.unmount();
   }
 });
+
+test("the page's open list stands over the picture, survives an overtaken frame, and its choice goes to the page", () =>
+  withPane(async ({ state }) => {
+    await showFrame(state);
+    const box = { x: 20, y: 10, width: 60, height: 10 };
+    const list = { id: 'list_1', kind: 'select', box, options: [{ label: 'one' }, { label: 'two' }], selected: 0 };
+    const options = () => [...document.querySelectorAll('.mx-menu [role=option]')];
+    await act(async () => state.listener(streamFrame({ seq: 3, image: undefined, list })));
+    // Its picture held this one back: what it says of the page is older.
+    await act(async () => state.listener(streamFrame({ seq: 2 })));
+    await flush();
+    assert.deepEqual(
+      options().map((option) => option.textContent),
+      ['one', 'two']
+    );
+    const { left, top, width } = document.querySelector('.browser-page-list').style;
+    assert.deepEqual([left, top, width], ['20px', '10px', '60px']);
+    state.controls.length = 0;
+    await act(async () => options()[1].click());
+    await flush();
+    assert.deepEqual(
+      state.controls.map(({ input }) => input),
+      [{ type: 'choose-option', requestId: 'list_1', index: 1, documentId: 'd1' }]
+    );
+    await act(async () => state.listener(streamFrame({ seq: 4, image: undefined })));
+    assert.equal(options().length, 0);
+  }));

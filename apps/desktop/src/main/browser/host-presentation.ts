@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import { dialog, screen } from 'electron';
+import { dialog, ipcMain, screen } from 'electron';
 
 import { DESKTOP_IPC, type DesktopRemoteBrowserStreamFrame, type DesktopRemoteBrowserTab } from '../../shared/contract';
 import { createDialogFolderMemory } from '../dialog-folder-memory';
@@ -13,6 +13,7 @@ import type { BrowserHostFoundation } from './host-types';
 import type { BrowserEmulationOwner } from './host-policy';
 import { closePage, type createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserLocalPrompts } from './local-prompts';
+import { type BrowserPageLists, createBrowserPageLists } from './page-lists';
 import { browserPageGeometry } from './page-geometry';
 import { createBrowserPageSurface } from './page-surface';
 import { createPageInputDispatcher } from './page-surface-control';
@@ -78,6 +79,7 @@ function createBrowserHostTabs(
 function createBrowserHostRemoteControl(options: {
   sessionTabs: SessionTabStrip;
   prompts: ReturnType<typeof createBrowserLocalPrompts>;
+  lists: BrowserPageLists;
   remoteDrive: ReturnType<typeof createBrowserRemoteDrive>;
   state: BrowserGuestStateStore;
   cdp: Cdp;
@@ -105,8 +107,9 @@ function createBrowserHostRemoteControl(options: {
     {
       geometryChanged: options.remoteMedia?.geometryChanged,
       captured: options.remoteMedia?.captured,
-      tabs: options.sessionTabs,
+      tabs: options.lists.closing(options.sessionTabs, (sessionId) => options.sessions.currentGuest(sessionId)),
       dialog: (guest) => options.prompts.describe(guest).dialog,
+      list: (guest) => options.lists.describe(guest, 'client'),
       drive: options.remoteDrive,
       state,
       cdp,
@@ -125,15 +128,19 @@ function createBrowserHostRemoteControl(options: {
       },
       leave,
       assertResolvedUrlAllowed: urls.assertResolvedUrlAllowed,
-      dispatchPageInput: createPageInputDispatcher({
-        state,
-        cdp,
-        dispatchInput: options.dispatchInput,
-        dialogOwner: options.dialogOwner,
-        leave,
-        urlPolicy: options.urlPolicy,
-        assertUrl: urls.assertResolvedUrlAllowed,
-      }),
+      dispatchPageInput: createPageInputDispatcher(
+        {
+          state,
+          cdp,
+          dispatchInput: options.dispatchInput,
+          dialogOwner: options.dialogOwner,
+          leave,
+          lists: options.lists,
+          urlPolicy: options.urlPolicy,
+          assertUrl: urls.assertResolvedUrlAllowed,
+        },
+        'client'
+      ),
       publishFrame: (frame) => options.publishRemoteFrame?.(frame) ?? Promise.resolve(),
     },
     { onStreamedPageChanged: options.onStreamedPageChanged }
@@ -224,9 +231,16 @@ export function createBrowserHostPresentation(options: {
     permissions: options.base.partition.permissions,
     onPersonControl: (owner, signal) => cdp.stopDriving(owner, signal),
   });
+  const lists = createBrowserPageLists({
+    ipc: ipcMain,
+    partition: () => options.base.partition.session,
+    state,
+    press: tools.dispatchInput,
+  });
   const remote = createBrowserHostRemoteControl({
     sessionTabs,
     prompts,
+    lists,
     remoteDrive,
     state,
     cdp,
@@ -266,12 +280,13 @@ export function createBrowserHostPresentation(options: {
     remoteDriven: (guest) => remoteDrive.driven(guest),
     dialogOwner,
     leave,
-    tabs: views.strip(sessionTabs),
+    tabs: lists.closing(views.strip(sessionTabs), views.currentGuest),
     state,
     cdp,
     dispatchInput: tools.dispatchInput,
     urlPolicy,
     prompts,
+    lists,
     assertUrl: urls.assertResolvedUrlAllowed,
     capture: (guest, geometryKey, pixels, signal) =>
       cdp.bounded(displayCapture(guest, geometryKey, pixels, signal), 2000, 'Browser display capture', signal),
@@ -292,5 +307,5 @@ export function createBrowserHostPresentation(options: {
     pageSurface.release(ended);
     pageSurface.returned(sessionId, guests);
   });
-  return { remoteDrive, tabs, remote, remoteTabs, pageSurface, stopFollowingScale, presentationReads };
+  return { remoteDrive, tabs, remote, remoteTabs, pageSurface, lists, stopFollowingScale, presentationReads };
 }

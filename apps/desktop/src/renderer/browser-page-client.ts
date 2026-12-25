@@ -380,6 +380,7 @@ export function createBrowserPageClient(options: {
     return (
       action.type === 'wheel' ||
       browserTypingInput(action) ||
+      action.type === 'choose-option' ||
       action.type === 'answer-dialog' ||
       action.type === 'choose-files'
     );

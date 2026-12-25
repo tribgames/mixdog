@@ -7,6 +7,7 @@ import type { BrowserScreenshotCapture } from './screenshot';
 import type { BrowserDisplayTexture } from './display-textures';
 import type { createBrowserInputDispatch } from './input-dispatch';
 import type { createBrowserLocalPrompts } from './local-prompts';
+import type { BrowserPageLists } from './page-lists';
 import type { BrowserLeaveConfirmation } from './leave-confirmation';
 import { createPageSurfaceState, type Size } from './page-surface-state';
 import { createPageSurfaceFrame } from './page-surface-frame';
@@ -20,6 +21,7 @@ export interface BrowserPageSurfaceHost {
   cdp: BrowserGuestCdp;
   dispatchInput?: ReturnType<typeof createBrowserInputDispatch>;
   prompts?: ReturnType<typeof createBrowserLocalPrompts>;
+  lists?: Pick<BrowserPageLists, 'describe' | 'choose' | 'used'>;
   urlPolicy: BrowserUrlPolicy;
   assertUrl(url: string, pageGenerated: boolean): Promise<void>;
   /** Size the page window's content area; returns the DIP size it actually

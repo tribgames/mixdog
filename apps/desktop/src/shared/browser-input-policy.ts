@@ -41,9 +41,15 @@ export function browserEditingKey(spec: string): boolean {
   return [...key].length === 1;
 }
 
-/** Whether a page-control input edits text: typed text, a committed IME
- *  composition, or an editing key. */
-export function browserEditingInput(action: { type: string; key?: string; text?: string }): boolean {
+/** Whether a page-control input edits the page: typed text, a committed IME
+ *  composition, an editing key, or an option chosen in a list. */
+export function browserEditingInput(action: {
+  type: string;
+  key?: string;
+  text?: string;
+  index?: number | null;
+}): boolean {
+  if (action.type === 'choose-option') return action.index !== null;
   if (action.type === 'text' || action.type === 'composition-end') return Boolean(action.text);
   return action.type === 'key' && browserEditingKey(action.key ?? '');
 }

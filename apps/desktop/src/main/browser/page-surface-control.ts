@@ -8,6 +8,7 @@ import { controlSessionTab, isSessionTabControl } from './tabs-close-result';
 import { normalizePageUrl } from './url-policy';
 import { BROWSER_DIALOG_BLOCKING, browserEditingInput, browserTypingInput } from '../../shared/browser-input-policy';
 import { beginEdit, browserDocumentId } from './host-state';
+import type { BrowserListViewer } from './page-lists';
 import type { BrowserPageSurfaceHost } from './page-surface';
 import type { PageSurfaceState } from './page-surface-state';
 import { setBrowserPageZoom } from './page-zoom';
@@ -78,8 +79,9 @@ export function navigatePage(
 export function createPageInputDispatcher(
   host: Pick<
     BrowserPageSurfaceHost,
-    'state' | 'cdp' | 'dispatchInput' | 'urlPolicy' | 'assertUrl' | 'dialogOwner' | 'leave'
-  >
+    'state' | 'cdp' | 'dispatchInput' | 'urlPolicy' | 'assertUrl' | 'dialogOwner' | 'leave' | 'lists'
+  >,
+  viewer: BrowserListViewer = 'pane'
 ) {
   /** Each page's last press: the first half of the click its release completes. */
   const presses = new WeakMap<WebContents, Record<string, unknown>>();
@@ -105,9 +107,14 @@ export function createPageInputDispatcher(
       await host.cdp.stopDriving?.(guest, signal);
       assertDispatch();
     }
-    if (browserTypingInput(input) || (input.type === 'pointer' && input.phase === 'mousePressed')) {
+    if (
+      browserTypingInput(input) ||
+      input.type === 'choose-option' ||
+      (input.type === 'pointer' && input.phase === 'mousePressed')
+    ) {
       host.state.for(guest).userInput = true;
       host.state.for(guest).actor = 'person';
+      host.lists?.used(guest, viewer);
       // This gesture, not an earlier dialog answer, is what a window it opens
       // comes from (Chromium reports it per window).
       host.state.for(guest).personDialogAnswerAt = undefined;
@@ -179,6 +186,10 @@ export function createPageInputDispatcher(
       case 'back':
       case 'forward':
         navigatePage(host, guest, input);
+        break;
+      case 'choose-option':
+        if (!host.lists) throw new Error('Browser list controls are unavailable.');
+        await host.lists.choose(guest, input, (method, params) => send(guest, method, params, signal));
         break;
       case 'text':
         await send(guest, 'Input.insertText', { text: input.text }, signal);
@@ -348,6 +359,7 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
       input.type === 'navigate' ||
       input.type === 'key' ||
       input.type === 'text' ||
+      input.type === 'choose-option' ||
       input.type === 'composition' ||
       input.type === 'composition-end'
     ) {

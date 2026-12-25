@@ -20,6 +20,7 @@ import { useNarrowToolbar, useRemoteFrameZoom, useRemoteView, type RemoteZoom } 
 import { useRemoteWebrtc } from './use-remote-webrtc';
 import { useBrowserCredentials, useHistorySuggestions } from './browser-pane-hooks';
 import { BrowserImportDialog } from './BrowserImportDialog';
+import { BrowserPageList } from './BrowserPageList';
 import { BrowserPagePrompts } from './BrowserPagePrompts';
 import { BrowserTabStrip } from './BrowserTabStrip';
 import { requestPaneDockClose, type DockAction } from './pane-dock-chrome';
@@ -975,6 +976,19 @@ export default function RemoteBrowserPane({
         {/* Every touch on the page drives the PC page, so the phone's
             swipe that pushes this sheet away starts on its own edge strip. */}
         {phone && <div className="browser-remote-swipe-grip" data-edge-swipe-grip="" aria-hidden="true" />}
+        {frame?.list && shownGeometry && active && !awaitingFit && (
+          <BrowserPageList
+            key={`${frame.documentId}:${frame.list.id}`}
+            list={frame.list}
+            frame={shownGeometry}
+            picture={surfaceRef}
+            page={contentRef}
+            keyboard={phone ? undefined : keyboardRef}
+            choose={(requestId, index) =>
+              void control({ type: 'choose-option', requestId, index, documentId: frame.documentId })
+            }
+          />
+        )}
         {frame?.dialog && (
           <BrowserPagePrompts
             key={`${frame.documentId}:${frame.dialog.id}`}

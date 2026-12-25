@@ -1,6 +1,10 @@
 import type { WebContents } from 'electron';
 
-import type { DesktopBrowserPageDialog, DesktopRemoteBrowserStreamFrame } from '../../shared/contract';
+import type {
+  DesktopBrowserPageDialog,
+  DesktopBrowserPageList,
+  DesktopRemoteBrowserStreamFrame,
+} from '../../shared/contract';
 import type { DesktopRemoteBrowserFocusedField } from '../../shared/contract-browser';
 import type { PictureView } from './remote-stream';
 import type { SessionTabStrip } from './tabs-close-result';
@@ -9,6 +13,7 @@ import type { SessionTabStrip } from './tabs-close-result';
 export interface FrameFacts {
   tabs?: SessionTabStrip;
   dialog?(guest: WebContents): DesktopBrowserPageDialog | undefined;
+  list?(guest: WebContents): DesktopBrowserPageList | undefined;
 }
 
 /** Everything a frame reports besides pixels; a change pushes a frame. */
@@ -23,6 +28,7 @@ function pageSignature(facts: FrameFacts, guest: WebContents, documentId: string
     history.canGoBack(),
     history.canGoForward(),
     facts.dialog?.(guest)?.id ?? '',
+    JSON.stringify(facts.list?.(guest) ?? ''),
     guest.getZoomFactor(),
   ].join('\u0000');
 }
@@ -56,6 +62,7 @@ export function buildFrame(
 ): DesktopRemoteBrowserStreamFrame {
   const history = guest.navigationHistory;
   const dialog = facts.dialog?.(guest);
+  const list = facts.list?.(guest);
   return {
     sessionId,
     seq,
@@ -72,6 +79,7 @@ export function buildFrame(
     viewportHeight: view.viewport.height,
     ...(facts.tabs ? { tabs: facts.tabs.list(sessionId) } : {}),
     ...(dialog ? { dialog } : {}),
+    ...(list ? { list } : {}),
     focusedField: field,
     ...(image ? { image } : {}),
   };
