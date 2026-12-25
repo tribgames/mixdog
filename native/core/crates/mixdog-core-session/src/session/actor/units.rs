@@ -469,6 +469,7 @@ impl SessionActor {
                             || (identity.at.is_some() && meta.at != identity.at)
                             || (identity.input_ready_at.is_some()
                                 && meta.ext.get("inputReadyAt").and_then(serde_json::Value::as_i64) != identity.input_ready_at)
+                            || (identity.skill_shown && !meta.ext.contains_key(super::super::live_end::SKILL_SHOWN))
                     })
                 }
                 _ => None,

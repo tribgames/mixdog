@@ -480,7 +480,8 @@ function toolMetaField(value: unknown): Obj {
 
 /** A tool row the transcript does not show: a control tool, a task wait, a pending/unanswered skill call or a built-in skill
  * load, a `call_tool` bridge request judged as the tool it runs. An uncommitted provisional call shows as the row its commit
- * keeps. Imported runs carry counts only (never results) and stay shown. */
+ * keeps. Imported runs carry counts only (never results) and stay shown. `skillShown`: the core knew as the call was made that
+ * the skill is no built-in one, so its row stands from the call on, not from its result. */
 export function isTranscriptHiddenToolRow(row: {
   name?: unknown;
   args?: unknown;
@@ -488,6 +489,7 @@ export function isTranscriptHiddenToolRow(row: {
   count?: unknown;
   completedCount?: unknown;
   imported?: unknown;
+  skillShown?: unknown;
 }): boolean {
   // A background tool call's report card is judged as the tool it ran; a question's shows only as the question's card.
   const reported = node.reportedToolName(row.name, row.args);
@@ -502,7 +504,7 @@ export function isTranscriptHiddenToolRow(row: {
     node.isTaskWaitToolCall(String(target.name ?? ''), target.args)
   )
     return true;
-  if (row.imported === true) return false;
+  if (row.imported === true || row.skillShown === true) return false;
   return node.isTranscriptHiddenToolItem({ name: target.name, result: row.result });
 }
 
@@ -1001,6 +1003,7 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
       if (item.provisional === true) member.provisional = true;
       if (item.inputStreaming === true) member.inputStreaming = true;
       if (finite(item.inputReadyAt)) member.inputReadyAt = item.inputReadyAt;
+      if (item.skillShown === true) member.skillShown = true;
       // The row's own id names the call from its first card to its stored row: the core keeps the card's id when the
       // provider's id comes late (`run.callId` then changes) and gives the stored call the card's id
       // (`apply_provisional_tool_identities`). A live member's id is its provider id.

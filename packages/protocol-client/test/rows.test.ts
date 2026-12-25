@@ -113,6 +113,33 @@ test('a Skill call hides while pending or unanswered, hides on built-in load, an
   assert.equal(failed[0]?.isError, true);
 });
 
+test("a user skill's card stands in its place from the call on; its result adds, cuts and moves no card", () => {
+  const live = (id: string, name: string, input: Obj, output?: string, ext: Obj = {}): Obj => ({
+    type: 'toolCall',
+    id,
+    name,
+    input,
+    ...(output === undefined ? {} : { output }),
+    meta: { ...(output === undefined ? {} : { status: 'completed' }), at: 1, ext },
+    run: { live: true, callId: id },
+  });
+  const batch = (loaded?: string, ext: Obj = {}): Obj[] =>
+    project([
+      live('r1', 'read', { file_path: 'a' }, 'one'),
+      live('s', 'Skill', { name: 'mine' }, loaded, ext),
+      live('r2', 'read', { file_path: 'b' }, 'two'),
+    ]);
+  const ids = (rows: Obj[]): unknown[] => rows.map((row) => row.id);
+  const told = { skillShown: true };
+  assert.deepEqual(ids(batch(undefined, told)), ['r1', 's', 'r2']);
+  assert.deepEqual(ids(batch('Loaded skill: mine', told)), ids(batch(undefined, told)));
+  const card = batch(undefined, told)[1];
+  assert.equal((card?.toolMembers as Obj[] | undefined)?.[0]?.skillShown, true, 'the card draws the call it holds');
+  // A built-in load is told as none: the reads around it are one card before and after its result.
+  assert.deepEqual(ids(batch()), ['r1']);
+  assert.deepEqual(ids(batch('Loaded built-in skill: pdf')), ['r1']);
+});
+
 test('the records a merge draws nothing for stand at the row merged after them', () => {
   const at = (id: string): Obj => ({ ext: { historyPosition: `h1:0:${id}` } });
   const prompt = (id: string): Obj => ({

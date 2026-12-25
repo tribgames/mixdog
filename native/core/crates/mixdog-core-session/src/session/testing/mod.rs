@@ -3026,7 +3026,7 @@ impl Drop for Ended {
 pub struct TestBuiltinSkills(pub Mutex<Option<std::collections::HashSet<String>>>);
 
 impl super::BuiltinSkills for TestBuiltinSkills {
-    fn names(&self) -> Option<std::collections::HashSet<String>> {
+    fn names(&self, _: &std::path::Path) -> Option<std::collections::HashSet<String>> {
         lock(&self.0).clone()
     }
 }

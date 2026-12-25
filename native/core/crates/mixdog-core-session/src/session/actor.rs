@@ -1914,11 +1914,19 @@ pub(super) struct ProvisionalToolIdentity {
     pub(super) started_at: Option<i64>,
     pub(super) at: Option<i64>,
     pub(super) input_ready_at: Option<i64>,
+    /// The card of a skill call that stands from the call on ([`super::live_end::SKILL_SHOWN`]).
+    pub(super) skill_shown: bool,
 }
 
 impl ProvisionalToolIdentity {
     fn of(id: &mixdog_core_api::ids::ItemId, started_at: Option<i64>, meta: &mixdog_protocol::ItemMeta) -> Self {
-        Self { item_id: id.clone(), started_at, at: meta.at, input_ready_at: meta.ext.get("inputReadyAt").and_then(Value::as_i64) }
+        Self {
+            item_id: id.clone(),
+            started_at,
+            at: meta.at,
+            input_ready_at: meta.ext.get("inputReadyAt").and_then(Value::as_i64),
+            skill_shown: meta.ext.contains_key(super::live_end::SKILL_SHOWN),
+        }
     }
 
     /// A stored call's card takes the id and the start times its provisional card showed.
@@ -1932,6 +1940,9 @@ impl ProvisionalToolIdentity {
         }
         if let Some(ready) = self.input_ready_at {
             meta.ext.insert("inputReadyAt".into(), Value::from(ready));
+        }
+        if self.skill_shown {
+            meta.ext.insert(super::live_end::SKILL_SHOWN.into(), Value::Bool(true));
         }
     }
 }
@@ -3287,6 +3298,13 @@ impl SessionActor {
                 Change::Section(Section::Workspace(super::thread_settings::with_project_move(workspace, &self.projected.header)))
             }
             Change::ItemStarted { turn, mut item, mut name } => {
+                if let ThreadItem::ToolCall { name: tool, input, meta, .. } = &mut item {
+                    match super::live_end::skill_card(tool, Some(input), self.deps.builtin_skills.as_ref(), std::path::Path::new(&self.cwd())) {
+                        Some(false) => return,
+                        Some(true) => drop(meta.ext.insert(super::live_end::SKILL_SHOWN.into(), Value::Bool(true))),
+                        None => {}
+                    }
+                }
                 if let ThreadItem::ToolCall { id, run, meta, .. } = &mut item {
                     if let Some(call_id) = run.call_id.as_deref()
                         && (self.early_results.contains_key(call_id)
@@ -4248,6 +4266,9 @@ impl SessionActor {
             if let Some(ready) = identity.input_ready_at {
                 entry.insert("inputReadyAt".into(), Value::from(ready));
             }
+            if identity.skill_shown {
+                entry.insert(super::live_end::SKILL_SHOWN.into(), Value::Bool(true));
+            }
             if let Some(at) = identity.at {
                 entry.insert("at".into(), Value::from(at));
             }
@@ -4279,8 +4300,9 @@ impl SessionActor {
         // (`openToolCalls`): the live end counts the ones Node would give a card.
         if is_assistant && let Some(calls) = item.body.get("toolCalls").and_then(Value::as_array) {
             let now = self.deps.clock.now_ms();
+            let cwd = self.cwd();
             if let Some(run) = self.run.as_mut() {
-                run.live.tool_batch(calls, self.deps.builtin_skills.as_ref(), now);
+                run.live.tool_batch(calls, self.deps.builtin_skills.as_ref(), std::path::Path::new(&cwd), now);
             }
             self.publish_live(None);
         }

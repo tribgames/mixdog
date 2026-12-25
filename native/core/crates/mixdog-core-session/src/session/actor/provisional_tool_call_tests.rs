@@ -409,6 +409,106 @@ async fn positioned_provisional_tool_call_keeps_id_and_started_at_across_commit_
     drop(directory);
 }
 
+/// A batch that loads a user's skill and a built-in one between reads: the user skill's card stands in its place from the call
+/// on and is marked so through the commit, the result and the record read again; the built-in load never brings one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_user_skills_card_stands_from_the_call_on_and_a_built_in_load_never_has_one() {
+    let data = tempfile::tempdir().expect("data dir");
+    let store = crate::session::tests::real_store(data.path()).await;
+    let rig = Rig::new();
+    *rig.builtin_skills.0.lock().unwrap() = Some(["pdf".to_owned()].into());
+    let (stage_tx, mut stage_rx) = mpsc::unbounded_channel::<&'static str>();
+    let (go_tx, go_rx) = mpsc::unbounded_channel::<()>();
+    let steps = Arc::new(Mutex::new(Some((stage_tx, go_rx))));
+    rig.set_script(Arc::new(move |run| {
+        let steps = steps.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let Some((stage, mut go)) = steps.lock().unwrap().take() else {
+                return RunOutcome::Completed(Default::default());
+            };
+            let calls = [
+                ("r1", "read", json!({ "path": "a" })),
+                ("b1", "Skill", json!({ "name": "pdf" })),
+                ("s1", "Skill", json!({ "name": "mine" })),
+                ("r2", "read", json!({ "path": "b" })),
+            ];
+            for (id, name, input) in &calls {
+                run.port.item_started(provisional_call(&format!("call:{id}"), id, name, input.clone())).await.expect("call");
+            }
+            let _ = stage.send("called");
+            go.recv().await;
+            let results = [("r1", "a"), ("b1", "Loaded built-in skill: pdf"), ("s1", "Loaded skill: mine"), ("r2", "b")];
+            for (id, text) in results {
+                run.port.early_result(json!({ "role": "tool", "toolCallId": id, "content": text })).await.expect("early result");
+            }
+            let _ = stage.send("settled");
+            go.recv().await;
+            let commit = |n: u8, role: &str, body: Value| ItemCommit {
+                iid: ItemId::from(format!("itm_{n:032}").as_str()),
+                role: Some(role.into()),
+                model: true,
+                visible: true,
+                body,
+                prompt: None,
+            };
+            let tool_calls: Vec<Value> = calls.iter().map(|(id, name, args)| json!({ "id": id, "name": name, "arguments": args })).collect();
+            run.port.commit_item(commit(1, "assistant", json!({ "role": "assistant", "content": "", "toolCalls": tool_calls }))).await.expect("commit");
+            for (n, (id, text)) in (2..).zip(results) {
+                run.port.commit_item(commit(n, "tool", json!({ "role": "tool", "toolCallId": id, "content": text }))).await.expect("commit result");
+            }
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let mut deps = rig.deps_parts(store);
+    deps.transcript = Arc::new(crate::session::transcript::RecordTranscript);
+    deps.feeds = Arc::new(CoreThreadFeeds::new(&mixdog_app_protocol::limits::Limits::default(), mixdog_rt::testing::tokens().cpu_interactive));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let handle = start_thread(&directory).await;
+    let marked = |item: &Value| item["meta"]["ext"]["skillShown"] == true;
+    // Every call's card with whether it is marked as a skill that shows, in order.
+    let cards = || -> Vec<(String, bool)> {
+        let items = tool_cards(&handle).into_iter().map(|item| serde_json::to_value(item).unwrap());
+        items.map(|item| (item["id"].as_str().unwrap().to_owned(), marked(&item))).collect()
+    };
+    let place = |ids: &[(&str, bool)]| ids.iter().map(|(id, shown)| (format!("call:{id}"), *shown)).collect::<Vec<_>>();
+
+    let conn = mixdog_core_api::mock::MockConnection::new(ConnectionId(78), mixdog_core_api::mock::MockLimits::default());
+    let Reply::Subscribe(reply) = handle
+        .request(request("thread/resume", json!({ "threadId": handle.id.as_str(), "window": { "lastItems": 32 }, "positionedWindow": true }), "op-sub"))
+        .await
+        .expect("thread/resume positioned")
+    else {
+        panic!("thread/resume subscribes");
+    };
+    let sub = mixdog_core_api::ids::SubscriptionId::from("sub-skill");
+    let attached = mixdog_core_api::feed::subscribe(&reply.feed, sub.clone(), reply.window, reply.resume_from, &conn).expect("attach positioned");
+    mixdog_core_api::sink::ConnectionSink::send_control_release(&conn, bytes::Bytes::from_static(b"{}"), attached.release).expect("release");
+
+    turn(&handle, "load skills", "op-skill").await;
+    assert_eq!(stage_rx.recv().await, Some("called"));
+    let live = place(&[("r1", false), ("s1", true), ("r2", false)]);
+    crate::eventually_on!(&[&handle.cell.stepped], || (cards() == live).then_some(())).await;
+    go_tx.send(()).unwrap();
+    assert_eq!(stage_rx.recv().await, Some("settled"));
+    crate::eventually_on!(&[&handle.cell.stepped], || {
+        tool_cards(&handle).iter().all(|item| matches!(item, ThreadItem::ToolCall { run, .. } if run.completed_at.is_some())).then_some(())
+    })
+    .await;
+    assert_eq!(cards(), live, "no result brings a card or takes one away");
+    go_tx.send(()).unwrap();
+    let told = |item: &Value| item["id"] == "call:s1" && !item["run"]["result"].is_null();
+    let raw = conn.drain_text_until(|frames| collect_unit_tool_calls(frames).iter().any(told)).await;
+    for item in collect_unit_tool_calls(&raw) {
+        assert_eq!(marked(&item), item["id"] == "call:s1", "the record read again tells the same card: {item}");
+    }
+    crate::eventually_on!(&[&handle.cell.stepped], || settled_idle(&handle).then_some(())).await;
+    let shown: Vec<_> = cards().into_iter().filter(|(_, shown)| *shown).collect();
+    assert_eq!(shown, place(&[("s1", true)]));
+    reply.feed.detach(sub);
+    drop(directory);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn background_pending_ask_user_stays_open_until_detached_settle_amends_it() {
     let data = tempfile::tempdir().expect("data dir");

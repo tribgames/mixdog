@@ -101,15 +101,13 @@ fn tracked_secret_store(
     mixdog_secrets::default_store_with_status(io, data_dir, notices.secret_storage_failed())
 }
 
-/// `builtinSkillNamesFor` (`turn-tool-cards.mjs:39-55`): the built-in skills' names, trimmed and lower-cased, from the skill catalog's current list. The read is sync (a live
-/// turn asks while it commits a batch), so it takes the catalog's cached list; a cold or stale list is `None` ("the status could not be read"), as the trait says.
+/// `builtinSkillNamesFor` (`turn-tool-cards.mjs:39-55`): the names, trimmed and lower-cased, of the built-in skills a load at the folder delivers. The read is sync (a live
+/// turn asks as it makes a skill call and while it commits a batch), so it takes the list the catalog last collected; `None` ("the status could not be read") before the first.
 pub struct CatalogBuiltinSkills(pub Arc<mixdog_mcp::skill_catalog::SkillCatalog>);
 
 impl mixdog_core_session::session::BuiltinSkills for CatalogBuiltinSkills {
-    fn names(&self) -> Option<std::collections::HashSet<String>> {
-        self.0.cached().map(|skills| {
-            skills.iter().filter(|skill| skill.source == mixdog_mcp::skills::SkillSource::Builtin).map(|skill| skill.name.trim().to_lowercase()).collect()
-        })
+    fn names(&self, cwd: &std::path::Path) -> Option<std::collections::HashSet<String>> {
+        self.0.last_builtin_at(cwd).map(|names| names.iter().map(|name| name.trim().to_lowercase()).collect())
     }
 }
 
