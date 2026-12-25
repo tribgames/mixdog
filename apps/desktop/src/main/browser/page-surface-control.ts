@@ -311,6 +311,7 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
     if (input.type === 'resize') {
       const size = { width: Math.round(input.width), height: Math.round(input.height) };
       paneSizes.set(sessionId, size);
+      if (host.sizes?.(sessionId, guest) === false) return;
       invalidateGeometry(guest);
       resizeGuest(guest, size);
       return;
@@ -321,7 +322,7 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
     if (input.type === 'zoom') {
       paneZooms.set(sessionId, input.factor);
       // A driving phone keeps the page at its own scale; this one waits.
-      if (host.remoteDriven?.(guest)) return;
+      if (host.remoteDriven?.(guest) || host.sizes?.(sessionId, guest) === false) return;
       zoomGuest(host, state, guest, input.factor);
       return;
     }

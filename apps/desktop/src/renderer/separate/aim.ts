@@ -13,6 +13,7 @@ import { type OutPart, outPart } from './out-parts';
 /** The place as it is reached; `SeparatePlace` names it for the other process. */
 export type Landing =
   | { to: 'home' }
+  | { to: 'conversation' }
   | { to: 'pane'; action: PaneDropAction }
   | { to: 'edge'; path: string; zone: PaneDropZone }
   | { to: 'dock'; leafId: string }
@@ -120,6 +121,11 @@ function aimPanel(
       };
     }
   }
+  return aimBeside(point, cell);
+}
+
+/** The side of a conversation in its cell, in this window or in the conversation's own. */
+export function aimBeside(point: SeparatePoint, cell: { id: string; box: DOMRect }): Aim | null {
   const { box } = cell;
   const open = [...document.querySelectorAll<HTMLElement>('.pane-side-dock[data-open="true"]')]
     .find((dock) => dock.dataset.paneId === cell.id)

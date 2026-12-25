@@ -34,8 +34,14 @@ export interface BrowserNativeRect {
 }
 
 interface BrowserNativeViewHost {
+  /** The main window. */
   shell: BrowserWindow;
-  currentGuest(sessionId: string): WebContents | null;
+  /** The window of `viewer`, whose pane shows the page: the session's panel, or a part of it in a window of its own
+   *  (part-views). The main one when absent. */
+  shellOf?(viewer: string): BrowserWindow | null;
+  currentGuest(viewer: string): WebContents | null;
+  /** Whether the page stands with `viewer`; another window's pane only mirrors it, in pixels. */
+  has?(viewer: string, guest: WebContents): boolean;
   /** A person pressed, dragged, scrolled or typed on a presented page. `pointer` true: a press, which holds the page
    *  until the call with false (its release). `acts`: more than looking; scrolling the page is not, and a touch says
    *  so as it ends. */
@@ -43,12 +49,21 @@ interface BrowserNativeViewHost {
 }
 
 export function createBrowserNativeViews(host: BrowserNativeViewHost) {
-  const { shell } = host;
-  /** Each session's shown page and where, in shell content DIPs. */
-  const presented = new Map<string, { guest: WebContents; bounds: BrowserNativeRect }>();
-  const adopted = (guest: WebContents) => {
+  interface Presented {
+    guest: WebContents;
+    bounds: BrowserNativeRect;
+    shell: BrowserWindow;
+  }
+  /** Each viewer's shown page and where, in its window's content DIPs. */
+  const presented = new Map<string, Presented>();
+  /** The windows pages are adopted into. */
+  const shells = new Set<BrowserWindow>();
+  /** The window that has the page's view, unless its own does. */
+  const adopter = (guest: WebContents): BrowserWindow | null => {
     const view = browserPageView(guest);
-    return view && !shell.isDestroyed() && shell.contentView.children.includes(view) ? view : null;
+    if (!view) return null;
+    for (const shell of shells) if (!shell.isDestroyed() && shell.contentView.children.includes(view)) return shell;
+    return null;
   };
 
   /** Return a page to its window, off every display. A hidden native window
@@ -61,7 +76,8 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     const owner = guest.isDestroyed() ? null : browserPageWindow(guest);
     const view = owner && browserPageView(guest);
     if (!owner || !view) return;
-    if (adopted(guest)) {
+    const shell = adopter(guest);
+    if (shell) {
       // Keyboard focus must not stay with a page nobody can see.
       if (guest.isFocused()) shell.webContents.focus();
       const { width, height } = view.getBounds();
@@ -77,7 +93,7 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
 
   /** Adopt a presented page into the shell over the pane, or keep it parked
    *  while the shell itself cannot be seen (it returns with the shell). */
-  function place({ guest, bounds }: { guest: WebContents; bounds: BrowserNativeRect }): boolean {
+  function place({ guest, bounds, shell }: Presented): boolean {
     const owner = guest.isDestroyed() ? null : browserPageWindow(guest);
     const view = owner && browserPageView(guest);
     if (!owner || !view || shell.isDestroyed()) return false;
@@ -85,8 +101,9 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       park(guest);
       return true;
     }
-    if (!adopted(guest)) {
-      owner.contentView.removeChildView(view);
+    const holder = adopter(guest);
+    if (holder !== shell) {
+      (holder ?? owner).contentView.removeChildView(view);
       shell.contentView.addChildView(view);
     }
     view.setBounds(bounds);
@@ -96,37 +113,65 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     return true;
   }
 
-  function parkAll(): void {
-    for (const { guest } of presented.values()) park(guest);
-    presented.clear();
+  /** `shell` shows the page no more; one that another window took from it stays there. */
+  function leave(guest: WebContents, shell: BrowserWindow): void {
+    if (guest.isDestroyed()) return;
+    const holder = adopter(guest);
+    if (!holder || holder === shell) park(guest);
   }
 
-  // A reloading or crashed shell cannot report its pane geometry any more;
-  // its pages must not stay painted over whatever it shows next.
-  shell.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) parkAll();
-  });
-  shell.webContents.on('render-process-gone', parkAll);
-  // An adopted page moves and resizes with the shell. A hidden or minimized
-  // shell would stop drawing it, so it is parked meanwhile and adopted again
-  // when the shell returns.
-  const follow = () => {
-    for (const entry of presented.values()) place(entry);
-  };
-  for (const event of ['show', 'restore', 'hide', 'minimize'] as const) shell.on(event as 'show', follow);
+  /** The page where its viewer wants it; false, and not in this window, while it stands in another. */
+  function settle(viewer: string, entry: Presented): boolean {
+    if (host.has?.(viewer, entry.guest) !== false) return place(entry);
+    leave(entry.guest, entry.shell);
+    return false;
+  }
+
+  function parkAll(of?: BrowserWindow): void {
+    for (const [viewer, { guest, shell }] of presented) {
+      if (of && shell !== of) continue;
+      presented.delete(viewer);
+      leave(guest, shell);
+    }
+  }
+
+  function adoptInto(shell: BrowserWindow): void {
+    if (shells.has(shell)) return;
+    shells.add(shell);
+    // A reloading or crashed shell cannot report its pane geometry any more;
+    // its pages must not stay painted over whatever it shows next.
+    shell.webContents.on('did-start-navigation', (_event, _url, isInPlace, isMainFrame) => {
+      if (isMainFrame && !isInPlace) parkAll(shell);
+    });
+    shell.webContents.on('render-process-gone', () => parkAll(shell));
+    // An adopted page moves and resizes with the shell. A hidden or minimized
+    // shell would stop drawing it, so it is parked meanwhile and adopted again
+    // when the shell returns.
+    const follow = () => {
+      for (const [viewer, entry] of presented) if (entry.shell === shell) settle(viewer, entry);
+    };
+    for (const event of ['show', 'restore', 'hide', 'minimize'] as const) shell.on(event as 'show', follow);
+    shell.once('closed', () => shells.delete(shell));
+  }
+  adoptInto(host.shell);
 
   return {
-    /** Show the session's current page at `rect` (shell CSS pixels), or park
-     *  it. Returns whether the page is now presented natively. */
-    present(sessionId: string, rect: BrowserNativeRect | null): boolean {
-      const guest = rect ? host.currentGuest(sessionId) : null;
-      const previous = presented.get(sessionId);
-      presented.delete(sessionId);
-      if (previous && (previous.guest !== guest || !rect)) park(previous.guest);
-      if (!rect || !guest || guest.isDestroyed() || guest.isOffscreen() || shell.isDestroyed()) return false;
+    /** Show the viewer's current page at `rect` (its window's CSS pixels), or
+     *  park it. Returns whether the page is now presented natively. */
+    present(viewer: string, rect: BrowserNativeRect | null): boolean {
+      const guest = rect ? host.currentGuest(viewer) : null;
+      const shell = host.shellOf ? host.shellOf(viewer) : host.shell;
+      const previous = presented.get(viewer);
+      presented.delete(viewer);
+      if (previous && (previous.guest !== guest || !rect)) {
+        leave(previous.guest, previous.shell);
+      }
+      if (!rect || !guest || guest.isDestroyed() || guest.isOffscreen() || !shell || shell.isDestroyed()) return false;
+      adoptInto(shell);
       const zoom = shell.webContents.getZoomFactor();
-      const entry = {
+      const entry: Presented = {
         guest,
+        shell,
         bounds: {
           x: Math.round(rect.x * zoom),
           y: Math.round(rect.y * zoom),
@@ -134,9 +179,13 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
           height: Math.max(1, Math.round(rect.height * zoom)),
         },
       };
-      if (!place(entry)) return false;
-      presented.set(sessionId, entry);
-      return true;
+      if (!browserPageWindow(guest) || !browserPageView(guest)) return false;
+      presented.set(viewer, entry);
+      return settle(viewer, entry);
+    },
+    /** Pages went to another window, or came back from it. */
+    moved(): void {
+      for (const [viewer, entry] of presented) settle(viewer, entry);
     },
     /** Park a new page at once (see park), and attribute native input on it
      *  to the person using it. Agent and phone input arrive through CDP on the
@@ -145,9 +194,9 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
     watch(guest: WebContents): void {
       park(guest);
       guest.once('destroyed', () => {
-        for (const [sessionId, entry] of presented) if (entry.guest === guest) presented.delete(sessionId);
-        const view = adopted(guest);
-        if (view) shell.contentView.removeChildView(view);
+        for (const [viewer, entry] of presented) if (entry.guest === guest) presented.delete(viewer);
+        const view = browserPageView(guest);
+        if (view) adopter(guest)?.contentView.removeChildView(view);
       });
       let pressing = false;
       // A finger that has scrolled nothing so far: lifted like that, it pressed the page.
@@ -184,6 +233,6 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
         }
       });
     },
-    parkAll,
+    parkAll: () => parkAll(),
   };
 }

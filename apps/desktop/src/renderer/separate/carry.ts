@@ -49,9 +49,10 @@ export function readPart(part: SeparatePart): Promise<SeparateHandover> {
   readings.set(separateKey(part), reading);
   return reading;
 }
-export async function partRead(key: string): Promise<void> {
-  await readings.get(key);
+export async function partRead(key: string): Promise<SeparateHandover> {
+  const handover = await readings.get(key);
   readings.delete(key);
+  return handover ?? {};
 }
 
 const landings = new Map<string, Landing>();
@@ -75,6 +76,12 @@ export function holdOver(part: SeparatePart, over: SeparatePoint | null, within?
   heldIn = over && within ? within : null;
   const point = within ? null : over;
   if (heldIn || key !== carried) markPlace(point && aim(key, part, point));
+}
+
+/** A panel let go over the window of its conversation goes there. */
+export function joinConversation(key: string): void {
+  landings.set(key, { to: 'conversation' });
+  separateWindows()?.putBack(key, { zone: 'dock' });
 }
 
 /** A window was let go over this one: it goes where the mark was, or stays. */

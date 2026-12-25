@@ -12,6 +12,7 @@ interface BrowserBackgroundPagesHost {
   state: BrowserGuestStateStore;
   /** A background page mid-command must not be reclaimed as idle. */
   isBackgroundBusy(sessionId: string, name: string): boolean;
+  isShown?(guest: WebContents): boolean;
   /** Runs before the popup's debugger attaches (e.g. inherit agent drive). */
   beforePopupInit?(opener: WebContents, popup: WebContents, selected: boolean): void;
   /** `selected`: a person's gesture opened it, and it is now their selected tab. */
@@ -84,6 +85,7 @@ export function createBrowserBackgroundPages(
   const reclaimer = createBackgroundReclaimer({
     sessions,
     isBackgroundBusy: host.isBackgroundBusy,
+    isShown: host.isShown,
     holdsUnfinishedWork: (sessionId, guest) => state.holdsUnfinishedWork(guest, sessions.turnLive(sessionId)),
     close: (sessionId, name, entry) => closeBackgroundPage(sessions, state, sessionId, name, entry),
   });

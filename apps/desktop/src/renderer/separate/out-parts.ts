@@ -8,7 +8,9 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
+import { type PanelPart, publishPanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
+import { canSeparate } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
 
 export interface OutPart {
@@ -20,6 +22,10 @@ export interface OutPart {
   home?: PaneHome;
   /** The conversation whose dock folded as the panel left it: the panel's own, or one that showed it for its own. */
   beside?: string;
+  /** The panels that went along with a conversation. */
+  panels?: readonly PanelPart[];
+  /** The panels of a conversation that stand in this window while it is out. */
+  guests?: readonly SeparatePanelKind[];
 }
 
 /** Outlives a reload of this page, not the window: a window made anew has every part in it. */
@@ -62,7 +68,19 @@ function change(next: ReadonlyMap<string, OutPart>): void {
   } catch {
     // Without it a reload learns the parts from the windows themselves.
   }
+  if (separateWindows()) publishPanelsAway(panelsAway(next));
   for (const listener of [...listeners]) listener();
+}
+
+function panelsAway(parts: ReadonlyMap<string, OutPart>): Record<string, SeparatePanelKind[]> {
+  const away: Record<string, SeparatePanelKind[]> = {};
+  for (const { part, guests } of parts.values()) {
+    if (!('sessionId' in part)) continue;
+    const own = part.kind === 'conversation' || part.tabIds ? [] : [part.kind];
+    const kinds = [...(away[part.sessionId] ?? []), ...(guests ?? []), ...own];
+    if (kinds.length) away[part.sessionId] = kinds;
+  }
+  return away;
 }
 
 /** The windows of the main window's parts; null where there are none, and in such a window itself. */
@@ -128,9 +146,17 @@ export function notePanelTabs(kind: SeparatePanelKind, sessionId: string, ids: r
   panelTabs.set(`${kind}:${sessionId}`, ids);
 }
 
-/** The window that has the panel, when nothing of it is left here. */
+/** The window that has the panel, when nothing of it is left here: its own, or that of its conversation. */
 export function panelWindow(kind: SeparatePanelKind, sessionId: string): string | null {
   if (!current().size) return null;
+  const own = ownWindow(kind, sessionId);
+  if (own) return own;
+  const key = separateKey({ kind: 'conversation', sessionId });
+  const conversation = current().get(key);
+  return conversation && !conversation.leaving && !conversation.guests?.includes(kind) ? key : null;
+}
+
+function ownWindow(kind: SeparatePanelKind, sessionId: string): string | null {
   const whole = separateKey({ kind, sessionId });
   const entry = current().get(whole);
   if (entry) return entry.leaving ? null : whole;
@@ -145,12 +171,20 @@ export function panelWindow(kind: SeparatePanelKind, sessionId: string): string 
 }
 
 /** What a drag or the menu takes of a panel: `tabId` alone, or all that is left of it here. */
-export function panelPart(kind: SeparatePanelKind, sessionId: string, tabId = ''): SeparatePart {
+export function panelPart(kind: SeparatePanelKind, sessionId: string, tabId = ''): PanelPart {
   const out = outTabs(kind, sessionId);
   const here = (tabsOf(kind, sessionId) ?? []).filter((id) => !out.has(id));
   if (!out.size && (!tabId || here.length < 2)) return { kind, sessionId };
   return { kind, sessionId, tabIds: tabId ? [tabId] : here };
 }
+
+/** The panels that leave with their conversation, each as far as it stands in this window. */
+export const panelsAlong = (sessionId: string): PanelPart[] =>
+  (['terminal', 'browser', 'visualize'] as const).flatMap((kind) =>
+    canSeparate(kind) && tabsOf(kind, sessionId)?.length && !panelWindow(kind, sessionId)
+      ? [panelPart(kind, sessionId)]
+      : []
+  );
 
 /** The window of the conversation or Studio `selection` names. */
 export function tabWindow(selection: WorkspaceSelection): string | null {

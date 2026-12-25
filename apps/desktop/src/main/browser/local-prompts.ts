@@ -16,7 +16,7 @@ export function createBrowserLocalPrompts(host: {
   state: BrowserGuestStateStore;
   dialogs: Pick<ReturnType<typeof createBrowserDialogReport>, 'handleDialog'>;
   uploads: Pick<ReturnType<typeof createBrowserRefActions>, 'uploadRef'>;
-  chooseFiles(multiple: boolean): Promise<{ canceled: boolean; filePaths: string[] }>;
+  chooseFiles(multiple: boolean, guest: WebContents): Promise<{ canceled: boolean; filePaths: string[] }>;
   /** The session controlling a page, if any: the one whose views show it. */
   controller(guest: WebContents): string | undefined;
   /** A person's leave request the page vetoed, asked as a beforeunload dialog. */
@@ -145,7 +145,7 @@ export function createBrowserLocalPrompts(host: {
       try {
         const result = input.cancel
           ? { canceled: true, filePaths: [] }
-          : await host.chooseFiles(chooser!.mode === 'selectMultiple');
+          : await host.chooseFiles(chooser!.mode === 'selectMultiple', guest);
         guard();
         if (result.canceled) record.pendingFileChooser = null;
         else {
