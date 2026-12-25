@@ -6,12 +6,14 @@
 use std::sync::LazyLock;
 
 use mixdog_js::{JsRegex, js_object_keys, js_to_lowercase, js_trim, json_number, to_number_of, value_to_string};
+use mixdog_office_base::formats::is_unpaged_format;
 use mixdog_office_base::values::{plain_object, truthy};
 use serde_json::{Map, Value, json};
 
 use crate::art_direction::resolve_office_art_direction;
 use crate::content_model::{normalize_office_content_model, summarize_office_content_model};
 use crate::discipline::{normalize_palette_tokens, normalize_typography_tokens};
+use crate::library::FORMATS;
 use crate::{array_of, first_text, first_truthy, is_not_false, opt_prop, prop, text};
 
 pub use mixdog_office_base::labels::preset_labels;
@@ -19,7 +21,6 @@ pub use mixdog_office_base::labels::preset_labels;
 const PPTX_BACKGROUND_MODES: [&str; 4] = ["sandwich", "light", "dark", "custom"];
 const PPTX_TEMPLATE_MODES: [&str; 3] = ["prefer", "strict", "scratch"];
 const PPTX_COMPOSITION_MODES: [&str; 2] = ["model", "legacy"];
-const FORMATS: [&str; 7] = ["docx", "xlsx", "pptx", "pdf", "csv", "tsv", "hwp"];
 
 /// What `resolveOfficeCompositionContext` (the composition system) answers for a request: the purpose and expression
 /// mode the art direction is chosen for, and the recent compositions of the library, normalised.
@@ -496,7 +497,7 @@ fn resolve_design_tokens(input: &Value, pack: &Value, art_direction: &Value) -> 
 
 fn review_switches(input: &Value, format: &str) -> Value {
     let flag = |key: &str| Value::Bool(prop(input, key) == Some(&Value::Bool(true)));
-    let required = format == "pptx" || (is_not_false(prop(input, "review")) && !["csv", "tsv", "hwp"].contains(&format));
+    let required = format == "pptx" || (is_not_false(prop(input, "review")) && !is_unpaged_format(format));
     json!({
         "required": required,
         "allowTextOnly": flag("allowTextOnly"),

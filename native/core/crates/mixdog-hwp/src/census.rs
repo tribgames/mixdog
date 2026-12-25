@@ -102,14 +102,17 @@ impl Budget {
         Ok(if wrapped.len() > raw.len() { wrapped } else { raw })
     }
 
+    /// A stream's stored bytes as the engine reads them.
+    fn expand(&mut self, data: &[u8], name: &str, compressed: bool) -> Result<Vec<u8>, HwpError> {
+        if compressed { self.decompress(data, name) } else { self.inflate(data, name) }
+    }
+
     fn object(&mut self) -> Result<(), HwpError> {
         self.objects =
             self.objects.checked_sub(1).ok_or_else(|| HwpError::TooComplex { detail: format!("more than {MAX_OBJECTS} paragraphs, cells and objects") })?;
         Ok(())
     }
-}
 
-impl Budget {
     fn cell(&mut self, row_span: u16, column_span: u16) -> Result<(), HwpError> {
         self.covered = self
             .covered
@@ -186,7 +189,7 @@ fn hwp_census(bytes: &[u8], budget: &mut Budget) -> Result<Census, HwpError> {
     if stored_bytes > bytes.len() as u64 {
         return Err(damaged("its streams overlap"));
     }
-    for record in Records(&budget.stream(&mut file, "/DocInfo", compressed)?) {
+    for record in Records(&budget.expand(&stored(&mut file, "/DocInfo")?, "/DocInfo", compressed)?) {
         budget.object()?;
         census.tracked_changes |= record.tag == TAG_TRACK_CHANGE;
     }
@@ -207,12 +210,11 @@ fn hwp_census(bytes: &[u8], budget: &mut Budget) -> Result<Census, HwpError> {
             if census.distribution && !view {
                 continue;
             }
-            let data = if census.distribution {
-                let stored = decrypted(&stored(&mut file, &name)?)?;
-                if compressed { budget.decompress(&stored, &name)? } else { budget.inflate(stored.as_slice(), &name)? }
-            } else {
-                budget.stream(&mut file, &name, compressed)?
-            };
+            let mut held = stored(&mut file, &name)?;
+            if census.distribution {
+                held = decrypted(&held)?;
+            }
+            let data = budget.expand(&held, &name, compressed)?;
             if view && Records(&data).next().is_none_or(|first| first.tag != TAG_PARA_HEADER) {
                 if census.distribution {
                     return Err(unreadable("its text does not decrypt to paragraphs"));
@@ -248,13 +250,6 @@ fn stored(file: &mut CompoundFile<'_>, name: &str) -> Result<Vec<u8>, HwpError> 
     let mut data = Vec::new();
     file.open_stream(name).and_then(|mut stream| stream.read_to_end(&mut data)).map_err(damaged)?;
     Ok(data)
-}
-
-impl Budget {
-    fn stream(&mut self, file: &mut CompoundFile<'_>, name: &str, compressed: bool) -> Result<Vec<u8>, HwpError> {
-        let stored = stored(file, name)?;
-        if compressed { self.decompress(&stored, name) } else { self.inflate(stored.as_slice(), name) }
-    }
 }
 
 fn unreadable(detail: impl ToString) -> HwpError {

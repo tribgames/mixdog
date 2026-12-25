@@ -191,6 +191,7 @@ impl crate::run_host::late::Bound for LateAttachments {
 #[cfg(test)]
 mod tests {
     use mixdog_services::task_reports::collect::store_attachment;
+    use mixdog_store::blobs::{digest_of, hex};
     use serde_json::json;
 
     use super::*;
@@ -285,8 +286,8 @@ mod tests {
         let attachments = resolver(data.clone(), Vec::new());
         let cwd = root.to_string_lossy().into_owned();
         let parts = attachments.resolve(&ThreadId::from("sess_a"), &json!(["notes.md", "shot.png"]), &cwd, "session").await.unwrap();
-        let notes = mixdog_store::blobs::digest_of(b"# notes\nhello\n").as_str().trim_start_matches("sha256:").to_owned();
-        let shot = mixdog_store::blobs::digest_of(PNG).as_str().trim_start_matches("sha256:").to_owned();
+        let notes = hex(&digest_of(b"# notes\nhello\n")).to_owned();
+        let shot = hex(&digest_of(PNG)).to_owned();
         let at = |name: &str| root.join(name).to_string_lossy().into_owned();
         assert_eq!(
             parts,

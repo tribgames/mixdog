@@ -1,7 +1,7 @@
 //! A turn submission's file intake (`session-turns.mjs:112` `submitAdmitted` ->
 //! `preparePromptSubmissionForProvider`, `attachments/store.mjs:784`): every PDF file part of the prompt, inline or
 //! stored, is measured before the message is accepted. One over 20 MiB (`store.mjs:801`) and one the parser rejects refuse
-//! the submit with Node's text; a long one goes by its path ([`AttachmentPlacement`]), and is refused as before where the
+//! the submit with Node's text; a long one goes by its path ([`AttachmentPlacement`]), and is refused where the
 //! session may not read that path and the provider takes the PDF itself. A file that can only be read from disk is refused
 //! where the session may not.
 //!
@@ -18,7 +18,7 @@ use mixdog_ai::media_facts::{MediaBytes, MediaPart, learn_stored, seconds_of};
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
 use mixdog_core_api::domain::ext::DocumentText;
 use mixdog_core_api::domain::media_input::MediaItem;
-use mixdog_core_api::domain::provider::{BinarySource, ContentPart, MediaSupport};
+use mixdog_core_api::domain::provider::{BinarySource, ContentPart};
 use mixdog_core_session::session::composer_image::node_base64_decode;
 use mixdog_core_session::session::prompt_submission::{mime_of_bytes, reference_of};
 use mixdog_core_session::session::{IntakeRefusal, PromptIntake};
@@ -27,9 +27,7 @@ use serde_json::Value;
 
 use super::attachment_placement::{AttachmentPlacement, no_inline_form};
 use super::media::pdf_intake_facts;
-
-/// What a route takes of audio and video by provider and model; `None` when no registered provider serves it.
-pub type RouteMedia = dyn Fn(&str, &str) -> futures::future::BoxFuture<'static, Option<MediaSupport>> + Send + Sync;
+use super::recipient_media::{RouteMedia, file_label};
 
 /// The most pages of a PDF a provider takes (`MAX_PDF_PAGES`, attachments/limits.mjs).
 const MAX_PDF_PAGES: u64 = 100;
@@ -38,7 +36,7 @@ const MAX_PDF_PAGES: u64 = 100;
 pub struct PdfPromptIntake {
     pub reader: Arc<dyn AttachmentReader>,
     pub docs: Arc<dyn DocumentText>,
-    pub media_support: Arc<RouteMedia>,
+    pub media: Arc<dyn RouteMedia>,
     /// Whether a provider takes PDFs as they are.
     pub native_pdf: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     pub placement: AttachmentPlacement,
@@ -83,7 +81,7 @@ impl PdfPromptIntake {
     /// The files the model could only open with a `read` its session does not run: refused by name. An agent of its own
     /// (no route here) opens a file with its own tools.
     async fn admit_path_only(&self, thread: &ThreadId, files: &[ContentPart], provider: &str, model: &str) -> Result<(), IntakeRefusal> {
-        let mut refused: Vec<&str> = Vec::new();
+        let mut refused = Vec::new();
         for file in files {
             let ContentPart::File { source, mime_type, filename, .. } = file else { continue };
             let name = filename.as_deref().unwrap_or_default();
@@ -92,10 +90,10 @@ impl PdfPromptIntake {
             }
             let bytes = self.bytes_of(source).await?;
             if no_inline_form(mime_type, name, &STANDARD.encode(&bytes)) && self.placement.refuses_stored(thread, &bytes).await {
-                refused.push(if name.is_empty() { "The file" } else { name });
+                refused.push(file_label(name, None));
             }
         }
-        if refused.is_empty() || (self.media_support)(provider, model).await.is_none() {
+        if refused.is_empty() || self.media.support(provider, model).await.is_none() {
             return Ok(());
         }
         Err(refusal(
@@ -122,11 +120,11 @@ impl PdfPromptIntake {
         if media.is_empty() {
             return Ok(());
         }
-        let Some(support) = (self.media_support)(provider, model).await else { return Ok(()) };
+        let Some(support) = self.media.support(provider, model).await else { return Ok(()) };
         let mut refused: Vec<(&'static str, String)> = Vec::new();
         let mut items: Vec<MediaItem> = Vec::new();
         for part in &media {
-            let name = if part.name.is_empty() { format!("The {} file", part.kind.name()) } else { part.name.to_owned() };
+            let name = file_label(part.name, Some(part.kind));
             if let MediaBytes::Stored(reference) = part.bytes
                 && !learn_stored(self.reader.as_ref(), reference, part.mime, part.name).await?
             {
@@ -143,7 +141,7 @@ impl PdfPromptIntake {
             && let Err(refusal) = support.check_media_request(&items, 0)
         {
             let last = media.iter().rev().find(|part| part.kind == refusal.kind).map_or("", |part| part.name);
-            refused.push((refusal.code(), refusal.text(if last.is_empty() { "The file" } else { last }, model)));
+            refused.push((refusal.code(), refusal.text(&file_label(last, None), model)));
         }
         let Some((code, _)) = refused.first() else { return Ok(()) };
         let code = Some(*code);
@@ -176,6 +174,7 @@ impl PromptIntake for PdfPromptIntake {
 mod tests {
     use mixdog_core_api::domain::ext::{ExtError, PdfCounts, PdfIntake};
     use mixdog_core_api::domain::media_input::{MediaInputs, MediaWire};
+    use mixdog_core_api::domain::provider::MediaSupport;
     use serde_json::json;
 
     use super::*;
@@ -221,6 +220,16 @@ mod tests {
         }
     }
 
+    /// `hears` alone takes audio; `acp` is an agent's own route.
+    struct Models;
+    #[async_trait]
+    impl RouteMedia for Models {
+        async fn support(&self, provider: &str, model: &str) -> Option<MediaSupport> {
+            let inputs = MediaInputs { audio: Some(model == "hears"), video: Some(false) };
+            (provider != "acp").then(|| MediaSupport::documents(true, None).with_media(inputs, MediaWire::Gemini))
+        }
+    }
+
     fn intake() -> PdfPromptIntake {
         intake_in(Path::new("unused"), true)
     }
@@ -240,11 +249,7 @@ mod tests {
                 data_dir: data.to_owned(),
             },
             native_pdf: Arc::new(|provider| provider == "anthropic"),
-            media_support: Arc::new(|provider: &str, model: &str| -> futures::future::BoxFuture<'static, Option<MediaSupport>> {
-                let inputs = MediaInputs { audio: Some(model == "hears"), video: Some(false) };
-                let support = (provider != "acp").then(|| MediaSupport::documents(true, None).with_media(inputs, MediaWire::Gemini));
-                Box::pin(async move { support })
-            }),
+            media: Arc::new(Models),
         }
     }
 

@@ -1827,7 +1827,7 @@ pub struct ProxyListing {
     transport: Arc<dyn ModelProxyTransport>,
     provider: String,
     budgets: Mutex<HashMap<String, p::FirstResponseBudget>>,
-    media: Arc<ListedMedia>,
+    pub(super) media: Arc<ListedMedia>,
 }
 
 impl ProxyListing {

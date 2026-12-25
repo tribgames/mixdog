@@ -52,14 +52,9 @@ impl CarriageReturnFolder {
         for (index, line) in lines.iter().enumerate() {
             let redraw = line.contains('\r');
             let visible = if redraw {
-                if index == 0 {
-                    let joined = format!("{}{line}", self.open);
-                    self.redraws += count_hidden_frames(&joined);
-                    last_visible_frame(joined.split('\r'))
-                } else {
-                    self.redraws += count_hidden_frames(line);
-                    last_visible_frame(line.split('\r'))
-                }
+                let whole = if index == 0 { format!("{}{line}", self.open) } else { (*line).to_owned() };
+                self.redraws += count_hidden_frames(&whole);
+                last_visible_frame(whole.split('\r'))
             } else {
                 (*line).to_owned()
             };

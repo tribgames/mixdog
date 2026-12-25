@@ -14,6 +14,7 @@ use sha2::Digest;
 
 use crate::text_class::Envelope;
 use crate::text_class::SHELL_SENTENCE;
+use crate::text_class::completion_in;
 use crate::text_class::envelope;
 use crate::text_class::parse_task_notification;
 use crate::text_class::task_block;
@@ -100,16 +101,14 @@ pub fn short_notes(text: &str, meta: &Value) -> Option<String> {
     let units: Vec<u16> = text.encode_utf16().collect();
     let (mut notes, mut at, mut any) = (Vec::new(), 0, false);
     for one in batch {
-        let offset = |key: &str| one.get(key).and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
-        let (start, end) = (offset("start")?, offset("end")?);
-        if start != at {
+        let (span, own) = completion_in(&units, one)?;
+        if span.start != at {
             return None;
         }
-        let own = String::from_utf16(units.get(start..end)?).ok()?;
         let short = short_note(&own);
         any |= short.is_some();
         notes.push(short.unwrap_or(own));
-        at = end + 1;
+        at = span.end + 1;
     }
     (any && at == units.len() + 1).then(|| notes.join("\n"))
 }
@@ -373,7 +372,7 @@ fn view(text: &str, id: &str) -> Option<String> {
         head.push_str(&format!(", session {session}"));
     }
     let mut out = vec![head];
-    const SAID: [&str; 14] = [
+    const SAID: [&str; 15] = [
         "task_id",
         "surface",
         "operation",
@@ -387,9 +386,10 @@ fn view(text: &str, id: &str) -> Option<String> {
         "started",
         "finished",
         "output_silence",
+        "recovered",
         "sessionId",
     ];
-    out.extend(fields.iter().filter(|(key, _)| !SAID.contains(key) && *key != "recovered").map(|(key, value)| match *key {
+    out.extend(fields.iter().filter(|(key, _)| !SAID.contains(key)).map(|(key, value)| match *key {
         "logs" => format!("log: {value}"),
         key => format!("{key}: {value}"),
     }));
@@ -423,8 +423,11 @@ fn list(text: &str) -> Option<String> {
                 let (tag, error) = label.split_once(" error=").map_or((label, String::new()), |(tag, error)| (tag, format!(" error={error}")));
                 format!("- agent {tag} {status}{error}")
             }
-            "tool" => format!("- {id} {} {status}{}", found.get(3).unwrap_or_default(), if label.is_empty() { String::new() } else { format!(": {label}") }),
-            _ => format!("- {id} {status}{}", if label.is_empty() { String::new() } else { format!(": {label}") }),
+            kind => {
+                let tool = if kind == "tool" { format!(" {}", found.get(3).unwrap_or_default()) } else { String::new() };
+                let label = if label.is_empty() { String::new() } else { format!(": {label}") };
+                format!("- {id}{tool} {status}{label}")
+            }
         })
     };
     let text = &short_rows(text);

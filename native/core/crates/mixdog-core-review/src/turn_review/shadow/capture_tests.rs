@@ -235,6 +235,11 @@ fn seen_repos(dir: &Path, listing_limit: Option<u64>) -> (Arc<SeenGit>, ShadowRe
     (git, repos, processes)
 }
 
+/// Files that are not there, more than one command line can name.
+fn absent_files() -> Vec<String> {
+    (0..900).map(|n| format!("native/core/crates/some-crate/src/removed/file-{n:04}.rs")).collect()
+}
+
 /// A session's scope past any command line (Windows starts none over 32,767 characters): its review lists what it changed, no
 /// other session's file, with no Git process per path; read again over the same trees it is not diffed again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -254,7 +259,7 @@ async fn a_session_that_owns_thousands_of_paths_is_reviewed_at_the_cost_of_what_
     std::fs::write(ws.join("other.txt"), b"another session\n").unwrap();
     std::fs::create_dir(ws.join("vendor")).unwrap();
     std::fs::write(ws.join("vendor/new.txt"), b"new\n").unwrap();
-    let gone: Vec<String> = (0..900).map(|n| format!("native/core/crates/some-crate/src/removed/file-{n:04}.rs")).collect();
+    let gone = absent_files();
     let mut owned = gone.clone();
     owned.extend(["a.txt", "vendor/new.txt"].map(str::to_owned));
     let first_states: Vec<serde_json::Value> = gone[..40].iter().map(|path| serde_json::json!({"path": path, "oid": null})).collect();
@@ -306,7 +311,7 @@ async fn first_states_are_folded_in_however_large_the_repository_is() {
     commit_all(&ws);
     let (git, repos, _processes) = seen_repos(dir.path(), Some(16 * 1024));
     let turn = ShadowSnapshot::create(&repos, &ws.to_string_lossy()).await.unwrap();
-    let gone: Vec<String> = (0..900).map(|n| format!("native/core/crates/some-crate/src/removed/file-{n:04}.rs")).collect();
+    let gone = absent_files();
     for path in &gone {
         turn.record_file_change(&ws.join(path).to_string_lossy(), &ReviewContent::Absent);
     }

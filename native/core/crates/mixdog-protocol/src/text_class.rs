@@ -125,8 +125,7 @@ pub(crate) fn envelope(text: &str) -> Option<Envelope> {
     }
     let mut fields: HashMap<String, String> = HashMap::new();
     for caps in NOTIFICATION_FIELD.captures_iter(&fields_text) {
-        let decoded = caps.get(2).unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
-        fields.insert(caps.get(1).unwrap_or_default().to_owned(), decoded);
+        fields.insert(caps.get(1).unwrap_or_default().to_owned(), unescaped(caps.get(2).unwrap_or_default()));
     }
     let loose =
         NOTIFICATION_FIELD.replace_all_with(&fields_text, |_| String::new()).split('\n').filter(|line| !line.trim().is_empty()).map(str::to_owned).collect();
@@ -163,6 +162,19 @@ fn after_element<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 
 fn element(name: &str, value: &str) -> String {
     format!("<{name}>{}</{name}>\n", value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;"))
+}
+
+/// The value [`element`] wrote.
+fn unescaped(value: &str) -> String {
+    value.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// Where `one`, an entry of a batch row's `completions`, sits in the row's text (`units`), and the text there.
+pub(crate) fn completion_in(units: &[u16], one: &Value) -> Option<(std::ops::Range<usize>, String)> {
+    let offset = |key: &str| one.get(key).and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
+    let span = offset("start")?..offset("end")?;
+    let text = String::from_utf16(units.get(span.clone())?).ok()?;
+    Some((span, text))
 }
 
 /// The characters of its command a shell completion names its task by.
@@ -222,7 +234,7 @@ pub fn completion_note(shown: &str) -> Option<String> {
     let status = head.strip_prefix("<task-notification>\n")?.rsplit_once("<status>")?.1;
     let rest = after_element(rest, "exit-code").unwrap_or(rest);
     let after = after_element(rest, "summary")?;
-    let sentence = rest.strip_prefix("<summary>")?.split_once("</summary>")?.0.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+    let sentence = unescaped(rest.strip_prefix("<summary>")?.split_once("</summary>")?.0);
     let sentence = SHELL_SENTENCE.captures(&sentence)?;
     let exit = sentence.get(1).unwrap_or_default();
     let mut out = format!("{head}</status>\n");

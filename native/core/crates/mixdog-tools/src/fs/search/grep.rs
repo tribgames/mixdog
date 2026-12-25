@@ -666,6 +666,17 @@ impl Window {
             _ => None,
         }
     }
+
+    /// What a scan of bare match lines keeps of a page of `cap` bytes; `None` for any other answer.
+    fn bare_fit(&self, mode: Mode, cap: usize, fanout: bool) -> Option<BareFit> {
+        (mode == Mode::Content && self.context == BARE).then(|| BareFit {
+            offset: self.offset,
+            limit: self.limit,
+            cap,
+            keep: grep_max_bytes().max(cap),
+            fanout,
+        })
+    }
 }
 
 /// One section of a call over several paths or patterns, searched and not yet rendered.
@@ -802,13 +813,13 @@ impl PageRender<'_> {
     /// continued by the page's offset instead, so no two calls name the same match. One file is named whatever `cap`, and
     /// an answer of one section shows or names one line at least: every call named goes further.
     fn compose_grouped(&self, window: Window, cap: usize, place: Option<Place>, before_first: usize) -> Paged {
-        let mut taken = self.after_hits.len().min(window.limit);
-        if window.context != BARE && self.shape.totals == Totals::Streamed {
-            taken = taken.min(window.anchor_cap().saturating_sub(window.offset));
-        }
-        let (page, beyond) = self.after_hits.split_at(taken);
         let streamed_anchors = window.context != BARE && self.shape.totals == Totals::Streamed;
         let anchors_end = window.anchor_cap();
+        let mut taken = self.after_hits.len().min(window.limit);
+        if streamed_anchors {
+            taken = taken.min(anchors_end.saturating_sub(window.offset));
+        }
+        let (page, beyond) = self.after_hits.split_at(taken);
         // No offset with context goes past the anchors' cap.
         let capped = streamed_anchors && !beyond.is_empty() && window.offset + taken >= anchors_end;
         let more = self.available > taken || !self.shape.complete;
@@ -1755,9 +1766,9 @@ fn longer_paths(line: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The numbered rows a grep answer shows, per file as the answer names it: the rows under a context block's
-/// `# path:line [lines a-b]` or a grouped page's `# path [a/b hits…]`, the rows under a bare group's path line or a one-file section's `# grep path` (`only`, the
-/// call's one scope, for an answer over one file, which names none), and each `path:line:text` row of a listing that
-/// could be a row of no file in `others`.
+/// `# path:line [lines a-b]` or a grouped page's `# path [a/b hits…]`, the rows under a bare group's path line or a one-file
+/// section's `# grep path` (`only`, the call's one scope, for an answer over one file, which names none), and each
+/// `path:line:text` row of a listing that could be a row of no file in `others`.
 fn shown_rows(text: &str, only: Option<&str>, others: &std::collections::HashSet<&str>) -> Vec<(String, Vec<(u64, String)>)> {
     static BLOCK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^# (.+):\d+ \[lines \d+-\d+\]$").expect("block header"));
     static COMPACT: std::sync::LazyLock<regex::Regex> =
@@ -2434,13 +2445,7 @@ impl GrepTool {
                     let window = Window::of(&args, mode);
                     let bound = window.stream_bound(mode);
                     let is_context = mode == Mode::Content && window.context != BARE;
-                    let bare_fit = (mode == Mode::Content && window.context == BARE).then_some(BareFit {
-                        offset: window.offset,
-                        limit: window.limit,
-                        cap: per_path,
-                        keep: grep_max_bytes().max(per_path),
-                        fanout: false,
-                    });
+                    let bare_fit = window.bare_fit(mode, per_path, false);
                     let collected = futures::future::try_join_all(list.iter().map(|p| {
                         let mut one = args.clone();
                         one["path"] = JsonValue::String(p.clone());
@@ -2626,13 +2631,7 @@ impl GrepTool {
                         let args = &args;
                         // Earlier patterns `0..j` each fit within `per_pattern` bytes, so deduping against them
                         // can remove at most `j * per_pattern` bytes from pattern `j`.
-                        let bare_fit = (window.context == BARE).then_some(BareFit {
-                            offset: window.offset,
-                            limit: window.limit,
-                            cap: (j + 1).saturating_mul(per_pattern),
-                            keep: grep_max_bytes().max((j + 1).saturating_mul(per_pattern)),
-                            fanout: true,
-                        });
+                        let bare_fit = window.bare_fit(mode, (j + 1).saturating_mul(per_pattern), true);
                         async move {
                             match self.collect_with(ctx, args, pattern, mode, bound, bare_fit, SearchClass::Interactive).await {
                                 Ok(found) => Ok(Ok(found)),
@@ -2753,9 +2752,7 @@ impl GrepTool {
         complete: &mut bool,
     ) -> Result<Paged, ToolError> {
         let window = Window::of(args, mode);
-        let bare_fit = (mode == Mode::Content && window.context == BARE)
-            .then(|| fit.map(|cap| BareFit { offset: window.offset, limit: window.limit, cap, keep: grep_max_bytes().max(cap), fanout }))
-            .flatten();
+        let bare_fit = fit.and_then(|cap| window.bare_fit(mode, cap, fanout));
         // The native search window (serve_search/search.rs `collect_until`): the scan stops one hit past what the call
         // can show, so the length of a cut stream is unknown.
         let collected = self.collect_with(io.0, args, pattern, mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await?;
@@ -3056,13 +3053,7 @@ impl GrepTool {
                 (found, pats[j].as_str(), Totals::Streamed)
             } else {
                 let room = cap.saturating_sub(reserve(&label)).max(1);
-                let bare_fit = (mode == Mode::Content && window.context == BARE).then_some(BareFit {
-                    offset: window.offset,
-                    limit: window.limit,
-                    cap: room,
-                    keep: grep_max_bytes().max(room),
-                    fanout: by_pattern,
-                });
+                let bare_fit = window.bare_fit(mode, room, by_pattern);
                 match self.collect_with(ctx, &one, &pats[j], mode, window.stream_bound(mode), bare_fit, SearchClass::Interactive).await {
                     Err(e) if matches!(e.code, ToolErrorCode::Cancelled) => return Err(e),
                     found => (found, pats[j].as_str(), Totals::Streamed),

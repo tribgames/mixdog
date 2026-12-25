@@ -162,12 +162,8 @@ fn pdf_reference_text(info: &Info, path: &str) -> String {
 /// `imageReferenceText`.
 fn image_reference_text(info: &Info, path: &str) -> String {
     let mime = if info.mime_type.is_empty() { "image" } else { info.mime_type.as_str() };
-    [
-        format!("[Image kept on disk, not inlined: {} ({mime}, {})", quoted_name(&info.filename, "image"), size_label(info.size_bytes)),
-        format!("Path: {path}"),
-        "View it with read on this path when the request needs it.]".to_owned(),
-    ]
-    .join("\n")
+    let head = format!("Image kept on disk, not inlined: {} ({mime}, {})", quoted_name(&info.filename, "image"), size_label(info.size_bytes));
+    kept_on_disk(&head, path, "View it with read on this path when the request needs it.")
 }
 
 fn is_image_mime(mime: &str) -> bool {
@@ -617,6 +613,7 @@ impl AttachmentSeam for ReferencedMedia {
         }
         (referenced > 0).then_some(Preflight { messages: next, referenced_messages: referenced, inline_tokens_before, budget_tokens: budget })
     }
+
     /// `messageAttachmentBreakdown(message).tokens`: the image and document allowances.
     fn attachment_tokens(&self, message: &AgentMessage) -> u64 {
         match &message.message.content {

@@ -22,6 +22,7 @@ use mixdog_agent::compact::pressure::Route;
 use mixdog_agent::compact::pressure::Settled;
 use mixdog_agent::compact::pressure::StatusInput;
 use mixdog_agent::compact::pressure::TerminalUsage;
+use mixdog_agent::compact::pressure::TextCounter;
 use mixdog_agent::compact::pressure::TranscriptSigner;
 use mixdog_agent::compact::pressure::check_change;
 use mixdog_agent::compact::pressure::compaction_plan;
@@ -40,6 +41,7 @@ use mixdog_agent::compact::pressure::usage_change;
 use mixdog_agent::compact::pressure::with_composition;
 use mixdog_agent::compact::pressure::with_prompt_cache_evidence;
 use mixdog_agent::compact::tool_schema::RequestTools;
+use mixdog_agent::compact::tool_schema::ToolAnnotations;
 use mixdog_agent::env::CompactPass;
 use mixdog_agent::env::CompactTrigger;
 use mixdog_agent::env::PassStage;
@@ -822,12 +824,28 @@ fn an_agent_mode_thread_ignores_the_headers_off_but_not_the_switch_variable() {
     assert!(!checks_under(None, true, &switch("off")));
 }
 
+fn annotations(_: &str) -> ToolAnnotations {
+    ToolAnnotations::default()
+}
+
+fn inspected(input: &StatusInput<'_>, counter: Option<&TextCounter<'_>>) -> Value {
+    Inspections::new().attach(context_status(input), input, &annotations, Some(&json!({ "inspect": true })), counter, &[])
+}
+
+/// A session whose provider read 400 tokens for the first three of `messages`.
+fn read_at_400(signer: &TranscriptSigner<'_>, messages: &[AgentMessage]) -> Header {
+    header(json!({
+        "id": "s1", "provider": "openai", "model": "m",
+        "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
+        "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
+    }))
+}
+
 fn inspected_entries(messages: &[AgentMessage], tools: &[ToolDefinition]) -> Vec<(String, String, String, String)> {
     books!(meter, signer);
     let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
     let input = status(&session, messages, true, tools, &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), None, &[]);
+    let shown = inspected(&input, None);
     shown["inspection"]["entries"]
         .as_array()
         .expect("entries")
@@ -850,10 +868,8 @@ fn a_published_vocabulary_counts_the_text_entries_and_leaves_the_rest_estimated(
     ];
     let tools = [tool()];
     let input = status(&session, &messages, true, &tools, &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let words = |text: &str| Some(text.split_whitespace().count() as u64);
-    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
+    let shown = inspected(&input, Some(&TextCounter { count: &words }));
     let inspection = &shown["inspection"];
     let of = |list: &str, key: &str, id: &str| {
         let found = inspection[list].as_array().expect("a list").iter().find(|e| e[key] == id).unwrap_or_else(|| panic!("{id}")).clone();
@@ -882,10 +898,8 @@ fn what_the_providers_reading_holds_beyond_the_counted_text_is_request_framing()
         "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
     }));
     let input = status(&session, &messages, true, &[], &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let words = |text: &str| Some(text.split_whitespace().count() as u64);
-    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
-    let shown = Inspections::new().attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
+    let shown = inspected(&input, Some(&TextCounter { count: &words }));
     let inspection = &shown["inspection"];
     assert_eq!(inspection["calibration"]["source"], "provider", "{}", inspection["calibration"]);
     let tokens =
@@ -900,13 +914,12 @@ fn a_reading_with_uncounted_text_shows_estimates_and_is_built_again_once_the_cou
     let messages = vec![AgentMessage::user("one two three"), AgentMessage::user("four five")];
     let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
     let input = status(&session, &messages, true, &[], &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let (known, asked) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
     let words = |text: &str| {
         asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         known.load(std::sync::atomic::Ordering::SeqCst).then(|| text.split_whitespace().count() as u64)
     };
-    let counter = mixdog_agent::compact::pressure::TextCounter { count: &words };
+    let counter = TextCounter { count: &words };
     let inspections = Inspections::new();
     let source = || {
         let shown = inspections.attach(context_status(&input), &input, &annotations, Some(&json!({ "inspect": true })), Some(&counter), &[]);
@@ -976,7 +989,6 @@ fn every_fixed_part_is_filed_under_its_own_category() {
     let session = header(json!({ "id": "s1", "provider": "openai", "model": "m" }));
     let (messages, tools) = prompted_conversation();
     let input = status(&session, &messages, true, &tools, &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let filed: Vec<(&str, String)> = fixed_parts(&input, &annotations, None)
         .into_iter()
         .map(|part| {
@@ -1006,13 +1018,8 @@ fn every_fixed_part_is_filed_under_its_own_category() {
 fn the_providers_counts_stand_in_their_categories_and_the_categories_sum_to_its_reading() {
     books!(meter, signer);
     let (messages, tools) = prompted_conversation();
-    let session = header(json!({
-        "id": "s1", "provider": "openai", "model": "m",
-        "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
-        "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
-    }));
+    let session = read_at_400(&signer, &messages);
     let input = status(&session, &messages, true, &tools, &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     let mut parts = fixed_parts(&input, &annotations, None);
     let inspected = |parts: &[_]| {
         let status = with_composition(context_status(&input), parts);
@@ -1065,13 +1072,8 @@ fn assert_groups_sum_to_their_categories(shown: &Value) {
 fn counts_above_the_providers_reading_are_estimates_of_it_and_the_categories_still_sum_to_it() {
     books!(meter, signer);
     let (messages, tools) = prompted_conversation();
-    let session = header(json!({
-        "id": "s1", "provider": "openai", "model": "m",
-        "contextPressureBaselineTokens": 400, "contextPressureBaselineMessageCount": 3, "contextPressureBaselinePrefixSignature": signer.exact(&messages[..3]),
-        "contextPressureBaselineProvider": "openai", "contextPressureBaselineModel": "m",
-    }));
+    let session = read_at_400(&signer, &messages);
     let input = status(&session, &messages, true, &tools, &meter, &signer);
-    let annotations = |_: &str| mixdog_agent::compact::tool_schema::ToolAnnotations::default();
     // Counts just above the reading, and counts so far above it that it would not pass for the same request.
     for counted in [500.0, 5_000.0] {
         let mut parts = fixed_parts(&input, &annotations, None);

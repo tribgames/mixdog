@@ -56,6 +56,13 @@ impl AcpContentBlock {
         Self::Image { data: data.into(), mime_type: mime_type.into() }
     }
 
+    pub(super) fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text { text } => Some(text),
+            Self::Image { .. } | Self::Media(_) => None,
+        }
+    }
+
     /// Serializes this block into the wire JSON shape expected by ACP `session/prompt`.
     pub fn to_acp_json(&self) -> Value {
         match self {
@@ -509,14 +516,7 @@ fn wrap_tool_result_blocks(open_prefix: &str, blocks: &[AcpContentBlock]) -> Vec
 
     let has_images = blocks.iter().any(|b| !matches!(b, AcpContentBlock::Text { .. }));
     if !has_images {
-        let body = blocks
-            .iter()
-            .filter_map(|b| match b {
-                AcpContentBlock::Text { text } => Some(text.as_str()),
-                AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        let body = blocks.iter().filter_map(AcpContentBlock::as_text).collect::<Vec<_>>().join("\n");
         return vec![AcpContentBlock::text(format!("{open_prefix}\n{body}\n{TOOL_RESULT_RECORD_CLOSE}"))];
     }
 

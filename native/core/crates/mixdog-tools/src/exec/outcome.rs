@@ -319,13 +319,7 @@ mod tests {
     /// The scan keeps the same lines however the stream is split, within its bound.
     #[test]
     fn a_scan_keeps_first_and_last_outcomes_across_any_split() {
-        let mut text = String::new();
-        for i in 1..=4_000 {
-            let _ = std::fmt::Write::write_fmt(
-                &mut text,
-                format_args!("{}\n", if i % 10 == 0 { format!("\x1b[31merror\x1b[0m: case {i}") } else { format!("step {i}") }),
-            );
-        }
+        let text: String = (1..=4_000).map(|i| if i % 10 == 0 { format!("\x1b[31merror\x1b[0m: case {i}\n") } else { format!("step {i}\n") }).collect();
         let kept = |size: usize| {
             let mut scan = OutcomeScan::default();
             text.as_bytes().chunks(size).for_each(|chunk| scan.push(chunk));

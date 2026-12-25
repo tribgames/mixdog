@@ -569,7 +569,7 @@ impl GoogleCodec {
             counted.insert("model".to_owned(), json!(format!("models/{id}")));
             counted = Map::from_iter([("generateContentRequest".to_owned(), Value::Object(counted))]);
         }
-        wire.body = crate::input_count::counted_body(&counted, &["contents", "systemInstruction", "tools", "generateContentRequest"]);
+        wire.body = serde_json::to_vec(&counted).expect("a JSON object with string keys always serializes");
         Ok(wire)
     }
 

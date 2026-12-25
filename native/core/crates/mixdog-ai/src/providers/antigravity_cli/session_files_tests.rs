@@ -59,7 +59,7 @@ impl Account {
     }
 
     fn paths(&self, id: &str) -> [PathBuf; 8] {
-        session_paths(&self.dir.join(CLI_FOLDER), id)
+        session_paths(&self.dir.join(APP_DATA_DIR), id)
     }
 
     /// Every file `agy` can keep of a conversation, ten bytes in all.
@@ -184,7 +184,7 @@ async fn a_checkpoint_that_is_not_understood_leaves_its_account_and_no_other() {
             None => std::fs::create_dir(account.dir.join(RECORDS).join(&name)).unwrap(),
         }
         let other = Account { dir: account.dir.with_file_name("other") };
-        std::fs::create_dir_all(other.dir.join(CLI_FOLDER).join("conversations")).unwrap();
+        std::fs::create_dir_all(other.dir.join(APP_DATA_DIR).join("conversations")).unwrap();
         std::fs::create_dir_all(other.dir.join(RECORDS)).unwrap();
         std::fs::write(&other.paths(&id(3))[0], b"x").unwrap();
         other.record(&format!("{key}.77.tmp"), r#"{"conversation_id":"0a1b"#);
@@ -202,7 +202,7 @@ async fn a_checkpoint_replaced_since_it_was_judged_is_kept_with_what_it_judged()
     let name = format!("{}.json", checkpoint_key("sess_a", "/elsewhere"));
     account.conversation(&id(1));
     account.record(&name, &format!(r#"{{"conversation_id":"{}"}}"#, id(1)));
-    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, CLI_FOLDER, &Owners::new(Vec::new()), later).unwrap();
+    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), later).unwrap();
     assert_eq!(judged.len(), 1);
     let resumed = account.record(&name, &format!(r#"{{"conversation_id":"{}","session":"sess_a"}}"#, id(2)));
     assert_eq!(judged[0].remove(&mixdog_fsio::Unlaned, later, MIN_AGE), Freed::default());
@@ -222,7 +222,7 @@ async fn a_conversation_claimed_since_it_was_judged_is_kept_after_its_process_en
         set_age(file, HOURS);
     }
     let now = SystemTime::now();
-    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, CLI_FOLDER, &Owners::new(Vec::new()), now).unwrap();
+    let judged = unowned(&mixdog_fsio::Unlaned, &account.dir, APP_DATA_DIR, &Owners::new(Vec::new()), now).unwrap();
     let process = ProcessFiles::new(&account.dir, Some(io));
     process.claim(&id(1)).await.unwrap();
     drop(process);

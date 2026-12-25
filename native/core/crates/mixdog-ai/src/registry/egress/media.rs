@@ -290,7 +290,7 @@ fn cannot_go(clip: &Clip, support: &MediaSupport, model: &str) -> Option<(&'stat
 /// Refuses a settled request whose audio or video `wire` cannot carry, for an adapter whose endpoint tells what it takes only once
 /// it is connected.
 pub(crate) fn check_wire(request: &ModelRequest, wire: MediaWire) -> Result<(), ProviderError> {
-    let support = MediaSupport::documents(false, None).with_media(MediaInputs { audio: Some(true), video: Some(true) }, wire);
+    let support = MediaSupport::documents(false, None).with_media(MediaInputs::BOTH, wire);
     let refused = clips_of(&request.messages).iter().find_map(|clip| cannot_go(clip, &support, &request.model));
     refused.map_or(Ok(()), |(code, text)| Err(refusal(code, text)))
 }

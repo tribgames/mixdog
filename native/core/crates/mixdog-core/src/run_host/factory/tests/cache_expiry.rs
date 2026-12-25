@@ -78,15 +78,11 @@ struct NearTrigger {
 impl NearTrigger {
     /// The session after its first turn ended.
     async fn after_a_turn(owner: Option<&'static str>, compaction: Value) -> Self {
-        Self::after_a_turn_of(None, owner, compaction).await
+        Self::after_a_read_of(1, None, owner, compaction).await
     }
 
-    /// [`Self::after_a_turn`] of the thread `id`, a new task's when none is given.
-    async fn after_a_turn_of(id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
-        Self::after_a_read_of(1, id, owner, compaction).await
-    }
-
-    /// [`Self::after_a_turn_of`] a log of `payload_repeats` times [`OLD_PAYLOAD`], which a compaction has something to take out of.
+    /// [`Self::after_a_turn`] of the thread `id` (a new task's when none is given) that read a log of `payload_repeats` times
+    /// [`OLD_PAYLOAD`]: a compaction needs more than one to have something to take out of.
     async fn after_a_read_of(payload_repeats: usize, id: Option<&str>, owner: Option<&'static str>, compaction: Value) -> Self {
         let endpoint = Arc::new(CacheEndpoint::with_input_tokens(95_000));
         let clock = Arc::new(Moving(AtomicI64::new(1_700_000_000_000)));
@@ -207,7 +203,7 @@ async fn switching_the_summaries_ahead_off_mid_session_lets_the_held_one_go_and_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_bots_resting_chat_writes_its_summary_ahead_by_default_and_an_ordinary_one_does_not() {
     for (id, prepares) in [(Some("sess_home_helper"), true), (None, false)] {
-        let chat = NearTrigger::after_a_turn_of(id, None, json!({ "precompute": false })).await;
+        let chat = NearTrigger::after_a_read_of(1, id, None, json!({ "precompute": false })).await;
         let sent = chat.sent();
         assert_eq!(chat.idle_prep_at().is_some(), prepares, "{id:?}");
         chat.world.manual.as_ref().expect("the host's manual compaction").prepare_idle(&chat.id, &|| true).await;

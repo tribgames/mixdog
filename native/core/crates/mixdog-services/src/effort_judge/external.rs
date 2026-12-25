@@ -4,7 +4,7 @@
 //! The API form is System One (`POST {base}/v1/systemone`): one choice question whose options are the levels, answered
 //! with the choice and, by most servers, the probability of every option.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -91,9 +91,13 @@ impl ExternalOutcome {
         Self { state: Mutex::default(), tick }
     }
 
+    fn state(&self) -> MutexGuard<'_, (u64, bool)> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn update(&self, change: impl FnOnce(&mut (u64, bool))) {
         let changed = {
-            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = self.state();
             let before = state.1;
             change(&mut state);
             before != state.1
@@ -105,7 +109,7 @@ impl ExternalOutcome {
 
     /// What [`Self::finish`] is given for a judgment that starts now.
     pub fn begin(&self) -> u64 {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0
+        self.state().0
     }
 
     pub fn finish(&self, begun: u64, failed: bool) {
@@ -121,7 +125,7 @@ impl ExternalOutcome {
     }
 
     pub fn failed(&self) -> bool {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1
+        self.state().1
     }
 }
 
@@ -174,7 +178,7 @@ mod tests {
         assert_eq!((body["model"].as_str(), body["state"].as_str()), (Some("jev-latest"), Some(text.as_str())));
         let question = &body["questions"][QUESTION];
         assert_eq!(question["type"], "choice");
-        assert_eq!(question["criteria"].as_object().unwrap().keys().collect::<Vec<_>>().len(), LEVELS);
+        assert_eq!(question["criteria"].as_object().unwrap().len(), LEVELS);
     }
 
     #[test]

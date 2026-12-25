@@ -86,12 +86,7 @@ fn row_of(provider: &str, record: &ModelRecord) -> Value {
     if let Some(v) = record.supports_images {
         row.insert("supportsVision".into(), json!(v));
     }
-    if let Some(v) = record.supports_audio {
-        row.insert("supportsAudioInput".into(), json!(v));
-    }
-    if let Some(v) = record.supports_video {
-        row.insert("supportsVideoInput".into(), json!(v));
-    }
+    record.media_inputs().write_to(&mut row);
     if let Some(v) = record.supports_reasoning {
         row.insert("supportsReasoning".into(), json!(v));
     }
@@ -434,8 +429,7 @@ impl ListingLookup {
 
 fn media_inputs(lookup: &Lookup<'_>, provider: &str, model: &str) -> MediaInputs {
     let meta = lookup.lookup(model, provider, None).unwrap_or_default();
-    let stated = |key: &str| meta.get(key).and_then(Value::as_bool);
-    MediaInputs { audio: stated("supportsAudioInput"), video: stated("supportsVideoInput") }
+    MediaInputs::of_row(|key| meta.get(key))
 }
 
 /// `enrichModels`: the catalog's facts layered under each row; what the row
@@ -461,8 +455,7 @@ pub fn enrich_listed(lookup: &Lookup<'_>, provider: &str, rows: Vec<ModelRecord>
             if record.supports_images.is_none() {
                 record.supports_images = out.get("supportsVision").and_then(Value::as_bool);
             }
-            record.supports_audio = record.supports_audio.or_else(|| out.get("supportsAudioInput").and_then(Value::as_bool));
-            record.supports_video = record.supports_video.or_else(|| out.get("supportsVideoInput").and_then(Value::as_bool));
+            record.set_media_inputs(record.media_inputs().or(MediaInputs::of_row(|key| out.get(key))));
             if record.supports_reasoning.is_none() {
                 record.supports_reasoning = out.get("supportsReasoning").and_then(Value::as_bool);
             }

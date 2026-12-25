@@ -6,9 +6,15 @@ use std::io::Write;
 
 use mixdog_hwp::HangulFormat;
 use mixdog_hwp::HwpEditor;
+use mixdog_hwp::HwpError;
 use mixdog_hwp::Limits;
 use mixdog_hwp::Reading;
 use zip::write::SimpleFileOptions;
+
+pub const FORMATS: [HangulFormat; 2] = [HangulFormat::Hwp, HangulFormat::Hwpx];
+
+/// The stream of a `.hwp`'s only section.
+pub const SECTION: &str = "/BodyText/Section0";
 
 const HEADER: &str = r##"<?xml version="1.0" encoding="UTF-8"?><hh:head xmlns:hh="http://www.hancom.co.kr/hwpml/2011/head" xmlns:hc="http://www.hancom.co.kr/hwpml/2011/core" version="1.4" secCnt="1"><hh:beginNum page="1" footnote="1" endnote="1" pic="1" tbl="1" equation="1"/><hh:refList><hh:fontfaces itemCnt="1"><hh:fontface lang="HANGUL" fontCnt="1"><hh:font id="0" face="바탕" type="TTF" isEmbedded="0"/></hh:fontface></hh:fontfaces><hh:borderFills itemCnt="1"><hh:borderFill id="1" threeD="0" shadow="0" centerLine="NONE" breakCellSeparateLine="0"/></hh:borderFills><hh:charProperties itemCnt="1"><hh:charPr id="0" height="1000" textColor="#000000" shadeColor="none" useFontSpace="0" useKerning="0" symMark="NONE" borderFillIDRef="1"><hh:fontRef hangul="0" latin="0" hanja="0" japanese="0" other="0" symbol="0" user="0"/></hh:charPr></hh:charProperties><hh:paraProperties itemCnt="2"><hh:paraPr id="0"><hh:heading type="NONE" idRef="0" level="0"/></hh:paraPr><hh:paraPr id="1"><hh:heading type="NUMBER" idRef="1" level="0"/></hh:paraPr></hh:paraProperties><hh:styles itemCnt="1"><hh:style id="0" type="PARA" name="바탕글" engName="Normal" paraPrIDRef="0" charPrIDRef="0" nextStyleIDRef="0" langID="1042" lockForm="0"/></hh:styles></hh:refList></hh:head>"##;
 
@@ -146,6 +152,16 @@ impl Package {
         &mut self.parts.iter_mut().find(|(known, _)| known == name).unwrap().1
     }
 
+    /// Rewrites the list of the package's parts.
+    pub fn edit_list(&mut self, edit: impl FnOnce(String) -> String) {
+        let list = self.part("Contents/content.hpf");
+        *list = edit(String::from_utf8(std::mem::take(list)).unwrap()).into_bytes();
+    }
+
+    pub fn lock_for_distribution(&mut self) {
+        self.edit_list(|list| list.replace(r#"version="""#, r#"version="" hpf:distribution="1""#));
+    }
+
     pub fn build(&self) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for (name, data) in &self.parts {
@@ -171,6 +187,10 @@ pub fn both(body: &str) -> [Vec<u8>; 2] {
 
 pub fn read(bytes: &[u8]) -> Reading {
     mixdog_hwp::read(bytes, &Limits::default()).unwrap()
+}
+
+pub fn refusal(bytes: &[u8]) -> HwpError {
+    mixdog_hwp::read(bytes, &Limits::default()).unwrap_err()
 }
 
 /// The bytes of a stream of a `.hwp`.
@@ -199,11 +219,9 @@ pub fn with_header_word(bytes: &[u8], at: u64, word: u32) -> Vec<u8> {
     file.into_inner().into_inner()
 }
 
-pub fn header_word(bytes: &[u8], at: u64) -> u32 {
-    let mut file = cfb::CompoundFile::open(Cursor::new(bytes)).unwrap();
-    let mut stream = file.open_stream("/FileHeader").unwrap();
-    stream.seek(SeekFrom::Start(at)).unwrap();
-    let mut word = [0; 4];
-    stream.read_exact(&mut word).unwrap();
-    u32::from_le_bytes(word)
+/// `bytes`, a `.hwp`, with `flags` set in its file header.
+pub fn flagged(bytes: &[u8], flags: u32) -> Vec<u8> {
+    const FLAGS: usize = 36;
+    let held = u32::from_le_bytes(stream(bytes, "/FileHeader")[FLAGS..FLAGS + 4].try_into().unwrap());
+    with_header_word(bytes, FLAGS as u64, held | flags)
 }

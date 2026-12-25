@@ -5332,14 +5332,7 @@ mod tests {
             let _ = mcp_tx.send(ParkedToolCall::new("call_s1".to_owned(), "read_file".to_owned(), json!({"path": "a.rs"}), reply_tx));
 
             let steer_prompt = prompts_rx.recv().await.expect("steering prompt");
-            let steer_text: String = steer_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let steer_text: String = steer_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(steer_text.contains("Focus only on public API"));
             // MCP reply must NOT be released until previous prompt settles.
             assert!(reply_rx.try_recv().is_err());
@@ -5489,14 +5482,7 @@ mod tests {
 
             // Step 2 must send a concurrent steering prompt carrying both >8 KiB text AND image block.
             let steer_prompt = prompts_rx.recv().await.expect("steering prompt");
-            let steer_text: String = steer_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let steer_text: String = steer_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             let has_image =
                 steer_prompt.blocks.iter().any(|b| matches!(b, AcpContentBlock::Image { mime_type, data } if mime_type == "image/png" && data == "AAAA"));
             assert!(steer_text.contains("[result_record id=\"call_big\""));
@@ -5608,14 +5594,7 @@ mod tests {
             let late_prompt = prompts_rx.recv().await.expect("late tool result prompt");
             let stale_reply = stale_rx.await.expect("stale sibling must be drained and rejected");
             assert!(stale_reply.is_error, "stale sibling must receive an error reply");
-            let late_text: String = late_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let late_text: String = late_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(late_text.contains("tool transport deadline"));
             assert!(late_text.contains("finally finished"));
             inc_tx
@@ -5714,14 +5693,7 @@ mod tests {
             // Intentionally do NOT resolve `_held_prompt1` so cancel drain times out!
 
             let fresh_prompt = prompts2.recv().await.expect("reseeded fresh prompt");
-            let replay_text: String = fresh_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let replay_text: String = fresh_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
             assert!(replay_text.contains("late result body"));
 
@@ -5853,14 +5825,7 @@ mod tests {
 
         let responder2 = tokio::spawn(async move {
             let fresh = prompts2.recv().await.expect("fresh replay prompt");
-            let replay_text: String = fresh
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let replay_text: String = fresh.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
             assert!(replay_text.contains("real tool output 1"), "real tool result must be preserved in fresh replay: {replay_text}");
             let _ = inc2_tx.send(AcpIncoming::Update {
@@ -5942,14 +5907,7 @@ mod tests {
 
             let responder2 = tokio::spawn(async move {
                 let fresh = prompts2.recv().await.expect("fresh replay prompt");
-                let replay_text: String = fresh
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                    })
-                    .collect();
+                let replay_text: String = fresh.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
                 assert!(replay_text.contains("critical inline result"), "inline tool result must not be dropped: {replay_text}");
                 assert!(replay_text.contains("also summarize"), "steering message must be preserved: {replay_text}");
                 let _ = inc2_tx
@@ -6021,14 +5979,7 @@ mod tests {
 
             let responder2 = tokio::spawn(async move {
                 let fresh = prompts2.recv().await.expect("fresh replay prompt");
-                let replay_text: String = fresh
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                    })
-                    .collect();
+                let replay_text: String = fresh.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
                 assert!(replay_text.contains("must not drop"), "real tool result must be replayed when MCP reply closed: {replay_text}");
                 assert!(replay_text.contains("extra steer"), "steering message must be preserved: {replay_text}");
                 let _ = inc2_tx
@@ -6115,14 +6066,7 @@ mod tests {
 
             let responder2 = tokio::spawn(async move {
                 let fresh = prompts2.recv().await.expect("fresh replay prompt");
-                let replay_text: String = fresh
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                    })
-                    .collect();
+                let replay_text: String = fresh.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
                 assert!(replay_text.contains("real result after cancel err"));
                 let _ = inc2_tx
                     .send(AcpIncoming::Update { session_id: "sess-cancel-err-2".to_owned(), update: AcpNotification::TextChunk("Recovered A".to_owned()) });
@@ -6201,14 +6145,7 @@ mod tests {
 
             let responder2 = tokio::spawn(async move {
                 let fresh = prompts2.recv().await.expect("fresh replay prompt");
-                let replay_text: String = fresh
-                    .blocks
-                    .iter()
-                    .filter_map(|b| match b {
-                        AcpContentBlock::Text { text } => Some(text.as_str()),
-                        AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                    })
-                    .collect();
+                let replay_text: String = fresh.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
                 assert!(replay_text.contains("real result after non-cancel"));
                 let _ = inc2_tx
                     .send(AcpIncoming::Update { session_id: "sess-noncancel-2".to_owned(), update: AcpNotification::TextChunk("Recovered B".to_owned()) });
@@ -6336,14 +6273,7 @@ mod tests {
 
         let responder2 = tokio::spawn(async move {
             let late_prompt = prompts_rx.recv().await.expect("late tool result prompt");
-            let late_text: String = late_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let late_text: String = late_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(late_text.contains("tool transport deadline"));
             assert!(late_text.contains("result 2"));
             let _ = inc_tx.send(AcpIncoming::Update { session_id: "sess-late-sibling".to_owned(), update: AcpNotification::TextChunk("Both done".to_owned()) });
@@ -6464,14 +6394,7 @@ mod tests {
             assert!(stub_text.contains("still running on the host"), "unexpected stub: {stub_text}");
 
             let late_prompt = prompts_rx.recv().await.expect("late tool result prompt");
-            let late_text: String = late_prompt
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let late_text: String = late_prompt.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(late_text.contains("result 2"), "missing call_e2 late result: {late_text}");
             let _ = inc_tx
                 .send(AcpIncoming::Update { session_id: "sess-expired-sibling".to_owned(), update: AcpNotification::TextChunk("All finished".to_owned()) });
@@ -6805,14 +6728,7 @@ mod tests {
             let _ = p1.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
 
             let p2 = prompts2.recv().await.expect("p2 fresh replay");
-            let replay_text: String = p2
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let replay_text: String = p2.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(replay_text.contains("<conversation-checkpoint>"));
             assert!(replay_text.contains("Compacted summary"));
 
@@ -6820,14 +6736,7 @@ mod tests {
             let _ = p2.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));
 
             let p3 = prompts3.recv().await.expect("p3 credential rotation replay");
-            let replay3: String = p3
-                .blocks
-                .iter()
-                .filter_map(|b| match b {
-                    AcpContentBlock::Text { text } => Some(text.as_str()),
-                    AcpContentBlock::Image { .. } | AcpContentBlock::Media(_) => None,
-                })
-                .collect();
+            let replay3: String = p3.blocks.iter().filter_map(AcpContentBlock::as_text).collect();
             assert!(replay3.contains("After token refresh"));
             let _ = inc3_tx.send(AcpIncoming::Update { session_id: "sess-3".to_owned(), update: AcpNotification::TextChunk("Answer 3".to_owned()) });
             let _ = p3.responder.send(Ok(PromptResult { stop_reason: Some("end_turn".to_owned()), usage: None, raw: Value::Null }));

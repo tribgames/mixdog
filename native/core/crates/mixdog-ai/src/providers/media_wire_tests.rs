@@ -46,7 +46,7 @@ use super::openai::config::NoFacts;
 use super::openai::config::OpenAiConfig;
 use super::openai::config::WireContext;
 
-const BOTH: MediaInputs = MediaInputs { audio: Some(true), video: Some(true) };
+const BOTH: MediaInputs = MediaInputs::BOTH;
 const NEITHER: MediaInputs = MediaInputs { audio: Some(false), video: Some(false) };
 
 struct Fixed;

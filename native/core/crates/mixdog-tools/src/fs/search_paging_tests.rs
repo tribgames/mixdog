@@ -389,7 +389,7 @@ async fn a_long_answer_is_grouped_by_file_and_its_calls_show_every_match_once() 
             if let Some(limit) = limit {
                 call["limit"] = JsonValue::from(limit);
             }
-            let pages = follow(&ctx, call.clone()).await;
+            let pages = assert_each_shown(&ctx, call.clone(), 360, 1).await;
             let first = &pages[0];
             assert!(first.len() <= 3 * 1024, "{call}: {} bytes", first.len());
             // The default page is the first 250 matches: four files whole and ten of the fifth.
@@ -401,28 +401,23 @@ async fn a_long_answer_is_grouped_by_file_and_its_calls_show_every_match_once() 
                 assert!(first.contains(&format!("\n1\tneedle id{f}000 ")), "{call}: each file's first line at its number: {first}");
             }
             assert_eq!(first.contains("[more matches: same grep call + {\"offset\":24"), limit.is_none(), "{call}: {first}");
-            let counts = token_counts(&pages);
-            assert_eq!(counts.len(), 360, "{call}: every match");
-            assert!(counts.values().all(|n| *n == 1), "{call}: no match twice: {counts:?}");
         }
     }
 }
 
-/// Files beside a folder of their name (`s/`, `s-a.txt`, `s.txt`) are paged like any others. A page that begins inside a file counts that file's matches from its first.
+/// Files beside a folder of their name (`s/`, `s-a.txt`, `s.txt`) are paged like any others. A page that begins inside a file
+/// counts that file's matches from its first.
 #[tokio::test]
 async fn files_beside_a_folder_of_their_name_are_grouped_and_continued_once() {
     let (_dir, ctx) =
         tree(vec![("d/s/x.txt".to_owned(), spaced('a', 60)), ("d/s-a.txt".to_owned(), spaced('b', 60)), ("d/s.txt".to_owned(), spaced('c', 120))]).await;
     for (context, limit) in [(0, 0), (0, 240), (1, 0), (1, 240)] {
-        let pages = follow(&ctx, serde_json::json!({ "pattern": "needle", "path": "d", "context": context, "limit": limit })).await;
-        let counts = token_counts(&pages);
-        assert!(counts.len() == 240 && counts.values().all(|n| *n == 1), "context {context}, limit {limit}: {counts:?}");
+        assert_each_shown(&ctx, serde_json::json!({ "pattern": "needle", "path": "d", "context": context, "limit": limit }), 240, 1).await;
     }
     let (_dir, ctx) = tree(vec![("d/a.txt".to_owned(), rows('a', 200, 90)), ("d/b.txt".to_owned(), rows('b', 200, 90))]).await;
-    let pages = follow(&ctx, serde_json::json!({ "pattern": "needle", "path": "d", "context": 0, "limit": 0, "offset": 50 })).await;
+    let call = serde_json::json!({ "pattern": "needle", "path": "d", "context": 0, "limit": 0, "offset": 50 });
+    let pages = assert_each_shown(&ctx, call, 350, 1).await;
     assert!(pages[0].contains("\n51\tneedle ida050"), "{}", pages[0]);
-    let counts = token_counts(&pages);
-    assert!(counts.len() == 350 && counts.values().all(|n| *n == 1), "{counts:?}");
 }
 
 /// Files that do not fit the page are counted, and one call goes on at the first of them.
@@ -430,12 +425,10 @@ async fn files_beside_a_folder_of_their_name_are_grouped_and_continued_once() {
 async fn a_grouped_page_counts_the_files_it_does_not_name() {
     let files = (0..240).map(|i| (format!("d/{}_{i:03}.txt", "long_name".repeat(6)), format!("needle ida{i:03} {}\n", "p".repeat(60)).into_bytes())).collect();
     let (_dir, ctx) = tree(files).await;
-    let pages = follow(&ctx, serde_json::json!({ "pattern": "needle", "path": "d", "context": 0 })).await;
+    let pages = assert_each_shown(&ctx, serde_json::json!({ "pattern": "needle", "path": "d", "context": 0 }), 240, 1).await;
     let named = pages[0].lines().filter(|l| l.starts_with("# d/")).count();
     assert!(pages[0].contains("[240 matches in 240 files,"), "{}", pages[0]);
     assert!(pages[0].ends_with(&format!("[{0} more matches in {0} more files: same grep call + {{\"offset\":{named}}}]", 240 - named)), "{}", pages[0]);
-    let counts = token_counts(&pages);
-    assert!(counts.len() == 240 && counts.values().all(|n| *n == 1), "{counts:?}");
 }
 
 /// The sections of a long answer over patterns and paths stay, each with its own calls; one that is short is whole.
@@ -454,12 +447,11 @@ async fn a_long_answer_of_several_sections_keeps_them() {
         (serde_json::json!("needle"), 642, vec!["# grep a\n", "# grep b\n", "# grep c\n"]),
         (serde_json::json!(["needle", "other"]), 842, vec!["# grep a pattern:\"needle\"\n", "# grep b pattern:\"needle\"\n", "# grep c pattern:\"needle\"\n"]),
     ] {
-        let pages = follow(&ctx, serde_json::json!({ "pattern": pattern, "path": ["a", "b", "c", "e"], "context": 0 })).await;
+        let call = serde_json::json!({ "pattern": pattern, "path": ["a", "b", "c", "e"], "context": 0 });
+        let pages = assert_each_shown(&ctx, call, matches, 1).await;
         assert!(pages[0].len() <= 4 * 1024 && sections.iter().all(|s| pages[0].contains(s)), "{}", pages[0]);
         assert!(pages[0].contains("# a/x.txt [") && pages[0].contains("# a/y.txt ["), "{}", pages[0]);
         assert!(["idd000", "idd001"].iter().all(|id| pages[0].contains(id)), "the short section is whole: {}", pages[0]);
-        let counts = token_counts(&pages);
-        assert!(counts.len() == matches && counts.values().all(|n| *n == 1), "{counts:?}");
     }
 }
 

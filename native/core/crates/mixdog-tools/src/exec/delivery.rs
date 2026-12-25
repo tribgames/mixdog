@@ -694,8 +694,12 @@ mod tests {
         fit_pieces(&[stripped_shell_piece(Cow::Borrowed(text), "/log/out", false)], 0).remove(0)
     }
 
+    fn two_streams(body: &str) -> Vec<String> {
+        fit_pieces(&[stripped_shell_piece(Cow::Borrowed(body), "/o", false), stripped_shell_piece(Cow::Borrowed(body), "/e", true)], 1)
+    }
+
     #[test]
-    fn output_somewhat_over_the_old_limit_is_whole_and_longer_output_is_not() {
+    fn output_within_the_limit_is_whole_and_longer_output_is_not() {
         let whole: String = (0..140).map(|i| format!("row {i} {}\n", "y".repeat(60))).collect();
         assert!((6_001..=10_000).contains(&whole.len()), "{}", whole.len());
         assert_eq!(deliver(&whole), whole);
@@ -732,7 +736,7 @@ mod tests {
         let delivered = deliver(&body);
         assert!(delivered.contains(" more failure lines among them — read with"), "{delivered}");
         assert!(utf16_len(&delivered) <= 6_000, "{}", utf16_len(&delivered));
-        let two = fit_pieces(&[stripped_shell_piece(Cow::Borrowed(&body), "/o", false), stripped_shell_piece(Cow::Borrowed(&body), "/e", true)], 1);
+        let two = two_streams(&body);
         assert!(two.iter().map(|text| utf16_len(text)).sum::<usize>() < 6_000);
     }
 
@@ -784,10 +788,6 @@ mod tests {
         let delivered = deliver(&body);
         let shown: usize = delivered.lines().filter(|line| !line.starts_with("[… ")).map(|line| line.len() + 1).sum();
         assert!(delivered.contains(&format!(", {} omitted", format_kb((body.len() - shown) as u64))), "{delivered}");
-    }
-
-    fn two_streams(body: &str) -> Vec<String> {
-        fit_pieces(&[stripped_shell_piece(Cow::Borrowed(body), "/o", false), stripped_shell_piece(Cow::Borrowed(body), "/e", true)], 1)
     }
 
     #[test]

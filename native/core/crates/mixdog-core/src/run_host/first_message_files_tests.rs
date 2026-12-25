@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 use super::attachment_placement::AttachmentPlacement;
 use super::attachment_store::{StoreFacts, StoreFiles, stored_bytes};
 use super::prompt_intake::PdfPromptIntake;
+use super::recipient_media::RouteMedia;
 use super::tool_pool::dispatcher::PipelineDispatcher;
 use super::tool_pool::session_attachments::{HandoffAttachments, LateAttachments};
 
@@ -51,6 +52,14 @@ struct Stored(BlobStore, mixdog_rt::InteractiveIo);
 impl AttachmentReader for Stored {
     async fn read(&self, reference: &str) -> Result<Vec<u8>, ReadError> {
         stored_bytes(&self.0, self.1, reference).await.ok_or(ReadError::Permanent)
+    }
+}
+
+struct DocumentsAlone;
+#[async_trait]
+impl RouteMedia for DocumentsAlone {
+    async fn support(&self, _: &str, _: &str) -> Option<MediaSupport> {
+        Some(MediaSupport::documents(true, None))
     }
 }
 
@@ -123,9 +132,7 @@ fn core(rig: &Rig, off: &'static [&'static str]) -> Core {
     let intake: Arc<dyn PromptIntake> = Arc::new(PdfPromptIntake {
         reader: reader.clone(),
         docs: Arc::new(NoDocuments),
-        media_support: Arc::new(|_: &str, _: &str| -> futures::future::BoxFuture<'static, Option<MediaSupport>> {
-            Box::pin(async { Some(MediaSupport::documents(true, None)) })
-        }),
+        media: Arc::new(DocumentsAlone),
         native_pdf: Arc::new(|_| true),
         placement: AttachmentPlacement {
             files: Arc::new(StoreFiles::new(blobs.clone(), data, &tokens)),

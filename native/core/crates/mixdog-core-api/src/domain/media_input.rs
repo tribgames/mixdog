@@ -7,6 +7,8 @@
 use mixdog_protocol::media::MediaFormat;
 use mixdog_protocol::media::MediaKind;
 use mixdog_protocol::media::media_format;
+use serde_json::Map;
+use serde_json::Value;
 
 use super::provider::MediaSupport;
 
@@ -17,7 +19,27 @@ pub struct MediaInputs {
     pub video: Option<bool>,
 }
 
+const AUDIO_KEY: &str = "supportsAudioInput";
+const VIDEO_KEY: &str = "supportsVideoInput";
+
 impl MediaInputs {
+    pub const BOTH: Self = Self { audio: Some(true), video: Some(true) };
+
+    /// Of a stored or listed row, `field` giving the value it has under a key.
+    pub fn of_row<'a>(field: impl Fn(&str) -> Option<&'a Value>) -> Self {
+        let stated = |key: &str| field(key).and_then(Value::as_bool);
+        Self { audio: stated(AUDIO_KEY), video: stated(VIDEO_KEY) }
+    }
+
+    /// Adds what is stated to a row, as [`Self::of_row`] reads it.
+    pub fn write_to(self, row: &mut Map<String, Value>) {
+        for (key, stated) in [(AUDIO_KEY, self.audio), (VIDEO_KEY, self.video)] {
+            if let Some(on) = stated {
+                row.insert(key.to_owned(), Value::Bool(on));
+            }
+        }
+    }
+
     /// Of a list of input modalities (`["text", "image", "audio"]`), which states what it leaves out too.
     pub fn of_modalities<'a>(modalities: impl IntoIterator<Item = &'a str>) -> Self {
         let mut stated = Self { audio: Some(false), video: Some(false) };
@@ -543,7 +565,7 @@ impl MediaSupport {
 mod tests {
     use super::*;
 
-    const BOTH: MediaInputs = MediaInputs { audio: Some(true), video: Some(true) };
+    const BOTH: MediaInputs = MediaInputs::BOTH;
 
     fn on(wire: MediaWire, inputs: MediaInputs) -> MediaSupport {
         MediaSupport::documents(true, None).with_media(inputs, wire)

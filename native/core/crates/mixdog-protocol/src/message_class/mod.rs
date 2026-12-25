@@ -29,6 +29,7 @@ use mixdog_js::js_trim;
 use serde_json::Value;
 
 use crate::text_class::completion_card_text;
+use crate::text_class::completion_in;
 use crate::text_class::is_internal_transcript_display_text;
 use crate::text_class::is_transcript_cancelled_status_text;
 use envelope::card;
@@ -97,7 +98,7 @@ pub fn shown_completions(message: &Value) -> Option<(String, Vec<Value>)> {
     let Some(batch) = meta.pointer("/transcript/completions").and_then(Value::as_array).filter(|batch| !batch.is_empty()) else {
         return Some((completion_card_text(content, meta.pointer("/execution/card")?)?, Vec::new()));
     };
-    if !batch.iter().any(|one| one.get("card").is_some()) {
+    if !batch.iter().any(|one| one.get(CARD).is_some()) {
         return None;
     }
     let units: Vec<u16> = content.encode_utf16().collect();
@@ -105,15 +106,14 @@ pub fn shown_completions(message: &Value) -> Option<(String, Vec<Value>)> {
     let mut at = 0;
     let mut entries = Vec::new();
     for one in batch {
-        let offset = |key: &str| one.get(key).and_then(Value::as_u64).and_then(|at| usize::try_from(at).ok());
-        let own = String::from_utf16(units.get(offset("start")?..offset("end")?)?).ok()?;
-        let own = one.get("card").and_then(|card| completion_card_text(&own, card)).unwrap_or(own);
+        let (_, own) = completion_in(&units, one)?;
+        let own = one.get(CARD).and_then(|card| completion_card_text(&own, card)).unwrap_or(own);
         if !entries.is_empty() {
             shown.push('\n');
         }
         let end = at + mixdog_js::utf16_len(&own);
         let mut entry = one.clone();
-        entry.as_object_mut()?.shift_remove("card");
+        entry.as_object_mut()?.shift_remove(CARD);
         entry["start"] = at.into();
         entry["end"] = end.into();
         entries.push(entry);

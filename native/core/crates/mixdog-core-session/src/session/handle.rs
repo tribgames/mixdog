@@ -334,7 +334,6 @@ fn caller_cancelled(_: mixdog_rt::GateCancelled) -> CoreError {
     CoreError::Cancelled { by: "caller".into() }
 }
 
-/// `work`, dropped once the caller's `cancel` fires ([`caller_cancelled`]).
 /// The prompt of `params` against what `provider` and `model` take of its attachments; the refusal is the submit's answer.
 pub(super) async fn admit_prompt(intake: &dyn super::PromptIntake, thread: &ThreadId, provider: &str, model: &str, params: &Value) -> Result<(), CoreError> {
     intake.admit(thread, provider, model, params).await.map_err(|refusal| match refusal.code {
@@ -343,6 +342,7 @@ pub(super) async fn admit_prompt(intake: &dyn super::PromptIntake, thread: &Thre
     })
 }
 
+/// `work`, dropped once the caller's `cancel` fires ([`caller_cancelled`]).
 pub(super) async fn cancellable<T>(cancel: &mixdog_rt::CancellationToken, work: impl std::future::Future<Output = T>) -> Result<T, CoreError> {
     Scope::new().cancel(cancel).run(work).await.done().ok_or(mixdog_rt::GateCancelled).map_err(caller_cancelled)
 }

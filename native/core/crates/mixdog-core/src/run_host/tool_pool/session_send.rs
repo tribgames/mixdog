@@ -5,7 +5,6 @@ use async_trait::async_trait;
 use mixdog_agent::agent_tool::flow::handoff::handoff_content;
 use mixdog_agent::agent_tool::flow::spawn::assert_bot_chain_target;
 use mixdog_ai::effort::normalize_effort_input;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_base::rooms::ids::agent_id_of_home_session;
 use mixdog_core_base::rooms::ids::room_id_of_session;
@@ -35,6 +34,7 @@ use tokio::sync::oneshot;
 use super::session_control::NO_SERVICE;
 use crate::run_host::recipient_media::RecipientCheck;
 use crate::run_host::recipient_media::recipient_route;
+use crate::run_host::room_daemon::media_refusal;
 
 type SessionTurnLookup = dyn Fn(&str) -> (u32, Vec<String>) + Send + Sync;
 
@@ -161,11 +161,7 @@ impl TurnSubmit for DirectorySubmit {
         let thread = ThreadId::from(session_id);
         let settled = match self.0.accept_chained_turn(&thread, &content, id, submission.hop, &submission.bot_chain, &submission.meta, "").await {
             Ok(settled) => settled,
-            // A file the session's model does not take: the sender is told which and why.
-            Err(CoreError::DomainError { code: Some(code), message: Some(reason), .. }) if code.starts_with("media-") => {
-                return Err(format!("session: {reason}"));
-            }
-            Err(_) => return Ok(None),
+            Err(error) => return media_refusal(error).map_or(Ok(None), |refusal| Err(format!("session: {}", refusal.reason))),
         };
         let (tx, rx) = oneshot::channel();
         // Nobody follows this turn's end: accepted, and nothing waits on it.

@@ -167,8 +167,8 @@ impl HwpEditor {
     /// Fills the field at `address` of [`Self::fields`].
     pub fn set_field(&mut self, address: &str, value: &str) -> Result<(), HwpError> {
         self.fill(address, value, |place, found| match place {
-            Place::Field(paragraph, control) => found.field(paragraph, *control) == address,
-            Place::Cell(_, cell) => found.cell_field(cell).as_deref() == Some(address),
+            Place::Field(field) => found.address(field.field_name().unwrap_or_default()) == address,
+            Place::Cell(_, cell) => cell_field_name(cell).is_some_and(|name| found.address(name) == address),
         })
     }
 
@@ -194,16 +194,16 @@ impl HwpEditor {
             let mut done = Replaced::default();
             for section in &mut sections {
                 let before = done.replaced;
-                replace_in(&mut section.paragraphs, find, &with, false, &mut done).map_err(|reason| moved(reason.to_owned()))?;
+                replace_in(&mut section.paragraphs, find, &with, false, &mut done).map_err(moved)?;
                 for page in &mut section.section_def.master_pages {
-                    replace_in(&mut page.paragraphs, find, &with, true, &mut done).map_err(|reason| moved(reason.to_owned()))?;
+                    replace_in(&mut page.paragraphs, find, &with, true, &mut done).map_err(moved)?;
                 }
                 if done.replaced > before {
                     section.raw_stream = None;
                 }
             }
             if let Some((expected, found)) = flow.difference(&Flow::of(&sections)) {
-                return Err(moved(format!("\"{}\" became \"{}\"", excerpt(&expected), excerpt(&found))));
+                return Err(moved(became(&expected, &found)));
             }
             self.document.sections = sections;
             self.flow = flow;
@@ -252,7 +252,7 @@ fn clean(address: &str, value: &str) -> Result<String, HwpError> {
 
 /// Something an address can name.
 enum Place<'a> {
-    Field(&'a Paragraph, usize),
+    Field(&'a Field),
     Cell(usize, &'a Cell),
 }
 
@@ -266,18 +266,9 @@ impl Names {
         *count += 1;
         if *count == 1 { format!("field:{name}") } else { format!("field:{name}#{count}") }
     }
-
-    fn field(&mut self, paragraph: &Paragraph, control: usize) -> String {
-        let name = click_here(paragraph, control).and_then(Field::field_name).unwrap_or_default().to_owned();
-        self.address(&name)
-    }
-
-    fn cell_field(&mut self, cell: &Cell) -> Option<String> {
-        cell_field_name(cell).map(|name| self.address(name))
-    }
 }
 
-fn cell_field_name(cell: &Cell) -> Option<&str> {
+pub(crate) fn cell_field_name(cell: &Cell) -> Option<&str> {
     cell.field_name.as_deref().filter(|name| !name.is_empty())
 }
 
@@ -405,9 +396,10 @@ impl Lists {
         };
         let prompt = field.guide_text().map(str::to_owned);
         let unfilled = !field.is_dirty() && prompt.as_deref().is_some_and(|prompt| prompt.trim() == shown.trim());
+        let name = field.field_name().unwrap_or_default().to_owned();
         self.fields.push(FieldInfo {
-            address: self.names.field(paragraph, at),
-            name: field.field_name().unwrap_or_default().to_owned(),
+            address: self.names.address(&name),
+            name,
             kind: FieldKind::ClickHere,
             value: if unfilled { String::new() } else { shown },
             prompt,
@@ -421,9 +413,9 @@ impl Lists {
         for cell in &table.cells {
             let value = cell_text(cell);
             let locked = cell_lock(cell);
-            if let Some(address) = self.names.cell_field(cell) {
-                let name = cell_field_name(cell).unwrap_or_default().to_owned();
-                self.fields.push(FieldInfo { address, name, kind: FieldKind::Cell, value: value.clone(), prompt: None, locked });
+            if let Some(name) = cell_field_name(cell) {
+                let address = self.names.address(name);
+                self.fields.push(FieldInfo { address, name: name.to_owned(), kind: FieldKind::Cell, value: value.clone(), prompt: None, locked });
             }
             self.cells.push(CellInfo {
                 address: cell_address(number, cell.row, cell.col),
@@ -471,7 +463,9 @@ fn cell_lock(cell: &Cell) -> Option<&'static str> {
 fn fill_in(paragraphs: &mut [Paragraph], tables: &mut usize, wanted: &mut dyn FnMut(&Place<'_>) -> bool, value: &str) -> Option<Result<(), &'static str>> {
     for paragraph in paragraphs {
         for at in 0..paragraph.controls.len() {
-            if click_here(paragraph, at).is_some() && wanted(&Place::Field(paragraph, at)) {
+            if let Some(field) = click_here(paragraph, at)
+                && wanted(&Place::Field(field))
+            {
                 return Some(fill_field(paragraph, at, value));
             }
             let control = &mut paragraph.controls[at];
@@ -705,12 +699,12 @@ fn replace_in(paragraphs: &mut [Paragraph], find: &str, with: &str, aside: bool,
             }
         }
         for control in &mut paragraph.controls {
-            if let Control::Table(table) = control {
-                for cell in &mut table.cells {
-                    replace_in(&mut cell.paragraphs, find, with, aside, done)?;
-                }
-            }
             match control {
+                Control::Table(table) => {
+                    for cell in &mut table.cells {
+                        replace_in(&mut cell.paragraphs, find, with, aside, done)?;
+                    }
+                }
                 Control::HiddenComment(comment) => replace_in(&mut comment.paragraphs, find, with, true, done)?,
                 Control::Field(field) => replace_in(&mut field.memo_paragraphs, find, with, true, done)?,
                 _ => {}
@@ -723,7 +717,7 @@ fn replace_in(paragraphs: &mut [Paragraph], find: &str, with: &str, aside: bool,
     Ok(())
 }
 
-fn moved(detail: String) -> HwpError {
+fn moved(detail: impl std::fmt::Display) -> HwpError {
     HwpError::Engine { detail: format!("the replacement would have changed something else, so nothing was changed: {detail}") }
 }
 
@@ -734,14 +728,14 @@ fn verify(document: &Document, before: &Census, flow: &Flow, bytes: &[u8]) -> Re
     let after = census(bytes, &Limits::default()).map_err(|error| failed(error.to_string()))?;
     let reopened = engine::open(bytes).map_err(|error| failed(error.to_string()))?;
     if let Some((expected, found)) = flow.difference(&Flow::of(&reopened.sections)) {
-        return Err(failed(format!("\"{}\" became \"{}\"", excerpt(&expected), excerpt(&found))));
+        return Err(failed(became(&expected, &found)));
     }
     let expected = read_document(document, before);
     let found = read_document(&reopened, &after);
     if expected.text != found.text {
         let mut lines = expected.text.lines().zip(found.text.lines()).enumerate();
         let detail = match lines.find(|(_, (expected, found))| expected != found) {
-            Some((at, (expected, found))) => format!("line {}: \"{}\" became \"{}\"", at + 1, excerpt(expected), excerpt(found)),
+            Some((at, (expected, found))) => format!("line {}: {}", at + 1, became(expected, found)),
             None => format!("{} lines became {}", expected.text.lines().count(), found.text.lines().count()),
         };
         return Err(failed(detail));
@@ -758,6 +752,10 @@ fn verify(document: &Document, before: &Census, flow: &Flow, bytes: &[u8]) -> Re
         Some((cell, _)) => Err(failed(format!("cell {} is not \"{}\"", cell.address, excerpt(&cell.value)))),
         None => Ok(()),
     }
+}
+
+fn became(expected: &str, found: &str) -> String {
+    format!("\"{}\" became \"{}\"", excerpt(expected), excerpt(found))
 }
 
 fn excerpt(text: &str) -> String {

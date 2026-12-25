@@ -17,7 +17,6 @@ use crate::hangul::HangulFormat;
 use crate::hangul::hangul_format;
 use crate::hangul::is_hwpx_head;
 use crate::legacy::is_legacy_office_buffer;
-use crate::try_extract_ooxml_text_from_buffer;
 
 /// `OFFICE_TEXT_MAX_BYTES`.
 pub const OFFICE_TEXT_MAX_BYTES: usize = 256 * 1024;
@@ -97,15 +96,10 @@ fn memo_key(data_base64: &str, filename: &str) -> String {
     hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// Extracted text, or `None` when the container cannot be read (the caller then uses the plain description).
-/// `data_base64` is the file's bytes as Node's `Buffer.from(data, 'base64')` reads them.
-pub fn office_text_for_file(data_base64: &str, filename: &str) -> Option<String> {
-    office_text_for_file_with(data_base64, filename, try_extract_ooxml_text_from_buffer)
-}
-
-/// [`office_text_for_file`] with the extraction a caller supplies for formats this crate does not read. One process
-/// uses one extraction: the memo is keyed by the file alone.
-pub fn office_text_for_file_with(data_base64: &str, filename: &str, extract: fn(&[u8], &str, &Limits) -> Option<String>) -> Option<String> {
+/// The text `extract` gives, or `None` when the container cannot be read (the caller then uses the plain description).
+/// `data_base64` is the file's bytes as Node's `Buffer.from(data, 'base64')` reads them. One process uses one
+/// extraction: the memo is keyed by the file alone.
+pub fn office_text_for_file(data_base64: &str, filename: &str, extract: fn(&[u8], &str, &Limits) -> Option<String>) -> Option<String> {
     let key = memo_key(data_base64, filename);
     {
         let mut memo = MEMO.lock().unwrap_or_else(PoisonError::into_inner);
@@ -148,6 +142,7 @@ pub fn office_text_memo_len() -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::try_extract_ooxml_text_from_buffer;
 
     #[test]
     fn base64_reads_as_buffer_from_does() {
@@ -163,17 +158,18 @@ mod tests {
     #[test]
     fn the_memo_keeps_the_sixty_four_most_recently_used() {
         // One test owns the global memo: the others of this module do not touch it.
+        let lowered = |filename: &str| office_text_for_file("bm90IGEgemlw", filename, try_extract_ooxml_text_from_buffer);
         clear_office_text_memo();
-        assert_eq!(office_text_for_file("bm90IGEgemlw", "a.docx"), None);
+        assert_eq!(lowered("a.docx"), None);
         assert_eq!(office_text_memo_len(), 1);
         for n in 0..70 {
-            let _ = office_text_for_file("bm90IGEgemlw", &format!("f{n}.docx"));
+            let _ = lowered(&format!("f{n}.docx"));
         }
         assert_eq!(office_text_memo_len(), MEMO_MAX_ENTRIES);
         // The oldest was dropped, a hit does not grow the memo.
         let key = memo_key("bm90IGEgemlw", "a.docx");
         assert!(!MEMO.lock().unwrap().iter().any(|(known, _)| *known == key));
-        let _ = office_text_for_file("bm90IGEgemlw", "f69.docx");
+        let _ = lowered("f69.docx");
         assert_eq!(office_text_memo_len(), MEMO_MAX_ENTRIES);
         clear_office_text_memo();
     }

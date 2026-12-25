@@ -9,17 +9,11 @@ use mixdog_ooxml_text::ExtractOptions;
 use crate::fixture::*;
 
 const VERSION: u64 = 32;
-const FLAGS: u64 = 36;
-
-fn refusal(bytes: &[u8]) -> HwpError {
-    read(bytes, &Limits::default()).unwrap_err()
-}
 
 #[test]
 fn a_locked_hwp_says_which_lock() {
     let bytes = hwp(&p(&t("비밀")));
-    let flags = header_word(&bytes, FLAGS);
-    let locked = |bit: u32| refusal(&with_header_word(&bytes, FLAGS, flags | bit));
+    let locked = |bit: u32| refusal(&flagged(&bytes, bit));
     assert_eq!(locked(1 << 1), HwpError::PasswordProtected);
     assert_eq!(locked(1 << 4), HwpError::RightsManaged);
 }
@@ -29,8 +23,7 @@ fn a_locked_hwpx_says_which_lock() {
     let mut package = Package::new(&p(&t("비밀")));
     *package.part("META-INF/manifest.xml") = b"<odf:manifest><odf:encryption-data/></odf:manifest>".to_vec();
     assert_eq!(refusal(&package.build()), HwpError::PasswordProtected);
-    let hpf = String::from_utf8(package.part("Contents/content.hpf").clone()).unwrap();
-    *package.part("Contents/content.hpf") = hpf.replace(r#"version="""#, r#"version="" hpf:distribution="1""#).into_bytes();
+    package.lock_for_distribution();
     assert!(matches!(refusal(&package.build()), HwpError::DistributionUnreadable { .. }));
     assert!(matches!(HwpEditor::open(&package.build()), Err(HwpError::DistributionLocked)));
 }

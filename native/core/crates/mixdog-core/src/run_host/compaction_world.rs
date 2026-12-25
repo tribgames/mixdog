@@ -25,6 +25,7 @@ use super::compaction_redactor::SensitiveRedactor;
 use super::compactors::{CompactionFacts, CompactionWorld};
 use super::media::{AttachmentFacts, MediaLowering};
 use super::media_route::{MediaRoute, RefusedSizes, RouteImages};
+use super::recipient_media::RouteMedia;
 use super::run_seams::CacheLapse;
 use super::side_question_store::{NoSavedRequest, SideQuestionStore};
 use super::summary_host::SummaryServices;
@@ -55,12 +56,19 @@ impl RegisteredRouteTraits {
     pub fn no_documents(&self, provider: &str) -> bool {
         self.facts.registered(&provider.to_lowercase()).is_some_and(|adapter| adapter.native_documents() == Some(false))
     }
+}
 
-    /// What a registered provider takes of audio and video for `model`; `None` for a route an agent serves, which decides for
-    /// itself, and while it cannot be learned, where the send tells why.
-    pub async fn media_support(&self, provider: &str, model: &str) -> Option<MediaSupport> {
+/// A request that only names `model`, to ask an adapter about it.
+fn naming(model: &str) -> ModelRequest {
+    ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() }
+}
+
+#[async_trait]
+impl RouteMedia for RegisteredRouteTraits {
+    /// `None` for a route an agent serves, which decides for itself, and while it cannot be learned, where the send tells why.
+    async fn support(&self, provider: &str, model: &str) -> Option<MediaSupport> {
         let adapter = self.facts.registered(&provider.to_lowercase())?;
-        let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        let request = naming(model);
         adapter.learn_media(&request).await.ok()?;
         Some(adapter.media_support(&request).await)
     }
@@ -72,8 +80,7 @@ impl RouteImages for RegisteredRouteTraits {
     /// registered is a route an agent serves, which decides for itself.
     async fn takes_images(&self, provider: &str, model: &str) -> bool {
         let Some(adapter) = self.facts.registered(&provider.to_lowercase()) else { return true };
-        let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
-        mixdog_image_egress::route::resolve(&adapter.image_route(&request).await).policy().vision
+        mixdog_image_egress::route::resolve(&adapter.image_route(&naming(model)).await).policy().vision
     }
 }
 
