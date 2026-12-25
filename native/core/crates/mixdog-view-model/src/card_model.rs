@@ -188,6 +188,24 @@ mod tests {
         derive_tool_card_model(&input, &CardOptions::default())
     }
 
+    /// The cases the JavaScript model reads too (`tool-card-labels.test.mjs`).
+    #[test]
+    fn the_shared_task_cards() {
+        let cases = include_str!("../../../../../packages/protocol-client/test/rows/task-cards.json");
+        for case in serde_json::from_str::<Vec<Value>>(cases).unwrap() {
+            let mut input = case.clone();
+            input["name"] = json!("task");
+            input["nowMs"] = json!(1);
+            let card = model(input);
+            assert_eq!(
+                [&card["labelText"], &card["summaryText"], &card["detailLine"]],
+                [&case["label"], &case["summary"], &case["detail"]],
+                "{}",
+                case["says"]
+            );
+        }
+    }
+
     #[test]
     fn a_finished_shell_card() {
         let card = model(json!({ "name": "bash", "args": { "command": "ls" }, "result": "a\nb", "startedAt": 1_000, "completedAt": 13_000 }));

@@ -13,6 +13,7 @@ use super::background_task::background_task_action_title;
 use super::background_task::background_task_result_title;
 use super::background_task::is_background_task_report;
 use super::background_task::is_live_task_status;
+use super::background_task::named_task;
 use super::background_task::task_control_title;
 use super::card_detail::CardDetail;
 use super::card_input::CardBase;
@@ -37,16 +38,6 @@ pub struct CardHeader {
 
 fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResult, status: &CardStatus, detail: &CardDetail) -> String {
     let CardSurface { normalized_name, parsed_args, is_shell_surface, .. } = surface;
-    let task_control = task_control_title(normalized_name, parsed_args);
-    if !task_control.is_empty() {
-        let started = base.started_task.as_ref().map_or("", |task| task.kind.as_str());
-        return match (task_control, started) {
-            ("Stop background task", "command") => "Stop command",
-            ("Stop background task", "agent") => "Stop agent",
-            (label, _) => label,
-        }
-        .to_owned();
-    }
     if detail.is_agent_response {
         return agent_response_title(parsed_args, base.group_count, base.rt.as_deref().unwrap_or_default());
     }
@@ -91,16 +82,20 @@ fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResul
 /// `deriveCardHeader`.
 pub fn derive_card_header(base: &CardBase, surface: &CardSurface, display: &DisplayedResult, status: &CardStatus, detail: &CardDetail) -> CardHeader {
     let CardSurface { normalized_name, parsed_args, summary, .. } = surface;
-    let label_text = safe_inline_text(&header_label(base, surface, display, status, detail));
+    let task = (!task_control_title(normalized_name, parsed_args, "").is_empty())
+        .then(|| named_task(base.started_task.as_ref(), base.rt.as_deref().unwrap_or_default()));
+    let label_text = safe_inline_text(&match &task {
+        Some(task) => task_control_title(normalized_name, parsed_args, &task.kind).to_owned(),
+        None => header_label(base, surface, display, status, detail),
+    });
     let tool_search_summary = if !base.pending && normalized_name == "load_tool" && base.has_result {
         tool_search_loaded_summary(&display.displayed_result_text)
     } else {
         String::new()
     };
     let task_response = display.is_background_response && is_background_task_report(normalized_name, parsed_args);
-    let task_control = !task_control_title(normalized_name, parsed_args).is_empty();
-    let raw_summary = if task_control {
-        base.started_task.as_ref().map(|task| &task.label).filter(|label| !label.is_empty()).unwrap_or(summary).clone()
+    let raw_summary = if let Some(task) = task {
+        task.label
     } else if detail.is_agent_response || task_response {
         String::new()
     } else if !tool_search_summary.is_empty() {

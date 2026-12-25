@@ -3,15 +3,19 @@ import { test } from 'node:test';
 import type { Obj } from '../src/obj.ts';
 import {
   batchEntries,
+  countMergedRows,
   hiddenPositionsAfter,
   hiddenPositionsBefore,
   historyPositionOf,
   itemRows,
   mergeToolRows,
+  mergeToolRowsFrom,
   rowOf,
   rowsOf,
 } from '../src/rows.ts';
 import { toolCallDisplayIdentity } from '../src/rows/index.mjs';
+// @ts-expect-error Plain ESM without a declaration file.
+import { deriveToolCardModel } from '../src/rows/tool-card-model.mjs';
 import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
 import { windowDrawsFrom } from '../src/transcript-window.ts';
 const project = (items: Obj[]): Obj[] => mergeToolRows(items.map(rowOf).filter((row): row is Obj => row !== null));
@@ -993,4 +997,78 @@ test('a recovered outcome-unknown tool call is neither a row error nor counted a
   assert.equal(group?.errorCount, 0);
   assert.equal(group?.unknownCount, 1);
   assert.equal(group?.result, '1 Ok · 1 Interrupted');
+});
+
+const SHELL_START = 'background task\ntask_id: task-call_11\nstatus: running\nstarted in the background';
+const said = (id: string): Obj => ({ type: 'agentMessage', id, text: 'Now.' });
+const foldedRows = (items: Obj[]): Obj[] => items.map(rowOf).filter((row): row is Obj => row !== null);
+const taskCard = (rows: Obj[]): unknown[] => {
+  const model = deriveToolCardModel(rows.at(-1));
+  return [model.labelText, model.summaryText];
+};
+
+test('a task card names the command, query or agent whose call started its task', () => {
+  const started = [
+    finishedCall('s', 'shell', { command: 'npm test' }, SHELL_START),
+    finishedCall('f', 'web_fetch', { url: 'https://a.example' }, 'background task\ntask_id: task_call_11'),
+    finishedCall('a', 'agent', { type: 'spawn' }, 'agent task: task_agent_1\nstatus: running\ntarget: builder sess_1'),
+    said('m'),
+  ];
+  const card = (input: Obj): unknown[] => taskCard(project([...started, finishedCall('t', 'task', input, 'ok')]));
+  assert.deepEqual(card({ action: 'read', task_id: 'bf8cjx5' }), ['Check result', 'npm test']);
+  assert.deepEqual(card({ action: 'cancel', task_id: 'bf8cjx5' }), ['Stop command', 'npm test']);
+  assert.deepEqual(card({ action: 'cancel', task_id: 'task-call_11' }), ['Stop command', 'npm test']);
+  assert.deepEqual(card({ action: 'cancel', task_id: 'c6fgztk' }), ['Stop background task', 'https://a.example']);
+  assert.deepEqual(card({ action: 'cancel', task_id: 'builder' }), ['Stop agent', 'builder']);
+  assert.deepEqual(card({ action: 'read', task_id: 'task_agent_1' }), ['Check result', 'builder']);
+  assert.deepEqual(card({ action: 'cancel', task_id: 'bvonu4i' }), ['Stop background task', '']);
+  assert.deepEqual(card({ action: 'list' }), ['Check running tasks', '']);
+});
+
+test('the calls of one task card each hold the task they name', () => {
+  const [, , card] = project([
+    finishedCall('s', 'shell', { command: 'npm test' }, SHELL_START),
+    said('m'),
+    finishedCall('t1', 'task', { action: 'read', task_id: 'bf8cjx5' }, 'ok'),
+    finishedCall('t2', 'task', { action: 'read', task_id: 'bvonu4i' }, 'ok'),
+  ]);
+  const members = card?.toolMembers as Obj[];
+  assert.deepEqual(
+    members.map((member) => member.startedTask),
+    [{ kind: 'command', label: 'npm test' }, undefined]
+  );
+});
+
+test('a merge names the task of a new card without reading the transcript before it again', () => {
+  const before = foldedRows([
+    finishedCall('s', 'shell', { command: 'npm test' }, SHELL_START),
+    ...Array.from({ length: 500 }, (_, at) => said(`m${at}`)),
+  ]);
+  const held = mergeToolRows(before);
+  const read = finishedCall('t', 'task', { action: 'cancel', task_id: 'bf8cjx5' }, 'ok');
+  const counter = { merged: 0, copied: 0 };
+  countMergedRows(counter);
+  try {
+    assert.deepEqual(taskCard(mergeToolRowsFrom(held, [...before, ...foldedRows([read])], before.length)), [
+      'Stop command',
+      'npm test',
+    ]);
+  } finally {
+    countMergedRows(null);
+  }
+  assert.equal(counter.merged, 1);
+});
+
+test('a card made before the rows that hold its task’s start takes its name when they are read', () => {
+  const tail = foldedRows([
+    said('m'),
+    finishedCall('t', 'task', { action: 'cancel', task_id: 'bf8cjx5' }, 'ok'),
+    said('n'),
+  ]);
+  const held = mergeToolRows(tail);
+  assert.equal(held[1]?.startedTask, undefined);
+  const older = foldedRows([said('l'), finishedCall('s', 'shell', { command: 'npm test' }, SHELL_START)]);
+  const rows = mergeToolRowsFrom(held, [...older, ...tail], 0, { until: 2, moved: 2 });
+  assert.deepEqual(taskCard(rows.slice(0, -1)), ['Stop command', 'npm test']);
+  assert.deepEqual(rows, mergeToolRows([...older, ...tail]));
 });

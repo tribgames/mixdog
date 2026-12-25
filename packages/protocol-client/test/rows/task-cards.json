@@ -1,0 +1,137 @@
+[
+  {
+    "says": "a read of a command its start is known of",
+    "args": { "action": "read", "task_id": "bf8cjx5" },
+    "result": "background task\ntask_id: task-call_11\nsurface: shell\nstatus: running\n\n[stdout]\nhi",
+    "startedTask": { "kind": "command", "label": "npm test" },
+    "label": "Check result",
+    "summary": "npm test",
+    "detail": "Running · [stdout]"
+  },
+  {
+    "says": "a stop of a command its start is known of",
+    "args": { "action": "cancel", "task_id": "bf8cjx5" },
+    "result": "status: completed\ntask_id: task-call_11\ncancelled: shell/shell",
+    "startedTask": { "kind": "command", "label": "npm test" },
+    "label": "Stop command",
+    "summary": "npm test",
+    "detail": "Finished"
+  },
+  {
+    "says": "a stop of a known command, still running",
+    "args": { "action": "cancel", "task_id": "bf8cjx5" },
+    "result": null,
+    "startedTask": { "kind": "command", "label": "npm test" },
+    "label": "Stop command",
+    "summary": "npm test",
+    "detail": "Running"
+  },
+  {
+    "says": "a stop of an agent its start is known of",
+    "args": { "action": "cancel", "task_id": "task_agent_1" },
+    "result": "status: completed\ntask_id: task_agent_1\ncancelled: agent/spawn",
+    "startedTask": { "kind": "agent", "label": "builder" },
+    "label": "Stop agent",
+    "summary": "builder",
+    "detail": "Finished"
+  },
+  {
+    "says": "a stop of another tool's call its start is known of",
+    "args": { "action": "cancel", "task_id": "c6fgztk" },
+    "result": "status: completed\ntask_id: c6fgztk\ncancelled: tool/web_fetch",
+    "startedTask": { "kind": "tool", "label": "https://a.example" },
+    "label": "Stop background task",
+    "summary": "https://a.example",
+    "detail": "Finished"
+  },
+  {
+    "says": "a running command the result alone tells",
+    "args": { "action": "read", "task_id": "bvonu4i" },
+    "result": "background task\ntask_id: task-call_9\nsurface: shell\nlabel: npm run dev\nstatus: running",
+    "label": "Check result",
+    "summary": "npm run dev",
+    "detail": "Running"
+  },
+  {
+    "says": "an agent the result alone tells, its tag spelled as an id is",
+    "args": { "action": "read", "task_id": "backend" },
+    "result": "background task\ntask_id: task_agent_1\nsurface: agent\noperation: spawn\nlabel: backend\nstatus: running\ntag: backend\nagent: worker",
+    "label": "Check result",
+    "summary": "backend",
+    "detail": "Running"
+  },
+  {
+    "says": "a stopped agent the result alone tells, its tag spelled as an id is",
+    "args": { "action": "cancel", "task_id": "builder" },
+    "result": "status: completed\ntask_id: builder\ncancelled: agent/spawn",
+    "label": "Stop agent",
+    "summary": "builder",
+    "detail": "Finished"
+  },
+  {
+    "says": "a stopped agent named by the id of its task",
+    "args": { "action": "cancel", "task_id": "task_agent_1" },
+    "result": "status: completed\ntask_id: task_agent_1\ncancelled: agent/spawn",
+    "label": "Stop agent",
+    "summary": "",
+    "detail": "Finished"
+  },
+  {
+    "says": "a stopped command the result alone tells",
+    "args": { "action": "cancel", "task_id": "bvonu4i" },
+    "result": "status: completed\ntask_id: task-call_9\ncancelled: shell/shell",
+    "label": "Stop command",
+    "summary": "",
+    "detail": "Finished"
+  },
+  {
+    "says": "a command whose processes still run",
+    "args": { "action": "cancel", "task_id": "bvonu4i" },
+    "result": "status: cancel-pending\ntask_id: task-call_9\nthe kill was sent",
+    "label": "Stop command",
+    "summary": "",
+    "detail": "Cancelled"
+  },
+  {
+    "says": "a stop that nothing tells the kind of",
+    "args": { "action": "cancel", "task_id": "builder" },
+    "result": null,
+    "label": "Stop background task",
+    "summary": "",
+    "detail": "Running"
+  },
+  {
+    "says": "a stop of a task that had ended",
+    "args": { "action": "cancel", "task_id": "bvonu4i" },
+    "result": "Error: task already completed: bvonu4i",
+    "isError": true,
+    "label": "Stop background task",
+    "summary": "",
+    "detail": "Failed"
+  },
+  {
+    "says": "a read of a task that is not there",
+    "args": { "action": "read", "task_id": "bvonu4i" },
+    "result": "Error: task not found: bvonu4i",
+    "isError": true,
+    "label": "Check result",
+    "summary": "",
+    "detail": "Failed"
+  },
+  {
+    "says": "the list",
+    "args": { "action": "list" },
+    "result": "background tasks: 0",
+    "label": "Check running tasks",
+    "summary": "",
+    "detail": "background tasks: 0"
+  },
+  {
+    "says": "a report of an unknown task",
+    "args": { "type": "progress", "task_id": "task-call_9", "status": "running" },
+    "result": "",
+    "label": "Shell progress",
+    "summary": "",
+    "detail": "Running"
+  }
+]

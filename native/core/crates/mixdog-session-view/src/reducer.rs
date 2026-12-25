@@ -30,6 +30,7 @@ use crate::rows::ITEMS_PER_STEP;
 use crate::rows::Opt;
 use crate::rows::Row;
 use crate::rows::RowRef;
+use crate::rows::StartedTasks;
 use crate::rows::coalesce;
 use crate::rows::fld;
 use crate::rows::item_rows;
@@ -329,6 +330,8 @@ struct Fold {
     items: Vec<Value>,
     live_rows: Vec<bool>,
     stopped_rows: Vec<bool>,
+    /// The tasks its rows started, kept with it so that a merge does not look for them again.
+    started_tasks: StartedTasks,
     transcript: Vec<Value>,
     fields: Map<String, Value>,
     live: Option<Live>,
@@ -405,6 +408,7 @@ fn is_fold_object(state: &Value) -> bool {
         && matches!(map.get("transcript"), Some(Value::Array(_)))
         && matches!(map.get("liveRows"), Some(Value::Array(_)))
         && matches!(map.get("stoppedRows"), Some(Value::Array(_)))
+        && matches!(map.get("startedTasks"), Some(Value::Object(_)))
         && matches!(map.get("live"), Some(Value::Null | Value::Object(_)))
         && matches!(map.get("partialShown"), Some(Value::Bool(_)))
         && map.contains_key("frames")
@@ -443,7 +447,11 @@ fn take_rows(map: &mut Map<String, Value>) -> (Vec<Value>, Vec<bool>, Vec<bool>)
 
 /// Puts changed rows back with their merged transcript, as one structure change.
 fn put_rows(map: &mut Map<String, Value>, items: Vec<Value>, live_rows: &[bool], stopped_rows: &[bool]) {
-    let transcript = merge_tool_rows_steps(&row_refs(&items, live_rows, stopped_rows), || {});
+    let starts = StartedTasks::from_value(map.get_mut("startedTasks").map(Value::take).unwrap_or_default());
+    let transcript = merge_tool_rows_steps(&row_refs(&items, live_rows, stopped_rows), &starts, || {});
+    if let Some(slot) = map.get_mut("startedTasks") {
+        *slot = starts.into_value();
+    }
     let rev = map.get("structureRevision").and_then(Value::as_u64).unwrap_or(0) + 1;
     if let Some(slot) = map.get_mut("items") {
         *slot = Value::Array(items);
@@ -462,6 +470,12 @@ fn put_rows(map: &mut Map<String, Value>, items: Vec<Value>, live_rows: &[bool],
     }
 }
 
+fn starts_of(items: &[Value]) -> StartedTasks {
+    let mut starts = StartedTasks::default();
+    items.iter().for_each(|row| starts.add(row));
+    starts
+}
+
 impl Fold {
     fn from_state(state: &Value) -> Self {
         let state = Some(state);
@@ -473,6 +487,7 @@ impl Fold {
             session_id: text(fld(state, "sessionId")).to_owned(),
             live_rows: flags_of_array(fld(state, "liveRows"), items.len()),
             stopped_rows: flags_of_array(fld(state, "stoppedRows"), items.len()),
+            started_tasks: starts_of(&items),
             transcript: match fld(state, "transcript") {
                 Some(Value::Array(rows)) => rows.clone(),
                 _ => Vec::new(),
@@ -493,6 +508,7 @@ impl Fold {
             "items": self.items,
             "liveRows": positions(&self.live_rows),
             "stoppedRows": positions(&self.stopped_rows),
+            "startedTasks": self.started_tasks.into_value(),
             "transcript": self.transcript,
             "fields": self.fields,
             "live": self.live.as_ref().map_or(Value::Null, Live::to_value),
@@ -505,7 +521,7 @@ impl Fold {
 
     /// The transcript the UI reads: the rows merged into aggregate cards.
     fn merge(&mut self, yield_point: impl FnMut()) {
-        self.transcript = merge_tool_rows_steps(&row_refs(&self.items, &self.live_rows, &self.stopped_rows), yield_point);
+        self.transcript = merge_tool_rows_steps(&row_refs(&self.items, &self.live_rows, &self.stopped_rows), &self.started_tasks, yield_point);
     }
 
     /// `withLive`: `partialShown` is set once a live row has shown an unfinished line.
@@ -557,11 +573,13 @@ pub fn initial_steps(snapshot: &Json, mut yield_point: impl FnMut()) -> Json {
     // Node's store begins at 0 (initial-state.mjs:18) and a snapshot's rows enter it as one structure change (transcript-store.mjs:74,
     // a restore's `replaceItems`; a new task's first row is a push, frame-batched-store.mjs:37): a snapshot with rows is revision 1.
     let revision = u64::from(!rows.is_empty());
+    let items: Vec<Value> = rows.iter_mut().map(|row| row.value.take()).collect();
     let mut fold = Fold {
         session_id: js_string(coalesce(fld(fld(snapshot, "thread"), "id"), Some(&json!("")))),
         live_rows: rows.iter().map(|row| row.live).collect(),
         stopped_rows: rows.iter().map(|row| row.stopped).collect(),
-        items: rows.into_iter().map(|row| row.value).collect(),
+        started_tasks: starts_of(&items),
+        items,
         transcript: Vec::new(),
         fields: fields_of_state(fld(snapshot, "state"), fld(snapshot, "hasOlder") == Some(&Value::Bool(true))),
         live: None,
@@ -773,6 +791,11 @@ fn apply_item_in_place(state: &mut Json, completed: bool, params: Opt) {
     }
     let (mut items, mut live_rows, mut stopped_rows) = take_rows(map);
     let place = settled_place(&items, follows.as_ref());
+    if let Some(slot) = map.get_mut("startedTasks") {
+        let mut starts = StartedTasks::from_value(slot.take());
+        std::iter::once(&row).chain(batched.as_slice()).for_each(|row| starts.add(&row.value));
+        *slot = starts.into_value();
+    }
     upsert_row(&mut items, &mut live_rows, &mut stopped_rows, row, place);
     for (index, card) in batched.enumerate() {
         upsert_row(&mut items, &mut live_rows, &mut stopped_rows, card, place.map(|at| at + 1 + index));
@@ -1082,6 +1105,28 @@ mod tests {
         assert_eq!(fields(&state)["pendingUndo"], needs_attention);
         state = reducer.apply(&state, &note("thread/pendingUndo/updated", json!({ "threadId": "t", "value": null })));
         assert!(fields(&state).get("pendingUndo").is_none());
+    }
+
+    /// The start is found where the fold keeps it: no row is read for it again, so its row may even be gone.
+    #[test]
+    fn a_new_task_card_finds_its_start_without_reading_the_rows() {
+        let call = |id: &str, name: &str, input: Value, output: &str| json!({ "type": "toolCall", "id": id, "name": name, "input": input, "output": output, "meta": { "status": "completed" } });
+        let completed = |item: Value| note("item/completed", json!({ "threadId": "t", "item": item }));
+        let start = |id: &str, command: &str, task: &str| {
+            call(id, "shell", json!({ "command": command }), &format!("background task\ntask_id: {task}\nstatus: running\nstarted in the background"))
+        };
+        let reducer = SessionReducer;
+        let mut state = reducer.initial(&json!({ "thread": { "id": "t" }, "items": [start("s1", "npm test", "task-call_11")], "state": {} }));
+        reducer.apply_in_place(&mut state, &completed(start("s2", "npm run dev", "task-same")));
+        for key in ["items", "transcript"] {
+            state[key] = json!([]);
+        }
+        for (id, task, command) in [("t1", "bf8cjx5", "npm test"), ("t2", "bpzv7sn", "npm run dev")] {
+            reducer.apply_in_place(&mut state, &completed(call(id, "task", json!({ "action": "cancel", "task_id": task }), "ok")));
+            reducer.apply_in_place(&mut state, &completed(json!({ "type": "agentMessage", "id": format!("{id}-said"), "text": "Now." })));
+            let cards = state["transcript"].as_array().unwrap();
+            assert_eq!(cards[cards.len() - 2]["startedTask"], json!({ "kind": "command", "label": command }));
+        }
     }
 
     #[test]

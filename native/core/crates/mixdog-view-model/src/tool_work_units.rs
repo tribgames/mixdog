@@ -7,7 +7,6 @@ use std::sync::LazyLock;
 
 use mixdog_js::JsRegex;
 use mixdog_js::js_to_lowercase;
-use mixdog_js::js_trim;
 use mixdog_js::json_number;
 use serde_json::Map;
 use serde_json::Value;
@@ -615,23 +614,13 @@ fn agent_unit(a: &Value) -> WorkUnit {
     }
 }
 
-/// A task's internal id: its kind's prefix, or the short form (`b…`, `c…`) a model reads it in.
-static TASK_ID: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(?:(?:task|job|shell|sess|bg)[-_]|[bc][0-9a-z]{6,13}$)", ""));
-
-/// The agent a `task` call names by its tag; empty when it names its task by an id, which no row shows.
-pub fn task_agent_tag(a: &Value) -> String {
-    let id = text_of(defined(field(a, "task_id")));
-    let id = js_trim(&id);
-    if TASK_ID.is_match(id) { String::new() } else { id.to_owned() }
-}
-
-/// What a `task` call does, as its card opens; empty for one that controls no task.
+/// What a `task` call does, as its card opens; empty for one that controls no task. A stop's words name the kind of the
+/// task where it is known (`task_control_title`).
 pub fn task_control_label(a: &Value) -> &'static str {
     match picked_lower(a, &["action", "type"]).as_str() {
         "list" => "Check running tasks",
         "read" | "status" => "Check result",
-        "cancel" if task_agent_tag(a).is_empty() => "Stop background task",
-        "cancel" => "Stop agent",
+        "cancel" => "Stop background task",
         _ => "",
     }
 }
@@ -640,10 +629,7 @@ fn task_unit(a: &Value) -> WorkUnit {
     let action = lower_action(a);
     let count = counted(a, &["task_id", "task_ids", "id", "ids"]);
     match action.as_str() {
-        "cancel" => {
-            let noun = if task_agent_tag(a).is_empty() { "background task" } else { "agent" };
-            unit_descriptor("Task", &UnitOverrides { active: "Stopping", done: "Stopped", noun, count, ..UnitOverrides::default() })
-        }
+        "cancel" => unit_descriptor("Task", &UnitOverrides { active: "Stopping", done: "Stopped", noun: "background task", count, ..UnitOverrides::default() }),
         "list" => unit_descriptor("Task", &UnitOverrides { noun: "running task list", ..UnitOverrides::default() }),
         "" if picked_lower(a, &["type"]) == "result" => {
             unit_descriptor("Task", &UnitOverrides { active: "Finishing", done: "Finished", noun: "background task", count, ..UnitOverrides::default() })
@@ -919,7 +905,7 @@ mod tests {
     }
 
     #[test]
-    fn a_task_call_counts_what_it_does_and_names_only_an_agent() {
+    fn a_task_call_counts_what_it_does() {
         let counted = |args: Value| {
             let unit = work("task", args);
             format!("{} {}", unit["done"].as_str().unwrap_or_default(), unit["noun"].as_str().unwrap_or_default())
@@ -927,13 +913,7 @@ mod tests {
         assert_eq!(counted(json!({ "action": "read", "task_id": "bvonu4i" })), "Checked result");
         assert_eq!(counted(json!({ "action": "list" })), "Checked running task list");
         assert_eq!(counted(json!({ "action": "cancel", "task_id": "bvonu4i" })), "Stopped background task");
-        assert_eq!(counted(json!({ "action": "cancel", "task_id": "rev" })), "Stopped agent");
         assert_eq!(counted(json!({ "type": "result", "task_id": "task_call_1" })), "Finished background task");
-        for id in ["bvonu4i", "c6fgztk", "task-call_1", "task_agent_1", "job_1790959235138_971b88", "shell_8d84b6b4"] {
-            assert_eq!(task_agent_tag(&json!({ "task_id": id })), "", "{id}");
-        }
-        assert_eq!(task_agent_tag(&json!({ "task_id": " rev " })), "rev");
-        assert_eq!(task_agent_tag(&json!({})), "");
     }
 
     #[test]

@@ -4,6 +4,7 @@ import type { Obj } from './obj.ts';
 import { CORE_CUT_FIELDS, cutOutputStatsOf, paddedToWholeLines } from './rows/cut-output.ts';
 import * as node from './rows/index.mjs';
 import type { AggregateCall, AggregateHeader } from './rows/index.mjs';
+import { StartedTasks } from './rows/started-tasks.ts';
 
 const FINISHED = new Set(['completed', 'failed', 'declined', 'interrupted']);
 
@@ -625,6 +626,21 @@ const runCards = new WeakMap<Obj, { live: boolean; rows: readonly Obj[]; card: O
 const standaloneCards = new WeakMap<Obj, Obj>();
 /** A live card with its sealed header, by the card: [open, sealed]. */
 const sealedCards = new WeakMap<Obj, [Obj | undefined, Obj | undefined]>();
+/** A `task` call's row with the task it names (`startedTask`), by its row. */
+const taskRows = new WeakMap<Obj, { task: Obj; row: Obj }>();
+/** The tasks started in the rows a merged list was made of, by the list; one merged on from it goes on with them. */
+const mergedStarts = new WeakMap<readonly Obj[], StartedTasks>();
+function withStartedTask(item: Obj, starts: StartedTasks): Obj {
+  const task = starts.of(item);
+  if (!task) return item;
+  const held = taskRows.get(item);
+  if (held && held.task.kind === task.kind && held.task.label === task.label) return held.row;
+  const row = standsAt({ ...item, startedTask: task }, item, item);
+  if (liveRows.has(item)) liveRows.add(row);
+  if (stoppedRows.has(item)) stoppedRows.add(row);
+  taskRows.set(item, { task, row });
+  return row;
+}
 type RunMember = { item: Obj; category: string };
 type NonEmptyRunMembers = readonly [RunMember, ...RunMember[]];
 
@@ -720,10 +736,12 @@ export function mergeToolRowsFrom(
         marks: marks.slice(0, at),
         from: resumeFrom,
         end,
+        starts: mergedStarts.get(held),
       },
       follows
     )
   );
+  if (mergedStarts.get(merged)?.takeLate()) return mergeToolRows(rows, follows);
   if (stop >= 0 && same) {
     const made = mergeMarks.get(merged);
     const resume = marks[stop + 1];
@@ -776,7 +794,7 @@ export function rowsHeldFrom(rows: readonly unknown[], held: readonly unknown[])
 
 export function* mergeToolRowsSteps(
   rows: readonly Obj[],
-  resume?: { rows: Obj[]; marks: number[]; from: number; end?: number },
+  resume?: { rows: Obj[]; marks: number[]; from: number; end?: number; starts?: StartedTasks | undefined },
   follows?: Json
 ): Generator<void, Obj[], void> {
   const merged: Obj[] = resume?.rows ?? [];
@@ -815,8 +833,14 @@ export function* mergeToolRowsSteps(
   const end = resume?.end ?? rows.length;
   if (mergeCount) mergeCount.merged += end - (resume?.from ?? 0);
   let hidden: string[] = [];
+  const starts = resume?.starts ?? new StartedTasks();
   for (let index = resume?.from ?? 0; index < end; index += 1) {
-    const item = rows[index];
+    const row = rows[index];
+    if (row) starts.add(row);
+  }
+  for (let index = resume?.from ?? 0; index < end; index += 1) {
+    const row = rows[index];
+    const item = row && withStartedTask(row, starts);
     if (!item) continue;
     if (++seen % ROWS_PER_STEP === 0) yield;
     if (item.kind === 'tool' && isTranscriptHiddenToolRow(item)) {
@@ -886,6 +910,7 @@ export function* mergeToolRowsSteps(
   if (last && hidden.length > 0) hiddenAfter.set(last, hidden);
   else if (last) hiddenAfter.delete(last);
   mergeMarks.set(merged, marks);
+  mergedStarts.set(merged, starts);
   return merged;
 }
 
@@ -999,6 +1024,7 @@ function* aggregateRowSteps(members: NonEmptyRunMembers, live: boolean): Generat
       const item = members[i]?.item;
       if (!item) continue;
       if (item.toolMeta !== undefined) member.toolMeta = item.toolMeta;
+      if (item.startedTask !== undefined) member.startedTask = item.startedTask;
       if (item.stopped === true) member.stopped = true;
       if (item.provisional === true) member.provisional = true;
       if (item.inputStreaming === true) member.inputStreaming = true;

@@ -51,6 +51,7 @@ export {
   backgroundTaskResultTitle,
   isBackgroundTaskResponseArgs,
   isBackgroundTaskTool,
+  namedTask,
   resolveBackgroundTaskMeta,
 } from './tool-card-model/background-task.mjs';
 export {
@@ -69,7 +70,8 @@ export { pluralize as plural };
  *
  * @param {object} input Tool item fields (name/args/result/rawResult/isError/
  *   errorCount/callErrorCount/exitErrorCount/count/completedCount/startedAt/
- *   completedAt/aggregate/categories/doneCategories/headerFinalized/nowMs).
+ *   completedAt/aggregate/categories/doneCategories/headerFinalized/nowMs/
+ *   startedTask).
  * @param {object} options { truncate(text,width), maxResultChars, formatElapsed(ms) }.
  */
 export function deriveToolCardModel(input = {}, options = {}) {

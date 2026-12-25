@@ -4,6 +4,7 @@ import { titleizeAgentName } from './agent-surface.mjs';
 import { displayTerminalStatus, prefixElapsed } from './terminal-status.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
 import { taskControlLabel } from '../tool-work-units.mjs';
+import { truncateToolText } from '../tool-primitives.mjs';
 
 // Surfaces whose background task renders as a Shell job.
 const SHELL_TASK_SURFACES = new Set(['shell', 'bash', 'bash_session', 'shell_command', 'task']);
@@ -131,8 +132,41 @@ function backgroundTaskDisplayName(normalizedName, meta = {}) {
 
 // Task control keeps its own verb: list/read/cancel act on a task, whatever
 // surface (shell, web search, agent) the task belongs to.
-export function taskControlTitle(normalizedName, args = {}) {
-  return String(normalizedName || '').toLowerCase() === 'task' ? taskControlLabel(args) : '';
+export function taskControlTitle(normalizedName, args = {}, kind = '') {
+  const title = String(normalizedName || '').toLowerCase() === 'task' ? taskControlLabel(args) : '';
+  if (title !== 'Stop background task') return title;
+  if (kind === 'command') return 'Stop command';
+  return kind === 'agent' ? 'Stop agent' : title;
+}
+
+const TASK_KIND_OF_SURFACE = new Map([
+  ['shell', 'command'],
+  ['agent', 'agent'],
+  ['tool', 'tool'],
+]);
+
+/** What a `task` call's own result tells of the task it names: its kind (`command`, `agent`, `tool`) and its words. */
+function taskToldByResult(result) {
+  const [head] = String(result || '').split('\n\n', 1);
+  const field = (name) => new RegExp(`^${name}: (.*)$`, 'm').exec(head)?.[1].trim() ?? '';
+  if (head.startsWith('background task\n')) {
+    const label = truncateToolText(field('tag') || field('label'));
+    return { kind: TASK_KIND_OF_SURFACE.get(field('surface')) ?? '', label };
+  }
+  // Only a command's stop can be left pending or unconfirmed.
+  if (/^status: cancel-(?:pending|unconfirmed)\ntask_id: /.test(head)) return { kind: 'command', label: '' };
+  const cancelled = /^status: completed\ntask_id: (.*)\ncancelled: (\w+)\//.exec(head);
+  if (!cancelled) return { kind: '', label: '' };
+  const kind = TASK_KIND_OF_SURFACE.get(cancelled[2]) ?? '';
+  // The answer repeats the name the call gave: the agent's tag, or the id the app made for its task.
+  const tagged = kind === 'agent' && !cancelled[1].startsWith('task_agent_');
+  return { kind, label: tagged ? truncateToolText(cancelled[1]) : '' };
+}
+
+/** The task a `task` call names: as the call that started it gave it (`startedTask`), else as the result tells. */
+export function namedTask(started, result) {
+  const told = taskToldByResult(result);
+  return { kind: String(started?.kind || told.kind), label: String(started?.label || told.label) };
 }
 
 export function backgroundTaskResultTitle(normalizedName, meta = {}) {
@@ -168,7 +202,6 @@ export function backgroundTaskDetail(meta = {}, elapsed = '') {
   const parts = [];
   const status = /^queued$/i.test(meta.status || '') ? 'Queued' : displayTerminalStatus(meta.status);
   if (status) parts.push(status);
-  if (meta.taskId) parts.push(`task_id: ${meta.taskId}`);
   const firstBodyLine =
     String(meta.body || '')
       .split('\n')

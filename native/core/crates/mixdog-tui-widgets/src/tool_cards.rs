@@ -253,6 +253,16 @@ mod tests {
     }
 
     #[test]
+    fn a_collapsed_task_card_shows_no_id_and_an_expanded_one_may() {
+        let result = "background task\ntask_id: task-call_11\nsurface: shell\nstatus: running\n\n[stdout]\nhi";
+        let read = json!({ "name": "task", "args": { "action": "read", "task_id": "bf8cjx5" }, "result": result, "rawResult": result, "startedTask": { "kind": "command", "label": "npm test" } });
+        let collapsed = text(&show(read.clone(), 160));
+        assert!(collapsed.contains("Check result (npm test)") && collapsed.contains("Running"), "{collapsed}");
+        assert!(!collapsed.contains("task_id") && !collapsed.contains("call_11") && !collapsed.contains("bf8cjx5"), "{collapsed}");
+        assert!(text(&show(merged(&read, json!({ "expanded": true })), 160)).contains("task_id: task-call_11"));
+    }
+
+    #[test]
     fn normal_cards_preserve_shell_agent_and_generic_body_selection_and_expansion_hints() {
         let shell = json!({ "name": "shell", "args": { "command": "echo output" }, "result": "first\nsecond" });
         let collapsed = text(&show(shell.clone(), 160));

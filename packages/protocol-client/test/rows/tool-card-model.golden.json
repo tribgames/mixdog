@@ -448,7 +448,7 @@
     "labelText": "Web Search status",
     "summaryText": "",
     "headerFailureText": "",
-    "detailLine": "Failed · task_id: t3",
+    "detailLine": "Failed",
     "detailIsPlaceholder": false,
     "hasDisplayResult": true,
     "hasDisplayBody": true,

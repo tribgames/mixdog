@@ -6,7 +6,7 @@ import { boundedTextOf } from './transcript-tool-core';
 import { visualizeInlineKindLabel } from './visualize-card-model';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { patchOperationProfile, taskAgentTag } from '../../../../packages/protocol-client/src/rows/tool-work-units.mjs';
+import { patchOperationProfile } from '../../../../packages/protocol-client/src/rows/tool-work-units.mjs';
 
 export { shortMachineId, TOOL_ACTIVITY_ROUTINE_RESULT };
 
@@ -963,7 +963,8 @@ const TOOL_SUBJECTS = byToolName<ToolSubjectFormatter>([
     },
   ],
   [['skill', 'skill_execute', 'skill_view', 'skills_list', 'use_skill', 'update_plan'], () => ''],
-  [['task'], (args) => taskAgentTag(args)],
+  // An id or a tag, which the arguments do not tell apart (`namedTask`).
+  [['task'], () => ''],
   [
     ['agent', 'bridge'],
     (args, _path, fallback) =>

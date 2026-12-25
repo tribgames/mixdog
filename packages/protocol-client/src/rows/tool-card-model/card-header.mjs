@@ -5,6 +5,7 @@ import {
   backgroundTaskResultTitle,
   isBackgroundTaskReport,
   isLiveTaskStatus,
+  namedTask,
   taskControlTitle,
 } from './background-task.mjs';
 import { bridgeDescribedToolNames, toolSearchLoadedSummary } from './generic-detail.mjs';
@@ -15,8 +16,6 @@ import { shellHeader } from './shell-surface.mjs';
 function headerLabel(base, surface, display, status, detail) {
   const { name, args, headerPending, groupCount } = base;
   const { normalizedName, parsedArgs, isShellSurface } = surface;
-  const taskControl = taskControlTitle(normalizedName, parsedArgs);
-  if (taskControl) return taskControl;
   if (detail.isAgentResponse) return agentResponseTitle(parsedArgs, groupCount, base.rt);
   // A call that went on in the background keeps the title it ran under; only a card about a task is titled by the task.
   if (isBackgroundTaskReport(normalizedName, parsedArgs)) {
@@ -44,12 +43,17 @@ function headerLabel(base, surface, display, status, detail) {
 export function deriveCardHeader(base, surface, display, status, detail) {
   const { pending, hasResult } = base;
   const { normalizedName, parsedArgs, summary } = surface;
-  const labelText = safeInlineText(headerLabel(base, surface, display, status, detail));
+  const taskControl = Boolean(taskControlTitle(normalizedName, parsedArgs));
+  const task = taskControl ? namedTask(base.startedTask, base.rt) : null;
+  const labelText = safeInlineText(
+    task ? taskControlTitle(normalizedName, parsedArgs, task.kind) : headerLabel(base, surface, display, status, detail)
+  );
   const toolSearchSummary =
     !pending && normalizedName === 'load_tool' && hasResult ? toolSearchLoadedSummary(display.displayedResultText) : '';
   let rawSummary = '';
   const taskResponse = display.isBackgroundResponse && isBackgroundTaskReport(normalizedName, parsedArgs);
-  if (!detail.isAgentResponse && !taskResponse) {
+  if (task) rawSummary = task.label;
+  else if (!detail.isAgentResponse && !taskResponse) {
     rawSummary = toolSearchSummary || (isAgentTool(normalizedName) ? agentActionSummary(parsedArgs, summary) : summary);
   }
   const rawSummaryText = safeInlineText(rawSummary);

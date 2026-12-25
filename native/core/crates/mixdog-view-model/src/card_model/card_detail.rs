@@ -45,6 +45,11 @@ fn tool_arg_path_of(parsed_args: &Value) -> String {
 
 /// The completed detail of every non-shell tool, first match wins.
 fn non_shell_detail(base: &CardBase, surface: &CardSurface, display: &DisplayedResult, status: &CardStatus, image_detail: &str) -> String {
+    if let Some(meta) = display.background_meta.as_ref().filter(|_| display.is_background_metadata_result)
+        && status.background_metadata_header_failure.is_empty()
+    {
+        return background_task_detail(meta, &status.background_elapsed);
+    }
     let result_summary = display.result_summary.as_deref().unwrap_or_default();
     let generic_detail = if !base.pending && !surface.is_shell_surface && status.agent_detail.is_empty() && image_detail.is_empty() && result_summary.is_empty()
     {
@@ -59,12 +64,6 @@ fn non_shell_detail(base: &CardBase, surface: &CardSurface, display: &DisplayedR
         })
     } else {
         String::new()
-    };
-    let background_metadata_detail = match &display.background_meta {
-        Some(meta) if display.is_background_metadata_result && status.background_metadata_header_failure.is_empty() => {
-            background_task_detail(meta, &status.background_elapsed)
-        }
-        _ => String::new(),
     };
     let background_response_detail = if display.is_background_response && !result_summary.is_empty() {
         prefix_elapsed(result_summary, &status.background_elapsed)
@@ -81,10 +80,7 @@ fn non_shell_detail(base: &CardBase, surface: &CardSurface, display: &DisplayedR
     } else {
         sync_elapsed_detail
     };
-    [background_metadata_detail, settled, status.agent_detail.clone(), image_detail.to_owned(), generic_detail]
-        .into_iter()
-        .find(|detail| !detail.is_empty())
-        .unwrap_or_default()
+    [settled, status.agent_detail.clone(), image_detail.to_owned(), generic_detail].into_iter().find(|detail| !detail.is_empty()).unwrap_or_default()
 }
 
 /// Agent cards only keep their detail row for failures; the brief replaces it.

@@ -93,7 +93,7 @@ import {
 import { formatToolSurface } from '../../../../packages/protocol-client/src/rows/tool-surface.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { namedTask, resultTerminalStatus, stripLeadingStatusMarkerFromText } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 
@@ -1116,13 +1116,13 @@ export function desktopToolActivityItemPresentation(
       }
     : call.args;
   const taskCall = normalizedName === 'task';
-  const namedTask = taskCall && args.action !== 'list' ? options.startedTask : undefined;
+  const named = taskCall && args.action !== 'list' ? namedTask(options.startedTask, item.result) : null;
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
-  const title = desktopToolActivityUnitLabel(name, item.args, namedTask?.kind);
+  const title = desktopToolActivityUnitLabel(name, item.args, named?.kind);
   const subject = describe?.described.length
     ? describe.described.join(', ')
-    : namedTask?.label ||
+    : named?.label ||
       presentationSubject(
         normalizedName,
         args,
@@ -1217,7 +1217,7 @@ export function desktopToolActivityItemPresentation(
   const listing = presentationListing(normalizedName, args, outputText);
   const sectionCopyText = presentationSectionCopyText(normalizedName, outputText, previewText, sections);
   const subjectKind =
-    namedTask?.kind === 'command' ? 'code' : presentationSubjectKind(normalizedName, subject, targetPath, targets);
+    named?.kind === 'command' ? 'code' : presentationSubjectKind(normalizedName, subject, targetPath, targets);
   const promptText = normalizedName === 'agent' && !model.isAgentResponse ? toolActivityFirstText(args, 'prompt') : '';
   // A finished background task with nothing to read keeps no disclosure: its
   // command is already the subject, its status and id ride on the closed row.
@@ -1236,7 +1236,7 @@ export function desktopToolActivityItemPresentation(
     if (diffPatch) diffCounts = patchLineCounts(diffPatch);
     else diffCounts = digest?.counts ?? (gitPatchCounts ? facts.patchCounts : null);
   }
-  const callVerb = desktopToolActivityRowVerb(name, item.args, namedTask?.kind);
+  const callVerb = desktopToolActivityRowVerb(name, item.args, named?.kind);
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(

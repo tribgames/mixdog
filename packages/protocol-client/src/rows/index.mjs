@@ -7,6 +7,7 @@ export {
   aggregateDoneCategoriesSteps,
   aggregateToolCategoryEntries,
   isTaskWaitToolCall,
+  summarizeToolArgs,
 } from './tool-surface.mjs';
 export {
   aggregateBucketForCategory,
@@ -28,6 +29,6 @@ export {
   reportedToolName,
 } from '../shared/tool-execution-contract.mjs';
 export { parseTaskNotification } from '../shared/task-notification-envelope.mjs';
-export { toolCallDisplayIdentity } from './tool-primitives.mjs';
+export { normalizeToolName, parseToolArgs, toolCallDisplayIdentity } from './tool-primitives.mjs';
 export { toolResultTerminalStatus } from './tool-status.mjs';
 export { summarizeToolResult } from './tool-result-summary.mjs';

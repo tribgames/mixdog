@@ -58,7 +58,6 @@ use crate::tool_work_units::classify_tool_category;
 use crate::tool_work_units::github_action_parts;
 use crate::tool_work_units::patch_mutation_units;
 use crate::tool_work_units::patch_operation_profile;
-use crate::tool_work_units::task_agent_tag;
 use crate::tool_work_units::task_control_label;
 use crate::tool_work_units::tool_work_unit;
 
@@ -195,7 +194,8 @@ pub fn summarize_tool_args(name: &str, args: &Value, max: usize) -> String {
     match normalized.as_str() {
         "read" | "view_image" | "apply_patch" | "list" | "ls" | "grep" | "glob" | "find" => summarize_file_tool_args(&normalized, &a, max),
         "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => truncate_command(&picked_text(&a, &["description", "command", "cmd"]), max),
-        "task" => truncate_tool_text(&task_agent_tag(&a), max),
+        // An id or a tag, which the arguments do not tell apart.
+        "task" => String::new(),
         "git" => {
             if matches!(field(&a, "action"), Some(Value::String(action)) if action == "stage") {
                 return count_unit(&a, &["change_ids", "change_id"], "change", "changes");
@@ -852,9 +852,9 @@ mod tests {
     #[test]
     fn a_task_call_says_what_it_does_and_never_its_id() {
         assert_eq!(surface("task", json!({ "action": "read", "task_id": "bvonu4i" })), ("Check result".into(), String::new()));
-        assert_eq!(surface("task", json!({ "action": "read", "task_id": "rev" })), ("Check result".into(), "rev".into()));
+        assert_eq!(surface("task", json!({ "action": "read", "task_id": "backend" })), ("Check result".into(), String::new()));
         assert_eq!(surface("task", json!({ "action": "cancel", "task_id": "bvonu4i" })).0, "Stop background task");
-        assert_eq!(surface("task", json!({ "action": "cancel", "task_id": "rev" })), ("Stop agent".into(), "rev".into()));
+        assert_eq!(surface("task", json!({ "action": "cancel", "task_id": "backend" })), ("Stop background task".into(), String::new()));
         assert_eq!(surface("task", json!({ "action": "list" })), ("Check running tasks".into(), String::new()));
         assert_eq!(surface("task", json!({ "type": "result", "task_id": "task_call_1" })), ("Background task".into(), String::new()));
     }

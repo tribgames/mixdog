@@ -14,13 +14,12 @@ function nonShellDetail(base, surface, display, status, imageDetail) {
   const { normalizedName, label, isShellSurface } = surface;
   const { resultSummary, hasDisplayResult, firstResultLine } = display;
   const { agentDetail, agentCompletionDetail, backgroundElapsed, backgroundMetadataHeaderFailure } = status;
+  if (display.isBackgroundMetadataResult && !backgroundMetadataHeaderFailure) {
+    return backgroundTaskDetail(display.backgroundMeta, backgroundElapsed);
+  }
   const genericDetail =
     !pending && !isShellSurface && !agentDetail && !imageDetail && !resultSummary
       ? genericCompletedDetail({ normalizedName, label, hasResult: hasDisplayResult, firstResultLine, isError })
-      : '';
-  const backgroundMetadataDetail =
-    display.isBackgroundMetadataResult && !backgroundMetadataHeaderFailure
-      ? backgroundTaskDetail(display.backgroundMeta, backgroundElapsed)
       : '';
   const backgroundResponseDetail =
     display.isBackgroundResponse && resultSummary ? prefixElapsed(resultSummary, backgroundElapsed) : resultSummary;
@@ -29,7 +28,6 @@ function nonShellDetail(base, surface, display, status, imageDetail) {
       ? prefixElapsed(backgroundResponseDetail, elapsed)
       : backgroundResponseDetail;
   return (
-    backgroundMetadataDetail ||
     (/^(Cancelled|Failed|Finished)$/i.test(resultSummary || '') && agentCompletionDetail
       ? agentCompletionDetail
       : syncElapsedDetail) ||

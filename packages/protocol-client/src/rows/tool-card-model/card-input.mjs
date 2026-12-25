@@ -24,6 +24,7 @@ export function readCardInput(input = {}, options = {}) {
     categories = {},
     doneCategories = null,
     headerFinalized = true,
+    startedTask = null,
   } = input;
   const nowMs = Number(input.nowMs || Date.now());
   const truncate = typeof options.truncate === 'function' ? options.truncate : clipPlain;
@@ -66,6 +67,7 @@ export function readCardInput(input = {}, options = {}) {
     callFailedCount: clampFailureCount(callErrorCount, groupCount, false),
     exitFailedCount: clampFailureCount(exitErrorCount, groupCount, false),
     unknownCount: clampFailureCount(unknownCount, groupCount, false),
+    startedTask,
   };
 }
 

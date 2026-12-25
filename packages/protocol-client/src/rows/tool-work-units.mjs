@@ -550,16 +550,8 @@ function agentUnit(a) {
   return unitDescriptor('Agent', { count, noun: 'agent' });
 }
 
-/** A task's internal id: its kind's prefix, or the short form (`b…`, `c…`) a model reads it in. */
-const TASK_ID_RE = /^(?:(?:task|job|shell|sess|bg)[-_]|[bc][0-9a-z]{6,13}$)/;
-
-/** The agent a `task` call names by its tag; '' when it names its task by an id, which no row shows. */
-export function taskAgentTag(a) {
-  const id = String(a?.task_id ?? '').trim();
-  return TASK_ID_RE.test(id) ? '' : id;
-}
-
-/** What a `task` call does, as its row opens; '' for one that controls no task. */
+/** What a `task` call does, as its row opens; '' for one that controls no task. A stop's words name the kind of the task
+ *  where it is known (`taskControlTitle`). */
 export function taskControlLabel(a) {
   switch (String(a?.action || a?.type || '').toLowerCase()) {
     case 'list':
@@ -568,7 +560,7 @@ export function taskControlLabel(a) {
     case 'status':
       return 'Check result';
     case 'cancel':
-      return taskAgentTag(a) ? 'Stop agent' : 'Stop background task';
+      return 'Stop background task';
     default:
       return '';
   }
@@ -578,8 +570,7 @@ function taskUnit(a) {
   const action = String(a.action || '').toLowerCase();
   const count = queryCount(a, 'task_id', 'task_ids', 'id', 'ids') || 1;
   if (action === 'cancel') {
-    const noun = taskAgentTag(a) ? 'agent' : 'background task';
-    return unitDescriptor('Task', { count, active: 'Stopping', done: 'Stopped', noun });
+    return unitDescriptor('Task', { count, active: 'Stopping', done: 'Stopped', noun: 'background task' });
   }
   if (action === 'list') return unitDescriptor('Task', { noun: 'running task list' });
   if (!action && String(a.type || '').toLowerCase() === 'result') {

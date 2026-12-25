@@ -71,11 +71,11 @@ const CASES = [
       finished('task', { action: 'read', task_id: 'bvonu4i' }, 't1'),
       finished('task', { action: 'read', task_id: 'rev' }, 't2'),
       finished('task', { action: 'cancel', task_id: 'bvonu4i' }, 't3'),
-      finished('task', { action: 'cancel', task_id: 'rev' }, 't4'),
+      finished('task', { action: 'cancel', task_id: 'builder' }, 't4'),
       finished('task', { action: 'list' }, 't5'),
     ],
-    'Agent ×2, Check result ×2, Stop background task, Stop agent, Check running tasks',
-    '에이전트 2회, 결과 확인 2회, 백그라운드 작업 중지, 에이전트 중지, 진행 중인 작업 확인',
+    'Agent ×2, Check result ×2, Stop background task ×2, Check running tasks',
+    '에이전트 2회, 결과 확인 2회, 백그라운드 작업 중지 2회, 진행 중인 작업 확인',
   ],
   [
     'stopping an agent is not calling it',
@@ -677,4 +677,13 @@ test('a running explore group copies as its one summary line', async () => {
     await act(async () => dom.root.unmount());
     dom.close();
   }
+});
+
+test('a group counts a stopped agent and command as the answers tell them, whatever their names are spelled like', () => {
+  const told = (name, surface) => `status: completed\ntask_id: ${name}\ncancelled: ${surface}`;
+  const items = [
+    answered('task', { action: 'cancel', task_id: 'builder' }, told('builder', 'agent/spawn'), 't1'),
+    answered('task', { action: 'cancel', task_id: 'bvonu4i' }, told('task-call_9', 'shell/shell'), 't2'),
+  ];
+  assert.equal(desktopToolActivitySummary(items), 'Stop agent, Stop command');
 });

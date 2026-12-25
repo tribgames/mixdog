@@ -75,6 +75,9 @@ export function reportedToolName(name: unknown, args: unknown): string;
 export function parseTaskNotification(
   text: unknown
 ): { taskId: string; tag: string; status: string; summary: string; result: string; error: string } | null;
+export function normalizeToolName(name: unknown): string;
+export function parseToolArgs(args: unknown): Record<string, unknown>;
+export function summarizeToolArgs(name: string, args: unknown): string;
 export function toolCallDisplayIdentity(
   name: unknown,
   args: unknown

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { deriveToolCardModel } from '../../src/rows/tool-card-model.mjs';
 import { summarizeToolResult } from '../../src/rows/tool-result-summary.mjs';
 import { aggregateToolCategoryEntry, formatToolSurface } from '../../src/rows/tool-surface.mjs';
@@ -89,11 +90,16 @@ test('browser args summarize identically as an object or a JSON string', () => {
   assert.equal(formatToolSurface('browser_devtools', JSON.stringify(devtools)).summary, 'cookies clear');
 });
 
-test('task control says what it does and names an agent, never an id', () => {
-  const body = 'status: completed\ntask_id: t\ncancelled: shell/run';
-  assert.equal(C('task', { action: 'cancel', task_id: 'bvonu4i' }, body).labelText, 'Stop background task');
-  const agent = C('task', { action: 'cancel', task_id: 'rev' }, body);
-  assert.deepEqual([agent.labelText, agent.summaryText], ['Stop agent', 'rev']);
+// Read by the Rust model too (	he_shared_task_cards of mixdog-view-model `card_model.rs`).
+const TASK_CARDS = JSON.parse(readFileSync(new URL('./task-cards.json', import.meta.url), 'utf8'));
+for (const { says, label, summary, detail, ...input } of TASK_CARDS) {
+  test(`a task card: ${says}`, () => {
+    const model = deriveToolCardModel({ name: 'task', nowMs: 1, ...input });
+    assert.deepEqual([model.labelText, model.summaryText, model.detailLine], [label, summary, detail]);
+  });
+}
+
+test('task control says what it does and never an id', () => {
   const done = 'background task\ntask_id: t\nsurface: web_search\nstatus: completed\n\nresult text';
   assert.equal(C('task', { action: 'read', task_id: 'bvonu4i' }, done).labelText, 'Check result');
   assert.equal(C('task', { action: 'read', task_id: 'bvonu4i' }).summaryText, '');
@@ -107,17 +113,10 @@ test('task control says what it does and names an agent, never an id', () => {
     [
       { action: 'read', task_id: 'bvonu4i' },
       { action: 'cancel', task_id: 'bvonu4i' },
-      { action: 'cancel', task_id: 'rev' },
       { action: 'list' },
       { type: 'result', task_id: 'task_call_1' },
     ].map((args) => unit('task', args)),
-    [
-      'Checked result',
-      'Stopped background task',
-      'Stopped agent',
-      'Checked running task list',
-      'Finished background task',
-    ]
+    ['Checked result', 'Stopped background task', 'Checked running task list', 'Finished background task']
   );
 });
 

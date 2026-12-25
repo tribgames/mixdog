@@ -290,7 +290,7 @@ test('a cancel says what it cancelled on its row, and what is left to say in the
       toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, `status: ${status}\ntask_id: task-call_11\n${rest}`);
     const done = desktopToolActivityItemPresentation(cancel('completed', 'cancelled: shell/shell'));
     assert.deepEqual(cardOf(cancel('completed', 'cancelled: shell/shell')), {
-      row: '백그라운드 작업 중지',
+      row: '커맨드 중지',
       opened: null,
     });
     assert.equal(done.resultLabel, '');
@@ -423,11 +423,17 @@ test('a task call says what it did and to which command or agent, and never the 
     assert.equal(row({ action: 'read', task_id: 'task_agent_1' }), '결과 확인 · builder');
     assert.equal(row({ action: 'cancel', task_id: 'bf8cjx5' }), '커맨드 중지 · npm run dev');
     assert.equal(row({ action: 'cancel', task_id: 'builder' }), '에이전트 중지 · builder');
+    // An agent or a command started before the window: the answer alone tells what it was.
+    const told = (name, surface) => `status: completed\ntask_id: ${name}\ncancelled: ${surface}`;
     assert.equal(
-      row({ action: 'cancel', task_id: 'rev' }),
-      '에이전트 중지 · rev',
-      'an agent started before the window'
+      row({ action: 'cancel', task_id: 'backend' }, told('backend', 'agent/spawn')),
+      '에이전트 중지 · backend'
     );
+    assert.equal(row({ action: 'cancel', task_id: 'bvonu4i' }, told('task-call_9', 'shell/shell')), '커맨드 중지');
+    assert.equal(row({ action: 'cancel', task_id: 'backend' }, undefined), '백그라운드 작업 중지');
+    const agent =
+      'background task\ntask_id: task_agent_9\nsurface: agent\nlabel: backend\nstatus: running\ntag: backend';
+    assert.match(row({ action: 'read', task_id: 'backend' }, agent), /^결과 확인 · backend · /);
     assert.equal(row({ action: 'list' }, 'background tasks: 0').split(' · ')[0], '진행 중인 작업 확인');
     // Another conversation, or a transcript whose start is not loaded.
     assert.equal(row({ action: 'read', task_id: 'bf8cjx5' }, undefined, {}, 'sess-other'), '결과 확인');

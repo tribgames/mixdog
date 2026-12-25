@@ -1549,6 +1549,7 @@ export function ToolCard({ item, disclosureScope = '' }: { item: TranscriptItem;
           categories: item.categories,
           doneCategories: item.doneCategories,
           headerFinalized: item.headerFinalized,
+          startedTask: item.startedTask,
           // A pending card is derived at zero elapsed ("Running"); the ticking
           // `<Elapsed>` leaf appends the live time, so the card never re-renders
           // per second.

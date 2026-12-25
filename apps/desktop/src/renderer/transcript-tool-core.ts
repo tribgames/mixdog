@@ -22,7 +22,7 @@ import { aggregateToolCategoryEntry, classifyToolCategory, formatToolSurface, to
 import { parseMcpToolName, titleCaseMcpServer } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
-import { deriveToolOutcomeTone } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
+import { deriveToolOutcomeTone, namedTask } from '../../../../packages/protocol-client/src/rows/tool-card-model.mjs';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { cancelledCallWasStopped, toolResultControlStatus } from '../../../../packages/protocol-client/src/rows/tool-status.mjs';
@@ -392,7 +392,7 @@ const RETIRED_TOOLS = /^(?:git|cwd)$/;
 /** What a call is titled and counted as. A row is painted while the model still writes the call's arguments, so its words
  *  come from the tool alone and only the count reads them. A report card (`type: 'result'`) and a retired tool's row are
  *  created whole: their words may read the arguments. A `task` call's action is its verb, and `startedKind` what the task
- *  it names is, where the transcript knows it. */
+ *  it names is, where the transcript or the call's result tells it. */
 function desktopToolActivityUnit(
   rawName: unknown,
   rawArgs: unknown,
@@ -817,7 +817,9 @@ export function toolActivitySummaryParts(
   const groups = new Map<string, SummaryEntry>();
   for (const row of flattenedToolActivityItems(items)) {
     const item = reportedGeneration(row);
-    const unit = desktopToolActivityUnit(item.name, item.args, startedKindOf?.(item));
+    const task = desktopToolActivityCategory(item.name, item.args) === 'Task';
+    const kind = task ? namedTask({ kind: startedKindOf?.(item) }, item.result).kind : undefined;
+    const unit = desktopToolActivityUnit(item.name, item.args, kind);
     const unitKey = summaryUnitKey(unit.unitKey);
     let entry = groups.get(unitKey);
     if (!entry) {

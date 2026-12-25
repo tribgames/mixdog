@@ -45,7 +45,6 @@ import {
   categoryCopy,
   patchOperationProfile,
   patchMutationUnits,
-  taskAgentTag,
   taskControlLabel,
   toolWorkUnit,
   githubActionParts,
@@ -233,7 +232,8 @@ export function summarizeToolArgs(name, args, { max = DEFAULT_SUMMARY_MAX } = {}
     case 'job_wait':
       return truncateCommand(a.description || a.command || a.cmd || '', max);
     case 'task':
-      return truncateToolText(taskAgentTag(a), max);
+      // An id or a tag, which the arguments do not tell apart.
+      return '';
     case 'git':
       if (a.action === 'stage') return formatCountedUnit(collectionCount(a.change_ids, a.change_id), 'change');
       return genericArgsSummary(a, max);

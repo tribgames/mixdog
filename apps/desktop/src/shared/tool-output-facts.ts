@@ -1,5 +1,4 @@
 import { patchLineCounts } from './patch-digests.mjs';
-import { sha256Bytes } from './sha256';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { toolCallDisplayIdentity } from '../../../../packages/protocol-client/src/rows/tool-primitives.mjs';
@@ -15,6 +14,7 @@ import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/ro
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 // @ts-expect-error Shared runtime module is JavaScript.
 import { parseTaskNotification, shownTaskStart } from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
+import { shortTaskIdOf, wholeTaskId } from '../../../../packages/protocol-client/src/shared/task-id.mjs';
 
 export interface ToolHeaderFailure {
   kind: 'failed' | 'timeout' | 'stale' | 'cancelled';
@@ -137,24 +137,16 @@ export function shortMachineId(text: string): string {
   return text.replace(TASK_ID, shortTaskId).replace(MACHINE_ID, '$1').replace(TOOL_USE_ID, '$1');
 }
 
-const SHORT_ID_DIGITS = 6;
 const SHORT_TASK_IDS_MAX = 500;
 const shortTaskIds = new Map<string, string>();
 
 /** The id a model reads for the task `id` (`short_id` of mixdog-protocol `short_note.rs`), so a card, the model's words
  *  and its next call name a task alike. An id with no such form is shortened as in any text. */
 export function shortTaskId(id: string): string {
-  const kind = id.startsWith('task_call_') ? 'c' : id.startsWith('task-') ? 'b' : '';
-  if (!kind) return shortMachineId(id);
   let short = shortTaskIds.get(id);
   if (!short) {
-    let left = new DataView(sha256Bytes(new TextEncoder().encode(id)).buffer).getBigUint64(0);
-    const radix = BigInt(36);
-    short = kind;
-    for (let digit = 0; digit < SHORT_ID_DIGITS; digit += 1) {
-      short += (left % radix).toString(36);
-      left /= radix;
-    }
+    short = shortTaskIdOf(wholeTaskId(id));
+    if (!short) return shortMachineId(id);
     if (shortTaskIds.size >= SHORT_TASK_IDS_MAX) shortTaskIds.clear();
     shortTaskIds.set(id, short);
   }
