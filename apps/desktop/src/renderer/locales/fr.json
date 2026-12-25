@@ -5274,7 +5274,7 @@
   "Rate {{rate}} per hour": "Rythme de {{rate}} par heure",
   "Rate limits reset.": "Limites réinitialisées.",
   "rate-limited": "limite de débit atteinte",
-  "Raw estimate: ≈{{tokens}}": "Estimation brute : ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "Estimation brute : {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "Le HTML brut n'est pas pris en charge par l'éditeur enrichi.",
   "Razzle-dazzling": "Éblouissant",
   "Razzmatazzing": "Épatant",

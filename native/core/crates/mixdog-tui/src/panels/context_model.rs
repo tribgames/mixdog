@@ -435,7 +435,7 @@ fn context_rows(m: &Metrics) -> Vec<Value> {
                 m.last_api_label
             ),
         ),
-        row("reasoning", "Reasoning tokens", format!("\u{2248}{} tokens ({}) \u{b7} current context estimate", fmt(reasoning), pct(reasoning, window))),
+        row("reasoning", "Reasoning tokens", format!("{} tokens ({}) \u{b7} current context estimate", fmt(reasoning), pct(reasoning, window))),
         row(
             "cache",
             "Prompt cache",

@@ -5130,7 +5130,7 @@
   "Rate {{rate}} per hour": "消耗速度 每小時 {{rate}}",
   "Rate limits reset.": "限額已重設。",
   "rate-limited": "觸發速率限制",
-  "Raw estimate: ≈{{tokens}}": "原始估算：≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "原始估算：{{tokens}}",
   "Raw HTML is not supported by the rich editor.": "格式化文字編輯器不支援原始 HTML。",
   "Razzle-dazzling": "眼花撩亂",
   "Razzmatazzing": "令人眼花撩亂",

@@ -5130,7 +5130,7 @@
   "Rate {{rate}} per hour": "소모 속도 시간당 {{rate}}",
   "Rate limits reset.": "사용 한도가 초기화되었습니다.",
   "rate-limited": "요청 속도 제한",
-  "Raw estimate: ≈{{tokens}}": "원 추정치: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "원 추정치: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "서식 편집기는 원시 HTML을 지원하지 않습니다.",
   "Razzle-dazzling": "홀리는 중",
   "Razzmatazzing": "요란떠는 중",

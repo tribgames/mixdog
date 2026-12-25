@@ -5130,7 +5130,7 @@
   "Rate {{rate}} per hour": "消費ペース 1時間あたり{{rate}}",
   "Rate limits reset.": "レート制限をリセットしました。",
   "rate-limited": "レート制限",
-  "Raw estimate: ≈{{tokens}}": "元の推定値: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "元の推定値: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "リッチエディターは生の HTML に対応していません。",
   "Razzle-dazzling": "キラキラ中",
   "Razzmatazzing": "華麗に演出中",

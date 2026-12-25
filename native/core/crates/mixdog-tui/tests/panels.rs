@@ -202,7 +202,7 @@ fn the_context_rows_follow_the_runtime_status_getters() {
         ["tool-io", "Tool calls/results", "3 calls (1.2k) \u{b7} 3 results (9.5k)"],
         ["request", "Request overhead", "800 framing \u{b7} 16k reserve incl. tools"],
         ["last-api", "Last API usage", "50k context \u{b7} 6.0k uncached input \u{b7} 900 output \u{b7} last API request"],
-        ["reasoning", "Reasoning tokens", "\u{2248}0 tokens (0%) \u{b7} current context estimate"],
+        ["reasoning", "Reasoning tokens", "0 tokens (0%) \u{b7} current context estimate"],
         ["cache", "Prompt cache", "83% hit \u{b7} 40k read \u{b7} 2.0k write \u{b7} 6.0k new (last request)"],
         ["free", "Free space", "130k tokens (72.2%) \u{b7} raw window 200k"],
         ["extensions", "Skills/plugins", "7 skills \u{b7} 2 plugins"],

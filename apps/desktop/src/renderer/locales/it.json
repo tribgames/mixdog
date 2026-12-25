@@ -5273,7 +5273,7 @@
   "Rate {{rate}} per hour": "Ritmo di {{rate}} all'ora",
   "Rate limits reset.": "Limiti reimpostati.",
   "rate-limited": "limite di frequenza raggiunto",
-  "Raw estimate: ≈{{tokens}}": "Stima grezza: ≈{{tokens}}",
+  "Raw estimate: {{tokens}}": "Stima grezza: {{tokens}}",
   "Raw HTML is not supported by the rich editor.": "L'HTML non elaborato non è supportato dall'editor avanzato.",
   "Razzle-dazzling": "Abbagliante",
   "Razzmatazzing": "Entusiasmante",
