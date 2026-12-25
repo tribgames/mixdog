@@ -1,5 +1,5 @@
-// The renderer's "What's new for the running version was on screen (or it has
-// no notes)" signal, which retires main's pending update announcement.
+// The renderer's "the running version's banner was closed or followed (or it
+// has no notes)" signal, which retires main's pending update announcement.
 import { DESKTOP_IPC } from '../shared/contract-ipc';
 
 interface AcknowledgeEvent {

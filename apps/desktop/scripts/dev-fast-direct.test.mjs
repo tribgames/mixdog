@@ -93,6 +93,7 @@ test('FastDirect renderer and main inputs cover consumed changelogs and Vite plu
   const has = (group, path) => targetInputs[group].some((input) => resolve(input) === resolve(repoRoot, path));
   assert.ok(has('renderer', 'CHANGELOG.md'));
   assert.ok(has('renderer', 'changelog/ko.md'));
+  assert.ok(has('renderer', 'changelog/pictures'));
   assert.ok(!has('renderer', 'changelog'));
   assert.ok(!has('renderer', 'apps/desktop/scripts/dev-linked-assets.ts'));
   assert.ok(has('main', 'apps/desktop/node_modules/echarts/dist/echarts.min.js'));

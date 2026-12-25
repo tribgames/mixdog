@@ -33,10 +33,10 @@ test('the NSIS relaunch after 1.1.0 -> 1.1.1 is an update even with no earlier r
     assert.deepEqual(await record(file), { lastLaunched: '1.1.1', pendingAnnouncement: '1.1.1' });
   }));
 
-test('an update launch that fails to show the notice still announces on the next ordinary launch', () =>
+test('an update launch that fails to show the banner still announces on the next ordinary launch', () =>
   withProfile(async (file) => {
     await writeFile(file, '1.1.0\n'); // the first, bare form of the record
-    // Launch 1: the update; localStorage was lost and the notice never renders.
+    // Launch 1: the update; localStorage was lost and the banner never renders.
     const storage = new Map();
     const local = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) };
     assert.equal(await launch(file, '1.1.1'), true);
@@ -47,7 +47,7 @@ test('an update launch that fails to show the notice still announces on the next
     assert.equal(storage.size, 0, 'not mistaken for a fresh install');
   }));
 
-test('acknowledging the shown notice retires the pending announcement', () =>
+test('acknowledging the closed banner retires the pending announcement', () =>
   withProfile(async (file) => {
     assert.equal(await launch(file, '1.2.1', ['--updated']), true);
     await acknowledgeAnnouncement(file, '1.2.0', unexpectedFailure);
@@ -61,7 +61,7 @@ test('only a strictly newer version is an update; a downgrade announces nothing'
   withProfile(async (file) => {
     await launch(file, '1.1.2', ['--updated']);
     assert.equal(await launch(file, '1.1.1', ['--updated']), false, 'downgrade, even when the installer says updated');
-    assert.deepEqual(await record(file), { lastLaunched: '1.1.1' }, 'the newer pending notice is dropped');
+    assert.deepEqual(await record(file), { lastLaunched: '1.1.1' }, 'the newer pending announcement is dropped');
     assert.equal(await launch(file, '1.1.10'), true, 'numeric, not lexical, comparison');
     await writeFile(file, JSON.stringify({ lastLaunched: '1.2.0' }));
     assert.equal(await launch(file, '1.2.0-beta.1'), false, 'a prerelease of the same version is older');

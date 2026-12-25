@@ -37,6 +37,7 @@ export function Button({
   size?: 'xs' | 'sm' | 'md';
   icon?: string;
   busy?: boolean;
+  ref?: Ref<HTMLButtonElement>;
 }) {
   return (
     <button

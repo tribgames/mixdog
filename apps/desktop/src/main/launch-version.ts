@@ -59,7 +59,7 @@ async function writeLaunchRecord(filePath: string, record: LaunchRecord, onWrite
  * launch (a downgrade announces nothing), or — with no record — an NSIS
  * relaunch after an update (app-builder-lib's StartApp passes `--updated`).
  * The pending announcement survives later launches until
- * `acknowledgeAnnouncement`, so a notice that failed to show is retried.
+ * `acknowledgeAnnouncement`, so a banner that failed to show is retried.
  *
  * Known limitation: the first upgrade from a build that predates this record,
  * on macOS or Linux (no `--updated` flag), whose localStorage was also lost
@@ -81,7 +81,7 @@ export async function recordLaunchVersion(
   return pending !== undefined;
 }
 
-/** The renderer showed (or could never show) `version`'s notice: stop retrying it. */
+/** `version`'s banner was closed or followed (or has nothing to show): stop announcing it. */
 export async function acknowledgeAnnouncement(
   filePath: string,
   version: string,

@@ -18,6 +18,7 @@ function fixture(t) {
   put('apps/desktop/package.json', JSON.stringify({ name: 'mixdog-desktop', version: '1.0.0' }));
   put('CHANGELOG.md', '## v1.0.0 - 2026-01-01\n\n- First.\n');
   put('changelog/ko.md', '## v1.0.0 - 2026-01-01\n\n- 처음.\n');
+  put('changelog/pictures/release-default.png', 'default');
   const renderer = join(root, 'out/renderer');
   put(
     'out/renderer/index.html',
@@ -63,7 +64,36 @@ test('a release bump fails verification until the output is restamped', (t) => {
   verifyAppMeta(renderer, root);
   assert.equal(meta().version, '1.0.1');
   assert.notEqual(shellVersion(), released);
-  assert.equal(readdirSync(join(renderer, 'assets/changelog')).length, 2, 'superseded changelogs are removed');
+  assert.equal(readdirSync(join(renderer, 'assets/changelog')).length, 3, 'superseded changelogs are removed');
+});
+
+test('the running version’s banner pictures ship with the common one, and no other version’s', (t) => {
+  const { root, renderer, put, meta } = fixture(t);
+  const section = (version, picture) =>
+    `## v${version} - 2026-01-01\n\n<!-- release banner\ntitle: A\ntext: B\npicture: ${picture}\nalt: C\n-->\n\n- Notes.\n\n`;
+  put('CHANGELOG.md', `${section('1.0.0', 'now.png')}${section('0.9.0', 'then.png')}`);
+  put('changelog/pictures/now.png', 'now');
+  put('changelog/pictures/then.png', 'then');
+  stampAppMeta(renderer, root);
+  verifyAppMeta(renderer, root);
+  const { pictures } = meta();
+  assert.deepEqual(Object.keys(pictures).sort(), ['now.png', 'release-default.png']);
+  assert.match(pictures['now.png'], /^assets\/changelog\/now-[0-9a-f]{16}\.png$/);
+  assert.equal(readFileSync(join(renderer, pictures['now.png']), 'utf8'), 'now');
+  put('changelog/pictures/now.png', 'redrawn');
+  assert.throws(() => verifyAppMeta(renderer, root), /ships a now\.png that differs/);
+  put('CHANGELOG.md', section('1.0.0', 'then.png'));
+  stampAppMeta(renderer, root);
+  verifyAppMeta(renderer, root);
+  assert.deepEqual(Object.keys(meta().pictures).sort(), ['release-default.png', 'then.png']);
+});
+
+test('a banner whose picture was left empty ships the common one', (t) => {
+  const { root, renderer, put, meta } = fixture(t);
+  put('CHANGELOG.md', '## v1.0.0 - 2026-01-01\n\n<!-- release banner\ntitle: A\ntext: B\npicture:\n-->\n\n- Notes.\n');
+  stampAppMeta(renderer, root);
+  verifyAppMeta(renderer, root);
+  assert.deepEqual(Object.keys(meta().pictures), ['release-default.png']);
 });
 
 test('a renderer without the metadata element is refused', (t) => {

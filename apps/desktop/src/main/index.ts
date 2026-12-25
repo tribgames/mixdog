@@ -3276,7 +3276,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
 
   const onRendererDiagnostic = rendererDiagnosticListener(window, connection);
   ipcMain.on(DESKTOP_IPC.rendererDiagnostic, onRendererDiagnostic);
-  // The renderer's notice was on screen: retire the pending update announcement.
+  // The update's banner was closed or followed: retire its pending announcement.
   if (local) {
     installWhatsNewAcknowledge(ipcMain, window, {
       version: app.getVersion(),

@@ -107,5 +107,6 @@ Object.defineProperty(globalThis, 'React', {
 globalThis.mixdogAppMeta = {
   version: reactRequire('../package.json').version,
   changelog: {},
+  pictures: { 'release-default.png': 'assets/changelog/release-default.png' },
 };
 installBoundedAssertions();

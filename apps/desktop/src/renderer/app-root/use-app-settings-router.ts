@@ -3,6 +3,7 @@ import { desktopFeatureEnabled } from '../desktop-feature-config';
 import { extensionSectionForSettings, type ExtensionsSection } from '../extension-sections';
 import type { SettingsSection as SlashSettingsSection } from '../slash-commands';
 import { loadSettingsViewModule, loadSidebarPanelModule } from '../app-shell-components';
+import type { SettingsCategory } from '../settings/settings-items';
 import { requestOpenModelPicker } from '../model-picker-event';
 import { useAppUiOpenRequest, type SetupLaneSource } from '../app-shell-ui-open-request';
 import { defaultSessionLaneStore } from '../session-lane-store';
@@ -44,7 +45,7 @@ export function useAppSettingsRouter({
   setupChanged,
 }: UseAppSettingsRouterOptions) {
   const openSettings = useCallback(
-    (section: SlashSettingsSection | null = null) => {
+    (section: SlashSettingsSection | SettingsCategory | null = null) => {
       if (section === 'skills') {
         setSettingsOpen(false);
         setCommandSurface(null);

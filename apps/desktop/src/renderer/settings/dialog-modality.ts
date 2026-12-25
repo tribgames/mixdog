@@ -1,4 +1,3 @@
-import { useSyncExternalStore } from 'react';
 // Modal-dialog plumbing shared by the settings dialog and the onboarding wizard.
 
 export const FOCUSABLE_SELECTOR = [
@@ -38,11 +37,6 @@ export function subscribeModals(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
-}
-
-/** React view of hasOpenModal. */
-export function useAnyModalOpen(): boolean {
-  return useSyncExternalStore(subscribeModals, hasOpenModal, () => false);
 }
 
 function coverBackground(node: Node): void {
