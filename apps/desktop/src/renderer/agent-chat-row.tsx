@@ -1,4 +1,4 @@
-import { Link2, Timer } from 'lucide-react';
+import { CalendarDays, SatelliteDish } from 'lucide-react';
 import {
   cloneElement,
   isValidElement,
@@ -41,7 +41,7 @@ function openRoutines(sessionId: string) {
 }
 
 function RoutineGlyph({ kind }: { kind: 'schedule' | 'webhook' }) {
-  const Icon = kind === 'webhook' ? Link2 : Timer;
+  const Icon = kind === 'webhook' ? SatelliteDish : CalendarDays;
   return <Icon size={12} aria-hidden="true" />;
 }
 

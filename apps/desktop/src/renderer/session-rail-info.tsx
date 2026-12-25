@@ -1,7 +1,7 @@
 // The session panel's Info category (project, branch, model, workflow,
 // delegation and usage, each row opening the composer's own picker as a popup
 // under it) and its Context category.
-import { Activity, CalendarClock, Folder, FoldVertical, GitBranch, ListTree, Users, Workflow, X } from 'lucide-react';
+import { Activity, CalendarDays, Folder, FoldVertical, GitBranch, ListTree, Users, Workflow, X } from 'lucide-react';
 import {
   type ComponentProps,
   createContext,
@@ -481,7 +481,7 @@ export function InfoSection({
       ))}
       {routines ? (
         <div className="session-rail-row session-rail-usage" title={t('Routines')}>
-          <CalendarClock size={14} className="session-rail-ic" aria-hidden="true" />
+          <CalendarDays size={14} className="session-rail-ic" aria-hidden="true" />
           <span className="sr-only">{t('Routines')}</span>
           <ComposerRoutineReadout sessionId={sessionId} hidden={!open} />
         </div>

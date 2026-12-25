@@ -1,4 +1,4 @@
-import { FileText, FileDiff, Folder, Globe, MessageCircle, Sparkles, Terminal } from 'lucide-react';
+import { FileText, FileDiff, Folder, Globe, MessageCircle, Palette, Terminal } from 'lucide-react';
 import type { SessionAttention } from '../shared/session-attention';
 import type { WorkspaceTab } from './nav-types';
 import { SessionAttentionGlyph } from './session-status-mark';
@@ -53,7 +53,7 @@ export function tabGlyph(tab: WorkspaceTab, size = 14) {
     case 'diff':
       return <FileDiff size={size} />;
     case 'studio':
-      return <Sparkles size={size} />;
+      return <Palette size={size} />;
     case 'terminal':
       return <Terminal size={size} />;
     case 'browser':

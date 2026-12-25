@@ -12,8 +12,8 @@ import {
   Monitor,
   PackageOpen,
   Plug,
+  ScrollText,
   Settings2,
-  Sparkles,
 } from 'lucide-react';
 import React, {
   Suspense,
@@ -1634,7 +1634,7 @@ const TOOL_CATEGORY_ICONS: Record<string, React.ReactNode> = {
   Task: <MxIcon name="tasks" size={16} />,
   Memory: <Brain size={16} />,
   MCP: <Plug size={16} />,
-  Skill: <Sparkles size={16} />,
+  Skill: <ScrollText size={16} />,
   Load: <PackageOpen size={16} />,
   Setup: <Settings2 size={16} />,
   Browser: <AppWindow size={16} />,
