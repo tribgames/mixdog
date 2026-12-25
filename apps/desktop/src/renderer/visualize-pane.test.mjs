@@ -22,7 +22,9 @@ window.mixdogDesktop = { visualizeCommand: async () => ({}) };
 const { VisualizePane, visualizePaneTitle, visualizeKeptTabs, VISUALIZE_KEPT_TABS, VISUALIZE_REST_MS } = await import(
   './VisualizePane.tsx'
 );
-const { applyVisualizeEvent } = await import('./visualize-store.ts');
+const { applyVisualizeEvent, releaseVisualizeSession, resetVisualizePanelMemory } = await import(
+  './visualize-store.ts'
+);
 const { addVisualizePin, requestVisualizePinOpen, resetVisualizeFeedback } = await import(
   './visualize-feedback-store.ts'
 );
@@ -125,6 +127,30 @@ test('a pasted (inline) visualization has no file outside: its external open is 
     assert.equal(external.getAttribute('aria-label'), 'Open externally — no file');
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+test('a panel without a tab says whether its tabs are on their way, could not be read, or there are none', async () => {
+  releaseVisualizeSession('s1');
+  resetVisualizePanelMemory();
+  const reads = [];
+  window.mixdogDesktop.onVisualizeChanged = () => () => {};
+  window.mixdogDesktop.visualizeState = () => new Promise((resolve, reject) => reads.push({ resolve, reject }));
+  const line = () => document.querySelector('.visualize-pane .visualize-empty')?.textContent;
+  const root = await mount();
+  try {
+    assert.equal(line(), 'Loading…');
+    await act(async () => reads[0].reject(new Error('offline')));
+    assert.equal(line(), 'Failed to load pageRetry');
+    await click(document.querySelector('.visualize-pane .visualize-empty button'));
+    assert.equal(line(), 'Loading…');
+    await act(async () => reads[1].resolve([]));
+    assert.equal(line(), 'Results the agent shows will appear here.');
+  } finally {
+    await act(async () => root.unmount());
+    resetVisualizePanelMemory();
+    delete window.mixdogDesktop.onVisualizeChanged;
+    delete window.mixdogDesktop.visualizeState;
   }
 });
 

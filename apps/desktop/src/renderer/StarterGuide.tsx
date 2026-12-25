@@ -541,7 +541,7 @@ export function StarterGuide({
   // The finished pill stays under the last step's notice until it ends.
   const hidden = ((state.closed || finished) && !lastNotice) || loading || !diskRead;
   const welcoming = !hidden && !state.welcomed && !onboardingActive && !tour && !mixyDialogOpen;
-  // The welcome and the tour cover the window: the What's new notice waits for
+  // The welcome and the tour cover the window: the update's banner waits for
   // them. Layout phase, so the gate is set before any passive effect looks.
   const coversWindow = (!state.closed && !state.welcomed) || tour !== null;
   useLayoutEffect(() => {

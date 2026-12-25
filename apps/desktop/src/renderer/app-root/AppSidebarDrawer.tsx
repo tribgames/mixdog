@@ -23,6 +23,7 @@ import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { createAppSideViewDescriptors } from '../app-side-view-descriptors';
 import type { useAppSettingsRouter } from './use-app-settings-router';
+import { useReleaseNews } from './use-release-news';
 import { useSettingsOpenRequest } from './use-settings-open-request';
 
 interface AppSidebarDrawerProps {
@@ -40,6 +41,9 @@ interface AppSidebarDrawerProps {
   updaterState: DesktopUpdaterState;
   /** Opens the install confirmation for a ready desktop update. */
   openDesktopUpdate: () => void;
+  focusComposer: () => void;
+  /** Names what the workspace shows. */
+  shownKey: string;
   setCommandSurface: ReturnType<typeof useAppShellPanels>['setCommandSurface'];
 
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];
@@ -98,6 +102,8 @@ export function AppSidebarDrawer({
   openSettings,
   updaterState,
   openDesktopUpdate,
+  focusComposer,
+  shownKey,
   setCommandSurface,
   workbenchSideLayout,
   showInSidePanel,
@@ -131,17 +137,23 @@ export function AppSidebarDrawer({
     waits: () => desktopFeatureEnabled('settings'),
     settingsOpen,
   });
-  const openSettingsFromRail = useStableEvent((section?: Parameters<typeof openSettings>[0]) =>
+  const openSettingsFromRail = useStableEvent((section?: Parameters<typeof openSettings>[0]) => {
+    news.cancelNotes();
     requestSettingsOpen(() => {
       closeSidebarForNavigation('instant');
       openSettings(section);
-    })
-  );
+    });
+  });
+  /** The user goes elsewhere: nothing asked for before opens over it. */
+  const cancelOpens = () => {
+    cancelSettingsOpen();
+    news.cancelNotes();
+  };
   const openRailSettings = useStableEvent((section?: RailUpdateSettingsTarget) => openSettingsFromRail(section));
   const installRailDesktopUpdate = useStableEvent(() => openDesktopUpdate());
   const openRailProviders = useStableEvent(() => openSettingsFromRail('providers'));
   const openUsageStats = useStableEvent(() => {
-    cancelSettingsOpen();
+    cancelOpens();
     setCommandSurface('stats');
   });
   const closeSettings = useStableEvent(() => {
@@ -149,7 +161,7 @@ export function AppSidebarDrawer({
     setSettingsOpen(false);
   });
   const selectSideView = useStableEvent((id: WorkbenchSideViewId) => {
-    cancelSettingsOpen();
+    cancelOpens();
     sideViewDescriptors.get(id)?.onActivate?.(activeSideViews.left === id && sidebarOpen);
     selectWorkbenchSideView(id);
   });
@@ -180,6 +192,15 @@ export function AppSidebarDrawer({
     if (usageHost === 'left') selectSideView('usage');
     return usageHost === 'left' || (usageHost === 'panel' && showInSidePanel?.('usage') === true);
   });
+  const news = useReleaseNews({
+    panelOpen: sidebarOpen,
+    openPanel: openSidebar,
+    place: `${shownView} ${shownKey}`,
+    settingsOpen,
+    openSettings: openSettingsFromRail,
+    cancelSettingsOpen,
+    focusComposer,
+  });
   return (
     <div
       className="sidebar-drawer-frame"
@@ -203,6 +224,9 @@ export function AppSidebarDrawer({
         activeNavigationIds={activeNavigationIds}
         onSelectNavigation={selectSideView}
         onShowAttachedUsage={showAttachedUsage}
+        // A phone shows the rail together with its panel only.
+        newsVersion={phone ? undefined : news.railVersion}
+        onOpenNews={news.openFromRail}
       />
       <WorkbenchSidePanel
         side="left"
@@ -218,15 +242,18 @@ export function AppSidebarDrawer({
         )}
         hiddenKey={panelsKey}
         footer={
-          starterGuideShown ? (
-            <StarterGuide
-              descriptors={sideViewDescriptors}
-              onboardingActive={onboardingActive}
-              onOpenView={selectSideView}
-              onOpenSettings={openSettingsFromRail}
-              onCloseSettings={closeSettings}
-            />
-          ) : undefined
+          <>
+            {news.banner}
+            {starterGuideShown && (
+              <StarterGuide
+                descriptors={sideViewDescriptors}
+                onboardingActive={onboardingActive}
+                onOpenView={selectSideView}
+                onOpenSettings={openSettingsFromRail}
+                onCloseSettings={closeSettings}
+              />
+            )}
+          </>
         }
       />
       <SidebarDiffColumn
@@ -235,6 +262,7 @@ export function AppSidebarDrawer({
         onClose={closeSidebarDiff}
         openFileTab={openFileTab}
       />
+      {news.dialogs}
     </div>
   );
 }

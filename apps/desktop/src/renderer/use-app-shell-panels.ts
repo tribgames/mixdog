@@ -19,7 +19,7 @@ import {
   type SidePanelMode,
 } from './side-panel-preferences';
 import type { CommandSurface as CommandSurfaceName } from './slash-commands';
-import type { SettingsSection as SettingsViewSection } from './settings/SettingsView';
+import type { SettingsSection as SettingsViewSection } from './settings/settings-items';
 import { useBottomPanelState } from './BottomPanel';
 import { desktopFeatureEnabled } from './desktop-feature-config';
 import { DEFAULT_PROBLEMS_PANEL_FILTER, type ProblemsPanelFilter } from './WorkbenchProblems';

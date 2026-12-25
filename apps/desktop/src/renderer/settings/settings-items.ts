@@ -361,11 +361,14 @@ const REMOTE_LEGACY_SETTINGS_CATEGORIES = REMOTE_OPEN_SETTINGS_CATEGORIES.filter
   (category) => !LEGACY_REMOTE_HIDDEN_SETTINGS_CATEGORIES.has(category.value)
 );
 
-export function categoryForSettingsItem(value: SettingsItemValue): SettingsCategory {
-  return (
-    SETTINGS_CATEGORIES.find((category) => (category.items as readonly SettingsItemValue[]).includes(value))?.value ||
-    'general'
-  );
+/** What Settings can be opened on: a setting, or a page as a whole. */
+export type SettingsSection = SettingsItemValue | SettingsCategory;
+
+export function categoryForSettingsItem(value: SettingsSection): SettingsCategory {
+  const page =
+    SETTINGS_CATEGORIES.find((category) => (category.items as readonly string[]).includes(value)) ??
+    SETTINGS_CATEGORIES.find((category) => category.value === value);
+  return page?.value ?? 'general';
 }
 
 export function settingsCategoryForSurface(
@@ -389,6 +392,33 @@ export function settingsCategoriesForSurface(
 ): ReadonlyArray<SettingsCategoryItem> {
   if (!remote) return LOCAL_SETTINGS_CATEGORIES;
   return hostOpenAccess ? REMOTE_OPEN_SETTINGS_CATEGORIES : REMOTE_LEGACY_SETTINGS_CATEGORIES;
+}
+
+/** The surface Settings opens on, as far as it decides its pages. */
+interface SettingsSurface {
+  remote: boolean;
+  hostOpenAccess: boolean;
+  /** The window of a server reached over SSH. */
+  serverWindow: boolean;
+  phone: boolean;
+}
+
+/** The pages a surface lists: the PC's, and on a remote one the device's own. */
+export function settingsPagesFor({ remote, hostOpenAccess, serverWindow, phone }: SettingsSurface): {
+  pages: ReadonlyArray<SettingsCategoryItem>;
+  devicePages: ReadonlyArray<SettingsCategoryItem>;
+} {
+  const shown = ({ value }: SettingsCategoryItem) =>
+    // Pairing, notification settings and browser credentials belong to this PC's window.
+    !(serverWindow && (value === 'connection' || value === 'auth' || value === 'notifications')) &&
+    // The Shortcuts reference is keyboard-only.
+    !(phone && (value === 'shortcuts' || value === 'composer')) &&
+    // Authentication manages this PC's own browser vault, which no remote surface can reach.
+    !(remote && value === 'auth');
+  return {
+    pages: settingsCategoriesForSurface(remote, hostOpenAccess).filter(shown),
+    devicePages: remote ? DEVICE_SETTINGS_CATEGORIES.filter(shown) : [],
+  };
 }
 
 const HARNESS_CATEGORIES: ReadonlySet<string> = new Set<HarnessSettingsCategory>([

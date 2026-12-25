@@ -68,11 +68,14 @@ async function mountRouter() {
 test('useAppSettingsRouter opens the settings dialog at the requested section', async () => {
   const { hook, state, unmount } = await mountRouter();
   assert.equal(typeof hook.current.openSettings, 'function');
-  await act(async () => {
-    hook.current.openSettings('theme');
-  });
-  assert.equal(state.settingsOpen, true);
-  assert.equal(state.settingsSection, 'theme');
+  for (const section of ['theme', 'composer']) {
+    state.settingsOpen = false;
+    await act(async () => {
+      hook.current.openSettings(section);
+    });
+    assert.equal(state.settingsOpen, true);
+    assert.equal(state.settingsSection, section);
+  }
   await unmount();
 });
 

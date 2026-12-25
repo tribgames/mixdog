@@ -44,11 +44,11 @@ export type { RequesterFrame } from './lease-guard';
 export type { VisualizeResult, VisualizeTabSummary } from './tab-state';
 
 /** How far the user can see a displayed tab (see `VisualizeServiceDeps.onScreen`). */
-export type VisualizeScreenState = 'visible' | 'background' | 'covered' | 'other-tab' | 'hidden';
+export type VisualizeScreenState = 'visible' | 'remote' | 'background' | 'covered' | 'other-tab' | 'hidden';
 
 /** Whether the user can reach a session's conversation right now (see
  *  `VisualizeServiceDeps.sessionReach`). */
-export type VisualizeSessionReach = 'shown' | 'background' | 'hidden' | 'not-open';
+export type VisualizeSessionReach = 'shown' | 'remote' | 'background' | 'hidden' | 'not-open';
 
 /** The line a result run for another session's work ends with: chat cards
  *  of that work read the owner session from it. */
@@ -156,17 +156,19 @@ export interface VisualizeServiceDeps {
   ensureShown?(sessionId: string, tab: VisualizeTabView): Promise<void>;
   /** Whether the user can see the displayed tab right now: `visible` (the
    *  desktop window is in front with the tab's panel uncovered, or a paired
-   *  remote device is viewing it), `background` (drawn uncovered, but another
-   *  app has the focus), `covered` (drawn, but an overlay in the window hides
-   *  it), `other-tab` (the session's panel is on screen showing another tab)
-   *  or `hidden` (window minimized or hidden, panel closed, session not
-   *  shown). Absent = assumed visible. */
+   *  remote device is viewing it), `remote` (else, a paired device has the
+   *  conversation in view with its panel closed), `background` (drawn
+   *  uncovered, but another app has the focus), `covered` (drawn, but an
+   *  overlay in the window hides it), `other-tab` (the session's panel is on
+   *  screen showing another tab) or `hidden` (window minimized or hidden,
+   *  panel closed, session not shown). Absent = assumed visible. */
   onScreen?(sessionId: string, tab: VisualizeTabView): Promise<VisualizeScreenState>;
   /** Whether the user can reach the session now (an open held by a running
-   *  turn shows when the turn ends): `shown` (a pane of the window in front,
-   *  or a paired device, shows the session), `background` (another app has
-   *  the focus), `hidden` (window minimized or hidden) or `not-open` (no pane
-   *  shows the session). Absent = assumed shown. */
+   *  turn shows when the turn ends): `shown` (a pane of the window in front
+   *  shows the session, or a paired device its panel), `remote` (else, a
+   *  paired device has the conversation in view), `background` (another app
+   *  has the focus), `hidden` (window minimized or hidden) or `not-open` (no
+   *  pane shows the session). Absent = assumed shown. */
   sessionReach?(sessionId: string): Promise<VisualizeSessionReach>;
   /** The listed conversation a session's work shows in: a sub-agent's owner,
    *  a room member's room (the approval rules); the session itself otherwise. */

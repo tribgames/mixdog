@@ -1,4 +1,4 @@
-import { ArrowDown } from 'lucide-react';
+import { ArrowDown, Sparkles } from 'lucide-react';
 
 import type { DesktopUpdaterState } from '../shared/contract';
 import { downloadPercent, isAppUpdatePending, useNativeAppUpdate } from './AppUpdateBanner';
@@ -136,6 +136,23 @@ export function RailUpdateSlot({ update }: { update: RailUpdate | null }) {
           )}
         </svg>
       ) : null}
+    </button>
+  );
+}
+
+/** While the left panel is closed: the news of an update that nobody saw yet (use-release-news.tsx). */
+export function RailNewsMark({ version, onOpen }: { version: string; onOpen(): void }) {
+  const label = t('What’s new in {{version}}', { version });
+  return (
+    <button
+      type="button"
+      className="rail-update-slot"
+      data-kind="news"
+      aria-label={label}
+      data-tooltip={label}
+      onClick={onOpen}
+    >
+      <Sparkles size={16} aria-hidden="true" />
     </button>
   );
 }

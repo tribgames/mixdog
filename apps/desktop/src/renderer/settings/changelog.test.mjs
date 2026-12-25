@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { localizeReleases, parseChangelog, selectWhatsNew } from './changelog.ts';
+import { localizeReleases, parseChangelog, readBanner, selectWhatsNew } from './changelog.ts';
 import { markWhatsNewSeen, peekWhatsNew, SEEN_VERSION_KEY } from './whats-new.ts';
 
-const release = (version, body) => ({ version, date: '2026-10-01', body });
+const release = (version, body, items = []) => ({ version, date: '2026-10-01', body, items });
 
 test('localizeReleases uses the translated section per version and falls back to English', () => {
   const english = [release('v1.0.2', 'new'), release('v1.0.1', 'mid'), release('v1.0.0', 'old')];
@@ -15,6 +15,76 @@ test('localizeReleases uses the translated section per version and falls back to
     ['new', 'mitte', 'alt']
   );
   assert.deepEqual(localizeReleases(english, []), english);
+});
+
+const BANNER = [
+  '<!-- release banner',
+  'title: Your own composer',
+  'text: Drag buttons: anywhere.',
+  'picture: composer.png',
+  'alt: A button being dragged',
+  'open: settings:composer',
+  '',
+  'title: Panels',
+  'text: Drag panels too.',
+  '-->',
+].join('\n');
+const ITEMS = [
+  {
+    title: 'Your own composer',
+    text: 'Drag buttons: anywhere.',
+    picture: 'composer.png',
+    alt: 'A button being dragged',
+    open: 'settings:composer',
+  },
+  { title: 'Panels', text: 'Drag panels too.' },
+];
+
+test('a release banner block becomes the items of its version and leaves the notes', () => {
+  for (const newline of ['\n', '\r\n']) {
+    const text = `# Changelog\n\n## v1.0.2 - 2026-10-08\n\n${BANNER}\n\n- Fixed it.\n\n## v1.0.1\n\n- Older.\n`.replace(
+      /\n/g,
+      newline
+    );
+    assert.deepEqual(parseChangelog(text), [
+      { version: 'v1.0.2', date: '2026-10-08', body: '- Fixed it.', items: ITEMS },
+      { version: 'v1.0.1', date: '', body: '- Older.', items: [] },
+    ]);
+  }
+});
+
+test('readBanner names every line it cannot read', () => {
+  const { items, unread } = readBanner(
+    '<!-- release banner\nlink: x\ntitle: A\ntext: B\ntext: C\npicture:\ntitle: D\nDrag it\n-->\n'
+  );
+  assert.deepEqual(items, [
+    { title: 'A', text: 'B' },
+    { title: 'D', text: '' },
+  ]);
+  assert.deepEqual(unread, [
+    { item: 0, line: 'link: x' },
+    { item: 1, line: 'text: C' },
+    { item: 1, line: 'picture:' },
+    { item: 2, line: 'Drag it' },
+  ]);
+});
+
+test('a language takes its own words for the items, and all of them in English when it lacks one', () => {
+  const english = [release('v1.0.2', 'new', ITEMS)];
+  const words = (items) => localizeReleases(english, [release('v1.0.2', 'neu', items)])[0];
+  const german = words([
+    { title: 'Ihr Eingabefeld', text: 'Ziehen Sie.', picture: 'other.png', alt: 'Ein Knopf', open: 'settings:theme' },
+    { title: 'Bereiche', text: 'Auch Bereiche.' },
+  ]);
+  assert.equal(german.body, 'neu');
+  assert.deepEqual(german.items, [
+    { ...ITEMS[0], title: 'Ihr Eingabefeld', text: 'Ziehen Sie.', alt: 'Ein Knopf' },
+    { title: 'Bereiche', text: 'Auch Bereiche.' },
+  ]);
+  for (const items of [[], [{ title: 'Bereiche', text: 'Auch Bereiche.' }], [{ title: 'A', text: 'B' }, { title: 'C', text: '' }]]) {
+    assert.deepEqual(words(items).items, ITEMS);
+    assert.equal(words(items).body, 'neu');
+  }
 });
 
 test('selectWhatsNew finds the running version only', () => {
@@ -117,8 +187,8 @@ test('parseChangelog returns released sections with their dates and skips Unrele
     '',
   ].join('\r\n');
   assert.deepEqual(parseChangelog(text), [
-    { version: 'v1.0.2', date: '2026-10-08', body: '- Fixed `thing`.\r\n  Continued line.' },
-    { version: 'v1.0.1', date: '', body: '- Undated release.' },
+    { version: 'v1.0.2', date: '2026-10-08', body: '- Fixed `thing`.\r\n  Continued line.', items: [] },
+    { version: 'v1.0.1', date: '', body: '- Undated release.', items: [] },
   ]);
 });
 

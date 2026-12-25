@@ -929,6 +929,8 @@ function ensureVisualize(): Promise<DesktopVisualize> {
       }),
       remoteViewing: async (sessionId) =>
         (await localService.invokeDesktopOperation('visualizeRemoteViewing', [sessionId])) === true,
+      remoteConversation: async (sessionId) =>
+        (await localService.invokeDesktopOperation('visualizeRemoteConversation', [sessionId])) === true,
       // Kept versions of visualize tabs: app data, never the project.
       versionsDirectory: join(app.getPath('userData'), 'visualize-versions'),
       // A chat card reopening a closed tab: the session's own working directory.
@@ -3265,7 +3267,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
 
   const onRendererDiagnostic = rendererDiagnosticListener(window, connection);
   ipcMain.on(DESKTOP_IPC.rendererDiagnostic, onRendererDiagnostic);
-  // The renderer's notice was on screen: retire the pending update announcement.
+  // The update's banner was closed or followed: retire its pending announcement.
   if (local) {
     installWhatsNewAcknowledge(ipcMain, window, {
       version: app.getVersion(),
