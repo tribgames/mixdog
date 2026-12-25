@@ -318,11 +318,31 @@ const viewKeysJava = read(`${javaDir}MixdogViewKeys.java`);
 const swiftKeychain = read('ios/App/Shared/MixdogKeychain.swift');
 check(
   viewKeysJava.includes('"AndroidKeyStore"') &&
-    nativeHost.includes('MixdogViewKeys.keepOnly(activity, hostIds);') &&
+    nativeHost.includes('MixdogViewKeys.keepOnly(activity, pcs);') &&
     manifest.includes('android:allowBackup="false"') &&
     swiftKeychain.includes('kSecAttrAccessibleWhenUnlockedThisDeviceOnly') &&
-    swiftBridge.includes('MixdogKeychain.keepViewKeys(of: args?["hostIds"] as? [String])'),
+    swiftBridge.includes('MixdogKeychain.keepViewKeys(of: pcs)'),
   'the stored view keys live in the system key store and go with a PC removed from the phone'
+);
+// Each platform names the key by the origin the message came from, never by what the page says of itself.
+const javaMessage = sliceSection(nativeHost, 'public void onPostMessage(', 'private static void reply(');
+const javaViewKeys = sliceSection(viewKeysJava, 'static void handle(', 'static void keepOnly(');
+check(
+  /OriginPolicy\.originOf\(sourceOrigin\.toString\(\)\);\s*if \(!isMainFrame \|\| [^;]+\) return;[\s\S]*MixdogViewKeys\.handle\(\s*activity,\s*method,\s*origin,/u.test(
+    javaMessage
+  ) &&
+    javaViewKeys.includes('StoredViewHosts.keyOf(origin, hostId, MixdogOrigins.pcs(app))') &&
+    javaViewKeys.indexOf('StoredViewHosts.keyOf(') < javaViewKeys.indexOf('.remove('),
+  'android gives and drops a stored view key only for the PC saved with the page’s own origin, main frame only'
+);
+const swiftMessage = sliceSection(swiftBridge, 'guard message.frameInfo.isMainFrame', 'case "takeLaunchTimes"');
+const swiftKeyOf = sliceSection(swiftBridge, 'static func viewKeyName(', 'static func isAllowed(url');
+check(
+  swiftMessage.includes('MixdogOriginPolicy.origin(of: message.frameInfo.securityOrigin)') &&
+    (swiftMessage.match(/MixdogOriginPolicy\.viewKeyName\(origin: origin, hostId: /gu) ?? []).length === 2 &&
+    (swiftMessage.match(/MixdogKeychain\.(?:view|dropView)Key\(named: name\)/gu) ?? []).length === 2 &&
+    swiftKeyOf.includes('savedPcs.contains(name)'),
+  'ios gives and drops a stored view key only for the PC saved with the page’s own origin, main frame only'
 );
 const policyCases = JSON.parse(read('test-vectors/origin-policy.json'));
 check(policyCases.allowed.length > 0 && policyCases.origin.length > 0, 'origin policy cases');

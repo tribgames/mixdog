@@ -151,13 +151,14 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
   hasClipboardImage: [undefined, boolean | null];
   /** Android only: the clipboard's images arrive as `mixdognativeimage` events; false when it holds none. */
   pasteClipboardImage: [undefined, boolean | null];
-  /** Bundled pairing screen only: the relay origins the WebView may load, and the saved PCs' device ids
-   *  (a notification from any other PC is not shown; on iOS, not its text). */
-  setAllowedOrigins: [{ origins: string[]; hostIds: string[] }, boolean];
-  /** A saved PC's key for the view this phone stores of it (remote-stored-view-vault.ts): 32 random bytes in base64, made on
-   *  the first call and kept by the system's key store. It goes when the PC leaves the saved list. `null` for a PC not saved,
-   *  without a usable key store, and from older shells: nothing is stored then. */
+  /** Bundled pairing screen only: the relay origins the WebView may load, the saved PCs' device ids (a notification from any
+   *  other PC is not shown; on iOS, not its text), and the saved PCs' links, whose origin alone may use the PC's stored-view key. */
+  setAllowedOrigins: [{ origins: string[]; hostIds: string[]; pcs: string[] }, boolean];
+  /** The key of a PC saved with this page's own origin, for the view this phone stores of it (remote-stored-view-vault.ts): 32
+   *  random bytes in base64, made on the first call and kept by the system's key store. It goes when the PC leaves the saved list.
+   *  `null` for a PC not saved with this origin, without a usable key store, and from older shells: nothing is stored then. */
   getStoredViewKey: [{ hostId: string }, string | null];
+  /** False for a PC not saved with this page's own origin. */
   dropStoredViewKey: [{ hostId: string }, boolean | null];
 }
 

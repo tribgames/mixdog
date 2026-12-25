@@ -5,6 +5,7 @@ import { showDesktopToast } from './notifications';
 import { modelDisplayName } from './provider-display';
 import { record } from './record-utils';
 import { effortAutoField } from './route-auto-effort';
+import { refuseOverStoredView } from './stored-view-refusal';
 
 export type InheritanceFit = {
   known: boolean;
@@ -91,6 +92,7 @@ export async function inheritSessionDirectly(
   inherit: (sourceSessionId: string, route: DesktopModelSelection, options?: { compact: boolean }) => Promise<void>,
   options?: { compact: boolean }
 ): Promise<boolean> {
+  refuseOverStoredView();
   const fit = await inheritancePreflight(sessionId, route);
   if (fit?.known && !fit.fits) {
     if (options?.compact === false) {

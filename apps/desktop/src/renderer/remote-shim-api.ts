@@ -30,6 +30,8 @@ import { detachTerminal } from './remote-protocol-terminal';
 import { mediaLaneSupported, remoteMediaLaneUrl } from './remote-media-lane';
 import { VISIBLE_SESSIONS_STORAGE_KEY, MAX_RESTORED_VISIBLE_SESSIONS } from './remote-shim-state';
 import type { RemoteShimContext } from './remote-shim-state';
+import { refusedOverStoredView } from './remote-stored-view';
+import { refuseOverStoredView, storedViewRefusal } from './stored-view-refusal';
 import {
   REMOTE_WEBRTC_SCREEN_DISPLAYS_METHOD,
   REMOTE_WEBRTC_SIGNAL_METHOD,
@@ -608,6 +610,8 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     // Refused like the pane reads, so an open (a chat link) can fall back to
     // the route an older host still serves instead of doing nothing.
     visualizeCommand: async (command) => {
+      // Asked before the wait below, which would carry what was tapped over to the connected PC.
+      if (refusedOverStoredView('visualizeCommand', [command])) throw storedViewRefusal();
       await visualizeServed();
       return (await call<VisualizeCommandResult | null>('visualizeCommand', [command])) ?? undefined;
     },
@@ -625,6 +629,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
       return call('visualizePanePages', [sessionId, tabId, index, options]);
     },
     visualizeExport: async (sessionId, tabId, format, pane) => {
+      refuseOverStoredView();
       await ctx.connect();
       // The export arrives as a download: a host without the lane cannot hand it over.
       if (!ctx.peerVisualize || !ctx.peerFileDownloads)

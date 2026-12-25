@@ -294,13 +294,15 @@ async function saveBook(): Promise<void> {
 
 /** Tell the native side which relay origins may load (it persists them and
  *  refuses navigation to anything else) and which PCs are saved (a
- *  notification from any other is not shown; on iOS, not its text). Must finish
+ *  notification from any other is not shown; on iOS, not its text; each one's
+ *  link names the relay whose pages may use its stored-view key). Must finish
  *  before navigating. */
 async function syncOrigins(): Promise<void> {
   try {
     await nativeAppInfo()?.call?.('setAllowedOrigins', {
       origins: originsOfBook(book),
       hostIds: book.hosts.map((host) => host.deviceId),
+      pcs: book.hosts.map((host) => host.url),
     });
   } catch {
     // Without the bridge the native side keeps its last list.

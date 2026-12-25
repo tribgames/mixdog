@@ -39,31 +39,31 @@ final class MixdogViewKeys {
     return "getStoredViewKey".equals(method) || "dropStoredViewKey".equals(method);
   }
 
-  /** The answer comes from another thread. */
-  static void handle(Context context, String method, String hostId, Reply reply) {
+  /** `origin`: the calling page's, as the WebView names it. The answer comes from another thread. */
+  static void handle(Context context, String method, String origin, String hostId, Reply reply) {
     Context app = context.getApplicationContext();
-    String id = StoredViewHosts.normalize(hostId);
     WORK.execute(
         () -> {
+          String name = StoredViewHosts.keyOf(origin, hostId, MixdogOrigins.pcs(app));
           if ("dropStoredViewKey".equals(method)) {
-            prefs(app).edit().remove(id).commit();
-            reply.answer("true");
+            if (name != null) prefs(app).edit().remove(name).commit();
+            reply.answer(name == null ? "false" : "true");
             return;
           }
-          String key = StoredViewHosts.isSaved(id, MixdogOrigins.hostIds(app)) ? key(app, id) : null;
+          String key = name == null ? null : key(app, name);
           reply.answer(key == null ? "null" : "\"" + key + "\"");
         });
   }
 
   /** Drops the key of every PC not in the saved list. */
-  static void keepOnly(Context context, Set<String> hostIds) {
+  static void keepOnly(Context context, Set<String> pcs) {
     Context app = context.getApplicationContext();
-    Set<String> saved = hostIds == null ? new HashSet<>() : new HashSet<>(hostIds);
+    Set<String> saved = pcs == null ? null : new HashSet<>(pcs);
     WORK.execute(
         () -> {
           SharedPreferences.Editor edit = prefs(app).edit();
-          for (String id : StoredViewHosts.forgotten(prefs(app).getAll().keySet(), saved))
-            edit.remove(id);
+          for (String name : StoredViewHosts.forgotten(prefs(app).getAll().keySet(), saved))
+            edit.remove(name);
           edit.commit();
         });
   }
@@ -73,9 +73,9 @@ final class MixdogViewKeys {
   }
 
   /** Base64, or null when the Keystore is unusable. */
-  private static String key(Context app, String id) {
+  private static String key(Context app, String name) {
     try {
-      byte[] held = unwrap(prefs(app).getString(id, ""));
+      byte[] held = unwrap(prefs(app).getString(name, ""));
       if (held != null) return Base64.encodeToString(held, Base64.NO_WRAP);
       byte[] made = new byte[KEY_BYTES];
       new SecureRandom().nextBytes(made);
@@ -86,7 +86,7 @@ final class MixdogViewKeys {
       System.arraycopy(cipher.getIV(), 0, blob, 0, IV_BYTES);
       System.arraycopy(sealed, 0, blob, IV_BYTES, sealed.length);
       boolean kept =
-          prefs(app).edit().putString(id, Base64.encodeToString(blob, Base64.NO_WRAP)).commit();
+          prefs(app).edit().putString(name, Base64.encodeToString(blob, Base64.NO_WRAP)).commit();
       return kept ? Base64.encodeToString(made, Base64.NO_WRAP) : null;
     } catch (Exception e) {
       return null;

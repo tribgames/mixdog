@@ -4,24 +4,23 @@ import java.util.HashSet;
 import java.util.Locale;
 import java.util.Set;
 
-/** Which PCs may have a stored-view key (MixdogViewKeys): those in the pairing screen's saved list, by their id in any case. */
+/**
+ * Which stored-view key (MixdogViewKeys) a page may use: that of a PC saved with the page's own origin. A key is held under the
+ * PC's link in the pairing screen's saved list, {@code <origin>/d/<id>/}, so one id saved with two relays has two keys.
+ */
 final class StoredViewHosts {
   private StoredViewHosts() {}
 
-  static String normalize(String hostId) {
-    return hostId == null ? "" : hostId.toLowerCase(Locale.ROOT);
-  }
-
-  /** False too while the pairing screen never reported a list. */
-  static boolean isSaved(String hostId, Set<String> saved) {
-    if (saved == null || normalize(hostId).isEmpty()) return false;
-    for (String id : saved) if (normalize(id).equals(normalize(hostId))) return true;
-    return false;
+  /** Null unless the page's origin has this PC saved; null too while the pairing screen never reported a list. */
+  static String keyOf(String pageOrigin, String hostId, Set<String> saved) {
+    if (pageOrigin == null || saved == null || hostId == null || hostId.isEmpty()) return null;
+    String link = pageOrigin + "/d/" + hostId.toLowerCase(Locale.ROOT) + "/";
+    return saved.contains(link) ? link : null;
   }
 
   static Set<String> forgotten(Set<String> held, Set<String> saved) {
-    Set<String> gone = new HashSet<>();
-    for (String id : held) if (!isSaved(id, saved)) gone.add(id);
+    Set<String> gone = new HashSet<>(held);
+    if (saved != null) gone.removeAll(saved);
     return gone;
   }
 }

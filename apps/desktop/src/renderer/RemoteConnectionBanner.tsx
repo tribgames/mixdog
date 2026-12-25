@@ -45,10 +45,11 @@ export function useRemoteConnectionLine(): RemoteConnectionLineView {
   );
 }
 
-/** The link is down: nothing can be sent until it is back. */
+/** The link is down: nothing can be sent until it is back. A stored view blocks from its own first frame, ahead of the line. */
 export function useRemoteSendBlocked(): boolean {
   const { phase } = useRemoteConnectionLine();
-  return phase === 'connecting' || phase === 'failed';
+  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  return storedView || phase === 'connecting' || phase === 'failed';
 }
 
 /** Headless workspace outage clock: publishes the connection phase without rendering any card UI. */

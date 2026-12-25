@@ -10,6 +10,7 @@ import WebKit
 enum MixdogOriginPolicy {
     static let bundled: Set<String> = ["https://localhost", "capacitor://localhost"]
     private static let savedKey = "mixdog.allowed.origins"
+    private static let savedPcsKey = "mixdog.saved.pcs"
     private static let loopback: Set<String> = ["localhost", "127.0.0.1", "[::1]"]
     private static let maxOrigins = 32
 
@@ -67,6 +68,19 @@ enum MixdogOriginPolicy {
     static func isAllowed(_ origin: String?) -> Bool {
         guard let origin else { return false }
         return bundled.contains(origin) || saved.contains(origin)
+    }
+
+    /// The saved PCs' links, `<origin>/d/<id>/`, as the pairing screen last reported them.
+    static func savePcs(_ links: [String]?) {
+        UserDefaults.standard.set(links ?? [], forKey: savedPcsKey)
+    }
+
+    /// The name a stored view key is held under: the PC's link, so one id saved with two relays has two keys. nil unless the
+    /// page's own origin has this PC saved.
+    static func viewKeyName(origin: String, hostId: String) -> String? {
+        let savedPcs = UserDefaults.standard.stringArray(forKey: savedPcsKey) ?? []
+        let name = "\(origin)/d/\(hostId.lowercased())/"
+        return !hostId.isEmpty && savedPcs.contains(name) ? name : nil
     }
 
     static func isAllowed(url: URL) -> Bool {
@@ -419,7 +433,9 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             let args = body?["args"] as? [String: Any]
             MixdogOriginPolicy.save(args?["origins"] as? [Any] ?? [])
             MixdogKeychain.saveHostIds(args?["hostIds"] as? [String])
-            MixdogKeychain.keepViewKeys(of: args?["hostIds"] as? [String])
+            let pcs = args?["pcs"] as? [String]
+            MixdogOriginPolicy.savePcs(pcs)
+            MixdogKeychain.keepViewKeys(of: pcs)
             refreshUserScript()
             replyHandler(true, nil)
         case "getPushState":
@@ -473,11 +489,18 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             replyHandler(true, nil)
         case "getStoredViewKey":
             let args = body?["args"] as? [String: Any]
-            replyHandler(MixdogKeychain.viewKey(for: args?["hostId"] as? String ?? "") ?? NSNull(), nil)
+            guard let name = MixdogOriginPolicy.viewKeyName(origin: origin, hostId: args?["hostId"] as? String ?? ""),
+                  let key = MixdogKeychain.viewKey(named: name)
+            else {
+                replyHandler(NSNull(), nil)
+                return
+            }
+            replyHandler(key, nil)
         case "dropStoredViewKey":
             let args = body?["args"] as? [String: Any]
-            MixdogKeychain.dropViewKey(for: args?["hostId"] as? String ?? "")
-            replyHandler(true, nil)
+            let name = MixdogOriginPolicy.viewKeyName(origin: origin, hostId: args?["hostId"] as? String ?? "")
+            if let name { MixdogKeychain.dropViewKey(named: name) }
+            replyHandler(name != nil, nil)
         case "takeLaunchTimes":
             replyHandler(takeLaunchTimes(), nil)
         case "getNativeCapabilities":

@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import { MIXY_AGENT_ID } from '../shared/agent-contacts';
-import { REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
+import { isStoredViewShown, REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
 import { useStoreWhile } from './use-store-while';
 
 /** The one bot order, stored on the HOST (getBotOrder / setBotOrder) so the
@@ -264,6 +264,8 @@ function commitOverHost(next: () => string[] | null): void {
     apply(commit);
     return;
   }
+  // A drop over a phone's stored view is not written once the PC answers: the host's order replaces what it showed.
+  if (isStoredViewShown()) return;
   apply(publish);
   void latestOrderKnown(api).then((known) => {
     if (known) apply(commit);

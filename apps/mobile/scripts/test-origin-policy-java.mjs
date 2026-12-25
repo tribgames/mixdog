@@ -31,11 +31,21 @@ ${cases.allowed.map((c) => `    eq(OriginPolicy.isAllowed(${j(c.url)}, saved), $
     eq(OriginPolicy.showsPushFrom("0a1b", new HashSet<>()), false, "push after the only PC was removed");
     eq(OriginPolicy.showsPushFrom("", ids), true, "push from a PC that sends no id");
     eq(OriginPolicy.showsPushFrom("f9e8", null), true, "push before any ids were stored");
-    eq(StoredViewHosts.isSaved("0A1B", ids), true, "a saved PC may have a stored view");
-    eq(StoredViewHosts.isSaved("f9e8", ids), false, "a PC not saved may not");
-    eq(StoredViewHosts.isSaved("", new HashSet<>(Arrays.asList(""))), false, "nor a page that names none");
-    eq(StoredViewHosts.isSaved("0a1b", null), false, "nor any before a list was reported");
-    eq(StoredViewHosts.forgotten(new HashSet<>(Arrays.asList("0a1b", "f9e8")), ids), new HashSet<>(Arrays.asList("f9e8")), "a forgotten PC loses its key");
+    String relayA = "https://a.example", relayB = "https://b.example:8443";
+    Set<String> pcs = new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/f9e8/"));
+    eq(StoredViewHosts.keyOf(relayA, "0A1B", pcs), relayA + "/d/0a1b/", "a relay's page may ask for its own saved PC");
+    eq(StoredViewHosts.keyOf(relayB, "f9e8", pcs), relayB + "/d/f9e8/", "so may the other relay's");
+    eq(StoredViewHosts.keyOf(relayA, "f9e8", pcs), null, "not for the PC saved with the other relay");
+    eq(StoredViewHosts.keyOf(relayB, "0a1b", pcs), null, "nor the other way round");
+    eq(StoredViewHosts.keyOf("https://localhost", "0a1b", pcs), null, "nor the bundled screen for any");
+    eq(StoredViewHosts.keyOf(relayA, "77aa", pcs), null, "a PC not saved has none");
+    eq(StoredViewHosts.keyOf(relayA, "", new HashSet<>(Arrays.asList(relayA + "/d//"))), null, "nor a page that names none");
+    eq(StoredViewHosts.keyOf(relayA, "0a1b", null), null, "nor any before a list was reported");
+    eq(StoredViewHosts.keyOf(null, "0a1b", pcs), null, "nor a page of no origin");
+    Set<String> both = new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/0a1b/"));
+    eq(StoredViewHosts.keyOf(relayA, "0a1b", both).equals(StoredViewHosts.keyOf(relayB, "0a1b", both)), false, "one id saved with two relays has a key for each");
+    eq(StoredViewHosts.forgotten(new HashSet<>(Arrays.asList(relayA + "/d/0a1b/", relayB + "/d/0a1b/", "0a1b")), pcs), new HashSet<>(Arrays.asList(relayB + "/d/0a1b/", "0a1b")), "a forgotten PC loses its key");
+    eq(StoredViewHosts.forgotten(pcs, null), pcs, "without a list every key goes");
     if (failures > 0) System.exit(1);
     System.out.println("origin policy (java): ok");
   }

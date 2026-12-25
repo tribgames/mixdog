@@ -44,9 +44,10 @@ The reason the app exists is **reliable native push**:
   `MixdogViewKeys` under Android Keystore, `MixdogKeychain` on iOS). With it the web
   app stores its last view encrypted on the phone (the end of the conversation open
   last and the session list, `apps/desktop/src/renderer/remote-stored-view.ts`) and
-  shows it on a cold start until the PC answers. The key goes when the PC leaves
-  the saved list or its pairing ends; without one (an older app, a browser page)
-  nothing is stored.
+  shows it on a cold start until the PC answers. Only a main-frame page of the relay
+  origin the PC is saved with gets or drops its key (`pcs` of `setAllowedOrigins`).
+  The key goes when the PC leaves the saved list or its pairing ends; without one
+  (an older app, a browser page) nothing is stored.
 
 ## Origin allow-list (security)
 

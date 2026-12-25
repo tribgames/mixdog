@@ -14,39 +14,126 @@ import { LAST_SESSION_STORAGE_KEY, type RemoteShimContext } from './remote-shim-
 /** After the connection synced or another conversation was opened: its first reads and paints are done by then. */
 const SAVE_AFTER_MS = 4_000;
 
-/** Calls that act on a conversation, or start one: over a stored view they are refused at once, as with the link down, never
- *  kept to be made once the PC answers. An answer given on an approval's own notification is not among them: it names what it
- *  answers. */
-const ACTIONS = new Set([
-  'abandonUndo',
-  'abortSession',
-  'agentRoomAction',
-  'cancelQuotaResume',
-  'continueSessionInModel',
-  'deleteSession',
-  'inheritSession',
-  'provideSecretInput',
-  'releaseShellJob',
-  'renameSession',
-  'resetAgentHome',
-  'scheduleQuotaResume',
-  'setFast',
-  'setModelRoute',
-  'setSessionArchived',
-  'setSessionFavorite',
-  'setSessionProject',
-  'stopShellJob',
-  'submitNewTask',
-  'submitToSession',
-  'takeOverTurn',
-  'undoToPoint',
+/** All that waits for the PC over a stored view: what the app reads, and what it reports or registers by itself. Every other call
+ *  is something tapped, and is refused (stored-view-refusal.ts). An answer given on an approval's own notification waits too: it
+ *  is the user's decision of now, and names what it answers. */
+const WAITS_FOR_PC = new Set([
+  'answerApprovalNotification',
+  'browserCredentialSuggestions',
+  'browserHistorySearch',
+  'browserPageIdentity',
+  'browserProfileImportSources',
+  'browserRemoteScreenDisplays',
+  'browserRemoteStream',
+  'browserRemoteStreamAck',
+  'browserRemoteTabs',
+  'browserRemoteWebrtcSignal',
+  'captureFileSnapshot',
+  'codeGraphQuery',
+  'folderUnwatch',
+  'folderWatch',
+  'getNotificationPreferences',
+  'getQuotaAutoResume',
+  'getSnapshot',
+  'getTaskWorkspace',
+  'getUpdaterState',
+  'ghPrDefaultBranch',
+  'ghPrDiff',
+  'ghPrList',
+  'ghPrView',
+  'gitBranches',
+  'gitCliStatus',
+  'gitDiff',
+  'gitGlobalConfig',
+  'gitLog',
+  'gitRequestContext',
+  'gitReview',
+  'gitReviewDiff',
+  'gitReviewDiffs',
+  'gitShow',
+  'gitShowDiff',
+  'gitShowFile',
+  'gitStashList',
+  'gitStatus',
+  'githubCliAccount',
+  'githubCliLoginStatus',
+  'githubCliStatus',
+  'githubStarStatus',
+  'libreOfficeStatus',
+  'listAgentPool',
+  'listConversationNotifications',
+  'listHostDirectories',
+  'listProjectDir',
+  'listProjects',
+  'listProviderModels',
+  'listRewindTargets',
+  'listSessions',
+  'localPageUrl',
+  'lspDocument',
+  'lspRequest',
+  'markSessionRead',
+  'moveTranscriptWindow',
+  'prefetchSession',
+  'previewDocumentPages',
+  'previewProjectFile',
+  'previewProjectFileRange',
+  'previewProjectPage',
+  'previewProjectPageFiles',
+  'previewUndo',
+  'pushPublicKey',
+  'readActivityRailPins',
+  'readAttachmentThumbnail',
+  'readCapabilities',
+  'readEditorBackup',
+  'readEditorSettings',
+  'readHostDisplayPreferences',
+  'readLocalFile',
+  'readProjectFile',
+  'readSettings',
+  'readShellJobOutput',
+  'readStoredFile',
+  'readTranscriptHistory',
+  'readTranscriptItem',
+  'refreshSessionState',
+  'registerNativePush',
+  'registerPushSubscription',
+  'reportConnectionTimeline',
+  'resolveLocalPaths',
+  'searchProjectFiles',
+  'searchSessionContent',
+  'searchWorkspaceText',
+  'sessionStreamPosition',
+  'setForeground',
+  'setScreenSessions',
+  'setVisualizePanels',
+  'statProjectFile',
+  'termActivity',
+  'termAttach',
+  // The shell of a terminal that is on the screen: its pane asks for it as another reads its file.
+  'termEnsure',
+  'termFocus',
+  'termProfiles',
+  'termResize',
+  'viewerDevice',
+  'visualizePaneAssets',
+  'visualizePaneFile',
+  'visualizePaneInline',
+  'visualizePanePages',
+  'visualizePaneRange',
+  'visualizeState',
 ]);
-const READ_CAPABILITIES: ReadonlySet<string> = new Set(DESKTOP_READ_CAPABILITIES);
+/** The visualize commands the panel sends by itself. */
+const PANEL_REPORTS: ReadonlySet<unknown> = new Set(['blocked', 'ready', 'render', 'thumbnail']);
+const READ_CAPABILITIES: ReadonlySet<unknown> = new Set(DESKTOP_READ_CAPABILITIES);
 
 export function refusedOverStoredView(method: string, params: readonly unknown[]): boolean {
   if (!isStoredViewShown()) return false;
-  if (method !== 'invokeCapability') return ACTIONS.has(method);
-  return !READ_CAPABILITIES.has(String((params[0] as { capability?: unknown } | undefined)?.capability));
+  const named = params[0] as { capability?: unknown; action?: unknown } | null | undefined;
+  if (method === 'invokeCapability') return !READ_CAPABILITIES.has(named?.capability);
+  if (method === 'visualizeCommand') return !PANEL_REPORTS.has(named?.action);
+  // An open GitHub panel loads its list by itself.
+  if (method === 'githubRequest') return !(params[1] as { action: string }).action.endsWith('.list');
+  return !WAITS_FOR_PC.has(method);
 }
 
 export interface RemoteStoredView {
@@ -136,18 +223,11 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     }, SAVE_AFTER_MS);
   };
 
-  /** The PC's whole list, the first after a stored view: a conversation it lacks was deleted while the phone was away. */
-  const leaveDeleted = (rows: readonly DesktopSessionSummary[]): void => {
-    if (!restoredRows) return;
-    const sessionId = held?.sessionId;
-    restoredRows = null;
-    if (!sessionId || lanes.has(sessionId) || rows.some((row) => row.id === sessionId)) return;
-    for (const listener of [...ctx.sessionDeletedListeners]) listener(sessionId);
-    ctx.sessionInbox.publish(gone(sessionId));
-  };
+  /** What the PC no longer lists leaves the phone's record. It is not told deleted (`subscribeSessionDeleted` alone tells that):
+   *  the conversation on the screen, and its draft, wait for its state. */
   const listChanged = (rows: DesktopSessionSummary[]): void => {
     if (rows === restoredRows) return;
-    leaveDeleted(rows);
+    restoredRows = null;
     if (!held) return;
     const open = new Set(rows.filter((row) => !row.archived).map((row) => row.id));
     if (held.rows.some((row) => !open.has(row.id))) save();

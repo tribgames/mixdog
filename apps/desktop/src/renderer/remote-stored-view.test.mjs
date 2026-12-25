@@ -247,17 +247,22 @@ test('a conversation archived, deleted or left for another does not come back', 
   assert.deepEqual(await stored(), { ids: ['s2'], sessions: [] }, 'at once, not at the next leaving');
 });
 
-test('a conversation deleted while the phone was away leaves the screen with the PC’s first list', async (t) => {
+test('a conversation the PC’s first list lacks is not told deleted: its draft stays until the PC says so', async (t) => {
   const device = phone();
   await visit(t, device);
   const page = startPage(t, device);
   const deleted = [];
   page.ctx.sessionDeletedListeners.add((id) => deleted.push(id));
   await page.ctx.storedView.restore();
+  await until(() => page.states.length > 0);
   page.connect();
   page.ctx.sessionsCatalog.publish([row('s2')]);
-  assert.deepEqual(deleted, ['s1']);
-  await until(() => page.states.at(-1)?.laneEnd === 'gone');
+  await idle();
+  assert.deepEqual([deleted, page.states.filter(({ laneEnd }) => laneEnd)], [[], []]);
+
+  page.ctx.sessionInbox.publish(live('s1'));
+  await until(() => page.states.at(-1).frameSource === 'live');
+  assert.equal(page.states.at(-1).sessionId, 's1', 'its state takes its place when it comes');
 });
 
 test('a view read back after the PC answered is not shown', async (t) => {
@@ -280,6 +285,11 @@ test('nothing shown from the phone can be acted on; reads and drafts can', async
     ['stopShellJob', ['s1', 'j']],
     ['setSessionArchived', ['s1', true]],
     ['deleteSession', ['s1']],
+    ['resolveToolApprovalForSession', ['s1', 'a1', 'allow']],
+    ['gitPush', ['C:/work']],
+    ['termWrite', ['t1', 'rm']],
+    ['visualizeCommand', [{ action: 'close' }]],
+    ['a method not known here', []],
     ['invokeCapability', [{ capability: 'resolveToolApproval', args: [] }]],
     ['invokeCapability', [{ capability: 'compact', args: [] }]],
   ];
@@ -288,8 +298,18 @@ test('nothing shown from the phone can be acted on; reads and drafts can', async
   assert.deepEqual(new Set(refused()), new Set([false]));
   await page.ctx.storedView.restore();
   assert.deepEqual(new Set(refused()), new Set([true]));
-  assert.equal(refusedOverStoredView('getSnapshot', []), false);
-  assert.equal(refusedOverStoredView('listProjects', []), false);
+  for (const [method, params] of [
+    ['getSnapshot', []],
+    ['listProjects', []],
+    ['prefetchSession', ['s2']],
+    ['registerNativePush', [{}]],
+    ['answerApprovalNotification', ['s1', 'a1', 'allow']],
+    ['visualizeCommand', [{ action: 'thumbnail' }]],
+    ['githubRequest', ['C:/work', { action: 'issue.list' }]],
+    ['invokeCapability', [{ capability: 'getLeadStatus' }]],
+  ]) {
+    assert.equal(refusedOverStoredView(method, params), false, method);
+  }
   page.connect();
   assert.deepEqual(new Set(refused()), new Set([false]));
 });

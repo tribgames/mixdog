@@ -95,28 +95,19 @@ enum MixdogKeychain {
     // UNBUILT / UNVERIFIED: written on a PC that cannot build the iOS app.
     private static let viewService = "io.mixdog.stored-view"
 
-    private static func viewKeyQuery(_ hostId: String?) -> [String: Any] {
+    /// `name`: MixdogOriginPolicy.viewKeyName.
+    private static func viewKeyQuery(_ name: String?) -> [String: Any] {
         var item: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: viewService,
         ]
-        if let hostId { item[kSecAttrAccount as String] = hostId.lowercased() }
+        if let name { item[kSecAttrAccount as String] = name }
         return item
     }
 
-    /// Base64; nil for a PC not in the saved list, or without a usable Keychain.
-    static func viewKey(for hostId: String) -> String? {
-        var saved = hostIdsQuery()
-        saved[kSecReturnData as String] = true
-        saved[kSecMatchLimit as String] = kSecMatchLimitOne
-        var list: AnyObject?
-        guard !hostId.isEmpty,
-              SecItemCopyMatching(saved as CFDictionary, &list) == errSecSuccess,
-              let data = list as? Data,
-              let ids = try? JSONDecoder().decode([String].self, from: data),
-              ids.contains(where: { $0.lowercased() == hostId.lowercased() })
-        else { return nil }
-        var request = viewKeyQuery(hostId)
+    /// Base64; nil without a usable Keychain.
+    static func viewKey(named name: String) -> String? {
+        var request = viewKeyQuery(name)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var held: AnyObject?
@@ -128,18 +119,18 @@ enum MixdogKeychain {
             SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
         }
         guard filled == errSecSuccess else { return nil }
-        var item = viewKeyQuery(hostId)
+        var item = viewKeyQuery(name)
         item[kSecValueData as String] = made
         item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? made.base64EncodedString() : nil
     }
 
-    static func dropViewKey(for hostId: String) {
-        SecItemDelete(viewKeyQuery(hostId) as CFDictionary)
+    static func dropViewKey(named name: String) {
+        SecItemDelete(viewKeyQuery(name) as CFDictionary)
     }
 
     /// Drops the key of every PC not in the saved list.
-    static func keepViewKeys(of hostIds: [String]?) {
+    static func keepViewKeys(of pcs: [String]?) {
         var request = viewKeyQuery(nil)
         request[kSecReturnAttributes as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitAll
@@ -147,10 +138,9 @@ enum MixdogKeychain {
         guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
               let items = result as? [[String: Any]]
         else { return }
-        let saved = Set((hostIds ?? []).map { $0.lowercased() })
         for item in items {
-            guard let account = item[kSecAttrAccount as String] as? String, !saved.contains(account) else { continue }
-            dropViewKey(for: account)
+            guard let name = item[kSecAttrAccount as String] as? String, pcs?.contains(name) != true else { continue }
+            dropViewKey(named: name)
         }
     }
 }

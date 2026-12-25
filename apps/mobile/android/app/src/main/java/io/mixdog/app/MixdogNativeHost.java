@@ -214,6 +214,7 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
         MixdogViewKeys.handle(
             activity,
             method,
+            origin,
             safeArgs.optString("hostId", ""),
             result -> activity.runOnUiThread(() -> reply(replyProxy, id, result)));
         return;
@@ -310,6 +311,13 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
     return times;
   }
 
+  private static Set<String> strings(JSONArray list) {
+    if (list == null) return null;
+    Set<String> out = new HashSet<>();
+    for (int i = 0; i < list.length(); i++) out.add(list.optString(i));
+    return out;
+  }
+
   private String handle(String method, JSONObject args, boolean bundledPage) {
     try {
       switch (method) {
@@ -320,11 +328,10 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
           List<String> list = new ArrayList<>();
           for (int i = 0; origins != null && i < origins.length(); i++)
             list.add(origins.optString(i));
-          JSONArray ids = args.optJSONArray("hostIds");
-          Set<String> hostIds = ids == null ? null : new HashSet<>();
-          for (int i = 0; ids != null && i < ids.length(); i++) hostIds.add(ids.optString(i));
-          MixdogOrigins.save(activity, OriginPolicy.sanitize(list), hostIds);
-          MixdogViewKeys.keepOnly(activity, hostIds);
+          Set<String> hostIds = strings(args.optJSONArray("hostIds"));
+          Set<String> pcs = strings(args.optJSONArray("pcs"));
+          MixdogOrigins.save(activity, OriginPolicy.sanitize(list), hostIds, pcs);
+          MixdogViewKeys.keepOnly(activity, pcs);
           return "true";
         case "getNativeCapabilities":
           return "{\"fileSave\":1,\"openExternal\":1}";

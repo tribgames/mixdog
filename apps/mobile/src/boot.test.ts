@@ -67,6 +67,8 @@ interface Boot {
     stored?: string;
     origins?: string[];
     hostIds?: string[];
+    /** The saved PCs' links, which the native side gives stored-view keys by. */
+    pcs?: string[];
     minimized: number;
     cookies: Record<'url' | 'key' | 'value' | 'expires', string>[];
     openUrl?: (event: { url: string }) => void;
@@ -106,8 +108,9 @@ async function boot(options: {
   win.setTimeout = (fn: () => void, ms: number) => timers.push({ fn, ms });
   win.mixdogNative = {
     platform: 'android',
-    call: async (method: string, args?: { origins?: string[]; hostIds?: string[]; hostId?: string }) => {
-      if (method === 'setAllowedOrigins') Object.assign(mx, { origins: args?.origins, hostIds: args?.hostIds });
+    call: async (method: string, args?: { origins?: string[]; hostIds?: string[]; pcs?: string[]; hostId?: string }) => {
+      if (method === 'setAllowedOrigins')
+        Object.assign(mx, { origins: args?.origins, hostIds: args?.hostIds, pcs: args?.pcs });
       if (method === 'setPendingLaunch') mx.pending = args?.hostId ?? '';
       if (method === 'getPendingLaunch') return mx.pending;
       return method === 'getAppUpdate' ? (options.update ?? null) : null;
@@ -632,6 +635,7 @@ test('forgetting one of several PCs keeps the others and the last-opened one, an
   assert.deepEqual(b.mx.hostIds, [ID, ID2]);
   await forget(b, 'Office');
   assert.deepEqual(b.mx.hostIds, [ID], 'its notifications are no longer shown');
+  assert.deepEqual(b.mx.pcs, [HOST], 'its stored view goes, and Desk keeps its own, on Desk’s relay');
   assert.equal(question(), null);
   assert.deepEqual(names(b), ['Desk']);
   assert.deepEqual(storedBook(b), { ...JSON.parse(SAVED_TWO), hosts: JSON.parse(SAVED_TWO).hosts.slice(0, 1) });
