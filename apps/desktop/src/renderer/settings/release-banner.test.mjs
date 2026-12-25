@@ -65,7 +65,7 @@ async function mount(t, items) {
   );
   const one = (selector) => container.querySelector(selector);
   const strip = one('.release-pages');
-  const [previous, next] = container.querySelectorAll('.release-pager > button');
+  const [previous, next] = container.querySelectorAll('.release-arrows > button');
   const click = (node) => act(async () => node.click());
   return {
     calls,
@@ -119,6 +119,20 @@ test('several items page by arrows and keys, up to the ends', async (t) => {
   assert.equal(shown().page, 2);
   await key('ArrowLeft');
   assert.equal(shown().page, 1);
+});
+
+test('the arrow that goes at an end hands the keyboard to the other one', async (t) => {
+  const { next, previous, click, shown } = await mount(t, ITEMS);
+  next.focus();
+  await click(next);
+  assert.equal(document.activeElement, next);
+  await click(next);
+  assert.equal(shown().page, 2);
+  assert.equal(document.activeElement, previous);
+  await click(previous);
+  await click(previous);
+  assert.equal(shown().page, 0);
+  assert.equal(document.activeElement, next);
 });
 
 test('a swipe turns the page where the strip comes to stand', async (t) => {
@@ -184,7 +198,7 @@ test('a phone has the page of the composer, and the shortcut to it', async (t) =
   assert.deepEqual(calls, [['open', 'composer']]);
 });
 
-test('a shortcut too long for its side of the pages’ sign takes the next line', async (t) => {
+test('a shortcut too long for its side of the dots takes the next line', async (t) => {
   let goWidth = 60;
   Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', {
     configurable: true,
@@ -223,5 +237,6 @@ test('a release without items is announced by its version', async (t) => {
   assert.equal(strip.querySelector('b').textContent, 'New version v4.1.0');
   assert.match(strip.querySelector('img').getAttribute('src'), /release-default\.png$/);
   assert.equal(next, undefined);
+  assert.equal(banner.querySelector('.release-dots'), null);
   assert.equal(actions, null);
 });

@@ -75,7 +75,8 @@ export function ReleaseBanner({
     : [{ title: t('New version v{{version}}', { version: version.slice(1) }), text: t('See what changed in this version.') }];
   const several = items.length > 1;
   const strip = useRef<HTMLDivElement>(null);
-  const pager = useRef<HTMLDivElement>(null);
+  const arrows = useRef<HTMLDivElement>(null);
+  const dots = useRef<HTMLSpanElement>(null);
   const go = useRef<HTMLButtonElement>(null);
   const notes = useRef<HTMLButtonElement>(null);
   const { shown, turn, stripProps } = usePages(items.length, strip);
@@ -88,15 +89,22 @@ export function ReleaseBanner({
   useLayoutEffect(() => {
     if (!page && document.activeElement === go.current) notes.current?.focus();
   }, [page]);
+  // The arrow that goes, at the first and the last item, hands the keyboard to the other one.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the arrows come and go with the item shown.
+  useLayoutEffect(() => {
+    if (document.activeElement?.matches('.release-arrows > [aria-disabled="true"]')) {
+      arrows.current?.querySelector<HTMLElement>('[aria-disabled="false"]')?.focus();
+    }
+  }, [shown]);
 
   const [stacked, setStacked] = useState(false);
   const fit = useStableEvent(() => {
     const width = strip.current?.clientWidth;
     if (!width) return;
     strip.current?.scrollTo({ left: shown * width, behavior: 'instant' });
-    // The pages' sign keeps the middle: a shortcut too long for the room beside it takes the next line.
-    if (go.current && pager.current) {
-      setStacked(go.current.offsetWidth + 2 > (width - 24 - pager.current.offsetWidth) / 2);
+    // The dots keep the middle: a shortcut too long for the room beside them takes the next line.
+    if (go.current && dots.current) {
+      setStacked(go.current.offsetWidth + 2 > (width - 24 - dots.current.offsetWidth) / 2);
     }
   });
   useLayoutEffect(() => {
@@ -137,31 +145,26 @@ export function ReleaseBanner({
           </div>
         ))}
       </div>
+      {several && (
+        <div ref={arrows} className="release-arrows">
+          <IconButton icon="triangle-left" label={t('Previous')} aria-disabled={shown === 0} onClick={() => turn(-1)} />
+          <IconButton
+            icon="triangle-right"
+            label={t('Next')}
+            aria-disabled={shown === items.length - 1}
+            onClick={() => turn(1)}
+          />
+        </div>
+      )}
       {(several || page) && (
         <div className={`release-banner-actions${stacked ? ' is-stacked' : ''}`}>
           {several && (
-            <div ref={pager} className="release-pager">
-              <IconButton
-                size="sm"
-                icon="chevron-left"
-                label={t('Previous')}
-                aria-disabled={shown === 0}
-                onClick={() => turn(-1)}
-              />
-              <span className="release-dots" role="img" aria-label={`${shown + 1}/${items.length}`}>
-                {items.map((_, index) => (
-                  // biome-ignore lint/suspicious/noArrayIndexKey: a dot is its place in the row.
-                  <i key={index} className={index === shown ? 'is-shown' : undefined} />
-                ))}
-              </span>
-              <IconButton
-                size="sm"
-                icon="chevron-right"
-                label={t('Next')}
-                aria-disabled={shown === items.length - 1}
-                onClick={() => turn(1)}
-              />
-            </div>
+            <span ref={dots} className="release-dots" role="img" aria-label={`${shown + 1}/${items.length}`}>
+              {items.map((_, index) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a dot is its place in the row.
+                <i key={index} className={index === shown ? 'is-shown' : undefined} />
+              ))}
+            </span>
           )}
           {items.some(pageOf) && (
             // Its room stays when the item shown has no place to open: nothing beside it moves.
