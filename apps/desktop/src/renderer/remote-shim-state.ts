@@ -162,6 +162,9 @@ export interface RemoteShimState {
    *  (REMOTE_BROWSER_FIT_CAPABILITY); null while no host is authenticated
    *  (disconnected or mid-handshake): not known either way. */
   peerBrowserFit: boolean | null;
+  /** The current host applies a page's input in the order it arrives (`browserInputOrder`). Absent means an older host, which may
+   *  swap two controls it holds at once: each then waits for the answer before it. */
+  peerBrowserInputOrder: boolean;
   /** The current host serves the encrypted HTTP media lane (`mediaE2ee` in
    *  its challenge). Absent means an older host: media stays on RPC. */
   peerMediaE2ee: boolean;
@@ -459,6 +462,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     peerSecretInput: false,
     peerBrowserWebrtc: 0,
     peerBrowserFit: null,
+    peerBrowserInputOrder: false,
     peerMediaE2ee: false,
     mediaSid: null,
     legacyVisibleSessionsQueue: Promise.resolve(),

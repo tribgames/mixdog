@@ -244,9 +244,10 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   };
 
-  /** Wheel by a client-px delta at `at`, carrying fractions. Trackpad
-   *  deltas are not rescaled: the cursor is where the scroll goes. */
-  const wheel = (dx: number, dy: number, at: ViewPoint | null): void => {
+  /** Wheel by a client-px delta, carrying fractions: a swipe scrolls what it began over to its end, wherever the fingers go meanwhile, or
+   *  what is under the trackpad's cursor. Trackpad deltas are not rescaled: the cursor is where the scroll goes. */
+  const wheel = (dx: number, dy: number, under: ViewPoint | null): void => {
+    const at = trackpad ? under : (wheelAt ?? under);
     if (!at) return;
     const delta = trackpad ? { x: dx, y: dy } : options.toTargetDelta(dx, dy);
     carry = { x: carry.x + delta.x, y: carry.y + delta.y };
@@ -474,7 +475,7 @@ export function createTouchGestures(options: TouchGestureOptions): TouchGestures
     if (!dx && !dy) return;
     if (mode === 'wheel') {
       // The finger moving up scrolls the content down.
-      wheel(-dx, -dy, options.toTarget(x, y) ?? wheelAt);
+      wheel(-dx, -dy, options.toTarget(x, y));
       return;
     }
     if (mode === 'pan' || trackpad) {

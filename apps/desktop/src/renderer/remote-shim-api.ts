@@ -691,6 +691,11 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
   // take-over's fit and marks its frames, so only there may the pane wait.
   // null: no host authenticated yet (disconnected): not known either way.
   Object.defineProperty(api, 'remoteBrowserFit', { enumerable: true, get: () => ctx.peerBrowserFit });
+  // Read per access: a reconnect may reach a host that predates `browserInputOrder`.
+  Object.defineProperty(api, 'remoteBrowserInputOrder', {
+    enumerable: true,
+    get: () => ctx.peerBrowserInputOrder === true,
+  });
   // The WebRTC live view and ordered relay input (shared/remote-webrtc.ts):
   // read per access, a reconnect may reach a host that predates `browserWebrtc`.
   const webrtc: Required<RemoteWebrtcBridge> = {

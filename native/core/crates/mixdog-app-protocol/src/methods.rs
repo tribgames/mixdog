@@ -5267,11 +5267,12 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local],
     },
-    /// UI-originated in-app browser control; forwarded as `host/browser/command`.
+    /// UI-originated in-app browser control; forwarded as `host/browser/command`. Input of one page (`action: "input"`) is applied
+    /// one at a time in the order it arrived.
     BrowserCommand => "browser/command" {
         params: BrowserCommandParams,
         result: JsonValue,
-        scope: none,
+        scope: browser_input("browserInput", input),
         class: C2,
         mutation: none,
         origins: [Local, Ssh, Relay],

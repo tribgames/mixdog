@@ -197,6 +197,10 @@ pub struct RemoteCapabilities {
     pub browser_webrtc: u32,
     /// A take-over's fit is honored and frames are marked.
     pub browser_fit: bool,
+    /// Input to a page is applied one at a time in the order it arrives, and its `order` (`browser/command`) is kept, so a phone
+    /// sends it without waiting for each answer.
+    #[serde(default)]
+    pub browser_input_order: bool,
     /// The encrypted HTTP media lane.
     pub media_e2ee: bool,
 }

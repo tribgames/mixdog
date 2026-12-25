@@ -1844,6 +1844,12 @@
       "/phase",
       "/button"
      ]
+    },
+    "/order": {
+     "source": "native/core/crates/mixdog-exthost/src/browser_input_order.rs InputOrder::parse",
+     "fields": [
+      "/stream"
+     ]
     }
    },
    "visualize/command": {
@@ -4281,6 +4287,7 @@
     "request browser/command /input/key",
     "request browser/stream /sessionId",
     "request browser/webrtcSignal /signal/documentId",
+    "request browser/command /order/stream",
     "request channel/call /args/def/executorAgentId",
     "request channel/call /args/entry/executorAgentId",
     "request channel/call /args/sessionId",

@@ -12637,7 +12637,9 @@
       "params": "BrowserCommandParams",
       "result": "JsonValue",
       "scope": {
-        "kind": "none"
+        "field": "input",
+        "kind": "keyed",
+        "namespace": "browserInput"
       }
     },
     {

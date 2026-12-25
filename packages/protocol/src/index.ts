@@ -517,7 +517,12 @@ export type BrowserClipRef = { snapshotId: string, ref: string, };
 /**
  * Params of `browser/command`.
  */
-export type BrowserCommandParams = { action: string, input?: JsonValue, };
+export type BrowserCommandParams = { action: string, input?: JsonValue,
+/**
+ * The place of an `input` action in its sender's queue: `{v: 1, stream, run, seq}` (`RemoteWebrtcRelayInputOrder`). Once one of a
+ * run fails, the rest of that run is refused.
+ */
+order?: JsonValue, };
 
 export type BrowserCookiesOp = "get" | "set" | "delete" | "clear";
 
@@ -5829,6 +5834,11 @@ browserWebrtc: number,
  * A take-over's fit is honored and frames are marked.
  */
 browserFit: boolean,
+/**
+ * Input to a page is applied one at a time in the order it arrives, and its `order` (`browser/command`) is kept, so a phone
+ * sends it without waiting for each answer.
+ */
+browserInputOrder: boolean,
 /**
  * The encrypted HTTP media lane.
  */
@@ -22429,7 +22439,9 @@ export const methodTable = {
       "params": "BrowserCommandParams",
       "result": "JsonValue",
       "scope": {
-        "kind": "none"
+        "field": "input",
+        "kind": "keyed",
+        "namespace": "browserInput"
       }
     },
     {

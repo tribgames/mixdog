@@ -1,7 +1,7 @@
 import type { DesktopRemoteBrowserControl } from '../shared/contract';
 import type { RemoteWebrtcRelayInputOrder } from '../shared/remote-webrtc';
 
-// The order beside each relay control on a `browserWebrtc` host is the
+// The order beside each relay control on a `browserInputOrder` host is the
 // contract's RemoteWebrtcRelayInputOrder: `stream` names this queue, `seq`
 // rises with every control sent, `run` rises after a failure (and when the
 // page's document is replaced). The host applies nothing more of a run once
@@ -23,8 +23,9 @@ function newStreamId(): string {
  * input queued behind it is dropped.
  *
  * An older host gets one control at a time, each waiting for the previous
- * reply. A host taking ordered input (`pipelined`) gets them as they come:
- * a relay round trip no longer separates a tap's move, press and release. */
+ * reply: it may swap two it holds at once. A host taking ordered input
+ * (`pipelined`) gets them as they come: a relay round trip no longer
+ * separates a tap's move, press and release. */
 export function createRemoteBrowserInputQueue(options: {
   /** `order` is null for a host that predates ordered input. */
   send(input: DesktopRemoteBrowserControl, order: RemoteWebrtcRelayInputOrder | null): Promise<void>;

@@ -205,6 +205,34 @@ const DOWNLOAD_STEPS: ReadonlySet<string> = new Set([
 ]);
 const BESIDE_CONCURRENCY = 4;
 
+// The remote browser's live view and input: they change nothing another call reads, and on a slow link each is a round trip, so nothing
+// waits for them and they wait for no other call.
+// The subscription, whose lease lapses 4 s after its last renewal: its calls wait only for each other.
+const VIEW_STREAM_CALL = 'browserRemoteStream';
+// A signal of the view's connection, one at a time, behind the stream calls asked before it: the PC refuses one whose stream it does not know.
+const VIEW_SIGNAL_CALL = 'browserRemoteWebrtcSignal';
+// Input. With an order beside it (`runQueued`) the PC keeps its place; without one each waits for the answer before it.
+const VIEW_CONTROL_CALL = 'browserRemoteControl';
+// A frame was painted: one way, and nothing's order depends on it.
+const VIEW_ACK_CALL = 'browserRemoteStreamAck';
+// What else the browser panel asks. Its reads run side by side; a tab or page it changes keeps its place among them.
+const BROWSER_PANEL_READS: ReadonlySet<string> = new Set([
+  'browserRemoteTabs',
+  'browserRemoteScreenDisplays',
+  'browserHistorySearch',
+  'browserCredentialSuggestions',
+  'browserProfileImportSources',
+]);
+const BROWSER_PANEL_CALLS: ReadonlySet<string> = new Set([
+  ...BROWSER_PANEL_READS,
+  'browserRemoteTabOpen',
+  'browserRemoteTabClose',
+  'browserReleasePage',
+  'browserCredentialFill',
+]);
+// Runs until the import has ended; its progress is pushed.
+const BROWSER_IMPORT_CALL = 'browserProfileImportStart';
+
 // A transcription runs for seconds.
 const VOICE_CALLS: ReadonlySet<string> = new Set([
   'invokeCapability:transcribeAudio',
@@ -325,6 +353,11 @@ export function createRemoteCallQueue(
   const uploads = createCallLane(BESIDE_CONCURRENCY);
   const downloadSteps = createCallLane(BESIDE_CONCURRENCY);
   const counted = createCallLane(BESIDE_CONCURRENCY);
+  const viewStreams = createCallLane(1);
+  const viewSignals = createCallLane(1);
+  const viewControls = createCallLane(1);
+  const browserPanel = createCallLane(BESIDE_CONCURRENCY);
+  const browserImports = createCallLane(1);
   const lanes = [
     general,
     slow,
@@ -347,6 +380,11 @@ export function createRemoteCallQueue(
     uploads,
     downloadSteps,
     counted,
+    viewStreams,
+    viewSignals,
+    viewControls,
+    browserPanel,
+    browserImports,
   ];
   // key -> supersede hooks of the calls under that key not yet started: a
   // session's side questions, or one search scope's queries.
@@ -369,6 +407,17 @@ export function createRemoteCallQueue(
     ): Promise<void> {
       if (TERMINAL_METHODS.has(method)) return terminal.run(method, task);
       if (TURN_ANSWERS.has(method)) return turnAnswers.run(method, task);
+      if (method === VIEW_STREAM_CALL) return viewStreams.run(method, task);
+      if (method === VIEW_CONTROL_CALL) return viewControls.run(method, task);
+      if (method === VIEW_SIGNAL_CALL) {
+        const streams = viewStreams.writesSettled();
+        return viewSignals.run(method, async () => {
+          await streams;
+          await task();
+        });
+      }
+      if (BROWSER_PANEL_CALLS.has(method)) return browserPanel.run(method, task, signal);
+      if (method === BROWSER_IMPORT_CALL) return browserImports.run(method, task);
       if (method === VISUALIZE_PANEL_CALL) return tabCommand(panel.run(method, task));
       if (method === TAB_LIST_CALL) {
         const commands = tabCommands;
@@ -468,7 +517,8 @@ const isRead = (method: string): boolean =>
   TURN_ANSWERS.has(method) ||
   UPLOADS.has(method) ||
   DOWNLOAD_STEPS.has(method) ||
-  method === CONTEXT_COUNTED_CALL;
+  method === CONTEXT_COUNTED_CALL ||
+  BROWSER_PANEL_READS.has(method);
 
 function createCallLane(concurrency: number) {
   type Entry = {
@@ -669,9 +719,10 @@ const SHOWN_STATE_CALL = 'refreshSessionState';
  * unfinished file mutation. The call's lane, its newest-wins search scope and its side-question session are read off the call itself,
  * as Node read them; `task` is the whole handler, its argument checks included, which run in the call's slot as Node's did.
  * A search or side question a newer one replaced before it started rejects with Node's text.
- * Two calls run beside the queue. The Retry of a transcript (`replacesAttach`): any call ahead of it, a read or a mutation, may hold
- * its slot until the attach the Retry replaces is answered. It changes nothing on the core but the thread's subscription. And
- * `SHOWN_STATE_CALL`: behind the reads of a launch, a conversation already here stayed blank for as long.
+ * Four calls run beside the queue. The Retry of a transcript (`replacesAttach`): any call ahead of it, a read or a mutation, may hold
+ * its slot until the attach the Retry replaces is answered. It changes nothing on the core but the thread's subscription.
+ * `SHOWN_STATE_CALL`: behind the reads of a launch, a conversation already here stayed blank for as long. The browser view's painted
+ * frames, and its input with an order beside it (`remote-browser-input.ts`), which leaves in the order it is asked.
  */
 export function runQueued<T>(
   connection: object,
@@ -680,7 +731,13 @@ export function runQueued<T>(
   task: () => T | Promise<T>,
   signal?: AbortSignal
 ): Promise<T> {
-  if (method === SHOWN_STATE_CALL || replacesAttach(method, params)) return Promise.resolve().then(task);
+  if (
+    method === SHOWN_STATE_CALL ||
+    method === VIEW_ACK_CALL ||
+    (method === VIEW_CONTROL_CALL && params[2] != null) ||
+    replacesAttach(method, params)
+  )
+    return Promise.resolve().then(task);
   return new Promise<T>((resolve, reject) => {
     const run = async (): Promise<void> => {
       try {

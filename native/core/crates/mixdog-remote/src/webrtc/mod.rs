@@ -11,7 +11,6 @@ pub mod config;
 pub mod convert;
 pub mod encoder;
 pub mod host;
-pub mod input_order;
 pub mod liveview;
 mod outbound;
 mod peer;

@@ -89,6 +89,9 @@ macro_rules! __scope_rule {
     (keyed_text($namespace:literal, $field:ident, $maximum:literal)) => {
         $crate::common::ScopeRule::Keyed { namespace: $namespace, field: $crate::__wire_path!($field) }
     };
+    (browser_input($namespace:literal, $field:ident)) => {
+        $crate::common::ScopeRule::Keyed { namespace: $namespace, field: $crate::__wire_path!($field) }
+    };
     (process($field:ident)) => {
         $crate::common::ScopeRule::Process { field: $crate::__wire_path!($field) }
     };
@@ -152,6 +155,11 @@ macro_rules! __scope_expr {
     ($p:ident, keyed_text($namespace:literal, $field:ident, $maximum:literal)) => {
         $crate::common::required_text($p.$field.as_ref(), $maximum)
             .map(|key| $crate::common::SerializationScope::Keyed { namespace: $namespace, key: key.to_owned() })
+    };
+    // Keyed by the page an `input` action drives; every other action joins no queue.
+    ($p:ident, browser_input($namespace:literal, $field:ident)) => {
+        $crate::common::browser_input_page(&$p.action, $p.$field.as_ref())
+            .map(|page| $crate::common::SerializationScope::Keyed { namespace: $namespace, key: page.to_owned() })
     };
     ($p:ident, process($field:ident)) => {
         Some($crate::common::SerializationScope::Process { process_handle: $p.$field.to_string() })

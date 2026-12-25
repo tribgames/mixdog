@@ -6036,6 +6036,10 @@ pub struct BrowserCommandParams {
     pub action: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<JsonValue>,
+    /// The place of an `input` action in its sender's queue: `{v: 1, stream, run, seq}` (`RemoteWebrtcRelayInputOrder`). Once one of a
+    /// run fails, the rest of that run is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<JsonValue>,
 }
 
 /// Params of `visualize/command`.

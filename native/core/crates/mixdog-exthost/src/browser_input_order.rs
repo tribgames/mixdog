@@ -1,10 +1,12 @@
-//! Ordered relay input (DS-COMP-4): per client × session, the stream, the run, the last
-//! sequence number and whether the run is poisoned. Judged where relay page input executes,
-//! which is serialized in decode order, so a failure poisons everything behind it.
+//! Ordered relay input (DS-COMP-4): per connection × session, the stream, the run, the last
+//! sequence number and whether the run is poisoned. Judged where page input executes, one at a
+//! time per page in arrival order (the method's scope), so a failure poisons everything behind it.
 
 use std::collections::HashMap;
 
+use mixdog_core_api::ids::ConnectionId;
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 const VERSION: u64 = 1;
 /// JavaScript's largest safe integer: the order travels as a JSON number.
@@ -57,22 +59,23 @@ struct State {
     run: u64,
     last_seq: u64,
     poisoned: bool,
+    /// Cancelled once the connection has closed.
+    closed: CancellationToken,
 }
 
 #[derive(Default)]
 pub struct RelayInputOrder {
-    states: HashMap<(String, String), State>,
+    states: HashMap<(ConnectionId, String), State>,
 }
 
 impl RelayInputOrder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
     /// Whether this ordered control may be dispatched now.
-    pub fn admit(&mut self, client_id: &str, session_id: &str, order: &InputOrder) -> Verdict {
-        let key = (client_id.to_owned(), session_id.to_owned());
-        let fresh = || State { stream: order.stream.clone(), run: order.run, last_seq: 0, poisoned: false };
+    pub fn admit(&mut self, connection: ConnectionId, session_id: &str, order: &InputOrder, closed: &CancellationToken) -> Verdict {
+        let key = (connection, session_id.to_owned());
+        if !self.states.contains_key(&key) {
+            self.states.retain(|_, state| !state.closed.is_cancelled());
+        }
+        let fresh = || State { stream: order.stream.clone(), run: order.run, last_seq: 0, poisoned: false, closed: closed.clone() };
         let state = self.states.entry(key).or_insert_with(fresh);
         if state.stream != order.stream {
             *state = fresh();
@@ -95,18 +98,13 @@ impl RelayInputOrder {
     }
 
     /// The dispatch of `order` failed: the rest of its run is refused.
-    pub fn failed(&mut self, client_id: &str, session_id: &str, order: &InputOrder) {
-        if let Some(state) = self.states.get_mut(&(client_id.to_owned(), session_id.to_owned()))
+    pub fn failed(&mut self, connection: ConnectionId, session_id: &str, order: &InputOrder) {
+        if let Some(state) = self.states.get_mut(&(connection, session_id.to_owned()))
             && state.stream == order.stream
             && state.run == order.run
         {
             state.poisoned = true;
         }
-    }
-
-    /// The client left the relay.
-    pub fn drop_client(&mut self, client_id: &str) {
-        self.states.retain(|(client, _), _| client != client_id);
     }
 }
 
@@ -116,36 +114,42 @@ mod tests {
 
     use super::*;
 
+    const ONE: ConnectionId = ConnectionId(1);
+    const TWO: ConnectionId = ConnectionId(2);
+
     fn order(run: u64, seq: u64, stream: &str) -> InputOrder {
         InputOrder { stream: stream.to_owned(), run, seq }
     }
 
     #[test]
     fn repeats_older_runs_and_a_poisoned_run_are_refused_and_a_newer_run_clears_it() {
-        let mut o = RelayInputOrder::new();
-        let dispatches = |o: &mut RelayInputOrder, value: InputOrder| o.admit("c1", "s1", &value) == Verdict::Dispatch;
+        let mut o = RelayInputOrder::default();
+        let open = CancellationToken::new();
+        let dispatches = |o: &mut RelayInputOrder, value: InputOrder| o.admit(ONE, "s1", &value, &open) == Verdict::Dispatch;
         assert!(dispatches(&mut o, order(1, 1, "q1")));
         assert!(!dispatches(&mut o, order(1, 1, "q1")), "a repeat is never applied twice");
         assert!(dispatches(&mut o, order(1, 2, "q1")));
-        o.failed("c1", "s1", &order(1, 2, "q1"));
+        o.failed(ONE, "s1", &order(1, 2, "q1"));
         assert!(!dispatches(&mut o, order(1, 3, "q1")), "nothing behind a failure of its run");
         assert!(dispatches(&mut o, order(2, 4, "q1")), "a newer run is adopted and clean");
         assert!(!dispatches(&mut o, order(1, 5, "q1")), "an older run is refused");
-        assert_eq!(o.admit("c2", "s1", &order(1, 1, "q1")), Verdict::Dispatch, "per client");
+        assert_eq!(o.admit(TWO, "s1", &order(1, 1, "q1"), &open), Verdict::Dispatch, "per connection");
         // A new stream starts fresh.
         assert!(dispatches(&mut o, order(1, 1, "q2")));
-        o.drop_client("c1");
-        assert!(dispatches(&mut o, order(1, 1, "q2")), "a departed client is forgotten");
+        open.cancel();
+        assert_eq!(o.admit(ConnectionId(3), "s1", &order(1, 1, "q1"), &CancellationToken::new()), Verdict::Dispatch);
+        assert_eq!(o.states.len(), 1, "connections that closed are forgotten");
     }
 
     #[test]
     fn refusals_carry_the_phone_facing_text() {
-        let mut o = RelayInputOrder::new();
-        o.admit("c", "s", &order(2, 1, "q"));
-        assert_eq!(o.admit("c", "s", &order(1, 2, "q")), Verdict::Refuse("Remote Browser Use input of an older run; input was not sent."));
-        assert_eq!(o.admit("c", "s", &order(2, 1, "q")), Verdict::Refuse("Remote Browser Use input repeated; input was not sent."));
-        o.failed("c", "s", &order(2, 1, "q"));
-        assert_eq!(o.admit("c", "s", &order(2, 2, "q")), Verdict::Refuse("Remote Browser Use input behind a failed one; input was not sent."));
+        let mut o = RelayInputOrder::default();
+        let open = CancellationToken::new();
+        o.admit(ONE, "s", &order(2, 1, "q"), &open);
+        assert_eq!(o.admit(ONE, "s", &order(1, 2, "q"), &open), Verdict::Refuse("Remote Browser Use input of an older run; input was not sent."));
+        assert_eq!(o.admit(ONE, "s", &order(2, 1, "q"), &open), Verdict::Refuse("Remote Browser Use input repeated; input was not sent."));
+        o.failed(ONE, "s", &order(2, 1, "q"));
+        assert_eq!(o.admit(ONE, "s", &order(2, 2, "q"), &open), Verdict::Refuse("Remote Browser Use input behind a failed one; input was not sent."));
     }
 
     #[test]
