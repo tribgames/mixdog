@@ -147,7 +147,9 @@ async fn completions(
             notifier.withdraw(&done.owner, &done.task_id).await;
             continue;
         }
-        if notifier.finished(&done.owner, &done.surface, &done.task_id, &done.status, done.notification).await {
+        // The owner's queue entry holds the report's loops from here (or the report was refused).
+        let Finished { notification, card, hold, .. } = done;
+        if notifier.finished_held(&done.owner, &done.surface, &done.task_id, done.incarnation, &done.status, notification, card, hold).await {
             let current = done.incarnation.is_none_or(|incarnation| shells.mark_notice_sent(&done.task_id, incarnation));
             if current {
                 let _ = delivered.send(done.task_id);
@@ -155,8 +157,6 @@ async fn completions(
         } else if let Some(incarnation) = done.incarnation {
             shells.mark_undeliverable(&done.task_id, incarnation);
         }
-        // The owner's queue entry holds the report's loops from here (or the report was refused).
-        drop(done.hold);
     }
 }
 

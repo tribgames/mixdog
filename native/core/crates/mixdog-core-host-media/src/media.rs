@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use super::media_route::MediaRoute;
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -25,6 +26,7 @@ use mixdog_agent::text_only::{MediaText, UnreadFile};
 use mixdog_ai::media_facts::{MediaBytes, MediaPart, learn_stored, media_tokens};
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
 use mixdog_core_api::domain::ext::{DocumentText, ExtError, PdfIntake};
+use mixdog_core_api::domain::prepared_request::OMITTED_IMAGE;
 use mixdog_core_api::domain::provider::{
     BinarySource, Content, ContentPart, DeliveryState, DocumentSource, ErrorKind, ImageSource, MediaSupport, Message, ProviderError, Role,
 };
@@ -207,6 +209,8 @@ pub struct MediaLowering {
     provider: ProviderId,
     /// The route's model, whose rate prices audio and video; empty when the caller knows none.
     model: String,
+    /// Where the messages go: images priced for a route that reads none are the text sent for them.
+    route: Option<Arc<MediaRoute>>,
     memo: Mutex<Memo>,
 }
 
@@ -293,13 +297,23 @@ impl MediaLowering {
         no_documents: bool,
         provider: ProviderId,
     ) -> Self {
-        Self { thread, docs, reader, facts, no_documents, provider, model: String::new(), memo: Mutex::new(Memo::default()) }
+        Self { thread, docs, reader, facts, no_documents, provider, model: String::new(), route: None, memo: Mutex::new(Memo::default()) }
     }
 
     #[must_use]
     pub fn with_model(mut self, model: &str) -> Self {
         model.clone_into(&mut self.model);
         self
+    }
+
+    #[must_use]
+    pub fn with_route(self, route: Arc<MediaRoute>) -> Self {
+        Self { route: Some(route), ..self }
+    }
+
+    /// Whether `part` is an image the route is sent the omission text for.
+    fn is_omitted_image(&self, part: &ContentPart) -> bool {
+        (matches!(part, ContentPart::Image(_)) || is_image_ref(part).is_some()) && self.route.as_ref().is_some_and(|route| !route.takes_images())
     }
 
     fn memo(&self) -> std::sync::MutexGuard<'_, Memo> {
@@ -754,6 +768,9 @@ impl MediaMeter for MediaLowering {
     /// Reads the facts of every stored image or PDF the messages carry into the memo, and the counts of every inline PDF, and
     /// learns the length of every stored audio and video file.
     async fn prepare(&self, messages: &[AgentMessage]) -> Result<(), String> {
+        if let Some(route) = &self.route {
+            route.learn().await;
+        }
         let mut references: Vec<String> = Vec::new();
         let mut clips: Vec<MediaPart<'_>> = Vec::new();
         let mut inline: Vec<&str> = Vec::new();
@@ -821,6 +838,9 @@ impl MediaMeter for MediaLowering {
             };
             return PartMeter { text, tokens: 0 };
         }
+        if self.is_omitted_image(part) {
+            return PartMeter { text: OMITTED_IMAGE.to_owned(), tokens: 0 };
+        }
         match part {
             ContentPart::Text(text, _) => PartMeter { text: text.clone(), tokens: 0 },
             ContentPart::Image(ImageSource::Base64 { width, height, .. }) => {
@@ -870,6 +890,7 @@ impl ToolMediaMeter for MediaLowering {
         parts
             .iter()
             .map(|part| match part {
+                _ if self.is_omitted_image(part) => 0,
                 ContentPart::Image(ImageSource::Base64 { data, .. }) => mixdog_js::utf16_len(data) as u64,
                 ContentPart::Image(ImageSource::Url(url)) if url.starts_with("data:") => mixdog_js::utf16_len(url) as u64,
                 ContentPart::Image(_) => 0,
@@ -895,6 +916,7 @@ impl ToolMediaMeter for MediaLowering {
         parts
             .iter()
             .filter(|part| match part {
+                _ if self.is_omitted_image(part) => false,
                 ContentPart::Image(_) => true,
                 _ if is_image_ref(part).is_some() => true,
                 _ if is_pdf_ref(part).is_some() => native_pdf,
@@ -917,7 +939,7 @@ impl ImageIdentities for MediaLowering {
         let plain = |identity: String| ImageDescriptor { identity, width: None, height: None, detail: "auto".to_owned() };
         let mut out: Vec<ImageDescriptor> = Vec::new();
         if let Content::Parts(parts) = &message.message.content {
-            for part in parts {
+            for part in parts.iter().filter(|part| !self.is_omitted_image(part)) {
                 match part {
                     // The size its tool reported, as `part` prices it: the two readings of one image agree.
                     ContentPart::Image(ImageSource::Base64 { data, mime_type, width, height }) => out.push(ImageDescriptor {
@@ -1024,6 +1046,35 @@ mod tests {
         assert_eq!(l.part(&image(Some(50), Some(30))).tokens, 2);
         assert_eq!(l.part(&image(Some(1280), Some(720))).tokens, 1_229);
         assert_eq!(l.part(&image(None, None)).tokens, 1_568);
+    }
+
+    /// A route that reads no image is sent the omission text for each: what is counted is that text, and again the image once
+    /// the session stands on a route that reads it.
+    #[tokio::test]
+    async fn an_image_a_route_does_not_read_counts_as_the_text_sent_for_it() {
+        struct OnlySighted;
+        #[async_trait]
+        impl crate::media_route::RouteImages for OnlySighted {
+            async fn takes_images(&self, _: &str, model: &str) -> bool {
+                model == "sighted"
+            }
+        }
+        let route = Arc::new(MediaRoute::new(ThreadId::from("t".to_owned()), "p", "blind", Arc::new(OnlySighted)));
+        let l = lowering(false).with_route(route.clone());
+        let inline = ContentPart::Image(ImageSource::Base64 { data: "AAAA".into(), mime_type: "image/png".into(), width: None, height: None });
+        let mut message = AgentMessage::user("");
+        message.message.content = Content::Parts(vec![inline.clone(), reference("shot", "image/png", None)]);
+        let counted = |l: &MediaLowering| {
+            let Content::Parts(parts) = &message.message.content else { unreachable!() };
+            let content = &message.message.content;
+            (parts.iter().map(|part| l.part(part).tokens).sum::<u64>(), l.count(content, true), l.bytes(content, true), l.images(&message).len())
+        };
+        l.prepare(std::slice::from_ref(&message)).await.unwrap();
+        assert_eq!(counted(&l), (0, 0, 0, 0));
+        assert_eq!(l.part(&inline).text, OMITTED_IMAGE);
+        route.changed("p", "sighted");
+        l.prepare(std::slice::from_ref(&message)).await.unwrap();
+        assert_eq!(counted(&l), (1_568 + 7, 2, 404, 2));
     }
 
     /// The image's descriptor carries the same size, so a message never lists an image at more than the message is priced at.

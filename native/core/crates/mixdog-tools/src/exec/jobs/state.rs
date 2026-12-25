@@ -1,5 +1,7 @@
 //! One job: its record (`Job`), its mutable state (`JobState`), and the model-facing text read from it.
 
+use mixdog_protocol::text_class::shell_task_name;
+
 use super::*;
 
 #[derive(Clone)]
@@ -226,6 +228,7 @@ pub struct Job {
     pub(super) settled: watch::Sender<bool>,
     pub(super) output_changed: watch::Sender<u64>,
     pub(super) delivered_changed: Option<watch::Sender<u64>>,
+    pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
 }
 
 fn iso(ms: u64) -> String {
@@ -497,6 +500,7 @@ impl Job {
             settled,
             output_changed: watch::channel(0).0,
             delivered_changed: None,
+            mask: Arc::default(),
         }
     }
 
@@ -636,6 +640,8 @@ impl Job {
             };
             FinishedTail { body, empty: tail_empty, digest: tail_digest }
         };
+        // Nothing new after output already read is not the same as a command that wrote nothing.
+        let completion = if completion_empty && finished_tail.empty { SharedText::Static("(no output)") } else { completion };
         state.completion_output = Some(completion.clone());
         state.finished_tail = Some(finished_tail);
         state.stdout.release_detached_finished();
@@ -761,7 +767,7 @@ impl Job {
         now_ms.saturating_sub(since)
     }
 
-    /// `owner_tool`: the shell's own start notice; otherwise a task read.
+    /// `owner_tool`: the shell's own start notice, beside the call that names the command; otherwise a task read.
     pub fn render(&self, owner_tool: bool, body: Option<&str>) -> String {
         self.render_with(owner_tool, body, None)
     }
@@ -777,8 +783,8 @@ impl Job {
         if !owner_tool {
             lines.push("surface: shell".into());
         }
-        if !include_result {
-            lines.push(format!("label: {}", label_of(&self.command)));
+        if !include_result && !owner_tool {
+            lines.push(format!("label: {}", self.label()));
         }
         lines.push(format!("status: {}", status.as_str()));
         if let Some(facts) = &facts {
@@ -792,7 +798,9 @@ impl Job {
                 lines.push(format!("signal: {signal}"));
             }
         }
-        lines.push(format!("started: {}", iso(self.shown_started(&self.state()))));
+        if !owner_tool || finished_ms.is_some() {
+            lines.push(format!("started: {}", iso(self.shown_started(&self.state()))));
+        }
         if let Some(ms) = finished_ms {
             lines.push(format!("finished: {}", iso(ms)));
         }
@@ -857,6 +865,7 @@ impl Job {
             self.mark_undeliverable();
             return;
         }
+        let card = self.notice_card(status);
         if let Some(notify) = &self.notify {
             let exit_code = self.end_of(&self.state()).and_then(|facts| facts.exit_code);
             let meta = serde_json::json!({
@@ -866,6 +875,7 @@ impl Job {
                 "status": status,
                 "instruction": completion_instruction(status, exit_code),
                 "caller_session_id": self.owner.as_str(),
+                "card": card,
             });
             if notify.deliver(&notification, &meta) {
                 self.mark_notice_sent();
@@ -874,7 +884,7 @@ impl Job {
         }
         if let Some(notifier) = notifier {
             let hold = provenance.and_then(|prov| prov.hold(&self.id));
-            if notifier.finished_held(&self.owner, "shell", &self.id, self.incarnation, status, notification, hold).await {
+            if notifier.finished_held(&self.owner, "shell", &self.id, self.incarnation, status, notification, Some(card), hold).await {
                 self.mark_notice_sent();
             }
         } else {
@@ -882,18 +892,52 @@ impl Job {
         }
     }
 
-    fn notice_summary(&self, status: &str, exit_code: Option<i32>) -> String {
-        let flat = mixdog_js::js_words(&self.command).collect::<Vec<_>>().join(" ");
+    /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
+    /// later masking finds.
+    fn shown_command(&self) -> String {
+        self.mask.get().map_or_else(|| self.command.clone(), |mask| mask(&self.owner, &self.command))
+    }
+
+    pub fn label(&self) -> String {
+        label_of(&self.shown_command())
+    }
+
+    /// What the card of the result that started or left this task shows and its text leaves out (`task_start_card_text`).
+    pub fn start_card(&self) -> serde_json::Value {
+        serde_json::json!({ "label": self.label(), "started": iso(self.shown_started(&self.state())) })
+    }
+
+    /// What the completion's card shows and its note leaves out (`completion_card_text`): the sentence with the command's first
+    /// 160 characters, the exit, the log and the time it took.
+    pub(super) fn notice_card(&self, status: &str) -> serde_json::Value {
+        let state = self.state();
+        let exit_code = self.end_of(&state).and_then(|facts| facts.exit_code);
+        let flat = mixdog_js::js_words(&self.shown_command()).collect::<Vec<_>>().join(" ");
         let command = if mixdog_js::utf16_len(&flat) > 160 { format!("{}…", flat.chars().take(160).collect::<String>()) } else { flat };
         let tail = if command.is_empty() { String::new() } else { format!(": {command}") };
-        format!("{}{tail}", completion_instruction(status, exit_code))
+        let mut card = serde_json::json!({ "summary": format!("{}{tail}", completion_instruction(status, exit_code)) });
+        if self.survivors {
+            return card;
+        }
+        if let Some(code) = exit_code {
+            card["exitCode"] = code.to_string().into();
+        }
+        if state.has_logs {
+            card["outputFile"] = shown_path(&self.stdout_log).into();
+        }
+        let duration = state.finished_ms.map(|f| format_duration(f.saturating_sub(self.shown_started(&state))));
+        let lead: Vec<String> = [exit_code.map(|c| format!("exit code: {c}")), duration.map(|d| format!("duration: {d}"))].into_iter().flatten().collect();
+        if !lead.is_empty() {
+            card["lead"] = lead.join(", ").into();
+        }
+        card
     }
 
     /// The check-in pushed to the owner of a running job that wrote nothing for `silent_ms` (not a completion): what to do
     /// about it, the owner's other silent shells as `others` lines, and the silence the next check-in waits for (`next_ms`).
     pub(super) fn check_in_notification(&self, silent_ms: u64, others: &[String], next_ms: u64) -> String {
         let has_logs = self.state().has_logs;
-        let label = label_of(&self.command);
+        let label = self.label();
         let command = if label.is_empty() { String::new() } else { format!(": {label}") };
         let summary =
             format!("Check-in, not a completion: background shell task {} wrote no output for {}{command}", self.id, most_significant_duration(silent_ms));
@@ -925,7 +969,8 @@ impl Job {
             "<task-notification>".to_owned(),
             format!("<task-id>{}</task-id>", escape_field(&self.id)),
             "<status>completed</status>".to_owned(),
-            format!("<summary>{}</summary>", escape_field(&self.notice_summary("completed", None))),
+            "<exit-code>n/a</exit-code>".to_owned(),
+            format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))),
             format!("<result>\nRetrieve output with task read (task_id: {}) only if it has not already been received.\n</result>", self.id),
             "</task-notification>".to_owned(),
         ]
@@ -936,22 +981,23 @@ impl Job {
     pub(super) fn notification(&self, output: &str) -> String {
         let state = self.state();
         let Some(facts) = self.end_of(&state) else { return String::new() };
-        let duration = state.finished_ms.map(|f| format_duration(f.saturating_sub(self.shown_started(&state))));
-        let head = [facts.exit_code.map(|c| format!("exit code: {c}")), duration.map(|d| format!("duration: {d}"))]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(", ");
-        let result = [head.as_str(), output].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
+        let duration = state.finished_ms.map(|f| f.saturating_sub(self.shown_started(&state))).filter(|ms| *ms >= NOTICE_DURATION_MS);
+        let duration = duration.map(|ms| format!("duration: {}", format_duration(ms))).unwrap_or_default();
+        let result = [duration.as_str(), output].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n");
         let status = facts.status.as_str();
-        let summary = self.notice_summary(status, facts.exit_code);
         let mut out = vec!["<task-notification>".to_owned(), format!("<task-id>{}</task-id>", escape_field(&self.id)), format!("<status>{status}</status>")];
-        if let Some(code) = facts.exit_code {
-            out.push(format!("<exit-code>{code}</exit-code>"));
+        match facts.exit_code {
+            Some(0) if facts.status == JobStatus::Completed => {}
+            Some(code) => out.push(format!("<exit-code>{code}</exit-code>")),
+            None if facts.status == JobStatus::Completed => out.push("<exit-code>n/a</exit-code>".to_owned()),
+            None => {}
         }
-        out.push(format!("<summary>{}</summary>", escape_field(&summary)));
+        out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
         if state.has_logs {
-            out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
+            // Output that is here names its log itself where it is cut.
+            if matches!(output, "" | "(no output)" | "(no new output)") {
+                out.push(format!("<output-file>{}</output-file>", escape_field(&shown_path(&self.stdout_log))));
+            }
             if let Some(note) = self.log_note() {
                 out.push(escape_field(&note));
             }

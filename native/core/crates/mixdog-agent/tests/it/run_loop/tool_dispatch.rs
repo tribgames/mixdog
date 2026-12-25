@@ -1274,6 +1274,30 @@ async fn a_tool_results_tool_meta_rides_its_message_and_its_stored_row() {
         assert!(out.transcript.iter().filter(|m| m.tool_call_id() != Some("c1")).all(|m| m.tool_meta.is_none()));
     }
 }
+
+/// A failed command that left processes running names their task to its card as a successful one does.
+#[tokio::test]
+async fn a_failed_tools_meta_rides_its_message_as_a_results_does() {
+    struct Failing(JsonValue);
+    #[async_trait]
+    impl Tool for Failing {
+        fn spec(&self) -> &ToolSpec {
+            static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+            SPEC.get_or_init(|| Echo::tool().spec().clone())
+        }
+        async fn call(&self, _ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+            let mut error = ToolError::new(ToolErrorCode::Cancelled, "Error: cut");
+            error.partial = Some(Box::new(ToolOutput { meta: Some(self.0.clone()), ..ToolOutput::default() }));
+            Err(error)
+        }
+    }
+    let meta = json!({ "code": "shell-survivors", "executionId": "t1", "card": { "label": "npm test" } });
+    let h = Harness::new(vec![turn(vec![call("c1", "echo", json!({})), done(StopReason::ToolUse)]), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let out = finish(h.run(config(), vec![Arc::new(Failing(meta.clone()))], vec![AgentMessage::user("go")])).await;
+    let result = out.transcript.iter().find(|m| m.tool_call_id() == Some("c1")).expect("tool result");
+    assert_eq!((result.tool_meta.as_ref(), result.text()), (Some(&meta), "Error: cut".into()));
+}
+
 #[tokio::test]
 async fn turn_limits_answer_extra_calls_unrun_and_forbid_tools_after_the_notice() {
     let h = Harness::new(vec![

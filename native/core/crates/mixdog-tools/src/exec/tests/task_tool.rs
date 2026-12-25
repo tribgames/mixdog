@@ -2,6 +2,77 @@
 
 use super::*;
 
+/// The id the model reads in the note of a shell result.
+fn told_id(output: ToolOutput) -> String {
+    let [ToolPart::Text(text)] = &output.parts[..] else { panic!("one text: {output:?}") };
+    let note = mixdog_protocol::short_note::short_result(text, output.meta.as_ref().expect("a marked result")).expect("a start note");
+    note.strip_prefix("task ").and_then(|rest| rest.split_once(':')).expect("a task's note").0.to_owned()
+}
+
+/// A job keeps its own id; the short one the model reads is made from it, and names it to `task` in its own conversation only.
+#[tokio::test]
+async fn a_job_answers_to_the_short_id_made_from_its_own() {
+    let rig = rig();
+    let started = rig.shell.call(&ctx(&rig, "same"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    assert_eq!(started.meta.as_ref().unwrap()["executionId"], "task-same");
+    let id = told_id(started);
+    assert_eq!(id, "bpzv7sn");
+    let call = |action: &str, id: &str| serde_json::json!({"action": action, "task_id": id});
+    let mut other = ctx(&rig, "o1");
+    other.thread_id = ThreadId::from("other");
+    assert_eq!(body(rig.task.call(&other, call("cancel", &id)).await), "Error: task not found: bpzv7sn");
+    let c = ctx(&rig, "t1");
+    assert!(body(rig.task.call(&c, call("cancel", &id)).await).contains("task_id: task-same\n"));
+    assert!(body(rig.task.call(&c, call("read", "task-same")).await).contains("status: cancelled\n"));
+}
+
+/// Two jobs of one conversation whose short ids are the same: the id is refused, and the longer ones it names are not.
+#[tokio::test]
+async fn a_short_id_two_jobs_share_is_refused_and_a_longer_one_is_not() {
+    let rig = rig();
+    let start = serde_json::json!({"command": "sleep 100", "background": true});
+    for call in ["x81986", "x141857"] {
+        assert_eq!(told_id(rig.shell.call(&ctx(&rig, call), start.clone()).await.unwrap()), "bi6v2bf");
+    }
+    let c = ctx(&rig, "t1");
+    let call = |id: &str| serde_json::json!({"action": "cancel", "task_id": id});
+    let refused = body(rig.task.call(&c, call("bi6v2bf")).await);
+    assert_eq!(refused, "Error: \"bi6v2bf\" names more than one task: bi6v2bfweovsi1, bi6v2bfl4k1hd2. Nothing was done; use one of these ids.");
+    assert!(rig.runtime.list(&c.thread_id).iter().all(|job| job.is_running()));
+    assert!(body(rig.task.call(&c, call("bi6v2bfl4k1hd2")).await).contains("task_id: task-x81986\n"));
+}
+
+/// An agent's tag that is also a job's id names two tasks: neither is touched.
+#[tokio::test]
+async fn an_id_that_is_also_an_agents_tag_is_refused() {
+    struct Tagged(Arc<FakeAgentTasks>);
+    impl AgentTasks for Tagged {
+        fn list(&self, owner: &ThreadId) -> Vec<AgentTaskRow> {
+            self.0.list(owner)
+        }
+        fn view(&self, owner: &ThreadId, task_id: &str) -> Option<AgentTaskView> {
+            self.0.view(owner, task_id)
+        }
+        fn tagged(&self, _: &ThreadId, tag: &str) -> Option<String> {
+            matches!(tag, "task-l1" | "bnotes1").then(|| "task_agent_1".to_owned())
+        }
+        fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<AgentTaskCancellation> {
+            self.0.cancel(owner, task_id, reason)
+        }
+        fn acknowledge(&self, _: &str) {}
+    }
+    let rig = rig();
+    let agents = FakeAgentTasks::running();
+    let task = TaskTool::new(rig.runtime.clone()).with_agent_tasks(Arc::new(Tagged(agents.clone())));
+    rig.shell.call(&ctx(&rig, "l1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    let c = ctx(&rig, "t1");
+    let refused = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-l1"})).await);
+    assert!(refused.starts_with("Error: \"task-l1\" names more than one task: b") && refused.contains(", task_agent_1."), "{refused}");
+    assert!(rig.runtime.list(&c.thread_id)[0].is_running() && agents.cancelled.lock().unwrap().is_empty());
+    let cancelled = body(task.call(&c, serde_json::json!({"action": "cancel", "task_id": "bnotes1"})).await);
+    assert!(cancelled.contains("cancelled: agent/"), "{cancelled}");
+}
+
 /// `task-tool.mjs:113-116`, `:466-514`: `task` lists the agent tasks beside the shell jobs and reads and cancels one by the id
 /// `agent` returned; an id nothing holds is still not found.
 #[tokio::test]
@@ -176,7 +247,7 @@ async fn a_running_background_shell_is_listed_and_read_as_its_header() {
     let c = ctx(&rig, "c0");
     // A running shell `sleep 100`, id task-gold.
     let started = body(rig.shell.call(&ctx(&rig, "gold"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(started.starts_with("background task\ntask_id: task-gold\nlabel: sleep 100\nstatus: running\nstarted: 2026-01-02T03:04:05.678Z\n"), "{started}");
+    assert!(started.starts_with("background task\ntask_id: task-gold\nstatus: running\nlogs: "), "{started}");
     assert_eq!(body(rig.task.call(&c, serde_json::json!({"action": "list"})).await), "background tasks: 1\n- task-gold shell/shell running label=sleep 100");
     // `task read` of a running task that holds no result renders the bare header.
     let job = rig.runtime.get(&ThreadId::from("t"), "task-gold").unwrap();
@@ -221,13 +292,13 @@ async fn a_timeout_a_cancel_a_hold_and_a_background_start_each_answer_with_their
     let held = body(rig.shell.call(&ctx(&rig, "g3"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 1000})).await);
     assert_eq!(
         normalize(&held),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nmoved to background after the 1s hold; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nmoved to background after the 1s hold\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
     );
 
     let started = body(rig.shell.call(&ctx(&rig, "g4"), serde_json::json!({"command": "echo tick; Start-Sleep 30", "background": true})).await);
     assert_eq!(
         normalize(&started),
-        "background task\ntask_id: JOB\nlabel: echo tick; Start-Sleep 30\nstatus: running\nstarted: TS\nlogs: LOGS\nstarted in the background; still running. Its result is delivered automatically when it finishes.\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\" — still running, not an error\n\n[stdout]\ntick\n"
+        "background task\ntask_id: JOB\nstatus: running\nlogs: LOGS\nstarted in the background\n\n[progress] 0.0 KB, 1 lines so far · last line: \"tick\"\n\n[stdout]\ntick\n"
     );
 
     let c = ctx(&rig, "g5");
@@ -256,7 +327,7 @@ async fn a_caller_that_must_have_the_answer_sooner_ends_the_shell_hold_then() {
     let held = body(rig.shell.call(&c, serde_json::json!({"command": "echo tick; Start-Sleep 30", "wait_ms": 600000})).await);
     assert!(asked.elapsed() < std::time::Duration::from_secs(10), "the hold ran past the caller's time: {held}");
     assert!(held.starts_with("background task\ntask_id: task-d1\n"), "{held}");
-    assert!(regex::Regex::new(r"\nmoved to background after the [01]s hold; still running\. ").unwrap().is_match(&held), "{held}");
+    assert!(regex::Regex::new(r"\nmoved to background after the [01]s hold\n").unwrap().is_match(&held), "{held}");
 }
 
 /// `task read` of a finished task (its result once, then nothing new), of a running one, and `list` of both.
@@ -297,7 +368,8 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
     }
     taken.changed().await.expect("the collector takes the output");
     let output = rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "task-b"})).await.unwrap();
-    assert!(output.meta.is_none(), "a running read cannot consume a future completion");
+    let code = output.meta.as_ref().map(|meta| meta["code"].clone());
+    assert_eq!(code, Some("task-view".into()), "a running read cannot consume a future completion");
     let running = normalize(&body(Ok(output)));
     assert!(running.starts_with("background task\ntask_id: JOB\nsurface: shell\nstatus: running\nstarted: TS\nlogs: LOGS\n\n"), "{running}");
     assert!(running.ends_with("[stdout]\ntick\n") && !running.contains("Wait ceiling"), "{running}");
@@ -416,9 +488,12 @@ async fn a_background_end_goes_to_the_calls_notify_hook_first() {
     assert_eq!(seen[0].1["status"], "cancelled");
     assert_eq!(seen[0].1["type"], "shell_task_result");
     assert!(owner.0.lock().unwrap().is_empty());
-    // The whole meta of a cancelled job.
+    // The whole meta of a cancelled job; the card's facts are beside the text, not in it.
+    let mut meta = seen[0].1.clone();
+    let card = meta.as_object_mut().unwrap().remove("card").expect("the card's facts");
+    assert_eq!((card["summary"].as_str(), card["exitCode"].as_str()), (Some("Shell task was cancelled (exit 137): sleep 100"), Some("137")));
     assert_eq!(
-        seen[0].1,
+        meta,
         serde_json::json!({
             "caller_session_id": "t", "execution_id": "task-c1", "execution_surface": "shell",
             "instruction": "Shell task was cancelled (exit 137)", "status": "cancelled", "type": "shell_task_result"

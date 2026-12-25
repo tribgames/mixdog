@@ -88,7 +88,9 @@ pub use checkin::CHECK_IN_STATUS;
 use checkin::CheckIns;
 pub use checkin::check_in_interval_ms;
 pub use checkin::checked_in_job;
+pub use registry::CommandMask;
 pub use registry::ExecRuntime;
+pub(crate) use registry::KeptJob;
 pub use registry::StartError;
 pub use state::Job;
 use state::*;
@@ -162,8 +164,9 @@ pub trait TaskNotifier: Send + Sync {
 
     /// [`Self::finished_tracked`] with the report's hold on the turn loops waiting on the job: a notifier that hands the report on
     /// asynchronously carries `hold` with it until the owner's queue has the report; one that delivers before it returns (the
-    /// default) lets it go then.
-    #[allow(clippy::too_many_arguments, reason = "finished_tracked's arguments and the report's hold")]
+    /// default) lets it go then. `card`: what the user's card shows beyond the notification (`completion_card_text`), never sent
+    /// to the model; a notifier that shows no card drops it.
+    #[allow(clippy::too_many_arguments, reason = "finished_tracked's arguments, the card's facts and the report's hold")]
     async fn finished_held(
         &self,
         owner: &ThreadId,
@@ -172,8 +175,10 @@ pub trait TaskNotifier: Send + Sync {
         incarnation: Option<TaskIncarnation>,
         status: &str,
         notification: String,
+        card: Option<serde_json::Value>,
         hold: Option<mixdog_core_api::work_provenance::WorkLease>,
     ) -> bool {
+        drop(card);
         let delivered = self.finished_tracked(owner, surface, task_id, incarnation, status, notification).await;
         drop(hold);
         delivered
@@ -571,6 +576,9 @@ pub fn most_significant_duration(ms: u64) -> String {
     }
 }
 
+/// The run time from which a completion says how long the task took.
+const NOTICE_DURATION_MS: u64 = 60_000;
+
 /// One waited task's silence (`{ taskId, silentMs, hung }`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WaitedSilence {
@@ -675,7 +683,9 @@ impl TailDigest {
         if let Some(eta) = &self.eta {
             parts.push(format!("ETA {}", eta.as_str(body)));
         }
-        format!("[progress] {} — still running, not an error", parts.join(" · "))
+        let progress = parts.join(" · ");
+        // The start notice says the status itself.
+        if initial { format!("[progress] {progress}") } else { format!("[progress] {progress} — still running, not an error") }
     }
 
     #[cfg(test)]
@@ -806,6 +816,7 @@ mod tests {
             settled: watch::channel(settled).0,
             output_changed: watch::channel(0).0,
             delivered_changed: Some(runtime.delivered_changed.clone()),
+            mask: runtime.mask.clone(),
         }
     }
 
@@ -821,6 +832,119 @@ mod tests {
             process: None,
             started_at_ms,
         }
+    }
+
+    /// A completion says each fact once: a clean one its id, status and command, a failed one its exit and error too; the
+    /// log is named where the output is not here, and the time only of a long run.
+    #[test]
+    fn a_completion_says_each_fact_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        let note = |status: ExitStatus, killed: Option<KillReason>, finished_ms: u64, output: &str| {
+            let mut state = JobState::new(None);
+            state.exit = Some(ProcessExit { status, killed });
+            state.finished = true;
+            state.finished_ms = Some(finished_ms);
+            let job = Job { command: format!("npm test {}", "a".repeat(80)), ..test_job(&runtime, "task-n", dir.path(), state, true) };
+            job.notification(output).replace(&shown_path(&job.stdout_log), "LOG")
+        };
+        let label = format!("npm test {}…", "a".repeat(51));
+        assert_eq!(
+            note(ExitStatus::Code(0), None, 12_000, "[stdout]\nok\n"),
+            format!(
+                "<task-notification>\n<task-id>task-n</task-id>\n<status>completed</status>\n<summary>Shell task \"{label}\"</summary>\n<result>\n[stdout]\nok\n\n</result>\n</task-notification>"
+            )
+        );
+        assert_eq!(
+            note(ExitStatus::Code(2), None, 135_000, "(no new output)"),
+            format!(
+                "<task-notification>\n<task-id>task-n</task-id>\n<status>completed</status>\n<exit-code>2</exit-code>\n<summary>Shell task \"{label}\"</summary>\n<output-file>LOG</output-file>\n<result>\nduration: 2m 5s\n(no new output)\n</result>\n</task-notification>"
+            )
+        );
+        let empty = note(ExitStatus::Code(0), None, 12_000, "");
+        assert!(empty.contains("<output-file>LOG</output-file>\n</task-notification>"), "{empty}");
+        let timed_out = note(ExitStatus::Code(1), Some(KillReason::TimeLimit), 12_000, "[stdout]\nhalf\n");
+        assert!(
+            timed_out.contains("<status>failed</status>\n<exit-code>124</exit-code>\n") && timed_out.contains("<error>timed out before completing"),
+            "{timed_out}"
+        );
+    }
+
+    /// A remembered password that a cut crosses is masked before the cut, in the note, the card and every label.
+    #[test]
+    fn a_password_that_a_cut_crosses_leaves_no_part_of_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        runtime.set_mask(Box::new(|owner, text| {
+            assert_eq!(owner.as_str(), "t1");
+            text.replace("hunter2  swordfish-battery-staple", "[redacted]")
+        }));
+        // One lead for each cut: the note's 60, a label's 120, the card's 160.
+        for lead in [45, 105, 145] {
+            let mut state = JobState::new(None);
+            state.exit = Some(ProcessExit { status: ExitStatus::Code(0), killed: None });
+            state.finished = true;
+            state.finished_ms = Some(12_000);
+            let command = format!("{} hunter2  swordfish-battery-staple --rest {}", "a".repeat(lead), "b".repeat(100));
+            let job = Job { command, ..test_job(&runtime, "task-n", dir.path(), state, true) };
+            for (what, text) in [
+                ("note", job.notification("[stdout]\nok\n")),
+                ("survivors", job.survivors_notification()),
+                ("card", job.notice_card("completed").to_string()),
+                ("check-in", job.check_in_notification(60_000, &[], 60_000)),
+                ("task read", job.render(false, None)),
+            ] {
+                assert!(!text.contains("hunter2") && !text.contains("swordfish"), "{lead} {what}: {text}");
+            }
+        }
+    }
+
+    /// The card's text, put together from the note and the facts beside it, is the envelope a card always showed.
+    #[test]
+    fn the_card_of_a_completion_shows_the_whole_command_the_exit_and_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let runtime = ExecRuntime::new(test_config(dir.path(), Arc::new(SpawnTasks::new(Arc::new(NoopPublisher), || 20_000)), Arc::new(|| 20_000)));
+        let command = format!("npm test <{}>", "a".repeat(200));
+        let shown = format!("npm test &lt;{}…", "a".repeat(150));
+        for (status, killed, finished_ms, output, task, exit, outcome, time, error) in [
+            (ExitStatus::Code(0), None, 12_000, "[stdout]\nok\n", "completed", "0", "completed", "2.0s", ""),
+            (ExitStatus::Code(2), None, 135_000, "(no new output)", "completed", "2", "completed", "2m 5s", ""),
+            (ExitStatus::Code(0), None, 135_000, "", "completed", "0", "completed", "2m 5s", ""),
+            (ExitStatus::Code(0), None, 12_000, "", "completed", "0", "completed", "2.0s", ""),
+            (
+                ExitStatus::Code(1),
+                Some(KillReason::TimeLimit),
+                12_000,
+                "",
+                "failed",
+                "124",
+                "failed",
+                "2.0s",
+                "<error>timed out before completing (exit 124)</error>\n",
+            ),
+        ] {
+            let mut state = JobState::new(None);
+            state.exit = Some(ProcessExit { status, killed });
+            state.finished = true;
+            state.finished_ms = Some(finished_ms);
+            let job = Job { command: command.clone(), ..test_job(&runtime, "task-n", dir.path(), state, true) };
+            let note = job.notification(output);
+            let card = job.notice_card(task);
+            let text = mixdog_protocol::text_class::completion_card_text(&note, &card).expect("a card");
+            assert_eq!(mixdog_protocol::text_class::completion_note(&text), Some(note), "the note comes back from its card's text");
+            let text = text.replace(&shown_path(&job.stdout_log), "LOG");
+            let body = if output.is_empty() { String::new() } else { format!("{output}\n") };
+            assert_eq!(
+                text,
+                format!(
+                    "<task-notification>\n<task-id>task-n</task-id>\n<status>{task}</status>\n<exit-code>{exit}</exit-code>\n<summary>Shell task {outcome} (exit {exit}): {shown}</summary>\n<output-file>LOG</output-file>\n<result>\nexit code: {exit}, duration: {time}\n{body}</result>\n{error}</task-notification>"
+                )
+            );
+        }
+        let job = Job { command, survivors: true, ..test_job(&runtime, "task-n", dir.path(), JobState::new(None), true) };
+        let note = job.survivors_notification();
+        let text = mixdog_protocol::text_class::completion_card_text(&note, &job.notice_card("completed")).expect("a card");
+        assert_eq!(mixdog_protocol::text_class::completion_note(&text), Some(note));
     }
 
     #[test]
@@ -2349,7 +2473,7 @@ mod tests {
 
         let sent = notices.0.lock().unwrap();
         assert_eq!(sent.len(), 1);
-        assert!(sent[0].1.contains("duration: 12.5s"), "{}", sent[0].1);
+        assert!(!sent[0].1.contains("duration:"), "12.5s is not long: {}", sent[0].1);
         assert!(sent[0].1.contains("[log incomplete]"), "{}", sent[0].1);
         drop(sent);
 
@@ -2487,7 +2611,9 @@ mod tests {
         let job4 = Arc::new(Job { stdout_log: out4, stderr_log: err4, logs: Some(writer4.clone()), ..test_job(&runtime, id4, dir.path(), state4, false) });
         finish_job(&job4, Some(ProcessExit { status: ExitStatus::Code(0), killed: None }), &runtime, writer4).await;
         assert_eq!(job4.state().retained_output_bytes(), 0);
-        assert_eq!(job4.pending_completion_output().as_deref(), Some("(no new output)"));
+        assert_eq!(job4.pending_completion_output().as_deref(), Some("(no output)"), "it never wrote anything");
+        let told = mixdog_protocol::short_note::short_note(&job4.notification("(no output)")).expect("a completion");
+        assert!(told.contains(" output=\"none\" log=\""), "{told}");
         assert_eq!(job4.read_output(ReadOptions { tail: true, terminal: true, ..ReadOptions::default() }), "(no output)");
 
         let (queued_job, _cancel, _qlogs) =

@@ -48,6 +48,13 @@ static EARLIER_DUMPS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r
 /// stored key order, display ids and UI diffs left out.
 pub trait MessageRows: Send + Sync {
     fn row(&self, message: &AgentMessage) -> JsonValue;
+
+    /// [`Self::row`] without what only a card shows: what an archive, a budget or a hash of the history may hold.
+    fn model_row(&self, message: &AgentMessage) -> JsonValue {
+        let mut row = self.row(message);
+        mixdog_protocol::message_class::without_display_facts(&mut row);
+        row
+    }
 }
 
 pub struct TailContext<'a> {
@@ -97,7 +104,7 @@ fn execution_tokens(ctx: &TailContext<'_>, messages: &[AgentMessage]) -> u64 {
 
 /// The stored row without what never reaches the model: UI diffs must not displace execution evidence.
 fn budget_row(ctx: &TailContext<'_>, m: &AgentMessage) -> JsonValue {
-    let mut row = ctx.rows.row(m);
+    let mut row = ctx.rows.model_row(m);
     if let Some(fields) = row.as_object_mut() {
         fields.shift_remove("uiDiff");
         if let Some(meta) = fields.get_mut("meta").and_then(JsonValue::as_object_mut) {
@@ -214,7 +221,7 @@ fn without_stale_replay(messages: &[AgentMessage]) -> Vec<AgentMessage> {
 /// content-addressed file and the dump repeats only a reference to it. The session's sensitive
 /// values are redacted in both (Node `redactSensitiveMessages`).
 async fn serialize_archive(ctx: &TailContext<'_>, transcript: &[AgentMessage]) -> Result<String, String> {
-    let rows = ctx.redactor.redact(transcript.iter().map(|m| ctx.rows.row(m)).collect());
+    let rows = ctx.redactor.redact(transcript.iter().map(|m| ctx.rows.model_row(m)).collect());
     // Conservative capacity so oversized rows externalized to blobs do not pre-allocate their full size.
     let mut out = String::with_capacity(transcript.len().saturating_mul(256).min(64 * 1024));
     for (message, mut row) in transcript.iter().zip(rows) {
@@ -284,7 +291,7 @@ fn recovery_reminder(archive: &Artifact, previous: &[AgentMessage], latest: Opti
     let latest_line = latest
         .map_or(String::new(), |g| format!(" The latest execution group (message indices {}-{}) is on lines {}-{}.", g.start, g.end - 1, g.start + 1, g.end));
     let text = format!(
-        "<system-reminder>\nSome execution history was omitted or shortened to fit the tool-history budget. This is not an instruction to repeat those calls. The original calls, outcomes, and earlier recovery references are available at {} (sha256:{}). The dump is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read only missing evidence when needed.{latest_line}{}\n</system-reminder>",
+        "<system-reminder>\nSome execution history was omitted or shortened. Do not repeat those calls: the originals are available at {} (sha256:{}). It is JSONL: line N+1 is message index N; an \"archivedMessage\" line names the file holding that message, so search its directory too. Read there only what is missing.{latest_line}{}\n</system-reminder>",
         archive.path, archive.sha256, earlier_line
     );
     let mut message = AgentMessage::sourced(Source::CompactExecutionRecovery, text.clone());
@@ -400,7 +407,7 @@ fn group_stand_in(group: GroupSpan, archive: &Artifact) -> AgentMessage {
     let mut message = AgentMessage::sourced(
         Source::CompactContext,
         format!(
-            "<system-reminder>\nThe latest execution group ({} messages, message indices {}-{}) was archived without interpretation at {} (sha256:{}), lines {}-{}. This is not an instruction to repeat those calls. Read the original calls, arguments and outcomes there if needed.\n</system-reminder>",
+            "<system-reminder>\nThe latest execution group ({} messages, message indices {}-{}) was archived without interpretation at {} (sha256:{}), lines {}-{}. Do not repeat those calls: read the originals there if needed.\n</system-reminder>",
             group.len(),
             group.start,
             group.end - 1,
@@ -871,6 +878,36 @@ mod tests {
             !acp_out.messages.iter().any(|m| m.role() == Role::Tool && m.text() == payload),
             "acp-antigravity must not admit the ~15k-token verbatim payload into a 12,800-token tail budget"
         );
+    }
+
+    /// A row that still holds what its card shows beside the text archives, counts and hashes as the row without it.
+    #[tokio::test]
+    async fn an_archive_and_a_summary_header_know_nothing_of_a_cards_facts() {
+        struct Carded(bool);
+        impl MessageRows for Carded {
+            fn row(&self, message: &AgentMessage) -> JsonValue {
+                let mut row = RawRows.row(message);
+                row["meta"] = serde_json::json!({ "source": "task-notification", "execution": { "id": "t1" } });
+                row["toolMeta"] = serde_json::json!({ "code": "shell-report" });
+                if self.0 {
+                    let card = serde_json::json!({ "summary": "Shell task completed (exit 0): npm run everything" });
+                    row["meta"]["execution"]["card"] = card.clone();
+                    row["meta"]["taskCard"] = card.clone();
+                    row["toolMeta"]["card"] = card;
+                }
+                row
+            }
+        }
+        let owner = ProviderId::from("openai");
+        let meter = MessageMeter { media: &NoMedia, replay_owner: &owner };
+        let transcript = vec![AgentMessage::user("note"), AgentMessage::tool_text("call-1", "started", ToolKind::Normal)];
+        let mut seen = Vec::new();
+        for rows in [Carded(false), Carded(true)] {
+            let ctx = TailContext { meter: &meter, rows: &rows, archive: &MemoryArchive, redactor: &NoRedaction, preview: false };
+            let archived = serialize_archive(&ctx, &transcript).await.expect("archive");
+            seen.push((archived, execution_tokens(&ctx, &transcript), super::super::fresh::compact_header(&rows, &transcript)));
+        }
+        assert_eq!(seen[1], seen[0]);
     }
 
     /// Defect caught: moving redacted rows by value in `serialize_archive` must preserve whole-batch

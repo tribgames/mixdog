@@ -3209,6 +3209,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_store::work_provenance::WorkProvenanceStore::in_memory()
     });
     b.exec.set_provenance(work_provenance.clone());
+    b.exec.set_mask(Box::new({
+        let sensitive = sensitive.clone();
+        move |owner, command| sensitive.redact_text(owner.as_str(), command)
+    }));
     let activity = mixdog_core::run_host::agent_activity::AgentActivity::new(late.clone());
     let job_board = mixdog_agent::agent_tool::board::JobBoard::new(
         clock_agent.clone(),
@@ -3982,7 +3986,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         requests: mixdog_core::run_host::compaction_world::ProcessSessionRequests::new(side_store.clone()),
         summaries: summaries.clone(),
     };
-    let compaction_world = Arc::new(mixdog_core::run_host::compaction_world::ProcessCompactionWorld::new(compaction_services));
+    let compaction_world = Arc::new(
+        mixdog_core::run_host::compaction_world::ProcessCompactionWorld::new(compaction_services)
+            .with_cache_lapse(mixdog_core::run_host::run_seams::cache_lapse(clock_agent.clone(), warmer.clone())),
+    );
     let config_seams = Arc::new(
         mixdog_core::run_host::run_seams::ConfigRunSeams::new(config.clone(), agents.clone(), b.package_root.join("src"), b.data_dir.clone(), b.env.clone())
             .with_main_route({
@@ -4109,6 +4116,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             let (docs, reader, facts, route_traits) = (documents.clone(), attachments.clone(), attachment_facts.clone(), route_traits.clone());
             let routes = routes.clone() as Arc<dyn mixdog_core_ports::ports::route::LiveRoute>;
             move |thread: &mixdog_core_api::ids::ThreadId, provider: &str| {
+                let route = routes.route(thread);
+                let model = route.get("model").and_then(serde_json::Value::as_str).unwrap_or_default();
                 let lowering = Arc::new(
                     mixdog_core::run_host::media::MediaLowering::new(
                         thread.clone(),
@@ -4118,7 +4127,13 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
                         route_traits.no_documents(provider),
                         mixdog_protocol::ProviderId::from(provider),
                     )
-                    .with_model(routes.route(thread).get("model").and_then(serde_json::Value::as_str).unwrap_or_default()),
+                    .with_model(model)
+                    .with_route(Arc::new(mixdog_core::run_host::media_route::MediaRoute::new(
+                        thread.clone(),
+                        provider,
+                        model,
+                        route_traits.clone(),
+                    ))),
                 );
                 (
                     lowering.clone() as Arc<dyn mixdog_agent::compact::estimate::MediaMeter>,
@@ -6696,9 +6711,9 @@ impl mixdog_services::voice::SessionPromptSource for DirectoryVoicePromptSource 
         if let Ok(items) = directory.transcript_tail_items(thread, 32).await {
             for item in items.iter().rev() {
                 match item {
-                    mixdog_protocol::ThreadItem::UserMessage { display_text, .. } if context.recent_texts.len() < 10 => {
+                    mixdog_protocol::ThreadItem::UserMessage { display_text, details, .. } if context.recent_texts.len() < 10 => {
                         if !display_text.trim().is_empty() {
-                            context.recent_texts.push(display_text.as_str().to_owned());
+                            context.recent_texts.push(mixdog_core_session::session::user_text_for_model(display_text, details));
                         }
                     }
                     mixdog_protocol::ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. }

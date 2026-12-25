@@ -244,8 +244,19 @@ Never poll or wait for it: when no other work remains, say what is still running
     )
 }
 
+/// What marks a [`kept`] text on its row, for the short form a model reads it in.
+pub(crate) fn kept_meta(task: &str) -> Value {
+    json!({ "code": mixdog_protocol::short_note::TASK_VIEW, "executionId": task })
+}
+
+/// A [`kept`] text as the agent's model reads it.
+pub fn kept_answer(text: &str, task: &str) -> Value {
+    result_text(mixdog_protocol::short_note::short_result(text, &kept_meta(task)).unwrap_or_else(|| text.to_owned()), false)
+}
+
 /// The answer to a call the agent makes again while Mixdog still goes on with the same call as background task `task`.
 pub fn kept_again(tool: &str, task: &str) -> String {
+    let task = mixdog_protocol::short_note::short_id(task);
     format!(
         "The same call of `{tool}` is still running as Mixdog background task `{task}`: it was not run again. Its result is delivered to you \
 automatically when it ends and starts your next turn; when no other work remains, say what is still running and end the turn."
@@ -266,6 +277,7 @@ End your turn now and wait: the user's answer will be delivered to you automatic
 /// The answer when the agent repeats the same pending user-input call (`ask_user`, `handoff_user`) while Mixdog is
 /// still waiting for the user's answer on background task `task`.
 pub fn kept_again_user_input(tool: &str, task: &str) -> String {
+    let task = mixdog_protocol::short_note::short_id(task);
     format!(
         "The same `{tool}` prompt is still open waiting for the user as Mixdog background task `{task}`: it was not asked again. \
 No response yet is NOT approval or dismissal. Do not assume an answer, do not proceed with a recommended option or further work, do not call more tools, and do not cancel this task. \
@@ -276,6 +288,7 @@ End your turn now and wait: the user's answer will be delivered to you automatic
 /// The refusal returned to any follow-up Mixdog tool call made in the same turn after a user-input call
 /// (`ask_user`, `handoff_user`) moved to background task `task` and is still waiting for the user.
 pub fn pending_user_input_refusal(task: &str) -> String {
+    let task = mixdog_protocol::short_note::short_id(task);
     format!(
         "A user-input prompt (task_id: {task}) is still waiting for the user's answer; no response yet is not approval or dismissal. \
 Do not proceed with further tool calls or cancel it. End your turn now and wait for the user's response."

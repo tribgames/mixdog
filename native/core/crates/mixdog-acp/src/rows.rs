@@ -448,11 +448,21 @@ pub fn tool_result(iid: ItemId, call: &str, text: String, failed: bool, diff: Op
     commit(iid, "tool", row_of(&message))
 }
 
+/// The tool row of a call `call` that Mixdog goes on with as background task `task`, `text` naming it.
+pub fn tool_result_kept(iid: ItemId, call: &str, text: String, task: &str) -> ItemCommit {
+    commit(iid, "tool", row_of(&kept_message(call, text, task)))
+}
+
+fn kept_message(call: &str, text: String, task: &str) -> AgentMessage {
+    let mut message = AgentMessage::tool_text(call, text, ToolKind::Normal);
+    message.tool_meta = Some(crate::mcp::kept_meta(task));
+    message
+}
+
 /// Provisional tool row for a user-input call (`ask_user`, `handoff_user`) handed off to a background task: paired in
 /// model history, yet skipped by transcript result projection until the background call amends it with its real result.
-pub fn tool_result_pending(iid: ItemId, call: &str, text: String) -> ItemCommit {
-    let message = AgentMessage::tool_text(call, text, ToolKind::Normal);
-    let mut body = row_of(&message);
+pub fn tool_result_pending(iid: ItemId, call: &str, text: String, task: &str) -> ItemCommit {
+    let mut body = row_of(&kept_message(call, text, task));
     if let Some(obj) = body.as_object_mut() {
         obj.insert("meta".into(), json!({ "backgroundPending": true }));
     }

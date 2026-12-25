@@ -52,6 +52,7 @@ pub use invocation::skill_launcher_dir;
 pub use jobs::CHECK_IN_FIRST_MS;
 pub use jobs::CHECK_IN_LONGEST_MS;
 pub use jobs::CHECK_IN_STATUS;
+pub use jobs::CommandMask;
 pub use jobs::ElevationGate;
 pub use jobs::ExecConfig;
 pub use jobs::ExecRuntime;

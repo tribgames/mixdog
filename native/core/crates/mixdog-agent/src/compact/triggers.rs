@@ -12,10 +12,10 @@ use crate::message::AgentMessage;
 /// and inline media is what gets there. Tool-result media is the part
 /// compaction drops, so it alone arms the trigger; attachments the user sent
 /// survive compaction and would only make it repeat.
-const REQUEST_MEDIA_COMPACT_BYTES: u64 = 24_000_000;
+pub const REQUEST_MEDIA_COMPACT_BYTES: u64 = 24_000_000;
 /// Providers also cap the number of images plus native documents one request
 /// may carry (100 on Anthropic).
-const REQUEST_MEDIA_COMPACT_COUNT: u64 = 100;
+pub const REQUEST_MEDIA_COMPACT_COUNT: u64 = 100;
 
 /// The wire media one tool result carries, as the attachment store sizes it
 /// (a stored attachment by its recorded size, never by reading the blob).

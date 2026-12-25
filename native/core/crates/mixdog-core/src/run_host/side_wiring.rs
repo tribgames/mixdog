@@ -138,7 +138,7 @@ mod tests {
         let store = compaction.requests.saved.clone();
         let world: Arc<dyn super::super::compactors::CompactionWorld> = Arc::new(super::super::compaction_world::ProcessCompactionWorld::new(compaction));
         let thread = ThreadId::from("t");
-        let retiring = super::super::retiring_compactor::RetiringCompactor::new(Arc::new(Rewrites), world, thread.clone());
+        let retiring = super::super::retiring_compactor::RetiringCompactor::new(Arc::new(Rewrites), world, thread.clone(), None);
         let provider = Arc::new(MockProvider::new([]));
         let run = RunSide { thread: thread.clone(), provider_name: "mock".into(), provider, agent_owner: false };
         let saved = |compacted: bool| store.saved_request(&thread).map(|r| r.compacted == compacted);

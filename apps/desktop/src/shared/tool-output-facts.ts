@@ -13,7 +13,10 @@ import { isEmptyLookupResult } from '../../../../packages/protocol-client/src/ro
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { readRowsForDisplay } from '../../../../packages/protocol-client/src/rows/read-row-numbers.mjs';
 // @ts-expect-error Shared runtime module is JavaScript.
-import { parseTaskNotification } from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
+import {
+  parseTaskNotification,
+  shownTaskStart,
+} from '../../../../packages/protocol-client/src/shared/task-notification-envelope.mjs';
 
 export interface ToolHeaderFailure {
   kind: 'failed' | 'timeout' | 'stale' | 'cancelled';
@@ -685,7 +688,7 @@ function backgroundBlockTask(lines: string[]): ParsedBackgroundTask {
 export function parseBackgroundTaskEnvelope(text: string): ParsedBackgroundTask | null {
   const notification = parseTaskNotification(text);
   if (notification) return notificationTask(notification);
-  const lines = text.split('\n');
+  const lines = String(shownTaskStart(text)).split('\n');
   if ((lines[0] ?? '').trim() !== 'background task') return null;
   return backgroundBlockTask(lines);
 }

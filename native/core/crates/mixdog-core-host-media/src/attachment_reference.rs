@@ -5,19 +5,30 @@
 //! name, size, page count and text-layer status, and the path the model reads it from, so the
 //! model pulls in only the pages the request needs. Compaction uses this for the attachments of
 //! the latest message when they do not fit, and for every earlier message.
+//!
+//! Between compactions what was sent inline is not touched lightly: a provider's prompt cache
+//! answers only an unchanged prefix, so taking out an old image is paid for with everything after
+//! it. Old media goes, many at once, when a request would pass a hard limit, when reading it on
+//! every request has cost more than that ([`ReferencedMedia::overread`]), or when the cache ran out.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
-use mixdog_agent::compact::estimate::MediaMeter;
+use mixdog_agent::boundary::{CompactSettings, model_window_trigger_cap};
+use mixdog_agent::compact::estimate::{MediaMeter, MessageMeter};
 use mixdog_agent::compact::fresh::{AttachmentSeam, Preflight};
+use mixdog_agent::compact::messages::request_start;
 use mixdog_agent::compact::text_utils::StoredText;
+use mixdog_agent::compact::triggers::{REQUEST_MEDIA_COMPACT_BYTES, REQUEST_MEDIA_COMPACT_COUNT, ToolMediaMeter};
 use mixdog_agent::message::AgentMessage;
 use mixdog_ai::service::model_proxy_inline::{AttachmentReader, ReadError};
-use mixdog_core_api::domain::provider::{BinarySource, Content, ContentPart, DocumentSource, ImageSource};
+use mixdog_core_api::domain::provider::{BinarySource, Content, ContentPart, DocumentSource, ImageSource, Role};
+use mixdog_protocol::ProviderId;
 use mixdog_protocol::message_class::user_text::attachment_text;
 
 use super::media::{AttachmentFacts, FileKind, inline_file_kind};
+use super::media_route::MediaRoute;
 
 // Up to this many pages per read call: the cap the read tool enforces.
 pub use mixdog_tools::fs::READ_PDF_MAX_PAGES_PER_CALL;
@@ -184,9 +195,18 @@ pub fn is_referencable(part: &ContentPart) -> bool {
     }
 }
 
-/// `ATTACHMENT_INLINE_SHARE`: inline attachments may take at most this share of the model window,
-/// summed over the transcript.
+/// `ATTACHMENT_INLINE_SHARE`: the attachments of one message may take at most this share of the model window inline.
 const ATTACHMENT_INLINE_SHARE: f64 = 0.25;
+/// The newest messages with attachments that stay inline while older ones are taken out for what reading them costs.
+const LATEST_KEPT: usize = 8;
+/// About what the text standing for one attachment costs.
+const REFERENCE_TOKENS: u64 = 80;
+/// How often the taken-out tokens have been read from the cache for each token written anew behind them. Written at 1.25
+/// times the input price instead of read at 0.1, a token costs what 11.5 reads of one do (19 at the double price of a cache
+/// of an hour). Four times the first is asked for: nothing tells how much longer the conversation goes on, so a rebuild at
+/// its very end loses at most a quarter of what the reads had cost, while waiting for it gives up little of what is saved
+/// (`attachment_spend_tests`).
+const READS_PER_REBUILT_TOKEN: u64 = 46;
 /// `PDF_TEXT_MAX_BYTES / 4`: what a PDF costs at most when it lowers to text.
 const PDF_TEXT_MAX_TOKENS: u64 = 256 * 1024 / 4;
 
@@ -198,18 +218,95 @@ fn is_image_part(part: &ContentPart) -> bool {
     }
 }
 
+/// How a request is priced against the window of a session that never compacts on its own: nothing else makes room there.
+struct UncompactedWindow {
+    reserve_tokens: u64,
+    token_calibration: f64,
+}
+
+/// Which of `messages` the user attached their media to for the request in progress, steering messages included.
+fn attached_now(messages: &[AgentMessage]) -> impl Fn(usize) -> bool {
+    let start = messages.len().checked_sub(1).and_then(|last| request_start(messages, last));
+    move |index| start.is_some_and(|start| index >= start) && messages[index].role() == Role::User
+}
+
+/// What messages add to a request of each hard limit; `tokens` only where no compaction keeps them within the window.
+#[derive(Clone, Copy)]
+struct Load {
+    bytes: u64,
+    count: u64,
+    tokens: u64,
+}
+
+impl Load {
+    /// This load with one message's share of it replaced.
+    fn replacing(self, before: Self, after: Self) -> Self {
+        let swap = |whole: u64, before: u64, after: u64| whole.saturating_sub(before) + after;
+        Self {
+            bytes: swap(self.bytes, before.bytes, after.bytes),
+            count: swap(self.count, before.count, after.count),
+            tokens: swap(self.tokens, before.tokens, after.tokens),
+        }
+    }
+}
+
 /// The compaction seam over the attachment store.
 pub struct ReferencedMedia {
     files: Arc<dyn AttachmentFiles>,
     facts: Arc<dyn AttachmentFacts>,
     meter: Arc<dyn MediaMeter>,
+    /// The same media as the wire carries it.
+    wire: Arc<dyn ToolMediaMeter>,
+    window: Option<UncompactedWindow>,
+    /// Where the messages go, and whether it takes PDFs natively.
+    route: Option<(Arc<MediaRoute>, bool)>,
+    /// The next request writes the conversation anew whatever is in it.
+    lapsed: AtomicBool,
     /// The store's bytes, for the summarizer's stored text attachments.
     reader: Option<Arc<dyn AttachmentReader>>,
 }
 
 impl ReferencedMedia {
-    pub fn new(files: Arc<dyn AttachmentFiles>, facts: Arc<dyn AttachmentFacts>, meter: Arc<dyn MediaMeter>) -> Self {
-        Self { files, facts, meter, reader: None }
+    pub fn new<M: MediaMeter + ToolMediaMeter + 'static>(files: Arc<dyn AttachmentFiles>, facts: Arc<dyn AttachmentFacts>, media: Arc<M>) -> Self {
+        Self { files, facts, meter: media.clone(), wire: media, window: None, route: None, lapsed: AtomicBool::new(false), reader: None }
+    }
+
+    pub fn with_route(self, route: Arc<MediaRoute>, native_pdf: bool) -> Self {
+        Self { route: Some((route, native_pdf)), ..self }
+    }
+
+    /// The session's own settings: with automatic compaction off, the request is also kept within the window.
+    pub fn with_settings(self, settings: &CompactSettings) -> Self {
+        let window = (!settings.auto).then_some(UncompactedWindow {
+            reserve_tokens: settings.request_reserve_tokens,
+            token_calibration: if settings.token_calibration > 0.0 { settings.token_calibration } else { 1.0 },
+        });
+        Self { window, ..self }
+    }
+
+    /// The provider let the cache of the session's last request run out: nothing is lost by taking the old attachments out
+    /// of the next one.
+    pub fn with_lapsed_cache(self, lapsed: bool) -> Self {
+        Self { lapsed: AtomicBool::new(lapsed), ..self }
+    }
+
+    /// The session moved to another route in the middle of its turn.
+    pub fn route_changed(&self, provider: &str, model: &str) {
+        if let Some((route, _)) = &self.route {
+            route.changed(provider, model);
+        }
+    }
+
+    /// The route refused a request of `messages` for its size: media of that many bytes is over its limit from here on.
+    /// `false`, and nothing learned, when the messages carry none that can be taken out.
+    pub fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
+        let Some((route, native_pdf)) = &self.route else { return false };
+        let attached_now = attached_now(messages);
+        if !messages.iter().enumerate().any(|(index, m)| !attached_now(index) && self.inline_tokens(m, *native_pdf) > 0) {
+            return false;
+        }
+        route.refuse(messages.iter().map(|m| self.wire.bytes(&m.message.content, *native_pdf)).sum());
+        true
     }
 
     pub fn with_reader(self, reader: Arc<dyn AttachmentReader>) -> Self {
@@ -233,6 +330,104 @@ impl ReferencedMedia {
                 if native_pdf || is_image_part(p) { tokens } else { tokens.min(PDF_TEXT_MAX_TOKENS) }
             })
             .sum()
+    }
+
+    /// Carries the media of `messages[index]` by reference; `false` when none of it can be.
+    async fn reference_at(&self, messages: &mut [AgentMessage], index: usize) -> bool {
+        let rewritten = self.reference_media(&messages[index]).await;
+        let changed = rewritten != messages[index];
+        messages[index] = rewritten;
+        changed
+    }
+
+    fn replay_owner(&self) -> ProviderId {
+        self.route.as_ref().map_or_else(|| ProviderId::from(""), |(route, _)| route.provider())
+    }
+
+    /// The media bytes a request of the session's route is refused at, as far as it is known.
+    fn bytes_limit(&self) -> u64 {
+        self.route.as_ref().and_then(|(route, _)| route.refused_bytes()).map_or(REQUEST_MEDIA_COMPACT_BYTES, |refused| refused.min(REQUEST_MEDIA_COMPACT_BYTES))
+    }
+
+    /// The messages of `carriers` (index and inline tokens, oldest first) whose attachments have been read from the cache so
+    /// often that this alone cost more than writing anew what follows the first of them. Each reply after a message is a
+    /// request that read it, so the transcript itself tells, and an answer once given stands: taken-out attachments are text
+    /// from then on, and the kept ones start behind a shorter suffix. The newest stay, and those of the request in progress.
+    /// With the cache `lapsed` nothing has to be paid for.
+    fn overread(&self, messages: &[AgentMessage], carriers: &[(usize, u64)], lapsed: bool) -> Vec<usize> {
+        let attached_now = attached_now(messages);
+        let old: Vec<(usize, u64)> = carriers[..carriers.len().saturating_sub(LATEST_KEPT)]
+            .iter()
+            .map(|(index, tokens)| (*index, tokens.saturating_sub(REFERENCE_TOKENS)))
+            .filter(|(index, saved)| *saved > 0 && !attached_now(*index))
+            .collect();
+        if lapsed {
+            return old.into_iter().map(|(index, _)| index).collect();
+        }
+        let Some((oldest, _)) = old.first().copied() else { return Vec::new() };
+        // Every old attachment's reads, whatever is behind it.
+        let (mut most, mut after) = (0, 0);
+        let mut waiting = old.iter().rev().peekable();
+        for index in (oldest..messages.len()).rev() {
+            after += u64::from(messages[index].role() == Role::Assistant);
+            if let Some((_, saved)) = waiting.next_if(|(at, _)| *at == index) {
+                most += saved * after;
+            }
+        }
+        let owner = self.replay_owner();
+        let meter = MessageMeter { media: &*self.meter, replay_owner: &owner };
+        let (mut read, mut rebuilt, mut after) = (0, 0, 0);
+        // The start that gains most, over what its rebuild costs.
+        let mut best: Option<(u64, usize)> = None;
+        let mut waiting = old.iter().rev().peekable();
+        for index in (oldest..messages.len()).rev() {
+            rebuilt += meter.message(&messages[index]);
+            after += u64::from(messages[index].role() == Role::Assistant);
+            if let Some((_, saved)) = waiting.next_if(|(at, _)| *at == index) {
+                rebuilt = rebuilt.saturating_sub(*saved);
+                read += saved * after;
+                if let Some(gain) = read.checked_sub(rebuilt * READS_PER_REBUILT_TOKEN).filter(|gain| best.is_none_or(|(most, _)| *gain >= most)) {
+                    best = Some((gain, index));
+                }
+            }
+            // Nothing older can pay for what is behind it already.
+            if rebuilt * READS_PER_REBUILT_TOKEN > most {
+                break;
+            }
+        }
+        best.map_or_else(Vec::new, |(_, first)| old.iter().map(|(index, _)| *index).filter(|index| *index >= first).collect())
+    }
+
+    fn load(&self, messages: &[AgentMessage], native_pdf: bool) -> Load {
+        let content = || messages.iter().map(|m| &m.message.content);
+        Load {
+            bytes: content().map(|c| self.wire.bytes(c, native_pdf)).sum(),
+            count: content().map(|c| self.wire.count(c, native_pdf)).sum(),
+            tokens: self.window.as_ref().map_or(0, |_| {
+                let owner = self.replay_owner();
+                let meter = MessageMeter { media: &*self.meter, replay_owner: &owner };
+                let discount = if native_pdf { 0 } else { meter.text_pdf_discount(messages) };
+                meter.messages(messages).saturating_sub(discount)
+            }),
+        }
+    }
+
+    /// Whether the request passes `free` below the most tokens it may take of `context_window`.
+    fn fills_window(&self, load: Load, context_window: u64, free: u64) -> bool {
+        self.window.as_ref().filter(|_| context_window > 0).is_some_and(|w| {
+            let used = ((load.tokens + w.reserve_tokens) as f64 * w.token_calibration).round() as u64;
+            used >= model_window_trigger_cap(context_window).saturating_sub(free)
+        })
+    }
+
+    /// The request would be refused, or leave the answer no room.
+    fn is_over(&self, load: Load, context_window: u64) -> bool {
+        load.bytes >= self.bytes_limit() || load.count > REQUEST_MEDIA_COMPACT_COUNT || self.fills_window(load, context_window, 0)
+    }
+
+    /// Enough is free that the next turns' media passes no limit again: half of what a request takes, a quarter of the window.
+    fn has_room(&self, load: Load, context_window: u64) -> bool {
+        load.bytes <= self.bytes_limit() / 2 && load.count <= REQUEST_MEDIA_COMPACT_COUNT / 2 && !self.fills_window(load, context_window, context_window / 4)
     }
 
     /// `carriesTextlessScan`: a stored PDF with no text layer lowers to empty text for a provider
@@ -382,47 +577,46 @@ impl AttachmentSeam for ReferencedMedia {
     }
 
     async fn preflight(&self, messages: &[AgentMessage], context_window: u64, native_pdf: bool) -> Option<Preflight> {
+        let lapsed = self.lapsed.swap(false, Ordering::Relaxed);
         let budget = (context_window as f64 * ATTACHMENT_INLINE_SHARE).floor() as u64;
-        if budget == 0 {
-            return None;
-        }
         let mut next = messages.to_vec();
         // (index, inline tokens) of each message carrying attachments, oldest first.
         let mut carriers: Vec<(usize, u64)> = next.iter().enumerate().map(|(i, m)| (i, self.inline_tokens(m, native_pdf))).filter(|c| c.1 > 0).collect();
-        let before: u64 = carriers.iter().map(|c| c.1).sum();
-        let mut inline = before;
+        if carriers.is_empty() {
+            return None;
+        }
+        let inline_tokens_before = carriers.iter().map(|c| c.1).sum();
         let mut referenced = 0;
-        let latest = carriers.len().saturating_sub(1);
-        for pass in [true, false] {
-            // Each referenced message rewrites what the provider cached from it on. Stopping at the
-            // budget itself would do that again on every later attachment, so an overrun is taken
-            // down to half the budget; the latest attachments stay inline whenever they fit.
-            let floor = if !pass && inline > budget { budget / 2 } else { budget };
-            for (at, carrier) in carriers.iter_mut().enumerate() {
-                let take = if pass {
-                    carrier.1 > budget || self.carries_textless_scan(&next[carrier.0], native_pdf).await
-                } else {
-                    if inline <= floor || (at == latest && inline <= budget) {
-                        break;
-                    }
-                    carrier.1 > 0
-                };
-                if !take {
-                    continue;
-                }
-                let rewritten = self.reference_media(&next[carrier.0]).await;
-                if rewritten == next[carrier.0] {
-                    continue;
-                }
-                inline = inline.saturating_sub(carrier.1.saturating_sub(self.inline_tokens(&rewritten, native_pdf)));
-                next[carrier.0] = rewritten;
-                carrier.1 = 0;
+        // Judged by the message alone: decided before it is first sent, and the same on every later request.
+        for (index, tokens) in &mut carriers {
+            if ((budget > 0 && *tokens > budget) || self.carries_textless_scan(&next[*index], native_pdf).await) && self.reference_at(&mut next, *index).await {
+                *tokens = self.inline_tokens(&next[*index], native_pdf);
                 referenced += 1;
             }
         }
-        (referenced > 0).then_some(Preflight { messages: next, referenced_messages: referenced, inline_tokens_before: before, budget_tokens: budget })
+        carriers.retain(|c| c.1 > 0);
+        for index in self.overread(&next, &carriers, lapsed) {
+            referenced += usize::from(self.reference_at(&mut next, index).await);
+        }
+        carriers.retain(|c| self.has_referencable_media(&next[c.0]));
+        let mut load = self.load(&next, native_pdf);
+        if self.is_over(load, context_window) {
+            let latest = carriers.last().map(|c| c.0);
+            let attached_now = attached_now(messages);
+            carriers.retain(|c| !attached_now(c.0));
+            for (index, _) in carriers {
+                if self.has_room(load, context_window) || (Some(index) == latest && !self.is_over(load, context_window)) {
+                    break;
+                }
+                let before = self.load(&next[index..=index], native_pdf);
+                if self.reference_at(&mut next, index).await {
+                    load = load.replacing(before, self.load(&next[index..=index], native_pdf));
+                    referenced += 1;
+                }
+            }
+        }
+        (referenced > 0).then_some(Preflight { messages: next, referenced_messages: referenced, inline_tokens_before, budget_tokens: budget })
     }
-
     /// `messageAttachmentBreakdown(message).tokens`: the image and document allowances.
     fn attachment_tokens(&self, message: &AgentMessage) -> u64 {
         match &message.message.content {
@@ -541,7 +735,24 @@ mod refusal_tests {
     struct Meter;
     impl MediaMeter for Meter {
         fn part(&self, _: &ContentPart) -> PartMeter {
-            PartMeter { text: String::new(), tokens: 1 }
+            PartMeter { text: String::new(), tokens: 1_000 }
+        }
+    }
+    impl ToolMediaMeter for Meter {
+        fn bytes(&self, content: &Content, native_pdf: bool) -> u64 {
+            self.count(content, native_pdf) * 100_000
+        }
+        fn count(&self, content: &Content, _: bool) -> u64 {
+            let Content::Parts(parts) = content else { return 0 };
+            parts.iter().filter(|part| is_image_part(part)).count() as u64
+        }
+    }
+
+    struct Sees;
+    #[async_trait]
+    impl crate::media_route::RouteImages for Sees {
+        async fn takes_images(&self, _: &str, _: &str) -> bool {
+            true
         }
     }
 
@@ -590,31 +801,171 @@ mod refusal_tests {
         messages.iter().filter(|m| seam().has_referencable_media(m)).count()
     }
 
-    /// One token an image and a window of 16: four images fit inline.
-    #[tokio::test]
-    async fn an_overrun_is_referenced_once_and_the_next_attachment_rewrites_nothing() {
-        assert_eq!(seam().preflight(&screenshots(4), 16, true).await, None, "attachments within the budget stay inline");
+    /// A window of 400,000 tokens and images of 1,000 tokens and 100 KB each, unless the test says otherwise.
+    const WINDOW: u64 = 400_000;
 
-        let first = seam().preflight(&screenshots(5), 16, true).await.expect("over the budget");
-        assert_eq!(inline_count(&first.messages[..3]), 0, "the oldest are referenced");
-        assert_eq!(inline_count(&first.messages[3..]), 2, "the latest stay inline");
+    fn uncompacted() -> ReferencedMedia {
+        seam().with_settings(&CompactSettings { request_reserve_tokens: 20_000, token_calibration: 1.0, ..CompactSettings::default() })
+    }
+
+    #[tokio::test]
+    async fn media_within_what_a_request_takes_stays_as_it_was_sent() {
+        assert_eq!(seam().preflight(&screenshots(100), 200_000, true).await, None, "half the window in images is the compaction's to take out");
+    }
+
+    /// `count` captures, each answered, with `words` words of text in each answer.
+    fn answered(count: usize, words: usize) -> Vec<AgentMessage> {
+        screenshots(count).into_iter().flat_map(|shot| [shot, AgentMessage::assistant("word ".repeat(words), Vec::new())]).collect()
+    }
+
+    #[tokio::test]
+    async fn captures_read_more_than_a_rebuild_costs_are_referenced_but_the_latest() {
+        let got = seam().preflight(&answered(40, 10), 200_000, true).await.expect("their reads paid for it");
+        assert_eq!(inline_count(&got.messages), LATEST_KEPT);
+        assert_eq!(inline_count(&got.messages[..64]), 0);
+        let mut later = got.messages;
+        later.extend(answered(4, 10));
+        assert_eq!(seam().preflight(&later, 200_000, true).await, None, "the next captures rewrite nothing");
+    }
+
+    #[tokio::test]
+    async fn captures_in_front_of_much_text_stay_for_what_it_costs_to_write_anew() {
+        assert_eq!(seam().preflight(&answered(38, 10_000), 1_000_000, true).await, None);
+    }
+
+    /// Behind much text there may be a later start that pays.
+    #[tokio::test]
+    async fn only_the_captures_behind_the_text_go_when_the_text_is_what_costs() {
+        let mut messages = answered(4, 10);
+        messages.push(AgentMessage::assistant("word ".repeat(300_000), Vec::new()));
+        messages.extend(answered(40, 10));
+        let got = seam().preflight(&messages, 1_000_000, true).await.expect("the later ones pay");
+        assert_eq!(inline_count(&got.messages[..9]), 4, "in front of the text");
+        assert_eq!(inline_count(&got.messages), 4 + LATEST_KEPT);
+    }
+
+    #[tokio::test]
+    async fn what_the_request_in_progress_came_with_stays() {
+        let mut messages = vec![AgentMessage::user_content(Content::Parts(vec![ContentPart::Text("build this".into(), None), inline("fine")]))];
+        messages.extend(answered(40, 10));
+        let got = seam().preflight(&messages, 200_000, true).await.expect("the captures pay");
+        assert_eq!(got.messages[0], messages[0]);
+        messages.push(AgentMessage::user("and now this"));
+        let got = seam().preflight(&messages, 200_000, true).await.expect("the captures pay");
+        assert_eq!(inline_count(&got.messages[..1]), 0, "the picture of an earlier request goes with the others");
+    }
+
+    /// A route refused a request for its size: the next one of the session is made smaller, and none grows to that size again.
+    #[tokio::test]
+    async fn a_refused_size_is_the_sessions_limit_on_that_provider() {
+        let refused: Arc<crate::media_route::RefusedSizes> = Arc::default();
+        let on = |thread: &str, provider: &str| {
+            let route = MediaRoute::new(mixdog_core_api::ids::ThreadId::from(thread.to_owned()), provider, "m", Arc::new(Sees)).remembering(refused.clone());
+            seam().with_route(Arc::new(route), true)
+        };
+        let gateway = on("t", "gateway");
+        assert_eq!(gateway.preflight(&screenshots(41), WINDOW, true).await, None);
+        assert!(!gateway.refused_for_size(&[AgentMessage::user("text alone")]), "nothing to take out");
+        assert!(gateway.refused_for_size(&screenshots(41)));
+        let again = gateway.preflight(&screenshots(41), WINDOW, true).await.expect("smaller");
+        assert_eq!(inline_count(&again.messages), 20, "down to half of what was refused");
+
+        let next_turn = on("t", "gateway");
+        assert_eq!(next_turn.preflight(&screenshots(40), WINDOW, true).await, None);
+        assert!(next_turn.preflight(&screenshots(41), WINDOW, true).await.is_some(), "before it is refused again");
+        assert_eq!(on("t", "anthropic").preflight(&screenshots(41), WINDOW, true).await, None, "another provider");
+        assert_eq!(on("u", "gateway").preflight(&screenshots(41), WINDOW, true).await, None, "another session");
+        next_turn.route_changed("anthropic", "m");
+        assert_eq!(next_turn.preflight(&screenshots(41), WINDOW, true).await, None, "the turn moved to another provider");
+    }
+
+    #[tokio::test]
+    async fn past_the_image_count_the_oldest_half_is_referenced_and_the_next_captures_rewrite_nothing() {
+        let first = seam().preflight(&screenshots(101), WINDOW, true).await.expect("over the count");
+        assert_eq!(inline_count(&first.messages[..51]), 0, "the oldest are referenced");
+        assert_eq!(inline_count(&first.messages[51..]), 50, "the latest stay inline");
 
         let mut later = first.messages;
-        later.extend(screenshots(1));
-        assert_eq!(seam().preflight(&later, 16, true).await, None, "the next attachment leaves the earlier messages as sent");
+        later.extend(screenshots(50));
+        assert_eq!(seam().preflight(&later, WINDOW, true).await, None, "fifty more captures leave the earlier messages as sent");
+    }
+
+    /// A route refuses a picture beside a text too large for it: taking the picture out is no answer, and its size no limit.
+    #[tokio::test]
+    async fn what_the_user_attached_to_the_request_in_progress_is_not_taken_out_for_its_size() {
+        let refused: Arc<crate::media_route::RefusedSizes> = Arc::default();
+        let seam = || {
+            let route = MediaRoute::new(mixdog_core_api::ids::ThreadId::from("t".to_owned()), "gateway", "m", Arc::new(Sees)).remembering(refused.clone());
+            seam().with_route(Arc::new(route), true)
+        };
+        let request =
+            |shots: usize| AgentMessage::user_content(Content::Parts([vec![ContentPart::Text("fix this".into(), None)], vec![inline("fine"); shots]].concat()));
+        let mut steer = request(1);
+        steer.source = Some(mixdog_agent::message::Source::Steering);
+        for messages in [vec![request(1)], vec![request(1), AgentMessage::assistant("I look", Vec::new()), steer.clone()]] {
+            assert!(!seam().refused_for_size(&messages));
+            assert_eq!(seam().preflight(&messages, WINDOW, true).await, None);
+        }
+
+        let mut messages = answered(3, 10);
+        messages.extend([request(2), AgentMessage::assistant("I look", Vec::new()), steer]);
+        assert_eq!(seam().preflight(&messages, WINDOW, true).await, None, "no limit was learned");
+        assert!(seam().refused_for_size(&messages));
+        let got = seam().preflight(&messages, WINDOW, true).await.expect("the older ones go");
+        assert_eq!((inline_count(&got.messages[..6]), &got.messages[6..]), (0, &messages[6..]));
+        assert_eq!(seam().preflight(&[request(101)], 1_000_000, true).await, None, "over the count by itself");
+    }
+
+    /// Writing the conversation anew is paid for already: once, for the request that does it.
+    #[tokio::test]
+    async fn a_lapsed_cache_lets_the_old_captures_go_whatever_is_behind_them() {
+        let messages = answered(20, 10_000);
+        assert_eq!(seam().preflight(&messages, 1_000_000, true).await, None);
+        let seam = seam().with_lapsed_cache(true);
+        let mut later = seam.preflight(&messages, 1_000_000, true).await.expect("nothing is lost").messages;
+        assert_eq!((inline_count(&later), inline_count(&later[..24])), (LATEST_KEPT, 0));
+        later.extend(answered(3, 10));
+        assert_eq!(seam.preflight(&later, 1_000_000, true).await, None, "that request wrote the cache");
+    }
+
+    /// A user's images count with the tools': the provider counts the request.
+    #[tokio::test]
+    async fn the_images_a_person_sent_count_too() {
+        let mut messages = screenshots(60);
+        messages.splice(0..0, (0..41).map(|_| AgentMessage::user_content(Content::Parts(vec![inline("fine")]))));
+        let got = seam().preflight(&messages, WINDOW, true).await.expect("over the count");
+        assert_eq!(inline_count(&got.messages), 50);
+    }
+
+    #[tokio::test]
+    async fn without_automatic_compaction_images_make_room_before_the_window_is_full() {
+        let mut messages = vec![AgentMessage::user("word ".repeat(260_000))];
+        messages.extend(screenshots(80));
+        assert_eq!(seam().preflight(&messages, WINDOW, true).await, None, "a compaction comes at its trigger");
+        let got = uncompacted().preflight(&messages, WINDOW, true).await.expect("nothing else makes room");
+        let left = inline_count(&got.messages);
+        assert!(left < 40, "{left}");
+        assert_eq!(uncompacted().preflight(&got.messages, WINDOW, true).await, None);
+        assert_eq!(uncompacted().preflight(&screenshots(100), WINDOW, true).await, None, "there is room for these");
+    }
+
+    #[tokio::test]
+    async fn a_message_too_large_for_its_share_is_referenced_whatever_else_there_is_and_the_others_stay() {
+        let mut messages = screenshots(3);
+        messages[1].message.content = Content::Parts(vec![inline("fine"); 26]);
+        let got = seam().preflight(&messages, 100_000, true).await.expect("26,000 tokens against 25,000");
+        assert_eq!(got.referenced_messages, 1);
+        assert!(!seam().has_referencable_media(&got.messages[1]));
+        assert_eq!(got.messages[0], messages[0]);
+        assert_eq!(got.messages[2], messages[2]);
     }
 
     #[tokio::test]
     async fn the_latest_attachment_stays_inline_when_it_fits() {
-        struct Heavy;
-        impl MediaMeter for Heavy {
-            fn part(&self, _: &ContentPart) -> PartMeter {
-                PartMeter { text: String::new(), tokens: 3 }
-            }
-        }
-        let seam = ReferencedMedia::new(Arc::new(Files), Arc::new(Facts), Arc::new(Heavy));
-        let got = seam.preflight(&screenshots(2), 16, true).await.expect("six tokens against a budget of four");
-        assert!(!seam.has_referencable_media(&got.messages[0]));
-        assert!(seam.has_referencable_media(&got.messages[1]), "three tokens fit the budget of four");
+        let mut messages = screenshots(2);
+        messages[1].message.content = Content::Parts(vec![inline("fine"); 100]);
+        let got = seam().preflight(&messages, 1_000_000, true).await.expect("101 images");
+        assert!(!seam().has_referencable_media(&got.messages[0]));
+        assert!(seam().has_referencable_media(&got.messages[1]), "a hundred are taken");
     }
 }

@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::boundary::CompactSettings;
 use mixdog_agent::compact::compactor::{Handoff, HandoffSource, PlannedHandoff};
 use mixdog_agent::env::{Clock, CompactError, SeatedRoute, SummarySpendLog};
 use mixdog_agent::message::AgentMessage;
@@ -23,6 +24,8 @@ use super::attachment_reference::{AttachmentFiles, ReferencedMedia};
 use super::compaction_redactor::SensitiveRedactor;
 use super::compactors::{CompactionFacts, CompactionWorld};
 use super::media::{AttachmentFacts, MediaLowering};
+use super::media_route::{MediaRoute, RefusedSizes, RouteImages};
+use super::run_seams::CacheLapse;
 use super::side_question_store::{NoSavedRequest, SideQuestionStore};
 use super::summary_host::SummaryServices;
 use super::summary_routes::{ForkSender, SavedRequest, SessionFork, SummaryRoutes};
@@ -32,6 +35,7 @@ use mixdog_core_ports::ports::route_facts::RouteFacts;
 /// What a registered provider declares of its wire (Node reads `provider.nativePdf` and
 /// `provider.nativeDocuments` off the provider object the registry holds; here they are the
 /// registered adapter's own declarations). A route an agent serves has no adapter, and declares nothing.
+#[derive(Clone)]
 pub struct RegisteredRouteTraits {
     facts: Arc<dyn RouteFacts>,
 }
@@ -59,6 +63,17 @@ impl RegisteredRouteTraits {
         let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
         adapter.learn_media(&request).await.ok()?;
         Some(adapter.media_support(&request).await)
+    }
+}
+
+#[async_trait]
+impl RouteImages for RegisteredRouteTraits {
+    /// What the send's own guard decides (`registry::egress`): a route that reads no image is sent none. A name nothing
+    /// registered is a route an agent serves, which decides for itself.
+    async fn takes_images(&self, provider: &str, model: &str) -> bool {
+        let Some(adapter) = self.facts.registered(&provider.to_lowercase()) else { return true };
+        let request = ModelRequest { model: model.to_owned(), messages: Vec::new(), tools: Vec::new(), options: RequestOptions::default() };
+        mixdog_image_egress::route::resolve(&adapter.image_route(&request).await).policy().vision
     }
 }
 
@@ -105,7 +120,6 @@ pub struct CompactionServices {
 #[cfg(test)]
 pub(crate) mod tests {
     use async_trait::async_trait;
-    use mixdog_agent::boundary::CompactSettings;
     use mixdog_agent::offload::{Artifact, ArtifactStore};
     use mixdog_ai::catalog::{CatalogService, CatalogSnapshot, ModelsDevSource};
     use mixdog_ai::oauth::CredentialIo;
@@ -160,8 +174,9 @@ pub(crate) mod tests {
     struct Recorded;
     #[async_trait]
     impl AttachmentFacts for Recorded {
-        async fn facts(&self, _: &str) -> Option<StoredFacts> {
-            None
+        /// A screen capture of 400 KB of base64; nothing is recorded of anything else.
+        async fn facts(&self, reference: &str) -> Option<StoredFacts> {
+            reference.starts_with("ca").then(|| StoredFacts { size_bytes: 300_000, ..StoredFacts::default() })
         }
     }
     struct Files;
@@ -214,6 +229,7 @@ pub(crate) mod tests {
         exhausted: bool,
         native_pdf: bool,
         native_documents: Option<bool>,
+        blind: bool,
     }
     #[async_trait]
     impl ProviderAdapter for Declared {
@@ -242,6 +258,10 @@ pub(crate) mod tests {
         fn native_pdf(&self) -> bool {
             self.native_pdf
         }
+        async fn image_route(&self, request: &ModelRequest) -> mixdog_image_egress::route::RouteFacts {
+            use mixdog_image_egress::route::{RouteFacts, Vision, WireBranch};
+            RouteFacts::declared("declared", &request.model, WireBranch::CompatChat, if self.blind { Vision::No } else { Vision::Yes })
+        }
         fn native_documents(&self) -> Option<bool> {
             self.native_documents
         }
@@ -262,6 +282,7 @@ pub(crate) mod tests {
                 exhausted: config["exhausted"] == true,
                 native_pdf: config.get("nativePdf").and_then(Value::as_bool).unwrap_or(true),
                 native_documents: config.get("nativeDocuments").and_then(Value::as_bool),
+                blind: config["blind"] == true,
             }))
         }
         async fn custom_key_ids(&self, _: &str) -> Result<Vec<String>, String> {
@@ -283,7 +304,7 @@ pub(crate) mod tests {
 
     /// `anthropic` and `openai` take a PDF; `groq` declares it does not.
     pub(crate) async fn registry() -> Arc<ProviderRegistry> {
-        registry_of(json!({ "anthropic": { "enabled": true }, "openai": { "enabled": true }, "groq": { "enabled": true, "nativePdf": false }, "opencode-go-oauth": { "enabled": true, "nativePdf": false } })).await
+        registry_of(json!({ "anthropic": { "enabled": true }, "openai": { "enabled": true }, "groq": { "enabled": true, "nativePdf": false, "blind": true }, "opencode-go-oauth": { "enabled": true, "nativePdf": false } })).await
     }
 
     fn header(provider: &str) -> Header {
@@ -542,15 +563,79 @@ pub(crate) mod tests {
         sensitive.remember("sess_a", &[json!({ "name": "browser", "arguments": { "action": "fill", "input": { "text": "s3cret", "sensitive": true } } })]);
         let world = world(dir.path(), json!({}), sensitive).await;
 
-        let facts = world.facts(&thread(), &header(" anthropic "), &[]).await;
+        let facts = world.facts(&thread(), &header(" anthropic "), &[], &CompactSettings::default()).await;
         assert!(facts.native_pdf, "the trimmed provider is the route's");
-        assert!(!world.facts(&thread(), &header("groq"), &[]).await.native_pdf);
+        assert!(!world.facts(&thread(), &header("groq"), &[], &CompactSettings::default()).await.native_pdf);
         assert_eq!(facts.redactor.redact(vec![json!({ "role": "user", "content": "s3cret" })]), [json!({ "role": "user", "content": "[redacted]" })]);
         assert_eq!(
             facts.summary.session(),
             SessionRoute { provider: " anthropic ".into(), model: "m".into(), context_window: None, summary_model: None, account: None },
             "the summary route is the session's stored provider text"
         );
+    }
+
+    fn capture(n: u32) -> mixdog_core_api::domain::provider::ContentPart {
+        use mixdog_core_api::domain::provider::{BinarySource, ContentPart};
+        ContentPart::File { source: BinarySource::AttachmentRef(format!("ca{n:062}")), mime_type: "image/png".into(), filename: None, text: None }
+    }
+
+    /// The compactor of a turn hears of a request refused for its size, and the next turn's keeps under it; a move to a
+    /// model that reads no image leaves none to count or take out.
+    #[tokio::test]
+    async fn a_sessions_compactors_share_what_its_route_refused_and_follow_it_to_another() {
+        use mixdog_core_api::domain::provider::Content;
+
+        let dir = tempfile::tempdir().unwrap();
+        let compactors = SessionCompactors::new(Arc::new(world(dir.path(), json!({}), Arc::default()).await), Arc::new(Fixed));
+        let settings = || CompactSettings { auto: true, context_window: Some(1_000_000), ..CompactSettings::default() };
+        let of_a_turn = async || {
+            let input = CompactorInput { settings: settings(), rows: Arc::new(StoredRows::new()), archive: Arc::new(Archive), blobs: Arc::new(NoBlobs) };
+            compactors.compactor(&thread(), &header("anthropic"), &[], input).await.unwrap()
+        };
+        let messages: Vec<AgentMessage> = (0..41).map(|n| AgentMessage::user_content(Content::Parts(vec![capture(n)]))).collect();
+        let turn = of_a_turn().await;
+        assert!(turn.preflight_attachments(&messages).await.is_none());
+        assert!(turn.refused_for_size(&messages));
+        assert!(turn.preflight_attachments(&messages).await.is_some());
+        let next = of_a_turn().await;
+        assert!(next.preflight_attachments(&messages).await.is_some());
+
+        let sighted = next.estimate_tokens(&messages);
+        let moved = next.resized(&SeatedRoute { header: header("groq"), settings: settings() }).expect("the compactor of the new route");
+        assert!(moved.preflight_attachments(&messages).await.is_none());
+        let blind = moved.estimate_tokens(&messages);
+        assert!(blind * 10 < sighted, "{blind} of {sighted}");
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_comes_back_to_a_lapsed_cache_sends_its_old_captures_by_reference() {
+        use mixdog_core_api::domain::provider::Content;
+
+        let dir = tempfile::tempdir().unwrap();
+        let world = world(dir.path(), json!({}), Arc::default()).await.with_cache_lapse(Arc::new(|header| header.get("lapsed").is_some()));
+        let messages: Vec<AgentMessage> = (0..12).map(|n| AgentMessage::user_content(Content::Parts(vec![capture(n)]))).collect();
+        let mut header = header("anthropic");
+        for rewritten in [false, true] {
+            let facts = world.facts(&thread(), &header, &[], &CompactSettings::default()).await;
+            assert_eq!(facts.attachments.preflight(&messages, 1_000_000, true).await.is_some(), rewritten);
+            header.insert("lapsed".into(), json!(true));
+        }
+    }
+
+    /// The images of a session that never compacts on its own make room in the window; the others are left for the compaction.
+    #[tokio::test]
+    async fn the_attachments_follow_the_sessions_automatic_compaction() {
+        use mixdog_core_api::domain::provider::Content;
+
+        let dir = tempfile::tempdir().unwrap();
+        let world = world(dir.path(), json!({}), Arc::default()).await;
+        let mut messages = vec![AgentMessage::user("word ".repeat(150_000))];
+        messages.extend((0..20).map(|n| AgentMessage::user_content(Content::Parts(vec![capture(n)]))));
+        for (auto, rewritten) in [(true, false), (false, true)] {
+            let settings = CompactSettings { auto, ..CompactSettings::default() };
+            let facts = world.facts(&thread(), &header("anthropic"), &[], &settings).await;
+            assert_eq!(facts.attachments.preflight(&messages, 200_000, true).await.is_some(), rewritten, "auto {auto}");
+        }
     }
 
     #[tokio::test]
@@ -956,10 +1041,19 @@ pub(crate) mod tests {
 
 pub struct ProcessCompactionWorld {
     services: CompactionServices,
+    /// What the sessions' routes refused for its size, for as long as the process lives.
+    refused: Arc<RefusedSizes>,
+    cache_lapse: Option<CacheLapse>,
 }
+
 impl ProcessCompactionWorld {
     pub fn new(services: CompactionServices) -> Self {
-        Self { services }
+        Self { services, refused: Arc::default(), cache_lapse: None }
+    }
+
+    /// Tells the turns whose first request writes the conversation anew.
+    pub fn with_cache_lapse(self, cache_lapse: CacheLapse) -> Self {
+        Self { cache_lapse: Some(cache_lapse), ..self }
     }
 }
 
@@ -1094,9 +1188,11 @@ impl FoldHandoff {
 
 #[async_trait]
 impl CompactionWorld for ProcessCompactionWorld {
-    async fn facts(&self, thread: &ThreadId, header: &Header, _prior: &[Value]) -> CompactionFacts {
+    async fn facts(&self, thread: &ThreadId, header: &Header, _prior: &[Value], settings: &CompactSettings) -> CompactionFacts {
         let s = &self.services;
         let provider = route_provider(header);
+        let model = header.get("model").and_then(Value::as_str).unwrap_or_default();
+        let route = Arc::new(MediaRoute::new(thread.clone(), provider, model, Arc::new(s.routes.clone())).remembering(self.refused.clone()));
         // One store view serves the priced media, the tool-result media and the references.
         let media = Arc::new(
             MediaLowering::new(
@@ -1107,13 +1203,23 @@ impl CompactionWorld for ProcessCompactionWorld {
                 s.routes.no_documents(provider),
                 ProviderId::from(provider),
             )
-            .with_model(header.get("model").and_then(Value::as_str).unwrap_or_default()),
+            .with_model(model)
+            .with_route(route.clone()),
+        );
+        let native_pdf = s.routes.native_pdf(provider);
+        let attachments = Arc::new(
+            ReferencedMedia::new(s.files.clone(), s.attachment_facts.clone(), media.clone())
+                .with_route(route, native_pdf)
+                .with_settings(settings)
+                .with_lapsed_cache(self.cache_lapse.as_ref().is_some_and(|lapsed| lapsed(header)))
+                .with_reader(s.reader.clone()),
         );
         CompactionFacts {
             media: media.clone(),
-            tool_media: media.clone(),
-            native_pdf: s.routes.native_pdf(provider),
-            attachments: Arc::new(ReferencedMedia::new(s.files.clone(), s.attachment_facts.clone(), media).with_reader(s.reader.clone())),
+            tool_media: media,
+            native_pdf,
+            attachments: attachments.clone(),
+            sent_media: Some(attachments),
             redactor: Arc::new(SensitiveRedactor::new(s.sensitive.clone(), thread.as_str())),
             summary: s.summaries.host(thread, header),
             saved_request: None,

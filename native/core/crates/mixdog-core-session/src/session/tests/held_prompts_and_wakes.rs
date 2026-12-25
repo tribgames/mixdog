@@ -1224,6 +1224,7 @@ async fn session_actor_raises_notification_wake_only_for_deliverable_running_tur
             task_id: String::new(),
             status: "completed".into(),
             text: "scheduled notice".into(),
+            card: None,
             origin: Some(crate::session::completions::ORIGIN_CHANNEL),
             hop: 0,
             live: true,

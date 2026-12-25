@@ -245,7 +245,7 @@ pub(super) fn input_from_steers(steers: &[SteerInput], extras: &[String]) -> Val
             (None, Some(label)) => Some(label.to_owned()),
             (None, None) => None,
         };
-        let content = if is_typed_prompt(steer) { mixdog_agent::project::with_steering_note_value(&steer.content) } else { steer.content.clone() };
+        let content = mixdog_agent::project::steer_value(&steer.content, is_typed_prompt(steer), steer.mode);
         match &content {
             Value::String(text) => {
                 if !text.is_empty() {

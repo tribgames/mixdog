@@ -903,12 +903,21 @@ pub trait Compactor: Send + Sync {
     /// Effects of adopting a compacted transcript, never of proposing one.
     async fn adopted(&self, _messages: &[AgentMessage]) {}
 
-    /// `preflightAttachments`: the transcript with the attachments that would crowd the model
-    /// window carried by reference from this send on; `None` when nothing must be. Asked before
-    /// every send, whether or not automatic compaction is on.
+    /// `preflightAttachments`: the transcript with the attachments that cannot go inline carried by
+    /// reference from this send on: one too large for the model window, the oldest once the
+    /// request would pass a hard limit, and old ones whose repeated reading costs more than
+    /// writing anew what follows them. `None` leaves what was sent, and the provider's cache of
+    /// it, as it is. Asked before every send, whether or not automatic compaction is on.
     async fn preflight_attachments(&self, messages: &[AgentMessage]) -> Option<crate::compact::fresh::Preflight> {
         let _ = messages;
         None
+    }
+
+    /// The provider refused a request of `messages` for its size. The size is remembered for the session's route, and
+    /// the answer is whether the next preflight takes media out for it: sent as it was, the request would be refused again.
+    fn refused_for_size(&self, messages: &[AgentMessage]) -> bool {
+        let _ = messages;
+        false
     }
 
     /// Whether tool-result media alone would make the next request too large.

@@ -1215,6 +1215,42 @@ pub(super) fn display_row(item: &ThreadItem) -> Value {
     row
 }
 
+/// A user row's text for a reader that is a model: a delivered completion, or each of a batch, as the model it was delivered to
+/// reads it, without what only its card shows.
+pub fn user_text_for_model(display_text: &str, details: &mixdog_protocol::UserRowDetails) -> String {
+    if details.source != Some(mixdog_protocol::MessageSource::TaskNotification) {
+        return display_text.to_owned();
+    }
+    if details.completions.is_empty() {
+        return completion_for_model(display_text);
+    }
+    let units: Vec<u16> = display_text.encode_utf16().collect();
+    let notes: Option<Vec<String>> =
+        details.completions.iter().map(|one| Some(completion_for_model(&String::from_utf16(units.get(one.start as usize..one.end as usize)?).ok()?))).collect();
+    notes.map_or_else(|| display_text.to_owned(), |notes| notes.join("\n"))
+}
+
+/// The text of one completion's card as a model reads it.
+fn completion_for_model(shown: &str) -> String {
+    let note = mixdog_protocol::text_class::completion_note(shown);
+    let note = note.as_deref().unwrap_or(shown);
+    mixdog_protocol::short_note::short_note(note).unwrap_or_else(|| note.to_owned())
+}
+
+/// The text of a tool row's card for a reader that is a model, without what only the card shows: a completion's own row, which
+/// answers no call, and the result that names the shell task it started or left behind.
+fn card_text_for_model(run: &mixdog_protocol::ToolRun, text: &str) -> String {
+    match &run.tool_meta {
+        _ if run.call_id.is_none() => completion_for_model(text),
+        Some(meta) => {
+            let started = matches!(meta.code.as_str(), "shell-report" | "shell-survivors");
+            let note = if started { mixdog_protocol::text_class::task_start_note(text) } else { text.to_owned() };
+            mixdog_protocol::short_note::short_shown_result(&note, &meta.code).unwrap_or(note)
+        }
+        None => text.to_owned(),
+    }
+}
+
 /// The Node transcript row an item stands for, with every field the `session` tool's read
 /// consults (`conversationItem`, `session-tool-output.mjs`): `kind`, the id the client holds,
 /// `name`, `status`, `isError`, `text` / `detail` / `label`, a tool's `args`, `rawResult` and
@@ -1244,7 +1280,7 @@ pub fn transcript_row(item: &ThreadItem) -> Value {
     };
     match item {
         ThreadItem::UserMessage { display_text, details, .. } => {
-            row.insert("text".into(), json!(display_text));
+            row.insert("text".into(), json!(user_text_for_model(display_text, details)));
             lists(&mut row, "attachments", json!(details.attachments));
             lists(&mut row, "images", json!(details.images));
             lists(&mut row, "imageRefs", json!(details.image_refs));
@@ -1260,13 +1296,16 @@ pub fn transcript_row(item: &ThreadItem) -> Value {
                 row.insert("args".into(), input.clone());
             }
             let shared = |text: &Option<mixdog_protocol::MaybeBlob<mixdog_protocol::SharedText>>| match text {
-                Some(mixdog_protocol::MaybeBlob::Inline(text)) => Some(text.as_str().to_owned()),
+                Some(mixdog_protocol::MaybeBlob::Inline(text)) => Some(card_text_for_model(run, text.as_str())),
                 _ => None,
             };
             if let Some(raw) = shared(&run.raw_result) {
                 row.insert("rawResult".into(), json!(raw));
             }
-            if let Some(result) = shared(&run.result) {
+            // A completion's result repeats part of its `rawResult`, lines only its card shows among it.
+            let raw = row.get("rawResult").and_then(Value::as_str).filter(|raw| run.call_id.is_none() && raw.starts_with("<task-notification>"));
+            let own = raw.and_then(mixdog_protocol::message_class::envelope::parse_background_task_envelope).map(|note| note.result);
+            if let Some(result) = own.or_else(|| shared(&run.result)) {
                 row.insert("result".into(), json!(result));
             }
             if let Some(is_error) = run.is_error {

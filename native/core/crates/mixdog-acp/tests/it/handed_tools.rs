@@ -1,6 +1,7 @@
 //! Mixdog tools handed to the agent through the session's server, and calls that go on as tasks.
 
 use super::*;
+use mixdog_protocol::short_note::short_id;
 
 #[tokio::test]
 async fn the_agent_is_handed_the_sessions_tools_and_its_call_runs_in_the_session_as_that_tools_call() {
@@ -94,7 +95,7 @@ async fn a_call_made_again_of_a_tool_still_running_is_out_of_the_agents_time_unt
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let call = format!(r#"tool {SLOW} {{"step":1}}"#);
     let first = tools.prompt_past_the_deadline(&world, &Surface::default(), &call).await;
-    assert!(completed_text(&first).contains("task_id: "), "the call goes on as a task: {first:?}");
+    assert!(completed_text(&first).contains(&format!(": {SLOW} running\n")), "the call goes on as a task: {first:?}");
 
     let (surface, clock) = (Surface::default(), Arc::new(std::sync::atomic::AtomicI64::new(0)));
     let again = within("the call made again", timed_turn(&world, &tools, &surface, &clock, &call)).await;
@@ -337,13 +338,14 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     let call = format!(r#"tool {SLOW} {{"step":1}}"#);
     let end = tools.prompt_past_the_deadline(&world, &surface, &call).await;
     let told = completed_text(&end).strip_prefix("result:").expect("an answer that is no error").to_owned();
-    let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
-    assert_eq!(told, mixdog_acp::mcp::kept(SLOW, &task));
+    let task = only_task(&tools);
+    let kept = mixdog_acp::mcp::kept(SLOW, &task);
+    assert_eq!(told, read_as(&kept, &task));
     let rows = surface.rows();
-    assert_eq!((&rows[0]["toolCalls"][0]["name"], &rows[1]["role"], &rows[1]["content"]), (&json!(SLOW), &json!("tool"), &json!(told)), "{rows:?}");
+    assert_eq!((&rows[0]["toolCalls"][0]["name"], &rows[1]["role"], &rows[1]["content"]), (&json!(SLOW), &json!("tool"), &json!(kept)), "{rows:?}");
     assert_eq!(AgentTasks::view(&tools.board, &thread(), &task).expect("the session's task").status, "running");
     let listed = tools.prompt(&world, &Surface::default(), r#"tool task {"action":"list"}"#).await;
-    assert!(completed_text(&listed).contains(&format!("\n- {task} tool/{SLOW} running")), "{listed:?}");
+    assert!(completed_text(&listed).contains(&format!("\n- {} {SLOW} running", short_id(&task))), "{listed:?}");
 
     let again = tools.prompt(&world, &Surface::default(), &call).await;
     assert_eq!(completed_text(&again), format!("result:{}", mixdog_acp::mcp::kept_again(SLOW, &task)));
@@ -362,11 +364,11 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     .await;
     let (owner, surface, delivered_task, status, notification) = delivered;
     assert_eq!((owner, surface.as_str(), delivered_task.as_str(), status.as_str()), (thread(), "tool", task.as_str(), "completed"));
-    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\" completed</summary>")), "{notification}");
+    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\"</summary>")), "{notification}");
     assert!(notification.contains("<result>\nslow ended with {\"step\":1}\n</result>"), "{notification}");
     let end = tools.prompt(&world, &Surface::default(), &format!(r#"tool task {{"action":"read","task_id":"{task}"}}"#)).await;
     let got = completed_text(&end);
-    assert!(got.starts_with(&format!("result:background task\ntask_id: {task}\nsurface: tool\ntool: {SLOW}\nstatus: completed\n")), "{got}");
+    assert!(got.starts_with(&format!("result:task {}: {SLOW} completed, ", short_id(&task))), "{got}");
     assert!(got.ends_with(r#"slow ended with {"step":1}"#), "{got}");
 }
 
@@ -379,7 +381,8 @@ async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_i
         let call = r#"tool media {"action":"generate","kind":"image","prompt":"a red fox"}"#;
         let end = tools.prompt_past_the_deadline(&world, &Surface::default(), call).await;
         let told = completed_text(&end);
-        let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).unwrap_or_else(|| panic!("no task: {told}")).to_owned();
+        let task = only_task(&tools);
+        assert_eq!(told, format!("result:task {}: media in background", short_id(&task)));
         let (wait_over, stopped) = &tools.generation;
         wait_over.cancel();
         let again = tools.prompt(&world, &Surface::default(), call).await;
@@ -410,6 +413,18 @@ async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_i
     }
 }
 
+/// The one task of the session's table, by its own id.
+fn only_task(tools: &Tools) -> String {
+    let listed = AgentTasks::list(&tools.board, &thread());
+    let [task] = listed.as_slice() else { panic!("one task: {listed:?}") };
+    task.task_id.clone()
+}
+
+/// What the agent reads of `kept`, the stored answer that names `task`.
+fn read_as(kept: &str, task: &str) -> String {
+    mixdog_acp::mcp::kept_answer(kept, task)["content"][0]["text"].as_str().expect("a text").to_owned()
+}
+
 /// When `ask_user` hits `mcp_call_deadline` and hands off to a background task, its provisional tool row carries
 /// `meta.backgroundPending: true` so the transcript keeps the question card open; once the background call finishes,
 /// `settle_detached_result` amends that exact provisional row id with the real result before releasing the call.
@@ -419,8 +434,9 @@ async fn backgrounded_ask_user_marks_pending_and_settles_provisional_row_on_comp
     let surface = Surface::default();
     let end = tools.prompt_past_the_deadline(&world, &surface, r#"tool ask_user {"question":"Push now?"}"#).await;
     let told = completed_text(&end).strip_prefix("result:").expect("an answer that is no error").to_owned();
-    let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
-    assert_eq!(told, mixdog_acp::mcp::kept_user_input("ask_user", &task));
+    let task = only_task(&tools);
+    let kept = mixdog_acp::mcp::kept_user_input("ask_user", &task);
+    assert_eq!(told, read_as(&kept, &task));
 
     let commits: Vec<ItemCommit> = surface
         .events()
@@ -431,7 +447,7 @@ async fn backgrounded_ask_user_marks_pending_and_settles_provisional_row_on_comp
         })
         .collect();
     let provisional =
-        commits.iter().find(|item| item.body["role"] == "tool" && item.body["content"] == json!(told)).expect("provisional ask_user tool row committed");
+        commits.iter().find(|item| item.body["role"] == "tool" && item.body["content"] == json!(kept)).expect("provisional ask_user tool row committed");
     assert_eq!(provisional.body["meta"]["backgroundPending"], json!(true), "provisional ask_user row must mark backgroundPending");
     assert!(surface.0.settled.lock().unwrap().is_empty(), "must not settle before background ask_user completes");
 
@@ -474,7 +490,7 @@ async fn backgrounded_ask_user_blocks_same_turn_followup_tools_and_cross_turn_ta
     let listed = AgentTasks::list(&tools.board, &thread());
     let [task] = listed.as_slice() else { panic!("one ask_user task: {listed:?}") };
     assert_eq!((task.operation.as_str(), task.status.as_str()), ("ask_user", "running"));
-    assert!(said.contains(&mixdog_acp::mcp::kept_user_input("ask_user", &task.task_id)), "{said}");
+    assert!(said.contains(&read_as(&mixdog_acp::mcp::kept_user_input("ask_user", &task.task_id), &task.task_id)), "{said}");
     let expected_refusal = mixdog_acp::mcp::pending_user_input_refusal(&task.task_id);
     assert!(said.contains(&format!("error:{expected_refusal}")), "same-turn follow-up calls must be refused: {said}");
     assert!(!tools.ran.lock().unwrap().iter().any(|(_, name, _)| name == "read"), "follow-up tool must not execute while ask_user is waiting");
@@ -511,9 +527,9 @@ async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel
     let listed = AgentTasks::list(&tools.board, &thread());
     let [task] = listed.as_slice() else { panic!("one task: {listed:?}") };
     assert_eq!((task.operation.as_str(), task.status.as_str()), (SLOW, "cancelled"));
-    assert!(said.contains(&mixdog_acp::mcp::kept(SLOW, &task.task_id)), "{said}");
+    assert!(said.contains(&read_as(&mixdog_acp::mcp::kept(SLOW, &task.task_id), &task.task_id)), "{said}");
     assert!(said.contains("\nresult:read ran with {\"path\":\"a.txt\"}\n"), "the next call did not run at once: {said}");
-    assert!(said.ends_with(&format!("task_id: {}\ncancelled: tool/{SLOW}", task.task_id)), "the cancel did not run at once: {said}");
+    assert!(said.ends_with(&format!("task {}: cancelled", short_id(&task.task_id))), "the cancel did not run at once: {said}");
     let call = surface.rows()[0]["toolCalls"][0]["id"].as_str().expect("the call's id").to_owned();
     let released = within("the call's end", async {
         loop {
@@ -533,7 +549,8 @@ async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel
 async fn a_call_gone_on_as_a_task_keeps_the_images_of_its_result() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let end = tools.prompt_past_the_deadline(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"picture":true}}"#)).await;
-    let task = completed_text(&end).lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
+    assert!(completed_text(&end).contains(&format!(": {SLOW} running\n")), "{end:?}");
+    let task = only_task(&tools);
     tools.release.add_permits(1);
     within("the call's end", tools.board.wait_terminal(&task)).await;
     let surface = Surface::default();
@@ -552,7 +569,8 @@ async fn a_call_gone_on_as_a_task_keeps_the_images_of_its_result() {
 async fn a_call_gone_on_as_a_task_that_ends_with_no_output_is_delivered_without_its_stored_form() {
     let (world, tools) = handing_in(World::build(&[], |preset, _| preset.quirks.mcp_call_deadline = Some(Duration::from_secs(2))));
     let end = tools.prompt_past_the_deadline(&world, &Surface::default(), &format!(r#"tool {SLOW} {{"silent":true}}"#)).await;
-    let task = completed_text(&end).lines().find_map(|line| line.strip_prefix("task_id: ")).expect("the task").to_owned();
+    assert!(completed_text(&end).contains(&format!(": {SLOW} running\n")), "{end:?}");
+    let task = only_task(&tools);
     tools.release.add_permits(1);
     within("the call's end", tools.board.wait_terminal(&task)).await;
     let notification = within("the call's delivery", async {
@@ -564,7 +582,7 @@ async fn a_call_gone_on_as_a_task_that_ends_with_no_output_is_delivered_without_
         }
     })
     .await;
-    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\" completed</summary>")), "{notification}");
+    assert!(notification.contains(&format!("<summary>Tool call \"{SLOW}\"</summary>")), "{notification}");
     assert!(!notification.contains("\"images\""), "{notification}");
 }
 

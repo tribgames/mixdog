@@ -552,6 +552,7 @@ pub struct Run {
     /// What a failed attempt's recovery committed of its text (UTF-16 units): the rest of what it streamed is not kept.
     pub(crate) attempt_kept_units: u64,
     pub(crate) context_overflow_retry_used: bool,
+    pub(crate) size_refusal_retry_used: bool,
     pub(crate) reactive_overflow_error: Option<ProviderError>,
     pub(crate) retry: RetryStates,
     /// The logical sends of this run so far, and the exchanges of the current one: the `send` and `attempt` of each line of
@@ -780,6 +781,7 @@ impl Run {
             last_streamed_chars: 0,
             attempt_kept_units: 0,
             context_overflow_retry_used: false,
+            size_refusal_retry_used: false,
             reactive_overflow_error: None,
             retry,
             sends: 0,
@@ -1130,6 +1132,7 @@ impl Run {
     /// Folds a completed send into the state: usage, baselines, budgets.
     fn settle_send(&mut self, response: &ModelResponse) -> Result<(), AgentError> {
         self.context_overflow_retry_used = false;
+        self.size_refusal_retry_used = false;
         self.reactive_overflow_error = None;
         self.model_notice_injected_this_iteration = false;
         self.iterations += 1;

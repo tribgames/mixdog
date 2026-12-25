@@ -394,7 +394,7 @@ async fn a_real_command_over_its_time_limit_is_killed_with_nodes_text() {
 async fn a_real_background_command_is_cancelled_through_the_task_tool() {
     let rig = real_rig();
     let started = body(rig.shell.call(&ctx(&rig, "r4"), serde_json::json!({"command": LONG_SLEEP, "background": true})).await);
-    assert!(started.contains("\nstarted in the background; still running. "), "{started}");
+    assert!(started.ends_with("\nstarted in the background"), "{started}");
     let c = ctx(&rig, "r5");
     let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-r4"})).await);
     assert_eq!(cancelled, "status: completed\ntask_id: task-r4\ncancelled: shell/shell");

@@ -909,17 +909,23 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
     /// The same, for a job the turn at bot-chain `hop` started: the card's meta and the queued entry carry the hop, and the
     /// completion returns at it (`toolCompletionMeta`, `ctx.hop`).
     async fn finished_at_hop(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, hop: u32) -> bool {
-        if self.completion_suppressed(owner, task_id) {
-            return false;
-        }
-        let mut meta = json!({ "execution_surface": surface, "execution_id": task_id, "status": status });
-        if hop > 0 {
-            meta["hop"] = json!(hop);
-        }
-        self.show_completion(owner, notification.clone(), meta).await;
-        // An agent's owner waits for the report with no turn running, and may have been unloaded meanwhile: the report wakes it
-        // all the same. A detached shell's end waits for the next turn of an owner nobody has loaded.
-        self.queue_notice(owner, surface, task_id, status, notification, None, None, hop, surface == "agent").await
+        self.report(owner, surface, task_id, status, notification, None, hop).await
+    }
+
+    async fn finished_held(
+        &self,
+        owner: &ThreadId,
+        surface: &str,
+        task_id: &str,
+        _: Option<mixdog_spawn::tasks::TaskIncarnation>,
+        status: &str,
+        notification: String,
+        card: Option<Value>,
+        hold: Option<mixdog_core_api::work_provenance::WorkLease>,
+    ) -> bool {
+        let taken = self.report(owner, surface, task_id, status, notification, card, 0).await;
+        drop(hold);
+        taken
     }
 
     /// Drops the queued notification of `execution_id` (a quiet check-in) from `owner`'s queue; a thread not loaded is opened
@@ -947,6 +953,26 @@ impl mixdog_tools::exec::TaskNotifier for SessionDirectory {
     }
 }
 impl SessionDirectory {
+    /// [`TaskNotifier::finished_at_hop`](mixdog_tools::exec::TaskNotifier::finished_at_hop) with what the completion's card shows
+    /// beyond `notification` (`card`).
+    #[allow(clippy::too_many_arguments)]
+    async fn report(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, notification: String, card: Option<Value>, hop: u32) -> bool {
+        if self.completion_suppressed(owner, task_id) {
+            return false;
+        }
+        let mut meta = json!({ "execution_surface": surface, "execution_id": task_id, "status": status });
+        if hop > 0 {
+            meta["hop"] = json!(hop);
+        }
+        if let Some(card) = &card {
+            meta["card"] = card.clone();
+        }
+        self.show_completion(owner, notification.clone(), meta).await;
+        // An agent's owner waits for the report with no turn running, and may have been unloaded meanwhile: the report wakes it
+        // all the same. A detached shell's end waits for the next turn of an owner nobody has loaded.
+        self.queue_notice(owner, surface, task_id, status, notification, card, None, None, hop, surface == "agent").await
+    }
+
     /// Attaches the durable launch provenance store used to suppress discarded completion wakes. A loaded thread whose turn loop
     /// some work stopped holding is told, to see whether the loop is over.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
@@ -993,8 +1019,9 @@ impl SessionDirectory {
     }
     /// `enqueueCompletion`: the completion joins the owner's queue; a thread not loaded is
     /// opened for it (and, not live, is never woken by it).
-    pub(crate) async fn queue_completion(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String) {
-        self.queue_notice(owner, surface, task_id, status, text, None, None, 0, false).await;
+    /// `card`: what its card shows beyond `text`.
+    pub(crate) async fn queue_completion(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String, card: Option<Value>) {
+        self.queue_notice(owner, surface, task_id, status, text, card, None, None, 0, false).await;
     }
 
     /// [`Self::queue_completion`], answered once the queued entry is durable (`enqueuePendingMessage` then
@@ -1002,7 +1029,7 @@ impl SessionDirectory {
     /// execution queued again is one entry, so a retry under the same id is told once.
     pub(crate) async fn queue_completion_durably(&self, owner: &ThreadId, surface: &str, task_id: &str, status: &str, text: String) -> Result<(), String> {
         let (durable, stored) = tokio::sync::oneshot::channel();
-        if !self.queue_notice(owner, surface, task_id, status, text, None, Some(durable), 0, false).await {
+        if !self.queue_notice(owner, surface, task_id, status, text, None, None, Some(durable), 0, false).await {
             return Err(format!("the notification was refused by {}", owner.as_str()));
         }
         match stored.await {
@@ -1017,7 +1044,7 @@ impl SessionDirectory {
     /// same path as a completion. A submit starts its turn on a thread it had to open too.
     /// False when the thread could not be opened or is gone.
     pub async fn queue_channel_notification(&self, owner: &ThreadId, text: String) -> bool {
-        self.queue_notice(owner, "", "", "", text, Some(super::completions::ORIGIN_CHANNEL), None, 0, true).await
+        self.queue_notice(owner, "", "", "", text, None, Some(super::completions::ORIGIN_CHANNEL), None, 0, true).await
     }
 
     /// `wakes_opened`: a thread opened for the notice starts its turn, as a loaded one does.
@@ -1029,6 +1056,7 @@ impl SessionDirectory {
         task_id: &str,
         status: &str,
         text: String,
+        card: Option<Value>,
         origin: Option<&'static str>,
         durable: Option<tokio::sync::oneshot::Sender<Result<(), super::run::RunError>>>,
         hop: u32,
@@ -1047,6 +1075,7 @@ impl SessionDirectory {
             task_id: task_id.to_owned(),
             status: status.to_owned(),
             text: text.clone(),
+            card,
             origin,
             hop,
             live,
@@ -1928,6 +1957,7 @@ impl SessionDirectory {
     /// behind the card (`expect_notification`).
     pub(crate) async fn show_completion_card(&self, owner: &ThreadId, content: String, meta: Value, expect_notification: bool) -> bool {
         let Some(handle) = self.inner.loaded(owner) else { return false };
+        let content = meta.get("card").and_then(|card| mixdog_protocol::text_class::completion_card_text(&content, card)).unwrap_or(content);
         let execution = meta.get("execution_id").and_then(Value::as_str).map(mixdog_js::js_trim).unwrap_or_default();
         let expect_notification = expect_notification && !self.completion_suppressed(owner, execution);
         handle.inbox.send(Inbox::CompletionCard { content, meta, expect_notification }).await.is_ok()

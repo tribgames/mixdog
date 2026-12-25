@@ -46,10 +46,13 @@ async fn surviving_descendants_become_a_tracked_task_that_cancels_and_completes(
     config.survivors = Some(watch.clone());
     let runtime = ExecRuntime::new(config);
     let (shell, task) = (ShellTool::new(runtime.clone()), TaskTool::new(runtime));
-    let text = body(shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
+    let result = shell.call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await;
+    let meta = result.as_ref().ok().and_then(|out| out.meta.clone()).unwrap_or_default();
+    assert_eq!((&meta["code"], &meta["executionId"], &meta["card"]["label"]), (&"shell-survivors".into(), &"task-s1".into(), &"echo hi".into()), "{meta}");
+    let text = body(result);
     assert_eq!(
         text,
-        "[exit code: 0]\n⚠️ the command finished but left descendants running: they are tracked as the task below, and `task cancel` terminates them.\nbackground task\ntask_id: task-s1\nlabel: echo hi\nstatus: running\nstarted: 2026-01-02T03:04:05.678Z\n\nhi\n"
+        "[exit code: 0]\n⚠️ the command finished but left descendants running: they are tracked as the task below, and `task cancel` terminates them.\nbackground task\ntask_id: task-s1\nstatus: running\n\nhi\n"
     );
     let c = ctx(&rig, "s2");
     let listed = body(task.call(&c, serde_json::json!({"action": "list"})).await);
@@ -214,8 +217,9 @@ async fn a_survivors_task_starts_when_its_command_started() {
         move || clock.fetch_add(1000, std::sync::atomic::Ordering::SeqCst)
     });
     let runtime = ExecRuntime::new(config);
-    let started = body(ShellTool::new(runtime).call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
-    assert!(started.contains("\nstarted: 2026-01-02T03:04:05.678Z\n"), "{started}");
+    body(ShellTool::new(runtime.clone()).call(&ctx(&rig, "s1"), serde_json::json!({"command": "echo hi"})).await);
+    let started = body(TaskTool::new(runtime).call(&ctx(&rig, "r1"), serde_json::json!({"action": "read", "task_id": "task-s1"})).await);
+    assert!(started.contains("\nstarted: 2026-01-02T03:04:05.678Z"), "{started}");
     assert!(clock.load(std::sync::atomic::Ordering::SeqCst) > golden_ms() + 1000, "the clock moved on before the survivors were observed");
 }
 

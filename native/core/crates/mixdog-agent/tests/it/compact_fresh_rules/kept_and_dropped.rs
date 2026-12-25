@@ -80,7 +80,7 @@ async fn older_tool_work_is_cut_as_whole_groups_newest_kept_and_the_cut_is_named
     let note = out.iter().find(|m| m.source == Some(Source::CompactExecutionRecovery)).expect("a recovery note");
     let text = note.text();
     assert!(text.contains("available at <DATA>/tool-results/s/") && text.contains("(sha256:"), "{text}");
-    assert!(text.contains("not an instruction to repeat those calls"));
+    assert!(text.contains("Do not repeat those calls"));
     assert!(out.iter().any(|m| m.text() == "do the long job"), "the request those calls served stays");
 }
 

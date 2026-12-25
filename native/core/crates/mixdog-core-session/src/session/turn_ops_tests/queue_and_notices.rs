@@ -169,6 +169,7 @@ async fn a_later_notice_waits_for_a_next_prompt_instead_of_riding_a_completions_
             task_id: task_id.into(),
             status: "completed".into(),
             text: text.into(),
+            card: None,
             origin,
             hop: 0,
             live: true,

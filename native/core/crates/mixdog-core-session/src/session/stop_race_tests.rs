@@ -533,6 +533,7 @@ async fn a_stop_during_the_settlement_leaves_a_notice_of_another_priority_queued
         task_id: String::new(),
         status: "completed".into(),
         text: "a channel message".into(),
+        card: None,
         origin: Some(super::completions::ORIGIN_CHANNEL),
         hop: 0,
         live: true,

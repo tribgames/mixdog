@@ -1718,7 +1718,7 @@ impl Agent {
                 self.end(&id);
             }
             // Calls of the server's tools made one after another in one turn, `<name> <json>` each, separated by ` ;; `:
-            // `$TASK` in a call's arguments is the `task_id` the answer before it named. Says what `tool` says of each, one
+            // `$TASK` in a call's arguments is the task the answer before it named. Says what `tool` says of each, one
             // per line.
             "calls" => {
                 let (mut said, mut task) = (Vec::new(), String::new());
@@ -1726,7 +1726,7 @@ impl Agent {
                     let call = call.replace("$TASK", &task);
                     let (name, arguments) = call.split_once(' ').unwrap_or((call.as_str(), "{}"));
                     let (line, texts) = self.call_tool(&format!("m{}", n + 1), name, first_json(arguments));
-                    if let Some(named) = texts.lines().find_map(|line| line.strip_prefix("task_id: ")) {
+                    if let Some(named) = texts.lines().find_map(|line| Some(line.strip_prefix("task ")?.split_once(':')?.0)) {
                         task = named.to_owned();
                     }
                     said.push(line);

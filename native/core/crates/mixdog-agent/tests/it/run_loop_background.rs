@@ -237,9 +237,7 @@ async fn new_user_input_moves_web_fetch_to_the_background_and_its_result_arrives
     assert_eq!(label, URL);
     assert_eq!(
         placeholder,
-        format!(
-            "background task\ntask_id: {task_id}\nsurface: tool\ntool: web_fetch\nstatus: running\n\nmoved to background on new user input after 0s; still running. Its result is delivered automatically when it finishes."
-        )
+        format!("background task\ntask_id: {task_id}\nsurface: tool\ntool: web_fetch\nstatus: running\n\nmoved to background on new user input after 0s")
     );
     assert!(!*r.probe.ended.borrow(), "the call goes on");
 
@@ -369,14 +367,12 @@ async fn new_user_input_moves_a_generation_to_the_background_and_no_other_media_
     assert_eq!(label, "image: a red fox in the snow");
     assert_eq!(
         placeholder,
-        format!(
-            "background task\ntask_id: {task_id}\nsurface: tool\ntool: media\nstatus: running\n\nmoved to background on new user input after 0s; still running. Its result is delivered automatically when it finishes."
-        )
+        format!("background task\ntask_id: {task_id}\nsurface: tool\ntool: media\nstatus: running\n\nmoved to background on new user input after 0s")
     );
     r.release.send_replace(Some("PICTURE".to_owned()));
     let (who, notification) = r.delivered.first().await;
     assert_eq!(who, "t:tool:completed");
-    assert!(notification.contains("Tool call \"media\" completed") && notification.contains("PICTURE"), "{notification}");
+    assert!(notification.contains("<summary>Tool call \"media\"</summary>") && notification.contains("PICTURE"), "{notification}");
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(r.delivered.sent.lock().unwrap().len(), 1, "announced once");
 
@@ -407,10 +403,7 @@ async fn a_generations_label_is_bounded_and_names_an_edit_without_a_prompt() {
 /// and names its task as a background shell job's does, for the report that waits for it.
 #[tokio::test]
 async fn a_generation_goes_on_in_the_background_when_it_asks() {
-    for (asks, says) in [
-        (BackgroundAsk::AtOnce, "started in the background; still running."),
-        (BackgroundAsk::WaitOver, "moved to background after the 0s hold; still running."),
-    ] {
+    for (asks, says) in [(BackgroundAsk::AtOnce, "started in the background"), (BackgroundAsk::WaitOver, "moved to background after the 0s hold")] {
         let r = rig_of("media", vec![generation("a lamp")]);
         *r.probe.asks.lock().unwrap() = Some(asks);
         let output = finish(r.run()).await;

@@ -209,13 +209,25 @@ fn refreshed_at(header: &Header, env_ttl: &str, now_ms: u64, warmed_at: Option<u
     (stored != &next).then_some(next)
 }
 
-/// Whether the cache written under `strategy` is still readable at `now_ms`: its lifetime runs from the later of the
-/// session's last send and the warm chain's last read of it.
+/// Whether the provider let the cache of the session's last request run out. `false` where nothing tells: no send on
+/// record, or a route whose cache names no lifetime.
+pub fn written_cache_lapsed(header: &Header, now_ms: u64, warmed_at: Option<u64>) -> bool {
+    let strategy = header.get("providerCacheOpts").and_then(|opts| opts.get("cacheStrategy"));
+    written_cache_until(header, strategy, warmed_at).is_some_and(|until| now_ms as f64 > until)
+}
+
+/// Whether the cache written under `strategy` is still readable at `now_ms`.
 fn written_cache_live(header: &Header, strategy: &Value, now_ms: u64, warmed_at: Option<u64>) -> bool {
+    written_cache_until(header, Some(strategy), warmed_at).is_some_and(|until| (now_ms as f64) < until)
+}
+
+/// Until when the cache written under `strategy` is readable: its lifetime runs from the later of the session's last send
+/// and the warm chain's last read of it.
+fn written_cache_until(header: &Header, strategy: Option<&Value>, warmed_at: Option<u64>) -> Option<f64> {
     let sent_at = header.get("lastProviderSendAt").and_then(Value::as_f64).filter(|at| at.is_finite() && *at > 0.0);
     let read_at = sent_at.into_iter().chain(warmed_at.filter(|at| *at > 0).map(|at| at as f64)).reduce(f64::max);
-    let lifetime = mixdog_ai::service::routes::tail_cache_lifetime_ms(&text(header, "provider"), Some(strategy));
-    matches!((read_at, lifetime), (Some(read_at), Some(lifetime)) if (now_ms as f64) < read_at + lifetime as f64)
+    let lifetime = mixdog_ai::service::routes::tail_cache_lifetime_ms(&text(header, "provider"), strategy);
+    Some(read_at? + lifetime? as f64)
 }
 
 #[cfg(test)]
@@ -278,6 +290,21 @@ mod tests {
             "lapsed since the warm's read"
         );
         assert_eq!(refreshed_at(&on_5m, "", SENT + 4 * 60_000, Some(SENT - 60 * 60_000)), None, "an older warm read changes nothing");
+    }
+
+    /// The cache has lapsed only past the later of the last send and the last warm read, and only where a lifetime is known.
+    #[test]
+    fn the_written_cache_lapses_once_nothing_read_it_for_its_lifetime() {
+        const SENT: u64 = 1_800_000_000_000;
+        const MINUTE: u64 = 60_000;
+        let mut header = lead(json!({ "cacheStrategy": { "tools": "none", "system": "1h", "tier3": "1h", "messages": "1h" } }));
+        assert!(!written_cache_lapsed(&header, SENT, None), "nothing was sent");
+        header.insert("lastProviderSendAt".into(), json!(SENT));
+        assert!(!written_cache_lapsed(&header, SENT + 60 * MINUTE, None));
+        assert!(written_cache_lapsed(&header, SENT + 61 * MINUTE, None));
+        assert!(!written_cache_lapsed(&header, SENT + 61 * MINUTE, Some(SENT + 50 * MINUTE)), "a warm read it since");
+        header.insert("provider".into(), json!("openai-oauth"));
+        assert!(!written_cache_lapsed(&header, SENT + 600 * MINUTE, None), "no lifetime is known");
     }
 
     /// An explicit policy keeps what it holds; a stamped one on a provider that takes no policy is cleared; a delegated

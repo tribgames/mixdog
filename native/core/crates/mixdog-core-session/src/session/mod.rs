@@ -287,6 +287,7 @@ pub use self::prompt_history::Appended;
 pub use self::prompt_history::FilePromptHistory;
 pub use self::prompt_history::PromptHistoryStore;
 pub use self::reads::transcript_row;
+pub use self::reads::user_text_for_model;
 pub use self::residency::SessionResidencySnapshot;
 pub use self::run::CompactUsageReport;
 pub use self::run::ItemCommit;

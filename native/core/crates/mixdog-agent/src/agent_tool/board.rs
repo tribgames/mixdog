@@ -1528,7 +1528,8 @@ impl JobBoard {
             } else if respect_cancel_block && task.block_task_cancel {
                 already_settled = Some(AgentTaskCancellation::Refused {
                     reason: format!(
-                        "Error: task {task_id} is waiting for user input and cannot be cancelled with `task cancel`; only the user can answer or dismiss it."
+                        "Error: task {} is waiting for user input and cannot be cancelled with `task cancel`; only the user can answer or dismiss it.",
+                        mixdog_protocol::short_note::short_id(task_id)
                     ),
                 });
                 (None, String::new())
@@ -1716,6 +1717,11 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
             status: task.status,
             images,
         })
+    }
+
+    fn tagged(&self, owner: &ThreadId, tag: &str) -> Option<String> {
+        let scope = Scope { caller_session_id: Some(owner.as_str().to_owned()), host_pid: None };
+        self.list_jobs(&scope).into_iter().rfind(|t| t.meta.tag.as_deref() == Some(js_trim(tag))).map(|t| t.task_id)
     }
 
     fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<mixdog_tools::exec::AgentTaskCancellation> {

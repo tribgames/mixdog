@@ -681,8 +681,52 @@ async fn the_attachment_preflight_rewrites_the_transcript_with_compaction_off() 
     assert_eq!(replaced[0].1, Rewrite::default());
 }
 
-/// An attachment a settled send carried inline that the preflight moves to a reference later (a newer attachment passed the
-/// inline share) is a rewrite the prefix guard is told of: the turn is sent with the reference.
+/// A gateway that takes less than the provider behind it: the request goes again without the old media, once.
+#[tokio::test]
+async fn a_request_refused_for_its_size_is_sent_again_smaller_once() {
+    let refusal = || {
+        let mut error = ProviderError::new(ErrorKind::RequestTooLarge, DeliveryState::Accepted);
+        (error.code, error.message) = (Some("request_too_large".into()), "Request exceeds the maximum size".into());
+        Attempt::Reject(error)
+    };
+    let ok = || turn(vec![text("ok"), done(StopReason::EndTurn)]);
+    let mut h = Harness::new(vec![refusal(), ok()]);
+    h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
+    let output = finish(h.run(config(), vec![], vec![AgentMessage::user("attached")])).await;
+    assert_eq!(output.response.content, "ok");
+    assert_eq!(h.provider.requests().iter().map(|request| wire_dump(request)).collect::<Vec<_>>(), [["User:attached"], ["User:referenced"]]);
+
+    let mut h = Harness::new(vec![refusal(), refusal(), ok()]);
+    h.compactor = Some(Arc::new(Compactor100 { shrinks: true, ..Default::default() }));
+    let failure = h.run(config(), vec![], vec![AgentMessage::user("attached")]).run().await.expect_err("refused twice");
+    assert!(matches!(&failure.error, AgentError::Provider(error) if error.kind == ErrorKind::RequestTooLarge), "{}", failure.error);
+    assert_eq!(h.provider.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_size_refusal_nothing_can_be_taken_out_for_is_told_at_once() {
+    let too_large = |code: &str, message: &str| {
+        let mut error = ProviderError::new(ErrorKind::RequestTooLarge, DeliveryState::Accepted);
+        (error.code, error.message) = (Some(code.into()), message.into());
+        error
+    };
+    let cases = [
+        (too_large("request_too_large", "Request exceeds the maximum size"), false),
+        (too_large("image_too_large", "Payload too large"), true),
+        (too_large("413", "messages.3: image exceeds 5 MB maximum"), true),
+        (too_large("request_too_large", "Cursor resource_exhausted: tool catalog exceeds the size limit"), true),
+        (too_large("string_above_max_length", "too long"), true),
+    ];
+    for (refusal, shrinks) in cases {
+        let mut h = Harness::new(vec![Attempt::Reject(refusal), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+        h.compactor = Some(Arc::new(Compactor100 { shrinks, ..Default::default() }));
+        h.run(config(), vec![], vec![AgentMessage::user("attached")]).run().await.expect_err("refused");
+        assert_eq!(h.provider.requests().len(), 1);
+    }
+}
+
+/// An attachment a settled send carried inline that the preflight moves to a reference later (a newer attachment passed a
+/// request limit) is a rewrite the prefix guard is told of: the turn is sent with the reference.
 #[tokio::test]
 async fn an_attachment_referenced_after_it_was_sent_inline_is_sent() {
     let first = Harness::new(vec![turn(vec![text("seen"), done(StopReason::EndTurn)])]);

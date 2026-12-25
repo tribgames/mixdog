@@ -9,6 +9,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use mixdog_agent::compact::estimate::MediaMeter;
 use mixdog_agent::compact::estimate::PartMeter;
+use mixdog_agent::compact::triggers::ToolMediaMeter;
+use mixdog_core_api::domain::provider::Content;
 use mixdog_core_api::domain::provider::ContentPart;
 use mixdog_store::blobs::BlobStore;
 use serde_json::Value;
@@ -27,6 +29,15 @@ struct NoMeter;
 impl MediaMeter for NoMeter {
     fn part(&self, _: &ContentPart) -> PartMeter {
         PartMeter { text: String::new(), tokens: 0 }
+    }
+}
+
+impl ToolMediaMeter for NoMeter {
+    fn bytes(&self, _: &Content, _: bool) -> u64 {
+        0
+    }
+    fn count(&self, _: &Content, _: bool) -> u64 {
+        0
     }
 }
 

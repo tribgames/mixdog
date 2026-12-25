@@ -464,7 +464,7 @@ pub fn render_task(v: &TaskView, include_diagnostics: bool) -> String {
         lines.push(format!("error: {error}"));
     }
     if v.status.as_deref() == Some("running") {
-        lines.push("notification: completion will be delivered automatically.".to_owned());
+        lines.push("notification: on completion".to_owned());
     }
     if let Some(result) = &v.result {
         lines.push(String::new());
@@ -496,7 +496,7 @@ pub fn render_queued(v: &QueuedView) -> String {
     lines.push(format!("queueDepth: {}", v.queue_depth.unwrap_or(1)));
     put(&mut lines, "note", &v.note);
     if v.notifies {
-        lines.push("notification: completion of the turn that takes this message will be delivered automatically.".to_owned());
+        lines.push("notification: on completion".to_owned());
     }
     lines.join("\n")
 }
@@ -691,7 +691,9 @@ impl Tool for AgentTool {
                 r = self.port.execute(request) => r?,
             }
         };
-        text(render(&reply, &clean(args.get("tag"))))
+        let mut answer = text(render(&reply, &clean(args.get("tag"))))?;
+        answer.meta = Some(serde_json::json!({ "code": mixdog_protocol::short_note::AGENT_VIEW }));
+        Ok(answer)
     }
 }
 
@@ -741,10 +743,7 @@ mod tests {
             agent: Some("coder".into()),
             ..TaskView::default()
         };
-        assert_eq!(
-            render_task(&ack, false),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered automatically."
-        );
+        assert_eq!(render_task(&ack, false), "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: on completion");
         assert!(render_task(&ack, true).contains("agent: coder"));
         let done = TaskView {
             task_id: "t9".into(),
@@ -783,7 +782,7 @@ mod tests {
         );
         assert_eq!(
             render_queued(&QueuedView { tag: Some("w".into()), session_id: Some("s".into()), notifies: true, ..QueuedView::default() }),
-            "agent message queued\ntarget: w s\nqueueDepth: 1\nnotification: completion of the turn that takes this message will be delivered automatically."
+            "agent message queued\ntarget: w s\nqueueDepth: 1\nnotification: on completion"
         );
         assert_eq!(
             render_closed(&ClosedView { closed: true, tag: Some("w".into()), forgotten: true, ..ClosedView::default() }),
@@ -844,11 +843,11 @@ mod tests {
         };
         assert_eq!(
             render(&AgentReply::Task { view: ack.clone(), diagnostics: false }, ""),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: completion will be delivered automatically."
+            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nnotification: on completion"
         );
         assert_eq!(
             render(&AgentReply::Task { view: ack, diagnostics: true }, ""),
-            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nagent: coder\nnotification: completion will be delivered automatically."
+            "agent task: t9\nstatus: running\ntype: spawn\ntarget: w s1\nagent: coder\nnotification: on completion"
         );
     }
 

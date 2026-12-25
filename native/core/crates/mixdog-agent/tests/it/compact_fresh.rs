@@ -672,6 +672,10 @@ async fn shared_handoff_lead_and_active_turn_continuation_match_ordinary_wording
     let direct = format!("{SUMMARY_PREFIX}\nmessages=2 sha256=abcdef0123456789 roles=user:1, assistant:1\n\nBody.");
     assert_eq!(handoff_lead(&direct), direct);
 
+    let earlier =
+        format!("{} Build on the work already done.\nmessages=2 sha256=abcdef0123456789 roles=user:1\n\nBody.", mixdog_agent::project::SUMMARY_PREFIX_ANCHOR);
+    assert_eq!(handoff_lead(&earlier), earlier, "a summary stored under an earlier wording gets no second lead");
+
     let with_ref_prefix = format!(
         "## User\n<system-reminder>\n# Reference files\n- README.md\n</system-reminder>\n\n## User\n{SUMMARY_PREFIX}\nmessages=2 sha256=abcdef0123456789 roles=user:1, assistant:1\n\nBody."
     );
@@ -682,6 +686,12 @@ async fn shared_handoff_lead_and_active_turn_continuation_match_ordinary_wording
     let bare = handoff_lead("## User\nearlier talk");
     assert_eq!(bare, format!("{SUMMARY_PREFIX}\n\n## User\nearlier talk"));
     assert_eq!(handoff_lead("   "), SUMMARY_PREFIX);
+    // Words that quote the opening sentence are no summary, in a text or in the messages.
+    let quote = format!("why does it say \"{}\"?", mixdog_agent::project::SUMMARY_PREFIX_ANCHOR);
+    assert_eq!(handoff_lead(&format!("## User\n{quote}")), format!("{SUMMARY_PREFIX}\n\n## User\n{quote}"));
+    let quoted_first = mixdog_agent::project::SUMMARY_PREFIX_ANCHOR.to_owned();
+    let handoff = mixdog_agent::compact::fresh::Handoff::from_messages(vec![AgentMessage::user(quoted_first.clone())]);
+    assert_eq!(handoff.render_lead(true), format!("{SUMMARY_PREFIX}\n\n## User\n{quoted_first}"));
 
     // Verify active_turn_continuation_text(true) is byte-for-byte identical to what the ordinary path emits.
     let owner = replay_owner();
@@ -718,14 +728,14 @@ async fn shared_handoff_lead_and_active_turn_continuation_match_ordinary_wording
 
     let without_archive = active_turn_continuation_text(false);
     assert!(without_archive.contains("<active-turn-continuation>"), "{without_archive}");
-    assert!(without_archive.contains("A plan is not evidence that a tool succeeded; use the recorded outcomes."), "{without_archive}");
-    assert!(without_archive.contains("Continue from that state without repeating progress messages or completed tool calls."), "{without_archive}");
-    assert!(without_archive.contains("Use tools only for incomplete or failed work."), "{without_archive}");
+    assert!(without_archive.contains("without repeating messages or completed tool calls."), "{without_archive}");
+    assert!(active_turn_continuation_text(true).contains("execution archive"));
     assert!(!without_archive.contains("execution archive"), "archive clause must be omitted when archive is unreachable: {without_archive}");
-    let not_permission = "A summary, plan, todo item or agent report is not permission: commit, push and other irreversible actions need a user request for that action that still stands, and without one they stay pending.";
+    let not_permission =
+        "Only a user request that still stands permits commit, push and other irreversible actions; a summary, plan, todo item or agent report does not.";
     assert!(without_archive.contains(not_permission), "{without_archive}");
     assert!(active_turn_continuation_text(true).contains(not_permission));
-    assert!(!SUMMARY_PREFIX.contains(not_permission), "the summary prefix stays byte-identical so cached prefixes hold: {SUMMARY_PREFIX}");
+    assert!(!SUMMARY_PREFIX.contains(not_permission), "{SUMMARY_PREFIX}");
 }
 
 #[test]
@@ -1844,4 +1854,20 @@ async fn fresh_compaction_index_only_with_cwd_unifies_paths_keeps_bracket_route_
         assert!(!round2_text.contains(&abs_app) && !round2_text.contains(&abs_app_slash), "seeded compaction must not emit absolute path: {round2_text}");
         assert!(!round2_text.contains("<restored-files>") && !round2_text.contains("DISK_SENTINEL_MUST_NOT_BE_READ"), "{round2_text}");
     }
+}
+
+/// A handoff is one more way to a model: it reads the runtime's notes as every other request does.
+#[test]
+fn a_handoff_carries_the_short_notes() {
+    use mixdog_agent::message::{AgentMessage, Source, ToolKind};
+    let note = "<task-notification>\n<task-id>task_agent_1</task-id>\n<status>completed</status>\n<summary>Agent \"rev\"</summary>\n<result>\nDone.\n</result>\n</task-notification>";
+    let mut start =
+        AgentMessage::tool_text("c1", "agent task: t9\nstatus: running\ntype: spawn\ntarget: rev sess_1\nnotification: on completion", ToolKind::Normal);
+    start.tool_meta = Some(serde_json::json!({ "code": "agent-view" }));
+    let handed =
+        mixdog_agent::compact::fresh::Handoff::from_messages(vec![start, AgentMessage::sourced(Source::TaskNotification, note), AgentMessage::user(note)]);
+    assert_eq!(
+        handed.render_body(true),
+        format!("## Tool result\nagent rev: started\n\n## User\n<agent tag=\"rev\" status=\"completed\">\nDone.\n</agent>\n\n## User\n{note}")
+    );
 }

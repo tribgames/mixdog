@@ -151,7 +151,7 @@ impl Launch {
             // The stop that cut the call's batch left its task running: without its answer the call would be made again.
             Ok(_) if let Some(task) = left_running => {
                 let text = crate::mcp::kept(&ask.name, &task);
-                (rows::tool_result(new_item_id(), &id, text.clone(), false, None), Vec::new(), None, crate::mcp::result_text(text, false), false)
+                (rows::tool_result_kept(new_item_id(), &id, text.clone(), &task), Vec::new(), None, crate::mcp::kept_answer(&text, &task), false)
             }
             Ok(outcome) => {
                 if !outcome.failed
@@ -196,12 +196,13 @@ impl Launch {
                 session.keep_call(ask.name.clone(), ask.arguments.clone(), task.clone());
                 let text = if user_input { crate::mcp::kept_user_input(budget_name, &task) } else { crate::mcp::kept(&ask.name, &task) };
                 let row = if user_input {
-                    rows::tool_result_pending(result_iid, &id, text.clone())
+                    rows::tool_result_pending(result_iid, &id, text.clone(), &task)
                 } else {
-                    rows::tool_result(result_iid, &id, text.clone(), false, None)
+                    rows::tool_result_kept(result_iid, &id, text.clone(), &task)
                 };
+                let answer = crate::mcp::kept_answer(&text, &task);
                 let committed = committed_tx.map(|tx| (task, tx));
-                (row, Vec::new(), committed, crate::mcp::result_text(text, false), false)
+                (row, Vec::new(), committed, answer, false)
             }
         };
         let _ = ended.send(LaunchedResult { row, skill_bodies, committed, reply: Some(LaunchedAnswer { ask, answer, aborted }) });

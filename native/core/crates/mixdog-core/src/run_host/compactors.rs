@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::boundary::CompactSettings;
 use mixdog_agent::compact::compactor::{FreshCompactor, FreshParts, HandoffSource, PlannedHandoff, SessionCompactor, TriggerSeams};
 use mixdog_agent::compact::dropped::Redactor;
 use mixdog_agent::compact::estimate::MediaMeter;
@@ -22,6 +23,7 @@ use mixdog_agent::compact::execution_tail::MessageRows;
 use mixdog_agent::message::AgentMessage;
 
 use super::assemble::CompactorInput;
+use super::attachment_reference::ReferencedMedia;
 use super::host_seams::CompactorSource;
 use super::message_row::{message_of, row_of};
 use super::summary_routes::{ForkSender, SavedRequest, SessionFork, SummaryHost, SummaryRoutes};
@@ -37,6 +39,8 @@ pub struct CompactionFacts {
     pub native_pdf: bool,
     /// The attachment store the compaction references media through (`ReferencedMedia`).
     pub attachments: Arc<dyn AttachmentSeam>,
+    /// The same attachments, for what a send learns of its route; `None` where nothing takes them out.
+    pub sent_media: Option<Arc<ReferencedMedia>>,
     /// The session's sensitive-value redaction of stored rows (Node `_messagesForDisk`).
     pub redactor: Arc<dyn Redactor>,
     /// The runtime around the summary route plan.
@@ -50,8 +54,8 @@ pub struct CompactionFacts {
 /// The session side of a compaction.
 #[async_trait]
 pub trait CompactionWorld: Send + Sync + 'static {
-    /// The session's facts. Runs once per turn, ahead of its first request.
-    async fn facts(&self, thread: &ThreadId, header: &Header, prior: &[Value]) -> CompactionFacts;
+    /// The session's facts, for the compaction settings the run was given. Runs once per turn, ahead of its first request.
+    async fn facts(&self, thread: &ThreadId, header: &Header, prior: &[Value], settings: &CompactSettings) -> CompactionFacts;
     /// Wraps the plan when its fork source has to be bound at handoff rather than assembly.
     fn handoff(&self, _thread: &ThreadId, _header: &Header, _clock: &Arc<dyn Clock>, planned: PlannedHandoff) -> Arc<dyn HandoffSource> {
         Arc::new(planned)
@@ -104,23 +108,29 @@ fn conversation_threshold(header: &Header) -> Option<u64> {
 #[async_trait]
 impl CompactorSource for SessionCompactors {
     async fn compactor(&self, thread: &ThreadId, header: &Header, prior: &[Value], input: CompactorInput) -> Option<Arc<dyn Compactor>> {
-        let fresh: Arc<dyn Compactor> = self.fresh(thread, header, prior, input).await?;
-        Some(Arc::new(super::retiring_compactor::RetiringCompactor::new(fresh, self.world.clone(), thread.clone())))
+        let (fresh, sent_media) = self.fresh(thread, header, prior, input).await?;
+        Some(Arc::new(super::retiring_compactor::RetiringCompactor::new(fresh, self.world.clone(), thread.clone(), sent_media)))
     }
 }
 
 impl SessionCompactors {
-    /// The session's compactor; `None` when the session knows no boundary (Node has no policy).
-    async fn fresh(&self, thread: &ThreadId, header: &Header, prior: &[Value], input: CompactorInput) -> Option<Arc<FreshCompactor>> {
-        let session = self.session(thread, header, prior, input).await;
+    /// The session's compactor and the attachments it sends; `None` when the session knows no boundary (Node has no policy).
+    async fn fresh(
+        &self,
+        thread: &ThreadId,
+        header: &Header,
+        prior: &[Value],
+        input: CompactorInput,
+    ) -> Option<(Arc<FreshCompactor>, Option<Arc<ReferencedMedia>>)> {
+        let (session, sent_media) = self.session(thread, header, prior, input).await;
         let (planned, config) = PlannedHandoff::for_session(&session)?;
         let summary = self.world.handoff(thread, header, &self.clock, planned);
-        Some(Arc::new(FreshCompactor { parts: session.parts, triggers: Some(session.triggers), summary: Some(summary), config }))
+        Some((Arc::new(FreshCompactor { parts: session.parts, triggers: Some(session.triggers), summary: Some(summary), config }), sent_media))
     }
 
     /// What the session's compactor is wired from: the world's facts of the session, its settings and its summary plan.
-    pub(crate) async fn session(&self, thread: &ThreadId, header: &Header, prior: &[Value], input: CompactorInput) -> SessionCompactor {
-        let facts = self.world.facts(thread, header, prior).await;
+    async fn session(&self, thread: &ThreadId, header: &Header, prior: &[Value], input: CompactorInput) -> (SessionCompactor, Option<Arc<ReferencedMedia>>) {
+        let facts = self.world.facts(thread, header, prior, &input.settings).await;
         let provider = header.get("provider").and_then(Value::as_str).map_or("", mixdog_js::js_trim);
         let parts = Arc::new(FreshParts {
             media: facts.media,
@@ -151,7 +161,7 @@ impl SessionCompactors {
                 }
             },
         });
-        SessionCompactor {
+        let session = SessionCompactor {
             settings: input.settings,
             parts,
             triggers: TriggerSeams { tool_media: facts.tool_media, native_pdf: facts.native_pdf },
@@ -159,7 +169,8 @@ impl SessionCompactors {
             resolver: Arc::new(SummaryRoutes::new(facts.summary)),
             summary_mode: summary_mode(self.world.compaction_config().as_ref()),
             conversation_threshold_tokens: conversation_threshold(header),
-        }
+        };
+        (session, facts.sent_media)
     }
 }
 
@@ -184,7 +195,6 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
-    use mixdog_agent::boundary::CompactSettings;
     use mixdog_agent::compact::estimate::PartMeter;
     use mixdog_agent::compact::summary_run::{SummaryCall, SummaryFailure, SummaryResponse, SummaryRoute, SummarySender};
     use mixdog_agent::message::AgentMessage;
@@ -307,13 +317,14 @@ mod tests {
     }
     #[async_trait]
     impl CompactionWorld for World {
-        async fn facts(&self, thread: &ThreadId, _: &Header, _: &[Value]) -> CompactionFacts {
+        async fn facts(&self, thread: &ThreadId, _: &Header, _: &[Value], _: &CompactSettings) -> CompactionFacts {
             self.asked.lock().unwrap().push(thread.as_str().to_owned());
             CompactionFacts {
                 media: Arc::new(TextOnly),
                 tool_media: Arc::new(NoMedia),
                 native_pdf: false,
                 attachments: Arc::new(NoAttachments),
+                sent_media: None,
                 redactor: Arc::new(NoRedaction),
                 summary: Arc::new(Host),
                 saved_request: None,
@@ -382,7 +393,7 @@ mod tests {
         let triggered = |compaction: Value| {
             let (compactors, rows) = (&compactors, &rows);
             async move {
-                let compactor = compactors.fresh(&thread(), &header("openai", compaction), &[], input(Some(200_000), rows)).await.unwrap();
+                let compactor = compactors.fresh(&thread(), &header("openai", compaction), &[], input(Some(200_000), rows)).await.unwrap().0;
                 compactor.summary.as_ref().unwrap().triggered(compactor.estimate_tokens(&short()))
             }
         };
@@ -402,7 +413,7 @@ mod tests {
     async fn the_replay_owner_is_the_sessions_provider_and_the_rows_are_the_runs_own() {
         let rows = Arc::new(StoredRows::new());
         let (compactors, _) = source(None);
-        let compactor = compactors.fresh(&thread(), &header(" anthropic ", json!({})), &[], input(Some(200_000), &rows)).await.unwrap();
+        let compactor = compactors.fresh(&thread(), &header(" anthropic ", json!({})), &[], input(Some(200_000), &rows)).await.unwrap().0;
         assert_eq!(compactor.parts.replay_owner, ProviderId::from("anthropic"));
         // A message the run holds reads as its stored row; one the compaction rewrote reads as itself.
         let body = json!({ "role": "tool", "toolCallId": "c1", "content": "full body", "meta": { "transcript": { "messageId": "m1" } } });
@@ -438,13 +449,13 @@ mod tests {
         let (compactors, _) = source(None);
         let mut with_cwd = header("openai", json!({}));
         with_cwd.insert("cwd".into(), json!("/workspace/project"));
-        let compactor = compactors.fresh(&thread(), &with_cwd, &[], input(Some(200_000), &rows)).await.unwrap();
+        let compactor = compactors.fresh(&thread(), &with_cwd, &[], input(Some(200_000), &rows)).await.unwrap().0;
         let restorer = compactor.parts.file_restore.as_ref().expect("index-only restorer carries header cwd");
         assert_eq!(restorer.cwd(), Some(std::path::Path::new("/workspace/project")));
         assert!(!restorer.reads_disk());
 
         let without_cwd = header("openai", json!({}));
-        let compactor = compactors.fresh(&thread(), &without_cwd, &[], input(Some(200_000), &rows)).await.unwrap();
+        let compactor = compactors.fresh(&thread(), &without_cwd, &[], input(Some(200_000), &rows)).await.unwrap().0;
         assert!(compactor.parts.file_restore.is_none());
     }
 }

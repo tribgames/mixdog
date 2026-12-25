@@ -79,15 +79,26 @@ async fn a_foreground_only_shell_rejects_background_options_before_starting() {
 }
 
 /// Every job that goes to the background names itself to the task-report chain, started there or moved there at the end of
-/// its hold; a command that ended within its call names nothing.
+/// its hold, with what its card shows beside the text: the command and when it went there. A command that ended within its
+/// call names nothing.
 #[tokio::test(start_paused = true)]
 async fn every_backgrounded_job_and_no_foreground_run_carries_the_report_meta() {
     let rig = rig();
-    let started = rig.shell.call(&ctx(&rig, "b1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
-    assert_eq!(started.meta, Some(serde_json::json!({"code": "shell-report", "executionId": "task-b1"})));
-    let promoted = rig.shell.call(&ctx(&rig, "p1"), serde_json::json!({"command": "run-limited", "timeout_ms": 4000, "wait_ms": 1000})).await.unwrap();
-    assert_eq!(promoted.meta, Some(serde_json::json!({"code": "shell-report", "executionId": "task-p1"})));
-    let foreground = rig.shell.call(&ctx(&rig, "f1"), serde_json::json!({"command": "echo hi"})).await.unwrap();
+    let begun = tokio::time::Instant::now();
+    let mut config = rig.runtime.config.clone_for_test();
+    config.now_ms = Arc::new(move || golden_ms() + begun.elapsed().as_secs() * 1000);
+    let shell = ShellTool::new(ExecRuntime::new(config));
+    let started = shell.call(&ctx(&rig, "b1"), serde_json::json!({"command": "sleep 100", "background": true})).await.unwrap();
+    assert_eq!(
+        started.meta,
+        Some(serde_json::json!({"code": "shell-report", "executionId": "task-b1", "card": {"label": "sleep 100", "started": "2026-01-02T03:04:05.678Z"}}))
+    );
+    let promoted = shell.call(&ctx(&rig, "p1"), serde_json::json!({"command": "run-limited", "timeout_ms": 4000, "wait_ms": 1000})).await.unwrap();
+    assert_eq!(
+        promoted.meta,
+        Some(serde_json::json!({"code": "shell-report", "executionId": "task-p1", "card": {"label": "run-limited", "started": "2026-01-02T03:04:06.678Z"}}))
+    );
+    let foreground = shell.call(&ctx(&rig, "f1"), serde_json::json!({"command": "echo hi"})).await.unwrap();
     assert_eq!(foreground.meta.as_ref().and_then(|meta| meta.get("code")), None, "{:?}", foreground.meta);
 }
 
@@ -95,14 +106,14 @@ async fn every_backgrounded_job_and_no_foreground_run_carries_the_report_meta() 
 async fn held_command_moves_to_background_and_task_cancels_it() {
     let rig = rig();
     let text = body(rig.shell.call(&ctx(&rig, "c1"), serde_json::json!({"command": "sleep 100", "background": true})).await);
-    assert!(text.ends_with("\nstarted in the background; still running. Its result is delivered automatically when it finishes."), "{text}");
+    assert!(text.ends_with("\nstarted in the background"), "{text}");
     assert!(!text.contains("since you last saw it"), "{text}");
     let c = ctx(&rig, "c2");
     let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "task-c1"})).await);
     assert_eq!(cancelled, "status: completed\ntask_id: task-c1\ncancelled: shell/shell");
     let read = body(rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "task-c1"})).await);
     assert!(read.contains("status: cancelled\nexit_code: 137\n"), "{read}");
-    assert!(read.ends_with("\n\n(no new output)"), "{read}");
+    assert!(read.ends_with("\n\n(no output)"), "{read}");
 }
 
 /// A command moved to the background is work its owner waits on until it ends; another owner's, and an ended one, are not.

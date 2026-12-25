@@ -9,7 +9,7 @@
     "openWorldHint": true,
     "agentHidden": false
   },
-  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send return task_id (or queued target+depth). One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). No heartbeat spawn/send.",
+  "description": "Scoped background agents. First spawn: {\"action\":\"spawn\",\"agent\":\"<role-id>\",\"prompt\":\"<brief>\"}. spawn/send answer by tag, which every action takes. One tag/scope; never mint a new tag on expiry/loss (same-tag spawn resumes/respawns; close first for fresh). No heartbeat spawn/send.",
   "inputSchema": {
     "type": "object",
     "properties": {

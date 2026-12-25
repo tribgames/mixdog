@@ -67,6 +67,20 @@ use tool_cards::sync_provisional_ids_on_done;
 /// arguments would likely be cut again.
 const TOOL_INPUT_CUT_NOTICE: &str = "[mixdog-runtime] The previous response was cut off in transit while a tool call's arguments were still streaming, so that call never ran. This was a network interruption, not a tool failure; tools remain available. Do not resend the same large arguments in one call: split the content across several smaller tool calls (for example, write the first part, then append or patch the rest), keeping each call well under about 8K tokens of arguments.";
 
+/// What a size refusal names when one part of the request is what is too large.
+const ONE_PART: [&str; 9] = ["image", "file", "document", "pdf", "audio", "video", "tool", "tools", "string"];
+
+/// Whether `error` says that the request as a whole is too large. One that names an image, the tools or another single
+/// cause, by its code or in words, is not answered by taking other images out.
+fn refuses_whole_request(error: &ProviderError) -> bool {
+    let whole_code = error
+        .code
+        .as_deref()
+        .is_none_or(|code| matches!(code.to_ascii_lowercase().as_str(), "" | "413" | "request_too_large" | "payload_too_large" | "request_entity_too_large"));
+    let names_a_part = || error.message.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| ONE_PART.iter().any(|part| word.eq_ignore_ascii_case(part)));
+    error.kind == ErrorKind::RequestTooLarge && error.image_refusal.is_none() && whole_code && !names_a_part()
+}
+
 /// The guidance a content-filter replay carries. The `[mixdog-runtime]` prefix keeps it out of the visible transcript.
 const CONTENT_FILTER_NOTICE: &str = "[mixdog-runtime] The previous response was stopped by the provider content filter before it completed. Continue the task, but rephrase or avoid the content that likely triggered the filter; do not repeat it verbatim.";
 
@@ -1498,6 +1512,9 @@ impl Run {
         if error.kind == ErrorKind::ContextOverflow {
             return self.on_context_overflow(error, replay_safe).await;
         }
+        if replay_safe && self.sends_smaller(&error) {
+            return Ok(Recovery::RetryRound);
+        }
         if self.content_filter_replayable(&error) {
             return self.replay_after_content_filter(error, &partial, replay_safe, shown_chars, reasoning_shown).await;
         }
@@ -1793,6 +1810,15 @@ impl Run {
         Ok(Recovery::LoopReplay)
     }
 
+    /// A request refused for its size is made again once, when the preflight of the new round takes old media out of it.
+    fn sends_smaller(&mut self, error: &ProviderError) -> bool {
+        if !refuses_whole_request(error) || self.size_refusal_retry_used {
+            return false;
+        }
+        self.size_refusal_retry_used = self.env.compactor.as_ref().is_some_and(|compactor| compactor.refused_for_size(&self.messages));
+        self.size_refusal_retry_used
+    }
+
     /// The typed rejections a changed request can clear, each tried once.
     fn request_changing_recovery(&mut self, error: &ProviderError) -> Option<Recovery> {
         match error.kind {
@@ -1809,8 +1835,8 @@ impl Run {
                 self.replay_repair_used = true;
                 Some(Recovery::Rebuilt)
             }
-            // An image the provider refuses is not retried without it: no request is re-sent with an image removed or
-            // replaced by text. The failure surfaces as the provider's own, distinct from a request that was never sent.
+            // An image the provider refuses is not retried without it. The failure surfaces as the provider's own, distinct
+            // from a request that was never sent.
             _ => None,
         }
     }
@@ -1929,6 +1955,7 @@ impl Run {
         self.model = switch.model;
         self.retry = RetryStates::new(&self.model);
         self.context_overflow_retry_used = false;
+        self.size_refusal_retry_used = false;
         self.reactive_overflow_error = None;
         // The one-shot recoveries the left model spent, and the tools its provider refused, belong to its requests; the next
         // model's first request gets its own, and the left provider's continuation state is not the next one's.

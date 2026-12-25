@@ -503,9 +503,13 @@ pub(super) fn result_fact(message: &Value) -> Option<ResultFact> {
     if call_id.is_empty() {
         return None;
     }
+    let text = content_text(message);
+    let started = message
+        .get("toolMeta")
+        .and_then(|meta| mixdog_protocol::text_class::task_start_card_text(&text, meta.get("executionId")?.as_str()?, meta.get("card")?));
     Some(ResultFact {
         call_id,
-        text: content_text(message),
+        text: started.unwrap_or(text),
         // A tool result states its failure by `toolKind: "error"` alone (`finalize.mjs`); `toolCallOutcome` reads either.
         is_error: match message.get("toolKind").and_then(Value::as_str) {
             Some("error") => Some(true),

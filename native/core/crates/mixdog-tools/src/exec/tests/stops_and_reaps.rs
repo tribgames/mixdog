@@ -38,7 +38,7 @@ async fn an_unapproved_elevation_is_refused_with_its_rule_and_never_spawned() {
     for (i, (command, _)) in commands.iter().enumerate() {
         let out = body(rig.shell.call(&ctx(&rig, &format!("e{i}")), serde_json::json!({"command": command, "background": true})).await);
         assert!(!out.contains("requires user approval"), "{command:?}: {out}");
-        assert!(out.contains("still running") || out.starts_with("[exit code: 0]"), "{command:?}: {out}");
+        assert!(out.contains("\nstarted in the background") || out.starts_with("[exit code: 0]"), "{command:?}: {out}");
     }
 }
 

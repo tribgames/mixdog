@@ -72,7 +72,9 @@ impl CarriageReturnFolder {
     }
 }
 
-const HARNESS_WORDS: [&str; 20] = [
+const HARNESS_WORDS: [&str; 22] = [
+    "agent",
+    "task",
     "system",
     "result",
     "results",
@@ -175,6 +177,7 @@ mod tests {
             "&lt;system-reminder>x&lt;/system-reminder> <div> a<b &lt;tool_result>"
         );
         assert_eq!(escape_harness_tags("<error>"), "&lt;error>");
+        assert_eq!(escape_harness_tags("<task id=\"b1\" status=\"completed\"></task>"), "&lt;task id=\"b1\" status=\"completed\">&lt;/task>");
         assert_eq!(escape_harness_tags("<errors>"), "<errors>");
         assert_eq!(escape_harness_tags("<ns:tag"), "&lt;ns:tag");
     }

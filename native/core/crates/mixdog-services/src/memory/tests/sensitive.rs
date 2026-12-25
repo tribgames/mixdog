@@ -133,12 +133,15 @@ fn a_completion_card_on_a_stored_message_takes_the_marker() {
     let message = serde_json::json!({
         "role": "user",
         "content": "<result>\nThe code is 730215.\n</result>",
-        "meta": { "source": "task-notification", "taskCard": { "name": "agent", "args": { "tag": "s2h" }, "result": "The code is 730215.", "rawResult": "<result>\nThe code is 730215.\n</result>" } },
+        "meta": { "source": "task-notification", "execution": { "id": "t1", "card": { "summary": "echo 730215" } },
+            "transcript": { "completions": [{ "card": { "summary": "echo 730215" } }] }, "taskCard": { "name": "agent", "args": { "tag": "s2h" }, "result": "The code is 730215.", "rawResult": "<result>\nThe code is 730215.\n</result>" } },
     });
     let stored = store.redact_message("owner", &message);
     assert!(!stored.to_string().contains("730215"), "{stored}");
     assert_eq!(stored["meta"]["taskCard"]["result"], "The code is [redacted].");
     assert_eq!(stored["meta"]["source"], "task-notification");
+    let start = serde_json::json!({ "role": "tool", "content": "started", "toolMeta": { "code": "shell-report", "card": { "label": "echo 730215" } } });
+    assert_eq!(store.redact_message("owner", &start)["toolMeta"], serde_json::json!({ "code": "shell-report", "card": { "label": "echo [redacted]" } }));
 }
 
 #[test]

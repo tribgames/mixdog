@@ -315,7 +315,7 @@ async fn a_typed_message_taken_with_a_completion_is_stored_as_the_persons_words(
     assert_eq!(wire["messages"][2]["content"], json!([{ "type": "tool_result", "tool_use_id": "call_1", "content": RESULT }]), "{wire}");
     assert_eq!(&wire["messages"][3]["role"], &json!("user"), "{wire}");
     let sent = wire["messages"][3]["content"][0]["text"].as_str().unwrap_or_default();
-    assert!(sent.starts_with("<mixdog-runtime kind=\"steering\">") && sent.ends_with(&format!("</mixdog-runtime>\n\n{TEXT}")), "{wire}");
+    assert!(sent == format!("{}\n{TEXT}", mixdog_agent::project::STEERING_NOTE), "{wire}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

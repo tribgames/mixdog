@@ -79,6 +79,29 @@ pub async fn read_record(lane: impl LaneToken, cancel: &CancellationToken, dir: 
     job.await.ok()?
 }
 
+/// The ownership records of `dir` whose task the short id `given` names. Only those are read.
+pub async fn named_records(
+    lane: impl LaneToken,
+    cancel: &CancellationToken,
+    dir: &Path,
+    given: &str,
+) -> Vec<(String, serde_json::Map<String, serde_json::Value>)> {
+    let (dir, given) = (dir.to_owned(), given.to_owned());
+    let Ok(job) = lane.submit(cancel, move |_| {
+        let entries = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        entries
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let id = name.strip_suffix(OWNER_SUFFIX).filter(|id| job_file_id(id) && mixdog_protocol::short_note::names_task(id, &given))?;
+                Some((id.to_owned(), parse_record(&entry.path())?))
+            })
+            .collect()
+    }) else {
+        return Vec::new();
+    };
+    job.await.unwrap_or_default()
+}
+
 /// The ownership records of `dir` by task id, in name order, those last written more than `within` ago left out
 /// (`listShellJobRecords`). Best effort: a record that cannot be read is left out.
 pub async fn read_records(
