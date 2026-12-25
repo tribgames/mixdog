@@ -20,6 +20,13 @@ interface MediaAssetPaging {
   total: number;
 }
 
+/** The loaded pages as another window's gallery can go on from them. */
+export interface StudioGallerySnapshot {
+  board: string;
+  assets: MediaAsset[];
+  paging: Record<MediaKind, MediaAssetPaging>;
+}
+
 function emptyMediaAssetPaging(): MediaAssetPaging {
   return { initialized: false, loadingMore: false, nextOffset: 0, total: 0 };
 }
@@ -64,13 +71,21 @@ function mergeMediaAssets(
 /** The gallery's pages: every result, or only board `boardId`'s ('' = all).
  *  Switching boards drops what was loaded; a page still in flight for the
  *  previous board is discarded when it lands. */
-export function useStudioAssetGallery(api: StudioApi, kind: MediaKind, boardId = '') {
-  const [assets, setAssets] = useState<MediaAsset[]>([]);
+export function useStudioAssetGallery(
+  api: StudioApi,
+  kind: MediaKind,
+  boardId = '',
+  initial: StudioGallerySnapshot | null = null
+) {
+  const [arrived] = useState(() => (initial?.board === boardId ? initial : null));
+  const [assets, setAssets] = useState<MediaAsset[]>(() => arrived?.assets ?? []);
   const assetsRef = useRef(assets);
   assetsRef.current = assets;
   const visibleAssets = useMemo(() => assets.filter((asset) => asset.kind === kind), [assets, kind]);
-  const pagingRef = useRef<Record<MediaKind, MediaAssetPaging>>(initialMediaAssetPaging());
-  const [kindTotals, setKindTotals] = useState<Partial<Record<MediaKind, number>>>({});
+  const pagingRef = useRef<Record<MediaKind, MediaAssetPaging>>(arrived?.paging ?? initialMediaAssetPaging());
+  const [kindTotals, setKindTotals] = useState<Partial<Record<MediaKind, number>>>(() =>
+    arrived ? pagingTotals(arrived.paging) : {}
+  );
   const pageRequests = useRef<Map<string, Promise<MediaAssetPage>>>(new Map());
   const boardRef = useRef(boardId);
   if (boardRef.current !== boardId) {
@@ -354,6 +369,13 @@ export function useStudioAssetGallery(api: StudioApi, kind: MediaKind, boardId =
     return sum;
   }, []);
 
+  const snapshot = useCallback((): StudioGallerySnapshot => {
+    const paging = Object.fromEntries(
+      MEDIA_KINDS.map((entry) => [entry, { ...pagingRef.current[entry], loadingMore: false }])
+    ) as Record<MediaKind, MediaAssetPaging>;
+    return { board: boardRef.current, assets: assetsRef.current, paging };
+  }, []);
+
   return {
     assets,
     kindTotals,
@@ -363,6 +385,7 @@ export function useStudioAssetGallery(api: StudioApi, kind: MediaKind, boardId =
     reloadAssetKind,
     removeAsset,
     refreshAssetKind,
+    snapshot,
     syncAssetKind,
     visibleAssets,
   };
