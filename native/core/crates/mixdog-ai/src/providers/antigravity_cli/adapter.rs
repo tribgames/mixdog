@@ -1827,6 +1827,38 @@ mod tests {
     }
 
     #[test]
+    fn a_model_nobody_chose_an_effort_for_is_shown_and_sent_at_high_and_claude_as_before() {
+        let tiers = |base: &str| {
+            ["low", "medium", "high"].map(|tier| AgyModelInfo {
+                id: format!("{base}-{tier}"),
+                name: format!("{base} {tier}"),
+                efforts: Vec::new(),
+                context_window: None,
+                is_default: false,
+            })
+        };
+        let config = AgySessionConfig {
+            session_id: "default-effort".to_owned(),
+            models: ["gemini-4-carbon", "gemini-helium", "gemini-4-neon", "claude-opus-5-5"].iter().flat_map(|base| tiers(base)).collect(),
+            active_model: None,
+            default_thought_level: None,
+            thought_level_option_id: None,
+            thought_levels: Vec::new(),
+            plan_name: None,
+        };
+        let shown = group_effort_variants(&config, agy_session_models_to_records(&config), &ListingLookup::new());
+        for (model, level) in [("gemini-4-carbon", "high"), ("gemini-helium", "high"), ("gemini-4-neon", "high"), ("claude-opus-5-5", "medium")] {
+            let row = shown.iter().find(|row| row.id == model).expect("grouped tiers");
+            assert_eq!(row.default_reasoning_level.as_deref(), Some(level), "{model} shown");
+            assert_eq!(super::super::acp_wire::resolve_model_and_effort(&config, model, None).0, format!("{model}-{level}"), "{model} sent");
+            assert_eq!(super::super::acp_wire::resolve_model_and_effort(&config, model, Some("low")).0, format!("{model}-low"), "{model} chosen");
+            let info = AgyModelInfo { id: model.to_owned(), name: model.to_owned(), efforts: Vec::new(), context_window: None, is_default: false };
+            let spec = agy_model_info_to_spec(&info, &["low", "medium", "high"].map(str::to_owned));
+            assert_eq!(spec.default_reasoning_level.as_deref(), Some(level), "{model} with its own levels");
+        }
+    }
+
+    #[test]
     fn agy_model_info_to_spec_does_not_attach_thought_levels_to_effort_suffixed_models() {
         let thought_levels = vec!["low".to_owned(), "medium".to_owned(), "high".to_owned()];
         let suffixed = AgyModelInfo {

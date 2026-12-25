@@ -569,8 +569,9 @@ pub fn resolve_model_and_effort(catalog: &AgySessionConfig, requested_model: &st
     (trimmed_model.to_owned(), normalized_effort.map(str::to_owned))
 }
 
+/// The tiers tried, best first, for a model nobody chose an effort for.
 pub(super) fn effort_preference(model: &str) -> [&'static str; 4] {
-    if model == "gemini-4-neon" { ["high", "medium", "low", "xhigh"] } else { ["medium", "high", "low", "xhigh"] }
+    if model.starts_with("claude-") { ["medium", "high", "low", "xhigh"] } else { ["high", "medium", "low", "xhigh"] }
 }
 
 pub fn strip_effort_suffix(model_id: &str) -> Option<(&str, &str)> {
