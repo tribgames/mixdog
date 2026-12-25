@@ -1177,23 +1177,40 @@ export function toolActivityFieldValue(key: string, value: unknown): string {
   return shortMachineId(boundedTextOf(value, 8_000));
 }
 
-/** `value` with every secret argument in it masked as `toolActivityFieldValue` masks one, at any depth: names stay, and an
- *  empty one stays empty. The `value` of a header or a variable sent as a pair goes by the pair's own name. */
-export function toolActivityMaskSecrets(value: unknown, key = ''): unknown {
-  const secret = TOOL_ACTIVITY_SECRET_ARG.test(key);
-  if (Array.isArray(value)) return value.map((item) => toolActivityMaskSecrets(item, key));
-  const record = asRecord(value);
-  if (!record)
-    return secret && value !== null && value !== undefined && value !== '' ? toolActivityFieldValue(key, value) : value;
-  const pair = [record.name, record.key].find(
-    (name) => typeof name === 'string' && TOOL_ACTIVITY_SECRET_ARG.test(name)
-  );
-  const keyOf = (name: string) => (name === 'value' && pair ? String(pair) : name);
-  return Object.fromEntries(
-    Object.entries(record).map(([name, item]) => [name, toolActivityMaskSecrets(item, secret ? key : keyOf(name))])
-  );
-}
+/** An argument named after a secret that only says which one: its name, its id, the variable or file it is read from. */
+const SECRET_REFERENCE_ARG = /(?:[_-](?:name|id|type|env|env[_-]var|file|path)|(?:Name|Id|Type|Env|EnvVar|File|Path))$/;
+const TOKEN_COUNT_ARG = /(?:tokens|token[_-]?(?:count|limit|budget))$/i;
+/** What tells the entries of a list of secrets apart. */
+const SECRET_ENTRY_NAMES = new Set(['name', 'id', 'type', 'domain', 'path', 'description']);
 
+/** The arguments of a call to `tool` with every secret in them masked as `toolActivityFieldValue` masks one, at any depth.
+ *  Names stay, and so does what is no secret though its name mentions one: a switch, a count, an empty value, a reference.
+ *  The `value` of a header or a variable sent as a pair goes by the pair's own name. */
+export function toolActivityMaskSecrets(args: unknown, tool = ''): unknown {
+  const isSecret = (key: string) =>
+    TOOL_ACTIVITY_SECRET_ARG.test(key) &&
+    !SECRET_REFERENCE_ARG.test(key) &&
+    // A document's design tokens: its colours and fonts.
+    !(tool === 'office' && key === 'tokens');
+  const mask = (value: unknown, key: string, within: string): unknown => {
+    if (Array.isArray(value)) return value.map((item) => mask(item, key, within));
+    const secret = isSecret(key) ? key : within;
+    const record = asRecord(value);
+    if (!record) {
+      if (!secret || value === null || value === undefined || value === '' || typeof value === 'boolean') return value;
+      return typeof value === 'number' && TOKEN_COUNT_ARG.test(secret) ? value : toolActivityFieldValue(secret, value);
+    }
+    const pair = [record.name, record.key].find((name) => typeof name === 'string' && isSecret(name));
+    return Object.fromEntries(
+      Object.entries(record).map(([name, item]) => {
+        const tells = SECRET_ENTRY_NAMES.has(name) || (name === 'key' && 'value' in record);
+        if (tells && typeof item === 'string') return [name, item];
+        return [name, mask(item, name === 'value' && pair ? String(pair) : name, secret)];
+      })
+    );
+  };
+  return mask(args, '', '');
+}
 export function toolActivityRedactInlineSecrets(text: string, args: Record<string, unknown>): string {
   let redacted = text;
   for (const [key, value] of Object.entries(args)) {

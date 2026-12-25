@@ -123,7 +123,7 @@ export function leftOutFacts(approval: Approval, rest: Record<string, unknown>):
   const unsaid = Object.entries(rest).filter(
     ([key, value]) => key !== folder && !(key === 'title' && reason && String(value).trim() === reason)
   );
-  return sentFacts(setupTool(approval), Object.fromEntries(unsaid), accountRow(approval));
+  return sentFacts(ownTool(approval), Object.fromEntries(unsaid), accountRow(approval));
 }
 
 /** The label of the card's own account row, where it has one. */
@@ -188,13 +188,14 @@ export function toolActionNoun(name: string): string {
 }
 
 /** Mixdog's own setup call by its name; '' for any other tool, an external agent's of that name among them. */
-const setupTool = (approval: Approval): string => (approval.name === 'setup' && !approval.agent ? 'setup' : '');
+/** The app's own tool a call goes to; '' for an external agent's, whose names are its own. */
+const ownTool = (approval: Approval): string => (approval.agent ? '' : String(approval.name || ''));
 
 /** A tool call as the card asks about it. */
 function toolQuestion(approval: Approval): string {
   const name = String(approval.name || '');
   const args = asRecord(approval.args);
-  if (setupTool(approval)) {
+  if (ownTool(approval) === 'setup') {
     if (args?.action !== 'save_automation') return t('Change this setting?');
     return args.automationKind === 'webhook' ? t('Save this webhook?') : t('Save this schedule?');
   }
@@ -548,7 +549,7 @@ export function approvalCardModel(approval: Approval) {
     lastingOnly: kind === 'approval' && approval.lastingOnly === true,
     detail: sends.text,
     /** What `detail` is the JSON of, as names and values; null when `detail` is words of its own (a command, a path). */
-    facts: sends.sent ? sentFacts(setupTool(approval), sends.sent, accountRow(approval)) : null,
+    facts: sends.sent ? sentFacts(ownTool(approval), sends.sent, accountRow(approval)) : null,
     /** What `detail` leaves out of the call when it is one of its arguments. */
     leftOut: leftOutFacts(approval, sends.rest ?? {}),
     // A secret's site is its title; its target is never repeated under it.
