@@ -1193,6 +1193,7 @@ fn fresh_heir_state(header: &mut mixdog_store::schema::record::Header) {
         "pendingProjectMove",
         "projectMoveFailed",
         super::owner_opens::VISUAL_OPENS_KEY,
+        super::thread_switches::PREFIX_SENT_AT,
     ] {
         header.shift_remove(key);
     }

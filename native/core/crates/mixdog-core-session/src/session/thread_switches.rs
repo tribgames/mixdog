@@ -391,7 +391,8 @@ pub fn merge_deferred_delta_with_servers(session: &mut Header, added: &[(String,
     gone.sort();
     let next_value = mixdog_js::json_number(next);
     session.insert("deferredToolDeltaRevision".into(), next_value.clone());
-    if by_name.is_empty() && gone.is_empty() {
+    let changed: Vec<String> = changed_names(&source).into_iter().filter(|name| !gone.contains(name)).collect();
+    if by_name.is_empty() && gone.is_empty() && changed.is_empty() {
         session.shift_remove("pendingDeferredToolDelta");
         return;
     }
@@ -406,8 +407,63 @@ pub fn merge_deferred_delta_with_servers(session: &mut Header, added: &[(String,
         sorted.sort_by(|a, b| locale_order(a.0, b.0));
         delta.insert("removedServers".into(), Value::Object(sorted.into_iter().map(|(k, v)| (k.clone(), json!(v))).collect()));
     }
+    if !changed.is_empty() {
+        delta.insert("changed".into(), json!(changed));
+    }
     session.insert("pendingDeferredToolDelta".into(), Value::Object(delta));
     session.insert("updatedAt".into(), json!(now));
+}
+
+/// Header: how the tool list the conversation was sent differs from what is served now, until the current list goes in.
+pub const TOOL_LIST_OWED: &str = "toolListOwed";
+/// Header of a fork: when its source last sent the prefix the two share.
+pub const PREFIX_SENT_AT: &str = "prefixSentAt";
+
+/// The header change that has the model told again how its tool list is out of date: what told it left the conversation.
+pub fn retell_tool_list(header: &Header) -> Option<mixdog_store::schema::record::HeaderChange> {
+    let mut owed = header.get(TOOL_LIST_OWED).filter(|owed| owed.is_object())?.clone();
+    owed["untold"] = json!(true);
+    let mut change = mixdog_store::schema::record::HeaderChange::default();
+    change.set.insert(TOOL_LIST_OWED.into(), owed);
+    Some(change)
+}
+
+/// Adds to the pending delta the tools whose definition the model holds is out of date.
+pub fn note_changed_tools(session: &mut Header, names: &[String], now: i64) {
+    if names.is_empty() {
+        return;
+    }
+    merge_deferred_delta(session, &[], &[], now);
+    let revision = session.get("deferredToolDeltaRevision").cloned().unwrap_or_else(|| json!(1));
+    let delta = session
+        .entry("pendingDeferredToolDelta")
+        .or_insert_with(|| json!({ "version": 1, "type": "deferred_tools_delta", "revision": revision, "added": [], "removed": [] }));
+    let mut changed = changed_names(delta);
+    changed.extend(names.iter().cloned());
+    changed.sort();
+    changed.dedup();
+    delta["changed"] = json!(changed);
+    session.insert("updatedAt".into(), json!(now));
+}
+
+fn changed_names(delta: &Value) -> Vec<String> {
+    array(delta.get("changed")).iter().filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// Drops from the pending delta the changed tools `keep` does not; a delta left with nothing goes.
+pub fn retain_changed_tools(session: &mut Header, keep: &dyn Fn(&str) -> bool) {
+    let Some(delta) = session.get_mut("pendingDeferredToolDelta").filter(|delta| delta.get("changed").is_some()) else { return };
+    let kept: Vec<String> = changed_names(delta).into_iter().filter(|name| keep(name)).collect();
+    if !kept.is_empty() {
+        delta["changed"] = json!(kept);
+        return;
+    }
+    if let Some(delta) = delta.as_object_mut() {
+        delta.shift_remove("changed");
+    }
+    if array(delta.get("added")).is_empty() && array(delta.get("removed")).is_empty() {
+        session.shift_remove("pendingDeferredToolDelta");
+    }
 }
 
 // ---- the switches -------------------------------------------------------------------------------

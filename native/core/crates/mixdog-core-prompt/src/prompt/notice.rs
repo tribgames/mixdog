@@ -538,7 +538,7 @@ fn add_orchestration_item(items: &mut Vec<Item>, sections: &OwnedSections, told:
 
 fn add_core_memory_item(items: &mut Vec<Item>, sections: &OwnedSections, told: &Map<String, Value>) {
     if sections.core_memory.is_empty() {
-        add(items, "coreMemory", "# Core Memory\nNo core memory is currently supplied.".to_owned(), None, None);
+        add(items, "coreMemory", "# Core Memory\nCore memory is now empty; the entries given earlier no longer apply.".to_owned(), None, None);
         return;
     }
     let later = format!("# Core Memory\nCore memory was updated; {LATER}");

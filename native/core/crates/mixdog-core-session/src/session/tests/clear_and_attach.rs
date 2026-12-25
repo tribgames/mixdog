@@ -259,6 +259,42 @@ async fn an_external_agents_session_stays_out_of_a_fork_a_rewind_and_a_clear() {
     assert_eq!(agent_session(&handle), None);
 }
 
+/// A fork at a message reads the cache its source's requests wrote, so it carries when they were sent; the source's own send record stays
+/// out of it. A rewind can take back the turn that told the model its tool list is out of date: it is marked to be told again.
+#[tokio::test(start_paused = true)]
+async fn a_fork_knows_its_prefixs_last_send_and_a_rewind_has_the_tool_list_told_again() {
+    use crate::session::thread_switches::{PREFIX_SENT_AT, TOOL_LIST_OWED};
+    let rig = Rig::new();
+    let owed = json!({ "changed": { "grep": "h" }, "off": ["shell"] });
+    let saved = owed.clone();
+    rig.set_script(Arc::new(move |run| {
+        let saved = saved.clone();
+        Box::pin(async move {
+            run.port.input_durable().await.expect("input durable");
+            let set = [(TOOL_LIST_OWED.to_owned(), saved), ("lastProviderSendAt".to_owned(), json!(7))].into_iter().collect();
+            run.port.save_header(mixdog_store::schema::record::HeaderChange { set, unset: Vec::new(), patch: Default::default() }).await.expect("saved");
+            RunOutcome::Completed(Default::default())
+        })
+    }));
+    let directory = SessionDirectory::new(rig.deps());
+    let handle = start_thread(&directory).await;
+    turn(&handle, "one", "op-1").await;
+    let held = |handle: &SessionHandle, key: &str| handle.live_header().header().get(key).cloned();
+    eventually_on!(&[&handle.cell.stepped], || (idle(&handle) && held(&handle, TOOL_LIST_OWED).is_some()).then_some(())).await;
+
+    let last = handle.history_context().read().await.expect("context").last().expect("a row").0.as_str().to_owned();
+    let through = json!({ "threadId": handle.id, "opId": "op-fork", "throughPosition": super::super::reads::record_position(&last) });
+    let Reply::Value(fork) = handle.request(request("thread/fork", through, "op-fork")).await.expect("fork") else { panic!("fork reply") };
+    let heir = ThreadId::from(fork["thread"]["id"].as_str().expect("heir id"));
+    let heir = directory.open_handle(&heir, &CallContext::internal("test")).await.expect("the fork");
+    assert_eq!((held(&heir, PREFIX_SENT_AT), held(&heir, "lastProviderSendAt")), (Some(json!(7)), None));
+    assert_eq!(held(&heir, TOOL_LIST_OWED), Some(owed), "its rows hold what told it");
+
+    let first = handle.view_items()[0].id().clone();
+    handle.request(request("thread/rewind", json!({ "threadId": handle.id, "opId": "op-rewind", "itemId": first }), "op-rewind")).await.expect("rewind");
+    assert_eq!(held(&handle, TOOL_LIST_OWED), Some(json!({ "changed": { "grep": "h" }, "off": ["shell"], "untold": true })));
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_tool_result_completes_its_call_in_place() {
     let rig = Rig::new();

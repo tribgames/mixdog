@@ -231,6 +231,18 @@ impl SessionHandle {
         for key in super::super::inheritance::carry_sources(&mut header, &before, &source, &self.id) {
             header.shift_remove(key);
         }
+        // A fork that keeps a conversation reads it from the cache its source wrote; the notes the source's rows hold may be cut.
+        if prompt.as_ref().is_none_or(|prompt| prompt.previous.is_some()) {
+            use super::super::thread_switches::{PREFIX_SENT_AT, retell_tool_list};
+            if let Some(sent) =
+                source.get("lastProviderSendAt").filter(|sent| sent.as_f64().is_some_and(|sent| sent > 0.0)).or_else(|| source.get(PREFIX_SENT_AT))
+            {
+                header.insert(PREFIX_SENT_AT.into(), sent.clone());
+            }
+            if let Some(change) = prompt.as_ref().and_then(|_| retell_tool_list(&header)) {
+                mixdog_store::header_patch::apply(&mut header, &change);
+            }
+        }
         // Forked ahead of the first prompt it is a new conversation, which that prompt names.
         if prompt.as_ref().is_none_or(|prompt| prompt.previous.is_some())
             && let Some(title) = source.get("title")

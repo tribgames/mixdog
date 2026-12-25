@@ -5,6 +5,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use mixdog_agent::coerce::{args_fit_schema, coerce_args_to_schema};
 use mixdog_core_api::domain::approval::ActionKind;
 use mixdog_core_api::domain::tool::{Freeform, StoredTool, Tool, ToolContext, ToolOutcome, ToolSpec};
 use mixdog_js::{JsRegex, js_trim};
@@ -21,7 +22,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::agent_variants::{VariantError, check_pool};
 use super::assemble::SessionTools;
-use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode, holds_edit_tool};
+use super::tool_surface::{ROUTE_TOOL_ORDER, bind_edit_dialect, filter_model_edit_tool_names, fixed_surface_mode, lists_edit_tool};
 
 type Tools = Vec<Arc<dyn Tool>>;
 
@@ -137,7 +138,11 @@ pub fn internal_tools(pool: &[Arc<dyn Tool>]) -> Tools {
 
 pub fn session_doc(pool: &[Arc<dyn Tool>], tool: &Arc<dyn Tool>) -> Value {
     // The tool's stored entry: payload and publisher together, the unit every stored catalog holds.
-    let doc = tool.stored().encode();
+    let mut doc = tool.stored().encode();
+    if let Some(freeform) = tool.freeform() {
+        doc["freeformDescription"] = json!(freeform.description);
+        doc["freeform"] = freeform.grammar.clone();
+    }
     if name(tool) == CODE_GRAPH || !internal_tools(pool).iter().any(|internal| name(internal) == name(tool)) {
         return doc;
     }
@@ -393,9 +398,9 @@ impl SessionToolBuilder {
         let class = surface.session_class();
         let standalone: Tools = if class.policy().standalone_internal { internal_tools(&self.pool) } else { Vec::new() };
         let fixed = fixed_surface_mode(header.get("deferredProviderMode"), header.get("toolExposureMode"));
-        let held_edit = holds_edit_tool(header, model);
+        let held_edit = lists_edit_tool(header, model);
+        let skills_off = mixdog_mcp::skill_catalog::skills_disabled_by_env();
         let excluded: HashSet<&str> = surface.route_excluded.iter().map(|(name, _)| name.as_str()).collect();
-        let harness_disabled = surface.live_harness_disabled.as_deref().unwrap_or(&surface.harness_disabled);
         // First occurrence wins across resolved -> bridge -> standalone, matching `.chain().find()`.
         let mut live_by_name: HashMap<&str, &Arc<dyn Tool>> = HashMap::with_capacity(resolved.len() + bridge.len() + standalone.len());
         for tool in resolved.iter().chain(&bridge).chain(&standalone) {
@@ -407,16 +412,14 @@ impl SessionToolBuilder {
                 stored_by_name.entry(tool_name).or_insert(doc);
             }
         }
+        // A tool switched off since the list was sent stays in it and is refused when called (`SessionSurface`).
         let tools: Tools = surface
             .active_tools
             .iter()
-            .filter(|active| {
-                !excluded.contains(active.as_str())
-                    && mixdog_tools::policy::surface::tool_disabled_in(active, harness_disabled).is_none()
-                    && !class.denies_tool_name(active)
-            })
+            .filter(|active| !excluded.contains(active.as_str()) && !class.denies_tool_name(active))
             .filter_map(|active| {
-                let live = live_by_name.get(active.as_str()).copied().cloned();
+                let live = live_by_name.get(active.as_str()).copied().filter(|_| !skills_off || active != SKILL).cloned();
+                let entry = stored_by_name.get(active.as_str()).copied();
                 // Fixed surfaces keep the stored MCP definition even on reconnect. Bind it here, before any request
                 // assembly, so a caller that doesn't run the boundary snapshot sees the same definition.
                 if (live.is_none() || (fixed && active.starts_with("mcp__")))
@@ -430,7 +433,14 @@ impl SessionToolBuilder {
                     let retained: Arc<dyn Tool> = Arc::new(Retained { late, ..Retained::new(entry).with_handler(live) });
                     return Some(if fixed { retained } else { bound_to_model(retained, model, held_edit) });
                 }
-                live.map(|tool| bound_to_model(tool, model, held_edit))
+                // The definition goes out as the session's list holds it, whatever build stored it.
+                live.map(|tool| {
+                    let tool = bound_to_model(tool, model, held_edit);
+                    match entry {
+                        Some(entry) => as_sent(tool, entry, surface.agent_owned, model, held_edit),
+                        None => tool,
+                    }
+                })
             })
             .collect();
         let builtins = tools.iter().map(name).filter(|n| is_builtin(n)).map(str::to_owned).collect();
@@ -447,6 +457,103 @@ impl SessionToolBuilder {
         }
         Some(StoredTool::decode(doc))
     }
+}
+
+/// A tool the model holds an older definition of, run by the one served now: `spec` is what the session is sent, and a call is
+/// checked against the current schema before it runs.
+struct Outdated {
+    entry: StoredTool,
+    spec: ToolSpec,
+    freeform: Option<Freeform>,
+    /// The schema served now, where the session was sent another.
+    current: Option<Value>,
+    tool: Arc<dyn Tool>,
+}
+
+fn spec_of(tool: &Arc<dyn Tool>, agent: bool) -> &ToolSpec {
+    if agent { tool.agent_spec().unwrap_or_else(|| tool.spec()) } else { tool.spec() }
+}
+
+/// `tool` with its calls checked against its own schema: the model may call it by one served no more.
+pub(super) fn checked(tool: Arc<dyn Tool>, agent: bool) -> Arc<dyn Tool> {
+    let spec = spec_of(&tool, agent).clone();
+    Arc::new(Outdated { entry: tool.stored(), current: Some(spec.input_schema.clone()), spec, freeform: tool.freeform().cloned(), tool })
+}
+
+/// `tool` as the session was sent it: itself while `entry` still reads the same, else its handler under the stored definition.
+#[allow(clippy::cmp_owned, reason = "the serialized schemas are compared: a reordered key moves the request's bytes, which Value equality does not see")]
+fn as_sent(tool: Arc<dyn Tool>, entry: &Value, agent: bool, model: &str, held: bool) -> Arc<dyn Tool> {
+    let live = spec_of(&tool, agent);
+    let Some(schema) = entry.get("inputSchema") else { return tool };
+    let stored = entry.get("description").and_then(Value::as_str).unwrap_or_default();
+    let description = bind_edit_dialect(stored, model, held).unwrap_or_else(|| stored.to_owned());
+    let freeform = Freeform::from_definition(entry).or_else(|| tool.freeform().cloned());
+    let same_schema = live.input_schema.to_string() == schema.to_string();
+    if live.description == description && same_schema && freeform.as_ref() == tool.freeform() {
+        return tool;
+    }
+    let spec = ToolSpec { description, input_schema: schema.clone(), ..live.clone() };
+    let current = (!same_schema).then(|| live.input_schema.clone());
+    Arc::new(Outdated { entry: StoredTool::decode(entry), current, spec, freeform, tool })
+}
+
+#[async_trait]
+impl Tool for Outdated {
+    fn spec(&self) -> &ToolSpec {
+        &self.spec
+    }
+
+    fn stored(&self) -> StoredTool {
+        self.entry.clone()
+    }
+
+    fn freeform(&self) -> Option<&Freeform> {
+        self.freeform.as_ref()
+    }
+
+    fn runnable(&self) -> bool {
+        self.tool.runnable()
+    }
+
+    fn outbound_kind(&self, args: &Value) -> Option<ActionKind> {
+        self.tool.outbound_kind(args)
+    }
+
+    fn bot_outbound_kind(&self, args: &Value) -> Option<ActionKind> {
+        self.tool.bot_outbound_kind(args)
+    }
+
+    fn outbound_question(&self, args: &Value) -> Option<ActionKind> {
+        self.tool.outbound_question(args)
+    }
+
+    fn projection(&self) -> Option<&dyn mixdog_core_api::domain::tool::CallProjection> {
+        self.tool.projection()
+    }
+
+    async fn call(&self, ctx: &ToolContext, mut args: Value) -> ToolOutcome {
+        match self.current.as_ref().and_then(|current| misfit(&self.spec.name, current, &mut args)) {
+            Some(refusal) => Err(refusal),
+            None => self.tool.call(ctx, args).await,
+        }
+    }
+}
+
+/// The answer to a call of `name` whose `args` do not fit the schema served now; a freeform call carries its raw text, which
+/// no schema describes.
+fn misfit(name: &str, current: &Value, args: &mut Value) -> Option<mixdog_core_api::domain::tool::ToolError> {
+    if !args.is_object() {
+        return None;
+    }
+    coerce_args_to_schema(args, current);
+    if args_fit_schema(args, current) {
+        return None;
+    }
+    let reason = "the arguments do not fit the tool's current definition".to_owned();
+    let text = format!(
+        "Error: tool \"{name}\" was not run: {reason}, which changed since this conversation was given it. Call it again by its current input schema: {current}"
+    );
+    Some(mixdog_core_api::domain::tool::ToolError::new(mixdog_core_api::domain::tool::ToolErrorCode::InvalidArgs { field: String::new(), reason }, text))
 }
 
 /// A cached definition with a separate execution handler, if one is available.
@@ -528,7 +635,8 @@ impl Retained {
         let (capability, reason) = if name.starts_with("mcp__") {
             ("mcp", format!("the MCP server of {name} is not connected right now"))
         } else {
-            ("tools", format!("the tool {name} is no longer registered"))
+            let successor = super::tool_surface::successor(name).map_or_else(String::new, |tool| format!("; {tool} took over its work"));
+            ("tools", format!("the tool {name} is no longer registered{successor}"))
         };
         mixdog_core_api::domain::tool::ToolError::new(
             mixdog_core_api::domain::tool::ToolErrorCode::Unavailable { capability: capability.to_owned(), reason: reason.clone() },
@@ -592,6 +700,7 @@ mod tests {
     use mixdog_core_api::domain::tool::{ToolAnnotations, ToolContext, ToolOutcome, ToolOutput, ToolSpec};
     use serde_json::json;
 
+    use super::super::tool_surface::holds_edit_tool;
     use super::*;
 
     struct Stub(ToolSpec);
@@ -751,6 +860,27 @@ mod tests {
         assert_eq!(bound_to_model(shell, "gpt-5", true).spec().description, "writes with apply_patch");
         let read = stub("read");
         assert!(Arc::ptr_eq(&bound_to_model(read.clone(), "gpt-5", true), &read), "a description without the token is left as it is");
+    }
+
+    /// A tool whose definition changed since the session was sent it goes out as it was sent. A call that fits the current
+    /// schema runs; one that does not, or that names an argument the tool would now drop unread, is answered with that schema.
+    #[test]
+    fn a_changed_tool_is_sent_as_it_was_and_called_by_what_it_is() {
+        let live = |schema: Value| -> Arc<dyn Tool> { Arc::new(Stub(ToolSpec { description: "new".into(), input_schema: schema, ..spec_of("grep") })) };
+        let old = json!({ "type": "object", "properties": { "pattern": { "type": "string" } }, "required": ["pattern"] });
+        let new = json!({ "type": "object", "properties": { "query": { "type": "string" }, "limit": { "type": "integer" } }, "required": ["query"] });
+        let entry = json!({ "name": "grep", "description": "old", "inputSchema": old });
+        let sent = as_sent(live(new.clone()), &entry, false, "m", true);
+        assert_eq!((sent.spec().description.as_str(), &sent.spec().input_schema), ("old", &old));
+        let same = live(old.clone());
+        assert!(Arc::ptr_eq(&as_sent(same.clone(), &same.spec().definition(), false, "m", true), &same), "an unchanged tool is the tool itself");
+
+        assert!(misfit("grep", &new, &mut json!({ "query": "a", "limit": "3" })).is_none(), "coerced as any call is");
+        assert!(misfit("grep", &new, &mut json!("*** raw text")).is_none());
+        for call in [json!({ "pattern": "a" }), json!({ "query": "a", "pattern": "b" })] {
+            let refusal = misfit("grep", &new, &mut call.clone()).expect("refused");
+            assert!(refusal.message_for_model.contains(&new.to_string()), "{}", refusal.message_for_model);
+        }
     }
 
     /// A session without the edit tool (a `noFileEdits` agent's, a read-only one) is not told to author files with it: the

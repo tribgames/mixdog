@@ -23,7 +23,7 @@ const MAX_BUFFER_INPUT_RATIO: f64 = 0.999_999;
 const LEGACY_DEFAULT_BUFFER_RATIO: f64 = 0.1;
 
 /// When the session's warm chain last read the cache of its route.
-fn warmed_at(warmer: &mixdog_ai::warmer::Warmer, header: &Header) -> Option<u64> {
+pub(super) fn warmed_at(warmer: &mixdog_ai::warmer::Warmer, header: &Header) -> Option<u64> {
     let field = |key: &str| header.get(key).and_then(Value::as_str).unwrap_or("");
     // Every warm read went to the account the session's sends planned to at that moment, as `lastProviderSendAt`'s send did.
     super::warm_ports::warm_read(warmer, field("id"), field("provider"), field("model")).map(|read| read.at)

@@ -94,6 +94,16 @@ pub fn coerce_args_to_schema(args: &mut JsonValue, schema: &JsonValue) {
     }
 }
 
+/// Whether `args` (coerced) are a call of the tool `schema` declares: they pass it, and name no argument it does not
+/// declare, which the tool would otherwise drop without a word. A schema that does not compile judges nothing.
+pub fn args_fit_schema(args: &JsonValue, schema: &JsonValue) -> bool {
+    let undeclared = match (args.as_object(), schema.get("properties").and_then(JsonValue::as_object)) {
+        (Some(args), Some(properties)) => schema.get("additionalProperties").is_none() && args.keys().any(|key| !properties.contains_key(key)),
+        _ => false,
+    };
+    !undeclared && jsonschema::validator_for(schema).map_or(true, |validator| validator.is_valid(args))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

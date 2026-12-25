@@ -425,6 +425,9 @@ pub struct SessionSurface {
     /// Live `harness.json` `disabledTools` read per call by the gate; overrides `harness_disabled`
     /// when `Some` so stale sessions and running turns enforce updates immediately.
     pub live_harness_disabled: Option<Vec<String>>,
+    /// The tools whose definition the model holds is not the one served now (`toolListOwed`): a call of one is checked against
+    /// the current schema.
+    pub outdated_tools: Vec<String>,
 }
 
 const COMPACTED_PATCH_REFUSAL: &str = "Error: [tool-input-validation] apply_patch received a compacted-history placeholder, not executable patch content. Re-read the current target files and submit a fresh full patch; do not replay or reconstruct the stored marker.";
@@ -622,6 +625,12 @@ impl SessionSurface {
             live_feature_denied: None,
             live_harness_disabled: None,
             mcp_scope: Some(mixdog_js::js_trim(text("mcpScopeId")).to_owned()).filter(|scope| !scope.is_empty()),
+            outdated_tools: header
+                .get("toolListOwed")
+                .and_then(|owed| owed.get("changed"))
+                .and_then(Value::as_object)
+                .map(|changed| changed.keys().cloned().collect())
+                .unwrap_or_default(),
         }
     }
 

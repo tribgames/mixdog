@@ -178,6 +178,9 @@ impl RunHostRouteChange {
         // start: A -> B -> A can leave a changed prompt after B consumes a staged workspace re-root.
         // The actor's kept guard is for the lineage its turn ran on: a new lineage is the guard's deletion.
         set(change, "transcriptEpoch", json!(uuid::Uuid::now_v7().to_string()));
+        if super::sent_list::was_sent(header) {
+            set(change, super::sent_list::ROUTE_CHANGED_AT, json!(self.clock.now_ms()));
+        }
         // The new route resolves its own wire before its first request.
         set(change, "wireRoute", Value::Null);
         merge(change, self.facts.surface_change(header, previous, lookup));

@@ -52,6 +52,7 @@ pub use body::CacheStrategy;
 pub use body::CacheTtl;
 pub use body::anthropic_tool_exclusion;
 pub(crate) use body::known_tool_names;
+pub use body::written_prefix_ttl;
 pub use body::written_tail_ttl;
 pub use caps::CapsLookup;
 pub use caps::ModelCaps;

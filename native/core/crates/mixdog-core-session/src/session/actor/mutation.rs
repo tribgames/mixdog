@@ -964,6 +964,9 @@ impl SessionActor {
         if let Some(reset) = self.agent_session_reset() {
             records.push((reset, Class::Normal, Display::None, Vec::new()));
         }
+        if let Some(change) = crate::session::thread_switches::retell_tool_list(&self.projected.header) {
+            records.push((Record::Meta(MetaRecord { op: None, change: Slot::Inline(change) }), Class::Normal, Display::None, Vec::new()));
+        }
         records.extend(cards.into_iter().map(|(record, display)| (record, Class::Normal, display, Vec::new())));
         let extra = vec![Change::PromptWithout(text)];
         let grants = self.skill_grants_after_rewind(&cut);

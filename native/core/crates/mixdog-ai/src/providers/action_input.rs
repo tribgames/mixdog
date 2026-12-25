@@ -149,11 +149,16 @@ pub fn advertise_action_input_union(nested: &Value) -> Value {
     flat
 }
 
-/// `actionInputUnionFor`: the registered nested union for an advertised flat schema, else `schema`.
-pub fn action_input_union_for(schema: &Value) -> Value {
+/// The nested union registered for an advertised flat schema.
+pub fn registered_action_input_union(schema: &Value) -> Option<Value> {
     let present = |name: &str| at(schema, &["properties", name]).is_some_and(truthy);
     if !present("action") || !present("input") {
-        return schema.clone();
+        return None;
     }
-    NESTED_BY_FLAT.read().unwrap_or_else(PoisonError::into_inner).get(&mixdog_js::json_stringify(schema)).cloned().unwrap_or_else(|| schema.clone())
+    NESTED_BY_FLAT.read().unwrap_or_else(PoisonError::into_inner).get(&mixdog_js::json_stringify(schema)).cloned()
+}
+
+/// `actionInputUnionFor`: the registered nested union for an advertised flat schema, else `schema`.
+pub fn action_input_union_for(schema: &Value) -> Value {
+    registered_action_input_union(schema).unwrap_or_else(|| schema.clone())
 }

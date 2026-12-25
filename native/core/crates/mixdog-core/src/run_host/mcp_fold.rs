@@ -21,7 +21,7 @@ use mixdog_mcp::permissions::parse_mcp_tool_name;
 use serde_json::{Value, json};
 
 use super::deferred_manifest::{apply_initial_manifest, listed_deferred_tool_names};
-use super::tool_exposure::{is_bridge_tool_definition, native_provider_family};
+use super::tool_exposure::{is_bridge_tool_definition, is_tool_bridge_enabled, native_provider_family};
 use super::tool_surface::{
     ToolSurface, clean, clean_list, filter_disallowed_tools, fixed_surface_session, map_mut, names_value, parse_tool_selection, permitted_by_session_policy,
     rendered_manifest, roster_permits, sorted_catalog_by_measured_usage, sorted_names_by_measured_usage, tool_name, tools_of, unique,
@@ -276,7 +276,7 @@ impl ToolSurface<'_> {
         if let Some(pending) = session.get("pendingDeferredToolDelta").filter(|pending| pending.is_object()).cloned() {
             let added: Vec<Value> = list(&pending, "added").iter().filter(|entry| !listed.contains(&clean(entry.get("name")))).cloned().collect();
             if added.len() != list(&pending, "added").len() {
-                if added.is_empty() && list(&pending, "removed").is_empty() {
+                if added.is_empty() && list(&pending, "removed").is_empty() && list(&pending, "changed").is_empty() {
                     map_mut(session).shift_remove("pendingDeferredToolDelta");
                 } else {
                     session["pendingDeferredToolDelta"]["added"] = Value::Array(added);
@@ -288,8 +288,9 @@ impl ToolSurface<'_> {
 
     /// `reconcileDeferredMcpToolCatalog(session, liveMcpTools)` (the part after its unchanged-input
     /// cache): the late pool, the connected names and the pending deferred-tools delta follow the live
-    /// registry. The names announced or removed, or `None` when nothing was.
-    pub fn reconcile_mcp_catalog(&self, session: &mut Value, live_mcp: &[Value]) -> Option<Vec<String>> {
+    /// registry. `hold`: the list the session was sent stands, and a definition that moved is told instead. The names
+    /// announced or removed, or `None` when nothing was.
+    pub fn reconcile_mcp_catalog(&self, session: &mut Value, live_mcp: &[Value], hold: bool) -> Option<Vec<String>> {
         if !session.get("tools").is_some_and(Value::is_array) {
             return None;
         }
@@ -343,10 +344,19 @@ impl ToolSurface<'_> {
             next.set(name, tool.clone());
         }
         for (name, tool) in &live_by_name.order {
-            next.set(name.clone(), tool.clone());
+            // A definition that rides the request once a search referenced it is sent again as it was.
+            let sent = catalog_before.get(name).filter(|_| hold && keeps_history_schemas);
+            next.set(name.clone(), sent.unwrap_or(tool).clone());
         }
         map_mut(session).insert("deferredLateToolCatalog".into(), Value::Array(sorted_catalog_by_measured_usage(next.into_catalog())));
-        relink_promoted_mcp_tools(session, &live_by_name);
+        if !hold {
+            relink_promoted_mcp_tools(session, &live_by_name);
+        }
+        let tools: HashMap<String, Value> = tools_of(session).iter().map(|tool| (tool_name(tool), tool.clone())).collect();
+        let shown: Vec<(Value, &Value)> =
+            live_by_name.order.iter().filter_map(|(name, live)| Some((tools.get(name).or_else(|| catalog_before.get(name))?.clone(), live))).collect();
+        let bridge = is_tool_bridge_enabled(session);
+        super::sent_list::stage_mcp(map_mut(session), &shown, hold, &|name| bridge || active.contains(name), now);
         let connected: HashSet<&String> = connected.iter().collect();
         let startup: HashSet<String> = clean_list(session, "deferredAnnouncedTools").into_iter().collect();
         let mut added: Vec<(String, String)> = Vec::new();

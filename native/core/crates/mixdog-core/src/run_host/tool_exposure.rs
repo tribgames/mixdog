@@ -105,18 +105,17 @@ pub fn tool_exposure_migration_needed(session: &Value, provider: Option<&str>, l
     current != target || (target == TOOL_EXPOSURE_BRIDGE && bridge_surface_outdated(session, load_tool))
 }
 
+/// [`session_tool_exposure`] of a persisted [`Header`].
+pub fn header_exposure(header: &Header) -> Option<&str> {
+    truthy_str(header.get("toolExposureMode"))
+        .or_else(|| truthy_str(header.get("deferredProviderMode")).map(|mode| if mode == "native" { TOOL_EXPOSURE_NATIVE } else { "legacy-fixed" }))
+}
+
 /// Equivalent to [`tool_exposure_migration_needed`] evaluated directly against a persisted [`Header`]
 /// without cloning the header or materializing `SystemBlocks::node_messages`.
 /// `load_tool` is invoked only when the header is already on the bridge exposure and needs a version check.
 pub fn header_exposure_migration_needed_with(header: &Header, provider: Option<&str>, load_tool: impl FnOnce() -> LoadToolDef) -> bool {
-    let current = if let Some(mode) = truthy_str(header.get("toolExposureMode")) {
-        mode
-    } else {
-        let Some(mode) = truthy_str(header.get("deferredProviderMode")) else {
-            return false;
-        };
-        if mode == "native" { TOOL_EXPOSURE_NATIVE } else { "legacy-fixed" }
-    };
+    let Some(current) = header_exposure(header) else { return false };
     let provider = provider.or_else(|| header.get("provider").and_then(Value::as_str)).unwrap_or_default();
     let target = tool_exposure_mode_for_provider(provider, header.get("wireRoute"));
     if current != target {

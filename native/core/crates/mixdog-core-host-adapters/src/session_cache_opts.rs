@@ -216,6 +216,14 @@ pub fn written_cache_lapsed(header: &Header, now_ms: u64, warmed_at: Option<u64>
     written_cache_until(header, strategy, warmed_at).is_some_and(|until| now_ms as f64 > until)
 }
 
+/// Whether the provider let the tools and system prompt last sent at `sent_at` run out: they are read for as long as the
+/// longest breakpoint that covers them, which can outlive the message tail. `false` for a route whose cache names no lifetime.
+pub fn written_prefix_lapsed(header: &Header, sent_at: f64, now_ms: u64, warmed_at: Option<u64>) -> bool {
+    let strategy = header.get("providerCacheOpts").and_then(|opts| opts.get("cacheStrategy"));
+    let read_at = warmed_at.map_or(sent_at, |at| sent_at.max(at as f64));
+    mixdog_ai::service::routes::prefix_cache_lifetime_ms(&text(header, "provider"), strategy).is_some_and(|lifetime| now_ms as f64 - read_at > lifetime as f64)
+}
+
 /// Whether the cache written under `strategy` is still readable at `now_ms`.
 fn written_cache_live(header: &Header, strategy: &Value, now_ms: u64, warmed_at: Option<u64>) -> bool {
     written_cache_until(header, Some(strategy), warmed_at).is_some_and(|until| (now_ms as f64) < until)

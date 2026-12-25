@@ -812,6 +812,18 @@ pub fn tail_cache_lifetime_ms(provider: &str, strategy: Option<&Value>) -> Optio
     (mixdog_js::js_trim(provider).to_lowercase() == "openai").then_some(OPENAI_TAIL_LIFETIME_MS)
 }
 
+/// How long a session's tools and system prompt stay readable: the longest lifetime of a breakpoint they lie before, the
+/// message tail's or their own. A route without breakpoints as in [`tail_cache_lifetime_ms`].
+pub fn prefix_cache_lifetime_ms(provider: &str, strategy: Option<&Value>) -> Option<u64> {
+    if writes_tail_breakpoint(provider, strategy) {
+        return crate::providers::anthropic::written_prefix_ttl(strategy).map(|ttl| match ttl {
+            crate::providers::anthropic::CacheTtl::OneHour => ANTHROPIC_TAIL_1H_MS,
+            crate::providers::anthropic::CacheTtl::FiveMinutes => ANTHROPIC_TAIL_5M_MS,
+        });
+    }
+    tail_cache_lifetime_ms(provider, strategy)
+}
+
 /// `requestCacheLifetimeMs`: how long the cache a saved request wrote or read stays readable. A route with a tail
 /// breakpoint or OpenAI: [`tail_cache_lifetime_ms`] of the request's `cacheStrategy`; openai-oauth never expires; other
 /// providers: the catalog's prompt-caching flag decides.

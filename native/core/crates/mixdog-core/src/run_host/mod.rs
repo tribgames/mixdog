@@ -28,6 +28,7 @@ pub mod resume_tools;
 pub mod route_surface;
 pub mod rules;
 pub mod run_approvals;
+pub mod sent_list;
 pub mod session_tools;
 pub mod tool_exposure;
 pub mod tool_surface;

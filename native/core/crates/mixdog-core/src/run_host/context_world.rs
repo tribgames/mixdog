@@ -119,25 +119,20 @@ pub(super) fn request_definitions(header: &serde_json::Map<String, Value>, docs:
 ///
 /// Nothing here is judged against the hub: an entry its owner withdrew (an MCP server publishing a catalog without it) stays in
 /// the request, as a tool that is only unavailable (its server down, its scope moved) does, until a cold fold or an explicit
-/// rebuild repairs the stored lists (`ToolSurface::repair`).
+/// rebuild repairs the stored lists (`ToolSurface::repair`). So does a tool switched off since it was sent (`sent_list`).
 pub(super) fn snapshot_tools(
     header: &serde_json::Map<String, Value>,
     base: Vec<ToolDefinition>,
     referenced: Vec<String>,
     provider: &str,
 ) -> Vec<ToolDefinition> {
-    let harness_disabled: Vec<String> = header
-        .get("harnessDisabledTools")
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).map(|s| mixdog_js::js_trim(s).to_owned()).filter(|s| !s.is_empty()).collect())
-        .unwrap_or_default();
-    let harness_off = |name: &str| mixdog_tools::policy::surface::tool_disabled_in(name, &harness_disabled).is_some();
+    super::sent_list::register_input_unions(header);
     let mut names = HashSet::new();
     let mut out: Vec<ToolDefinition> = base
         .into_iter()
         .filter(|tool| {
             let name = mixdog_js::js_trim(&tool.name).to_owned();
-            !name.is_empty() && !harness_off(&name) && names.insert(name)
+            !name.is_empty() && names.insert(name)
         })
         .collect();
     let provider = mixdog_js::js_trim(provider).to_lowercase();
@@ -154,7 +149,7 @@ pub(super) fn snapshot_tools(
     // `deferredModeAnchor`.
     let anchor = catalog.iter().find_map(|tool| {
         let name = mixdog_js::js_trim(tool.get("name").and_then(Value::as_str)?);
-        (!name.is_empty() && !name.starts_with("mcp__") && !harness_off(name) && !names.contains(name)).then(|| name.to_owned())
+        (!name.is_empty() && !name.starts_with("mcp__") && !names.contains(name)).then(|| name.to_owned())
     });
     discovered.extend(anchor);
     if discovered.is_empty() {
@@ -174,7 +169,7 @@ pub(super) fn snapshot_tools(
         }
     }
     for (name, tool) in by_name {
-        if !tool.is_object() || !discovered.contains(&name) || harness_off(&name) || names.contains(&name) {
+        if !tool.is_object() || !discovered.contains(&name) || names.contains(&name) {
             continue;
         }
         names.insert(name);

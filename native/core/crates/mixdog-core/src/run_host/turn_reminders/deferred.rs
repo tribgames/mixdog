@@ -150,6 +150,7 @@ struct PendingDelta {
     added: Vec<Added>,
     removed: Vec<String>,
     removed_servers: Vec<(String, String)>,
+    changed: Vec<String>,
 }
 
 fn pending_delta(header: &Header) -> PendingDelta {
@@ -204,13 +205,21 @@ fn pending_delta(header: &Header) -> PendingDelta {
     removed_servers.retain(|(name, _)| removed.contains(name));
     added.sort_by(|a, b| locale_compare(&a.name, &b.name));
     removed.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-    PendingDelta { revision, added, removed, removed_servers }
+    let changed: Vec<String> = source
+        .and_then(|delta| delta.get("changed"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|name| clean(Some(name)))
+        .filter(|name| !name.is_empty() && !removed.contains(name))
+        .collect();
+    PendingDelta { revision, added, removed, removed_servers, changed }
 }
 
 /// `snapshotPendingDeferredToolDelta(session)`: the reminder of the pending delta, `None` when it names no tool.
 pub fn notice(header: &Header) -> Option<DeltaNotice> {
-    let PendingDelta { revision, added, removed, removed_servers } = pending_delta(header);
-    if added.is_empty() && removed.is_empty() {
+    let PendingDelta { revision, added, removed, removed_servers, changed } = pending_delta(header);
+    if added.is_empty() && removed.is_empty() && changed.is_empty() {
         return None;
     }
     let catalog = server_catalog(header);
@@ -224,6 +233,10 @@ pub fn notice(header: &Header) -> Option<DeltaNotice> {
     if !removed_lines.is_empty() {
         lines.push("Removed deferred tools (tell the user when the work needed one):".to_owned());
         lines.extend(removed_lines);
+    }
+    if !changed.is_empty() {
+        lines.push("Changed tools (the definition you hold is out of date; a call that no longer fits is answered with the current one):".to_owned());
+        lines.extend(changed.iter().map(|name| format!("- {name}")));
     }
     lines.push("</deferred_tools_delta>".to_owned());
     lines.push("</system-reminder>".to_owned());

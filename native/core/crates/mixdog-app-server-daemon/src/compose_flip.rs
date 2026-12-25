@@ -4075,6 +4075,12 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_core::run_host::compactors::SessionCompactors::new(compaction_world.clone(), clock_agent.clone())
             .with_skills(mcp.catalog.clone(), skill_arm.clone()),
     );
+    let sent_prefix: Arc<dyn mixdog_core::run_host::sent_list::SentPrefix> = Arc::new(mixdog_core::run_host::sent_list::WrittenPrefix {
+        clock: clock_agent.clone(),
+        warmer: warmer.clone(),
+        messages: Arc::new(mixdog_core::run_host::compose_parts::LateThreads(late.clone())),
+        accounts: account_gate.clone(),
+    });
     let surface_host = Arc::new(
         mixdog_core::run_host::surface_host::LeadSurfaceHost::new(mixdog_core::run_host::surface_host::SurfaceSources {
             mode: mixdog_core_session::session::thread_settings::normalize_tool_mode("").to_owned(), // `normalizeToolMode(undefined)`: the runtime default; a thread's own `toolMode` is read from its header by `mode(Some(&header))`
@@ -4107,6 +4113,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             skills: Arc::new(mixdog_core::run_host::mcp_seams::CatalogSkillsListed(mcp.catalog.clone())),
             tool_host: hub_surface_host.clone(),
             clock: clock_agent.clone(),
+            sent_prefix: sent_prefix.clone(),
             threads: Arc::new(mixdog_core::run_host::compose_parts::LateThreads(late.clone())),
             messages: Arc::new(mixdog_core::run_host::compose_parts::LateThreads(late.clone())),
             live: Arc::new(mixdog_core::run_host::agent_inputs::LateLiveSessions(late.clone())),
@@ -4182,6 +4189,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         hidden_agent: Arc::new(|agent| agent.is_some_and(|a| mixdog_core_config::config::hidden_agents::hidden_agents().contains(a))),
         scopes: mcp.glue.clone(),              // a resumed thread takes (or opens) its MCP scope
         resumed_surface: surface_host.clone(), // `restoreResumedToolSurface`: the Lead surface host puts a resumed thread's deferred surface back
+        sent_prefix,
     });
     let route_facts: Arc<dyn mixdog_core::run_host::route_change::RouteFacts> = route_facts_ai.clone();
     let delegated = mixdog_core_session::session::delegated_host::DelegatedApprovalHost::new(); // also the hub below and `HostHandoffs`

@@ -506,6 +506,20 @@ impl ToolResolver for Surfaced {
     }
 }
 
+/// The registry of a session that may call one of `names` by a definition served no more.
+struct Outdated {
+    registry: Arc<dyn ToolResolver>,
+    names: Vec<String>,
+    agent: bool,
+}
+
+impl ToolResolver for Outdated {
+    fn resolve(&self, scope: Option<&str>, name: &str) -> Option<Arc<dyn Tool>> {
+        let tool = self.registry.resolve(scope, name)?;
+        Some(if self.names.contains(&tool.spec().name) { super::session_tools::checked(tool, self.agent) } else { tool })
+    }
+}
+
 /// The registry behind a session's tool set (see [`HostRunParts::surface_tools`]), and the catalog tools it cannot run: a name
 /// `load_tool` reported unavailable (`ToolSurface::runs`, the same registered set) is answered with that reason when called.
 pub(super) fn with_surface_registry(
@@ -521,6 +535,11 @@ pub(super) fn with_surface_registry(
         .map(|name| (name.clone(), super::tool_surface::ToolSurface::unavailable_reason(name)))
         .collect();
     let set = set.with_unavailable(unavailable);
+    let registry: Arc<dyn ToolResolver> = if surface.outdated_tools.is_empty() {
+        registry
+    } else {
+        Arc::new(Outdated { registry, names: surface.outdated_tools.clone(), agent: surface.agent_owned })
+    };
     if surface.bridge {
         return set.with_registry(registry, scope);
     }

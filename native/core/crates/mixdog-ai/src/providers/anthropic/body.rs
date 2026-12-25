@@ -141,6 +141,13 @@ pub fn written_tail_ttl(strategy: Option<&Value>) -> Option<CacheTtl> {
     CacheStrategy::default().with_overrides(parameters.as_ref()).ordered().messages
 }
 
+/// The longest lifetime a body built from the default layers writes its tools and system prompt at under `strategy`.
+pub fn written_prefix_ttl(strategy: Option<&Value>) -> Option<CacheTtl> {
+    let parameters = strategy.map(|strategy| json!({ "cacheStrategy": strategy }));
+    let written = CacheStrategy::default().with_overrides(parameters.as_ref()).ordered();
+    [written.system, written.tier3, written.messages].into_iter().flatten().max_by_key(|ttl| ttl.rank())
+}
+
 // Configuration and result
 
 pub(crate) struct BodyConfig<'a> {

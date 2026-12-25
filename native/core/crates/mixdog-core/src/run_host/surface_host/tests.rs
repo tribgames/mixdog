@@ -53,6 +53,8 @@ fn pushing_names_keeps_each_once_in_arrival_order() {
 }
 
 mod unloading {
+    mod held_list;
+
     use std::sync::Mutex;
 
     use mixdog_core_ports::ports::route::Route;
@@ -361,6 +363,7 @@ mod unloading {
             skills: Arc::new(NoSkills),
             tool_host,
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads,
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
@@ -1107,6 +1110,7 @@ mod unloading {
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(NoHost),
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: store,
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
@@ -1312,10 +1316,11 @@ mod unloading {
     }
 
     #[tokio::test]
-    async fn warm_turn_harness_toggle_updates_tools_and_prompt_while_unchanged_skips_rebuild() {
+    async fn an_unsent_harness_toggle_updates_tools_and_prompt_while_unchanged_skips_rebuild() {
         let schema = json!({ "type": "object", "properties": {} });
         let doc = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
         let initial = compacted(json!({
+            "lastProviderSendAt": 0,
             "toolMode": "lead",
             "callerDisallowedTools": [],
             "disallowedTools": [],
@@ -1360,31 +1365,14 @@ mod unloading {
         let restored = store.0.lock().unwrap().clone();
         assert!(header_tool_names(&restored, "tools").iter().any(|n| n == "grep"), "{:?}", restored["tools"]);
         assert!(restored.get("harnessDisabledTools").is_none());
-
-        // `snapshot_tools` also filters `harnessDisabledTools` and maps fetch transports under `web_fetch`.
-        let def = |name: &str| mixdog_core_api::domain::provider::ToolDefinition {
-            name: name.into(),
-            description: String::new(),
-            input_schema: Value::Null,
-            defer_loading: false,
-            freeform: None,
-        };
-        let hdr: Header = json!({ "harnessDisabledTools": ["grep", "web_fetch", "load_tool"] }).as_object().cloned().unwrap();
-        let snap = crate::run_host::context_world::snapshot_tools(
-            &hdr,
-            vec![def("read"), def("grep"), def("web_fetch"), def("local_fetch"), def("image_fetch"), def("load_tool")],
-            Vec::new(),
-            "anthropic",
-        );
-        let kept: Vec<&str> = snap.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(kept, ["read", "load_tool"]);
     }
 
     #[tokio::test]
-    async fn warm_turn_harness_fold_preserves_independent_denials_and_retries_after_failure() {
+    async fn an_unsent_harness_fold_preserves_independent_denials_and_retries_after_failure() {
         let schema = json!({ "type": "object", "properties": {} });
         let doc = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
         let initial = compacted(json!({
+            "lastProviderSendAt": 0,
             "toolMode": "lead",
             "callerDisallowedTools": [],
             "disallowedTools": ["git"],
@@ -1459,6 +1447,7 @@ mod unloading {
         let doc = |name: &str| json!({ "name": name, "description": format!("{name}."), "inputSchema": schema });
         for identity in [true, false] {
             let mut initial = compacted(json!({
+                "lastProviderSendAt": 0,
                 "owner": "agent",
                 "provider": "openai-oauth",
                 "model": "m",
@@ -1692,6 +1681,7 @@ mod unloading {
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(NoHost),
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: store.clone(),
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
@@ -1830,6 +1820,7 @@ mod unloading {
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(NoHost),
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: store.clone(),
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
@@ -2074,6 +2065,7 @@ mod unloading {
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(NoHost),
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: Arc::new(Store(Mutex::new(Header::new()))),
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
@@ -2707,6 +2699,7 @@ mod mcp_startup {
             skills: Arc::new(NoSkills),
             tool_host: Arc::new(PlainSurfaceHost),
             clock: Arc::new(Now),
+            sent_prefix: Arc::new(crate::run_host::sent_list::ByLastSend(Arc::new(Now))),
             threads: late_threads.clone(),
             messages: Arc::new(NoMessages),
             live: Arc::new(NoneLive),
