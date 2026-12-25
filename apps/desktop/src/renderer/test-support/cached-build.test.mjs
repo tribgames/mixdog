@@ -73,6 +73,30 @@ test('an entry is served while its inputs are unchanged and rebuilt when a file 
   assert.equal(builds(), 2);
 });
 
+test('what only Vite can import is left out, unless the caller says what to make of it', async (t) => {
+  const { bundle } = project(t, {
+    'entry.js': [
+      "import clip from './clip.webm'; import sheet from './photo.jpg'; import Editor from './editor.js?worker';",
+      'console.log(clip, sheet, new Editor());',
+    ].join('\n'),
+    'clip.webm': 'moving',
+    'photo.jpg': 'still',
+    'editor.js': "console.log('working');",
+  });
+  assert.doesNotMatch(await bundle(), /moving|still|working/);
+  const plugin = {
+    name: 'own-worker',
+    setup(builder) {
+      builder.onResolve({ filter: /\?worker$/ }, ({ path }) => ({ path, namespace: 'own' }));
+      builder.onLoad({ filter: /.*/, namespace: 'own' }, () => ({ contents: "export default class { name = 'own' }" }));
+    },
+  };
+  const named = await bundle({ loader: { '.jpg': 'text' }, plugins: [plugin] });
+  assert.match(named, /still/);
+  assert.match(named, /'own'|"own"/);
+  assert.doesNotMatch(named, /moving/);
+});
+
 test('a module a plugin loads is checked again: served while it is the same, rebuilt once it changes', async (t) => {
   let value = 'one';
   const virtual = {

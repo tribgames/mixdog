@@ -141,7 +141,6 @@ async function bundle() {
     write: false,
     format: 'iife',
     platform: 'browser',
-    external: ['electron'],
     jsx: 'automatic',
     define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://mixdog.test/assets/index.js"' },
     logLevel: 'error',

@@ -73,7 +73,7 @@ export function createSettingsApi(ctx: DirectContext): SettingsApi {
   // The pairing card's QR renderer loads with the first pairing read, not with the window.
   const access = async (name: string, args: unknown[] = []) => {
     const descriptor = await op(name, args);
-    const { remoteAccessInfoFromDescriptor } = await import('../../main/remote-access-window.ts');
+    const { remoteAccessInfoFromDescriptor } = await import('../../main/remote-access-info.ts');
     return remoteAccessInfoFromDescriptor(descriptor);
   };
 
