@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type SetStateAction } from 'react';
 import { prefetchTerminalPane } from './lazy-widgets';
 import { paneFilesShowing, type PaneSideDockFolder } from './pane-side-dock-model';
 import type { usePaneSideDocks } from './pane-side-dock-state';
+import { opensHere } from './separate/out-parts';
 import { sessionRailRoom } from './session-rail-layout';
 import { sessionSurfaceSessionFor } from './session-side-surface-policy';
 import { setSessionPanelShown } from './side-panel-preferences';
@@ -176,6 +177,7 @@ export function useSideViewPlaces({
     if (id === 'terminal') {
       // The dock lets go of a child's terminal as it folds: the panel goes on with it.
       sessionSurfaces.setSessionTerminalSource(sessionId, terminalOf);
+      opensHere('terminal', terminalOf);
       requestTerminalFocus(sessionId);
     } else leadToMovedSideView(id, isConversationView(id) ? leafId : '');
   };

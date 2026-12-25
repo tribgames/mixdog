@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 
 import { BrowserApprovalCard, BrowserApprovalHost, useBrowserApprovals } from '../BrowserApprovalHost';
+import type { SeparateHandover } from '../../shared/separate-window';
 import BrowserPane from '../BrowserPane.lazy';
 import { standBrowserPanel } from '../browser-page-request';
 import { type BrowserPart, takeBrowserPartBack } from '../browser-windows';
 import { PANE_DOCK_CLOSE_EVENT } from '../pane-dock-chrome';
+import { separateSelf } from './self';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 
 /** The step of the agent that waits for an answer, under its page: the chat it docks in stands in another window. */
@@ -56,9 +58,27 @@ function Surface({ part: given, onClose }: SeparateSurfaceProps<BrowserPart>) {
   );
 }
 
+/** A window of tabs says which it has: pages opened there stand in it too. */
+async function collect({ sessionId, tabIds }: BrowserPart): Promise<SeparateHandover> {
+  if (!separateSelf() || !tabIds) return {};
+  const page = await window.mixdogDesktop?.browserPageMetadata?.(sessionId);
+  return page?.tabs ? { tabs: page.tabs.map(({ id }) => id) } : {};
+}
+
+async function end(part: BrowserPart, handover: SeparateHandover): Promise<void> {
+  takeBrowserPartBack(part);
+  const { tabs = part.tabIds ?? [] } = handover as { tabs?: string[] };
+  const { browserPageMetadata, browserPageControl } = window.mixdogDesktop;
+  for (const tabId of tabs) {
+    const page = await browserPageMetadata?.(part.sessionId);
+    if (page) await browserPageControl?.(part.sessionId, { type: 'close-tab', tabId, documentId: page.documentId });
+  }
+}
+
 export const browserSurface: SeparateSurface<BrowserPart> = {
   kind: 'browser',
   Surface,
-  collect: () => ({}),
+  collect,
   restore: takeBrowserPartBack,
+  end,
 };

@@ -13,6 +13,7 @@ import { arriveVisualizePanel, standingVisualizePanel, type VisualizePanelView }
 import { setVisualizeSoloPane, visualizeSoloPanes } from '../visualize-solo-pane';
 import {
   activateVisualizeTab,
+  closeVisualizeTab,
   seedVisualizeState,
   takeVisualizePanelHold,
   visualizePanelHold,
@@ -84,6 +85,11 @@ function restore(part: VisualizePart, handover: SeparateHandover, how: SeparateR
   takeOver(part, handover, here !== '');
 }
 
+function end(part: VisualizePart): void {
+  takeVisualizePartBack(part);
+  for (const tabId of part.tabIds ?? []) closeVisualizeTab(part.sessionId, tabId);
+}
+
 function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<VisualizePart>) {
   const [part] = useState(given);
   useState(() => {
@@ -100,4 +106,10 @@ function Surface({ part: given, handover, onClose }: SeparateSurfaceProps<Visual
   return stood ? <VisualizePane sessionId={part.sessionId} active onClose={onClose} /> : null;
 }
 
-export const visualizeSurface: SeparateSurface<VisualizePart> = { kind: 'visualize', Surface, collect, restore };
+export const visualizeSurface: SeparateSurface<VisualizePart> = {
+  kind: 'visualize',
+  Surface,
+  collect,
+  restore,
+  end,
+};

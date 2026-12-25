@@ -59,7 +59,7 @@ import {
   tabWindow,
 } from './out-parts';
 import { putTabAtNodeEdge, putTabHome, takeTabOut } from './pane-places';
-import { onReopened, reopenTab, restorePart, takeClosedHandover } from './part-state';
+import { endPart, onReopened, reopenTab, restorePart, takeClosedHandover } from './part-state';
 import { canSeparate } from './surfaces';
 
 readPanelTabs('terminal', (sessionId) => getSessionTerminalTabs(sessionId).tabs);
@@ -540,10 +540,20 @@ export function useSeparateWindows({
     setOutPart(separateKey(to), { part: to, ...(home ? { home } : {}) });
     if (handover) keep(part, handover, panels);
   };
-  /** The part is closed as by its own X here, and opens with what it had in its window. Without a handover it is gone. */
+  /** The part is closed as by its own X here. Tabs end as by theirs, and so does a terminal with its place in the side panel,
+   *  which has no other; the rest folds and opens with what it had in its window. Without a handover the part is gone. */
   const closed = useStableEvent(async (key: string, part: SeparatePart, handover: SeparateHandover | undefined) => {
     const entry = outPart(key);
     takeLeaving(key);
+    if (part.kind === 'studio') studioList.current = false;
+    const tabs = 'tabIds' in part && part.tabIds !== undefined;
+    const sidePanel = part.kind === 'terminal' && workbenchSideLayout.sideOf('terminal') === 'panel';
+    if (handover && !entry?.putAway && (tabs || sidePanel)) {
+      await endPart(part, handover);
+      setOutPart(key, null);
+      if (!tabs) keep(part, {}, []);
+      return;
+    }
     setOutPart(key, null);
     if (part.kind === 'settings') return;
     const along = entry?.panels ?? [];
@@ -558,9 +568,8 @@ export function useSeparateWindows({
       if (kind === 'browser') sessionPaneSurfaces.browserAutoRevealSuppressed.current.add(sessionId);
       if (kind === 'visualize' && visualizeStateFor(sessionId).tabs.length) suppressVisualizeReveal(sessionId);
     }
-    // Its other tabs, or its place in the side panel, stand open here.
-    if (besideNow(kind, sessionId) || (kind === 'terminal' && workbenchSideLayout.sideOf(kind) === 'panel'))
-      opensHere(kind, sessionId, 'kept');
+    // Its other tabs stand open here.
+    if (besideNow(kind, sessionId)) opensHere(kind, sessionId, 'kept');
   });
 
   const reconcile = useStableEvent((windows: ReadonlyMap<string, SeparatePart>, settled: ReadonlySet<string>) => {

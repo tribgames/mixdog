@@ -27,7 +27,6 @@ import {
   SideViewTitle,
 } from './side-view-title';
 import {
-  closeSessionTerminalTab,
   getSessionTerminalTabs,
   followSessionTerminalRoot,
   openSessionTerminalTab,
@@ -42,7 +41,7 @@ import {
 import { useTabsHere } from './separate/out-parts';
 import { panelGrip } from './separate/part-menu';
 import { requestTerminalFocus } from './terminal-command-request';
-import { forgetTerminalRun } from './terminal-run-status';
+import { endTerminalTab } from './terminal-tab-end';
 import {
   cachedShellProfiles,
   loadShellProfiles,
@@ -403,17 +402,11 @@ export function SessionTerminalTabs({
   }, [defaultProfile?.label]);
   const tabTitles = terminalTabTitles(state.tabs, profiles, knownDefaultLabel);
   const closeTab = (id: string) => {
-    if (!closeSessionTerminalTab(sessionId, id)) return;
-    const last = !getSessionTerminalTabs(sessionId).tabs.length;
+    const ended = endTerminalTab(sessionId, id);
+    if (!ended || getSessionTerminalTabs(sessionId).tabs.length) return;
     // A window of its own goes with the panel: only once the shell is ended.
-    if (last && !onClose) leaveEmpty();
-    // Dispose after the pane has unmounted so its cleanup cannot re-persist
-    // the disposed terminal's view state.
-    setTimeout(() => {
-      const ended = disposeTerminalPane(id);
-      if (last && onClose) void ended.finally(onClose);
-    }, 0);
-    forgetTerminalRun(sessionId, id);
+    if (onClose) void ended.finally(onClose);
+    else leaveEmpty();
   };
   const tabIds = state.tabs.map((tab) => tab.id);
   const { menu, closeMenu, tabMenuProps } = useTabMenu(tabIds);

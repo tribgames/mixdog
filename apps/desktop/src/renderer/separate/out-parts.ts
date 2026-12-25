@@ -13,7 +13,15 @@ import { paneDockOwnerOf } from '../pane-side-dock-model';
 import type { CommandSurface } from '../slash-commands';
 import { panelAway, type PanelPart, publishPanelsAway, subscribePanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
-import { closedPanels, keepClosedPart, loadClosedParts, reopenPanel, reopenTab, resetClosedParts } from './part-state';
+import {
+  closedPanels,
+  keepClosedPart,
+  loadClosedParts,
+  onClosedPanels,
+  reopenPanel,
+  reopenTab,
+  resetClosedParts,
+} from './part-state';
 import { separateSelf } from './self';
 import type { SeparateReturn } from './surface';
 import { canSeparate } from './surfaces';
@@ -115,9 +123,8 @@ export function setOutPart(key: string, entry: OutPart | null): void {
 }
 
 export function notePutAway(kind: SeparatePanelKind, sessionId: string): void {
-  const key = separateKey({ kind, sessionId });
-  const entry = outPart(key);
-  if (entry) setOutPart(key, { ...entry, putAway: true });
+  for (const [key, entry] of current())
+    if (entry.part.kind === kind && entry.part.sessionId === sessionId) setOutPart(key, { ...entry, putAway: true });
 }
 
 export const outPart = (key: string): OutPart | undefined => current().get(key);
@@ -138,6 +145,17 @@ function subscribeOutParts(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+onClosedPanels(() => change(new Map(current())));
+
+/** The panel was closed with its window and nobody has asked for it since. */
+export const panelShut = (kind: SeparatePanelKind, sessionId: string): boolean =>
+  closedPanels(sessionId).includes(kind);
+/** `panelShut`, followed. */
+export function usePanelShut(kind: SeparatePanelKind, sessionId: string): boolean {
+  const read = () => panelShut(kind, sessionId);
+  return useSyncExternalStore(subscribeOutParts, read, read);
 }
 
 const NO_TABS: ReadonlySet<string> = new Set();

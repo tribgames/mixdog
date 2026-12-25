@@ -96,8 +96,17 @@ function closedParts(): ReadonlyMap<string, ClosedPart> {
   return closedNow;
 }
 
+let panelsChanged = (): void => undefined;
+/** Told of each panel that is closed whole, and of each that is no longer. */
+export function onClosedPanels(listener: () => void): void {
+  panelsChanged = listener;
+}
+const panelKeys = (parts: ReadonlyMap<string, ClosedPart>): string =>
+  [...parts].flatMap(([key, { part }]) => (part.kind === 'conversation' ? [] : [key])).join();
+
 function changeClosed(change: (next: Map<string, ClosedPart>) => void): void {
-  const next = new Map(closedParts());
+  const before = closedParts();
+  const next = new Map(before);
   change(next);
   closedNow = next;
   try {
@@ -106,6 +115,7 @@ function changeClosed(change: (next: Map<string, ClosedPart>) => void): void {
   } catch {
     // Too much for the store: it waits for as long as this page does.
   }
+  if (panelKeys(before) !== panelKeys(next)) panelsChanged();
 }
 
 const partsOf = ({ part, handover, along }: ClosedPart): SeparatePart[] => [
@@ -143,6 +153,15 @@ export function keepClosedPart(entry: ClosedPart): void {
   restoreLoaded([part], () => {
     if (closedParts().get(separateKey(part)) === entry) separateSurfaceNow(part.kind)?.store?.(part, handover);
   });
+}
+
+/** Closes the tabs `part` had in its window as their own ✕ does. */
+export async function endPart(part: SeparatePart, handover: SeparateHandover): Promise<void> {
+  try {
+    await (await loadSeparateSurface(part.kind))?.end?.(part, handover);
+  } catch {
+    // What could not be closed is listed again.
+  }
 }
 
 /** What the closed part had, for a window it goes to now; null for a part that is not waiting. */

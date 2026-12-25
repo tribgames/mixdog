@@ -21,7 +21,7 @@ import { useSessionRailSectionItems } from './session-rail-section-menu';
 import { holdSideView } from './side-view-drag';
 import { attachableTo } from './side-view-groups';
 import { useSideViewArrangement } from './side-view-title';
-import { usePanelWindow } from './separate/out-parts';
+import { usePanelShut, usePanelWindow } from './separate/out-parts';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -140,6 +140,7 @@ export function PaneDockToggles({
     browser: usePanelWindow('browser', sessionId),
     visualize: usePanelWindow('visualize', sessionId),
   };
+  const terminalShut = usePanelShut('terminal', sessionId);
   if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
   const shown = toggles
     .filter(({ root }) => isVisible(root))
@@ -152,7 +153,8 @@ export function PaneDockToggles({
         else press(root, true, () => onSelect(root));
       };
       const standsAway = (root === 'terminal' || root === 'browser' || root === 'visualize') && away[root] !== null;
-      const inPanel = sessionBound && panelOnScreen && !active && !standsAway && panelViews.includes(root);
+      const shut = root === 'terminal' && terminalShut;
+      const inPanel = sessionBound && panelOnScreen && !active && !standsAway && !shut && panelViews.includes(root);
       return {
         root,
         descriptor,

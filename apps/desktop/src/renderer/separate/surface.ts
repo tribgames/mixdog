@@ -37,4 +37,6 @@ export interface SeparateSurface<P extends SeparatePart = SeparatePart> {
   /** Called in the main window as the part's own is closed: stores what the main window itself keeps over a restart and the
    *  part's window has not stored. */
   store?: (part: P, handover: SeparateHandover) => void;
+  /** Called in the main window in place of `restore`: the tabs the part's window had are closed as by their own ✕. */
+  end?: (part: P, handover: SeparateHandover) => void | Promise<void>;
 }

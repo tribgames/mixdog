@@ -17,6 +17,7 @@ import {
 import { setTerminalCarry, type TerminalCarry } from '../terminal-carry';
 import { requestTerminalFocus } from '../terminal-command-request';
 import { registerTerminalPathOpener, type TerminalPathRequest } from '../terminal-links';
+import { endTerminalTab } from '../terminal-tab-end';
 import { askMainWindow } from './conversation-requests';
 import { useCoverHeld } from './cover';
 import type { SeparateReturn, SeparateSurface, SeparateSurfaceProps } from './surface';
@@ -63,6 +64,14 @@ function restore(part: TerminalPart, handover: SeparateHandover, how: SeparateRe
   const shown = how === 'shown';
   returnTerminalTabs(separateKey(part), held, shown);
   if (shown && activeId) requestTerminalFocus(part.sessionId, activeId);
+}
+
+function end(part: TerminalPart, handover: SeparateHandover): void {
+  const held = (handover as TerminalHandover).held as { tabs: readonly { id: string }[] } | undefined;
+  const { sessionId, tabIds } = part;
+  returnTerminalTabs(separateKey(part), held);
+  const ids = held?.tabs.map(({ id }) => id) ?? tabIds ?? getSessionTerminalTabs(sessionId).tabs.map(({ id }) => id);
+  for (const id of ids) void endTerminalTab(sessionId, id);
 }
 
 /** The terminals of `part` stand in this window from now on, beside those of the session it has. */
@@ -125,4 +134,4 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
   );
 }
 
-export const terminalSurface: SeparateSurface<TerminalPart> = { kind: 'terminal', Surface, collect, restore };
+export const terminalSurface: SeparateSurface<TerminalPart> = { kind: 'terminal', Surface, collect, restore, end };

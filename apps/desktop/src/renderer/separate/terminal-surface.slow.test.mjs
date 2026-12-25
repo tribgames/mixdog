@@ -57,6 +57,7 @@ const bundled = () =>
         window.hide = () => root.render(null);
         window.collect = (part) => terminalSurface.collect(part);
         window.restore = (part, handover) => terminalSurface.restore(part, handover);
+        window.end = (part, handover) => terminalSurface.end(part, handover);
         window.twoTabs = () => { openSessionTerminalTab('s', '', 'C:/proj'); selectSessionTerminalTab('s', '${FIRST}'); };
         window.tabs = () => getSessionTerminalTabs('s').tabs.map((tab) => tab.id);
         window.strip = () => [...document.querySelectorAll('[role="tab"]')].map((tab) => tab.dataset.terminalId);
@@ -265,5 +266,31 @@ test('a full-screen program is drawn as it stands, and the last tab closed ends 
   assert.deepEqual([...separate.disposed], [`${FIRST}:2`, FIRST]);
   await separate.page.close();
   await until(main.page, () => window.tabs().length === 0);
+  assert.deepEqual(pc.errors, []);
+});
+
+test('the tabs closed with their window end as by their own X, those opened there too, and the panel goes on without them', async (t) => {
+  const pc = await desktop(t);
+  const main = await pc.open('main', { width: 700, height: 400 });
+  await main.page.evaluate(() => {
+    window.twoTabs();
+    window.showPanel();
+  });
+  await until(main.page, () => window.strip().length === 2 && document.querySelector('.xterm-rows'));
+  const separate = await pc.open('separate', { width: 700, height: 400 });
+  const handover = await main.page.evaluate((part) => window.collect(part), PART);
+  await separate.page.bringToFront();
+  await separate.page.evaluate((part, given) => window.showSeparate(part, given), PART, handover);
+  await until(separate.page, () => window.strip().length === 1);
+  await separate.page.click('.browser-tab-new');
+  await until(separate.page, () => window.strip().length === 2);
+  const [, made] = await separate.page.evaluate(() => window.strip());
+  const left = await separate.page.evaluate((part) => window.collect(part), PART);
+  await separate.page.close();
+  await main.page.bringToFront();
+  await main.page.evaluate((part, given) => window.end(part, given), PART, left);
+  await waitFor(() => main.disposed.size === 2);
+  assert.deepEqual([...main.disposed].sort(), [FIRST, made]);
+  assert.deepEqual(await main.page.evaluate(() => [window.tabs(), window.strip()]), [[`${FIRST}:2`], [`${FIRST}:2`]]);
   assert.deepEqual(pc.errors, []);
 });

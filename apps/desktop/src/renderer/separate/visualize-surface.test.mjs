@@ -131,6 +131,17 @@ test('tabs whose window is closed come back behind the one shown here', async ()
   await elsewhere();
 });
 
+test('tabs closed with their window are closed as by their own X', async (t) => {
+  const asked = [];
+  const { visualizeCommand } = window.mixdogDesktop;
+  window.mixdogDesktop.visualizeCommand = async (command) => asked.push(command);
+  t.after(() => {
+    window.mixdogDesktop.visualizeCommand = visualizeCommand;
+  });
+  await visualizeSurface.end({ ...PART, tabIds: ['clip'] });
+  assert.deepEqual(asked, [{ sessionId: 's1', tabId: 'clip', action: 'close' }]);
+});
+
 test('a panel that stayed mounted under the window it went to shows what comes back', async () => {
   applyVisualizeEvent({ sessionId: 's1', state: STATE });
   await pane();
