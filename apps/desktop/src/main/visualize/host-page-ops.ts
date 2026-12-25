@@ -20,13 +20,13 @@ export async function requireShownWindow(
   sessionId: string,
   tab: VisualizeTabView,
   viewer: {
-    requireWindow(): BrowserWindow;
+    requireWindow(sessionId: string, tabId: string): Promise<BrowserWindow> | BrowserWindow;
     remoteViewing(sessionId: string): Promise<boolean>;
   },
   remoteOnlyMessage: string
 ): Promise<BrowserWindow> {
   try {
-    const window = viewer.requireWindow();
+    const window = await viewer.requireWindow(sessionId, tab.id);
     await shownBody(window, sessionId, tab);
     return window;
   } catch (error) {

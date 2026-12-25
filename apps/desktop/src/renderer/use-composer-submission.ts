@@ -42,6 +42,7 @@ import {
   nextComposerSubmissionId,
   rejectComposerSubmissionRecovery,
   resolveComposerSubmissionRecovery,
+  composerScopeLent,
   retainComposerSubmissionRecovery,
   submissionRetryKey,
   textRetryKey,
@@ -638,6 +639,8 @@ export function useComposerSubmission({
         // key was worked out: this message belongs to the one it was typed in.
         // Nothing is sent and nothing is cleared — it stays that draft.
         if (!mountedRef.current || routeRef.current !== origin || submitted?.cancelled()) return;
+        // The conversation left for another window with this draft: it is sent from there.
+        if (sessionId && composerScopeLent(sessionId)) return;
         const submittedDisplayText = [
           [selectedSkill ? `[${skillTitle(selectedSkill)}]` : '', expandedText.trim()].filter(Boolean).join(' '),
           visualizePrompt?.display ?? '',

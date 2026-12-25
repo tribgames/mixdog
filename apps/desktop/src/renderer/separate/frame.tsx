@@ -103,14 +103,13 @@ function Content({ self }: { self: SeparateSelf }) {
   const [content, setContent] = useState<{ surface: SeparateSurface; handover: SeparateHandover } | null>(null);
   const [failure, setFailure] = useState<{ error: unknown } | null>(null);
   useEffect(() => {
-    const loading = loadSeparateSurface(part.kind);
-    if (!loading) {
-      self.putBack();
-      return undefined;
-    }
     let mounted = true;
-    Promise.all([loading, self.handover()]).then(
-      ([surface, handover]) => mounted && setContent({ surface, handover }),
+    Promise.all([loadSeparateSurface(part.kind), self.handover()]).then(
+      ([surface, handover]) => {
+        if (!mounted) return;
+        if (surface) setContent({ surface, handover });
+        else self.putBack();
+      },
       (error: unknown) => mounted && setFailure({ error })
     );
     return () => {

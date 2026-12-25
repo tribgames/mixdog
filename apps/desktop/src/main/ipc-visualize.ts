@@ -58,9 +58,9 @@ export function registerVisualizeIpc({
     const target = requiredVisualizeTabCommand({ sessionId, tabId, action: 'activate' });
     await visualize?.attachFeedback?.(target.sessionId, target.tabId);
   });
-  handle(DESKTOP_IPC.visualizeCaptureRect, async (_event, rect) => {
+  handle(DESKTOP_IPC.visualizeCaptureRect, async (event, rect) => {
     if (!visualize?.captureRect) throw new Error('Visualize capture is unavailable.');
-    return visualize.captureRect(requiredVisualizeCaptureRect(rect));
+    return visualize.captureRect(requiredVisualizeCaptureRect(rect), event.sender);
   });
   handle(
     DESKTOP_IPC.visualizeConsumeGesture,

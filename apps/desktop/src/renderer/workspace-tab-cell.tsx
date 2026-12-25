@@ -6,6 +6,7 @@ import type { SessionAttention } from '../shared/session-attention';
 import type { WorkspaceTab } from './nav-types';
 import { t } from './i18n';
 import { cancelEditorPanePrefetch, prefetchSurfaceForSelection } from './lazy-widgets';
+import { tabGrip } from './separate/part-menu';
 import { type SetTabMenu, tabMenuAnchorAt } from './workspace-tab-layout';
 import type { TabRename } from './workspace-tab-strip-state';
 import { isBotTab, TabStatusMark } from './workspace-tab-glyphs';
@@ -118,6 +119,7 @@ function workspaceTabNode(
 ) {
   const editing = rename?.draft != null;
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: the cell is held and dragged by the pointer; its keyboard-operable controls are the nested buttons
     <div
       key={tab.key}
       ref={(node) => setTabNode(tab.key, node)}
@@ -156,6 +158,7 @@ function workspaceTabNode(
         event.stopPropagation();
         startNativeDrag(event, 'tab', tab);
       }}
+      {...tabGrip(tab.selection, !editing && !closing)}
       onPointerDownCapture={intent.handlers.onPointerDownCapture}
       onPointerUpCapture={intent.handlers.onPointerUpCapture}
       onDragEnd={intent.handlers.onDragEnd}

@@ -1,6 +1,7 @@
-import { useCallback, useRef, useState, type MutableRefObject } from 'react';
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react';
 
 import type { DesktopSessionSummary } from '../shared/contract';
+import { engagedElsewhere, followEngagedWindows } from './separate/engaged-sessions';
 
 const SEEN_COUNTS_KEY = 'mixdog.desktop.session-seen-counts';
 const SEEN_EPOCHS_KEY = 'mixdog.desktop.session-seen-epochs';
@@ -124,7 +125,7 @@ export function resolveUnreadViewedSessionId({
 
 /** The per-session seen message counts (and the compaction epoch each was
  *  recorded under, see settleSeen), persisted to localStorage. */
-function createSeenStore() {
+function createSeenStore(stored: boolean) {
   let counts: Map<string, number> | null = null;
   const epochs = new Map<string, number>();
   return {
@@ -154,6 +155,7 @@ function createSeenStore() {
     // The epoch map is written only when an epoch changed: a count-only change
     // must not reserialize every session's epoch.
     persist(map: Map<string, number>, epochsChanged: boolean) {
+      if (!stored) return;
       try {
         window.localStorage.setItem(SEEN_COUNTS_KEY, JSON.stringify(Object.fromEntries(map)));
         if (epochsChanged) {
@@ -178,12 +180,16 @@ interface SentReadMark {
 export function useUnreadSessions({
   viewedSessionRef,
   screenSessionIdsRef,
+  separate = false,
 }: {
   /** The session on screen, including an in-flight switch target. */
   viewedSessionRef: MutableRefObject<string>;
   /** Sessions the window's other visible panes show: read the same way. */
   screenSessionIdsRef?: MutableRefObject<readonly string[]>;
+  /** The window of one conversation: the stored counts are the main window's, which reads this one's marks from the core. */
+  separate?: boolean;
 }) {
+  useEffect(() => (separate ? undefined : followEngagedWindows()), [separate]);
   const [unreadSessionIds, setUnreadSessionIds] = useState<ReadonlySet<string>>(() => new Set());
   const unreadSessionIdsRef = useRef<ReadonlySet<string>>(new Set());
   // Completion is an activity signal even when a final catalog push races the
@@ -191,7 +197,7 @@ export function useUnreadSessions({
   const previousWorkingSessionIds = useRef<ReadonlySet<string>>(new Set());
   const sharedReadRevisions = useRef<Map<string, number>>(new Map());
   const readMarks = useRef<Map<string, SentReadMark>>(new Map());
-  const [seenStore] = useState(createSeenStore);
+  const [seenStore] = useState(() => createSeenStore(!separate));
 
   const commitUnread = useCallback((next: ReadonlySet<string>) => {
     const current = unreadSessionIdsRef.current;
@@ -250,7 +256,9 @@ export function useUnreadSessions({
       const engaged = sessionSurfaceEngaged();
       const upperOf = readWithMap(rows);
       const onScreen = (id: string) => id === activeId || screenIds.has(id);
-      const viewing = (id: string) => engaged && readAlong(id, upperOf, onScreen);
+      const viewedHere = (id: string) => engaged && readAlong(id, upperOf, onScreen);
+      // Its own window marks what is read there.
+      const viewing = (id: string) => viewedHere(id) || readAlong(id, upperOf, engagedElsewhere);
       let dirty = false;
       let epochsDirty = false;
       const unread = new Set<string>();
@@ -290,7 +298,7 @@ export function useUnreadSessions({
             seen.set(row.id, count);
             dirty = true;
           }
-          if (viewing(row.id)) {
+          if (viewedHere(row.id)) {
             publishRead(
               row,
               count,

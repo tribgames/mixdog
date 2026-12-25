@@ -4,7 +4,9 @@ import type { DesktopSessionSummary } from '../shared/contract';
 import type { WorkspaceTab } from './nav-types';
 import { t } from './i18n';
 import { isAgentChatSession } from './agent-chat-mode';
-import { ScmContextMenu, type ScmContextMenuItem, type ScmContextMenuState } from './ScmContextMenu';
+import { pointerMenuPoint, ScmContextMenu, type ScmContextMenuItem, type ScmContextMenuState } from './ScmContextMenu';
+import { useOutParts } from './separate/out-parts';
+import { tabMenuItem, titleGrip } from './separate/part-menu';
 import { afterMenu, copyMenuItem } from './session-sidebar-menus';
 import type { TabRename } from './workspace-tab-strip-state';
 import { tabGlyph } from './workspace-tab-glyphs';
@@ -30,10 +32,13 @@ function singleTitleMenuItems(
   liveTab: () => WorkspaceTab | undefined
 ): ScmContextMenuItem[] {
   const items: ScmContextMenuItem[] = [];
+  const inWindow = tabMenuItem(tab.selection);
+  if (inWindow) items.push(inWindow);
   if (rename) {
     items.push({
       id: 'rename',
       label: t('Rename'),
+      separatorBefore: Boolean(inWindow),
       onSelect: afterMenu(() => {
         const current = liveTab();
         if (current?.key === tab.key) rename.start(current);
@@ -144,6 +149,9 @@ export function SingleTabTitle({
     button.current?.focus({ preventScroll: true });
   }, [editing]);
   const glyphKind = botChat ? 'face' : undefined;
+  useOutParts();
+  const grip = pendingNewTask ? {} : titleGrip(activeTab?.selection);
+  const studio = !pendingNewTask && activeTab?.selection.kind === 'studio' && tabMenuItem(activeTab.selection) !== null;
   if (rename && activeTab && editing) {
     return (
       <CompactTitleField
@@ -163,7 +171,7 @@ export function SingleTabTitle({
       <span>{activeTab?.title ?? ''}</span>
     </>
   );
-  if (!activeTab || (!sessionId && !botChat && !(draft && rename))) {
+  if (!activeTab || (!sessionId && !botChat && !studio && !(draft && rename))) {
     return (
       <div className="workspace-tab-compact-current" tabIndex={-1} data-tooltip={activeTab?.title}>
         {content}
@@ -172,17 +180,31 @@ export function SingleTabTitle({
   }
   if (botChat) {
     return (
-      <button
-        type="button"
-        className="workspace-tab-compact-current"
-        data-glyph={glyphKind}
-        data-tooltip={activeTab.title}
-        onClick={() => {
-          if (activeTab.key === activeKey) onSelectTab(activeTab);
-        }}
-      >
-        {content}
-      </button>
+      <>
+        <button
+          type="button"
+          className="workspace-tab-compact-current"
+          data-glyph={glyphKind}
+          data-tooltip={activeTab.title}
+          {...grip}
+          onClick={() => {
+            if (activeTab.key === activeKey) onSelectTab(activeTab);
+          }}
+          onContextMenu={(event) => {
+            const item = tabMenuItem(activeTab.selection);
+            if (!item) return;
+            event.preventDefault();
+            setMenu({
+              label: t('{{title}} tab actions', { title: activeTab.title }),
+              ...pointerMenuPoint(event),
+              items: [item],
+            });
+          }}
+        >
+          {content}
+        </button>
+        <ScmContextMenu state={menu} onClose={() => setMenu(null)} />
+      </>
     );
   }
   const session = sessions?.find((row) => row.id === sessionId);
@@ -195,6 +217,7 @@ export function SingleTabTitle({
         data-tooltip={activeTab.title}
         aria-haspopup="menu"
         aria-expanded={Boolean(menu)}
+        {...grip}
         onClick={() => {
           if (menu) {
             setMenu(null);

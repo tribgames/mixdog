@@ -120,6 +120,19 @@ export function openReaderPlace(pane: string, session: string, place: ReaderPlac
   changed();
 }
 
+/** Each list on screen tells its reader's place as it stands now. */
+const tellers = new Set<() => void>();
+
+/** Where the reader of the session is, in the pane that shows it; null for one who follows the end. */
+export function readerPlaceNow(session: string): ReaderPlace | null {
+  for (const tell of [...tellers]) tell();
+  for (const [pane, ofPane] of places) {
+    const place = scopes.has(pane) ? undefined : ofPane.get(session)?.place;
+    if (place) return place;
+  }
+  return null;
+}
+
 /** The record the place names is no longer in the history: the reader is at the end. */
 export function voidReaderPlace(pane: string, session: string): void {
   if (!kept(pane, session)) return;
@@ -470,6 +483,7 @@ export function useFlowReaderPlace({
     };
     const onScroll = (): void => tell(false);
     element.addEventListener('scroll', onScroll, { passive: true });
+    tellers.add(onScroll);
     views.set(element, inView);
     attachedRef.current = {
       element,
@@ -477,6 +491,7 @@ export function useFlowReaderPlace({
       sessionKey,
       release: () => {
         element.removeEventListener('scroll', onScroll);
+        tellers.delete(onScroll);
         views.delete(element);
         tell(true);
       },

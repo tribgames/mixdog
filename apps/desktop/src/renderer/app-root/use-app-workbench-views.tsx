@@ -1,3 +1,4 @@
+import { panelWindow } from '../separate/out-parts';
 import type React from 'react';
 import { useEffect, useMemo } from 'react';
 import { agentIdOfHomeSession } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
@@ -429,7 +430,7 @@ export function useAppWorkbenchViews({
       return <AgentRoomPanel sessionId={pane.sessionId} active={active} leafId={pane.leafId} />;
     }
     if (id === 'visualize') {
-      if (!pane) return null;
+      if (!pane || panelWindow('visualize', pane.sessionId)) return null;
       return (
         <VisualizePane
           key={pane.sessionId}

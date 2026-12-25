@@ -32,6 +32,14 @@ export function setVisualizeSoloPane(sessionId: string, tabId: string, index: nu
   emit();
 }
 
+/** The tabs of the session shown as one pane alone, each with that pane. */
+export function visualizeSoloPanes(sessionId: string): Array<[tabId: string, index: number]> {
+  return [...shown].flatMap(([key, index]) => {
+    const [session, tabId] = key.split('\0');
+    return session === sessionId ? [[tabId, index] as [string, number]] : [];
+  });
+}
+
 /** The pane one step (`-1` back, `1` on) from `index`, wrapping around. */
 export function visualizeSoloStep(index: number, count: number, direction: -1 | 1): number {
   return (index + direction + count) % count;

@@ -11,6 +11,7 @@ import { sessionOffersRename } from './session-sidebar-menus';
 import type { TabMenuAnchor } from './workspace-tab-layout';
 import type { TabRename } from './workspace-tab-strip-state';
 import { moveMenuItemFocus } from './ScmContextMenu';
+import { tabMenuItem } from './separate/part-menu';
 
 function menuFileTarget(selection: WorkspaceTab['selection']) {
   if (selection.kind === 'file') {
@@ -60,7 +61,9 @@ export function workspaceTabContextMenu({
       sessionOffersRename(selection.id) &&
       sessions?.some((row) => row.id === selection.id) === true);
   const rename = renamable ? (tabRename?.(menuTab) ?? null) : null;
+  const inWindow = tabMenuItem(selection);
   const items: Array<{ label: string; disabled?: boolean; run: () => void }> = [
+    ...(inWindow ? [{ label: inWindow.label, run: inWindow.onSelect }] : []),
     { label: t('Close'), run: () => onCloseTab(menuTab) },
     {
       label: t('Close Others'),

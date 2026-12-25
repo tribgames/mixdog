@@ -58,6 +58,7 @@ import { BrowserZoomPill } from './BrowserZoomPill';
 import { useZoomBarVisible, zoomBarAction } from './zoom-bar-pref';
 import { useSessionTabMode } from './session-tab-mode';
 import { BrowserTabStrip } from './BrowserTabStrip';
+import { useTabsHere } from './separate/out-parts';
 import {
   type BorrowedBrowserTab,
   borrowedStripTabs,
@@ -385,7 +386,8 @@ function DesktopBrowserPane({
   const painted = useGuestPainted(webviewRef);
 
   const activeTabTitle = tabs.find((tab) => tab.active)?.title ?? '';
-  const stripTabs = borrowed ? borrowedStripTabs(tabs, borrowed) : tabs;
+  const ownTabs = useTabsHere('browser', sessionId, tabs);
+  const stripTabs = borrowed ? borrowedStripTabs(tabs, borrowed) : ownTabs;
   useBorrowedPageGone(webviewRef, Boolean(borrowed), stripTabs.length, paneSessionId);
   useMainTabPageReport(mainTab, currentUrl, activeTabTitle, onPageChange);
 
@@ -428,6 +430,7 @@ function DesktopBrowserPane({
     >
       {!mainTab && (
         <DockHeaderRow
+          part={borrowed ? undefined : { kind: 'browser', sessionId }}
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}
           expandLabel={t('Expand browser')}

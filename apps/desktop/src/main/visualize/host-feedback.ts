@@ -1,4 +1,4 @@
-import type { BrowserWindow } from 'electron';
+import type { BrowserWindow, WebContents } from 'electron';
 
 import { type VisualizeFeedbackRect, visualizeFeedbackScript } from '../../shared/visualize-feedback';
 import { createVisualizeGestureTokens, type VisualizeGestureTarget } from './gestures';
@@ -8,12 +8,17 @@ import type { VisualizeService } from './service';
 
 export function createFeedbackHost(
   service: Pick<VisualizeService, 'snapshot' | 'tabView'>,
-  window: { live(): BrowserWindow | null; require(): BrowserWindow }
+  window: {
+    /** Every window the panel can stand in. */
+    all(): BrowserWindow[];
+    of(contents: WebContents): BrowserWindow | null;
+    require(): BrowserWindow;
+  }
 ) {
   let cropping = false;
   const gestures = createVisualizeGestureTokens();
   const watchGestures = createGestureWatcher(gestures, {
-    window: window.live,
+    window: window.of,
     snapshot: () => service.snapshot(),
   });
   return {
@@ -21,16 +26,18 @@ export function createFeedbackHost(
      *  the tab's HTML panes: the panel's own frames only, not frames nested
      *  inside a page. Idempotent per page load. */
     async attachFeedback(sessionId: string, tabId: string): Promise<void> {
-      const live = window.live();
+      const windows = window.all();
       const tab = service.tabView(sessionId, tabId);
-      if (!live || !tab) return;
-      watchGestures(live);
+      if (!windows.length || !tab) return;
+      for (const live of windows) watchGestures(live);
       const script = visualizeFeedbackScript();
       await Promise.all(
-        paneFrames(live, tab).map(({ frame }) =>
-          // A page that is navigating away cannot take the script: nothing to attach.
-          frame.executeJavaScript(script).catch(() => false)
-        )
+        windows
+          .flatMap((live) => paneFrames(live, tab))
+          .map(({ frame }) =>
+            // A page that is navigating away cannot take the script: nothing to attach.
+            frame.executeJavaScript(script).catch(() => false)
+          )
       );
     },
     /** Spend one real gesture made in this pane on a `data-choice` pick;
@@ -38,12 +45,12 @@ export function createFeedbackHost(
     consumeChoiceGesture(target: VisualizeGestureTarget): Promise<boolean> {
       return gestures.consume(target);
     },
-    /** Base64 PNG of an area of the main window given in CSS px (a pin's
-     *  crop); the renderer paints secret fields over it. */
-    async captureRect(rect: VisualizeFeedbackRect): Promise<string> {
+    /** Base64 PNG of an area, in CSS px, of the window that asks (`sender`, else the
+     *  main one: a pin's crop); the renderer paints secret fields over it. */
+    async captureRect(rect: VisualizeFeedbackRect, sender?: WebContents): Promise<string> {
       // One crop at a time, whatever the renderer asks.
       if (cropping) throw new Error('a visualize crop is already being captured');
-      const target = window.require();
+      const target = (sender && window.of(sender)) || window.require();
       cropping = true;
       try {
         return capturedPng(await captureWindowRect(target, rect)).toString('base64');

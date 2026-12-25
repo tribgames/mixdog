@@ -2,6 +2,7 @@ import { t } from './i18n';
 import { nextWorkspaceTabAfterClose } from './nav-types';
 import type { WorkspaceSelection, WorkspaceTab } from './navigation';
 import { paneActiveSelection, type PaneLeaf } from './pane-layout';
+import { closeWindowsOf } from './separate/out-parts';
 import { navigationKey } from './text-format';
 
 /** Drops the sessions' entries from the workspace tab list (the same array
@@ -13,6 +14,7 @@ export function closeSessionTabsEverywhere(
 ): void {
   const gone = new Set(sessionIds);
   if (!gone.size) return;
+  closeWindowsOf(gone);
   setTabs((current) => {
     const next = current.filter((tab) => !(tab.selection.kind === 'session' && gone.has(tab.selection.id)));
     return next.length === current.length ? current : next;
