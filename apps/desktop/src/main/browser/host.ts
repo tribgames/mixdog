@@ -484,6 +484,8 @@ export function createBrowserHost(
     publishRemoteImportProgress?: (progress: DesktopBrowserImportProgress) => Promise<void>;
     /** What the sign-in card shows of a session's open takeover changed. */
     onTakeoverChanged?: (sessionId: string, takeover: DesktopLoginTakeover) => void;
+    /** Every event the window's page is sent, for the pages of its separate windows. */
+    onRendererEvent?: (channel: string, ...args: unknown[]) => void;
     /** Sign in with a saved login by itself (the `browserAutoSignIn` setting). */
     autoSignIn?: () => boolean;
     /** The computer host, for the worker steps of a saved-login fill the core runs. */

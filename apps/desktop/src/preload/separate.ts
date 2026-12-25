@@ -35,7 +35,8 @@ export function separatePartArgument(argument: string): SeparatePart | null {
 
 export function createSeparateBridge(
   { invokeIpc, ipcRenderer, page }: SeparateBridgeDeps,
-  part: SeparatePart | null
+  part: SeparatePart | null,
+  titleBar: SeparateSelf['titleBar'] = 'system'
 ): SeparateWindowsApi {
   const report = (message: SeparateReport): void => ipcRenderer.send(SEPARATE_IPC.report, message);
   const request = <T>(message: SeparateRequest): Promise<T> => invokeIpc<T>(SEPARATE_IPC.request, message);
@@ -104,12 +105,13 @@ export function createSeparateBridge(
         ipcRenderer.removeListener(SEPARATE_IPC.event, receive);
       };
     },
-    ...(part ? { self: createSelf(part, report, request, ipcRenderer) } : {}),
+    ...(part ? { self: createSelf(part, titleBar, report, request, ipcRenderer) } : {}),
   };
 }
 
 function createSelf(
   part: SeparatePart,
+  titleBar: SeparateSelf['titleBar'],
   report: (message: SeparateReport) => void,
   request: <T>(message: SeparateRequest) => Promise<T>,
   ipcRenderer: SeparateBridgeDeps['ipcRenderer']
@@ -152,8 +154,11 @@ function createSelf(
     tell: (message) => report({ type: 'self-tell', message }),
     putBack: () => report({ type: 'self-putBack' }),
     end: () => report({ type: 'self-end' }),
-    minimize: () => report({ type: 'self-minimize' }),
     toggleMaximize: () => report({ type: 'self-toggleMaximize' }),
+    reload: () => report({ type: 'self-reload' }),
+    titleBar,
+    grab: () => report({ type: 'self-grab' }),
+    letGo: () => report({ type: 'self-letGo' }),
     onState: (listener) => {
       if (state) listener(state);
       stateListeners.add(listener);

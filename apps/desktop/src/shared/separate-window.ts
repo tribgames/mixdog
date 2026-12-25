@@ -59,6 +59,8 @@ export interface SeparateWindowInfo {
 export interface SeparateMessage {
   name: string;
   detail?: unknown;
+  /** What it asks for shows in the main window, which comes to the front. */
+  raise?: true;
 }
 
 /** To the main window. Each `opened` is followed by one `putBack` or one `closed`. */
@@ -132,8 +134,14 @@ export interface SeparateSelf {
   putBack(): void;
   /** The content's own X: the part ends. */
   end(): void;
-  minimize(): void;
   toggleMaximize(): void;
+  /** Starts the page over in the same window, with what its content has (another language). */
+  reload(): void;
+  /** Who moves the window by its title bar: the system, or, where that does not say when it is let go, the page, by `grab`
+   *  and `letGo`. */
+  readonly titleBar: 'system' | 'page';
+  grab(): void;
+  letGo(): void;
   onState(listener: (state: SeparateWindowState) => void): () => void;
 }
 
@@ -167,8 +175,10 @@ export type SeparateReport =
   | { type: 'self-tell'; message: SeparateMessage }
   | { type: 'self-putBack' }
   | { type: 'self-end' }
-  | { type: 'self-minimize' }
-  | { type: 'self-toggleMaximize' };
+  | { type: 'self-toggleMaximize' }
+  | { type: 'self-reload' }
+  | { type: 'self-grab' }
+  | { type: 'self-letGo' };
 
 /** Main to a separate window's frame. */
 export type SeparateSelfEvent =

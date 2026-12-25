@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, rmSync, watch as watchDirectory, writeFileSync } from 'node:fs';
 import * as nodeModule from 'node:module';
 import { constants as osConstants, freemem, hostname, setPriority, totalmem } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setMainOutputDir } from './built-paths';
 import { loginTakeoverOf } from './browser/login-takeover-snapshot';
 import { installRendererConsoleErrorTail } from './renderer-console-error-tail';
@@ -192,6 +192,12 @@ import type { PcAccess } from './pc-access';
 import type { RemoteControllerKeyRecord, RemoteControllerKeysOwed } from '../shared/remote-controller-key';
 import { fileSnapshots } from './file-snapshot';
 import { clampBoundsToWorkArea, persistWindowState, readWindowState } from './window-state';
+import type { SeparatePart } from '../shared/separate-window';
+import { createSeparateBounds } from './separate/bounds';
+import { registerSeparateMainIpc, registerSeparateSelfIpc } from './separate/ipc';
+import { createSeparateWindows, type SeparateWindow, type SeparateWindowEvents } from './separate/registry';
+import { limitedIpcMain, SEPARATE_RIGHTS, type SeparateRights } from './separate/rights';
+import { createSeparateFrame, separateMainWindow, windowsPlaceable } from './separate/windows';
 import {
   normalizeTranscriptReadDiagnostic,
   setTranscriptReadDiagnosticSink,
@@ -737,6 +743,13 @@ function startDaemonService(): void {
 registerMediaScheme();
 const settingsStore = new DesktopSettingsStore(desktopSettingsPort(localConnection));
 let mainWindow: BrowserWindow | null = null;
+/** The parts of the main window in windows of their own, with what each may ask, and hear, of this process. */
+const separateFrames = new Map<BrowserWindow, SeparateRights>();
+function pushToSeparateWindows(channel: string, ...args: unknown[]): void {
+  for (const [window, rights] of separateFrames) {
+    if (rights.pushes.has(channel) && !window.isDestroyed()) window.webContents.send(channel, ...args);
+  }
+}
 let browserHost: BrowserHost | null = null;
 /** The always-on-top desktop pet (Settings → General → Desktop pet). */
 let desktopPet: DesktopPet | null = null;
@@ -1170,6 +1183,7 @@ const takeovers = createTakeoverState({
   publish: (state) => hostRole.host.reports.loginTakeovers(state),
   tell: (state) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(DESKTOP_IPC.browserTakeoverState, state);
+    pushToSeparateWindows(DESKTOP_IPC.browserTakeoverState, state);
   },
   onOpenFailed: (sessionId, id, message) => takeoverReport('takeover-open-failed', { sessionId, id, message }),
 });
@@ -1389,12 +1403,15 @@ function publishWindowFocus(): void {
   const windows: WindowFocusEntry[] = [];
   for (const [connectionId, window] of connectionWindows) {
     if (window.isDestroyed()) continue;
-    const sessionIds = screenSessionIds(window);
+    // This PC's connection has its separate windows beside the main one.
+    const shown = [window, ...(connectionId === LOCAL_CONNECTION_ID ? separateFrames.keys() : [])].filter(
+      (each) => !each.isDestroyed()
+    );
     windows.push({
       connectionId,
-      visible: window.isVisible() && !window.isMinimized(),
-      focused: window.isFocused(),
-      sessionIds,
+      visible: shown.some((each) => each.isVisible() && !each.isMinimized()),
+      focused: shown.some((each) => each.isFocused()),
+      sessionIds: [...new Set(shown.flatMap((each) => screenSessionIds(each)))],
     });
   }
   windowHost.publishFocus(windows);
@@ -2298,13 +2315,20 @@ function createMainBrowserWindow(
         `--mixdog-process-started-at=${desktopProcessStartedAt}`,
         ...(desktopBootScenario ? [`--mixdog-boot-scenario=${desktopBootScenario}`] : []),
         ...(afterUpdate ? ['--mixdog-after-update=1'] : []),
-        // The window's identity: the title bar names the server it drives.
-        `--mixdog-connection-id=${encodeURIComponent(connection.id)}`,
-        `--mixdog-connection-kind=${connection.kind}`,
-        `--mixdog-connection-name=${encodeURIComponent(connection.name)}`,
+        ...connectionArguments(connection),
+        ...(connection.kind === 'local' ? ['--mixdog-separate=main'] : []),
       ],
     },
   });
+}
+
+/** The window's identity: the title bar names the server it drives. */
+function connectionArguments(connection: ConnectionIdentity): string[] {
+  return [
+    `--mixdog-connection-id=${encodeURIComponent(connection.id)}`,
+    `--mixdog-connection-kind=${connection.kind}`,
+    `--mixdog-connection-name=${encodeURIComponent(connection.name)}`,
+  ];
 }
 
 /** Per-connection storage name: ids are user data, file and partition names
@@ -2385,11 +2409,15 @@ function installRendererSessionPolicy(target: Electron.Session): void {
   });
   const trustedPermissionSender = (webContents: Electron.WebContents | null) =>
     webContents && !webContents.isDestroyed() && windowRoutes.has(webContents.id) ? webContents : null;
-  target.setPermissionCheckHandler((webContents, permission) =>
-    desktopPermissionAllowed(permission, webContents, trustedPermissionSender(webContents))
-  );
+  const permitted = (webContents: Electron.WebContents | null, permission: string): boolean => {
+    if (!desktopPermissionAllowed(permission, webContents, trustedPermissionSender(webContents))) return false;
+    const window = webContents && BrowserWindow.fromWebContents(webContents);
+    const rights = window && separateFrames.get(window);
+    return !rights || rights.permissions.has(permission);
+  };
+  target.setPermissionCheckHandler((webContents, permission) => permitted(webContents, permission));
   target.setPermissionRequestHandler((webContents, permission, callback) => {
-    const allowed = desktopPermissionAllowed(permission, webContents, trustedPermissionSender(webContents));
+    const allowed = permitted(webContents, permission);
     if (!allowed) {
       diagnostics?.write('permission-request', { permission });
     }
@@ -3025,6 +3053,7 @@ function createLocalBrowserHost(
     // The streamed page's document and geometry reach the core as `host/browser/page`.
     onStreamedPageChanged: (sessionId) => hostRole.host.streamedPageChanged(sessionId),
     onTakeoverChanged: (sessionId, takeover) => takeovers.pageChanged(sessionId, takeover),
+    onRendererEvent: pushToSeparateWindows,
     publishRemoteImportProgress: async (progress) => {
       await localService.invokeDesktopOperation('browserRemoteImportProgress', [progress]);
     },
@@ -3114,6 +3143,120 @@ const showConnectionWindow = createConnectionWindowOpener<DesktopConnection, Bro
   },
   create: (connection) => createWindow(connection),
 });
+
+/** The parts of this PC's window in windows of their own. A server window has none: its page is bound to one handler
+ *  table, its own files and its own storage partition. */
+const separatePlaceable = windowsPlaceable(
+  process.platform,
+  process.env,
+  app.commandLine.getSwitchValue('ozone-platform')
+);
+const separateWindows = createSeparateWindows({
+  main: () => (mainWindow && !mainWindow.isDestroyed() ? separateMainWindow(mainWindow) : null),
+  create: createSeparateWindow,
+  bounds: createSeparateBounds(
+    join(app.getPath('userData'), 'separate-windows.json'),
+    profileFileFailure('separate-windows-file-failed')
+  ),
+  screens: { workAreaFor: (bounds) => screen.getDisplayMatching(bounds).workArea },
+  cursor: () => screen.getCursorScreenPoint(),
+  placeable: separatePlaceable,
+  diagnose: (event, fields) => diagnostics?.write(event, fields),
+});
+
+function createSeparateWindow(
+  part: SeparatePart,
+  bounds: Electron.Rectangle,
+  events: SeparateWindowEvents
+): SeparateWindow {
+  const { developmentUrl, packagedRendererPath, rendererUrl, brandIconPath } = resolveRendererTarget();
+  const page = new URL('separate.html', rendererUrl);
+  return createSeparateFrame({
+    part,
+    bounds,
+    icon: brandIconPath,
+    preload: join(import.meta.dirname, '../preload/index.js'),
+    arguments: connectionArguments(localConnection),
+    install: (window) => installSeparateWindow(window, part, (candidate) => candidate === page.href),
+    load: (window) =>
+      developmentUrl
+        ? window.loadURL(page.href)
+        : window.loadFile(join(dirname(packagedRendererPath), 'separate.html')),
+    quitting: appQuitting,
+    placeable: separatePlaceable,
+    events,
+  });
+}
+
+/** What a separate window has of a window of the app: the main window's connection, its own handler table with the rights
+ *  of its part, and the same guards. */
+function installSeparateWindow(
+  window: BrowserWindow,
+  part: SeparatePart,
+  isAllowedNavigation: (candidate: string) => boolean
+): void {
+  const startedAt = Date.now();
+  const rights = SEPARATE_RIGHTS[part.kind];
+  windowRoutes.register(window.webContents, LOCAL_CONNECTION_ID);
+  separateFrames.set(window, rights);
+  reportWindowFocusChanges(window);
+  installDesktopWindowMaterial(window, writeBootDiagnostic);
+  pinShellZoom(window);
+  window.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  const inputReporter = createUserInputReporter({ report: (at) => localConnection.protocol?.noteUserInput(at) });
+  inputReporter.watch(window.webContents, () =>
+    computerUseOperates(hostRole.computerPill, electronWindowForNativeId, window)
+  );
+  userInputReporters.add(inputReporter);
+  const disposeIpc = installWindowIpc(
+    window,
+    localConnection,
+    mainWindow && createBrowserIpcProxy(mainWindow),
+    // A page that lost its storage starts over in a new process and reads it again: the main window holds the rescue.
+    {
+      lost: () => !window.isDestroyed() && window.webContents.forcefullyCrashRenderer(),
+      take: () => null,
+      restored: () => undefined,
+      exited: () => false,
+    },
+    rights
+  );
+  const stopHostLists = rights.pushes.has(DESKTOP_IPC.hostListsChanged)
+    ? forwardConnectionLink(window.webContents)
+    : () => undefined;
+  const stopPetSettings = part.kind === 'settings' ? desktopPet?.attachSettings(window.webContents) : undefined;
+  windowIpcDisposers.set(window, () => {
+    disposeIpc();
+    stopHostLists();
+    stopPetSettings?.();
+  });
+  const onRendererDiagnostic = rendererDiagnosticListener(window, localConnection);
+  ipcMain.on(DESKTOP_IPC.rendererDiagnostic, onRendererDiagnostic);
+  installRendererConsoleErrorTail(window.webContents, startedAt, (fields) =>
+    diagnostics?.write('renderer-console-error', { ...fields, separate: part.kind })
+  );
+  installDefaultContextMenu(window.webContents);
+  installNavigationGuards(window, isAllowedNavigation);
+  window.once('closed', () => {
+    separateFrames.delete(window);
+    inputReporter.stop();
+    userInputReporters.delete(inputReporter);
+    ipcMain.removeListener(DESKTOP_IPC.rendererDiagnostic, onRendererDiagnostic);
+    windowIpcDisposers.get(window)?.();
+    windowIpcDisposers.delete(window);
+    publishWindowFocus();
+  });
+}
+
+/** A page of the main window that starts over holds no window any more; its parts stay in theirs and it reads which. */
+function installSeparateWindowsLife(window: BrowserWindow): void {
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) separateWindows.mainLeft();
+  });
+  window.webContents.on('render-process-gone', () => separateWindows.mainLeft());
+  window.on('hide', () => separateWindows.mainHidden());
+  window.on('closed', () => separateWindows.dispose());
+}
 
 /** The server windows the core asked for (`host/window/open`): one record each (its endpoint is asked of this PC's core), and
  *  for as long as the window lives this process's service connection to that server's core (the window's desktop
@@ -3315,6 +3458,7 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
   };
   interfaceReloads.set(window, reloadInterface);
   installRendererHangRecovery(window);
+  if (local) installSeparateWindowsLife(window);
 
   installNavigationGuards(window, isAllowedNavigation);
   const presentation = createWindowPresentation(
@@ -3369,14 +3513,19 @@ function installWindowIpc(
   window: BrowserWindow,
   connection: DesktopConnection,
   windowBrowserHost: BrowserIpcHost | null,
-  localStorageRescue: LocalStorageRescue
+  localStorageRescue: LocalStorageRescue,
+  /** A separate window's; every other window has all of its connection's. */
+  rights?: SeparateRights
 ): () => void {
   const local = connection.kind === 'local';
   const ipcScope = ipcRouter.scope(window.webContents.id, connection.id);
+  if (rights) registerSeparateSelfIpc({ window, ipcMain: ipcScope, windows: separateWindows });
+  else if (local) registerSeparateMainIpc({ window, ipcMain: ipcScope, windows: separateWindows });
   const removeWindowIpc = registerDesktopIpc(window, connection.client, {
     app,
     translateUi: nativeT,
-    ipcMain: ipcScope,
+    ipcMain: rights ? limitedIpcMain(ipcScope, rights) : ipcScope,
+    pushes: rights?.pushes,
     dialog,
     shell,
     connectionKind: connection.kind,
@@ -3424,8 +3573,12 @@ function installWindowIpc(
         }
       : {}),
     remoteHosts: remoteHostsHandle(),
-    paneLayoutFile: connectionPaneLayoutFile(connection),
-    rendererCaches: connectionRendererCaches(connection),
+    ...(rights
+      ? {}
+      : {
+          paneLayoutFile: connectionPaneLayoutFile(connection),
+          rendererCaches: connectionRendererCaches(connection),
+        }),
     localStorageRescue,
   });
   return () => {

@@ -74,7 +74,11 @@ const host = createHostApi({
 });
 const separateArgument = additionalArgument('mixdog-separate');
 const separate = separateArgument
-  ? createSeparateBridge({ invokeIpc, ipcRenderer, page: window }, separatePartArgument(separateArgument))
+  ? createSeparateBridge(
+      { invokeIpc, ipcRenderer, page: window },
+      separatePartArgument(separateArgument),
+      additionalArgument('mixdog-separate-title-bar') === 'page' ? 'page' : 'system'
+    )
   : undefined;
 
 contextBridge.exposeInMainWorld(

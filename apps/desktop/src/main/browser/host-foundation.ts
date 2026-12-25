@@ -392,6 +392,7 @@ export function createBrowserHostFoundation(
   options: {
     /** The session's work runs on a remote server (ssh window), not this PC. */
     remoteSession: boolean;
+    onRendererEvent?: (channel: string, ...args: unknown[]) => void;
     onDiagnostic?: Diagnostic;
     requestApproval?: (request: BrowserApprovalRequest, signal?: AbortSignal) => Promise<boolean>;
     /** Sites may ask to connect a HID device (the `browserHidDevices` setting). */
@@ -428,6 +429,7 @@ export function createBrowserHostFoundation(
   /** The single edge to the display client: a window already torn down simply
    *  stops hearing about browser state, and never fails the work reporting it. */
   const sendToRenderer = (channel: string, ...args: unknown[]): void => {
+    options.onRendererEvent?.(channel, ...args);
     if (window.isDestroyed() || window.webContents.isDestroyed()) return;
     window.webContents.send(channel, ...args);
   };
