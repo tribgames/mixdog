@@ -1,0 +1,86 @@
+# Keeps the compiled third-party packages of the Windows dev mixdogd in the cache a pull request restores (release-gate.yml
+# `mixdogd-windows`). Only a hosted run on main saves that entry, and main builds the program on the project's own PC, so no
+# entry existed and every pull request compiled the 704 packages first: 20 to 29 minutes, the longest job of its gate, where
+# the Linux job with its entry takes 5 to 8. This run builds it on a hosted runner beside the gate, which never waits for it.
+# The key, the paths and the build are the gate's (scripts/ci/release-gate-wiring.slow.test.mjs compares them).
+name: Windows dependency cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - native/core/Cargo.toml
+      - native/core/Cargo.lock
+      - native/core/.cargo/config.toml
+      - native/core/crates/**/Cargo.toml
+      - rust-toolchain.toml
+      - .github/workflows/windows-deps-cache.yml
+  # An entry nobody read for seven days is gone: the run reads it, and builds it again where it is missing. Not daily: in a
+  # full cache the least recently read entry goes first, and a release's must not go before this one.
+  schedule:
+    - cron: "41 3 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# An older run's entry still serves a newer key by prefix: it is left to end.
+concurrency:
+  group: windows-deps-cache
+  cancel-in-progress: false
+
+jobs:
+  dependencies:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Put the Rust homes on drive D (Windows)
+        run: |
+          printf 'CARGO_HOME=D:\\.cargo\nRUSTUP_HOME=D:\\.rustup\n' >> "$GITHUB_ENV"
+          printf 'D:\\.cargo\\bin\n' >> "$GITHUB_PATH"
+      - name: Read the repository Rust toolchain
+        id: rust-pin
+        run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            D:/.cargo/registry
+            D:/.cargo/git
+            native/core/target
+          key: mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
+          restore-keys: |
+            mixdogd-deps-windows-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          toolchain: ${{ steps.rust-pin.outputs.version }}
+      - name: Build the dev mixdogd's dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: cd native/core && cargo build --locked --manifest-path Cargo.toml -p mixdog-cli --bin mixdogd -p mixdog-entry --bin mixdog -p mixdog-askpass --bin mixdog-askpass --features dev-controls
+      - name: Keep only the third-party dependencies in the cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
+      - name: Save the compiled dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            D:/.cargo/registry
+            D:/.cargo/git
+            native/core/target
+          key: ${{ steps.deps.outputs.cache-primary-key }}

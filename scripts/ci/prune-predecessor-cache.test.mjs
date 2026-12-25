@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -32,13 +33,10 @@ test('familyOfKey groups successive versions per family without collapsing disti
     familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`),
     familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h2}`)
   );
-  assert.notEqual(
-    familyOfKey(`${PREFIX}${h1}`),
-    familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`)
-  );
+  assert.notEqual(familyOfKey(`${PREFIX}${h1}`), familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`));
   assert.notEqual(
     familyOfKey(`core-release-linux-X64-shipping-${h1}`),
-    familyOfKey(`core-release-linux-X64-nolto-${h1}`)
+    familyOfKey(`core-release-windows-X64-shipping-${h1}`)
   );
   assert.equal(
     familyOfKey(`desktop-browser-import-v1-x64-windows-2022-${h1}`),
@@ -143,6 +141,54 @@ test('selectSweepPredecessors keeps the newest entry per family and respects pro
     protectedSweep.predecessors.map((e) => e.id),
     [1]
   );
+});
+
+test('the retired families leave the recorded entries of 2026-12-24 outright, so the new Windows entries push no release entry out', async () => {
+  const recorded = JSON.parse(readFileSync(new URL('./recorded-cache-entries.json', import.meta.url), 'utf8'));
+  const size = (entries) => entries.reduce((sum, entry) => sum + entry.size_in_bytes, 0);
+  const sweep = async (options) => {
+    const deleted = [];
+    const result = await sweepRefCaches({
+      repo: 'tribgames/mixdog',
+      ref: REF,
+      expectedSha: SHA_HEAD,
+      token: 'tok',
+      fetchImpl: async (url, init = {}) => {
+        if (init.method === 'DELETE') {
+          deleted.push(Number(url.split('/').at(-1)));
+          return { ok: true, status: 204 };
+        }
+        if (url.includes('/commits/')) return { ok: true, status: 200, text: async () => options.head ?? SHA_HEAD };
+        assert.match(url, /\/actions\/caches\?ref=refs%2Fheads%2Fmain&/);
+        return { ok: true, status: 200, json: async () => ({ actions_caches: recorded.filter((e) => e.ref === REF) }) };
+      },
+      log: () => {},
+      warn: assert.fail,
+      ...options,
+    });
+    assert.deepEqual(
+      result.deleted.map((entry) => entry.id),
+      deleted
+    );
+    return recorded.filter((entry) => deleted.includes(entry.id));
+  };
+
+  // At the start of a run, whatever commit is the head by then.
+  const gone = await sweep({ retiredOnly: true, head: SHA_NEWER });
+  assert.deepEqual(gone.map((entry) => entry.key.split('-1.99.1-')[0].replace(/-[0-9a-f]{16,}.*/, '')).sort(), [
+    'core-release-linux-X64-nolto',
+    'core-release-windows-X64-nolto',
+    'graph-test-cargo',
+    'spawn-deps-Windows-X64',
+  ]);
+  const added = 950e6;
+  assert.ok(size(recorded) + added > 10e9);
+  assert.ok(size(recorded) - size(gone) + added < 9e9);
+  // One that an older run saves afterwards goes with the next sweep.
+  const swept = await sweep({});
+  for (const entry of gone) assert.ok(swept.includes(entry), entry.key);
+  for (const release of ['mixdogd-release-macos-ARM64-shipping-', 'core-release-linux-X64-shipping-'])
+    assert.ok(!swept.some((entry) => entry.key.startsWith(release)), release);
 });
 
 test('computeProtectedSinceMs flags overlapping older-SHA runs and ignores same-SHA or completed earlier runs', () => {

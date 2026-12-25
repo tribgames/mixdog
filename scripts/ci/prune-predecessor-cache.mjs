@@ -7,7 +7,8 @@
 //      verifies `expectedSha` is still the current tip of `ref` (skipping if a newer commit landed),
 //      checks whether any older-SHA run overlapped `[runStartedAt, now]` (protecting entries created
 //      during an overlap so a late-saving older run cannot cause HEAD's entry to be deleted by
-//      timestamp order), re-checks the ref tip before deleting, and deletes superseded entries.
+//      timestamp order), re-checks the ref tip before deleting, and deletes superseded entries, with every entry of a
+//      retired family. With RETIRED_ONLY=true (a run starts) it deletes the retired families alone, whatever the ref tip.
 //   2. Single-family mode (`--key <key> --prefix <prefix>`):
 //      Verifies `expectedSha` is still the tip of `ref` (when supplied) and deletes entries in
 //      `prefix` on `ref` strictly superseded by `key`.
@@ -32,11 +33,9 @@ export const CACHE_FAMILIES = [
   /^(main-native-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(relay-release-linux-(?:X64|ARM64)-)/i,
   /^(patch-test-cargo-)/i,
-  /^(graph-test-cargo-)/i,
   /^(browser-import-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(secure-desktop-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(window-cargo-(?:Linux|macOS|Windows)-)/i,
-  /^(spawn-deps-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(core-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-(?:(?:zstd|gzip)-)?dev-controls-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-nonshipping-)/i,
@@ -44,7 +43,7 @@ export const CACHE_FAMILIES = [
   /^(core-clippy-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(core-lint-units-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,
-  /^(core-release-(?:linux|macos|windows)-(?:X64|ARM64)-(?:shipping|nolto)-)/i,
+  /^(core-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,
   // dependency-audit.yml
   /^(cargo-audit-(?:Linux|macOS|Windows)-)/i,
   // linux-native-tools.yml
@@ -73,6 +72,14 @@ export const CACHE_FAMILIES = [
   // .github/actions/office-runtime/action.yml (Linux .deb cache used by linux-desktop-verify.yml)
   /^(office-debs-v1-(?:X64|ARM64)-)/i,
 ];
+
+// Families no workflow saves or reads any more. Unread, they would still outlive release entries read less recently.
+const RETIRED_FAMILIES = [
+  /^spawn-deps-/i,
+  /^graph-test-cargo-/i,
+  /^core-release-(?:linux|macos|windows)-(?:X64|ARM64)-nolto-/i,
+];
+const isRetired = (entry) => RETIRED_FAMILIES.some((pattern) => pattern.test(entry?.key));
 
 export function familyOfKey(key) {
   if (typeof key !== 'string' || !key) return null;
@@ -122,8 +129,13 @@ export function selectPredecessors(entries, { key, prefix, ref }) {
 
 export function selectSweepPredecessors(entries, { ref, protectedSinceMs = null }) {
   const byFamily = new Map();
+  const predecessors = [];
   for (const entry of entries) {
     if (!entry || typeof entry.key !== 'string' || entry.ref !== ref) continue;
+    if (isRetired(entry)) {
+      predecessors.push(entry);
+      continue;
+    }
     const ts = Date.parse(entry.created_at);
     if (!Number.isFinite(ts)) continue;
     const family = familyOfKey(entry.key);
@@ -137,7 +149,6 @@ export function selectSweepPredecessors(entries, { ref, protectedSinceMs = null 
   }
 
   const kept = [];
-  const predecessors = [];
   for (const [family, items] of byFamily) {
     items.sort((a, b) => b.ts - a.ts || (Number(b.entry.id) || 0) - (Number(a.entry.id) || 0));
     kept.push({ family, entry: items[0].entry });
@@ -364,6 +375,7 @@ export async function sweepRefCaches({
   expectedSha = null,
   runStartedAt = null,
   currentRunId = null,
+  retiredOnly = false,
   token,
   apiUrl = 'https://api.github.com',
   fetchImpl = globalThis.fetch,
@@ -380,6 +392,16 @@ export async function sweepRefCaches({
   }
 
   const base = apiUrl.replace(/\/+$/, '');
+  if (retiredOnly) {
+    const listed = await listCaches({ base, repo, ref, prefix: '', token, fetchImpl, warn });
+    if (listed.error) return { deleted: [], skipped: listed.error };
+    const predecessors = listed.entries.filter((entry) => entry.ref === ref && isRetired(entry));
+    const { deleted, freedBytes } = await deleteEntries({ base, repo, predecessors, token, fetchImpl, warn });
+    log(
+      `[prune-predecessor-cache] deleted ${deleted.length}/${predecessors.length} cache(s) of retired families on ${ref} (${(freedBytes / 1048576).toFixed(1)} MiB freed)`
+    );
+    return { deleted, skipped: null };
+  }
   if (expectedSha) {
     const head = await fetchRefHeadSha({ base, repo, ref, token, fetchImpl, warn });
     if (head.error) return { deleted: [], skipped: head.error };
@@ -455,6 +477,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       branch: args.branch ?? process.env.CACHE_BRANCH ?? null,
       runStartedAt: args['run-started-at'] ?? process.env.RUN_STARTED_AT ?? null,
       currentRunId: args['run-id'] ?? process.env.TRIGGER_RUN_ID ?? null,
+      retiredOnly: process.env.RETIRED_ONLY === 'true',
     });
   } else {
     await prunePredecessorCaches({
