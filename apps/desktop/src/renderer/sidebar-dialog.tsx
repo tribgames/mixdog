@@ -136,6 +136,7 @@ export function PaneDialogLayer({
  *  deletable, the caller's extra actions, then Cancel / Save. */
 export function EditorDialogFooter({
   error,
+  notice,
   busy,
   onCancel,
   onDelete,
@@ -144,6 +145,8 @@ export function EditorDialogFooter({
   armDelete = false,
 }: {
   error: ScreenNotice;
+  /** What stands over the actions about the entry itself (changed elsewhere). */
+  notice?: ReactNode;
   busy: boolean;
   onCancel(): void;
   onDelete?(): void;
@@ -156,6 +159,7 @@ export function EditorDialogFooter({
   const [confirmDelete, setConfirmDelete] = useState(armDelete);
   return (
     <footer>
+      {notice}
       {error && <ErrorNotice {...screenNoticeProps(error)} />}
       {onDelete && (
         <button

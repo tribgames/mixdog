@@ -1,5 +1,5 @@
 import { AlertCircle, Plus, Search } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { SCHEDULE_CRON_INVALID, scheduleErrorCode } from '../shared/schedule-error-codes';
@@ -21,6 +21,7 @@ import {
   useAutomationAgents,
   useExecutorAgents,
 } from './automation-agent-picker';
+import { ChangedElsewhere } from './changed-elsewhere';
 import { localizeCodedError } from './localized-error';
 import { showDesktopToast, showErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
@@ -224,6 +225,7 @@ function ScheduleEditor({
   projects,
   taskWorkspace,
   error = '',
+  notice,
   onCancel,
   onSave,
   onToggle,
@@ -232,12 +234,14 @@ function ScheduleEditor({
 }: {
   api: SchedulesApi | undefined;
   draft: ScheduleDraft;
+  /** False for a new schedule, and once the opened one is gone: its save makes it again. */
   editing: boolean;
   busy: boolean;
   running?: boolean;
   projects: DesktopProjectSummary[];
   taskWorkspace: string;
   error?: ScreenNotice;
+  notice?: ReactNode;
   onCancel(): void;
   onSave(entry: RecordValue): void;
   /** Resolves whether the stored routine took the new value. */
@@ -273,7 +277,7 @@ function ScheduleEditor({
         aria-labelledby="schedules-dialog-title"
       >
         <header>
-          <h2 id="schedules-dialog-title">{editing ? t('Edit scheduled task') : t('Create scheduled task')}</h2>
+          <h2 id="schedules-dialog-title">{draft.name ? t('Edit scheduled task') : t('Create scheduled task')}</h2>
           <div className="schedules-dialog-header-actions">
             <CompactSwitch
               label={t('Enabled')}
@@ -491,6 +495,7 @@ function ScheduleEditor({
           </div>
           <EditorDialogFooter
             error={formError || (cronRefused ? '' : error)}
+            notice={notice}
             busy={busy}
             saveDisabled={frequency === 'custom' && !cron.trim()}
             onCancel={onCancel}
@@ -542,13 +547,22 @@ export function SchedulesPane({
     values: { projects },
   } = useSidebarReferences(api, PROJECT_REFERENCE_KEYS, active);
   const taskWorkspace = useTaskWorkspace(api, active);
+  const [editor, setEditor] = useState<{ id: number; name: string; draft: ScheduleDraft; hadBot: boolean } | null>(
+    null
+  );
+  // An editor opened while there was a bot keeps what was typed when another client deletes the last one.
+  const editorBlocked = noBot && !editor?.hadBot;
+  useEffect(() => {
+    if (editor && !editor.hadBot && bots.ready && !noBot)
+      setEditor((current) => (current === editor ? { ...editor, hadBot: true } : current));
+  }, [bots.ready, noBot, editor]);
   const mounted = useRef<{ api: SchedulesApi | undefined; editorVisible: boolean } | null>(null);
   useLayoutEffect(() => {
-    mounted.current = { api, editorVisible: active && !noBot };
+    mounted.current = { api, editorVisible: active && !editorBlocked };
     return () => {
       mounted.current = null;
     };
-  }, [api, active, noBot]);
+  }, [api, active, editorBlocked]);
   const { pending, error, run } = useSidebarCapabilityRunner({
     api,
     completeMutation,
@@ -556,7 +570,6 @@ export function SchedulesPane({
     onSuccess: notifySessionsRefresh,
   });
   const [query, setQuery] = useState('');
-  const [editor, setEditor] = useState<{ id: number; name: string; draft: ScheduleDraft } | null>(null);
   const nextEditorId = useRef(0);
   // A room request can replace the editor before React commits that render.
   const currentEditorId = useRef<number | null>(null);
@@ -564,7 +577,7 @@ export function SchedulesPane({
   const openEditor = (name: string, draft: ScheduleDraft) => {
     const id = ++nextEditorId.current;
     currentEditorId.current = id;
-    setEditor({ id, name, draft });
+    setEditor({ id, name, draft, hadBot: false });
   };
   const closeEditor = () => {
     currentEditorId.current = null;
@@ -582,6 +595,11 @@ export function SchedulesPane({
   const busy = Boolean(pending) || loading;
 
   const schedules = rows(setup.schedules);
+  const stored = editor?.name ? schedules.find((row) => row.name === editor.name) : undefined;
+  const gone = Boolean(editor?.name) && !stored;
+  const storedDraft = editor && stored ? scheduleDraft(stored, editor.draft.agent) : undefined;
+  const changedElsewhere =
+    !busy && editor !== null && (gone || (storedDraft && JSON.stringify(storedDraft) !== JSON.stringify(editor.draft)));
   const [sort, setSort] = useSortChoice<ScheduleSort>('mixdog.sidebar-sort.schedules.v1', SCHEDULE_SORTS, 'next');
   const runNow = async (name: string) => {
     if (!api?.invokeCapability || runningName) return;
@@ -668,24 +686,29 @@ export function SchedulesPane({
             onChange={(event) => setQuery(event.currentTarget.value)}
           />
         </div>
-        {active && editor && noBot && (
+        {active && editor && editorBlocked && (
           <SidebarDialogLayer onClose={closeEditor}>
             <section className="schedules-dialog" role="dialog" aria-modal="true" aria-label={t('New schedule')}>
               <RoutineNeedsBot />
             </section>
           </SidebarDialogLayer>
         )}
-        {active && editor && !noBot && (
+        {active && editor && !editorBlocked && (
           <ScheduleEditor
             api={api}
             key={editor.id}
             draft={editor.draft}
-            editing={Boolean(editor.name)}
+            editing={Boolean(stored)}
             busy={busy}
             running={runningName === editor.name}
             projects={projects}
             taskWorkspace={taskWorkspace}
             error={editor.id === submittedEditorId ? error : ''}
+            notice={
+              changedElsewhere && (
+                <ChangedElsewhere onReload={storedDraft && (() => openEditor(editor.name, storedDraft))} />
+              )
+            }
             onCancel={closeEditor}
             onRun={editor.name ? () => void runNow(editor.name) : undefined}
             onDelete={
@@ -698,9 +721,13 @@ export function SchedulesPane({
                 : undefined
             }
             onSave={(entry) => void saveSchedule(entry)}
-            onToggle={async (enabled) =>
-              (await run('setScheduleEnabled', [editor.name, enabled], 'toast')) !== undefined
-            }
+            onToggle={async (enabled) => {
+              if ((await run('setScheduleEnabled', [editor.name, enabled], 'toast')) === undefined) return false;
+              setEditor((current) =>
+                current?.id === editor.id ? { ...current, draft: { ...current.draft, enabled } } : current
+              );
+              return true;
+            }}
           />
         )}
         {/* Reserve the first-read list, without claiming it is empty. Cached

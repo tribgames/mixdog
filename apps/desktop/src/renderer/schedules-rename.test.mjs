@@ -25,6 +25,7 @@ Object.defineProperty(window.navigator, 'userAgent', {
 
 const { resetSidebarReferenceCache, updateSidebarReference } = await import('./sidebar-reference-cache.ts');
 const { SchedulesPane } = await import('./SchedulesView.tsx');
+const { publishMixyStatus, resetMixyStatus } = await import('./mixy-identity.ts');
 
 test('the edit dialog name is enabled, and a changed name saves old name + newName', async () => {
   resetSidebarReferenceCache();
@@ -149,4 +150,77 @@ test('saving an edit without changing the name carries no newName', async () => 
   } finally {
     await act(async () => root.unmount());
   }
+});
+
+const DAILY = { name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Report', enabled: true, owner: 'lead' };
+
+/** The schedule's editor with text typed into it; `tell` publishes what another client left stored. */
+async function openEdited(t) {
+  resetMixyStatus({ created: true });
+  resetSidebarReferenceCache();
+  const tell = (schedules) => act(async () => updateSidebarReference('channelSetup', { schedules, webhooks: [] }));
+  await tell([DAILY]);
+  updateSidebarReference('projects', []);
+  updateSidebarReference('agents', []);
+  const saves = [];
+  const api = {
+    invokeCapability(request) {
+      if (request.capability === 'saveSchedule') {
+        saves.push(request.args[0]);
+        return Promise.resolve({ value: {} });
+      }
+      if (request.capability === 'setScheduleEnabled') return Promise.resolve({ value: {} });
+      return new Promise(() => {});
+    },
+  };
+  const root = createRoot(document.querySelector('main'));
+  t.after(async () => {
+    await act(async () => root.unmount());
+    resetMixyStatus();
+  });
+  await act(async () => root.render(React.createElement(SchedulesPane, { api, active: true })));
+  await act(async () => document.querySelector('.routines-open').click());
+  const text = () => document.querySelector('textarea[name="schedule-instructions"]');
+  text().value = 'Typed here';
+  return {
+    saves,
+    tell,
+    text,
+    notice: () => document.querySelector('.schedules-editor-dialog .changed-elsewhere'),
+    save: () =>
+      act(async () =>
+        document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+      ),
+  };
+}
+
+test('a schedule open here that another client deleted keeps its edits and is saved as a new one', async (t) => {
+  const { notice, save, saves, tell, text } = await openEdited(t);
+  assert.equal(notice(), null);
+  await tell([]);
+  assert.equal(text().value, 'Typed here');
+  assert.equal(notice()?.textContent, 'Changed elsewhere');
+  await save();
+  assert.deepEqual(
+    [saves[0].name, saves[0].instructions, saves[0].overwrite, saves[0].newName],
+    ['daily-report', 'Typed here', undefined, undefined]
+  );
+});
+
+test('a schedule open here that another client changed keeps its edits until it is loaded again', async (t) => {
+  const { notice, tell, text } = await openEdited(t);
+  await tell([{ ...DAILY, lastFiredAt: '2030-01-01T09:00:00.000Z' }]);
+  assert.equal(notice(), null, 'a run is no change of the definition');
+  await tell([{ ...DAILY, instructions: 'Theirs' }]);
+  assert.equal(text().value, 'Typed here');
+  assert.match(notice()?.textContent ?? '', /Changed elsewhere · Load again/);
+  await act(async () => notice().querySelector('button').click());
+  assert.equal(text().value, 'Theirs');
+  assert.equal(notice(), null);
+});
+
+test('an editor stays with its text when another client deletes the last bot', async (t) => {
+  const { text } = await openEdited(t);
+  await act(async () => publishMixyStatus({ created: false }));
+  assert.equal(text()?.value, 'Typed here');
 });

@@ -1,5 +1,5 @@
 import { Check, Copy, Plus, Search } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { t } from './i18n';
@@ -20,6 +20,7 @@ import {
   useExecutorAgents,
 } from './automation-agent-picker';
 import { RoomMemberFace } from './agent-room-parts';
+import { ChangedElsewhere } from './changed-elsewhere';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
 import { record, rows } from './record-utils';
@@ -289,6 +290,7 @@ function WebhookEditor({
   publicBase,
   secret,
   error = '',
+  notice,
   onCancel,
   onSave,
   onToggle,
@@ -297,6 +299,7 @@ function WebhookEditor({
 }: {
   api: WebhooksApi | undefined;
   draft: WebhookDraft;
+  /** False for a new webhook, and once the opened one is gone: its save makes it again. */
   editing: boolean;
   busy: boolean;
   projects: DesktopProjectSummary[];
@@ -304,6 +307,7 @@ function WebhookEditor({
   publicBase: string;
   secret: string;
   error?: ScreenNotice;
+  notice?: ReactNode;
   onCancel(): void;
   onSave(entry: RecordValue): void;
   /** Resolves whether the stored webhook took the new value. */
@@ -319,6 +323,7 @@ function WebhookEditor({
   // EDIT never reveals the stored secret; rotation mints a replacement that
   // only persists on Save (user decision).
   const [rotated, setRotated] = useState('');
+  const saved = Boolean(draft.name);
   // Fields that change how a test is signed must be saved before testing.
   const unsavedSigning = () => {
     if (rotated) return t('Save first to test the new secret.');
@@ -344,7 +349,7 @@ function WebhookEditor({
         aria-labelledby="webhooks-dialog-title"
       >
         <header>
-          <h2 id="webhooks-dialog-title">{editing ? t('Edit webhook') : t('Create webhook')}</h2>
+          <h2 id="webhooks-dialog-title">{saved ? t('Edit webhook') : t('Create webhook')}</h2>
           <div className="schedules-dialog-header-actions">
             <CompactSwitch
               label={t('Enabled')}
@@ -369,11 +374,16 @@ function WebhookEditor({
             event.preventDefault();
             const data = new FormData(event.currentTarget);
             const text = (name: string) => String(data.get(name) || '').trim();
+            // The stored secret went with the webhook; one made again needs its own.
+            if (saved && !editing && !rotated) {
+              setFormError(t('This webhook has no signing secret. Regenerate one and save.'));
+              return;
+            }
             setFormError('');
             // A NEW webhook persists the displayed pre-minted secret; an EDIT
             // sends a secret only after an explicit Regenerate (the store
             // preserves the existing secret on plain overwrite).
-            const effectiveSecret = editing ? rotated : secret;
+            const effectiveSecret = saved ? rotated : secret;
             onSave({
               name: editing ? draft.name : text('webhook-name'),
               description: draft.description,
@@ -499,7 +509,7 @@ function WebhookEditor({
                 copied={copiedField === 'url'}
                 onCopy={() => copyField('url', shownUrl)}
               />
-              {editing && !rotated && (
+              {saved && !rotated && (
                 <div className="schedules-field webhook-connection-row is-action">
                   <span>{t('Signing secret')}</span>
                   <small>{t('The saved secret stays hidden. Regenerate it to create a new one.')}</small>
@@ -521,14 +531,14 @@ function WebhookEditor({
                   </div>
                 </div>
               )}
-              {!(editing && !rotated) && (
+              {!(saved && !rotated) && (
                 <ConnectionRow
                   label={t('Signing secret')}
                   note={t('Sign requests with this secret — copy it now.')}
-                  value={editing ? rotated : secret}
+                  value={saved ? rotated : secret}
                   placeholder={t('Secret unavailable')}
                   copied={copiedField === 'secret'}
-                  onCopy={() => copyField('secret', editing ? rotated : secret)}
+                  onCopy={() => copyField('secret', saved ? rotated : secret)}
                 />
               )}
               {editing && onTest && (
@@ -545,6 +555,7 @@ function WebhookEditor({
           </div>
           <EditorDialogFooter
             error={formError || error}
+            notice={notice}
             busy={busy}
             onCancel={onCancel}
             onDelete={editing ? onDelete : undefined}
@@ -589,7 +600,20 @@ export function WebhooksPane({
     toastScope: 'webhook',
   });
   const [query, setQuery] = useState('');
-  const [editor, setEditor] = useState<{ name: string; draft: WebhookDraft; secret: string } | null>(null);
+  const [editor, setEditor] = useState<{
+    id: number;
+    name: string;
+    draft: WebhookDraft;
+    secret: string;
+    hadBot: boolean;
+  } | null>(null);
+  const nextEditorId = useRef(0);
+  // An editor opened while there was a bot keeps what was typed when another client deletes the last one.
+  const editorBlocked = noBot && !editor?.hadBot;
+  useEffect(() => {
+    if (editor && !editor.hadBot && bots.ready && !noBot)
+      setEditor((current) => (current === editor ? { ...editor, hadBot: true } : current));
+  }, [bots.ready, noBot, editor]);
   // The committed editor, read when a save settles after it closed (or the pane unmounted).
   const shownEditor = useRef(editor);
   useLayoutEffect(() => {
@@ -606,6 +630,11 @@ export function WebhooksPane({
   const busy = Boolean(pending) || loading;
 
   const webhooks = rows(setup.webhooks);
+  const stored = editor?.name ? webhooks.find((row) => row.name === editor.name) : undefined;
+  const gone = Boolean(editor?.name) && !stored;
+  const storedDraft = editor && stored ? webhookDraft(stored, editor.draft.agent) : undefined;
+  const changedElsewhere =
+    !busy && editor !== null && (gone || (storedDraft && JSON.stringify(storedDraft) !== JSON.stringify(editor.draft)));
   const [sort, setSort] = useSortChoice<WebhookSort>('mixdog.sidebar-sort.webhooks.v1', WEBHOOK_SORTS, 'recent');
   const [runningName, setRunningName] = useState('');
   // "Run now" re-runs the latest received event in the owner bot's chat.
@@ -651,9 +680,9 @@ export function WebhooksPane({
   };
   // Edit never reads the stored secret (user decision): rotation via the
   // editor's Regenerate button is the only way to obtain a copyable value.
-  const openEditor = (name: string, draft: WebhookDraft) => {
+  const openEditor = (name: string, draft: WebhookDraft, secret = '') => {
     setError('');
-    setEditor({ name, draft, secret: '' });
+    setEditor({ id: ++nextEditorId.current, name, draft, secret, hadBot: false });
   };
 
   return (
@@ -677,7 +706,7 @@ export function WebhooksPane({
               // Pre-mint the signing secret so the popup shows URL + secret with
               // copy buttons BEFORE the first save (user decision).
               try {
-                setEditor({ name: '', draft: webhookDraft(undefined, defaultAgent), secret: generateSigningSecret() });
+                openEditor('', webhookDraft(undefined, defaultAgent), generateSigningSecret());
               } catch (reason) {
                 showLocalizedErrorToast(reason, { scope: 'webhook:secret' });
               }
@@ -693,25 +722,30 @@ export function WebhooksPane({
             onChange={(event) => setQuery(event.currentTarget.value)}
           />
         </div>
-        {active && editor && noBot && (
+        {active && editor && editorBlocked && (
           <SidebarDialogLayer onClose={() => setEditor(null)}>
             <section className="schedules-dialog" role="dialog" aria-modal="true" aria-label={t('New webhook')}>
               <RoutineNeedsBot />
             </section>
           </SidebarDialogLayer>
         )}
-        {active && editor && !noBot && (
+        {active && editor && !editorBlocked && (
           <WebhookEditor
             api={api}
-            key={editor.name || '(new)'}
+            key={editor.id}
             draft={editor.draft}
-            editing={Boolean(editor.name)}
+            editing={Boolean(stored)}
             busy={busy}
             projects={projects}
             taskWorkspace={taskWorkspace}
             publicBase={publicBase}
             secret={editor.secret}
             error={error}
+            notice={
+              changedElsewhere && (
+                <ChangedElsewhere onReload={storedDraft && (() => openEditor(editor.name, storedDraft))} />
+              )
+            }
             onCancel={() => {
               setError('');
               setEditor(null);
@@ -737,9 +771,13 @@ export function WebhooksPane({
                 : undefined
             }
             onSave={(entry) => void saveWebhook(entry)}
-            onToggle={async (enabled) =>
-              (await run('setWebhookEnabled', [editor.name, enabled], 'toast')) !== undefined
-            }
+            onToggle={async (enabled) => {
+              if ((await run('setWebhookEnabled', [editor.name, enabled], 'toast')) === undefined) return false;
+              setEditor((current) =>
+                current?.id === editor.id ? { ...current, draft: { ...current.draft, enabled } } : current
+              );
+              return true;
+            }}
           />
         )}
         {loading && <InitialSurface />}

@@ -185,6 +185,32 @@ test('a file the PC keeps goes back in a webhook save by its reference', async (
   assert.deepEqual(options, { attachments: 'reference' });
 });
 
+test('a webhook open here that another client changed or deleted keeps its edits and is made again with a new secret', async (t) => {
+  const stored = { name: 'issues', instructions: 'Triage', enabled: true, secretSet: true };
+  const { host, calls } = await mountWithAgents(t, [stored]);
+  const tell = (webhooks) => act(async () => updateSidebarReference('channelSetup', { webhooks }));
+  const text = () => document.querySelector('textarea[name="webhook-instructions"]');
+  const notice = () => document.querySelector('.webhooks-editor-dialog .changed-elsewhere');
+  const saves = () => calls.filter((call) => call.capability === 'saveWebhook');
+  const submit = () => act(async () => document.querySelector('.webhooks-editor-dialog form').requestSubmit());
+  await act(async () => host.querySelector('.routines-open').click());
+  text().value = 'Typed here';
+  await tell([{ ...stored, instructions: 'Theirs' }]);
+  assert.match(notice()?.textContent ?? '', /Changed elsewhere · Load again/);
+  assert.equal(text().value, 'Typed here');
+  await tell([]);
+  assert.equal(notice().textContent, 'Changed elsewhere');
+  await submit();
+  assert.equal(saves().length, 0, 'the secret went with the webhook');
+  assert.match(document.querySelector('.webhooks-editor-dialog footer').textContent, /no signing secret/);
+  const regenerate = [...document.querySelectorAll('button')].find((b) => b.textContent === 'Regenerate secret');
+  await act(async () => regenerate.click());
+  await submit();
+  const [entry] = saves()[0].args;
+  assert.deepEqual([entry.name, entry.instructions, entry.overwrite], ['issues', 'Typed here', undefined]);
+  assert.match(entry.secret, /^[0-9a-f]{48}$/);
+});
+
 const HOOKS = [
   { name: 'sentry', owner: 'github-watcher', enabled: true, secretSet: true, parser: 'sentry' },
   {

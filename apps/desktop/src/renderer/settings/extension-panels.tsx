@@ -2,6 +2,7 @@ import { Blocks, ChevronDown, ChevronRight, Plug } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { t } from '../i18n';
 import { CapabilityIcon } from '../CapabilityIcon';
+import { ChangedElsewhere } from '../changed-elsewhere';
 import { skillDisplayDescription } from '../skill-presentation';
 import { showDesktopToast } from '../notifications';
 import { record } from '../record-utils';
@@ -377,6 +378,26 @@ function SkillSourceRowView({
   );
 }
 
+/** The row's own fields of the skill form, as one comparable value. */
+function skillFieldsOf(row: SkillSourceRow | undefined): string {
+  const { name, description, whenToUse, toolDependencies } = row?.record ?? {};
+  return JSON.stringify([name, description, whenToUse, toolDependencies]);
+}
+
+/** How the skill form saves: the open row, a new skill, or — its row gone from the list — that skill made again with
+ *  the tool links it had. A read-only one cannot be made again: its save reaches the core, which says it is not there. */
+function skillSave(payload: RecordValue, row: SkillSourceRow | undefined, gone: boolean) {
+  if (!row) return { capability: 'addSkill' as const, entry: payload };
+  if (!gone || !row.editable) return { capability: 'saveSkill' as const, entry: payload };
+  const { originalName: _gone, toolDependencies, ...entry } = payload;
+  const { declaredToolDependencies, toolDependencies: linked } = row.record;
+  const links = rows(toolDependencies ?? (toolDependencies === null ? declaredToolDependencies : linked));
+  return {
+    capability: 'addSkill' as const,
+    entry: { ...entry, ...(links.length ? { toolDependencies: links } : {}) },
+  };
+}
+
 /** The user's own skills, then each plugin's, one category per source. A
  *  skill another source's skill of the same name hides is listed too; built-in
  *  skills are listed only while the disabled list turns them off. */
@@ -412,7 +433,9 @@ export function SkillsPanel({
       rows: filtering ? category.rows.filter((row) => isSharedSkill(shared, row)) : category.rows,
     }))
     .filter((category) => category.rows.length > 0 || (!filtering && category.sourceKey === OWN_SKILLS));
-  const [detail, setDetail] = useState<{ key: string; name: string; content: string | null } | null>(null);
+  // The row as it was opened: its editor stays up, with what was typed, when another client renames or deletes the skill.
+  const [detail, setDetail] = useState<{ row: SkillSourceRow; content: string | null } | null>(null);
+  const [contentChanged, setContentChanged] = useState(false);
   // A switched row shows the asked value only until the core replies; then it
   // shows the refreshed row, which may still be off for another reason.
   const [switching, setSwitching] = useState<Readonly<Record<string, boolean>>>({});
@@ -431,19 +454,40 @@ export function SkillsPanel({
     );
   };
   const shownUserOnly = (row: SkillSourceRow) => askedUserOnly[row.key] ?? row.record.userOnly === true;
-  const open = detail ? all.find((row) => row.key === detail.key) : undefined;
+  const openKey = detail?.row.key;
+  const listed = all.find((row) => row.key === openKey);
+  const gone = Boolean(detail) && !listed && sectionLoaded(data, 'skills');
+  const open = listed ?? detail?.row;
+  const rowChanged = Boolean(detail && listed) && skillFieldsOf(listed) !== skillFieldsOf(detail?.row);
+  const changedElsewhere = !busy && (gone || rowChanged || contentChanged);
   const openDetail = (row: SkillSourceRow) => {
-    const { key, name } = row;
+    const { key } = row;
     closeCreate?.();
-    setDetail({ key, name, content: null });
+    setContentChanged(false);
+    setDetail({ row, content: null });
     void refreshExtensions();
     void run<RecordValue>('skillContent', [key], `skill-content-${key}`, false).then((value) => {
       setDetail((current) => {
-        if (current?.key !== key) return current;
-        return value === undefined ? null : { key, name, content: String(record(value).content || '') };
+        if (current?.row.key !== key) return current;
+        return value === undefined ? null : { ...current, content: String(record(value).content || '') };
       });
     });
   };
+  const openContent = detail?.content;
+  const comparedSkills = useRef(data.skills);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each newly read skills section asks whether the open skill's text is still the stored one
+  useEffect(() => {
+    const newlyRead = comparedSkills.current !== data.skills;
+    comparedSkills.current = data.skills;
+    if (!newlyRead || !openKey || typeof openContent !== 'string') return undefined;
+    let live = true;
+    void run<RecordValue>('skillContent', [openKey], `skill-content-${openKey}`, false, true).then((value) => {
+      if (live && value !== undefined) setContentChanged(String(record(value).content || '') !== openContent);
+    });
+    return () => {
+      live = false;
+    };
+  }, [data.skills, openKey, openContent]);
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const openMenu = (row: SkillSourceRow, point: { x: number; y: number }) => {
     const off = !shownOn(row);
@@ -475,18 +519,18 @@ export function SkillsPanel({
       confirmLabel: t('Delete'),
       danger: true,
       onConfirm: () => {
-        setDetail((current) => (current?.key === key ? null : current));
+        setDetail((current) => (current?.row.key === key ? null : current));
         void run('removeSkill', [{ name }]);
       },
     });
   const save = async (payload: RecordValue) => {
-    const capability = detail ? 'saveSkill' : 'addSkill';
-    const value = await run<RecordValue>(capability, [payload]);
+    const { capability, entry } = skillSave(payload, detail?.row, gone);
+    const value = await run<RecordValue>(capability, [entry]);
     if (value === undefined) return;
     setDetail(null);
     closeCreate?.();
     // A required-tools save of a read-only skill sends no name: the open row has it.
-    const name = String(payload.name || detail?.name || '');
+    const name = String(payload.name || detail?.row.name || '');
     showDesktopToast(t('Saved "{{name}}".', { name }), 'success');
   };
   return (
@@ -569,27 +613,28 @@ export function SkillsPanel({
       <ScmContextMenu state={menu} onClose={() => setMenu(null)} />
       {detail && open && detail.content === null && (
         <SidebarLoadingDialog
-          title={detail.name}
+          title={detail.row.name}
           onClose={() => setDetail(null)}
           dataAttributes={{ 'data-extension-loading': 'skill' }}
         />
       )}
       {detail && open && detail.content !== null && (
         <SkillEditorDialog
-          key={detail.key}
+          key={detail.row.key}
           skill={open.record}
           tools={rows(status, 'tools')}
           instructions={detail.content}
           disabled={!shownOn(open)}
           busy={busy}
           readOnly={!open.editable}
+          notice={changedElsewhere && <ChangedElsewhere onReload={listed && (() => openDetail(listed))} />}
           scopeField={
-            open.sourceKey === OWN_SKILLS ? (
+            listed?.sourceKey === OWN_SKILLS ? (
               <ExtensionScopeField
                 api={api}
                 run={run}
                 kind="skills"
-                name={detail.name}
+                name={detail.row.name}
                 {...scopeOf(open.record)}
                 currentPath={currentProjectPath(data)}
                 busy={busy}
@@ -599,8 +644,8 @@ export function SkillsPanel({
           userOnly={shownUserOnly(open)}
           onClose={() => setDetail(null)}
           onSave={(payload) => void save(payload)}
-          onToggle={open.switchable ? () => toggle(open, !shownOn(open)) : undefined}
-          onUserOnly={(on) => setUserOnly(open, on)}
+          onToggle={listed?.switchable ? () => toggle(listed, !shownOn(listed)) : undefined}
+          onUserOnly={listed && ((on) => setUserOnly(listed, on))}
         />
       )}
     </Group>

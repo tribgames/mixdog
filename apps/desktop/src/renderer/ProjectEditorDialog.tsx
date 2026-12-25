@@ -1,6 +1,6 @@
 import { errorMessage } from './editor-pane-session-errors';
 import { FileText, Folder, Plus } from 'lucide-react';
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 
 import type { DesktopProjectSummary } from '../shared/contract';
 import type {
@@ -33,6 +33,7 @@ import {
   type MemoryRuntimeState,
   type ProjectMemoryCatalog,
 } from './project-editor-data';
+import { ChangedElsewhere } from './changed-elsewhere';
 import { emptyStateHost } from './empty-state-host';
 import { formatByteSize } from './worktree-branch-model';
 
@@ -52,6 +53,7 @@ function projectEditFooter({
   resetEdit,
   closeEdit,
   onRemove,
+  notice,
 }: {
   editTarget: ProjectEditTarget;
   editError: string;
@@ -64,9 +66,11 @@ function projectEditFooter({
   resetEdit(): void;
   closeEdit(): void;
   onRemove(path: string): void;
+  notice: ReactNode;
 }) {
   return (
     <>
+      {notice}
       {editError && <ErrorNotice error={editError} />}
       {editTarget.path === null && (
         <button type="button" className="secondary" disabled={memoryBusy} onClick={closeEdit}>
@@ -528,6 +532,14 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
     useSidebarPanelDismiss(active, resetEdit);
 
     if (!active || !editTarget) return null;
+    const stored = projects.find((entry) => entry.path === editTarget.path);
+    const storedTitle = stored && displayProjectTitle(stored);
+    const changedElsewhere = editTarget.path !== null && storedTitle !== editTarget.title;
+    // The title is all this dialog holds of the project's row; memory being typed stays.
+    const loadTitle = (title: string) => {
+      setEditTarget({ ...editTarget, title });
+      setEditName(title);
+    };
     return (
       <ExtensionDetailDialog
         width="detail"
@@ -567,6 +579,9 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
           resetEdit,
           closeEdit,
           onRemove,
+          notice: changedElsewhere && (
+            <ChangedElsewhere onReload={storedTitle ? () => loadTitle(storedTitle) : undefined} />
+          ),
         })}
       >
         {editTarget.path !== null && (

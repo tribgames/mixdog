@@ -19,7 +19,8 @@ import {
   customAvatarPayload,
 } from './agent-face-editor';
 import { greetNewAgent } from './agent-greeting';
-import { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME, createMixy } from './mixy-first';
+import { MIXY_AGENT_ID, MIXY_AVATAR, MIXY_DEFAULT_NAME, createMixy, useMixyCreated } from './mixy-first';
+import { ChangedElsewhere } from './changed-elsewhere';
 import { mixyGreetingFacts } from './setup-facts';
 import { AgentInstructionEditors } from './agent-instruction-editors';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice';
@@ -95,6 +96,7 @@ export function AgentCreateForm({
   error = '',
   prepareImage = prepareAgentAvatarImage,
   representative = false,
+  createdElsewhere = false,
   onCancel,
   onSave,
 }: {
@@ -111,6 +113,8 @@ export function AgentCreateForm({
   bodyLoading?: boolean;
   /** 대표 에이전트 mode: creates Mixy, starting from its name and face. */
   representative?: boolean;
+  /** Another client made Mixy meanwhile: saving changes that one. */
+  createdElsewhere?: boolean;
   busy: boolean;
   error?: ScreenNotice;
   onCancel(): void;
@@ -264,6 +268,7 @@ export function AgentCreateForm({
             </section>
           </div>
           <footer>
+            {createdElsewhere && <ChangedElsewhere />}
             {error && <ErrorNotice {...screenNoticeProps(error)} />}
             <button type="button" className="secondary" disabled={busy} onClick={onCancel}>
               {t('Cancel')}
@@ -303,6 +308,7 @@ export function AgentCreateDialog({
     completeMutation,
     toastScope: 'workflow',
   });
+  const mixyCreated = useMixyCreated(api, representative);
   const canReadBody = representative && Boolean(api?.invokeCapability);
   const [initialBody, setInitialBody] = useState<string | null | undefined>(() => (canReadBody ? undefined : ''));
   const [bodyError, setBodyError] = useState<ScreenNotice>('');
@@ -371,6 +377,7 @@ export function AgentCreateDialog({
       initialBody={initialBody}
       bodyLoading={canReadBody && initialBody === undefined}
       representative={representative}
+      createdElsewhere={representative && mixyCreated === true && !pending}
       busy={Boolean(pending)}
       error={error || bodyError}
       onCancel={() => {

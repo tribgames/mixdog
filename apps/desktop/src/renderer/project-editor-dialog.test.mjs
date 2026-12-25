@@ -79,6 +79,32 @@ test('opening project settings by path shows the dialog while no Projects panel 
   assert.equal(document.querySelector('input[name="project-alias"]').value, 'alpha');
 });
 
+test('a project renamed or removed by another client while its settings are open says so and keeps the typed name', async (t) => {
+  const root = mountRoot(t);
+  const ref = React.createRef();
+  const show = (stored) =>
+    act(async () =>
+      root.render(React.createElement(ProjectEditorDialog, { ref, projects: stored, onRename() {}, onRemove() {} }))
+    );
+  const input = () => document.querySelector('input[name="project-alias"]');
+  const notice = () => document.querySelector('.projects-edit-dialog .changed-elsewhere');
+  await show(projects);
+  await act(async () => ref.current.open('/work/alpha'));
+  assert.equal(notice(), null);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input(), 'Typed');
+    input().dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await show([{ ...projects[0], alias: 'Theirs' }]);
+  assert.equal(input().value, 'Typed');
+  assert.match(notice()?.textContent ?? '', /Changed elsewhere · Load again/);
+  await act(async () => notice().querySelector('button').click());
+  assert.equal(input().value, 'Theirs');
+  assert.equal(notice(), null);
+  await show([]);
+  assert.equal(notice()?.textContent, 'Changed elsewhere');
+});
+
 test('three Gmail accounts are one Gmail row whose switch writes all three; a single connector is unchanged', async (t) => {
   const root = mountRoot(t);
   const { calls, connectorApi } = connectorFixture(['gmail', 'gmail-2', 'gmail-3', 'notion']);

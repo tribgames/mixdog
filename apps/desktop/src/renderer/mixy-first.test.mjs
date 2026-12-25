@@ -7,7 +7,7 @@ import { waitFor as waitUntil } from './test-support/wait-for.mjs';
 const { restore: restoreBootstrapDom } = installTestDom(null);
 after(restoreBootstrapDom);
 const { AgentActivityPane } = await import('./AgentActivityPane.tsx');
-const { readMixyStatus, resetMixyStatus } = await import('./mixy-identity.ts');
+const { publishMixyStatus, readMixyStatus, resetMixyStatus } = await import('./mixy-identity.ts');
 
 const AGENTS = [{ id: 'maintainer', label: 'Maintainer', locked: true }];
 const MODELS = [{ provider: 'openai', model: 'test-model', display: 'Test model', effortOptions: [] }];
@@ -195,6 +195,19 @@ test('no Mixy: the pane is empty, the dialog does not auto-open, and on request 
     false,
     'nothing opens (or creates) its thread before it exists'
   );
+});
+
+test('Mixy made by another client while the dialog is open: what was typed stays, and the dialog says so', async (t) => {
+  const { document, render, type } = mount(t, { created: false });
+  await render();
+  await settle();
+  const shown = await openFromEmptyState(document);
+  assert.equal(shown.querySelector('.changed-elsewhere'), null);
+  await type(shown.querySelector('.agent-create-name'), 'Typed');
+  await act(async () => publishMixyStatus({ created: true, name: 'Theirs' }));
+  await settle();
+  assert.equal(dialog(document)?.querySelector('.agent-create-name').value, 'Typed');
+  assert.equal(dialog(document).querySelector('.changed-elsewhere')?.textContent, 'Changed elsewhere');
 });
 
 test('a failed status read is no answer: a profile without Mixy never shows it, and the read is retried', async (t) => {

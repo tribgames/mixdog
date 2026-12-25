@@ -125,6 +125,7 @@ export function SkillEditorDialog({
   disabled,
   busy,
   readOnly = false,
+  notice,
   scopeField,
   tools = [],
   userOnly = false,
@@ -138,6 +139,8 @@ export function SkillEditorDialog({
   disabled: boolean;
   busy: boolean;
   readOnly?: boolean;
+  /** What the footer tells about the open skill. */
+  notice?: ReactNode;
   scopeField?: ReactNode;
   tools?: RecordValue[];
   /** The skill stays out of the model's list and runs only when the user invokes it. */
@@ -198,6 +201,7 @@ export function SkillEditorDialog({
       }}
       footer={
         <>
+          {notice}
           {formError && <ErrorNotice summary={formError} />}
           <button type="button" className="secondary" disabled={busy} onClick={onClose}>
             {t(readOnly ? 'Close' : 'Cancel')}
