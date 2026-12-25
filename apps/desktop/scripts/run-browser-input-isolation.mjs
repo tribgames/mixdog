@@ -2,11 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
+import { placeSharp } from '../src/main/browser/electron-fixture.test-helper.mjs';
 import {
   bundleElectronEntry,
   electronProcessEnv,
   spawnElectron,
   waitForChildExit,
+  withoutSeparateSurfaces,
   withTempWorkspace,
 } from './electron-harness.mjs';
 
@@ -20,6 +22,7 @@ await withTempWorkspace(
     const output = join(directory, 'input-isolation.mjs');
     const log = join(directory, 'result.log');
     await Promise.all([
+      placeSharp(directory),
       build({
         entryPoints: [
           fileURLToPath(new URL('../src/renderer/test-support/browser-input-isolation.tsx', import.meta.url)),
@@ -29,6 +32,7 @@ await withTempWorkspace(
         platform: 'browser',
         format: 'iife',
         jsx: 'automatic',
+        plugins: [withoutSeparateSurfaces],
         define: { 'process.env.NODE_ENV': '"production"' },
         logLevel: 'warning',
       }),

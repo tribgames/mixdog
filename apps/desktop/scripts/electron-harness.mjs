@@ -94,6 +94,17 @@ function ownPackages(external) {
   };
 }
 
+/** A pane's tab menu reaches the content of every separate window by lazy imports; a bundle of panes that open none
+ *  leaves them out. */
+export const withoutSeparateSurfaces = {
+  name: 'without-separate-surfaces',
+  setup({ onResolve }) {
+    onResolve({ filter: /-surface$/ }, ({ kind, path }) =>
+      kind === 'dynamic-import' ? { path, external: true } : undefined
+    );
+  },
+};
+
 export async function bundleElectronEntry({
   entry,
   outfile,
