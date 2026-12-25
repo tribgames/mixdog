@@ -62,6 +62,7 @@ import { TerminalPeekLines } from './terminal-peek-line';
 import { useSessionTerminalRunsHold } from './terminal-run-status';
 import { ChildSurfacePeekLines, childSurfacePeeksAt, useChildSurfacePeeks } from './child-surface-peeks';
 import { desktopToolActivityTerminalRuns } from './transcript-tool-core';
+import { announceStartedTasks, rememberStartedTasks } from './transcript-tool-model';
 import { ConnectorChatCard } from './connector-card';
 import { HeightSeat } from './transcript-height-motion';
 import { paintsNothing } from './transcript-list-row-nodes';
@@ -471,6 +472,10 @@ export function useConversationRowRenderer({
   questionCard: ReactNode;
 }) {
   const { retryTurn } = useConversationRetry(settledItems, settledTurnKeys, submit, resumeTurn);
+  // Before the rows render, whichever of them the list mounts: a `task` call's row names its task as the call that started
+  // it did.
+  useMemo(() => rememberStartedTasks(disclosureScope, settledItems), [disclosureScope, settledItems]);
+  useLayoutEffect(announceStartedTasks);
   const latestCompletion = liveItems[lastTurnEnd(liveItems)];
   const snapshotBusy = Boolean(snapshot.busy);
   const snapshotSessionId = String(snapshot.sessionId || '').trim();

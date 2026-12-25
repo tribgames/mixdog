@@ -64,15 +64,18 @@ const CASES = [
     '파일 3개 읽기',
   ],
   [
-    'agent and task calls keep one name per state, whatever their action',
+    'agent calls keep one name whatever their action, and a task call says what it does',
     [
       finished('agent', { type: 'spawn', agent: 'worker', prompt: 'p' }, 'a1'),
       finished('agent', { type: 'spawn', agent: 'worker', prompt: 'q' }, 'a2'),
-      finished('task', { action: 'cancel', task_id: 't1' }),
-      finished('task', { action: 'read', task_id: 't1' }),
+      finished('task', { action: 'read', task_id: 'bvonu4i' }, 't1'),
+      finished('task', { action: 'read', task_id: 'rev' }, 't2'),
+      finished('task', { action: 'cancel', task_id: 'bvonu4i' }, 't3'),
+      finished('task', { action: 'cancel', task_id: 'rev' }, 't4'),
+      finished('task', { action: 'list' }, 't5'),
     ],
-    'Agent ×2, Task ×2',
-    '에이전트 2회, 작업 2회',
+    'Agent ×2, Check result ×2, Stop background task, Stop agent, Check running tasks',
+    '에이전트 2회, 결과 확인 2회, 백그라운드 작업 중지, 에이전트 중지, 진행 중인 작업 확인',
   ],
   [
     'stopping an agent is not calling it',
@@ -220,9 +223,9 @@ const CASES = [
   ],
   [
     'a cancel action that did its work is not a stop',
-    [answered('task', { action: 'cancel', task_id: 't1' }, 'Cancelled')],
-    'Task',
-    '작업',
+    [answered('task', { action: 'cancel', task_id: 'bvonu4i' }, 'Cancelled')],
+    'Stop background task',
+    '백그라운드 작업 중지',
   ],
   [
     'a failure and a stop of the same unit add nothing to the line',
@@ -263,9 +266,9 @@ const CASES = [
   ],
   [
     'an interrupted cancel action keeps its line',
-    [answered('task', { action: 'cancel', task_id: 't1' }, 'Interrupted by process restart')],
-    'Task',
-    '작업',
+    [answered('task', { action: 'cancel', task_id: 'bvonu4i' }, 'Interrupted by process restart')],
+    'Stop background task',
+    '백그라운드 작업 중지',
   ],
   [
     'a path lookup and a symbol search that matched nothing keep their lines',
@@ -373,6 +376,39 @@ test('a call keeps the line it ran under whether it finishes, fails or stops, in
     }
   } finally {
     await i18n.changeLanguage('en');
+  }
+});
+
+test('a task call drawn before its command was loaded takes its name once it is', async () => {
+  const dom = installDom();
+  const scope = 'late-start';
+  const cancel = finished('task', { action: 'cancel', task_id: 'bf8cjx5' });
+  const start = answered(
+    'shell',
+    { command: 'npm run dev' },
+    'background task\ntask_id: task-call_11\nstatus: running'
+  );
+  const show = (items) =>
+    act(async () =>
+      dom.root.render(
+        items.map((item) =>
+          React.createElement(ToolActivityGroup, { key: item.id, items: [item], disclosureScope: scope })
+        )
+      )
+    );
+  const groups = () => [...document.querySelectorAll('.tool-activity')];
+  try {
+    await show([cancel]);
+    const toggle = () => groups().at(-1).querySelector('.tool-activity-header');
+    await act(async () => toggle().click());
+    assert.match(groups()[0].textContent, /Stop background task/);
+    await show([start, cancel]);
+    const shown = groups().at(-1);
+    assert.equal(shown.querySelector('.tool-activity-title').title, 'Stop command');
+    assert.match(shown.querySelector('.tool-activity-item').textContent, /^Stop command.*npm run dev/);
+  } finally {
+    await act(async () => dom.root.unmount());
+    dom.close();
   }
 });
 

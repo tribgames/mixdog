@@ -58,6 +58,8 @@ use crate::tool_work_units::classify_tool_category;
 use crate::tool_work_units::github_action_parts;
 use crate::tool_work_units::patch_mutation_units;
 use crate::tool_work_units::patch_operation_profile;
+use crate::tool_work_units::task_agent_tag;
+use crate::tool_work_units::task_control_label;
 use crate::tool_work_units::tool_work_unit;
 
 /// The members every aggregate pass handles between two yields.
@@ -103,7 +105,10 @@ fn display_tool_name(name: &str, args: &Value) -> String {
         }
         "edit" if js_to_lowercase(&text_of(field(&parse_tool_args(args), "op"))) == "delete" => "Delete",
         "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => "Run",
-        "task" => "Task",
+        "task" => match task_control_label(&parse_tool_args(args)) {
+            "" => "Background task",
+            label => label,
+        },
         "grep" | "find" | "glob" | "list" | "ls" => "Search",
         "load_tool" => return tool_search_display_label(&parse_tool_args(args)),
         "search_query" | "image_query" | "web_search" | "web_search_call" => "Web Search",
@@ -190,7 +195,7 @@ pub fn summarize_tool_args(name: &str, args: &Value, max: usize) -> String {
     match normalized.as_str() {
         "read" | "view_image" | "apply_patch" | "list" | "ls" | "grep" | "glob" | "find" => summarize_file_tool_args(&normalized, &a, max),
         "shell" | "bash" | "bash_session" | "shell_command" | "job_wait" => truncate_command(&picked_text(&a, &["description", "command", "cmd"]), max),
-        "task" => compact_parts(&[or_text(&a, &["action", "type"], "task"), text_or_empty(field(&a, "task_id"))]),
+        "task" => truncate_tool_text(&task_agent_tag(&a), max),
         "git" => {
             if matches!(field(&a, "action"), Some(Value::String(action)) if action == "stage") {
                 return count_unit(&a, &["change_ids", "change_id"], "change", "changes");
@@ -842,6 +847,16 @@ mod tests {
         assert_eq!(surface("mcp__srv__do", json!({ "query": "q" })), ("MCP Srv".into(), "do · q".into()));
         assert_eq!(surface("unknown_tool", json!({ "a": 1, "b": [1], "c": "z" })).1, "a=1");
         assert_eq!(surface("agent", json!({ "type": "status", "tag": "t" })).1, "status");
+    }
+
+    #[test]
+    fn a_task_call_says_what_it_does_and_never_its_id() {
+        assert_eq!(surface("task", json!({ "action": "read", "task_id": "bvonu4i" })), ("Check result".into(), String::new()));
+        assert_eq!(surface("task", json!({ "action": "read", "task_id": "rev" })), ("Check result".into(), "rev".into()));
+        assert_eq!(surface("task", json!({ "action": "cancel", "task_id": "bvonu4i" })).0, "Stop background task");
+        assert_eq!(surface("task", json!({ "action": "cancel", "task_id": "rev" })), ("Stop agent".into(), "rev".into()));
+        assert_eq!(surface("task", json!({ "action": "list" })), ("Check running tasks".into(), String::new()));
+        assert_eq!(surface("task", json!({ "type": "result", "task_id": "task_call_1" })), ("Background task".into(), String::new()));
     }
 
     #[test]

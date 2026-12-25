@@ -110,8 +110,10 @@ import {
   desktopToolActivityBrowserPage,
   desktopToolActivityCategory,
   desktopToolActivityItemPresentation,
-  rememberTaskCommands,
-  startedTaskCommand,
+  announceStartedTasks,
+  rememberStartedTasks,
+  startedTask,
+  subscribeStartedTasks,
   diffTargetPath,
   flattenedToolActivityItems,
   isHookApprovalDenialToolItem,
@@ -487,8 +489,11 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const lastCall = calls.at(-1);
   // Before the rows render: they name a visualize tab by the title it opened with.
   useMemo(() => rememberVisualizeTabTitles(disclosureScope, items), [disclosureScope, items]);
-  // And a completion its command, as the call that started it gave it.
-  useMemo(() => rememberTaskCommands(disclosureScope, items), [disclosureScope, items]);
+  // And a completion or a `task` call its command, as the call that started it gave it.
+  useMemo(() => rememberStartedTasks(disclosureScope, items), [disclosureScope, items]);
+  useLayoutEffect(announceStartedTasks);
+  const readStartedKinds = () => calls.map((item) => startedTask(disclosureScope, item)?.kind ?? '').join();
+  const startedKinds = useSyncExternalStore(subscribeStartedTasks, readStartedKinds, readStartedKinds);
   const [open, toggleOpen] = useRememberedDisclosure(
     disclosureKey,
     calls.some((item) => toolActivityCallExpands(item, mode))
@@ -509,7 +514,11 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     const start = toolItemStartedAt(item);
     if (start && (!startedAt || start < startedAt)) startedAt = start;
   }
-  const summary = useMemo(() => toolActivitySummaryParts(items), [items]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `startedKinds` stands for what the remembered tasks say
+  const summary = useMemo(
+    () => toolActivitySummaryParts(items, (item) => startedTask(disclosureScope, item)?.kind),
+    [items, disclosureScope, startedKinds]
+  );
   // Settled changes count as soon as they land; a call still running (or
   // failed) has no counts yet, and the running readout stays its own.
   const lineCounts = useMemo(() => groupLineCounts(calls), [calls]);
@@ -1403,11 +1412,12 @@ function ToolActivityItemRow({
   const item = fullOutput.item;
   const outcomeUnknown = useToolOutcomeUnknown()(item.id);
   const visualizeTabTitle = visualizeCallTabTitle(scope, item);
-  const startedCommand = startedTaskCommand(scope, item);
+  const readStarted = () => startedTask(scope, item);
+  const started = useSyncExternalStore(subscribeStartedTasks, readStarted, readStarted);
   const presentation = useMemo(() => {
-    const base = desktopToolActivityItemPresentation(item, undefined, { visualizeTabTitle, startedCommand });
+    const base = desktopToolActivityItemPresentation(item, undefined, { visualizeTabTitle, startedTask: started });
     return outcomeUnknown && base.pending ? outcomeUnknownPresentation(base) : base;
-  }, [item, outcomeUnknown, visualizeTabTitle, startedCommand]);
+  }, [item, outcomeUnknown, visualizeTabTitle, started]);
   // A settled file change opens in place; its path line also opens the side
   // diff pane on that file (with the way back to the list), where a session
   // has that pane: on that turn's own changes, once the turn has recorded them

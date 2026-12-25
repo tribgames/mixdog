@@ -9,11 +9,7 @@ import i18n, { t } from './i18n';
 import { shortTaskId } from '../shared/tool-output-facts.ts';
 import { TOOL_DETAIL_LABELS, shortMachineId, toolActivityFieldValue } from './transcript-tool-format.ts';
 import { toolActivityStripInstructions, toolStatusLabel } from './transcript-tool-result.ts';
-import {
-  desktopToolActivityItemPresentation,
-  rememberTaskCommands,
-  startedTaskCommand,
-} from './transcript-tool-model.ts';
+import { desktopToolActivityItemPresentation, rememberStartedTasks, startedTask } from './transcript-tool-model.ts';
 import { toolActivityMetaLine, toolActivityOutcomeText, ToolRowOutcome } from './transcript-tool-ui.tsx';
 import { toolActivityItemTone } from './transcript-tool-core.ts';
 const live = JSON.parse(readFileSync(new URL('./transcript-tool-live-rows.fixture.json', import.meta.url), 'utf8'));
@@ -294,7 +290,7 @@ test('a cancel says what it cancelled on its row, and what is left to say in the
       toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, `status: ${status}\ntask_id: task-call_11\n${rest}`);
     const done = desktopToolActivityItemPresentation(cancel('completed', 'cancelled: shell/shell'));
     assert.deepEqual(cardOf(cancel('completed', 'cancelled: shell/shell')), {
-      row: '작업 | 취소 · bf8cjx5',
+      row: '백그라운드 작업 중지',
       opened: null,
     });
     assert.equal(done.resultLabel, '');
@@ -332,7 +328,7 @@ test('a run or a read with no output never says so in English', async () => {
     assert.equal(read('running', '(no new output)').outputText, '');
     assert.equal(read('completed', '(no output)').outputText, '');
     assert.equal(read('completed', '(no result body — use read for full output)').outputText, '');
-    assert.equal(toolActivityMetaLine(read('completed', '(no output)')), '완료', 'the row has the id already');
+    assert.equal(toolActivityMetaLine(read('completed', '(no output)')), '완료', 'the id is no word of the row');
   });
 });
 
@@ -363,10 +359,7 @@ test('a task that is not there is said once, in the UI language', async () => {
       ...toolItem('task', { action: 'cancel', task_id: 'bf8cjx5' }, 'Error: task not found: bf8cjx5'),
       isError: true,
     });
-    assert.deepEqual(
-      [missing.subject, missing.resultLabel, missing.outputText],
-      ['취소 · bf8cjx5', '찾을 수 없음', '']
-    );
+    assert.deepEqual([missing.subject, missing.resultLabel, missing.outputText], ['', '찾을 수 없음', '']);
   });
 });
 
@@ -389,7 +382,7 @@ test('a completion names the command its card started, not the file the app ran 
     ...toolItem('shell', { command: 'node -e "work()"' }, 'background task\ntask_id: task-call_9\nstatus: running'),
     id: 'start',
   };
-  rememberTaskCommands('sess-a', [started]);
+  rememberStartedTasks('sess-a', [started]);
   const done = completion(
     'task-call_9',
     'completed',
@@ -399,9 +392,51 @@ test('a completion names the command its card started, not the file the app ran 
     'ok'
   );
   const shown = (session) =>
-    desktopToolActivityItemPresentation(done, undefined, { startedCommand: startedTaskCommand(session, done) }).subject;
+    desktopToolActivityItemPresentation(done, undefined, { startedTask: startedTask(session, done) }).subject;
   assert.equal(shown('sess-a'), 'node -e "work()"');
   assert.equal(shown('sess-b'), 'node "C:/tmp/mixdog-inline-1.cjs"', 'another conversation’s task of the same id');
+});
+
+test('a task call says what it did and to which command or agent, and never the id', async () => {
+  const shell = 'background task\ntask_id: task-call_11\nstatus: running\nstarted in the background';
+  const fetching = 'background task\ntask_id: task_call_11\nsurface: tool\ntool: web_fetch\nstatus: running\n\nMoved.';
+  const spawn = 'agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: builder sess_1';
+  rememberStartedTasks('sess-task', [
+    toolItem('shell', { command: 'npm run   dev' }, shell),
+    toolItem('web_fetch', { url: 'https://a.example/x' }, fetching),
+    toolItem('agent', { type: 'spawn', agent: 'worker', prompt: 'p' }, spawn),
+  ]);
+  const row = (args, result = 'status: completed', extra = {}, session = 'sess-task') => {
+    const item = { ...toolItem('task', args, result), ...extra };
+    const shown = desktopToolActivityItemPresentation(item, undefined, { startedTask: startedTask(session, item) });
+    const outcome = renderToStaticMarkup(
+      React.createElement(ToolRowOutcome, { presentation: shown, metaBesideVerb: true })
+    ).replace(/<[^>]*>/g, '');
+    return [shown.verb, shown.headerSubject, outcome].filter(Boolean).join(' · ');
+  };
+  await inKorean(() => {
+    const failed = 'background task\ntask_id: task-call_11\nsurface: shell\nstatus: failed\nexit_code: 2\n\nboom';
+    assert.equal(row({ action: 'read', task_id: 'bf8cjx5' }), '결과 확인 · npm run dev');
+    assert.equal(row({ action: 'read', task_id: 'bf8cjx5' }, failed), '결과 확인 · npm run dev · 실패 · 종료 2');
+    assert.equal(row({ action: 'read', task_id: 'c6fgztk' }), '결과 확인 · https://a.example/x');
+    assert.equal(row({ action: 'read', task_id: 'builder' }), '결과 확인 · builder');
+    assert.equal(row({ action: 'read', task_id: 'task_agent_1' }), '결과 확인 · builder');
+    assert.equal(row({ action: 'cancel', task_id: 'bf8cjx5' }), '커맨드 중지 · npm run dev');
+    assert.equal(row({ action: 'cancel', task_id: 'builder' }), '에이전트 중지 · builder');
+    assert.equal(
+      row({ action: 'cancel', task_id: 'rev' }),
+      '에이전트 중지 · rev',
+      'an agent started before the window'
+    );
+    assert.equal(row({ action: 'list' }, 'background tasks: 0').split(' · ')[0], '진행 중인 작업 확인');
+    // Another conversation, or a transcript whose start is not loaded.
+    assert.equal(row({ action: 'read', task_id: 'bf8cjx5' }, undefined, {}, 'sess-other'), '결과 확인');
+    assert.equal(row({ action: 'read', task_id: 'bvonu4i' }, failed), '결과 확인 · 실패 · 종료 2');
+    const ended = 'Error: task already completed: bvonu4i';
+    const refused = row({ action: 'cancel', task_id: 'bvonu4i' }, ended, { isError: true });
+    assert.match(refused, /^백그라운드 작업 중지 · /);
+    assert.doesNotMatch(refused, /bvonu4i/);
+  });
 });
 
 test('an open background shell row reads verb, background, short id', async () => {
@@ -658,11 +693,11 @@ test('task list entries read as short id, localized surface and status', async (
   });
 });
 
-test('the header does not repeat an id already in the subject', async () => {
+test('a task row says how its task ended without its id', async () => {
   await inKorean(() => {
     const done = `<task-notification>\n<task-id>${JOB}</task-id>\n<status>completed</status>\n<summary>Task completed</summary>\n<result>ok</result>\n</task-notification>`;
     const presentation = desktopToolActivityItemPresentation(toolItem('task', { action: 'wait', task_id: JOB }, done));
-    assert.equal(presentation.subject, '대기 · 971b88');
+    assert.equal(presentation.subject, '');
     assert.equal(toolActivityMetaLine(presentation), '완료');
   });
 });
@@ -677,7 +712,7 @@ test('envelope lines are never the result label', () => {
 test('task subjects, agent titles, fallbacks and result labels are localized', async () => {
   await inKorean(() => {
     const present = (name, args, result) => desktopToolActivityItemPresentation(toolItem(name, args, result));
-    assert.equal(present('task', { action: 'wait', task_id: JOB }, 'ok').subject, '대기 · 971b88');
+    assert.equal(present('task', { action: 'read', task_id: JOB }, 'ok').verb, '결과 확인');
     assert.equal(present('task', { action: 'cancel', task_id: 'a1' }, 'cancelled').resultLabel, '취소됨');
     assert.equal(present('task', { action: 'list' }, 'background tasks: 2').resultLabel, '백그라운드 작업 2개');
     assert.equal(present('glob', { pattern: 'x' }, '[]').resultLabel, '파일 1개');

@@ -17,6 +17,7 @@ use super::terminal_status::clamp_failure_count;
 use crate::errors::js_value::system_now_ms;
 use crate::results::summary::Translate;
 use crate::tool_primitives::field;
+use crate::tool_primitives::text_or_empty;
 use crate::tool_primitives::truthy;
 
 /// `(text, width) -> text` fitting a row; the surface's own width fitting.
@@ -53,6 +54,14 @@ pub struct CardBase<'a> {
     pub call_failed_count: f64,
     pub exit_failed_count: f64,
     pub unknown_count: f64,
+    /// What the call that started the task a `task` call names was, as its row holds it (`startedTask`).
+    pub started_task: Option<StartedTask>,
+}
+
+/// The kind (`command`, `agent`, `tool`) and the words of a call that went on in the background.
+pub struct StartedTask {
+    pub kind: String,
+    pub label: String,
 }
 
 /// `Number(value || fallback)` of a field.
@@ -112,6 +121,8 @@ pub fn read_card_input<'a>(input: &Value, name: &str, args: Value, options: &Car
         call_failed_count: clamp_failure_count(field(input, "callErrorCount"), group_count, false),
         exit_failed_count: clamp_failure_count(field(input, "exitErrorCount"), group_count, false),
         unknown_count: clamp_failure_count(field(input, "unknownCount"), group_count, false),
+        started_task: field(input, "startedTask")
+            .map(|task| StartedTask { kind: text_or_empty(field(task, "kind")), label: text_or_empty(field(task, "label")) }),
     }
 }
 

@@ -424,6 +424,8 @@ type ToolActivityBackgroundTask = {
   /** A finished shell task. */
   completion: boolean;
   meta: string;
+  /** `meta` without the task's id. */
+  state: string;
   body: string;
   /** The task left nothing to read: `body` is the failure in words, or empty. */
   silent: boolean;
@@ -442,14 +444,15 @@ export function toolActivityBackgroundTask(text: string): ToolActivityBackground
   const background = parsed.running && parsed.source === 'block' && (!parsed.surface || parsed.surface === 'shell');
   const statusLabel = background ? TOOL_DETAIL_LABELS.background : result.statusLabel;
   const failureHint = toolActivityBackgroundFailureHint(parsed);
+  const state = toolActivityCompact([
+    result.failed ? result.outcome : statusLabel,
+    toolActivityNoteTime(parsed.duration),
+  ]);
   return {
     command: parsed.command,
     completion: parsed.shellSummary,
-    meta: toolActivityCompact([
-      result.failed ? result.outcome : statusLabel,
-      toolActivityNoteTime(parsed.duration),
-      shortTaskId(parsed.taskId),
-    ]),
+    meta: toolActivityCompact([state, shortTaskId(parsed.taskId)]),
+    state,
     body: toolActivityFailureBody(parsed.bodyText, parsed.error, failureHint),
     silent: !toolActivityFailureBody(parsed.bodyText, parsed.error, ''),
     failed: result.failed,

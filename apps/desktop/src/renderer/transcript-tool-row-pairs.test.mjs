@@ -501,16 +501,14 @@ test('a lookup row counts a file whose name opens like an empty-result message',
 });
 
 test(
-  'recall, load_tool, media kinds and long task ids read in Korean',
+  'recall, load_tool, media kinds and task reads read in Korean',
   inLanguage('ko', () => {
     const row = (name, args, result = 'ok') => present({ id: name, name, args, result });
     assert.equal(row('recall', { query: ['a', 'b'], limit: 8 }).subject, '검색어 2개');
     assert.equal(row('load_tool', { names: 'github' }, 'Already active: github').subject, 'github');
     assert.equal(row('media', { action: 'list', kind: 'video' }).subject, '목록 · 영상');
-    assert.equal(
-      row('task', { action: 'wait', task_id: 'task-toolu_01GhcuCTMDNAR4Dy3qeW1Sk2' }).subject,
-      '대기 · bx69ogb'
-    );
+    const task = row('task', { action: 'read', task_id: 'task-toolu_01GhcuCTMDNAR4Dy3qeW1Sk2' });
+    assert.deepEqual([task.verb, task.subject], ['결과 확인', '']);
   })
 );
 

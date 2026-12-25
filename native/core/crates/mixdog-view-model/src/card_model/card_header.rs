@@ -39,7 +39,13 @@ fn header_label(base: &CardBase, surface: &CardSurface, display: &DisplayedResul
     let CardSurface { normalized_name, parsed_args, is_shell_surface, .. } = surface;
     let task_control = task_control_title(normalized_name, parsed_args);
     if !task_control.is_empty() {
-        return task_control.to_owned();
+        let started = base.started_task.as_ref().map_or("", |task| task.kind.as_str());
+        return match (task_control, started) {
+            ("Stop background task", "command") => "Stop command",
+            ("Stop background task", "agent") => "Stop agent",
+            (label, _) => label,
+        }
+        .to_owned();
     }
     if detail.is_agent_response {
         return agent_response_title(parsed_args, base.group_count, base.rt.as_deref().unwrap_or_default());
@@ -92,7 +98,10 @@ pub fn derive_card_header(base: &CardBase, surface: &CardSurface, display: &Disp
         String::new()
     };
     let task_response = display.is_background_response && is_background_task_report(normalized_name, parsed_args);
-    let raw_summary = if detail.is_agent_response || task_response {
+    let task_control = !task_control_title(normalized_name, parsed_args).is_empty();
+    let raw_summary = if task_control {
+        base.started_task.as_ref().map(|task| &task.label).filter(|label| !label.is_empty()).unwrap_or(summary).clone()
+    } else if detail.is_agent_response || task_response {
         String::new()
     } else if !tool_search_summary.is_empty() {
         tool_search_summary
@@ -160,7 +169,17 @@ mod tests {
     #[test]
     fn a_task_control_keeps_its_verb() {
         let header = header_of("task", json!({ "action": "read", "task_id": "T1" }), json!({ "result": "background task\nstatus: running\ntask_id: T1" }));
-        assert_eq!(header.label_text, "Read task");
+        assert_eq!(header.label_text, "Check result");
+        let named = |action: &str, kind: &str, label: &str| {
+            let input = json!({ "result": "x", "startedTask": { "kind": kind, "label": label } });
+            let header = header_of("task", json!({ "action": action, "task_id": "bvonu4i" }), input);
+            (header.label_text, header.summary_text)
+        };
+        assert_eq!(named("read", "command", "npm test"), ("Check result".into(), "npm test".into()));
+        assert_eq!(named("cancel", "command", "npm test"), ("Stop command".into(), "npm test".into()));
+        assert_eq!(named("cancel", "agent", "rev"), ("Stop agent".into(), "rev".into()));
+        let unknown = header_of("task", json!({ "action": "cancel", "task_id": "bvonu4i" }), json!({ "result": "x" }));
+        assert_eq!((unknown.label_text.as_str(), unknown.summary_text.as_str()), ("Stop background task", ""));
     }
 
     #[test]

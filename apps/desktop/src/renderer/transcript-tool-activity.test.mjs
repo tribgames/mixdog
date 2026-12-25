@@ -965,7 +965,10 @@ test('desktop labels name the code_graph mode and its targets beside one title',
 test('desktop group summaries use the canonical work-unit counts and categories', async () => {
   const { desktopToolActivitySummary } = await import('./transcript-tool-core.ts');
   assert.equal(desktopToolActivitySummary([item('read', { file_path: ['a.ts', 'b.ts', 'c.ts'] })]), 'Read 3 files');
-  assert.equal(desktopToolActivitySummary([item('task', { action: 'cancel', task_id: 't' })]), 'Task');
+  assert.equal(
+    desktopToolActivitySummary([item('task', { action: 'cancel', task_id: 'bvonu4i' })]),
+    'Stop background task'
+  );
   assert.equal(desktopToolActivitySummary([item('code_graph', { mode: 'overview', files: 'a.ts' })]), 'Code graph');
   assert.equal(
     desktopToolActivitySummary([item('agent', { type: 'result', agent: 'worker', status: 'completed' })]),
@@ -2150,12 +2153,12 @@ const reportCard = (tool) => ({
   completedAt: 1,
 });
 
-test('a background tool call report card reads as the tool it ran, else as a task', () => {
+test('a background tool call report card reads as the tool it ran, else as a background task', () => {
   const card = (tool) => desktopToolActivityItemPresentation(reportCard(tool)).title;
   assert.equal(card('explore'), 'Code exploration');
-  assert.equal(card('call_tool'), 'Task');
-  assert.equal(card('some_unknown_tool'), 'Task');
-  assert.equal(card(undefined), 'Task');
+  assert.equal(card('call_tool'), 'Background task');
+  assert.equal(card('some_unknown_tool'), 'Background task');
+  assert.equal(card(undefined), 'Background task');
 });
 
 test("a background generation's report card reads as the generation, done or failed", async () => {

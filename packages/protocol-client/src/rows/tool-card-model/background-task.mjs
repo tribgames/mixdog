@@ -3,6 +3,7 @@ import { formatElapsed } from '../time-format.mjs';
 import { titleizeAgentName } from './agent-surface.mjs';
 import { displayTerminalStatus, prefixElapsed } from './terminal-status.mjs';
 import { parseTaskNotification } from '../../shared/task-notification-envelope.mjs';
+import { taskControlLabel } from '../tool-work-units.mjs';
 
 // Surfaces whose background task renders as a Shell job.
 const SHELL_TASK_SURFACES = new Set(['shell', 'bash', 'bash_session', 'shell_command', 'task']);
@@ -130,16 +131,8 @@ function backgroundTaskDisplayName(normalizedName, meta = {}) {
 
 // Task control keeps its own verb: list/read/cancel act on a task, whatever
 // surface (shell, web search, agent) the task belongs to.
-const TASK_CONTROL_TITLES = new Map([
-  ['list', 'List tasks'],
-  ['read', 'Read task'],
-  ['status', 'Read task'],
-  ['cancel', 'Cancel task'],
-]);
-
 export function taskControlTitle(normalizedName, args = {}) {
-  if (String(normalizedName || '').toLowerCase() !== 'task') return '';
-  return TASK_CONTROL_TITLES.get(String(args?.action || args?.type || '').toLowerCase()) || '';
+  return String(normalizedName || '').toLowerCase() === 'task' ? taskControlLabel(args) : '';
 }
 
 export function backgroundTaskResultTitle(normalizedName, meta = {}) {

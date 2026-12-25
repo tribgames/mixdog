@@ -126,10 +126,11 @@ impl Schedule {
         Ok(())
     }
 
-    /// The interval and first run of a schedule that repeats at a fixed interval.
+    /// The interval and first run of a schedule that repeats at a fixed interval. The first run is taken to the
+    /// millisecond, as it is shown: a row can hold finer digits, and the shown value sent back is the same timing.
     pub fn interval(&self) -> Option<(Duration, DateTime<Utc>)> {
         let minutes = self.every_minutes.filter(|m| *m > 0)?;
-        Some((Duration::minutes(minutes.into()), self.first_at?))
+        Some((Duration::minutes(minutes.into()), DateTime::from_timestamp_millis(self.first_at?.timestamp_millis())?))
     }
 
     /// The slot an interval waits for: its first run, then one interval after the last claimed slot.

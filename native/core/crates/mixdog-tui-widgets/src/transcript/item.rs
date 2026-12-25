@@ -57,8 +57,10 @@ fn number_of_truthy(value: Option<&Value>) -> f64 {
 
 /// The card of the call alone, without its result: the title it ran under, which its denial stands after.
 fn call_model(item: &Value) -> Value {
-    let call: Map<String, Value> =
-        ["name", "args", "count", "aggregate", "categories"].into_iter().filter_map(|key| item.get(key).map(|value| (key.to_owned(), value.clone()))).collect();
+    let call: Map<String, Value> = ["name", "args", "count", "aggregate", "categories", "startedTask"]
+        .into_iter()
+        .filter_map(|key| item.get(key).map(|value| (key.to_owned(), value.clone())))
+        .collect();
     derive_tool_card_model(&Value::Object(call), &CardOptions::default())
 }
 

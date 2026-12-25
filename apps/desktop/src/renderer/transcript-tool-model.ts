@@ -29,6 +29,7 @@ import {
   toolCallOutcome,
   toolItemDone,
   uiDiffDigest,
+  type StartedTaskKind,
   type ToolCallOutcome,
 } from './transcript-tool-core';
 import {
@@ -40,6 +41,7 @@ import {
   shellExitHeadTaken,
   shellFailureOutput,
   shellRunEnd,
+  shortTaskId,
   toolActivityDropNoOutput,
   type DeferredText,
   type ToolOutputFacts,
@@ -270,28 +272,79 @@ export function toolOutputFacts(wireItem: TranscriptItem, nowMs = Date.now()): T
 type PresentationBackgroundTask = ReturnType<typeof toolActivityBackgroundTask>;
 
 const COMMAND_CALL_TOOLS = /^(?:shell|bash|bash_session|shell_command|job_wait|git)$/;
-const STARTED_COMMANDS_MAX = 500;
-/** The commands that went on in the background as their calls gave them, by conversation and task: a completion names what
- *  the app ran, which may be the file it wrote the call's script to, and only its start. */
-const startedCommands = new Map<string, string>();
 
-/** Remembers the command of every task the group's calls started. */
-export function rememberTaskCommands(sessionId: string, items: readonly TranscriptItem[]): void {
-  for (const item of flattenedToolActivityItems(items)) {
-    if (typeof item.result !== 'string' || !item.result.startsWith('background task\n')) continue;
-    const taskId = /^task_id: (\S+)$/m.exec(item.result)?.[1];
-    const surface = desktopToolActivitySurface(item.name, item.args);
-    const command = COMMAND_CALL_TOOLS.test(surface.normalizedName) ? toolActivityCommand(surface.args) : '';
-    if (!taskId || !command) continue;
-    startedCommands.set(`${sessionId}\0${taskId}`, command);
-    if (startedCommands.size > STARTED_COMMANDS_MAX) startedCommands.delete(startedCommands.keys().next().value ?? '');
-  }
+/** What a call left running in the background, as that call gave it. */
+export interface StartedTask {
+  kind: StartedTaskKind;
+  /** The call's own subject: its command, its query, its agent's tag. */
+  label: string;
+  /** The whole command; '' for any other call. A completion names what the app ran, which may be the file it wrote the
+   *  call's script to, and only its start. */
+  command: string;
 }
 
-/** The remembered command of the task a completion reports; '' when unknown. */
-export function startedTaskCommand(sessionId: string, item: TranscriptItem): string {
+const STARTED_TASKS_MAX = 5_000;
+/** By conversation and task: the id a model reads, or an agent's tag. */
+const startedTasks = new Map<string, StartedTask>();
+/** The rows already read, by the conversation they were read for: a transcript is read again at every change of its list. */
+const startsRead = new WeakMap<object, string>();
+const startListeners = new Set<() => void>();
+let startsUnannounced = false;
+
+function startedBy(item: TranscriptItem): { ids: string[]; task: StartedTask } | null {
+  const result = typeof item.result === 'string' ? item.result : '';
+  const id = result.startsWith('background task\n')
+    ? /^task_id: (\S+)$/m.exec(result)?.[1]
+    : /^agent task: (\S+)/.exec(result)?.[1];
+  if (!id) return null;
+  const { normalizedName, args } = desktopToolActivitySurface(item.name, item.args);
+  if (normalizedName === 'task' || args.type === 'result') return null;
+  if (desktopToolActivityCategory(item.name, item.args) === 'Agent') {
+    const target = /^target: (\S+)/m.exec(result)?.[1] ?? '';
+    const tag = toolActivityFirstText(args, 'tag') || (target === '-' ? '' : target);
+    return { ids: tag ? [id, tag] : [id], task: { kind: 'agent', label: tag, command: '' } };
+  }
+  const command = COMMAND_CALL_TOOLS.test(normalizedName) ? toolActivityCommand(args) : '';
+  const label = presentationSubject(normalizedName, args, item, '', '', '');
+  return { ids: [id], task: { kind: command ? 'command' : 'tool', label, command } };
+}
+
+/** Remembers every task the calls of `items` started. */
+export function rememberStartedTasks(sessionId: string, items: readonly TranscriptItem[]): void {
+  for (const row of items) {
+    if (startsRead.get(row) === sessionId) continue;
+    startsRead.set(row, sessionId);
+    for (const item of flattenedToolActivityItems([row])) {
+      const started = startedBy(item);
+      if (!started) continue;
+      for (const id of started.ids) {
+        const key = `${sessionId}\0${shortTaskId(id)}`;
+        const held = startedTasks.get(key);
+        if (held?.label === started.task.label && held.command === started.task.command) continue;
+        startedTasks.set(key, started.task);
+        startsUnannounced = true;
+      }
+    }
+  }
+  while (startedTasks.size > STARTED_TASKS_MAX) startedTasks.delete(startedTasks.keys().next().value ?? '');
+}
+
+export function subscribeStartedTasks(listener: () => void): () => void {
+  startListeners.add(listener);
+  return () => startListeners.delete(listener);
+}
+
+/** Tells the rows drawn before their task was known; called once the rows that brought it are committed. */
+export function announceStartedTasks(): void {
+  if (!startsUnannounced) return;
+  startsUnannounced = false;
+  for (const listener of startListeners) listener();
+}
+
+/** The remembered task a completion reports or a `task` call names; undefined when unknown. */
+export function startedTask(sessionId: string, item: TranscriptItem): StartedTask | undefined {
   const taskId = asRecord(item.args)?.task_id;
-  return typeof taskId === 'string' ? (startedCommands.get(`${sessionId}\0${taskId}`) ?? '') : '';
+  return typeof taskId === 'string' ? startedTasks.get(`${sessionId}\0${shortTaskId(taskId.trim())}`) : undefined;
 }
 
 function toolActivityFailureOutcome(input: {
@@ -1037,9 +1090,9 @@ function presentationSubjectKind(
 export function desktopToolActivityItemPresentation(
   row: TranscriptItem,
   nowMs = Date.now(),
-  /** `visualizeTabTitle`: the title of the tab a visualize call acts on. `startedCommand`: the command of the task a
-   *  completion reports, as the call that started it gave it. */
-  options: { visualizeTabTitle?: string; startedCommand?: string } = {}
+  /** `visualizeTabTitle`: the title of the tab a visualize call acts on. `startedTask`: the task a completion reports or
+   *  a `task` call names, as the call that started it gave it. */
+  options: { visualizeTabTitle?: string; startedTask?: StartedTask } = {}
 ): DesktopToolActivityItemPresentation {
   const wireItem = reportedGeneration(row);
   // A bridged call presents as the tool it runs; the transcript keeps the wire call.
@@ -1058,16 +1111,19 @@ export function desktopToolActivityItemPresentation(
   const args = completion
     ? {
         ...call.args,
-        command: toolActivityCommand(call.args) || options.startedCommand || backgroundTask?.command,
+        command: toolActivityCommand(call.args) || options.startedTask?.command || backgroundTask?.command,
         error: undefined,
       }
     : call.args;
+  const taskCall = normalizedName === 'task';
+  const namedTask = taskCall && args.action !== 'list' ? options.startedTask : undefined;
   const describe = model.pending ? null : facts.described;
   const structured = toolActivityStructuredRows(normalizedName, args, toolActivityResultValue(item));
-  const title = desktopToolActivityUnitLabel(name, item.args);
+  const title = desktopToolActivityUnitLabel(name, item.args, namedTask?.kind);
   const subject = describe?.described.length
     ? describe.described.join(', ')
-    : presentationSubject(
+    : namedTask?.label ||
+      presentationSubject(
         normalizedName,
         args,
         item,
@@ -1103,8 +1159,8 @@ export function desktopToolActivityItemPresentation(
     cancelReceipt,
   });
   const metaOnRow = completion && Boolean(command);
-  // The row names the task already.
-  const missingTask = normalizedName === 'task' && /^Error: task not found: \S+$/.test(rawOutputText.trim());
+  // The row says so itself, without the id.
+  const missingTask = taskCall && /^Error: task not found: \S+$/.test(rawOutputText.trim());
   const bodyText = suppressRoutineOutput({
     normalizedName,
     // A failure with no output names its command instead, which stands on the row.
@@ -1160,7 +1216,8 @@ export function desktopToolActivityItemPresentation(
   const sections = presentationSections(normalizedName, outputText, previewText, targets, targetPath);
   const listing = presentationListing(normalizedName, args, outputText);
   const sectionCopyText = presentationSectionCopyText(normalizedName, outputText, previewText, sections);
-  const subjectKind = presentationSubjectKind(normalizedName, subject, targetPath, targets);
+  const subjectKind =
+    namedTask?.kind === 'command' ? 'code' : presentationSubjectKind(normalizedName, subject, targetPath, targets);
   const promptText = normalizedName === 'agent' && !model.isAgentResponse ? toolActivityFirstText(args, 'prompt') : '';
   // A finished background task with nothing to read keeps no disclosure: its
   // command is already the subject, its status and id ride on the closed row.
@@ -1179,7 +1236,7 @@ export function desktopToolActivityItemPresentation(
     if (diffPatch) diffCounts = patchLineCounts(diffPatch);
     else diffCounts = digest?.counts ?? (gitPatchCounts ? facts.patchCounts : null);
   }
-  const callVerb = desktopToolActivityRowVerb(name, item.args);
+  const callVerb = desktopToolActivityRowVerb(name, item.args, namedTask?.kind);
   // A result that arrived after its call was closed is shown as its own item that names the call.
   const lateResult = typeof asRecord(wireItem.args)?.resultOf === 'string';
   const hasDetails = Boolean(
@@ -1203,6 +1260,8 @@ export function desktopToolActivityItemPresentation(
   const saidOnRow = cancelReceipt !== null || (metaOnRow && tone === 'neutral');
   let resultLabel = saidOnRow || reportText !== null ? '' : outcome.resultLabel;
   if (missingTask) resultLabel = t('Not found');
+  // "task already completed: <id>": the row names no task by its id.
+  else if (taskCall && args.task_id) resultLabel = resultLabel.replace(`: ${shortMachineId(String(args.task_id))}`, '');
   if (describe) resultLabel = describeResultLabel(describe);
   return {
     category,
@@ -1224,7 +1283,7 @@ export function desktopToolActivityItemPresentation(
     outputNote,
     outputNotice,
     outcomeReason: outcome.reason,
-    metaText: backgroundTask ? backgroundTask.meta : '',
+    metaText: (taskCall ? backgroundTask?.state : backgroundTask?.meta) ?? '',
     metaOnRow,
     outputLanguage,
     previewText,

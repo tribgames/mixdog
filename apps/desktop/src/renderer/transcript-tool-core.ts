@@ -174,7 +174,7 @@ function localizedToolActivityCategory(category: string): string {
   if (category === 'Git') return t('Git');
   if (category === 'Shell') return t('Command execution');
   if (category === 'Agent') return t('Agent');
-  if (category === 'Task') return t('Task');
+  if (category === 'Task') return t('Background task');
   if (category === 'Setup') return t('Setup');
   if (category === 'Goal') return t('Goal');
   if (category === 'Browser') return t('Browser Use');
@@ -255,6 +255,16 @@ function localizedToolActivityUnit(category: string, done: string, noun: string)
       return t('Project check');
     case 'Git|Managed|worktree':
       return t('Worktree management');
+    case 'Task|Checked|result':
+      return t('Check result');
+    case 'Task|Checked|running task list':
+      return t('Check running tasks');
+    case 'Task|Stopped|command':
+      return t('Stop command');
+    case 'Task|Stopped|agent':
+      return t('Stop agent');
+    case 'Task|Stopped|background task':
+      return t('Stop background task');
     default:
       return localizedToolActivityCategory(category);
   }
@@ -373,15 +383,20 @@ export function reportedGeneration(item: TranscriptItem): TranscriptItem {
   return { ...item, name: 'media', args };
 }
 
+/** What went on in the background: a command, an agent's work, or another tool's call. */
+export type StartedTaskKind = 'command' | 'agent' | 'tool';
+
 /** Tools no session has any more: their rows come from old transcripts, their arguments whole. */
 const RETIRED_TOOLS = /^(?:git|cwd)$/;
 
 /** What a call is titled and counted as. A row is painted while the model still writes the call's arguments, so its words
  *  come from the tool alone and only the count reads them. A report card (`type: 'result'`) and a retired tool's row are
- *  created whole: their words may read the arguments. */
+ *  created whole: their words may read the arguments. A `task` call's action is its verb, and `startedKind` what the task
+ *  it names is, where the transcript knows it. */
 function desktopToolActivityUnit(
   rawName: unknown,
-  rawArgs: unknown
+  rawArgs: unknown,
+  startedKind?: StartedTaskKind
 ): {
   category: string;
   done: string;
@@ -401,10 +416,12 @@ function desktopToolActivityUnit(
   const modeledName = desktopToolActivityModeledName(name, args);
   const surface = formatToolSurface(modeledName, args);
   const category = desktopToolActivityCategory(name, args);
-  const whole = surface.args?.type === 'result' || RETIRED_TOOLS.test(surface.normalizedName);
+  const task = surface.normalizedName === 'task';
+  const whole = task || surface.args?.type === 'result' || RETIRED_TOOLS.test(surface.normalizedName);
   const words = aggregateToolCategoryEntry(modeledName, whole ? surface.args : {}, category);
   const done = String(words.done);
-  const noun = String(words.noun);
+  const stops = task && done === 'Stopped' && (startedKind === 'command' || startedKind === 'agent');
+  const noun = stops ? startedKind : String(words.noun);
   const named = namedToolActivityUnit(name, args, category, done, noun);
   return {
     category,
@@ -465,8 +482,8 @@ function toolActivityRowVerb(unitKey: string): string {
   }
 }
 
-export function desktopToolActivityRowVerb(name: unknown, args: unknown): string {
-  const unit = desktopToolActivityUnit(name, args);
+export function desktopToolActivityRowVerb(name: unknown, args: unknown, startedKind?: StartedTaskKind): string {
+  const unit = desktopToolActivityUnit(name, args, startedKind);
   return toolActivityRowVerb(unit.unitKey) || unit.label;
 }
 
@@ -793,11 +810,14 @@ function pendingLookupCount(item: TranscriptItem, unitKey: string): boolean {
 /** The group summary in first-call order. It names what the calls set out to
  *  do and reads the same while they run and after they end, whatever their
  *  outcome: failures and stops show on the calls' own rows. */
-export function toolActivitySummaryParts(items: readonly TranscriptItem[]) {
+export function toolActivitySummaryParts(
+  items: readonly TranscriptItem[],
+  startedKindOf?: (item: TranscriptItem) => StartedTaskKind | undefined
+) {
   const groups = new Map<string, SummaryEntry>();
   for (const row of flattenedToolActivityItems(items)) {
     const item = reportedGeneration(row);
-    const unit = desktopToolActivityUnit(item.name, item.args);
+    const unit = desktopToolActivityUnit(item.name, item.args, startedKindOf?.(item));
     const unitKey = summaryUnitKey(unit.unitKey);
     let entry = groups.get(unitKey);
     if (!entry) {
@@ -826,6 +846,6 @@ export function desktopToolActivitySummary(items: readonly TranscriptItem[]): st
 }
 
 /** The work-unit name a call is counted under. */
-export function desktopToolActivityUnitLabel(name: unknown, args: unknown): string {
-  return desktopToolActivityUnit(name, args).label;
+export function desktopToolActivityUnitLabel(name: unknown, args: unknown, startedKind?: StartedTaskKind): string {
+  return desktopToolActivityUnit(name, args, startedKind).label;
 }

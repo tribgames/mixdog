@@ -19,6 +19,7 @@ use mixdog_js::slice_utf16;
 use mixdog_js::to_number;
 use mixdog_js::utf16_len;
 use mixdog_js::value_to_string;
+use mixdog_protocol::short_note::names_task;
 use mixdog_protocol::text_class::parse_task_notification;
 use mixdog_view_model::errors::err_text::PresentOptions;
 use mixdog_view_model::errors::err_text::present_error_text;
@@ -35,12 +36,16 @@ use mixdog_view_model::results::status::with_cancelled_result_marker;
 use mixdog_view_model::results::summary::summarize_tool_result;
 use mixdog_view_model::tool_contract::is_transcript_hidden_control_tool_name;
 use mixdog_view_model::tool_contract::is_transcript_hidden_tool_item;
+use mixdog_view_model::tool_primitives::DEFAULT_SUMMARY_MAX;
+use mixdog_view_model::tool_primitives::normalize_tool_name;
+use mixdog_view_model::tool_primitives::parse_tool_args;
 use mixdog_view_model::tool_primitives::tool_call_display_identity;
 use mixdog_view_model::tool_status::tool_result_terminal_status;
 use mixdog_view_model::tool_surface::AggregateEntry;
 use mixdog_view_model::tool_surface::aggregate_done_categories_steps;
 use mixdog_view_model::tool_surface::aggregate_tool_category_entries;
 use mixdog_view_model::tool_surface::is_task_wait_tool_call;
+use mixdog_view_model::tool_surface::summarize_tool_args;
 use mixdog_view_model::tool_work_units::classify_tool_category;
 use serde_json::Map;
 use serde_json::Value;
@@ -753,7 +758,44 @@ pub fn merge_tool_rows_steps(rows: &[RowRef<'_>], mut yield_point: impl FnMut())
             map.insert("headerFinalized".to_owned(), json!(sealed));
         }
     }
+    for card in &mut merged {
+        if normalize_tool_name(text(fld(Some(card), "name"))) != "task" {
+            continue;
+        }
+        let args = parse_tool_args(fld(Some(card), "args").unwrap_or(&Value::Null));
+        let given = js_trim(text(fld(Some(&args), "task_id")));
+        if given.is_empty() {
+            continue;
+        }
+        if let (Some(started), Value::Object(map)) = (rows.iter().rev().find_map(|row| started_task(row.value, given)), card) {
+            map.insert("startedTask".to_owned(), started);
+        }
+    }
     merged
+}
+
+/// What `row` left running as the task `given` names, by its id or its agent's tag: the kind of its call and the call's own
+/// summary, which the card of a `task` call shows in place of the id.
+fn started_task(row: &Value, given: &str) -> Option<Value> {
+    let row = Some(row);
+    let result = text(fld(row, "result"));
+    let id = match result.strip_prefix("background task\n") {
+        Some(block) => block.lines().find_map(|line| line.strip_prefix("task_id: "))?,
+        None => result.strip_prefix("agent task: ")?.lines().next()?,
+    };
+    let name = text(fld(row, "name"));
+    let args = parse_tool_args(fld(row, "args").unwrap_or(&Value::Null));
+    if normalize_tool_name(name) == "task" || text(fld(Some(&args), "type")) == "result" {
+        return None;
+    }
+    let category = classify_tool_category(name, &args);
+    if category == "Agent" {
+        let target = || result.lines().find_map(|line| line.strip_prefix("target: ")?.split(' ').next()).filter(|tag| *tag != "-");
+        let tag = Some(text(fld(Some(&args), "tag"))).filter(|tag| !tag.is_empty()).or_else(target).unwrap_or_default();
+        return (names_task(id, given) || tag == given).then(|| json!({ "kind": "agent", "label": tag }));
+    }
+    let kind = if category == "Shell" { "command" } else { "tool" };
+    names_task(id, given).then(|| json!({ "kind": kind, "label": summarize_tool_args(name, &args, DEFAULT_SUMMARY_MAX) }))
 }
 
 /// A run of any length aggregates in steps too: one step per `ROWS_PER_STEP` of its members.
@@ -1984,6 +2026,31 @@ mod tests {
         assert_eq!(counted(card(json!({ "result": "x" }), "completed")), (json!(1), json!(1)));
         assert_eq!(counted(card(json!({ "result": "x", "count": 0 }), "completed")), (json!(1), json!(1)));
         assert_eq!(counted(call("c", "completed", Some("ok"))), (json!(1), json!(1)));
+    }
+
+    /// The card of a `task` call names the command, query or agent of the call that started its task, and never the id.
+    #[test]
+    fn a_task_card_names_what_started_its_task() {
+        let done = |id: &str, name: &str, input: Value, output: &str| json!({ "type": "toolCall", "id": id, "name": name, "input": input, "output": output, "meta": { "status": "completed" } });
+        let started = [
+            done("s", "shell", json!({ "command": "npm run dev" }), "background task\ntask_id: task-call_11\nstatus: running\nstarted in the background"),
+            done("a", "agent", json!({ "type": "spawn", "tag": "rev" }), "agent task: task_agent_1\nstatus: running\ntype: spawn\ntarget: rev sess_1"),
+        ];
+        let card = |args: Value| {
+            let mut items = started.to_vec();
+            items.push(json!({ "type": "agentMessage", "id": "m", "text": "Now." }));
+            items.push(done("t", "task", args, "status: completed"));
+            let row = merged(&items).pop().expect("the task's card");
+            let model = mixdog_view_model::card_model::derive_tool_card_model(&row, &mixdog_view_model::card_model::card_input::CardOptions::default());
+            (model["labelText"].as_str().unwrap_or_default().to_owned(), model["summaryText"].as_str().unwrap_or_default().to_owned())
+        };
+        let words = |label: &str, summary: &str| (label.to_owned(), summary.to_owned());
+        assert_eq!(card(json!({ "action": "read", "task_id": "bf8cjx5" })), words("Check result", "npm run dev"));
+        assert_eq!(card(json!({ "action": "cancel", "task_id": "bf8cjx5" })), words("Stop command", "npm run dev"));
+        assert_eq!(card(json!({ "action": "read", "task_id": "rev" })), words("Check result", "rev"));
+        assert_eq!(card(json!({ "action": "cancel", "task_id": "task_agent_1" })), words("Stop agent", "rev"));
+        assert_eq!(card(json!({ "action": "read", "task_id": "bvonu4i" })), words("Check result", ""));
+        assert_eq!(card(json!({ "action": "list" })), words("Check running tasks", ""));
     }
 
     #[test]

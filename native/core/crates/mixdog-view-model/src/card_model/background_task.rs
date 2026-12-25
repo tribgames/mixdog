@@ -21,6 +21,7 @@ use crate::tool_primitives::field;
 use crate::tool_primitives::first_truthy;
 use crate::tool_primitives::text_or_empty;
 use crate::tool_primitives::truthy;
+use crate::tool_work_units::task_control_label;
 
 static HEAD_FIELD: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^([a-zA-Z][\w-]*):\s*(.*)$", ""));
 static LIVE_STATUS: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^(running|pending|queued)$", "i"));
@@ -230,15 +231,7 @@ fn background_task_display_name(normalized_name: &str, meta: &BackgroundMeta) ->
 
 /// `taskControlTitle`: task control keeps its own verb whatever surface the task belongs to.
 pub fn task_control_title(normalized_name: &str, args: &Value) -> &'static str {
-    if js_to_lowercase(normalized_name) != "task" {
-        return "";
-    }
-    match js_to_lowercase(&text_or_empty(first_truthy(args, &["action", "type"]))).as_str() {
-        "list" => "List tasks",
-        "read" | "status" => "Read task",
-        "cancel" => "Cancel task",
-        _ => "",
-    }
+    if js_to_lowercase(normalized_name) == "task" { task_control_label(args) } else { "" }
 }
 
 /// `backgroundTaskResultTitle`.
@@ -354,7 +347,7 @@ mod tests {
         let done = parse_background_task_result("background task\nsurface: shell\nstatus: done\n\nout").expect("envelope");
         assert_eq!(background_task_result_title("task", &done), "Shell output");
         assert_eq!(background_task_action_title("task", &done), "Shell output");
-        assert_eq!(task_control_title("task", &json!({ "action": "cancel" })), "Cancel task");
+        assert_eq!(task_control_title("task", &json!({ "action": "cancel", "task_id": "bvonu4i" })), "Stop background task");
         assert_eq!(task_control_title("shell", &json!({ "action": "cancel" })), "");
     }
 

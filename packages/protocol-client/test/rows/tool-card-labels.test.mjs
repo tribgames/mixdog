@@ -89,16 +89,35 @@ test('browser args summarize identically as an object or a JSON string', () => {
   assert.equal(formatToolSurface('browser_devtools', JSON.stringify(devtools)).summary, 'cookies clear');
 });
 
-test('task control keeps its verbs', () => {
+test('task control says what it does and names an agent, never an id', () => {
   const body = 'status: completed\ntask_id: t\ncancelled: shell/run';
-  assert.equal(C('task', { action: 'cancel', task_id: 't' }, body).labelText, 'Cancel task');
+  assert.equal(C('task', { action: 'cancel', task_id: 'bvonu4i' }, body).labelText, 'Stop background task');
+  const agent = C('task', { action: 'cancel', task_id: 'rev' }, body);
+  assert.deepEqual([agent.labelText, agent.summaryText], ['Stop agent', 'rev']);
   const done = 'background task\ntask_id: t\nsurface: web_search\nstatus: completed\n\nresult text';
-  assert.equal(C('task', { action: 'read', task_id: 't' }, done).labelText, 'Read task');
-  assert.equal(C('task', { action: 'list' }, 'tasks: 0').labelText, 'List tasks');
+  assert.equal(C('task', { action: 'read', task_id: 'bvonu4i' }, done).labelText, 'Check result');
+  assert.equal(C('task', { action: 'read', task_id: 'bvonu4i' }).summaryText, '');
+  assert.equal(C('task', { action: 'list' }, 'tasks: 0').labelText, 'Check running tasks');
   assert.equal(
     C('task', { action: 'read', task_id: 't' }, 'background task\ntask_id: t\nsurface: shell\nstatus: queued')
       .labelText,
-    'Read task'
+    'Check result'
+  );
+  assert.deepEqual(
+    [
+      { action: 'read', task_id: 'bvonu4i' },
+      { action: 'cancel', task_id: 'bvonu4i' },
+      { action: 'cancel', task_id: 'rev' },
+      { action: 'list' },
+      { type: 'result', task_id: 'task_call_1' },
+    ].map((args) => unit('task', args)),
+    [
+      'Checked result',
+      'Stopped background task',
+      'Stopped agent',
+      'Checked running task list',
+      'Finished background task',
+    ]
   );
 });
 
