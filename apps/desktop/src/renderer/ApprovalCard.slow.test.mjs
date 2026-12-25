@@ -619,7 +619,7 @@ test('what a command, an address or an edit leaves out of the call stands under 
       { name: 'web_fetch', args: { url: 'https://api.example.com/orders', method: 'DELETE', body: { all: true } } },
       [
         ['Method', 'DELETE'],
-        ['Body › All', 'On'],
+        ['All', 'On'],
       ],
     ],
     [
@@ -638,7 +638,7 @@ test('what a command, an address or an edit leaves out of the call stands under 
           ],
         },
       },
-      [['Edits 1 › Lines', '3, 5']],
+      [['Lines', '3, 5']],
     ],
     [
       {
@@ -662,6 +662,44 @@ test('what a command, an address or an edit leaves out of the call stands under 
       );
     } finally {
       await ui.done();
+    }
+  }
+});
+
+test('on a PC and on a phone no secret a call carries is anywhere in its card, the raw request and the pet included', async () => {
+  const { petApproval } = await import('./desktop-pet-approval.ts');
+  const kind = 'approval';
+  const root = dom.window.document.documentElement;
+  for (const [request, names] of [
+    [
+      { name: 'web_fetch', args: { url: 'https://a.test', headers: { Authorization: 'Bearer sk-1', Cookie: 'sk-2' } } },
+      ['Authorization', 'Cookie'],
+    ],
+    [{ name: 'mcp__repo__set', args: { config: { deep: { api_key: 'sk-3' } }, note: 'x' } }, ['API key']],
+    [
+      { name: 'office', args: { action: 'export', path: 'a.pdf', password: 'sk-4', ownerPassword: 'sk-5' } },
+      ['Password', 'Owner Password'],
+    ],
+    [
+      { name: 'edit', args: { file_path: 'a.ts', old_string: 'a', new_string: 'b', auth: { token: 'sk-6' } } },
+      ['Token'],
+    ],
+  ]) {
+    for (const phone of [false, true]) {
+      const approval = { id: `sec-${request.name}-${phone}`, kind, ...request };
+      root.toggleAttribute('data-mixdog-mobile-tabs', phone);
+      const ui = await mount(card(approval).element);
+      try {
+        const more = ui.doc.querySelector('.approval-more');
+        if (more) await ui.click(more);
+        assert.doesNotMatch(ui.doc.querySelector('.approval-prompt').outerHTML, /sk-\d/, approval.id);
+        const rows = [...ui.doc.querySelectorAll('.approval-fields > div')].map((row) => row.textContent);
+        for (const name of names) assert.ok(rows.includes(`${name}••••••`), `${approval.id}: ${name} in ${rows}`);
+      } finally {
+        await ui.done();
+        root.removeAttribute('data-mixdog-mobile-tabs');
+      }
+      assert.doesNotMatch(JSON.stringify(petApproval(approval, { requester: '', agentName: '' })), /sk-\d/);
     }
   }
 });

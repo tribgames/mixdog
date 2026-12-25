@@ -15,7 +15,11 @@ import type { ApprovalFact } from './approval-prompt';
 import type { Approval } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { asRecord, textOf } from './text-format';
-import { toolActivityFieldLabel } from './transcript-tool-format';
+import {
+  toolActivityFieldLabel,
+  toolActivityMaskSecrets,
+  toolActivityRedactInlineSecrets,
+} from './transcript-tool-format';
 
 function approvalText(value: unknown, preferredKey: string): string {
   const preferred = asRecord(value)?.[preferredKey];
@@ -83,7 +87,7 @@ const PRIMARY_ARG_KEYS = ['command', 'cmd', 'script', 'patch', 'file_path', 'pat
 type SentDetail = { text: string; sent?: Record<string, unknown>; rest?: Record<string, unknown> };
 
 const sentJson = (value: unknown): SentDetail => {
-  const text = textOf(value).trim();
+  const text = textOf(toolActivityMaskSecrets(value)).trim();
   const sent = Array.isArray(value) ? null : asRecord(value);
   return sent && Object.keys(sent).length ? { text, sent } : { text };
 };
@@ -93,7 +97,7 @@ function approvalDetail(args: unknown, reason: string): SentDetail {
   const key = PRIMARY_ARG_KEYS.find((name) => typeof record?.[name] === 'string' && String(record[name]).trim());
   if (record && key) {
     const { [key]: words, ...rest } = record;
-    return { text: String(words).trim(), rest };
+    return { text: toolActivityRedactInlineSecrets(String(words).trim(), rest), rest };
   }
   // An external agent's call carries its title, which is already the card's sentence.
   if (record && typeof record.title === 'string' && record.title.trim() === reason) {
@@ -119,8 +123,12 @@ export function leftOutFacts(approval: Approval, rest: Record<string, unknown>):
   const unsaid = Object.entries(rest).filter(
     ([key, value]) => key !== folder && !(key === 'title' && reason && String(value).trim() === reason)
   );
-  return sentFacts(setupTool(approval), Object.fromEntries(unsaid));
+  return sentFacts(setupTool(approval), Object.fromEntries(unsaid), accountRow(approval));
 }
+
+/** The label of the card's own account row, where it has one. */
+const accountRow = (approval: Approval): string[] =>
+  approval.account || asRecord(approval.outbound)?.account ? [t('Account')] : [];
 
 /** When a secret card lapses (its own expiry); undefined when unknown. A
  *  takeover card shows no deadline. */
@@ -506,7 +514,7 @@ export function approvalCardModel(approval: Approval) {
   // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
   else if (details.command) {
     const { command: _words, ...rest } = args ?? {};
-    sends = { text: details.command.trim(), rest };
+    sends = { text: toolActivityRedactInlineSecrets(details.command.trim(), rest), rest };
   }
   return {
     kind,
@@ -540,7 +548,7 @@ export function approvalCardModel(approval: Approval) {
     lastingOnly: kind === 'approval' && approval.lastingOnly === true,
     detail: sends.text,
     /** What `detail` is the JSON of, as names and values; null when `detail` is words of its own (a command, a path). */
-    facts: sends.sent ? sentFacts(setupTool(approval), sends.sent) : null,
+    facts: sends.sent ? sentFacts(setupTool(approval), sends.sent, accountRow(approval)) : null,
     /** What `detail` leaves out of the call when it is one of its arguments. */
     leftOut: leftOutFacts(approval, sends.rest ?? {}),
     // A secret's site is its title; its target is never repeated under it.

@@ -3,7 +3,12 @@ import type { ApprovalFact } from './approval-prompt';
 import { t } from './i18n';
 import { describeSchedule } from './schedule-words';
 import { asRecord } from './text-format';
-import { toolActivityActionLabel, toolActivityFieldLabel, toolActivityFieldValue } from './transcript-tool-format';
+import {
+  toolActivityActionLabel,
+  toolActivityFieldLabel,
+  toolActivityFieldValue,
+  toolActivityMaskSecrets,
+} from './transcript-tool-format';
 
 function factName(key: string): string {
   if (key === 'timezone') return t('Time zone');
@@ -81,9 +86,40 @@ function setupParts({ action, automationKind, ...sent }: Record<string, unknown>
   return out;
 }
 
-/** `sent` as names and values: every value under the names it stands under, or under the keys themselves where two would
- *  read alike. */
-export function sentFacts(tool: string, sent: Record<string, unknown>): ApprovalFact[] {
+/** Names that say nothing without what they stand under. */
+const BARE_KEYS = [
+  ...['name', 'value', 'id', 'type', 'kind', 'key', 'text', 'content'],
+  ...['date', 'start', 'end', 'enabled', 'disabled'],
+];
+
+const tally = (labels: string[]) => {
+  const counts = new Map<string, number>();
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  return (label: string) => counts.get(label) ?? 0;
+};
+
+/** What each part reads under: the shortest end of its path, no name in it twice, that says what it is and is no other
+ *  row's; the whole path, then the keys themselves, where two would still read alike. `taken`: the card's other rows. */
+function rowLabels(parts: Sent[], taken: string[]): string[] {
+  const read = (path: string[]) => path.join(' › ');
+  const bare = new Set(BARE_KEYS.map(factName));
+  const paths = parts.map(({ names }) => names.filter((name, index) => !names.includes(name, index + 1)));
+  const ends = tally([...taken, ...paths.flatMap((path) => path.map((_, index) => read(path.slice(index))))]);
+  let labels = paths.map((path) => {
+    let from = path.length - 1;
+    while (from > 0 && (bare.has(path[from].replace(/ \d+$/, '')) || ends(read(path.slice(from))) > 1)) from -= 1;
+    return read(path.slice(from));
+  });
+  for (const longer of ['names', 'keys'] as const) {
+    const shown = tally([...taken, ...labels]);
+    labels = labels.map((label, index) => (shown(label) > 1 ? read(parts[index][longer]) : label));
+  }
+  return labels;
+}
+
+/** `sent` as names and values, its secrets masked. `taken`: the labels of the card's other rows. */
+export function sentFacts(tool: string, given: Record<string, unknown>, taken: string[] = []): ApprovalFact[] {
+  const sent = asRecord(toolActivityMaskSecrets(given)) ?? {};
   const parts: Sent[] = [];
   if (tool === 'setup') parts.push(...setupParts(sent));
   else {
@@ -93,7 +129,6 @@ export function sentFacts(tool: string, sent: Record<string, unknown>): Approval
       else collect(value, [factName(key)], [key], parts);
     }
   }
-  const label = ({ names }: Sent) => names.join(' › ');
-  const alike = (part: Sent) => parts.filter((other) => label(other) === label(part)).length > 1;
-  return parts.map((part) => ({ label: alike(part) ? part.keys.join(' › ') : label(part), value: part.value }));
+  const labels = rowLabels(parts, taken);
+  return parts.map(({ value }, index) => ({ label: labels[index], value }));
 }

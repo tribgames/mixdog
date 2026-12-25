@@ -10,25 +10,105 @@ const facts = (name, args, extra = {}) =>
     value,
   ]);
 
-test('every value names its own key, however few stand beside it', async () => {
+test('a value reads under the shortest end of its path that names it and is its own in the card', async () => {
   await i18n.changeLanguage('en');
-  assert.deepEqual(facts('mcp__repo__update', { settings: { private: false } }), [['Settings › Private', 'Off']]);
-  assert.deepEqual(facts('mcp__repo__delete', { options: { force_delete: true } }), [['Options › Force delete', 'On']]);
+  assert.deepEqual(facts('mcp__repo__update', { settings: { private: false } }), [['Private', 'Off']]);
+  assert.deepEqual(facts('mcp__repo__delete', { options: { force_delete: true } }), [['Force delete', 'On']]);
+  // A name, a value, an id, a type, a date's start or a switch says nothing alone; no part is said twice.
   assert.deepEqual(
     facts('mcp__notion__update_page', {
       page_id: 'p1',
+      parent: { id: 'd1' },
       properties: { Status: { status: { name: 'Done' } }, Due: { date: { start: '2026-12-28' } } },
+      sync: { enabled: true },
     }),
     [
       ['Page', 'p1'],
-      ['Properties › Status › Status › Name', 'Done'],
-      ['Properties › Due › Date › Start', '2026-12-28'],
+      ['Parent › Id', 'd1'],
+      ['Status › Name', 'Done'],
+      ['Due › Date › Start', '2026-12-28'],
+      ['Sync › Enabled', 'On'],
     ]
   );
+});
+
+test('rows that would read the same say as much of their path as tells them apart', () => {
   assert.deepEqual(facts('mcp__repo__rules', { rules: [{ allow: true }, { allow: false }], only: [{ path: 'a' }] }), [
     ['Rules 1 › Allow', 'On'],
     ['Rules 2 › Allow', 'Off'],
-    ['Only › Path', 'a'],
+    ['Path', 'a'],
+  ]);
+  assert.deepEqual(facts('mcp__repo__copy', { from: { repo: { branch: 'a' } }, to: { repo: { branch: 'b' } } }), [
+    ['From › Repo › Branch', 'a'],
+    ['To › Repo › Branch', 'b'],
+  ]);
+  assert.deepEqual(facts('mcp__repo__set', { private: true, fork: { private: false } }), [
+    ['Private', 'On'],
+    ['Fork › Private', 'Off'],
+  ]);
+  // The card's own account row counts too.
+  assert.deepEqual(facts('mcp__repo__set', { target: { account: 'other' } }, { account: 'mine' }), [
+    ['Target › Account', 'other'],
+  ]);
+});
+
+const MASK = '••••••';
+
+test('a secret keeps its name and loses its value, at any depth, in the list and in the raw request', () => {
+  const args = {
+    api_key: 'sk-1',
+    headers: { Authorization: 'Bearer sk-2', Cookie: 'sid=sk-3', Accept: 'text/plain' },
+    env: [
+      { name: 'GITHUB_TOKEN', value: 'sk-4' },
+      { name: 'CI', value: 'yes' },
+    ],
+    auth: { cookies: { session: 'sk-5' }, clientSecret: ['sk-6', 'sk-7'], password: '' },
+  };
+  assert.deepEqual(facts('mcp__http__send', args), [
+    ['API key', MASK],
+    ['Authorization', MASK],
+    ['Cookie', MASK],
+    ['Accept', 'text/plain'],
+    ['Env 1 › Name', 'GITHUB_TOKEN'],
+    ['Env 1 › Value', MASK],
+    ['Env 2 › Name', 'CI'],
+    ['Env 2 › Value', 'yes'],
+    ['Session', MASK],
+    ['Client Secret', `${MASK}, ${MASK}`],
+    ['Password', 'None'],
+  ]);
+  const model = approvalCardModel({ id: 'a', kind: 'approval', name: 'mcp__http__send', args });
+  assert.doesNotMatch(JSON.stringify(model), /sk-\d/);
+  assert.deepEqual(JSON.parse(model.detail).headers, { Authorization: MASK, Cookie: MASK, Accept: 'text/plain' });
+  assert.equal(args.api_key, 'sk-1', 'the request itself is untouched');
+});
+
+test('a secret beside the words a card shows is masked, and in an address as the tool cards mask it', () => {
+  const beside = (name, args) => {
+    const model = approvalCardModel({ id: 'a', kind: 'approval', name, args });
+    return [model.detail, model.leftOut.map(({ label, value }) => [label, value])];
+  };
+  assert.deepEqual(
+    beside('web_fetch', {
+      url: 'https://a.test/?q=1&api_key=sk-1',
+      api_key: 'sk-1',
+      headers: { Authorization: 'sk-2' },
+    }),
+    [
+      `https://a.test/?q=1&api_key=${MASK}`,
+      [
+        ['API key', MASK],
+        ['Authorization', MASK],
+      ],
+    ]
+  );
+  assert.deepEqual(beside('office', { path: 'a.pdf', action: 'export', password: 'pw-1', ownerPassword: 'pw-2' }), [
+    'a.pdf',
+    [
+      ['Action', 'Export'],
+      ['Password', MASK],
+      ['Owner Password', MASK],
+    ],
   ]);
 });
 
@@ -75,6 +155,6 @@ test('a setup call says what its title does not: another action, its groups, an 
   ]);
   assert.deepEqual(facts('setup', { action: 'set_desktop_settings', desktop: { a: 1 } }, { agent: { label: 'X' } }), [
     ['Action', 'Set desktop settings'],
-    ['Desktop › A', '1'],
+    ['A', '1'],
   ]);
 });
