@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import React, { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { AgentIslandRow } from './AgentIslandRow.tsx';
 import { agentActivityGroups, islandAgentRows } from './agent-activity-model.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
 
 const LEAD = 'lead-island';
 const lead = {
@@ -23,6 +27,31 @@ const child = (id, extra = {}) => ({
 });
 const ids = (pool) => islandAgentRows(pool, LEAD).map((row) => row.node.sessionId);
 
+test('only an agent that finished its work wears the check: a failed or cancelled one has the cross', async (t) => {
+  installTestDom(t);
+  const root = createRoot(document.getElementById('root'));
+  const glyphs = [];
+  for (const state of ['done', 'failed', 'cancelled']) {
+    await act(async () =>
+      root.render(
+        React.createElement(AgentIslandRow, {
+          agent: child('a'),
+          depth: 1,
+          parentSessionId: LEAD,
+          state,
+          finished: true,
+          tokensFloor: false,
+          posInSet: 1,
+          setSize: 1,
+          ownerSessionId: LEAD,
+        })
+      )
+    );
+    glyphs.push(document.querySelector('.agent-row-ring [data-glyph]')?.getAttribute('data-glyph'));
+  }
+  await act(async () => root.unmount());
+  assert.deepEqual(glyphs, ['complete', 'dropped', 'dropped']);
+});
 test('agents the Lead closed drop out of the island rows and its count', () => {
   const pool = [lead, child('a'), child('b', { released: true }), child('c')];
   assert.deepEqual(ids(pool), ['a', 'c']);
