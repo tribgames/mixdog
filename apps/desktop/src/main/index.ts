@@ -3072,6 +3072,7 @@ function createLocalBrowserHost(
     onStreamedPageChanged: (sessionId) => hostRole.host.streamedPageChanged(sessionId),
     onTakeoverChanged: (sessionId, takeover) => takeovers.pageChanged(sessionId, takeover),
     onRendererEvent: pushToSeparateWindows,
+    separateWindows,
     publishRemoteImportProgress: async (progress) => {
       await localService.invokeDesktopOperation('browserRemoteImportProgress', [progress]);
     },
