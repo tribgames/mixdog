@@ -50,18 +50,23 @@ fn recorded(message: &AgentMessage, reads: impl Fn(&str) -> bool) -> Vec<Value> 
     [message.message.thinking_blocks.as_ref(), message.message.assistant_blocks.as_ref(), gemini].into_iter().flat_map(of).collect()
 }
 
-/// What a reasoning block takes, by the length of the sealed copy it holds; `None` for one that holds none. Measured on turns
-/// whose reasoning the provider reported: 2,900 of Claude Opus 5.6 (within 11% per session) and 190 of GPT-6.3, whose sealed copy
-/// is mostly not its reasoning (within 40%, where its length alone says thirty times too much).
-fn sealed_tokens(provider: &str, block: &Value) -> Option<u64> {
-    let (key, per_character, per_block) = match block.get("type").and_then(Value::as_str)? {
-        "thinking" => ("signature", 0.28, 250.0),
-        "redacted_thinking" => ("data", 0.28, 250.0),
-        "reasoning" if matches!(provider, "openai" | "openai-oauth") => ("encrypted_content", 0.055, 225.0),
-        _ => return None,
+/// What the reasoning of a turn takes, by the length of the sealed copy each of its blocks holds; `None` when one holds none.
+/// Measured on turns whose reasoning the provider reported: 3,900 of Claude Opus 5.6 (within 10% per session) and 190 of GPT-6.3,
+/// whose sealed copy is mostly not its reasoning (within 40%, where its length alone says thirty times too much).
+fn sealed_tokens(provider: &str, blocks: &[Value]) -> Option<u64> {
+    let openai = matches!(provider, "openai" | "openai-oauth");
+    let (per_character, per_block, per_turn) = if openai { (0.055, 225.0, 0.0) } else { (0.285, 385.0, 132.0) };
+    let characters = |block: &Value| {
+        let key = match block.get("type").and_then(Value::as_str)? {
+            "thinking" => "signature",
+            "redacted_thinking" => "data",
+            "reasoning" if openai => "encrypted_content",
+            _ => return None,
+        };
+        block.get(key).and_then(Value::as_str).filter(|sealed| !sealed.is_empty()).map(str::len)
     };
-    let characters = block.get(key).and_then(Value::as_str).filter(|sealed| !sealed.is_empty())?.len();
-    Some((characters as f64 * per_character - per_block).max(0.0).round() as u64)
+    let sealed = blocks.iter().map(characters).sum::<Option<usize>>()?;
+    Some((sealed as f64 * per_character - blocks.len() as f64 * per_block + per_turn).max(0.0).round() as u64)
 }
 
 /// What the session's next request carries of the reasoning `message` recorded; `None` when that is nothing.
@@ -75,11 +80,10 @@ pub(super) fn carried(message: &AgentMessage, input: &StatusInput<'_>) -> Option
     if blocks.is_empty() {
         return None;
     }
-    let sealed = || blocks.iter().map(|block| sealed_tokens(&provider, block)).sum::<Option<u64>>().map(|tokens| (tokens, ReasoningSource::Sealed));
-    let (tokens, source) = message.reported_reasoning_tokens().map(|tokens| (tokens, ReasoningSource::Reported)).or_else(sealed).unwrap_or_else(|| {
-        let text = |block| sealed_tokens(&provider, block).unwrap_or_else(|| input.meter.text_tokens_of(&native_blocks_text(block)));
-        (blocks.iter().map(text).sum(), ReasoningSource::Text)
-    });
+    let reported = message.reported_reasoning_tokens().map(|tokens| (tokens, ReasoningSource::Reported));
+    let sealed = || sealed_tokens(&provider, &blocks).map(|tokens| (tokens, ReasoningSource::Sealed));
+    let text = || (blocks.iter().map(|block| input.meter.text_tokens_of(&native_blocks_text(block))).sum(), ReasoningSource::Text);
+    let (tokens, source) = reported.or_else(sealed).unwrap_or_else(text);
     Some(Reasoning { blocks, tokens: tokens as f64, source })
 }
 

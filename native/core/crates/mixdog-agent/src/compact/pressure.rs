@@ -213,13 +213,21 @@ pub struct ImageDescriptor {
 }
 
 impl ImageDescriptor {
-    fn size(&self) -> Option<(f64, f64)> {
-        self.width.zip(self.height).filter(|(w, h)| *w != 0.0 && *h != 0.0).or(self.stored_size)
+    fn stated_size(&self) -> Option<(f64, f64)> {
+        self.width.zip(self.height).filter(|(w, h)| *w != 0.0 && *h != 0.0)
     }
 
-    /// `imageDescriptorAllowance`: pixels bill as `w*h/750`, capped at the vision ceiling.
+    fn size(&self) -> Option<(f64, f64)> {
+        self.stated_size().or(self.stored_size)
+    }
+
     fn allowance(&self) -> u64 {
-        self.size().map_or(IMAGE_TOKEN_ALLOWANCE, |(w, h)| IMAGE_TOKEN_ALLOWANCE.min((w * h / 750.0).ceil() as u64))
+        image_allowance(self.size())
+    }
+
+    /// The allowance the signatures hold, on record without the stored size.
+    fn signed_allowance(&self) -> u64 {
+        image_allowance(self.stated_size())
     }
 
     fn json(&self) -> Value {
@@ -230,6 +238,11 @@ impl ImageDescriptor {
             "detail": self.detail,
         })
     }
+}
+
+/// `imageDescriptorAllowance`: pixels bill as `w*h/750`, capped at the vision ceiling.
+fn image_allowance(size: Option<(f64, f64)>) -> u64 {
+    size.map_or(IMAGE_TOKEN_ALLOWANCE, |(w, h)| IMAGE_TOKEN_ALLOWANCE.min((w * h / 750.0).ceil() as u64))
 }
 
 /// Describes the images of a message (its content parts and the native blocks it replays);
@@ -380,7 +393,7 @@ fn finish_sha256_hex(hash: Sha256) -> String {
 fn hash_message_identity(hash: &mut Sha256, kind: SignatureKind, meter: &MessageMeter<'_>, m: &AgentMessage, images: &[ImageDescriptor]) {
     let identity = match kind {
         SignatureKind::Exact => {
-            let allowance: u64 = images.iter().map(ImageDescriptor::allowance).sum();
+            let allowance: u64 = images.iter().map(ImageDescriptor::signed_allowance).sum();
             // The text moves into the identity: `json!` would copy it.
             Value::Array(vec![
                 Value::from(role_name(m.role())),
@@ -945,7 +958,7 @@ mod tests {
     fn fresh_exact(signer: &TranscriptSigner<'_>, messages: &[AgentMessage]) -> String {
         digest_identities(messages.iter().map(|m| {
             let images = signer.images.images(m);
-            let allowance: u64 = images.iter().map(ImageDescriptor::allowance).sum();
+            let allowance: u64 = images.iter().map(ImageDescriptor::signed_allowance).sum();
             Value::Array(vec![
                 Value::from(role_name(m.role())),
                 Value::from(m.tool_call_id().unwrap_or_default()),

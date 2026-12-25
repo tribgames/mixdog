@@ -657,6 +657,16 @@ fn skill_body_name(text: &str) -> Option<String> {
     }))
 }
 
+/// The text of a message that is a loaded skill's body alone, in a request the provider has read: one it has not read stays
+/// here, and is not sent out to be counted.
+pub(super) fn sent_skill_body(input: &StatusInput<'_>, index: usize, message: &AgentMessage) -> Option<String> {
+    let read = input.session.get("contextPressureBaselineMessageCount").and_then(Value::as_u64)?;
+    if message.source != Some(crate::message::Source::Skill) || index as u64 >= read {
+        return None;
+    }
+    Some(message.text()).filter(|text| skill_body_name(text).is_some())
+}
+
 /// `frameSections(message, text, reminder)`.
 fn frame_sections(role: Role, text: &str, reminder: bool) -> Vec<Section> {
     if reminder {
@@ -829,7 +839,7 @@ fn message_drafts(messages: &[AgentMessage], input: &StatusInput<'_>, counter: O
         let reminder = role == Role::User && !summary && runtime_authored(message, &text);
         let sections = frame_sections(role, &text, reminder);
         if !sections.is_empty() {
-            let fixed = (role == Role::System).then_some(FixedKind::Text);
+            let fixed = (role == Role::System || sent_skill_body(input, index, original).is_some()).then_some(FixedKind::Text);
             drafts.extend(section_drafts(sections, index, tokens, reminder, "", counter).into_iter().map(|draft| draft.of_fixed(fixed)));
             drafts.extend(attachment_draft(&attachments, index, None));
             continue;

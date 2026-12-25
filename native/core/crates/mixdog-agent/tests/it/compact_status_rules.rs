@@ -46,6 +46,7 @@ use mixdog_agent::env::CompactPass;
 use mixdog_agent::env::CompactTrigger;
 use mixdog_agent::env::PassStage;
 use mixdog_agent::message::AgentMessage;
+use mixdog_agent::message::Source;
 use mixdog_agent::message::ToolKind;
 use mixdog_ai::registry::keys::Environment;
 use mixdog_core_api::domain::provider::Content;
@@ -207,6 +208,22 @@ fn a_measured_reading_is_shown_while_it_is_live_and_discarded_once_a_compaction_
     assert_eq!(shown["usedSource"], "estimated");
     assert_eq!(shown["usedTokens"], meter.messages(&messages));
     assert_eq!(shown["measurement"]["source"], "pending", "no measured figure until the next send");
+}
+
+/// From A to B and back to A with no request between: the baseline is of the model the session runs on, the reading is reset.
+#[test]
+fn a_model_left_and_taken_up_again_has_no_measurement_until_it_counts() {
+    books!(meter, signer);
+    let messages = small_conversation();
+    let mut session = read_at_400(&signer, &messages);
+    let measured = |session: &Header| context_status(&status(session, &messages, true, &[], &meter, &signer))["measurement"].clone();
+    session.insert("lastContextTokens".into(), json!(400));
+    session.insert("lastContextTokensUpdatedAt".into(), json!(1_000));
+    assert_eq!(measured(&session)["tokens"], 400);
+    session.insert("lastContextTokens".into(), json!(0));
+    session.insert("lastContextTokensUpdatedAt".into(), json!(9_000));
+    session.insert("lastContextTokensStaleAfterCompact".into(), json!(false));
+    assert_eq!(measured(&session), json!({ "tokens": null, "source": "pending", "updatedAt": null }));
 }
 
 #[test]
@@ -456,7 +473,8 @@ fn provider_usage_reaches_pressure_status_as_prompt_and_output_evidence() {
             assert_eq!(result["usage"]["lastPromptTokens"], prompt, "{provider}");
             assert_eq!(result["usage"]["lastContextTokens"], occupancy, "{provider}");
             assert_eq!(result["usage"]["lastOutputTokens"], output, "{provider}");
-            assert_eq!(result["measurement"]["tokens"], occupancy, "{provider}");
+            let measured = if occupancy == 0 { Value::Null } else { occupancy.clone() };
+            assert_eq!(result["measurement"]["tokens"], measured, "{provider}: a 0 is no measurement");
         }
     }
 }
@@ -1012,6 +1030,20 @@ fn every_fixed_part_is_filed_under_its_own_category() {
         ("skills", "Skill"),
     ];
     assert_eq!(filed, expected.map(|(category, content)| (category, content.to_owned())));
+}
+
+/// A part goes out to be counted, so the body of a skill is one only once a request carried it to the provider.
+#[test]
+fn the_body_of_a_skill_is_a_fixed_part_once_the_provider_has_read_it() {
+    books!(meter, signer);
+    let body = |name: &str| format!("<skill>\n<name>{name}</name>\n# Rules of {name}\n</skill>");
+    let skill = |name: &str| AgentMessage::sourced(Source::Skill, body(name));
+    let messages =
+        [AgentMessage::user("make the deck"), skill("deck"), AgentMessage::user(body("typed")), AgentMessage::assistant("done", Vec::new()), skill("later")];
+    let session = header(json!({ "id": "s1", "provider": "openai", "model": "m", "contextPressureBaselineMessageCount": 4 }));
+    let parts = fixed_parts(&status(&session, &messages, true, &[], &meter, &signer), &annotations, None);
+    let texts: Vec<_> = parts.iter().map(|part| (part.category, part.content.clone())).collect();
+    assert_eq!(texts, [("skills", FixedContent::Text(body("deck")))]);
 }
 
 #[test]

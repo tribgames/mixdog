@@ -14,6 +14,7 @@ use super::StatusInput;
 use super::inspection::TextCounter;
 use super::inspection::context_shares;
 use super::inspection::prompt_sections;
+use super::inspection::sent_skill_body;
 use super::num;
 use super::status::section_heading;
 use crate::compact::tool_schema::RequestTools;
@@ -53,12 +54,14 @@ impl CountSource {
     }
 }
 
-/// One fixed part of the request: the prompt text or the tools of one category.
+/// One fixed part of the request: the prompt text or the tools of one category, with the bodies of the skills it loaded.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FixedPart {
     pub category: &'static str,
     pub content: FixedContent,
     pub estimate: f64,
+    /// How much of the estimate is of messages, which the estimate of the conversation holds as well.
+    pub in_messages: f64,
     /// The part's real size, where a source of one is known.
     pub counted: Option<(f64, CountSource)>,
 }
@@ -127,6 +130,7 @@ pub(super) fn with_loaded<'a>(input: &StatusInput<'a>) -> Cow<'a, [ToolDefinitio
     }
     Cow::Owned(tools)
 }
+
 /// The fixed parts of the request, one per category and kind. Text is counted by `counter` where the model's vocabulary is
 /// published. Deferred tools nothing loaded are no part: the API leaves them out of the context.
 pub fn fixed_parts(input: &StatusInput<'_>, annotations_of: &dyn Fn(&str) -> ToolAnnotations, counter: Option<&TextCounter<'_>>) -> Vec<FixedPart> {
@@ -138,24 +142,33 @@ pub fn fixed_parts(input: &StatusInput<'_>, annotations_of: &dyn Fn(&str) -> Too
 
 fn text_parts(input: &StatusInput<'_>, counter: Option<&TextCounter<'_>>) -> Vec<FixedPart> {
     let mut parts: Vec<FixedPart> = Vec::new();
+    let mut add = |category: &'static str, text: String, estimate: f64, in_messages: f64| {
+        let counted = counter.and_then(|counter| (counter.count)(&text)).map(|tokens| (tokens as f64, CountSource::Tokenizer));
+        match parts.iter_mut().find(|part| part.category == category) {
+            Some(part) => {
+                if let FixedContent::Text(held) = &mut part.content {
+                    held.push_str("\n\n");
+                    held.push_str(&text);
+                }
+                part.estimate += estimate;
+                part.in_messages += in_messages;
+                part.counted = part.counted.zip(counted).map(|((held, source), (more, _))| (held + more, source));
+            }
+            None => parts.push(FixedPart { category, content: FixedContent::Text(text), estimate, in_messages, counted }),
+        }
+    };
     for message in input.messages.iter().filter(|message| message.role() == Role::System) {
         let sections = prompt_sections(&input.meter.estimate_text(message));
         let weights: Vec<f64> = sections.iter().map(|section| estimate_tokens(&section.text) as f64).collect();
         let shares = context_shares(&weights, input.meter.message(message) as f64);
         for (section, share) in sections.into_iter().zip(shares) {
-            let category = prompt_category(&section.text);
-            let counted = counter.and_then(|counter| (counter.count)(&section.text)).map(|tokens| (tokens as f64, CountSource::Tokenizer));
-            match parts.iter_mut().find(|part| part.category == category) {
-                Some(part) => {
-                    if let FixedContent::Text(text) = &mut part.content {
-                        text.push_str("\n\n");
-                        text.push_str(&section.text);
-                    }
-                    part.estimate += share;
-                    part.counted = part.counted.zip(counted).map(|((held, source), (more, _))| (held + more, source));
-                }
-                None => parts.push(FixedPart { category, content: FixedContent::Text(section.text), estimate: share, counted }),
-            }
+            add(prompt_category(&section.text), section.text, share, 0.0);
+        }
+    }
+    for (index, message) in input.messages.iter().enumerate() {
+        if let Some(body) = sent_skill_body(input, index, message) {
+            let tokens = input.meter.message(message) as f64;
+            add("skills", body, tokens, tokens);
         }
     }
     parts
@@ -185,7 +198,7 @@ fn tool_parts(tools: &RequestTools<'_>, annotations_of: &dyn Fn(&str) -> ToolAnn
             }
             (None, tool) => {
                 let content = tool.map_or(FixedContent::Native, |tool| FixedContent::Tools(vec![tool.clone()]));
-                parts.push(FixedPart { category, content, estimate: share, counted: None });
+                parts.push(FixedPart { category, content, estimate: share, in_messages: 0.0, counted: None });
             }
         }
     }
@@ -199,7 +212,8 @@ fn tool_parts(tools: &RequestTools<'_>, annotations_of: &dyn Fn(&str) -> ToolAnn
 pub fn with_composition(mut status: Value, parts: &[FixedPart]) -> Value {
     let semantic = |key: &str| status.pointer(&format!("/messages/semantic/{key}/tokens")).and_then(Value::as_f64).unwrap_or(0.0);
     let developer = status.pointer("/messages/roles/other/tokens").and_then(Value::as_f64).unwrap_or(0.0);
-    let conversation = ["chat", "assistant", "toolResults", "reminders"].into_iter().map(semantic).sum::<f64>() + developer;
+    let filed: f64 = parts.iter().map(|part| part.in_messages).sum();
+    let conversation = (["chat", "assistant", "toolResults", "reminders"].into_iter().map(semantic).sum::<f64>() + developer - filed).max(0.0);
     let estimate = |key: &str, tokens: f64| json!({ "key": key, "tokens": num(tokens), "countedTokens": 0 });
     let mut rows: Vec<Value> = FIXED_CATEGORIES
         .iter()

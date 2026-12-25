@@ -890,7 +890,8 @@ fn measurement(session: &Header, active: bool) -> Value {
     if get(session, "lastContextTokensStaleAfterCompact") == Some(&Value::Bool(true)) {
         return pending;
     }
-    if let Some(tokens) = get(session, "lastContextTokens").and_then(Value::as_f64).filter(|n| *n >= 0.0) {
+    // A route change resets the reading to 0, and a provider that states 0 has counted nothing.
+    if let Some(tokens) = get(session, "lastContextTokens").and_then(Value::as_f64).filter(|n| *n > 0.0) {
         json!({ "tokens": num(tokens), "source": "last_api_request", "updatedAt": if updated_at != 0.0 { num(updated_at) } else { Value::Null } })
     } else {
         pending

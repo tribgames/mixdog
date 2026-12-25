@@ -474,7 +474,7 @@ pub fn rows_exact_signature<R: AttachmentBytes + ?Sized>(rows: &[Value], blobs: 
         .map(|m| {
             let text = estimate_text(m, blobs)?;
             let images = images_of(m);
-            let allowance: u64 = images.iter().map(ImageDescriptor::allowance).sum();
+            let allowance: u64 = images.iter().map(ImageDescriptor::signed_allowance).sum();
             Ok(json!([or_empty(m, "role"), or_empty(m, "toolCallId"), text, allowance, images.iter().map(ImageDescriptor::json).collect::<Vec<_>>()]))
         })
         .collect::<Result<Vec<_>, R::Error>>()?;

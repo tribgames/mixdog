@@ -155,14 +155,35 @@ fn reasoning_nobody_measured_is_estimated_from_what_the_request_carries_of_it() 
     let rows = |first: Value| [json!({ "role": "user", "content": "fix the parser" }), first, result("c1")];
     let status = shown(&rows(turn("c1", 7_780, None)), &[], 4_000, &[]);
     let (tokens, source) = category(&status, "reasoning");
-    assert_eq!(tokens, 1_928.0, "0.28 tokens a character of the signature less its 250 a block");
+    assert_eq!(tokens, 1_964.0, "0.285 tokens a character of the signature, less 385 a block, and 132 a turn");
     assert_eq!(source, None, "an estimate names no source");
     assert_eq!(total(&status), 4_000.0);
+
+    // The 385 are of every block, the 132 of the turn.
+    let mut twice = turn("c1", 7_780, None);
+    let items = twice["providerReplay"]["items"].as_array_mut().unwrap();
+    items.insert(1, items[0].clone());
+    assert_eq!(category(&shown(&rows(twice), &[], 8_000, &[]), "reasoning"), (3_797.0, None));
 
     // Reasoning another provider signed is left out of the request.
     let mut foreign = turn("c1", 7_780, Some(1_689));
     foreign["providerMetadata"]["servedBy"] = json!({ "provider": "some-gateway", "model": MODEL });
     assert_eq!(category(&shown(&rows(foreign), &[], 4_000, &[]), "reasoning"), (0.0, None));
+}
+
+/// The provider counts the body of a loaded skill with the list of skills, and both views state the count.
+#[test]
+fn a_loaded_skills_body_is_counted_with_the_skills() {
+    let body = format!("<skill>\n<name>deck</name>\n<base-dir>/skills/deck</base-dir>\n{}\n</skill>", "- One idea a slide.\n".repeat(400));
+    let rows = [json!({ "role": "user", "content": body, "meta": { "source": "skill" } }), turn("c1", 960, Some(20)), result("c1")];
+    let estimated = shown(&rows, &[], 4_000, &[]);
+    assert_eq!(category(&estimated, "skills").1, None);
+    let conversation = |status: &Value| row_of(status, "/composition", "messages").0;
+    assert!(conversation(&estimated) < row_of(&estimated, "/composition", "skills").0, "the body is no part of the conversation as well");
+    let status = shown(&rows, &[], 4_000, &[("skills", 900.0)]);
+    assert_eq!(category(&status, "skills"), measured(900.0));
+    assert_eq!(row_of(&status, "/composition", "skills"), measured(900.0));
+    assert_eq!(total(&status), 4_000.0);
 }
 
 /// Every stored picture is 1,400 by 500 pixels: 934 tokens.
@@ -197,6 +218,26 @@ fn a_stored_picture_is_counted_once_and_by_its_own_size() {
     assert_eq!(total(&status), 4_000.0);
     let entries = status["inspection"]["entries"].as_array().expect("entries");
     assert!(entries.iter().any(|entry| entry["kind"] == "attachment" && entry["label"] == "1400×500"), "{entries:?}");
+}
+
+/// A checkpoint of a build that knew no stored size is matched against the signature of its transcript.
+#[test]
+fn the_size_of_a_stored_picture_is_no_part_of_a_transcripts_signature() {
+    struct Sizeless;
+    impl ImageIdentities for Sizeless {
+        fn images(&self, message: &AgentMessage) -> Vec<ImageDescriptor> {
+            Pictures.images(message).into_iter().map(|image| ImageDescriptor { stored_size: None, ..image }).collect()
+        }
+    }
+    let picture = json!([{ "type": "text", "text": "what is wrong here?" }, { "type": "image", "attachmentRef": "ab", "mimeType": "image/png" }]);
+    let messages = [message_of(&json!({ "role": "user", "content": picture })).expect("a message")];
+    // A chain of signatures is kept per owner: under another one the images are described anew.
+    let exact = |owner: &str, images: &dyn ImageIdentities| {
+        let owner = ProviderId::from(owner);
+        let meter = MessageMeter { media: &Pictures, replay_owner: &owner };
+        TranscriptSigner { meter: &meter, images, rows: &Rows }.exact(&messages)
+    };
+    assert_eq!(exact("sized", &Pictures), exact("sizeless", &Sizeless));
 }
 
 #[test]
