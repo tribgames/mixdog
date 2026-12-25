@@ -21,14 +21,15 @@ import {
   toolActivityRedactInlineSecrets,
 } from './transcript-tool-format';
 
-function approvalText(value: unknown, preferredKey: string): string {
+function approvalText(value: unknown, preferredKey: string, tool: string): string {
   const preferred = asRecord(value)?.[preferredKey];
-  return approvalReasonText((typeof preferred === 'string' ? preferred : textOf(value)).trim());
+  return approvalReasonText((typeof preferred === 'string' ? preferred : textOf(value)).trim(), tool);
 }
 
 /** A reason the runtime itself writes (human-gate/gate.mjs constants) in the
- *  UI language; an agent's own words stay as written. */
-export function approvalReasonText(text: string): string {
+ *  UI language; an agent's own words, or a hook rule's, stay as written. */
+export function approvalReasonText(text: string, tool = ''): string {
+  const hookAsked = () => t('A hook asked for your approval.');
   const known: Record<string, () => string> = {
     'This sends or posts on your behalf; it needs your approval.': () =>
       t('This sends or posts on your behalf; it needs your approval.'),
@@ -43,7 +44,10 @@ export function approvalReasonText(text: string): string {
           "Approving lets this schedule's or webhook's runs act without asking, within the bot's permissions. Payments and permanent deletes are never done in runs."
         ),
     // policy/gate.rs DEFAULT_ASK_REASON.
-    'approval requested by hook': () => t('A hook asked for your approval.'),
+    'approval requested by hook': hookAsked,
+    // hook_bus/rules.rs `decision_from_rule`, hook_bus/output.rs `parse_handler_output`: an ask that gave no reason.
+    [`approval requested by hook rule for ${tool}`]: hookAsked,
+    'ask requested by PreToolUse hook': hookAsked,
   };
   return known[text]?.() ?? text;
 }
@@ -474,7 +478,7 @@ export function approvalCardModel(approval: Approval) {
   const switchCard = savedLoginSwitchCard(approval, kind);
   let text =
     switchCard?.text ||
-    approvalText(approval.reason, 'message') ||
+    approvalText(approval.reason, 'message', String(approval.name || '')) ||
     untitledAgentCall ||
     t('Review this tool request before continuing.');
   if (outbound) {
