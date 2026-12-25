@@ -13,8 +13,8 @@ export type StudioNote =
   | { type: 'recent' }
   /** A connector was connected or let go. */
   | { type: 'connectors' }
-  /** A run asked for in this window while its Studio left it: the start answered after that. */
-  | { type: 'started'; job: StudioMediaJob };
+  /** The start `ask` of this window answered after its Studio left it; null: it was refused. */
+  | { type: 'started'; ask: string; job: StudioMediaJob | null };
 type NoteOf<T extends StudioNote['type']> = Extract<StudioNote, { type: T }>;
 
 const readers = new Map<string, Set<(note: StudioNote) => void>>();

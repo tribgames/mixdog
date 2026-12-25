@@ -9,13 +9,19 @@ import {
   useSyncExternalStore,
 } from 'react';
 
+import { awaitedStudioAsks, awaitStudioAsks, answerStudioAsk, type StudioAsk } from './studio-asked-runs';
 import type { StudioAreaDraft } from './studio-area-editor';
 import type { StudioGallerySnapshot } from './studio-asset-gallery';
 import type { StudioAttachments } from './studio-attachments';
 import type { StudioKindRoute } from './studio-draft-cache';
 import type { StudioHostHandover } from './studio-media-job-host';
 import { dedupeStudioJobs } from './studio-media-state';
-import { type StudioMediaJob, type StudioReference, studioReferenceChip } from './studio-media-types';
+import {
+  type QueuedMediaRequest,
+  type StudioMediaJob,
+  type StudioReference,
+  studioReferenceChip,
+} from './studio-media-types';
 import type { StudioGridSection } from './studio-pane-layout';
 import type { StudioPaneWork } from './studio-pane-work';
 import type { MediaAsset, MediaKind, StudioOptions } from './studio-support';
@@ -51,22 +57,34 @@ export interface StudioPaneState {
   hidden: string[];
 }
 
+/** What a pane shows, and the starts still on their way as it left. */
+export type StudioLeavingState = StudioPaneState & { asked: StudioAsk[] };
+
 type PackedReference = Omit<StudioReference, 'url'>;
 
 const packed = ({ url: _shown, ...reference }: StudioReference): PackedReference => reference;
 
-type PackedJob = Omit<StudioMediaJob, 'request'> & {
-  request?: Omit<NonNullable<StudioMediaJob['request']>, 'references'> & { references: PackedReference[] };
-};
+type PackedRequest = Omit<QueuedMediaRequest, 'references'> & { references: PackedReference[] };
+type PackedJob = Omit<StudioMediaJob, 'request'> & { request?: PackedRequest };
+
+const packedRequest = (request: QueuedMediaRequest): PackedRequest => ({
+  ...request,
+  references: request.references.map(packed),
+});
+const unpackedRequest = (request: PackedRequest): QueuedMediaRequest => ({
+  ...request,
+  references: request.references.map(studioReferenceChip),
+});
 
 /** The state as it crosses to another window: each picture's bytes once. */
-export type StudioHandover = Omit<StudioPaneState, 'attachments' | 'jobs'> & {
+export type StudioHandover = Omit<StudioLeavingState, 'attachments' | 'jobs' | 'asked'> & {
   attachments: StudioAttachments<PackedReference>;
   jobs: PackedJob[];
+  asked: (Omit<StudioAsk, 'request'> & { request: PackedRequest })[];
 };
 
-export function packStudioState(state: StudioPaneState): StudioHandover {
-  const { attachments, jobs } = state;
+export function packStudioState(state: StudioLeavingState): StudioHandover {
+  const { attachments, jobs, asked } = state;
   return {
     ...state,
     attachments: {
@@ -74,14 +92,13 @@ export function packStudioState(state: StudioPaneState): StudioHandover {
       pictures: attachments.pictures.map((entry) => entry && packed(entry)),
       keptPictures: attachments.keptPictures.map(packed),
     },
-    jobs: jobs.map(({ request, ...job }) =>
-      request ? { ...job, request: { ...request, references: request.references.map(packed) } } : job
-    ),
+    jobs: jobs.map(({ request, ...job }) => (request ? { ...job, request: packedRequest(request) } : job)),
+    asked: asked.map((ask) => ({ ...ask, request: packedRequest(ask.request) })),
   };
 }
 
-export function unpackStudioState(handover: StudioHandover): StudioPaneState {
-  const { attachments, jobs } = handover;
+export function unpackStudioState(handover: StudioHandover): StudioLeavingState {
+  const { attachments, jobs, asked } = handover;
   return {
     ...handover,
     attachments: {
@@ -89,26 +106,34 @@ export function unpackStudioState(handover: StudioHandover): StudioPaneState {
       pictures: attachments.pictures.map((entry) => entry && studioReferenceChip(entry)),
       keptPictures: attachments.keptPictures.map(studioReferenceChip),
     },
-    jobs: jobs.map(({ request, ...job }) =>
-      request ? { ...job, request: { ...request, references: request.references.map(studioReferenceChip) } } : job
-    ),
+    jobs: jobs.map(({ request, ...job }) => (request ? { ...job, request: unpackedRequest(request) } : job)),
+    asked: asked.map((ask) => ({ ...ask, request: unpackedRequest(ask.request) })),
   };
 }
 
-/** A state no pane shows yet; `owner`: the pane about to. */
-let arrival: { seq: number; state: StudioPaneState; owner: string } | null = null;
+/** A state no pane shows yet, null for the stored one; `owner`: the pane about to. */
+let arrival: { seq: number; state: StudioPaneState | null; owner: string } | null = null;
 let arrivals = 0;
 const arrivalListeners = new Set<() => void>();
 
-/** `state` came from another window: the next pane in sight shows it, made anew if it stands already. */
-export function arriveStudioState(state: StudioPaneState): void {
+function arrive(state: StudioPaneState | null): void {
   arrivals += 1;
   arrival = { seq: arrivals, state, owner: '' };
   for (const listener of arrivalListeners) listener();
 }
 
-/** The state that came for this pane, and how often the pane is made anew for one. */
-export function useStudioArrival(active: boolean): { seq: number; state: StudioPaneState | null } {
+/** `state` came from another window: the next pane in sight shows it, made anew if it stands already. */
+export function arriveStudioState({ asked, ...state }: StudioLeavingState): void {
+  arrive(state);
+  awaitStudioAsks(asked, runStarted);
+}
+
+/** A window that held the Studio stored its draft last: the next pane in sight goes on from that. */
+export const resumeStudioState = (): void => arrive(null);
+
+/** The state that came for this pane, whether it goes on from the stored draft instead, and how often the pane is made
+ *  anew for one. */
+export function useStudioArrival(active: boolean): { seq: number; state: StudioPaneState | null; resumes: boolean } {
   const id = useId();
   useSyncExternalStore(
     (listener) => {
@@ -126,12 +151,13 @@ export function useStudioArrival(active: boolean): { seq: number; state: StudioP
   useEffect(() => {
     if (arrival?.seq === seq) arrival = null;
   }, [seq]);
-  return { seq, state: arrival?.owner === id ? arrival.state : null };
+  const mineNow = arrival?.owner === id ? arrival : null;
+  return { seq, state: mineNow?.state ?? null, resumes: mineNow?.state === null };
 }
 
 interface StandingPane {
   rank(): number;
-  collect(): Promise<StudioPaneState>;
+  collect(): Promise<StudioLeavingState>;
   takeStarted(job: StudioMediaJob): void;
 }
 
@@ -142,14 +168,18 @@ function foremostPane(): StandingPane | undefined {
 }
 
 /** The state of the Studio in sight, as another window can show it on; null where none stands. */
-export async function collectStudioState(): Promise<StudioPaneState | null> {
-  if (arrival) return arrival.state;
+export async function collectStudioState(): Promise<StudioLeavingState | null> {
+  if (arrival?.state) return { ...arrival.state, asked: awaitedStudioAsks() };
   return (await foremostPane()?.collect()) ?? null;
 }
 
-onStudioNote('started', ({ job }) => {
-  if (arrival) arrival.state = { ...arrival.state, jobs: dedupeStudioJobs([job, ...arrival.state.jobs]) };
+function runStarted(job: StudioMediaJob): void {
+  if (arrival?.state) arrival.state = { ...arrival.state, jobs: dedupeStudioJobs([job, ...arrival.state.jobs]) };
   else foremostPane()?.takeStarted(job);
+}
+// A window still loading hears nothing: it finds the run among the core's.
+onStudioNote('started', ({ ask, job }) => {
+  if (!answerStudioAsk(ask, job) && job) runStarted(job);
 });
 
 /** A window's end waits a second for its content: the state goes before that, whatever is still on its way. */
@@ -187,7 +217,7 @@ export function useStudioStanding({
       async collect() {
         const before = live.current.read();
         live.current.leaving();
-        const started = await work.settle(SETTLE_MS);
+        const leave = await work.settle(SETTLE_MS);
         await new Promise<void>((resolve) => {
           if (!mounted.current) {
             resolve();
@@ -201,7 +231,17 @@ export function useStudioStanding({
           setTurn(() => come);
         });
         const state = mounted.current ? live.current.read() : before;
-        return started.length ? { ...state, jobs: dedupeStudioJobs([...started, ...state.jobs]) } : state;
+        const { started, asked } = leave();
+        const known = dedupeStudioJobs([...started, ...state.jobs]);
+        const named = known.filter((job) => job.request).map((job) => job.id);
+        return {
+          ...state,
+          jobs: known,
+          asked: [
+            ...awaitedStudioAsks(),
+            ...asked.map((ask) => ({ ...ask, before: [...new Set([...ask.before, ...named])] })),
+          ],
+        };
       },
     };
     standing.add(pane);

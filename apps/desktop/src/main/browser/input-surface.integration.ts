@@ -60,7 +60,7 @@ export async function exerciseBrowserInputSurface(options: {
       const wrapper = document.querySelector('#loading-tab-fixture .progress-spinner-turn');
       const glyph = wrapper.querySelector('svg');
       return { width: wrapper.offsetWidth, height: wrapper.offsetHeight,
-        glyphWidth: glyph.width.baseVal.value, glyphHeight: glyph.height.baseVal.value };
+        glyphWidth: parseFloat(getComputedStyle(glyph).width), glyphHeight: parseFloat(getComputedStyle(glyph).height) };
     })()`);
     assert.deepEqual(spinner, { width: 15, height: 15, glyphWidth: 15, glyphHeight: 15 });
     log('loading spinner rotation box stays exactly the glyph size');
@@ -89,9 +89,9 @@ export async function exerciseBrowserInputSurface(options: {
       );
       assert.equal(
         await shell.executeJavaScript(
-          `getComputedStyle(document.querySelector('.browser-isolated-pixels > :first-child')).visibility`
+          `document.querySelector('.browser-isolated-pixels > :first-child').getBoundingClientRect().width`
         ),
-        'hidden',
+        600,
         'old pixels must not stretch into the resized pane while a new frame is pending'
       );
     } finally {

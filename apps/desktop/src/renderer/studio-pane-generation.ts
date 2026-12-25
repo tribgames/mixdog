@@ -18,6 +18,7 @@ import {
   studioSlotPut,
   studioWayMissing,
 } from './studio-attachments';
+import { sectionStoreFor } from './section-store';
 import { type posterFromVideo, soundLength } from './studio-media-decode';
 import type { QueuedMediaRequest, StudioMediaJob, StudioReference } from './studio-media-types';
 import {
@@ -432,6 +433,12 @@ export function createStudioGenerationActions({
     setError('');
     // A run joins the board it was queued for; a fresh one, the open board.
     const request = { ...queued, boardId: queued.boardId ?? boardId };
+    const runs = (api && sectionStoreFor(api)?.list('mediaJobs')) ?? [];
+    const ask = work?.ask(
+      request,
+      runs.flatMap((entry) => entry.key ?? [])
+    );
+    let job: StudioMediaJob | null = null;
     try {
       const started = (await callCapability(api, 'startMediaJob', [
         {
@@ -450,14 +457,16 @@ export function createStudioGenerationActions({
         },
       ])) as MediaJob | undefined;
       if (started) {
-        const job: StudioMediaJob = { ...started, request };
-        work?.started(job);
-        setJobs((current) => [job, ...current]);
+        const run: StudioMediaJob = { ...started, request };
+        job = run;
+        setJobs((current) => [run, ...current]);
         return true;
       }
       setError(t("Couldn't start generation."));
     } catch (reason) {
       setError(rawNotice(reason));
+    } finally {
+      if (ask) work?.answered(ask, job);
     }
     return false;
   };

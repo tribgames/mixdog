@@ -1,5 +1,9 @@
 import type { DesktopBrowserPageFrame } from '../shared/contract';
 
+/** Whether the picture shown is the page at the pane's size: only then does a point on it mean that point of the page. */
+export const browserPictureCurrent = (image: HTMLElement | null): boolean =>
+  !image?.hidden && image?.dataset.stale === undefined;
+
 /** Present already-decoded pixels without making React render at compositor
  * cadence. Pixels never publish chrome or prompt facts: those come only from
  * the newest metadata read, so a delayed capture cannot roll them back. */
@@ -14,11 +18,19 @@ export function createBrowserPixelPresentation(host: {
   const prepared = new WeakMap<DesktopBrowserPageFrame, HTMLImageElement>();
   let current: DesktopBrowserPageFrame | null = null;
   let surface: { width: number; height: number } | undefined;
+  /** A picture of another size than the pane's stands unstretched, at its own size, until the page is drawn anew; it takes
+   *  no input (`browserPictureCurrent`). */
   const visibility = () => {
-    if (host.image.current)
-      host.image.current.hidden =
-        current?.surfaceWidth !== undefined &&
-        (!surface || current.surfaceWidth !== surface.width || current.surfaceHeight !== surface.height);
+    const image = host.image.current;
+    if (!image) return;
+    const sized = current?.surfaceWidth !== undefined;
+    const stale =
+      sized && surface && (current?.surfaceWidth !== surface.width || current?.surfaceHeight !== surface.height);
+    image.hidden = sized && !surface;
+    image.style.width = stale ? `${current?.surfaceWidth}px` : '';
+    image.style.height = stale ? `${current?.surfaceHeight}px` : '';
+    if (stale) image.dataset.stale = '';
+    else delete image.dataset.stale;
   };
   return {
     clear(): void {

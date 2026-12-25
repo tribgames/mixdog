@@ -613,6 +613,43 @@ test('a scaled display samples at the window pixel size while input keeps CSS ge
   }
 });
 
+test('a capture that fails after a resize is read again once the page has painted, not after a pause', async () => {
+  const guest = {
+    id: 7,
+    isDestroyed: () => false,
+    getURL: () => 'https://a',
+    getTitle: () => 'A',
+    isLoadingMainFrame: () => false,
+    navigationHistory: { canGoBack: () => false, canGoForward: () => false },
+  };
+  const pixels = { width: 640, height: 480 };
+  let paint;
+  const painted = new Promise((resolve) => {
+    paint = resolve;
+  });
+  let texture;
+  const surface = createBrowserPageSurface({
+    ensureGuest: async () => guest,
+    state: { pageId: () => 'p1', for: () => ({ documentGeneration: 1 }) },
+    cdp: {
+      guestDebugger: async () => ({ sendCommand: async () => ({ cssVisualViewport: { scale: 1 } }) }),
+      bounded: async (work) => work,
+    },
+    viewport: () => ({ ...pixels, zoom: 1, pixels }),
+    capture: async () => {
+      setImmediate(() => {
+        texture = { id: 'gpu2', ...pixels, send: async () => {}, release: () => {} };
+        paint();
+      });
+      throw new Error('UnknownVizError');
+    },
+    captureTexture: () => texture,
+    texturePainted: () => painted,
+  });
+  await assert.rejects(surface.frame('owner', '', undefined, true), /page changed during capture/);
+  assert.equal((await surface.frame('owner', '', undefined, true)).textureId, 'gpu2');
+});
+
 test('a pane resize that lands a DIP off at a fractional scale presents as the requested surface', async () => {
   const record = { documentGeneration: 1 };
   const guest = {

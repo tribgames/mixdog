@@ -5,20 +5,10 @@ import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 
-import { bundleElectronEntry, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
+import { bundleElectronEntry, withoutSeparateSurfaces, withTempWorkspace } from '../../../scripts/electron-harness.mjs';
 import { placeSharp, runElectronFixture } from './electron-fixture.test-helper.mjs';
 
 const source = (path) => fileURLToPath(new URL(path, import.meta.url));
-
-/** The pane's tab menu reaches the content of every separate window by lazy imports; the panes here open none. */
-const otherParts = {
-  name: 'other-parts',
-  setup({ onResolve }) {
-    onResolve({ filter: /-surface$/ }, ({ kind, path }) =>
-      kind === 'dynamic-import' ? { path, external: true } : undefined
-    );
-  },
-};
 
 const runFixture = (native) =>
   withTempWorkspace(
@@ -31,7 +21,7 @@ const runFixture = (native) =>
           entryPoints: [source('../../renderer/test-support/browser-part-windows.tsx')],
           outfile: join(directory, 'pane.js'),
           ...{ bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'error' },
-          plugins: [otherParts],
+          plugins: [withoutSeparateSurfaces],
           define: { 'process.env.NODE_ENV': '"production"' },
         }),
         build({
@@ -64,6 +54,7 @@ for (const native of [false, true]) {
     assert.deepEqual(seen.out.strip, [['moves', true]]);
     assert.deepEqual(seen.out.selected, ['stays'], 'the panel shows its other tab');
     assert.equal(seen.out.mainKept, true);
+    assert.equal(seen.blanks, 0, 'a resize leaves no gap without a picture');
     assert.deepEqual(seen.reloaded, { drawn: 'moves', fits: true }, 'the main window started over');
     assert.match(seen.answered, /moves 700/, 'the agent drives it there');
     assert.equal(seen.withPopup.length, 2);

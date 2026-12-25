@@ -18,7 +18,7 @@ import { redactBrowserUrl } from './redaction';
 import { createSessionGrants } from '../../shared/core-src/runtime/agent/orchestrator/session/human-gate/session-grants.mjs';
 
 /** Approvals wait here for the in-app card's answer (never an OS dialog),
- *  keyed to the one renderer the card was sent to. */
+ *  each with the renderers its card was sent to. */
 type Decision = 'once' | 'session' | 'always' | 'deny';
 
 /** "Allow for this session" answers, in memory: per session and kind of step
@@ -31,10 +31,19 @@ export function endBrowserApprovalSession(sessionId: string): void {
   sessionGrants.end(sessionId);
 }
 registerBrowserApprovalSessionEnder(endBrowserApprovalSession);
-const pending = new Map<
-  string,
-  { owner: WebContents; sessionIds: string[]; finish: (decision: Decision, reason?: string) => void }
->();
+interface PendingApproval {
+  /** The renderers the card is in, with the end of what is followed of each. */
+  cards: ReadonlyMap<WebContents, unknown>;
+  sessionIds: string[];
+  show(window: BrowserWindow): void;
+  finish(decision: Decision, reason?: string): void;
+}
+const pending = new Map<string, PendingApproval>();
+
+/** A window that shows the session came up: the cards that wait for its answer are in it too. */
+export function showBrowserApprovals(window: BrowserWindow, sessionId: string): void {
+  for (const { sessionIds, show } of pending.values()) if (sessionIds.includes(sessionId)) show(window);
+}
 
 /** The store action (human-gate ACTION_KINDS) a standing allow is kept under,
  *  per kind of gated step. `confirm` has none: it always asks. */
@@ -126,6 +135,8 @@ interface BrowserApprovalHooks {
   /** An approval opened while the window is not focused: show an app
    *  notification whose click opens that session. Never takes focus itself. */
   notify?(window: BrowserWindow, requester: { sessionId: string; name: string }): void;
+  /** The windows beside the main one that show one of the sessions: the card is in them too. */
+  cardWindows?(sessionIds: string[]): BrowserWindow[];
   /** The top-level chat a session's card docks in (a sub-agent's root chat). */
   surfaceSessionId?(sessionId: string): string;
   /** Every session with an Electron-local card waiting, after each change
@@ -165,14 +176,14 @@ async function requesterOf(sessionId: string): Promise<ApprovalRequester> {
 }
 
 /** The renderer card's answer (`once`, `always`, `deny`; anything else denies).
- *  Only the renderer the card was sent to can answer it; an unknown, settled
+ *  Only a renderer the card was sent to can answer it; an unknown, settled
  *  or foreign id is ignored. `always` stores a grant only for a bot's own
  *  card; where none was offered (no bot) it is a single allow.
  *  A denial may carry the person's note for the asking agent. */
 export function decideBrowserApproval(sender: WebContents, id: unknown, decision: unknown, reason?: unknown): void {
   if (typeof id !== 'string') return;
   const entry = pending.get(id);
-  if (entry?.owner !== sender) return;
+  if (!entry?.cards.has(sender)) return;
   if (decision === 'always') entry.finish('always');
   else if (decision === 'session') entry.finish('session');
   else if (decision === 'once') entry.finish('once');
@@ -385,7 +396,6 @@ async function askOnCard(
   const audit = (decision: string) => auditStanding(standing, decision);
   const asked = withHumanOnlyApproval(async () => {
     if (signal?.aborted || window.isDestroyed() || window.webContents.isDestroyed()) return false;
-    const contents = window.webContents;
     const id = randomUUID();
     const [files, captured] = await Promise.all([
       request.files
@@ -400,25 +410,47 @@ async function askOnCard(
       cleanPageTitle(request.pageTitle, request.url) ?? cleanPageTitle(captured?.pageTitle, request.url);
     const favicon = request.favicon || captured?.favicon;
     const snapshot = request.snapshot || captured?.snapshot;
-    const send = (payload: unknown) => {
-      if (!window.isDestroyed() && !contents.isDestroyed()) contents.send(DESKTOP_IPC.browserApproval, payload);
-    };
     return await new Promise<boolean>((resolve, reject) => {
       let settled = false;
-      // The card lives in this renderer document: leaving it (reload,
-      // navigation, crash, teardown) denies, so the human-only lock is freed.
-      const onDocumentGone = () => finish('deny');
-      const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
-        if (details.isMainFrame && !details.isSameDocument) finish('deny');
+      const cards = new Map<WebContents, { window: BrowserWindow; unfollow(): void }>();
+      const sendTo = (contents: WebContents, payload: unknown) => {
+        if (!contents.isDestroyed()) contents.send(DESKTOP_IPC.browserApproval, payload);
       };
+      const send = (payload: unknown) => {
+        for (const contents of cards.keys()) sendTo(contents, payload);
+      };
+      const show = (shownIn: BrowserWindow) => {
+        const contents = shownIn.webContents;
+        if (cards.has(contents) || shownIn.isDestroyed() || contents.isDestroyed()) return;
+        // The card lives in that renderer document: once every document that has it is left (reload,
+        // navigation, crash, teardown) it is denied, so the human-only lock is freed.
+        const onDocumentGone = () => {
+          unfollow();
+          if (cards.size > 1) cards.delete(contents);
+          else finish('deny');
+        };
+        const onNavigation = (details: { isMainFrame: boolean; isSameDocument: boolean }) => {
+          if (details.isMainFrame && !details.isSameDocument) onDocumentGone();
+        };
+        const unfollow = () => {
+          contents.removeListener('did-start-navigation', onNavigation as never);
+          contents.removeListener('render-process-gone', onDocumentGone);
+          contents.removeListener('destroyed', onDocumentGone);
+          shownIn.removeListener('closed', onDocumentGone);
+        };
+        cards.set(contents, { window: shownIn, unfollow });
+        contents.on('did-start-navigation', onNavigation as never);
+        contents.on('render-process-gone', onDocumentGone);
+        contents.once('destroyed', onDocumentGone);
+        shownIn.once('closed', onDocumentGone);
+        sendTo(contents, card);
+      };
+      const onAbort = () => finish('deny');
       const finish = (decision: Decision, reason = '') => {
         if (settled) return;
         settled = true;
-        signal?.removeEventListener('abort', onDocumentGone);
-        contents.removeListener('did-start-navigation', onNavigation as never);
-        contents.removeListener('render-process-gone', onDocumentGone);
-        contents.removeListener('destroyed', onDocumentGone);
-        window.removeListener('closed', onDocumentGone);
+        signal?.removeEventListener('abort', onAbort);
+        for (const { unfollow } of cards.values()) unfollow();
         pending.delete(id);
         publishPendingSessions();
         send({ id, closed: true });
@@ -445,16 +477,13 @@ async function askOnCard(
         }
       };
       const surfaceSessionId = hooks.surfaceSessionId?.(request.sessionId) || request.sessionId;
-      pending.set(id, { owner: contents, sessionIds: [surfaceSessionId, request.sessionId], finish });
+      const sessionIds = [surfaceSessionId, request.sessionId];
+      pending.set(id, { cards, sessionIds, show, finish });
       publishPendingSessions();
-      signal?.addEventListener('abort', onDocumentGone, { once: true });
-      contents.on('did-start-navigation', onNavigation as never);
-      contents.on('render-process-gone', onDocumentGone);
-      contents.once('destroyed', onDocumentGone);
-      window.once('closed', onDocumentGone);
+      signal?.addEventListener('abort', onAbort, { once: true });
       const pageOrigin = originOfUrl(request.url);
       const safeReceiverOrigin = request.receiverOrigin ? originOfUrl(request.receiverOrigin) : '';
-      send({
+      const card = {
         id,
         action: request.action,
         url: cardDisplayUrl(request.url),
@@ -478,8 +507,9 @@ async function askOnCard(
         // What "always allow" would change, or null when it only asks once.
         remember: canRemember ? { kinds: request.kinds, ...(life ? { session: true } : {}) } : null,
         ...(isCertainPayment(request) ? { payment: true } : {}),
-      });
-      if (!window.isDestroyed() && !window.isFocused()) {
+      };
+      for (const shownIn of [window, ...(hooks.cardWindows?.(sessionIds) ?? [])]) show(shownIn);
+      if (![...cards.values()].some((shown) => shown.window.isFocused())) {
         hooks.notify?.(window, { sessionId: request.sessionId, name: requester.name || ownBot });
       }
     });

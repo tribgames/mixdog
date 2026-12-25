@@ -36,7 +36,7 @@ import {
   useStudioSlotDrops,
 } from './studio-reference-ways';
 import { StudioDropNote, useStudioDrag } from './studio-attach-drag';
-import { StudioInputIcon } from './studio-input-icon';
+import { StudioInputIcon, StudioPicture } from './studio-input-icon';
 import { StudioAttachMenu } from './studio-attach-menu';
 import type { StudioRecentItem } from './studio-pane-references';
 import { studioRoomSize } from './studio-request-options';
@@ -192,7 +192,7 @@ export function StudioReferenceChips({
                 if (!drag.justEnded()) void onOpenReference(reference, index);
               }}
             >
-              <img src={reference.url} alt="" draggable={false} />
+              <StudioPicture src={reference.url} input="image" />
               <SlotCue action={cue} />
             </button>
             {references.length > 1 && (

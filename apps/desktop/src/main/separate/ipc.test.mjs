@@ -77,6 +77,17 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   assert.throws(() => main.ask(main.own, { type: 'self-handover' }), /rejected/);
 });
 
+test('a report of another shape is refused where it arrives, and its page goes on', (t) => {
+  t.mock.method(console, 'error', () => {});
+  const main = setup(registerSeparateMainIpc);
+  main.report(main.own, { type: 'prepare', part: { kind: 'shell' } });
+  main.report(main.own, { type: 'move', screen: { x: 'left' } });
+  const separate = setup(registerSeparateSelfIpc);
+  separate.report(separate.own, { type: 'self-collected', id: 'first' });
+  separate.report(separate.own, { type: 'self-end' });
+  assert.deepEqual([main.calls, separate.calls], [[], [['own.end', 5]]]);
+});
+
 test('a part is named by its own fields alone', () => {
   assert.deepEqual(requiredPart({ kind: 'settings', preload: 'x' }), { kind: 'settings' });
   assert.deepEqual(requiredPart({ kind: 'terminal', sessionId: 's', tabIds: [] }), {

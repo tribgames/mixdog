@@ -1,10 +1,31 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { BrowserApprovalCard, BrowserApprovalHost, useBrowserApprovals } from '../BrowserApprovalHost';
 import BrowserPane from '../BrowserPane.lazy';
 import { standBrowserPanel } from '../browser-page-request';
 import { type BrowserPart, takeBrowserPartBack } from '../browser-windows';
 import { PANE_DOCK_CLOSE_EVENT } from '../pane-dock-chrome';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
+
+/** The step of the agent that waits for an answer, under its page: the chat it docks in stands in another window. */
+export function WaitingApproval({ sessionId }: { sessionId: string }) {
+  const [prompt, ...others] = useBrowserApprovals(sessionId);
+  return (
+    <>
+      <BrowserApprovalHost />
+      {prompt && (
+        <div className="separate-approval">
+          <BrowserApprovalCard
+            key={prompt.id}
+            prompt={prompt}
+            queueLabel={others.length ? `1/${others.length + 1}` : undefined}
+            hostSessionId={sessionId}
+          />
+        </div>
+      )}
+    </>
+  );
+}
 
 /** The pages themselves go along in the main process (main/browser/part-views.ts), which gives this window its tabs. */
 function Surface({ part: given, onClose }: SeparateSurfaceProps<BrowserPart>) {
@@ -27,7 +48,12 @@ function Surface({ part: given, onClose }: SeparateSurfaceProps<BrowserPart>) {
     };
   }, [sessionId]);
   useEffect(() => standBrowserPanel(part), [part]);
-  return <BrowserPane sessionId={sessionId} active foreground focusAddressOnActivate={false} />;
+  return (
+    <>
+      <BrowserPane sessionId={sessionId} active foreground focusAddressOnActivate={false} />
+      <WaitingApproval sessionId={sessionId} />
+    </>
+  );
 }
 
 export const browserSurface: SeparateSurface<BrowserPart> = {

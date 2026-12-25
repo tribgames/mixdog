@@ -6,6 +6,15 @@
 .separate-frame .topbar[data-page-moves] {
   -webkit-app-region: no-drag;
 }
+.separate-approval {
+  flex: none;
+  display: grid;
+  justify-items: center;
+  max-height: 60%;
+  overflow: auto;
+  padding: 12px;
+  border-top: 1px solid var(--mx-border-muted);
+}
 .separate-failure {
   flex: 1;
   display: grid;

@@ -45,8 +45,10 @@ function setup({ placeable = true } = {}) {
         contentBounds: () => window.rect,
         zoom: () => 1,
         bounds: () => window.rect,
+        frame: () => window.maximized ?? window.rect,
         setBounds: (next) => {
           window.rect = next;
+          window.maximized = null;
         },
         show: ({ active }) => window.log.push(active ? 'show' : 'show inactive'),
         hide: () => window.log.push('hide'),
@@ -64,7 +66,11 @@ function setup({ placeable = true } = {}) {
       made.push(window);
       return window;
     },
-    bounds: { last: (kind) => kept.get(kind), remember: (kind, rect) => kept.set(kind, rect), flush: async () => {} },
+    bounds: {
+      last: (kind) => kept.get(kind),
+      remember: (kind, rect) => kept.set(kind, rect),
+      flush: async () => 'written',
+    },
     screens: { workAreaFor: () => area },
     cursor: () => ({ ...cursor }),
     placeable,
@@ -130,6 +136,7 @@ test('a carried part stands under the pointer, rests where it is let go, and its
   // Main's own parts hear of the end while the window still stands.
   assert.deepEqual(changes, [
     ['opened', 1, true],
+    ['live', 1, true],
     ['closed', 1, true],
   ]);
 });
@@ -250,6 +257,82 @@ test('a page that crashes starts again in its frame; one that keeps crashing giv
   }
   assert.equal(window.alive, false);
   assert.deepEqual(told.at(-1).handover, { scroll: 2 });
+});
+
+test('another window that crashes leaves the one under the pointer there', async () => {
+  const { windows, made, point } = setup();
+  await windows.open(1, { kind: 'studio' }, false);
+  await windows.begin(2, carry);
+  for (let times = 0; times < 5; times += 1) made[0].events.crashed('crashed');
+  await settled();
+  assert.equal(made[0].alive, false);
+  point(1500, 300);
+  assert.equal(made[1].rect.x, 1450);
+});
+
+test('a window whose page crashes under its own drag is let go', async () => {
+  const { windows, made, point } = setup();
+  await windows.open(1, terminal, false);
+  windows.own.grab(1);
+  point(600, 600);
+  made[0].events.crashed('crashed');
+  const { rect } = made[0];
+  point(900, 700);
+  assert.deepEqual(made[0].rect, rect);
+});
+
+test('the main window goes to the tray or the app quits: nothing follows the pointer any more', async () => {
+  const { windows, made, point } = setup();
+  await windows.begin(1, carry);
+  point(1500, 300);
+  windows.prepare({ kind: 'studio' });
+  windows.mainHidden();
+  assert.equal(made[1].alive, false, 'the frame no press opened');
+  const { rect } = made[0];
+  point(900, 500);
+  assert.deepEqual(made[0].rect, rect);
+  assert.equal(windows.list().length, 1);
+  await windows.begin(2, { ...carry, part: { kind: 'browser', sessionId: 's1' } });
+  const stopped = windows.dispose();
+  const last = made[2].rect;
+  point(10, 10);
+  assert.deepEqual(made[2].rect, last);
+  assert.equal(await stopped, 'written', 'the places are on the disk');
+});
+
+test("a page answers only for its own window's part", async () => {
+  const { windows, made, told } = setup();
+  await windows.open(1, terminal, false);
+  await windows.open(2, { kind: 'studio' }, false);
+  windows.own.live(1);
+  windows.own.live(2);
+  made[0].events.close();
+  const { id } = made[0].sent.at(-1);
+  windows.own.collected(2, id, { forged: true });
+  windows.own.collected(1, id, { scroll: 1 });
+  await settled();
+  assert.deepEqual(told.at(-1).handover, { scroll: 1 });
+});
+
+test('a press on its own title bar moves nothing; dragged, a maximised window comes down under the pointer', async () => {
+  const { windows, made, point } = setup();
+  await windows.open(1, terminal, false);
+  const [window] = made;
+  window.rect = { x: 300, y: 200, width: 600, height: 400 };
+  window.maximized = { ...area };
+  const press = () => {
+    windows.own.grab(1);
+  };
+  point(960, 10);
+  press();
+  point(962, 11);
+  windows.own.letGo(1);
+  assert.deepEqual(window.maximized, area, 'a click');
+  press();
+  point(960, 40);
+  assert.deepEqual(window.rect, { x: 659, y: 29, width: 600, height: 400 });
+  windows.own.letGo(1);
+  assert.deepEqual(window.rect, { x: 659, y: 29, width: 600, height: 400 });
 });
 
 test('where no window can be placed the part comes off when it is let go', async () => {

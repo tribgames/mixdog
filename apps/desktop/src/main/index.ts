@@ -149,6 +149,7 @@ import { createBootTimeline } from './boot-timeline';
 import { reportDefaultsSeparation } from './protocol/defaults-separation';
 import { ensurePrivateRuntimeRoot, resolveRuntimeRoot } from '../shared/core-src/runtime/shared/runtime-root.mjs';
 import type { BrowserHost } from './browser/host-types';
+import { isBrowserViewPart, separateBrowserHost } from './browser/part-views';
 import { claimResources } from './host/claim-resources';
 import type { ComputerHost } from './computer';
 import type { ComputerCommand } from './computer/shared/types';
@@ -750,6 +751,10 @@ function pushToSeparateWindows(channel: string, ...args: unknown[]): void {
     if (rights.pushes.has(channel) && !window.isDestroyed()) window.webContents.send(channel, ...args);
   }
 }
+const separateWindowOf = (contentsId: number): BrowserWindow | null =>
+  [...separateFrames.keys()].find((window) => !window.isDestroyed() && window.webContents.id === contentsId) ?? null;
+const appInFront = (): boolean =>
+  [mainWindow, ...separateFrames.keys()].some((each) => each && !each.isDestroyed() && each.isFocused());
 const separateScreenWatchers = new Set<() => void>();
 const separateScreens = {
   windows: () => separateFrames.keys(),
@@ -924,6 +929,7 @@ function ensureVisualize(): Promise<DesktopVisualize> {
         [...separateFrames]
           .filter(([, { pushes }]) => pushes.has(DESKTOP_IPC.visualizeChanged))
           .map(([window]) => window),
+      appInFront,
       invokeDesktopOperation: (method, args) => localService.invokeDesktopOperation(method, args),
       browserAvailable: () => browserFeatureInstalled,
       watchBrowserTab: (sessionId, requestId) => {
@@ -1055,6 +1061,10 @@ function installBrowserApprovalHooks(mod: BrowserSubsystem): void {
     },
     audit: browserApprovalGrants.audit,
     downloadsDir: () => app.getPath('downloads'),
+    cardWindows: (sessionIds) =>
+      separateWindows
+        .holders((part) => isBrowserViewPart(part) && sessionIds.includes(part.sessionId))
+        .flatMap((contentsId) => separateWindowOf(contentsId) ?? []),
     surfaceSessionId: (sessionId) => mod.approvalSurfaceSessionId(sessionId, approvalSources),
     // These Electron dialogs are not core requests. Paired phones get only their waiting session ids.
     onPendingSessions: (sessionIds) => hostRole.host.reports.browserApprovalSessions(sessionIds),
@@ -1926,6 +1936,7 @@ function disposeDesktopResources(): Promise<void> {
   computerUseOverlay = null;
   desktopPet?.dispose();
   desktopPet = null;
+  const separateWindowsStopped = separateWindows.dispose();
   if (!disposalPromise) {
     diagnostics?.write('desktop-stop');
     // Paired phones' whole-PC screen sessions release their held keys and
@@ -1986,6 +1997,7 @@ function disposeDesktopResources(): Promise<void> {
       localConnection.dispose(),
       windowStateFlush,
       ...[...windowStates.values()].map((state) => state.flush()),
+      separateWindowsStopped,
       flushPaneLayoutFiles(),
       diagnostics?.flush(),
     ])
@@ -3097,8 +3109,7 @@ function createLocalBrowserHost(
  *  focusing it clears the signal. */
 function attendTurns(window: BrowserWindow): void {
   const attention = createTurnAttention({
-    isFocused: () =>
-      [mainWindow, ...separateFrames.keys()].some((each) => each && !each.isDestroyed() && each.isFocused()),
+    isFocused: appInFront,
     shows: (sessionId) => windowHasSessionOpen(window, sessionId),
     allows: (sessionId) => allowsTaskbarFlash(pcNotificationView(), notificationConversation(sessionId), Date.now()),
     flashFrame: (flag) => {
@@ -3149,7 +3160,7 @@ function attachLocalWindowLifecycle(
     browserHostDisposal = Promise.all([browserHostDisposal, disposeWindowHost]).then(() => undefined);
     mainWindow = null;
     turnAttentions.delete(window);
-    separateWindows.dispose();
+    void separateWindows.dispose();
   });
 }
 
@@ -3186,6 +3197,10 @@ const separateWindows = createSeparateWindows({
   cursor: () => screen.getCursorScreenPoint(),
   placeable: separatePlaceable,
   diagnose: (event, fields) => diagnostics?.write(event, fields),
+});
+separateWindows.watch(({ type, part, contentsId }) => {
+  const window = type === 'live' && isBrowserViewPart(part) ? separateWindowOf(contentsId) : null;
+  if (window && isBrowserViewPart(part)) loadedBrowserSubsystem?.showBrowserApprovals(window, part.sessionId);
 });
 
 function createSeparateWindow(
@@ -3239,7 +3254,7 @@ function installSeparateWindow(
   const disposeIpc = installWindowIpc(
     window,
     localConnection,
-    mainWindow && createBrowserIpcProxy(mainWindow),
+    mainWindow && separateBrowserHost(createBrowserIpcProxy(mainWindow), part),
     // A page that lost its storage starts over in a new process and reads it again: the main window holds the rescue.
     {
       lost: () => !window.isDestroyed() && window.webContents.forcefullyCrashRenderer(),

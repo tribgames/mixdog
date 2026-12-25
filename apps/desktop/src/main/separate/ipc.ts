@@ -19,8 +19,11 @@ import type { SeparateWindows } from './registry';
 
 type Fields = Record<string, unknown>;
 
+/** A page sent something of another shape than agreed. */
+class SeparateMessageError extends TypeError {}
+
 const refuse = (what: string): never => {
-  throw new TypeError(`A separate window needs ${what}.`);
+  throw new SeparateMessageError(`A separate window needs ${what}.`);
 };
 
 const fields = (value: unknown): Fields | null =>
@@ -92,7 +95,14 @@ function guarded({ window, ipcMain }: SeparateIpcOptions) {
     },
     listen(listener: (report: SeparateReport) => void): void {
       ipcMain.on(SEPARATE_IPC.report, (event, report: unknown) => {
-        if (own(event) && fields(report)) listener(report as SeparateReport);
+        if (!own(event) || !fields(report)) return;
+        try {
+          listener(report as SeparateReport);
+        } catch (error) {
+          // A report has no answer to carry the refusal, and an error thrown here would be the whole app's.
+          if (!(error instanceof SeparateMessageError)) throw error;
+          console.error(error.message);
+        }
       });
     },
   };

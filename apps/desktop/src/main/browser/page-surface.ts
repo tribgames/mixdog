@@ -41,6 +41,8 @@ export interface BrowserPageSurfaceHost {
     signal?: AbortSignal
   ): Promise<BrowserScreenshotCapture>;
   captureTexture?(guest: WebContents, documentId: string, pixels: Size): BrowserDisplayTexture | undefined;
+  /** The page's next GPU frame. */
+  texturePainted?(guest: WebContents): Promise<void>;
   releaseCapture?(guest: WebContents): void;
   currentGuest?(sessionId: string): WebContents | null;
   /** False while another window has the page: this pane's size and zoom are remembered, not applied. */

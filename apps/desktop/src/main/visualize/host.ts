@@ -2,7 +2,7 @@ import { basename, dirname } from 'node:path';
 import type { BrowserWindow, NativeImage, WebContents } from 'electron';
 
 import { DESKTOP_IPC } from '../../shared/contract';
-import { isSessionOnScreen } from '../screen-sessions';
+import { paintedSessionIds } from '../screen-sessions';
 import {
   type DesktopVisualizeEvent,
   VISUALIZE_THUMBNAIL_MAX_BYTES,
@@ -344,6 +344,8 @@ export function createDesktopVisualize(options: {
   window(): BrowserWindow | null;
   /** The windows parts of the main one stand in by themselves, on its connection and in its web session. */
   separateWindows?(): readonly BrowserWindow[];
+  /** Whether a window of the app has the focus, one without visuals included. */
+  appInFront?(): boolean;
   invokeDesktopOperation(method: string, args: unknown[]): Promise<unknown>;
   browserAvailable(): boolean;
   watchBrowserTab?(sessionId: string, requestId: string): { page: Promise<string | null>; cancel(): void } | undefined;
@@ -587,18 +589,18 @@ export function createDesktopVisualize(options: {
       if (desktop === 'visible' || (await viewer.remoteViewing(sessionId))) return 'visible';
       return (await remoteConversation(sessionId)) ? 'remote' : desktop;
     },
-    // The window's own state, then the sessions its renderer reports painting
-    // (one per pane, read only while the window is in front), else a paired
-    // device showing the session.
+    // The sessions the pages of the windows report painting (one per pane), read while one of the app's windows is in
+    // front, else a paired device showing the session, else the state of the windows.
     async sessionReach(sessionId) {
       if (await viewer.remoteViewing(sessionId)) return 'shown';
-      const window = liveWindow();
-      if (window && isSessionOnScreen(window, sessionId)) return 'shown';
+      const up = allWindows().filter((window) => window.isVisible() && !window.isMinimized());
+      const inFront = options.appInFront?.() ?? up.some((window) => window.isFocused());
+      if (inFront && up.some((window) => paintedSessionIds(window).includes(sessionId))) return 'shown';
       for (const apart of separateWindows())
         if (apart.isFocused() && (await sessionBodyShown(apart, sessionId))) return 'shown';
       if (await remoteConversation(sessionId)) return 'remote';
-      if (!window || window.isMinimized() || !window.isVisible()) return 'hidden';
-      return window.isFocused() ? 'not-open' : 'background';
+      if (!up.length) return 'hidden';
+      return inFront ? 'not-open' : 'background';
     },
     capture: captureBody,
     chooseExportPath: (request) =>
