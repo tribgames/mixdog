@@ -72,13 +72,6 @@ function roomSeatOf(sessionId: string, sources: RequesterSources) {
   return member ? { member, chain } : null;
 }
 
-/** The conversations a sub-agent works for, nearest first: its spawn parents and the one those work for. */
-export function conversationsOver(sessionId: string, agentPool: readonly DesktopAgentPoolRow[]): string[] {
-  const chain = agentRowChain(sessionId, agentPool);
-  const over = [...chain.map((row) => text(row.parentSessionId)), text(chain.at(-1)?.ownerSessionId)];
-  return [...new Set(over)].filter((id) => id && id !== sessionId);
-}
-
 /** The top-level chat a session's approvals surface in: a sub-agent → the
  *  session it works for; a room member (and its sub-agents) → the room's log,
  *  where the room shows its approvals; anything else itself. A task session a

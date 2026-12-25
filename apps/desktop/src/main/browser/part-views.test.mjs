@@ -16,6 +16,12 @@ import { BrowserSessionRegistry } from './session-registry.ts';
 import { createBrowserSessionTabStrip } from './session-tab-strip.ts';
 import { controlSessionTab } from './tabs-close-result.ts';
 import { createBrowserTabs } from './tabs.ts';
+import { agentHomeSessionId } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
+import {
+  roomMemberSessionId,
+  roomSessionId,
+} from '../../shared/core-src/runtime/agent/orchestrator/session/agent-room.mjs';
+import { conversationsOver } from '../../shared/surface-owner.ts';
 
 const S = 'session';
 const part = (...tabIds) => ({ kind: 'browser', sessionId: S, ...(tabIds.length ? { tabIds } : {}) });
@@ -497,4 +503,34 @@ test("a conversation's sub-agents have their browser in its window, until the ma
   assert.equal(views.windowOfGuest(guest), 'main');
   assert.equal(views.currentGuest('sub'), guest);
   assert.equal(views.home('below'), null);
+});
+
+test("a room's members and a bot's task sessions have their browser in the window of the room or the bot's chat", async () => {
+  const room = roomSessionId('abc123');
+  const member = roomMemberSessionId('abc123', 'watcher');
+  const home = agentHomeSessionId('watcher');
+  const works = (sessionId, ownerSessionId) => ({ sessionId, parentSessionId: ownerSessionId, ownerSessionId });
+  const sources = {
+    sessions: [
+      { id: 'task', taskAgent: 'watcher', taskFrom: 'home' },
+      { id: 'room-task', taskAgent: 'watcher', taskFrom: 'room' },
+    ],
+    pool: [works('member-sub', member), works('task-sub', 'task')],
+  };
+  const over = (sessionId) => conversationsOver(sessionId, sources);
+  for (const [sessionId, below, stranger] of [
+    [room, [member, 'member-sub'], 'task'],
+    [home, ['task', 'task-sub'], 'room-task'],
+  ]) {
+    const { views } = fixture(['one'], over);
+    const conversation = { kind: 'conversation', sessionId };
+    views.open(conversation, 'conversation');
+    const own = separateBrowserHost({ browserPageMetadata: async (viewer) => viewer }, conversation, undefined, over);
+    for (const id of below) {
+      assert.equal(views.home(id)?.window, 'conversation', id);
+      assert.equal(await own.browserPageMetadata(id), browserPartViewer({ kind: 'conversation', sessionId: id }));
+    }
+    assert.equal(views.home(stranger), null);
+    await assert.rejects(async () => own.browserPageMetadata(stranger), /another session/);
+  }
 });

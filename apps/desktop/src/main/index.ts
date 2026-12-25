@@ -148,7 +148,7 @@ import type { VisualizeHostEvent } from '../shared/visualize';
 import { createBootTimeline } from './boot-timeline';
 import { reportDefaultsSeparation } from './protocol/defaults-separation';
 import { ensurePrivateRuntimeRoot, resolveRuntimeRoot } from '../shared/core-src/runtime/shared/runtime-root.mjs';
-import { conversationsOver } from './browser/approval-requester';
+import { conversationsOver } from '../shared/surface-owner';
 import type { BrowserHost } from './browser/host-types';
 import { isBrowserViewPart, separateBrowserHost } from './browser/part-views';
 import { claimResources } from './host/claim-resources';
@@ -1042,7 +1042,8 @@ let latestSessions: readonly DesktopSessionSummary[] = [];
 // A sub-agent asks as its root bot and its notification opens the top-level chat.
 let latestAgentPool: readonly DesktopAgentPoolRow[] = [];
 const approvalSources = { sessions: () => latestSessions, agentPool: () => latestAgentPool };
-const conversationsOverSession = (sessionId: string) => conversationsOver(sessionId, latestAgentPool);
+const conversationsOverSession = (sessionId: string) =>
+  conversationsOver(sessionId, { sessions: latestSessions, pool: latestAgentPool });
 /** A session's conversation for the notification decision, from the roster. */
 const notificationConversation = (sessionId: string): NotificationConversation =>
   notificationConversationOf(latestSessions.find((session) => session.id === sessionId) ?? { id: sessionId });
