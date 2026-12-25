@@ -235,6 +235,18 @@ const BROWSER_PANEL_CALLS: ReadonlySet<string> = new Set([
 const PAGE_RELEASES: ReadonlySet<string> = new Set(['browserRemoteTabClose', 'browserReleasePage']);
 // It fills in the tab shown, so it keeps its place among the controls.
 const CREDENTIAL_FILL_CALL = 'browserCredentialFill';
+/** Changes that hold a lane of the browser panel no longer than their caller waits (the router's deadline): one the PC never answers
+ *  would hold every later one. One still waiting then never leaves. */
+const BROWSER_CHANGES: ReadonlySet<string> = new Set([
+  VIEW_STREAM_CALL,
+  VIEW_SIGNAL_CALL,
+  VIEW_CONTROL_CALL,
+  VIEW_ORDERED_CONTROL_CALL,
+  CREDENTIAL_FILL_CALL,
+  ...PAGE_RELEASES,
+  'browserRemoteTabOpen',
+]);
+export const endsWithItsCaller = (method: string): boolean => BROWSER_CHANGES.has(method);
 // Runs until the import has ended; its progress is pushed.
 const BROWSER_IMPORT_CALL = 'browserProfileImportStart';
 
@@ -402,7 +414,7 @@ export function createRemoteCallQueue(
     return running;
   };
   return {
-    /** `signal`: a read whose caller stopped waiting leaves its lane at once: never run if it still waits, its slot freed if it
+    /** `signal`: a read, or a change of the browser panel, whose caller stopped waiting leaves its lane at once: never run if it still waits, its slot freed if it
      *  runs (a request already sent cannot be taken back; its answer is dropped). */
     run(
       method: string,
@@ -412,25 +424,38 @@ export function createRemoteCallQueue(
     ): Promise<void> {
       if (TERMINAL_METHODS.has(method)) return terminal.run(method, task);
       if (TURN_ANSWERS.has(method)) return turnAnswers.run(method, task);
-      if (method === VIEW_STREAM_CALL) return viewStreams.run(method, task);
-      if (method === VIEW_CONTROL_CALL || method === CREDENTIAL_FILL_CALL) return viewControls.run(method, task);
+      if (method === VIEW_STREAM_CALL) return viewStreams.run(method, task, signal);
+      if (method === VIEW_CONTROL_CALL || method === CREDENTIAL_FILL_CALL)
+        return viewControls.run(method, task, signal);
       if (method === VIEW_ORDERED_CONTROL_CALL)
-        return viewControls.run(method, async () => {
-          void task();
-        });
+        return viewControls.run(
+          method,
+          async () => {
+            void task();
+          },
+          signal
+        );
       if (method === VIEW_SIGNAL_CALL) {
         const streams = viewStreams.writesSettled();
-        return viewSignals.run(method, async () => {
-          await streams;
-          await task();
-        });
+        return viewSignals.run(
+          method,
+          async () => {
+            await streams;
+            await task();
+          },
+          signal
+        );
       }
       if (PAGE_RELEASES.has(method)) {
         const streams = viewStreams.writesSettled();
-        return browserPanel.run(method, async () => {
-          await streams;
-          await task();
-        });
+        return browserPanel.run(
+          method,
+          async () => {
+            await streams;
+            await task();
+          },
+          signal
+        );
       }
       if (BROWSER_PANEL_CALLS.has(method)) return browserPanel.run(method, task, signal);
       if (method === BROWSER_IMPORT_CALL) return browserImports.run(method, task);
@@ -584,8 +609,8 @@ function createCallLane(concurrency: number) {
     run(method: string, task: () => Promise<void>, signal?: AbortSignal): Promise<void> {
       if (closed) return Promise.reject(new Error('Remote client disconnected.'));
       const read = isRead(method);
-      // A mutation holds its place to the end: what is queued after it relies on its order.
-      const stops = read ? signal : undefined;
+      // Any other mutation holds its place to the end: what is queued after it relies on its order.
+      const stops = read || BROWSER_CHANGES.has(method) ? signal : undefined;
       if (stops?.aborted) return Promise.reject(abortError());
       const result = new Promise<void>((resolve, reject) => {
         const entry: Entry = {
@@ -607,7 +632,8 @@ function createCallLane(concurrency: number) {
         () => undefined,
         () => undefined
       );
-      if (!read) lastWrite = ended;
+      // One withdrawn ends before those queued ahead of it.
+      if (!read) lastWrite = Promise.all([lastWrite, ended]).then(() => undefined);
       lastCall = Promise.all([lastCall, ended]).then(() => undefined);
       pump();
       return result;

@@ -3,7 +3,7 @@ import { methodInfo } from '../../../../packages/protocol-client/src/method-tabl
 import { armCallWatch, liveClock, type SendAttempt, type SendLink } from './remote-shim-call-watch';
 import { firstFrame, scopeClient } from '../../../mobile/src/phone-send-scope';
 import { remoteConnectionInterruptedError } from './remote-connection-state';
-import { replacesAttach, runQueued } from './remote-protocol-queue';
+import { endsWithItsCaller, replacesAttach, runQueued } from './remote-protocol-queue';
 import type { RemoteShimContext } from './remote-shim-state';
 
 /** What an adapter reaches the core through. */
@@ -227,7 +227,8 @@ export function createProtocolRouter(
       // when it is handed on (invoke, :239). A call held by the gate cannot time out, so one that timed out was always run.
       let settle = (): void => undefined;
       // The queue's hold on a call that can be stopped, let go when the caller stops it or its deadline does.
-      const slot = signal ? new AbortController() : undefined;
+      const change = endsWithItsCaller(method);
+      const slot = signal || change ? new AbortController() : undefined;
       const onAbort = (): void => {
         settle();
         reject(abortError());
@@ -274,10 +275,12 @@ export function createProtocolRouter(
         // An attempt given up on (its prompt may be back in the composer, its pairing replaced) is not sent: not when its slot
         // opens, so the client it would take then is never that of a pairing it was not made for, and no mutation of it after.
         const abandoned = (): boolean =>
-          signal?.aborted === true || (attempt !== undefined && (attempt.withdrawn() || !waiting.has(id)));
+          slot?.signal.aborted === true || (attempt !== undefined && (attempt.withdrawn() || !waiting.has(id)));
         const host: PhoneProtocolHost = {
           ...link.host,
           client: () => {
+            // Later changes went ahead of what a change given up on still had to send.
+            if (change && abandoned()) throw remoteConnectionInterruptedError();
             const current = link.host.client();
             return scopeClient(attempt ? attemptClient(current, attempt, abandoned) : current, claim, transferProgress);
           },
