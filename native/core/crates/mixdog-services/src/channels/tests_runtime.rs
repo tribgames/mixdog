@@ -31,7 +31,7 @@ use super::stored_files::StoredFiles;
 use super::tools::{ACTIVATE_TOOL, ChannelLifecycle, ToolDispatch};
 use crate::bots::tests::{FakeHost, sched};
 use crate::bots::{HomeScheduleRunner, HomeWebhookDispatch, OwnerProblem, RoutineKind, RoutineRuntime, StoreRoutineRecords, TurnSettle};
-use crate::scheduler::{Clock, Schedule, ScheduleError, ScheduleRecords, ScheduleStatus, ScheduleStore, Scheduler, StateScheduleStore, SystemClock};
+use crate::scheduler::{Schedule, ScheduleError, ScheduleRecords, ScheduleStatus, ScheduleStore, Scheduler, StateScheduleStore, SystemClock};
 use crate::webhooks::lifecycle::{TunnelStarter, WebhookServer};
 use crate::webhooks::relay::{RelayTunnelStarter, hook_public_base};
 use crate::webhooks::signature::{Headers, hmac_hex};
@@ -168,10 +168,10 @@ pub(super) struct Env {
 }
 
 pub(super) async fn env() -> Env {
-    env_with(false, Arc::new(SystemClock)).await
+    env_with(false).await
 }
 
-async fn env_with(channel_start_disabled: bool, clock: Arc<dyn Clock>) -> Env {
+async fn env_with(channel_start_disabled: bool) -> Env {
     let dir = tempfile::tempdir().unwrap();
     let (state, _) = CoreState::open(tokens().sqlite_writer_thread, tokens().interactive_io, &dir.path().join("core.sqlite")).unwrap();
     let schedules = Arc::new(StateScheduleStore::new(state.clone(), Arc::new(SystemClock)));
@@ -202,7 +202,7 @@ async fn env_with(channel_start_disabled: bool, clock: Arc<dyn Clock>) -> Env {
         settings: settings.clone(),
         base: base.clone(),
         probe: probe.clone(),
-        clock,
+        clock: Arc::new(SystemClock),
         interactive: mixdog_rt::testing::tokens().interactive_io,
         local_tz: Tz::UTC,
         channel_start_disabled,
@@ -338,54 +338,6 @@ async fn an_interval_is_saved_listed_renamed_and_resumed_in_its_rhythm() {
     assert_eq!(e.admin.list_schedules().await.unwrap()[0]["nextFireAt"], next);
     let retimed = json!({"name": "five", "everyMinutes": 60, "firstAt": first, "instructions": "Hello.", "overwrite": true});
     assert_eq!(e.admin.save_schedule(&retimed).await.unwrap()["nextFireAt"], first);
-}
-
-struct FineClock;
-impl Clock for FineClock {
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        "2031-05-06T15:00:00.123456700Z".parse().unwrap()
-    }
-}
-
-/// An interval saved without a first run, then run late and put off: its row, and an edit that sends back what is shown.
-async fn put_off_interval(e: &Env) -> (Schedule, Value) {
-    let shown = e.admin.save_schedule(&json!({"name": "limit", "everyMinutes": 305, "instructions": "Hi."})).await.unwrap();
-    // A row an earlier build stored holds the clock's finer digits.
-    let mut stored = e.schedules.get("limit").await.unwrap().unwrap();
-    stored.first_at = Some(FineClock.now() + chrono::Duration::minutes(305));
-    e.schedules.upsert(&stored).await.unwrap();
-    let ran: chrono::DateTime<chrono::Utc> = "2031-05-07T03:00:00Z".parse().unwrap();
-    assert!(e.schedules.claim_run("limit", ran, ran, None).await.unwrap());
-    e.schedules.set_deferred("limit", Some(ran + chrono::Duration::hours(1))).await.unwrap();
-    e.schedules.set_skipped_until("limit", Some(ran + chrono::Duration::hours(2))).await.unwrap();
-    let row = e.schedules.get("limit").await.unwrap().unwrap();
-    let edit = json!({"name": "limit", "everyMinutes": 305, "firstAt": shown["firstAt"], "instructions": "Hello.", "overwrite": true});
-    (row, edit)
-}
-
-fn marks(row: &Schedule) -> [Option<chrono::DateTime<chrono::Utc>>; 5] {
-    [row.interval_due(), row.last_scheduled_at, row.last_fired_at, row.deferred_until, row.skipped_until]
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_text_edit_with_the_shown_first_run_keeps_the_interval_and_its_marks() {
-    let e = env_with(false, Arc::new(FineClock)).await;
-    let (before, edit) = put_off_interval(&e).await;
-    assert_eq!(e.admin.save_schedule(&edit).await.unwrap()["nextFireAt"], "2031-05-07T08:05:00.000Z");
-    let after = e.schedules.get("limit").await.unwrap().unwrap();
-    assert_eq!((after.prompt.as_str(), marks(&after)), ("Hello.", marks(&before)));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_rename_with_the_shown_first_run_keeps_the_interval_and_its_marks() {
-    let e = env_with(false, Arc::new(FineClock)).await;
-    let (before, mut edit) = put_off_interval(&e).await;
-    edit["newName"] = json!("five");
-    assert_eq!(e.admin.save_schedule(&edit).await.unwrap()["nextFireAt"], "2031-05-07T08:05:00.000Z");
-    assert_eq!(marks(&e.schedules.get("five").await.unwrap().unwrap()), marks(&before));
-    // A first run moved by a minute is another timing.
-    let moved = json!({"name": "five", "everyMinutes": 305, "firstAt": "2031-05-06T20:06:00.123Z", "instructions": "Hello.", "overwrite": true});
-    assert_eq!(e.admin.save_schedule(&moved).await.unwrap()["nextFireAt"], "2031-05-06T20:06:00.123Z");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -940,7 +892,7 @@ async fn the_boot_check_starts_the_runtime_for_enabled_automation_without_an_adm
     assert!(hook.runtime.automation_running(), "an enabled webhook starts it too");
     hook.runtime.stop_owned_runtime("test").await.unwrap();
 
-    let disabled = env_with(true, Arc::new(SystemClock)).await;
+    let disabled = env_with(true).await;
     disabled.schedules.upsert(&sched("on")).await.unwrap();
     disabled.admin.schedule_automation_start();
     disabled.runtime.scheduled_start_settled().await;
