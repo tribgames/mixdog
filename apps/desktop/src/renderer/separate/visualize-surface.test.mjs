@@ -21,7 +21,7 @@ const { VisualizePane } = await import('../VisualizePane.tsx');
 const { applyVisualizeEvent, releaseVisualizeSession, resetVisualizePanelMemory } = await import(
   '../visualize-store.ts'
 );
-const { resetVisualizeWindows } = await import('../visualize-windows.ts');
+const { resetVisualizeWindows, tellVisualizeWindows, visualizeStandsHere } = await import('../visualize-windows.ts');
 const { keptCommentDraft, keepCommentDraft } = await import('../visualize-page-memory.ts');
 
 const PART = { kind: 'visualize', sessionId: 's1' };
@@ -140,4 +140,41 @@ test('a panel that stayed mounted under the window it went to shows what comes b
   assert.equal($('.browser-zoom-percent span').textContent, '150%');
   assert.equal($('button[aria-label="Comment"]').getAttribute('aria-pressed'), 'true');
   await elsewhere();
+});
+
+test('the X of its window ends its place there: the main window shows the next visual again', async (t) => {
+  await elsewhere();
+  const { userAgent } = window.navigator;
+  Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: 'Electron' });
+  let hear;
+  const told = [];
+  window.BroadcastChannel = class {
+    set onmessage(listener) {
+      hear = (data) => listener({ data });
+    }
+    postMessage(note) {
+      told.push(note);
+    }
+    close() {}
+  };
+  let closed;
+  window.mixdogDesktop.separate = {
+    on(listener) {
+      closed = (part) => listener({ type: 'closed', key: 'visualize:s1', part, handover: {} });
+      return () => {};
+    },
+  };
+  t.after(() => {
+    resetVisualizeWindows();
+    delete window.BroadcastChannel;
+    delete window.mixdogDesktop.separate;
+    Object.defineProperty(window.navigator, 'userAgent', { configurable: true, value: userAgent });
+  });
+  tellVisualizeWindows({ type: 'ask' });
+  hear({ type: 'stands', part: PART, on: true });
+  assert.equal(visualizeStandsHere('s1', 'split'), false);
+  // Main destroys the window: its page has no time to say that it leaves.
+  closed(PART);
+  assert.equal(visualizeStandsHere('s1', 'split'), true);
+  assert.deepEqual(told.at(-1), { type: 'stands', part: PART, on: false }, 'the other windows hear it too');
 });
