@@ -51,7 +51,12 @@ test('another page, and a frame inside the page, are refused', () => {
 
 test('a separate window speaks for itself alone, the main window never as a separate one', () => {
   const separate = setup(registerSeparateSelfIpc);
-  assert.throws(() => separate.ask(separate.own, { type: 'open', id: 1, part: { kind: 'settings' } }), /rejected/);
+  for (const request of [
+    { type: 'open', id: 1, part: { kind: 'settings' } },
+    { type: 'begin', id: 2, carry: { part: { kind: 'terminal', sessionId: 's1' }, grip: { x: 0, y: 0 } } },
+  ])
+    assert.throws(() => separate.ask(separate.own, request), /rejected/);
+  separate.report(separate.own, { type: 'prepare', part: { kind: 'terminal', sessionId: 's1' } });
   separate.report(separate.own, { type: 'close', key: 'terminal:s1' });
   separate.report(separate.own, { type: 'self-end' });
   separate.report(separate.own, { type: 'self-tell', message: { name: 'compose', detail: 'text', raise: 'yes' } });
