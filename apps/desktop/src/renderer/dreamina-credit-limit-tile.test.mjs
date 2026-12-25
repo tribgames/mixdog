@@ -228,3 +228,41 @@ test('failed Studio tile shows localized Dreamina credit-limit copy as an action
     restore();
   }
 });
+
+test('a timed-out Studio tile says so in the UI language, with the core text behind its details', async () => {
+  const { restore } = installTestDom(null, {
+    jsdom: { url: 'http://localhost/' },
+    expose: ['navigator', 'HTMLElement', 'MutationObserver', 'Event'],
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const ko = JSON.parse(readFileSync(new URL('./locales/ko.json', import.meta.url), 'utf8'));
+  i18n.addResourceBundle('ko', 'translation', ko);
+  try {
+    await i18n.changeLanguage('ko');
+    const timedOut = {
+      id: 'job-timed-out',
+      status: 'failed',
+      kind: 'image',
+      lane: 'dreamina',
+      model: 'm',
+      progress: 0,
+      assetId: null,
+      error: 'The generation timed out: Dreamina gave no result in time.',
+      errorCode: 'MEDIA_TIMEOUT',
+    };
+    await act(async () => root.render(React.createElement(StudioGallery, galleryProps(timedOut))));
+    const notice = host.querySelector('.studio-tile--failed .error-notice');
+    assert.equal(notice.querySelector('.error-notice-summary').textContent, ko['Timed out']);
+    assert.equal(notice.querySelector('.error-notice-recovery'), null);
+    assert.ok(
+      [...notice.querySelectorAll('button')].some((button) => button.textContent.includes(ko['Show details'])),
+      notice.textContent
+    );
+  } finally {
+    await i18n.changeLanguage('en');
+    await act(async () => root.unmount());
+    restore();
+  }
+});

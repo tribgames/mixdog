@@ -41,6 +41,7 @@ const nameOf = (run: Run): string => run.prompt || studioReworkLabel(run.model) 
 const progressOf = (run: Run): number => Math.max(0, Math.min(100, Math.round(Number(run.progress) || 0)));
 const reasonOf = (run: Run): string => {
   if (run.status !== 'failed' || !run.error) return '';
+  if (run.errorCode === 'MEDIA_TIMEOUT') return t('Timed out');
   return run.errorWorded ? run.error : errorSummary(run.error);
 };
 

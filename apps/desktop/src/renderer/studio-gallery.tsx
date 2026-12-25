@@ -122,6 +122,7 @@ function PendingTile({
   const queuedPrompt = pending.request?.prompt || pending.prompt || '';
   const count = mediaJobCount(pending);
   const stateLabel = waiting ? t('Queued') : t('Generating');
+  const timedOut = pending.errorCode === 'MEDIA_TIMEOUT';
   return (
     <figure
       aria-live="polite"
@@ -137,7 +138,8 @@ function PendingTile({
             {...(pending.error && !pending.errorWorded
               ? { error: pending.error }
               : { summary: pending.error || t('Generation failed') })}
-            recovery={pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? '' : undefined}
+            {...(timedOut ? { summary: t('Timed out') } : {})}
+            recovery={timedOut || pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? '' : undefined}
             onRetry={pending.request ? () => onRetry(pending) : undefined}
             action={
               pending.errorCode === 'MEDIA_CREDIT_LIMIT' ? (
