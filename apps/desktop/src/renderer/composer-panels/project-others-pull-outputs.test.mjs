@@ -92,9 +92,9 @@ const lane = (sessionId, fields) =>
   );
 
 const PROJECTS = [
-  { path: 'C:\\Project\\mixdog', name: 'mixdog' },
-  { path: 'C:\\Project\\homepage', name: 'homepage', alias: 'Homepage' },
-  { path: 'C:\\Project\\notes', name: 'notes' },
+  { path: 'C:\\work\\mixdog', name: 'mixdog' },
+  { path: 'C:\\work\\homepage', name: 'homepage', alias: 'Homepage' },
+  { path: 'C:\\work\\notes', name: 'notes' },
 ];
 const listProjects = (projects) => act(async () => updateSidebarReference('projects', projects));
 
@@ -157,7 +157,7 @@ const rowTexts = (panel) => panel.all('.agent-pool-row').map((row) => row.textCo
 test('others: those that wait for the user first, then those at work, each with its project and its state', async (t) => {
   const rows = [
     conversation('s1', 'This one', { leadWorking: true }),
-    conversation('s2', 'Release notes', { leadWorking: true, cwd: 'C:/Project/homepage/docs' }),
+    conversation('s2', 'Release notes', { leadWorking: true, cwd: 'C:/work/homepage/docs' }),
     conversation('s3', 'Tidy up', { agentWorking: true }),
     conversation('s4', 'Login', { leadWorking: true, awaitingApproval: true, projectPath: 'c:/project/mixdog' }),
     conversation('s5', 'Naming', { awaitingApproval: true, awaitingQuestion: true }),
@@ -180,7 +180,7 @@ test('others: those that wait for the user first, then those at work, each with 
     ['needs-user', 'needs-user', 'running', 'running']
   );
 
-  const moved = conversation('s3', 'Tidy up', { agentWorking: true, projectPath: 'C:/Project/notes' });
+  const moved = conversation('s3', 'Tidy up', { agentWorking: true, projectPath: 'C:/work/notes' });
   await held.push(rows.map((row) => (row.id === 's3' ? moved : row)));
   assert.equal(rowTexts(panel).at(-1), 'Tidy upnotes·In progress');
 
@@ -193,7 +193,7 @@ test('others: those that wait for the user first, then those at work, each with 
 });
 
 test("others: a conversation's own window and the phone's stored list name the projects, with no startup cache", async (t) => {
-  const rows = [conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/Project/notes' })];
+  const rows = [conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/work/notes' })];
   for (const [where, startupCache, arrive] of [
     ['own window', false, (held) => held.refresh()],
     ['phone', true, (held) => held.push(markPartialCatalog([...rows]))],
@@ -211,7 +211,7 @@ test("others: a conversation's own window and the phone's stored list name the p
 
 test('others: a catalog that changes nothing shown renders nothing again', async (t) => {
   const rows = [
-    conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/Project/notes' }),
+    conversation('s2', 'Release notes', { leadWorking: true, projectPath: 'C:/work/notes' }),
     conversation('s3', 'Resting'),
   ];
   const held = await catalog(t, rows);
@@ -228,10 +228,10 @@ test('others: a catalog that changes nothing shown renders nothing again', async
   await held.push([{ ...working, updatedAt: 2, messageCount: 2 }, resting]);
   await held.push([
     { ...working, updatedAt: 3 },
-    { ...resting, projectPath: 'C:/Project/mixdog' },
+    { ...resting, projectPath: 'C:/work/mixdog' },
   ]);
   assert.equal(commits, 0);
-  await held.push([{ ...working, projectPath: 'C:/Project/mixdog' }, resting]);
+  await held.push([{ ...working, projectPath: 'C:/work/mixdog' }, resting]);
   assert.deepEqual([commits, rowTexts(panel)], [1, ['Release notesmixdog·In progress']]);
 });
 
@@ -405,7 +405,7 @@ test('project: the current one, the others and none, narrowed by the search', as
   assert.deepEqual(choices(panel), ['mixdog', 'Homepage', 'notes', 'No project', 'New project…']);
   assert.equal(panel.all('.branch-menu-label')[0].textContent, 'Other projects2');
   assert.equal(panel.all('[aria-current="true"]')[0].textContent, 'mixdog');
-  assert.equal(panel.all('.composer-island-foot-meta')[0].textContent, 'C:\\Project\\mixdog');
+  assert.equal(panel.all('.composer-island-foot-meta')[0].textContent, 'C:\\work\\mixdog');
 
   const search = async (text) => {
     const [input] = panel.all('input');
@@ -442,7 +442,7 @@ test('project: an idle conversation moves at once, and a refusal leaves the pane
   refuse = false;
   await panel.press('No project');
   assert.deepEqual(moves, [
-    ['s1', 'C:\\Project\\notes'],
+    ['s1', 'C:\\work\\notes'],
     ['s1', ''],
   ]);
   assert.equal(panel.closed(), 1);
@@ -467,7 +467,7 @@ test('project: during a turn the pick waits for its end, can be called off, and 
   assert.equal(panel.closed(), 0);
   assert.equal(choices(panel)[1], 'HomepageMoves after this turn');
   await panel.press('Cancel move');
-  assert.deepEqual(moves.at(-1), ['s1', 'C:\\Project\\mixdog']);
+  assert.deepEqual(moves.at(-1), ['s1', 'C:\\work\\mixdog']);
   assert.equal(choices(panel)[1], 'Homepage');
   assert.ok(!panel.buttons().some((button) => button.textContent === 'Cancel move'));
 
@@ -497,12 +497,12 @@ test('project: a move is asked for once, however often it is pressed before its 
   const answer = () => act(async () => answers.pop()());
 
   await pressAtOnce('notes', 'notes', 'No project', 'Cancel move');
-  assert.deepEqual(moves.splice(0), ['C:\\Project\\notes']);
+  assert.deepEqual(moves.splice(0), ['C:\\work\\notes']);
   for (const text of ['Homepage', 'notes', 'No project', 'New project…', 'Cancel move']) assert.ok(locked(text), text);
   await answer();
   assert.ok(!locked('notes') && !locked('Cancel move'), 'the answer unlocks them');
   await pressAtOnce('Cancel move', 'Cancel move');
-  assert.deepEqual(moves, ['C:\\Project\\mixdog']);
+  assert.deepEqual(moves, ['C:\\work\\mixdog']);
   await answer();
 });
 
@@ -516,7 +516,7 @@ test('project: a folder that is gone is said to be, from one read as the panel o
   const gone = await openProject(t, {}, { listProjectDir: answer('ENOENT') });
   assert.deepEqual(notices(gone), ['The project folder no longer exists.']);
   await gone.render();
-  assert.deepEqual(reads, ['C:\\Project\\mixdog']);
+  assert.deepEqual(reads, ['C:\\work\\mixdog']);
   const removed = await openProject(
     t,
     { projectPath: 'D:/old', projectLabel: 'old' },
