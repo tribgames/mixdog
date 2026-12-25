@@ -1,8 +1,10 @@
 //! One hosted web-search send (`sendCandidate` of `session-runtime/
 //! native-web-search.mjs`): the provider named by the candidate is asked, over
 //! the broker, with the hosted tool attached, under a session id derived from the
-//! asking session. The send writes its ledger rows like any other send
-//! (`source_type` `native-web-search`) and reports its spend to the asking turn.
+//! asking session. The provider's own accounting writes its ledger rows, as any
+//! other send's (`source_type` `native-web-search`, owned by the asking session);
+//! an ACP agent's search has no such provider and is recorded here. Either
+//! reports its spend to the asking turn.
 
 use std::sync::Arc;
 
@@ -16,7 +18,7 @@ use mixdog_ai::broker::SendError;
 use mixdog_ai::broker::SendRequest;
 use mixdog_ai::providers::hosted::web_search_from_node;
 use mixdog_ai::registry::accounted::AccountOf;
-use mixdog_ai::registry::accounted::input_excludes_cache;
+use mixdog_ai::registry::accounted::adapter_input_excludes_cache;
 use mixdog_ai::registry::accounting::Completed;
 use mixdog_ai::registry::accounting::Facts;
 use mixdog_ai::registry::accounting::Outcome;
@@ -69,7 +71,7 @@ pub type ProviderLane = Arc<dyn Fn(&str) -> Arc<Lane> + Send + Sync>;
 pub struct SenderDeps {
     pub broker: Arc<ModelBroker>,
     pub pricing: Arc<dyn UsagePricing>,
-    /// `None` while no ledger is open: nothing is recorded.
+    /// Where an ACP agent's searches are recorded; `None` while no ledger is open: nothing is.
     pub ledger: Option<Arc<dyn UsageSink>>,
     pub sinks: Arc<NativeSearchUsageSinks>,
     /// The admission lane of a provider, shared with the main sends.
@@ -113,11 +115,11 @@ impl ProviderSearchSender {
         Arc::new(Self { host, deps, acp: Some(acp) })
     }
 
-    /// The asking session's id, and the id this send runs under: derived from it, unique by the clock.
+    /// The asking session's id, and the id this send runs under: derived from it, no other send's.
     fn send_session(&self, thread: &ThreadId) -> (Option<String>, String) {
         let owner = self.host.session_id(thread);
         let base = owner.as_deref().filter(|id| !id.is_empty()).unwrap_or("web_search");
-        let session_id = format!("{base}:{SOURCE_TYPE}:{}", base36((self.deps.now)().max(0) as u64));
+        let session_id = format!("{base}:{SOURCE_TYPE}:{}", random_uuid());
         (owner, session_id)
     }
 
@@ -128,26 +130,11 @@ impl ProviderSearchSender {
     }
 }
 
-/// JS `Number#toString(36)`.
-fn base36(mut value: u64) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if value == 0 {
-        return "0".to_owned();
-    }
-    let mut out = Vec::new();
-    while value > 0 {
-        out.push(DIGITS[(value % 36) as usize]);
-        value /= 36;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
-}
-
 fn plain(message: impl Into<String>) -> HostedSearchError {
     HostedSearchError { message: message.into(), capacity: false, unavailable: false }
 }
 
-fn search_identity(provider: &str, model: &str, session_id: &str, input_tokens_inclusive: bool, started_at: i64) -> SendIdentity {
+fn search_identity(provider: &str, model: &str, session_id: &str, owner: Option<String>, input_tokens_inclusive: bool, started_at: i64) -> SendIdentity {
     SendIdentity {
         provider: provider.to_owned(),
         model: model.to_owned(),
@@ -155,7 +142,7 @@ fn search_identity(provider: &str, model: &str, session_id: &str, input_tokens_i
         requested_model: model.to_owned(),
         route_hop: false,
         session_id: Some(session_id.to_owned()),
-        owner_session_id: None,
+        owner_session_id: owner,
         source_type: SOURCE_TYPE.to_owned(),
         input_tokens_inclusive,
         request_service_tier: String::new(),
@@ -172,7 +159,7 @@ fn hosted_tool(call: &HostedSearchCall) -> HostedTool {
     web_search_from_node(&call.tool, call.candidate.family == SearchFamily::Anthropic, &call.include)
 }
 
-fn request_of(call: &HostedSearchCall, session_id: &str) -> ModelRequest {
+fn request_of(call: &HostedSearchCall, session_id: &str, owner: Option<String>) -> ModelRequest {
     let candidate = &call.candidate;
     ModelRequest {
         model: candidate.model.clone(),
@@ -183,6 +170,8 @@ fn request_of(call: &HostedSearchCall, session_id: &str) -> ModelRequest {
         tools: Vec::new(),
         options: RequestOptions {
             session_id: Some(session_id.to_owned()),
+            usage_owner_session_id: owner,
+            source_type: Some(SOURCE_TYPE.to_owned()),
             effort: candidate.effort.clone(),
             fast: candidate.fast,
             tool_choice: Some(call.tool_choice.to_owned()),
@@ -221,14 +210,13 @@ pub fn usage_object(usage: &Usage, input_inclusive: bool) -> Value {
 /// What the stream answered: the text, the last usage, and the sources the
 /// result carries (Node's Anthropic result has none: its decoder reports no
 /// citation or search call; the others report both).
-fn fold(events: &[StreamEvent]) -> (String, Option<Usage>, Option<String>, Vec<Value>, Vec<Value>) {
-    let (mut content, mut usage, mut pricing) = (String::new(), None, None);
+fn fold(events: &[StreamEvent]) -> (String, Option<Usage>, Vec<Value>, Vec<Value>) {
+    let (mut content, mut usage) = (String::new(), None);
     let (mut citations, mut calls) = (Vec::new(), Vec::new());
     for event in events {
         match event {
             StreamEvent::TextDelta(text) => content.push_str(text),
             StreamEvent::Usage(reported) => usage = Some(reported.clone()),
-            StreamEvent::Completed { pricing_model, .. } => pricing = pricing_model.clone(),
             StreamEvent::Citation(citation) => citations.push(citation.clone()),
             StreamEvent::ServerToolBlock(block) if block.get("type").and_then(Value::as_str) == Some("web_search_call") => {
                 calls.push(block.clone());
@@ -236,7 +224,7 @@ fn fold(events: &[StreamEvent]) -> (String, Option<Usage>, Option<String>, Vec<V
             _ => {}
         }
     }
-    (content, usage, pricing, citations, calls)
+    (content, usage, citations, calls)
 }
 
 fn failure_of<T>(sent: &Result<T, SendError>) -> Option<ProviderError> {
@@ -267,40 +255,17 @@ impl HostedSearchSender for ProviderSearchSender {
             Some(SearchProvider::Hosted(adapter)) => adapter,
             Some(SearchProvider::Acp) | None => return Err(plain(format!("provider \"{provider}\" is not ready"))),
         };
-        let started_at = (self.deps.now)();
         let (owner, session_id) = self.send_session(&call.thread);
-        let excludes_cache = input_excludes_cache(provider);
-        let identity = search_identity(provider, &candidate.model, &session_id, !excludes_cache, started_at);
-        let accounting = self.accounting(identity);
-        let mut sink = RecordingSink::collecting().with_accounting(accounting);
-        let request =
-            SendRequest { request: Arc::new(request_of(&call, &session_id)), lane: (self.deps.lane)(provider), admission: AdmissionRequest::default() };
+        let excludes_cache = adapter_input_excludes_cache(adapter.as_ref());
+        let mut sink = RecordingSink::collecting();
+        let request = SendRequest {
+            request: Arc::new(request_of(&call, &session_id, owner.clone())),
+            lane: (self.deps.lane)(provider),
+            admission: AdmissionRequest::default(),
+        };
         let sent = self.deps.broker.send(adapter.as_ref(), request, &mut sink, cancel).await;
-        let ended_at = (self.deps.now)();
-        let last_usage = sink.last_usage().cloned();
-        let events = sink.events().to_vec();
-        let (content, usage, pricing_model, citations, web_search_calls) = fold(&events);
+        let (content, usage, citations, web_search_calls) = fold(sink.events());
         let outcome_error = failure_of(&sent);
-        if sink.accounting().is_some() {
-            let outcome = match (&sent, &outcome_error) {
-                (Ok(_), _) => Outcome::Completed(Completed {
-                    facts: usage.as_ref().map(Facts::from),
-                    pricing_model: pricing_model.clone(),
-                    stream_ended_at: ended_at,
-                    ..Completed::default()
-                }),
-                (Err(SendError::Cancelled), _) => Outcome::Cancelled {
-                    reported: last_usage.as_ref().map(Facts::from),
-                    model: events.iter().rev().find_map(|event| match event {
-                        StreamEvent::ServedModel(model) => Some(model.clone()),
-                        _ => None,
-                    }),
-                },
-                (Err(_), Some(error)) => Outcome::Failed(error),
-                (Err(_), None) => return Err(plain("web search failed")),
-            };
-            let _ = sink.finish_accounting(outcome).await;
-        }
         match sent {
             Err(SendError::Cancelled) => Err(plain("This operation was aborted")),
             Err(_) => Err(outcome_error.as_ref().map(|error| refused(error, cancel)).unwrap_or_else(|| plain("web search failed"))),
@@ -351,7 +316,7 @@ impl HostedSearchSender for ProviderSearchSender {
             Ok(reply) => reply.input_excludes_cache,
             Err(error) => error.input_excludes_cache,
         };
-        let identity = search_identity(provider, &candidate.model, &session_id, !excludes_cache, started_at);
+        let identity = search_identity(provider, &candidate.model, &session_id, owner.clone(), !excludes_cache, started_at);
         let accounting = self.accounting(identity);
         match sent {
             Ok(reply) => {

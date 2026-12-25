@@ -277,10 +277,11 @@ pub struct RequestScope;
 
 impl SendScope for RequestScope {
     fn of(&self, _provider: &str, request: &ModelRequest) -> Scope {
-        let RequestOptions { session_id, usage_session_id, source_type, request_kind, .. } = &request.options;
+        let RequestOptions { session_id, usage_session_id, usage_owner_session_id, source_type, request_kind, .. } = &request.options;
         Scope {
             session_id: usage_session_id.clone().or_else(|| session_id.clone()),
             source_type: source_type.clone().or_else(|| request_kind.clone()).unwrap_or_default(),
+            owner_session_id: usage_owner_session_id.clone(),
             ..Scope::default()
         }
     }

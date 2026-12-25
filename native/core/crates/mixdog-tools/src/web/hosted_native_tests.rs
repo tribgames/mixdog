@@ -11,6 +11,8 @@ use mixdog_ai::broker::ModelBroker;
 use mixdog_ai::catalog::PricedUsage;
 use mixdog_ai::catalog::UsageArgs;
 use mixdog_ai::registry::accounted::AccountOf;
+use mixdog_ai::registry::accounted::AccountedAdapter;
+use mixdog_ai::registry::accounted::AccountingDeps;
 use mixdog_ai::registry::accounting::UsagePricing;
 use mixdog_ai::registry::accounting::UsageRow;
 use mixdog_ai::registry::accounting::UsageSink;
@@ -189,9 +191,19 @@ struct World {
     clock: Arc<AtomicI64>,
     replies: Arc<Mutex<VecDeque<Value>>>,
     requests: Arc<Mutex<Vec<(String, ModelRequest)>>>,
+    accounting: Mutex<Option<Arc<AccountingDeps>>>,
 }
 
 impl World {
+    /// Hands out every provider as the registry does: accounted into `ledger`.
+    fn account(&self, ledger: &Arc<Ledger>) {
+        let (sink, clock) = (ledger.clone(), self.clock.clone());
+        let mut deps = AccountingDeps::new(Arc::new(Unpriced), Arc::new(move || Some(sink.clone() as Arc<dyn UsageSink>)));
+        deps.account = Arc::new(DefaultAccounts);
+        deps.now = Arc::new(move || clock.load(Ordering::SeqCst));
+        *self.accounting.lock().unwrap() = Some(Arc::new(deps));
+    }
+
     fn of(spec: &Value, clock: i64) -> Arc<Self> {
         let field = |key: &str| spec.get(key).cloned().unwrap_or(Value::Null);
         Arc::new(Self {
@@ -205,6 +217,7 @@ impl World {
             clock: Arc::new(AtomicI64::new(clock)),
             replies: Arc::new(Mutex::new(spec["replies"].as_array().cloned().unwrap_or_default().into())),
             requests: Arc::default(),
+            accounting: Mutex::default(),
         })
     }
 }
@@ -232,7 +245,7 @@ impl SearchHost for World {
             providers
                 .entry(provider.to_owned())
                 .or_insert_with(|| {
-                    Arc::new(Provider {
+                    let adapter = Arc::new(Provider {
                         id: ProviderId::from(provider),
                         codec: MockCodec,
                         policy: RetryPolicy::codex_default(),
@@ -240,7 +253,11 @@ impl SearchHost for World {
                         clock: self.clock.clone(),
                         replies: self.replies.clone(),
                         requests: self.requests.clone(),
-                    })
+                    });
+                    match &*self.accounting.lock().unwrap() {
+                        Some(deps) => AccountedAdapter::wrap(adapter, provider, deps.clone()),
+                        None => adapter,
+                    }
                 })
                 .clone(),
         )))
@@ -372,6 +389,14 @@ fn text_of(content: &Content) -> String {
     }
 }
 
+const SEND_ID: &str = ":native-web-search:";
+
+/// A search's session id with its random part folded to `<send>`.
+fn folded_send(id: &str) -> String {
+    let (base, _) = id.split_once(SEND_ID).expect("a search's own session");
+    format!("{base}{SEND_ID}<send>")
+}
+
 /// The ledger rows with the random request id folded to `<req>`, as Node's are recorded.
 fn row_views(ledger: &Ledger) -> Vec<Value> {
     ledger
@@ -383,6 +408,7 @@ fn row_views(ledger: &Ledger) -> Vec<Value> {
             let mut row = serde_json::to_value(row).unwrap();
             let id = row["id"].as_str().unwrap().to_owned();
             row["id"] = json!(format!("<req>{}", &id[36..]));
+            row["sessionId"] = json!(folded_send(row["sessionId"].as_str().unwrap()));
             row
         })
         .collect()
@@ -460,6 +486,7 @@ async fn check_sends(sends: &[Value], start: i64) {
         let world = World::of(&spec, start);
         let broker = Arc::new(ModelBroker::new(Arc::new(Admission::new()), Arc::new(Surface)));
         let ledger = Arc::new(Ledger::default());
+        world.account(&ledger);
         let sinks = NativeSearchUsageSinks::new();
         let deps = SenderDeps {
             broker: broker.clone(),
@@ -493,7 +520,11 @@ async fn check_sends(sends: &[Value], start: i64) {
 
         assert_answer(case, got);
         assert_provider_requests(case, &world);
-        assert_eq!(Value::Array(heard.lock().unwrap().clone()), case["deltas"], "{name}");
+        let mut heard = heard.lock().unwrap().clone();
+        for delta in &mut heard {
+            delta["sessionId"] = json!(folded_send(delta["sessionId"].as_str().unwrap()));
+        }
+        assert_eq!(Value::Array(heard), case["deltas"], "{name}");
         assert_eq!(row_views(&ledger), departed_rows(case), "{name}");
     }
 }
@@ -536,7 +567,7 @@ fn assert_provider_requests(case: &Value, world: &World) {
         assert_eq!(Value::Array(messages), call["messages"], "{name}");
         assert!(request.tools.is_empty(), "{name}");
         let options = &request.options;
-        assert_eq!(options.session_id.as_deref(), opts["sessionId"].as_str(), "{name}");
+        assert_eq!(options.session_id.as_deref().map(folded_send).as_deref(), opts["sessionId"].as_str(), "{name}");
         assert_eq!(options.effort.as_deref(), opts["effort"].as_str(), "{name}");
         assert_eq!(options.fast, opts["fast"].as_bool().unwrap(), "{name}");
         assert_eq!(options.tool_choice.as_deref(), opts["toolChoice"].as_str(), "{name}");
@@ -591,7 +622,7 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
                 "effort": "high", "fast": true, "modelParameters": {"verbosity": "low"}, "toolChoice": "required",
                 "nativeInclude": ["web_search_call.action.sources"],
                 "nativeTools": [{"filters": {"allowed_domains": ["a.com", "b.com"]}, "search_context_size": "medium", "type": "web_search"}],
-                "sessionId": "lead-1:native-web-search:loyw3v28",
+                "sessionId": "lead-1:native-web-search:<send>",
             },
         }],
         "deltas": [{
@@ -599,7 +630,7 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
             "contextMeasuredTokens": null, "contextOutputTokens": 30, "contextPromptTokens": 120, "deltaCacheWrite": 0,
             "deltaCachedRead": 40, "deltaInput": 120, "deltaOutput": 30, "deltaPrompt": 120, "deltaToolCalls": 0,
             "iterationIndex": 0, "model": "zz-gpt", "promptKnown": true, "reasoningTokens": 7, "reasoningTokensComplete": true,
-            "requestMs": 0, "requestedModel": "zz-gpt", "sessionId": "lead-1:native-web-search:loyw3v28",
+            "requestMs": 0, "requestedModel": "zz-gpt", "sessionId": "lead-1:native-web-search:<send>",
             "source": "native_web_search", "ts": 1_700_000_000_250_i64,
         }],
         "rows": [{
@@ -607,11 +638,54 @@ async fn a_search_asks_the_provider_for_its_hosted_tool_and_answers_with_citatio
             "day": "2023-11-15", "durationMs": 250, "elapsedMs": 0, "id": "<req>", "input": 80, "kind": "api",
             "model": "zz-gpt", "origin": "live", "output": 30, "provider": "openai",
             "rates": "{\"requestedModel\":\"zz-gpt\",\"pricingModel\":\"zz-gpt\",\"pricingProvider\":\"openai\",\"pricingSource\":null,\"unpricedReason\":\"model-not-found\"}",
-            "requestedModel": "", "requestedProvider": "", "responseId": "", "sessionId": "lead-1:native-web-search:loyw3v28",
+            "ownerSessionId": "lead-1", "requestedModel": "", "requestedProvider": "", "responseId": "", "sessionId": "lead-1:native-web-search:<send>",
             "sourceType": "native-web-search", "status": "completed", "ts": 1_700_000_000_250_i64, "ttftMs": null,
         }],
     });
     check_sends(&[case], 1_700_000_000_000).await;
+}
+
+/// Searches of one turn sent in the same millisecond, over the providers the registry hands out: each request is one row, a
+/// web search of its own session that the asking session owns.
+#[tokio::test]
+async fn searches_sent_at_once_are_one_row_each_owned_by_the_asking_session() {
+    let reply = json!({"result": {"citations": [], "content": "ok", "usage": {"inputTokens": 10, "outputTokens": 1, "promptTokens": 10}}});
+    for owner in [Some("lead-1"), None] {
+        let world = World::of(
+            &json!({ "main": {"provider": "openai", "model": "gpt-5.2"}, "session": owner, "replies": [reply.clone(), reply.clone()] }),
+            1_700_000_000_000,
+        );
+        let ledger = Arc::new(Ledger::default());
+        world.account(&ledger);
+        let broker = Arc::new(ModelBroker::new(Arc::new(Admission::new()), Arc::new(Surface)));
+        let deps = SenderDeps {
+            broker: broker.clone(),
+            pricing: Arc::new(Unpriced),
+            ledger: Some(ledger.clone()),
+            sinks: NativeSearchUsageSinks::new(),
+            lane: SenderDeps::default_lane(&broker),
+            account: Arc::new(DefaultAccounts),
+            now: Arc::new(|| 1_700_000_000_000),
+        };
+        let search = HostedWebSearch::new(ConfiguredSearchRoutes::new(world.clone()), ProviderSearchSender::new(world.clone(), deps));
+        let request = |query: &str| NativeSearchRequest {
+            thread: asking_thread(),
+            query: query.into(),
+            site: None,
+            locale: None,
+            context_size: String::new(),
+            max_results: 0,
+            prompt: query.into(),
+        };
+        let (a, b) = tokio::join!(search.search(request("a"), CancellationToken::new()), search.search(request("b"), CancellationToken::new()));
+        assert!(a.is_ok() && b.is_ok());
+        let rows = ledger.0.lock().unwrap();
+        assert_eq!(rows.len(), 2, "one row a request");
+        assert_ne!(rows[0].session_id, rows[1].session_id);
+        for row in rows.iter() {
+            assert_eq!((row.source_type.as_str(), row.owner_session_id.as_deref()), ("native-web-search", owner));
+        }
+    }
 }
 
 /// Main pinned to account B: a search that follows Main sends through B on Main's own provider and model; a search on

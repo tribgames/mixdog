@@ -380,6 +380,7 @@ fn options_in(o: w::ProxyOptions) -> Result<p::RequestOptions, Invalid> {
         // A group names the loop's own retries on this PC; a remote request carries none.
         send_group: None,
         usage_session_id: None,
+        usage_owner_session_id: None,
         source_type: None,
         // The remote adapter's exclusions are the remote PC's to record.
         on_tool_excluded: None,

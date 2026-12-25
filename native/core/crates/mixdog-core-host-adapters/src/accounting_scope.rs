@@ -5,7 +5,7 @@
 //!
 //! - `sessionId = opts.usageSessionId || opts.sessionId || opts.session.id`;
 //! - `sourceType = session.sourceType || opts.sourceType || opts.requestKind || ''`;
-//! - the owner = `session.ownerSessionId || session.parentSessionId`;
+//! - the owner = `session.ownerSessionId || session.parentSessionId`, else the one the request states;
 //! - the route-fallback primary = `session.routeFallbackPrimary` while `session.provider` is the
 //!   provider the send goes to.
 
@@ -63,7 +63,9 @@ impl SendScope for HeaderScope {
                 .or_else(|| options.source_type.clone().filter(|s| !s.is_empty()))
                 .or_else(|| options.request_kind.clone().filter(|s| !s.is_empty()))
                 .unwrap_or_default(),
-            owner_session_id: from_header("ownerSessionId").or_else(|| from_header("parentSessionId")),
+            owner_session_id: from_header("ownerSessionId")
+                .or_else(|| from_header("parentSessionId"))
+                .or_else(|| options.usage_owner_session_id.clone().filter(|s| !s.is_empty())),
             primary,
         }
     }
