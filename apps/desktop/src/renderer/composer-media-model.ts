@@ -77,7 +77,8 @@ export function useMediaModelRefusal(...args: Parameters<typeof mediaModelRefusa
 
 /** The composer's audio and video held back, by the listing of the models they go to (a room's `recipients`, else the
  *  route's) or by the core's refusal of these files for that same model. Another model, or a refused file taken out, ends
- *  the refusal and takes its error back. */
+ *  the refusal and takes its error back. A refusal that rests on the session's rights or the stored copy, which change
+ *  without the composer knowing, shows its error alike but holds nothing back: the core is asked again. */
 export function useComposerMediaRefusal({
   attachments,
   provider,
@@ -101,24 +102,27 @@ export function useComposerMediaRefusal({
     recipients ? roomMediaRefusal(attachments, routes) : mediaModelRefusal(attachments, provider, model)
   );
   const target = recipients ? recipients.join() : `${provider}/${model}`;
-  const [refused, setRefused] = useState<{ reason: string; target: string; files: string[] } | null>(null);
-  const held = useMemo(
+  const [refused, setRefused] = useState<{ reason: string; target: string; files: string[]; holds: boolean } | null>(
+    null
+  );
+  const stands = useMemo(
     () =>
       refused?.target === target &&
       refused.files.length > 0 &&
       refused.files.every((data) => attachments.some((attachment) => attachment.data === data)),
     [refused, target, attachments]
   );
-  const refusal = listed || (held && refused ? refused.reason : '');
+  const told = listed || (stands && refused ? refused.reason : '');
+  const refusal = listed || (refused?.holds ? told : '');
   const notice = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!refusal) return undefined;
+    if (!told) return undefined;
     return () => {
       if (notice.current) clearNotice(notice.current);
       notice.current = undefined;
       setRefused(null);
     };
-  }, [refusal, clearNotice]);
+  }, [told, clearNotice]);
   /** Says why a send pressed now does not go. */
   const tell = useCallback(() => {
     notice.current = showNotice(refusal, 'error', { headline: true });
@@ -129,7 +133,8 @@ export function useComposerMediaRefusal({
       const reason = composerSubmitErrorText(error);
       // The core's own words name the file, and the model with its limit.
       const words = displayErrorMessage(error);
-      setRefused({ reason, target, files: refusedFiles(error, words, sent).map(({ data }) => data) });
+      const files = refusedFiles(error, words, sent).map(({ data }) => data);
+      setRefused({ reason, target, files, holds: !/^media-(?:file|pdf)-/.test(mediaErrorCode(error) ?? '') });
       notice.current = showNotice(reason, 'error', { headline: true, ...(words === reason ? {} : { details: words }) });
     },
     [target, showNotice]

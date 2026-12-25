@@ -346,15 +346,22 @@ for (const [code, words, other] of [
     await composer.attach(file);
     await toastOf(composer.send);
     await composer.settle(() => composer.chips().length === 2);
-    assert.notEqual(composer.status(), '');
+    assert.equal(composer.status(), '', 'nothing is held back');
+    await toastOf(composer.send);
+    await composer.settle(() => composer.chips().length === 2);
+    assert.equal(sends, 2, 'the core is asked again: the session may allow it by now');
+    const dismissed = [];
+    const heard = (event) => dismissed.push(event.detail);
+    window.addEventListener(DESKTOP_TOAST_DISMISS_EVENT, heard);
+    t.after(() => window.removeEventListener(DESKTOP_TOAST_DISMISS_EVENT, heard));
     await remove('memo.mp3');
-    assert.notEqual(composer.status(), '', 'the audio was not refused');
+    assert.equal(dismissed.length, 0, 'the audio was not refused: the error stays');
     await composer.attach(mp3());
     await remove(file.name);
-    assert.equal(composer.status(), '');
+    assert.ok(dismissed.length > 0, 'the error is taken back');
     await composer.send();
-    await composer.settle(() => sends === 2);
-    assert.equal(sends, 2);
+    await composer.settle(() => sends === 3);
+    assert.equal(sends, 3);
   });
 }
 
