@@ -1,8 +1,9 @@
 // node scripts/check-changelog-locales.mjs [--unreleased]
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { parseEncodedImageDimensions } from '../apps/desktop/src/main/capture-image-worker.ts';
 import { readBanner } from '../apps/desktop/src/renderer/settings/changelog.ts';
 import { settingsCategoriesForSurface } from '../apps/desktop/src/renderer/settings/settings-items.ts';
 
@@ -149,6 +150,7 @@ function checkSection(label, englishBody, localeBody, problems) {
 }
 
 export const PICTURES_DIR = 'changelog/pictures';
+const PICTURE_SIZE = '1024 x 768';
 const PICTURE_NAME = /^[a-z0-9][a-z0-9.-]*\.(?:png|jpg|webp)$/;
 const BANNER_ITEMS_MAX = 4;
 /** Widths in the banner's narrow panel: a Hangul, Han or kana character takes two. */
@@ -187,8 +189,25 @@ function checkBannerWords(label, { notes, items, unread }, problems) {
   });
 }
 
-/** Problems of the banners in CHANGELOG.md; `hasPicture` answers for a file of changelog/pictures/. */
-export function checkBanners(englishText, { includeUnreleased = false, hasPicture }) {
+/** The size a .webp names in its first chunk, which is one of three kinds. */
+function webpSize(bytes) {
+  if (bytes.length < 30 || bytes.toString('latin1', 8, 12) !== 'WEBP') return null;
+  const kind = bytes.toString('latin1', 12, 16);
+  if (kind === 'VP8X') return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+  if (kind === 'VP8L') {
+    const bits = bytes.readUInt32LE(21);
+    return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+  }
+  return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+}
+
+function sizeOf(bytes) {
+  const size = parseEncodedImageDimensions(bytes) ?? webpSize(bytes);
+  return size ? `${size.width} x ${size.height}` : 'unknown';
+}
+
+/** Problems of the banners in CHANGELOG.md; `readPicture` gives the bytes of a file of changelog/pictures/, if it is there. */
+export function checkBanners(englishText, { includeUnreleased = false, readPicture }) {
   const problems = [];
   for (const { key, body } of selectSections(splitChangelog(englishText).sections, includeUnreleased)) {
     const banner = readBanner(body);
@@ -203,8 +222,13 @@ export function checkBanners(englishText, { includeUnreleased = false, hasPictur
       const at = `${key}: banner item ${index + 1}`;
       if (picture && !PICTURE_NAME.test(picture)) {
         problems.push(`${at}: picture ${JSON.stringify(picture)} is not a file name (lower case, .png, .jpg or .webp)`);
-      } else if (picture && !hasPicture(picture)) {
-        problems.push(`${at}: ${PICTURES_DIR}/${picture} does not exist`);
+      } else if (picture) {
+        const bytes = readPicture(picture);
+        const size = bytes && sizeOf(bytes);
+        if (!bytes) problems.push(`${at}: ${PICTURES_DIR}/${picture} does not exist`);
+        else if (size !== PICTURE_SIZE) {
+          problems.push(`${at}: ${PICTURES_DIR}/${picture} must be ${PICTURE_SIZE}, its size is ${size}`);
+        }
       }
       if (open && !PLACES.includes(open)) {
         problems.push(`${at}: unknown shortcut ${JSON.stringify(open)}, expected one of ${PLACES.join(', ')}`);
@@ -267,8 +291,14 @@ export function checkChangelogLocales({
   locales = LOCALES,
 } = {}) {
   const englishText = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
-  const hasPicture = (file) => existsSync(join(root, PICTURES_DIR, file));
-  const banners = checkBanners(englishText, { includeUnreleased, hasPicture });
+  const readPicture = (file) => {
+    try {
+      return readFileSync(join(root, PICTURES_DIR, file));
+    } catch {
+      return undefined;
+    }
+  };
+  const banners = checkBanners(englishText, { includeUnreleased, readPicture });
   const translations = locales.flatMap((language) => {
     const file = `changelog/${language}.md`;
     let text;

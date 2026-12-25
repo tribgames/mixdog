@@ -552,16 +552,16 @@ export function checkCommitFastPreChecks({
         message: `CHANGELOG.md: unreadable (${error.message})`,
       };
     }
-    const hasPicture = (file) => {
+    const readPicture = (file) => {
       try {
-        return Boolean(readBytes(`${PICTURES_DIR}/${file}`));
+        return readBytes(`${PICTURES_DIR}/${file}`);
       } catch {
-        return false;
+        return undefined;
       }
     };
     const problems = [
       ...checkReleasedChangelogParse(englishText),
-      ...checkBanners(englishText, { hasPicture }).map((problem) => `CHANGELOG.md: ${problem}`),
+      ...checkBanners(englishText, { readPicture }).map((problem) => `CHANGELOG.md: ${problem}`),
     ];
     for (const language of LOCALES) {
       const file = `changelog/${language}.md`;

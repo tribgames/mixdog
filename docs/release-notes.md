@@ -49,12 +49,14 @@ common picture, so a release of fixes needs none.
 
 ### Pictures
 
-Pictures are 16:9, 1024 × 576, as `.png`, `.jpg` or `.webp` with a lower-case
+Pictures are 4:3, 1024 × 768, as `.png`, `.jpg` or `.webp` with a lower-case
 name. They are captures of the running app with its interface in English, as every
-language shows the same picture; never of another language and never drawn. The
-left panel shows them about 250 points wide, so show one thing, large.
-The banner's own buttons lie over the top edge. Compress them: only the running
-version's pictures ship, but with every installer and every phone page.
+language shows the same picture; never of another language and never drawn. They
+show what the feature does, not how to operate it. The left panel shows them
+about 250 points wide, so show one thing, whole and in the middle. The way to
+these notes and the X lie over the top quarter, on a dark shade: leave nothing
+there that has to be seen. Compress them: only the running version's pictures
+ship, but with every installer and every phone page.
 
 ### Other languages
 
@@ -68,6 +70,6 @@ as they are in English. A language that lacks an item shows the English ones.
 node scripts/check-changelog-locales.mjs --unreleased
 ```
 
-It names every missing picture, alt text or translation, an unknown page, a
-fifth item and a text that is too long. Deploy runs the same check before it
+It names every missing picture, alt text or translation, a picture of another
+size, an unknown page, a fifth item and a text that is too long. Deploy runs the same check before it
 releases.
