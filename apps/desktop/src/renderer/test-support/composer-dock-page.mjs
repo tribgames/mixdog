@@ -73,6 +73,7 @@ const api = {
     remote: true, ahead: 1, behind: 0, operation: '', files, untrackedOmitted: 0,
   }),
   gitReview: async () => ({ repository: true, root: CWD, branch: 'main', base: 'main', files, untrackedOmitted: 0 }),
+  searchProjectFiles: async () => ['src/0.ts'],
   invokeCapability: async ({ capability }) => ({ value: answers[capability] ?? null }),
 };
 window.mixdogDesktop = new Proxy(api, {
