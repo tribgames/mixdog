@@ -10,6 +10,7 @@ import {
 import { TerminalDataBufferer, type TerminalDataEvent } from './terminal-data-buffer';
 import type { DirectContext } from './context';
 import {
+  type CarriedTerminal,
   isTerminalAttachCancelled,
   sessionOf,
   TerminalAttachCancelledError,
@@ -40,6 +41,16 @@ const OUTPUT_COALESCE_MS = 5;
 /** The output the page holds unacknowledged before the core's pty is paused, and the level it resumes at. */
 const HIGH_WATERMARK_CHARS = 256 * 1024;
 const LOW_WATERMARK_CHARS = 32 * 1024;
+/** Tells the window a terminal came from that this one reads its feed. */
+const ARRIVED_CHANNEL = 'mixdog.terminal-arrived';
+/** How long a terminal's output waits for the window it moves to: a program must not stand still for a window that never opened. */
+const MOVE_HOLD_MS = 5_000;
+
+function terminalArrived(id: string): void {
+  const channel = new BroadcastChannel(ARRIVED_CHANNEL);
+  channel.postMessage(id);
+  channel.close();
+}
 
 /** Link state the window saw before the feed existed: the feed is made on the first terminal use, not with the window. */
 export interface TerminalFeedLinkState {
@@ -53,7 +64,9 @@ export function createTerminalFeed(
   ctx: DirectContext,
   onData: (event: TerminalDataEvent, gen: number) => void,
   hasConsumer?: (id: string) => boolean,
-  link: TerminalFeedLinkState = { ready: false, unreplacedReady: false }
+  link: TerminalFeedLinkState = { ready: false, unreplacedReady: false },
+  // The terminals other windows handed over, until the attach that goes on from each.
+  carried: Map<string, CarriedTerminal> = new Map()
 ) {
   const { connection } = ctx;
   const output = createTerminalOutputDecoder();
@@ -66,6 +79,23 @@ export function createTerminalFeed(
     const { method: name, params } = routeDesktopOperation(method, [id]);
     void ctx.call(name, params).catch(() => {});
   };
+  // The tabs whose output the core holds back while they move to another window, and what lets each go on.
+  const moving = new Map<string, () => void>();
+  const holdForMove = (id: string): void => {
+    moving.get(id)?.();
+    const channel = new BroadcastChannel(ARRIVED_CHANNEL);
+    const release = (): void => {
+      clearTimeout(timer);
+      channel.close();
+      moving.delete(id);
+      if (!paused.has(id)) sendPause('termResume', id);
+    };
+    const timer = setTimeout(release, MOVE_HOLD_MS);
+    channel.onmessage = (event) => {
+      if (event.data === id) release();
+    };
+    moving.set(id, release);
+  };
   const buffer = new TerminalDataBufferer(
     onData,
     OUTPUT_COALESCE_MS,
@@ -77,7 +107,7 @@ export function createTerminalFeed(
       },
       resume: (id) => {
         paused.delete(id);
-        sendPause('termResume', id);
+        if (!moving.has(id)) sendPause('termResume', id);
       },
     },
     LOW_WATERMARK_CHARS,
@@ -311,7 +341,8 @@ export function createTerminalFeed(
       const startLinkGen = linkGen;
       const startAttached = attached.get(id);
       const hadServerSub = serverSubscribed.has(id);
-      const resumed: TerminalFeedPosition | undefined = relink ? positions.resumeFrom(id) : undefined;
+      const brought = relink ? undefined : carried.get(id);
+      const resumed: TerminalFeedPosition | undefined = relink ? positions.resumeFrom(id) : brought?.position;
       const { method, params } = routeDesktopOperation('termAttach', resumed ? [id, resumed] : [id]);
       const heldClient = currentClient();
       serverSubscribed.set(id, heldClient);
@@ -346,6 +377,15 @@ export function createTerminalFeed(
             return null;
           }
           const session = sessionOf(value);
+          if (brought) {
+            carried.delete(id);
+            if (!attachNeedsRedraw(value, brought.position)) {
+              session.replay = brought.replay;
+              session.replayGrids = [{ at: 0, cols: brought.cols, rows: brought.rows }];
+              session.carried = true;
+            }
+            terminalArrived(id);
+          }
           const resolvedTerminal = session.terminal ?? expected ?? wanted.get(id);
           const wantedAdvanced = (wantedSeq.get(id) ?? 0) !== startWantedSeq;
           const currentWanted = wanted.get(id);
@@ -614,6 +654,24 @@ export function createTerminalFeed(
       return current ? null : subscribeFeed(id, false, terminal);
     },
     acknowledge: (id: string, charCount: number, gen?: number): void => buffer.acknowledge(id, charCount, gen),
+    /** This window hands `id` over to another: `read` runs with the position of the feed up to which every frame has been given to the
+     *  page. The core's pty is held from before it until the other window reads the feed (`terminalArrived`), so its ring still has all
+     *  that follows; a window that never does lets go after a while. */
+    handOver: async <T>(id: string, read: (position: TerminalFeedPosition) => T): Promise<T | null> => {
+      if (!attached.has(id)) return null;
+      holdForMove(id);
+      const { method, params } = routeDesktopOperation('termPause', [id]);
+      await ctx.call(method, params).catch(() => undefined);
+      const position = attached.has(id) && !holding.has(id) ? positions.resumeFrom(id) : undefined;
+      if (!position) {
+        moving.get(id)?.();
+        return null;
+      }
+      buffer.flush(id, true);
+      return read(position);
+    },
+    /** The terminal handed over stays in this window after all. */
+    keep: (id: string): void => moving.get(id)?.(),
     detach: teardownFeed,
     dispose: teardownFeed,
   };

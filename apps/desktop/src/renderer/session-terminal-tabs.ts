@@ -90,7 +90,101 @@ function parseState(sessionId: string, raw: unknown): SessionTerminalTabsState |
   return { tabs, activeId, nextN };
 }
 
-export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsState {
+/** The tabs a window of its own holds, as only that window writes them. */
+interface WindowTabs extends SessionTerminalTabsState {
+  sessionId: string;
+  /** The tabs closed there. */
+  closed: readonly string[];
+}
+
+// Each window writes one key only: the main window the list of all its tabs, a separate window (`WINDOW_KEY` + its part) what it
+// holds of them. The main window keeps a tab that is out in its list, at its place, and does not show it.
+const WINDOW_KEY = 'mixdog.desktop-terminal-window.v1:';
+
+/** What this window holds when it is a separate one. */
+let own: { key: string; sessionId: string; closed: string[]; given: boolean; onReleased?: () => void } | null = null;
+/** What the separate windows hold, as the main window last read it. */
+let windows: Map<string, WindowTabs> | null = null;
+let shown = new Map<string, { state: SessionTerminalTabsState; shown: SessionTerminalTabsState }>();
+
+function notify(): void {
+  for (const listener of [...listeners]) listener();
+}
+
+function parseWindow(raw: string | null): WindowTabs | null {
+  if (!raw) return null;
+  try {
+    const value = JSON.parse(raw) as Partial<WindowTabs> | null;
+    if (typeof value?.sessionId !== 'string') return null;
+    const state = parseState(value.sessionId, value);
+    const closed = Array.isArray(value.closed) ? value.closed.filter((id) => typeof id === 'string') : [];
+    return state && { ...state, sessionId: value.sessionId, closed };
+  } catch {
+    return null;
+  }
+}
+
+/** A separate window holds the lock of its key while it lives: gone in whatever way, its tabs come back. */
+function returnWhenGone(key: string): void {
+  void navigator.locks?.request(WINDOW_KEY + key, () => returnTerminalTabs(key)).catch(() => undefined);
+}
+
+function readWindow(key: string): void {
+  const held = parseWindow(window.localStorage.getItem(WINDOW_KEY + key));
+  const known = windows?.has(key);
+  if (held) windows?.set(key, held);
+  else windows?.delete(key);
+  if (held && !known) returnWhenGone(key);
+}
+
+function openWindows(): Map<string, WindowTabs> {
+  if (windows) return windows;
+  windows = new Map();
+  try {
+    const storage = window.localStorage;
+    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? '');
+    for (const key of keys) if (key.startsWith(WINDOW_KEY)) readWindow(key.slice(WINDOW_KEY.length));
+    window.addEventListener('storage', (event) => {
+      if (!event.key?.startsWith(WINDOW_KEY)) return;
+      const key = event.key.slice(WINDOW_KEY.length);
+      if (own?.key !== key) {
+        readWindow(key);
+        shown = new Map();
+        notify();
+      } else if (event.newValue === null && !own.given) {
+        // The session is gone, and its terminals with it.
+        const { onReleased } = own;
+        own = null;
+        onReleased?.();
+      }
+    });
+  } catch {
+    // Without storage no window can hold a tab.
+  }
+  return windows;
+}
+
+function heldBy(sessionId: string): [string, WindowTabs][] {
+  if (own?.sessionId === sessionId) return [];
+  return [...openWindows()].filter(([, held]) => held.sessionId === sessionId);
+}
+
+function awayIds(sessionId: string): Set<string> {
+  return new Set(heldBy(sessionId).flatMap(([, held]) => [...held.tabs.map((tab) => tab.id), ...held.closed]));
+}
+
+function forgetWindow(key: string): void {
+  windows?.delete(key);
+  shown = new Map();
+  try {
+    window.localStorage.removeItem(WINDOW_KEY + key);
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+/** This window's list, the tabs that are out included. */
+function heldState(sessionId: string): SessionTerminalTabsState {
   let state = states.get(sessionId);
   if (!state) {
     state = parseState(sessionId, readStored()[sessionId]) ?? initialState(sessionId);
@@ -99,10 +193,106 @@ export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsSt
   return state;
 }
 
+/** The tabs this window shows. */
+export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsState {
+  const state = heldState(sessionId);
+  const known = shown.get(sessionId);
+  if (known?.state === state) return known.shown;
+  const away = awayIds(sessionId);
+  let next = state;
+  if (state.tabs.some((tab) => away.has(tab.id))) {
+    const at = state.tabs.findIndex((tab) => tab.id === state.activeId);
+    const here = (tab: SessionTerminalTab) => !away.has(tab.id);
+    const active = state.tabs.slice(Math.max(at, 0)).find(here) ?? state.tabs.findLast(here);
+    next = { ...state, tabs: state.tabs.filter(here), activeId: active?.id ?? '' };
+  }
+  shown.set(sessionId, { state, shown: next });
+  return next;
+}
+
+/** Some of the session's tabs stand in windows of their own. */
+export const sessionTerminalTabsAway = (sessionId: string): boolean => heldBy(sessionId).length > 0;
+
+/** The next tab number no window has used. */
+function freeNumber(sessionId: string, state: SessionTerminalTabsState): number {
+  let next = state.nextN;
+  if (own) next = Math.max(next, parseState(sessionId, readStored()[sessionId])?.nextN ?? 0);
+  for (const held of openWindows().values()) if (held.sessionId === sessionId) next = Math.max(next, held.nextN);
+  return next;
+}
+
 function commit(sessionId: string, state: SessionTerminalTabsState): void {
   states.set(sessionId, state);
-  persist(sessionId, state);
-  for (const listener of [...listeners]) listener();
+  if (own?.sessionId === sessionId) persistOwn(own, state);
+  else persist(sessionId, state);
+  notify();
+}
+
+function persistOwn(holder: NonNullable<typeof own>, state: SessionTerminalTabsState): void {
+  const { key, sessionId, closed } = holder;
+  holder.given = false;
+  try {
+    window.localStorage.setItem(WINDOW_KEY + key, JSON.stringify({ ...state, sessionId, closed } satisfies WindowTabs));
+  } catch {
+    // The tabs still stand in this window.
+  }
+}
+
+/** Makes this the separate window `key`, which shows the session's tabs `ids` (all the main window has, without them) and no
+ *  other. Resolves once the main window has let them go; `onReleased` runs when the session's terminals end elsewhere. */
+export async function takeTerminalTabs(
+  key: string,
+  sessionId: string,
+  { ids, activeId, onReleased }: { ids?: readonly string[]; activeId?: string; onReleased?: () => void }
+): Promise<void> {
+  await new Promise<void>((resolve) => {
+    // Held until the window closes.
+    if (!navigator.locks) return resolve();
+    void navigator.locks.request(WINDOW_KEY + key, () => {
+      resolve();
+      return new Promise(() => undefined);
+    });
+  });
+  // What this window read before it held the lock can have changed since.
+  states.delete(sessionId);
+  // Loaded again, the window goes on with what it held.
+  const before = openWindows().get(key);
+  windows?.delete(key);
+  const state = before ?? heldState(sessionId);
+  const away = awayIds(sessionId);
+  const tabs = before ? before.tabs : state.tabs.filter((tab) => !away.has(tab.id) && (!ids || ids.includes(tab.id)));
+  own = { key, sessionId, closed: [...(before?.closed ?? [])], given: false, onReleased };
+  shown = new Map();
+  const active = tabs.find((tab) => tab.id === activeId) ?? tabs.find((tab) => tab.id === state.activeId) ?? tabs[0];
+  commit(sessionId, { tabs, activeId: active?.id ?? '', nextN: state.nextN });
+}
+
+/** In a separate window, before its part leaves it: what it holds, for the main window to take back. */
+export function giveTerminalTabs(): WindowTabs | null {
+  if (!own) return null;
+  own.given = true;
+  const { sessionId, closed } = own;
+  return { ...heldState(sessionId), sessionId, closed };
+}
+
+/** In the main window: the tabs of the separate window `key` come back to their places, those made there after them. `given` is
+ *  what that window handed over, by which its last change is not missed. */
+export function returnTerminalTabs(key: string, given?: unknown): void {
+  if (own) return;
+  const held = (given ? parseWindow(JSON.stringify(given)) : null) ?? openWindows().get(key);
+  if (!held) return;
+  const { sessionId } = held;
+  const state = heldState(sessionId);
+  const back = new Map(held.tabs.map((tab) => [tab.id, tab]));
+  const kept = state.tabs.filter((tab) => !held.closed.includes(tab.id)).map((tab) => back.get(tab.id) ?? tab);
+  const made = held.tabs.filter((tab) => !kept.includes(tab));
+  const tabs = [...kept, ...made];
+  forgetWindow(key);
+  commit(sessionId, {
+    tabs,
+    activeId: [held.activeId, state.activeId, tabs[0]?.id].find((id) => tabs.some((tab) => tab.id === id)) ?? '',
+    nextN: Math.max(state.nextN, held.nextN),
+  });
 }
 
 export function subscribeSessionTerminalTabs(listener: () => void): () => void {
@@ -117,14 +307,15 @@ export const activeSessionTerminalId = (sessionId: string): string => getSession
 
 /** Open a new tab with `shell` ('' = OS default) and make it active. */
 export function openSessionTerminalTab(sessionId: string, shell = '', cwd = ''): SessionTerminalTab {
-  const state = getSessionTerminalTabs(sessionId);
+  const state = heldState(sessionId);
+  const n = freeNumber(sessionId, state);
   const tab: SessionTerminalTab = {
-    id: sessionTerminalTabId(sessionId, state.nextN),
-    n: state.nextN,
+    id: sessionTerminalTabId(sessionId, n),
+    n,
     shell,
     ...(cwd ? { cwd } : {}),
   };
-  commit(sessionId, { tabs: [...state.tabs, tab], activeId: tab.id, nextN: state.nextN + 1 });
+  commit(sessionId, { tabs: [...state.tabs, tab], activeId: tab.id, nextN: n + 1 });
   return tab;
 }
 
@@ -135,11 +326,13 @@ export function adoptSessionTerminalTabs(
   sessionId: string,
   listed: readonly { id: string; tab: number; shell?: string | null; cwd?: string | null }[]
 ): void {
-  const state = getSessionTerminalTabs(sessionId);
+  const state = heldState(sessionId);
+  const away = awayIds(sessionId);
   const added: SessionTerminalTab[] = [];
   for (const entry of listed) {
     const n = entry.tab;
-    if (!Number.isInteger(n) || n < 1 || entry.id !== sessionTerminalTabId(sessionId, n)) continue;
+    if (!Number.isInteger(n) || n < 1 || entry.id !== sessionTerminalTabId(sessionId, n) || away.has(entry.id))
+      continue;
     if (state.tabs.some((tab) => tab.n === n) || added.some((tab) => tab.n === n)) continue;
     const shell = typeof entry.shell === 'string' ? entry.shell : '';
     added.push({ id: entry.id, n, shell, ...(entry.cwd ? { cwd: entry.cwd } : {}) });
@@ -156,15 +349,15 @@ export function adoptSessionTerminalTabs(
 export function selectSessionTerminalTab(sessionId: string, id: string): void {
   const state = getSessionTerminalTabs(sessionId);
   if (state.activeId === id || !state.tabs.some((tab) => tab.id === id)) return;
-  commit(sessionId, { ...state, activeId: id });
+  commit(sessionId, { ...heldState(sessionId), activeId: id });
 }
 
 /** Name a tab; a blank name gives the tab its shell name back. */
 export function renameSessionTerminalTab(sessionId: string, id: string, name: string): void {
-  const state = getSessionTerminalTabs(sessionId);
   const trimmed = name.trim();
-  const tab = state.tabs.find((candidate) => candidate.id === id);
+  const tab = getSessionTerminalTabs(sessionId).tabs.find((candidate) => candidate.id === id);
   if (!tab || (tab.name ?? '') === trimmed) return;
+  const state = heldState(sessionId);
   const { name: _previous, ...rest } = tab;
   const renamed: SessionTerminalTab = trimmed ? { ...rest, name: trimmed } : rest;
   commit(sessionId, { ...state, tabs: state.tabs.map((candidate) => (candidate.id === id ? renamed : candidate)) });
@@ -174,13 +367,15 @@ export function renameSessionTerminalTab(sessionId: string, id: string, name: st
  *  side panel; the next open creates a fresh tab). Returns the
  *  closed terminal id (to dispose), or null when `id` is not a tab. */
 export function closeSessionTerminalTab(sessionId: string, id: string): string | null {
-  const state = getSessionTerminalTabs(sessionId);
-  const index = state.tabs.findIndex((tab) => tab.id === id);
+  const current = getSessionTerminalTabs(sessionId);
+  const index = current.tabs.findIndex((tab) => tab.id === id);
   if (index < 0) return null;
   pendingInput.delete(id);
-  const tabs = state.tabs.filter((tab) => tab.id !== id);
-  const activeId = state.activeId === id ? (tabs[Math.min(index, tabs.length - 1)]?.id ?? '') : state.activeId;
-  commit(sessionId, { tabs, activeId, nextN: state.nextN });
+  const state = heldState(sessionId);
+  const left = current.tabs.filter((tab) => tab.id !== id);
+  const activeId = current.activeId === id ? (left[Math.min(index, left.length - 1)]?.id ?? '') : current.activeId;
+  if (own?.sessionId === sessionId) own.closed.push(id);
+  commit(sessionId, { ...state, tabs: state.tabs.filter((tab) => tab.id !== id), activeId });
   return id;
 }
 
@@ -196,10 +391,11 @@ const sameRoot = (a: string, b: string) =>
  *  moved, the tab already open in that root is selected, else a NEW tab opens
  *  there. Existing tabs and their PTYs are never re-rooted or sent `cd`. */
 export function followSessionTerminalRoot(sessionId: string, cwd: string | null, reselect = true): void {
-  const state = getSessionTerminalTabs(sessionId);
+  const { tabs } = getSessionTerminalTabs(sessionId);
   // A closed terminal stays closed until it is explicitly reopened.
-  if (!cwd || !state.tabs.length) return;
-  if (state.tabs.some((tab) => !tab.cwd)) {
+  if (!cwd || !tabs.length) return;
+  if (tabs.some((tab) => !tab.cwd)) {
+    const state = heldState(sessionId);
     commit(sessionId, { ...state, tabs: state.tabs.map((tab) => (tab.cwd ? tab : { ...tab, cwd })) });
   }
   const current = getSessionTerminalTabs(sessionId);
@@ -216,11 +412,15 @@ export const terminalRootLabel = (cwd: string): string =>
     .split(/[\\/]/)
     .pop() || cwd;
 
-/** Forget a released session's tabs; returns every terminal id to dispose. */
+/** Forget a released session's tabs, those in windows of their own too; returns every terminal id to dispose. */
 export function releaseSessionTerminalTabs(sessionId: string): string[] {
-  const ids = getSessionTerminalTabs(sessionId).tabs.map((tab) => tab.id);
+  const ids = new Set(heldState(sessionId).tabs.map((tab) => tab.id));
+  for (const [key, held] of heldBy(sessionId)) {
+    for (const tab of held.tabs) ids.add(tab.id);
+    forgetWindow(key);
+  }
   for (const id of ids) pendingInput.delete(id);
   states.delete(sessionId);
   persist(sessionId, null);
-  return ids;
+  return [...ids];
 }
