@@ -41,7 +41,7 @@ import {
   transcriptThreadInset,
 } from './transcript-list-geometry';
 import { carriedLast } from './list-carry';
-import { drawBlocksNearReader, takeParkedGrowthAbove } from './markdown-block-parking';
+import { drawBlocksNearReader, parkedGrowthAbove, takeParkedGrowthAbove } from './markdown-block-parking';
 import {
   type HeightMotionHost,
   HeightMotionHostContext,
@@ -56,13 +56,16 @@ import {
   useFlowReaderPlace,
 } from './transcript-list-reader-place';
 import {
+  anchorEdgeAt,
   captureInnerReadingAnchor,
+  growsAtEnd,
   heldRowOffset,
   innerReadingPoint,
   isAnchorScrollClamped,
   measureAnchorDrift,
   type LiveAnchor,
   scrollAnchors,
+  underLiveEnd,
 } from './transcript-list-reading-anchor';
 import { registerTranscriptWidthSync } from './transcript-list-resize-patch';
 import { useLiveArrivals } from './transcript-list-arrivals';
@@ -860,7 +863,10 @@ export function TranscriptList({
   // top-edge anchors. Rows starting inside the viewport come first so a row
   // crossing the top can grow above them without shifting visible rows below;
   // when a single tall row fills the viewport, anchoring its top edge keeps
-  // text under the reader steady while new lines append below.
+  // text under the reader steady while new lines append below. A crossing row
+  // that still grows at its end pushes the rows below it down: the line read in
+  // it comes first. What stands under the live end is held to only when nothing
+  // else shows.
   const captureLiveAnchor = useCallback((): LiveAnchor | null => {
     const element = viewport.current;
     const win = windowRef.current;
@@ -872,9 +878,10 @@ export function TranscriptList({
     if (anchorRef.current[0] && widthPending(element)) return anchorRef.current[0];
     const visibleBottom = viewRect.bottom - bottomInset.current;
     const logicalTop = element.scrollTop + deviation.amount();
-    const pinnedFirst: LiveAnchor[] = [];
+    const heldFirst: LiveAnchor[] = [];
     const inside: LiveAnchor[] = [];
     const crossing: LiveAnchor[] = [];
+    const underEnd: LiveAnchor[] = [];
     const last = Math.min(win.end, currentRows.length - 1);
     const first = firstRowEndingFrom(viewRect.top, win.start, last, (index) => {
       const el = rowElementsRef.current.get(currentRows[index]?.key);
@@ -896,8 +903,6 @@ export function TranscriptList({
           return { key: row.key, index: i, documentEdge: logicalTop + viewportOffset, viewportOffset, edge, inner };
         };
         if (rect.top < viewRect.top - 0.5) {
-          const isStreamingRow =
-            (row._tag === 'AssistantPart' && row.live) || Boolean(el.querySelector('.message.streaming'));
           const inner = captureInnerReadingAnchor(
             el,
             viewRect,
@@ -907,18 +912,24 @@ export function TranscriptList({
             (openedHeaderRef.current?.yielded && openedHeaderRef.current.key === row.key) ||
             holdsReaderTop(hostRef, { key: row.key, start: documentTop, end: documentTop + rect.height }, logicalTop)
           ) {
-            pinnedFirst.push(heldBy('top', viewportTop, inner));
-          } else if (isStreamingRow || rect.bottom >= visibleBottom - 0.5) {
+            heldFirst.push(heldBy('top', viewportTop, inner));
+          } else if (growsAtEnd(row, el)) {
+            // A share of a block (`ratio`) names no line. What is still to be made up for above the line (the row's top
+            // does not tell it) is left in its place.
+            if (inner && inner.ratio === undefined)
+              heldFirst.push(heldBy('line', inner.viewportOffset - parkedGrowthAbove(el), inner));
+            heldFirst.push(heldBy('top', viewportTop, inner));
+          } else if (rect.bottom >= visibleBottom - 0.5) {
             crossing.push(heldBy('top', viewportTop, inner));
           } else {
             crossing.push(heldBy('bottom', rect.bottom - viewRect.top, inner));
           }
         } else {
-          inside.push(heldBy('top', viewportTop));
+          (underLiveEnd(currentRows, i) ? underEnd : inside).push(heldBy('top', viewportTop));
         }
       }
     }
-    const candidates = [...pinnedFirst, ...inside, ...crossing];
+    const candidates = [...heldFirst, ...inside, ...crossing, ...underEnd];
     if (candidates.length === 0) return null;
     for (const candidate of inside) {
       takeParkedGrowthAbove(rowElementsRef.current.get(candidate.key));
@@ -985,9 +996,11 @@ export function TranscriptList({
         captureLiveAnchor();
         return;
       }
+      const viewRect = element.getBoundingClientRect();
       const rowOf = (candidate: LiveAnchor): HTMLDivElement | undefined => {
         const el = rowElementsRef.current.get(candidate.key);
-        return el?.isConnected && el.dataset.pinnedOutside !== 'true' ? el : undefined;
+        if (!el?.isConnected || el.dataset.pinnedOutside === 'true') return undefined;
+        return candidate.edge === 'line' && anchorEdgeAt(candidate, el, viewRect.top) === undefined ? undefined : el;
       };
       const pointOf = ({ inner, key }: LiveAnchor): number | undefined =>
         preferInner && inner && rowElementsRef.current.get(key)?.contains(inner.node)
@@ -1005,7 +1018,6 @@ export function TranscriptList({
         captureLiveAnchor();
         return;
       }
-      const viewRect = element.getBoundingClientRect();
       const rowRect = rowEl.getBoundingClientRect();
       if (viewRect.height <= 0 || (rowRect.width === 0 && rowRect.height === 0)) return;
       const nativeTop = element.scrollTop;
@@ -1018,7 +1030,7 @@ export function TranscriptList({
         for (const el of rowElementsRef.current.values()) takeParkedGrowthAbove(el);
         drift = point - viewRect.top - anchor.inner.viewportOffset;
       } else {
-        const viewportEdge = (anchor.edge === 'bottom' ? rowRect.bottom : rowRect.top) - viewRect.top;
+        const viewportEdge = anchorEdgeAt(anchor, rowEl, viewRect.top, rowRect) ?? rowRect.top - viewRect.top;
         const nativeMaxTop = Math.max(0, element.scrollHeight - element.clientHeight);
         const measured = measureAnchorDrift(
           anchor,
@@ -1029,7 +1041,9 @@ export function TranscriptList({
           scrollClampedTopRef.current
         );
         clamped = measured.clamped;
-        const parkedAbove = anchor.edge === 'top' ? takeParkedGrowthAbove(rowEl) : 0;
+        const parked = anchor.edge === 'bottom' ? 0 : takeParkedGrowthAbove(rowEl);
+        // A line below what grew moved with it.
+        const parkedAbove = anchor.edge === 'top' ? parked : 0;
         for (const [key, el] of rowElementsRef.current) {
           if (key !== anchor.key) takeParkedGrowthAbove(el);
         }
@@ -1048,7 +1062,9 @@ export function TranscriptList({
         if (lastPinTargetRef.current !== null) lastPinTargetRef.current += contentMoved;
       };
       if (Math.abs(drift) < 0.5) {
-        if (preferInner || clamped) {
+        // The line held was drawn anew (its text replaced as the reply is parsed on): it is read again where it stands.
+        const lineLost = candidates[0]?.edge === 'line' && anchor !== candidates[0];
+        if (preferInner || clamped || lineLost) {
           if (clamped) {
             domTop.current = logicalTop;
             moveEnd();
@@ -1824,18 +1840,15 @@ export function TranscriptList({
         changedRowsRef.current.delete(group.el);
       }
       if (!followingRef.current && !pendingPlaceRef.current) {
-        const anchor = anchorRef.current.find((candidate) => {
-          const el = rowElementsRef.current.get(candidate.key);
-          return el?.isConnected && el.dataset.pinnedOutside !== 'true';
-        });
-        const rowEl = anchor ? rowElementsRef.current.get(anchor.key) : undefined;
-        if (anchor && rowEl) {
-          const rect = rowEl.getBoundingClientRect();
+        const viewTop = element.getBoundingClientRect().top;
+        for (const anchor of anchorRef.current) {
+          const el = rowElementsRef.current.get(anchor.key);
+          if (!el?.isConnected || el.dataset.pinnedOutside === 'true') continue;
+          const viewportEdge = anchorEdgeAt(anchor, el, viewTop);
+          if (viewportEdge === undefined) continue;
           const nativeTop = element.scrollTop;
           const held = deviation.amount();
           const logicalTop = nativeTop + held;
-          const viewportEdge =
-            (anchor.edge === 'bottom' ? rect.bottom : rect.top) - element.getBoundingClientRect().top;
           reading = {
             anchor,
             viewportEdge,
@@ -1845,6 +1858,7 @@ export function TranscriptList({
             held,
             logicalTop,
           };
+          break;
         }
       }
     }

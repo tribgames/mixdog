@@ -86,6 +86,11 @@ export function takeParkedGrowthAbove(row: Element | null | undefined): number {
   return grown;
 }
 
+/** The same, left to be read. */
+export function parkedGrowthAbove(row: Element): number {
+  return grownAbove.get(row) ?? 0;
+}
+
 function noteGrownAbove(row: Element | null, grown: number): void {
   if (!row || grown === 0) return;
   grownAbove.set(row, (grownAbove.get(row) ?? 0) + grown);
