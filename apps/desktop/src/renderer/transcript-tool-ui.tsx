@@ -158,6 +158,17 @@ export function resetToolDisclosureScope(scope: string): void {
   }
 }
 
+/** The name what the reader opened and closed goes by between windows (conversation-handed-over.ts). */
+export const TOOL_DISCLOSURES = 'disclosures';
+
+export function toolDisclosuresOf(scope: string): [string, boolean][] {
+  return [...toolDisclosureStates].filter(([key]) => key.startsWith(`${scope}:`));
+}
+
+export function adoptToolDisclosures(entries: readonly (readonly [string, boolean])[]): void {
+  for (const [key, open] of entries) rememberToolDisclosure(key, open);
+}
+
 // The expansion view is part of the key: switching it starts from its own
 // defaults, and switching back to a saved mode finds the rows as they were left.
 function toolActivityDisclosureKey(items: readonly TranscriptItem[], scope: string, viewKey: string): string {

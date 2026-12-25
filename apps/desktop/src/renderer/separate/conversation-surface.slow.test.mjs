@@ -1,0 +1,155 @@
+// A conversation goes from the main window's page to a page of its own and back, each with its own renderer, lane store and
+// connection to a core that says the same to both: what the reader sees moves nowhere and is said once.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { rig } from '../test-support/session-switch-transcript.mjs';
+
+const HARNESS = { harness: 'separate-conversation-harness.jsx' };
+
+/** What the core did before the page asked it. */
+const history = (p, streamed) =>
+  p.run((said) => {
+    const { core } = window.rig;
+    core.seed('A', 60, { tools: 1 });
+    if (!said) return;
+    core.prompt('A');
+    core.stream('A', said);
+  }, streamed);
+const settled = (p) =>
+  p.run(async () => {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+    let before = '';
+    for (;;) {
+      await frame();
+      const view = window.rig.separateView();
+      const now = JSON.stringify(view);
+      if (view.shown && now === before) return view;
+      before = now;
+    }
+  });
+const main = async (p) => (await p.act(() => {}))[0];
+const reply = (p) =>
+  p.run(() => [...document.querySelectorAll('.transcript-virtual-row')].map((row) => row.textContent).join('\n'));
+
+test('the reader stands on the same row at the same pixel in the new window, and again when it comes back', async (t) => {
+  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
+  await history(from);
+  await history(own);
+  await from.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  await from.run(() => window.rig.wheel('pane-1', -2600));
+  const left = await main(from);
+  const out = await from.run(() => window.rig.leave('A'));
+  await from.act(() => window.rig.ws.close(window.rig.ws.session('A')));
+
+  await own.run((handover) => window.rig.separate('A', handover), out);
+  const there = await settled(own);
+  assert.equal(there.first.key, left.first.key);
+  assert.equal(there.first.offset, left.first.offset);
+
+  const back = await own.run(() => window.rig.leave('A'));
+  await own.run(() => window.rig.endSeparate());
+  await from.act((handover) => {
+    window.rig.back('A', handover);
+    window.rig.ws.open(window.rig.ws.session('A'));
+  }, back);
+  const again = await main(from);
+  assert.deepEqual(again.first, left.first);
+});
+
+test('a reply under way goes on in the new window whole: no text missing, none twice', async (t) => {
+  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
+  const [first, second, third] = ['The first half, ', 'said while it moved, ', 'and the end.'];
+  await history(from, first);
+  await from.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  const out = await from.run(() => window.rig.leave('A'));
+  // The core speaks on while no window shows the conversation.
+  await history(own, first + second);
+  await own.run((handover) => window.rig.separate('A', handover), out);
+  const there = await settled(own);
+  assert.equal(there.following, true);
+  assert.equal(there.liveBand, true);
+  await own.run((text) => {
+    window.rig.core.stream('A', text);
+    window.rig.core.reply('A');
+    window.rig.core.end('A');
+  }, third);
+  // The words are written out over several frames.
+  await own.page.waitForFunction(
+    (end) => document.querySelector('.thread').textContent.includes(end) && !window.rig.separateView().liveBand,
+    {},
+    third
+  );
+  const rested = await settled(own);
+  assert.equal(new Set(rested.mounted.map((row) => row.split(':').slice(1).join(':'))).size, rested.mounted.length);
+  assert.ok(Math.abs(rested.gap) <= 1);
+  const whole = first + second + third;
+  assert.equal((await reply(own)).split(whole).length, 2);
+});
+
+test('its window has the title, the composer and the session panel, asks the main window for the rest and ends with the session', async (t) => {
+  const own = await rig(t, HARNESS);
+  await history(own);
+  await own.run(() => window.rig.separate('A', '{}'));
+  const view = await settled(own);
+  assert.equal(view.composerUsable, true);
+  assert.ok(view.rail, 'the session panel');
+  const seen = await own.run(() => ({
+    title: document.querySelector('.workspace-tabs-shell')?.textContent,
+    lists: document.querySelectorAll('.sidebar').length,
+  }));
+  assert.match(seen.title, /Task A/);
+  assert.equal(seen.lists, 0);
+  await own.run(() => window.dispatchEvent(new CustomEvent('mixdog:open-session-search')));
+  await own.page.keyboard.down('Control');
+  for (const key of ['n', ',', 'b']) await own.page.keyboard.press(key);
+  await own.page.keyboard.up('Control');
+  assert.deepEqual(await own.run(() => window.rig.told().map(({ name, detail }) => detail.type ?? name)), [
+    'mixdog:open-session-search',
+    'new-task',
+    'open-settings',
+  ]);
+  assert.equal((await settled(own)).rail, null, 'the session panel is put away');
+});
+
+test('a card the reader opened stands open in the new window', async (t) => {
+  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
+  await history(from);
+  await history(own);
+  await from.act(() => window.rig.ws.open(window.rig.ws.session('A')));
+  const card = (p) =>
+    p.run(() => {
+      const row = [...document.querySelectorAll('.transcript-virtual-row')].find(
+        ({ dataset }) => dataset.timelineKey === 'A:A-t60.0:tool-activity'
+      );
+      return row.querySelector('[aria-expanded]')?.getAttribute('aria-expanded');
+    });
+  assert.equal(await card(from), 'false');
+  await from.act(() =>
+    [...document.querySelectorAll('.transcript-virtual-row')]
+      .find(({ dataset }) => dataset.timelineKey === 'A:A-t60.0:tool-activity')
+      .querySelector('[aria-expanded]')
+      .click()
+  );
+  assert.equal(await card(from), 'true');
+  const out = await from.run(() => window.rig.leave('A'));
+  await own.run((handover) => window.rig.separate('A', handover), out);
+  await settled(own);
+  assert.equal(await card(own), 'true');
+});
+
+test('the window ends when its session is archived or deleted, and not for another one', async (t) => {
+  for (const end of [() => window.rig.listed('A', { archived: true }), () => window.rig.deleted('A')]) {
+    const own = await rig(t, HARNESS);
+    await history(own);
+    await own.run(() => window.rig.separate('A', '{}'));
+    await settled(own);
+    await own.run(() => {
+      window.rig.listed('A', { updatedAt: 2 });
+      window.rig.deleted('B');
+    });
+    await settled(own);
+    assert.equal(await own.run(() => window.rig.closed()), 0);
+    await own.run(end);
+    await own.page.waitForFunction(() => window.rig.closed() === 1);
+  }
+});

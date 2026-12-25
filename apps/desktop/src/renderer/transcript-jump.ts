@@ -4,11 +4,9 @@
 import { useLayoutEffect, useSyncExternalStore } from 'react';
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
-import { openReaderPlace } from './transcript-list-reader-place';
+import { openReaderPlace, type ReaderPlace } from './transcript-list-reader-place';
 
-interface Jump {
-  readonly position: string;
-}
+type Jump = ReaderPlace;
 
 const jumps = new Map<string, Jump>();
 const listeners = new Set<() => void>();
@@ -21,9 +19,14 @@ const changed = (): void => {
  *  later jump takes its place, or when a pane goes on to show another session instead (the reader navigated on, and
  *  a later visit of the session is not that jump's). No time ends it. */
 export function requestTranscriptJump(sessionId: string, position: string): void {
-  if (!sessionId || !position) return;
+  if (position) requestReaderReturn(sessionId, { position, top: 'center' });
+}
+
+/** The same for the place a reader had in another window: the row stands where it stood there. */
+export function requestReaderReturn(sessionId: string, place: ReaderPlace): void {
+  if (!sessionId) return;
   jumps.clear();
-  jumps.set(sessionId, { position });
+  jumps.set(sessionId, place);
   changed();
 }
 
@@ -60,6 +63,6 @@ export function useTranscriptJump({ sessionId, leaveTail }: { sessionId: string;
     jumps.delete(sessionId);
     changed();
     leaveTail();
-    openReaderPlace(pane, sessionId, { position: jump.position, top: 'center' });
+    openReaderPlace(pane, sessionId, jump);
   }, [active, jump, leaveTail, pane, sessionId]);
 }

@@ -113,6 +113,16 @@ export function restoreReplyQuotes(sessionId: string, unsent: readonly string[])
   );
 }
 
+/** The passages held for the session with what their cards show, for the window it moves to. */
+export function heldReplyQuotes(sessionId: string): { passages: readonly string[]; words: [string, string][] } {
+  const passages = replyQuotesFor(sessionId);
+  return { passages, words: [...(cardWords.get(passages) ?? [])] };
+}
+
+export function adoptReplyQuotes(sessionId: string, held: ReturnType<typeof heldReplyQuotes>): void {
+  publish(sessionId, held.passages, new Map(held.words));
+}
+
 export function forgetReplyQuotes(sessionId: string): void {
   if (quotes.has(sessionId)) publish(sessionId, NONE);
 }

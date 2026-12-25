@@ -5,7 +5,13 @@ import {
   rememberTranscriptRowNamespace,
   transcriptRowNamespace,
 } from './transcript-virtual-cache';
-import { holdToolDisclosureScope, resetToolDisclosureScope } from './transcript-tool-ui';
+import { takeHandedOver } from './conversation-handed-over';
+import {
+  adoptToolDisclosures,
+  holdToolDisclosureScope,
+  resetToolDisclosureScope,
+  TOOL_DISCLOSURES,
+} from './transcript-tool-ui';
 
 /** Render-time identity of the transcript timeline for one pane: the row
  *  namespace (stable across the pane's own draft -> session promotion), the
@@ -52,6 +58,7 @@ export function useConversationTranscriptIdentity({
   if (disclosureVisitKey.current !== transcriptSessionKey) {
     disclosureVisitKey.current = transcriptSessionKey;
     resetToolDisclosureScope(transcriptSessionKey);
+    adoptToolDisclosures(takeHandedOver<[string, boolean][]>(transcriptSessionKey, TOOL_DISCLOSURES) ?? []);
   }
   useEffect(() => holdToolDisclosureScope(transcriptSessionKey), [transcriptSessionKey]);
   return { transcriptIdentity, promotedOwnDraft, showTranscriptTimeline };
