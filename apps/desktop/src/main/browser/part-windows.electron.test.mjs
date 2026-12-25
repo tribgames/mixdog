@@ -59,6 +59,7 @@ for (const native of [false, true]) {
     assert.equal(seen.out.mainKept, true);
     assert.equal(seen.blanks, 0, 'a resize leaves no gap without a picture');
     assert.deepEqual(seen.reloaded, { drawn: 'moves', fits: true }, 'the main window started over');
+    assert.equal(seen.filled, true, 'a page the window itself presents fills the display with it');
     assert.equal(seen.ownShown, false, 'its own window stays hidden after its fullscreen');
     assert.equal(seen.worked, true, 'the agent went on while it moved');
     assert.match(seen.answered, /moves 700/, 'the agent drives it there');
