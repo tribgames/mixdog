@@ -214,6 +214,8 @@ function useStandingNoticeToasts() {
   const noticeEntries = useSectionEntries('notice');
   const shownNotices = useRef(new Map<string, string | undefined>());
   useEffect(() => {
+    // The app's own notices show once, in the main window.
+    if (window.mixdogDesktop?.separate?.self) return;
     const shown = shownNotices.current;
     const standing = new Set<string>();
     for (const entry of noticeEntries) {
