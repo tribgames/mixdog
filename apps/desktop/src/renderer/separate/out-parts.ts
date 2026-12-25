@@ -71,8 +71,6 @@ export function separateWindows(): SeparateWindowsApi | null {
   return bridge && !bridge.self ? bridge : null;
 }
 
-export { canSeparate as separable } from './surfaces';
-
 export function setOutPart(key: string, entry: OutPart | null): void {
   if (!entry && !current().has(key)) return;
   const next = new Map(current());

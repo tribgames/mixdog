@@ -11,10 +11,8 @@ import {
   SETTINGS_TOUR_ENDED_EVENT,
   settingsHaveWindow,
 } from './settings-window.ts';
-import { registerSeparateSurface } from './surfaces.ts';
 
 const settings = { kind: 'settings' };
-registerSeparateSurface('settings', async () => ({}));
 
 function setup(separate) {
   const { dom } = installTestDom(null, {

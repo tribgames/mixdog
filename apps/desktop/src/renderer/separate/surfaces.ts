@@ -1,47 +1,35 @@
-import type { SeparateHandover, SeparateKind, SeparatePart } from '../../shared/separate-window';
+import type { SeparateKind, SeparatePart } from '../../shared/separate-window';
 import type { SeparateSurface } from './surface';
 
-type LoadSurface = () => Promise<Record<string, unknown>>;
+type LoadSurface = () => Promise<SeparateSurface>;
 
-/** Each `<kind>-surface.tsx` beside this file is that kind's surface. */
-const found = import.meta.env ? import.meta.glob<Record<string, unknown>>('./*-surface.tsx') : {};
+const as = <P extends SeparatePart>(surface: SeparateSurface<P>): SeparateSurface =>
+  surface as unknown as SeparateSurface;
 
-const surfaces = new Map<SeparateKind, LoadSurface>(
-  Object.entries(found).map(([path, load]) => [path.slice(2, -'-surface.tsx'.length) as SeparateKind, load])
-);
+/** The parts that can stand in a window of their own. A kind that is not here cannot be taken out. */
+const SURFACES: Partial<Record<SeparateKind, LoadSurface>> = {
+  settings: () => import('./settings-surface').then((module) => as(module.settingsSurface)),
+  conversation: () => import('./conversation-surface').then((module) => as(module.separateSurface)),
+  terminal: () => import('./terminal-surface').then((module) => as(module.terminalSurface)),
+  visualize: () => import('./visualize-surface').then((module) => as(module.visualizeSurface)),
+};
 
-export function registerSeparateSurface(kind: SeparateKind, load: LoadSurface): () => void {
-  surfaces.set(kind, load);
+/** Test seam: `load` stands for the surface of `kind`, null for a kind that has none, until the answer is called. */
+export function standInSurface(kind: SeparateKind, load: LoadSurface | null): () => void {
+  const own = SURFACES[kind];
+  SURFACES[kind] = load ?? undefined;
   return () => {
-    surfaces.delete(kind);
+    SURFACES[kind] = own;
   };
 }
 
 /** Whether this window can put a part of this kind in a window of its own. */
 export function canSeparate(kind: SeparateKind): boolean {
   const separate = typeof window === 'undefined' ? undefined : window.mixdogDesktop?.separate;
-  return Boolean(separate && !separate.self && surfaces.has(kind));
+  return Boolean(separate && !separate.self && SURFACES[kind]);
 }
 
-export async function loadSeparateSurface(kind: SeparateKind): Promise<SeparateSurface | null> {
-  const loaded = await surfaces.get(kind)?.();
-  const surface = Object.values(loaded ?? {}).find((value) => (value as SeparateSurface | null)?.kind === kind);
-  return (surface as SeparateSurface | undefined) ?? null;
-}
-
-/** What `part` holds that its window cannot read by itself; nothing where that cannot be told. */
-export async function collectPart(part: SeparatePart): Promise<SeparateHandover> {
-  try {
-    return (await (await loadSeparateSurface(part.kind))?.collect(part)) ?? {};
-  } catch {
-    return {};
-  }
-}
-
-export async function restorePart(part: SeparatePart, handover: SeparateHandover): Promise<void> {
-  try {
-    (await loadSeparateSurface(part.kind))?.restore(part, handover);
-  } catch {
-    // The part is shown all the same, as the core has it.
-  }
+/** The part as both windows use it, loaded with the first of them that asks; null for a kind that has none. */
+export function loadSeparateSurface(kind: SeparateKind): Promise<SeparateSurface> | null {
+  return SURFACES[kind]?.() ?? null;
 }
