@@ -14,6 +14,8 @@ use mixdog_core_api::domain::tool::ToolOutput;
 use mixdog_core_api::domain::tool::ToolPart;
 use mixdog_core_api::domain::tool::ToolSpec;
 use mixdog_protocol::JsonValue;
+use mixdog_protocol::short_note::TASK_LIST;
+use mixdog_protocol::short_note::TASK_VIEW;
 use mixdog_spawn::tasks::TaskError;
 
 use super::jobs::ExecRuntime;
@@ -65,6 +67,10 @@ pub trait AgentTasks: Send + Sync {
     fn list(&self, owner: &mixdog_protocol::ThreadId) -> Vec<AgentTaskRow>;
     /// `None`: no such task of `owner`.
     fn view(&self, owner: &mixdog_protocol::ThreadId, task_id: &str) -> Option<AgentTaskView>;
+    /// The task of `owner` that `tag` names, for a table whose rows go by tag.
+    fn tagged(&self, _owner: &mixdog_protocol::ThreadId, _tag: &str) -> Option<String> {
+        None
+    }
     /// The actual cancellation transition, or `None` when `owner` has no such task.
     fn cancel(&self, owner: &mixdog_protocol::ThreadId, task_id: &str, reason: &str) -> Option<AgentTaskCancellation>;
     /// A terminal read is the consumer's ACK.
@@ -97,11 +103,6 @@ impl TaskTool {
 }
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn ok(text: String) -> ToolOutcome {
-    Ok(ToolOutput { parts: vec![ToolPart::Text(text)], ..ToolOutput::default() })
-}
-
-#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 fn refused(code: ToolErrorCode, text: String) -> ToolOutcome {
     Err(ToolError::new(code, text))
 }
@@ -114,6 +115,12 @@ fn invalid(field: &str, text: String) -> ToolOutcome {
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 fn not_found(id: &str) -> ToolOutcome {
     refused(ToolErrorCode::NotFound { target: id.into() }, format!("Error: task not found: {id}"))
+}
+
+/// An answer about background work, marked for the short form a model reads it in (`short_note`).
+#[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
+fn seen(code: &str, id: &str, text: String) -> ToolOutcome {
+    Ok(ToolOutput { parts: vec![ToolPart::Text(text)], meta: Some(serde_json::json!({ "code": code, "executionId": id })), ..ToolOutput::default() })
 }
 
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
@@ -166,7 +173,7 @@ async fn list(runtime: &ExecRuntime, tables: &[Arc<dyn AgentTasks>], ctx: &ToolC
             "[other sessions in this runtime] {foreground} foreground shell lease(s), {background} background shell job(s) — read-only; only their owner sessions can cancel them."
         ));
     }
-    ok(out.join("\n"))
+    seen(TASK_LIST, "", out.join("\n"))
 }
 
 /// `executeTaskTool` for a task this runtime does not hold (task-tool.mjs:411-444): the record the runtime that ran it kept
@@ -210,16 +217,18 @@ fn read_task(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>, tail: bool
         runtime.config.wake.clear_notification(&ctx.thread_id, &job.id);
         return task_completion(rendered, &job.id, status.as_str());
     }
-    ok(rendered)
+    seen(TASK_VIEW, &job.id, rendered)
 }
 
 /// `executeTaskTool` for a task of the agent tool (`task-tool.mjs:466-514`, the non-shell branches): a read shows it, a cancel
 /// stops it.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
-fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, id: &str, view: AgentTaskView, action: &str) -> ToolOutcome {
+fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, (id, name): (&str, &str), view: AgentTaskView, action: &str) -> ToolOutcome {
     if action == "cancel" {
         return match tasks.cancel(&ctx.thread_id, id, "cancelled by task control") {
-            Some(AgentTaskCancellation::Cancelled { operation }) => ok(format!("status: completed\ntask_id: {id}\ncancelled: {}/{operation}", tasks.surface())),
+            Some(AgentTaskCancellation::Cancelled { operation }) => {
+                seen(TASK_VIEW, id, format!("status: completed\ntask_id: {name}\ncancelled: {}/{operation}", tasks.surface()))
+            }
             Some(AgentTaskCancellation::AlreadySettled { status }) => unavailable(format!("Error: task already {status}: {id}")),
             Some(AgentTaskCancellation::Refused { reason }) => unavailable(reason),
             None => not_found(id),
@@ -227,7 +236,7 @@ fn agent_task(runtime: &ExecRuntime, tasks: &dyn AgentTasks, ctx: &ToolContext, 
     }
     let AgentTaskView { status, text: rendered, images, .. } = view;
     let answer = if status == "running" {
-        ok(rendered)
+        seen(TASK_VIEW, id, rendered)
     } else {
         tasks.acknowledge(id);
         runtime.config.wake.clear_notification(&ctx.thread_id, id);
@@ -314,9 +323,9 @@ async fn cancel_survivors(runtime: &ExecRuntime, job: &Job) -> CancelOutcome {
 async fn cancel(runtime: &ExecRuntime, ctx: &ToolContext, job: Arc<Job>) -> ToolOutcome {
     let id = job.id.clone();
     match cancel_job(runtime, &*ctx.processes, &job).await {
-        CancelOutcome::Cancelled => ok(format!("status: completed\ntask_id: {id}\ncancelled: shell/shell")),
-        CancelOutcome::Unconfirmed => ok(cancel_unconfirmed(&id)),
-        CancelOutcome::Pending => ok(cancel_pending(&id)),
+        CancelOutcome::Cancelled => seen(TASK_VIEW, &id, format!("status: completed\ntask_id: {id}\ncancelled: shell/shell")),
+        CancelOutcome::Unconfirmed => seen(TASK_VIEW, &id, cancel_unconfirmed(&id)),
+        CancelOutcome::Pending => seen(TASK_VIEW, &id, cancel_pending(&id)),
         CancelOutcome::NotFound => not_found(&id),
     }
 }
@@ -490,8 +499,11 @@ impl TaskTool {
         }
         let tail = args.get("output").and_then(JsonValue::as_str) == Some("tail");
         let Some(job) = self.runtime.get(&ctx.thread_id, id) else {
-            if let Some((tasks, view)) = self.agent_tasks.iter().find_map(|tasks| Some((tasks, tasks.view(&ctx.thread_id, id)?))) {
-                return agent_task(&self.runtime, tasks.as_ref(), ctx, id, view, &action);
+            let named = |tasks: &Arc<dyn AgentTasks>, id: String| Some((tasks.clone(), tasks.view(&ctx.thread_id, &id)?, id));
+            let by_id = self.agent_tasks.iter().find_map(|tasks| named(tasks, id.to_owned()));
+            let found = by_id.or_else(|| self.agent_tasks.iter().find_map(|tasks| named(tasks, tasks.tagged(&ctx.thread_id, id)?)));
+            if let Some((tasks, view, own)) = found {
+                return agent_task(&self.runtime, tasks.as_ref(), ctx, (&own, id), view, &action);
             }
             return kept_task(&self.runtime, ctx, id, action == "cancel", tail).await;
         };

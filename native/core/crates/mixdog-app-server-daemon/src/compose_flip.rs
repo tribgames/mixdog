@@ -3230,6 +3230,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         mixdog_agent::agent_tool::board::JobBoard::of_tool_calls(clock_agent.clone(), Some(Arc::new(crate::compose_mcp::LateBoardNotifier(late.clone()))));
     // A call moved to the background on new user input is its turn's work: the turn's undo stops it and drops its report.
     call_board.set_provenance(work_provenance.clone());
+    if let Some(ids) = b.exec.task_ids() {
+        call_board.set_task_ids(ids);
+    }
     // An agent stopping its own turn cancels the agent jobs it started (`abortSession`, `session-turns.mjs`).
     {
         let board = job_board.clone();

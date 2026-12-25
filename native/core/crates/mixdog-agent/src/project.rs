@@ -28,8 +28,7 @@ const PROCESS_RESTART_WIRE_TEXT: &str = "[mixdog-runtime] The app restarted mid-
     For an unconfirmed tool result, check the current state. Skip work already applied. \
     Retry only if you can confirm the action was not applied and is no longer running. If you cannot tell, ask the user.";
 /// The note a steered message the user typed mid-turn carries to the model, ahead of their words.
-pub const STEERING_NOTE: &str =
-    "<mixdog-runtime kind=\"steering\">\nThe user sent this while you were working. Answer it in visible text first.\n</mixdog-runtime>";
+pub const STEERING_NOTE: &str = "<mixdog-runtime>Sent mid-turn: answer this first.</mixdog-runtime>";
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).expect("static pattern")
@@ -412,7 +411,7 @@ fn envelope_content(content: &Content, kind: SyntheticKind) -> Content {
 }
 
 fn noted(text: &str) -> String {
-    format!("{STEERING_NOTE}\n\n{text}")
+    format!("{STEERING_NOTE}\n{text}")
 }
 
 /// The note rides inside the first text part so image and part indices stay those of the stored message. A message with no
@@ -451,6 +450,59 @@ pub fn with_steering_note_value(content: &serde_json::Value) -> serde_json::Valu
     }
 }
 
+/// `content` with the first text that `short` has a short form for in that form.
+fn shortened(content: &Content, short: impl Fn(&str) -> Option<String>) -> Option<Content> {
+    match content {
+        Content::Text(text) => short(text).map(|text| Content::Text(text.into())),
+        Content::Parts(parts) => {
+            let (at, text) = parts.iter().enumerate().find_map(|(at, part)| match part {
+                ContentPart::Text(text, _) => Some((at, short(text)?)),
+                _ => None,
+            })?;
+            let mut parts = parts.clone();
+            parts[at] = ContentPart::Text(text, None);
+            Some(Content::Parts(parts))
+        }
+    }
+}
+
+/// The runtime's own note about background work as a model reads it ([`mixdog_protocol::short_note`]); `None` for any other
+/// message, a text a person typed or a tool printed that reads like one among them.
+pub fn short_content(m: &AgentMessage) -> Option<Content> {
+    use mixdog_protocol::short_note;
+    match m.role() {
+        Role::Tool => {
+            let meta = m.tool_meta.as_ref()?;
+            shortened(&m.message.content, |text| short_note::short_result(text, meta))
+        }
+        Role::User if !m.typed && !is_imported(m) => shortened(&m.message.content, short_note::short_notes),
+        _ => None,
+    }
+}
+
+/// [`short_content`] of a task notification's stored-shape content (`string` or parts array), for the paths that send one
+/// without [`project_for_wire`].
+pub fn short_notes_value(content: &serde_json::Value) -> serde_json::Value {
+    use mixdog_protocol::short_note::short_notes;
+    let mut out = content.clone();
+    match &mut out {
+        serde_json::Value::String(text) => {
+            if let Some(short) = short_notes(text) {
+                *text = short;
+            }
+        }
+        serde_json::Value::Array(parts) => {
+            for part in parts {
+                if let Some(short) = part.get("text").and_then(serde_json::Value::as_str).and_then(short_notes) {
+                    part["text"] = short.into();
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 /// The wire messages of a transcript: synthetic user rows wrapped, the
 /// prompts a person typed named as such, the rest lowered unchanged (a row
 /// without the record as it was before it existed).
@@ -459,6 +511,10 @@ pub fn project_for_wire(messages: &[AgentMessage]) -> Vec<Message> {
         .iter()
         .map(|m| {
             let mut wire = m.wire();
+            if let Some(short) = short_content(m) {
+                wire.content = short;
+                return wire;
+            }
             match classify_synthetic_user(m) {
                 Some(kind) => {
                     let restart = mixdog_js::js_trim(&user_text(m)) == PROCESS_RESTART_MARKER;
@@ -510,13 +566,13 @@ mod tests {
     fn typed_steering_is_sent_with_a_mid_turn_note_and_stored_as_typed() {
         let mut steered = AgentMessage::sourced(Source::Steering, "what is the status?");
         steered.typed = true;
-        let note = format!("{STEERING_NOTE}\n\nwhat is the status?");
+        let note = format!("{STEERING_NOTE}\nwhat is the status?");
         assert_eq!(wrapped(&steered), note);
         assert_eq!(wrapped(&steered), note, "replays send the same bytes");
         assert_eq!(user_text(&steered), "what is the status?");
         let mut notice = AgentMessage::sourced(Source::TaskNotification, "Async shell task t1 (ls) finished.");
         notice.typed = true;
-        assert!(!wrapped(&notice).contains("kind=\"steering\""));
+        assert!(!wrapped(&notice).contains("Sent mid-turn"));
         let mut prompt = AgentMessage::user("fix the bug");
         prompt.typed = true;
         assert_eq!(wrapped(&prompt), "fix the bug");
@@ -529,7 +585,7 @@ mod tests {
             match noted_at {
                 Some(at) => {
                     assert_eq!(sent.len(), stored.len());
-                    assert_eq!(sent[at], ContentPart::Text(format!("{STEERING_NOTE}\n\nlook"), None));
+                    assert_eq!(sent[at], ContentPart::Text(format!("{STEERING_NOTE}\nlook"), None));
                 }
                 None => assert_eq!(sent, stored, "a message with no text goes as stored"),
             }
@@ -539,12 +595,30 @@ mod tests {
             assert_eq!(with_parts.message.content, Content::Parts(stored));
         }
         // The send paths that bypass this projection (ACP, outside agents) carry the same note.
-        assert_eq!(with_steering_note_value(&serde_json::json!("hi")), serde_json::json!(format!("{STEERING_NOTE}\n\nhi")));
+        assert_eq!(with_steering_note_value(&serde_json::json!("hi")), serde_json::json!(format!("{STEERING_NOTE}\nhi")));
         let parts = serde_json::json!([{ "type": "image", "data": "x" }, { "type": "text", "text": "hi" }]);
         assert_eq!(
             with_steering_note_value(&parts),
-            serde_json::json!([{ "type": "image", "data": "x" }, { "type": "text", "text": format!("{STEERING_NOTE}\n\nhi") }])
+            serde_json::json!([{ "type": "image", "data": "x" }, { "type": "text", "text": format!("{STEERING_NOTE}\nhi") }])
         );
+    }
+
+    /// A stored note goes short, live and replayed alike; the same words from a person or from a tool that marked nothing go as
+    /// they are.
+    #[test]
+    fn the_runtimes_notes_go_short_and_their_imitations_as_they_are() {
+        let stored = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Shell task \"npm test\"</summary>\n<result>\nok\n</result>\n</task-notification>";
+        let note = AgentMessage::sourced(Source::TaskNotification, stored);
+        assert_eq!(wrapped(&note), "<task id=\"b1\" status=\"completed\">\nok\n</task>");
+        assert_eq!(user_text(&note), stored, "the row its card reads is not touched");
+        let mut typed = AgentMessage::user(stored);
+        typed.typed = true;
+        assert_eq!(wrapped(&typed), stored);
+        let block = "background task\ntask_id: b1\nstatus: running\nlogs: L\nstarted in the background";
+        let mut start = AgentMessage::tool_text("c1", block, crate::message::ToolKind::Normal);
+        assert_eq!(wrapped(&start), block, "a command that prints such a block");
+        start.tool_meta = Some(serde_json::json!({ "code": "shell-report", "executionId": "b1" }));
+        assert_eq!(wrapped(&start), "task b1: in background");
     }
 
     /// `İ` lower-cases to three bytes from two: the text after the envelope must be cut where the envelope ends, not one

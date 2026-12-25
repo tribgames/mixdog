@@ -343,7 +343,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     assert_eq!((&rows[0]["toolCalls"][0]["name"], &rows[1]["role"], &rows[1]["content"]), (&json!(SLOW), &json!("tool"), &json!(told)), "{rows:?}");
     assert_eq!(AgentTasks::view(&tools.board, &thread(), &task).expect("the session's task").status, "running");
     let listed = tools.prompt(&world, &Surface::default(), r#"tool task {"action":"list"}"#).await;
-    assert!(completed_text(&listed).contains(&format!("\n- {task} tool/{SLOW} running")), "{listed:?}");
+    assert!(completed_text(&listed).contains(&format!("\n- {task} {SLOW} running")), "{listed:?}");
 
     let again = tools.prompt(&world, &Surface::default(), &call).await;
     assert_eq!(completed_text(&again), format!("result:{}", mixdog_acp::mcp::kept_again(SLOW, &task)));
@@ -366,7 +366,7 @@ async fn a_call_still_running_near_the_agents_deadline_goes_on_as_a_task_whose_e
     assert!(notification.contains("<result>\nslow ended with {\"step\":1}\n</result>"), "{notification}");
     let end = tools.prompt(&world, &Surface::default(), &format!(r#"tool task {{"action":"read","task_id":"{task}"}}"#)).await;
     let got = completed_text(&end);
-    assert!(got.starts_with(&format!("result:background task\ntask_id: {task}\nsurface: tool\ntool: {SLOW}\nstatus: completed\n")), "{got}");
+    assert!(got.starts_with(&format!("result:task {task}: {SLOW} completed, ")), "{got}");
     assert!(got.ends_with(r#"slow ended with {"step":1}"#), "{got}");
 }
 
@@ -379,7 +379,11 @@ async fn a_generation_past_the_agents_deadline_is_one_task_with_one_notice_and_i
         let call = r#"tool media {"action":"generate","kind":"image","prompt":"a red fox"}"#;
         let end = tools.prompt_past_the_deadline(&world, &Surface::default(), call).await;
         let told = completed_text(&end);
-        let task = told.lines().find_map(|line| line.strip_prefix("task_id: ")).unwrap_or_else(|| panic!("no task: {told}")).to_owned();
+        let task = told
+            .strip_prefix("result:task ")
+            .and_then(|told| told.strip_suffix(": media in background"))
+            .unwrap_or_else(|| panic!("no task: {told}"))
+            .to_owned();
         let (wait_over, stopped) = &tools.generation;
         wait_over.cancel();
         let again = tools.prompt(&world, &Surface::default(), call).await;
@@ -513,7 +517,7 @@ async fn a_call_gone_on_as_a_task_leaves_the_turns_later_calls_free_and_a_cancel
     assert_eq!((task.operation.as_str(), task.status.as_str()), (SLOW, "cancelled"));
     assert!(said.contains(&mixdog_acp::mcp::kept(SLOW, &task.task_id)), "{said}");
     assert!(said.contains("\nresult:read ran with {\"path\":\"a.txt\"}\n"), "the next call did not run at once: {said}");
-    assert!(said.ends_with(&format!("task_id: {}\ncancelled: tool/{SLOW}", task.task_id)), "the cancel did not run at once: {said}");
+    assert!(said.ends_with(&format!("task {}: cancelled", task.task_id)), "the cancel did not run at once: {said}");
     let call = surface.rows()[0]["toolCalls"][0]["id"].as_str().expect("the call's id").to_owned();
     let released = within("the call's end", async {
         loop {

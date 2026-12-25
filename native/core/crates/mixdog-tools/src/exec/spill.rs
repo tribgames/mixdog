@@ -53,7 +53,11 @@ fn rewrite_record(shared: &Shared, owner: &Path) -> std::io::Result<()> {
 
 /// Whether `id` can name a job's files: a shell task id, nothing that reaches outside the folder (`validJobId`).
 fn job_file_id(id: &str) -> bool {
-    id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+    let numbered = id.strip_prefix('b').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+    // A task named by its call, as every one was before they were numbered.
+    let by_call =
+        id.strip_prefix("task-").is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')));
+    numbered || by_call
 }
 
 /// The two logs of job `id` in `dir` (stdout, stderr).

@@ -3063,7 +3063,7 @@ async fn generation_cut(cut: GenerationCut) {
 
     let answer = answered.await.expect("the call's answer").to_string();
     let goes_on = matches!(cut, GenerationCut::SendNow | GenerationCut::TakenOver);
-    assert_eq!(answer.contains("status: running"), goes_on, "{cut:?}: {answer}");
+    assert_eq!((answer.contains(": media in background") || answer.contains("status: running")), goes_on, "{cut:?}: {answer}");
     let listed = mixdog_tools::exec::AgentTasks::list(&board, &thread);
     let tasks: Vec<_> = listed.iter().map(|task| (task.operation.as_str(), task.status.as_str())).collect();
     assert_eq!(tasks, if goes_on { vec![("media", "running")] } else { Vec::new() }, "{cut:?}");
@@ -3916,7 +3916,7 @@ async fn steered_task_notification_ends_with_the_tail_reminder_when_there_is_one
     assert_eq!(with_tail.last(), Some(&json!({ "type": "text", "text": tail })), "{with_tail:?}");
     assert_eq!(&with_tail[..with_tail.len() - 1], bare.as_slice());
     assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("system-reminder"))), "{bare:?}");
-    assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("kind=\"steering\""))), "{bare:?}");
+    assert!(bare.iter().all(|block| block["text"].as_str().is_none_or(|text| !text.contains("Sent mid-turn"))), "{bare:?}");
 }
 
 /// A message the user typed mid-turn reaches an ACP agent with the same steering note the other providers get.
@@ -3935,7 +3935,7 @@ async fn steered_typed_message_carries_the_steering_note() {
         redelivery: false,
     };
     let blocks = crate::runs::steer_prompt_blocks(&steer, (false, false), &crate::runs::NoAttachments, None).await.expect("steerable");
-    let note = format!("{}\n\nwhat is the status?", mixdog_agent::project::STEERING_NOTE);
+    let note = format!("{}\nwhat is the status?", mixdog_agent::project::STEERING_NOTE);
     assert_eq!(blocks, vec![json!({ "type": "text", "text": note })]);
 }
 

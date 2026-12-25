@@ -724,7 +724,8 @@ async fn content(
     artifacts: Option<&dyn ArtifactStore>,
 ) -> Vec<Value> {
     let mut content = Vec::new();
-    match &handed.message.message.content {
+    let short = mixdog_agent::project::short_content(&handed.message);
+    match short.as_ref().unwrap_or(&handed.message.message.content) {
         Content::Text(text) => content.push(json!({ "type": "text", "text": text.to_string() })),
         Content::Parts(parts) => {
             for part in parts {

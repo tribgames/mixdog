@@ -83,6 +83,12 @@ impl JobKind {
             Self::ToolCall => "task_call_",
         }
     }
+
+    /// Whether `id` is one a board of this kind gave: by its prefix, or a tool call's number.
+    pub fn gave(self, id: &str) -> bool {
+        let numbered = || id.strip_prefix('c').is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()));
+        id.starts_with(self.id_prefix()) || (self == Self::ToolCall && numbered())
+    }
 }
 
 /// The identity fields a job shows (the task's sanitized `meta`).
@@ -448,6 +454,7 @@ struct Inner {
     on_change: Option<NameListener>,
     command_settled: OnceLock<NameListener>,
     error_text: OnceLock<Arc<dyn ErrorText>>,
+    ids: OnceLock<Arc<mixdog_tools::exec::TaskIds>>,
     workers: OnceLock<Weak<dyn Workers>>,
     provenance: Mutex<Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>>>,
     /// Woken after every row change, for [`JobBoard::wait_terminal`] and [`JobBoard::wait_settled`].
@@ -541,6 +548,7 @@ impl JobBoard {
                 on_change,
                 command_settled: OnceLock::new(),
                 error_text: OnceLock::new(),
+                ids: OnceLock::new(),
                 workers: OnceLock::new(),
                 provenance: Mutex::new(None),
                 changed: tokio::sync::Notify::new(),
@@ -554,6 +562,11 @@ impl JobBoard {
     /// settlement tracking.
     pub fn set_provenance(&self, provenance: Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>) {
         *self.inner.provenance.lock().unwrap_or_else(|p| p.into_inner()) = Some(provenance);
+    }
+
+    /// Binds the count this board's tool calls are named from.
+    pub fn set_task_ids(&self, ids: Arc<mixdog_tools::exec::TaskIds>) {
+        let _ = self.inner.ids.set(ids);
     }
 
     pub fn provenance(&self) -> Option<Arc<dyn mixdog_core_api::work_provenance::WorkProvenance>> {
@@ -847,6 +860,14 @@ impl JobBoard {
     pub fn new_task_id(&self) -> String {
         let mut state = self.lock();
         self.allocate_id(&mut state, None).expect("an id the board makes is new")
+    }
+
+    /// [`Self::new_task_id`], short (`c345`) on a board that counts.
+    pub async fn next_task_id(&self) -> String {
+        match self.inner.ids.get() {
+            Some(ids) => format!("c{}", ids.next().await),
+            None => self.new_task_id(),
+        }
     }
 
     fn register_with(&self, job: NewJob, run_active: bool) -> Result<String, String> {
@@ -1716,6 +1737,11 @@ impl mixdog_tools::exec::AgentTasks for JobBoard {
             status: task.status,
             images,
         })
+    }
+
+    fn tagged(&self, owner: &ThreadId, tag: &str) -> Option<String> {
+        let scope = Scope { caller_session_id: Some(owner.as_str().to_owned()), host_pid: None };
+        self.list_jobs(&scope).into_iter().rfind(|t| t.meta.tag.as_deref() == Some(js_trim(tag))).map(|t| t.task_id)
     }
 
     fn cancel(&self, owner: &ThreadId, task_id: &str, reason: &str) -> Option<mixdog_tools::exec::AgentTaskCancellation> {

@@ -486,6 +486,7 @@ pub fn build_exec(
         policy: Arc::new(NodeCommandPolicy),
         now_ms: Arc::new(now_ms),
     });
+    runtime.set_task_ids(Arc::new(mixdog_tools::exec::TaskIds::new(data_dir.join("task-ids"), tokens.durability_io)));
     let forget_thread: ForgetThread = {
         let publisher = publisher.clone();
         Arc::new(move |thread| {

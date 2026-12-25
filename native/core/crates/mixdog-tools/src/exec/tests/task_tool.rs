@@ -2,6 +2,30 @@
 
 use super::*;
 
+/// The short number is the one id of a job: its answer names it, `task` reads and cancels it by it, and a later run over the same
+/// data goes on counting, with the job of the run before still read by its own.
+#[tokio::test]
+async fn a_job_goes_by_one_short_id_that_a_later_run_does_not_give_again() {
+    let rig = rig();
+    let ids = || Arc::new(TaskIds::new(rig.dir.path().join("task-ids"), mixdog_rt::testing::tokens().durability_io));
+    let start = serde_json::json!({"command": "sleep 100", "background": true});
+    rig.runtime.set_task_ids(ids());
+    let started = rig.shell.call(&ctx(&rig, "same"), start.clone()).await.unwrap();
+    assert_eq!(started.meta.unwrap()["executionId"], "b1");
+    let second = body(rig.shell.call(&ctx(&rig, "same"), start.clone()).await);
+    assert!(second.contains("task_id: b2\n"), "{second}");
+    let c = ctx(&rig, "t1");
+    let cancelled = body(rig.task.call(&c, serde_json::json!({"action": "cancel", "task_id": "b1"})).await);
+    assert!(cancelled.contains("task_id: b1\n"), "{cancelled}");
+    let read = body(rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "b1"})).await);
+    assert!(read.contains("task_id: b1\n") && read.contains("status: cancelled\n"), "{read}");
+
+    let later = ExecRuntime::new(rig.runtime.config.clone_for_test());
+    later.set_task_ids(ids());
+    let third = ShellTool::new(later.clone()).call(&ctx(&rig, "same"), start).await.unwrap();
+    assert_eq!(third.meta.unwrap()["executionId"], "b101");
+}
+
 /// `task-tool.mjs:113-116`, `:466-514`: `task` lists the agent tasks beside the shell jobs and reads and cancels one by the id
 /// `agent` returned; an id nothing holds is still not found.
 #[tokio::test]
@@ -297,7 +321,8 @@ async fn task_read_and_list_report_a_finished_and_a_running_task() {
     }
     taken.changed().await.expect("the collector takes the output");
     let output = rig.task.call(&c, serde_json::json!({"action": "read", "task_id": "task-b"})).await.unwrap();
-    assert!(output.meta.is_none(), "a running read cannot consume a future completion");
+    let code = output.meta.as_ref().map(|meta| meta["code"].clone());
+    assert_eq!(code, Some("task-view".into()), "a running read cannot consume a future completion");
     let running = normalize(&body(Ok(output)));
     assert!(running.starts_with("background task\ntask_id: JOB\nsurface: shell\nstatus: running\nstarted: TS\nlogs: LOGS\n\n"), "{running}");
     assert!(running.ends_with("[stdout]\ntick\n") && !running.contains("Wait ceiling"), "{running}");

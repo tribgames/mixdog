@@ -691,7 +691,9 @@ impl Tool for AgentTool {
                 r = self.port.execute(request) => r?,
             }
         };
-        text(render(&reply, &clean(args.get("tag"))))
+        let mut answer = text(render(&reply, &clean(args.get("tag"))))?;
+        answer.meta = Some(serde_json::json!({ "code": mixdog_protocol::short_note::AGENT_VIEW }));
+        Ok(answer)
     }
 }
 

@@ -91,8 +91,21 @@ fn named_task(id: &str, tag: &str, status: &str, exit: &str, summary: &str) -> O
     Some((format!("{} {outcome}{}", row.get(1).unwrap_or_default(), row.get(4).unwrap_or_default()), tag.to_owned()))
 }
 
-/// `parseTaskNotification`: only the outer fields; a result may itself hold tags.
-pub fn parse_task_notification(text: &str) -> Option<TaskNotification> {
+/// The parts of a `<task-notification>` envelope: its outer fields, the result between them, and the lines that are neither.
+pub(crate) struct Envelope {
+    fields: HashMap<String, String>,
+    pub(crate) result: String,
+    pub(crate) loose: Vec<String>,
+}
+
+impl Envelope {
+    pub(crate) fn field(&self, name: &str) -> &str {
+        self.fields.get(name).map_or("", String::as_str)
+    }
+}
+
+/// Only the outer fields are read; a result may itself hold tags.
+pub(crate) fn envelope(text: &str) -> Option<Envelope> {
     const OPEN: &str = "<task-notification>\n";
     const CLOSE: &str = "\n</task-notification>";
     let value = js_trim(text);
@@ -115,7 +128,15 @@ pub fn parse_task_notification(text: &str) -> Option<TaskNotification> {
         let decoded = caps.get(2).unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
         fields.insert(caps.get(1).unwrap_or_default().to_owned(), decoded);
     }
-    let field = |name: &str| fields.get(name).cloned().unwrap_or_default();
+    let loose =
+        NOTIFICATION_FIELD.replace_all_with(&fields_text, |_| String::new()).split('\n').filter(|line| !line.trim().is_empty()).map(str::to_owned).collect();
+    Some(Envelope { fields, result, loose })
+}
+
+/// `parseTaskNotification`: a completion's envelope.
+pub fn parse_task_notification(text: &str) -> Option<TaskNotification> {
+    let envelope = envelope(text)?;
+    let field = |name: &str| envelope.field(name).to_owned();
     let status = field("status");
     let summary = field("summary");
     if field("task-id").is_empty() || !matches!(status.as_str(), "completed" | "failed" | "cancelled") || summary.is_empty() {
@@ -130,7 +151,7 @@ pub fn parse_task_notification(text: &str) -> Option<TaskNotification> {
     };
     let (summary, named_tag) = named_task(&field("task-id"), &field("tag"), &status, &field("exit-code"), &summary).unwrap_or((summary, String::new()));
     let tag = Some(field("tag")).filter(|tag| !tag.is_empty()).unwrap_or(named_tag);
-    Some(TaskNotification { task_id: field("task-id"), tag, surface, status, summary, result, error: field("error") })
+    Some(TaskNotification { task_id: field("task-id"), tag, surface, status, summary, result: envelope.result.clone(), error: field("error") })
 }
 
 /// What follows the element `<name>` that opens `text`, its line's end included.
@@ -192,7 +213,7 @@ pub fn completion_card_text(text: &str, card: &Value) -> Option<String> {
     Some(out)
 }
 
-static SHELL_SENTENCE: LazyLock<JsRegex> = LazyLock::new(|| re(r"^Shell task (?:was )?\w+ \(exit (-?\d+|n/a)\)(?:: ([\s\S]*))?$", ""));
+pub(crate) static SHELL_SENTENCE: LazyLock<JsRegex> = LazyLock::new(|| re(r"^Shell task (?:was )?\w+ \(exit (-?\d+|n/a)\)(?:: ([\s\S]*))?$", ""));
 
 /// The notes the model read for `shown`, the text of a completion's card ([`completion_card_text`]) or of a batch of them. A
 /// text no shell completion's card shows stays as it is.
@@ -245,7 +266,7 @@ static START_NOTE: LazyLock<JsRegex> = LazyLock::new(|| {
     )
 });
 const STILL_RUNNING: &str = "; still running. Its result is delivered automatically when it finishes.";
-const NOT_AN_ERROR: &str = " — still running, not an error";
+pub(crate) const NOT_AN_ERROR: &str = " — still running, not an error";
 
 /// `shownTaskStart`: a start note as its card shows it, with the sentences the model's text leaves out. `None` for any other
 /// text, a command's own output among them.
@@ -289,7 +310,7 @@ pub fn shown_task_start(text: &str) -> Option<String> {
 }
 
 /// A shell result cut at the block that opens with `head`: what stands before it, the block's lines, and what follows them.
-fn task_block<'a>(text: &'a str, head: &str) -> Option<(&'a str, Vec<&'a str>, &'a str)> {
+pub(crate) fn task_block<'a>(text: &'a str, head: &str) -> Option<(&'a str, Vec<&'a str>, &'a str)> {
     let at = text.match_indices(head).map(|(at, _)| at).find(|at| *at == 0 || text[..*at].ends_with('\n'))?;
     let (before, block) = text.split_at(at);
     let (lines, rest) = block.split_at(block.find("\n\n").unwrap_or(block.len()));

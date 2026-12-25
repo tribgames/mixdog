@@ -2101,10 +2101,7 @@ fn text_a_person_typed_is_their_words_whatever_it_looks_like() {
                     assert!(outputs.iter().all(|output| !output.contains(text)), "{provider}: {outputs:?}");
                     let last = users.last().map(String::as_str).unwrap_or_default();
                     if mid_turn {
-                        assert!(
-                            last.starts_with("<mixdog-runtime kind=\"steering\">") && last.ends_with(&format!("</mixdog-runtime>\n\n{text}")),
-                            "{provider}: {last}"
-                        );
+                        assert_eq!(last, format!("{}\n{text}", mixdog_agent::project::STEERING_NOTE), "{provider}");
                     } else {
                         assert_eq!(last, text, "{provider}");
                     }

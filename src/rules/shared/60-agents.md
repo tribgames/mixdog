@@ -34,6 +34,6 @@ tools: agent
   reporting the work done.
 - The user does not see an agent's final message. Summarize its result
   concisely without distorting facts, dropping defects or blockers, or
-  guessing `<task-notification>` reports; never report pending agent work as
-  done. A notification's `<status>` is the run state; the report's `Status:`
-  line is the outcome.
+  guessing a report not yet delivered; never report pending agent work as
+  done. The `status` of an `<agent>` note is the run state; the report's
+  `Status:` line is the outcome.
