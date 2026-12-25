@@ -27,6 +27,7 @@ export function createBrowserDisplayTextures(host: {
   const frames = new WeakMap<WebContents, Frame>();
   const panels = new WeakSet<WebContents>();
   const attached = new WeakSet<WebContents>();
+  const awaited = new WeakMap<WebContents, { painted: Promise<void>; resolve(): void }>();
   let serial = 0;
   const clear = (guest: WebContents) => {
     const old = frames.get(guest);
@@ -67,6 +68,8 @@ export function createBrowserDisplayTextures(host: {
             if (--references === 0) texture.release();
           },
         });
+        awaited.get(guest)?.resolve();
+        awaited.delete(guest);
       };
       const navigation = (_event: unknown, _url: string, _inPlace: boolean, main: boolean) => {
         if (main) clear(guest);
@@ -78,6 +81,17 @@ export function createBrowserDisplayTextures(host: {
         guest.removeListener('paint', paint);
         guest.removeListener('did-start-navigation', navigation);
       });
+    },
+    /** The page's next frame. */
+    painted(guest: WebContents): Promise<void> {
+      const existing = awaited.get(guest);
+      if (existing) return existing.painted;
+      let resolve = () => {};
+      const next = new Promise<void>((settle) => {
+        resolve = settle;
+      });
+      awaited.set(guest, { painted: next, resolve });
+      return next;
     },
     acquire(guest: WebContents, document: string, width: number, height: number): BrowserDisplayTexture | undefined {
       const frame = frames.get(guest);

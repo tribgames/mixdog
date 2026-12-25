@@ -92,6 +92,9 @@ async function run(): Promise<void> {
       ['parked-session', 'parked'],
     ]) {
       log(`preparing display ${sessionId}`);
+      // A page paints while a pane shows it.
+      const { webContentsId } = await host.browserPageMetadata(sessionId);
+      host.setGuestActive(sessionId, webContentsId, true);
       const frame = await readyBrowserFrame(host, sessionId);
       const guest = webContents.fromId(frame.webContentsId);
       assert.ok(guest);

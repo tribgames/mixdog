@@ -149,8 +149,11 @@ export async function exerciseBrowserTabHandover(options: {
     () => readPage('visible-session'),
     (value) => !value.loading && value.url.endsWith('/restore-after-unload')
   );
-  assert.equal(resumed.tabs!.length, readyToUnload.tabs!.length);
-  assert.ok(resumed.tabs!.every((tab) => !oldPageIds.includes(tab.id)));
+  assert.deepEqual(
+    resumed.tabs!.map((tab) => tab.id),
+    oldPageIds,
+    'a restored page keeps the id every holder of the tab knows'
+  );
   assert.match(
     await webContents.fromId(resumed.webContentsId)!.executeJavaScript('document.cookie'),
     /isolation_login=retained/
@@ -170,6 +173,8 @@ export async function exerciseBrowserTabHandover(options: {
     (value) => !value.loading && value.url.endsWith('/reopened')
   );
   await new Promise((resolve) => setTimeout(resolve, 1100));
+  // The person drove this page: the agent looks at it again before it acts.
+  await command('visible-session', { action: 'snapshot' });
   const cookieCheck = await command('visible-session', { action: 'evaluate', script: 'document.cookie' });
   assert.match(cookieCheck, /isolation_login=retained/);
   log('page release and recreation retain shared login storage');

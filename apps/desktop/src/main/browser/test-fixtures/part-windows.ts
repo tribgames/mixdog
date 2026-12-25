@@ -107,7 +107,8 @@ async function run(): Promise<unknown> {
       `(() => {
         const face = document.querySelector('.browser-isolated-pixels > canvas, .browser-isolated-pixels > img');
         const box = face?.getBoundingClientRect();
-        if (!box?.width) return null;
+        if (!box?.width || face.hidden) return null;
+        if (face.dataset.stale !== undefined) return 'stale';
         // The picture of another size than the pane's would be a stretched one.
         const stretch = (face.width || face.naturalWidth) / (face.height || face.naturalHeight) / (box.width / box.height);
         if (Math.abs(stretch - 1) > 0.01) return 'stretched';
@@ -193,12 +194,18 @@ async function run(): Promise<unknown> {
   };
 
   // Resized, and the main window starting over.
+  let blanks = 0;
+  const redrawn = async () => {
+    const picture = await drawn(apart, page);
+    if (picture === null) blanks += 1;
+    return picture === 'moves';
+  };
   apart.setSize(620, 520);
   await until(
     'the new size of its window',
     async () => (await fits(apart, page)) && (await pageSize(page)) !== mainSize
   );
-  await until('the page drawn at that size', async () => (await drawn(apart, page)) === 'moves');
+  await until('the page drawn at that size', redrawn);
   await main.loadURL('about:blank');
   await main.loadURL(`${origin}/shell`);
   await until('the panel drawn again', async () => (await drawn(main, stays)) === 'stays');
@@ -308,7 +315,7 @@ async function run(): Promise<unknown> {
   await host.dispose();
   main.destroy();
   return {
-    ...{ before, out, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
+    ...{ before, out, blanks, reloaded, withPopup, mainTabs, back, left, loads: loaded, counted, conversationShows },
     answered: answered.text,
     closed: closed > 0,
   };

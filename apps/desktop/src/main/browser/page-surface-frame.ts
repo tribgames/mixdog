@@ -11,6 +11,9 @@ import type { PageSurfaceState } from './page-surface-state';
 // Chromium's compositor sometimes rejects one display sample ("UnknownVizError"
 // during a large capture); the last good frame is served until STALE_FRAME_MS.
 const STALE_FRAME_MS = 3000;
+/** A capture that fails while a GPU frame of the new size is on its way waits for it no longer than the pane's own pause
+ *  before it asks again. */
+const PAINT_WAIT_MS = 250;
 const PAGE_CHANGED = 'Browser page changed during capture.';
 
 type FrameMemory = WeakMap<WebContents, { frame: DesktopBrowserPageFrame; zoom: number }>;
@@ -107,6 +110,28 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
     }
   }
 
+  /** The page's pixels while it has no GPU frame of its size, as after a resize: a failed capture is read again once the
+   *  frame is painted. */
+  async function sampleUntilPainted(
+    guest: WebContents,
+    geometryKey: string,
+    pixels: { width: number; height: number },
+    signal?: AbortSignal
+  ): Promise<BrowserScreenshotCapture> {
+    const painted = host.texturePainted?.(guest);
+    try {
+      return await sample(guest, geometryKey, pixels, signal);
+    } catch (error) {
+      if (!painted || signal?.aborted) throw error;
+      try {
+        await host.cdp.bounded(painted, PAINT_WAIT_MS, 'Browser page paint', signal);
+      } catch {
+        throw error;
+      }
+      throw new Error(PAGE_CHANGED);
+    }
+  }
+
   /** A synchronous dialog also blocks layout metrics, its own page's and
    *  those of every page sharing its renderer. Present the page entirely
    *  from native state; never wait for the renderer the dialog is blocking. */
@@ -196,7 +221,7 @@ export function createPageSurfaceFrame(host: BrowserPageSurfaceHost, state: Page
               mimeType: 'image/png',
               fullPage: false,
             })
-          : sample(guest, geometryKey, pixels, signal),
+          : (useTexture ? sampleUntilPainted : sample)(guest, geometryKey, pixels, signal),
         layoutMetrics(guest, debuggerInstance, signal),
       ]);
       assertPresenting(sessionId, guest, token);

@@ -278,6 +278,7 @@ export function createBrowserHostPresentation(options: {
     releaseCapture: displayCapture.release,
     captureTexture: (guest, documentId, pixels) =>
       options.base.displayTextures.acquire(guest, documentId, pixels.width, pixels.height),
+    texturePainted: options.base.displayTextures.painted,
     ...browserPageGeometry(sharedTextureRendering),
   });
   const stopFollowingScale = followBrowserDisplayScale(screen, () => pageSurface.refreshScale(), options.onDiagnostic);
