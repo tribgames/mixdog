@@ -33,6 +33,8 @@ const WIDE_DEFAULT_WIDTHS: Partial<Record<PaneDockContent, number>> = {
 /** The one width all of them had before, and the browser's own from before that: until a wide one is resized, it has
  *  the first of these that is stored. */
 const FORMER_WIDTH_KEYS = [`${WIDTH_KEY}v2`, 'mixdog.desktop.pane-side-dock-browser-width.v1'];
+/** Stored where the user took a width back: none, also where a former one is stored. */
+const NO_WIDTH = 'default';
 
 export function paneDockDefaultWidth(content: PaneDockContent): number {
   if (content === 'files') return TREE_DEFAULT_WIDTH;
@@ -41,9 +43,9 @@ export function paneDockDefaultWidth(content: PaneDockContent): number {
 }
 
 /** How narrow the panel beside a diff becomes before the pair covers the conversation: the width the user gave it, while
- *  a default keeps no more than every panel had when they shared one. */
-export function pairedPanelFloor(content: PaneDockContent, width: number): number {
-  return width === paneDockDefaultWidth(content) ? Math.min(width, PANE_SIDE_DOCK_DEFAULT_WIDTH) : width;
+ *  a default (`chosen` null) keeps no more than every panel had when they shared one. */
+export function pairedPanelFloor(content: PaneDockContent, chosen: number | null): number {
+  return chosen ?? Math.min(paneDockDefaultWidth(content), PANE_SIDE_DOCK_DEFAULT_WIDTH);
 }
 
 export function paneDockWidthKey(content: PaneDockContent): string {
@@ -69,18 +71,13 @@ function isStored(key: string): boolean {
   }
 }
 
-function storedPaneDockWidth(content: PaneDockContent): number {
+function storedPaneDockWidth(content: PaneDockContent): number | null {
   const own = paneDockWidthKey(content);
   const keys = WIDE_DEFAULT_WIDTHS[content] ? [own, ...FORMER_WIDTH_KEYS] : [own];
-  return readStoredWidth(
-    keys.find(isStored) ?? own,
-    PANE_SIDE_DOCK_MIN_WIDTH,
-    PANE_SIDE_DOCK_MAX_WIDTH,
-    paneDockDefaultWidth(content)
-  );
+  return readStoredWidth(keys.find(isStored) ?? own, PANE_SIDE_DOCK_MIN_WIDTH, PANE_SIDE_DOCK_MAX_WIDTH, null);
 }
 
-const widths = new Map<PaneDockContent, number>();
+const widths = new Map<PaneDockContent, number | null>();
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -105,7 +102,8 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-export function paneDockWidth(content: PaneDockContent): number {
+/** The width the user gave it; null: none, so it has its default. */
+function chosenPaneDockWidth(content: PaneDockContent): number | null {
   const held = widths.get(content);
   if (held !== undefined) return held;
   const width = storedPaneDockWidth(content);
@@ -114,16 +112,20 @@ export function paneDockWidth(content: PaneDockContent): number {
   return width;
 }
 
-/** Sets the width in every pane at once; `persist` once a resize ends. */
-export function setPaneDockWidth(content: PaneDockContent, width: number, persist: boolean): void {
-  const same = width === paneDockWidth(content);
-  if (persist) commitWidthPref(paneDockWidthKey(content), width);
+export function paneDockWidth(content: PaneDockContent): number {
+  return chosenPaneDockWidth(content) ?? paneDockDefaultWidth(content);
+}
+
+/** Sets the width in every pane at once, null for its default again; `persist` once a resize ends. */
+export function setPaneDockWidth(content: PaneDockContent, width: number | null, persist: boolean): void {
+  const same = width === chosenPaneDockWidth(content);
+  if (persist) commitWidthPref(paneDockWidthKey(content), width ?? NO_WIDTH);
   if (same || listeners.size === 0) return;
   widths.set(content, width);
   notify();
 }
 
-export function usePaneDockWidth(content: PaneDockContent): number {
-  const read = () => paneDockWidth(content);
+export function useChosenPaneDockWidth(content: PaneDockContent): number | null {
+  const read = () => chosenPaneDockWidth(content);
   return useSyncExternalStore(subscribe, read, read);
 }

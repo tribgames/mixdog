@@ -58,7 +58,7 @@ import {
   paneDockDefaultWidth,
   paneDockWidthKey,
   setPaneDockWidth,
-  usePaneDockWidth,
+  useChosenPaneDockWidth,
 } from './pane-side-dock-width';
 
 import { DIFF_STARTUP_DELAY_MS, ReadyGitDiffPane } from './app-shell-components';
@@ -573,6 +573,7 @@ function renderPaneDockMain(
     surfacesActive,
     asideWidth,
     onWidthDrag,
+    onWidthReset,
     widthKey,
     widthRange,
     widthResizable,
@@ -585,6 +586,7 @@ function renderPaneDockMain(
     surfacesActive: boolean;
     asideWidth: number;
     onWidthDrag: ReturnType<typeof panelWidthDrag>;
+    onWidthReset: () => void;
     widthKey: string;
     widthRange: { min: number; max: number; initial: number };
     widthResizable: boolean;
@@ -609,6 +611,7 @@ function renderPaneDockMain(
         widthStorageKey={widthKey}
         widthOverride={asideWidth}
         onWidthDrag={onWidthDrag}
+        onWidthReset={onWidthReset}
         widthRange={widthRange}
         resizable={widthResizable}
         // A sub-agent's conversation under a surface is not shown, so it runs nothing until uncovered; Visualize stays
@@ -764,8 +767,8 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const { browserShowing, terminalShowing, widthSurfaceShowing, diffShowing, sessionDiffPanelShowing } = showing;
   // The dock measures its own pane cell (see resolveDockLayout).
   const panelContent = paneDockContent(entry);
-  const dockPref = usePaneDockWidth(panelContent);
-  const diffPref = usePaneDockWidth('diff');
+  const dockChosen = useChosenPaneDockWidth(panelContent);
+  const diffPref = useChosenPaneDockWidth('diff') ?? paneDockDefaultWidth('diff');
   // The dock header mounts the diff controls; the pane body shares this state.
   const diffView = useDiffViewState('pane-side-dock');
   const inlineDock = useRef(false);
@@ -885,8 +888,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   // Below the chat the unit owns the cell's width (its two borders and the
   // panel's column aside): no conversation floor to leave beside it, so it
   // never overlays.
-  const railLayoutFor = (panelPref: number, diffPrefValue: number, width = cellWidth) =>
-    paneDockRailLayout({
+  const railLayoutFor = (panelChosen: number | null, diffPrefValue: number, width = cellWidth) => {
+    const panelPref = panelChosen ?? paneDockDefaultWidth(panelContent);
+    return paneDockRailLayout({
       cellWidth: width,
       bottom,
       sheetFrame,
@@ -899,11 +903,12 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
         sessionMin: showing.agentSessionShowing ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH : PANE_SIDE_DOCK_MIN_WIDTH,
         sessionPref: panelPref,
         panelPref,
-        panelFloor: pairedPanelFloor(panelContent, panelPref),
+        panelFloor: pairedPanelFloor(panelContent, panelChosen),
         diffPref: diffPrefValue,
       },
     });
-  const layout = railLayoutFor(dockPref, diffPref);
+  };
+  const layout = railLayoutFor(dockChosen, diffPref);
   const railFits = (width: number) => width <= 0 || sessionRailFit({ cellWidth: width, railPref }).width > 0;
   railRoom.current = () => {
     if (mobileSheet || !railFits(cellWidth)) return 'none';
@@ -911,7 +916,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   };
   // All that this render takes from the cell's width; a closed dock's own widths show nowhere.
   layoutAt.current = (width) => {
-    const { dock, rail } = railLayoutFor(dockPref, diffPref, width);
+    const { dock, rail } = railLayoutFor(dockChosen, diffPref, width);
     return JSON.stringify([openNow && dock, rail, railFits(width)]);
   };
   const { width: railWidth, reserve: railReserve } = layout.rail;
@@ -939,7 +944,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       diffEl?.style.setProperty('--pane-dock-diff-width', `${columnWidth}px`);
       return;
     }
-    const previewLayout = railLayoutFor(nextDockPref ?? dockPref, nextDiffPref ?? diffPref);
+    const previewLayout = railLayoutFor(nextDockPref ?? dockChosen, nextDiffPref ?? diffPref);
     const previewOverlay = previewLayout.dock.overlay && !bottom;
     const previewAside = expandedAsideWidth(
       previewLayout.dock.baseAsideWidth,
@@ -1047,6 +1052,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
                 (width) => previewPanelWidthRef.current(width),
                 (width) => setPaneDockWidth(columnContent, width, true)
               ),
+              onWidthReset: () => setPaneDockWidth(columnContent, null, true),
               widthKey: paneDockWidthKey(columnContent),
               widthRange: {
                 min: bodyShowing.agentSessionShowing

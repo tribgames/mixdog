@@ -1797,6 +1797,84 @@ test('a default wider than 500 gives way beside a diff before the pair covers th
   assert.equal((await layoutAt(364 + 1050, { [widthKey('visualize')]: 600 }))[0], 'true');
 });
 
+/** Visualize beside a 500px diff in a cell where its 640 default gives way to 576. */
+async function mountPairBelowDefault(stored = {}) {
+  const dock = mountResizableDock({ cellWidth: 364 + 1076, stored });
+  const entry = { open: true, view: 'visualize', surface: 'diff', diff: diffA };
+  await act(async () => dock.root.render(dockOf(entry)));
+  const shown = () => [document.querySelector('.pane-side-dock').dataset.overlay, dock.renderedWidth()];
+  return { ...dock, shown };
+}
+
+test('the keys take the panel beside a diff past its default width, one step at a time', async () => {
+  const dock = await mountPairBelowDefault();
+  try {
+    assert.deepEqual(dock.shown(), ['false', '576px']);
+    for (const width of [592, 608, 624, 640, 656]) {
+      await dock.press('ArrowLeft');
+      assert.deepEqual(dock.shown(), ['true', `${width}px`]);
+      assert.equal(dock.stored(widthKey('visualize')), String(width));
+    }
+    for (const width of [640, 624, 608, 592]) {
+      await dock.press('ArrowRight');
+      assert.deepEqual(dock.shown(), ['true', `${width}px`]);
+    }
+    await dock.press('ArrowRight');
+    assert.deepEqual(dock.shown(), ['false', '576px']);
+  } finally {
+    await act(async () => dock.root.unmount());
+    dock.restore();
+  }
+});
+
+test('a drag of the panel beside a diff runs across its default width and may end on it', async () => {
+  const key = widthKey('visualize');
+  for (const [stored, start] of [
+    [{}, 576],
+    [{ [key]: 640 }, 640],
+  ]) {
+    const dock = await mountPairBelowDefault(stored);
+    try {
+      assert.deepEqual(dock.shown(), [String(start === 640), `${start}px`]);
+      await dock.down(1000);
+      for (const width of [639, 640, 641, 640, 630]) {
+        await dock.move(1000 + start - width);
+        await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+        assert.deepEqual(dock.shown(), ['true', `${width}px`]);
+      }
+      await dock.up(1000 + start - 630);
+      await dock.down(1000);
+      await dock.move(990);
+      await dock.up(990);
+      assert.deepEqual(dock.shown(), ['true', '640px'], 'released at the default');
+      assert.equal(dock.stored(key), '640');
+    } finally {
+      await act(async () => dock.root.unmount());
+      dock.restore();
+    }
+  }
+});
+
+test('a double click on the edge makes the width the default again, also over the former shared one and after a restart', async () => {
+  const SHARED = 'mixdog.desktop.pane-side-dock-width.v2';
+  const key = widthKey('visualize');
+  const kept = { [SHARED]: 640 };
+  for (const restarted of [false, true]) {
+    const dock = await mountPairBelowDefault(kept);
+    try {
+      if (!restarted) {
+        assert.deepEqual(dock.shown(), ['true', '640px'], 'the shared width was set by the user');
+        await dock.doubleClick();
+        kept[key] = dock.stored(key);
+      }
+      assert.deepEqual(dock.shown(), ['false', '576px']);
+    } finally {
+      await act(async () => dock.root.unmount());
+      dock.restore();
+    }
+  }
+});
+
 test('panel resize (rendered): Escape cancels the drag and restores the size it started at', async () => {
   const dock = mountResizableDock({ stored: { [PANEL_WIDTH_KEY]: 500 }, cellWidth: 2_000 });
   try {

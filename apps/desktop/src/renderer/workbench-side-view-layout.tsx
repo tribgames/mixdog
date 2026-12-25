@@ -251,6 +251,8 @@ interface WorkbenchSidePanelProps {
    *  is aborted: the width then is only the rendered (possibly constrained)
    *  width at gesture start, so the owner restores its own snapshot instead. */
   onWidthDrag?(width: number, phase: 'preview' | 'commit' | 'cancel'): void;
+  /** A double click on the resize edge: the width is the default again. */
+  onWidthReset?(): void;
   /** False drops the width resize edge (a pane dock docked below the chat
    *  fills the cell's width and resizes its height instead). */
   resizable?: boolean;
@@ -457,7 +459,7 @@ export function useSidePanelWidth({
     },
     ...resizeGesture.handlers,
   };
-  return { effectiveWidth, widthMin, widthMax, widthInitial, resizeHandleProps, commitWidth };
+  return { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth };
 }
 
 /** The destination shown: its views under one another, and the sashes that change their heights. The other views mounted
@@ -532,6 +534,7 @@ export function WorkbenchSidePanel({
   widthRange,
   widthOverride,
   onWidthDrag,
+  onWidthReset,
   resizable = true,
   hideTabs = false,
   groups,
@@ -549,7 +552,7 @@ export function WorkbenchSidePanel({
   const root = selectedGroup[0] ?? null;
   const mounted = useRetainedViews(groups, selectedGroup, embedded);
   const panelRef = useRef<HTMLElement | null>(null);
-  const { effectiveWidth, widthMin, widthMax, widthInitial, resizeHandleProps, commitWidth } = useSidePanelWidth({
+  const { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth } = useSidePanelWidth({
     side,
     widthStorageKey,
     widthRange,
@@ -598,7 +601,7 @@ export function WorkbenchSidePanel({
             event.preventDefault();
             commitWidth(next);
           }}
-          onDoubleClick={onWidthDrag && (() => commitWidth(widthInitial))}
+          onDoubleClick={onWidthReset}
           {...resizeHandleProps}
         />
       )}

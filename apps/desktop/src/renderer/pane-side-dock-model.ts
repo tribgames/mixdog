@@ -918,7 +918,12 @@ export function withPaneDockDiffClosed(entry: PaneSideDockEntry): PaneSideDockEn
   };
 }
 
-export function readStoredWidth(key: string, min: number, max: number, initial: number): number {
+export function readStoredWidth<Initial extends number | null>(
+  key: string,
+  min: number,
+  max: number,
+  initial: Initial
+): number | Initial {
   try {
     const stored = Number(window.localStorage.getItem(key));
     return Number.isFinite(stored) && stored > 0 ? Math.max(min, Math.min(max, stored)) : initial;
@@ -927,7 +932,7 @@ export function readStoredWidth(key: string, min: number, max: number, initial: 
   }
 }
 
-export function commitWidthPref(key: string, value: number): void {
+export function commitWidthPref(key: string, value: number | string): void {
   try {
     window.localStorage.setItem(key, String(value));
   } catch {
