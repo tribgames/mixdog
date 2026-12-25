@@ -10,9 +10,11 @@ import {
   permissionAllowDecision,
   permissionChoices,
 } from '../shared/approval-enter-rule';
+import { sentFacts } from './approval-facts';
 import type { Approval } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { asRecord, textOf } from './text-format';
+import { toolActivityFieldLabel } from './transcript-tool-format';
 
 function approvalText(value: unknown, preferredKey: string): string {
   const preferred = asRecord(value)?.[preferredKey];
@@ -35,6 +37,8 @@ export function approvalReasonText(text: string): string {
         t(
           "Approving lets this schedule's or webhook's runs act without asking, within the bot's permissions. Payments and permanent deletes are never done in runs."
         ),
+    // policy/gate.rs DEFAULT_ASK_REASON.
+    'approval requested by hook': () => t('A hook asked for your approval.'),
   };
   return known[text]?.() ?? text;
 }
@@ -43,7 +47,7 @@ const SWITCHES_ASKED = 'The agent wants to turn on: ';
 
 /** The core's own card for turning saved-login switches on (setup/mod.rs `SAVED_LOGIN_SWITCHES`): its sentence, and every
  *  argument that sentence does not name. Null for any other request: an external agent writes its own reason and arguments. */
-function savedLoginSwitchCard(approval: Approval, kind: string): { text: string; detail: string } | null {
+function savedLoginSwitchCard(approval: Approval, kind: string): { text: string; sends: SentDetail } | null {
   const args = asRecord(approval.args);
   if (kind !== 'approval' || approval.name !== 'setup' || approval.agent) return null;
   if (args?.action !== 'set_desktop_settings') return null;
@@ -65,7 +69,7 @@ function savedLoginSwitchCard(approval: Approval, kind: string): { text: string;
   const rest = { ...(settings.length ? { desktop: Object.fromEntries(settings) } : {}), ...others };
   return {
     text: t('The agent wants to turn on: {{settings}}', { settings: [...named.values()].join(', ') }),
-    detail: Object.keys(rest).length ? textOf({ action, ...rest }).trim() : '',
+    sends: Object.keys(rest).length ? sentJson({ action, ...rest }) : { text: '' },
   };
 }
 
@@ -73,16 +77,25 @@ function savedLoginSwitchCard(approval: Approval, kind: string): { text: string;
 // command approval shows the command; anything else falls back to the JSON.
 const PRIMARY_ARG_KEYS = ['command', 'cmd', 'script', 'patch', 'file_path', 'path', 'url', 'query', 'pattern'];
 
-function approvalDetail(args: unknown, reason: string): string {
+/** What a call sends: its words, and what they are the JSON of when no one argument says it. */
+type SentDetail = { text: string; sent?: Record<string, unknown> };
+
+const sentJson = (value: unknown): SentDetail => {
+  const text = textOf(value).trim();
+  const sent = Array.isArray(value) ? null : asRecord(value);
+  return sent && Object.keys(sent).length ? { text, sent } : { text };
+};
+
+function approvalDetail(args: unknown, reason: string): SentDetail {
   const record = asRecord(args);
   const key = PRIMARY_ARG_KEYS.find((name) => typeof record?.[name] === 'string' && String(record[name]).trim());
-  if (key) return String(record?.[key]).trim();
+  if (key) return { text: String(record?.[key]).trim() };
   // An external agent's call carries its title, which is already the card's sentence.
   if (record && typeof record.title === 'string' && record.title.trim() === reason) {
     const { title: _shown, ...rest } = record;
-    return Object.keys(rest).length ? textOf(rest).trim() : '';
+    return Object.keys(rest).length ? sentJson(rest) : { text: '' };
   }
-  return textOf(args).trim();
+  return sentJson(args);
 }
 
 /** When a secret card lapses (its own expiry); undefined when unknown. A
@@ -124,13 +137,46 @@ export function actionLabel(action: string): string {
   return labels[action] || t('Tool approval required');
 }
 
+const COMMAND_TOOLS = ['shell', 'bash', 'powershell', 'exec', 'run_command'];
+const EDIT_TOOLS = ['edit', 'write', 'multi_edit', 'apply_patch', 'patch', 'notebook_edit'];
+const WEB_TOOLS = ['web_fetch', 'web_search', 'fetch', 'http'];
+
+/** The kind of work a built-in tool does; '' for any other tool. */
+export function toolKind(name: string): 'command' | 'edit' | 'web' | '' {
+  const tool = name.toLowerCase();
+  if (COMMAND_TOOLS.includes(tool)) return 'command';
+  if (EDIT_TOOLS.includes(tool)) return 'edit';
+  return WEB_TOOLS.includes(tool) ? 'web' : '';
+}
+
 /** What a built-in tool does, in a few words ("Run a command"); '' for any other tool. */
 export function toolActionNoun(name: string): string {
-  const tool = name.toLowerCase();
-  if (['shell', 'bash', 'powershell', 'exec', 'run_command'].includes(tool)) return t('Run a command');
-  if (['edit', 'write', 'multi_edit', 'apply_patch', 'patch', 'notebook_edit'].includes(tool)) return t('Edit files');
-  if (['web_fetch', 'web_search', 'fetch', 'http'].includes(tool)) return t('Network request');
-  return '';
+  const nouns = { command: t('Run a command'), edit: t('Edit files'), web: t('Network request'), '': '' };
+  return nouns[toolKind(name)];
+}
+
+/** A tool call as the card asks about it. */
+function toolQuestion(approval: Approval): string {
+  const name = String(approval.name || '');
+  const args = asRecord(approval.args);
+  if (name === 'setup' && !approval.agent) {
+    if (args?.action !== 'save_automation') return t('Change this setting?');
+    return args.automationKind === 'webhook' ? t('Save this webhook?') : t('Save this schedule?');
+  }
+  // An external agent names its tools its own way; what it sends says that it is a command.
+  const kind = toolKind(name) || (approval.agent && typeof args?.command === 'string' ? 'command' : '');
+  if (kind === 'command') return t('Run this command?');
+  if (kind === 'edit') return t('Edit this file?');
+  if (name.toLowerCase() === 'web_search') return t('Search the web for this?');
+  return kind === 'web' ? t('Send a request to this address?') : t('Run this action?');
+}
+
+/** An Office document's review: its question and the button that goes ahead. */
+export function officeChoice(args: unknown): { question: string; label: string } {
+  const action = String(asRecord(args)?.action || '').toLowerCase();
+  if (action === 'commit') return { question: t('Save the changed document?'), label: t('Save') };
+  if (action === 'rollback') return { question: t('Go back to before the changes?'), label: t('Revert') };
+  return { question: t('Discard the recovered copy?'), label: t('Discard recovered copy') };
 }
 
 /** A connector tool as the card names it: `send (gmail)` for `mcp__gmail__send`. */
@@ -139,13 +185,29 @@ export function connectorToolLabel(name: string): string {
   return match ? `${match[2]} (${match[1]})` : name;
 }
 
-/** The service a tool belongs to as the card names it: a connector's catalog
- *  name ("Gmail" for `mcp__gmail-2__send_email`), else the server's own name;
- *  '' for a tool that is no connector's. */
-export function connectorServiceLabel(name: string): string {
-  const match = /^mcp__(.+?)__.+$/.exec(name);
-  if (!match) return '';
-  return connectorById(match[1].replace(/-\d+$/, ''))?.name ?? match[1];
+/** Services the connector catalog does not carry, by the id a tool or a server has. */
+const SERVICE_NAMES: Record<string, string> = { github: 'GitHub', slack: 'Slack' };
+
+/** The service a connector belongs to as the card names it: its catalog name
+ *  ("Gmail" for `gmail-2`), else the server's own name. */
+function connectorName(server: string): string {
+  const id = server.replace(/-\d+$/, '');
+  return connectorById(id)?.name ?? SERVICE_NAMES[id] ?? server;
+}
+
+/** The app or service a tool belongs to, in plain words; never its id. */
+function serviceName(tool: string): string {
+  if (!tool) return '';
+  const server = /^mcp__(.+?)__.+$/.exec(tool)?.[1];
+  if (server) return connectorName(server);
+  const kinds = { command: t('Terminal'), edit: t('Edit files'), web: t('Web'), '': '' };
+  const places: Record<string, string> = {
+    ...SERVICE_NAMES,
+    setup: t('Settings'),
+    file_access: t('Files'),
+    office: t('Document'),
+  };
+  return kinds[toolKind(tool)] || places[tool] || toolActivityFieldLabel(tool);
 }
 
 /** The card's one-line question for an action kind ("이 메일을 보낼까요?"). */
@@ -167,7 +229,7 @@ export function actionQuestion(action: string): string {
     setting: t('Change this setting?'),
     remote_write: t('Send this change to an outside service?'),
   };
-  return questions[action] || actionLabel(action);
+  return questions[action] || t('Run this action?');
 }
 
 /** What the scope line says "Always allow" changes. */
@@ -372,7 +434,7 @@ export function approvalCardModel(approval: Approval) {
   const agentLabel = kind === 'approval' ? String(asRecord(approval.agent)?.label || '').trim() : '';
   const untitledAgentCall =
     agentLabel && approval.untitled === true ? t('{{agent}} asks to run a tool', { agent: agentLabel }) : '';
-  let title = t('Tool approval required');
+  let title = t('Run this action?');
   const switchCard = savedLoginSwitchCard(approval, kind);
   let text =
     switchCard?.text ||
@@ -383,31 +445,37 @@ export function approvalCardModel(approval: Approval) {
     title = actionLabel(action);
     text = actionText(action) || text;
   } else if (office) {
-    title = t('Office transaction review');
+    title = officeChoice(approval.args).question;
   } else if (kind === 'takeover') {
-    title = t('Do it yourself');
+    title = t('Please do this step yourself');
     text = String(takeover?.instructions || '') || t('The agent needs you to do this step yourself.');
   } else if (kind === 'secret') {
     const form = String(secret?.form || '');
     const digits = Number(secret?.length) || 6;
     if (form === 'otp') {
-      title = t('Verification code, {{n}} digits', { n: digits });
+      title = t('Enter the {{n}}-digit verification code', { n: digits });
       text = t('Enter the code you received.');
     } else {
-      title = t('Enter a secret');
+      title = t('Please enter the secret value');
       text = t('Type the value for {{field}}. It goes straight into the field and the agent never sees it.', {
         field: String(secret?.field || secret?.target || ''),
       });
     }
   } else if (kind === 'permission' || kind === 'connector') {
-    title = t('Permission request');
+    title = t('Allow this permission?');
   } else if (kind === 'approval') {
-    const noun = toolActionNoun(String(approval.name || ''));
-    if (noun) title = t('Approval: {{action}}', { action: noun });
+    title = toolQuestion(approval);
   }
+  const connector = connectorChange(kind === 'connector' ? asRecord(approval.connector) : null);
+  // A secret and a hand-over are about a page or a window, not a tool.
+  let toolId = ['secret', 'takeover'].includes(kind) ? '' : String(approval.name || '');
+  if (connector) toolId = `mcp__${connector.server}__${connector.tool}`;
   const unverified = approvalEffectUnverified(approval);
   if (unverified) text = t('This was read from the command alone. Check the command before you allow it.');
   const signIn = signInRequest(kind, kind === 'secret' ? secret : takeover);
+  let sends: SentDetail = { text: '' };
+  if (switchCard) sends = switchCard.sends;
+  else if (kind === 'approval' && !office) sends = approvalDetail(approval.args, text);
   return {
     kind,
     action,
@@ -428,7 +496,10 @@ export function approvalCardModel(approval: Approval) {
         : null,
     title: signIn?.title ?? title,
     text,
-    tool: outbound || kind !== 'approval' ? '' : String(approval.name || ''),
+    /** The raw id behind the service's name: a tooltip, never the card's words. */
+    toolId,
+    /** The app or service the request reaches, by its own name. */
+    service: agentLabel || serviceName(toolId),
     /** The tool the call is for, whatever the card (an outbound card shows its action instead of the tool). */
     callName: String(approval.name || ''),
     /** The external agent whose call this is ('' for Mixdog's own tools): the card's service. */
@@ -436,11 +507,9 @@ export function approvalCardModel(approval: Approval) {
     /** The external agent offers no single-call option: approval is always lasting. */
     lastingOnly: kind === 'approval' && approval.lastingOnly === true,
     // A shell command's outbound ask (a `gh` write) is approved as the command it runs, shown read-only like any command.
-    detail: outbound
-      ? (details.command ?? '').trim()
-      : office || kind !== 'approval'
-        ? ''
-        : (switchCard?.detail ?? approvalDetail(approval.args, text)),
+    detail: outbound ? (details.command ?? '').trim() : sends.text,
+    /** What `detail` is the JSON of, as names and values; null when `detail` is words of its own (a command, a path). */
+    facts: sends.sent ? sentFacts(String(approval.name || ''), sends.sent) : null,
     // A secret's site is its title; its target is never repeated under it.
     target: String(outbound?.target || ''),
     account: String(outbound?.account || ''),
@@ -475,7 +544,7 @@ export function approvalCardModel(approval: Approval) {
       .filter((scope): scope is Record<string, unknown> => Boolean(scope?.id)),
     /** A bot's widening of one connector tool (requests.mjs kind `connector`):
      *  the tool, its level now, the level asked for and the levels offered. */
-    connector: connectorChange(kind === 'connector' ? asRecord(approval.connector) : null),
+    connector,
   };
 }
 
@@ -505,7 +574,7 @@ export function connectorChangeText(
 ): string {
   return t("{{agent}} wants to change {{service}}'s {{tool}} permission from '{{from}}' to '{{to}}'", {
     agent: agentName,
-    service: connectorServiceLabel(`mcp__${change.server}__${change.tool}`) || change.server,
+    service: connectorName(change.server),
     tool: change.tool,
     from: connectorLevelLabel(change.from),
     to: connectorLevelLabel(change.requested),

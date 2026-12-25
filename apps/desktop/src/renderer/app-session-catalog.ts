@@ -1,7 +1,16 @@
 // Session catalog freshness: the sidebar list state,
 // the optimistic rename/archive/delete overlay, and the three ways a fresh catalog
 // arrives (initial/manual refresh, push on the app feed).
-import { startTransition, useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  startTransition,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 
 import type { DesktopSessionRecord, DesktopSessionSummary } from '../shared/contract';
 import {
@@ -37,6 +46,7 @@ const unlistedSessions = new Map<string, DesktopSessionRecord>();
 let openSessionViews: ReadonlySet<string> = new Set();
 /** The rows the catalog last published: what `publishSessionStores` lays the held ones beside outside a catalog commit. */
 let listedSessions: readonly DesktopSessionSummary[] = [];
+const listedListeners = new Set<() => void>();
 /** Writes the startup cache from the catalog now held; the mounted catalog owner's. */
 let persistHeldCatalog: (() => void) | null = null;
 
@@ -54,6 +64,19 @@ function publishSessionStores(rows: readonly DesktopSessionSummary[]): void {
   publishSessionGlances(kept);
   publishConversationRuns(rows);
   pruneHostListedSessions(listed);
+  for (const listener of [...listedListeners]) listener();
+}
+
+function subscribeListed(listener: () => void): () => void {
+  listedListeners.add(listener);
+  return () => listedListeners.delete(listener);
+}
+
+/** What `select` finds in the rows the catalog holds now, whichever window or device holds it. `select` answers a plain
+ *  value or one kept in the rows: the reader renders again only when that answer changes, not on every catalog. */
+export function useListedSessions<T>(select: (rows: readonly DesktopSessionSummary[]) => T): T {
+  const read = () => select(listedSessions);
+  return useSyncExternalStore(subscribeListed, read, read);
 }
 
 /** A host-listed mark is read only of a session a view shows or a row is held of: a session no list, view or held row

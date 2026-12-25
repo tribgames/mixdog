@@ -102,20 +102,12 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     },
     plugins: [
       {
-        // The project list reaches transcript rows (through the session-open intent)
-        // and so MarkdownLink, whose lazy pane chunks pull in Monaco and its
-        // `?worker` imports; the fixture renders no pane, so the chunks are stubbed.
-        name: 'isolated-lazy-widgets',
+        // The project list reaches the panes' lazy chunks, Monaco among them; the fixture renders no pane.
+        name: 'no-pane-chunks',
         setup(builder) {
-          builder.onResolve({ filter: /^\.\/lazy-widgets$/ }, () => ({ path: 'lazy-widgets', namespace: 'fixture' }));
-          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-            contents: [
-              'const pane = () => null;',
-              'const prefetch = async () => {};',
-              'export const DiffView = pane, prefetchEditorPane = prefetch;',
-              'export const scheduleEditorPanePrefetch = () => {}, cancelEditorPanePrefetch = () => {};',
-            ].join('\n'),
-          }));
+          builder.onResolve({ filter: /.*/ }, ({ kind, importer, path }) =>
+            kind === 'dynamic-import' && /[\\/]lazy-widgets\.ts$/.test(importer) ? { path, external: true } : null
+          );
         },
       },
     ],

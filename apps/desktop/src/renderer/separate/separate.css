@@ -8,12 +8,23 @@
 }
 .separate-approval {
   flex: none;
-  display: grid;
-  justify-items: center;
+  display: flex;
+  flex-direction: column;
   max-height: 60%;
   overflow: auto;
   padding: 12px;
   border-top: 1px solid var(--mx-border-muted);
+}
+.separate-approval > .approval-prompt {
+  flex: 0 1 auto;
+}
+/* A short window takes from the card's body, down to three lines of it; then the frame scrolls. */
+.separate-approval > .approval-prompt > .approval-body {
+  flex: none;
+}
+.separate-approval > .approval-prompt > .approval-body[data-tall] {
+  min-height: calc(3 * var(--mx-line-ui));
+  flex: 0 1 auto;
 }
 .separate-failure {
   flex: 1;

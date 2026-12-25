@@ -97,7 +97,6 @@ const bundle = () => {
       define: { 'process.env.NODE_ENV': '"production"', 'import.meta.url': '"http://localhost/renderer/"' },
       banner: { js: 'var process = { platform: "win32", env: {}, argv: [], versions: {} };' },
       loader: { ...assets, '.jpg': 'dataurl', '.md': 'text', '.webm': 'empty' },
-      external: ['electron'],
       plugins: [
         testVirtualModules,
         {

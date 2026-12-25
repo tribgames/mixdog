@@ -159,11 +159,19 @@ const GERMAN_ITEM = [
   'open: settings:composer',
 ];
 const block = (...items) => ['<!-- release banner', items.map((item) => item.join('\n')).join('\n\n'), '-->'].join('\n');
+/** As much of a .png as tells its size. */
+const png = (width, height) => {
+  const bytes = Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000', 'hex');
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return bytes;
+};
+const PICTURES = { 'composer.png': png(1024, 768) };
 /** `text` with `banner` at the top of the section under `heading`. */
 const withBanner = (text, banner, heading = '## v1.0.1 - 2026-10-08') =>
   text.replace(`${heading}\n`, () => `${heading}\n\n${banner}\n`);
 const bannerProblems = (banner, options) =>
-  checkBanners(withBanner(ENGLISH, banner), { hasPicture: (file) => file === 'composer.png', ...options }).join('\n');
+  checkBanners(withBanner(ENGLISH, banner), { readPicture: (file) => PICTURES[file], ...options }).join('\n');
 const without = (item, field) => item.filter((line) => !line.startsWith(`${field}:`));
 const replaced = (item, field, value) => item.map((line) => (line.startsWith(`${field}:`) ? `${field}: ${value}` : line));
 
@@ -185,6 +193,29 @@ test('a missing picture, alt text or sentence, an unknown shortcut, a fifth item
   says(block(...Array(5).fill(ITEM)), /5 banner items, at most 4/);
   says(block(replaced(ITEM, 'title', 'a'.repeat(41))), /banner item 1: title is 41 wide, at most 40/);
   says(block(replaced(ITEM, 'text', '가'.repeat(51))), /banner item 1: text is 102 wide, at most 100/);
+});
+
+test('a picture that is not 4:3 in 1024 x 768 is named with its size, whatever its format', () => {
+  const webp = (kind, ...fields) => {
+    const bytes = Buffer.alloc(30);
+    bytes.write(`RIFF    WEBP${kind}`, 'latin1');
+    for (const [method, value, at, length] of fields) bytes[method](value, at, length);
+    return bytes;
+  };
+  // The three ways a .webp says 1024 x 768.
+  const right = {
+    'lossy.webp': webp('VP8 ', ['writeUInt16LE', 1024, 26], ['writeUInt16LE', 768, 28]),
+    'lossless.webp': webp('VP8L', ['writeUInt32LE', 1023 | (767 << 14), 21]),
+    'extended.webp': webp('VP8X', ['writeUIntLE', 1023, 24, 3], ['writeUIntLE', 767, 27, 3]),
+  };
+  const wrong = { 'wide.png': [png(1024, 576), '1024 x 576'], 'text.png': [Buffer.from('not a picture'), 'unknown'] };
+  const problems = (picture, bytes) =>
+    bannerProblems(block(replaced(ITEM, 'picture', picture)), { readPicture: () => bytes });
+  for (const [file, bytes] of Object.entries(right)) assert.equal(problems(file, bytes), '', file);
+  for (const [file, [bytes, size]] of Object.entries(wrong)) {
+    const told = `banner item 1: changelog/pictures/${file} must be 1024 x 768, its size is ${size}`;
+    assert.ok(problems(file, bytes).endsWith(told), problems(file, bytes));
+  }
 });
 
 test('a field left empty is refused by its name', () => {
@@ -217,13 +248,14 @@ test('a banner the app could not read is named', () => {
   assert.match(bannerProblems(block(ITEM).replace('release banner', 'banner')), /comment the app does not read/);
   assert.match(bannerProblems(`${block(ITEM)}\n\n${block(ITEM)}`), /comment the app does not read/);
   const bannerOnly = `# Changelog\n\n## v1.0.0 - 2026-10-01\n\n${block(ITEM)}\n`;
-  assert.match(checkBanners(bannerOnly, { hasPicture: () => true }).join('\n'), /banner but no notes/);
+  assert.match(checkBanners(bannerOnly, { readPicture: (file) => PICTURES[file] }).join('\n'), /banner but no notes/);
 });
 
 test('an Unreleased banner is checked only when requested', () => {
   const text = withBanner(ENGLISH, block(replaced(ITEM, 'picture', 'gone.png')), '## Unreleased');
-  assert.deepEqual(checkBanners(text, { hasPicture: () => false }), []);
-  assert.match(checkBanners(text, { hasPicture: () => false, includeUnreleased: true }).join('\n'), /^Unreleased: banner item 1/);
+  const readPicture = () => undefined;
+  assert.deepEqual(checkBanners(text, { readPicture }), []);
+  assert.match(checkBanners(text, { readPicture, includeUnreleased: true }).join('\n'), /^Unreleased: banner item 1/);
 });
 
 test('a translation without the banner, short of an item or left in English fails', () => {

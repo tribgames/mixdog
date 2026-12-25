@@ -191,9 +191,11 @@ html[data-mixdog-mobile-tabs]
   font-size: var(--mx-font-ui);
   line-height: var(--mx-line-ui);
   white-space: nowrap;
+}
+button.composer-usage-element {
   cursor: pointer;
 }
-.composer-usage-element:is(:hover, :focus-visible) {
+button.composer-usage-element:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
@@ -374,7 +376,16 @@ html:not([data-mixdog-mobile-tabs])
 /* Where an open tab of a segment is drawn (ComposerIsland's tab host), whichever zone holds the segment. */
 .composer-island.composer-island:not([data-mode="panel"]) > .composer-island-pill[data-tab-host],
 .composer-island-stage
-  > .composer-island.composer-island:is([data-expanded="agents"], [data-expanded="shells"], [data-expanded="resume"])
+  > .composer-island.composer-island:is(
+    [data-expanded="agents"],
+    [data-expanded="shells"],
+    [data-expanded="resume"],
+    [data-expanded^="panel:"]
+  )
   > .composer-island-pill[data-tab-host] {
   display: none;
+}
+/* A keyboard's press goes on in the panel, which shows no ring of its own. */
+.composer-island-panel[data-panel]:focus {
+  outline: none;
 }

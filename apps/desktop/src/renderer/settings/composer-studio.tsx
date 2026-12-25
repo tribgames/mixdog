@@ -62,6 +62,8 @@ const TRAY: readonly string[] = [
   'outputs',
   'time',
   'others',
+  'schedule',
+  'studio',
   'project',
   'route',
   'model',

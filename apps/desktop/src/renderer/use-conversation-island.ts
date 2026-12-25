@@ -47,6 +47,7 @@ export function useConversationIsland({
   const { answerQuestion, answerHint, retiredApproval, answeredElsewhere, viewerDevice } = approvals;
   return {
     approval: approvals.approvalDock,
+    question: approvals.questionId,
     answerQuestion,
     answerHint,
     wrapSubmit: approvals.wrapSubmit,

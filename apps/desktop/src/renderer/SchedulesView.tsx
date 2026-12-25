@@ -4,7 +4,7 @@ import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { SCHEDULE_CRON_INVALID, scheduleErrorCode } from '../shared/schedule-error-codes';
 import type { RecordValue } from './desktop-types';
-import { t, uiFormatLocale } from './i18n';
+import { t } from './i18n';
 import { InitialSurface } from './InitialSurface';
 import { ErrorNotice, type ScreenNotice } from './ErrorNotice';
 import {
@@ -24,7 +24,6 @@ import {
 import { localizeCodedError } from './localized-error';
 import { showDesktopToast, showErrorToast } from './notifications';
 import { OpenSelect } from './OpenSelect';
-import { timeFormatOptions } from './time-format-preference';
 import { record, rows } from './record-utils';
 import { RoutineItem, relativeTime } from './routine-list-item';
 import {
@@ -39,6 +38,7 @@ import {
   useSortChoice,
 } from './routine-sideview-model';
 import { routineRows } from './routines-model';
+import { describeSchedule, weekdayLabel, weekdayOptions } from './schedule-words';
 import { useNewScheduleRequest } from './routine-editor-request';
 import { RoomMemberFace } from './agent-room-parts';
 import './routines.css';
@@ -75,18 +75,6 @@ const frequencyOptions = (): Array<{ value: Cadence; label: string }> => [
   { value: 'once', label: t('One-shot') },
   { value: 'custom', label: t('Custom') },
 ];
-
-const weekdayOptions = () => [
-  { value: '1', label: t('Monday') },
-  { value: '2', label: t('Tuesday') },
-  { value: '3', label: t('Wednesday') },
-  { value: '4', label: t('Thursday') },
-  { value: '5', label: t('Friday') },
-  { value: '6', label: t('Saturday') },
-  { value: '0', label: t('Sunday') },
-];
-
-const weekdayLabel = (weekday: string) => weekdayOptions().find((option) => option.value === weekday)?.label;
 
 // Announce that background sessions may have changed (App refreshes Recent).
 // window.Event keeps the constructor tied to the ACTIVE window realm, so the
@@ -138,34 +126,6 @@ function scheduleCron(frequency: FrequencyKind, field: (name: string) => string,
   if (frequency === 'weekdays') return `${base} * * 1-5`;
   if (frequency === 'weekly') return `${base} * * ${weekday}`;
   return `${base} * * *`;
-}
-
-// Human schedule line for list rows (e.g. "Weekdays at 08:00").
-export function describeSchedule(schedule: RecordValue): string {
-  if (schedule.whenAt) {
-    const at = new Date(String(schedule.whenAt));
-    return Number.isNaN(at.getTime())
-      ? t('One-shot')
-      : t('Once at {{time}}', {
-          time: at.toLocaleString(uiFormatLocale(), {
-            month: 'short',
-            day: 'numeric',
-            hour: '2-digit',
-            minute: '2-digit',
-            ...timeFormatOptions(),
-          }),
-        });
-  }
-  const cron = String(schedule.whenCron || '');
-  const parsed = frequencyFromCron(cron);
-  if (!parsed.matched) return cron || String(schedule.time || '');
-  if (parsed.kind === 'hourly') return t('Hourly at :{{minute}}', { minute: parsed.minute.padStart(2, '0') });
-  if (parsed.kind === 'weekdays') return t('Weekdays at {{time}}', { time: parsed.clock });
-  if (parsed.kind === 'weekly') {
-    const day = weekdayLabel(parsed.weekday) || t('Weekly');
-    return t('Every {{day}} at {{time}}', { day, time: parsed.clock });
-  }
-  return t('Daily at {{time}}', { time: parsed.clock });
 }
 
 const scheduleSortOptions = (): Array<{ value: ScheduleSort; label: string }> => [

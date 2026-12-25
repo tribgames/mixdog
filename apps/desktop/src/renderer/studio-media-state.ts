@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { sectionStoreFor } from './section-store';
+import { readDismissedStudioJobs, updateDismissedStudioJobs } from './studio-dismissed-jobs';
 import type { StudioReferenceStore } from './studio-draft-cache';
 import type { StudioHostHandover } from './studio-media-job-host';
 import {
@@ -18,7 +19,6 @@ import {
 } from './studio-media-job-host';
 import { subscribeMediaJobsFeed } from './studio-media-jobs-feed';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
-import { readDismissedStudioJobs, updateDismissedStudioJobs } from './studio-pane-persisted';
 import { mediaJobInFlight, type MediaAsset, type MediaJob, type MediaKind, type StudioApi } from './studio-support';
 
 /** A run that ended with results saved: done, or failed or canceled after saving some. */

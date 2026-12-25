@@ -41,8 +41,6 @@ function bundle(harness) {
       banner: { js: 'var process = { platform: "win32", env: {}, argv: [], versions: {} };' },
       // The sheets the components import themselves (session-rail.css, ...) come out beside the script.
       loader: assets,
-      // The side dock's import graph reaches main/remote-access-window.ts, whose electron import is dynamic and never runs here.
-      external: ['electron'],
       plugins: [
         testVirtualModules,
         {

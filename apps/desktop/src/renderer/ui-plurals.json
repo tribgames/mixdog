@@ -61,6 +61,8 @@
   "Nothing undone · {{count}} files left alone": "Nothing undone · {{count}} file left alone",
   "Nothing reapplied · {{count}} files left alone": "Nothing reapplied · {{count}} file left alone",
   "{{count}} more files": "{{count}} more file",
+  "{{count}} turns": "{{count}} turn",
+  "{{count}} recent turns": "{{count}} recent turn",
   "{{count}} turns removed": "{{count}} turn removed",
   "{{count}} removed": "{{count}} removed",
   "{{count}} reverted": "{{count}} reverted",

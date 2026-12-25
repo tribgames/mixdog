@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { transformSync } from 'esbuild';
 import { JSDOM } from 'jsdom';
+import { build } from '../src/renderer/test-support/cached-build.mjs';
 
 const app = fileURLToPath(new URL('..', import.meta.url));
 const bootScriptSource = readFileSync(resolve(app, 'src/renderer/public/boot.js'), 'utf8');
@@ -70,7 +71,27 @@ test('building the direct API families imports neither the pairing window nor th
   const graph = staticGraph(['src/renderer/core-direct/install.ts']);
   assert.ok(graph.includes('src/renderer/core-direct/api-settings.ts'));
   assert.ok(graph.includes('src/renderer/core-direct/api-terminal.ts'));
-  absent(graph, ['src/main/remote-access-window.ts', 'src/renderer/core-direct/terminal-feed.ts']);
+  absent(graph, ['src/main/remote-access-info.ts', 'src/renderer/core-direct/terminal-feed.ts']);
+});
+
+test('no part of the renderer reaches electron, what it loads on first use included', async () => {
+  const { metafile } = await build({
+    entryPoints: [source('src/renderer/main.tsx')],
+    absWorkingDir: app,
+    outdir: 'graph',
+    bundle: true,
+    write: false,
+    metafile: true,
+    packages: 'external',
+    format: 'esm',
+    logLevel: 'silent',
+  });
+  const modules = Object.entries(metafile.inputs);
+  assert.ok(modules.length >= 1000, 'graph resolved');
+  assert.deepEqual(
+    modules.filter(([, { imports }]) => imports.some(({ path }) => path === 'electron')).map(([path]) => path),
+    []
+  );
 });
 
 test('the renderer entry stays minimal ahead of i18n, core-direct install and bootstrap', () => {

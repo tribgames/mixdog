@@ -969,7 +969,6 @@ async function loadFixture() {
         'import.meta.glob': 'noGlob',
       },
       banner: { js: 'const noGlob = () => ({});' },
-      external: ['electron'],
       loader: { ...loader, '.jpg': 'empty', '.webm': 'empty' },
       plugins: [
         {

@@ -4,7 +4,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ApprovalCard } from './ApprovalCard';
 
-test('Office transaction approval renders diff, preview, and direct decision labels', () => {
+test('an Office review asks in plain words and shows its document, changes, preview and pages', () => {
   const html = renderToStaticMarkup(
     React.createElement(ApprovalCard, {
       approval: {
@@ -32,10 +32,12 @@ test('Office transaction approval renders diff, preview, and direct decision lab
       resolve: async () => true,
     })
   );
-  assert.match(html, /Office transaction review/);
-  assert.match(html, /Commit changes/);
+  assert.match(html, /Save the changed document\?/);
+  assert.match(html, /<span class="approval-button-label">Save<\/span>/);
   assert.match(html, /Keep editing/);
-  assert.match(html, /office_tx_123/);
+  assert.match(html, /report\.pptx/);
+  assert.match(html, /title="[^"]*office_tx_123/, 'the transaction id is a tooltip');
+  assert.doesNotMatch(html.replace(/ title="[^"]*"/g, ''), /office_tx_123/);
   assert.match(html, /1\.25% changed pixels/);
   assert.match(html, /file:\/\/\/C:\/Temp\/review%20page%201\.png/);
   assert.match(html, /Visual diff page 1/);

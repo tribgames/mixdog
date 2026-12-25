@@ -12,6 +12,19 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as esbuild from 'esbuild';
 
+// The app's own pictures, clips and fonts, which a bundle of any part of it can reach through a lazily loaded view. A test
+// that draws one names a loader of its own for it.
+const ASSET_LOADERS = Object.fromEntries(
+  ['.svg', '.png', '.jpg', '.webp', '.gif', '.webm', '.woff', '.woff2', '.ttf'].map((kind) => [kind, 'empty'])
+);
+// Vite's `?worker` import, which esbuild has no meaning for: a class that starts nothing, after the caller's own plugins.
+const idleWorkers = {
+  name: 'idle-workers',
+  setup(builder) {
+    builder.onResolve({ filter: /\?worker$/ }, ({ path }) => ({ path, namespace: 'idle-worker' }));
+    builder.onLoad({ filter: /.*/, namespace: 'idle-worker' }, () => ({ contents: 'export default class {}' }));
+  },
+};
 const CONFIG_FILES = ['package.json', 'tsconfig.json', 'jsconfig.json'];
 const WARNING_LEVELS = new Set(['warning', 'info', 'debug', 'verbose']);
 // A holder that died is seen at the next look. One alive touches its lock at every beat; a lock untouched for the stall
@@ -245,9 +258,14 @@ async function waitForHolder(lock, stallMs) {
 
 /** esbuild's `build(options)` (`write: false`), served from `cacheDir` while nothing it read has changed. */
 export async function build(
-  options,
+  given,
   { cacheDir = process.env.MIXDOG_TEST_BUNDLE_CACHE_DIR, stallMs = HOLDER_STALL_MS } = {}
 ) {
+  const options = {
+    ...given,
+    loader: { ...ASSET_LOADERS, ...given.loader },
+    plugins: [...(given.plugins ?? []), idleWorkers],
+  };
   if (options.write !== false) throw new Error('cached build: only write: false builds are cached');
   if (!cacheDir) return esbuild.build(options);
   const key = sha(JSON.stringify(canonical({ esbuild: esbuild.version, cwd: process.cwd(), options })));

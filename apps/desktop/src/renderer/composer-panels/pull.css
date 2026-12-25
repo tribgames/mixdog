@@ -1,0 +1,29 @@
+/* The Pull request panel (pull.tsx) on the files menu's rows (15-composer.css): its list scrolls itself. */
+.composer-island .composer-island-panel[data-panel="pull"] > .turn-review-files-menu {
+  scrollbar-gutter: auto;
+  padding: 0;
+  overflow: hidden;
+}
+.composer-island [data-panel="pull"] .turn-review-files-list {
+  padding-bottom: 12px;
+}
+[data-panel="pull"] .turn-review-files-row:disabled {
+  color: var(--mx-row-title-ink);
+  background: transparent;
+  cursor: default;
+}
+[data-panel="pull"] .turn-review-files-row > svg {
+  flex: none;
+  color: var(--mx-icon-muted);
+}
+[data-panel="pull"] .diff-stats > :is(b, small) {
+  font-size: inherit;
+}
+[data-panel="pull"] .diff-stats > b {
+  color: var(--mx-warning);
+  font-weight: inherit;
+}
+[data-panel="pull"] .diff-stats > small {
+  color: var(--mx-text-muted);
+  font-weight: var(--mx-weight-regular);
+}

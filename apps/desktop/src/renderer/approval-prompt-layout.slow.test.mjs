@@ -13,6 +13,8 @@ const STYLES = [
   css('./styles.css'),
   css('./desktop/01-tokens.css'),
   css('./desktop/02-base.css'),
+  css('./desktop/07-mobile-chrome.css'),
+  css('./ui/tokens.css'),
   css('./desktop/15-composer.css'),
   css('./desktop/15-approval-prompt.css'),
 ].join('\n');
@@ -22,13 +24,12 @@ const PAGE = `
   import { flushSync } from 'react-dom';
   import { createRoot } from 'react-dom/client';
   import { ComposerDock } from './ComposerDock.tsx';
-  import { ApprovalPrompt, ApprovalPreviewRow } from './approval-prompt.tsx';
+  import { ApprovalFacts, ApprovalPrompt, ApprovalTarget, ApprovalTop, ApprovalWhere, ApprovalWords } from './approval-prompt.tsx';
   import i18next from 'i18next';
   import german from './locales/de.json';
   import korean from './locales/ko.json';
   import { ApprovalCard } from './ApprovalCard.tsx';
   import { onBrowserPageRevealRequested } from './browser-page-request.ts';
-  import { PixelIcon } from './pixel-icon.tsx';
   // What only the PC's own window has: a paired phone's page has none of it.
   const PC_ONLY = ['browserPageControl', 'browserTakeoverOpen', 'browserCredentialFill', 'provideSecretInput'];
   let pairedPhone = false;
@@ -67,27 +68,26 @@ const PAGE = `
   const h = React.createElement;
   const LONG_URL = 'https://publisher.unity.com/' + 'very-long-path-segment-'.repeat(12) + '?query=' + 'x'.repeat(80);
   const LONG_PATH = 'C:\\\\Project\\\\' + 'DeeplyNestedFolderName\\\\'.repeat(10) + 'UniCell_Manual_Final_v2.pdf';
-  const files = (n) => Array.from({ length: n }, (_, i) =>
-    h(ApprovalPreviewRow, { key: i, icon: h(PixelIcon, { name: 'file' }), main: 'file-' + i + '.pdf · 2.4 MB', sub: LONG_PATH }));
+  const words = (text, form = 'mono') => h(ApprovalWords, { key: 'w', form }, h('pre', { className: 'approval-detail' }, text));
+  const target = (main, sub) => h(ApprovalTarget, { key: 't', main, sub });
   const SCENARIOS = {
-    standard: { buttons: ['Deny', 'Always allow', 'Allow just once'], preview: [h(ApprovalPreviewRow, { key: 'u', icon: h(PixelIcon, { name: 'globe' }), main: LONG_URL, sub: LONG_PATH })] },
-    german: { buttons: ['Ablehnen', 'Immer erlauben für diesen Assistenten', 'Nur dieses eine Mal erlauben'], preview: [h(ApprovalPreviewRow, { key: 'm', icon: h(PixelIcon, { name: 'mail' }), main: 'assetstore@unity3d.com' })] },
-    files: { buttons: ['Deny', 'Always allow', 'Allow just once'], preview: files(24) },
-    danger: { buttons: ['Deny', 'Allow payment'], danger: true, preview: [h('div', { key: 'a', className: 'approval-amount' }, h('b', null, '₩ 23,100'))] },
-    risky: { buttons: ['Deny', 'Always allow', 'Allow just once'], risky: true, preview: files(1) },
+    standard: { buttons: ['Deny', 'Always allow', 'Allow just once'], body: target(LONG_URL, LONG_PATH) },
+    german: { buttons: ['Ablehnen', 'Immer erlauben für diesen Assistenten', 'Nur dieses eine Mal erlauben'], body: target('assetstore@unity3d.com') },
+    script: { buttons: ['Deny', 'Always allow', 'Allow just once'], body: words(Array.from({ length: 24 }, (_, i) => 'step ' + i + ' ' + LONG_PATH).join('\\n')) },
+    danger: { buttons: ['Deny', 'Allow payment'], danger: true, body: target('₩ 23,100') },
+    risky: { buttons: ['Deny', 'Always allow', 'Allow just once'], risky: true, body: target('file-0.pdf', LONG_PATH) },
   };
   const card = (name) => {
     const s = SCENARIOS[name];
     return h(ApprovalPrompt, {
       key: name,
       title: 'Upload these files to the receiving site of this extremely long page title?',
-      faceAgentId: 'marketer-with-a-very-long-identifier',
       requester: '사무관의 아주 긴 이름을 가진 봇 › Worker › Reviewer › Another very long sub-agent name',
       service: 'Gmail · ' + 'connector-tool-with-a-long-name'.repeat(2),
       sessionLink: { sessionId: 's', label: 'Open session' },
       queue: '1/3',
       corner: '0:28 left',
-      preview: s.preview,
+      children: s.body,
       buttons: s.buttons.map((label, i) => ({
         label, deny: i === 0, tone: i === s.buttons.length - 1 ? 'primary' : undefined,
         hint: label === 'Always allow'
@@ -112,14 +112,12 @@ const PAGE = `
   const body = Array.from({ length: 14 }, (_, i) => 'Line ' + (i + 1) + ' of the message body that the agent wants to send.').join('\\n');
   const phoneCard = () => h(ApprovalPrompt, {
     title: 'Send this email?',
-    faceAgentId: 'clerk',
-    requester: '사무관',
     service: 'Gmail',
     queue: '1/2',
     corner: '4:32 left',
-    preview: [
-      h(ApprovalPreviewRow, { key: 'to', icon: h(PixelIcon, { name: 'mail' }), main: 'kim.minjun@example.com', sub: 'Sent as admin@example.com' }),
-      h('div', { key: 'body', className: 'approval-text' }, body),
+    children: [
+      h(ApprovalTop, { key: 'to' }, h(ApprovalFacts, { facts: [{ label: 'To', value: 'kim.minjun@example.com' }, { label: 'Account', value: 'admin@example.com' }] })),
+      h(ApprovalWords, { key: 'body', form: 'text' }, h('div', { className: 'approval-text' }, body)),
     ],
     buttons: [
       { label: 'Deny', deny: true },
@@ -132,11 +130,9 @@ const PAGE = `
   });
   const paymentCard = () => h(ApprovalPrompt, {
     title: 'Make this payment?',
-    faceAgentId: 'clerk',
-    requester: '사무관',
     service: 'shop',
     corner: '2:00 left',
-    preview: h('div', { className: 'approval-amount' }, h('b', null, '₩129,000'), h('small', null, 'Shop · KRW')),
+    children: h(ApprovalTarget, { className: 'approval-amount', main: '₩129,000', sub: 'Shop · KRW' }),
     buttons: [
       { label: 'Deny', deny: true },
       { label: 'Allow payment', tone: 'primary', hint: 'Allowing takes a click; Enter does not allow.', onClick: () => (window.__pressed ??= []).push('pay') },
@@ -161,12 +157,8 @@ const PAGE = `
       reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
       approval: !withApproval ? null : h(ApprovalPrompt, {
         title: 'Run this command?',
-        faceAgentId: 'clerk',
-        requester: '사무관',
         service: 'Shell',
-        preview: [
-          h('div', { key: 'cmd', className: 'approval-text' }, Array.from({ length: 12 }, (_, i) => 'step_' + i + ' --flag value-' + i + ' && echo "running long shell command part ' + i + '"').join(' && ')),
-        ],
+        children: words(Array.from({ length: 12 }, (_, i) => 'step_' + i + ' --flag value-' + i + ' && echo "running long shell command part ' + i + '"').join(' && ')),
         buttons: [
           { label: 'Deny', deny: true },
           { label: 'Always allow', always: true, onClick: () => (window.__pressed ??= []).push('always') },
@@ -181,7 +173,7 @@ const PAGE = `
         h('div', { key: 'm', className: 'composer-model-line' }, 'model line'),
       ],
     }))));
-  // A card with a page: the plate's header, its preview and twelve rows.
+  // A card with a page: its picture and twelve facts.
   window.__renderSplit = () => flushSync(() => root.render(h(React.Fragment, null,
     h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
     h(ComposerDock, {
@@ -189,11 +181,6 @@ const PAGE = `
     reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
     approval: h(ApprovalPrompt, {
       title: 'Submit this form?',
-      requester: '',
-      head: { title: 'Shop · Sign up', address: 'shop.example.com/join' },
-      visual: h('div', { className: 'page-shot', style: { width: '100%', height: '100%', background: '#fff' } }),
-      preview: h('dl', { className: 'approval-fields' }, Array.from({ length: 12 }, (_, i) =>
-        h('div', { key: i }, h('dt', null, 'Field ' + i), h('dd', null, 'Value ' + i)))),
       buttons: [
         { label: 'Deny', deny: true },
         { label: 'Always allow', always: true },
@@ -202,35 +189,33 @@ const PAGE = `
       focus: 'primary',
       enterAllows: true,
       onDeny: () => {},
-    }),
+    }, h(ApprovalTop, { visual: h('button', { className: 'approval-page-snapshot', style: { aspectRatio: '16 / 10' } }) },
+      h(ApprovalWhere, { name: 'Shop · Sign up', address: 'shop.example.com/join' }),
+      h(ApprovalWords, { form: 'facts' }, h(ApprovalFacts, { facts: Array.from({ length: 12 }, (_, i) => ({ label: 'Field ' + i, value: 'Value ' + i })) })))),
     children: h('form', { className: 'composer', style: { height: '96px' } }),
   }))));
+  const boxOf = (selector) => {
+    const { top, bottom, left, right, width, height } = document.querySelector(selector).getBoundingClientRect();
+    return { top, bottom, left, right, width, height };
+  };
   window.__splitMeasure = () => {
-    const r = (selector) => document.querySelector(selector).getBoundingClientRect();
-    const rows = document.querySelector('.approval-rows');
-    const scroll = document.querySelector('.approval-rows-scroll');
-    const divider = getComputedStyle(rows, '::before');
-    const box = (rect) => ({ top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right, width: rect.width, height: rect.height });
+    const scroll = document.querySelector('.approval-words > .approval-scroll');
     return {
-      plate: box(r('.approval-preview')),
-      head: box(r('.approval-plate-head')),
-      visual: box(r('.approval-visual')),
-      rows: box(r('.approval-rows')),
-      divider: divider.content === 'none' ? null : { top: Number.parseFloat(divider.top), bottom: Number.parseFloat(divider.bottom), height: Number.parseFloat(divider.height) },
+      card: boxOf('.approval-prompt'),
+      about: boxOf('.approval-about'),
+      picture: boxOf('.approval-page-snapshot'),
+      foot: boxOf('.approval-prompt > .composer-island-panel-foot'),
       scrolls: scroll.scrollHeight > scroll.clientHeight,
-      thumb: getComputedStyle(document.querySelector('.approval-sbar')).opacity,
+      thumb: getComputedStyle(document.querySelector('.approval-words > .approval-sbar')).opacity,
     };
   };
-  window.__renderPinnedAddress = (title, address) => flushSync(() => root.render(h(React.Fragment, null,
+  window.__renderAddress = (name, address) => flushSync(() => root.render(h(React.Fragment, null,
     h('div', { className: 'transcript-shell', style: { flex: '1 1 0', minHeight: 0 } }),
     h(ComposerDock, {
       sessionId: 'sess', reviewSessionId: 'sess', goalSubmissionId: '', showProjectSelector: false,
       reviewItems: [], reviewActive: true, reviewBusy: false, reviewCwd: '',
       approval: h(ApprovalPrompt, {
         title: 'Submit this form?',
-        requester: 'Marketer',
-        head: { title, address, pinAddress: true },
-        preview: h('dl', { className: 'approval-fields' }, h('div', null, h('dt', null, 'Action'), h('dd', null, 'Submit'))),
         buttons: [
           { label: 'Deny', deny: true },
           { label: 'Always allow', always: true },
@@ -239,31 +224,16 @@ const PAGE = `
         focus: 'primary',
         enterAllows: true,
         onDeny: () => {},
-      }),
+      }, h(ApprovalTop, null, h(ApprovalWhere, { name, address }))),
       children: h('form', { className: 'composer', style: { height: '96px' } }),
     }))));
-  window.__pinnedAddressMeasure = () => {
-    const head = document.querySelector('.approval-plate-head');
-    const title = document.querySelector('.approval-plate-title');
-    const address = document.querySelector('.approval-plate-address');
-    const headRect = head.getBoundingClientRect();
-    const titleRect = title.getBoundingClientRect();
-    const addrRect = address.getBoundingClientRect();
-    const addrStyle = getComputedStyle(address);
-    const titleStyle = getComputedStyle(title);
-    return {
-      pinned: head.hasAttribute('data-pinned-address'),
-      titleTruncated: title.scrollWidth > title.clientWidth + 1,
-      titleSingleLine: titleStyle.whiteSpace === 'nowrap',
-      addressText: address.textContent,
-      addressOverflowX: address.scrollWidth - address.clientWidth,
-      addressOverflowY: address.scrollHeight - address.clientHeight,
-      addressTextOverflow: addrStyle.textOverflow,
-      addressWhiteSpace: addrStyle.whiteSpace,
-      addressInsideHead: addrRect.left >= headRect.left - 1 && addrRect.right <= headRect.right + 1,
-      addressBelowTitle: addrRect.top >= titleRect.bottom - 1,
-      addressHeight: addrRect.height,
-    };
+  window.__addressMeasure = () => {
+    const body = document.querySelector('.approval-body > .approval-scroll');
+    const parts = ['.approval-where-name', '.approval-where-address'].map((selector) => {
+      const node = document.querySelector(selector);
+      return { text: node.textContent, clip: getComputedStyle(node).overflow, rects: [...node.getClientRects()].map((r) => [r.left, r.right]) };
+    });
+    return { card: boxOf('.approval-prompt'), overflow: body.scrollWidth - body.clientWidth, parts };
   };
   // The real sign-in card at each step, docked under a transcript.
   const SIGN_INS = {
@@ -323,10 +293,11 @@ const PAGE = `
     return {
       step: prompt.dataset.step,
       card,
-      padding: Number.parseFloat(getComputedStyle(prompt).paddingLeft),
+      padding: Number.parseFloat(getComputedStyle(prompt.querySelector('.composer-island-panel-foot')).paddingLeft),
       island: box(document.querySelector('.composer-island')),
       islandScrolls: document.querySelector('.composer-island').scrollHeight > document.querySelector('.composer-island').clientHeight + 1,
-      site: box(prompt.querySelector('.approval-site')),
+      head: box(prompt.querySelector('.approval-head')),
+      above: Math.max(...[...prompt.querySelectorAll('.approval-head, .approval-body')].map((node) => box(node).bottom)),
       buttons: [...prompt.querySelectorAll('.approval-buttons > .approval-button')].map((node) => ({ ...box(node), tone: node.dataset.tone ?? '', label: node.textContent })),
       rows: [...prompt.querySelectorAll('.approval-account, .approval-check, .approval-control')].map(box),
       outside: shown.filter((node) => box(node).left < card.left - 0.5 || box(node).right > card.right + 0.5).map(name),
@@ -335,8 +306,8 @@ const PAGE = `
         .filter((node) => node.scrollWidth > node.clientWidth + 1 || node.scrollHeight > node.clientHeight + 1)
         .map(name),
       primaryContrast: contrast(getComputedStyle(primary).color, getComputedStyle(primary).backgroundColor),
-      icon: box(prompt.querySelector('.approval-site-icon')),
-      iconShown: Boolean(prompt.querySelector('.approval-site-icon img')),
+      icon: box(prompt.querySelector('.approval-mark')),
+      iconShown: Boolean(prompt.querySelector('.approval-mark img')),
       title: box(prompt.querySelector('.approval-title')),
       titleInk: luminance(getComputedStyle(prompt.querySelector('.approval-title')).color),
     };
@@ -365,42 +336,38 @@ const PAGE = `
       line: { top: line.top, bottom: line.bottom },
       buttons: buttons.map((b) => ({ top: r(b).top, bottom: r(b).bottom })),
       hit,
-      sticky: getComputedStyle(document.querySelector('.approval-buttons')).position,
+      sticky: getComputedStyle(document.querySelector('.approval-prompt > .composer-island-panel-foot')).position,
     };
-  };  window.__phoneMeasure = () => {
+  };
+  window.__phoneMeasure = () => {
     const r = (node) => node.getBoundingClientRect();
     const island = document.querySelector('.composer-island');
     const conversation = document.querySelector('.conversation');
-    const preview = document.querySelector('.approval-preview');
+    const body = document.querySelector('.approval-body > .approval-scroll');
+    const words = document.querySelector('.approval-words > .approval-scroll');
     const prompt = document.querySelector('.approval-prompt');
+    const foot = document.querySelector('.approval-prompt > .composer-island-panel-foot');
     const kept = [...document.querySelectorAll('.approval-buttons > .approval-button')];
-    const style = preview && getComputedStyle(preview);
+    const style = getComputedStyle(body);
     const px = (value) => Number.parseFloat(value) || 0;
-    const frame = style ? px(style.paddingTop) + px(style.paddingBottom) + px(style.borderTopWidth) + px(style.borderBottomWidth) : 0;
     const amount = document.querySelector('.approval-amount b');
-    const shown = preview && preview.offsetParent !== null;
     return {
       viewport: innerHeight,
       conversationTop: r(conversation).top,
       island: { top: r(island).top, bottom: r(island).bottom, overflow: island.scrollHeight - island.clientHeight },
       room: px(getComputedStyle(document.querySelector('.composer-island-slot')).getPropertyValue('--island-approval-room')),
-      padBottom: px(getComputedStyle(prompt).paddingBottom),
+      padBottom: px(getComputedStyle(foot).paddingBottom),
       promptOverflow: prompt.scrollHeight - prompt.clientHeight,
       fit: document.querySelector('.composer-island-slot').getAttribute('data-approval-fit') ?? '',
-      preview: shown
-        ? {
-            height: preview.offsetHeight,
-            natural: preview.scrollHeight + px(style.borderTopWidth) + px(style.borderBottomWidth),
-            threeLines: frame + 3 * px(style.lineHeight),
-            amount: amount ? r(amount).top >= r(preview).top - 0.5 && r(amount).bottom <= r(preview).bottom + 0.5 : null,
-          }
-        : null,
-      previewScrolls: (() => {
-        const rows = document.querySelector('.approval-rows-scroll');
-        return rows ? rows.scrollHeight > rows.clientHeight : false;
-      })(),
-      plateWidth: preview ? r(preview).width : 0,
-      kept: kept.map((node) => ({ name: node.className || node.tagName, top: r(node).top, bottom: r(node).bottom, width: r(node).width })),
+      body: {
+        height: body.clientHeight,
+        natural: body.scrollHeight,
+        threeLines: px(style.paddingTop) + px(style.paddingBottom) + 3 * px(style.lineHeight),
+        amount: amount ? r(amount).top >= r(body).top - 0.5 && r(amount).bottom <= r(body).bottom + 0.5 : null,
+      },
+      scrolls: [body, words].some((box) => box && box.scrollHeight > box.clientHeight + 1),
+      across: { left: r(foot).left + px(getComputedStyle(foot).paddingLeft), right: r(foot).right - px(getComputedStyle(foot).paddingRight) },
+      kept: kept.map((node) => ({ name: node.textContent, top: r(node).top, bottom: r(node).bottom, left: r(node).left, right: r(node).right, height: r(node).height })),
       focused: document.activeElement?.tagName,
     };
   };
@@ -408,17 +375,17 @@ const PAGE = `
     const r = (node) => node.getBoundingClientRect();
     const island = document.querySelector('.composer-island');
     const title = document.querySelector('.approval-title');
-    const preview = document.querySelector('.approval-preview');
-    const row = preview.querySelector('.approval-preview-row');
+    const body = document.querySelector('.approval-body');
+    const row = body.querySelector('.approval-fields dd');
     const buttons = [...document.querySelectorAll('.approval-buttons > .approval-button')];
     return {
       fit: document.querySelector('.composer-island-slot').getAttribute('data-approval-fit') ?? '',
       island: { top: r(island).top, bottom: r(island).bottom, scrolls: island.scrollHeight > island.clientHeight + 1 },
       title: { top: r(title).top, bottom: r(title).bottom },
-      preview: { top: r(preview).top, bottom: r(preview).bottom },
+      body: { top: r(body).top, bottom: r(body).bottom },
       row: { top: r(row).top, bottom: r(row).bottom },
       buttons: buttons.map((b) => ({ top: r(b).top, bottom: r(b).bottom })),
-      sticky: getComputedStyle(document.querySelector('.approval-buttons')).position,
+      sticky: getComputedStyle(document.querySelector('.approval-prompt > .composer-island-panel-foot')).position,
     };
   };
   // Resolves once every finite animation/transition has been finished and a frame
@@ -439,7 +406,8 @@ const PAGE = `
     const box =(node) => node.getBoundingClientRect();
     const prompt = document.querySelector('.approval-prompt');
     const buttons = [...prompt.querySelectorAll('.approval-buttons > .approval-button')];
-    const preview = prompt.querySelector('.approval-preview');
+    const foot = box(prompt.querySelector('.composer-island-panel-foot'));
+    const inset = Number.parseFloat(getComputedStyle(prompt).getPropertyValue('--island-panel-inset'));
     // The composer row itself is hidden while the card waits: its region is the column.
     const composer = document.querySelector('.composer-region');
     const p = box(prompt);
@@ -447,18 +415,21 @@ const PAGE = `
       const r = box(node);
       return r.width > 0 && (r.left < p.left - 0.5 || r.right > p.right + 0.5);
     }).map((node) => node.className?.baseVal ?? node.className);
-    const rows = prompt.querySelector('.approval-rows-scroll');
+    const words = prompt.querySelector('.approval-words > .approval-scroll');
+    const body = prompt.querySelector('.approval-body > .approval-scroll');
     return {
       card: p.width,
       composer: box(composer).width,
       cardOverflow: prompt.scrollWidth - prompt.clientWidth,
-      previewOverflow: preview.scrollWidth - preview.clientWidth,
-      previewWidth: box(preview).width,
-      previewLeft: box(preview).left,
-      previewRight: box(preview).right,
-      rowsHeight: rows.clientHeight,
-      rowsScroll: rows.scrollHeight > rows.clientHeight,
-      thumb: getComputedStyle(prompt.querySelector('.approval-sbar')).opacity,
+      bodyOverflow: body.scrollWidth - body.clientWidth,
+      left: foot.left + inset,
+      right: foot.right - inset,
+      words: words && {
+        height: words.clientHeight,
+        line: Number.parseFloat(getComputedStyle(words).lineHeight),
+        scrolls: words.scrollHeight > words.clientHeight,
+        thumb: getComputedStyle(prompt.querySelector('.approval-words > .approval-sbar')).opacity,
+      },
       buttons: buttons.map((b) => {
         const r = box(b);
         return { w: r.width, h: r.height, left: r.left, right: r.right, top: r.top, tone: b.dataset.tone || '' };
@@ -545,12 +516,12 @@ const idle = (tab) => tab.evaluate(() => window.__idle());
 // page's clock is past it, whatever its length.
 const keysOpen = (tab) => tab.evaluate(() => window.__advanceClock(60_000));
 
-test('the docked card never breaks: buttons at their own width, right-aligned under the plate, never wider than the composer', async (t) => {
+test('the docked card never breaks: its answers at the right end of its foot, never wider than the composer', async (t) => {
   const tab = await page(t);
   // 900 dropped: no breakpoint lies between 900 and 1400 (the composer column
   // is capped at 800px either way), so it repeated the 1400 layout.
   for (const width of [1400, 600, 360]) {
-    for (const scenario of ['standard', 'german', 'files', 'danger']) {
+    for (const scenario of ['standard', 'german', 'script', 'danger']) {
       await tab.setViewport({ width, height: 900 });
       await tab.evaluate((name) => window.__render(name), scenario);
       await idle(tab);
@@ -558,27 +529,27 @@ test('the docked card never breaks: buttons at their own width, right-aligned un
       const label = `${scenario} @${width}px ${JSON.stringify(m)}`;
       assert.ok(m.card <= m.composer + 0.5, `${label}: card ${m.card} ≤ composer ${m.composer}`);
       assert.ok(m.cardOverflow <= 0, `${label}: no horizontal overflow in the card`);
-      assert.ok(m.previewOverflow <= 0, `${label}: long URLs and paths wrap inside the plate`);
+      assert.ok(m.bodyOverflow <= 0, `${label}: long URLs and paths wrap inside the body`);
       assert.deepEqual(m.outside, [], `${label}: nothing pokes out of the card`);
       assert.ok(m.labelsFit, `${label}: no label spills out of its button`);
       assert.ok(
-        m.buttons.every((b) => b.h === 30),
-        `${label}: 30px buttons`
+        m.buttons.every((b) => b.left >= m.left - 0.5 && b.right <= m.right + 0.5),
+        `${label}: the buttons stay on the panel's inset`
       );
-      assert.ok(
-        m.buttons.every((b) => b.left >= m.previewLeft - 0.5 && b.right <= m.previewRight + 0.5),
-        `${label}: the buttons stay under the plate`
-      );
-      assert.ok(near(m.buttons.at(-1).right, m.previewRight), `${label}: the primary ends on the plate's right edge`);
+      assert.ok(near(m.buttons.at(-1).right, m.right), `${label}: the primary ends on the panel's right inset`);
       if (width === 1400) {
+        assert.ok(
+          m.buttons.every((b) => b.h === 28),
+          `${label}: the panels' 28px buttons`
+        );
         assert.equal(new Set(m.buttons.map((b) => Math.round(b.top))).size, 1, `${label}: one row`);
         const natural = m.buttons.map((b) => Math.round(b.w));
         assert.ok(new Set(natural).size > 1, `${label}: each button as wide as its label ${natural}`);
       }
-      if (scenario === 'files') {
-        assert.ok(m.rowsScroll, `${label}: many files scroll inside the plate`);
-        assert.ok(m.rowsHeight <= 4 * 28 + 0.5, `${label}: four lines of rows`);
-        assert.equal(m.thumb, '1', `${label}: the overlay thumb shows while the rows scroll`);
+      if (scenario === 'script') {
+        assert.ok(m.words.scrolls, `${label}: a long command scrolls in place`);
+        assert.equal(m.words.height, 13 * m.words.line, `${label}: thirteen whole lines of it`);
+        assert.equal(m.words.thumb, '1', `${label}: the thumb shows while it scrolls`);
       }
       if (scenario === 'danger') assert.match(m.focused, /^Deny/, `${label}: focus starts on Deny`);
     }
@@ -596,49 +567,37 @@ test('a narrow pane (split view, side panel open) wraps the buttons inside the c
   const m = await tab.evaluate(() => window.__measure());
   assert.ok(m.card <= 360);
   assert.ok(
-    m.buttons.every((b) => b.left >= m.previewLeft - 0.5 && b.right <= m.previewRight + 0.5),
-    'every button inside the plate width'
+    m.buttons.every((b) => b.left >= m.left - 0.5 && b.right <= m.right + 0.5),
+    'every button on the panel inset'
   );
   assert.ok(m.labelsFit, 'no label cut');
   assert.deepEqual(m.outside, []);
   assert.equal(m.cardOverflow, 0);
 });
 
-test('a card with a page: desktop splits the plate, the preview left and the rows right at one height, a short inset hairline between', async (t) => {
+test('a card with a page: its facts on the left, the picture beside them at the right end, thirteen lines of facts before they scroll', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1400, height: 900 });
   await tab.evaluate(() => window.__renderSplit());
   await idle(tab);
   const m = await tab.evaluate(() => window.__splitMeasure());
   const at = JSON.stringify(m);
-  assert.ok(m.visual.right <= m.rows.left + 0.5, `${at}: the preview on the left, the rows on the right`);
-  assert.ok(near(m.visual.width, m.plate.width * 0.55 - 20), `${at}: the preview fills the left 55% less its inset`);
-  assert.ok(near(m.visual.height, (m.visual.width * 9) / 16), `${at}: the preview at 16:9`);
-  assert.ok(
-    near(m.rows.top, m.head.bottom + 0.5) || near(m.rows.top, m.head.bottom),
-    `${at}: the rows start under the header`
-  );
-  assert.ok(near(m.rows.bottom, m.plate.bottom), `${at}: the rows cell as tall as the preview's`);
-  assert.ok(m.scrolls && m.thumb === '1', `${at}: twelve rows scroll inside, under the overlay thumb`);
-  assert.ok(m.divider, `${at}: a divider`);
-  assert.ok(
-    m.divider.top >= 8 && m.divider.bottom >= 8,
-    `${at}: it stops short of the header line and the bottom edge`
-  );
-  assert.ok(m.divider.height < m.rows.height - 16, `${at}: so it never runs the full height`);
+  assert.ok(m.about.right < m.picture.left, `${at}: the facts, then the picture`);
+  assert.ok(near(m.picture.right, m.card.right - 14), `${at}: on the panel's right inset`);
+  assert.ok(near(m.picture.top, m.about.top), `${at}: from one top edge`);
+  assert.ok(m.picture.bottom < m.foot.top, `${at}: the picture whole above the foot`);
+  assert.ok(m.scrolls && m.thumb === '1', `${at}: twelve facts scroll in place, under the thumb`);
 });
 
-test('phone: a card with a page shows the preview on top at 16:9 and the rows below, across the plate', async (t) => {
+test('phone: a card with a page shows the facts, then its picture across the card', async (t) => {
   const tab = await page(t, { phone: true });
   await tab.setViewport({ width: 412, height: 915 });
   await tab.evaluate(() => window.__renderSplit());
   await idle(tab);
   const m = await tab.evaluate(() => window.__splitMeasure());
   const at = JSON.stringify(m);
-  assert.ok(m.visual.bottom <= m.rows.top + 0.5, `${at}: the preview above the rows`);
-  assert.ok(near(m.visual.height, (m.visual.width * 9) / 16), `${at}: 16:9`);
-  assert.ok(near(m.visual.width, m.plate.width - 20), `${at}: across the plate less its inset`);
-  assert.equal(m.divider, null, `${at}: no side divider`);
+  assert.ok(m.about.bottom <= m.picture.top, `${at}: the picture below the facts`);
+  assert.ok(near(m.picture.width, m.card.width - 28), `${at}: across the card less its insets`);
 });
 
 test('an Enter held since before the card appeared never presses its focused allow as it repeats; a fresh Enter does', async (t) => {
@@ -783,7 +742,7 @@ const FIT_ORDER = ['row', 'compact', 'scroll'];
 // The least room a docked card keeps clear above it (ComposerIsland.tsx).
 const APPROVAL_TOP_GAP = 8;
 
-test('the trimmed card: the neutral island edge, no text lines under it, the scope and click notes as tooltips', async (t) => {
+test('the card: the neutral island edge, no text lines under it, the scope and click notes as tooltips, no fill on what takes a click', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1400, height: 900 });
   for (const theme of ['dark', 'light']) {
@@ -820,7 +779,7 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
                 return { text: node.textContent, seen: r.width > 1 && r.height > 1 };
               }),
           })),
-          face: prompt.querySelector('.approval-face, .approval-need-dot'),
+          filled: [...prompt.querySelectorAll('.composer-island-button-primary')].map((b) => b.textContent),
         };
       });
       const at = `${scenario} ${theme} ${JSON.stringify(m)}`;
@@ -828,7 +787,11 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
       assert.equal(m.edge, m.neutral, `${at}: the approval island keeps the neutral edge, no amber ring`);
       assert.equal(m.promptBorder, '0px', `${at}: docked, the card draws no border of its own`);
       assert.equal(m.lines, 0, `${at}: no reason, note or scope line`);
-      assert.equal(m.face, null, `${at}: title, plate and buttons only: no face above the title`);
+      assert.deepEqual(
+        m.filled,
+        scenario === 'standard' ? ['Allow just once'] : [],
+        `${at}: only an ordinary allow is filled`
+      );
       const always = m.buttons.find((b) => b.label === 'Always allow');
       if (always) assert.match(always.title, /won't ask again/, `${at}: the scope is the tooltip of Always allow`);
       for (const button of m.buttons) {
@@ -847,27 +810,23 @@ test('the trimmed card: the neutral island edge, no text lines under it, the sco
       }
     }
   }
-  // Off the dock (a floating or held card) the frame is the neutral border.
+  // Off the dock (a held card, a separate window) the card wears the island's own frame.
   await tab.evaluate(() => document.documentElement.removeAttribute('data-mixdog-theme'));
   await idle(tab);
-  const floating = await tab.evaluate(() => {
+  const [floating, island] = await tab.evaluate(() => {
     const prompt = document.querySelector('.approval-prompt').cloneNode(true);
-    document.body.append(prompt);
     const probe = document.createElement('div');
-    probe.style.borderColor = 'var(--mx-border-muted)';
-    document.body.append(probe);
-    const style = getComputedStyle(prompt);
-    const result = {
-      width: style.borderTopWidth,
-      color: style.borderTopColor,
-      neutral: getComputedStyle(probe).borderTopColor,
-    };
+    probe.className = 'composer-island';
+    document.body.append(prompt, probe);
+    const frames = [prompt, probe].map((node) => {
+      const { boxShadow, borderRadius, backgroundColor } = getComputedStyle(node);
+      return { boxShadow, borderRadius, backgroundColor };
+    });
     prompt.remove();
     probe.remove();
-    return result;
+    return frames;
   });
-  assert.equal(floating.width, '1px');
-  assert.equal(floating.color, floating.neutral, 'a floating card has the neutral border');
+  assert.deepEqual(floating, island, 'a card off the dock has the neutral island frame');
 });
 
 test('phone: on a very short viewport (keyboard up) nothing overlaps: title, the recipient row and the buttons stay apart, the island scrolls if it must', async (t) => {
@@ -885,10 +844,10 @@ test('phone: on a very short viewport (keyboard up) nothing overlaps: title, the
       await tab.screenshot({ path: `${process.env.APPROVAL_SHOTS}/short-${width}x${height}.png` });
     const at = `${width}×${height} ${JSON.stringify(m)}`;
     const first = m.buttons[0];
-    assert.ok(m.title.bottom <= m.preview.top + 0.5, `${at}: the title sits above the preview`);
-    assert.ok(m.preview.bottom <= first.top + 0.5, `${at}: the buttons never cover the preview`);
+    assert.ok(m.title.bottom <= m.body.top + 0.5, `${at}: the title sits above the body`);
+    assert.ok(m.body.bottom <= first.top + 0.5, `${at}: the buttons never cover the body`);
     assert.ok(
-      m.row.bottom <= m.preview.bottom + 0.5 && m.row.top >= m.preview.top - 0.5,
+      m.row.bottom <= m.body.bottom + 0.5 && m.row.top >= m.body.top - 0.5,
       `${at}: the recipient row shows whole`
     );
     assert.ok(m.title.top >= m.island.top - 0.5, `${at}: the title is not cut off at the top`);
@@ -918,25 +877,22 @@ test('phone: the docked card keeps its buttons on screen (411×806, and 470px / 
         `${at}: ${node.name} is visible, the card's bottom padding kept`
       );
     }
-    if (m.preview) {
-      // The approved content stays readable: three lines, or all of it.
-      assert.ok(
-        m.preview.height >= Math.min(m.preview.natural, m.preview.threeLines) - 0.5,
-        `${at}: the preview stays readable`
-      );
-      if (m.preview.amount !== null) assert.ok(m.preview.amount, `${at}: the amount shows whole`);
-    }
+    // The approved content stays readable: three lines, or all of it.
+    assert.ok(m.body.height >= Math.min(m.body.natural, m.body.threeLines) - 0.5, `${at}: the body stays readable`);
+    if (m.body.amount !== null) assert.ok(m.body.amount, `${at}: the amount shows whole`);
     const fit = m.fit ? m.fit.split(' ') : [];
     assert.deepEqual(fit, FIT_ORDER.slice(0, fit.length), `${at}: space is reclaimed in the defined order`);
     assert.ok(!fit.includes('scroll'), `${at}: the card fits without scrolling`);
-    // One row of equal buttons across the card.
+    // One row across the card, each a finger's height.
     assert.equal(new Set(m.kept.map((node) => Math.round(node.top))).size, 1, `${at}: one row`);
     assert.ok(
-      m.kept.every((node) => near(node.width, m.kept[0].width)),
-      `${at}: equal widths`
+      m.kept.every((node) => node.height >= 40),
+      `${at}: a finger's height`
     );
-    const across = m.kept.reduce((sum, node) => sum + node.width, 0) + 8 * (m.kept.length - 1);
-    assert.ok(near(across, m.plateWidth), `${at}: the buttons span the plate's width`);
+    assert.ok(
+      near(m.kept[0].left, m.across.left) && near(m.kept.at(-1).right, m.across.right),
+      `${at}: the buttons span the card`
+    );
   };
   for (const height of [806, 470, 400]) {
     await tab.setViewport({ width: 411, height });
@@ -951,7 +907,7 @@ test('phone: the docked card keeps its buttons on screen (411×806, and 470px / 
     const m = await tab.evaluate(() => window.__phoneMeasure());
     assert.equal(m.kept.length, 3, 'three buttons');
     check(m, `${height}px`);
-    assert.ok(m.previewScrolls, `${height}px: the tall preview gives way first and scrolls`);
+    if (height < 806) assert.ok(m.scrolls, `${height}px: the tall body gives way first and scrolls`);
   }
 });
 
@@ -1087,10 +1043,13 @@ async function eachSignIn(tab, { sizes, paired, shot }, check) {
           );
           const [first] = m.buttons;
           for (const [i, button] of m.buttons.entries()) {
-            assert.ok(near(button.width, first.width), `${at}: equal widths`);
-            assert.ok(near(button.top, first.top) && near(button.height, first.height), `${at}: one row`);
-            if (i > 0) assert.ok(button.left > m.buttons[i - 1].right, `${at}: left to right, apart`);
+            const before = m.buttons[i - 1];
+            assert.ok(near(button.height, first.height), `${at}: one height`);
+            if (i > 0 && near(button.top, before.top))
+              assert.ok(button.left > before.right, `${at}: left to right, apart`);
+            else if (i > 0) assert.ok(button.top >= before.bottom, `${at}: or below, apart`);
           }
+          assert.ok(first.top >= m.above, `${at}: under everything the card says`);
           assert.ok(near(m.buttons.at(-1).right, m.card.right - m.padding), `${at}: the filled button is rightmost`);
           assert.ok(m.island.top >= -0.5 && m.buttons.at(-1).bottom <= height, `${at}: the buttons stay in view`);
           check(m, at, { width, height, step, site });
@@ -1100,7 +1059,7 @@ async function eachSignIn(tab, { sizes, paired, shot }, check) {
   }
 }
 
-test('the sign-in card at every step: buttons of one width, 80px at least, beside the site while there is room and under it in a narrow pane; nothing clips, German included', async (t) => {
+test('the sign-in card at every step: its buttons in one row under the site, one under the other only in a pane without the room; nothing clips, German included', async (t) => {
   const tab = await page(t);
   const sizes = [
     [1160, 740],
@@ -1108,14 +1067,12 @@ test('the sign-in card at every step: buttons of one width, 80px at least, besid
     [360, 640],
     [320, 640],
   ];
-  await eachSignIn(tab, { sizes, paired: false, shot: 'pc' }, (m, at, { width, step, site }) => {
-    // A pane of the least width has no room for three such buttons: they share it.
-    if (width > 320) assert.ok(m.buttons[0].width >= 80, `${at}: a button's least width`);
-    assert.ok(m.buttons[0].height >= 30, `${at}: a button's least height`);
-    const beside = m.buttons[0].left >= m.site.right && m.buttons[0].top < m.site.bottom;
-    if (width === 1160 && site === SITES[0])
-      assert.equal(beside, ['asked', 'open', 'refused'].includes(step), `${at}: beside the site, under what is typed`);
-    if (width <= 360) assert.equal(beside, false, `${at}: under the site`);
+  await eachSignIn(tab, { sizes, paired: false, shot: 'pc' }, (m, at, { width }) => {
+    assert.ok(m.buttons[0].height >= 28, `${at}: a button's least height`);
+    const room = m.card.width - 2 * m.padding;
+    const row = m.buttons.reduce((sum, button) => sum + button.width, 6 * (m.buttons.length - 1));
+    const oneRow = m.buttons.every((button) => near(button.top, m.buttons[0].top));
+    if (width >= 620) assert.ok(oneRow && row <= room + 0.5, `${at}: one row`);
   });
 });
 
@@ -1133,7 +1090,7 @@ test('the sign-in card on a phone: every touch target 40px, the buttons share th
   });
 });
 
-test('a title that names the host stands alone, centred beside the icon, in a card of the same height; the icon that comes later moves nothing', async (t) => {
+test('a title that names the host stands alone, centred beside the icon, over the buttons; the icon that comes later moves nothing', async (t) => {
   const icon = `data:image/svg+xml;base64,${btoa('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"/>')}`;
   for (const phone of [false, true]) {
     const tab = await page(t, { phone });
@@ -1153,10 +1110,11 @@ test('a title that names the host stands alone, centred beside the icon, in a ca
     const middle = (box) => (box.top + box.bottom) / 2;
     const at = JSON.stringify({ phone, alone, lined });
     assert.ok(near(middle(alone.title), middle(alone.icon)), `${at}: centred beside the icon`);
-    assert.ok(near(alone.card.height, lined.card.height), `${at}: as tall as with a line`);
+    assert.ok(near(alone.above, alone.head.bottom), `${at}: no empty body`);
+    assert.ok(near(alone.head.height, lined.head.height), `${at}: the head as tall as with a line`);
     assert.equal(alone.iconShown, false);
     await tab.evaluate((read) => window.__siteRead('https://quasarzone.com', read), icon);
-    await tab.waitForFunction(() => document.querySelector('.approval-site-icon img')?.complete);
+    await tab.waitForFunction(() => document.querySelector('.approval-mark img')?.complete);
     await idle(tab);
     const later = await tab.evaluate(() => window.__signInMeasure());
     assert.deepEqual({ ...later, iconShown: false }, alone, `${at}: nothing moved`);
@@ -1179,7 +1137,7 @@ test('the sign-in card in the dark and the light theme: its text turns with the 
   assert.ok(ink.dark > 0.5 && ink.light < 0.1, JSON.stringify(ink));
 });
 
-test('a long page title and a pinned page address each stay on one truncating line at desktop and phone widths', async (t) => {
+test('a long page title and a long page address both stand whole in the body, wrapped, at desktop and phone widths', async (t) => {
   const tab = await page(t);
   const longTitle =
     'Exclusive Limited-Time Checkout Confirmation Offer With Extra Promotional Banner Text To Spoof A Long Page Title That Never Ends';
@@ -1190,21 +1148,20 @@ test('a long page title and a pinned page address each stay on one truncating li
     [340, 600],
   ]) {
     await tab.setViewport({ width, height });
-    await tab.evaluate((args) => window.__renderPinnedAddress(args.longTitle, args.realAddress), {
-      longTitle,
-      realAddress,
-    });
+    await tab.evaluate((args) => window.__renderAddress(...args), [longTitle, realAddress]);
     await idle(tab);
-    const m = await tab.evaluate(() => window.__pinnedAddressMeasure());
+    const m = await tab.evaluate(() => window.__addressMeasure());
     const at = `${width}×${height} ${JSON.stringify(m)}`;
-    assert.equal(m.pinned, true, `${at}: head marks pinned address`);
-    assert.equal(m.titleSingleLine, true, `${at}: title stays single-line`);
-    assert.equal(m.titleTruncated, true, `${at}: long title truncates`);
-    assert.equal(m.addressText, realAddress, `${at}: real address text intact`);
-    assert.equal(m.addressTextOverflow, 'ellipsis', `${at}: address truncates with ellipsis`);
-    assert.equal(m.addressWhiteSpace, 'nowrap', `${at}: address stays on one line`);
-    assert.equal(m.addressInsideHead, true, `${at}: real address stays inside plate bounds`);
-    assert.equal(m.addressBelowTitle, true, `${at}: real address sits on its own row below the title`);
-    assert.ok(m.addressHeight > 0 && m.addressHeight <= 32, `${at}: address stays one line high`);
+    assert.deepEqual(
+      m.parts.map((part) => part.text),
+      [longTitle, realAddress],
+      `${at}: the real address stands beside the page's own title`
+    );
+    assert.ok(m.overflow <= 0, `${at}: nothing runs past the body`);
+    for (const part of m.parts) {
+      assert.equal(part.clip, 'visible', `${at}: never cut`);
+      for (const [left, right] of part.rects)
+        assert.ok(left >= m.card.left && right <= m.card.right, `${at}: every line inside the card`);
+    }
   }
 });

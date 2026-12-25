@@ -392,7 +392,7 @@ function sharedBrowser() {
         jsx: 'automatic',
         logLevel: 'silent',
         plugins,
-        loader: { ...loader, '.jpg': 'dataurl' },
+        loader: { ...loader, '.jpg': 'dataurl', '.webm': 'empty' },
       });
     const [script, panels, styles] = await Promise.all([
       bundle(PAGE, 'tsx'),

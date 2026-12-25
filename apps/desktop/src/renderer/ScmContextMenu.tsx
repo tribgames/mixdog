@@ -1,6 +1,6 @@
 import { ChevronRight } from 'lucide-react';
 import type React from 'react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { phoneSafeInsets } from './anchored-panel';
@@ -66,6 +66,8 @@ export interface ScmContextMenuState {
   label: string;
   /** Optional visible caption above the items; not focusable or selectable. */
   heading?: string;
+  /** A menu that asks something: the heading is its question and this line stands under the answers. */
+  note?: string;
   /** Shown before the phone sheet's title (a gallery work's thumbnail). */
   headingLeading?: React.ReactNode;
   x: number;
@@ -229,6 +231,7 @@ export function ScmContextMenu({
 }) {
   const panel = useRef<HTMLDivElement>(null);
   const subPanel = useRef<HTMLDivElement>(null);
+  const noteId = useId();
   const [style, setStyle] = useState<React.CSSProperties>({ position: 'fixed', left: 0, top: 0 });
   const open = Boolean(state);
   const x = state?.x ?? 0;
@@ -316,6 +319,8 @@ export function ScmContextMenu({
       role="menu"
       ref={panel}
       aria-label={state.label}
+      aria-describedby={state.note ? noteId : undefined}
+      data-question={state.note ? '' : undefined}
       data-phone-sheet={phoneSheet ? '' : undefined}
       style={phoneSheet ? undefined : style}
       onKeyDown={onMenuKeyDown}
@@ -333,6 +338,11 @@ export function ScmContextMenu({
       {state.items.map((item) => (
         <ScmContextMenuRow key={item.id} item={item} iconColumn={iconColumn} submenu={submenu} onActivate={activate} />
       ))}
+      {state.note && (
+        <p id={noteId} className="dock-scm-context-note" role="presentation">
+          {state.note}
+        </p>
+      )}
       {parent && children?.length ? (
         <SubmenuPanel
           anchor={submenu.element(parent.id)}

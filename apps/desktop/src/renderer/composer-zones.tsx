@@ -100,10 +100,15 @@ export function ItemElsewhere({ id, children }: { id: string; children: ReactNod
   return item && createPortal(children, item);
 }
 
-function ItemSlot({ id }: { id: string }) {
+/** Holds the place of the element or panel `id` for whoever draws it: hand it the box, and call what it returns once that
+ *  goes. */
+export function useItemHold(id: string): (item: HTMLElement | null) => (() => void) | undefined {
   const slots = useContext(ItemSlotsContext);
-  const hold = useCallback((item: HTMLElement | null) => (item ? slots?.hold(id, item) : undefined), [slots, id]);
-  return <span ref={hold} className="composer-item" data-item={id} />;
+  return useCallback((item: HTMLElement | null) => (item ? slots?.hold(id, item) : undefined), [slots, id]);
+}
+
+function ItemSlot({ id }: { id: string }) {
+  return <span ref={useItemHold(id)} className="composer-item" data-item={id} />;
 }
 
 /** What an owner draws for an element; undefined for one that is not its own. */

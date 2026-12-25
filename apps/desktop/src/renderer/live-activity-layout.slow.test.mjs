@@ -9,7 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { build } from 'esbuild';
+import { build } from './test-support/cached-build.mjs';
 
 const require = createRequire(import.meta.url);
 const rendererDir = fileURLToPath(new URL('.', import.meta.url));
@@ -86,14 +86,15 @@ test('the live status line stays one row and never paints one item over the next
   try {
     const bundle = await build({
       stdin: { contents: PROBE, loader: 'tsx', resolveDir: rendererDir, sourcefile: 'live-activity-probe.tsx' },
-      outfile: join(scratch, 'entry.js'),
+      outfile: 'entry.js',
       bundle: true,
+      write: false,
       format: 'iife',
       platform: 'browser',
       jsx: 'automatic',
       define: { 'process.env.NODE_ENV': '"production"' },
     });
-    assert.equal(bundle.errors.length, 0);
+    await writeFile(join(scratch, 'entry.js'), bundle.outputFiles.find(({ path }) => path.endsWith('entry.js')).text);
     const links = [
       require.resolve('pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css'),
       ...['font-faces.css', 'styles.css', 'desktop.css'].map((name) => join(rendererDir, name)),

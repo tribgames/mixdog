@@ -2041,7 +2041,14 @@ function bundleRealPage(contents) {
     write: false,
     format: 'iife',
     jsx: 'automatic',
-    loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
+    loader: {
+      '.woff': 'dataurl',
+      '.woff2': 'dataurl',
+      '.ttf': 'dataurl',
+      '.svg': 'dataurl',
+      '.jpg': 'empty',
+      '.webm': 'empty',
+    },
   });
 }
 

@@ -17,15 +17,19 @@ window.mixdogDesktop = {
 
 const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
+const { renderToStaticMarkup } = await import('react-dom/server');
 const { COMPOSER_EXTRA_ELEMENTS } = await import('./composer-extra-elements.tsx');
 const { ComposerElementActionsProvider } = await import('./composer-element-actions.ts');
+const { ComposerIslandTabs, useIslandTabs } = await import('./composer-island-state.ts');
 const { publishConversationRuns } = await import('./conversation-run-store.ts');
 const { PaneKeyContext } = await import('./pane-key-context.ts');
 const { publishCatalogApprovalSessions } = await import('./session-catalog-approvals.ts');
 const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
+const { updateSidebarReference } = await import('./sidebar-reference-cache.ts');
+const { studioRuns, StudioValue } = await import('./composer-element-studio.tsx');
 const { DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } = await import('./side-view-groups.ts');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
-const { applyVisualizeEvent, onVisualizeRevealRequested, visualizeStateFor } = await import('./visualize-store.ts');
+const { applyVisualizeEvent } = await import('./visualize-store.ts');
 
 const NOW = 1_800_000_000_000;
 const SECOND = 1_000;
@@ -36,7 +40,7 @@ const descriptors = new Map(
   ['terminal', 'browser', 'files', 'visualize'].map((id) => [id, { id, label: `View ${id}`, icon: () => h('svg') }])
 );
 
-/** The element `id` in a pane of the app's shell, with what its clicks asked for. */
+/** The element `id` in a pane of the app's shell, with what its clicks asked for and the panel they opened. */
 async function mount(t, id, props = {}, { views = DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT.right } = {}) {
   const asked = [];
   const actions = {
@@ -56,6 +60,11 @@ async function mount(t, id, props = {}, { views = DEFAULT_WORKBENCH_SIDE_VIEW_LA
     defaultSessionLaneStore.clear();
   });
   const painted = [];
+  let opened = '';
+  function Opened() {
+    [opened] = useIslandTabs();
+    return null;
+  }
   const Element = COMPOSER_EXTRA_ELEMENTS[id];
   function Beside() {
     return h('i');
@@ -73,9 +82,14 @@ async function mount(t, id, props = {}, { views = DEFAULT_WORKBENCH_SIDE_VIEW_LA
               SurfaceActiveContext.Provider,
               { value: active },
               h(
-                React.Profiler,
-                { id, onRender: () => painted.push(host.textContent) },
-                h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+                ComposerIslandTabs,
+                { scope: 's1' },
+                h(
+                  React.Profiler,
+                  { id, onRender: () => painted.push(host.textContent) },
+                  h(Element, { compact: false, sessionId: 's1', projectPath: '', projectLabel: '', ...props, ...more })
+                ),
+                h(Opened)
               )
             ),
             h(Beside)
@@ -86,6 +100,7 @@ async function mount(t, id, props = {}, { views = DEFAULT_WORKBENCH_SIDE_VIEW_LA
   await render();
   return {
     asked,
+    opened: () => opened,
     render,
     unmount,
     /** What each commit of the element left on screen. */
@@ -124,7 +139,7 @@ function fakeClock(t) {
   return { ticking, pass: (ms) => act(async () => t.mock.timers.tick(ms)) };
 }
 
-test('outputs: how many the conversation shows, and a click brings the one in front to the panel', async (t) => {
+test('outputs: how many the conversation shows, and a click opens their panel, which goes with the last', async (t) => {
   const view = await mount(t, 'outputs', { sessionId: 'outputs-1' });
   assert.equal(view.node(), null);
   const tab = (id) => ({
@@ -140,14 +155,16 @@ test('outputs: how many the conversation shows, and a click brings the one in fr
     })
   );
   assert.equal(view.text(), 'Outputs 2');
-  const revealed = [];
-  t.after(onVisualizeRevealRequested((sessionId) => revealed.push(sessionId)));
   await view.click();
-  assert.deepEqual(revealed, ['outputs-1']);
-  assert.equal(visualizeStateFor('outputs-1').active, 'a');
+  assert.equal(view.opened(), 'panel:outputs');
+  assert.equal(view.node().getAttribute('aria-expanded'), 'true');
   await view.render({ compact: true });
   assert.equal(view.text(), '2');
   assert.equal(view.node().getAttribute('aria-label'), 'Outputs 2');
+  await act(async () =>
+    applyVisualizeEvent({ sessionId: 'outputs-1', state: { sessionId: 'outputs-1', tabs: [], active: null } })
+  );
+  assert.deepEqual([view.node(), view.opened()], [null, '']);
 });
 
 test('time: the running turn counts by itself, stands while it waits on the person, then keeps its length', async (t) => {
@@ -167,7 +184,7 @@ test('time: the running turn counts by itself, stands while it waits on the pers
   const spinner = { active: true, mode: 'responding', startedAt: NOW - 58 * SECOND };
   await lane('s1', { busy: true, spinner, items: [end('e1', 125_400)] });
   assert.equal(view.text(), '58s');
-  assert.equal(view.node().getAttribute('role'), 'timer');
+  assert.equal(view.node().tagName, 'BUTTON');
   assert.equal(view.node().querySelector('[data-fit]').dataset.fit, '59s');
 
   resetRenderCount();
@@ -252,18 +269,19 @@ test('others: the other listed conversations at work and those that wait, never 
   assert.equal(view.node().title, 'Other conversations · Running 2 · Waiting for approval 1');
   assert.equal(view.node().querySelector('[data-tone="warning"]').textContent, 'Waiting for approval 1');
   await view.click();
-  assert.deepEqual(view.asked, [['sessions']]);
+  assert.deepEqual([view.opened(), view.asked], ['panel:others', []]);
   await publish([row('s1'), row('s4', { leadWorking: true, awaitingApproval: true, awaitingQuestion: true })]);
   await view.render({ compact: true });
   assert.match(view.node().title, /Needs you 1$/);
 });
 
-test('project: its name in a conversation that has one, and no button', async (t) => {
+test('project: its name in a conversation that has one', async (t) => {
   const view = await mount(t, 'project');
   assert.equal(view.node(), null);
   await view.render({ projectLabel: 'mixdog' });
   assert.equal(view.text(), 'mixdog');
-  assert.equal(view.node().tagName, 'SPAN');
+  await view.click();
+  assert.equal(view.opened(), 'panel:project');
   await view.render({ projectLabel: 'mixdog', compact: true });
   assert.equal(view.text(), '');
   assert.equal(view.node().getAttribute('aria-label'), 'mixdog');
@@ -282,7 +300,7 @@ test('cost: the estimate the conversation carries', async (t) => {
   assert.equal(view.text(), '$3.40');
   assert.equal(view.node().title, '$3.40 est. cost');
   await view.click();
-  assert.deepEqual(view.asked, [['usage']]);
+  assert.deepEqual([view.opened(), view.asked], ['panel:cost', []]);
 });
 
 const HOUR = 60 * MINUTE;
@@ -346,7 +364,7 @@ function fakeRepositories(t, folders) {
   };
 }
 
-test('pull: the branch’s open pull request and its checks, opened on GitHub', async (t) => {
+test('pull: the branch’s open pull request and its checks', async (t) => {
   const cwd = '/repo/face';
   const pending = { total: 3, passing: 2, failing: 0, pending: 1 };
   const hub = fakeRepositories(t, {
@@ -360,7 +378,7 @@ test('pull: the branch’s open pull request and its checks, opened on GitHub', 
   assert.equal(view.text(), '#692');
   assert.equal(view.node().querySelector('svg').dataset.tone, 'warning');
   await view.click();
-  assert.deepEqual(hub.opened, ['https://github.test/pull/692']);
+  assert.deepEqual([view.opened(), hub.opened], ['panel:pull', []]);
 });
 
 test('pull: GitHub is asked at a push, a branch change and a turn’s end, not at a commit or a turn’s start', async (t) => {
@@ -545,4 +563,71 @@ test('open:*: what the pane’s launcher offers, opened for that pane', async (t
   const without = DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT.right.filter((group) => !group.includes('browser'));
   const moved = await mount(t, 'open:browser', {}, { views: without });
   assert.equal(moved.node(), null, 'a view the launcher does not have');
+});
+
+/** The app's schedules as channel-admin answers for them. */
+async function publishSchedules(schedules) {
+  await act(async () => updateSidebarReference('channelSetup', { schedules }));
+}
+
+test('schedule: when the next one runs, a red dot for one that failed, a pulse while one runs', async (t) => {
+  t.after(() => act(async () => publishConversationRuns([])));
+  t.after(() => publishSchedules([]));
+  await publishSchedules([]);
+  const view = await mount(t, 'schedule', { sessionId: '' });
+  assert.equal(view.node(), null, 'no schedule, nothing to tell');
+
+  const at = (ms) => new Date(Date.now() + ms).toISOString();
+  const row = (name, nextFireAt, more = {}) => ({ name, enabled: true, nextFireAt, ...more });
+  await publishSchedules([row('weekly', at(200 * HOUR)), row('digest', at(40 * 60_000), { owner: 'gh' })]);
+  assert.equal(view.text(), 'in 40 minutes');
+  assert.equal(view.node().title, 'Schedules · in 40 minutes digest');
+  const dot = () => view.node().querySelector('.composer-readout-dot');
+  assert.equal(dot(), null);
+
+  await publishSchedules([row('digest', at(40 * 60_000), { lastSuccessAt: at(-9 * HOUR), lastFailedAt: at(-HOUR) })]);
+  assert.ok(dot());
+  assert.match(view.node().title, /digest failed$/);
+  assert.equal(view.node().querySelector('.composer-island-mark-slot'), null);
+  await act(async () =>
+    publishConversationRuns([{ id: 'run', working: true, sourceType: 'schedule', sourceName: 'digest' }])
+  );
+  assert.ok(view.node().querySelector('.composer-island-mark-slot'));
+
+  await publishSchedules([row('paused', at(HOUR), { enabled: false })]);
+  assert.equal(view.text(), 'Schedules');
+  await view.click();
+  assert.equal(view.opened(), 'panel:schedule');
+});
+
+test('studio: how many are under way, and a red dot for a failure the Studio shows', () => {
+  const entry = (id, status, more = {}, fromSnapshot = false) => ({
+    key: id,
+    revision: 1,
+    fromSnapshot,
+    value: { id, status, ...more },
+  });
+  const ids = (runs) => ({
+    generating: runs.generating.map((job) => job.id),
+    failed: runs.failed.map((job) => job.id),
+  });
+  const entries = [
+    entry('a', 'running', { progress: 40 }),
+    entry('b', 'queued'),
+    entry('c', 'done'),
+    entry('d', 'failed'),
+    entry('e', 'failed', {}, true),
+    entry('f', 'failed', { recovered: true }, true),
+    entry('g', 'failed'),
+    { key: 'h', revision: 1, value: null },
+  ];
+  assert.deepEqual(ids(studioRuns(entries, new Set(['g']))), { generating: ['a', 'b'], failed: ['d', 'f'] });
+  const face = (props) => renderToStaticMarkup(h(StudioValue, { compact: false, generating: 0, ...props }));
+  assert.match(face({ generating: 2 }), /Generating .*2.*composer-island-mark-slot/);
+  assert.doesNotMatch(face({ generating: 2 }), /composer-readout-dot/);
+  assert.match(face({ failed: true }), /^<span>Studio<\/span><span class="composer-readout-dot"/);
+  assert.match(
+    face({ generating: 2, compact: true }),
+    /^<span class="composer-element-words"><span class="composer-island-seg-count">2</
+  );
 });

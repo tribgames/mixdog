@@ -1,0 +1,78 @@
+/* The usage panel: an agents list whose rows hold a limit's name, its meter, then its reset and its share, in columns
+   shared down the list. */
+.composer-island-jobs.composer-island-agents.agent-pool-list.composer-usage-limits {
+  grid-template-columns: var(--mx-icon-md, 16px) auto minmax(24px, 1fr) minmax(0, auto);
+}
+.composer-island-agents .composer-usage-provider,
+.composer-island .composer-island-agents .composer-usage-provider:hover {
+  color: var(--mx-text-muted);
+  background: none;
+  cursor: default;
+}
+.composer-usage-provider > svg {
+  flex: none;
+}
+.composer-usage-limit > .agent-pool-name {
+  grid-column: 2;
+}
+.composer-island-agents div.composer-usage-limit:hover {
+  color: var(--mx-row-title-ink);
+  background: none;
+}
+.composer-island-agents div.composer-usage-limit {
+  cursor: default;
+}
+.composer-usage-limit-meter {
+  grid-column: 3;
+  position: relative;
+  height: 3px;
+  overflow: hidden;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-meter-track);
+}
+.composer-usage-limit-meter > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--mx-meter-fill);
+}
+.composer-usage-limit-meter.tone-warning > i {
+  background: var(--mx-meter-warning);
+}
+.composer-usage-limit-meter.tone-danger > i {
+  background: var(--mx-meter-danger);
+}
+.composer-island-agents .composer-usage-limit > .agent-activity-status {
+  grid-column: 4;
+  min-width: 0;
+  margin-inline-start: 4px;
+}
+.composer-usage-limit .agent-row-steps {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.composer-usage-limit .composer-usage-limit-share {
+  flex: none;
+  min-width: 30px;
+}
+.composer-island .composer-island-agents .composer-usage-limit-share.tone-warning {
+  color: var(--mx-warning);
+}
+.composer-island .composer-island-agents .composer-usage-limit-share.tone-danger {
+  color: var(--mx-danger);
+}
+.composer-island-panel[data-panel="usage"]
+  > .composer-island-panel-foot
+  > button.composer-usage-readout.composer-island-summary {
+  cursor: pointer;
+}
+.composer-island-panel[data-panel="usage"]
+  > .composer-island-panel-foot
+  > button.composer-usage-readout.composer-island-summary:is(:hover, :focus-visible) {
+  outline: none;
+  color: var(--mx-text);
+}
+/* A panel with nothing under its list keeps the foot's room. */
+.composer-island-panel[data-panel] > .composer-island-pbody.composer-usage-limits:last-child {
+  padding-bottom: 12px;
+}

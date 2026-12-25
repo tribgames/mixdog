@@ -10,7 +10,7 @@ import {
 } from 'react';
 import { ApprovalOpenSessionContext } from './approval-prompt';
 import { deferredModule, useDeferredModule } from './deferred-module';
-import { IslandSegmentPending } from './composer-island-state';
+import { ComposerIslandTabs, IslandSegmentPending } from './composer-island-state';
 import {
   ComposerIsland,
   type ComposerIslandFlash,
@@ -54,6 +54,8 @@ interface ComposerDockProps {
   goalSubmissionId: string;
   /** The live tool approval card; the island grows into it. */
   approval?: ReactNode;
+  /** The id of the question that waits in the transcript, '' without one. */
+  question?: string;
   islandFlash?: ComposerIslandFlash | null;
   /** The quota card, between the island and the composer. */
   quotaCard?: ComposerQuotaCardModel | null;
@@ -147,6 +149,7 @@ export function ComposerDock({
   goalIsland,
   goalSubmissionId,
   approval,
+  question = '',
   islandFlash,
   quotaCard,
   quotaResume,
@@ -338,5 +341,16 @@ export function ComposerDock({
       {children}
     </div>
   );
-  return <ComposerItemSlots>{region}</ComposerItemSlots>;
+  return (
+    <ComposerItemSlots>
+      <ComposerIslandTabs
+        scope={reviewSessionId}
+        offered={islandMounted || awaitingLane}
+        question={question}
+        card={Boolean(approval)}
+      >
+        {region}
+      </ComposerIslandTabs>
+    </ComposerItemSlots>
+  );
 }

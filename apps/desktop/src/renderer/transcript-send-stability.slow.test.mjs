@@ -142,7 +142,7 @@ const HARNESS = `
       </div>
       <ComposerDock sessionId={dock.draft ? '' : SESSION} goalSubmissionId="" showProjectSelector={dock.draft}
         goalIsland={dock.goal ? <button type="button" className="composer-island-seg">1 file</button> : null}
-        approval={dock.approval ? <div className="approval-prompt"><div className="approval-actions"><button>Allow</button></div></div> : null}
+        approval={dock.approval ? <div className="approval-prompt"><footer className="composer-island-panel-foot"><button>Allow</button></footer></div> : null}
         quotaCard={dock.quota ? QUOTA_CARD : null}
         reviewItems={empty} reviewActive reviewBusy={false}
         reviewSessionId={dock.draft ? '' : SESSION} reviewCwd="C:/fixture">

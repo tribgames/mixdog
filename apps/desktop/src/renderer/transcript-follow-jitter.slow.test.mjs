@@ -1302,7 +1302,8 @@ test('answering an approval by its own button never moves the dock in a step, wh
     // A card of its buttons alone, shorter than the composer's five lines.
     if (short)
       await p.page.addStyleTag({
-        content: '.composer-island-approval .approval-prompt > :not(.approval-actions) { display: none !important; }',
+        content:
+          '.composer-island-approval .approval-prompt > :not(.composer-island-panel-foot) { display: none !important; }',
       });
     if (job) await paintUntil(p, `${label}: a shell runs`, pill, (rig) => rig.core.shells('A', 1));
     if (text) {

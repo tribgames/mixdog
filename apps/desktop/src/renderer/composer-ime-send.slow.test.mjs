@@ -111,7 +111,7 @@ test('a send with an IME composition open leaves the field empty in every frame'
             },
             runtime: { turnBusy: false, pendingSubmissionId: '', attachments: [], escapeClearAt: r.escapeClearAt, showNotice: noop },
             ime: { composing: r.composingRef, suppressLineBreak: r.suppressRef, newline: imeNewline },
-            actions: { send, stop, clearAttachments: noop },
+            actions: { send, stop, clearAttachments: noop, closePanel: () => false },
           });
           window.__probe = () => ({
             value: textarea.current.value,

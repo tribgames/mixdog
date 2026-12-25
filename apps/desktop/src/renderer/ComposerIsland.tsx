@@ -17,16 +17,22 @@ import {
   type ComposerIslandMode,
   type ComposerIslandTab,
   OutsideIslandContext,
+  panelElement,
   pressInIsland,
+  useIslandTabs,
 } from './composer-island-state';
-import { useIslandFit, useIslandSlotPresence } from './composer-island-layout';
+import { restOnNothing, useIslandFit, useIslandSlotPresence } from './composer-island-layout';
 import { ZONES } from './composer-layout';
+import { ComposerPanelFrame } from './composer-panels/host';
+import { panelOf } from './composer-panels/registry';
+import { useClosePanelOfHidden } from './composer-panels/trigger';
 import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
 import { leaveZone, useZoneFit } from './composer-zone-fit';
 import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
+import { isImeKey } from './question-card-keys';
 import { useSurfaceActive } from './surface-activity';
 import { agentsInProgress, islandAgentCounts, IslandSegLabel, jobsTabMark, StateMark } from './island-marks';
 import { AgentsPanel, useAgentsUsage } from './island-agent-list';
@@ -81,12 +87,17 @@ function useIslandTabDismiss(
 ): void {
   const surfaceActive = useSurfaceActive();
   useEffect(() => {
-    if (!surfaceActive || !['agents', 'shells', 'resume', 'branch', 'git'].includes(expanded)) return undefined;
+    const panel = panelElement(expanded) !== '';
+    if (!surfaceActive || !(panel || ['agents', 'shells', 'resume', 'branch', 'git'].includes(expanded)))
+      return undefined;
     const onPointerDown = (event: PointerEvent) => {
       if (!pressInIsland(event.target, islandRef.current)) setExpanded('');
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setExpanded('');
+      // One a menu, a palette or the draft took (use-composer-keyboard.ts) is not an element's panel's.
+      if (event.key !== 'Escape' || isImeKey(event) || (panel && event.defaultPrevented)) return;
+      if (panel) event.preventDefault();
+      setExpanded('');
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
@@ -272,7 +283,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   closeSnapKey,
   onCloseSnap,
 }: ComposerIslandProps) {
-  const [expanded, setExpanded] = useState<ComposerIslandTab>('');
+  const [expanded, setExpanded] = useIslandTabs();
   const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount, listedShellCount } =
     useSessionJobs(sessionId, expanded === 'agents');
   const agentsShown = !runningShellsOnly && agentRows.length > 0;
@@ -285,7 +296,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   const shellsOpenable = shellTotal > 0 || selectedShellJob !== null;
   const toggle = useCallback(
     (tab: 'agents' | 'shells' | 'resume') => setExpanded((current) => (current === tab ? '' : tab)),
-    []
+    [setExpanded]
   );
   const branchSegment = useMemo(() => branch?.(locked), [branch, locked]);
   const usageSummary = useAgentsUsage({
@@ -302,7 +313,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
   const fixed = view.look !== null;
   useIslandFit(islandRef, pillRef, fixed);
-  useZoneFit(pillRef, 'island', view, !fixed);
+  useZoneFit(pillRef, 'island', view, !fixed, useClosePanelOfHidden());
   const [zoneTabHost] = useState(() => (typeof document === 'undefined' ? undefined : createTabHost()));
   const tabHost = fixed ? undefined : zoneTabHost;
   // A mounted island can change sides: a foldable opens, a phone's user arranges it.
@@ -336,7 +347,7 @@ export const ComposerIsland = memo(function ComposerIsland({
     if (expanded === 'agents' && !agentsShown) setExpanded('');
     if (expanded === 'shells' && !shellsOpenable) setExpanded('');
     if (expanded === 'resume' && !quotaResume) setExpanded('');
-  }, [expanded, quotaResume, agentsShown, shellsOpenable]);
+  }, [expanded, quotaResume, agentsShown, shellsOpenable, setExpanded]);
   // A shell's output is open only inside the shells panel: whatever closes or leaves the panel drops it.
   useEffect(() => {
     if (expanded !== 'shells') setSelectedShellJob(null);
@@ -344,7 +355,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is the reset trigger
   useEffect(() => {
     setExpanded('');
-  }, [sessionId]);
+  }, [sessionId, setExpanded]);
   useIslandTabDismiss(expanded, setExpanded, islandRef);
 
   let mode: ComposerIslandMode = 'pill';
@@ -354,7 +365,8 @@ export const ComposerIsland = memo(function ComposerIsland({
   const resumePanel = mode === 'panel' && expanded === 'resume' && Boolean(quotaResume);
   const agentsPanel = mode === 'panel' && expanded === 'agents' && agentsShown;
   const shellsPanel = mode === 'panel' && expanded === 'shells' && shellsOpenable;
-  const ownPanel = resumePanel || agentsPanel || shellsPanel;
+  const elementPanel = mode === 'panel' ? panelOf(panelElement(expanded)) : null;
+  const ownPanel = resumePanel || agentsPanel || shellsPanel || elementPanel !== null;
   // An own tab whose content went away shows the pill already, before the effect above closes it.
   const emptied = !ownPanel && (expanded === 'resume' || expanded === 'agents' || expanded === 'shells');
   const drawn = mode === 'panel' && emptied ? 'pill' : mode;
@@ -366,7 +378,18 @@ export const ComposerIsland = memo(function ComposerIsland({
     }
     setExpanded('');
   });
-  const context = useMemo(() => ({ expanded, mode: drawn, setExpanded, tabHost }), [expanded, drawn, tabHost]);
+  // The phone's own look has no fit of the zones to tell an empty island by.
+  const overNothing = fixed && elementPanel !== null;
+  useLayoutEffect(() => {
+    const stage = islandRef.current?.parentElement;
+    if (!overNothing || !stage || pillRef.current?.querySelector('.composer-island-seg, .session-goal-island'))
+      return undefined;
+    return restOnNothing(stage);
+  }, [overNothing]);
+  const context = useMemo(
+    () => ({ expanded, mode: drawn, setExpanded, tabHost }),
+    [expanded, drawn, setExpanded, tabHost]
+  );
   const resumeSegment = quotaResume && (
     <ResumeSegment resume={quotaResume} expanded={expanded === 'resume'} onClick={() => toggle('resume')} />
   );
@@ -463,6 +486,7 @@ export const ComposerIsland = memo(function ComposerIsland({
                 }
               />
             )}
+            {elementPanel && <ComposerPanelFrame panel={elementPanel} />}
           </div>
         </div>
       </div>

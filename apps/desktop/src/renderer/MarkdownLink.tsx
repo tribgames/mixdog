@@ -1,15 +1,30 @@
-import { createContext, isValidElement, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  isValidElement,
+  type ReactNode,
+  type SyntheticEvent,
+  useCallback,
+  useContext,
+  useEffect,
+  useState,
+} from 'react';
 import { showErrorToast, showLocalizedErrorToast } from './desktop-toasts';
 import { LinkKindIcon } from './link-kind-icon';
 import { errorMessageText } from './ErrorNotice';
 import { t } from './i18n';
 import { observeFileLinkFit } from './markdown-file-link-fit';
 import { localPathMentionHref, PATH_LINK_CLASS } from './markdown-plugins';
-import { isLocalMarkdownLink, isNetworkPath, localMarkdownPath, projectRelativeFilePath } from './markdown-url';
+import {
+  decodePath,
+  isLocalMarkdownLink,
+  isNetworkPath,
+  localMarkdownPath,
+  projectRelativeFilePath,
+} from './markdown-url';
 import { cancelEditorPanePrefetch, prefetchEditorPane, scheduleEditorPanePrefetch } from './lazy-widgets';
 import { resolveLocalLinkForOpen, verifyLocalLink, type ResolvedLocalLink } from './local-link-resolver';
 import { isLocalWebPage, localLinkKind, parseLocalFileLocation } from '../shared/local-files';
-import { documentPreviewFormatForPath, editorFileOpener } from '../shared/file-preview';
+import { documentPreviewFormatForPath, editorFileOpener, offersDefaultApp } from '../shared/file-preview';
 import {
   ScmContextMenu,
   elementMenuPoint,
@@ -26,6 +41,7 @@ import { browserPageRequestsAvailable } from './browser-page-request';
 import { useBrowserSiteFavicon } from './browser-page-identity';
 import { openConfirmedFile } from './file-launch-confirmation';
 import { refuseOverStoredView } from './stored-view-refusal';
+import { isStoredViewShown } from './remote-connection-state';
 import { openSandboxedPagePreview, warmPreviewFrame } from './sandboxed-page-preview';
 import type { FileDownloadSource } from '../shared/file-downloads';
 import { fileDownloadReasonMessage } from './file-download-transfer';
@@ -33,7 +49,17 @@ import { fileDownloadBlockedReason, startFileDownload, useFileDownloadSupport } 
 import { startFolderDownload } from './project-file-download';
 import { visualizeKindForPath } from '../shared/visualize';
 import { reopenVisualizeTargets } from './visualize-store';
-import { openWebLink, openWebLinkInSystemBrowser, reportOpenFailure, webLinkMenu } from './web-link-open';
+import { getLinkOpenPlace } from './link-open-place-preference';
+import { useLinkOpenPress } from './link-open-question';
+import { linkOpenTarget } from './link-open-target';
+import {
+  openWebLink,
+  openWebLinkInSystemBrowser,
+  pressWebLink,
+  reportOpenFailure,
+  webLinkMenu,
+  webLinkOpensEitherWay,
+} from './web-link-open';
 import { sessionIdFromLink } from '../shared/session-link';
 import { followSessionLink } from './session-link-events';
 
@@ -165,8 +191,14 @@ interface LocalLinkTarget {
   onPointerCancel: () => void;
   /** Mouse hover / keyboard focus on a convertible document link. */
   prefetchDocument?: () => void;
-  /** `external` sends a local web page to the system browser instead of the pane. */
-  open: (external?: boolean) => Promise<void>;
+  /** `external` opens it outside: a local web page in the system browser, a folder in the file manager, a file in its
+   *  default app (a paired device downloads it). `ask`: a web page asks first, as main does for a file. */
+  open: (external?: boolean, ask?: boolean) => Promise<void>;
+  /** Both Mixdog and an outside program can open it. False for what the OS might run, a path on a server and a name
+   *  that does not tell a file from a folder. */
+  opensEitherWay: () => boolean;
+  /** For such a name: whether it is a folder, which opens either way. */
+  isFolder?: () => Promise<boolean>;
   /** A local HTML page that opens as a served web page (can go external). */
   webPage: boolean;
   openDefault: () => Promise<void>;
@@ -352,7 +384,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     suffix,
   });
   const name =
-    (location.path
+    (decodePath(location.path)
       .replace(/[\\/]+$/, '')
       .split(/[\\/]/)
       .at(-1) || location.path) + (kind === 'folder' ? '/' : '');
@@ -416,25 +448,32 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
   // A server window's pages live on the server, out of reach of this PC's
   // loopback page server: they open as source in the editor.
   const serverWindow = isSshConnectionWindow();
+  const remoteSurface = isRemoteHostRenderer();
   const webPage =
     local &&
     pageLink &&
     !serverWindow &&
     typeof window !== 'undefined' &&
-    !isRemoteHostRenderer() &&
+    !remoteSurface &&
     Boolean(window.mixdogDesktop?.localPageUrl);
-  const open = async (external?: boolean) => {
-    warmEditor();
+  const open = async (external?: boolean, ask = false) => {
+    // A path on a server never goes to another app from a press.
+    const leaves = Boolean(external) && !network;
+    if (!leaves) warmEditor();
     const remote = isRemoteHostRenderer();
     try {
       refuseOverStoredView();
       // Nothing on a paired device opens what only the host's OS could:
       // download it instead, without resolving the path first.
-      if (remote && kind === 'file' && !pageLink && editorFileOpener(location.path) === 'os') {
+      if (remote && kind === 'file' && (leaves || (!pageLink && editorFileOpener(location.path) === 'os'))) {
         download();
         return;
       }
       const { project, path: file, accessToken, directory } = await resolveTarget();
+      if (leaves && kind === 'file' && !webPage) {
+        await openEditorFileExternally(project, file, accessToken, sessionId, 'link');
+        return;
+      }
       const previewFile =
         !external &&
         (!remote || pageLink) &&
@@ -459,8 +498,10 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       const pane = !remote || (Boolean(sessionId) && browserPageRequestsAvailable());
       if (!directory && pageLink && pageUrl && pane) {
         try {
-          const url = await pageUrl(project, file, accessToken);
-          await openWebLink(sessionId, url, remote ? false : external);
+          await openConfirmedFile(async (confirmed) => {
+            if (ask && !confirmed) return { confirmationPath: displayPath(project, file, '') };
+            await openWebLink(sessionId, await pageUrl(project, file, accessToken), remote ? false : external);
+          });
           return;
         } catch (error) {
           // A host that predates the method keeps the sandboxed overlay below.
@@ -479,7 +520,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
         }
         return;
       }
-      if (openFolder && !accessToken) {
+      if (openFolder && !accessToken && !leaves) {
         let folder: Awaited<ReturnType<typeof owningProjectFolder>> = null;
         if (directory) {
           folder = (await owningProjectFolder(project)) ?? (remote || serverWindow ? null : { project, rel: '' });
@@ -533,6 +574,30 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     } catch (error) {
       showErrorToast(t('Unable to open file'), error);
     }
+  };
+  // A folder of another machine shows only in Mixdog.
+  const foldersLeave = !remoteSurface && !serverWindow && Boolean(openFolder);
+  const isFolder = async (): Promise<boolean> => {
+    try {
+      const { project, path: file, directory } = await resolveTarget();
+      return directory || (await isProjectFolder(project, file, kind));
+    } catch {
+      // Opening it says why.
+      return false;
+    }
+  };
+  const opensEitherWay = (): boolean => {
+    if (!local || network || kind === 'unknown') return false;
+    if (kind === 'folder') return foldersLeave;
+    if (webPage) {
+      return (
+        linkOpenTarget({ sessionId, paneAvailable: browserPageRequestsAvailable() }) === 'pane' ||
+        Boolean(sessionId && window.mixdogDesktop?.visualizeCommand)
+      );
+    }
+    // A line of a web page names its source.
+    if (isLocalWebPage(location.path) && !pageLink) return false;
+    return Boolean(openFile) && editorFileOpener(location.path) === 'editor' && offersDefaultApp(location.path);
   };
   const revealTitle = local
     ? () => {
@@ -602,6 +667,8 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     },
     onPointerCancel: press.cancel,
     open,
+    opensEitherWay,
+    isFolder: local && !network && kind === 'unknown' && foldersLeave ? isFolder : undefined,
   };
 }
 
@@ -611,38 +678,70 @@ function LocalLinkIcon({ target }: { target: LocalLinkTarget }) {
   return <LinkKindIcon kind={target.kind === 'folder' ? 'folder' : 'file'} name={target.name} />;
 }
 
+/** A press on a local link: where the user's choice says when both places can open it, else the one that can. */
+function pressLocalLink(
+  link: LocalLinkTarget,
+  press: ReturnType<typeof useLinkOpenPress>['press'],
+  anchor: Element,
+  other: boolean
+): void {
+  const either = () =>
+    press({ inside: () => void link.open(), defaultApp: () => void link.open(true, true) }, anchor, other);
+  // Over a stored view it only says why it cannot open.
+  if (isStoredViewShown()) void link.open();
+  else if (link.opensEitherWay()) either();
+  else if (link.isFolder) void link.isFolder().then((folder) => (folder ? either() : link.open()));
+  else void link.open(other && (link.network || link.webPage));
+}
+
+const stopPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
 /** A tool-card subject naming a file: opens like a chat link, as its own focusable button whose events never reach a surrounding disclosure. */
 export function LocalPathMention({ path, line, children }: { path: string; line?: number; children: ReactNode }) {
   const link = useLocalLinkTarget(line ? `${path}:${line}` : path);
+  const { question, press } = useLinkOpenPress();
   if (!link.local) return <>{children}</>;
   return (
-    <button
-      type="button"
-      className="tool-path-link"
-      title={link.title}
-      onMouseEnter={link.revealTitle}
-      onMouseLeave={link.leaveHover}
-      onPointerDown={(event) => {
-        event.stopPropagation();
-        link.onPointerDown(event);
-      }}
-      onPointerUp={link.onPointerUp}
-      onPointerCancel={link.onPointerCancel}
-      onKeyDown={(event) => event.stopPropagation()}
-      onKeyUp={(event) => event.stopPropagation()}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        void link.open();
-      }}
-    >
-      <LocalLinkIcon target={link} />
-      {children}
-    </button>
+    <>
+      {question && (
+        // biome-ignore lint/a11y/noStaticElementInteractions: the menu is portaled; its events only stop bubbling to the disclosure here.
+        <span
+          onPointerDown={stopPropagation}
+          onKeyDown={stopPropagation}
+          onKeyUp={stopPropagation}
+          onClick={stopPropagation}
+        >
+          {question}
+        </span>
+      )}
+      <button
+        type="button"
+        className="tool-path-link"
+        title={link.title}
+        onMouseEnter={link.revealTitle}
+        onMouseLeave={link.leaveHover}
+        onPointerDown={(event) => {
+          event.stopPropagation();
+          link.onPointerDown(event);
+        }}
+        onPointerUp={link.onPointerUp}
+        onPointerCancel={link.onPointerCancel}
+        onKeyDown={stopPropagation}
+        onKeyUp={stopPropagation}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          pressLocalLink(link, press, event.currentTarget, event.ctrlKey || event.metaKey);
+        }}
+      >
+        <LocalLinkIcon target={link} />
+        {children}
+      </button>
+    </>
   );
 }
 
-function localLinkMenuItems(link: LocalLinkTarget, external: boolean): ScmContextMenuState['items'] {
+function localLinkMenuItems(link: LocalLinkTarget, external: boolean, press: () => void): ScmContextMenuState['items'] {
   const downloadItem = (id: string, label: string, onSelect: () => void) => ({
     id,
     label,
@@ -650,17 +749,19 @@ function localLinkMenuItems(link: LocalLinkTarget, external: boolean): ScmContex
     disabled: Boolean(link.downloadBlocked),
     title: link.downloadBlocked,
   });
+  // "Open" goes to the default app by the user's choice: the menu offers the other place in its stead.
+  const pressLeaves = getLinkOpenPlace() === 'default-app' && link.opensEitherWay();
+  const openInside = { id: 'open-inside', label: t('Open in Mixdog'), onSelect: () => void link.open() };
   return [
-    { id: 'open', label: t('Open'), onSelect: () => void link.open() },
-    ...(link.webPage
+    { id: 'open', label: t('Open'), onSelect: press },
+    ...(link.webPage && !pressLeaves
       ? [{ id: 'open-browser', label: t('Open in browser'), onSelect: () => void link.open(true) }]
       : []),
-    ...(external
-      ? [
-          { id: 'open-default', label: t('Open in default app'), onSelect: () => void link.openDefault() },
-          { id: 'reveal', label: t('Reveal in Explorer'), onSelect: () => void link.reveal() },
-        ]
+    ...(pressLeaves ? [openInside] : []),
+    ...(external && !pressLeaves
+      ? [{ id: 'open-default', label: t('Open in default app'), onSelect: () => void link.openDefault() }]
       : []),
+    ...(external ? [{ id: 'reveal', label: t('Reveal in Explorer'), onSelect: () => void link.reveal() }] : []),
     ...(link.download && !external ? [downloadItem('download', t('Download / Share'), link.download)] : []),
     ...(link.downloadFolder && !external
       ? [downloadItem('download-zip', t('Download / Share (zip)'), link.downloadFolder)]
@@ -695,12 +796,18 @@ export function MarkdownLink({
   const local = link.local;
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
   const openWebLinkExternal = () => openWebLinkInSystemBrowser(sessionId, target);
-  const openMenu = (point: { x: number; y: number }) => {
+  const { question, press } = useLinkOpenPress();
+  const pressLocal = (anchor: Element, other = false) => pressLocalLink(link, press, anchor, other);
+  const openMenu = (point: { x: number; y: number }, anchor: Element) => {
     if (!local) {
       setMenu(webLinkMenu(sessionId, target, point));
       return;
     }
-    setMenu({ label: link.name, ...point, items: localLinkMenuItems(link, !isRemoteHostRenderer()) });
+    setMenu({
+      label: link.name,
+      ...point,
+      items: localLinkMenuItems(link, !isRemoteHostRenderer(), () => pressLocal(anchor)),
+    });
   };
   const pathLike =
     local &&
@@ -824,6 +931,7 @@ export function MarkdownLink({
   return (
     <>
       {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}
+      {question}
       <a
         ref={fitRef}
         href={target}
@@ -847,12 +955,12 @@ export function MarkdownLink({
         }
         onContextMenu={(event) => {
           event.preventDefault();
-          openMenu(pointerMenuPoint(event));
+          openMenu(pointerMenuPoint(event), event.currentTarget);
         }}
         onKeyDown={(event) => {
           if (!isContextMenuKey(event)) return;
           event.preventDefault();
-          openMenu(elementMenuPoint(event.currentTarget));
+          openMenu(elementMenuPoint(event.currentTarget), event.currentTarget);
         }}
         onPointerDown={local ? link.onPointerDown : undefined}
         onPointerUp={local ? link.onPointerUp : undefined}
@@ -871,23 +979,22 @@ export function MarkdownLink({
           } else openWebLinkExternal();
         }}
         onClick={(event) => {
-          const asksExternal = event.ctrlKey || event.metaKey;
+          const other = event.ctrlKey || event.metaKey;
           if (local) {
             // A local link must never navigate the renderer, including modified clicks.
             event.preventDefault();
-            if (event.button === 0) void link.open(asksExternal);
+            if (event.button === 0) pressLocal(event.currentTarget, other);
             return;
           }
           if (event.button !== undefined && event.button !== 0) return;
-          if (asksExternal) {
-            event.preventDefault();
-            openWebLinkExternal();
-            return;
-          }
-          if (event.altKey) return;
+          if (event.altKey && !other) return;
           event.preventDefault();
           // Shift-click keeps a remote page in the in-app panel.
-          void openWebLink(sessionId, target, event.shiftKey ? false : undefined).catch(reportOpenFailure);
+          const inside = () => void openWebLink(sessionId, target, false).catch(reportOpenFailure);
+          if (event.shiftKey && !other) inside();
+          else if (webLinkOpensEitherWay(sessionId, target))
+            press({ inside, defaultApp: openWebLinkExternal }, event.currentTarget, other);
+          else pressWebLink(sessionId, target, other);
         }}
       >
         {label}

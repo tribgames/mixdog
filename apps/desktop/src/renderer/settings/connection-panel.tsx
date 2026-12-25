@@ -7,7 +7,7 @@ import type {
   DesktopRemoteHost,
   DesktopSshHost,
 } from '../../shared/contract';
-import { remoteAccessInfoFromDescriptor } from '../../main/remote-access-window';
+import { remoteAccessInfoFromDescriptor } from '../../main/remote-access-info';
 import { remoteDescriptor } from '../../shared/core-lanes/remote-reads';
 import type { DesktopRemoteConnectionState } from '../../shared/contract-workspace';
 import { nativeAppInfo } from '../../shared/native-app';

@@ -89,6 +89,7 @@ export function TimeElement({ compact, sessionId }: ComposerElementProps) {
       title={running ? `${t('Island: Running')} · ${full}` : t('Worked for {{elapsed}}', { elapsed: full })}
       icon={Timer}
       role={running ? 'timer' : 'img'}
+      panel="time"
     >
       <span
         ref={place}

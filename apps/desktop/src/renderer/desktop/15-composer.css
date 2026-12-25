@@ -206,6 +206,7 @@
     .composer-island-approval,
     .composer-island-flash,
     .composer-island-quota,
+    .composer-island-panel,
     .turn-review-bar
   )
 ) {
@@ -945,7 +946,7 @@ html[data-mixdog-mobile-tabs] .composer-island .session-goal-panel {
   gap: 2px;
   padding: 0 8px;
 }
-.composer-island .composer-island-phead {
+:is(.composer-island, .approval-prompt) .composer-island-phead {
   min-height: 42px;
   gap: 8px;
   padding: 0 8px 0 var(--island-panel-inset);
@@ -969,7 +970,7 @@ html[data-mixdog-mobile-tabs] .composer-island .session-goal-panel {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.composer-island .composer-island-tab {
+:is(.composer-island, .approval-prompt) .composer-island-tab {
   min-width: 0;
   flex: 0 1 auto;
   padding: 0;
@@ -1507,7 +1508,7 @@ ul.composer-island-jobs > .composer-island-row {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.composer-island .composer-island-phead-meta {
+:is(.composer-island, .approval-prompt) .composer-island-phead-meta {
   display: block;
   margin-inline-start: 4px;
   text-align: right;
@@ -1738,7 +1739,8 @@ ul.composer-island-jobs > .composer-island-row {
     linear-gradient(var(--composer-island-rule), var(--composer-island-rule)) top /
     calc(100% - 2 * var(--island-panel-inset)) var(--mx-hairline) no-repeat;
 }
-.composer-island :is(.composer-island-panel-foot, .turn-review-files-foot, .session-goal-controls) {
+:is(.composer-island, .approval-prompt)
+  :is(.composer-island-panel-foot, .turn-review-files-foot, .session-goal-controls) {
   min-height: 44px;
   display: flex;
   flex-wrap: wrap;
@@ -2223,7 +2225,7 @@ html[data-mixdog-mobile-tabs] .composer-island-phead {
   min-height: 44px;
   padding-inline: 8px;
 }
-html[data-mixdog-mobile-tabs] .composer-island .composer-island-phead {
+html[data-mixdog-mobile-tabs] :is(.composer-island, .approval-prompt) .composer-island-phead {
   min-height: 44px;
   padding: 0 8px 0 var(--island-panel-inset);
 }
@@ -2232,7 +2234,7 @@ html[data-mixdog-mobile-tabs] .composer-island-tab {
   gap: 7px;
   padding-inline: 11px;
 }
-html[data-mixdog-mobile-tabs] .composer-island .composer-island-tab {
+html[data-mixdog-mobile-tabs] :is(.composer-island, .approval-prompt) .composer-island-tab {
   padding-inline: 0;
 }
 /* The header's close button: a 44px tap area, its glyph kept where the 32px
@@ -2634,7 +2636,7 @@ html:not([data-mixdog-mobile-tabs])
   background: var(--mx-danger);
 }
 /* Hover answers like the model trigger beside it: a wash and the text colour. */
-:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible) {
+:is(.composer-model-line, .composer-item) > .composer-usage-readout:is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

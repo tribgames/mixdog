@@ -293,6 +293,8 @@ export function useConversationApprovals(
   return {
     approvalDock,
     questionCard,
+    /** The question that waits here for the user, the conversation's own or a handed-off session's; '' without one. */
+    questionId: dismissQuestion ? pendingApprovalId : (relay?.id ?? ''),
     dismissQuestion,
     answerQuestion,
     /** The composer's placeholder while a message would answer a question. */

@@ -93,7 +93,9 @@ import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
 import { useLoadableFavicon } from './link-kind-icon';
+import { useLinkOpenPress } from './link-open-question';
 import { linkOpenTarget } from './link-open-target';
+import { webLinkOpensEitherWay } from './web-link-open';
 import { toolActivityCallExpands, useToolActivityView, type ToolActivityExpansion } from './tool-activity-expansion';
 import {
   ToolCode,
@@ -592,6 +594,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
 
 function ToolBrowserPageCard({ page, sessionId }: { page: ToolActivityBrowserPage; sessionId: string }) {
   const [menu, setMenu] = useState<ScmContextMenuState | null>(null);
+  const { question, press } = useLinkOpenPress();
   // What the in-app browser saw there: a screenshot leads the card (its slot
   // is reserved meanwhile); the site icon and title stand in beside it,
   // else a globe and the address.
@@ -649,14 +652,19 @@ function ToolBrowserPageCard({ page, sessionId }: { page: ToolActivityBrowserPag
       }}
     >
       {menu && <ScmContextMenu state={menu} onClose={() => setMenu(null)} />}
+      {question}
       {body}
       <button
         type="button"
         className="transcript-browser-page-open"
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
-          if (event.ctrlKey || event.metaKey) openWebLinkInSystemBrowser(sessionId, page.url);
-          else requestBrowserPage(sessionId, page.url);
+          const other = event.ctrlKey || event.metaKey;
+          const inside = () => requestBrowserPage(sessionId, page.url);
+          const defaultApp = () => openWebLinkInSystemBrowser(sessionId, page.url);
+          if (webLinkOpensEitherWay(sessionId, page.url)) press({ inside, defaultApp }, event.currentTarget, other);
+          else if (other) defaultApp();
+          else inside();
         }}
         // Windows middle-click autoscroll swallows auxclick unless the press is cancelled.
         onMouseDown={(event) => {

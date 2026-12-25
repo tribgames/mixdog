@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { remoteAccessInfoFromDescriptor } from './remote-access-window.ts';
+import { remoteAccessInfoFromDescriptor } from './remote-access-info.ts';
 
 const descriptor = (clientUrl) => ({ relay: { clientUrl, token: 'token', clients: [] } });
 

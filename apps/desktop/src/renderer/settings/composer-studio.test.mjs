@@ -606,7 +606,7 @@ test('the switch over the preview chooses which layout every control arranges, a
   assert.equal(find('[role="switch"]'), null, 'it has no island to hide beside the panel');
   assert.deepEqual(
     all('.composer-studio-tray [data-studio-id]').map((chip) => chip.dataset.studioId),
-    ['others', 'usage', 'usage:codex', 'usage:claude', 'open:files', 'line:1', 'dot:1'],
+    ['others', 'schedule', 'studio', 'usage', 'usage:codex', 'usage:claude', 'open:files', 'line:1', 'dot:1'],
     'only what can show before the first message'
   );
 

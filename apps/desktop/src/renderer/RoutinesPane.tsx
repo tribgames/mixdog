@@ -12,7 +12,7 @@ import { wrappedNavigationIndex } from './list-navigation';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { record, rows } from './record-utils';
 import { type RoutineRow, routineRows, type WebhookRoutineRow, webhookRoutineRows } from './routines-model';
-import { describeSchedule } from './SchedulesView';
+import { describeSchedule } from './schedule-words';
 import { webhookSourceLabel } from './WebhooksView';
 import { RoutineItem, type RowControls, relativeTime } from './routine-list-item';
 import { useSidebarReferences } from './sidebar-reference-cache';

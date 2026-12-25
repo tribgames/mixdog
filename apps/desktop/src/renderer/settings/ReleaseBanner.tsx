@@ -1,11 +1,11 @@
-import { type KeyboardEvent, type PointerEvent, type RefObject, useLayoutEffect, useRef, useState } from 'react';
+import { type KeyboardEvent, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { appVersion, releasePictureUrl } from '../app-meta';
 import { t } from '../i18n';
 import { Button, IconButton } from '../ui/primitives';
-import { useStableEvent } from '../use-stable-event';
 import { type ChangelogRelease, DEFAULT_PICTURE, type ReleaseItem, selectWhatsNew } from './changelog';
 import { loadReleases } from './changelog-source';
+import { scrollPanelList, turnPages } from './release-pages';
 import type { SettingsCategory } from './settings-items';
 import { useSettingsPages } from './use-settings-pages';
 import './release-banner.css';
@@ -15,9 +15,18 @@ export async function prepareReleaseBanner(): Promise<ChangelogRelease | undefin
   return selectWhatsNew(await loadReleases(), appVersion());
 }
 
+/** An item's picture; the common one where it has none, or one that does not load. */
 export function ReleasePicture({ picture = DEFAULT_PICTURE, alt = '' }: Pick<ReleaseItem, 'picture' | 'alt'>) {
+  const [broken, setBroken] = useState(false);
+  const own = broken ? undefined : releasePictureUrl(picture);
   return (
-    <img className="release-picture" src={releasePictureUrl(picture)} alt={alt} loading="lazy" draggable={false} />
+    <img
+      className="release-picture"
+      src={own ?? releasePictureUrl(DEFAULT_PICTURE)}
+      alt={own ? alt : ''}
+      draggable={false}
+      onError={() => setBroken(true)}
+    />
   );
 }
 
@@ -28,63 +37,6 @@ export function ReleaseCopy({ title, text }: Pick<ReleaseItem, 'title' | 'text'>
       <p>{text}</p>
     </div>
   );
-}
-
-/** The strip of pages: the one a finger, a trackpad, the mouse or a dot leaves in sight is the page shown. */
-function usePages(count: number, strip: RefObject<HTMLDivElement | null>) {
-  const [shown, setShown] = useState(0);
-  // The page a glide is on its way to: it counts as shown, so a second press goes on from there.
-  const heading = useRef<number | null>(null);
-  const drag = useRef<{ page: number; x: number; left: number } | null>(null);
-  const arrive = () => {
-    heading.current = null;
-    delete strip.current?.dataset.dragged;
-  };
-  const goTo = (page: number) => {
-    if (!strip.current || page < 0 || page >= count) return;
-    const left = page * strip.current.clientWidth;
-    if (strip.current.scrollLeft === left) arrive();
-    else heading.current = page;
-    setShown(page);
-    strip.current.scrollTo({ left });
-  };
-  const onScroll = () => {
-    if (!strip.current?.clientWidth) return;
-    const at = strip.current.scrollLeft / strip.current.clientWidth;
-    if (heading.current !== null && Math.abs(at - heading.current) < 0.01) arrive();
-    if (heading.current === null) setShown(Math.round(at));
-  };
-  const onPointerDown = (event: PointerEvent) => {
-    if (!strip.current) return;
-    arrive();
-    if (event.pointerType !== 'mouse' || event.button !== 0) return;
-    strip.current.setPointerCapture(event.pointerId);
-    drag.current = { page: shown, x: event.clientX, left: strip.current.scrollLeft };
-  };
-  const onPointerMove = (event: PointerEvent) => {
-    if (!drag.current || !strip.current) return;
-    strip.current.dataset.dragged = '';
-    strip.current.scrollTo({ left: drag.current.left + drag.current.x - event.clientX, behavior: 'instant' });
-  };
-  const letGo = () => {
-    if (!drag.current || !strip.current) return;
-    const { page, left } = drag.current;
-    drag.current = null;
-    const moved = strip.current.scrollLeft - left;
-    goTo(Math.abs(moved) > strip.current.clientWidth / 5 ? page + Math.sign(moved) : page);
-  };
-  return {
-    shown,
-    goTo,
-    stripProps: {
-      onScroll,
-      onWheel: arrive,
-      onTouchStart: arrive,
-      onPointerDown,
-      onPointerMove,
-      onLostPointerCapture: letGo,
-    },
-  };
 }
 
 /** What the running version brings, at the foot of the left panel after an update (useReleaseBanner). */
@@ -110,71 +62,83 @@ export function ReleaseBanner({
         },
       ];
   const several = items.length > 1;
+  const banner = useRef<HTMLElement>(null);
   const strip = useRef<HTMLDivElement>(null);
+  const actions = useRef<HTMLDivElement>(null);
   const dots = useRef<HTMLDivElement>(null);
   const go = useRef<HTMLButtonElement>(null);
   const notes = useRef<HTMLButtonElement>(null);
-  const { shown, goTo, stripProps } = usePages(items.length, strip);
+  const pages = useRef<ReturnType<typeof turnPages>>(null);
+  const [shown, setShown] = useState(0);
+  useEffect(() => {
+    if (!banner.current || !strip.current || items.length < 2) return undefined;
+    const turning = turnPages(banner.current, strip.current, items.length, setShown);
+    pages.current = turning;
+    return turning.stop;
+  }, [items.length]);
+  useEffect(() => (banner.current ? scrollPanelList(banner.current) : undefined), []);
+
   const { has } = useSettingsPages();
   const pageOf = ({ open }: ReleaseItem): SettingsCategory | null => {
     const page = open?.replace(/^settings:/, '');
     return page && has(page) ? page : null;
   };
   const page = pageOf(items[shown]);
+  // The keyboard stands on nothing that went out of sight.
   useLayoutEffect(() => {
     if (!page && document.activeElement === go.current) notes.current?.focus();
   }, [page]);
-
-  const [stacked, setStacked] = useState(false);
-  const fit = useStableEvent(() => {
-    const width = strip.current?.clientWidth;
-    if (!width) return;
-    strip.current?.scrollTo({ left: shown * width, behavior: 'instant' });
-    // The dots keep the middle: a shortcut too long for the room beside them takes the next line.
-    if (go.current && dots.current) {
-      setStacked(go.current.offsetWidth + 2 > (width - 24 - dots.current.offsetWidth) / 2);
-    }
-  });
   useLayoutEffect(() => {
-    if (!strip.current) return undefined;
-    fit();
-    const observer = new ResizeObserver(fit);
-    observer.observe(strip.current);
-    return () => observer.disconnect();
-  }, [fit]);
+    if (dots.current?.contains(document.activeElement)) (dots.current.children[shown] as HTMLElement).focus();
+  }, [shown]);
 
-  const onKeyDown = (event: KeyboardEvent) => {
+  // The dots keep the middle while the shortcut's name leaves them the room.
+  const [aside, setAside] = useState(false);
+  useLayoutEffect(() => {
+    if (!banner.current) return undefined;
+    const observer = new ResizeObserver(() => {
+      if (!actions.current || !dots.current || !go.current) return;
+      setAside(go.current.offsetWidth + 8 > (actions.current.clientWidth - dots.current.offsetWidth) / 2);
+    });
+    observer.observe(banner.current);
+    return () => observer.disconnect();
+  }, []);
+
+  /** The dots' buttons overlap: a press goes to the dot nearest to it. */
+  const nearest = (x: number) => {
+    const away = [...(dots.current?.children ?? [])].map((dot) => {
+      const { left, width } = dot.getBoundingClientRect();
+      return Math.abs(x - left - width / 2);
+    });
+    return away.indexOf(Math.min(...away));
+  };
+  const [near, setNear] = useState(-1);
+  const onDotKey = (event: KeyboardEvent) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
-    goTo(shown + (event.key === 'ArrowLeft' ? -1 : 1));
+    pages.current?.turn(shown + (event.key === 'ArrowLeft' ? -1 : 1));
   };
   return (
     <section
+      ref={banner}
       className="release-banner"
       {...(several
-        ? {
-            role: 'group',
-            'aria-label': t('What’s new in {{version}}', { version }),
-            'data-no-edge-swipe': '',
-            onKeyDown,
-          }
+        ? { role: 'group', 'aria-label': t('What’s new in {{version}}', { version }), 'data-no-edge-swipe': '' }
         : { role: 'status' })}
     >
-      <div
-        ref={strip}
-        className="release-pages"
-        {...(several ? { tabIndex: -1, 'aria-live': 'polite' as const, ...stripProps } : {})}
-      >
-        {items.map((item, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: a release's items never change their order.
-          <div key={index} className="release-page" inert={index !== shown}>
-            <ReleasePicture {...item} />
-            <ReleaseCopy {...item} />
-          </div>
-        ))}
+      <div className="release-pages" aria-live={several ? 'polite' : undefined}>
+        <div ref={strip} className="release-strip">
+          {items.map((item, index) => (
+            // biome-ignore lint/suspicious/noArrayIndexKey: a release's items never change their order.
+            <div key={index} className="release-page" inert={index !== shown}>
+              <ReleasePicture {...item} />
+              <ReleaseCopy {...item} />
+            </div>
+          ))}
+        </div>
       </div>
       {(several || page) && (
-        <div className={`release-banner-actions${stacked ? ' is-stacked' : ''}`}>
+        <div ref={actions} className={`release-banner-actions${aside ? ' is-aside' : ''}`}>
           {several && (
             <div ref={dots} className="release-dots">
               {items.map((item, index) => (
@@ -182,9 +146,14 @@ export function ReleaseBanner({
                   // biome-ignore lint/suspicious/noArrayIndexKey: a dot is its place in the row.
                   key={index}
                   type="button"
-                  aria-label={item.title}
+                  className={index === near ? 'is-near' : undefined}
+                  aria-label={`${index + 1}/${items.length} ${item.title}`}
                   aria-current={index === shown || undefined}
-                  onClick={() => goTo(index)}
+                  tabIndex={index === shown ? 0 : -1}
+                  onClick={({ detail, clientX }) => pages.current?.turn(detail ? nearest(clientX) : index)}
+                  onKeyDown={onDotKey}
+                  onPointerMove={({ pointerType, clientX }) => pointerType === 'mouse' && setNear(nearest(clientX))}
+                  onPointerLeave={() => setNear(-1)}
                 />
               ))}
             </div>
@@ -194,6 +163,7 @@ export function ReleaseBanner({
             <Button
               ref={go}
               variant="primary"
+              size="md"
               style={page ? undefined : { visibility: 'hidden' }}
               onClick={() => page && onOpenPage(page)}
             >

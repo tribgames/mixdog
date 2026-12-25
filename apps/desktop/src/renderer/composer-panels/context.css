@@ -1,0 +1,62 @@
+/* The ring while its panel is open: the wash every element with an open panel wears. On a phone its button is a touch
+   box, too large for one. */
+html:not([data-mixdog-mobile-tabs]) .session-context-indicator > button[aria-expanded="true"][data-panel-trigger] {
+  color: var(--mx-text);
+  background: var(--mx-hover);
+}
+/* The ring as the panel's own mark. */
+.session-context-indicator.composer-context-mark {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: block;
+}
+.composer-context-mark > svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+  transform: rotate(-90deg);
+}
+.composer-context-mark circle {
+  fill: none;
+  stroke-width: 3;
+}
+/* The figures are never cut: where the title leaves them no room for one line they take two. */
+.composer-island-panel[data-panel="context"] .composer-island-phead-meta {
+  padding-block: 4px;
+  white-space: normal;
+}
+.composer-island-panel[data-panel="context"] .session-rail-context-percent {
+  font-weight: var(--mx-weight-medium);
+}
+/* While the first reading is on its way there is nothing to show of it yet. */
+.composer-context-list > .session-rail-context[aria-busy="true"]:not([data-refreshing]) {
+  visibility: hidden;
+}
+/* The rows wear no wash here, so they end where their text does. */
+.composer-context-list .session-rail-part {
+  width: 100%;
+  margin-inline: 0;
+  padding-inline: 0;
+}
+.composer-context-list .session-rail-part > .session-rail-num {
+  font-size: var(--mx-font-meta);
+  font-weight: var(--mx-weight-medium);
+}
+.composer-context-list .session-rail-part > .session-rail-share {
+  display: flex;
+  justify-content: space-between;
+  width: 4em;
+  font-weight: var(--mx-weight-regular);
+}
+.composer-context-list .session-rail-share::before {
+  content: "·";
+}
+/* What a refused button says fades, not the button: faded as one layer, its hairline is cut off at the right on a screen
+   of two pixels a unit. */
+.composer-island-panel[data-panel="context"] .composer-island-button:disabled {
+  opacity: 1;
+}
+.composer-island-panel[data-panel="context"] .composer-island-button:disabled > * {
+  opacity: var(--mx-op-disabled);
+}

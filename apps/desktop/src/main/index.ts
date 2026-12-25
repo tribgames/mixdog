@@ -1776,7 +1776,7 @@ function startDeferredDesktopServices(): Promise<void> {
 
 async function remoteAccessInfo(options?: { activate?: boolean }): Promise<DesktopRemoteAccessInfo | null> {
   const descriptor = await localService.invokeDesktopOperation('remoteAccessInfo', [options?.activate !== false]);
-  const { remoteAccessInfoFromDescriptor } = await import('./remote-access-window');
+  const { remoteAccessInfoFromDescriptor } = await import('./remote-access-info');
   return remoteAccessInfoFromDescriptor(descriptor);
 }
 

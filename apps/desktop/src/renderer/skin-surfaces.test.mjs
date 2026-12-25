@@ -8,22 +8,29 @@ import { themeStyleText } from './appearance/theme-tokens';
 import { DEFAULT_TRANSPARENCY } from './skin-color';
 import { SKIN_MANIFEST } from './skin-manifest';
 
-const approval = (id) => `
+// `filled`: the main answer of an ordinary card; what takes a click (a payment) has none.
+const approval = (id, filled) => `
   <section class="approval-prompt" data-tone="need" data-approval="payment">
-    <div class="approval-title-row"><h3 class="approval-title" id="${id}-title">Proceed with this payment?</h3></div>
-    <div class="approval-preview">
-      <div class="approval-plate-head"><span class="approval-plate-title" id="${id}-service">shop</span></div>
-      <div class="approval-plate-body"><div class="approval-rows"><div class="approval-rows-scroll"><div class="approval-amount"><b id="${id}-amount">₩23,100</b><small id="${id}-merchant">ACME Store · KRW</small></div></div></div></div>
-    </div>
-    <div class="approval-actions">
-      <span class="approval-lead"><span class="approval-queue" id="${id}-queue">1 of 2</span><span class="approval-corner" id="${id}-corner">4:59 left</span><span class="approval-who"><span class="approval-chip"><span class="approval-chip-name" id="${id}-who">Mixy</span></span></span></span>
-      <div class="approval-buttons" data-count="2">
-        <button type="button" class="approval-button" id="${id}-deny"><span class="approval-button-label">Deny</span></button>
-        <button type="button" class="approval-button" data-tone="primary" id="${id}-allow"><span class="approval-button-label">Allow payment</span></button>
+    <header class="composer-island-phead approval-head">
+      <h3 class="composer-island-tab approval-title" id="${id}-title"><span>Proceed with this payment?</span></h3>
+      <span class="composer-island-phead-meta approval-who"><span class="approval-service" id="${id}-service">shop</span><span class="approval-asker" id="${id}-who">Lead › Reviewer</span><span class="approval-corner" id="${id}-corner">4:59 left</span><b class="approval-queue" id="${id}-queue">1/2</b></span>
+    </header>
+    <div class="approval-body"><section class="approval-scroll">
+      <p class="approval-target approval-amount"><b id="${id}-amount">₩23,100</b> <small id="${id}-merchant">ACME Store · KRW</small></p>
+      <p class="approval-quiet" id="${id}-quiet">D:\\work · A hook asked for your approval.</p>
+      <p class="approval-note" data-danger="" id="${id}-danger">Skips the trash and cannot be undone</p>
+    </section></div>
+    <footer class="composer-island-panel-foot">
+      <div class="composer-island-panel-foot-end approval-buttons" data-count="2">
+        <button type="button" class="composer-island-button approval-button" id="${id}-deny"><span class="approval-button-label">Deny</span></button>
+        <button type="button" class="composer-island-button approval-button${filled ? ' composer-island-button-primary' : ''}" data-tone="primary" id="${id}-allow"><span class="approval-button-label">Allow payment</span></button>
       </div>
-    </div>
+    </footer>
   </section>`;
-const APPROVAL_SURFACES = ['queue', 'corner', 'title', 'who', 'service', 'amount', 'merchant', 'deny', 'allow'];
+const APPROVAL_SURFACES = [
+  ...['queue', 'corner', 'title', 'who', 'service', 'amount', 'merchant', 'quiet', 'danger'],
+  ...['deny', 'allow'],
+];
 
 const TRANSCRIPT = transcriptMarkdownProbe('turn');
 
@@ -48,8 +55,8 @@ const PAGE = `
             <div class="notice error" id="notice-error">failed</div>
           </div></article>
           <div class="composer-island"><span class="composer-island-seg" id="island">main · 1 file · Create PR</span></div>
-          <div class="composer-island-slot"><div class="composer-island" data-mode="approval"><div class="composer-island-approval">${approval('docked')}</div></div></div>
-          <div style="width: 360px">${approval('floating')}</div>
+          <div class="composer-island-slot"><div class="composer-island" data-mode="approval"><div class="composer-island-approval">${approval('docked', false)}</div></div></div>
+          <div style="width: 360px">${approval('floating', true)}</div>
           <!-- agent-chat-row.tsx: row > column > line > the row's part (article) + time; the user's time in its article's foot. -->
           <div class="mx-chat-row" data-side="agent" data-first="true" data-last="true">
             <div class="mx-chat-column"><div class="mx-chat-line"><article class="message assistant settled"><div class="message-body" id="agent-bubble">Done.</div></article><time class="mx-chat-time">11:18 AM</time></div></div>
@@ -97,9 +104,9 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
   const paint = (state) => paintState(page, state);
   const measure = (underlay) => measureIds(page, SURFACES, underlay);
 
-  /** What must not depend on skin or theme: a payment's allow keeps the
-      normal primary fill, never the danger one (stacked or docked), and the
-      bot chat's bubbles hug their one word on one line. */
+  /** What must not depend on skin or theme: a payment's allow has no fill, an
+      ordinary allow the primary one, never the danger one, and the bot chat's
+      bubbles hug their one word on one line. */
   const shape = () =>
     page.evaluate(() => {
       const probe = document.createElement('i');
@@ -116,9 +123,8 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
       return {
         danger,
         primary,
-        allow: ['docked-allow', 'floating-allow'].map(
-          (id) => getComputedStyle(document.getElementById(id)).backgroundColor
-        ),
+        payment: getComputedStyle(document.getElementById('docked-allow')).backgroundColor,
+        allow: getComputedStyle(document.getElementById('floating-allow')).backgroundColor,
         stacked:
           document.getElementById('floating-allow').getBoundingClientRect().top !==
           document.getElementById('floating-deny').getBoundingClientRect().top,
@@ -177,10 +183,10 @@ test('skin surfaces: inverted ink, bubble size, pane-width queries', async (t) =
     }
   );
 
-  await t.test("a payment's allow button is the primary fill (not danger) everywhere, docked and narrow", () => {
-    for (const { label, danger, primary, allow, stacked } of shapes) {
-      assert.ok(!stacked, `${label}: the narrow card keeps its buttons in one row at their own width`);
-      assert.deepEqual(allow, [primary, primary], label);
+  await t.test("a payment's allow has no fill, an ordinary allow the primary one (not danger), everywhere", () => {
+    for (const { label, danger, primary, payment, allow, stacked } of shapes) {
+      assert.ok(!stacked, `${label}: the narrow card keeps its buttons in one row`);
+      assert.deepEqual([payment, allow], ['rgba(0, 0, 0, 0)', primary], label);
       assert.notEqual(primary, danger, `${label}: primary and danger fills differ`);
     }
   });

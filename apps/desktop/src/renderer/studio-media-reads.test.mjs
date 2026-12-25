@@ -2525,7 +2525,7 @@ test('a dismissed recovered failure is not evicted by 200+ ordinary job removals
 
 test('dismissed recovered job persistence is scoped per remote host so another device snapshot cannot erase it', async () => {
   const { readDismissedStudioJobs, updateDismissedStudioJobs, pruneDismissedStudioJobs } = await import(
-    './studio-pane-persisted.ts'
+    './studio-dismissed-jobs.ts'
   );
   const previousWindow = globalThis.window;
   const storage = new Map();

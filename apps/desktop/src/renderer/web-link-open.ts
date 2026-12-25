@@ -1,7 +1,9 @@
 import { showErrorToast } from './desktop-toasts';
 import { t } from './i18n';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
+import { isSshConnectionWindow } from './desktop-connection';
 import { linkOpenTarget } from './link-open-target';
+import { isLoopbackWebUrl } from './remote-external-link';
 import { isRemoteHostRenderer } from './remote-ui-projection';
 import type { ScmContextMenuState } from './ScmContextMenu';
 import { copyTextToClipboard, linkFileName } from './text-format';
@@ -35,6 +37,23 @@ export async function openWebLink(
 /** Ctrl/Cmd-click and middle-click on a web link: the system browser. */
 export function openWebLinkInSystemBrowser(sessionId: string | undefined, url: string): void {
   void openWebLink(sessionId, url, true).catch(reportOpenFailure);
+}
+
+/** A loopback page this device can show in the session's browser pane and in its own browser. An address on another machine
+ *  (the PC of a paired device, a server) opens in the pane only; any other web page in the system browser only. */
+export function webLinkOpensEitherWay(sessionId: string | undefined, url: string): boolean {
+  return (
+    isLoopbackWebUrl(url) &&
+    !isRemoteHostRenderer() &&
+    !isSshConnectionWindow() &&
+    linkOpenTarget({ sessionId, paneAvailable: browserPageRequestsAvailable(), url }) === 'pane'
+  );
+}
+
+/** The press of a web link that has one place; Ctrl/Cmd (`other`) shows a remote page in the pane instead. */
+export function pressWebLink(sessionId: string | undefined, url: string, other: boolean): void {
+  if (other && isLoopbackWebUrl(url)) openWebLinkInSystemBrowser(sessionId, url);
+  else void openWebLink(sessionId, url, other ? false : undefined).catch(reportOpenFailure);
 }
 
 /** The right-click menu of a web link, shared by chat links and page cards.

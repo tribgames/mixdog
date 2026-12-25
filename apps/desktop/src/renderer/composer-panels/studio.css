@@ -1,0 +1,101 @@
+/* The Studio panel (studio.tsx) on the Agents rows of 15-composer.css. A run under way has the Outputs rows' X
+   (session-rail-outputs.css), which stands in the time's place while the row is pointed at. */
+.composer-island-panel[data-panel="studio"] > .agent-pool-list {
+  margin-bottom: 12px;
+}
+[data-panel="studio"] .composer-island-agent-item {
+  position: relative;
+}
+[data-panel="studio"] .agent-pool-row {
+  grid-row: 1;
+}
+[data-panel="studio"] .agent-row-ring:not(:has(> .step-ring)) {
+  color: var(--mx-icon-muted);
+}
+[data-panel="studio"] .agent-pool-row:has(.studio-run-reason) {
+  padding-block: 6px;
+}
+/* A phone has no title to read the rest in. */
+[data-panel="studio"] .agent-pool-row > .schedules-row-copy > .studio-run-reason {
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+}
+.studio-run-meter {
+  position: relative;
+  min-width: 32px;
+  flex: 0 1 96px;
+  height: 3px;
+  margin-inline: auto 6px;
+  overflow: hidden;
+  border-radius: var(--mx-radius-pill);
+  background: var(--mx-meter-track);
+}
+[data-panel="studio"] .agent-pool-heading:has(> .studio-run-meter) {
+  gap: 10px;
+}
+.studio-run-meter > i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--mx-meter-fill);
+}
+[data-panel="studio"] .agent-activity-status > .session-outputs-state {
+  flex: none;
+}
+.studio-run-thumb {
+  width: 34px;
+  height: 22px;
+  flex: none;
+  margin-right: 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: var(--mx-hover);
+  box-shadow: 0 0 0 1px var(--mx-border);
+}
+.studio-run-thumb > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+[data-panel="studio"] .studio-run-cancel {
+  right: -2px;
+}
+.studio-run-cancel:disabled {
+  color: var(--mx-text-faint);
+  cursor: default;
+}
+html:not([data-mixdog-mobile-tabs])
+  [data-panel="studio"]
+  .session-outputs-row:is(:hover, :has(:focus-visible))
+  .agent-row-meta-sep {
+  visibility: hidden;
+}
+/* A phone has no pointer to rest on a row: the X keeps a column of its own beside the time. */
+html[data-mixdog-mobile-tabs] .composer-island-panel[data-panel="studio"] > .agent-pool-list:has(.studio-run-cancel) {
+  grid-template-columns: var(--mx-icon-md, 16px) minmax(0, 1fr) auto 26px;
+}
+html[data-mixdog-mobile-tabs] [data-panel="studio"] .agent-activity-status {
+  grid-column: 3 / -1;
+}
+html[data-mixdog-mobile-tabs] [data-panel="studio"] .session-outputs-row .agent-activity-status {
+  grid-column: 3;
+}
+html[data-mixdog-mobile-tabs] [data-panel="studio"] .session-outputs-row .session-outputs-state {
+  opacity: 1;
+  visibility: visible;
+}
+html[data-mixdog-mobile-tabs] [data-panel="studio"] .studio-run-cancel {
+  position: static;
+  width: 32px;
+  height: 100%;
+  grid-column: 4;
+  grid-row: 1;
+  opacity: 1;
+  visibility: visible;
+  pointer-events: auto;
+  transform: none;
+}

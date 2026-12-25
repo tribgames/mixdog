@@ -5,9 +5,9 @@ import { scopedFeedSignalOf } from '../shared/core-lanes/scoped-sections';
 import { rawNotice, type ScreenNotice } from './ErrorNotice';
 import { t } from './i18n';
 import { sectionStoreFor } from './section-store';
+import { pruneDismissedStudioJobs } from './studio-dismissed-jobs';
 import { endHostRun, findJobResults, mediaJobHostFor, outputAssetIdsOf, retireHostJob } from './studio-media-job-host';
 import type { QueuedMediaRequest, StudioMediaJob } from './studio-media-types';
-import { pruneDismissedStudioJobs } from './studio-pane-persisted';
 import { acquireScopedFeed, subscribeScopedFeedPushes, type ScopedFeedLeaseHandle } from './studio-scoped-feed';
 import { mediaJobInFlight, type MediaAsset, type MediaKind, type StudioApi } from './studio-support';
 

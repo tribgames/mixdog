@@ -23,7 +23,7 @@
   font-weight: inherit;
   line-height: inherit;
 }
-button.composer-element:not(.composer-island *):is(:hover, :focus-visible) {
+button.composer-element:not(.composer-island *):is(:hover, :focus-visible, [aria-expanded="true"]) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

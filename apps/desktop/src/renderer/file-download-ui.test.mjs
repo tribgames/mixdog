@@ -15,6 +15,7 @@ import {
   MarkdownSessionContext,
   MarkdownTranscriptItemContext,
 } from './MarkdownLink.tsx';
+import { setLinkOpenPlace } from './link-open-place-preference.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { TranscriptArtifacts } from './transcript-artifacts-ui.tsx';
 
@@ -154,6 +155,7 @@ test('opening a linked text file names the conversation when resolving its path'
       return [{ absolutePath: paths[0], dir: false, projectPath: 'C:/out', relPath: 'notes.md', accessToken: 'tok' }];
     },
   });
+  setLinkOpenPlace('inside');
   await f.render(
     React.createElement(
       MarkdownOpenFileContext.Provider,

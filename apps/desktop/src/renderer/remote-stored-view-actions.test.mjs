@@ -182,6 +182,7 @@ test('a file link tapped over a stored view opens nothing later', async (t) => {
   const { preloadSyncMarkdownParser } = await import('./markdown-worker-client.ts');
   const { default: MarkdownBody } = await import('./MarkdownBody.tsx');
   const { MarkdownOpenFileContext } = await import('./MarkdownLink.tsx');
+  const { setLinkOpenPlace } = await import('./link-open-place-preference.ts');
   await preloadSyncMarkdownParser();
   const host = slowHost(t);
   const opened = [];
@@ -200,8 +201,10 @@ test('a file link tapped over a stored view opens nothing later', async (t) => {
     )
   );
   await act(async () => document.querySelector('a').click());
+  assert.equal(document.querySelector('[role="menu"]'), null, 'nor asks where');
   await act(async () => host.connect());
   assert.deepEqual(opened, []);
+  setLinkOpenPlace('inside');
   await act(async () => document.querySelector('a').click());
   await act(async () => settle());
   assert.equal(opened.length, 1, 'tapped again, it opens');
