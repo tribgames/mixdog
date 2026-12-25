@@ -160,6 +160,8 @@ export function useMenuDismiss({
     const onKeyDown = (event: KeyboardEvent) => {
       if (document.querySelector(ROW_CONTEXT_MENU_SELECTOR)) return;
       if (event.key === 'Escape') {
+        // Taken: what stands under the menu leaves it alone.
+        event.preventDefault();
         if (latest.current.onEscape?.(event)) return;
         latest.current.close();
         trigger.current?.focus({ preventScroll: true });

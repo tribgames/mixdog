@@ -117,11 +117,13 @@ test('a pick whose card is out of the list still holds a reload, until its quest
       ui.doc.querySelector('.question-option').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }))
     );
     assert.equal(hasUnsentInput(), true);
+    assert.equal(ui.state.approvals.questionId, 'ap-held');
     await ui.show({ ...asked, items: [] });
     assert.equal(ui.doc.querySelector('.question-card'), null);
     assert.equal(hasUnsentInput(), true);
     await ui.show({ ...asked, items: [], toolApproval: undefined });
     assert.equal(hasUnsentInput(), false);
+    assert.equal(ui.state.approvals.questionId, '');
   } finally {
     await ui.done();
   }

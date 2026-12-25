@@ -2,6 +2,7 @@ import {
   Component,
   memo,
   type ReactNode,
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -14,24 +15,59 @@ import { ItemElsewhere, useItemHold } from '../composer-zones';
 import { useDeferredModule } from '../deferred-module';
 import { t } from '../i18n';
 import { IslandPanelHead } from '../IslandPanelFoot';
+import { isPhoneSurfaceMarked } from '../mobile-surface';
 import { usePaneKey } from '../pane-key-context';
 import { useRemoteSendBlocked } from '../RemoteConnectionBanner';
+import { touchPrimaryPointer } from '../surface-input-focus';
 import type { ComposerPanelProps } from './contract';
 import { COMPOSER_PANELS, type ComposerPanelId, panelOf } from './registry';
 
 const SLOT = 'element-panel';
 
-/** Whatever had the focus as the panel opened has it back once the panel closes with it. A keyboard's press goes on in the
- *  panel, for its own button is hidden with the pill. */
-function usePanelFocus(frame: { current: HTMLElement | null }): void {
-  const [before] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+const TRIGGER = '[data-panel-trigger]';
+const isShown = (element: Element | null | undefined): element is HTMLElement =>
+  element instanceof HTMLElement && element.isConnected && element.getClientRects().length > 0;
+
+/** Gives the focus back to `back`; to the form its element has by now, for its zone may have folded since; or to the draft
+ *  once the element is gone, but not on a phone, where that brings the keyboard up. */
+function returnFocus(back: Element | null, region: Element | null): void {
+  const { activeElement, body } = document;
+  if (!back || back === body || (activeElement && activeElement !== body)) return;
+  const id = back.closest('[data-item]')?.getAttribute('data-item');
+  const forms = id ? (region?.querySelectorAll(`[data-item="${CSS.escape(id)}"] ${TRIGGER}`) ?? []) : [];
+  const draft =
+    touchPrimaryPointer() || isPhoneSurfaceMarked() ? null : region?.querySelector('form.composer textarea');
+  [back, ...forms, draft].find(isShown)?.focus({ preventScroll: true });
+}
+
+/** What a press on an element leaves behind. `back`: what had the focus, which has it again once the panel closes with it;
+ *  a press from inside the panel before keeps that one's. `entered`: the focus goes on in the panel, for a keyboard's press
+ *  (its own button may be hidden with the pill) and for one from inside another panel. */
+interface PanelFocus {
+  panel: ComposerPanelId;
+  back: Element | null;
+  entered: boolean;
+}
+
+function focusAtPress(panel: ComposerPanelId, frame: Element | null, before?: PanelFocus): PanelFocus {
+  const focused = typeof document === 'undefined' ? null : document.activeElement;
+  if (before && frame?.contains(focused)) return { panel, back: before.back, entered: true };
+  return { panel, back: focused, entered: Boolean(focused?.matches(TRIGGER)) };
+}
+
+function usePanelFocus(panel: ComposerPanelId, frame: RefObject<HTMLElement | null>): void {
+  const [press, setPress] = useState(() => focusAtPress(panel, null));
+  if (press.panel !== panel) setPress(focusAtPress(panel, frame.current, press));
+  const back = useRef(press.back);
   useEffect(() => {
-    if (before?.matches('[data-panel-trigger]')) frame.current?.focus({ preventScroll: true });
-    return () => {
-      const lost = !document.activeElement || document.activeElement === document.body;
-      if (lost && before instanceof HTMLElement && before !== document.body) before.focus({ preventScroll: true });
-    };
-  }, [before, frame]);
+    back.current = press.back;
+    // The slot of an empty island opens for the panel in its observer's turn (useIslandSlotPresence), which is before this.
+    if (press.entered) queueMicrotask(() => frame.current?.focus({ preventScroll: true }));
+  }, [press, frame]);
+  useEffect(() => {
+    const region = frame.current?.closest('.composer-region') ?? null;
+    return () => returnFocus(back.current, region);
+  }, [frame]);
 }
 
 /** The frame of an element's panel in the island. The composer fills it (ComposerPanelContent), for it knows the project and
@@ -39,10 +75,12 @@ function usePanelFocus(frame: { current: HTMLElement | null }): void {
 export function ComposerPanelFrame({ panel }: { panel: ComposerPanelId }) {
   const frame = useRef<HTMLElement>(null);
   const hold = useItemHold(SLOT);
-  useLayoutEffect(() => hold(frame.current), [hold]);
-  usePanelFocus(frame);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each panel has a frame of its own to hold
+  useLayoutEffect(() => hold(frame.current), [hold, panel]);
+  usePanelFocus(panel, frame);
   return (
     <section
+      key={panel}
       ref={frame}
       className="composer-island-panel"
       data-panel={panel}

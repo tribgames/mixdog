@@ -71,6 +71,12 @@ export function holdFieldFocusOnPress(event: ReactMouseEvent<HTMLButtonElement>)
   if (active instanceof HTMLTextAreaElement && event.currentTarget.form?.contains(active)) event.preventDefault();
 }
 
+/** A mouse press on what opens or closes something beside the draft leaves the focus, and a syllable being composed, in the
+ *  draft; a finger's press takes it, and with it the keyboard. */
+export function keepDraftFocusOnPress(event: ReactMouseEvent): void {
+  if (!touchPrimaryPointer() && !isPhoneSurfaceMarked()) event.preventDefault();
+}
+
 export function shouldFocusSurfaceInput(
   event: ReactMouseEvent<HTMLElement>,
   ignoredNearestInteractiveSelector = ''

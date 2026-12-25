@@ -560,7 +560,7 @@ export function ContextUsageIndicator({
   const { busy: actionBusy, applies: compactApplies, compact } = useCompactAction(snapshot);
   const cost = Math.max(0, Number(asRecord(snapshot.stats)?.costUsd || 0));
   const face = useContext(ContextFaceContext);
-  const panel = useComposerPanelTrigger('context');
+  const panel = useComposerPanelTrigger(context ? 'context' : undefined);
   useOffersContextDetails(onViewDetails);
   // An element of the composer with nothing to tell is not there (its zone asks for no room for it).
   if (face && !context) return null;

@@ -2,6 +2,7 @@ import { BrushCleaning } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { t } from './i18n';
 import { MxIcon } from './MxIcon';
+import { keepDraftFocusOnPress } from './surface-input-focus';
 
 /** Every composer island panel's header: its own title chip (never a tab
  *  switcher), an optional quiet status beside it, an optional control, and the
@@ -36,6 +37,7 @@ export function IslandPanelHead({
         className="composer-island-close"
         aria-label={t('Close')}
         title={t('Close')}
+        onMouseDown={keepDraftFocusOnPress}
         onClick={onClose}
       >
         <MxIcon name="close-small" size={16} />

@@ -25,6 +25,7 @@ import { restOnNothing, useIslandFit, useIslandSlotPresence } from './composer-i
 import { ZONES } from './composer-layout';
 import { ComposerPanelFrame } from './composer-panels/host';
 import { panelOf } from './composer-panels/registry';
+import { useClosePanelOfHidden } from './composer-panels/trigger';
 import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
 import { leaveZone, useZoneFit } from './composer-zone-fit';
 import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
@@ -92,27 +93,16 @@ function useIslandTabDismiss(
       if (!pressInIsland(event.target, islandRef.current)) setExpanded('');
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      // A menu open in a panel takes its own Escape.
-      if (event.key === 'Escape' && !(panel && event.defaultPrevented)) setExpanded('');
-    };
-    // The draft keeps its focus under an element's panel: an Escape there is the panel's, and neither clears the draft nor
-    // stops the turn.
-    const onDraftKey = (event: KeyboardEvent) => {
-      const island = islandRef.current;
-      const target = event.target as Node | null;
-      if (event.key !== 'Escape' || event.isComposing || island?.contains(target)) return;
-      if (!island?.closest('.composer-region')?.contains(target)) return;
-      event.preventDefault();
-      event.stopPropagation();
+      // One a menu, a palette or the draft took (use-composer-keyboard.ts) is not an element's panel's.
+      if (event.key !== 'Escape' || (panel && event.defaultPrevented)) return;
+      if (panel) event.preventDefault();
       setExpanded('');
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
-    if (panel) document.addEventListener('keydown', onDraftKey, true);
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
-      document.removeEventListener('keydown', onDraftKey, true);
     };
   }, [expanded, surfaceActive, setExpanded, islandRef]);
 }
@@ -322,7 +312,7 @@ export const ComposerIsland = memo(function ComposerIsland({
   const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
   const fixed = view.look !== null;
   useIslandFit(islandRef, pillRef, fixed);
-  useZoneFit(pillRef, 'island', view, !fixed);
+  useZoneFit(pillRef, 'island', view, !fixed, useClosePanelOfHidden());
   const [zoneTabHost] = useState(() => (typeof document === 'undefined' ? undefined : createTabHost()));
   const tabHost = fixed ? undefined : zoneTabHost;
   // A mounted island can change sides: a foldable opens, a phone's user arranges it.
@@ -495,7 +485,7 @@ export const ComposerIsland = memo(function ComposerIsland({
                 }
               />
             )}
-            {elementPanel && <ComposerPanelFrame key={elementPanel} panel={elementPanel} />}
+            {elementPanel && <ComposerPanelFrame panel={elementPanel} />}
           </div>
         </div>
       </div>

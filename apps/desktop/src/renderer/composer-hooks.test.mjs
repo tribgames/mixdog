@@ -914,6 +914,7 @@ async function mountKeyboardComposer({ mentionMatch = { start: 0, end: 0, query:
           },
           stop: async () => {},
           clearAttachments() {},
+          closePanel: () => false,
         },
       }),
     };

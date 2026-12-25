@@ -6,7 +6,9 @@ import {
   type SetStateAction,
   useCallback,
   useContext,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
@@ -36,15 +38,27 @@ export const panelElement = (tab: ComposerIslandTab): string => (tab.startsWith(
 export type IslandTabState = [ComposerIslandTab, Dispatch<SetStateAction<ComposerIslandTab>>];
 const IslandTabsContext = createContext<IslandTabState | null>(null);
 
+/** Closes the open panel of an element, or only the panel of one of `elements`; whether it did. It stays the same, so what
+ *  asks for it renders for no panel. */
+export type CloseComposerPanel = (elements?: readonly string[]) => boolean;
+const ClosePanelContext = createContext<CloseComposerPanel>(() => false);
+export const useCloseComposerPanel = (): CloseComposerPanel => useContext(ClosePanelContext);
+
 /** The open tab of one composer, shared by its island and by the elements that open a panel over it from any zone. Another
- *  `scope` (a conversation) starts with none open. `offered` is false where there is no island to open one over. */
+ *  `scope` (a conversation) starts with none open. `offered` is false where there is no island to open one over.
+ *  A `question` that arrives stands under an element's panel, which closes for it; an approval (`card`) stands in the
+ *  island in its place, so none opens until it is answered. */
 export function ComposerIslandTabs({
   scope,
   offered = true,
+  question = '',
+  card = false,
   children,
 }: {
   scope: string;
   offered?: boolean;
+  question?: string;
+  card?: boolean;
   children: ReactNode;
 }) {
   const [open, setOpen] = useState<{ scope: string; tab: ComposerIslandTab }>({ scope, tab: '' });
@@ -58,8 +72,26 @@ export function ComposerIslandTabs({
     [scope]
   );
   const expanded = open.scope === scope ? open.tab : '';
+  const latest = useRef({ expanded, setExpanded });
+  latest.current = { expanded, setExpanded };
+  const closePanel = useCallback<CloseComposerPanel>((elements) => {
+    const open = panelElement(latest.current.expanded);
+    if (!open || (elements && !elements.includes(open))) return false;
+    latest.current.setExpanded('');
+    return true;
+  }, []);
+  useLayoutEffect(() => {
+    if (question) closePanel();
+  }, [question, closePanel]);
+  useLayoutEffect(() => {
+    if (card && expanded) closePanel();
+  }, [card, expanded, closePanel]);
   const value = useMemo<IslandTabState>(() => [expanded, setExpanded], [expanded, setExpanded]);
-  return createElement(IslandTabsContext.Provider, { value: offered ? value : null }, children);
+  return createElement(
+    ClosePanelContext.Provider,
+    { value: closePanel },
+    createElement(IslandTabsContext.Provider, { value: offered ? value : null }, children)
+  );
 }
 
 /** Null where nothing shares one (an element on its own, a composer without an island). */

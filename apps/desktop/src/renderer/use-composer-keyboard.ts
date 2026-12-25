@@ -141,6 +141,8 @@ interface ComposerKeyboardOptions {
     clearAttachments(): void;
     /** Fills the empty composer with the shown next-message suggestion; false when none shows. */
     acceptSuggestion(): boolean;
+    /** Closes the open panel of an element; false when none is. */
+    closePanel(): boolean;
   };
 }
 
@@ -539,7 +541,12 @@ export function useComposerKeyboard({
         return;
       }
       if (event.key === 'Escape') {
-        handleEscape(event);
+        // A menu open above the draft took it, or an element's panel does: it neither clears the draft nor stops the turn.
+        if (event.defaultPrevented) return;
+        if (actions.closePanel()) {
+          event.preventDefault();
+          runtime.escapeClearAt.current = 0;
+        } else handleEscape(event);
         return;
       }
       if (navigateHistory(event)) return;

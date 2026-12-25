@@ -2,7 +2,7 @@ import { memo, type ReactNode, useRef } from 'react';
 import { ComposerModelPicker, type ComposerModelControlProps, ServerAccountBadge } from './ComposerFooter';
 import { COMPOSER_EXTRA_ELEMENTS } from './composer-extra-elements';
 import { isElement, isUsage, type Place, placeOf, usageFaceOf, type Zone, ZONES } from './composer-layout';
-import { useComposerPanelTrigger } from './composer-panels/trigger';
+import { useClosePanelOfHidden, useComposerPanelTrigger } from './composer-panels/trigger';
 import { ComposerRouteLabel, routeLabelParts } from './composer-route-label';
 import { type ComposerView, isPinned, QUOTA_RESUME, SERVER_ACCOUNT } from './composer-surface-layout';
 import { ReadoutPartContext } from './composer-usage-readout';
@@ -33,7 +33,7 @@ const sheetAlign = (place: Place) => (place.endsWith('left') || place === 'islan
 /** The usage of one provider, or of the one the model in use belongs to. */
 function UsageElement({ id, view, inUse }: { id: string; view: ComposerView; inUse: ModelInUse }) {
   const usage = useProviderUsage(id === 'usage' ? null : id.slice('usage:'.length), inUse);
-  const trigger = useComposerPanelTrigger(id);
+  const trigger = useComposerPanelTrigger(usage ? id : undefined);
   if (!usage) return null;
   const face = <UsageFaceView usage={usage} face={usageFaceOf(view.layout, usage.subscription)} />;
   if (!trigger) return <span className="composer-usage-element">{face}</span>;
@@ -130,7 +130,7 @@ export const ComposerZone = memo(function ComposerZone({
   ...source
 }: ComposerZoneSource & { zone: Exclude<Zone, 'island'>; view: ComposerView }) {
   const ref = useRef<HTMLDivElement>(null);
-  useZoneFit(ref, zone, view);
+  useZoneFit(ref, zone, view, true, useClosePanelOfHidden());
   const nodeOf = itemNodes({ view, ...source });
   return (
     <div

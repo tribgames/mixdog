@@ -254,8 +254,9 @@ export function useIslandFit(
     };
     // Recompute resting pill width/height when the pane resizes while a panel
     // is open so `--island-rest-pill-height` never stays stale at a prior wrap.
+    // Over an empty island there is no pill to measure (restOnNothing).
     const recomputeRestForPanel = () => {
-      if (room <= 0 || island.getAttribute('data-mode') !== 'panel') return;
+      if (room <= 0 || island.getAttribute('data-mode') !== 'panel' || stage.hasAttribute('data-bare')) return;
       if (pill.hidden) {
         island.style.setProperty('--island-measure-room', `${room}px`);
         island.setAttribute('data-measuring-rest', '');
@@ -413,40 +414,33 @@ const APPROVAL_TIGHT_ROOM = 420;
  *  so its top border and corners never sit flush against it. */
 const APPROVAL_TOP_GAP = 10;
 const APPROVAL_FIT_STEPS = ['row', 'compact', 'scroll'];
-/** The preview's readable floor: this many lines, or all of it. */
-const APPROVAL_PREVIEW_LINES = 3;
+/** The body's readable floor: this many lines, or all of it. */
+const APPROVAL_BODY_LINES = 3;
 
-/** Fits a docked approval into the island's room: the preview's floor is
+/** Fits a docked approval into the island's room: its body's floor is
  *  measured, then space is reclaimed step by step until nothing spills. */
 function fitDockedApproval(slot: HTMLElement, island: HTMLElement): void {
   slot.removeAttribute('data-approval-fit');
   const prompt = island.querySelector<HTMLElement>('.composer-island-approval > .approval-prompt');
   if (!prompt) return;
-  const preview = prompt.querySelector<HTMLElement>(':scope > .approval-preview');
-  if (preview?.offsetParent) {
-    const style = getComputedStyle(preview);
+  const body = prompt.querySelector<HTMLElement>(':scope > .approval-body > .approval-scroll');
+  if (body?.offsetParent) {
+    const style = getComputedStyle(body);
     const px = (value: string) => Number.parseFloat(value) || 0;
-    const borders = px(style.borderTopWidth) + px(style.borderBottomWidth);
-    const lines =
-      px(style.paddingTop) + px(style.paddingBottom) + borders + APPROVAL_PREVIEW_LINES * px(style.lineHeight);
-    const floor = Math.ceil(Math.min(preview.scrollHeight + borders, lines));
-    slot.style.setProperty('--approval-preview-min', `${floor}px`);
-    // The compact step's floor: the preview's first row (the recipient, the
-    // site, the amount), whole.
+    const padding = px(style.paddingTop) + px(style.paddingBottom);
+    const floor = Math.ceil(Math.min(body.scrollHeight, padding + APPROVAL_BODY_LINES * px(style.lineHeight)));
+    slot.style.setProperty('--approval-body-min', `${floor}px`);
+    // The compact step's floor: the body's first row (the recipient, the site, the amount), whole.
     const first =
-      preview.querySelector<HTMLElement>('.approval-preview-row, .approval-amount') ?? preview.firstElementChild;
-    const one =
-      first instanceof HTMLElement
-        ? px(style.paddingTop) + px(style.paddingBottom) + borders + first.offsetHeight
-        : floor;
-    slot.style.setProperty('--approval-preview-compact', `${Math.ceil(Math.min(one, floor))}px`);
+      body.querySelector<HTMLElement>('.approval-target, .approval-where, .approval-fields dd') ??
+      body.firstElementChild;
+    const one = first instanceof HTMLElement ? padding + first.offsetHeight : floor;
+    slot.style.setProperty('--approval-body-compact', `${Math.ceil(Math.min(one, floor))}px`);
   }
-  // Its content and its bottom padding inside the card (an overflow the
-  // card's scrollHeight would not count), the card inside the island.
-  const padding = Number.parseFloat(getComputedStyle(prompt).paddingBottom) || 0;
+  // Its parts inside the card, the card inside the island.
   const fits = () => {
     const end = Math.max(0, ...[...prompt.children].map((child) => child.getBoundingClientRect().bottom));
-    return end + padding <= prompt.getBoundingClientRect().bottom + 1 && island.scrollHeight <= island.clientHeight + 1;
+    return end <= prompt.getBoundingClientRect().bottom + 1 && island.scrollHeight <= island.clientHeight + 1;
   };
   const taken: string[] = [];
   for (const step of APPROVAL_FIT_STEPS) {

@@ -9,12 +9,14 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useCloseComposerPanel } from './composer-island-state';
 import { type ComposerPanelTrigger, useComposerPanelTrigger } from './composer-panels/trigger';
 import type { Snapshot } from './desktop-types';
 import { t } from './i18n';
 import { useSurfaceActive } from './surface-activity';
 import { asRecord } from './text-format';
 import { usageMoney } from './usage-format';
+import { useStableEvent } from './use-stable-event';
 
 /** Layout placement token provided by enclosing rows (e.g. ComposerModelLine) so
  *  FittedReadout re-fits synchronously in useLayoutEffect when card/row mode flips. */
@@ -400,6 +402,7 @@ export function FittedReadout({
   variants,
   onClick,
   trigger,
+  onHidden,
   title,
   className = '',
   gap = ITEM_GAP,
@@ -409,6 +412,8 @@ export function FittedReadout({
   onClick?(): void;
   /** In place of `onClick`: the panel a press opens. */
   trigger?: ComposerPanelTrigger | null;
+  /** Told when not even the barest variant fits. */
+  onHidden?(): void;
   title: string;
   className?: string;
   /** The room between items and around a `·`, in px (--readout-gap): a word space where the line is read as text. */
@@ -417,6 +422,7 @@ export function FittedReadout({
   layoutKey?: unknown;
 }) {
   const ref = useRef<HTMLElement>(null);
+  const hides = useStableEvent(() => onHidden?.());
   const textCacheRef = useRef<{ key: string; measure: ReturnType<typeof textWidths> } | null>(null);
   const [shown, setShown] = useState(0);
   const surfaceActive = useSurfaceActive();
@@ -490,7 +496,9 @@ export function FittedReadout({
       // The room kept between the line and what stands beside it: 8px, or the row's own gap where it is wider (the
       // island panels' foot), so the fitted line and its neighbours share the row.
       const beside = others > 0 ? Math.max(8, Number.parseFloat(lineStyle.columnGap) || 0) : 8;
-      setShown(fittingVariant(widths, available - beside));
+      const fitting = fittingVariant(widths, available - beside);
+      setShown(fitting);
+      if (fitting < 0) hides();
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -518,7 +526,7 @@ export function FittedReadout({
       siblings.disconnect();
       document.fonts?.removeEventListener('loadingdone', onFontsLoaded);
     };
-  }, [key, gap, surfaceActive, contextLayoutKey, layoutKey]);
+  }, [key, gap, surfaceActive, contextLayoutKey, layoutKey, hides]);
   if (!variants.length) return null;
   const index = shown < 0 ? -1 : Math.min(shown, variants.length - 1);
   const classes = `composer-usage-readout ${className}`.trim();
@@ -561,15 +569,19 @@ export function ComposerReadout({
   variants,
   onClick,
   trigger,
+  onHidden,
   title,
 }: {
   variants: ReadoutItem[][];
   onClick(): void;
   trigger?: ComposerPanelTrigger | null;
+  onHidden?(): void;
   title: string;
 }) {
   const inZone = useContext(ReadoutPartContext) !== null;
-  if (!inZone) return <FittedReadout variants={variants} onClick={onClick} trigger={trigger} title={title} />;
+  if (!inZone) {
+    return <FittedReadout variants={variants} onClick={onClick} trigger={trigger} onHidden={onHidden} title={title} />;
+  }
   if (!variants.length) return null;
   return (
     <button type="button" className="composer-usage-readout" onClick={onClick} title={title} {...trigger}>
@@ -589,15 +601,18 @@ const PART_ELEMENTS: Record<keyof ReadoutParts, string> = { total: 'tokens', spe
 /** Muted icon + value items; a press opens the usage panel over the island, or the Usage view where there is no island. */
 export function ComposerUsageReadout({ snapshot, onOpenUsage }: { snapshot: Snapshot; onOpenUsage(): void }) {
   const part = useContext(ReadoutPartContext);
-  const trigger = useComposerPanelTrigger(PART_ELEMENTS[part ?? 'total']);
   const liveSpeed = liveTokensPerSecond(snapshot.spinner);
   const parts = composerReadoutParts(sessionUsageTotals(snapshot.stats), liveSpeed);
   const variants = readoutVariants(part ? { [part]: parts[part] } : parts);
+  const element = PART_ELEMENTS[part ?? 'total'];
+  const trigger = useComposerPanelTrigger(variants.length > 0 ? element : undefined);
+  const closePanel = useCloseComposerPanel();
   return (
     <ComposerReadout
       variants={variants}
       onClick={onOpenUsage}
       trigger={trigger}
+      onHidden={() => closePanel([element])}
       title={trigger ? t('Usage') : t('Open usage')}
     />
   );

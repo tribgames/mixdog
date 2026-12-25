@@ -478,6 +478,7 @@ test('with several sessions asking, the composer answers the oldest question, th
   );
   await show(rows, [copy('q1', LEAD, RANK), copy('q2', TASK, MARKETS)]);
   assert.equal(pane.approvals.relay?.id, 'q1');
+  assert.equal(pane.approvals.questionId, 'q1');
   assert.equal(pane.approvals.answerHint, 'Sending answers the question from Rank model');
   assert.deepEqual(await compose('All five'), { result: true });
   assert.deepEqual(
@@ -504,6 +505,7 @@ test("the chat's own question comes first: the composer answers it, not a handed
   await show(rows, [copy('q1', LEAD, RANK), copy('q2', TASK, MARKETS)], { own });
   assert.equal(pane.approvals.answerHint, 'Sending answers the question');
   assert.equal(pane.approvals.relay, null);
+  assert.equal(pane.approvals.questionId, 'own1');
   assert.deepEqual(await compose('API'), { result: true });
   assert.deepEqual(
     calls.map(([chat, id, decision]) => [chat, id, decision.approved, decision.reply]),

@@ -64,7 +64,7 @@ const answers = {
 const api = {
   sections: {
     core: async () => false,
-    snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: agents }] }),
+    snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: scene.quiet ? [] : agents }] }),
     subscribe: () => () => {},
   },
   listProviderModels: async () => [MODEL],
@@ -81,7 +81,8 @@ window.mixdogDesktop = new Proxy(api, {
 });
 
 const noop = () => {};
-const actions = new Proxy({ composerInvokeResult: (action) => action() }, { get: (own, name) => own[name] ?? noop });
+window.stops = 0;
+const actions = new Proxy({ composerInvokeResult: (action) => action(), composerAbort: () => { window.stops += 1; } }, { get: (own, name) => own[name] ?? noop });
 const WORKFLOWS = ['Default', 'Review', 'Design'];
 const offerWorkflows = (count) =>
   storeWorkflowOptions(WORKFLOWS.slice(0, count).map((name, index) => ({ value: name, label: name, active: index === 0 })));
@@ -91,19 +92,20 @@ const lane = (outputTokens) => ({
   workflow: { id: 'Default', name: 'Default' }, orchestrationMode: 'swarm', workspace: branches.workspace,
   ...(scene.todo
     ? { goal: null, todo: { completed: 1, total: 10, phases: [{ name: 'Work', tasks: Array.from({ length: 10 }, (_, index) => ({ content: 'Task ' + index, status: index ? 'pending' : 'completed' })) }] } }
-    : { goal: { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
-  shellJobs: { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now - 10_000 }] },
-  stats: {
+    : { goal: scene.quiet ? null : { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
+  shellJobs: scene.quiet ? null : { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now - 10_000 }] },
+  stats: scene.statless ? null : {
     usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
     currentContextTokens: 84000, currentContextSource: 'last_api_request', currentContextUpdatedAt: now,
   },
   contextWindow: 200000, displayContextWindow: 200000,
 });
-publishUsageDashboard({
-  rows: [{ id: MODEL.provider, group: 'oauth', authenticated: true, windows: [
+window.offerUsage = (offered) => publishUsageDashboard({
+  rows: [{ id: MODEL.provider, group: 'oauth', authenticated: true, windows: offered ? [
     { label: '5H', usedPct: 12, resetAt: now + 4 * 3600000 }, { label: '7D', usedPct: 72, resetAt: now + 60 * 3600000 },
-  ] }],
+  ] : [] }],
 });
+window.offerUsage(true);
 
 const root = createRoot(document.getElementById('root'));
 const studio = createRoot(document.getElementById('studio'));
@@ -137,10 +139,11 @@ const draw = () => {
         contextIndicator={<PaneContextIndicator sessionId={sessionId} hidden={false} onViewDetails={noop} />}
         usageReadout={<ComposerUsageReadout snapshot={snapshot} onOpenUsage={noop} />}
         goalIsland={<PaneGoalIsland sessionId={sessionId} hidden={false} />}
-        paneLeafId="" agentMode={Boolean(scene.room)} draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
+        paneLeafId="" agentMode={Boolean(scene.room || scene.chat)} draftMode={draft} draftId={draft ? 'd1' : ''} reviewActive dropTargetRef={{ current: null }}
         routeProject={CWD} onOpenSessionDiff={noop} settledItems={[]} openFile={noop} recoveryScope="s1" heldItems={[]}
         hasConversation={!draft}
-        island={{ wrapSubmit: (submit) => submit, approval: null, islandFlash: null, quotaCard: null,
+        island={{ wrapSubmit: (submit) => submit, question: scene.question ?? '',
+          approval: scene.approval ? <div className="approval-card">Run it?</div> : null, islandFlash: null, quotaCard: null,
           quotaResume: scene.resume ? { model: 'GPT-6.2-Astra', resetAt: now + 17640000, onCancel: noop } : null }}
         submission={{ goalSubmissionId: '', reviewItems: [{ kind: 'turndone', id: 'done' }], steerItems: [], pendingPromptIds: [],
           holdSlashCommand: noop, actions }}
@@ -169,6 +172,12 @@ window.reshow = async (next) => {
   flushSync(draw);
   await settled();
   return window.read();
+};
+/** Changes the scene that is drawn, which stays mounted. */
+window.redraw = async (change) => {
+  scene = { ...scene, ...change };
+  flushSync(draw);
+  await settled();
 };
 window.show = async (next) => {
   active = true;

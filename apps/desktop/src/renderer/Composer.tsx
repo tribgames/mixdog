@@ -103,6 +103,7 @@ import {
 import { ComposerContextChips } from './composer-context-chips';
 import { useKeptRoom } from './composer-kept-room';
 import { placeOf, type Zone } from './composer-layout';
+import { useCloseComposerPanel } from './composer-island-state';
 import { ComposerPanelContent } from './composer-panels/host';
 import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
 import { useComposerLayout, useComposerView } from './composer-zones';
@@ -960,6 +961,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     event.preventDefault();
     void send('', 'form-submit');
   };
+  const closePanel = useCloseComposerPanel();
   const { selectMention, selectSkillMention, onKeyDown } = useComposerKeyboard({
     draft: {
       value: draft,
@@ -998,6 +1000,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       stop,
       clearAttachments,
       acceptSuggestion,
+      closePanel,
     },
   });
   voiceSubmitRef.current = (text, take) =>
