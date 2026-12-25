@@ -40,6 +40,13 @@ The reason the app exists is **reliable native push**:
   `startAppUpdate`, `cancelAppUpdate`, `installAppUpdate`, `dismissAppUpdate`,
   `openAppUpdateInBrowser`; state changes fire `mixdognativeupdate`). iOS updates
   come through TestFlight.
+- It keeps, per saved PC, a random key in the system key store (`getStoredViewKey`:
+  `MixdogViewKeys` under Android Keystore, `MixdogKeychain` on iOS). With it the web
+  app stores its last view encrypted on the phone (the end of the conversation open
+  last and the session list, `apps/desktop/src/renderer/remote-stored-view.ts`) and
+  shows it on a cold start until the PC answers. The key goes when the PC leaves
+  the saved list or its pairing ends; without one (an older app, a browser page)
+  nothing is stored.
 
 ## Origin allow-list (security)
 

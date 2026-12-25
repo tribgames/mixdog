@@ -21,6 +21,7 @@ import { createPhoneApi } from './remote-shim-phone';
 import { createFirstPaintHold } from './remote-first-screen-hold';
 import { installRemotePairing } from './remote-shim-pairing';
 import { REMOTE_CONNECTION_READY_EVENT, createRemoteShimContext, type RemoteShimContext } from './remote-shim-state';
+import { installStoredView } from './remote-stored-view';
 import { openServedRelease } from './shell-update-state';
 
 export function installPhoneShim(adapters: readonly PhoneProtocolAdapter[]): void {
@@ -30,6 +31,7 @@ export function installPhoneShim(adapters: readonly PhoneProtocolAdapter[]): voi
   if (w.mixdogDesktop || w.mixdogDesktopHost || typeof WebSocket === 'undefined') return;
 
   const ctx = createRemoteShimContext();
+  ctx.storedView = installStoredView(ctx);
   installRemotePairing(ctx);
   w.mixdogDesktop = Object.freeze(createPhoneApi(ctx, adapters, phoneEnv(ctx)));
   reportTimings(ctx);
@@ -86,7 +88,10 @@ async function begin(ctx: ReturnType<typeof createRemoteShimContext>): Promise<v
     browserIdStored: ctx.browserIdStored,
     claimPending,
   });
-  if (approval !== 'dial') markRemoteApprovalReason(approval === 'lost' ? 'no-token' : approval);
+  if (approval !== 'dial') {
+    markRemoteApprovalReason(approval === 'lost' ? 'no-token' : approval);
+    ctx.storedView?.forget();
+  }
   if (approval === 'not-installed' || approval === 'no-token') {
     ctx.showPairingScreen('');
     return;
@@ -104,6 +109,7 @@ async function begin(ctx: ReturnType<typeof createRemoteShimContext>): Promise<v
     return;
   }
   setRemoteConnectionState('connecting');
+  void ctx.storedView?.restore();
   if (!ctx.backgroundSuspended && shouldRunRemoteHeartbeat(document.visibilityState)) {
     void ctx.phone
       .start()

@@ -7,7 +7,9 @@ import type { DesktopApi, SessionSnapshot } from '../shared/contract';
 import { createProtocolRouter, type PhoneProtocolAdapter, type PhoneProtocolHost } from './remote-shim-protocol';
 import { createRemoteApi } from './remote-shim-api';
 import { sectionsSourceFromFoldStore } from './section-store';
+import { remoteConnectionInterruptedError } from './remote-connection-state';
 import type { RemoteShimContext } from './remote-shim-state';
+import { refusedOverStoredView } from './remote-stored-view';
 
 const REMOTE_STATE_GAP_EVENT = 'mixdog:remote-state-gap';
 
@@ -39,6 +41,10 @@ export function createPhoneApi(
     leg: boot.leg,
   });
 
+  const call: typeof router.call = (method, params, attempt, signal) =>
+    refusedOverStoredView(method, params)
+      ? Promise.reject(remoteConnectionInterruptedError())
+      : router.call(method, params, attempt, signal);
   const fanOut = <T>(listeners: Set<(value: T) => void>, value: T): void => {
     for (const listener of [...listeners]) {
       try {
@@ -87,7 +93,7 @@ export function createPhoneApi(
     },
     connect: boot.start,
     invoke: router.call,
-    call: router.call,
+    call,
     readCatalog: (_catalog: unknown, method: string) => router.call(method, []),
     fire: router.fire,
   });

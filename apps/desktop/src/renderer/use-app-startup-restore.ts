@@ -6,6 +6,7 @@ import { t } from './i18n';
 import { markBootStage } from './boot-metrics';
 import type { Snapshot } from './desktop-types';
 import type { NavigationSelection, WorkspaceSelection } from './navigation';
+import { isStoredViewShown } from './remote-connection-state';
 import { startupRestorePlan } from './renderer-logic.mjs';
 import type { SessionDockOpen } from './boot-session-read';
 import { warmSessionContextStatus } from './session-rail-info';
@@ -155,7 +156,11 @@ export function useAppStartupRestore({
     // A truly fresh New Task has no persisted route to validate. Its complete
     // shell can open immediately and adopt the background project catalog when
     // it arrives; persisted session/project routes still wait for authority.
+    const storedSessionKnown = Boolean(storedSessionId && sessions.some((session) => session.id === storedSessionId));
+    // A conversation this phone stored opens with no word of the PC, whose project list may be long in coming.
+    const opensStored = storedSessionKnown && isStoredViewShown();
     if (
+      !opensStored &&
       startupRestoreCatalogPending({
         projectCatalogReady,
         storedSessionId,
@@ -163,7 +168,6 @@ export function useAppStartupRestore({
       })
     )
       return;
-    const storedSessionKnown = Boolean(storedSessionId && sessions.some((session) => session.id === storedSessionId));
     if (startupRestoreSessionPending({ sessionCatalogReady, storedSessionId, storedSessionKnown })) return;
     restoredStartupNavigation.current = true;
     const plan = startupRestorePlan({

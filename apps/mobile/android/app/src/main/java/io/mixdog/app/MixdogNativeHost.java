@@ -210,6 +210,14 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
             result -> activity.runOnUiThread(() -> reply(replyProxy, id, result)));
         return;
       }
+      if (MixdogViewKeys.handles(method)) {
+        MixdogViewKeys.handle(
+            activity,
+            method,
+            safeArgs.optString("hostId", ""),
+            result -> activity.runOnUiThread(() -> reply(replyProxy, id, result)));
+        return;
+      }
       reply(replyProxy, id, handle(method, safeArgs, OriginPolicy.isBundled(origin)));
     } catch (Exception ignored) {
       // Malformed message: no answer.
@@ -316,6 +324,7 @@ public final class MixdogNativeHost implements WebViewCompat.WebMessageListener 
           Set<String> hostIds = ids == null ? null : new HashSet<>();
           for (int i = 0; ids != null && i < ids.length(); i++) hostIds.add(ids.optString(i));
           MixdogOrigins.save(activity, OriginPolicy.sanitize(list), hostIds);
+          MixdogViewKeys.keepOnly(activity, hostIds);
           return "true";
         case "getNativeCapabilities":
           return "{\"fileSave\":1,\"openExternal\":1}";

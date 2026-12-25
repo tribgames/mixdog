@@ -87,4 +87,70 @@ enum MixdogKeychain {
         else { return true }
         return ids.contains(hostId.lowercased())
     }
+
+    // MARK: - Stored view keys
+
+    // The key of each saved PC for the view the web app stores of it (remote-stored-view-vault.ts): 32 random bytes, the
+    // app's own (no access group), readable only while the phone is unlocked, never synced or migrated off this device.
+    // UNBUILT / UNVERIFIED: written on a PC that cannot build the iOS app.
+    private static let viewService = "io.mixdog.stored-view"
+
+    private static func viewKeyQuery(_ hostId: String?) -> [String: Any] {
+        var item: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: viewService,
+        ]
+        if let hostId { item[kSecAttrAccount as String] = hostId.lowercased() }
+        return item
+    }
+
+    /// Base64; nil for a PC not in the saved list, or without a usable Keychain.
+    static func viewKey(for hostId: String) -> String? {
+        var saved = hostIdsQuery()
+        saved[kSecReturnData as String] = true
+        saved[kSecMatchLimit as String] = kSecMatchLimitOne
+        var list: AnyObject?
+        guard !hostId.isEmpty,
+              SecItemCopyMatching(saved as CFDictionary, &list) == errSecSuccess,
+              let data = list as? Data,
+              let ids = try? JSONDecoder().decode([String].self, from: data),
+              ids.contains(where: { $0.lowercased() == hostId.lowercased() })
+        else { return nil }
+        var request = viewKeyQuery(hostId)
+        request[kSecReturnData as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitOne
+        var held: AnyObject?
+        if SecItemCopyMatching(request as CFDictionary, &held) == errSecSuccess, let key = held as? Data {
+            return key.base64EncodedString()
+        }
+        var made = Data(count: 32)
+        let filled = made.withUnsafeMutableBytes { buffer in
+            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
+        }
+        guard filled == errSecSuccess else { return nil }
+        var item = viewKeyQuery(hostId)
+        item[kSecValueData as String] = made
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess ? made.base64EncodedString() : nil
+    }
+
+    static func dropViewKey(for hostId: String) {
+        SecItemDelete(viewKeyQuery(hostId) as CFDictionary)
+    }
+
+    /// Drops the key of every PC not in the saved list.
+    static func keepViewKeys(of hostIds: [String]?) {
+        var request = viewKeyQuery(nil)
+        request[kSecReturnAttributes as String] = true
+        request[kSecMatchLimit as String] = kSecMatchLimitAll
+        var result: AnyObject?
+        guard SecItemCopyMatching(request as CFDictionary, &result) == errSecSuccess,
+              let items = result as? [[String: Any]]
+        else { return }
+        let saved = Set((hostIds ?? []).map { $0.lowercased() })
+        for item in items {
+            guard let account = item[kSecAttrAccount as String] as? String, !saved.contains(account) else { continue }
+            dropViewKey(for: account)
+        }
+    }
 }

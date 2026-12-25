@@ -365,6 +365,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
     material: RelayE2EEPairingMaterial & { approval?: string }
   ): Promise<boolean> => {
     if (!(await persistApproval(credential, material))) return false;
+    ctx.storedView?.forget();
     ctx.rosterCache.clear();
     ctx.visualizePages.clear();
     ctx.token = credential;
@@ -452,6 +453,7 @@ export const installRemotePairing = (ctx: RemoteShimContext): void => {
   // entry screen, which asks the desktop for a new approval; the device route
   // survives because it is a routing label, not a credential.
   const resetApprovalAndAsk = (message: string): void => {
+    ctx.storedView?.forget();
     ctx.viewBaselines.clear();
     ctx.rosterCache.clear();
     ctx.visualizePages.clear();

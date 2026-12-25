@@ -354,10 +354,15 @@ export function useSessionCatalog(
     const host = window.mixdogDesktop;
     if (typeof host?.subscribeSessions !== 'function') return;
     return host.subscribeSessions((next) => {
+      // What a phone stored of the list (remote-stored-view.ts): painted, and never taken for the host's word on anything.
+      if (isPartialCatalog(next)) {
+        setSessions((current) => withPartialCatalogRows(current, projectSessionRows(next)));
+        return;
+      }
       refreshVersion.current += 1; // in-flight polls must not overwrite
       commitProjectedRows(projectSessionRows(next), true);
     });
-  }, [commitProjectedRows, projectSessionRows]);
+  }, [commitProjectedRows, projectSessionRows, setSessions]);
 
   useEffect(() => {
     const host = window.mixdogDesktop;

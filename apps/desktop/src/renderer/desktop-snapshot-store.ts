@@ -234,6 +234,7 @@ const CONVERSATION_FIELDS = [
   'transcriptHistoryBefore',
   'transcriptHistoryAfter',
   'transcriptPreview',
+  'transcriptStored',
   'transcriptTurnKeys',
   'failedTurnKeys',
   'queued',

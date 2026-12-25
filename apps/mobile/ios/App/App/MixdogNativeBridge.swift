@@ -419,6 +419,7 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             let args = body?["args"] as? [String: Any]
             MixdogOriginPolicy.save(args?["origins"] as? [Any] ?? [])
             MixdogKeychain.saveHostIds(args?["hostIds"] as? [String])
+            MixdogKeychain.keepViewKeys(of: args?["hostIds"] as? [String])
             refreshUserScript()
             replyHandler(true, nil)
         case "getPushState":
@@ -469,6 +470,13 @@ final class MixdogNativeBridge: NSObject, WKScriptMessageHandlerWithReply, UNUse
             if let hostId = args?["hostId"] as? String, hostId.lowercased() == pending.lowercased() {
                 UserDefaults.standard.set("", forKey: Self.pendingLaunchKey)
             }
+            replyHandler(true, nil)
+        case "getStoredViewKey":
+            let args = body?["args"] as? [String: Any]
+            replyHandler(MixdogKeychain.viewKey(for: args?["hostId"] as? String ?? "") ?? NSNull(), nil)
+        case "dropStoredViewKey":
+            let args = body?["args"] as? [String: Any]
+            MixdogKeychain.dropViewKey(for: args?["hostId"] as? String ?? "")
             replyHandler(true, nil)
         case "takeLaunchTimes":
             replyHandler(takeLaunchTimes(), nil)

@@ -9,7 +9,12 @@ import { restoreParsesAhead } from './restore-parse-ahead';
 const RETURN_PARSE_BOUND_MS = 600;
 
 type Hold = { sessionId: string; kept: Snapshot; returned: boolean };
-type HoldState = { hold: Hold | null; restoreRevision: number };
+type HoldState = {
+  hold: Hold | null;
+  restoreRevision: number;
+  /** The lane the last hold let go of. */
+  released: Snapshot | null;
+};
 
 type SetHoldState = (update: (current: HoldState) => HoldState) => void;
 
@@ -48,7 +53,7 @@ function holdReleaser(setState: SetHoldState, latest: { current: Snapshot | null
     setState((current) => {
       if (current.hold !== from) return current;
       const changed = !conversationRowsEqual(latest.current, from.kept);
-      return { hold: null, restoreRevision: current.restoreRevision + (changed ? 1 : 0) };
+      return { hold: null, restoreRevision: current.restoreRevision + (changed ? 1 : 0), released: from.kept };
     });
   };
 }
@@ -64,11 +69,24 @@ export function useReturnHold(
   lane: Snapshot | null,
   parsesAhead: (next: Snapshot | null, shown: Snapshot | null) => Promise<unknown> | null = restoreParsesAhead
 ): ReturnHold {
-  const [state, setState] = useState<HoldState>({ hold: null, restoreRevision: 0 });
+  const [state, setState] = useState<HoldState>({ hold: null, restoreRevision: 0, released: null });
+  const committed = useRef<{ sessionId: string; lane: Snapshot | null }>({ sessionId, lane: null });
+  // The first state of the PC over what the phone stored of its last view (remote-stored-view.ts) is a return as well: the
+  // stored rows stay until the PC's are ready to take their place in one commit.
+  const stood = committed.current;
   const { hold } = state;
+  if (
+    !hold &&
+    stood.sessionId === sessionId &&
+    stood.lane?.transcriptStored &&
+    stood.lane !== state.released &&
+    lane &&
+    !lane.transcriptStored &&
+    document.visibilityState !== 'hidden'
+  )
+    setState({ ...state, hold: { sessionId, kept: stood.lane, returned: true } });
   const active = hold !== null && hold.sessionId === sessionId;
   const shown = active ? hold.kept : lane;
-  const committed = useRef({ sessionId, lane: shown });
   const latest = useRef(lane);
   latest.current = lane;
   useLayoutEffect(() => {

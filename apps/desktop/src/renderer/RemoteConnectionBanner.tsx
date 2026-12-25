@@ -4,6 +4,7 @@ import {
   currentRemoteConnectionState,
   isRemoteConnectionOutage,
   isRemoteDesktopOffline,
+  isStoredViewShown,
   subscribeRemoteConnectionState,
 } from './remote-connection-state';
 
@@ -122,7 +123,9 @@ function useRemoteOutage(): RemoteConnectionLineView {
     if (overlay !== 'due' || recovery !== 'lost') return;
     setOverlay('shown');
   }, [overlay, recovery]);
-  const down = recovery === 'lost' && (overlay === 'shown' || overlay === 'due');
+  // What stands from the last visit says so from its first frame, not once the wait has grown long.
+  const storedView = useSyncExternalStore(subscribeRemoteConnectionState, isStoredViewShown, () => false);
+  const down = storedView || (recovery === 'lost' && (overlay === 'shown' || overlay === 'due'));
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!down) {

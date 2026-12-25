@@ -195,11 +195,25 @@ export function setRemoteConnectionState(state: RemoteConnectionState): void {
   markRemoteConnectionTimeline(`state=${state}`);
   document.documentElement.dataset.mixdogRemoteConnection = state;
   delete document.documentElement.dataset.mixdogRemoteSync;
-  if (state === 'connected') delete document.documentElement.dataset.mixdogRemoteDesktop;
+  if (state === 'connected') {
+    delete document.documentElement.dataset.mixdogRemoteDesktop;
+    delete document.documentElement.dataset.mixdogRemoteStored;
+  }
   if (state === 'connected' && document.documentElement.dataset.mixdogRemotePhase) {
     document.documentElement.dataset.mixdogRemotePhase = 'connected';
     delete document.documentElement.dataset.mixdogRemoteError;
   }
+  window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
+}
+
+/** The page shows what this phone stored of its last visit (remote-stored-view.ts), and nothing of its PC yet: until this
+ *  connection has synced, or its pairing ends. Nothing shown can be acted on meanwhile. */
+export function isStoredViewShown(): boolean {
+  return typeof document !== 'undefined' && document.documentElement.dataset.mixdogRemoteStored === '1';
+}
+
+export function markStoredViewShown(): void {
+  document.documentElement.dataset.mixdogRemoteStored = '1';
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 
@@ -224,6 +238,7 @@ export function clearRemoteConnectionState(): void {
   delete document.documentElement.dataset.mixdogRemoteSync;
   delete document.documentElement.dataset.mixdogRemoteLeg;
   delete document.documentElement.dataset.mixdogRemoteRedialAt;
+  delete document.documentElement.dataset.mixdogRemoteStored;
   window.dispatchEvent(new window.Event(REMOTE_CONNECTION_STATE_EVENT));
 }
 

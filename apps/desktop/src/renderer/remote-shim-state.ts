@@ -45,6 +45,7 @@ import {
 import { createRemotePageCache, type RemotePageCache } from './remote-page-cache';
 import { createRemoteTransportMediaClient, type RemoteTransportMediaClient } from './remote-transport-media-client';
 import { createRemoteSessionInbox } from './remote-session-inbox';
+import type { RemoteStoredView } from './remote-stored-view';
 import type { RemoteTransportPeer } from './remote-transport-peer';
 import type { SendAttempt, SendLink } from './remote-shim-call-watch';
 import { createRelayPayloadLimits, showRemoteToast, type PendingCall } from './remote-shim-payload-limit';
@@ -65,7 +66,7 @@ export const REMOTE_PAIRING_INVALID_EVENT = 'mixdog:remote-pairing-invalid';
 /** The E2EE channel to the PC is up (before any view sync). */
 export const REMOTE_SECURE_CHANNEL_READY_EVENT = 'mixdog:remote-secure-channel-ready';
 export const VISIBLE_SESSIONS_STORAGE_KEY = 'mixdog.remote-visible-sessions';
-const LAST_SESSION_STORAGE_KEY = 'mixdog.desktop-last-session.v1';
+export const LAST_SESSION_STORAGE_KEY = 'mixdog.desktop-last-session.v1';
 export const MAX_RESTORED_VISIBLE_SESSIONS = 8;
 
 /** The connection's mutable state. */
@@ -275,6 +276,8 @@ export interface RemoteShimServices {
   deviceKey: () => Promise<RelayE2EEDeviceKey | null>;
   /** Whether this pairing's PC has offered device keys, from its durable record; rejects when the record cannot be read. */
   deviceKeysOffered: () => Promise<boolean>;
+  /** What this phone stores of its last view (remote-stored-view.ts). */
+  storedView?: RemoteStoredView;
   // remote-shim-phone.ts
   /** The phone's connection (apps/mobile/src/phone-boot.ts). */
   phone: PhoneLink;
@@ -486,7 +489,10 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     stateListeners: new Set(),
     sessionsCatalog: createRemoteCatalog<DesktopSessionSummary>(),
     agentsCatalog: createRemoteCatalog<DesktopAgentPoolRow>(),
-    sessionInbox: createRemoteSessionInbox({ onGap: () => ctx.requestResync() }),
+    sessionInbox: createRemoteSessionInbox({
+      onGap: () => ctx.requestResync(),
+      onPublish: (update) => ctx.storedView?.heard(update),
+    }),
     viewSettledListeners: new Set(),
     sessionDeletedListeners: new Set(),
     termListeners: new Set(),
@@ -520,7 +526,7 @@ export const createRemoteShimContext = (): RemoteShimContext => {
     agentPoolDecoder: createKeyedListDeltaDecoder<DesktopAgentPoolRow>(),
     // Keyed to this pairing: another desktop or a re-pair never reads it.
     // Memory-only: the rows carry conversation titles, which the phone/browser
-    // never keeps on the device (remote-conversation-privacy.ts).
+    // keeps on the device only encrypted (remote-conversation-privacy.ts).
     rosterCache: createRemoteRosterCache<DesktopSessionSummary>({
       storage: null,
       scope: pairingScope,

@@ -33,8 +33,10 @@ export function useConversationTranscriptSource({
   const liveItems = Array.isArray(snapshot.items) ? snapshot.items : EMPTY_TRANSCRIPT_ITEMS;
   // What the host states of the window: an absent `transcriptHasOlder` is "says nothing" only when no history is stated.
   const stated = transcriptHistoryOf(snapshot);
+  // A stored view holds what it holds: nothing above it is read before the PC's own window takes its place.
+  const stored = snapshot.transcriptStored === true;
   const history = useTranscriptWindow(
-    historySessionId,
+    stored ? '' : historySessionId,
     liveItems,
     stated === 'unknown' ? undefined : stated === 'older',
     following,
@@ -76,7 +78,7 @@ export function useConversationTranscriptSource({
     /** Newer rows exist below the ones shown (the reader is in a past history stretch). */
     transcriptHasNewer: history.hasNewer,
     /** A draft has no older rows, including while its new session's first snapshot is on the way. */
-    transcriptHistoryStart: !historySessionId || history.atStart,
+    transcriptHistoryStart: !historySessionId || (stored ? stated === 'held' : history.atStart),
     /** A read of older rows is out: its page lands above the rows shown. */
     transcriptOlderReading: history.olderReading,
     /** The rows around a record the pane is to open at are read (a search hit outside the window). */

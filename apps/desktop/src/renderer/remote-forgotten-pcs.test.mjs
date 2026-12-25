@@ -54,13 +54,22 @@ async function openPage(t, { deviceId, hash = '', forgotten = [], usedAt = LAST_
       },
     },
   });
-  dom.window.mixdogNative = { platform: 'android', call: async () => null };
+  const viewKeys = new Set([HOME, OFFICE]);
+  dom.window.mixdogNative = {
+    platform: 'android',
+    call: async (method, args) => {
+      if (method === 'getStoredViewKey') return viewKeys.has(args.hostId) ? Buffer.alloc(32, 1).toString('base64') : null;
+      return method === 'dropStoredViewKey' ? viewKeys.delete(args.hostId) : null;
+    },
+  };
   const { saveDurablePairing, loadDurablePairing } = await import('./remote-pairing-durable.ts');
+  const { createStoredViewVault } = await import('./remote-stored-view-vault.ts');
   for (const id of [HOME, OFFICE]) {
     const keys = remotePairingKeys(ORIGIN, id);
     const held = pairing(id);
     for (const [name, value] of Object.entries({ ...held, paired: '1' })) localStorage.setItem(keys[name], value);
     await saveDurablePairing(keys.token, held);
+    await createStoredViewVault({ recordKey: keys.token, hostId: id, scope: id, current: () => true }).write('view');
   }
   const saved = [HOME, OFFICE].map((id) => ({ deviceId: id, name: id.slice(0, 4), lastConnectedAt: usedAt }));
   localStorage.setItem('mixdog.savedPcs', JSON.stringify(saved));
@@ -88,6 +97,8 @@ async function openPage(t, { deviceId, hash = '', forgotten = [], usedAt = LAST_
     held: (id) => localStorage.getItem(remotePairingKeys(ORIGIN, id).token),
     durable: async (id) => (await loadDurablePairing(remotePairingKeys(ORIGIN, id).token))?.token,
     offered: async () => (await (await import('./remote-saved-pcs.ts')).loadWebSwitcherPcs()).map((pc) => pc.id),
+    viewKeys: () => [...viewKeys],
+    views: () => [...indexedDB.databases.get('mixdog-remote-stored-view').get('views').keys()],
     forget,
   };
 }
@@ -102,6 +113,12 @@ test('a forgotten PC is not offered by another PC of its relay, whose own pairin
   assert.equal(document.cookie, '', 'done once');
   await settle(() => page.dials.length > 0);
   assert.match(page.dials[0], new RegExp(token(OFFICE)), 'the other PC connects as it did');
+});
+
+test('a forgotten PC leaves no stored view and no key of one; the other PC keeps its own', async (t) => {
+  const page = await openPage(t, { deviceId: OFFICE, forgotten: [HOME] });
+  await settle(() => page.views().length === 1 && page.viewKeys().length === 1);
+  assert.deepEqual([page.views(), page.viewKeys()], [[remotePairingKeys(ORIGIN, OFFICE).token], [OFFICE]]);
 });
 
 for (const [how, hash, ticket] of [

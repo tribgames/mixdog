@@ -34,6 +34,7 @@ for (const name of [
   'MixdogMessagingService',
   'MixdogNativeHost',
   'MixdogKeys',
+  'MixdogViewKeys',
   'NativePushCrypto',
   'MixdogFileSave',
   'FileSaveSessions',
@@ -312,6 +313,16 @@ check(
     swiftForgotten.includes('return contentHandler(content)') &&
     /MixdogKeychain\.showsPush\(from: hostId\) \? \[\.banner, \.list, \.sound\] : \[\]/u.test(swiftBridge),
   'ios shows no text, sound or action of a push from a PC removed from the phone, and nothing with the app open'
+);
+const viewKeysJava = read(`${javaDir}MixdogViewKeys.java`);
+const swiftKeychain = read('ios/App/Shared/MixdogKeychain.swift');
+check(
+  viewKeysJava.includes('"AndroidKeyStore"') &&
+    nativeHost.includes('MixdogViewKeys.keepOnly(activity, hostIds);') &&
+    manifest.includes('android:allowBackup="false"') &&
+    swiftKeychain.includes('kSecAttrAccessibleWhenUnlockedThisDeviceOnly') &&
+    swiftBridge.includes('MixdogKeychain.keepViewKeys(of: args?["hostIds"] as? [String])'),
+  'the stored view keys live in the system key store and go with a PC removed from the phone'
 );
 const policyCases = JSON.parse(read('test-vectors/origin-policy.json'));
 check(policyCases.allowed.length > 0 && policyCases.origin.length > 0, 'origin policy cases');

@@ -31,6 +31,11 @@ ${cases.allowed.map((c) => `    eq(OriginPolicy.isAllowed(${j(c.url)}, saved), $
     eq(OriginPolicy.showsPushFrom("0a1b", new HashSet<>()), false, "push after the only PC was removed");
     eq(OriginPolicy.showsPushFrom("", ids), true, "push from a PC that sends no id");
     eq(OriginPolicy.showsPushFrom("f9e8", null), true, "push before any ids were stored");
+    eq(StoredViewHosts.isSaved("0A1B", ids), true, "a saved PC may have a stored view");
+    eq(StoredViewHosts.isSaved("f9e8", ids), false, "a PC not saved may not");
+    eq(StoredViewHosts.isSaved("", new HashSet<>(Arrays.asList(""))), false, "nor a page that names none");
+    eq(StoredViewHosts.isSaved("0a1b", null), false, "nor any before a list was reported");
+    eq(StoredViewHosts.forgotten(new HashSet<>(Arrays.asList("0a1b", "f9e8")), ids), new HashSet<>(Arrays.asList("f9e8")), "a forgotten PC loses its key");
     if (failures > 0) System.exit(1);
     System.out.println("origin policy (java): ok");
   }
@@ -575,6 +580,7 @@ try {
   const pkg = join(dir, 'io', 'mixdog', 'app');
   mkdirSync(pkg, { recursive: true });
   cpSync(join(root, 'android/app/src/main/java/io/mixdog/app/OriginPolicy.java'), join(pkg, 'OriginPolicy.java'));
+  cpSync(join(root, 'android/app/src/main/java/io/mixdog/app/StoredViewHosts.java'), join(pkg, 'StoredViewHosts.java'));
   writeFileSync(join(pkg, 'OriginPolicyCheck.java'), source);
   for (const name of ['PendingActionQueue', 'NavigationPolicy', 'WebViewInsets']) {
     cpSync(join(root, `android/app/src/main/java/io/mixdog/app/${name}.java`), join(pkg, `${name}.java`));
@@ -600,6 +606,7 @@ try {
       dir,
       ...[
         'OriginPolicy',
+        'StoredViewHosts',
         'PendingActionQueue',
         'NavigationPolicy',
         'WebViewInsets',

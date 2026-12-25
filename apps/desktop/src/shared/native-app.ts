@@ -154,6 +154,11 @@ export interface MixdogNativeCalls extends NativeFileSaveCalls {
   /** Bundled pairing screen only: the relay origins the WebView may load, and the saved PCs' device ids
    *  (a notification from any other PC is not shown; on iOS, not its text). */
   setAllowedOrigins: [{ origins: string[]; hostIds: string[] }, boolean];
+  /** A saved PC's key for the view this phone stores of it (remote-stored-view-vault.ts): 32 random bytes in base64, made on
+   *  the first call and kept by the system's key store. It goes when the PC leaves the saved list. `null` for a PC not saved,
+   *  without a usable key store, and from older shells: nothing is stored then. */
+  getStoredViewKey: [{ hostId: string }, string | null];
+  dropStoredViewKey: [{ hostId: string }, boolean | null];
 }
 
 export interface MixdogNativeInfo {

@@ -361,7 +361,10 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
         includeIgnored === true,
         includeDirectories === true,
       ]),
-    getSnapshot: () => call('getSnapshot'),
+    getSnapshot: () => {
+      const answer = call<Awaited<ReturnType<DesktopApi['getSnapshot']>>>('getSnapshot');
+      return ctx.storedView ? ctx.storedView.orStored(answer) : answer;
+    },
     subscribeState: (listener) => listenOn(stateListeners, listener),
     termEnsure: (id, cwd, shell, size) =>
       call('termEnsure', size ? [id, cwd ?? null, shell ?? null, size] : [id, cwd ?? null, shell ?? null]),

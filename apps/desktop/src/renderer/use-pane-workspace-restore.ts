@@ -276,6 +276,7 @@ function validateRestoredSessions(
   // Subscribed before the read is issued: a push that lands meanwhile is not lost.
   stops.push(
     api?.subscribeSessions?.((rows) => {
+      if (isPartialCatalog(rows)) return;
       pushed = true;
       takeCatalog(rows);
     })
