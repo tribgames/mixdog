@@ -388,7 +388,11 @@ test('a browser reads a confirmed lane itself in Range windows into one Blob, wi
     [LANE_URL, LANE_WINDOW_BYTES, LANE_WINDOW_BYTES],
     [LANE_URL, LANE_WINDOW_BYTES * 2, 5],
   ]);
-  assert.deepEqual(methods(host.calls), ['authorize', 'begin'], 'no RPC range read and no abort of the lane lease');
+  assert.deepEqual(
+    methods(host.calls),
+    ['authorize', 'begin', 'finish'],
+    'no RPC range read; the PC hears the read is over'
+  );
   assert.deepEqual(
     progress.filter(([phase]) => phase === 'downloading').map(([, received]) => received),
     [LANE_WINDOW_BYTES, LANE_WINDOW_BYTES * 2, size]
@@ -414,8 +418,11 @@ test('a lane read the worker keeps refusing as changed fails after one start ove
   const failure = await run(env).catch((reason) => reason);
   assert.equal(failure.reason, 'changed');
   assert.equal(delivered.length, 0);
-  // The leases belong to the lane once the worker answered; nothing to abort over RPC.
-  assert.deepEqual(methods(host.calls), ['authorize', 'begin', 'authorize', 'begin']);
+  assert.deepEqual(
+    methods(host.calls),
+    ['authorize', 'begin', 'authorize', 'begin', 'abort'],
+    'the last lease is let go'
+  );
 });
 
 test('a 40 MiB download is handed to the browser without reading the file into the page', async () => {
@@ -461,11 +468,11 @@ test('a browser lease renewed where its lane is unavailable is finished over RPC
     const ended = host.calls.filter(([method]) => method === 'finish' || method === 'abort');
     if (fails) {
       assert.equal(outcome.reason, 'not-found');
-      assert.deepEqual(ended, [['abort', 't2']], 'the RPC lease is released once; the lane lease is the worker’s');
+      assert.deepEqual(ended, [['abort', 't2']], 'the renewed lease is released once; the PC ended the first');
     } else {
       assert.equal(outcome.destination, 'blob');
       assert.equal(delivered[0].target.blob.size, 10);
-      assert.deepEqual(ended, [['finish', 't2']], 'the RPC lease is finished once; the lane lease is the worker’s');
+      assert.deepEqual(ended, [['finish', 't2']], 'the renewed lease is finished once; the PC ended the first');
     }
   }
 });

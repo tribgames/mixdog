@@ -8,6 +8,7 @@ import React, { act } from 'react';
 import { DESKTOP_TOAST_EVENT } from './desktop-toasts.tsx';
 import { FileDownloadError } from '../shared/file-downloads.ts';
 import { startFileDownload } from './file-download-panel.tsx';
+import { defaultFileDownloadEnvironment } from './file-download-transfer.ts';
 import {
   MarkdownLink,
   MarkdownOpenFileContext,
@@ -332,6 +333,38 @@ test('Cancel removes the row and releases a grant that arrives afterwards', asyn
   resolveGrant();
   await tick();
   assert.deepEqual(calls, ['authorize', 'abort:g1']);
+});
+
+test('Cancel while the browser’s share sheet is open ends the download: the row goes, and the file downloads again', async (t) => {
+  const f = setup(t);
+  const { env, calls } = scriptedEnv({ authorize: async () => grant });
+  const { deliver } = defaultFileDownloadEnvironment();
+  env.deliver = deliver;
+  const sheets = [];
+  const links = [];
+  navigator.canShare = () => true;
+  navigator.share = () => new Promise((_resolve, reject) => sheets.push(reject));
+  t.after(() => {
+    delete navigator.canShare;
+    delete navigator.share;
+  });
+  f.doc.addEventListener('click', (event) => event.target.closest('a[download]') && links.push(event.target.download));
+  const start = () =>
+    act(async () => startFileDownload({ kind: 'project', sessionId: 's1', relPath: 'report.pdf' }, 'report.pdf', env));
+  await start();
+  await tick();
+  assert.equal(f.rowStatus(), 'Saving on this device…');
+  await f.click(f.button('Cancel download of report.pdf'));
+  assert.equal(f.panel(), null);
+  await start();
+  await tick();
+  assert.deepEqual([calls, sheets.length, f.rowStatus()], [['authorize', 'authorize'], 2, 'Saving on this device…']);
+  // The browser gives the first sheet up only now: it saves nothing behind the user's back.
+  sheets[0](new DOMException('Lost its activation', 'NotAllowedError'));
+  await tick();
+  assert.deepEqual(links, []);
+  await f.click(f.button('Cancel download of report.pdf'));
+  assert.equal(f.panel(), null);
 });
 
 /** A native shell with scripted finish and share answers. */

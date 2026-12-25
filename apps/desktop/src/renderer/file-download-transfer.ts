@@ -65,8 +65,12 @@ export interface FileDownloadEnvironment {
   /** Bytes `offset..offset+length` of a lane URL (a Range request the worker
    *  answers); rejects `changed` when the worker reports the file moved on. */
   readLane(url: string, offset: number, length: number, signal: AbortSignal): Promise<ArrayBuffer>;
-  /** Hands a lane URL or an assembled file to the browser. */
-  deliver(target: { url: string } | { blob: Blob }, transfer: FileDownloadTransfer): Promise<BrowserDelivery>;
+  /** Hands a lane URL or an assembled file to the browser. A share sheet still open when `signal` aborts saves nothing more. */
+  deliver(
+    target: { url: string } | { blob: Blob },
+    transfer: FileDownloadTransfer,
+    signal: AbortSignal
+  ): Promise<BrowserDelivery>;
   /** The count of the connection's completed (re)connects so far, taken as a
    *  read goes out. Absent: 0. */
   connectionMark?(): number;
@@ -610,7 +614,7 @@ export async function runFileDownload(
   let total = 0;
   const report = (progress: Omit<FileDownloadProgress, 'name' | 'total'>) => onProgress?.({ ...progress, name, total });
   report({ phase: 'preparing', received: 0 });
-  // The lease to finish or release over RPC; a browser's lease read on its lane is the worker's once it answered, and is neither.
+  // The lease to finish or release over RPC; one whose lane URL the browser downloads on its own is the browser's, and is neither.
   const state: RunState = { transferId: null, handle: null };
   const open = async (): Promise<{ grant: FileDownloadGrant; transfer: FileDownloadTransfer }> => {
     const grant = await abortable(
@@ -635,9 +639,7 @@ export async function runFileDownload(
   const reopen = async (previous: Lease): Promise<Lease> => {
     state.transferId = null;
     const { transfer } = await open();
-    const lane = previous.lane ? await confirmedLane(env, transfer, signal) : null;
-    if (lane && sink.kind === 'browser') state.transferId = null;
-    return { transfer, lane };
+    return { transfer, lane: previous.lane ? await confirmedLane(env, transfer, signal) : null };
   };
   try {
     const { grant, transfer } = await open();
@@ -660,14 +662,13 @@ export async function runFileDownload(
     const handOff = async (lease: Lease): Promise<FileDownloadOutcome> => {
       if (!lease.lane) throw new FileSaveError('browser-too-large');
       report({ phase: 'saving', received: 0 });
-      await env.deliver({ url: lease.lane }, lease.transfer);
+      await env.deliver({ url: lease.lane }, lease.transfer, signal);
       state.transferId = null; // the browser now owns the lease
       return outcome('lane', 'started');
     };
     if (transfer.size > BLOB_FALLBACK_MAX_BYTES) return await handOff({ transfer, lane });
     // Read by the page itself, so progress, errors and the share sheet stay
     // here instead of depending on how the browser treats a worker download.
-    if (lane) state.transferId = null;
     const parts: BlobPart[] = [];
     let last: Lease;
     try {
@@ -695,13 +696,12 @@ export async function runFileDownload(
       if (error instanceof TooLargeToHoldError) return await handOff(error.lease);
       throw error;
     }
-    if (state.transferId) {
-      await abortable(api.finish(state.transferId), signal);
-      state.transferId = null;
-    }
+    await abortable(api.finish(last.transfer.transferId), signal);
+    state.transferId = null;
     const blob = new Blob(parts, { type: last.transfer.mime });
     report({ phase: 'saving', received: total });
-    const delivered = await env.deliver({ blob }, last.transfer);
+    // No page can close a share sheet: a cancel ends the wait for it.
+    const delivered = await abortable(env.deliver({ blob }, last.transfer, signal), signal);
     const shareAgain = delivered === 'shared' ? null : (env.shareLater?.(blob, last.transfer) ?? null);
     return { ...outcome('blob', delivered), ...(shareAgain ? { shareAgain } : {}) };
   } catch (error) {
@@ -729,7 +729,8 @@ function clickDownload(url: string, name?: string): void {
  *  (a dismissed sheet is the user's choice), else a download link. */
 async function deliverInBrowser(
   target: { url: string } | { blob: Blob },
-  transfer: Pick<FileDownloadTransfer, 'name' | 'mime'>
+  transfer: Pick<FileDownloadTransfer, 'name' | 'mime'>,
+  signal?: AbortSignal
 ): Promise<BrowserDelivery> {
   if ('url' in target) {
     // Navigate through the worker, which marks its streamed response as an attachment.
@@ -743,7 +744,7 @@ async function deliverInBrowser(
       await navigator.share({ files: [file] });
       return 'shared';
     } catch (reason) {
-      if (reason instanceof DOMException && reason.name === 'AbortError') return 'dismissed';
+      if (signal?.aborted || (reason instanceof DOMException && reason.name === 'AbortError')) return 'dismissed';
       // Lost user activation (a slow read) and the like: the link still works.
     }
   }
@@ -963,7 +964,8 @@ export function defaultFileDownloadEnvironment(): FileDownloadEnvironment {
     laneUrl: fileDownloadLaneUrl,
     probeLane: probeLaneUrl,
     readLane: readLaneWindow,
-    deliver: deliverPreferNative,
+    deliver: (target, transfer, signal) =>
+      deliverPreferNative(target, transfer, (handed, named) => deliverInBrowser(handed, named, signal)),
     connectionMark: remoteConnectionMark,
     reconnected: remoteReconnected,
     shareLater: browserShareLater,
