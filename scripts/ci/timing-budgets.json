@@ -279,10 +279,7 @@
             }
           },
           "changes": {
-            "minutes": 1,
-            "steps": {
-              "Format check (rustfmt)": 1065561220.9
-            }
+            "minutes": 1
           }
         }
       }
@@ -597,7 +594,6 @@
           "release-all-platforms / full-release-coverage / changes": {
             "minutes": 1,
             "steps": {
-              "Format check (rustfmt)": 1065561274.2,
               "Read the proof of the release commit's base": 0.3
             }
           }

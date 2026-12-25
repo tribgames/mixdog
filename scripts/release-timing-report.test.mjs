@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { budgetKey, buildBudgetReport } from './release-timing-report.mjs';
+import * as timing from './release-timing-report.mjs';
+import { budgetKey, buildBudgetReport, buildReleaseTimingReport } from './release-timing-report.mjs';
 
 const CONFIG = {
   over: { percent: 25, minutes: 2 },
@@ -76,6 +77,45 @@ test('the slowest shard counts, and a failed or skipped job does not', () => {
   );
 });
 
+test('a skipped step, which GitHub may date to the year 1, and an impossible time count as nothing', () => {
+  const completed_at = at(1);
+  const never = '0001-01-01T00:00:00Z';
+  const run = job('build', 0, { Compile: 13 });
+  run.steps.push(
+    { name: 'Format', conclusion: 'skipped', started_at: never, completed_at },
+    { name: 'Format', conclusion: 'success', started_at: never, completed_at },
+    { name: 'Test', conclusion: 'skipped', started_at: at(0), completed_at: at(12) }
+  );
+  const { over } = report([[run]]);
+  assert.deepEqual([over[0].grew.step, over[0].grew.minutes], ['Compile', 13]);
+  const jobs = [run, job('late', 0, {}, { started_at: never }), job('off', 500, {}, { conclusion: 'skipped' })];
+  const release = buildReleaseTimingReport({ jobs });
+  assert.equal(release.currentWorkflowSeconds, 13 * 60);
+  assert.doesNotMatch(release.markdown, /Format|Test/);
+});
+
+test('the weekly report takes the last runs however old, no rehearsal, and none until three can outvote an outlier', () => {
+  const run = (id, extra = {}) => ({
+    id,
+    event: 'workflow_dispatch',
+    conclusion: 'success',
+    display_title: 'Deploy',
+    ...extra,
+  });
+  const deploys = [
+    run(9, { created_at: '2026-12-24' }),
+    run(8, { display_title: 'Release rehearsal on next' }),
+    run(7, { conclusion: 'failure' }),
+    run(6, { created_at: '2026-12-17' }),
+    run(5, { created_at: '2026-11-09' }),
+    run(4),
+  ];
+  assert.deepEqual(timing.lastRuns(deploys, 'workflow_dispatch', 3), [9, 6, 5]);
+  assert.deepEqual(timing.lastRuns(deploys.slice(0, 4), 'workflow_dispatch', 5), []);
+  const mixed = [run(3, { event: 'push' }), run(2, { event: 'pull_request' }), run(1), run(0, { event: 'push' })];
+  assert.deepEqual(timing.lastRuns(mixed, 'push', 10), [3, 1, 0]);
+});
+
 test('several runs count by their median, so one busy machine warns of nothing', () => {
   const runs = [11, 30, 10].map((minutes) => [job('build', 0, { Compile: minutes })]);
   assert.deepEqual(report(runs).warnings, []);
@@ -107,6 +147,8 @@ test('timing-budgets.json: every gate budget names a job of the gate, and Suite 
     for (const [name, budget] of Object.entries(jobs)) {
       assert.equal(budgetKey(name), name);
       assert.ok(budget.minutes > 0, name);
+      for (const [step, took] of Object.entries(budget.steps ?? {}))
+        assert.ok(took <= budget.minutes + 1, `${name}: ${step} ${took}`);
     }
   }
   const bases = new Set(
@@ -116,5 +158,6 @@ test('timing-budgets.json: every gate budget names a job of the gate, and Suite 
     for (const name of Object.keys(jobs)) assert.ok(bases.has(name.split(' (')[0]), `${name} is no job of the gate`);
   const health = readFileSync(new URL('.github/workflows/suite-health.yml', root), 'utf8');
   assert.match(health, /workflow_run:\s+workflows: \[Release Gate, Deploy\]/);
+  assert.doesNotMatch(health, /days ago|created=/, 'a rare workflow has too few runs in a span of time');
   for (const workflow of Object.keys(config.workflows)) assert.ok(health.includes(`'${workflow} `), workflow);
 });

@@ -71,17 +71,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           export BUDGET_REPORT="$RUNNER_TEMP/budget-report.md"
-          since=$(date -u -d '14 days ago' +%Y-%m-%d)
-          for of in 'release-gate.yml push' 'release-gate.yml pull_request' 'deploy.yml workflow_dispatch'; do
-            read -r workflow event <<< "$of"
-            runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?per_page=100&created=%3E%3D$since" \
-              | jq -r --arg event "$event" '[.workflow_runs[] | select(.conclusion == "success" and (.event == "pull_request") == ($event == "pull_request")) | .id][:10][]')
+          for of in 'release-gate.yml push 10' 'release-gate.yml pull_request 10' 'deploy.yml workflow_dispatch 3'; do
+            read -r workflow event count <<< "$of"
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?per_page=100&status=success" > "$RUNNER_TEMP/runs.json"
+            runs=$(node scripts/release-timing-report.mjs --last-runs "$RUNNER_TEMP/runs.json" "$event" "$count")
             files=()
             for run in $runs; do
               gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=30" > "$RUNNER_TEMP/$run.json"
               files+=("$RUNNER_TEMP/$run.json")
             done
-            if [ "${#files[@]}" -eq 0 ]; then echo "$workflow ($event): no successful run since $since"; continue; fi
+            if [ "${#files[@]}" -eq 0 ]; then echo "$workflow ($event): fewer than three successful runs"; continue; fi
             node scripts/release-timing-report.mjs --budgets "$workflow" "$event" "${files[@]}"
           done
       - name: Open, update or close the issue of the jobs over budget

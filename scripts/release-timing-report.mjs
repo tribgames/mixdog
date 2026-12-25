@@ -9,9 +9,16 @@ function payloadJobs(payload) {
   return pages.flatMap((page) => (Array.isArray(page?.jobs) ? page.jobs : []));
 }
 
-function elapsedSeconds(startedAt, completedAt) {
-  const start = Date.parse(startedAt || '');
-  const end = Date.parse(completedAt || '');
+// A step or job that never ran may carry the year 1 as its start, beside a real end.
+function instant(value) {
+  const time = Date.parse(value || '');
+  return time > 0 ? time : Number.NaN;
+}
+
+function elapsedSeconds({ conclusion, started_at: startedAt, completed_at: completedAt }) {
+  if (conclusion === 'skipped') return null;
+  const start = instant(startedAt);
+  const end = instant(completedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null;
   return Math.round((end - start) / 1000);
 }
@@ -19,7 +26,7 @@ function elapsedSeconds(startedAt, completedAt) {
 function timingRows(payload) {
   return payloadJobs(payload).flatMap((job) =>
     (job.steps || []).flatMap((step) => {
-      const seconds = elapsedSeconds(step.started_at, step.completed_at);
+      const seconds = elapsedSeconds(step);
       if (seconds === null) return [];
       return [
         {
@@ -34,9 +41,9 @@ function timingRows(payload) {
 }
 
 function workflowSeconds(payload) {
-  const jobs = payloadJobs(payload);
-  const starts = jobs.map((job) => Date.parse(job.started_at || '')).filter(Number.isFinite);
-  const ends = jobs.map((job) => Date.parse(job.completed_at || '')).filter(Number.isFinite);
+  const jobs = payloadJobs(payload).filter((job) => job.conclusion !== 'skipped');
+  const starts = jobs.map((job) => instant(job.started_at)).filter(Number.isFinite);
+  const ends = jobs.map((job) => instant(job.completed_at)).filter(Number.isFinite);
   if (starts.length === 0 || ends.length === 0) return null;
   return Math.round((Math.max(...ends) - Math.min(...starts)) / 1000);
 }
@@ -96,8 +103,8 @@ export function buildReleaseTimingReport(currentPayload, baselinePayload = []) {
   };
 }
 
-const minutesBetween = (start, end) => {
-  const seconds = elapsedSeconds(start, end);
+const minutesOf = (timed) => {
+  const seconds = elapsedSeconds(timed);
   return seconds === null ? null : seconds / 60;
 };
 
@@ -115,22 +122,39 @@ function measuredJobs(payload, budgets) {
   const slowest = new Map();
   for (const job of payloadJobs(payload)) {
     const key = budgetKey(job.name);
-    const minutes = minutesBetween(job.started_at, job.completed_at);
+    const minutes = minutesOf(job);
     if (!Object.hasOwn(budgets, key) || job.conclusion !== 'success' || minutes === null) continue;
     if ((slowest.get(key)?.minutes ?? -1) >= minutes) continue;
     const steps = new Map();
     for (const step of job.steps || []) {
-      const took = minutesBetween(step.started_at, step.completed_at);
+      const took = minutesOf(step);
       if (took !== null) steps.set(budgetKey(step.name), (steps.get(budgetKey(step.name)) ?? 0) + took);
     }
     // A re-run's kept jobs carry the times of the attempt that ran them, and a creation after their start.
-    slowest.set(key, { minutes, queued: minutesBetween(job.created_at, job.started_at), steps });
+    slowest.set(key, {
+      minutes,
+      queued: minutesOf({ started_at: job.created_at, completed_at: job.started_at }),
+      steps,
+    });
   }
   return slowest;
 }
 
 export function budgetsOf(config, workflow, event) {
   return config.workflows[workflow]?.[event === 'pull_request' ? 'pull_request' : 'main'] ?? null;
+}
+
+/**
+ * The last `count` runs a weekly median is taken of, newest first: of any age, since a release runs once or twice in two weeks.
+ * None below three: one outlier moves the median of fewer.
+ */
+export function lastRuns(runs, event, count) {
+  const ids = runs
+    .filter((run) => run.conclusion === 'success' && (run.event === 'pull_request') === (event === 'pull_request'))
+    // A rehearsal (deploy.yml run-name) runs another set of jobs.
+    .filter((run) => !run.display_title.startsWith('Release rehearsal'))
+    .map((run) => run.id);
+  return ids.length < 3 ? [] : ids.slice(0, count);
 }
 
 /** The budgeted jobs of one run, or the medians of several, against scripts/ci/timing-budgets.json. */
@@ -260,9 +284,19 @@ async function reportRelease([currentPath, baselinePath]) {
   );
 }
 
+async function printLastRuns([runsPath, event, count]) {
+  const { workflow_runs: runs } = await readJson(runsPath);
+  process.stdout.write(
+    lastRuns(runs, event, Number(count))
+      .map((id) => `${id}\n`)
+      .join('')
+  );
+}
+
 const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : '';
 if (invokedPath === import.meta.url) {
   const args = process.argv.slice(2);
   if (args[0] === '--budgets') await reportBudgets(args.slice(1));
+  else if (args[0] === '--last-runs') await printLastRuns(args.slice(1));
   else await reportRelease(args);
 }
