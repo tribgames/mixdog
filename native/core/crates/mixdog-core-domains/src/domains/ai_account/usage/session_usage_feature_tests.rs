@@ -172,8 +172,8 @@ async fn a_seated_thread_is_answered_without_reading_its_conversation() {
     assert_eq!(records.message_reads.load(Ordering::SeqCst), 1, "a header without a model is told by its rows");
 }
 
-/// An ACP agent's session is counted by the context the agent reports, as the session's own readout is, and by no
-/// number when the agent reported nothing: the ledger's zero of a turn that carried no usage is no count.
+/// An ACP agent's session with no measured tokens is counted by the context the agent reports, and by no number when the
+/// agent reported nothing: the ledger's zero of a turn that carried no usage is no count.
 #[tokio::test]
 async fn an_agent_sessions_row_figure_is_the_context_the_agent_reports_and_none_when_it_reports_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -191,6 +191,39 @@ async fn an_agent_sessions_row_figure_is_the_context_the_agent_reports_and_none_
     assert_eq!(sessions["agent_reported"]["tokens"].as_f64(), Some(9606.0));
     assert!(sessions["agent_silent"].get("tokens").is_none(), "{}", sessions["agent_silent"]);
     assert_eq!(sessions["loop_session"]["tokens"].as_f64(), Some(0.0));
+}
+
+/// The context an agent reports stands in for its tokens only while the ledger measured none of them: a measured session
+/// reads the ledger's total, a floor where some of its turns went unmeasured.
+#[tokio::test]
+async fn a_measured_agent_sessions_row_figure_is_the_ledgers_total() {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = ["measured", "partly", "unmeasured"]
+        .map(|id| (id.to_owned(), json!({ "provider": "acp-antigravity", "lastContextTokens": 9606 })))
+        .into_iter()
+        .collect();
+    let service = service(&dir, Arc::new(Records { extra, ..Records::default() })).await;
+    let row = |id: &str, session: &str, input: f64, output: f64, known: bool| -> mixdog_ledger::append::UsageRecord {
+        serde_json::from_value(json!({
+            "id": id, "ts": 1_767_268_800_000_i64, "day": "2026-01-01", "provider": "acp-antigravity", "model": "m", "kind": "oauth",
+            "sessionId": session, "ownerSessionId": "lead", "sourceType": "cli", "input": input, "output": output, "cacheRead": 0,
+            "cacheWrite": 0, "costUsd": null, "costSource": "unpriced", "origin": "live", "durationMs": 1,
+            "rates": if known { Value::Null } else { json!("{\"inputTokensKnown\":false}") },
+        }))
+        .unwrap()
+    };
+    let mut ledger = mixdog_ledger::db::Connection::open(dir.path().join("ledger.sqlite")).unwrap();
+    let rows = [
+        row("a", "measured", 40_000_000.0, 1_560_000.0, true),
+        row("b", "partly", 50_000.0, 10.0, true),
+        row("c", "partly", 0.0, 0.0, false),
+        row("d", "unmeasured", 0.0, 70.0, false),
+    ];
+    mixdog_ledger::append::append_batch(&mut ledger, &rows).unwrap();
+    let asked = usage_of(&service, "lead", Some(json!({ "sessionIds": ["measured", "partly", "unmeasured"], "agents": true }))).await;
+    let sessions = &asked["sessions"];
+    let of = |id: &str| (sessions[id]["tokens"].as_f64().unwrap(), sessions[id]["unmeasuredTurns"].as_f64().unwrap());
+    assert_eq!((of("measured"), of("partly"), of("unmeasured")), ((41_560_000.0, 0.0), (50_010.0, 1.0), (9606.0, 0.0)));
 }
 
 #[tokio::test]

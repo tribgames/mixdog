@@ -96,15 +96,18 @@ impl SessionUsageService {
         Ok(session_usage_snapshot(&bucket))
     }
 
-    /// A session on an ACP agent's route is counted by what the agent says its context holds, as the session's own
-    /// readout is: the turns' token sums are no size of it. An agent that reported nothing countable leaves the
-    /// session no figure, not zero.
+    /// A session on an ACP agent's route whose turns carried no measured tokens is counted by what the agent says its
+    /// context holds. An agent that reported nothing countable leaves the session no figure, not zero.
     async fn read_as_agent_reports(&self, session_id: &str, totals: &mut Value) {
         let Ok(header) = self.threads.header(&ThreadId::from(session_id)).await else { return };
         if !header.get("provider").and_then(Value::as_str).is_some_and(|provider| provider.starts_with("acp-")) {
             return;
         }
         let Some(totals) = totals.as_object_mut() else { return };
+        let count = |key: &str| totals.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+        if count("tokens") > 0.0 && count("unmeasuredTurns") < count("turns") {
+            return;
+        }
         let stale = header.get("lastContextTokensStaleAfterCompact") == Some(&Value::Bool(true));
         let reported = header.get("lastContextTokens").and_then(Value::as_f64).filter(|used| *used > 0.0 && !stale);
         match reported {
