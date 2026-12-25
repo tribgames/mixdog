@@ -132,6 +132,10 @@ async function run(): Promise<void> {
     results.select = await until(true);
     results.elsewhere = describe('client') ?? null;
     results.disabledChoice = await choose(1);
+    await engineOpen(false);
+    results.refused = [describe() ?? null, await read('s.matches(":open")')];
+    await press(100, 72);
+    await until(true);
     results.stale = await lists.choose(guest, { requestId: 'list_0', index: 0 }, cdp).then(
       () => 'sent',
       (error: Error) => error.message
@@ -202,6 +206,7 @@ async function run(): Promise<void> {
     results.relabelled = await changedBy('shift.options[1].text = "other"; void 0', 1);
     results.revalued = await changedBy('shift.options[1].value = "revalued"; void 0', 1);
     results.hidden = await changedBy('shift.options[2].style.display = "none"; void 0', 2);
+    results.disabledSince = await changedBy('shift.options[1].disabled = true; void 0', 1);
     // Its keys are the page's again at once.
     await read('shift.focus(); log.splice(0); void 0');
     await key('a', 65);

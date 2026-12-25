@@ -149,6 +149,29 @@ test('the keys and type-ahead walk the options, Enter chooses, and the focus goe
   assert.equal(document.activeElement, keyboard.current.isConnected ? keyboard.current : document.body);
 });
 
+test('a disabled option that is selected is neither active nor answered', async (t) => {
+  for (const key of ['Enter', ' ']) {
+    const { menu, answers, end } = await mount(t, { ...SELECT, selected: 1 });
+    assert.equal(active(menu()), undefined);
+    await press(menu(), key);
+    assert.deepEqual(answers, [['list_1', null]], 'both sides close without a choice');
+    await end();
+  }
+  const { menu, answers } = await mount(t, { ...SELECT, selected: 1 });
+  await press(menu(), 'ArrowDown');
+  await press(menu(), 'Enter');
+  assert.deepEqual(answers, [['list_1', 0]]);
+});
+
+for (const phone of [false, true])
+  test(`a press on the bars beside the picture tells the page to close its list (${phone ? 'phone' : 'window'})`, async (t) => {
+    const { menu, answers, page } = await mount(t, SELECT, { phone });
+    const bar = new window.PointerEvent('pointerdown', { bubbles: true, clientX: 500, clientY: 90 });
+    await act(async () => page.current.dispatchEvent(bar));
+    assert.equal(menu(), null);
+    assert.deepEqual(answers, [['list_1', null]]);
+  });
+
 for (const list of [SELECT, SUGGESTIONS])
   test(`a press outside the page closes a list of ${list.kind}`, async (t) => {
     const { menu, answers } = await mount(t, list);
@@ -179,7 +202,8 @@ test('Escape and the window losing focus close without a choice; a press on the 
   await left.end();
 
   const pressed = await mount(t, SELECT);
-  await act(async () => pressed.page.current.dispatchEvent(new window.PointerEvent('pointerdown', { bubbles: true })));
+  const onPicture = new window.PointerEvent('pointerdown', { bubbles: true, clientX: 500, clientY: 250 });
+  await act(async () => pressed.page.current.dispatchEvent(onPicture));
   assert.equal(pressed.menu(), null);
   assert.deepEqual(pressed.answers, [], 'the press itself closes the engine’s list');
 });

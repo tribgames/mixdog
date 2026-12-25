@@ -255,7 +255,11 @@ export function createBrowserPageLists(host: {
       // Closed meanwhile: nothing is left to close.
       if (!known && index === null) return;
       const option = known && index !== null ? known.list.options[index] : undefined;
-      if (!known || (index !== null && (!option || option.disabled))) throw new Error(LIST_CHANGED);
+      if (!known) throw new Error(LIST_CHANGED);
+      if (index !== null && (!option || option.disabled)) {
+        close(guest);
+        throw new Error(LIST_CHANGED);
+      }
       opened.delete(guest);
       if (!(await answer(known, index, press)) && index !== null) throw new Error(LIST_CHANGED);
     },

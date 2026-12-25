@@ -71,6 +71,7 @@ for (const [rendering, env] of [
     });
     assert.equal(seen.elsewhere, null, 'a list stands only where the person opened it');
     assert.match(seen.disabledChoice, /changed/);
+    assert.deepEqual(seen.refused, [null, false], 'a refused choice closes both lists');
     assert.match(seen.stale, /changed/);
     // Trusted input and change, and nothing of the keys that made the choice.
     assert.equal(seen.chosen[0], 'sent');
@@ -107,6 +108,7 @@ for (const [rendering, env] of [
       ['relabelled', ['first', 'other', 'third']],
       ['revalued', ['first', 'other', 'third']],
       ['hidden', ['first', 'other']],
+      ['disabledSince', ['first', 'other']],
     ]) {
       const { answer, ...rest } = seen[name];
       assert.match(answer, /changed/, name);

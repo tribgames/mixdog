@@ -1,5 +1,6 @@
 import { type CSSProperties, type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { DesktopBrowserPageList } from '../shared/contract';
+import { remoteBrowserImagePoint } from '../shared/remote-browser';
 import { intersectRects, viewportRect } from './anchored-panel';
 import { t } from './i18n';
 import { useMobileBack } from './mobile-back';
@@ -85,14 +86,14 @@ function placeAt(layer: Layer, natural: { width: number; height: number }, rtl: 
 /** The open list of the page's select or suggesting field. It is the page's: drawn inside the page's picture, which
  *  it cannot leave, and as the browser draws one, not as the app's own menus. */
 export function BrowserPageList(props: PageListProps) {
-  const { list, choose, keyboard, page, phone = false } = props;
+  const { list, choose, keyboard, page, picture, phone = false } = props;
   const { options, kind, rtl = false } = list;
   const isSelect = kind === 'select';
   const root = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [layer, setLayer] = useState<Layer | null>(null);
   const [position, setPosition] = useState<CSSProperties>({});
-  const [active, setActive] = useState(list.selected);
+  const [active, setActive] = useState(options[list.selected]?.disabled ? -1 : list.selected);
   const [answered, setAnswered] = useState(false);
   const typed = useRef({ text: '', at: 0 });
 
@@ -129,9 +130,13 @@ export function BrowserPageList(props: PageListProps) {
   const answerRef = useRef(answer);
   answerRef.current = answer;
   useEffect(() => {
-    const pressed = ({ target }: PointerEvent) => {
+    const pressed = ({ target, clientX, clientY }: PointerEvent) => {
       if (root.current?.contains(target as Node | null)) return;
-      answerRef.current(null, !page.current?.contains(target as Node | null));
+      // Only a press on the picture reaches the page; the bars beside it take none.
+      const bounds = page.current?.contains(target as Node | null) && picture.current?.getBoundingClientRect();
+      const { viewport } = latest.current.list;
+      const reaches = bounds && remoteBrowserImagePoint(bounds, viewport, { x: clientX, y: clientY });
+      answerRef.current(null, !reaches);
     };
     const left = () => answerRef.current(null);
     window.addEventListener('pointerdown', pressed, true);
@@ -144,7 +149,7 @@ export function BrowserPageList(props: PageListProps) {
         if (!focused || focused === document.body) keyboard?.current?.focus({ preventScroll: true });
       });
     };
-  }, [keyboard, page]);
+  }, [keyboard, page, picture]);
   useMobileBack(phone && open, () => answer(null));
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the active option is brought into sight as it changes and once the list has its height.
@@ -182,7 +187,7 @@ export function BrowserPageList(props: PageListProps) {
     if (key === 'ArrowDown') setActive(walk(active, 1));
     else if (key === 'ArrowUp') setActive(walk(active, -1));
     else if (key === 'Escape') answer(null);
-    else if (key === 'Enter' && active >= 0) answer(active);
+    else if (key === 'Enter' && (isSelect || active >= 0)) answer(active >= 0 ? active : null);
     else if (!isSelect) return;
     else if (key === 'PageDown') setActive(walk(active, PAGE_ROWS));
     else if (key === 'PageUp') setActive(walk(active, -PAGE_ROWS));

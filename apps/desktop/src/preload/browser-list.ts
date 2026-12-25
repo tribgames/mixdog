@@ -311,9 +311,8 @@ export function watchPageLists(ipc: Pick<IpcRenderer, 'on' | 'send'>): void {
     if (shown?.id !== id) return { taken: false };
     const { field, options } = shown;
     const option = index === null ? null : options[index];
-    if (option === undefined || (option && isDisabled(option))) return { taken: false };
     // The page changed its options since: the person chose from others, and sees these first.
-    if (option && !isAsTold(shown)) {
+    if (option === undefined || (option && (isDisabled(option) || !isAsTold(shown)))) {
       show(field);
       return { taken: false };
     }
