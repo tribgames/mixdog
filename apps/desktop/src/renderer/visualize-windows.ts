@@ -23,8 +23,6 @@ type VisualizeNote =
   | { type: 'pick'; sessionId: string; tabId: string }
   | { type: 'preview'; sessionId: string; target: string; exact: boolean; silent: boolean }
   | { type: 'missing'; sessionId: string; target: string }
-  /** The user closed the panel, not its last tab. */
-  | { type: 'closed'; sessionId: string }
   | { type: 'link'; sessionId: string; url: string }
   | { type: 'feedback'; sessionId: string; feedback: VisualizeFeedback }
   | { type: 'pin-open'; sessionId: string; pinId: string };

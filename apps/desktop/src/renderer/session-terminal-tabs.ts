@@ -280,14 +280,15 @@ export function giveTerminalTabs(): WindowTabs | null {
 
 /** The tabs of the separate window `key` come back to their places, those made there after them: to the main window, or with
  *  `given` to the window that holds the session's others. `given` is what that window handed over, by which its last change
- *  is not missed. */
-export function returnTerminalTabs(key: string, given?: unknown): void {
+ *  is not missed. The tab shown here stays the one shown, unless the returned ones are to be (`shows`). */
+export function returnTerminalTabs(key: string, given?: unknown, shows = false): void {
   const handed = given ? parseWindow(JSON.stringify(given)) : null;
   if (own && own.sessionId !== handed?.sessionId) return;
   const held = handed ?? openWindows().get(key);
   if (!held) return;
   const { sessionId } = held;
   const state = heldState(sessionId);
+  const shownHere = shows ? '' : getSessionTerminalTabs(sessionId).activeId;
   const back = new Map(held.tabs.map((tab) => [tab.id, tab]));
   const kept = state.tabs.filter((tab) => !held.closed.includes(tab.id)).map((tab) => back.get(tab.id) ?? tab);
   const made = held.tabs.filter((tab) => !kept.includes(tab));
@@ -295,7 +296,8 @@ export function returnTerminalTabs(key: string, given?: unknown): void {
   forgetWindow(key);
   commit(sessionId, {
     tabs,
-    activeId: [held.activeId, state.activeId, tabs[0]?.id].find((id) => tabs.some((tab) => tab.id === id)) ?? '',
+    activeId:
+      [shownHere, held.activeId, state.activeId, tabs[0]?.id].find((id) => tabs.some((tab) => tab.id === id)) ?? '',
     nextN: Math.max(state.nextN, held.nextN),
   });
 }

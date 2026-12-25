@@ -2062,7 +2062,6 @@ onVisualizeNote('preview', ({ sessionId, target, exact, silent }) => {
 onVisualizeNote('missing', ({ sessionId, target }) => {
   if (visualizeStandsHere(sessionId)) showVisualizeMissing(sessionId, target);
 });
-onVisualizeNote('closed', ({ sessionId }) => suppressVisualizeReveal(sessionId));
 onVisualizeNote('link', ({ sessionId, url }) => {
   if (visualizeConversationHere(sessionId) && browserPageRequestsAvailable())
     requestBrowserPage(sessionId, url, { newTab: true });

@@ -111,7 +111,7 @@ export interface SeparateWindowsApi {
   open(part: SeparatePart, handover?: SeparateHandover | Promise<SeparateHandover>): Promise<void>;
   focus(key: string): void;
   putBack(key: string, place?: SeparatePlace): void;
-  /** Ends the part with its window. */
+  /** Closes the window of a part that is gone: nothing of it is kept. */
   close(key: string): void;
   /** The windows open now. The main window reads it as it starts and keeps none of it: after a restart no part is out. */
   list(): Promise<SeparateWindowInfo[]>;
@@ -140,9 +140,9 @@ export interface SeparateSelf {
   onPanel(listener: (part: SeparatePart, handover: SeparateHandover, place: SeparatePlace) => void): () => void;
   /** Reaches the main window as a `message` event. */
   tell(message: SeparateMessage): void;
-  /** The put-back button and the window's own X. */
+  /** The page cannot show the part: it goes back to the window that can. */
   putBack(): void;
-  /** The content's own X: the part ends. */
+  /** The content's own X: as the window's. */
   end(): void;
   toggleMaximize(): void;
   /** The least size of the page what is open in it needs, in its own pixels; null for the kind's own. The window grows to

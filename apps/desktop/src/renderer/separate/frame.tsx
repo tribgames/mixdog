@@ -1,4 +1,3 @@
-import { Minimize2 } from 'lucide-react';
 import {
   Component,
   type ErrorInfo,
@@ -49,11 +48,6 @@ function partName(kind: SeparateKind): string {
   }
 }
 
-/** Settings are not a place of the main window: they end with their window instead of going back. */
-const leave = (self: SeparateSelf): void => (self.part.kind === 'settings' ? self.end() : self.putBack());
-const leaveLabel = (self: SeparateSelf): string =>
-  self.part.kind === 'settings' ? t('Close') : t('Back to the main window');
-
 /** What the content throws stays inside the frame, whose title bar still works. */
 class ContentBoundary extends Component<{ self: SeparateSelf; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -75,7 +69,7 @@ class ContentBoundary extends Component<{ self: SeparateSelf; children: ReactNod
         <div className="separate-failure" role="alert">
           <h1>{t('Could not draw this view')}</h1>
           <div className="separate-failure-actions">
-            <Button onClick={() => leave(self)}>{leaveLabel(self)}</Button>
+            <Button onClick={self.end}>{t('Close')}</Button>
             <Button variant="primary" onClick={() => this.setState({ failed: false })}>
               {t('Retry')}
             </Button>
@@ -184,17 +178,6 @@ function SeparateFrame({ self }: { self: SeparateSelf }) {
         {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the window's banner landmark, which takes a name. */}
         <header className="topbar" aria-label={t('Window bar')} {...titleBarGrip(self)}>
           <div className="titlebar-spacer" aria-hidden="true" />
-          {kind !== 'settings' && (
-            <button
-              type="button"
-              className="separate-return"
-              aria-label={t('Back to the main window')}
-              data-tooltip={t('Back to the main window')}
-              onClick={self.putBack}
-            >
-              <Minimize2 size={14} aria-hidden="true" />
-            </button>
-          )}
           <div className="titlebar-caption-space" aria-hidden="true" />
         </header>
         <div className="desktop-body">

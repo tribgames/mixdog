@@ -1,5 +1,5 @@
 // The parts of the app that stand in windows of their own: one window per part, from the pointer that takes it out to its
-// return. The windows themselves are windows.ts's; this is their life, and what the main window is told of it.
+// return or its end. The windows themselves are windows.ts's; this is their life, and what the main window is told of it.
 import type { Rectangle } from 'electron';
 
 import {
@@ -109,6 +109,8 @@ interface Entry {
   /** The main window was told that the part has left it. */
   announced: Promise<void>;
   live: boolean;
+  /** The part itself is gone: nothing of it is kept. */
+  dropped: boolean;
   crashes: number[];
   /** When it was asked for, for the diagnostics. */
   askedAt: number;
@@ -171,10 +173,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       key: separateKey(part),
       part,
       window: deps.create(part, bounds, {
-        close: () => {
-          if (part.kind === 'settings') end(entry.key);
-          else void putBack(entry.key, null);
-        },
+        close: () => void end(entry.key, true),
         moved: (phase) => movedByHand(entry, phase),
         resized: () => {
           remember(entry);
@@ -189,6 +188,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       settle,
       announced: Promise.resolve(),
       live: false,
+      dropped: false,
       crashes: [],
       askedAt: Date.now(),
       shownAt: 0,
@@ -535,17 +535,20 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     if (main?.visible()) main.focus();
   }
 
-  function end(key: string): void {
+  /** With `keeps` the user closed the window: the main one is given what it had, for the part's next opening there. */
+  async function end(key: string, keeps = false): Promise<void> {
     if (carry?.entry.key === key) letGo();
     const entry = entries.get(key);
-    if (!entry || entry.phase === 'ending') return;
+    if (!entry) return;
+    if (!keeps || entry.part.kind === 'settings') entry.dropped = true;
+    if (entry.phase === 'ending') return;
     remember(entry);
     entry.phase = 'ending';
-    void entry.announced.then(() => {
-      gone(entry);
-      tell({ type: 'closed', key, part: entry.part });
-      giveFocusBack();
-    });
+    if (over?.entry === entry) hold(entry, null);
+    const [handover] = await Promise.all([entry.dropped ? {} : collect(entry), entry.announced]);
+    gone(entry);
+    tell({ type: 'closed', key, part: entry.part, ...(entry.dropped ? {} : { handover }) });
+    giveFocusBack();
   }
 
   /** The content starts again in the same frame, from what it last had. */
@@ -560,7 +563,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     entry.live = false;
     deps.diagnose('separate-window-crashed', { kind: entry.part.kind, reason, recovery: action });
     if (action === 'reload') entry.window.reload();
-    else if (entry.part.kind === 'settings') end(entry.key);
+    else if (entry.part.kind === 'settings') void end(entry.key);
     else {
       rest(false);
       void putBack(entry.key, null);
@@ -570,7 +573,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
   function lost(entry: Entry): void {
     if (prepared === entry) prepared = null;
     entry.live = false;
-    if (entry.part.kind === 'settings') end(entry.key);
+    if (entry.part.kind === 'settings') void end(entry.key);
     else {
       if (carry?.entry === entry) rest(false);
       void putBack(entry.key, null);
@@ -655,7 +658,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       },
       end(contentsId: number): void {
         const entry = ofContents(contentsId);
-        if (entry) end(entry.key);
+        if (entry) void end(entry.key, true);
       },
       toggleMaximize(contentsId: number): void {
         ofContents(contentsId)?.window.toggleMaximize();
@@ -692,7 +695,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     },
     /** The main window went to the tray: settings are its own, the other parts stay. */
     mainHidden(): void {
-      end('settings');
+      void end('settings');
     },
     /** The main window is gone, or the app quits: its parts go with it, and are in it again when it is made anew. */
     dispose(): void {
