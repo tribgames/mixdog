@@ -5,7 +5,7 @@ import { WindowRouteRegistry } from './connections/window-routes.ts';
 import {
   sampleProcessMemory,
   sampleStartupProcessMemory,
-  shellRendererMemory,
+  shellRendererWorkingSet,
   tagRendererSurface,
 } from './process-memory-diagnostics.ts';
 
@@ -43,7 +43,7 @@ test('the idle-reclaim figure sums only shell renderer processes and counts them
       ].map(([pid, kb]) => ({
         pid,
         type: 'Tab',
-        memory: { workingSetSize: kb, peakWorkingSetSize: kb, privateBytes: kb / 2 },
+        memory: { workingSetSize: kb, peakWorkingSetSize: kb, privateBytes: kb },
       })),
     getAllWebContents: () => [local, server, page],
     browserPageWindow: (entry) => (entry === page ? { id: 3 } : null),
@@ -51,25 +51,23 @@ test('the idle-reclaim figure sums only shell renderer processes and counts them
     connectionIdFor: (id) => routes.connectionIdFor(id),
     localConnectionId: 'local',
   });
-  assert.deepEqual(shellRendererMemory(sample), { workingSetKb: 150, privateKb: 75, processes: 2 });
-  for (const metric of sample.processes) metric.privateKb = undefined;
-  assert.equal(shellRendererMemory(sample).privateKb, null, 'an OS that reports no private memory');
+  assert.deepEqual(shellRendererWorkingSet(sample), { workingSetKb: 150, processes: 2 });
 });
 
 test('memory diagnostics identify live surfaces without inferring roles from content or collapsing shared PIDs', () => {
   const local = contents(1, 710);
   const server = contents(2, 720);
   const page = contents(3, 730);
-  const cardShell = contents(4, 740);
-  const cardView = contents(5, 730);
+  const loginShell = contents(4, 740);
+  const loginSite = contents(5, 730);
   const unowned = contents(6, 750);
   const unknownWindow = contents(7, 760);
   const routes = new WindowRouteRegistry();
   routes.register(local, 'local');
   routes.register(server, 'not-for-diagnostics/private-host');
-  const cardWindow = { id: 104, webContents: cardShell };
-  tagRendererSurface(cardWindow, 'remote-host');
-  tagRendererSurface(cardWindow, 'capture', cardView);
+  const loginWindow = { id: 104, webContents: loginShell };
+  tagRendererSurface(loginWindow, 'browser-login-shell');
+  tagRendererSurface(loginWindow, 'browser-login-site', loginSite);
   const ownerWindowIds = new Map([
     [local, 101],
     [server, 102],
@@ -87,8 +85,8 @@ test('memory diagnostics identify live surfaces without inferring roles from con
       local,
       server,
       page,
-      cardShell,
-      cardView,
+      loginShell,
+      loginSite,
       unowned,
       unknownWindow,
       contents(8, 770, { destroyed: true }),
@@ -106,8 +104,8 @@ test('memory diagnostics identify live surfaces without inferring roles from con
     { rendererOsPid: 710, webContentsId: 1, windowId: 101, role: 'local-shell' },
     { rendererOsPid: 720, webContentsId: 2, windowId: 102, role: 'server-shell' },
     { rendererOsPid: 730, webContentsId: 3, windowId: 103, role: 'browser-page' },
-    { rendererOsPid: 740, webContentsId: 4, windowId: 104, role: 'remote-host' },
-    { rendererOsPid: 730, webContentsId: 5, windowId: 104, role: 'capture' },
+    { rendererOsPid: 740, webContentsId: 4, windowId: 104, role: 'browser-login-shell' },
+    { rendererOsPid: 730, webContentsId: 5, windowId: 104, role: 'browser-login-site' },
     { rendererOsPid: 750, webContentsId: 6, windowId: null, role: 'unclassified' },
     { rendererOsPid: 760, webContentsId: 7, windowId: 107, role: 'unclassified' },
   ]);
@@ -130,9 +128,9 @@ test('startup summary covers all unique Electron PIDs past the 32-row list cap, 
   const sharedPageA = contents(2, 2010);
   const sharedPageB = contents(3, 2010);
   const mixedPage = contents(4, 2011);
-  const mixedCapture = contents(5, 2011);
+  const mixedLogin = contents(5, 2011);
   routes.register(localShell, 'local');
-  tagRendererSurface({ id: 40, webContents: mixedCapture }, 'capture');
+  tagRendererSurface({ id: 40, webContents: mixedLogin }, 'browser-login-site');
 
   const rawMetrics = [];
   for (let i = 1; i <= 36; i += 1) {
@@ -152,7 +150,7 @@ test('startup summary covers all unique Electron PIDs past the 32-row list cap, 
 
   const sample = sampleStartupProcessMemory({
     getAppMetrics: () => rawMetrics,
-    getAllWebContents: () => [localShell, sharedPageA, sharedPageB, mixedPage, mixedCapture],
+    getAllWebContents: () => [localShell, sharedPageA, sharedPageB, mixedPage, mixedLogin],
     browserPageWindow: (entry) => (entry === sharedPageA || entry === sharedPageB || entry === mixedPage ? { id: 30 } : null),
     ownerWindow: (entry) => ({ id: entry.id }),
     connectionIdFor: (id) => routes.connectionIdFor(id),
@@ -178,7 +176,9 @@ test('startup summary covers all unique Electron PIDs past the 32-row list cap, 
     workingSet: { totalKb: 1000, reportedProcesses: 1, missingProcesses: 0, complete: true },
     privateMemory: { totalKb: 600, reportedProcesses: 1, missingProcesses: 0, complete: true },
   });
-  assert.deepEqual(sample.sharedRendererPids, [{ pid: 2011, roles: ['browser-page', 'capture'], webContentsCount: 2 }]);
+  assert.deepEqual(sample.sharedRendererPids, [
+    { pid: 2011, roles: ['browser-login-site', 'browser-page'], webContentsCount: 2 },
+  ]);
   assert.equal(sample.byRole['shared-renderer'].processCount, 1);
   assert.equal(sample.byRole['unattributed-renderer'].processCount, 1);
   const buckets = Object.values(sample.byRole);

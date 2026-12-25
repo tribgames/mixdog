@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
 import type { DesktopBootContext, DesktopConnectionIdentity } from '../shared/contract';
 import { ipcErrorFromEnvelope } from '../shared/coded-error';
@@ -6,10 +6,8 @@ import { createBrowserTextureBridge } from './browser-texture';
 import { installCorePort } from './core-port';
 import { createHostApi } from './host-api';
 import { installLocalStorageLink } from './local-storage-link';
-import { installRendererMemory } from './renderer-memory';
 
 installLocalStorageLink(ipcRenderer);
-installRendererMemory(ipcRenderer, webFrame);
 
 /** `ipcRenderer.invoke` that rebuilds a refusal main returned as an error
  *  envelope (Electron drops an Error's custom `code` in transit). */

@@ -3,6 +3,9 @@ import type { App, BaseWindow, BrowserWindow, WebContents } from 'electron';
 export const MAX_LISTED_ELECTRON_PROCESSES = 32;
 
 type TaggedRendererRole =
+  | 'browser-login-shell'
+  | 'browser-login-site'
+  | 'browser-login-popup'
   | 'capture'
   | 'computer-cursor'
   | 'computer-pill'
@@ -196,11 +199,10 @@ function collectRendererAttribution<T extends RendererContents>(
   };
 }
 
-/** Memory of the app's own shell renderers only (browser pages and
- *  auxiliary surfaces excluded), with how many processes it summed. Private memory is null where the OS reports none. */
-export function shellRendererMemory(sample: ReturnType<typeof sampleProcessMemory>): {
+/** Working set of the app's own shell renderers only (browser pages and
+ *  auxiliary surfaces excluded), with how many processes it summed. */
+export function shellRendererWorkingSet(sample: ReturnType<typeof sampleProcessMemory>): {
   workingSetKb: number;
-  privateKb: number | null;
   processes: number;
 } {
   const shellPids = new Set(
@@ -208,12 +210,14 @@ export function shellRendererMemory(sample: ReturnType<typeof sampleProcessMemor
       .filter((row) => row.role === 'local-shell' || row.role === 'server-shell')
       .map((row) => row.rendererOsPid)
   );
-  const shells = sample.processes.filter((metric) => shellPids.has(metric.pid));
-  return {
-    workingSetKb: shells.reduce((sum, metric) => sum + (metric.workingSetKb || 0), 0),
-    privateKb: summarizeMetric(shells, (metric) => metric.privateKb).totalKb,
-    processes: shells.length,
-  };
+  let workingSetKb = 0;
+  let processes = 0;
+  for (const metric of sample.processes) {
+    if (!shellPids.has(metric.pid)) continue;
+    workingSetKb += metric.workingSetKb || 0;
+    processes += 1;
+  }
+  return { workingSetKb, processes };
 }
 
 export function sampleProcessMemory<T extends RendererContents>(sources: ProcessMemorySources<T>) {
