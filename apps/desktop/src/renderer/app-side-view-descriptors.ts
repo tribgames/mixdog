@@ -1,7 +1,7 @@
 import {
   Blocks,
   Bot,
-  CalendarDays,
+  Clock,
   EthernetPort,
   FileDiff,
   Folder,
@@ -62,10 +62,7 @@ export function createAppSideViewDescriptors(
       { id: 'extensions', label: t('Extensions'), icon: Blocks, onPrefetch: () => onPrefetch('extensions') },
     ],
     ['skills', { id: 'skills', label: t('Skills'), icon: ScrollText, onPrefetch: () => onPrefetch('skills') }],
-    [
-      'schedules',
-      { id: 'schedules', label: t('Schedules'), icon: CalendarDays, onPrefetch: () => onPrefetch('schedules') },
-    ],
+    ['schedules', { id: 'schedules', label: t('Schedules'), icon: Clock, onPrefetch: () => onPrefetch('schedules') }],
     [
       'webhooks',
       { id: 'webhooks', label: t('Webhooks'), icon: SatelliteDish, onPrefetch: () => onPrefetch('webhooks') },
