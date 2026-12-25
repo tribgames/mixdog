@@ -28,7 +28,7 @@ import {
   studioSlotAction,
   useStudioDrag,
 } from './studio-attach-drag';
-import { StudioInputIcon } from './studio-input-icon';
+import { StudioInputIcon, StudioPicture } from './studio-input-icon';
 import { studioRoomSize } from './studio-request-options';
 import { type StudioClip, type StudioInput, type StudioRoom, studioClock } from './studio-support';
 
@@ -260,7 +260,7 @@ function keptLabel(item: StudioKeptItem): string {
 }
 
 function KeptThumb({ item }: { item: StudioKeptItem }) {
-  return item.look ? <img src={item.look} alt="" draggable={false} /> : <StudioInputIcon input={item.input} />;
+  return <StudioPicture src={item.look} input={item.input} />;
 }
 
 /** Held-but-not-shown attachments beside the slots: a chip of their count opening what each is, where it is sent,
@@ -519,7 +519,7 @@ export function StudioWaySlots({
             if (!drag.justEnded()) void onOpenReference(reference, openIndex);
           }}
         >
-          <img src={reference.url} alt="" draggable={false} />
+          <StudioPicture src={reference.url} input="image" />
           <SlotCue action={cue} />
         </button>
         <button

@@ -27,7 +27,7 @@ import {
   type StudioSlotTarget,
   studioSlotOccupant,
 } from './studio-attachments';
-import { StudioInputIcon } from './studio-input-icon';
+import { StudioInputIcon, StudioPicture } from './studio-input-icon';
 import type { StudioReference } from './studio-media-types';
 import { namedFileType, studioMediaExtension } from './studio-pane-support';
 import type { MediaAsset, StudioClip, StudioInput } from './studio-support';
@@ -549,11 +549,7 @@ export function StudioDragGhost({
       data-small={source.from === 'slot' ? '' : undefined}
       aria-hidden="true"
     >
-      {source.look ? (
-        <img src={source.look} alt="" draggable={false} />
-      ) : (
-        <StudioInputIcon input={studioDragInputs(source)[0]} />
-      )}
+      <StudioPicture src={source.look} input={studioDragInputs(source)[0]} />
       {badge && (
         <span className="studio-drag-badge" data-tone={badge.danger ? 'danger' : undefined}>
           {badge.icon}

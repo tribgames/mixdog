@@ -1065,8 +1065,13 @@ html[data-mixdog-mobile-tabs] .studio-tile[data-size="tiny"] .studio-tile-warnin
   line-height: 1;
   pointer-events: none;
 }
-/* A video or audio clip among the references: its kind's mark on a plain plate. */
-.studio-ref-clip .studio-ref-open {
+/* Its clear parts show as two greys that dark and light drawings both stand out from. */
+:is(.studio-ref, .studio-slot-box, .studio-recent-pick, .studio-kept-stack, .studio-kept-thumb, .studio-drag-ghost)
+  img {
+  background: repeating-conic-gradient(var(--mx-grey-600) 0 25%, var(--mx-grey-700) 0 50%) 0 0 / 12px 12px;
+}
+/* A video or audio clip among the references, or a picture that cannot be shown: its kind's mark on a plain plate. */
+.studio-ref-open:has(> svg) {
   display: grid;
   place-items: center;
   border-radius: var(--mx-radius-md);
