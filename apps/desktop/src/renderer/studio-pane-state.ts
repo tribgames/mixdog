@@ -34,7 +34,13 @@ export type StudioArrivedDraft = {
 
 /** The composer draft — mode, per-kind lane and model, options, prompt — restored from
  *  the last session and saved while the pane is active. */
-export function useStudioDraft(active: boolean, api?: StudioApi, arrived: StudioArrivedDraft | null = null) {
+export function useStudioDraft(
+  active: boolean,
+  api?: StudioApi,
+  arrived: StudioArrivedDraft | null = null,
+  /** The stored draft is what another load of the pane was left with, the choice made last. */
+  resumes = false
+) {
   const [restoredDraft] = useState(() => (arrived ? null : readStudioDraftMetadata()));
   const [route, setRoute] = useState<{
     kind: MediaKind;
@@ -58,7 +64,7 @@ export function useStudioDraft(active: boolean, api?: StudioApi, arrived: Studio
   const model = route.routes[kind]?.model ?? '';
   const hydratedDefaultsForApi = useRef<StudioApi | null>(null);
   // What came from another window is the choice made last: only a default changed after that replaces it.
-  const keepsChoice = useRef(arrived !== null);
+  const keepsChoice = useRef(arrived !== null || resumes);
   const lastCoreDefaults = useRef<Partial<Record<MediaKind, StudioKindRoute>>>({});
   useEffect(() => {
     if (!active || !api) return;

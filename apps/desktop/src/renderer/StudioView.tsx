@@ -86,12 +86,12 @@ import { hostHandover, mediaJobHostFor } from './studio-media-job-host';
 import { onStudioNote, studioStandsAlone } from './studio-windows';
 
 /** The Studio pane. Parked, it is a hidden surface: the menus and popovers over it close with it. */
-export function StudioPane(props: Omit<ComponentProps<typeof StudioPaneSurface>, 'arrival'>) {
+export function StudioPane(props: Omit<ComponentProps<typeof StudioPaneSurface>, 'arrival' | 'resumes'>) {
   const shown = useSurfaceActive() && props.active !== false;
-  const { seq, state } = useStudioArrival(shown);
+  const { seq, state, resumes } = useStudioArrival(shown);
   return (
     <SurfaceActiveContext.Provider value={shown}>
-      <StudioPaneSurface key={seq} {...props} arrival={state} />
+      <StudioPaneSurface key={seq} {...props} arrival={state} resumes={resumes} />
     </SurfaceActiveContext.Provider>
   );
 }
@@ -109,6 +109,7 @@ function StudioPaneSurface({
   referenceStore,
   onOpenFile,
   arrival,
+  resumes,
 }: {
   api?: StudioApi;
   active?: boolean;
@@ -127,6 +128,8 @@ function StudioPaneSurface({
   onOpenFile?: AttachmentOpenFile;
   /** What the pane showed and held in the window it comes from; read as the pane is made. */
   arrival: StudioPaneState | null;
+  /** The stored draft is what the pane goes on from, its model too. */
+  resumes: boolean;
 }) {
   const [arrived] = useState(arrival);
   const [work] = useState(() => createStudioPaneWork());
@@ -145,7 +148,7 @@ function StudioPaneSurface({
     setOptions,
     prompt,
     setPrompt,
-  } = useStudioDraft(active, api, arrived?.draft);
+  } = useStudioDraft(active, api, arrived?.draft, resumes);
   // The open board (shared with the rail panel): the gallery shows only its
   // results and new runs join it; '' is "전체", every result.
   const { boards, openId: boardId, total: allCount, loaded: boardsLoaded } = useStudioBoards(api, active);
@@ -210,7 +213,7 @@ function StudioPaneSurface({
   // live decoders is what took the window down before).
   const [hoverId, setHoverId] = useState('');
   const [tileSize, updateTileSize] = useStudioTileSize();
-  const { jobs, runningKey, setJobs } = useStudioMediaJobs({
+  const { jobs, keepRequests, runningKey, setJobs } = useStudioMediaJobs({
     active,
     api,
     arrived,
@@ -773,7 +776,10 @@ function StudioPaneSurface({
     leaving: () => {
       if (studioStandsAlone()) void work.run(deferredDeletes.flush());
     },
-    takeStarted: (job) => setJobs((current) => [job, ...current]),
+    takeStarted: (job) => {
+      if (job.status === 'done') keepRequests([job]);
+      else setJobs((current) => [job, ...current]);
+    },
   });
 
   return (

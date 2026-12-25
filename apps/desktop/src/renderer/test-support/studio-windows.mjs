@@ -65,7 +65,11 @@ const BRIDGE = `
         return { absent: false };
       },
     },
-    invokeCapability: (request) => window.hostInvoke(request),
+    invokeCapability: async (request) => {
+      const result = await window.hostInvoke(request);
+      if (request.capability === 'startMediaJob') window.answered = (window.answered ?? 0) + 1;
+      return result;
+    },
     mediaUrl: (id) => '/media/' + id,
     separate: {
       on: () => () => {},
@@ -148,8 +152,12 @@ export const asset = (id, createdAt, extra = {}) => ({
   ...extra,
 });
 
-/** The core's store and runs, and the windows that hear of them. `answerStart` holds each start until it resolves. */
-export async function openCore(t, { works = 0, references = 3, answerStart = async () => {} } = {}) {
+/** The core's store and runs, and the windows that hear of them. `beforeRun` holds each start before its run exists,
+ *  `answerStart` its answer after that. */
+export async function openCore(
+  t,
+  { works = 0, references = 3, beforeRun = async () => {}, answerStart = async () => {} } = {}
+) {
   const { script, css } = await bundle();
   const shell = `<!doctype html><html lang="en"><head><style>${css} html,body,#root{height:100%;margin:0}
     #root{display:flex} #root>*{flex:1;min-width:0}</style><script>${BRIDGE}</script></head>
@@ -207,6 +215,7 @@ export async function openCore(t, { works = 0, references = 3, answerStart = asy
       starts.push(request);
       heard();
       const id = `run-${starts.length}`;
+      await beforeRun();
       const { lane, kind, model, options, prompt } = request;
       const job = {
         id,

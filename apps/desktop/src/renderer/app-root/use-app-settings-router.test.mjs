@@ -2,10 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
+import { OPEN_CONNECTORS_EVENT, takeDreaminaSettingsRequest } from '../connector-connect.ts';
+import { OPEN_PROVIDER_SETTINGS_EVENT } from '../open-provider-settings-event.ts';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { useAppSettingsRouter } from './use-app-settings-router.ts';
 
-async function mountRouter() {
+async function mountRouter(separate) {
   const { dom } = installTestDom(null, {
     html: '<!doctype html><html><body><div id="root"></div></body></html>',
     jsdom: { url: 'about:blank' },
@@ -14,6 +16,7 @@ async function mountRouter() {
   });
   globalThis.window.mixdogDesktop = {
     getRemoteAccessInfo: async () => null,
+    ...(separate ? { separate } : {}),
   };
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,5 +113,35 @@ test('where settings have a window of their own they open in it at the requested
     ['settings', null],
   ]);
   assert.equal(state.settingsOpen, false);
+  await unmount();
+});
+
+test('the settings a Studio window asks for open here before the Studio was ever shown', async () => {
+  const listeners = [];
+  const { unmount } = await mountRouter({
+    on: (listener) => {
+      listeners.push(listener);
+      return () => {};
+    },
+  });
+  const heard = [];
+  for (const name of [OPEN_PROVIDER_SETTINGS_EVENT, OPEN_CONNECTORS_EVENT])
+    window.addEventListener(name, () => heard.push(name));
+  const ask = (detail) => {
+    const event = {
+      type: 'message',
+      key: 'studio',
+      part: { kind: 'studio' },
+      message: { name: 'studio:settings', detail },
+    };
+    for (const listener of listeners) listener(event);
+  };
+  ask('providers');
+  assert.deepEqual(heard, [OPEN_PROVIDER_SETTINGS_EVENT]);
+  ask('connectors');
+  assert.equal(takeDreaminaSettingsRequest(), false);
+  ask('dreamina');
+  assert.equal(takeDreaminaSettingsRequest(), true);
+  assert.deepEqual(heard, [OPEN_PROVIDER_SETTINGS_EVENT, OPEN_CONNECTORS_EVENT, OPEN_CONNECTORS_EVENT]);
   await unmount();
 });

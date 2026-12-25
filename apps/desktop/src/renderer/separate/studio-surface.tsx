@@ -2,14 +2,9 @@ import { PanelRightClose, PanelRightOpen, Sparkles } from 'lucide-react';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import type { SeparateHandover } from '../../shared/separate-window';
-import {
-  OPEN_CONNECTORS_EVENT,
-  openConnectorsTab,
-  openDreaminaSettings,
-  takeDreaminaSettingsRequest,
-} from '../connector-connect';
+import { OPEN_CONNECTORS_EVENT, takeDreaminaSettingsRequest } from '../connector-connect';
 import { t } from '../i18n';
-import { OPEN_PROVIDER_SETTINGS_EVENT, openProviderSettings } from '../open-provider-settings-event';
+import { OPEN_PROVIDER_SETTINGS_EVENT } from '../open-provider-settings-event';
 import { useScrollProgress } from '../scroll-progress';
 import { SessionRailCard } from '../SessionRailCard';
 import { sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
@@ -21,6 +16,7 @@ import {
   arriveStudioState,
   collectStudioState,
   packStudioState,
+  resumeStudioState,
   type StudioHandover,
   unpackStudioState,
 } from '../studio-pane-handover';
@@ -29,6 +25,7 @@ import {
   type WorkbenchSideViewDescriptor,
   type WorkbenchSideViewId,
 } from '../workbench-side-view-layout';
+import { askStudioSettings } from './studio-settings';
 import './studio-surface.css';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 
@@ -36,6 +33,8 @@ type StudioPart = { kind: 'studio' };
 
 /** `studio` is absent where no pane stood to ask; the stored draft is shown then. */
 interface StudioPartHandover {
+  /** Names this one handover (`takeOver`). */
+  id?: string;
   board?: string;
   studio?: StudioHandover;
 }
@@ -43,38 +42,43 @@ interface StudioPartHandover {
 async function collect(): Promise<SeparateHandover> {
   const board = openStudioBoardId();
   const state = await collectStudioState();
-  const handover: StudioPartHandover = { board, ...(state ? { studio: packStudioState(state) } : {}) };
+  const id = globalThis.crypto.randomUUID();
+  const handover: StudioPartHandover = { id, board, ...(state ? { studio: packStudioState(state) } : {}) };
   return { ...handover };
 }
 
-/** The next Studio pane goes on from `handover`. */
+const TAKEN_KEY = 'mixdog.studio.taken-handovers';
+const TAKEN_KEPT = 50;
+
+/** Marks handover `id` as taken; false where a window took it before. */
+function firstTaken(id: string): boolean {
+  try {
+    const stored: unknown = JSON.parse(window.localStorage.getItem(TAKEN_KEY) ?? '[]');
+    const taken = Array.isArray(stored) ? stored.map(String) : [];
+    if (taken.includes(id)) return false;
+    window.localStorage.setItem(TAKEN_KEY, JSON.stringify([...taken, id].slice(-TAKEN_KEPT)));
+  } catch {
+    // Storage full or blocked: nothing newer is stored there either.
+  }
+  return true;
+}
+
+/** The next Studio pane goes on from `handover`. Main gives the same one again to a window that loads again, and to the
+ *  main window when its window ends without giving a newer: what was stored since then is shown. */
 function takeOver(handover: SeparateHandover): void {
-  const { board, studio } = handover as StudioPartHandover;
+  const { id, board, studio } = handover as StudioPartHandover;
+  if (id && !firstTaken(id)) {
+    resumeStudioState();
+    return;
+  }
   if (board !== undefined) openStudioBoard(board);
   if (studio) arriveStudioState(unpackStudioState(studio));
 }
 
-/** What the Studio asks of the settings, which the main window shows. */
-const OPEN_SETTINGS = 'studio:settings';
-const SETTINGS: Readonly<Record<string, () => void>> = {
-  providers: openProviderSettings,
-  connectors: openConnectorsTab,
-  dreamina: openDreaminaSettings,
-};
-
-const separate = typeof window === 'undefined' ? undefined : window.mixdogDesktop?.separate;
-if (separate && !separate.self) {
-  separate.on((event) => {
-    if (event.type === 'message' && event.message.name === OPEN_SETTINGS) SETTINGS[String(event.message.detail)]?.();
-  });
-}
-
 function useSettingsInMainWindow(): void {
   useEffect(() => {
-    const ask = (page: string) =>
-      window.mixdogDesktop?.separate?.self?.tell({ name: OPEN_SETTINGS, detail: page, raise: true });
-    const providers = () => ask('providers');
-    const connectors = () => ask(takeDreaminaSettingsRequest() ? 'dreamina' : 'connectors');
+    const providers = () => askStudioSettings('providers');
+    const connectors = () => askStudioSettings(takeDreaminaSettingsRequest() ? 'dreamina' : 'connectors');
     window.addEventListener(OPEN_PROVIDER_SETTINGS_EVENT, providers);
     window.addEventListener(OPEN_CONNECTORS_EVENT, connectors);
     return () => {

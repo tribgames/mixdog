@@ -17,6 +17,7 @@ import {
   settingsHaveWindow,
   type SettingsTour,
 } from '../separate/settings-window';
+import { followStudioSettings } from '../separate/studio-settings';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 
@@ -132,6 +133,7 @@ export function useAppSettingsRouter({
   useProviderModelsSync(window.mixdogDesktop);
   useSettingsChangeSync(window.mixdogDesktop);
   useEffect(followSettingsWindow, []);
+  useEffect(followStudioSettings, []);
 
   return {
     openSettings,
