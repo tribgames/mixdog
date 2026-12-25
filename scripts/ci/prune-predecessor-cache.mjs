@@ -32,11 +32,9 @@ export const CACHE_FAMILIES = [
   /^(main-native-cargo-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(relay-release-linux-(?:X64|ARM64)-)/i,
   /^(patch-test-cargo-)/i,
-  /^(graph-test-cargo-)/i,
   /^(browser-import-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(secure-desktop-cargo-(?:Linux|macOS|Windows)-)/i,
   /^(window-cargo-(?:Linux|macOS|Windows)-)/i,
-  /^(spawn-deps-(?:Linux|macOS|Windows)-(?:X64|ARM64)-)/i,
   /^(core-deps-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-(?:(?:zstd|gzip)-)?dev-controls-)/i,
   /^(mixdogd-dev-(?:linux|macos|windows)-(?:X64|ARM64)-nonshipping-)/i,
@@ -44,7 +42,7 @@ export const CACHE_FAMILIES = [
   /^(core-clippy-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(core-lint-units-(?:linux|macos|windows)-(?:X64|ARM64)-)/i,
   /^(mixdogd-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,
-  /^(core-release-(?:linux|macos|windows)-(?:X64|ARM64)-(?:shipping|nolto)-)/i,
+  /^(core-release-(?:linux|macos|windows)-(?:X64|ARM64)-shipping-)/i,
   // dependency-audit.yml
   /^(cargo-audit-(?:Linux|macOS|Windows)-)/i,
   // linux-native-tools.yml

@@ -32,13 +32,10 @@ test('familyOfKey groups successive versions per family without collapsing disti
     familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`),
     familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h2}`)
   );
-  assert.notEqual(
-    familyOfKey(`${PREFIX}${h1}`),
-    familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`)
-  );
+  assert.notEqual(familyOfKey(`${PREFIX}${h1}`), familyOfKey(`mixdogd-dev-linux-X64-nonshipping-${h1}`));
   assert.notEqual(
     familyOfKey(`core-release-linux-X64-shipping-${h1}`),
-    familyOfKey(`core-release-linux-X64-nolto-${h1}`)
+    familyOfKey(`core-release-windows-X64-shipping-${h1}`)
   );
   assert.equal(
     familyOfKey(`desktop-browser-import-v1-x64-windows-2022-${h1}`),

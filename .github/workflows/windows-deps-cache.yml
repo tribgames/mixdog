@@ -15,10 +15,10 @@ on:
       - native/core/crates/**/Cargo.toml
       - rust-toolchain.toml
       - .github/workflows/windows-deps-cache.yml
-  # An entry nobody read for seven days, or the least recently read one of a full cache, is gone: the run reads it, and
-  # builds it again where it is missing.
+  # An entry nobody read for seven days is gone: the run reads it, and builds it again where it is missing. Not daily: in a
+  # full cache the least recently read entry goes first, and a release's must not go before this one.
   schedule:
-    - cron: "41 3 * * *"
+    - cron: "41 3 * * 1,4"
   workflow_dispatch:
 
 permissions:
