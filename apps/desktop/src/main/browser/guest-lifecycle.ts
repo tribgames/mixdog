@@ -95,8 +95,9 @@ export function offscreenWindowOptions(nativeView = false): Electron.BrowserWind
       // These page owners are never shown. Offscreen rendering gives Chromium
       // a live compositor without activating a native window.
       offscreen,
-      // The pane's window goes fullscreen for the page (page-fullscreen); Electron would show this one as the page leaves it.
-      disableHtmlFullscreenWindowResize: true,
+      // The pane's window goes fullscreen for the page (page-fullscreen); Electron would show this one as the page
+      // leaves it. A natively presented page is left to Electron, which resizes its window.
+      disableHtmlFullscreenWindowResize: !nativeView,
       // Pages are throttled by default; page-power lifts it while a panel
       // displays the page or an agent command drives it.
       backgroundThrottling: true,

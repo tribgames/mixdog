@@ -1064,7 +1064,7 @@ function installBrowserApprovalHooks(mod: BrowserSubsystem): void {
     downloadsDir: () => app.getPath('downloads'),
     cardWindows: (sessionIds) =>
       separateWindows
-        .holders((part) => isBrowserViewPart(part) && sessionIds.includes(part.sessionId))
+        .listeners((part) => isBrowserViewPart(part) && sessionIds.includes(part.sessionId))
         .flatMap((contentsId) => separateWindowOf(contentsId) ?? []),
     surfaceSessionId: (sessionId) => mod.approvalSurfaceSessionId(sessionId, approvalSources),
     // These Electron dialogs are not core requests. Paired phones get only their waiting session ids.
