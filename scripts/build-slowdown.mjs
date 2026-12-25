@@ -32,6 +32,10 @@ function tail(file, bytes) {
 const lines = buildSlowdownLines(
   tail(join(values.logs, 'compile-times.log'), 9_000_000),
   tail(join(values.logs, 'slot-cache.log'), 1_000_000),
-  { since: Number(values.since), target: values.target }
+  {
+    since: Number(values.since),
+    target: values.target,
+    table: join(values.logs, '..', 'tools', 'rustc-slot-next', 'src', 'cache.rs'),
+  }
 );
 for (const line of lines) console.log(line);

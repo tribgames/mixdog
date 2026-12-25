@@ -155,19 +155,18 @@ export function testSlowdownLines(runs) {
 export function parseCompiles(text) {
   return text.split('\n').flatMap((line) => {
     const [end, , crate, kind, code, target, cpu] = line.replaceAll('\0', '').split('\t');
-    // Integration test targets share names such as `it` between crates.
-    if (code !== '0' || !crate?.startsWith('mixdog') || !(Number(cpu) >= 0)) return [];
-    return [
-      { end: Number(end), target, cpu: Number(cpu), key: `${crate} ${kind}`, checks: target.includes('-check-') },
-    ];
+    if (code !== '0' || !(Number(cpu) >= 0)) return [];
+    return [{ end: Number(end), target, cpu: Number(cpu), crate, kind, checks: target.includes('-check-') }];
   });
 }
 
 export function slowerCrates(compiles, { since, target }) {
   const { crate: limits } = LIMITS;
-  const built = compiles.filter((row) => row.end >= since && row.target === target);
-  const groups = new Map(built.map((row) => [`${row.key} ${row.checks}`, []]));
-  for (const row of compiles) groups.get(`${row.key} ${row.checks}`)?.push(row);
+  // Integration test targets share names such as `it` between crates.
+  const built = compiles.filter((row) => row.end >= since && row.target === target && row.crate.startsWith('mixdog'));
+  const keyOf = ({ crate, kind, checks }) => `${crate} ${kind}${checks ? ' (check)' : ''}`;
+  const groups = new Map(built.map((row) => [keyOf(row), []]));
+  for (const row of compiles) groups.get(keyOf(row))?.push(row);
   return [...groups.values()]
     .flatMap((rows) => {
       const values = rows.map((row) => row.cpu * 1000);
@@ -176,35 +175,44 @@ export function slowerCrates(compiles, { since, target }) {
       const now = quantile(values.slice(-limits.recent), 0.75);
       const normal = quantile(before, 0.75);
       const limit = { ratio: limits.ratio, floor: limits.floor * 1000 };
-      return over(now, normal, limit)
-        ? [{ name: `${rows[0].key}${rows[0].checks ? ' (check)' : ''}`, unit: 's CPU', now, normal }]
-        : [];
+      return over(now, normal, limit) ? [{ name: keyOf(rows[0]), unit: 's CPU', now, normal }] : [];
     })
     .sort((a, b) => b.now - b.normal - (a.now - a.normal));
 }
 
-// Libraries of this build that the shared cache refused to keep because they load a proc macro it does not list, so every
-// checkout compiles them again: { macro: libraries }.
-export function unsharedLibraries(text, { since, target }) {
-  const counts = {};
-  for (const line of text.split('\n')) {
-    const [at, , event, reason, , folder] = line.replaceAll('\0', '').split('\t');
+// Proc macros the cache's own table refuses for the libraries that name them (LOADED_NOT_CALLABLE beside its PROC_MACROS): known,
+// and nothing above them is refused.
+const KNOWN_REFUSALS = new Set(['document-features-0.2.12', 'paste-1.0.15', 'pastey-0.1.1']);
+
+// Libraries of this build that the shared cache refused because they load a proc macro it does not list, so every checkout
+// compiles them again: [{ macro, libraries, cpu }], CPU in seconds.
+export function unsharedLibraries(cacheLog, compiles, { since, target }) {
+  const refused = new Map();
+  for (const line of cacheLog.split('\n')) {
+    const [at, crate, event, reason, , folder] = line.replaceAll('\0', '').split('\t');
     const macro = /^proc macro (\S+) is not known/.exec(reason ?? '')?.[1];
-    if (event !== 'store-skipped' || !macro || Number(at) < since || folder?.trim() !== target) continue;
-    counts[macro] = (counts[macro] ?? 0) + 1;
+    if (!macro || Number(at) < since || folder?.trim() !== target) continue;
+    if (event !== 'store-skipped' && (event !== 'skip' || KNOWN_REFUSALS.has(macro))) continue;
+    refused.set(macro, (refused.get(macro) ?? new Set()).add(crate));
   }
-  return counts;
+  return [...refused].map(([macro, crates]) => {
+    const compiled = compiles.filter((row) => row.end >= since && row.target === target && row.kind === 'lib');
+    const cpu = compiled.filter((row) => crates.has(row.crate)).reduce((sum, row) => sum + row.cpu, 0);
+    return { macro, libraries: crates.size, cpu };
+  });
 }
 
+// `run.table`: the source file of the cache that lists the proc macros it knows.
 export function buildSlowdownLines(compileLog, cacheLog, run) {
   const lines = [];
-  const crates = slowerCrates(parseCompiles(compileLog), run);
+  const compiles = parseCompiles(compileLog);
+  const crates = slowerCrates(compiles, run);
   if (crates.length > 0) {
     lines.push(`[slowdown] build (upper quartile of the last ${LIMITS.crate.recent} compiles): ${listed(crates)}`);
   }
-  for (const [macro, count] of Object.entries(unsharedLibraries(cacheLog, run))) {
+  for (const { macro, libraries, cpu } of unsharedLibraries(cacheLog, compiles, run)) {
     lines.push(
-      `[slowdown] build: ${count} libraries are compiled again in every checkout: proc macro ${macro} is not in the shared cache's list (PROC_MACROS)`
+      `[slowdown] BUILD CACHE REFUSED ${libraries} libraries (${Math.round(cpu)} s CPU in this build, again in every checkout): proc macro ${macro} is unknown to it. Read the macro's source; if it reads only its input, add it to PROC_MACROS in ${run.table}`
     );
   }
   return lines;

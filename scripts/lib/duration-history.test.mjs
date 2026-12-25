@@ -105,11 +105,28 @@ test('a crate is slower when its recent compiles are, and only a run that compil
   assert.deepEqual(slowerCrates(parseCompiles(log), { since: since + 1, target: TARGET }), []);
 });
 
-test('libraries the shared cache refuses for an unlisted proc macro are counted for this run', () => {
-  const skipped = (at, target = TARGET) =>
-    `${at}.5\tmixdog_ai\tstore-skipped\tproc macro new_derive-1.0.0 is not known to read only its input\t9\t${target}`;
-  const log = [skipped(10), skipped(20), skipped(21), skipped(22, 'D:\\pool\\b-target')].join('\n');
-  assert.deepEqual(buildSlowdownLines('', log, { since: 20, target: TARGET }), [
-    "[slowdown] build: 2 libraries are compiled again in every checkout: proc macro new_derive-1.0.0 is not in the shared cache's list (PROC_MACROS)",
+test('a proc macro unknown to the shared cache is named with the libraries and CPU time it cost this run', () => {
+  const refused = (at, crate, { event = 'store-skipped', macro = 'new_derive-1.0.0', target = TARGET } = {}) =>
+    `${at}.5\t${crate}\t${event}\tproc macro ${macro} is not known to read only its input\t9\t${target}`;
+  const log = [
+    refused(10, 'mixdog_ai'),
+    refused(20, 'mixdog_ai'),
+    refused(21, 'user_of_new', { event: 'skip' }),
+    refused(22, 'rav1e', { event: 'skip', macro: 'paste-1.0.15' }),
+    refused(23, 'mixdog_core', { target: 'D:\\pool\\b-target' }),
+  ].join('\n');
+  const compiles = [
+    compile(10, 500, { crate: 'mixdog_ai' }),
+    compile(20, 40, { crate: 'mixdog_ai' }),
+    compile(21, 2, { crate: 'user_of_new' }),
+    compile(24, 90),
+  ].join('\n');
+  assert.deepEqual(buildSlowdownLines(compiles, log, { since: 20, target: TARGET, table: 'src/cache.rs' }), [
+    "[slowdown] BUILD CACHE REFUSED 2 libraries (42 s CPU in this build, again in every checkout): proc macro new_derive-1.0.0 is unknown to it. Read the macro's source; if it reads only its input, add it to PROC_MACROS in src/cache.rs",
   ]);
+  const known = refused(22, 'mixdog_ai', { macro: 'paste-1.0.15' });
+  assert.match(
+    buildSlowdownLines('', known, { since: 20, target: TARGET })[0],
+    /REFUSED 1 libraries .* paste-1\.0\.15/
+  );
 });
