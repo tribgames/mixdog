@@ -28,7 +28,7 @@ import { watchWake } from './wake-check.ts';
 export interface InstallTarget {
   mixdogDesktop?: DesktopApi;
   /** The host half, with the two boot values the preload reads from its launch arguments. */
-  mixdogDesktopHost?: DesktopHostApi & Partial<Pick<DesktopApi, 'bootContext' | 'connection'>>;
+  mixdogDesktopHost?: DesktopHostApi & Partial<Pick<DesktopApi, 'bootContext' | 'connection' | 'separate'>>;
   mixdogCorePort?: CorePortBridge;
 }
 

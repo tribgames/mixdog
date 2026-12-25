@@ -420,6 +420,7 @@ export const HOST_KEYS = {
 export const OPTIONAL_UNPROVIDED = [
   'bootContext',
   'connection',
+  'separate',
   'localPageSource',
   'listHostDirectories',
   'fileDownloads',
