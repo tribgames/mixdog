@@ -1125,6 +1125,7 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
         states: Mutex<HashMap<String, ThreadScopeState>>,
         reject_adopt: Mutex<HashMap<String, String>>,
         attempted_adopts: Mutex<Vec<(String, String)>>,
+        told_skills: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -1164,6 +1165,9 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
         }
         fn open_browser(&self, _: &str) {}
         fn announce_plugins(&self) {}
+        fn announce_skills(&self) {
+            self.told_skills.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
         async fn flush_skills_save(&self) {}
     }
 
@@ -1181,6 +1185,7 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
         ])),
         reject_adopt: Mutex::new(HashMap::from([("t-reject".to_owned(), "cas rejected".to_owned())])),
         attempted_adopts: Mutex::new(Vec::new()),
+        told_skills: 0.into(),
     });
     let env = OAuthEnv { store: Arc::new(MemoryStore::default()), plugin_data: dir.path().to_path_buf(), io: io.durability, installation: None };
     let glue = McpGlue::new(GlueInputs {
@@ -1200,7 +1205,7 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
     let host = Arc::new(GlueHost::new(glue.clone(), skill_catalog));
     let service = McpService::new(
         agent,
-        host,
+        host.clone(),
         glue.clone(),
         Arc::new(McpServerSecrets::new(Arc::new(NoSecrets), Env::default())),
         Path::new("/home/user").to_path_buf(),
@@ -1249,6 +1254,12 @@ async fn reconnect_mcp_opens_retired_thread_scope_and_refuses_missing_or_closed(
     let minted_rejected =
         lock(&surface.attempted_adopts).iter().find(|(thread, _)| thread == "t-reject").map(|(_, scope)| scope.clone()).expect("fresh scope was minted");
     assert!(hub.is_released(&minted_rejected), "unadopted minted scope must be released without leaking");
+
+    // A skill made, saved or removed changes a file, which no saved setting says: the clients are told through the surface.
+    let told = || surface.told_skills.load(std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(told(), 0);
+    mixdog_mcp::extension_service::ExtensionHost::announce(&*host, "skills").await;
+    assert_eq!(told(), 1);
 
     glue.release("t-retired");
     hub.close_all().await;

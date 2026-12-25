@@ -344,23 +344,25 @@ pub struct DaemonMcpSurface {
     surface: Arc<dyn ToolSurfaceStatus>,
     extensions: Arc<ConfigExtensions>,
     announce: Arc<dyn Fn() + Send + Sync>,
+    skills_changed: Arc<dyn Fn() + Send + Sync>,
     opener: Arc<UrlOpener>,
     generation: mixdog_core::run_host::surface_host::SurfaceGeneration,
 }
 
 impl DaemonMcpSurface {
     /// `cwd` reads `user-cwd.txt` of the data folder; `announce` is `announceStoredStateChange('plugins')`
-    /// (`McpInputs`' `PluginSeams.announce`).
+    /// (`McpInputs`' `PluginSeams.announce`); `skills_changed` tells the clients.
     pub fn new(
         cwd: UserCwd,
         headers: Arc<dyn ThreadHeaders>,
         surface: Arc<dyn ToolSurfaceStatus>,
         extensions: Arc<ConfigExtensions>,
         announce: Arc<dyn Fn() + Send + Sync>,
+        skills_changed: Arc<dyn Fn() + Send + Sync>,
         opener: Arc<UrlOpener>,
         generation: mixdog_core::run_host::surface_host::SurfaceGeneration,
     ) -> Arc<Self> {
-        Arc::new(Self { cwd, headers, surface, extensions, announce, opener, generation })
+        Arc::new(Self { cwd, headers, surface, extensions, announce, skills_changed, opener, generation })
     }
 }
 
@@ -626,6 +628,10 @@ impl McpSurface for DaemonMcpSurface {
 
     fn announce_plugins(&self) {
         (self.announce)();
+    }
+
+    fn announce_skills(&self) {
+        (self.skills_changed)();
     }
 
     async fn flush_skills_save(&self) {

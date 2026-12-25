@@ -3140,6 +3140,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             tool_surface.clone(),
             pre.extensions.clone(),
             plugins_announce.clone(), // cloned before it is moved to `announce:` below
+            Arc::new({
+                let config = config.clone();
+                move || config.announce_kept_elsewhere()
+            }),
             crate::mcp_surface::UrlOpener::new(
                 b.tokens.spawn_io,
                 (b.env)("SystemRoot").or_else(|| (b.env)("WINDIR")),
