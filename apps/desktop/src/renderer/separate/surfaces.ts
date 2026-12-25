@@ -10,6 +10,7 @@ const as = <P extends SeparatePart>(surface: SeparateSurface<P>): SeparateSurfac
 const SURFACES: Partial<Record<SeparateKind, LoadSurface>> = {
   settings: () => import('./settings-surface').then((module) => as(module.settingsSurface)),
   conversation: () => import('./conversation-surface').then((module) => as(module.separateSurface)),
+  browser: () => import('./browser-surface').then((module) => as(module.browserSurface)),
   terminal: () => import('./terminal-surface').then((module) => as(module.terminalSurface)),
   visualize: () => import('./visualize-surface').then((module) => as(module.visualizeSurface)),
 };
