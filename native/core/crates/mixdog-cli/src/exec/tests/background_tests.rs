@@ -119,10 +119,22 @@ async fn body_of(socket: &mut TcpStream) -> Option<Value> {
     }
 }
 
+/// The texts of a message's content, written as one string or as parts.
+fn texts(content: &Value) -> Vec<&str> {
+    match content {
+        Value::String(text) => vec![text],
+        parts => parts.as_array().into_iter().flatten().filter_map(|part| part["text"].as_str()).collect(),
+    }
+}
+
 /// How often each background command's completion was delivered to the model by the messages of `body`.
 fn delivered(body: &Value) -> [usize; 2] {
-    let users: String = body["messages"].as_array().into_iter().flatten().filter(|message| message["role"] == "user").map(Value::to_string).collect();
-    CALLS.map(|call| users.matches(&format!("<task-id>task-{call}</task-id>")).count())
+    let users: Vec<&str> =
+        body["messages"].as_array().into_iter().flatten().filter(|message| message["role"] == "user").flat_map(|message| texts(&message["content"])).collect();
+    CALLS.map(|call| {
+        let note = format!("<task id=\"{}\"", mixdog_protocol::short_note::short_id(&format!("task-{call}")));
+        users.iter().map(|text| text.matches(&note).count()).sum()
+    })
 }
 
 /// What the model writes to a request that delivered `seen`, once its commands started.
