@@ -17,6 +17,7 @@ use mixdog_ledger::repair::repair_usage_ledger;
 use mixdog_ledger::requests::RequestQuery;
 use mixdog_ledger::rollup::RollupQuery;
 use mixdog_ledger::schema::prepare;
+use mixdog_ledger::stats::UsageStatsOptions;
 use mixdog_ledger::sums::build_sums_step;
 
 /// 2026-01-01T12:00:00Z: the same calendar day in every time zone from UTC-12 to UTC+11.
@@ -224,6 +225,33 @@ async fn stale_days_are_stored_in_bounded_steps_and_the_cache_answers_the_rollup
     store_days(&mut conn, &read_before).unwrap();
     assert_eq!(step(&mut conn, now), 1);
     assert_eq!(step(&mut conn, now), 0);
+}
+
+/// A cache hit rate is that of the requests whose input was measured, for the totals, a provider and a model alike: a
+/// request of unknown input leaves it as it was, and a route with none measured has none.
+#[tokio::test]
+async fn a_cache_hit_rate_covers_the_measured_requests_of_a_period_that_holds_unmeasured_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = ledger(dir.path());
+    let request = |id: &str, model: &str, known: bool| {
+        let mut row = record(id, NOON_JAN_1, "2026-01-01", "acp-antigravity", None, "unpriced");
+        row.model = model.into();
+        (row.input, row.cache_read, row.cache_write) = if known { (50.0, 900.0, 50.0) } else { (0.0, 0.0, 0.0) };
+        row.rates = (!known).then(|| r#"{"inputTokensKnown":false}"#.into());
+        row
+    };
+    append_batch(&mut conn, &[request("a", "m", true), request("b", "m", false), request("c", "silent", false)]).unwrap();
+    let tokens = mixdog_rt::testing::tokens();
+    let reader = UsageReader::new(&dir.path().join("ledger.sqlite"), tokens.interactive_io, tokens.maintenance_io);
+    let options = UsageStatsOptions { days: serde_json::json!(7), ..UsageStatsOptions::default() };
+    let stats = reader.usage_stats(options, NOON_JAN_1 + 1).await.unwrap();
+    let provider = &stats["providers"][0];
+    for bucket in [&stats["totals"], provider] {
+        assert_eq!((bucket["cacheHitRate"].as_f64(), bucket["unmeasuredTurns"].as_f64()), (Some(0.9), Some(2.0)), "{bucket}");
+    }
+    let rates: BTreeMap<_, _> =
+        provider["models"].as_array().unwrap().iter().map(|row| (row["model"].as_str().unwrap(), row["cacheHitRate"].as_f64())).collect();
+    assert_eq!(rates, BTreeMap::from([("m", Some(0.9)), ("silent", None)]));
 }
 
 /// Requests whose provider reported no input are counted as such on their day, their route and their hour, beside the

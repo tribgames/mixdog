@@ -243,6 +243,32 @@ test('cache hit rates show one decimal in the summary, provider and model rows',
   );
 });
 
+test('a rate over the measured requests alone says so, in the summary and on every row; a whole or unknown one does not', async (context) => {
+  const render = harness(context);
+  const stats = snapshot();
+  const partial = { cacheHitRate: 0.9, turns: 3, unmeasuredTurns: 2 };
+  Object.assign(stats.totals, partial);
+  Object.assign(stats.providers[0], partial);
+  stats.providers[0].models = [
+    { ...stats.providers[0], model: 'partial' },
+    { ...stats.providers[0], model: 'whole', unmeasuredTurns: 0 },
+    { ...stats.providers[0], model: 'unknown', unmeasuredTurns: 3, cacheHitRate: null },
+  ];
+  await render({ data: { getUsageStats: stats }, request: async () => stats });
+  const note = t('The rate covers only the calls whose usage was reported.');
+  const shown = (node) => [node.textContent, node.title];
+  assert.deepEqual(shown(document.querySelector('.stats-mix header span')), [`${t('Cache hit rate')} 90.0%`, note]);
+  assert.deepEqual(
+    [...document.querySelectorAll('.stats-provider tr')].map((row) => shown(row.cells[7])),
+    [
+      ['90.0%', note],
+      ['90.0%', note],
+      ['90.0%', ''],
+      ['—', ''],
+    ]
+  );
+});
+
 test('incomplete session metadata is not exposed and an empty period says so', async (context) => {
   const render = harness(context);
   const stats = snapshot();

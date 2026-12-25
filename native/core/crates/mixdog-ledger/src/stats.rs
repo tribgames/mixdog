@@ -431,6 +431,13 @@ fn measured_ratio(unmeasured: f64, numerator: f64, denominator: f64, digits: i32
     js_number(if denominator > 0.0 { round_to(numerator / denominator, digits) } else { 0.0 })
 }
 
+/// The prompt share read from the cache, over the requests whose input was measured: one of unknown input carries no
+/// input and no cache, so it stands on neither side. `null` while requests ran and none was measured.
+fn cache_hit_rate(tally: &Tally) -> Value {
+    let prompt = tally.input + tally.cache_read + tally.cache_write;
+    measured_ratio(if prompt > 0.0 { 0.0 } else { num(tally.unmeasured_turns) }, tally.cache_read, prompt, 4)
+}
+
 fn output_speed(tally: &Tally) -> Value {
     let ms = num(tally.speed_ms);
     if ms > 0.0 { js_number(round_to(num(tally.speed_output) * 1000.0 / ms, 1)) } else { Value::Null }
@@ -467,7 +474,7 @@ pub fn session_usage_snapshot(bucket: &Value) -> Value {
     out.insert("costUsd".into(), js_number(round_to(tally.cost_usd, 6)));
     out.insert("costKnownTurns".into(), js_number(tally.cost_known_turns));
     out.insert("costUnpricedTurns".into(), js_number((tally.turns - tally.cost_known_turns).max(0.0)));
-    out.insert("cacheHitRate".into(), measured_ratio(tally.unmeasured_turns, tally.cache_read, tally.input + tally.cache_read + tally.cache_write, 4));
+    out.insert("cacheHitRate".into(), cache_hit_rate(&tally));
     Value::Object(out)
 }
 
@@ -475,7 +482,6 @@ fn export_route(route: &Route, total_tokens: f64) -> Map<String, Value> {
     let t = &route.tally;
     let tokens = t.tokens();
     let fresh = t.input + t.output;
-    let prompt = t.input + t.cache_read + t.cache_write;
     let unmeasured = num(t.unmeasured_turns);
     let unknown = unmeasured > 0.0 && unmeasured == t.turns;
     let mut out = Map::new();
@@ -499,7 +505,7 @@ fn export_route(route: &Route, total_tokens: f64) -> Map<String, Value> {
     put("costUnpricedTurns", js_number((t.turns - num(t.cost_known_turns)).max(0.0)));
     put("costCoverage", js_number(if t.turns > 0.0 { num(t.cost_known_turns) / t.turns } else { 0.0 }));
     put("share", measured_ratio(unmeasured, tokens, total_tokens, 6));
-    put("cacheHitRate", measured_ratio(unmeasured, t.cache_read, prompt, 4));
+    put("cacheHitRate", cache_hit_rate(t));
     put("costPerMTokens", js_number(if fresh > 0.0 { round_to(t.cost_usd / (fresh / 1_000_000.0), 4) } else { 0.0 }));
     put("outputPerTurn", js_number(if t.turns > 0.0 { round(t.output / t.turns) } else { 0.0 }));
     put("outputTokensPerSecond", output_speed(t));
@@ -666,7 +672,7 @@ fn export_totals(state: &State, effective_days: f64, session_totals: &[f64]) -> 
     put("cacheWrite", js_number(t.cache_write));
     put("cacheTokens", js_number(cache_tokens));
     put("totalTokens", js_number(total_tokens));
-    put("cacheHitRate", measured_ratio(t.unmeasured_turns, t.cache_read, t.input + t.cache_read + t.cache_write, 4));
+    put("cacheHitRate", cache_hit_rate(t));
     put("costUsd", js_number(round_to(t.cost_usd, 6)));
     put("costKnownTurns", js_number(t.cost_known_turns));
     put("costUnpricedTurns", js_number((t.turns - t.cost_known_turns).max(0.0)));

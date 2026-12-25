@@ -67,6 +67,11 @@ export function statsSpeed(value: unknown): string {
   return speed.toLocaleString(uiFormatLocale(), { maximumFractionDigits: speed < 10 ? 1 : 0 });
 }
 
+/** The note under a cache hit rate that leaves part of the row's requests out; none on a rate of all of them. */
+export function partialHitNote(row: Row): string | undefined {
+  return usageNumber(row.cacheHitRate) !== null && statsNumber(row.unmeasuredTurns) > 0 ? hitRateNote() : undefined;
+}
+
 export function statsPercent(value: unknown): string {
   if (usageNumber(value) === null) return '—';
   return `${(statsNumber(value) * 100).toFixed(1)}%`;

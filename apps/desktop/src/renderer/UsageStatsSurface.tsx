@@ -13,6 +13,7 @@ import { usageNumber, usageProviderLabel } from './usage-format';
 import {
   StatsValue,
   localDayKey,
+  partialHitNote,
   periodLabel,
   promptDetail,
   promptTokens,
@@ -76,7 +77,7 @@ function TokenMix({ totals, loading }: { totals: Row; loading: boolean }) {
       <header>
         <h4>{t('Token mix')}</h4>
         {(cache > 0 || loading) && (
-          <span>
+          <span title={partialHitNote(totals)}>
             {t('Cache hit rate')} <StatsValue value={statsPercent(totals.cacheHitRate)} loading={loading} />
           </span>
         )}
@@ -224,7 +225,9 @@ export function RouteCells({
       </td>
       <td className="stats-breakdown">{statsTokens(route.output)}</td>
       <td className="stats-breakdown">{statsTokens(route.cacheRead, incomplete)}</td>
-      <td className="stats-optional">{statsPercent(route.cacheHitRate)}</td>
+      <td className="stats-optional" title={partialHitNote(route)}>
+        {statsPercent(route.cacheHitRate)}
+      </td>
       <td className="stats-total-cell" aria-label={figureName(figures, t('Tokens'), tokensValue)}>
         {figures && <FigureMark mark={Coin} label={t('Tokens')} />}
         {tokensValue}
