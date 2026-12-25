@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { rememberBrowserIdentity } from './browser-identity.ts';
-import { createBrowserEmulation } from './emulation.ts';
+import { createBrowserEmulation, createPaneFrames } from './emulation.ts';
 
 function recordingEmulation(answer = () => ({})) {
   const calls = [];
@@ -101,6 +101,53 @@ test('a phone fit changes only the device metrics and gives back exactly the one
     busy.calls.map((call) => call.method),
     ['Emulation.setDeviceMetricsOverride', 'Emulation.clearDeviceMetricsOverride']
   );
+});
+
+test('a fit begun and ended before the page answered its preset leaves that preset in force and shown', async () => {
+  const answers = [];
+  const sent = [];
+  const reported = [];
+  const guest = {};
+  const emulation = createBrowserEmulation({
+    cdp: {
+      call: (_guest, method, params) => {
+        sent.push([method, params.width]);
+        return new Promise((resolve) => answers.push(resolve));
+      },
+    },
+    invalidateInteractionState() {},
+    onViewportChanged: (_guest, viewport) => reported.push(viewport?.width),
+    snapshotResult: async () => ({ text: '' }),
+  });
+  const changes = [
+    emulation.configureEmulation(guest, { width: 1280, height: 720 }),
+    emulation.fitMetrics(guest, { width: 411, height: 782, deviceScaleFactor: 2.625 }),
+    emulation.unfitMetrics(guest),
+  ];
+  assert.deepEqual(sent.at(-1), ['Emulation.setDeviceMetricsOverride', 1280]);
+  for (const answer of answers.reverse()) answer({});
+  await Promise.all(changes);
+  assert.deepEqual(reported, [1280], 'only the newest size is told');
+});
+
+test('the pane is told of the selected page only, and of the end of a frame also once another page is selected', () => {
+  const [a, b] = [{ id: 1 }, { id: 2 }];
+  const told = [];
+  let selected = a;
+  const report = createPaneFrames({
+    sessions: { sessionIdForGuest: () => 's', currentGuest: () => selected },
+    send: ({ webContentsId, viewport }) => told.push([webContentsId, viewport?.width ?? null]),
+  });
+  report(a, { width: 412, height: 780 });
+  selected = b;
+  report(a, null);
+  assert.deepEqual(told.splice(0), [
+    [1, 412],
+    [1, null],
+  ]);
+  report(a, { width: 1280, height: 720 });
+  report(a, null);
+  assert.deepEqual(told, []);
 });
 
 test('emulation validates compound input before attaching CDP or partially resetting the page', async () => {

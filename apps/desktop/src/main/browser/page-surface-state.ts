@@ -49,6 +49,11 @@ export function createPageSurfaceState(host: PageSurfaceStateHost) {
     const landed = host.resize(guest, size.width, size.height);
     if (landed) paneRequests.set(guest, { requested: size, landed });
   };
+  /** Whether this is the size the page was last given. */
+  const sizedTo = (guest: WebContents, size: Size): boolean => {
+    const requested = paneRequests.get(guest)?.requested;
+    return requested?.width === size.width && requested.height === size.height;
+  };
   const paneSurface = (guest: WebContents, content: Size): Size => {
     const request = paneRequests.get(guest);
     return request && request.landed.width === content.width && request.landed.height === content.height
@@ -72,6 +77,7 @@ export function createPageSurfaceState(host: PageSurfaceStateHost) {
     presentedGuests,
     invalidateGeometry,
     resizeGuest,
+    sizedTo,
     bumpScale,
     paneSurface,
     documentId,

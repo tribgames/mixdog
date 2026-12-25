@@ -1,5 +1,6 @@
 import type { WebContents } from 'electron';
 
+import type { DesktopBrowserGuestViewportChange } from '../../shared/contract';
 import type { BrowserCdpPort } from './cdp';
 import {
   type BrowserCommand,
@@ -11,10 +12,10 @@ import {
   applyContextOverrides,
   applyIdentityOverrides,
   applyPreferenceOverrides,
-  applyViewportOverride,
   type BrowserDeviceMetrics,
   resetEmulation,
   screenOrientation,
+  viewportOverride,
 } from './emulation-overrides';
 import { validateEmulationCommand } from './emulation-validation';
 
@@ -35,6 +36,25 @@ interface BrowserEmulationHost {
   ): Promise<BrowserCommandResult>;
 }
 
+/** Tells the pane the size to frame a page at. Only the selected page, a selected popup included, may reframe the pane; but the
+ *  pane keeps the frame it was told for a page, so it is told of that page's changes also when another one is selected by then. */
+export function createPaneFrames(host: {
+  sessions: {
+    sessionIdForGuest(guest: WebContents): string | null | undefined;
+    currentGuest(sessionId: string): WebContents | null | undefined;
+  };
+  send(change: DesktopBrowserGuestViewportChange): void;
+}): NonNullable<BrowserEmulationHost['onViewportChanged']> {
+  const framed = new WeakSet<WebContents>();
+  return (guest, viewport) => {
+    const sessionId = host.sessions.sessionIdForGuest(guest);
+    if (!sessionId || (host.sessions.currentGuest(sessionId) !== guest && !framed.has(guest))) return;
+    if (viewport) framed.add(guest);
+    else framed.delete(guest);
+    host.send({ sessionId, webContentsId: guest.id, viewport });
+  };
+}
+
 export function createBrowserEmulation(host: BrowserEmulationHost) {
   const { cdp, invalidateInteractionState, snapshotResult, onViewportChanged } = host;
   const overrideGroups = [
@@ -47,6 +67,17 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
   const baseMetrics = new WeakMap<WebContents, BrowserDeviceMetrics>();
   /** Guests a phone's fit currently lays out. */
   const fitted = new WeakSet<WebContents>();
+  /** The newest change of each guest's metrics. */
+  const newestChange = new WeakMap<WebContents, object>();
+
+  /** Reports the size of a metrics change that begins now, unless another began before the page answered. */
+  function viewportReport(guest: WebContents) {
+    const change = {};
+    newestChange.set(guest, change);
+    return (viewport: { width: number; height: number } | null): void => {
+      if (newestChange.get(guest) === change) onViewportChanged?.(guest, viewport);
+    };
+  }
 
   async function configureEmulation(
     guest: WebContents,
@@ -66,22 +97,26 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
         }
       }
     }
-    const finishViewportChange = command.reset || validated.hasViewport ? host.beginViewportChange?.(guest) : undefined;
+    const changesViewport = command.reset || validated.hasViewport;
+    const finishViewportChange = changesViewport ? host.beginViewportChange?.(guest) : undefined;
+    const report = changesViewport ? viewportReport(guest) : undefined;
     try {
       const applied: string[] = [];
       if (command.reset) {
+        baseMetrics.delete(guest);
         await resetEmulation(cdp, guest, signal);
         retainedOverrides.delete(guest);
-        baseMetrics.delete(guest);
         applied.push('reset');
       }
       if (validated.hasViewport) {
-        const { label, viewport, metrics } = await applyViewportOverride(cdp, guest, command, signal);
+        const { label, viewport, metrics } = viewportOverride(command);
+        // Known from when they are sent: a fit that ends before the page answers gives these back.
         baseMetrics.set(guest, metrics);
+        await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, signal);
         applied.push(label);
-        onViewportChanged?.(guest, viewport);
+        report?.(viewport);
       } else if (command.reset) {
-        onViewportChanged?.(guest, null);
+        report?.(null);
       }
       applied.push(...(await applyIdentityOverrides(cdp, guest, effective, signal)));
       applied.push(...(await applyPreferenceOverrides(cdp, guest, effective, validated.networkProfile, signal)));
@@ -123,9 +158,9 @@ export function createBrowserEmulation(host: BrowserEmulationHost) {
   /** Run one device-metrics change with presentation held, then report it. */
   async function changeMetrics(guest: WebContents, run: () => Promise<{ width: number; height: number } | null>) {
     const finish = host.beginViewportChange?.(guest);
+    const report = viewportReport(guest);
     try {
-      const viewport = await run();
-      onViewportChanged?.(guest, viewport);
+      report(await run());
       invalidateInteractionState(guest);
     } finally {
       finish?.();

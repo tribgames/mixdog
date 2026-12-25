@@ -289,7 +289,7 @@ export function zoomGuest(
 }
 
 export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: PageSurfaceState) {
-  const { paneSizes, paneZooms, invalidateGeometry, resizeGuest, presenting } = state;
+  const { paneSizes, paneZooms, invalidateGeometry, resizeGuest, sizedTo, presenting } = state;
   const dispatchPageInput = createPageInputDispatcher(host);
 
   return async function control(
@@ -321,7 +321,8 @@ export function createPageSurfaceControl(host: BrowserPageSurfaceHost, state: Pa
     }
     if (input.type === 'resize') {
       const size = { width: Math.round(input.width), height: Math.round(input.height) };
-      paneSizes.set(sessionId, size);
+      // The pane frames a page a phone drives at the phone's size: that is no size of its own.
+      if (!host.remoteDriven?.(guest) || !sizedTo(guest, size)) paneSizes.set(sessionId, size);
       if (host.sizes?.(sessionId, guest) === false) return;
       invalidateGeometry(guest);
       resizeGuest(guest, size);

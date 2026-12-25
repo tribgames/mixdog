@@ -19,7 +19,7 @@ import { browserCredentialFillHost, rememberForSession } from './credential-fill
 import { createBrowserDialogReport } from './dialog-report';
 import type { createBrowserDocuments } from './documents';
 import { createBrowserDownloads } from './downloads';
-import { createBrowserEmulation } from './emulation';
+import { createBrowserEmulation, createPaneFrames } from './emulation';
 import { browserDocumentId, type BrowserGuestStateStore } from './host-state';
 import { createBrowserInitScripts } from './init-scripts';
 import { createBrowserInputDriver } from './input';
@@ -196,16 +196,10 @@ function createBrowserPageConfigTools(
     // The pane hears every emulated metrics change and frames the guest at
     // that size; resizing only the page would leave it drawn top-left inside
     // a larger responsive box.
-    onViewportChanged: (guest, viewport) => {
-      const sessionId = sessions.sessionIdForGuest(guest);
-      // Only the selected page may reframe the pane, including a selected popup.
-      if (!sessionId || sessions.currentGuest(sessionId) !== guest) return;
-      options.sendToRenderer(DESKTOP_IPC.browserGuestViewportChanged, {
-        sessionId,
-        webContentsId: guest.id,
-        viewport,
-      });
-    },
+    onViewportChanged: createPaneFrames({
+      sessions,
+      send: (change) => options.sendToRenderer(DESKTOP_IPC.browserGuestViewportChanged, change),
+    }),
     beginViewportChange: options.beginViewportChange,
   });
   const pageState = createBrowserPageState({

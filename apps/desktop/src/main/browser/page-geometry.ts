@@ -2,6 +2,11 @@ import { screen, type WebContents } from 'electron';
 import { browserFramePixels } from './frame-pixels';
 import { browserPageWindow } from './page-window';
 
+export function browserPageSize(guest: WebContents): { width: number; height: number } | undefined {
+  const [width, height] = browserPageWindow(guest)?.getContentSize() ?? [];
+  return width && height ? { width, height } : undefined;
+}
+
 export function browserPageGeometry(sharedTextureRendering: boolean) {
   return {
     resize: (guest: WebContents, width: number, height: number) => {

@@ -38,6 +38,8 @@ export type BrowserCdpPort = Pick<
 export interface BrowserGuestCdp {
   /** Do not reuse a page while a cancelled dispatch is still executing. */
   waitForIdle(guest: WebContents, signal?: AbortSignal): Promise<void>;
+  /** Settles when the screenshots of the page in flight ended; undefined while there is none. */
+  capturing(guest: WebContents): Promise<void> | undefined;
   /** Race a promise against a timeout and the caller's cancellation; the
    *  timeout stands still while `userWait` has a wait open (cdp-bounded.ts). */
   bounded<T>(
@@ -115,7 +117,7 @@ export interface BrowserGuestCdp {
 
 export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCdp {
   const { state } = host;
-  const { sendCdp, waitForIdle, endSession, dispatch } = createBrowserCdpExecution({
+  const { sendCdp, waitForIdle, endSession, dispatch, capturing } = createBrowserCdpExecution({
     bounded,
     diagnostic: (guest, message) => state.for(guest).console.recordInternal(message),
     awaitingDialog: (guest) => Boolean(state.peek(guest)?.pendingDialog),
@@ -186,6 +188,7 @@ export function createBrowserGuestCdp(host: BrowserGuestCdpHost): BrowserGuestCd
   return {
     bounded,
     waitForIdle,
+    capturing,
     sendCdp,
     call: calls.call,
     sendCdpInput: calls.sendCdpInput,

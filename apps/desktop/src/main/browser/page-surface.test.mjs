@@ -349,6 +349,9 @@ test('while a phone drives the page, pane resize and zoom are remembered and onl
   assert.deepEqual(sizes, [[390, 700]], 'the pane size waits');
   assert.equal(zoom, 1, 'the pane zoom waits');
   assert.deepEqual(surface.paneGeometry('owner'), { size: { width: 1000, height: 700 }, zoom: 0.6 });
+  // The pane draws the page in a frame of the phone's size, and reports that one too.
+  await surface.control('owner', { type: 'resize', width: 390, height: 700, documentId: 'p1:1' });
+  assert.deepEqual(surface.paneGeometry('owner').size, { width: 1000, height: 700 }, 'which is not the pane’s');
   driven = false;
   const pane = surface.paneGeometry('owner');
   surface.setGeometry(guest, pane.size, pane.zoom);

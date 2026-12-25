@@ -379,8 +379,8 @@ test('cleanup wait timeout never lifts the fence on an unfinished dispatch', asy
   const next = cdp.sendCdp(guest, debug, 'Input.insertText');
   await tick();
   assert.deepEqual(calls, ['Input.dispatchKeyEvent']);
-  await cdp.sendCdp(guest, debug, 'Page.stopScreencast');
-  assert.deepEqual(calls.splice(1), ['Page.stopScreencast'], 'a capture ends without waiting for the page');
+  await cdp.sendCdp(guest, debug, 'Page.stopScreencast', {}, CDP_ANSWERED_LATE.timeoutMs);
+  assert.deepEqual(calls.splice(1), ['Page.stopScreencast'], 'what runs nothing in the page does not wait for it');
   running.resolve({});
   await next;
   assert.deepEqual(calls, ['Input.dispatchKeyEvent', 'Input.insertText']);
@@ -396,4 +396,27 @@ test('a command answered late has no deadline and never fences its page', async 
   await cdp.waitForIdle(guest);
   late.resolve('answered');
   assert.equal(await stopped, 'answered');
+});
+
+test('the screenshots of a page are known from their dispatch until the last one ended, however it did', async () => {
+  const shots = [];
+  const { guest, cdp, debug } = fixture(() => {
+    const shot = Promise.withResolvers();
+    shots.push(shot);
+    return shot.promise;
+  });
+  const capture = () => cdp.sendCdp(guest, debug, 'Page.captureScreenshot');
+  assert.equal(cdp.capturing(guest), undefined);
+  const taken = [capture(), capture()];
+  await tick();
+  let ended = false;
+  const end = cdp.capturing(guest).then(() => (ended = true));
+  shots[1].reject(new Error('refused'));
+  await assert.rejects(taken[1], /refused/);
+  await tick();
+  assert.equal(ended, false);
+  shots[0].resolve({});
+  await end;
+  await tick();
+  assert.equal(cdp.capturing(guest), undefined);
 });

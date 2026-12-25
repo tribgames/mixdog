@@ -1,7 +1,7 @@
 /** A cancelled reply is not proof that Chromium stopped. Fence subsequent
  * commands until the original dispatch and any termination request settle. */
 import type { Debugger, WebContents } from 'electron';
-import { CDP_REQUEST_TIMEOUT_MS } from './host-types';
+import { CDP_ANSWERED_LATE, CDP_REQUEST_TIMEOUT_MS } from './host-types';
 
 interface BrowserCdpExecutionHost {
   bounded<T>(
@@ -21,13 +21,13 @@ interface BrowserCdpExecutionHost {
 const TARGET_DETACHED = 'Inspected target navigated or closed (frame target detached)';
 
 const EXECUTION_METHODS = new Set(['Runtime.evaluate', 'Runtime.callFunctionOn']);
-// These release an already-blocked operation rather than start another input.
+// These release an already-blocked operation rather than start another input. What is answered late passes the fence as well:
+// it runs nothing in the page.
 const CLEANUP_METHODS = new Set([
   'Runtime.terminateExecution',
   'Runtime.releaseObject',
   'Runtime.releaseObjectGroup',
   'Page.handleJavaScriptDialog',
-  'Page.stopScreencast',
   'Fetch.fulfillRequest',
   'Fetch.failRequest',
   'Fetch.continueRequest',
@@ -39,6 +39,7 @@ export function createBrowserCdpExecution(host: BrowserCdpExecutionHost) {
   const settling = new WeakMap<WebContents, Promise<void>>();
   /** Commands in flight per child session, settled when that session ends. */
   const inFlight = new WeakMap<WebContents, Map<string, Set<(error: Error) => void>>>();
+  const shots = new WeakMap<WebContents, Promise<void>>();
 
   /** Chromium never answers a command in flight on a detached child target;
    *  settle those here or the page fence never lifts. */
@@ -66,7 +67,14 @@ export function createBrowserCdpExecution(host: BrowserCdpExecutionHost) {
     sessionId?: string
   ): Promise<T> {
     if (sessionId && host.sessionEnded(guest, sessionId)) return Promise.reject(new Error(TARGET_DETACHED));
-    return cdp.sendCommand(method, params, sessionId) as Promise<T>;
+    const sent = cdp.sendCommand(method, params, sessionId) as Promise<T>;
+    if (method === 'Page.captureScreenshot') {
+      const ended = Promise.allSettled([shots.get(guest), sent]).then(() => {
+        if (shots.get(guest) === ended) shots.delete(guest);
+      });
+      shots.set(guest, ended);
+    }
+    return sent;
   }
 
   function send<T>(
@@ -127,7 +135,7 @@ export function createBrowserCdpExecution(host: BrowserCdpExecutionHost) {
     beforeDispatch?: () => void
   ): Promise<T> {
     signal?.throwIfAborted();
-    if (!CLEANUP_METHODS.has(method)) {
+    if (!CLEANUP_METHODS.has(method) && timeoutMs !== CDP_ANSWERED_LATE.timeoutMs) {
       // Recheck after each wait: another concurrent observation may have been
       // interrupted while this one was waiting for the previous generation.
       while (settling.has(guest)) await waitForIdle(guest, signal);
@@ -180,5 +188,12 @@ export function createBrowserCdpExecution(host: BrowserCdpExecutionHost) {
     }
   }
 
-  return { sendCdp, waitForIdle, endSession, dispatch };
+  return {
+    sendCdp,
+    waitForIdle,
+    endSession,
+    dispatch,
+    /** Settles when the screenshots of the page in flight ended; undefined while there is none. */
+    capturing: (guest: WebContents): Promise<void> | undefined => shots.get(guest),
+  };
 }

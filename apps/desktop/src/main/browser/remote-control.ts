@@ -130,8 +130,7 @@ export function createBrowserRemoteControl(
    *  back (no reload), and the next sync captures it as it is. */
   function dropFit(sessionId: string, stream: RemoteStream): void {
     stream.viewport = null;
-    // Queued behind a sync that may be applying the fit right now.
-    void unfit(sessionId, stream);
+    unfit(sessionId, stream);
   }
 
   async function resize(sessionId: string, request: RemoteWebrtcResize): Promise<void> {

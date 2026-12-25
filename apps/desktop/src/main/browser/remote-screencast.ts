@@ -5,7 +5,7 @@ import type { BrowserGuestCdp } from './cdp';
 import { CDP_ANSWERED_LATE } from './host-types';
 import { acknowledge, createCapturePace, endPace, frameArrived } from './remote-capture-pace';
 import { createFocusReader, type FocusMemory, type FocusReaderPage } from './remote-field';
-import type { RemoteStream, ScreencastRun } from './remote-stream';
+import { type RemoteStream, type ScreencastRun, sizeKey } from './remote-stream';
 
 /** Guest events that change what a frame reports; each triggers an immediate check. */
 const PAGE_EVENTS = [
@@ -27,6 +27,8 @@ interface ScreencastTarget {
   documentId: string;
   commits: number;
   size: string;
+  fit: ScreencastRun['fit'];
+  fitted: boolean;
 }
 
 interface ScreencastHandlers {
@@ -51,6 +53,14 @@ function detachRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream
   endPace(cdp, run);
 }
 
+/** A command of a run, answered whenever the page is free. It is not sent any more when its turn comes after the run's end. */
+const whileCurrent = (current: () => boolean) => ({
+  ...CDP_ANSWERED_LATE,
+  beforeDispatch: () => {
+    if (!current()) throw new Error('The remote Browser Use capture ended.');
+  },
+});
+
 /** Detach the stream's run and stop its screencast; settles when the page answers. */
 export async function stopRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<RemoteStream, 'run'>): Promise<void> {
   const run = stream.run;
@@ -61,11 +71,25 @@ export async function stopRun(cdp: Pick<BrowserGuestCdp, 'call'>, stream: Pick<R
   await cdp.call(run.guest, 'Page.stopScreencast', {}, undefined, CDP_ANSWERED_LATE).catch(() => undefined);
 }
 
+/** The run still shows the page at the size the stream asks for. */
+export const picturesRun = (stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>, run: ScreencastRun): boolean =>
+  stream.run === run && run.size === sizeKey(stream);
+
 /** The page's visible viewport at its own device pixels (no clip, so no
  *  emulation override and nothing the PC pane could see flicker). */
-export async function captureViewportScreenshot(cdp: Pick<BrowserGuestCdp, 'call'>, guest: WebContents) {
+export async function captureViewportScreenshot(
+  cdp: Pick<BrowserGuestCdp, 'call'>,
+  stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>,
+  run: ScreencastRun
+) {
   const params = { format: 'jpeg', quality: STREAM_JPEG_QUALITY };
-  const shot = await cdp.call<{ data?: string }>(guest, 'Page.captureScreenshot', params, undefined, CDP_ANSWERED_LATE);
+  const shot = await cdp.call<{ data?: string }>(
+    run.guest,
+    'Page.captureScreenshot',
+    params,
+    undefined,
+    whileCurrent(() => picturesRun(stream, run))
+  );
   return shot.data ?? '';
 }
 
@@ -73,7 +97,7 @@ export async function captureViewportScreenshot(cdp: Pick<BrowserGuestCdp, 'call
  *  `queue` receives the image and the CSS viewport it depicts. */
 export async function captureFirstFrame(
   cdp: Pick<BrowserGuestCdp, 'call'>,
-  stream: Pick<RemoteStream, 'run' | 'options'>,
+  stream: Pick<RemoteStream, 'run' | 'options' | 'viewport'>,
   run: ScreencastRun,
   queue: (data: string, viewport: { width: number; height: number }) => void
 ): Promise<void> {
@@ -102,13 +126,13 @@ export async function captureFirstFrame(
     'Page.captureScreenshot',
     params,
     undefined,
-    CDP_ANSWERED_LATE
+    whileCurrent(() => picturesRun(stream, run))
   );
   if (run.view) return;
   queue(shot.data, { width: viewport.clientWidth, height: viewport.clientHeight });
 }
 
-/** Whether `run` already is the screencast of this page, document and size. */
+/** Whether `run` already is the screencast of this page, document, size and fit. */
 export function runMatches(run: ScreencastRun | null, target: ScreencastTarget): boolean {
   return (
     !!run &&
@@ -116,7 +140,9 @@ export function runMatches(run: ScreencastRun | null, target: ScreencastTarget):
     run.port === target.port &&
     run.documentId === target.documentId &&
     run.commits === target.commits &&
-    run.size === target.size
+    run.size === target.size &&
+    run.fit === target.fit &&
+    run.fitted === target.fitted
   );
 }
 
@@ -127,7 +153,7 @@ export async function startScreencastRun(
   target: ScreencastTarget,
   handlers: ScreencastHandlers
 ): Promise<void> {
-  const { guest, port, documentId, commits, size } = target;
+  const { guest, port, documentId, commits, size, fit, fitted } = target;
   // The bound the stream started with: renewals never restart the capture.
   const { maxWidth, maxHeight } = stream.options;
   const run: ScreencastRun = {
@@ -136,6 +162,8 @@ export async function startScreencastRun(
     documentId,
     commits,
     size,
+    fit,
+    fitted,
     view: null,
     shooting: false,
     dirty: false,
@@ -145,13 +173,7 @@ export async function startScreencastRun(
         'Page.startScreencast',
         { format: 'jpeg', quality: STREAM_JPEG_QUALITY, maxWidth, maxHeight },
         undefined,
-        {
-          ...CDP_ANSWERED_LATE,
-          // One that had to wait must not begin after the stop of its run.
-          beforeDispatch: () => {
-            if (stream.run !== run) throw new Error('The remote Browser Use capture ended.');
-          },
-        }
+        whileCurrent(() => stream.run === run)
       ),
     pace: createCapturePace(),
     video: false,

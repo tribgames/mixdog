@@ -27,12 +27,11 @@ export function screenOrientation(landscape: boolean): BrowserDeviceMetrics['scr
   return landscape ? { type: 'landscapePrimary', angle: 90 } : { type: 'portraitPrimary', angle: 0 };
 }
 
-export async function applyViewportOverride(
-  cdp: BrowserCdpPort,
-  guest: WebContents,
-  command: BrowserCommand,
-  signal?: AbortSignal
-): Promise<{ label: string; viewport: { width: number; height: number }; metrics: BrowserDeviceMetrics }> {
+export function viewportOverride(command: BrowserCommand): {
+  label: string;
+  viewport: { width: number; height: number };
+  metrics: BrowserDeviceMetrics;
+} {
   const width = Math.min(3840, Math.max(200, Math.trunc(command.width as number)));
   const height = Math.min(3840, Math.max(200, Math.trunc(command.height as number)));
   const deviceScaleFactor = Math.min(
@@ -48,7 +47,6 @@ export async function applyViewportOverride(
     screenHeight: height,
     screenOrientation: screenOrientation(command.orientation === 'landscape'),
   };
-  await cdp.call(guest, 'Emulation.setDeviceMetricsOverride', metrics, signal);
   return {
     label: `${width}x${height}@${deviceScaleFactor}${command.mobile ? ' mobile' : ''}`,
     viewport: { width, height },

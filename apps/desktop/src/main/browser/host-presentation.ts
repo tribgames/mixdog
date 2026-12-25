@@ -14,7 +14,7 @@ import type { BrowserEmulationOwner } from './host-policy';
 import { closePage, type createBrowserLeaveConfirmation } from './leave-confirmation';
 import { createBrowserLocalPrompts } from './local-prompts';
 import { type BrowserPageLists, createBrowserPageLists } from './page-lists';
-import { browserPageGeometry } from './page-geometry';
+import { browserPageGeometry, browserPageSize } from './page-geometry';
 import { createBrowserPageSurface } from './page-surface';
 import { createPageInputDispatcher } from './page-surface-control';
 import { createBrowserPresentationReads } from './presentation-reads';
@@ -191,6 +191,8 @@ export function createBrowserHostPresentation(options: {
     },
     fitMetrics: (guest, viewport) => tools.emulation.fitMetrics(guest, viewport),
     unfitMetrics: (guest) => tools.emulation.unfitMetrics(guest),
+    pageSize: browserPageSize,
+    capturing: (guest) => cdp.capturing(guest),
     drivingChanged: (sessionId, driving) =>
       sendToRenderer(DESKTOP_IPC.browserRemoteViewerChanged, {
         sessionId,
