@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { displayErrorMessage } from '../shared/coded-error';
 import type { DesktopApi } from '../shared/contract';
+import { visualizePictureId } from '../shared/visualize';
 import {
   type ImagePreviewStore,
   makeImageThumbnail,
@@ -58,15 +59,36 @@ export interface ThumbnailPicture {
   temporary?: boolean;
 }
 
+const isHeld = (url: string, heldId: string): boolean => !heldId || visualizePictureId(url) === heldId;
+
+/** The answers on their way, by key: a source names the picture it drew for a question before that answer is here. */
+const asking = new Map<string, Promise<ThumbnailPicture | undefined>>();
+
+function ask(
+  key: string,
+  fetchMissing: (() => Promise<ThumbnailPicture | undefined>) | undefined
+): Promise<ThumbnailPicture | undefined> {
+  const answer = (fetchMissing?.() ?? Promise.resolve(undefined))
+    .catch(() => undefined)
+    .finally(() => {
+      if (asking.get(key) === answer) asking.delete(key);
+    });
+  asking.set(key, answer);
+  return answer;
+}
+
 /** `live` while the source has a picture (saving it); else the saved copy
  *  (instantly when this window already has it, otherwise once loaded); else,
  *  with `fetchMissing`, what it fetches (saved too). A temporary one is only
- *  shown, and one already there on mount is asked for again. */
+ *  shown, and one already there on mount is asked for again. `heldId`: the
+ *  picture the source holds now (`visualizePictureId`); a saved copy of an
+ *  earlier one is asked for again. */
 export function useThumbnailPicture(
   session: string,
   line: string,
   live: ThumbnailPicture | undefined,
-  fetchMissing?: () => Promise<ThumbnailPicture | undefined>
+  fetchMissing?: () => Promise<ThumbnailPicture | undefined>,
+  heldId = ''
 ): ThumbnailPicture | undefined {
   const key = line ? previewKey(session, line) : '';
   const [loaded, setLoaded] = useState<{ key: string; picture: ThumbnailPicture } | null>(null);
@@ -93,10 +115,11 @@ export function useThumbnailPicture(
       .get(key)
       .catch(() => undefined)
       .then(async (stored): Promise<ThumbnailPicture | undefined> => {
-        if (stored) return { url: stored };
+        if (stored && isHeld(stored, heldId)) return { url: stored };
         if (!canFetch || !active || deleted) return undefined;
         askedKey.current = key;
-        const fetched = await fetcher.current?.().catch(() => undefined);
+        const coming = await asking.get(key);
+        const fetched = coming && isHeld(coming.url, heldId) ? coming : await ask(key, fetcher.current);
         if (!deleted && fetched && !fetched.temporary) void rememberThumbnail(key, session, fetched.url);
         return fetched;
       })
@@ -107,11 +130,11 @@ export function useThumbnailPicture(
     return () => {
       active = false;
     };
-  }, [key, session, final, temporary, canFetch]);
+  }, [key, session, final, temporary, canFetch, heldId]);
   if (final) return live;
   if (!key) return live;
   const saved = persistentImagePreviews.peek(key);
-  if (saved) return { url: saved };
+  if (saved && isHeld(saved, heldId)) return { url: saved };
   return loaded?.key === key ? loaded.picture : live;
 }
 

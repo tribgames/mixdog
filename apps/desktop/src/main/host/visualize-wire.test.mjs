@@ -1,10 +1,11 @@
 // The visualize state the host sends the core (`host/state/set{key:'visualize'}`) is one atomic value (a snapshot replaces
-// the core's whole map) and stays under its inbound frame (maxInboundFrameBytes, 262144) even for a session filled to
-// every cap of the host: 8 tabs, 3 panes, 20 versions of 20 turns, 20 problems, 120 annotations, 60 KiB thumbnails,
-// 512 KiB inline sources, 50 history items.
+// the core's whole map), without pictures and sources, and no call passes its inbound frame (maxInboundFrameBytes, 262144)
+// even for sessions filled to every cap of the host: 8 tabs, 3 panes, 20 versions of 20 turns, 20 problems, 120 annotations,
+// 60 KiB thumbnails, 512 KiB inline sources, 50 history items.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { visualizePictureId } from '../../shared/visualize.ts';
 import { createVisualizeHost } from './visualize.ts';
 
 const MAX_INBOUND_FRAME_BYTES = 262_144;
@@ -83,31 +84,23 @@ function rig(states) {
   return { host, requests, failures, settle: () => new Promise((resolve) => setTimeout(resolve, 20)) };
 }
 
-test('a snapshot of sessions filled to every cap is one value under the limit, with what the core reads', async () => {
-  const states = [fullSession('s0'), fullSession('s1'), fullSession('s2')];
-  const raw = Buffer.byteLength(JSON.stringify(states));
-  assert.ok(raw > 4 * 1024 * 1024, `the unslimmed state is ${raw} bytes`);
-  const { host, requests, failures, settle } = rig(states);
+test('a snapshot of ordinary sessions is one call that names the picture a card shows', async () => {
+  const tab = { ...fullTab('v0'), versions: fullTab('v0').versions.slice(0, 3) };
+  const { host, requests, failures, settle } = rig([
+    { ...fullSession('s0'), tabs: [tab] },
+    { ...fullSession('s1'), tabs: [] },
+  ]);
   host.start();
   await settle();
   assert.deepEqual(failures, []);
   assert.equal(requests.length, 1, 'one atomic value');
   assert.ok(requests[0].bytes <= MAX_INBOUND_FRAME_BYTES, `${requests[0].bytes} bytes`);
-  const sent = requests[0].params.value;
-  assert.deepEqual(
-    sent.map((state) => state.sessionId),
-    ['s0', 's1', 's2']
-  );
-  const text = JSON.stringify(sent);
-  for (const gone of ['data:image/png', 'xxxx', 'assets/file-', 'ssss']) assert.ok(!text.includes(gone), gone);
-  const tab = sent[0].tabs[0];
-  assert.equal(tab.cwd, 'C:\\Users\\someone\\projects\\a-long-project-name\\subfolder');
-  assert.deepEqual(tab.panes[0].inline, { kind: 'mermaid', source: '', title: 'T', deferred: true });
-  assert.deepEqual(
-    [tab.panes[1].kind, tab.panes[1].root],
-    ['pdf', 'C:\\Users\\someone\\projects\\a-long-project-name']
-  );
-  assert.equal(sent[0].history.length, 50);
+  const sent = requests[0].params.value[0].tabs[0];
+  assert.deepEqual(sent.versions, tab.versions);
+  assert.equal(sent.thumbnailVersion, 3);
+  assert.equal(sent.thumbnailId, visualizePictureId(tab.thumbnail));
+  assert.ok(sent.thumbnailId.length < 64);
+  assert.equal(sent.thumbnail, undefined);
 });
 
 /** A core: blob/put stages chunks; host/state/set expands a {$blobRef, as:'text'} value as the app server does and folds it. */
@@ -146,6 +139,34 @@ function blobCore(states) {
   return { host, log, folded, failures };
 }
 
+test('a snapshot of sessions filled to every cap is one value with what the core and the paired devices read', async () => {
+  const states = [fullSession('s0'), fullSession('s1'), fullSession('s2')];
+  const raw = Buffer.byteLength(JSON.stringify(states));
+  assert.ok(raw > 4 * 1024 * 1024, `the unslimmed state is ${raw} bytes`);
+  const { host, log, folded, failures } = blobCore(states);
+  host.start();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.deepEqual(failures, []);
+  assert.equal(log.filter((method) => method === 'host/state/set').length, 1, 'one atomic value');
+  const [sent] = folded;
+  assert.deepEqual(
+    sent.map((state) => state.sessionId),
+    ['s0', 's1', 's2']
+  );
+  const text = JSON.stringify(sent);
+  assert.ok(text.length < 1024 * 1024, `${text.length} characters`);
+  for (const gone of ['data:image/png', 'xxxx', 'ssss']) assert.ok(!text.includes(gone), gone);
+  const tab = sent[0].tabs[0];
+  assert.equal(tab.cwd, 'C:\\Users\\someone\\projects\\a-long-project-name\\subfolder');
+  assert.deepEqual(tab.panes[0].inline, { kind: 'mermaid', source: '', title: 'T', deferred: true });
+  assert.deepEqual(
+    [tab.panes[1].kind, tab.panes[1].root],
+    ['pdf', 'C:\\Users\\someone\\projects\\a-long-project-name']
+  );
+  assert.deepEqual([tab.versions.length, tab.restoreAssets.length], [20, 50]);
+  assert.equal(sent[0].history.length, 50);
+});
+
 test('a snapshot of any size is one atomic value: over the frame budget it is uploaded and named, never refused', async () => {
   const states = Array.from({ length: 60 }, (_, n) => fullSession(`s${n}`));
   const { host, log, folded, failures } = blobCore(states);
@@ -183,10 +204,9 @@ test('a claim snapshot is built when it is enqueued, so a later event is never o
   assert.equal(folded[1].state.active, 'newer', 'the event after it is the newer state');
 });
 test('a change event is slimmed too', async () => {
-  const { host, requests } = rig([]);
+  const { host, folded } = blobCore([]);
   await host.publish({ sessionId: 's', state: fullSession('s'), reveal: true, tab: 'v1' });
-  assert.equal(requests.length, 1);
-  assert.ok(requests[0].bytes <= MAX_INBOUND_FRAME_BYTES);
-  assert.equal(requests[0].params.value.reveal, true);
-  assert.ok(!JSON.stringify(requests[0].params).includes('data:image/png'));
+  assert.equal(folded.length, 1);
+  assert.equal(folded[0].reveal, true);
+  assert.ok(!JSON.stringify(folded).includes('data:image/png'));
 });

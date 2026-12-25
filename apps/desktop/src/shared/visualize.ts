@@ -136,6 +136,12 @@ export function visualizeThumbnail(value: unknown): string {
   return Math.floor((data.length * 3) / 4) <= VISUALIZE_THUMBNAIL_MAX_BYTES ? value : '';
 }
 
+/** A short name of the picture `url` (a thumbnail data URL), the same only for the same picture: a PNG ends in the
+ *  checksums of its pixels. */
+export function visualizePictureId(url: string): string {
+  return `${url.length}:${url.slice(-32)}`;
+}
+
 /** What went wrong in an HTML pane: an uncaught exception, an unhandled
  *  promise rejection, a CSP violation, a failed resource load (a 404 from the
  *  local page server), a failed page load, or a page's own console output. */
@@ -220,6 +226,10 @@ export interface VisualizeTabView {
   /** The version `thumbnail` shows (0 for a tab without versions): a card
    *  of another version never takes it. */
   thumbnailVersion?: number;
+  /** On a paired device, in place of `thumbnail`: names the picture the host
+   *  holds of `thumbnailVersion` (`visualizePictureId`), which a card on
+   *  screen asks for. Absent from older hosts. */
+  thumbnailId?: string;
   /** `thumbnail` was drawn without the outside network the page may use, since that did not answer: shown meanwhile,
    *  never saved. */
   thumbnailOffline?: true;
@@ -441,6 +451,8 @@ export interface VisualizeHostTab {
   /** A data URL (path-free). */
   thumbnail?: string;
   thumbnailVersion?: number;
+  /** See `VisualizeTabView.thumbnailId`. */
+  thumbnailId?: string;
   thumbnailOffline?: true;
   /** Selectors and labels only (path-free). */
   annotations?: VisualizeAnnotation[];
@@ -616,6 +628,7 @@ function remoteVisualizeTab(tab: VisualizeHostState['tabs'][number]): VisualizeS
   }));
   const annotations = visualizeAnnotations(tab.annotations);
   const thumbnail = visualizeThumbnail(tab.thumbnail);
+  const thumbnailId = typeof tab.thumbnailId === 'string' ? tab.thumbnailId : '';
   const remoteVersion = (version: NonNullable<typeof tab.versions>[number]) => {
     const turns = version.turns?.length ? { turns: version.turns.map(({ since, end }) => ({ since, end })) } : {};
     return { n: version.n, at: version.at, ...(version.label ? { label: version.label } : {}), ...turns };
@@ -647,7 +660,10 @@ function remoteVisualizeTab(tab: VisualizeHostState['tabs'][number]): VisualizeS
     ...(tab.networkAllowed === true ? { networkAllowed: true as const } : {}),
     ...(tab.versions ? versionFields(tab.versions) : {}),
     ...(thumbnail ? { thumbnail } : {}),
-    ...(thumbnail && Number.isInteger(tab.thumbnailVersion) ? { thumbnailVersion: tab.thumbnailVersion } : {}),
+    ...(!thumbnail && thumbnailId ? { thumbnailId } : {}),
+    ...((thumbnail || thumbnailId) && Number.isInteger(tab.thumbnailVersion)
+      ? { thumbnailVersion: tab.thumbnailVersion }
+      : {}),
     ...(thumbnail && tab.thumbnailOffline === true ? { thumbnailOffline: true as const } : {}),
     ...(annotations.length ? { annotations } : {}),
     ...(tab.turnWork === true ? { turnWork: true as const } : {}),

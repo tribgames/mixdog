@@ -2387,6 +2387,16 @@
   },
   {
     "client": "desktop",
+    "method": "media/startMediaJob",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000263"
+    },
+    "source": "apps/desktop/src/main/separate/studio-starts.ts:media/startMediaJob",
+    "case": "required fields"
+  },
+  {
+    "client": "desktop",
     "method": "transfer/writeChunk",
     "params": {
       "bytesB64": "bytesB64-1",
@@ -2409,7 +2419,7 @@
     "client": "desktop",
     "method": "transfer/beginWrite",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000263",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000264",
       "size": 1
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/beginWrite",
@@ -2419,7 +2429,7 @@
     "client": "desktop",
     "method": "transfer/commit",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000264",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000265",
       "transferId": "transferId-1"
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/commit",
@@ -2782,7 +2792,7 @@
     "method": "feedback/upload",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000265"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000266"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-files.ts:feedback/upload",
     "case": "required fields"
@@ -2813,7 +2823,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000266",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000267",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -2848,7 +2858,7 @@
     "client": "desktop",
     "method": "notify/test",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000267"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000268"
     },
     "source": "apps/desktop/src/renderer/core-direct/api-settings.ts:notify/test",
     "case": "required fields"
@@ -2864,7 +2874,7 @@
     "client": "desktop",
     "method": "approval/provideSecret",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000268",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000269",
       "requestId": "requestId-1",
       "secret": "secret-1"
     },
@@ -2905,7 +2915,7 @@
       "action": {
         "type": "state"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000269"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000270"
     },
     "source": "apps/desktop/src/renderer/image-refusal.ts:thread/imageRecovery",
     "case": "required fields"
@@ -2914,7 +2924,7 @@
     "client": "desktop",
     "method": "thread/undo/abandon",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000270",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000271",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/message-undo.tsx:thread/undo/abandon",
@@ -2924,7 +2934,7 @@
     "client": "desktop",
     "method": "thread/undo",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000271",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000272",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/MessageUndoBand.tsx:thread/undo",
@@ -2944,7 +2954,7 @@
     "method": "thread/start",
     "params": {
       "kind": "project",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000272"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000273"
     },
     "source": "apps/desktop/src/renderer/remote-capability-lane.ts:thread/start",
     "case": "required fields"
@@ -3019,7 +3029,7 @@
     "method": "projectFs/recovery",
     "params": {
       "action": "action-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000273",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000274",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-attachments.ts:projectFs/recovery",
@@ -3069,7 +3079,7 @@
     "method": "room/remove",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000274"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000275"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-chat.ts:room/remove",
     "case": "required fields"
@@ -3141,7 +3151,7 @@
     "client": "desktop",
     "method": "project/create",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000275",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000276",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/create",
@@ -3152,7 +3162,7 @@
     "method": "project/update",
     "params": {
       "alias": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000276",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000277",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/update",
@@ -3162,7 +3172,7 @@
     "client": "desktop",
     "method": "project/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000277",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000278",
       "path": "path-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:project/delete",
@@ -3193,7 +3203,7 @@
     "params": {
       "directory": true,
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000278",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000279",
       "relDir": "relDir-1",
       "root": "root-1"
     },
@@ -3205,7 +3215,7 @@
     "method": "projectFs/rename",
     "params": {
       "newName": "newName-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000279",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000280",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -3216,7 +3226,7 @@
     "client": "desktop",
     "method": "projectFs/move",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000280",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000281",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -3228,7 +3238,7 @@
     "client": "desktop",
     "method": "projectFs/copy",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000281",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000282",
       "rel": "rel-1",
       "root": "root-1",
       "targetDirRel": "targetDirRel-1"
@@ -3240,7 +3250,7 @@
     "client": "desktop",
     "method": "projectFs/trash",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000282",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000283",
       "rel": "rel-1",
       "root": "root-1"
     },
@@ -3290,7 +3300,7 @@
     "params": {
       "content": "content-1",
       "expectedContent": "expectedContent-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000283",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000284",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/write",
@@ -3300,7 +3310,7 @@
     "client": "desktop",
     "method": "projectFs/backup/delete",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000284",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000285",
       "sourcePath": "sourcePath-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/backup/delete",
@@ -3320,7 +3330,7 @@
     "client": "desktop",
     "method": "projectFs/replaceText",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000285",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000286",
       "options": {},
       "replacement": "replacement-1",
       "root": "root-1"
@@ -3343,7 +3353,7 @@
     "client": "desktop",
     "method": "lsp/request",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000286",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000287",
       "projectPath": "projectPath-1",
       "request": {},
       "root": "root-1"
@@ -3356,7 +3366,7 @@
     "method": "projectFs/writeTextBatch",
     "params": {
       "files": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000287",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000288",
       "root": "root-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-files.ts:projectFs/writeTextBatch",
@@ -3404,7 +3414,7 @@
     "method": "remoteAccess/registerPushSubscription",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000288"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000289"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerPushSubscription",
     "case": "required fields"
@@ -3414,7 +3424,7 @@
     "method": "remoteAccess/removePushSubscription",
     "params": {
       "endpoint": "endpoint-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000289"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000290"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removePushSubscription",
     "case": "required fields"
@@ -3424,7 +3434,7 @@
     "method": "remoteAccess/registerNativePush",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000290"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000291"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/registerNativePush",
     "case": "required fields"
@@ -3434,7 +3444,7 @@
     "method": "remoteAccess/deliverScreenControllerKey",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000291"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000292"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/deliverScreenControllerKey",
     "case": "required fields"
@@ -3454,7 +3464,7 @@
     "client": "desktop",
     "method": "remoteAccess/removeNativePush",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000292"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000293"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-notifications.ts:remoteAccess/removeNativePush",
     "case": "required fields"
@@ -3464,7 +3474,7 @@
     "method": "update/desktop/command",
     "params": {
       "action": "check",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000293"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000294"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-settings.ts:update/desktop/command",
     "case": "required fields"
@@ -3493,7 +3503,7 @@
     "client": "desktop",
     "method": "terminal/ensure",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000294",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000295",
       "options": {}
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/ensure",
@@ -3510,7 +3520,7 @@
     "client": "desktop",
     "method": "terminal/dispose",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000295",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000296",
       "tabId": "tabId-1"
     },
     "source": "apps/desktop/src/renderer/remote-protocol-terminal.ts:terminal/dispose",
@@ -3568,7 +3578,7 @@
       "input": {
         "prompt": "prompt-1"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000296",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000297",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:turn/start",
@@ -3579,7 +3589,7 @@
     "method": "room/send",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000297"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000298"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:room/send",
     "case": "required fields"
@@ -3589,7 +3599,7 @@
     "method": "thread/stageAttachmentOriginal",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000298"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000299"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/stageAttachmentOriginal",
     "case": "required fields"
@@ -3599,7 +3609,7 @@
     "method": "thread/resizeImage",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000299"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000300"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/resizeImage",
     "case": "required fields"
@@ -3609,7 +3619,7 @@
     "method": "channel/saveSchedule",
     "params": {
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000300"
+      "opId": "0190f3c2-7a31-7c00-8000-000000000301"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:channel/saveSchedule",
     "case": "required fields"
@@ -3619,19 +3629,9 @@
     "method": "channel/saveWebhook",
     "params": {
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000301"
-    },
-    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:channel/saveWebhook",
-    "case": "required fields"
-  },
-  {
-    "client": "desktop",
-    "method": "media/startMediaJob",
-    "params": {
-      "input": {},
       "opId": "0190f3c2-7a31-7c00-8000-000000000302"
     },
-    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/startMediaJob",
+    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:channel/saveWebhook",
     "case": "required fields"
   },
   {
@@ -6806,6 +6806,17 @@
   },
   {
     "client": "desktop",
+    "method": "media/startMediaJob",
+    "params": {
+      "input": {},
+      "opId": "0190f3c2-7a31-7c00-8000-000000000410",
+      "threadId": "threadId-1"
+    },
+    "source": "apps/desktop/src/main/separate/studio-starts.ts:media/startMediaJob",
+    "case": "every optional field"
+  },
+  {
+    "client": "desktop",
     "method": "transfer/writeChunk",
     "params": {
       "bytesB64": "bytesB64-1",
@@ -6829,7 +6840,7 @@
     "method": "transfer/beginWrite",
     "params": {
       "name": "name-1",
-      "opId": "0190f3c2-7a31-7c00-8000-000000000410",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000411",
       "rel": "rel-1",
       "root": "root-1",
       "scope": "scope-1",
@@ -6842,7 +6853,7 @@
     "client": "desktop",
     "method": "transfer/commit",
     "params": {
-      "opId": "0190f3c2-7a31-7c00-8000-000000000411",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000412",
       "transferId": "transferId-1"
     },
     "source": "apps/desktop/src/main/server-upload-coordinator.ts:transfer/commit",
@@ -7224,7 +7235,7 @@
       "action": {
         "type": "state"
       },
-      "opId": "0190f3c2-7a31-7c00-8000-000000000412",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000413",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/renderer/image-refusal.ts:thread/imageRecovery",
@@ -7245,7 +7256,7 @@
     "method": "thread/stageAttachmentOriginal",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000413",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000414",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/stageAttachmentOriginal",
@@ -7256,7 +7267,7 @@
     "method": "thread/resizeImage",
     "params": {
       "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000414",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000415",
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:thread/resizeImage",
@@ -7267,7 +7278,7 @@
     "method": "channel/saveSchedule",
     "params": {
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000415",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000416",
       "options": {},
       "threadId": "threadId-1"
     },
@@ -7279,22 +7290,11 @@
     "method": "channel/saveWebhook",
     "params": {
       "entry": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000416",
+      "opId": "0190f3c2-7a31-7c00-8000-000000000417",
       "options": {},
       "threadId": "threadId-1"
     },
     "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:channel/saveWebhook",
-    "case": "every optional field"
-  },
-  {
-    "client": "desktop",
-    "method": "media/startMediaJob",
-    "params": {
-      "input": {},
-      "opId": "0190f3c2-7a31-7c00-8000-000000000417",
-      "threadId": "threadId-1"
-    },
-    "source": "apps/desktop/src/shared/core-lanes/blob-ref-fields.ts:media/startMediaJob",
     "case": "every optional field"
   },
   {

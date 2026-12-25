@@ -417,6 +417,11 @@ export function visualizeCardLiveThumbnail(tab: VisualizeTabView | null, version
   return visualizeThumbnail(tab.thumbnail) || undefined;
 }
 
+/** The name of the picture the PC holds of `version`, as a paired device is told of it (`thumbnailId`); '' for none. */
+export function visualizeCardHeldPicture(tab: VisualizeTabView | null, version: number): string {
+  return tab?.thumbnailId && (tab.thumbnailVersion ?? 0) === version ? tab.thumbnailId : '';
+}
+
 export type VisualizeCardKind =
   | 'html'
   | 'image'

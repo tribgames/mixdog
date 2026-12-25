@@ -19,11 +19,13 @@ import {
   createContext,
   type CSSProperties,
   type ReactNode,
+  type RefObject,
   useCallback,
   useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -45,6 +47,7 @@ import {
   visualizeCardCalls,
   visualizeCardGone,
   visualizeCardKind,
+  visualizeCardHeldPicture,
   visualizeCardLiveThumbnail,
   visualizeCardNewest,
   visualizeCardOwnVersion,
@@ -173,6 +176,22 @@ async function openCall(sessionId: string, call: VisualizeCardCall): Promise<voi
     : reopenVisualizeTargets(sessionId, tabId, call.targets, call.label, { exact: call.exactTargets }));
 }
 
+/** Whether the tile has been on screen since it had `question` to ask ('' for none): a picture is asked for only then. */
+function useTileSeen(tile: RefObject<HTMLElement | null>, question: string): boolean {
+  const [seen, setSeen] = useState('');
+  const waits = question !== '' && seen !== question;
+  useEffect(() => {
+    if (!waits || !tile.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) setSeen(question);
+    });
+    observer.observe(tile.current);
+    return () => observer.disconnect();
+  }, [waits, question, tile]);
+  // IntersectionObserver is missing only in test DOMs.
+  return !waits || typeof IntersectionObserver === 'undefined';
+}
+
 function tileState(closed: boolean, newest: boolean): string {
   if (closed) return 'closed';
   return newest ? 'open' : 'folded';
@@ -218,11 +237,17 @@ function VisualizeTile({
   // stays on placeholder until its own live picture (version 0) exists.
   const tabId = tab?.id ?? '';
   const liveUrl = visualizeCardLiveThumbnail(tab, version);
+  const heldId = visualizeCardHeldPicture(tab, version);
+  const line = call.tabId && (!unkeptLive || heldId) ? visualizeCardThumbnailLine(call, version) : '';
+  const asks = Boolean(tabId && (version || heldId)) && (!liveUrl || tab?.thumbnailOffline === true);
+  const tile = useRef<HTMLButtonElement>(null);
+  const seen = useTileSeen(tile, asks ? `${line}|${heldId}` : '');
   const picture = useThumbnailPicture(
     sessionId,
-    call.tabId && !unkeptLive ? visualizeCardThumbnailLine(call, version) : '',
+    line,
     liveUrl ? { url: liveUrl, temporary: tab?.thumbnailOffline } : undefined,
-    tabId && version ? () => readVisualizeVersionThumbnail(sessionId, tabId, version) : undefined
+    asks && seen ? () => readVisualizeVersionThumbnail(sessionId, tabId, version) : undefined,
+    heldId
   );
   // Once the tab is gone (a restart too) nothing says which version, or for a preview which tab, the card stood for:
   // such a card's last picture is also kept under the card itself.
@@ -249,6 +274,7 @@ function VisualizeTile({
   const tileAriaLabel = [title, reverted ? t('Undone') : '', versionLabel].filter(Boolean).join(', ');
   return (
     <button
+      ref={tile}
       type="button"
       aria-label={tileAriaLabel}
       aria-current={shown ? 'true' : undefined}

@@ -1,0 +1,188 @@
+// The Visualize card on a paired phone: what the PC publishes of a tab reaches the card as the version and the picture the PC
+// shows, and the picture itself is asked for only while the card is on screen.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import React, { act } from 'react';
+import { createVisualizeHost } from '../main/host/visualize.ts';
+import { installTestDom } from './test-support/test-dom.mjs';
+import { remoteVisualizeEvent } from './remote-protocol-visualize.ts';
+import { TurnChangesContext } from './TurnChangesCard.tsx';
+import { ToolVisualizeCards } from './transcript-visualize-card.tsx';
+import { resetVisualizeCardMemory } from './visualize-card-model.ts';
+import { applyVisualizeEvent, resetVisualizePanelMemory, resyncVisualizeStates } from './visualize-store.ts';
+
+const h = React.createElement;
+const TARGET = 'C:/Temp/mockup/index.html';
+const image = (text) => `data:image/png;base64,${Buffer.from(text.padStart(60, '.')).toString('base64')}`;
+const openItem = {
+  id: 'o1',
+  kind: 'tool',
+  name: 'visualize',
+  args: { action: 'open', input: { targets: [TARGET], label: 'Page' } },
+  result: `Showing ${TARGET} (html) in the side panel as tab v1.`,
+  status: 'done',
+  startedAt: 100,
+  completedAt: 101,
+};
+const versions = (count) => Array.from({ length: count }, (_, n) => ({ n: n + 1, at: n + 1 }));
+
+/** The tab as the PC holds it, its paths included. */
+const pcTab = (extra) => ({
+  id: 'v1',
+  label: 'Page',
+  remoteLabel: 'Page',
+  revision: 1,
+  cwd: 'C:/Temp',
+  panes: [{ kind: 'html', label: 'index.html', target: TARGET, path: TARGET, remoteTarget: 'index.html', url: '' }],
+  ...extra,
+});
+
+async function phone(t, sessionId) {
+  const reset = () => {
+    resetVisualizeCardMemory();
+    resyncVisualizeStates([]);
+    resetVisualizePanelMemory();
+  };
+  reset();
+  const { dom, document, root } = installTestDom(t, {
+    expose: ['HTMLElement', 'Node', 'Event', 'MouseEvent', 'CustomEvent'],
+    rootId: 'root',
+  });
+  t.after(reset);
+  const watching = new Set();
+  let onScreen = false;
+  const tell = (observer) => observer.callback([{ isIntersecting: onScreen }]);
+  dom.window.IntersectionObserver = globalThis.IntersectionObserver = class {
+    constructor(callback) {
+      this.callback = callback;
+    }
+    observe() {
+      watching.add(this);
+      queueMicrotask(() => watching.has(this) && tell(this));
+    }
+    disconnect() {
+      watching.delete(this);
+    }
+  };
+  t.after(() => delete globalThis.IntersectionObserver);
+
+  const pictures = new Map();
+  const asked = [];
+  dom.window.mixdogDesktop = {
+    visualizeCommand: async ({ action, tabId, version }) => {
+      assert.deepEqual([action, tabId], ['thumbnail', 'v1']);
+      asked.push(version);
+      return pictures.has(version) ? { thumbnail: pictures.get(version) } : null;
+    },
+  };
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 10)));
+  const sent = [];
+  const host = createVisualizeHost(
+    {
+      request: async (_method, params) => sent.push(params.value),
+      notify() {},
+      sendBinary() {},
+      handleRequest() {},
+      handleNotification() {},
+      servedMethods: () => [],
+      onClose() {},
+    },
+    () => ({ execute: async () => null, snapshot: () => [] }),
+    (error) => assert.fail(error)
+  );
+  const tile = () => document.querySelector('.transcript-visualize-tile');
+  return {
+    asked,
+    /** The PC publishes the tab; `held`: the picture it answers for that tab's version. */
+    async publish(tab, change = (value) => value) {
+      if (tab.thumbnail) pictures.set(tab.thumbnailVersion, tab.thumbnail);
+      await host.publish({ sessionId, state: { sessionId, active: 'v1', tabs: [tab] } });
+      const event = remoteVisualizeEvent(change(JSON.parse(JSON.stringify(sent.at(-1)))));
+      await act(async () => applyVisualizeEvent(event));
+      await settle();
+    },
+    async scroll(into) {
+      onScreen = into;
+      await act(async () => [...watching].forEach(tell));
+      await settle();
+    },
+    async mount() {
+      await act(async () =>
+        root.render(
+          h(
+            TurnChangesContext.Provider,
+            { value: { sessionId, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
+            h(ToolVisualizeCards, { items: [openItem], sessionId })
+          )
+        )
+      );
+      await settle();
+    },
+    unmount: () => act(async () => root.render(null)),
+    shown: () => [tile()?.dataset.version, tile()?.querySelector('img')?.getAttribute('src')],
+  };
+}
+
+test('the card has the PC’s version and picture, asked for once it is on screen and kept over a reload', async (t) => {
+  const page = await phone(t, 'phone-versions');
+  await page.mount();
+  await page.publish(pcTab({ version: null, versions: versions(2), thumbnail: image('two'), thumbnailVersion: 2 }));
+  assert.deepEqual(page.shown(), ['2', undefined]);
+  assert.deepEqual(page.asked, [], 'nothing is asked for a card off screen');
+  await page.scroll(true);
+  assert.deepEqual(page.shown(), ['2', image('two')]);
+  assert.deepEqual(page.asked, [2]);
+
+  await page.unmount();
+  await page.mount();
+  assert.deepEqual(page.shown(), ['2', image('two')]);
+  assert.deepEqual(page.asked, [2], 'the kept copy');
+
+  // A version made while the phone was away.
+  await page.unmount();
+  await page.publish(pcTab({ version: null, versions: versions(3), thumbnail: image('three'), thumbnailVersion: 3 }));
+  await page.mount();
+  assert.deepEqual(page.shown(), ['3', image('three')]);
+  assert.deepEqual(page.asked, [2, 3]);
+});
+
+test('a picture the PC drew again of the same version replaces the phone’s copy', async (t) => {
+  const page = await phone(t, 'phone-redrawn');
+  await page.mount();
+  await page.scroll(true);
+  const tab = { version: null, versions: versions(1), thumbnailVersion: 1 };
+  await page.publish(pcTab({ ...tab, thumbnail: image('first') }));
+  assert.deepEqual(page.shown(), ['1', image('first')]);
+  await page.publish(pcTab({ ...tab, thumbnail: image('again') }));
+  assert.deepEqual(page.shown(), ['1', image('again')]);
+  await page.publish(pcTab({ ...tab, thumbnail: image('again'), revision: 2 }));
+  assert.deepEqual(page.asked, [1, 1]);
+});
+
+test('a tab without versions, and live files not kept as one, show their own picture', async (t) => {
+  const page = await phone(t, 'phone-live');
+  await page.mount();
+  await page.scroll(true);
+  await page.publish(pcTab({ thumbnail: image('live'), thumbnailVersion: 0 }));
+  assert.deepEqual(page.shown(), [undefined, image('live')]);
+  const unkept = { version: null, versions: versions(1), liveUnkept: true };
+  await page.publish(pcTab({ ...unkept, thumbnail: image('kept one'), thumbnailVersion: 1 }));
+  assert.deepEqual(page.shown(), [undefined, undefined], 'never the kept version’s');
+  await page.publish(pcTab({ ...unkept, thumbnail: image('changed'), thumbnailVersion: 0 }));
+  assert.deepEqual(page.shown(), [undefined, image('changed')]);
+  assert.deepEqual(page.asked, [0, 0]);
+});
+
+test('beside an older PC, which tells of neither version nor picture, the card keeps its icon and asks nothing', async (t) => {
+  const page = await phone(t, 'phone-older');
+  await page.mount();
+  await page.scroll(true);
+  await page.publish(pcTab({ versions: versions(2), thumbnail: image('two'), thumbnailVersion: 2 }), (event) => {
+    for (const tab of event.state.tabs) {
+      for (const key of ['versions', 'thumbnailVersion', 'thumbnailId', 'restoreAssets']) delete tab[key];
+    }
+    return event;
+  });
+  assert.deepEqual(page.shown(), [undefined, undefined]);
+  assert.deepEqual(page.asked, []);
+});

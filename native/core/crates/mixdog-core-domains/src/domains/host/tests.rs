@@ -261,6 +261,28 @@ async fn the_visualize_state_set_by_the_desktop_is_folded_into_the_panes() {
     assert!(!panes.page_file(std::path::Path::new(&cwd), &rel));
 }
 
+/// What a card on a paired device shows of a tab, the version and the picture the desktop shows, reaches it as the desktop
+/// sent it.
+#[tokio::test]
+async fn a_tabs_versions_and_the_name_of_its_picture_reach_the_devices() {
+    let sent = json!({
+        "versions": [{ "n": 1, "at": 5, "turns": [{ "since": 1, "end": 4 }] }],
+        "version": null,
+        "liveUnkept": true,
+        "thumbnailVersion": 0,
+        "thumbnailId": "90:AAAA",
+    });
+    let mut tab = json!({ "id": "v1", "label": "Page", "remoteLabel": "Page", "revision": 2, "cwd": "/work", "panes": [] });
+    tab.as_object_mut().unwrap().extend(sent.as_object().unwrap().clone());
+    let state = json!({ "sessionId": "s1", "active": "v1", "tabs": [tab] });
+    let (service, _, _, panes) = rig_with_panes();
+    service.call(from_claim(true, Value::String(json!([state]).to_string()))).await.unwrap();
+    let reached = &panes.remote_states()[0]["tabs"][0];
+    for (key, value) in sent.as_object().unwrap() {
+        assert_eq!(&reached[key], value, "{key}");
+    }
+}
+
 /// Publishes a snapshot, an event that holds the turn, the release and a URL to open.
 async fn publish_visualize_sequence() -> (Arc<MockStatePublisher>, Arc<Pushed>, String, String) {
     let snapshot = visualize_snapshot();

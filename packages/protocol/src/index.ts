@@ -8840,11 +8840,19 @@ networkAllowed?: true, versions?: Array<VisualizeVersionView>,
 /**
  * The version shown instead of the live files; `null` = live.
  */
-version?: number | null, compare?: boolean, restoreAssets?: Array<string>,
+version?: number | null, compare?: boolean,
+/**
+ * The live files are not kept as a version. Always `true` when present.
+ */
+liveUnkept?: true, restoreAssets?: Array<string>,
 /**
  * A data URL.
  */
-thumbnail?: string, thumbnailVersion?: number, annotations?: Array<VisualizeAnnotation>,
+thumbnail?: string, thumbnailVersion?: number,
+/**
+ * In place of `thumbnail`: names the picture the desktop holds of `thumbnail_version`.
+ */
+thumbnailId?: string, annotations?: Array<VisualizeAnnotation>,
 /**
  * The running turn's own tab, shown at the user's request while the turn still writes it. Always `true` when
  * present.

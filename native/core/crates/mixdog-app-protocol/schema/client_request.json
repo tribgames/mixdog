@@ -15413,6 +15413,13 @@
         "label": {
           "type": "string"
         },
+        "liveUnkept": {
+          "description": "The live files are not kept as a version. Always `true` when present.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "missing": {
           "description": "Always `true` when present.",
           "type": [
@@ -15462,6 +15469,13 @@
         },
         "thumbnail": {
           "description": "A data URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thumbnailId": {
+          "description": "In place of `thumbnail`: names the picture the desktop holds of `thumbnail_version`.",
           "type": [
             "string",
             "null"
