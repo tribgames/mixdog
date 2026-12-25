@@ -281,10 +281,12 @@ fn append_observed_output(
         }
         answered.push(id.to_owned());
         // `recordToolResult` keeps of an early notice its role, content, call id and kind (an error flag stands for the kind it
-        // lacks), nothing more (`turn-interruption.mjs:291`); here also the background task a call handed on names.
+        // lacks), nothing more (`turn-interruption.mjs:291`); here also the background task a call handed on names, and the
+        // tool definitions a loading call brought, which its text tells the model it has.
         let kind = result.tool_kind.or(result.message.is_error.then_some(ToolKind::Error));
         let mut kept = AgentMessage::tool_result(id, result.message.content.clone(), kind.unwrap_or(ToolKind::Normal));
         kept.tool_kind = kind;
+        kept.message.native_tool_search.clone_from(&result.message.native_tool_search);
         kept.tool_meta.clone_from(&result.tool_meta);
         messages.push(kept);
     }

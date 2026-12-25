@@ -159,6 +159,7 @@ pub(super) fn stalled_results(turn: &[Arc<AgentMessage>], early: &[AgentMessage]
                 let kind = result.tool_kind.or(result.message.is_error.then_some(ToolKind::Error));
                 let mut kept = AgentMessage::tool_result(call, result.message.content.clone(), kind.unwrap_or(ToolKind::Normal));
                 kept.tool_kind = kind;
+                kept.message.native_tool_search.clone_from(&result.message.native_tool_search);
                 kept
             }
             None => AgentMessage::tool_text(call, mixdog_agent::agent_tool::watchdog::WATCHDOG_STOP_ERROR, ToolKind::Error),

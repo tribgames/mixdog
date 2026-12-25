@@ -1932,6 +1932,7 @@ async fn completed(
     let failed = result_text_failed(&content, name, output.explicit_success);
     let kind = if failed { ToolKind::Error } else { ToolKind::Normal };
     let mut message = AgentMessage::tool_result(call_id, content, kind);
+    crate::native_search::adopt(name, &mut message);
     message.tool_timing = Some(timing(postprocess_started_at));
     message.ui_diff = output.meta.as_ref().and_then(|m| m.get("uiDiff")).and_then(|d| d.as_str()).map(str::to_owned);
     message.tool_meta = tool_meta_of(&output);
