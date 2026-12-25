@@ -135,12 +135,12 @@ function pinnedAccount({ provider, account }: ModelInUse, usage: ProviderUsage):
 function SessionUsage({ sessionId, close }: Pick<ComposerPanelProps, 'sessionId' | 'close'>) {
   const actions = useComposerElementActions();
   const [, chooseMode] = useUsageSurfaceMode(false);
-  const { stats } = usePaneSlice(sessionId, usageSlice);
+  const snapshot = usePaneSlice(sessionId, usageSlice);
   const speed = liveTokensPerSecond(usePaneSpinner(sessionId, undefined, sameLiveSample));
-  const cost = sessionCostItem(useSessionCost(sessionId, stats));
+  const cost = sessionCostItem(useSessionCost(sessionId, snapshot));
   const variants = readoutVariants(
     // The amount alone, in every form; its tooltip names it.
-    { ...usageReadoutParts(sessionUsageTotals(stats), speed), cost: cost && { ...cost, word: cost.text } },
+    { ...usageReadoutParts(sessionUsageTotals(snapshot.stats), speed), cost: cost && { ...cost, word: cost.text } },
     ['speed', 'total', 'hit', 'cost'],
     ['total', 'speed', 'hit', 'cost']
   );

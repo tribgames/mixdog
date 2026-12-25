@@ -41,7 +41,7 @@ import { defaultSessionLaneStore, useSessionLane, useSessionLaneSelector } from 
 import { useSessionLaneRead } from './use-session-lane-read';
 import { useReturnHold } from './conversation-return-hold';
 import { useSessionWork } from './session-work';
-import { useSessionCost } from './session-ledger-cost';
+import { atWork, useSessionCost } from './session-ledger-cost';
 import { useSessionEntryTrace } from './use-session-entry-trace';
 import { requestSessionRead } from './session-read-request';
 export { requestSessionRead } from './session-read-request';
@@ -829,13 +829,14 @@ export function PaneContextIndicator({
   onViewDetails?: () => void;
 }) {
   const snapshot = usePaneSlice(hidden ? '' : sessionId, contextSlice);
-  // The ring's card opens at rest far more than mid-turn: its cost is read once the turn settled.
-  const cost = useSessionCost(hidden ? '' : sessionId, snapshot.stats, !snapshot.busy);
+  const [cardOpen, setCardOpen] = useState(false);
+  // The ring's card, the one place that shows it, opens at rest far more than mid-turn: its cost is read once settled.
+  const cost = useSessionCost(hidden ? '' : sessionId, snapshot, cardOpen && !atWork(snapshot));
   const priced = useMemo(
     () => (snapshot.stats ? { ...snapshot, stats: { ...snapshot.stats, costUsd: cost?.usd ?? 0 } } : snapshot),
     [snapshot, cost]
   );
-  return <ContextUsageIndicator snapshot={priced} onViewDetails={onViewDetails} />;
+  return <ContextUsageIndicator snapshot={priced} onOpenChange={setCardOpen} onViewDetails={onViewDetails} />;
 }
 
 /** The composer line's speed and cache-hit readout, on the lane's usage totals. */

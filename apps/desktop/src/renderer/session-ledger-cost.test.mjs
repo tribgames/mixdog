@@ -37,15 +37,15 @@ test('readers of one session share a read, asked again when a request of it move
     },
   };
   const shown = {};
-  function Reader({ name, output, live }) {
-    shown[name] = useSessionCost('s1', { usageReadout: { output }, costUsd: 99 }, live)?.usd ?? null;
+  function Reader({ name, output, live, work }) {
+    shown[name] = useSessionCost('s1', { stats: { usageReadout: { output }, costUsd: 99 }, ...work }, live)?.usd ?? null;
     return null;
   }
   const root = createRoot(document.createElement('div'));
   t.after(() => act(async () => root.unmount()));
-  const render = (output, live = true) =>
+  const render = (output, live = true, work = {}) =>
     act(async () =>
-      root.render(['a', 'b'].map((name) => React.createElement(Reader, { key: name, name, output, live })))
+      root.render(['a', 'b'].map((name) => React.createElement(Reader, { key: name, name, output, live, work })))
     );
   await render(10);
   assert.deepEqual([shown, reads], [{ a: 1, b: 1 }, 1]);
@@ -69,4 +69,15 @@ test('readers of one session share a read, asked again when a request of it move
   assert.equal(reads, 3, 'a reader that waits for the turn to settle asks nothing');
   await render(50);
   assert.deepEqual([shown.a, reads], [3, 4]);
+
+  // A turn aborted, or a compaction done, before the next read may start: billed, and no total of the readout moved.
+  for (const work of [{ busy: true }, { commandBusy: true }]) {
+    await act(async () => t.mock.timers.tick(4_000));
+    cost += 1;
+    const before = reads;
+    await render(50, true, work);
+    await render(50);
+    await act(async () => t.mock.timers.tick(4_000));
+    assert.deepEqual([shown.a, reads - before], [cost, 2]);
+  }
 });

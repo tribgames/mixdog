@@ -83,6 +83,43 @@ test('PaneContextIndicator and PaneGoalIsland release full snapshots across tran
   assert.match(document.body.textContent, /75%/);
 });
 
+test('the context gauge asks for the cost once its card is open, not while it is closed or a turn runs', async (t) => {
+  const { root, document } = installTestDom(t, { rootId: 'root', globals: { React } });
+  t.after(() => defaultSessionLaneStore.clear());
+  let reads = 0;
+  window.mixdogDesktop = {
+    invokeCapability: async ({ capability }) => {
+      if (capability === 'getSessionUsage') reads += 1;
+      return { value: { turns: 1, costUsd: 2 } };
+    },
+  };
+  const sessionId = 'gauge-cost-session';
+  const publish = (busy) =>
+    act(async () =>
+      defaultSessionLaneStore.apply({
+        sessionId,
+        frameSource: 'live',
+        snapshot: {
+          sessionId,
+          busy,
+          displayContextWindow: 1_000,
+          stats: { currentContextTokens: 500, currentContextSource: 'last_api_request', usageReadout: { output: 1 } },
+        },
+      })
+    );
+  await publish(false);
+  await act(async () => root.render(React.createElement(PaneContextIndicator, { sessionId, hidden: false })));
+  await publish(true);
+  await publish(false);
+  assert.equal(reads, 0);
+  const press = () => act(async () => document.querySelector('.session-context-indicator button').click());
+  await press();
+  assert.equal(reads, 1);
+  await press();
+  await publish(true);
+  assert.equal(reads, 1);
+});
+
 test('PaneAssistantRow disabled live reader with changed row id does not show the previous row and releases snapshots', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root', globals: { React } });
   const sessionId = 'assistant-row-disabled-id-change';

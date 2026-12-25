@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { costReadoutItem, type ReadoutItem } from './composer-usage-readout';
+import type { Snapshot } from './desktop-types';
 import { registerIdleReclaim } from './idle-reclaim';
 import { MIN_READ_GAP_MS } from './island-session-usage';
 import { record } from './record-utils';
@@ -15,9 +16,10 @@ export interface SessionCost {
 
 interface Held {
   cost: SessionCost | null;
-  /** The cue the last read answered. */
-  cue: string | null;
-  wanted: string;
+  /** The cue the readers gave last, and how often it moved; `answered`: the move the last read answered. */
+  cue: string;
+  moves: number;
+  answered: number;
   startedAt: number;
   reading: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -41,8 +43,9 @@ function heldFor(sessionId: string): Held {
   if (!entry) {
     entry = {
       cost: null,
-      cue: null,
-      wanted: '',
+      cue: '',
+      moves: 0,
+      answered: 0,
       startedAt: Number.NEGATIVE_INFINITY,
       reading: false,
       timer: null,
@@ -53,6 +56,8 @@ function heldFor(sessionId: string): Held {
   }
   return entry;
 }
+
+export const atWork = (snapshot: Snapshot): boolean => Boolean(snapshot.busy || snapshot.commandBusy);
 
 /** The cost in one getSessionUsage answer; null when nothing of it is priced. */
 export function sessionCostOf(value: unknown): SessionCost | null {
@@ -65,7 +70,7 @@ export function sessionCostOf(value: unknown): SessionCost | null {
 
 /** Every reader of a session shares its reads, which start at least MIN_READ_GAP_MS apart. */
 function read(sessionId: string, entry: Held): void {
-  if (entry.reading || entry.timer || entry.cue === entry.wanted) return;
+  if (entry.reading || entry.timer || entry.answered === entry.moves) return;
   const invoke = window.mixdogDesktop?.invokeCapability;
   if (typeof invoke !== 'function') return;
   const wait = entry.startedAt + MIN_READ_GAP_MS - Date.now();
@@ -78,11 +83,11 @@ function read(sessionId: string, entry: Held): void {
   }
   entry.startedAt = Date.now();
   entry.reading = true;
-  const asked = entry.wanted;
+  const asked = entry.moves;
   Promise.resolve(invoke({ capability: 'getSessionUsage', args: [], sessionId }))
     .then(
       (result) => {
-        entry.cue = asked;
+        entry.answered = asked;
         const cost = sessionCostOf(result?.value);
         if (cost?.usd === entry.cost?.usd && cost?.floor === entry.cost?.floor) return;
         entry.cost = cost;
@@ -93,14 +98,15 @@ function read(sessionId: string, entry: Held): void {
     )
     .finally(() => {
       entry.reading = false;
-      if (entry.readers.size > 0 && entry.wanted !== asked) read(sessionId, entry);
+      if (entry.readers.size > 0 && entry.moves !== asked) read(sessionId, entry);
     });
 }
 
-/** The session's cost from the usage ledger, read again when a request of the session moved its `stats` and `live`. */
-export function useSessionCost(sessionId: string, stats: unknown, live = true): SessionCost | null {
+/** The session's cost from the usage ledger, read again while `live` when a request of the session moved its totals, or a
+ *  turn or a command began or ended: an aborted turn and a compaction are billed and move no total. */
+export function useSessionCost(sessionId: string, snapshot: Snapshot, live = true): SessionCost | null {
   const active = useSurfaceActive() && live;
-  const cue = JSON.stringify(record(stats).usageReadout ?? null);
+  const cue = JSON.stringify([record(snapshot.stats).usageReadout ?? null, atWork(snapshot)]);
   const subscribe = useCallback(
     (changed: () => void) => {
       const readers = sessionId ? heldFor(sessionId).readers : null;
@@ -119,7 +125,10 @@ export function useSessionCost(sessionId: string, stats: unknown, live = true): 
   useEffect(() => {
     if (!sessionId || !active) return;
     const entry = heldFor(sessionId);
-    entry.wanted = cue;
+    if (entry.cue !== cue) {
+      entry.cue = cue;
+      entry.moves += 1;
+    }
     read(sessionId, entry);
   }, [sessionId, active, cue]);
   return cost;

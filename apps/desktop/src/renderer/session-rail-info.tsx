@@ -514,7 +514,7 @@ function EmptyUsageRow() {
 function RailUsageRow({ sessionId, onOpen }: { sessionId: string; onOpen(): void }) {
   const snapshot = useRailSlice(sessionId, usageSlice);
   const liveSpeed = liveTokensPerSecond(usePaneSpinner(sessionId, undefined, sameLiveSample));
-  const cost = sessionCostItem(useSessionCost(sessionId, snapshot.stats));
+  const cost = sessionCostItem(useSessionCost(sessionId, snapshot));
   const usage = usageWithCostVariants(snapshot, cost, liveSpeed);
   if (!usage.some((items) => items.length > 0)) return <EmptyUsageRow />;
   return (

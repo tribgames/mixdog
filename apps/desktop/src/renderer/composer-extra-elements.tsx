@@ -72,7 +72,7 @@ function ProjectElement({ compact, sessionId, projectLabel }: ComposerElementPro
 /** The conversation's estimated cost, as the session panel's Usage row words it; a press opens the usage window, as the
  *  readout's does. */
 function CostElement({ compact, sessionId }: ComposerElementProps) {
-  const cost = sessionCostItem(useSessionCost(sessionId, usePaneSlice(sessionId, usageSlice).stats));
+  const cost = sessionCostItem(useSessionCost(sessionId, usePaneSlice(sessionId, usageSlice)));
   const actions = useComposerElementActions();
   if (!cost) return null;
   const { text, label } = cost;

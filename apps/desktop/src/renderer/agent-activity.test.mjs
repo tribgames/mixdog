@@ -528,9 +528,10 @@ test('the context gauge ignores unrelated stats but tracks visible context value
   assert.equal(
     contextSlice.equal(base, {
       ...base,
+      // The cost it shows is the ledger’s, not this one.
       stats: { ...base.stats, costUsd: 0.5 },
     }),
-    false
+    true
   );
   const withGoal = { ...base, goal: { id: 'goal-1', status: 'active', objective: 'Finish it' } };
   assert.equal(contextSlice.equal(base, withGoal), true);

@@ -461,7 +461,7 @@ export const contextSlice = paneSlice(
   ['stats'],
   (left, right) => statsEqual(left, right, CONTEXT_STATS_FIELDS)
 );
-export const usageSlice = paneSlice(['sessionId'], ['stats'], (left, right) =>
+export const usageSlice = paneSlice(['sessionId', 'busy', 'commandBusy'], ['stats'], (left, right) =>
   statsEqual(left, right, USAGE_STATS_FIELDS)
 );
 export const jobsSlice = paneSlice(['sessionId', 'busy'], ['shellJobs'], shellJobsEqual);
