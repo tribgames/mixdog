@@ -745,7 +745,7 @@ function replacePaneNodeAtPath(root: PaneNode, path: string, replacement: PaneNo
   return child === root[head] ? root : { ...root, [head]: child };
 }
 
-function smallestPanePathContaining(root: PaneNode, leafIds: ReadonlySet<string>): string | null {
+export function smallestPanePathContaining(root: PaneNode, leafIds: ReadonlySet<string>): string | null {
   if (leafIds.size === 0) return null;
   const containsAll = (node: PaneNode): boolean => {
     const ids = new Set(paneLeaves(node).map((leaf) => leaf.id));
@@ -761,7 +761,7 @@ function smallestPanePathContaining(root: PaneNode, leafIds: ReadonlySet<string>
   return walk(root, '');
 }
 
-function insertPaneBesideNode(
+export function insertPaneBesideNode(
   root: PaneNode,
   targetPath: string,
   leaf: PaneLeaf,

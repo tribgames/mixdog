@@ -2,7 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { WorkspaceSelection } from './nav-types';
 import { usePageHideFlush } from './layout-persistence';
 import { isMobileRemoteSurface } from './mobile-surface';
-import { filterPaneLayoutSessions, paneActiveSelection, paneLeaves } from './pane-layout';
+import {
+  type DraftSelection,
+  filterPaneLayoutSessions,
+  paneActiveSelection,
+  paneLeafContainingKey,
+  paneLeaves,
+} from './pane-layout';
 import {
   PANE_LAYOUT_KEY,
   createNewTaskPaneLeaf,
@@ -11,9 +17,16 @@ import {
   readStoredPaneLayout,
   type PaneWorkspaceState,
 } from './pane-workspace-storage';
+import { composerScopeHasContent } from './composer-draft';
+import { draftHasName } from './draft-pane-prefs-store';
 import { safeLocalStorage } from './local-storage';
 import { reportRendererFailure } from './RendererRecovery';
 import { sectionStoreFor } from './section-store';
+import { outParts, setOutPart, useOutParts } from './separate/out-parts';
+import { takeTabOut, withTabsHome } from './separate/pane-places';
+import { getSessionTabMode } from './session-tab-mode';
+import { navigationKey } from './text-format';
+import { separateKey } from '../shared/separate-window';
 import type { DesktopSessionRecord, DesktopSessionSummary } from '../shared/contract';
 import { beginSessionRecordRead, setOpenSessionViews, takeSessionRecord } from './app-session-catalog';
 import { isPartialCatalog } from '../shared/session-catalog';
@@ -42,6 +55,29 @@ type PoolRows = Parameters<typeof restorableSessionIds>[1];
 
 function sessionIdsOf(layout: PaneWorkspaceState['layout']): string[] {
   return paneLeaves(layout).flatMap((leaf) => leaf.tabs.flatMap((tab) => (tab.kind === 'session' ? [tab.id] : [])));
+}
+
+/** A draft someone typed into or named: single-tab mode keeps it open behind. */
+export function draftHoldsWork(draft: DraftSelection): boolean {
+  const draftKey = draft.draftId || 'default';
+  return composerScopeHasContent(`draft:${draftKey}`) || draftHasName(draftKey);
+}
+
+/** `state` as this page left it when it loaded again: the stored layout has every tab, some stand in windows of their own. */
+function withoutTabsOut(state: PaneWorkspaceState): PaneWorkspaceState {
+  let next = state;
+  for (const entry of outParts()) {
+    const { tab, home } = entry;
+    if (!tab || !paneLeafContainingKey(next.layout, navigationKey(tab))) continue;
+    const taken = takeTabOut(next, navigationKey(tab), {
+      single: getSessionTabMode() === 'single',
+      next: () => home?.filler ?? { kind: 'new' },
+    });
+    if (!taken) continue;
+    next = taken.state;
+    setOutPart(separateKey(entry.part), { ...entry, home: taken.home });
+  }
+  return next;
 }
 
 /** Startup restore (the stored layout as the initial value, its session tabs
@@ -81,7 +117,7 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
   const restorePlan = startupRestore.current;
   const restoredFromStorage = Boolean(restorePlan.stored);
   const [state, render] = useState<PaneWorkspaceState>(() =>
-    initialPaneWorkspaceState(restorePlan.stored, initialSelection)
+    withoutTabsOut(initialPaneWorkspaceState(restorePlan.stored, initialSelection))
   );
   // The workspace as it is now. A transition lands here first and is rendered
   // from here, so a handler that runs before the next render reads what the
@@ -130,10 +166,11 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
     return validateRestoredSessions(pending, setState, () => new Set(sessionIdsOf(current.current.layout)));
   }, []);
 
+  const out = useOutParts();
   const fileCopy = useRef<string | null>(null);
   const persistState = useCallback(() => {
     // The live layout, unconfirmed tabs included: they are the user's.
-    const serialized = JSON.stringify(state);
+    const serialized = JSON.stringify(withTabsHome(state, [...out.values()], draftHoldsWork));
     try {
       window.localStorage.setItem(PANE_LAYOUT_KEY, serialized);
     } catch {
@@ -144,7 +181,7 @@ export function usePaneWorkspaceState(initialSelection: WorkspaceSelection | nul
     if (restorePlan.mobile || fileCopy.current === serialized) return;
     fileCopy.current = serialized;
     window.mixdogDesktop?.writePaneLayoutFile?.(serialized);
-  }, [restorePlan, state]);
+  }, [restorePlan, state, out]);
   usePageHideFlush(persistState);
   useEffect(() => {
     // Focus, drag and tab operations must paint before the synchronous storage

@@ -1,3 +1,4 @@
+import { withTabsOut } from './separate/out-parts';
 import { useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react';
 
 import { t } from './i18n';
@@ -227,7 +228,7 @@ export function usePaneTabClose({
       const isUnsaved = (key: string) => dirtyFileKeys.has(key) && !settled.includes(key);
       const files = unsavedWithoutPlace(
         paneSideDocks.docks,
-        paneDockOwners(paneWorkspace.after(change)),
+        withTabsOut(paneDockOwners(paneWorkspace.after(change))),
         closed,
         (fileKey) => isUnsaved(sideFileTabDirtyKey(fileKey))
       ).map((file) => ({ key: sideFileDirtyKey(file), title: fileBaseName(file.rel) }));

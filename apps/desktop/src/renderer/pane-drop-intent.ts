@@ -22,6 +22,26 @@ export type DropPreview = {
   rect: { left: number; top: number; width: number; height: number };
 };
 
+/** The room a drop at `preview` takes. */
+export function dropZoneRect(preview: Pick<DropPreview, 'zone' | 'rect'>): DropPreview['rect'] {
+  const { left, top, width, height } = preview.rect;
+  switch (preview.zone) {
+    case 'left':
+      return { left, top, width: width / 2, height };
+    case 'right':
+      return { left: left + width / 2, top, width: width / 2, height };
+    case 'top':
+      return { left, top, width, height: height / 2 };
+    case 'bottom':
+      return { left, top: top + height / 2, width, height: height / 2 };
+    // Center merge highlights the whole target group; a strip insertion caret
+    // arrives with the bar (tab drop index) already as its rect.
+    case 'center':
+    case 'insert':
+      return { left, top, width, height };
+  }
+}
+
 export function sameDropPreview(left: DropPreview | null, right: DropPreview): boolean {
   return Boolean(
     left &&
@@ -36,7 +56,7 @@ export function sameDropPreview(left: DropPreview | null, right: DropPreview): b
 
 type PaneWorkspaceModel = ReturnType<typeof usePaneWorkspace>;
 
-type PaneDropAction =
+export type PaneDropAction =
   | {
       type: 'move-group-to-node-edge';
       sourceLeafId: string;
@@ -107,7 +127,7 @@ function scaledRect(relative: RectBox, panelRect: DOMRect): RectBox {
   };
 }
 
-function paneHierarchyCandidates(panelElement: HTMLElement, panelRect: DOMRect): PaneHierarchyCandidate[] {
+export function paneHierarchyCandidates(panelElement: HTMLElement, panelRect: DOMRect): PaneHierarchyCandidate[] {
   const candidates: PaneHierarchyCandidate[] = [...panelElement.querySelectorAll<HTMLElement>('[data-pane-path]')].map(
     (element) => ({
       path: element.dataset.panePath ?? '',

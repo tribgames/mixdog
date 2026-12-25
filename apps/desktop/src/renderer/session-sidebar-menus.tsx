@@ -10,6 +10,7 @@ import { notificationMenuItems } from './notification-controls';
 import { MxIcon } from './MxIcon';
 import { sessionProjectKey } from './project-catalog-cache';
 import type { ScmContextMenuItem, ScmContextMenuState } from './ScmContextMenu';
+import { tabMenuItem } from './separate/part-menu';
 import { sessionLabel } from './session-sidebar-rows';
 import type { ProjectSessionGroup } from './session-sidebar-sections';
 import { isOpen, type OpenMap } from './sidebar-open-state';
@@ -158,6 +159,8 @@ export function sessionMenuItems(
       onSelect: () => onOpenSessionInSplit(session.id, label),
     });
   }
+  const inWindow = tabMenuItem({ kind: 'session', id: session.id });
+  if (inWindow && !archived) items.push(inWindow);
   const renameGroupStart = items.length;
   // The bot / room rows rename a home chat or room log; only archived ones list here.
   if (sessionOffersRename(session.id)) {

@@ -1421,6 +1421,7 @@ export function VisualizePane({ sessionId, active, onClose }: { sessionId: strin
       <section ref={setPanel} className="visualize-pane" aria-label={t('Visualize')} hidden={!active || undefined}>
         <DockHeaderRow
           className="session-diff-header"
+          part={{ kind: 'visualize', sessionId }}
           ariaLabel={t('Visualize')}
           left={left}
           actions={visualizeHeaderActions([

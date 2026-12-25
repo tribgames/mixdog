@@ -15,6 +15,8 @@ import {
   requestPaneDockClose,
   scrollTabListByWheel,
   type DockAction,
+  type DockHeaderPart,
+  withWindowAction,
 } from './pane-dock-chrome';
 import {
   moveToPanelActions,
@@ -36,6 +38,8 @@ import {
   type SessionTerminalTab,
   terminalRootLabel,
 } from './session-terminal-tabs';
+import { useTabsHere } from './separate/out-parts';
+import { panelGrip } from './separate/part-menu';
 import { requestTerminalFocus } from './terminal-command-request';
 import { forgetTerminalRun } from './terminal-run-status';
 import {
@@ -323,7 +327,13 @@ export function SessionTerminalTabs({
   place?: SessionTerminalPlace;
 }) {
   const attached = place?.attachedLeafId !== undefined;
-  const state = useSyncExternalStore(subscribeSessionTerminalTabs, () => getSessionTerminalTabs(sessionId));
+  const all = useSyncExternalStore(subscribeSessionTerminalTabs, () => getSessionTerminalTabs(sessionId));
+  const tabsHere = useTabsHere('terminal', sessionId, all.tabs);
+  // The selected tab can stand in a window of its own.
+  const state = {
+    tabs: tabsHere,
+    activeId: tabsHere.some((tab) => tab.id === all.activeId) ? all.activeId : (tabsHere.at(-1)?.id ?? ''),
+  };
   const activity = useSyncExternalStore(subscribeTerminalActivity, getTerminalActivityStates);
   // The selected tab of a shown terminal in a focused, visible window is the
   // one the user is looking at: it holds focus, so it never turns "finished".
@@ -513,22 +523,24 @@ export function SessionTerminalTabs({
       : moveToPanelActions(place?.arrangement, 'terminal')),
   ];
 
+  const part: DockHeaderPart = { kind: 'terminal', sessionId };
   return (
     <div className="session-terminal-tabs">
       {place?.attachedLeafId !== undefined ? (
         <SideViewArrangementProvider value={place.arrangement}>
           <SideViewScope id="terminal" leafId={place.attachedLeafId} active={active}>
-            <SideViewHeader className="session-panel-header" editing={renamingId !== ''}>
+            <SideViewHeader className="session-panel-header" editing={renamingId !== ''} {...panelGrip(part)}>
               <SideViewTitle className="session-panel-title">{t('Terminal')}</SideViewTitle>
               {state.tabs.length > 1 && toolbar}
               <div className="session-panel-header-actions">
-                <DockOverflowMenu items={actions} />
+                <DockOverflowMenu items={withWindowAction(actions, part)} />
               </div>
             </SideViewHeader>
           </SideViewScope>
         </SideViewArrangementProvider>
       ) : (
         <DockHeaderRow
+          part={part}
           onClose={() => requestPaneDockClose('terminal', sessionId)}
           expanded={expanded}
           onToggleExpanded={onToggleExpanded}

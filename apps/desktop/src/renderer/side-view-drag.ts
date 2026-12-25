@@ -17,7 +17,7 @@ interface SideViewColumn extends Pick<SideViewSpot, 'host' | 'leafId'> {
   focus?(): void;
 }
 
-interface Drop {
+export interface SideViewDrop {
   column: SideViewColumn;
   spot: SideViewSpot;
   /** The half it would take, and the edge of that half along the part's middle. */
@@ -63,7 +63,7 @@ function columnAt(x: number, y: number): SideViewColumn | undefined {
 }
 
 /** Where letting go at `y` puts a view: over or under the part there, always under the session sections. */
-function dropIn(column: SideViewColumn, y: number): Drop | null {
+function dropIn(column: SideViewColumn, y: number): SideViewDrop | null {
   const parts = partsOf(column.element);
   const boxes = parts.map((part) => part.getBoundingClientRect());
   const index = Math.max(
@@ -89,7 +89,7 @@ function dropIn(column: SideViewColumn, y: number): Drop | null {
 
 let mark: HTMLElement | null = null;
 
-function showMark(drop: Drop | null): void {
+export function markSideViewDrop(drop: SideViewDrop | null): void {
   if (!drop) {
     mark?.remove();
     mark = null;
@@ -105,6 +105,28 @@ function showMark(drop: Drop | null): void {
   // Last: the copy of the mark over what is held is drawn again when this changes (drag-lift.ts).
   mark.dataset.dropSlot = `${spot.host}-${spot.leafId}-${spot.target ?? ''}-${edge}`;
   if (!mark.isConnected) document.body.append(mark);
+}
+
+/** Where the side panel takes the attachable `id` at the point, for a drag of its window; `land` puts it there. */
+export function sidePanelDropAt(
+  id: WorkbenchSideViewId,
+  x: number,
+  y: number
+): { drop: SideViewDrop; land(): void } | null {
+  const now = arrangement;
+  const column = columnAt(x, y);
+  if (!now || column?.host !== 'panel') return null;
+  const drop = dropIn(column, y);
+  if (!drop) return null;
+  const moves = now.canPlace(id, drop.spot);
+  if (!moves && !isSideViewAttached(now.layout, id)) return null;
+  return {
+    drop,
+    land: () => {
+      if (moves) now.place(id, drop.spot);
+      column.focus?.();
+    },
+  };
 }
 
 /** Starts the drag of `id` that `event`, its dragstart, begins. `picture` is what follows the pointer; `source` is dimmed
@@ -128,7 +150,7 @@ export function holdSideView(
   if (!arrangement) return;
   source.setAttribute('data-reordering', 'true');
   /** What letting go there does, null for nothing; undefined where the drag is not this one's (the rail, the page). */
-  const landing = (over: DragEvent): { drop: Drop | null; land(): void } | null | undefined => {
+  const landing = (over: DragEvent): { drop: SideViewDrop | null; land(): void } | null | undefined => {
     const now = arrangement;
     if (!now) return undefined;
     const column = columnAt(over.clientX, over.clientY);
@@ -148,7 +170,7 @@ export function holdSideView(
   };
   const claim = (over: DragEvent): ReturnType<typeof landing> => {
     const next = landing(over);
-    showMark(next?.drop ?? null);
+    markSideViewDrop(next?.drop ?? null);
     if (next === undefined) return next;
     // Also where it is refused: what lies there (a text field, a file drop) does not take it instead.
     over.preventDefault();
@@ -162,12 +184,12 @@ export function holdSideView(
     next?.land();
   };
   const onLeave = (left: DragEvent) => {
-    if (!left.relatedTarget) showMark(null);
+    if (!left.relatedTarget) markSideViewDrop(null);
   };
   const origin = event.target as EventTarget;
   const end = () => {
     release = null;
-    showMark(null);
+    markSideViewDrop(null);
     source.removeAttribute('data-reordering');
     window.removeEventListener('dragover', claim, true);
     window.removeEventListener('dragleave', onLeave, true);

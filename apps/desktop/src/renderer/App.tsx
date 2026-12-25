@@ -10,6 +10,7 @@ import { useAppWorkbenchHubs } from './app-root/use-app-workbench-hubs';
 import { useAppPaneSurfaces } from './app-root/use-app-pane-surfaces';
 import { useAppWorkbenchViewWiring } from './app-root/use-app-workbench-view-wiring';
 import { AppShellLayout } from './app-root/AppShellLayout';
+import { useSeparateWindows } from './separate/use-separate-windows';
 
 export function App() {
   markBootStage('app-render');
@@ -24,6 +25,12 @@ export function App() {
   const context = useAppSelectionContext(shell, nav, lifecycle, commands);
   const tabWorkflow = useAppTabWorkflow(shell, nav, lifecycle, commands, context);
   const hubs = useAppWorkbenchHubs(shell, nav, lifecycle, commands, context, tabWorkflow);
+  useSeparateWindows({
+    shell,
+    sessions: nav.sessions,
+    activatePaneSurface: hubs.activatePaneSurface,
+    selectSideView: hubs.selectWorkbenchSideView,
+  });
   const surfaces = useAppPaneSurfaces(shell, nav, lifecycle, commands, context, tabWorkflow, hubs);
   const views = useAppWorkbenchViewWiring(
     shell,

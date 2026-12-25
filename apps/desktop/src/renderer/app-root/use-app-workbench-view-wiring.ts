@@ -1,3 +1,4 @@
+import { focusTabWindow } from '../separate/out-parts';
 import { navigationKey } from '../text-format';
 import { useStableEvent } from '../use-stable-event';
 import { useAppWorkbenchViews } from './use-app-workbench-views';
@@ -40,6 +41,7 @@ export function useSidebarEntryEvents(
   const sidebarOpenSessionInSplit = useStableEvent((sessionId: string) => {
     closeSidebarForNavigation();
     const selection = { kind: 'session', id: sessionId } as const;
+    if (focusTabWindow(selection)) return;
     const split = () => paneWorkspace.splitLeafAt(paneWorkspace.focusedLeafId, 'right', selection);
     paneWorkspace.changePanes(split, () => {
       split();

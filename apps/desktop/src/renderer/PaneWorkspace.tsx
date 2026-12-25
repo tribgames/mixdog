@@ -40,7 +40,7 @@ import {
 import type { usePaneWorkspace } from './pane-workspace-state';
 import { defaultSessionLaneStore } from './session-lane-store';
 import { browserTabTitle, navigationKey } from './text-format';
-import type { DropPreview } from './pane-drop-intent';
+import { dropZoneRect } from './pane-drop-intent';
 
 export { resolvePaneDropIntent } from './pane-drop-intent';
 
@@ -95,25 +95,6 @@ const RetainedConversation = memo(
   },
   (previous, next) => previous.retained && next.retained
 );
-
-function dropZoneStyle(preview: DropPreview): React.CSSProperties {
-  const { left, top, width, height } = preview.rect;
-  switch (preview.zone) {
-    case 'left':
-      return { left, top, width: width / 2, height };
-    case 'right':
-      return { left: left + width / 2, top, width: width / 2, height };
-    case 'top':
-      return { left, top, width, height: height / 2 };
-    case 'bottom':
-      return { left, top: top + height / 2, width, height: height / 2 };
-    // Center merge highlights the whole target group; a strip insertion caret
-    // arrives with the bar (tab drop index) already as its rect.
-    case 'center':
-    case 'insert':
-      return { left, top, width, height };
-  }
-}
 
 type PaneSurfaceProps = Pick<
   Parameters<typeof PaneWorkspace>[0],
@@ -319,7 +300,7 @@ export function PaneWorkspace({
       <div
         key={`${dropPreview.leafId}:${insert ? 'strip' : 'area'}`}
         className={insert ? 'pane-drop-overlay pane-drop-insert' : 'pane-drop-overlay'}
-        style={dropZoneStyle(dropPreview)}
+        style={dropZoneRect(dropPreview)}
       />,
       document.body
     );
@@ -497,7 +478,9 @@ export function PaneWorkspace({
                 aria-hidden={focused ? undefined : true}
               >
                 {/* A cell out of the carousel is not drawn: what its dock shows is not seen either. */}
-                <EntryOnScreenContext.Provider value={focused}>{paneCellBody(leaf, focused)}</EntryOnScreenContext.Provider>
+                <EntryOnScreenContext.Provider value={focused}>
+                  {paneCellBody(leaf, focused)}
+                </EntryOnScreenContext.Provider>
               </div>
             );
           })}
