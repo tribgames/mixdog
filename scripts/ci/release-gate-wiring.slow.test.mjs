@@ -602,6 +602,61 @@ test('release-gate.yml: only a push to main writes the Rust dependency cache', (
   }
 });
 
+test('a pull request finds the Windows dev mixdogd and its dependencies in entries a run of main saved', () => {
+  const daemon = stepsOf(gate.jobs['mixdogd-windows']);
+  const named = (steps, name) => steps.find((step) => step.name === name);
+
+  // The PC's store entries are gzip, which a hosted runner cannot read: the boot job, hosted, saves the same programs again.
+  const boot = gate.jobs['desktop-computer-boot'];
+  const store = daemon.find((step) => step.id === 'store');
+  assert.deepEqual(gate.jobs['mixdogd-windows'].outputs, {
+    store_flavor: '${{ steps.store-compression.outputs.flavor }}',
+    storable: "${{ steps.store.outputs.cache-hit == 'true' || steps.dev-inputs.outputs.cacheable == 'true' }}",
+  });
+  const keep = named(boot.steps, 'Keep the programs where a hosted runner can read them');
+  assert.ok(keep.uses.startsWith('actions/cache/save@'));
+  assert.equal(keep.with.path, store.with.path);
+  assert.equal(
+    keep.with.key,
+    store.with.key
+      .replace('${{ matrix.os }}', 'windows')
+      .replace('${{ runner.arch }}', 'X64')
+      .replace('${{ steps.store-compression.outputs.flavor }}', 'zstd')
+  );
+  assert.equal(
+    keep.if,
+    "needs.mixdogd-windows.outputs.store_flavor == 'gzip' && needs.mixdogd-windows.outputs.storable == 'true' && github.ref == 'refs/heads/main' && !inputs.read_only_program_cache"
+  );
+  assert.ok(
+    boot.steps.indexOf(keep) > boot.steps.findIndex((step) => step.uses === './.github/actions/upload-evidence')
+  );
+
+  const cache = parse(read('.github/workflows/windows-deps-cache.yml'));
+  const job = cache.jobs.dependencies;
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job['runs-on'], 'windows-2022');
+  const deps = daemon.find((step) => step.id === 'deps');
+  const own = job.steps.find((step) => step.id === 'deps');
+  assert.equal(own.with.key, deps.with.key);
+  assert.equal(own.with.path, deps.with.path);
+  const save = named(job.steps, 'Save the compiled dependencies');
+  assert.equal(save.with.path, deps.with.path);
+  assert.equal(save.with.key, '${{ steps.deps.outputs.cache-primary-key }}');
+  for (const name of [
+    'Put the Rust homes on drive D (Windows)',
+    'Resolve the version-neutral Cargo cache key',
+    'Keep only the third-party dependencies in the cache',
+  ])
+    assert.equal(named(job.steps, name).run, named(daemon, name).run, name);
+  const build = (text) => /cargo build .*--features/.exec(text)[0];
+  const compile = named(job.steps, "Build the dev mixdogd's dependencies").run;
+  assert.equal(
+    build(compile),
+    build(named(daemon, 'Build the mixdogd the desktop replays drive, and the programs the npm package check starts').run)
+  );
+  assert.match(compile, /--features dev-controls$/);
+});
+
 test('release-gate.yml: the desktop replays and fast shards build no Rust and depend on no producer', () => {
   // the pretest of the lanes builds the main native module through the cache steps; no step of these jobs runs cargo itself
   for (const name of ['desktop-slow', 'desktop-tests'])
@@ -695,7 +750,7 @@ test("release-gate.yml: desktop-computer-boot takes this run's Windows daemon an
   assert.ok(!desktop.steps.some((step) => step.uses?.startsWith('actions/download-artifact@')));
   const boot = gate.jobs['desktop-computer-boot'];
   const bootRun = boot.steps.find((step) => step.name === 'Run the app boot on Windows');
-  assert.equal(bootRun.env.MIXDOGD_BIN, '${{ github.workspace }}/mixdogd-dev/mixdogd.exe');
+  assert.equal(bootRun.env.MIXDOGD_BIN, '${{ github.workspace }}/mixdogd-store/mixdogd.exe');
   assert.equal(
     bootRun.run,
     'npm run test:electron --prefix apps/desktop --ignore-scripts -- src/main/app-start.electron.test.mjs'
@@ -708,7 +763,7 @@ test("release-gate.yml: desktop-computer-boot takes this run's Windows daemon an
   assert.deepEqual(
     fetched.map((step) => [step.with.name, step.with.path]),
     [
-      ['mixdogd-dev-${{ env.GATE_KEY }}-windows', 'mixdogd-dev'],
+      ['mixdogd-dev-${{ env.GATE_KEY }}-windows', 'mixdogd-store'],
       ['desktop-out-${{ env.GATE_KEY }}', 'apps/desktop/out'],
     ]
   );
@@ -2416,7 +2471,7 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
   for (const job of Object.values(gate.jobs)) {
     for (const step of stepsOf(job)) {
       const savesProgram =
-        step.uses?.startsWith('actions/cache/save@') && /steps\.(?:dev-)?store\./.test(step.with.key);
+        step.uses?.startsWith('actions/cache/save@') && /steps\.(?:dev-)?store\.|store_key_/.test(step.with.key);
       assert.equal(!!step.if?.includes('inputs.read_only_program_cache'), !!savesProgram, step.name);
       if (savesProgram) assert.match(step.if, /&& !inputs\.read_only_program_cache$/);
     }

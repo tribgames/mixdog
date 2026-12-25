@@ -1620,7 +1620,8 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           name: mixdogd-dev-${{ env.GATE_KEY }}-windows
-          path: mixdogd-dev
+          # The path the store's entries hold (a cache is found by its path too).
+          path: mixdogd-store
       - name: Download the built desktop app of this run
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -1630,7 +1631,7 @@ jobs:
       - name: Run the app boot on Windows
         shell: bash
         env:
-          MIXDOGD_BIN: ${{ github.workspace }}/mixdogd-dev/mixdogd.exe
+          MIXDOGD_BIN: ${{ github.workspace }}/mixdogd-store/mixdogd.exe
           MIXDOG_SLOT: app-start
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/app-start.json
         run: npm run test:electron --prefix apps/desktop --ignore-scripts -- src/main/app-start.electron.test.mjs
@@ -1643,6 +1644,15 @@ jobs:
         uses: ./.github/actions/upload-evidence
         with:
           name: windows-desktop-computer-boot-1of1
+      # A hosted runner reads zstd entries alone, and `mixdogd-windows` writes gzip ones on the PC: this hosted job saves the same
+      # programs again, so a pull request that changes none of their inputs takes them instead of building them (20 to 29
+      # minutes, runs 51465062001 and 51515045534).
+      - name: Keep the programs where a hosted runner can read them
+        if: needs.mixdogd-windows.outputs.store_flavor == 'gzip' && needs.mixdogd-windows.outputs.storable == 'true' && github.ref == 'refs/heads/main' && !inputs.read_only_program_cache
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: mixdogd-store
+          key: mixdogd-dev-windows-X64-zstd-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
 
   # The desktop's slow lane, in seven shards. No *.slow.test.* file under apps/desktop reads MIXDOGD_BIN or
   # MIXDOG_TEST_NATIVE_DIR (nor imports a module that does), so it takes no daemon and waits for no producer.
@@ -3074,6 +3084,9 @@ jobs:
     if: needs.changes.outputs.mixdogd_windows == 'true'
     timeout-minutes: 60
     runs-on: ${{ matrix.runner }}
+    outputs:
+      store_flavor: ${{ steps.store-compression.outputs.flavor }}
+      storable: ${{ steps.store.outputs.cache-hit == 'true' || steps.dev-inputs.outputs.cacheable == 'true' }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.mixdogd_matrix_windows) }}
