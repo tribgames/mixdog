@@ -10,6 +10,16 @@ import { placeSharp, runElectronFixture } from './electron-fixture.test-helper.m
 
 const source = (path) => fileURLToPath(new URL(path, import.meta.url));
 
+/** The pane's tab menu reaches the content of every separate window by lazy imports; the panes here open none. */
+const otherParts = {
+  name: 'other-parts',
+  setup({ onResolve }) {
+    onResolve({ filter: /-surface$/ }, ({ kind, path }) =>
+      kind === 'dynamic-import' ? { path, external: true } : undefined
+    );
+  },
+};
+
 const runFixture = (native) =>
   withTempWorkspace(
     'mixdog-part-windows-',
@@ -21,6 +31,7 @@ const runFixture = (native) =>
           entryPoints: [source('../../renderer/test-support/browser-part-windows.tsx')],
           outfile: join(directory, 'pane.js'),
           ...{ bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic', logLevel: 'error' },
+          plugins: [otherParts],
           define: { 'process.env.NODE_ENV': '"production"' },
         }),
         build({
@@ -66,6 +77,12 @@ for (const native of [false, true]) {
     assert.equal(seen.closed, true, 'its last tab closed ends the part');
     assert.deepEqual(seen.left, [['stays', true]]);
     assert.equal(seen.loads['/moves'], 1, 'loaded once');
+    assert.equal(seen.conversationShows.fits, true);
+    assert.deepEqual(
+      seen.conversationShows.tabs.find(([, selected]) => selected),
+      ['moves', true],
+      'the agent’s page shows beside its conversation'
+    );
     assert.equal(seen.counted.length, 3, 'and ran on through both moves');
   });
 }

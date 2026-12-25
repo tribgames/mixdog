@@ -1,6 +1,7 @@
-// A session's pages may stand in several windows: its panel in the main window, and the parts of it in windows of their
-// own. Each such place is a viewer. The main window's is named by the session id alone; every page stands with one viewer,
-// and nothing about a page changes when its viewer does: only where it is shown.
+// A session's pages may stand in several windows: its panel in the window that has the conversation (the main one, or the
+// conversation's own), and the parts of it in windows of their own. Each such place is a viewer. The main window's is
+// named by the session id alone; every page stands with one viewer, and nothing about a page changes when its viewer
+// does: only where it is shown.
 import type { WebContents } from 'electron';
 
 import type { SeparatePart } from '../../shared/separate-window';
@@ -14,19 +15,25 @@ export interface BrowserPart {
   tabIds?: string[];
 }
 
-export const isBrowserPart = (part: SeparatePart): part is BrowserPart => part.kind === 'browser';
+/** What shows pages in a window of its own: the browser, or a conversation with its panel beside it. */
+export type BrowserViewPart = BrowserPart | { kind: 'conversation'; sessionId: string };
 
-const PART_VIEWER = /^(.+)--part-(?:all|p\d+)$/;
+export const isBrowserViewPart = (part: SeparatePart): part is BrowserViewPart =>
+  part.kind === 'browser' || part.kind === 'conversation';
+
+const PART_VIEWER = /^(.+)--part-(?:all|conversation|p\d+)$/;
 
 /** The viewer of a part: a tab stands in one window at a time, so its first tab names it. */
-export function browserPartViewer({ sessionId, tabIds }: BrowserPart): string {
+export function browserPartViewer(part: BrowserViewPart): string {
+  if (part.kind === 'conversation') return `${part.sessionId}--part-conversation`;
+  const { sessionId, tabIds } = part;
   const first = tabIds?.[0] ?? 'all';
   if (tabIds?.length && !/^p\d+$/.test(first)) throw new TypeError('A browser tab id is invalid.');
   return `${sessionId}--part-${first}`;
 }
 
 /** What a separate window reaches of the host: its own part, under the session id its page knows. */
-export function browserPartHost(host: BrowserIpcHost, part: BrowserPart): BrowserIpcHost {
+export function browserPartHost(host: BrowserIpcHost, part: BrowserViewPart): BrowserIpcHost {
   const viewer = browserPartViewer(part);
   const own = (sessionId: string): string => {
     if (sessionId !== part.sessionId) throw new Error('This browser window shows another session.');
@@ -52,6 +59,8 @@ interface PartView<W> {
   viewer: string;
   sessionId: string;
   window: W;
+  /** The window has the conversation: its panel is what the main window's was. */
+  home: boolean;
   /** The tabs that stand in it, with those opened from them; null: every page of the session. */
   tabs: Set<string> | null;
   /** The tabs it was opened with, which the main window's own strip leaves out. */
@@ -85,10 +94,13 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       ...[...sessions.backgroundPages(sessionId).values()].map((page) => page.guest),
     ].filter((guest) => !guest.isDestroyed());
 
+  const homeView = (sessionId: string) => viewsOf(sessionId).find((view) => view.home) ?? null;
+  const wholeView = (sessionId: string) => viewsOf(sessionId).find((view) => !view.home && !view.tabs) ?? null;
   /** The window of its own that has the tab; null: the main window's panel. */
   function holding(sessionId: string, tabId: string): PartView<W> | null {
-    const own = viewsOf(sessionId);
-    return own.find((view) => view.tabs?.has(tabId)) ?? own.find((view) => !view.tabs) ?? null;
+    return (
+      viewsOf(sessionId).find((view) => view.tabs?.has(tabId)) ?? wholeView(sessionId) ?? homeView(sessionId) ?? null
+    );
   }
   const holderOf = (guest: WebContents): PartView<W> | null => {
     const sessionId = views.size ? sessions.sessionIdForGuest(guest) : undefined;
@@ -103,8 +115,8 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
   const viewerOf = (guest: WebContents): string | undefined =>
     holderOf(guest)?.viewer ?? sessions.sessionIdForGuest(guest);
 
-  /** The page the viewer shows. The main window's panel goes on showing the session's selected page while all of them
-   *  stand elsewhere: until it folds it has no other, and it must not make one. */
+  /** The page the viewer shows. The conversation's panel, and the main window's, goes on showing the session's selected
+   *  page while all of them stand elsewhere: until it folds it has no other, and it must not make one. */
   function currentGuest(viewer: string): WebContents | null {
     if (isGone(viewer)) return null;
     const view = views.get(viewer) ?? null;
@@ -119,7 +131,7 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       return shown;
     }
     lasts.delete(viewer);
-    return view ? null : selected;
+    return view && !view.home ? null : selected;
   }
 
   function announce(sessionId: string, guests: readonly WebContents[], ended?: string): void {
@@ -151,30 +163,40 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       const selected = tabId ?? (views.size ? sessions.currentGuest(sessionId) : null);
       if (!selected) return null;
       const view = typeof selected === 'string' ? holding(sessionId, selected) : holderOf(selected);
-      return view && { whole: !view.tabs, raise: () => host.raise(view.window) };
+      return view && !view.home ? { whole: !view.tabs, raise: () => host.raise(view.window) } : null;
     },
+    /** The conversation's own window, asked for the session's panel instead of the main one. */
+    home(sessionId: string): { window: W; raise(): void } | null {
+      const view = homeView(sessionId);
+      return view && { window: view.window, raise: () => host.raise(view.window) };
+    },
+    /** The window that shows the session's whole panel and nothing else. */
+    wholeWindow: (sessionId: string): W | null => wholeView(sessionId)?.window ?? null,
     onMoved(listener: (sessionId: string, guests: readonly WebContents[], ended?: string) => void): void {
       movedListeners.add(listener);
     },
 
     /** The part stands in `window` from now on. */
-    open(part: BrowserPart, window: W): void {
-      const { sessionId, tabIds } = part;
+    open(part: BrowserViewPart, window: W): void {
+      const { sessionId } = part;
+      const home = part.kind === 'conversation';
+      const tabIds = home ? undefined : part.tabIds;
       const viewer = browserPartViewer(part);
-      const before = currentGuest(sessionId);
+      const panel = homeView(sessionId)?.viewer ?? sessionId;
+      const before = currentGuest(panel);
       const there = new Set(pagesOf(sessionId).map(pageId));
       const named = new Set(tabIds);
       const tabs = tabIds?.length ? new Set(tabIds.filter((id) => there.has(id))) : null;
-      if (before) lasts.set(sessionId, before);
-      views.set(viewer, { viewer, sessionId, window, tabs, named });
+      if (before) lasts.set(home ? viewer : panel, before);
+      views.set(viewer, { viewer, sessionId, window, home, tabs, named });
       announce(
         sessionId,
         pagesOf(sessionId).filter((guest) => viewerOf(guest) === viewer)
       );
     },
-    /** Its window is about to go: its pages are the main window's again, each in its old place, and the one it showed is
-     *  shown there. */
-    close(part: BrowserPart): void {
+    /** Its window is about to go: its pages are the panel's again, each in its old place, and the one it showed is shown
+     *  there. */
+    close(part: BrowserViewPart): void {
       const viewer = browserPartViewer(part);
       const view = views.get(viewer);
       if (!view) return;
@@ -182,7 +204,9 @@ export function createBrowserPartViews<W>(host: BrowserPartViewsHost<W>) {
       const guests = pagesOf(view.sessionId).filter((guest) => holderOf(guest) === view);
       views.delete(viewer);
       lasts.delete(viewer);
-      if (shown) sessions.selectGuest(view.sessionId, shown);
+      // The panel moves with its conversation; what other windows of the session show stays picked.
+      if (shown && view.home && viewsOf(view.sessionId).length) lasts.set(view.sessionId, shown);
+      else if (shown) sessions.selectGuest(view.sessionId, shown);
       if (!viewsOf(view.sessionId).length) lasts.delete(view.sessionId);
       announce(view.sessionId, guests, viewer);
     },
@@ -262,19 +286,19 @@ export interface BrowserPartWindows {
   watch(watcher: (change: { type: string; part: SeparatePart; contentsId: number }) => void): () => void;
 }
 
-/** Follows the browser parts among the separate windows, those open already first. */
+/** Follows the separate windows that show pages, those open already first. */
 export function followBrowserParts<W>(
   views: Pick<BrowserPartViews<W>, 'open' | 'close'>,
   windows: BrowserPartWindows,
   windowOf: (contentsId: number) => W | null
 ): () => void {
   const opened = (part: SeparatePart, contentsId: number): void => {
-    const window = isBrowserPart(part) ? windowOf(contentsId) : null;
-    if (window && isBrowserPart(part)) views.open(part, window);
+    const window = isBrowserViewPart(part) ? windowOf(contentsId) : null;
+    if (window && isBrowserViewPart(part)) views.open(part, window);
   };
   const stop = windows.watch(({ type, part, contentsId }) => {
     if (type === 'opened') opened(part, contentsId);
-    else if (type === 'closed' && isBrowserPart(part)) views.close(part);
+    else if (type === 'closed' && isBrowserViewPart(part)) views.close(part);
   });
   for (const { part } of windows.list()) {
     const contentsId = windows.holder((held) => held === part);
