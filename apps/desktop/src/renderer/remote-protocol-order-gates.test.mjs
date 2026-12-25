@@ -143,23 +143,47 @@ function browserRig(t) {
   };
 }
 
-test('a tab control never answered fails at its deadline, lets the later ones go, and does nothing more when its answer comes', async (t) => {
+test('a tab control never answered fails at its deadline with what waited on it, lets later ones go, and does nothing more when its answer comes', async (t) => {
   const w = browserRig(t);
   const tab = assert.rejects(w.tab('p2'), /timed out/);
   await settle();
   await w.pass(10_000);
-  const later = [w.ordered('navigate'), w.ordered('wheel')];
+  const behind = [w.ordered('navigate'), w.ordered('wheel')].map((call) => assert.rejects(call, /timed out/));
   await settle();
   assert.deepEqual(w.names(), ['select-tab'], 'they wait for the tab');
   await w.pass(10_000);
   await w.pass(5_000);
-  await tab;
-  assert.deepEqual(w.names(), ['select-tab', 'navigate', 'wheel']);
-  for (const { resolve } of w.sent.slice(1)) resolve({});
-  await Promise.all(later);
+  await Promise.all([tab, ...behind]);
+  assert.deepEqual(w.names(), ['select-tab'], 'none acts on another tab');
+  const later = w.ordered('reload');
+  await settle();
+  assert.deepEqual(w.names(), ['select-tab', 'reload']);
+  w.sent[1].resolve({});
+  await later;
   w.sent[0].reject(new Error(BROWSER_TAB_GONE_MESSAGE));
   await settle();
-  assert.deepEqual(w.names(), ['select-tab', 'navigate', 'wheel'], 'no tab is opened over the page navigated since');
+  assert.deepEqual(w.names(), ['select-tab', 'reload'], 'no tab is opened over the page shown since');
+});
+
+test('a control given up on while it waited takes the ones asked after it along', async (t) => {
+  const w = browserRig(t);
+  const first = w.tab('p1');
+  const second = w.tab('p3');
+  const navigate = assert.rejects(w.ordered('navigate'), /timed out/);
+  await settle();
+  await w.pass(15_000);
+  w.sent[0].resolve({});
+  await first;
+  await settle();
+  const text = assert.rejects(w.ordered('text'), /timed out/);
+  await settle();
+  await w.pass(5_000);
+  await w.pass(5_000);
+  await navigate;
+  w.sent[1].resolve({});
+  await second;
+  await text;
+  assert.deepEqual(w.names(), ['select-tab', 'select-tab'], 'the text is not typed on the page never left');
 });
 
 test('a control that failed while it waited behind unanswered tabs is not sent afterwards', async (t) => {

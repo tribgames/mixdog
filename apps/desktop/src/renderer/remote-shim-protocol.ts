@@ -257,7 +257,7 @@ export function createProtocolRouter(
         const overdue = (error: Error): void => {
           cleanup();
           reject(error);
-          slot?.abort();
+          slot?.abort(error);
         };
         const watch = armCallWatch(waiting, id, overdue, link.probe, link.silentSince, clock, clock?.now);
         settle = (): void => {

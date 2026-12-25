@@ -372,7 +372,7 @@ export function createRemoteCallQueue(
   const counted = createCallLane(BESIDE_CONCURRENCY);
   const viewStreams = createCallLane(1);
   const viewSignals = createCallLane(1);
-  const viewControls = createCallLane(1);
+  const viewControls = createCallLane(1, true);
   const browserPanel = createCallLane(BESIDE_CONCURRENCY);
   const browserImports = createCallLane(1);
   const lanes = [
@@ -561,7 +561,9 @@ const isRead = (method: string): boolean =>
   method === CONTEXT_COUNTED_CALL ||
   BROWSER_PANEL_READS.has(method);
 
-function createCallLane(concurrency: number) {
+/** `chained`: each call acts on what the one before it left (a page control on the tab chosen before it), so a call that ran out of time ends those
+ *  waiting behind it with its own error. */
+function createCallLane(concurrency: number, chained = false) {
   type Entry = {
     read: boolean;
     run: () => Promise<void>;
@@ -598,11 +600,21 @@ function createCallLane(concurrency: number) {
       };
       const stop = (): void => {
         next.reject(abortError());
+        endBehind(next, 0);
         end();
       };
       next.signal?.addEventListener('abort', stop, { once: true });
       void Promise.resolve().then(next.run).then(next.resolve, next.reject).finally(end);
       if (writing) return;
+    }
+  };
+  /** An overdue call of a chained lane takes the calls waiting from `at` on with it; one its own caller stopped takes none. */
+  const endBehind = ({ signal }: Entry, at: number): void => {
+    const reason: unknown = signal?.reason;
+    if (!chained || (reason as Error | undefined)?.name === 'AbortError') return;
+    for (const entry of queued.splice(at)) {
+      entry.signal?.removeEventListener('abort', entry.withdraw);
+      entry.reject(reason);
     }
   };
   return {
@@ -621,8 +633,10 @@ function createCallLane(concurrency: number) {
           signal: stops,
           withdraw: () => {
             const at = queued.indexOf(entry);
-            if (at >= 0) queued.splice(at, 1);
             reject(abortError());
+            if (at < 0) return;
+            queued.splice(at, 1);
+            endBehind(entry, at);
           },
         };
         queued.push(entry);
