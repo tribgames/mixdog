@@ -113,9 +113,16 @@ export function installPointerPage(window) {
     }) ?? null;
   window.Element.prototype.setPointerCapture = () => {};
   window.Element.prototype.releasePointerCapture = () => {};
+  // As Chromium's: a transfer a script made keeps neither effect.
   globalThis.DataTransfer = class {
-    dropEffect = 'none';
-    effectAllowed = 'all';
+    get dropEffect() {
+      return 'none';
+    }
+    set dropEffect(_) {}
+    get effectAllowed() {
+      return 'none';
+    }
+    set effectAllowed(_) {}
     #data = new Map();
     setData(type, value) {
       this.#data.set(type, value);

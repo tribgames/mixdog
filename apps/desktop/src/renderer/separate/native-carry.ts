@@ -18,6 +18,13 @@ let firing = false;
 /** Whether the drag event under way is one of `nativeCarry`'s. */
 export const carriesNative = (): boolean => firing;
 
+/** Chromium keeps no drop effect on a transfer a script made, and a list answers a drag with one. */
+function scriptedTransfer(): DataTransfer {
+  const transfer = new DataTransfer();
+  Object.defineProperty(transfer, 'dropEffect', { value: 'none', writable: true });
+  return transfer;
+}
+
 /** The drag and drop events of `source`, made from the pointer: what takes a dragged tab or row inside this window takes it
  *  the same way when the pointer itself is held. */
 export function nativeCarry(source: HTMLElement): InnerCarry {
@@ -72,7 +79,7 @@ export function nativeCarry(source: HTMLElement): InnerCarry {
   return {
     begin(at) {
       last = at;
-      transfer = new DataTransfer();
+      transfer = scriptedTransfer();
       if (!fire(source, 'dragstart')) {
         transfer = null;
         return;
