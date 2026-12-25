@@ -411,6 +411,10 @@ html[data-mixdog-skin]
   backdrop-filter: var(--mx-skin-plate-blur);
   box-shadow: inset 0 0 0 var(--mx-hairline, 1px) var(--mx-skin-edge);
 }
+/* The footer's status grows into the row's free room up to this width (12-transcript.css). */
+html[data-mixdog-skin] .response-footer > .turn-status.complete:not(.message.assistant *, .mx-chat-row *) {
+  max-width: max-content;
+}
 html[data-mixdog-skin] .tool-activity[data-surface="desktop"]:not(.message.assistant *, .mx-chat-row *) {
   position: relative;
   z-index: 0;

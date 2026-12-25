@@ -32,6 +32,7 @@ const { MessageUndoProvider } = await import('./message-undo.tsx');
 const { AgentChatRow } = await import('./agent-chat-row.tsx');
 const { SUPPORTED_UI_LANGUAGES, UI_LANGUAGE_STORAGE_KEY, initUiLanguage } = await import('./i18n.ts');
 const { setTimeFormat } = await import('./time-format-preference.ts');
+const { SKIN_MANIFEST } = await import('./skin-manifest.ts');
 const { setHistoryPositions } = await import('../../../../packages/protocol-client/src/rows.ts');
 
 const ROOM = 36;
@@ -819,6 +820,59 @@ test('a reply footer at phone width keeps the changes, the time and copy on its 
   }
 });
 
+test('the status of a turn that ended outside a reply ends at its own text, on the plate of every skin as without one', async (t) => {
+  const css = await appStyles();
+  const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
+  const footer = React.createElement(TranscriptResponseFooter, {
+    trailing: true,
+    item: { kind: 'assistant', id: 'a1', text: 'All pass.', at: endedAt - 60_000 },
+    completion: { kind: 'turndone', id: 'd1', status: 'complete', toolCount: 2, elapsedMs: 11_000, at: endedAt },
+  });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  await act(async () => root.render(footer));
+  const markup = host.innerHTML;
+  await act(async () => root.unmount());
+  host.remove();
+
+  const browser = await launchPuppeteerBrowser(puppeteer, {
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
+    headless: true,
+  });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.setViewport({ width: 900, height: 700 });
+  await page.setContent(
+    `<!doctype html><html data-mixdog-theme="dark"><body><section class="conversation" style="width:800px">${markup}</section></body></html>`
+  );
+  await page.addStyleTag({ content: css });
+  const seen = await page.evaluate(
+    (skins) =>
+      ['', ...skins].map((skin) => {
+        if (skin) document.documentElement.dataset.mixdogSkin = skin;
+        const status = document.querySelector('.turn-status');
+        const box = status.getBoundingClientRect();
+        const text = document.createRange();
+        text.selectNodeContents(status);
+        const words = text.getBoundingClientRect();
+        const { paddingLeft, paddingRight } = getComputedStyle(status);
+        return {
+          skin,
+          padding: [paddingLeft, paddingRight],
+          whole: [...status.querySelectorAll('span')].every((part) => part.scrollWidth <= part.clientWidth + 1),
+          free: Math.round(box.width - words.width - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight)),
+          timeAfter: document.querySelector('.response-time').getBoundingClientRect().left - box.right,
+        };
+      }),
+    SKIN_MANIFEST.map((entry) => entry.id)
+  );
+  assert.ok(seen.length > 1);
+  for (const { skin, padding, ...measure } of seen) {
+    assert.deepEqual(measure, { whole: true, free: 0, timeAfter: 6 }, skin || 'no skin');
+    assert.deepEqual(padding, skin ? ['16px', '16px'] : ['0px', '0px'], skin || 'no skin');
+  }
+});
 test('the reply’s end time takes the sent message’s time style, its completed and waiting phrases the live band’s size, and their icon and row follow', async (t) => {
   const css = await appStyles();
   const endedAt = new Date(2026, 11, 11, 23, 58).getTime();
