@@ -5,6 +5,7 @@ import type React from 'react';
 import type { DesktopGitLogEntry } from '../shared/contract';
 import { t } from './i18n';
 import { elementMenuPoint, isContextMenuKey, pointerMenuPoint } from './ScmContextMenu';
+import { relativeTime } from './routine-list-item';
 import { emptySummary, RowSpacer, unknownAuthor, type ScmRowWindow } from './source-control-support';
 import { emptyStateHost } from './empty-state-host';
 
@@ -24,11 +25,14 @@ function HistoryRow({ entry, remoteName, pushBlocked, pushReason, onOpen, onOpen
   const refs = entry.refs ?? [];
   const summary = (entry.subject ?? '').trim();
   const author = (entry.author ?? '').trim();
+  const madeAt = Date.parse(entry.authoredAt ?? '');
+  // `when` is git's own words, always English.
+  const when = Number.isFinite(madeAt) ? relativeTime(madeAt) : entry.when;
   // The row is the focusable element, so the truncated title, the hidden refs
   // and the unpushed glyph all live in ITS accessible name.
   const rowLabel = [
     summary || emptySummary(),
-    `${author || unknownAuthor()}, ${entry.when}`,
+    `${author || unknownAuthor()}, ${when}`,
     refs.length ? t('refs: {{value0}}', { value0: refs.join(', ') }) : '',
     entry.pushed ? '' : t('unpushed'),
   ]
@@ -64,7 +68,7 @@ function HistoryRow({ entry, remoteName, pushBlocked, pushReason, onOpen, onOpen
       <span className="dock-scm-commit-info">
         <b data-empty={summary ? undefined : true}>{summary || emptySummary()}</b>
         <small>
-          {author || unknownAuthor()} · {entry.when}
+          {author || unknownAuthor()} · {when}
         </small>
       </span>
       <span className="dock-scm-commit-indicators">

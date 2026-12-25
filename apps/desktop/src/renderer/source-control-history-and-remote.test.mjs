@@ -257,3 +257,52 @@ test('gitRemoteWebUrl derives HTTPS URLs for ssh:// remotes with optional user a
     'https://github.com/owner/repo/commit/abcdef1234'
   );
 });
+
+test('a commit says when it was made in the language of the app; an entry without its date keeps what git said', async (t) => {
+  const { act, createElement, createRef } = await import('react');
+  const { createRoot } = await import('react-dom/client');
+  const { default: i18n } = await import('./i18n');
+  const { HistoryList } = await import('./source-control-history-list');
+  const { default: ko } = await import('./locales/ko.json', { with: { type: 'json' } });
+  const { window, restore } = installTestDom();
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  i18n.addResourceBundle('ko', 'translation', ko);
+  await i18n.changeLanguage('ko');
+  const host = window.document.body.appendChild(window.document.createElement('div'));
+  const root = createRoot(host);
+  t.after(async () => {
+    await act(async () => root.unmount());
+    await i18n.changeLanguage('en');
+    restore();
+  });
+  const entries = [
+    commitEntry({ hash: 'a', when: '3 minutes ago', authoredAt: new Date(Date.now() - 180_500).toISOString() }),
+    commitEntry({ hash: 'b', when: '4 minutes ago', authoredAt: '' }),
+  ];
+  const rowProps = () => ({
+    remoteName: 'origin',
+    pushBlocked: false,
+    pushReason: '',
+    onOpen: noop,
+    onOpenMenu: noop,
+    onPush: noop,
+  });
+  await act(async () =>
+    root.render(
+      createElement(HistoryList, {
+        scrollRef: createRef(),
+        rowWindow: { leading: 0, trailing: 0 },
+        entries,
+        total: entries.length,
+        loading: false,
+        rowProps,
+      })
+    )
+  );
+  const rows = [...host.querySelectorAll('.dock-scm-commit-row')];
+  assert.deepEqual(
+    rows.map((row) => row.querySelector('small').textContent),
+    ['Tester · 3분 전', 'Tester · 4 minutes ago']
+  );
+  assert.match(rows[0].getAttribute('aria-label'), /Tester, 3분 전/);
+});
