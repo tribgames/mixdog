@@ -18,6 +18,11 @@ fn family(model: &str) -> String {
     name.chars().take_while(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase()
 }
 
+/// Whether a request to `provider` for `model` carries the encrypted reasoning `message` recorded.
+pub fn carries_encrypted(message: &Message, provider: &str, model: &str) -> bool {
+    matches!(reads(message, provider, &family(model)), Reads::All)
+}
+
 enum Reads {
     All,
     /// The provider's plain reasoning text, not what one family signed or encrypted.

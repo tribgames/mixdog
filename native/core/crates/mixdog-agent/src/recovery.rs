@@ -121,15 +121,17 @@ fn without_reasoning_items(message: &AgentMessage) -> Option<AgentMessage> {
     Some(repaired)
 }
 
-/// Drops the reasoning a refusal of `provider` ("could not be verified") can concern: that of the turns that do not say who
-/// served them, and only where there is none left, that of the turns `provider` served (under another key or organisation).
-/// What another provider served was never sent and stays. `false` when nothing was left to drop.
-pub(crate) fn repair_rejected_reasoning(messages: &mut [AgentMessage], provider: &str) -> bool {
+/// Drops the reasoning a refusal of `provider` ("could not be verified") for `model` can concern: that of the turns that do
+/// not say who served them, and only where there is none left, that of the turns `provider` served (under another key or
+/// organisation). What the refused request left out as another side's stays. `false` when nothing was left to drop.
+pub(crate) fn repair_rejected_reasoning(messages: &mut [AgentMessage], provider: &str, model: &str) -> bool {
     for unsaid in [true, false] {
         let mut changed = false;
         for message in messages.iter_mut() {
-            let concerned = message.served_by().map_or(unsaid, |served| !unsaid && served.provider == provider);
-            if let Some(repaired) = concerned.then(|| without_reasoning_items(message)).flatten() {
+            if message.served_by().is_none() == unsaid
+                && let Some(repaired) = without_reasoning_items(message)
+                && mixdog_ai::registry::egress::replay_side::carries_encrypted(&message.wire(), provider, model)
+            {
                 *message = repaired;
                 changed = true;
             }
@@ -404,7 +406,7 @@ impl Run {
     /// Drops the encrypted reasoning a refusal can concern ([`repair_rejected_reasoning`]), in place and persisted. Each
     /// call removes some or answers `false`, so the refusals of one turn end.
     pub(crate) fn repair_reasoning_replay(&mut self) -> bool {
-        let repaired = repair_rejected_reasoning(&mut self.messages, self.provider.id().as_str());
+        let repaired = repair_rejected_reasoning(&mut self.messages, self.provider.id().as_str(), &self.model);
         if repaired {
             // A gateway's stored continuation carries the same items beside the messages.
             self.provider_state_changed |= self.provider_state.take().is_some();

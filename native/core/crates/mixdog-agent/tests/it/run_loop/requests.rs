@@ -344,6 +344,27 @@ async fn refused_encrypted_reasoning_is_dropped_and_the_conversation_goes_on() {
     }
 }
 
+/// What the refused request left out as another side's is not the cause and stays stored: a turn whose account names another
+/// provider, and one another model family of this provider served.
+#[tokio::test]
+async fn refused_reasoning_costs_no_turn_that_was_not_sent() {
+    let refused = || rejection(ErrorKind::ReplayRejected, Some("invalid_encrypted_content"));
+    let h = Harness::new(vec![refused(), refused(), turn(vec![text("ok"), done(StopReason::EndTurn)])]);
+    let own = h.provider.id().as_str().to_owned();
+    let mut signed_in = reasoned(None);
+    signed_in.provider_metadata = Some(json!({"accountRouting": {"provider": "openai-oauth", "accountId": "a"}}));
+    let mut messages = Vec::new();
+    for assistant in [signed_in, reasoned(Some((&own, "elsewise-1"))), reasoned(None), reasoned(Some((&own, "m")))] {
+        messages.extend([AgentMessage::user("a"), assistant]);
+    }
+    messages.push(AgentMessage::user("b"));
+    let output = finish(h.run(config(), vec![], messages)).await;
+    assert_eq!(output.response.content, "ok");
+    assert_eq!(h.provider.requests().len(), 3, "each refusal costs one repair");
+    let kept = [1, 3, 5, 7].map(|at| output.transcript[at].message.provider_replay()[0].items.to_string().contains("encrypted_content"));
+    assert_eq!(kept, [true, true, false, false]);
+}
+
 /// A turn that recorded reasoning says which provider and model it is the reasoning of.
 #[tokio::test]
 async fn a_turn_with_recorded_reasoning_says_who_served_it() {
