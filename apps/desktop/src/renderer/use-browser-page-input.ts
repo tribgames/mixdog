@@ -11,6 +11,7 @@ import type {
 } from 'react';
 import type { DesktopBrowserPageAction } from '../shared/contract';
 import { remoteBrowserImagePoint } from '../shared/remote-browser';
+import { browserPictureCurrent } from './browser-pixel-presentation';
 import { createSendBar, type SendBarKey } from './remote-send-bar';
 
 /** What typing for the page goes through: the textarea, or a password input while it is a secret. */
@@ -71,7 +72,7 @@ export function useBrowserPageInput(
   const pressed = useRef(new Map<number, 'left' | 'middle' | 'right'>());
   const lastPoint = useRef<{ x: number; y: number } | null>(null);
   const point = (x: number, y: number) => {
-    if (image.current?.hidden) return null;
+    if (!browserPictureCurrent(image.current)) return null;
     const frame = client.frame();
     const bounds = image.current?.getBoundingClientRect();
     const pixel = frame && bounds ? remoteBrowserImagePoint(bounds, frame, { x, y }) : null;

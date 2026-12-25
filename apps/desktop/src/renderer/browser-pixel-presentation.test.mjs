@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { build } from 'esbuild';
 import { JSDOM } from 'jsdom';
-import { createBrowserPixelPresentation } from './browser-pixel-presentation.ts';
+import { browserPictureCurrent, createBrowserPixelPresentation } from './browser-pixel-presentation.ts';
 
 const textureBridgeBundle = await build({
   entryPoints: [fileURLToPath(new URL('../preload/browser-texture.ts', import.meta.url))],
@@ -60,11 +60,14 @@ test('decoded pixels update the image and its hidden state without publishing pa
     assert.equal(f.image.current.hidden, false);
   }
   f.presentation.resize(700, 400);
-  assert.equal(f.image.current.hidden, true);
+  assert.equal(f.image.current.hidden, false, 'the old picture stays');
+  assert.deepEqual([f.image.current.style.width, f.image.current.style.height], ['600px', '400px'], 'unstretched');
+  assert.equal(browserPictureCurrent(f.image.current), false, 'and takes no input');
   const next = f.frame('four', { title: 'Changed', surfaceWidth: 700 });
   await f.presentation.prepare(next);
   f.presentation.update(next);
-  assert.equal(f.image.current.hidden, false);
+  assert.equal(f.image.current.style.width, '');
+  assert.equal(browserPictureCurrent(f.image.current), true);
 });
 
 test('GPU frames are painted once and a replacement document cannot retain old pixels', (t) => {
