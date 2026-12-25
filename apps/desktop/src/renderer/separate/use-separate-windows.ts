@@ -39,15 +39,7 @@ import { draftHoldsWork } from '../use-pane-workspace-restore';
 import { visualizeStateFor } from '../visualize-store';
 import type { WorkbenchSideViewId } from '../workbench-side-view-model';
 import { type Landing, tabOf } from './aim';
-import {
-  dropOver,
-  endCarryOf,
-  holdOver,
-  openPartWindow,
-  partRead,
-  setCarryWorkspace,
-  takeLanding,
-} from './carry';
+import { dropOver, endCarryOf, holdOver, openPartWindow, partRead, setCarryWorkspace, takeLanding } from './carry';
 import { type ConversationPanels, panelsIn, readPanelsBeside } from './conversation-panels';
 import {
   type OutPart,
@@ -364,23 +356,30 @@ export function useSeparateWindows({
       const landing = takeLanding(key);
       endCarryOf(key);
       if (part.kind === 'settings') return;
-      if (part.kind !== 'studio' && part.kind !== 'conversation' && joins(part, landing)) {
-        setOutPart(key, null);
-        setGuest(part.kind, part.sessionId, false);
-        const conversation = { kind: 'conversation', sessionId: part.sessionId } as const;
-        const entry = outPart(separateKey(conversation));
-        if (entry) setOutPart(separateKey(conversation), { ...entry, panels: [...(entry.panels ?? []), part] });
-        await separateWindows()?.open(conversation, { joins: { part, handover } });
+      if (part.kind !== 'studio' && part.kind !== 'conversation' && joins(part)) {
+        joined(key, part);
+        await separateWindows()?.open(
+          { kind: 'conversation', sessionId: part.sessionId },
+          { joins: { part, handover } }
+        );
         return;
       }
       await restorePart(part, handover, outPart(key)?.panels);
       bringBack(key, part, place, landing, canceled, canceled ? null : panelsIn(handover));
     }
   );
-  /** Whether a panel whose conversation is out goes into the window of that: let go over it, or with no place here. */
-  const joins = (part: Extract<SeparatePart, { sessionId: string }>, landing: Landing | undefined): boolean =>
-    tabWindow({ kind: 'session', id: part.sessionId }) !== null &&
-    (landing?.to === 'conversation' || part.kind === 'visualize' || !guestPane());
+  /** Whether a panel whose conversation is out goes into the window of that, for want of a place here. */
+  const joins = (part: Extract<SeparatePart, { sessionId: string }>): boolean =>
+    tabWindow({ kind: 'session', id: part.sessionId }) !== null && (part.kind === 'visualize' || !guestPane());
+  /** The panel stands in the window of its conversation from now on. */
+  const joined = (key: string, part: SeparatePart) => {
+    setOutPart(key, null);
+    if (!('sessionId' in part) || part.kind === 'conversation') return;
+    setGuest(part.kind, part.sessionId, false);
+    const conversation = separateKey({ kind: 'conversation', sessionId: part.sessionId });
+    const entry = outPart(conversation);
+    if (entry) setOutPart(conversation, { ...entry, panels: [...(entry.panels ?? []), part] });
+  };
   const bringBack = useStableEvent(
     (
       key: string,
@@ -470,7 +469,7 @@ export function useSeparateWindows({
     else if (event.type === 'putBack') void returned(event.part, event.handover, event.place, event.canceled === true);
     else if (event.type === 'moved') {
       endCarryOf(event.key);
-      setOutPart(event.key, null);
+      joined(event.key, event.part);
     } else if (event.type === 'closed') {
       endCarryOf(event.key);
       snapshots.delete(event.key);

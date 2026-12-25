@@ -17,14 +17,12 @@ export interface ConversationPanels {
   held: { part: PanelPart; handover: SeparateHandover }[];
 }
 
-/** A panel let go over the window of its conversation, on its way into it. */
+/** A panel put back while its conversation is out, with no place in the main window: it goes to that window, which is given
+ *  it by another `open`. (One let go over that window is given by `self.onPanel`.) */
 export interface JoiningPanel {
   part: PanelPart;
   handover: SeparateHandover;
 }
-
-/** What a conversation's window asks the main one for a panel let go over it; `detail` names the panel's window. */
-export const TAKE_PANEL = 'take-panel';
 
 const record = (value: unknown): Record<string, unknown> | null =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : null;
