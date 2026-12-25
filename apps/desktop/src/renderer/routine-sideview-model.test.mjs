@@ -13,13 +13,14 @@ const SCHEDULES = [
   { name: 'digest', whenCron: '0 9 * * 1', owner: 'research', nextFireAt: at(6) },
   { name: 'orphan', whenCron: '0 7 * * *', owner: 'gone', ownerProblem: 'owner-deleted', nextFireAt: at(2) },
   { name: 'odd', whenCron: '*/5 * * * *', owner: 'coder' },
+  { name: 'limit', everyMinutes: 305, firstAt: at(1), owner: 'coder', nextFireAt: at(7) },
   { name: 'once', whenAt: at(5), owner: 'coder', nextFireAt: at(5) },
 ];
 const names = (groups) => groups.map((group) => [group.key, group.rows.map((row) => row.name)]);
 
 test('다음 실행: one flat list, soonest first, paused (off or ownerless bot) last', () => {
   assert.deepEqual(names(scheduleGroups(SCHEDULES, 'next')), [
-    ['', ['pr-summary', 'briefing', 'once', 'digest', 'odd', 'orphan', 'weekly-retro']],
+    ['', ['pr-summary', 'briefing', 'once', 'digest', 'limit', 'odd', 'orphan', 'weekly-retro']],
   ]);
   assert.deepEqual(scheduleGroups([], 'next'), []);
 });
@@ -27,9 +28,10 @@ test('다음 실행: one flat list, soonest first, paused (off or ownerless bot)
 test('주기: groups by cadence in the editor order, custom crons last', () => {
   assert.deepEqual(
     SCHEDULES.map((row) => scheduleCadence(row)),
-    ['weekly', 'weekdays', 'daily', 'weekly', 'daily', 'custom', 'once']
+    ['weekly', 'weekdays', 'daily', 'weekly', 'daily', 'custom', 'interval', 'once']
   );
   assert.deepEqual(names(scheduleGroups(SCHEDULES, 'cadence')), [
+    ['cadence:interval', ['limit']],
     ['cadence:daily', ['briefing', 'orphan']],
     ['cadence:weekdays', ['pr-summary']],
     ['cadence:weekly', ['digest', 'weekly-retro']],
@@ -43,7 +45,7 @@ test('봇별: groups by bot in the picker order (Mixy first), unknown bots after
   assert.deepEqual(names(groups), [
     ['bot:lead', ['briefing', 'weekly-retro']],
     ['bot:research', ['digest']],
-    ['bot:coder', ['pr-summary', 'once', 'odd']],
+    ['bot:coder', ['pr-summary', 'once', 'limit', 'odd']],
     ['bot:gone', ['orphan']],
   ]);
   assert.deepEqual(

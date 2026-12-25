@@ -37,9 +37,9 @@ export type WebhookSort = 'recent' | 'bot';
 export const SCHEDULE_SORTS: readonly ScheduleSort[] = ['next', 'cadence', 'bot'];
 export const WEBHOOK_SORTS: readonly WebhookSort[] = ['recent', 'bot'];
 
-/** A cadence group: the editor's frequencies, then any other cron. */
-export type Cadence = FrequencyKind | 'custom';
-const CADENCE_ORDER: readonly Cadence[] = ['hourly', 'daily', 'weekdays', 'weekly', 'once', 'custom'];
+/** A cadence group: the editor's frequencies and its fixed interval, then any other cron. */
+export type Cadence = FrequencyKind | 'interval' | 'custom';
+const CADENCE_ORDER: readonly Cadence[] = ['hourly', 'interval', 'daily', 'weekdays', 'weekly', 'once', 'custom'];
 
 /** One group of the list; a flat list is one group with an empty key. */
 interface RoutineGroup {
@@ -61,6 +61,7 @@ const routineOwnerOf = (row: RecordValue): string =>
 export const routinePaused = (row: RecordValue): boolean => row.enabled === false || Boolean(row.ownerProblem);
 
 export function scheduleCadence(row: RecordValue): Cadence {
+  if (row.everyMinutes) return 'interval';
   if (row.whenAt && !row.whenCron) return 'once';
   const parsed = frequencyFromCron(String(row.whenCron || ''));
   return parsed.matched ? parsed.kind : 'custom';

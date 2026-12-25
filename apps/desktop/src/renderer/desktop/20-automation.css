@@ -207,6 +207,21 @@
   flex: 0 0 130px;
   min-width: 130px;
 }
+.schedules-frequency input[type="datetime-local"] {
+  flex: 0 0 220px;
+  min-width: 200px;
+}
+.schedules-frequency input.schedules-every {
+  flex-basis: 64px;
+  min-width: 64px;
+}
+.schedules-frequency > span {
+  color: var(--mx-text);
+  font-size: var(--mx-font-ui);
+}
+.schedules-frequency > .schedules-first {
+  color: var(--mx-text-muted);
+}
 .schedules-frequency input.schedules-cron {
   font-family: var(--mx-font-mono);
   font-size: var(--mx-font-meta);

@@ -561,6 +561,48 @@ test('preset schedules open on their preset and save its cron', async (t) => {
   );
 });
 
+test('an interval opens with its values, follows its fields and saves its minutes and first run', async (t) => {
+  const firstAt = new Date(2030, 0, 1, 15, 0, 27).toISOString();
+  const stored = { name: 'limit', everyMinutes: 305, firstAt, instructions: 'Hi', owner: 'lead' };
+  const saves = [];
+  const { document, window, name, instructions, submit } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [stored] } };
+    if (capability === 'saveSchedule') {
+      saves.push(args[0]);
+      return { value: { ...stored, ...args[0] } };
+    }
+    return { value: null };
+  });
+  const { trigger, saveButton, choose, type } = frequencyControls(document, window);
+  const field = (label) => document.querySelector(`.schedules-editor-dialog input[aria-label="${label}"]`);
+  assert.match(document.querySelector('.routines-open').textContent, /Every 5 hours 5 minutes/);
+  await act(async () => document.querySelector('.routines-open').click());
+  assert.equal(trigger().textContent, 'Interval');
+  assert.deepEqual(
+    [field('Hours').value, field('Minutes').value, field('First run').value.slice(0, 16)],
+    ['5', '5', '2030-01-01T15:00']
+  );
+  assert.equal(document.querySelector('.schedules-editor-dialog form small'), null, 'the fields carry no notes');
+  await act(async () => submit());
+  assert.deepEqual([saves[0].everyMinutes, saves[0].firstAt], [305, firstAt], 'an untouched first run stays whole');
+  assert.equal('time' in saves[0] || 'at' in saves[0], false);
+
+  await act(async () => document.querySelector('.schedules-add').click());
+  name().value = 'half';
+  instructions().value = 'Hi';
+  await choose('Interval');
+  const first = new Date(field('First run').value);
+  assert.equal(first.getMinutes(), 0);
+  assert.ok(first > new Date() && first - Date.now() <= 3_600_000, 'the next full hour');
+  await type(field('Hours'), '0');
+  await type(field('Minutes'), '0');
+  assert.equal(saveButton().disabled, true);
+  await type(field('Minutes'), '30');
+  assert.equal(saveButton().disabled, false);
+  await act(async () => submit());
+  assert.deepEqual([saves[1].everyMinutes, saves[1].firstAt], [30, first.toISOString()]);
+});
+
 test('a delayed create receipt cannot resurrect a schedule after a published deletion', async (t) => {
   const empty = { schedules: [] };
   const saved = { name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Summarize the report', owner: 'lead' };

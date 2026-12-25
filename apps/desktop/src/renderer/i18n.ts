@@ -130,6 +130,8 @@ void i18next.init({
 i18next.addResourceBundle('en', 'translation', {
   'Goal state: In progress': 'In progress',
   'State: Open': 'Open',
+  'Interval: hours': 'hours',
+  'Interval: minutes': 'minutes',
   'Island: {{count}} agents': '{{count}} agents',
   'Island: {{count}} agents_other': '{{count}} agents',
   'Island: {{count}} shells': '{{count}} shells',

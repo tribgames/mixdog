@@ -199,6 +199,12 @@ test('a setup call says what its title does not: another action, its groups, an 
       ['Enabled', 'Off'],
     ]
   );
+  const interval = { name: 'Limit', everyMinutes: 305, firstAt: '2030-01-01T06:00:00' };
+  assert.deepEqual(facts('setup', { action: 'save_automation', automationKind: 'schedule', entry: interval }), [
+    ['Name', 'Limit'],
+    ['Time', 'Every 5 hours 5 minutes'],
+    ['First run', 'Jan 1, 06:00 AM'],
+  ]);
   assert.deepEqual(facts('setup', { action: 'save_automation', automationKind: 'trigger', entry: { name: 'x' } }), [
     ['Automation Kind', 'trigger'],
     ['Name', 'x'],

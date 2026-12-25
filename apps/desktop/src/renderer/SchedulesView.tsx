@@ -29,7 +29,6 @@ import { record, rows } from './record-utils';
 import { RoutineItem, relativeTime } from './routine-list-item';
 import {
   type Cadence,
-  type FrequencyKind,
   SCHEDULE_SORTS,
   type ScheduleSort,
   frequencyFromCron,
@@ -70,6 +69,7 @@ type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'getSnapshot' 
 
 const frequencyOptions = (): Array<{ value: Cadence; label: string }> => [
   { value: 'hourly', label: t('Hourly') },
+  { value: 'interval', label: t('Interval') },
   { value: 'daily', label: t('Daily') },
   { value: 'weekdays', label: t('Weekdays') },
   { value: 'weekly', label: t('Weekly') },
@@ -100,6 +100,11 @@ interface ScheduleDraft {
   /** The saved cron as stored ('' for none): the Custom field starts from it. */
   cron: string;
   at: string;
+  /** A fixed interval as its two fields show it. */
+  every: { hours: string; minutes: string };
+  /** The interval's first run in its field, '' for none, and the saved instant, whole. */
+  first: string;
+  firstAt: string;
   /** The saved one-shot instant, whole (the `at` field shows it to the minute). */
   whenAt: string;
   cwd: string;
@@ -117,9 +122,18 @@ function datetimeLocalValue(date: Date): string {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
+const nextFullHour = (): string =>
+  datetimeLocalValue(new Date(new Date().setHours(new Date().getHours() + 1, 0, 0, 0)));
+
+/** The interval the two fields hold, in minutes; 0 when they hold none. */
+function intervalMinutes({ hours, minutes }: ScheduleDraft['every']): number {
+  const [h, m] = [Number(hours), Number(minutes)];
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && m >= 0 ? h * 60 + m : 0;
+}
+
 // The cron expression for a repeating frequency, read from the editor's
 // minute/clock fields — the inverse of frequencyFromCron.
-function scheduleCron(frequency: FrequencyKind, field: (name: string) => string, weekday: string): string {
+function scheduleCron(frequency: Cadence, field: (name: string) => string, weekday: string): string {
   if (frequency === 'hourly') {
     const minute = Math.min(59, Math.max(0, Number(field('schedule-minute') || '0') || 0));
     return `${minute} * * * *`;
@@ -146,7 +160,7 @@ function cadenceLabel(cadence: Cadence): string {
 /** When in its cadence a schedule runs (its group names the cadence). */
 function cadenceTime(schedule: RecordValue): string {
   const cadence = scheduleCadence(schedule);
-  if (cadence === 'once' || cadence === 'custom') return describeSchedule(schedule);
+  if (cadence === 'once' || cadence === 'interval' || cadence === 'custom') return describeSchedule(schedule);
   const parsed = frequencyFromCron(String(schedule.whenCron || ''));
   if (cadence === 'hourly') return `:${parsed.minute.padStart(2, '0')}`;
   if (cadence === 'weekly') {
@@ -162,10 +176,13 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
   const source = record(schedule);
   const whenAt = source.whenAt ? new Date(String(source.whenAt)) : null;
   const parsedAt = whenAt && !Number.isNaN(whenAt.getTime()) ? whenAt : null;
+  const every = Number(source.everyMinutes) || 0;
+  const firstAt = every ? new Date(String(source.firstAt)) : null;
   const cron = String(source.whenCron || '');
   const parsed = frequencyFromCron(cron);
   let frequency: Cadence = parsed.matched ? parsed.kind : 'custom';
   if (!cron) frequency = source.whenAt ? 'once' : 'daily';
+  if (every) frequency = 'interval';
   return {
     name: String(source.name || ''),
     createdAt: String(source.createdAt || ''),
@@ -177,6 +194,11 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
     cron,
     at: parsedAt ? datetimeLocalValue(parsedAt) : '',
     whenAt: parsedAt ? parsedAt.toISOString() : '',
+    every: every
+      ? { hours: String(Math.floor(every / 60)), minutes: String(every % 60) }
+      : { hours: '5', minutes: '0' },
+    first: firstAt ? datetimeLocalValue(firstAt) : '',
+    firstAt: firstAt ? firstAt.toISOString() : '',
     cwd: String(source.cwd || ''),
     attachments: attachmentsFromRecords(source.attachments),
     agent: automationAgentOf(schedule, defaultAgent),
@@ -189,7 +211,7 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
 /** The `saveSchedule` entry for the editor form's fields and its controlled state. */
 function scheduleEntryFromForm(
   data: FormData,
-  state: Pick<ScheduleDraft, 'agent' | 'executor' | 'attachments' | 'enabled' | 'cron'> & {
+  state: Pick<ScheduleDraft, 'agent' | 'executor' | 'attachments' | 'enabled' | 'cron' | 'every'> & {
     draft: ScheduleDraft;
     editing: boolean;
     frequency: Cadence;
@@ -197,19 +219,26 @@ function scheduleEntryFromForm(
     cwd: string;
   }
 ): RecordValue {
-  const { draft, editing, frequency, weekday, cron, agent, executor, cwd, attachments, enabled } = state;
+  const { draft, editing, frequency, weekday, cron, every, agent, executor, cwd, attachments, enabled } = state;
   const text = (name: string) => String(data.get(name) || '').trim();
   // An untouched run time keeps the saved instant to the millisecond,
   // so the save does not read as a new time (which re-arms a
   // finished one-shot).
   const at = text('schedule-at');
+  const first = text('schedule-first');
+  let timing: RecordValue;
+  if (frequency === 'once') timing = { at: draft.whenAt && at === draft.at ? draft.whenAt : at };
+  else if (frequency === 'interval') {
+    timing = {
+      everyMinutes: intervalMinutes(every),
+      firstAt: draft.firstAt && first === draft.first ? draft.firstAt : new Date(first).toISOString(),
+    };
+  } else timing = { time: frequency === 'custom' ? cron.trim() : scheduleCron(frequency, text, weekday) };
   return {
     name: editing ? draft.name : text('schedule-name'),
     ...(editing && text('schedule-name') !== draft.name ? { newName: text('schedule-name') } : {}),
     description: draft.description,
-    ...(frequency === 'once'
-      ? { at: draft.whenAt && at === draft.at ? draft.whenAt : at }
-      : { time: frequency === 'custom' ? cron.trim() : scheduleCron(frequency, text, weekday) }),
+    ...timing,
     ...automationRunFields(agent),
     ...executorRunFields(executor),
     ...(cwd ? { cwd } : {}),
@@ -255,6 +284,8 @@ function ScheduleEditor({
   const [frequency, setFrequency] = useState<Cadence>(draft.frequency);
   const [weekday, setWeekday] = useState(draft.weekday);
   const [cron, setCron] = useState(draft.cron);
+  const [every, setEvery] = useState(draft.every);
+  const [first] = useState(() => draft.first || nextFullHour());
   const cronErrorId = useId();
   const [agent, setAgent] = useState(draft.agent);
   const [executor, setExecutor] = useState(draft.executor);
@@ -319,6 +350,7 @@ function ScheduleEditor({
                 frequency,
                 weekday,
                 cron,
+                every,
                 agent,
                 executor,
                 cwd,
@@ -330,7 +362,6 @@ function ScheduleEditor({
         >
           <label className="schedules-field">
             <span>{t('Name')}</span>
-            <small>{t('Shown in schedule lists and notifications.')}</small>
             <input
               ref={nameField}
               name="schedule-name"
@@ -378,7 +409,6 @@ function ScheduleEditor({
           <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
           <div className="schedules-field">
             <span>{t('Project')}</span>
-            <small>{t('Project used for each run.')}</small>
             <div className="schedules-frequency">
               <OpenSelect
                 ariaLabel={t('Schedule project')}
@@ -391,7 +421,6 @@ function ScheduleEditor({
           </div>
           <div className="schedules-field">
             <span>{t('Executor')}</span>
-            <small>{t('A sub-agent does the work first and the bot relays its result.')}</small>
             <div className="schedules-frequency">
               <ExecutorAgentPicker
                 api={api}
@@ -407,7 +436,6 @@ function ScheduleEditor({
           </div>
           <div className="schedules-field">
             <span>{t('Frequency')}</span>
-            <small>{t('How often this schedule runs.')}</small>
             <div className="schedules-frequency">
               <OpenSelect
                 ariaLabel={t('Schedule frequency')}
@@ -451,6 +479,33 @@ function ScheduleEditor({
                   aria-label={t('Minute of each hour')}
                 />
               )}
+              {frequency === 'interval' && (
+                <>
+                  <input
+                    type="number"
+                    className="schedules-every"
+                    min={0}
+                    value={every.hours}
+                    onChange={(event) => setEvery({ ...every, hours: event.currentTarget.value })}
+                    required
+                    disabled={busy}
+                    aria-label={t('Hours')}
+                  />
+                  <span aria-hidden="true">{t('Interval: hours')}</span>
+                  <input
+                    type="number"
+                    className="schedules-every"
+                    min={0}
+                    max={59}
+                    value={every.minutes}
+                    onChange={(event) => setEvery({ ...every, minutes: event.currentTarget.value })}
+                    required
+                    disabled={busy}
+                    aria-label={t('Minutes')}
+                  />
+                  <span aria-hidden="true">{t('Interval: minutes')}</span>
+                </>
+              )}
               {(frequency === 'daily' || frequency === 'weekdays') && (
                 <input
                   name="schedule-clock"
@@ -491,6 +546,21 @@ function ScheduleEditor({
                 />
               )}
             </div>
+            {frequency === 'interval' && (
+              <div className="schedules-frequency">
+                <span className="schedules-first" aria-hidden="true">
+                  {t('First run')}
+                </span>
+                <input
+                  name="schedule-first"
+                  type="datetime-local"
+                  defaultValue={first}
+                  required
+                  disabled={busy}
+                  aria-label={t('First run')}
+                />
+              </div>
+            )}
             {cronError && (
               <p id={cronErrorId} className="schedules-field-error" role="alert">
                 <AlertCircle size={14} aria-hidden="true" />
@@ -498,18 +568,13 @@ function ScheduleEditor({
               </p>
             )}
           </div>
-          <div className="schedules-field">
-            <small>
-              {t(
-                "Saving lets this schedule's runs act without asking, within the bot's permissions. Payments and permanent deletes are never done in runs."
-              )}
-            </small>
-          </div>
           <EditorDialogFooter
             error={formError || (cronRefused ? '' : error)}
             notice={notice}
             busy={busy}
-            saveDisabled={frequency === 'custom' && !cron.trim()}
+            saveDisabled={
+              (frequency === 'custom' && !cron.trim()) || (frequency === 'interval' && intervalMinutes(every) < 1)
+            }
             onCancel={onCancel}
             onDelete={editing ? onDelete : undefined}
           >

@@ -1,7 +1,7 @@
 // What a call sends (JSON), as the names and values its approval card lists.
 import type { ApprovalFact } from './approval-prompt';
 import { t } from './i18n';
-import { describeSchedule } from './schedule-words';
+import { describeSchedule, scheduleMoment } from './schedule-words';
 import { asRecord } from './text-format';
 import {
   toolActivityActionLabel,
@@ -56,7 +56,10 @@ const TITLED_GROUPS = new Map([
 ]);
 
 /** When a schedule runs, in the schedule screen's words; '' when they cannot say it. */
-function scheduleTime(key: string, value: string): string {
+function scheduleTime(key: string, value: unknown): string {
+  if (key === 'everyMinutes') return Number(value) > 0 ? describeSchedule({ everyMinutes: value }) : '';
+  if (typeof value !== 'string') return '';
+  if (key === 'firstAt') return scheduleMoment(value);
   if (key === 'time') return describeSchedule({ whenCron: value });
   return key === 'at' && !Number.isNaN(Date.parse(value)) ? describeSchedule({ whenAt: value }) : '';
 }
@@ -78,8 +81,8 @@ function setupParts({ action, automationKind, ...sent }: Record<string, unknown>
     const entry = Object.entries((key === titled && !Array.isArray(group) && asRecord(group)) || {});
     if (!entry.length) collect(group, [factName(key)], [key], out);
     for (const [name, value] of entry) {
-      const time = titled === 'entry' && typeof value === 'string' ? scheduleTime(name, value) : '';
-      if (time) out.push({ names: [t('Time')], keys: [name], value: time });
+      const time = titled === 'entry' ? scheduleTime(name, value) : '';
+      if (time) out.push({ names: [name === 'firstAt' ? t('First run') : t('Time')], keys: [name], value: time });
       else collect(value, [factName(name)], [name], out);
     }
   }
