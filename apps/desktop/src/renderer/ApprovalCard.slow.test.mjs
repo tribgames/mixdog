@@ -241,6 +241,7 @@ test('a payment card is a need-tone card without 항상 허용, allowed only by 
     // makes the click they would activate.
     const allow = ui.button('Allow payment');
     allow.focus();
+    await settle();
     const sent = (type, key, target = allow) => {
       let kept = true;
       act(() => {
@@ -760,6 +761,7 @@ test('a permission request with only an always option never lets Enter grant it'
     // A deliberate Tab to it keeps the native Enter / Space activation.
     const always = ui.button('Always allow');
     always.focus();
+    await settle();
     let kept = false;
     act(() => {
       kept = always.dispatchEvent(

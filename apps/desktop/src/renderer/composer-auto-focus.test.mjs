@@ -11,8 +11,6 @@ async function withComposerFocusHarness(run) {
     window: globalThis.window,
     document: globalThis.document,
     HTMLElement: globalThis.HTMLElement,
-    HTMLInputElement: globalThis.HTMLInputElement,
-    HTMLTextAreaElement: globalThis.HTMLTextAreaElement,
     Element: globalThis.Element,
     IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
   };
@@ -20,8 +18,6 @@ async function withComposerFocusHarness(run) {
     window: dom.window,
     document: dom.window.document,
     HTMLElement: dom.window.HTMLElement,
-    HTMLInputElement: dom.window.HTMLInputElement,
-    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
     Element: dom.window.Element,
     IS_REACT_ACT_ENVIRONMENT: true,
   });
@@ -37,26 +33,10 @@ async function withComposerFocusHarness(run) {
   const windowFocus = { current: true };
   document.hasFocus = () => windowFocus.current;
   const root = createRoot(document.querySelector('main'));
-  function Harness({ card = false, ...props }) {
+  function Harness(props) {
     const textarea = useRef(null);
     useComposerFocus({ textarea, ...props });
-    const h = React.createElement;
-    return h(
-      'div',
-      { className: 'composer-region' },
-      card &&
-        h(
-          'div',
-          { className: 'composer-island-approval' },
-          h(
-            'section',
-            { className: 'approval-prompt' },
-            h('button', null, 'Deny'),
-            h('button', { 'data-initial': true }, 'Allow')
-          )
-        ),
-      h('textarea', { ref: textarea })
-    );
+    return React.createElement('textarea', { ref: textarea });
   }
   const render = async (props) => {
     await act(async () => {
@@ -158,25 +138,5 @@ test('a focus request leaves the caret in an open compact title field (single-ta
     restoreWindowFocus();
     await render(props({ focusRequest: 2 }));
     assert.equal(document.activeElement, field);
-  });
-});
-
-test('a card waiting in the composer place takes the focus the composer is given, unless a draft is left in it', async () => {
-  await withComposerFocusHarness(async ({ render, restoreWindowFocus, user }) => {
-    user.focus();
-    await render(props({ card: true, paneActive: false }));
-    assert.equal(document.activeElement, user, 'not the card of a pane that is not in front');
-    user.blur();
-    await render(props({ card: true, focusRequest: 4 }));
-    assert.equal(document.activeElement.textContent, 'Allow');
-    const deny = document.querySelector('button');
-    deny.focus();
-    await render(props({ card: true, focusRequest: 5 }));
-    assert.equal(document.activeElement, deny, 'focus the user moved in the card stays');
-    deny.blur();
-    document.querySelector('textarea').value = 'half a sentence';
-    restoreWindowFocus();
-    await render(props({ card: true, focusRequest: 6 }));
-    assert.equal(document.activeElement, document.body);
   });
 });

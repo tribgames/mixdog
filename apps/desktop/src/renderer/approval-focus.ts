@@ -1,0 +1,255 @@
+// When a waiting approval card takes the focus, and from when a key may answer it. No key meant for something else ever
+// does: the keys count once they have been the card's for its settle time (KEY_SETTLE_MS, approval-prompt.tsx).
+import { type RefObject, useEffect, useState } from 'react';
+import { cardScrolledAway, isTypingTarget, ownsKeyboard } from './question-card-keys';
+import { touchPrimaryPointer } from './surface-input-focus';
+import { isComposerComposing } from './use-composer-ime';
+
+export interface ApprovalHold {
+  /** False for a card that came up under a draft being typed, or out of sight, until the user Tabs to it or presses it. */
+  armed: boolean;
+  /** When the keys last became the card's; 0 by the user's own Tab to it or press on it. */
+  since: number;
+  /** A Space went down on one of its buttons after that; letting it go presses the button. */
+  space: boolean;
+  /** The user's own Tab, or press on the card, is what moves the focus now. */
+  own: boolean;
+  /** The keys are the card's. */
+  mine: boolean;
+}
+
+const holds = new WeakMap<HTMLElement, ApprovalHold>();
+const watches = new Set<() => void>();
+const OWN_KEY_CONTROLS = [
+  'button',
+  'a[href]',
+  'summary',
+  'select',
+  'input',
+  'textarea',
+  'iframe',
+  'webview',
+  'embed',
+  'object',
+  'video[controls]',
+  'audio[controls]',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[aria-activedescendant]',
+  '.monaco-editor',
+  '.xterm',
+  '[role="button"]',
+  '[role="link"]',
+  '[role^="menu"]',
+  '[role="tab"]',
+  '[role="tablist"]',
+  '[role="tree"]',
+  '[role="treeitem"]',
+  '[role="treegrid"]',
+  '[role="grid"]',
+  '[role="gridcell"]',
+  '[role="listbox"]',
+  '[role="option"]',
+  '[role="combobox"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+  '[role="radio"]',
+  '[role="radiogroup"]',
+  '[role="toolbar"]',
+  '[role="spinbutton"]',
+  '[role="slider"]',
+  '[role="scrollbar"]',
+  '[role="textbox"]',
+  '[role="searchbox"]',
+].join(',');
+const PASSIVE_ROLES = new Set([
+  'log',
+  'region',
+  'article',
+  'group',
+  'document',
+  'list',
+  'listitem',
+  'presentation',
+  'none',
+  'status',
+  'feed',
+  'main',
+  'complementary',
+  'generic',
+  'figure',
+  // Roles the conversation itself renders around its rows.
+  'alert',
+  'img',
+  'tooltip',
+  'note',
+  'heading',
+  'paragraph',
+  'tabpanel',
+]);
+/** `active` or an ancestor up to `scope` (the card's pane) has key semantics of its own. */
+const ownsItsKeys = (active: Element, scope: Element): boolean => {
+  if (active.closest(OWN_KEY_CONTROLS)) return true;
+  for (let node: Element | null = active; node; node = node === scope ? null : node.parentElement) {
+    const role = node.getAttribute('role')?.trim().split(/\s+/)[0];
+    if (role && !PASSIVE_ROLES.has(role)) return true;
+  }
+  return false;
+};
+
+export function keysOpen(card: HTMLElement, active: Element | null): boolean {
+  if (!active || active === document.body) return true;
+  if (isTypingTarget(active)) return false;
+  if (card.contains(active)) return true;
+  const scope = card.closest('.conversation') ?? card;
+  return scope.contains(active) && !ownsItsKeys(active, scope);
+}
+
+/** Follows whose the keys are, from `bindCardKeys` on; returns the teardown, which goes after that of the keys. */
+export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold): () => void {
+  const check = () => {
+    const active = document.activeElement;
+    const reached = document.hasFocus() && (card.contains(active) || (ownsKeyboard(card) && keysOpen(card, active)));
+    if (reached && !hold.mine) {
+      hold.since = Date.now();
+      hold.space = false;
+    }
+    hold.mine = reached;
+  };
+  /** The user came to the card on purpose: its keys count at once. */
+  const take = () => {
+    hold.armed = hold.mine = true;
+    hold.since = 0;
+  };
+  const checkAll = () => {
+    for (const again of watches) again();
+  };
+  const noteKey = (event: KeyboardEvent) => {
+    hold.own = event.type === 'keydown' && event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey;
+    // Words written with no field to take them are meant for a composer, and so is the Enter that ends them.
+    const word = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (word && !isTypingTarget(event.target)) hold.mine = false;
+    // Nothing tells that a control which had the focus is gone: the key that finds it so was meant for it.
+    check();
+  };
+  const notePointer = (event: PointerEvent) => {
+    hold.own = event.type === 'pointerdown' && card.contains(event.target as Node);
+    if (hold.own) take();
+    else check();
+  };
+  const noteFocus = (event: FocusEvent) => {
+    const inside = card.contains(event.target as Node);
+    if (inside && hold.own) return take();
+    if (inside && !card.contains(event.relatedTarget as Node | null)) hold.mine = false;
+    check();
+  };
+  const noteLeave = (event: FocusEvent) => {
+    if (!event.relatedTarget) check();
+  };
+  const noteAway = () => {
+    hold.own = hold.mine = false;
+  };
+  hold.mine = false;
+  watches.add(check);
+  checkAll();
+  // Keys ahead of the card's own listener; the focus after the pane it is in has been noted (bindCardKeys).
+  window.addEventListener('keydown', noteKey, true);
+  window.addEventListener('keyup', noteKey, true);
+  document.addEventListener('pointerdown', notePointer, true);
+  document.addEventListener('pointerup', notePointer, true);
+  document.addEventListener('pointercancel', notePointer, true);
+  document.addEventListener('focusin', noteFocus, true);
+  document.addEventListener('focusout', noteLeave, true);
+  window.addEventListener('focus', check);
+  window.addEventListener('blur', noteAway);
+  return () => {
+    watches.delete(check);
+    window.removeEventListener('keydown', noteKey, true);
+    window.removeEventListener('keyup', noteKey, true);
+    document.removeEventListener('pointerdown', notePointer, true);
+    document.removeEventListener('pointerup', notePointer, true);
+    document.removeEventListener('pointercancel', notePointer, true);
+    document.removeEventListener('focusin', noteFocus, true);
+    document.removeEventListener('focusout', noteLeave, true);
+    window.removeEventListener('focus', check);
+    window.removeEventListener('blur', noteAway);
+    checkAll();
+  };
+}
+
+/** Nothing the user can still use holds the focus: the page itself, or a control that is gone or no longer drawn. */
+const isLoose = (holder: Element | null): boolean =>
+  !holder ||
+  holder === document.body ||
+  holder === document.documentElement ||
+  !holder.isConnected ||
+  holder.closest('[inert]') !== null ||
+  holder.checkVisibility?.({ visibilityProperty: true }) === false;
+
+/** `holder` as the composer's field of the card's own conversation. */
+function ownComposer(card: HTMLElement, holder: Element | null): HTMLElement | null {
+  const own =
+    holder instanceof HTMLElement &&
+    holder.closest('.composer-input-row') !== null &&
+    card.closest('.conversation')?.contains(holder);
+  return own ? holder : null;
+}
+
+function composerTyping(field: HTMLElement): boolean {
+  const draft =
+    field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.value : field.textContent;
+  return Boolean(draft?.trim()) || isComposerComposing(field);
+}
+
+/** Gives a waiting card the focus where nothing else has it, or the composer of its own conversation without a draft.
+ *  `arrival`: what had it as the card was drawn, before its commit hid the composer. */
+export function focusApprovalCard(card: HTMLElement, arrival: Element | null = document.activeElement): boolean {
+  const hold = holds.get(card);
+  if (!hold?.armed) return false;
+  const composer = ownComposer(card, arrival);
+  if (composer && composerTyping(composer)) {
+    // The focus falls to the page with the composer: keys landing there are not meant for the card.
+    hold.armed = false;
+    return false;
+  }
+  const active = document.activeElement;
+  if (card.contains(active) || !(isLoose(active) || active === composer)) return false;
+  hold.own = false;
+  (card.querySelector<HTMLElement>('[data-initial]') ?? card).focus({ preventScroll: true });
+  return true;
+}
+
+/** The approval card waiting in the place of this composer, which is not drawn meanwhile (15-approval-prompt.css). */
+export const approvalInPlaceOf = (field: HTMLElement): HTMLElement | null =>
+  field
+    .closest('.composer-region')
+    ?.querySelector<HTMLElement>('.composer-island-approval > .approval-prompt:not([data-settled])') ?? null;
+
+const phoneSurface = () => document.documentElement.hasAttribute('data-mixdog-mobile-tabs');
+
+/** A card's hold on the focus and the keys, from its arrival on. */
+export function useApprovalHold(
+  ref: RefObject<HTMLElement | null>,
+  decided: boolean,
+  arrival: Element | null
+): ApprovalHold {
+  const [hold] = useState<ApprovalHold>(() => ({ armed: true, since: 0, space: false, own: false, mine: false }));
+  useEffect(() => {
+    const card = ref.current;
+    if (!card || decided) return undefined;
+    holds.set(card, hold);
+    if (cardScrolledAway(card)) {
+      hold.armed = false;
+      return undefined;
+    }
+    const composer = ownComposer(card, arrival);
+    const taken = focusApprovalCard(card, arrival);
+    if (!composer || (hold.armed && !taken)) return undefined;
+    return () => {
+      const active = document.activeElement;
+      if (!composer.isConnected || phoneSurface() || touchPrimaryPointer()) return;
+      if (active && active !== document.body && !card.contains(active)) return;
+      composer.focus({ preventScroll: true });
+    };
+  }, [ref, decided, arrival, hold]);
+  return hold;
+}

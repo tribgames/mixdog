@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react';
 import { OPEN_TASK_SESSION_EVENT } from './agent-task-events';
+import { type ApprovalHold, keysOpen, useApprovalHold, watchApprovalKeys } from './approval-focus';
 import {
   MAX_FAVICON_URL_CHARS,
   type ApprovalPageBox,
@@ -24,15 +25,8 @@ import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice
 import { t } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { ImageLightbox, type LightboxItem } from './image-lightbox';
-import {
-  bindCardKeys,
-  cardScrolledAway,
-  composerTyping,
-  focusApprovalCard,
-  isTypingTarget,
-} from './question-card-keys';
+import { bindCardKeys, isTypingTarget } from './question-card-keys';
 import { useSurfaceActive, useSurfaceInteractive } from './surface-activity';
-import { touchPrimaryPointer } from './surface-input-focus';
 
 /** Opens a sub-agent's session from the card ("세션 열기"); provided by the dock. */
 export const ApprovalOpenSessionContext = createContext<((sessionId: string) => void) | null>(null);
@@ -230,167 +224,6 @@ function useNow(enabled: boolean): number {
   return now;
 }
 
-const idle = () => {
-  const active = document.activeElement;
-  return !active || active === document.body;
-};
-
-const OWN_KEY_CONTROLS = [
-  'button',
-  'a[href]',
-  'summary',
-  'select',
-  'input',
-  'textarea',
-  'iframe',
-  'webview',
-  'embed',
-  'object',
-  'video[controls]',
-  'audio[controls]',
-  '[contenteditable]:not([contenteditable="false"])',
-  '[aria-activedescendant]',
-  '.monaco-editor',
-  '.xterm',
-  '[role="button"]',
-  '[role="link"]',
-  '[role^="menu"]',
-  '[role="tab"]',
-  '[role="tablist"]',
-  '[role="tree"]',
-  '[role="treeitem"]',
-  '[role="treegrid"]',
-  '[role="grid"]',
-  '[role="gridcell"]',
-  '[role="listbox"]',
-  '[role="option"]',
-  '[role="combobox"]',
-  '[role="checkbox"]',
-  '[role="switch"]',
-  '[role="radio"]',
-  '[role="radiogroup"]',
-  '[role="toolbar"]',
-  '[role="spinbutton"]',
-  '[role="slider"]',
-  '[role="scrollbar"]',
-  '[role="textbox"]',
-  '[role="searchbox"]',
-].join(',');
-const PASSIVE_ROLES = new Set([
-  'log',
-  'region',
-  'article',
-  'group',
-  'document',
-  'list',
-  'listitem',
-  'presentation',
-  'none',
-  'status',
-  'feed',
-  'main',
-  'complementary',
-  'generic',
-  'figure',
-  // Roles the conversation itself renders around its rows.
-  'alert',
-  'img',
-  'tooltip',
-  'note',
-  'heading',
-  'paragraph',
-  'tabpanel',
-]);
-/** `active` or an ancestor up to `scope` (the card's pane) has key semantics of its own. */
-const ownsItsKeys = (active: Element, scope: Element): boolean => {
-  if (active.closest(OWN_KEY_CONTROLS)) return true;
-  for (let node: Element | null = active; node; node = node === scope ? null : node.parentElement) {
-    const role = node.getAttribute('role')?.trim().split(/\s+/)[0];
-    if (role && !PASSIVE_ROLES.has(role)) return true;
-  }
-  return false;
-};
-
-function keysOpen(card: HTMLElement, active: Element | null): boolean {
-  if (!active || active === document.body) return true;
-  if (isTypingTarget(active)) return false;
-  if (card.contains(active)) return true;
-  const scope = card.closest('.conversation') ?? card;
-  return scope.contains(active) && !ownsItsKeys(active, scope);
-}
-
-const phoneSurface = () => document.documentElement.hasAttribute('data-mixdog-mobile-tabs');
-
-/** This conversation's composer field, when it held the caret as the card arrived. */
-function arrivalComposer(scope: Element | null, arrival: Element | null): HTMLElement | null {
-  if (!(arrival instanceof HTMLElement) || !scope?.contains(arrival) || !arrival.closest('.composer-input-row')) {
-    return null;
-  }
-  return arrival;
-}
-
-/** `arrival`: what held focus as the card rendered, before its commit hid the
- *  composer row. `armed` goes false when the user was typing there: their
- *  focus falls to the page with the row, and keys landing there are not
- *  meant for the card. */
-function useApprovalInitialFocus(
-  ref: RefObject<HTMLElement | null>,
-  decided: boolean,
-  arrival: Element | null,
-  armed: { current: boolean }
-) {
-  useEffect(() => {
-    const node = ref.current;
-    if (!node || decided) return;
-    if (cardScrolledAway(node)) {
-      armed.current = false;
-      return;
-    }
-    const composer = arrivalComposer(node.closest('.conversation'), arrival);
-    const typing = Boolean(composer && composerTyping(composer));
-    if (composer && !typing && document.activeElement === composer) composer.blur();
-    const giveBack = () => {
-      if (!composer?.isConnected || phoneSurface() || touchPrimaryPointer()) return;
-      if (!idle() && !node.contains(document.activeElement)) return;
-      composer.focus({ preventScroll: true });
-    };
-    if (typing) {
-      armed.current = false;
-      return giveBack;
-    }
-    if (!idle() && !node.contains(document.activeElement)) return;
-    focusApprovalCard(node);
-    return giveBack;
-  }, [ref, decided, arrival, armed]);
-}
-
-/** A disarmed card takes keys again once the user comes to it on purpose: a
- *  pointer press in it, or Tab moving focus into it. */
-function useDeliberateArming(ref: RefObject<HTMLElement | null>, armed: { current: boolean }) {
-  useEffect(() => {
-    const node = ref.current;
-    if (!node) return;
-    let tabbed = false;
-    const noteKey = (event: globalThis.KeyboardEvent) => {
-      tabbed = event.key === 'Tab';
-    };
-    const arm = () => {
-      armed.current = true;
-    };
-    const armOnTab = () => {
-      if (tabbed) arm();
-    };
-    document.addEventListener('keydown', noteKey, true);
-    node.addEventListener('pointerdown', arm, true);
-    node.addEventListener('focusin', armOnTab);
-    return () => {
-      document.removeEventListener('keydown', noteKey, true);
-      node.removeEventListener('pointerdown', arm, true);
-      node.removeEventListener('focusin', armOnTab);
-    };
-  }, [ref, armed]);
-}
-
 interface ApprovalLiveState {
   press(button: ApprovalButton): void;
   buttons: ApprovalButton[];
@@ -405,32 +238,31 @@ interface ApprovalLiveState {
 function useApprovalKeys(
   ref: RefObject<HTMLElement | null>,
   decided: boolean,
-  mountedAt: { current: number },
+  interactive: boolean,
+  settling: { current: () => boolean },
   live: { current: ApprovalLiveState },
-  armed: { current: boolean }
+  hold: ApprovalHold
 ): void {
   // Off screen (retained or parked conversation) the card owns no key
   // listener; it binds again when its conversation is shown.
-  const surfaceActive = useSurfaceActive();
   useEffect(() => {
     const node = ref.current;
-    if (!node || decided || !surfaceActive) return;
-    return bindCardKeys(node, (event) => {
+    if (!node || decided || !interactive) return undefined;
+    const unbind = bindCardKeys(node, (event) => {
       const target = event.target instanceof Node ? event.target : null;
       const inside = Boolean(target && node.contains(target));
       const inField = isTypingTarget(event.target);
       const ownField = inField && inside && live.current.fieldKeys;
-      if (!ownField && (!armed.current || inField || !keysOpen(node, document.activeElement))) return;
+      if (!ownField && (!hold.armed || inField || !keysOpen(node, document.activeElement))) return;
       if (!document.hasFocus()) return;
       const state = live.current;
-      const settling = settleLeft(mountedAt.current) > 0;
       const handled = () => {
         event.preventDefault();
         event.stopPropagation();
       };
       if (event.key === 'Escape') {
         // Like Enter, a key meant for the previous card never lands here.
-        if (settling) return handled();
+        if (settling.current()) return handled();
         handled();
         if (state.denyIndex >= 0) state.press(state.buttons[state.denyIndex]);
         return;
@@ -439,13 +271,18 @@ function useApprovalKeys(
       // A focused button answers Enter itself (native activation), except in
       // the first moment, so a key meant for the previous card never lands here.
       const control = event.target instanceof Element && event.target.closest('button, a');
-      if (settling) return handled();
+      if (settling.current()) return handled();
       if (control && inside) return;
       if (!(state.enterAllows || ownField) || state.primaryIndex < 0) return;
       handled();
       state.press(state.buttons[state.primaryIndex]);
     });
-  }, [ref, decided, surfaceActive, mountedAt, live, armed]);
+    const unwatch = watchApprovalKeys(node, hold);
+    return () => {
+      unbind();
+      unwatch();
+    };
+  }, [ref, decided, interactive, settling, live, hold]);
 }
 
 export function ApprovalPrompt(props: ApprovalPromptProps) {
@@ -478,7 +315,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   const titleId = useId();
   const ref = useRef<HTMLElement | null>(null);
   const mountedAt = useRef(Date.now());
-  // Put in front, it is as new to the user as one that just came: a key pressed on the way there does not answer it.
+  // Put in front, it is as new to the user as one that just came: a press meant for what it came up over is not its own.
   const interactive = useSurfaceInteractive();
   useLayoutEffect(() => {
     if (interactive) mountedAt.current = Date.now();
@@ -502,32 +339,30 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     if (button.deny && onDeny) return onDeny('');
     button.onClick?.();
   };
+  // Read during render: by the effects the commit may already have hidden the composer and dropped its focus.
+  // A static render (renderToStaticMarkup) has no document.
+  const [arrival] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const hold = useApprovalHold(ref, decided, arrival);
+  const settling = useRef(() => settleLeft(Math.max(mountedAt.current, hold.since)) > 0);
   // A press meant for the previous card answers nothing here: one that began while this card settles, or, for a held
   // Space, before it was there.
   const earlyPointer = useRef(false);
-  const freshSpace = useRef(false);
   const notePointer = () => {
     const decidedAt = lastDecisionAt === ownDecision.current ? 0 : lastDecisionAt;
     earlyPointer.current = settleLeft(mountedAt.current, decidedAt) > 0;
   };
-  const guardSpace = (event: KeyboardEvent<HTMLButtonElement>) => {
+  const guardKeys = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === 'Enter' && settling.current()) event.preventDefault();
     if (event.key !== ' ') return;
-    if (event.type === 'keydown' && !event.repeat) freshSpace.current = settleLeft(mountedAt.current) === 0;
-    if (!freshSpace.current) event.preventDefault();
-    if (event.type === 'keyup') freshSpace.current = false;
+    if (event.type === 'keydown' && !event.repeat) hold.space = !settling.current();
+    if (!hold.space) event.preventDefault();
+    if (event.type === 'keyup') hold.space = false;
   };
   const enterPresses = enterAllows && !primaryIsAlways && focus !== 'card';
   const state = { press, buttons, primaryIndex, denyIndex, enterAllows: enterPresses, fieldKeys: focus === 'card' };
   const live = useRef(state);
   live.current = state;
-
-  // Read during render: by the effects the commit may already have hidden the composer and dropped its focus.
-  // A static render (renderToStaticMarkup) has no document.
-  const [arrival] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
-  const armed = useRef(true);
-  useApprovalInitialFocus(ref, decided, arrival, armed);
-  useDeliberateArming(ref, armed);
-  useApprovalKeys(ref, decided, mountedAt, live, armed);
+  useApprovalKeys(ref, decided, interactive, settling, live, hold);
 
   const left = expiresAt && !status ? t('{{left}} left', { left: clock(expiresAt - now) }) : '';
   const cornerText = corner ?? left;
@@ -609,7 +444,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
                 const filled = button.tone && !pointerOnly && buttons.length > 1;
                 const blockKey = (event: KeyboardEvent<HTMLButtonElement>) => {
                   if (pointerOnly && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
-                  else guardSpace(event);
+                  else guardKeys(event);
                 };
                 return (
                   <button

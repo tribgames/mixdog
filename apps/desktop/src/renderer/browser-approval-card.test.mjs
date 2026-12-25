@@ -222,6 +222,7 @@ test('one click on deny sends the denial with no reason; Enter allows once', asy
     );
     const section = root.querySelector('.approval-prompt');
     section.focus();
+    await settle();
     await key('Enter', section);
     assert.deepEqual(api.decisions.at(-1), ['c2', 'once', undefined]);
   } finally {

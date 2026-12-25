@@ -33,6 +33,7 @@ test('keys: Enter allows once and Esc denies, never while typing, never a held o
     assert.equal(ui.doc.querySelector('.approval-deny'), null);
     box.blur();
     ui.doc.querySelector('.approval-prompt').focus();
+    await settle();
     await ui.key('Enter', {}, ui.doc.querySelector('.approval-prompt'));
     assert.deepEqual(c.decisions, [{ approved: true }], 'Enter inside the card allows once');
   } finally {
@@ -101,6 +102,9 @@ test('keys answer while focus is on a non-editable element of the same conversat
     assert.deepEqual(c.decisions, [], 'a window that lost focus answers no key: a dispatched Enter / Esc does nothing');
     await setWindowFocus(true);
     await ui.key('Escape', {}, stray);
+    assert.deepEqual(c.decisions, [], 'nor does the key that comes with its return');
+    await settle();
+    await ui.key('Escape', {}, stray);
     assert.deepEqual(c.decisions, [{ approved: false }], 'Esc denies once');
   } finally {
     await ui.done();
@@ -167,6 +171,7 @@ test('a focused button, link or widget elsewhere in the pane keeps its own Enter
     await ui.key('Escape', {}, controls[0]);
     assert.deepEqual(c.decisions, [], 'nor does Esc deny');
     await focusOn(plain[0]);
+    await settle();
     await ui.key('Enter', {}, plain[0]);
     assert.deepEqual(c.decisions, [{ approved: true }], 'a non-interactive element still hands Enter to the card');
   } finally {
@@ -317,6 +322,9 @@ test('the keys follow focus when the focused element is removed from the pane', 
       await new Promise((resolve) => setTimeout(resolve, 20));
     });
     assert.equal(doc.activeElement, doc.body);
+    await ui.key('Enter', {}, doc.body);
+    assert.deepEqual(c.decisions, [], 'the Enter that was meant for it does nothing');
+    await settle();
     await ui.key('Enter', {}, doc.body);
     assert.deepEqual(c.decisions, [{ approved: true }], 'nothing holds focus any more, so the keys are back');
   } finally {
@@ -512,8 +520,8 @@ test('two undecided cards in one pane: one key makes one decision, by the newest
   const second = card({ ...comment, id: 'tw2' });
   const ui = await mount(React.createElement(React.Fragment, null, first.element, second.element));
   try {
-    await settle();
     await focusOn(stray);
+    await settle();
     await ui.key('Enter', {}, stray);
     assert.equal(first.decisions.length + second.decisions.length, 1, 'one decision from one key');
     assert.deepEqual(second.decisions, [{ approved: true }]);
@@ -526,8 +534,8 @@ test('two undecided cards in one pane: one key makes one decision, by the newest
   const both = await mount(React.createElement(React.Fragment, null, a.element, b.element));
   const stray2 = strayElement(doc.querySelector('.conversation'));
   try {
-    await settle();
     await focusOn(stray2);
+    await settle();
     await both.key('Escape', {}, stray2);
     assert.equal(a.decisions.length + b.decisions.length, 1, 'Esc decides once as well');
   } finally {

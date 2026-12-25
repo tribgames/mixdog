@@ -149,6 +149,7 @@ test('a control of the bar going away under focus leaves Esc with the bar; the c
     assert.deepEqual(ui.decisions, [], 'the approval was not answered');
     // With the bar closed, Esc on the page is the card's, as it always was.
     doc.activeElement?.blur?.();
+    await act(async () => mock.timers.tick(450));
     await ui.esc();
     assert.deepEqual(ui.decisions, [{ approved: false }]);
   } finally {

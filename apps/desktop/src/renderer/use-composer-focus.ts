@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from 'react';
+import { approvalInPlaceOf, focusApprovalCard } from './approval-focus';
 import { isMobileRemoteSurface } from './mobile-surface';
-import { approvalInPlaceOf, composerTyping, focusApprovalCard } from './question-card-keys';
 import {
   modalDialogPresented,
   shouldFocusComposerFromWindowKey,
@@ -24,6 +24,11 @@ function scheduleComposerAutoFocus(
   const timer = window.setTimeout(() => {
     const target = textarea.current;
     if (!target || !document.hasFocus() || target.closest('[inert]') || modalDialogPresented()) return;
+    const card = approvalInPlaceOf(target);
+    if (card) {
+      focusApprovalCard(card);
+      return;
+    }
     const active = document.activeElement;
     // A rename editor (header or tab strip) opened by the same press that asked
     // for composer focus keeps the caret; stealing it would blur-commit the draft.
@@ -33,10 +38,7 @@ function scheduleComposerAutoFocus(
       return;
     }
     if (preserveTyping && surfaceOwnsKeyboard(active)) return;
-    const card = approvalInPlaceOf(target);
-    if (!card) target.focus({ preventScroll: true });
-    // A draft the card interrupted stays unanswered: its Enter is not meant for the card.
-    else if (!card.contains(active) && !composerTyping(target)) focusApprovalCard(card);
+    target.focus({ preventScroll: true });
   }, 0);
   return () => window.clearTimeout(timer);
 }
