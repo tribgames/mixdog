@@ -115,7 +115,7 @@ mixdog-graph-host = { workspace = true, features = ["test-support"] }
 fancy-regex = { workspace = true, features = ["probe"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Storage_FileSystem"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Globalization", "Win32_Networking_WinSock", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 # computer: in-process input injection, input-desktop identity and screen frames (WP-COMPUTER).
 mixdog-secure-desktop = { workspace = true }
 

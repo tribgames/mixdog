@@ -66,6 +66,8 @@ pub use jobs::ShellSource;
 pub use jobs::SurvivorWatch;
 pub use jobs::Survivors;
 pub use jobs::TaskNotifier;
+pub use jobs::TreeActivity;
+pub use jobs::TreeUse;
 pub use jobs::WaitedSilence;
 pub use jobs::check_in_interval_ms;
 pub use jobs::checked_in_job;
