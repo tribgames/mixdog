@@ -1178,6 +1178,28 @@ mod tests {
         json!({ "type": "message_start", "message": { "model": "claude-x", "usage": { "input_tokens": 1 } } })
     }
 
+    /// A server-side web search reads its results into the prompt after the response opened: the closing usage states the
+    /// larger input and the cache written, and leaves the split out. Counts as an anthropic-oauth search reported them.
+    #[test]
+    fn a_server_searchs_closing_usage_replaces_the_opening_counts() {
+        let opening = json!({
+            "input_tokens": 2257, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 1, "service_tier": "standard",
+            "cache_creation": { "ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0 }, "inference_geo": "not_available",
+        });
+        let events = decode(&[
+            json!({ "type": "message_start", "message": { "model": "claude-x", "usage": opening } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "end_turn" }, "usage": {
+                "input_tokens": 2264, "cache_creation_input_tokens": 14168, "cache_read_input_tokens": 0, "output_tokens": 118,
+                "server_tool_use": { "web_search_requests": 1, "web_fetch_requests": 0 },
+            } }),
+            json!({ "type": "message_stop" }),
+        ])
+        .expect("a complete search turn");
+        let usage = events.iter().rev().find_map(|event| if let StreamEvent::Usage(usage) = event { Some(usage) } else { None }).unwrap();
+        assert_eq!((usage.input_tokens, usage.cache_write_tokens, usage.cache_read_tokens, usage.output_tokens), (2264, 14168, 0, 118));
+        assert_eq!(usage.raw.as_ref().unwrap()["cache_creation_input_tokens"], 14168);
+    }
+
     #[test]
     fn an_opening_tool_input_survives_without_fragments_and_is_dispatched_once() {
         let frames = [
