@@ -90,6 +90,8 @@ function notifySessionsRefresh(): void {
 
 interface ScheduleDraft {
   name: string;
+  /** When it was made; a rename keeps it, so it tells the same schedule under another name. '' from an older core. */
+  createdAt: string;
   description: string;
   frequency: Cadence;
   minute: string;
@@ -166,6 +168,7 @@ function scheduleDraft(schedule: RecordValue | undefined, defaultAgent: string):
   if (!cron) frequency = source.whenAt ? 'once' : 'daily';
   return {
     name: String(source.name || ''),
+    createdAt: String(source.createdAt || ''),
     description: String(source.description || ''),
     frequency,
     minute: parsed.minute,
@@ -213,7 +216,7 @@ function scheduleEntryFromForm(
     ...(attachments.length ? { attachments } : {}),
     instructions: text('schedule-instructions'),
     enabled,
-    ...(editing ? { overwrite: true } : {}),
+    ...(editing ? { overwrite: true, ...(draft.createdAt ? { createdAt: draft.createdAt } : {}) } : {}),
   };
 }
 function ScheduleEditor({
@@ -260,6 +263,14 @@ function ScheduleEditor({
   const [attachments, setAttachments] = useState<AutomationAttachment[]>(draft.attachments);
   const [enabled, setEnabled] = useState(draft.enabled);
   const [formError, setFormError] = useState('');
+  // Another client's new name shows unless another one was typed here.
+  const nameField = useRef<HTMLInputElement>(null);
+  const followedName = useRef(draft.name);
+  useLayoutEffect(() => {
+    const field = nameField.current;
+    if (field?.value === followedName.current) field.value = draft.name;
+    followedName.current = draft.name;
+  }, [draft.name]);
   const projectOptions = automationProjectOptions(projects, shownCwd);
   // A refused expression is told at its field, and only until the user changes what was refused.
   const cronRefused = typeof error === 'object' && scheduleErrorCode(error.error) === SCHEDULE_CRON_INVALID;
@@ -277,7 +288,7 @@ function ScheduleEditor({
         aria-labelledby="schedules-dialog-title"
       >
         <header>
-          <h2 id="schedules-dialog-title">{draft.name ? t('Edit scheduled task') : t('Create scheduled task')}</h2>
+          <h2 id="schedules-dialog-title">{editing ? t('Edit scheduled task') : t('Create scheduled task')}</h2>
           <div className="schedules-dialog-header-actions">
             <CompactSwitch
               label={t('Enabled')}
@@ -321,6 +332,7 @@ function ScheduleEditor({
             <span>{t('Name')}</span>
             <small>{t('Shown in schedule lists and notifications.')}</small>
             <input
+              ref={nameField}
               name="schedule-name"
               defaultValue={draft.name}
               placeholder="daily-briefing"
@@ -595,7 +607,14 @@ export function SchedulesPane({
   const busy = Boolean(pending) || loading;
 
   const schedules = rows(setup.schedules);
-  const stored = editor?.name ? schedules.find((row) => row.name === editor.name) : undefined;
+  // The opened schedule as it is stored now, under whatever name another client gave it meanwhile.
+  const openedAt = editor?.draft.createdAt;
+  const sameSchedule = openedAt ? schedules.filter((row) => row.createdAt === openedAt) : [];
+  const stored =
+    sameSchedule.length === 1
+      ? sameSchedule[0]
+      : schedules.find((row) => Boolean(editor?.name) && row.name === editor?.name);
+  const storedName = stored ? String(stored.name) : '';
   const gone = Boolean(editor?.name) && !stored;
   const storedDraft = editor && stored ? scheduleDraft(stored, editor.draft.agent) : undefined;
   const changedElsewhere =
@@ -697,32 +716,31 @@ export function SchedulesPane({
           <ScheduleEditor
             api={api}
             key={editor.id}
-            draft={editor.draft}
+            draft={storedDraft ? { ...editor.draft, name: storedName, createdAt: storedDraft.createdAt } : editor.draft}
             editing={Boolean(stored)}
             busy={busy}
-            running={runningName === editor.name}
+            running={Boolean(storedName) && runningName === storedName}
             projects={projects}
             taskWorkspace={taskWorkspace}
             error={editor.id === submittedEditorId ? error : ''}
             notice={
               changedElsewhere && (
-                <ChangedElsewhere onReload={storedDraft && (() => openEditor(editor.name, storedDraft))} />
+                <ChangedElsewhere onReload={storedDraft && (() => openEditor(storedName, storedDraft))} />
               )
             }
             onCancel={closeEditor}
-            onRun={editor.name ? () => void runNow(editor.name) : undefined}
+            onRun={storedName ? () => void runNow(storedName) : undefined}
             onDelete={
-              editor.name
+              storedName
                 ? () => {
-                    const name = editor.name;
                     closeEditor();
-                    void run('deleteSchedule', [name], 'toast');
+                    void run('deleteSchedule', [storedName], 'toast');
                   }
                 : undefined
             }
             onSave={(entry) => void saveSchedule(entry)}
             onToggle={async (enabled) => {
-              if ((await run('setScheduleEnabled', [editor.name, enabled], 'toast')) === undefined) return false;
+              if ((await run('setScheduleEnabled', [storedName, enabled], 'toast')) === undefined) return false;
               setEditor((current) =>
                 current?.id === editor.id ? { ...current, draft: { ...current.draft, enabled } } : current
               );

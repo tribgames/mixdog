@@ -272,6 +272,8 @@ fn schedule_to_display(s: &Schedule, next: Option<DateTime<Utc>>, owner_problem:
     if let Some(problem) = owner_problem {
         out.insert("ownerProblem".into(), problem.code().into());
     }
+    // Kept by a rename: a reader tells by it that the row under a new name is the one it had.
+    put(&mut out, "createdAt", iso_or_none(s.created_at));
     put(&mut out, "nextFireAt", iso_or_none(next));
     put(&mut out, "lastSuccessAt", iso_or_none(s.last_success_at));
     put(&mut out, "lastFailedAt", iso_or_none(s.last_failed_at));
@@ -601,6 +603,11 @@ impl ChannelAdmin {
         }
         let existing = self.d.schedules.get(&id).await?;
         if renaming && existing.is_none() {
+            return Err(format!("schedule \"{id}\" does not exist").into());
+        }
+        // An edit that names the row it was opened on never makes a second one after a rename or a delete elsewhere.
+        let opened = trimmed(entry.get("createdAt"));
+        if !opened.is_empty() && existing.as_ref().and_then(|row| iso_or_none(row.created_at)).as_ref() != Some(&opened) {
             return Err(format!("schedule \"{id}\" does not exist").into());
         }
         if entry.get("overwrite") != Some(&Value::Bool(true)) && existing.is_some() {

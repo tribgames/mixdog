@@ -152,7 +152,14 @@ test('saving an edit without changing the name carries no newName', async () => 
   }
 });
 
-const DAILY = { name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Report', enabled: true, owner: 'lead' };
+const DAILY = {
+  name: 'daily-report',
+  whenCron: '0 9 * * *',
+  instructions: 'Report',
+  enabled: true,
+  owner: 'lead',
+  createdAt: '2026-01-01T00:00:00.000Z',
+};
 
 /** The schedule's editor with text typed into it; `tell` publishes what another client left stored. */
 async function openEdited(t) {
@@ -187,6 +194,8 @@ async function openEdited(t) {
     tell,
     text,
     notice: () => document.querySelector('.schedules-editor-dialog .changed-elsewhere'),
+    name: () => document.querySelector('input[name="schedule-name"]'),
+    title: () => document.querySelector('#schedules-dialog-title').textContent,
     save: () =>
       act(async () =>
         document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
@@ -194,18 +203,56 @@ async function openEdited(t) {
   };
 }
 
-test('a schedule open here that another client deleted keeps its edits and is saved as a new one', async (t) => {
-  const { notice, save, saves, tell, text } = await openEdited(t);
-  assert.equal(notice(), null);
-  await tell([]);
-  assert.equal(text().value, 'Typed here');
-  assert.equal(notice()?.textContent, 'Changed elsewhere');
+const RENAMED = { ...DAILY, name: 'morning-report' };
+const UNRELATED = { ...DAILY, name: 'other', createdAt: '2026-01-02T00:00:00.000Z' };
+for (const [what, stored] of [
+  ['renamed', [RENAMED]],
+  ['renamed as an alike one was made', [UNRELATED, RENAMED]],
+  ['renamed as another one took its old name', [{ ...UNRELATED, name: DAILY.name }, RENAMED]],
+])
+  test(`a schedule open here that another client ${what} is edited under its new name`, async (t) => {
+    const { name, notice, save, saves, tell, text, title } = await openEdited(t);
+    await tell(stored);
+    assert.equal(text().value, 'Typed here');
+    assert.equal(name().value, 'morning-report');
+    assert.equal(title(), 'Edit scheduled task');
+    assert.match(notice().textContent, /Changed elsewhere · Load again/);
+    await save();
+    const [saved] = saves;
+    assert.deepEqual(
+      [saved.name, saved.newName, saved.overwrite, saved.createdAt, saved.instructions],
+      ['morning-report', undefined, true, DAILY.createdAt, 'Typed here']
+    );
+  });
+
+test('a name typed here stays over the one another client gave, and renames that schedule', async (t) => {
+  const { name, save, saves, tell } = await openEdited(t);
+  name().value = 'mine';
+  await tell([RENAMED]);
+  assert.equal(name().value, 'mine');
   await save();
-  assert.deepEqual(
-    [saves[0].name, saves[0].instructions, saves[0].overwrite, saves[0].newName],
-    ['daily-report', 'Typed here', undefined, undefined]
-  );
+  assert.deepEqual([saves[0].name, saves[0].newName], ['morning-report', 'mine']);
 });
+
+for (const [what, stored] of [
+  ['deleted', []],
+  ['deleted while an alike one was made', [UNRELATED]],
+])
+  test(`a schedule open here that another client ${what} becomes a new one with its edits`, async (t) => {
+    const { notice, save, saves, tell, text, title } = await openEdited(t);
+    assert.equal(notice(), null);
+    assert.equal(title(), 'Edit scheduled task');
+    await tell(stored);
+    assert.equal(text().value, 'Typed here');
+    assert.equal(notice()?.textContent, 'Changed elsewhere');
+    assert.equal(title(), 'Create scheduled task');
+    await save();
+    const [saved] = saves;
+    assert.deepEqual(
+      [saved.name, saved.instructions, saved.overwrite, saved.newName, saved.createdAt],
+      ['daily-report', 'Typed here', undefined, undefined, undefined]
+    );
+  });
 
 test('a schedule open here that another client changed keeps its edits until it is loaded again', async (t) => {
   const { notice, tell, text } = await openEdited(t);

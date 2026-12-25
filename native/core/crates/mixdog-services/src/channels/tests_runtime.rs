@@ -276,6 +276,20 @@ async fn every_change_of_a_routine_is_told_to_the_clients_and_a_refused_one_is_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_of_a_schedule_renamed_meanwhile_is_refused_and_makes_no_second_one() {
+    let e = env().await;
+    let opened = e.admin.save_schedule(&recurring("a")).await.unwrap();
+    let rename = json!({"name": "a", "newName": "b", "time": "0 9 * * *", "instructions": "Report.", "overwrite": true});
+    let renamed = e.admin.save_schedule(&rename).await.unwrap();
+    assert_eq!(renamed["createdAt"], opened["createdAt"]);
+    let mut edit = json!({"name": "a", "time": "0 9 * * *", "instructions": "Mine.", "overwrite": true, "createdAt": opened["createdAt"]});
+    assert_eq!(message(e.admin.save_schedule(&edit).await.unwrap_err()), "schedule \"a\" does not exist");
+    assert_eq!(e.admin.list_schedules().await.unwrap(), vec![renamed]);
+    edit["name"] = json!("b");
+    assert_eq!(e.admin.save_schedule(&edit).await.unwrap()["instructions"], "Mine.");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rename_the_running_scheduler_refuses_is_not_told_to_the_clients() {
     let e = env().await;
     e.schedules.upsert(&sched("a")).await.unwrap();
