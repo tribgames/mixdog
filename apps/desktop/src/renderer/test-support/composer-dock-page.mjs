@@ -96,7 +96,7 @@ const lane = (outputTokens) => ({
     : { goal: scene.quiet ? null : { id: 'g1', objective: 'Ship it', title: 'Ship it', status: 'active', elapsedMs: 60000, timeUsedMs: 60000, updatedAt: now } }),
   shellJobs: scene.quiet ? null : { count: 1, jobs: [{ taskId: 'j1', command: 'npm test', startedAt: now - 10_000 }] },
   stats: scene.statless ? null : {
-    usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
+    usageReadout: { input: 89900000, cacheRead: 4405000000, cacheWrite: 0, cacheHitShare: 0.98, output: 5100000, requestMs: 1000000, requestOutputTokens: outputTokens },
     currentContextTokens: 84000, currentContextSource: 'last_api_request', currentContextUpdatedAt: now,
   },
   contextWindow: 200000, displayContextWindow: 200000,

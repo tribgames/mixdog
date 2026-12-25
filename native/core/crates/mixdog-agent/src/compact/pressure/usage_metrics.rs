@@ -64,8 +64,13 @@ fn positive(value: Option<&Value>) -> f64 {
     if n.is_finite() && n > 0.0 { n } else { 0.0 }
 }
 
+/// The `source` of a compaction summary's usage delta: spent by the session, no request of its conversation.
+pub const SUMMARY_SOURCE: &str = "fresh_context_compact";
+
 /// `foldUsageReadout(totals, delta, requestMs)`: the session-cumulative cache hit and speed, one fold
-/// per model call; a new record, `totals` untouched.
+/// per model call; a new record, `totals` untouched. A summary request joins every sum, and its prompt and cache read are
+/// also kept apart (`summaryPrompt`, `summaryCacheRead`) for [`conversation_cache_hit`]: an older release carries the two
+/// members on unchanged, so the summaries it adds stay in the conversation's share.
 pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Option<&Value>) -> Value {
     let base: Map<String, Value> = match totals.and_then(Value::as_object) {
         Some(record) => record.clone(),
@@ -86,6 +91,11 @@ pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Opt
         next.insert("input".into(), num(positive(base.get("input")) + (prompt - cache_read - cache_write).max(0.0)));
         next.insert("cacheRead".into(), num(positive(base.get("cacheRead")) + cache_read));
         next.insert("cacheWrite".into(), num(positive(base.get("cacheWrite")) + cache_write));
+        if delta.get("source").and_then(Value::as_str) == Some(SUMMARY_SOURCE) {
+            let whole = prompt.max(cache_read + cache_write);
+            next.insert("summaryPrompt".into(), num(positive(base.get("summaryPrompt")) + whole));
+            next.insert("summaryCacheRead".into(), num(positive(base.get("summaryCacheRead")) + cache_read));
+        }
     }
     let output = positive(delta.get("deltaOutput"));
     // A record saved before the output sum existed has none to extend: it stays without.
@@ -98,6 +108,15 @@ pub fn fold_usage_readout(totals: Option<&Value>, delta: &Value, request_ms: Opt
         next.insert("requestMs".into(), num(positive(base.get("requestMs")) + ms));
     }
     Value::Object(next)
+}
+
+/// The share of the conversation's own prompts read from the cache, of its readout totals: the summary requests known apart
+/// are left out. `None` until one of its requests read the cache.
+pub fn conversation_cache_hit(readout: &Value) -> Option<f64> {
+    let sum = |key: &str| positive(readout.get(key));
+    let read = sum("cacheRead") - sum("summaryCacheRead");
+    let prompt = sum("input") + sum("cacheRead") + sum("cacheWrite") - sum("summaryPrompt");
+    (read > 0.0 && prompt > 0.0).then(|| read / prompt)
 }
 
 /// `accumulateSessionUsage(session, delta)`.
@@ -375,6 +394,31 @@ pub fn context_size(usage: &mixdog_core_api::domain::provider::Usage, input_excl
     match crate::boundary::prompt_tokens(usage, input_excludes_cache) {
         0 => occupancy(),
         prompt => ContextSize::Prompt(prompt),
+    }
+}
+
+#[cfg(test)]
+mod readout_tests {
+    use super::conversation_cache_hit;
+    use super::fold_usage_readout;
+    use serde_json::json;
+
+    /// A summary request is spent by the session and asked by none of its turns: the sums count it, the conversation's
+    /// rate leaves it out. A summary stored before the two were told apart stays in both.
+    #[test]
+    fn a_summary_request_joins_the_sums_and_not_the_conversations_cache_hit() {
+        let call = json!({ "source": "provider_send", "deltaInput": 1000, "deltaPrompt": 1000, "deltaCachedRead": 900, "deltaOutput": 10 });
+        let summary = json!({ "source": "fresh_context_compact", "deltaInput": 800, "deltaPrompt": 800, "deltaCachedRead": 200, "deltaOutput": 50 });
+        let stored = json!({ "input": 700, "cacheRead": 1100, "cacheWrite": 0, "output": 60, "requestOutputTokens": 0, "requestMs": 0 });
+        assert_eq!(conversation_cache_hit(&stored), Some(1100.0 / 1800.0));
+
+        let own = fold_usage_readout(None, &call, None);
+        let summed = fold_usage_readout(Some(&own), &summary, None);
+        assert_eq!((&summed["input"], &summed["cacheRead"], &summed["output"]), (&json!(700), &json!(1100), &json!(60)));
+        assert_eq!((conversation_cache_hit(&own), conversation_cache_hit(&summed)), (Some(0.9), Some(0.9)));
+        assert_eq!(conversation_cache_hit(&fold_usage_readout(Some(&summed), &call, None)), Some(0.9));
+        assert_eq!(conversation_cache_hit(&fold_usage_readout(Some(&stored), &summary, None)), Some(1100.0 / 1800.0));
+        assert_eq!(conversation_cache_hit(&fold_usage_readout(None, &summary, None)), None);
     }
 }
 

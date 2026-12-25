@@ -318,7 +318,7 @@ pub(crate) fn compact_usage_delta(session_id: &str, report: &super::run::Compact
         "reasoningTokensComplete": report.reasoning_tokens_complete,
         "deltaCachedRead": usage.cache_read_tokens,
         "deltaCacheWrite": usage.cache_write_tokens,
-        "source": "fresh_context_compact",
+        "source": mixdog_agent::compact::pressure::SUMMARY_SOURCE,
         "ts": ts,
     })
 }

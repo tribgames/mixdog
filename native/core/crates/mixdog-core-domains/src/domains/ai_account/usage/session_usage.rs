@@ -122,6 +122,12 @@ impl SessionUsageService {
         }
     }
 
+    /// The cache hit rate the session's own readout shows; the ledger's stands for a session whose record keeps none.
+    async fn conversation_cache_hit(&self, session_id: &str) -> Option<f64> {
+        let header = self.threads.header(&ThreadId::from(session_id)).await.ok()?;
+        mixdog_agent::compact::pressure::conversation_cache_hit(header.get("usageReadout")?)
+    }
+
     pub async fn read(&self, session_id: &str, options: Option<&Value>) -> Result<Value, CoreError> {
         let others = other_session_ids(options, session_id);
         let agents = options.and_then(|o| o.get("agents")) == Some(&Value::Bool(true));
@@ -130,6 +136,9 @@ impl SessionUsageService {
         result.insert("sessionId".into(), Value::String(session_id.to_owned()));
         if let Value::Object(own) = self.totals(Self::ids_for(&scopes, session_id), vec![]).await? {
             result.extend(own);
+        }
+        if let Some(share) = self.conversation_cache_hit(session_id).await {
+            result.insert("cacheHitRate".into(), serde_json::json!(share));
         }
         if agents {
             let named = others.iter().flat_map(|id| Self::ids_for(&scopes, id)).collect();

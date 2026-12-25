@@ -10,7 +10,6 @@ const { default: React } = await import('react');
 const { renderToStaticMarkup } = await import('react-dom/server');
 const {
   ComposerUsageReadout,
-  cacheHitShare,
   formatCompactTokens,
   fittingVariant,
   liveTokensPerSecond,
@@ -180,6 +179,7 @@ const totals = {
   input: 1200,
   cacheRead: 38000,
   cacheWrite: 2100,
+  cacheHitShare: 38000 / 41300,
   output: 800,
   speedOutputTokens: 720,
   speedMs: 15000,
@@ -260,17 +260,17 @@ test('a token total or cache share growing keeps the width the composer line res
   assert.equal(formatCompactTokens(999_949_999).length <= '000.0M'.length, true);
 });
 
-test('tok/s is the timed output over its time; cache hit is read over the whole prompt', () => {
+test('tok/s is the timed output over its time; the cache hit is the conversation’s own, as the core counts it', () => {
   const usage = sessionUsageTotals({ usageReadout: totals });
   assert.equal(outputTokensPerSecond(usage), 48);
-  assert.equal(cacheHitShare(usage), 38000 / (1200 + 38000 + 2100));
   assert.equal(usageReadoutText(usage), '42.1k 48/s 92.0%');
   // Nothing timed: the others stand without it; no cache read: no cache part.
   assert.equal(usageReadoutText({ ...usage, speedMs: 0, speedOutputTokens: 0 }), '42.1k 92.0%');
-  assert.equal(usageReadoutText({ ...usage, cacheRead: 0 }), '4.1k 48/s');
+  assert.equal(usageReadoutText({ ...usage, cacheHitShare: null }), '42.1k 48/s');
+  // The sums hold a compaction's summary requests, the rate does not: it is never worked out from them here.
+  assert.equal(usageReadoutText(sessionUsageTotals({ usageReadout: { ...totals, cacheHitShare: 0.9864 } })), '42.1k 48/s 98.6%');
   assert.equal(usageReadoutText(sessionUsageTotals({})), null);
   assert.equal(outputTokensPerSecond(null), null);
-  assert.equal(cacheHitShare(null), null);
 });
 
 test('tok/s is the request-time rate (first-token wait included); a record without it falls back to the older speed', () => {
@@ -330,14 +330,13 @@ test('total tokens sum input, cache read, cache write and output; compact like 1
   ];
   for (const [value, text] of cases) assert.equal(formatCompactTokens(value), text, String(value));
   assert.equal(
-    usageReadoutText(sessionUsageTotals({ usageReadout: { input: 700_000, cacheRead: 400_000, output: 100_000 } })),
+    usageReadoutText(sessionUsageTotals({ usageReadout: { input: 700_000, cacheRead: 400_000, cacheHitShare: 4 / 11, output: 100_000 } })),
     '1.2M 36.4%'
   );
 });
 
 test('the cache part stays hidden until the session has read from the cache', () => {
-  const cold = sessionUsageTotals({ usageReadout: { ...totals, cacheRead: 0 } });
-  assert.equal(cacheHitShare(cold), null);
+  const cold = sessionUsageTotals({ usageReadout: { ...totals, cacheRead: 0, cacheHitShare: undefined } });
   assert.equal(usageReadoutText(cold), '4.1k 48/s');
   assert.equal(
     usageReadoutText(sessionUsageTotals({ usageReadout: { input: 500, cacheWrite: 900 } })),
@@ -350,10 +349,9 @@ test('the figures are the session sums, not a mean of per-turn rates', () => {
   // Two turns: 200 tokens in 4 s (50 tok/s) and 100 tokens in 4 s (25 tok/s)
   // read as 300 / 8 s, and a 50% then a 100% cache turn as 3000 / 4000.
   const sum = sessionUsageTotals({
-    usageReadout: { input: 1000, cacheRead: 3000, cacheWrite: 0, output: 300, speedOutputTokens: 300, speedMs: 8000 },
+    usageReadout: { input: 1000, cacheRead: 3000, cacheWrite: 0, cacheHitShare: 0.75, output: 300, speedOutputTokens: 300, speedMs: 8000 },
   });
   assert.equal(outputTokensPerSecond(sum), 37.5);
-  assert.equal(cacheHitShare(sum), 0.75);
   assert.equal(usageReadoutText(sum), '4.3k 38/s 75.0%');
 });
 
@@ -530,7 +528,7 @@ test("the session panel's usage row: its worded line always carries the cache hi
   const texts = (list) =>
     list.map((items) => items.map((item) => (item.separator ? `${item.text} ·` : item.text)).join(' '));
   // Before any cache read the hit reads 0.0%, so the worded line has its three parts; no cost, no cost variants.
-  const cold = { stats: { usageReadout: { ...totals, cacheRead: 0 } } };
+  const cold = { stats: { usageReadout: { ...totals, cacheRead: 0, cacheHitShare: undefined } } };
   assert.deepEqual(texts(usageWithCostVariants(cold, null)), [
     '4.1k tokens · 48 tok/s · Cache hit 0.0%',
     '4.1k 48/s 0.0%',

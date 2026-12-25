@@ -215,7 +215,8 @@ async fn a_compaction_passs_summary_usage_reaches_the_header_totals() {
 }
 
 /// A summary call's cache reads are part of its prompt, whichever way its provider states the input: the record's readout
-/// and the published one count them once.
+/// and the published one count them once. A summary is no request of the conversation: its share is kept apart, and leaves
+/// the conversation no cache hit rate.
 #[tokio::test(start_paused = true)]
 async fn a_compaction_summarys_cache_is_counted_once_under_either_input_convention() {
     for (input, input_excludes_cache) in [(1000, false), (300, true)] {
@@ -248,7 +249,7 @@ async fn a_compaction_summarys_cache_is_counted_once_under_either_input_conventi
         let handle = start_thread(&directory).await;
         turn(&handle, "go", "op-1").await;
         eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
-        let want = json!({ "input": 300, "cacheRead": 600, "cacheWrite": 100, "output": 5, "requestOutputTokens": 5, "requestMs": 500 });
+        let want = json!({ "input": 300, "cacheRead": 600, "cacheWrite": 100, "output": 5, "requestOutputTokens": 5, "requestMs": 500, "summaryPrompt": 1000, "summaryCacheRead": 600 });
         let live = handle.live_header();
         let stored = live.header().get("usageReadout").cloned().unwrap_or_default();
         assert_eq!(stored, want, "excludes: {input_excludes_cache}");

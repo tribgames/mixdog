@@ -235,7 +235,7 @@ const HARNESS = `
     sessionId: 'quiet-session',
     contextTokens: 200000,
     stats: {
-      usageReadout: { input: 0, cacheRead: 123000000, cacheWrite: 0, output: 400000, speedOutputTokens: 83000, speedMs: 1000000 },
+      usageReadout: { input: 0, cacheRead: 123000000, cacheWrite: 0, cacheHitShare: 1, output: 400000, speedOutputTokens: 83000, speedMs: 1000000 },
       currentContextTokens: 80000, currentContextSource: 'last_api_request',
     },
   };

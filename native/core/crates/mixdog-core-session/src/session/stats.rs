@@ -4,6 +4,7 @@
 //! (`runtime/shared/usage-readout-totals.mjs`: the cache and speed totals behind the composer readout) and
 //! `contextMeasurementStats` (`runtime/shared/context-measurement.mjs`: the last measured prompt).
 
+use mixdog_agent::compact::pressure;
 use mixdog_core_api::ids::TurnId;
 use serde_json::Map;
 use serde_json::Value;
@@ -24,44 +25,6 @@ fn positive(usage: &Value, key: &str) -> f64 {
 /// A count as the JSON number `JSON.stringify` makes of it.
 fn number(value: f64) -> Value {
     mixdog_js::json_number(value)
-}
-
-/// `foldUsageReadout`'s totals record.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Readout {
-    input: f64,
-    cache_read: f64,
-    cache_write: f64,
-    output: f64,
-    request_output_tokens: f64,
-    request_ms: f64,
-    /// A record saved before the output sum existed has none to extend: it stays without (`Number.isFinite(base.output)`).
-    output_known: bool,
-    /// `speedOutputTokens` / `speedMs` of a record saved before the request-timed definition, kept as they are.
-    legacy_speed: Option<(Value, Value)>,
-}
-
-impl Readout {
-    fn fresh() -> Self {
-        Self { output_known: true, ..Default::default() }
-    }
-
-    /// The totals the session record holds (`session.usageReadout`), which survive a restart.
-    fn stored(record: &Value) -> Option<Self> {
-        let record = record.as_object()?;
-        let field = |key: &str| record.get(key).map_or(0.0, |value| positive(&json!({ key: value }), key));
-        let output = record.get("output").and_then(Value::as_f64).filter(|n| n.is_finite());
-        Some(Self {
-            input: field("input"),
-            cache_read: field("cacheRead"),
-            cache_write: field("cacheWrite"),
-            output: output.unwrap_or(0.0),
-            request_output_tokens: field("requestOutputTokens"),
-            request_ms: field("requestMs"),
-            output_known: output.is_some(),
-            legacy_speed: record.get("speedOutputTokens").zip(record.get("speedMs")).map(|(tokens, ms)| (tokens.clone(), ms.clone())),
-        })
-    }
 }
 
 /// What the last model call measured of the prompt.
@@ -92,7 +55,8 @@ pub(crate) struct SessionStats {
     latest_prompt: f64,
     cost_usd: f64,
     measurement: Measurement,
-    readout: Option<Readout>,
+    /// `foldUsageReadout`'s totals record, as the session header holds it.
+    readout: Option<Value>,
     /// Whether this session folded a model call of its own since it was opened.
     folded: bool,
 }
@@ -100,7 +64,7 @@ pub(crate) struct SessionStats {
 impl SessionStats {
     /// The stats of a session as it is opened: the readout totals its record holds (`usageReadout` of the header), nothing else yet.
     pub(crate) fn opened(stored_readout: Option<&Value>) -> Self {
-        Self { readout: stored_readout.and_then(Readout::stored), ..Default::default() }
+        Self { readout: stored_readout.filter(|record| record.is_object()).cloned(), ..Default::default() }
     }
 
     /// One model call's usage event (`usage_delta`).
@@ -143,27 +107,8 @@ impl SessionStats {
     /// session record's totals and the usage ledger count it, and leaves the latest call's figures to the conversation's calls.
     /// Returns whether the call's prompt was measured.
     pub(crate) fn fold_readout(&mut self, usage: &Value) -> bool {
-        let known = usage.get("promptKnown") != Some(&Value::Bool(false));
-        let mut readout = self.readout.take().unwrap_or_else(Readout::fresh);
-        if known {
-            let (cached, cache_write) = (positive(usage, "deltaCachedRead"), positive(usage, "deltaCacheWrite"));
-            let prompt = positive(usage, "deltaPrompt");
-            let whole = if prompt > 0.0 { prompt } else { positive(usage, "deltaInput") + cached + cache_write };
-            readout.input += (whole - cached - cache_write).max(0.0);
-            readout.cache_read += cached;
-            readout.cache_write += cache_write;
-        }
-        let output = positive(usage, "deltaOutput");
-        if readout.output_known {
-            readout.output += output;
-        }
-        let request_ms = positive(usage, "requestMs");
-        if request_ms > 0.0 && output > 0.0 {
-            readout.request_output_tokens += output;
-            readout.request_ms += request_ms;
-        }
-        self.readout = Some(readout);
-        known
+        self.readout = Some(pressure::fold_usage_readout(self.readout.as_ref(), usage, usage.get("requestMs")));
+        usage.get("promptKnown") != Some(&Value::Bool(false))
     }
 
     /// A reading of the context taken between model calls (an agent's report): the context's reading only, every usage figure
@@ -212,7 +157,7 @@ impl SessionStats {
 
     /// The readout's speed sums: the timed output and its request time (`requestOutputTokens`, `requestMs`).
     pub(crate) fn speed_sums(&self) -> (f64, f64) {
-        self.readout.as_ref().map_or((0.0, 0.0), |readout| (readout.request_output_tokens, readout.request_ms))
+        self.readout.as_ref().map_or((0.0, 0.0), |readout| (positive(readout, "requestOutputTokens"), positive(readout, "requestMs")))
     }
 
     /// `state.stats` as the session publishes it, with the closed turns counted by the session (`stats.turns`).
@@ -247,20 +192,11 @@ impl SessionStats {
         stats.insert(
             "usageReadout".into(),
             self.readout.as_ref().map_or(Value::Null, |readout| {
-                let mut totals = Map::new();
-                totals.insert("input".into(), number(readout.input));
-                totals.insert("cacheRead".into(), number(readout.cache_read));
-                totals.insert("cacheWrite".into(), number(readout.cache_write));
-                if readout.output_known {
-                    totals.insert("output".into(), number(readout.output));
+                let mut shown = readout.clone();
+                if let Some(share) = pressure::conversation_cache_hit(readout) {
+                    shown["cacheHitShare"] = number(share);
                 }
-                totals.insert("requestOutputTokens".into(), number(readout.request_output_tokens));
-                totals.insert("requestMs".into(), number(readout.request_ms));
-                if let Some((tokens, ms)) = &readout.legacy_speed {
-                    totals.insert("speedOutputTokens".into(), tokens.clone());
-                    totals.insert("speedMs".into(), ms.clone());
-                }
-                Value::Object(totals)
+                shown
             }),
         );
         Value::Object(stats)
@@ -310,12 +246,19 @@ mod tests {
     fn a_reopened_session_keeps_its_recorded_totals_and_extends_them() {
         let stored = json!({ "input": 1200, "cacheRead": 98000, "cacheWrite": 800, "output": 4000, "requestOutputTokens": 4000, "requestMs": 50000 });
         let mut stats = SessionStats::opened(Some(&stored));
-        assert_eq!(stats.json(0)["usageReadout"], stored);
+        let shown = |hit: f64, mut totals: Value| {
+            totals["cacheHitShare"] = json!(hit);
+            totals
+        };
+        assert_eq!(stats.json(0)["usageReadout"], shown(0.98, stored));
         assert_eq!(stats.json(0)["currentContextSource"], "pending");
         stats.fold(&json!({ "deltaInput": 100, "deltaOutput": 10, "deltaCachedRead": 900, "deltaPrompt": 1000, "requestMs": 100 }));
         assert_eq!(
             stats.json(0)["usageReadout"],
-            json!({ "input": 1300, "cacheRead": 98900, "cacheWrite": 800, "output": 4010, "requestOutputTokens": 4010, "requestMs": 50100 })
+            shown(
+                98_900.0 / 101_000.0,
+                json!({ "input": 1300, "cacheRead": 98900, "cacheWrite": 800, "output": 4010, "requestOutputTokens": 4010, "requestMs": 50100 })
+            )
         );
         assert_eq!(SessionStats::opened(None).json(0)["usageReadout"], Value::Null);
     }
@@ -385,7 +328,10 @@ mod tests {
         let json = stats.json(1);
         assert_eq!(
             json["usageReadout"],
-            json!({ "input": 1400, "cacheRead": 0, "cacheWrite": 0, "output": 400, "requestOutputTokens": 400, "requestMs": 3000 })
+            json!({
+                "input": 1400, "cacheRead": 0, "cacheWrite": 0, "output": 400, "requestOutputTokens": 400, "requestMs": 3000,
+                "summaryPrompt": 400, "summaryCacheRead": 0,
+            })
         );
         assert_eq!((json["latestOutputTokens"].clone(), json["currentContextTokens"].clone()), (json!(100), json!(1000)));
     }

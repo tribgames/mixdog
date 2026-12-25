@@ -30,6 +30,9 @@ interface SessionUsageTotals {
   input: number;
   cacheRead: number;
   cacheWrite: number;
+  /** The cache hit rate of the conversation's own requests, as the core counts it (a compaction's summary requests are in
+   *  the sums above and not in this); null until one of them read the cache. */
+  cacheHitShare: number | null;
   /** Output of every call; null on a record saved before the sum existed. */
   output: number | null;
   /** Output of the timed calls (positive output and positive duration). */
@@ -52,6 +55,7 @@ export function sessionUsageTotals(stats: unknown): SessionUsageTotals | null {
     input: count(totals.input),
     cacheRead: count(totals.cacheRead),
     cacheWrite: count(totals.cacheWrite),
+    cacheHitShare: count(totals.cacheHitShare) || null,
     output: totals.output == null ? null : count(totals.output),
     speedOutputTokens: requestMs > 0 ? count(totals.requestOutputTokens) : count(totals.speedOutputTokens),
     speedMs: requestMs > 0 ? requestMs : count(totals.speedMs),
@@ -62,13 +66,6 @@ export function sessionUsageTotals(stats: unknown): SessionUsageTotals | null {
 export function outputTokensPerSecond(totals: SessionUsageTotals | null): number | null {
   if (!totals || totals.speedMs <= 0 || totals.speedOutputTokens <= 0) return null;
   return (totals.speedOutputTokens * 1000) / totals.speedMs;
-}
-
-/** Cache read over the whole prompt (input + cache read + cache write); null
- *  until the session has any cache read. */
-export function cacheHitShare(totals: SessionUsageTotals | null): number | null {
-  if (!totals || totals.cacheRead <= 0) return null;
-  return totals.cacheRead / (totals.input + totals.cacheRead + totals.cacheWrite);
 }
 
 /** Every token the session has used: fresh input, cache read and write, output.
@@ -213,7 +210,7 @@ export function composerReadoutParts(usage: SessionUsageTotals | null, liveSpeed
 export function usageReadoutParts(usage: SessionUsageTotals | null, liveSpeed: number | null = null): ReadoutParts {
   const total = totalTokens(usage);
   const speed = liveSpeed ?? outputTokensPerSecond(usage);
-  const hit = cacheHitShare(usage);
+  const hit = usage?.cacheHitShare ?? null;
   const speedValue = speed === null ? '' : String(Math.round(speed));
   const speedOf = (digits: number) => ({ text: `${'0'.repeat(digits)}/s`, word: `${'0'.repeat(digits)} tok/s` });
   return {

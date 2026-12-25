@@ -226,6 +226,19 @@ async fn a_measured_agent_sessions_row_figure_is_the_ledgers_total() {
     assert_eq!((of("measured"), of("partly"), of("unmeasured")), ((41_560_000.0, 0.0), (50_010.0, 1.0), (9606.0, 0.0)));
 }
 
+/// The caller's own cache hit rate is the one its readout shows, the summaries of its compactions left out; the sessions
+/// and agents beside it keep the ledger's.
+#[tokio::test]
+async fn the_callers_cache_hit_rate_is_its_conversations_own() {
+    let dir = tempfile::tempdir().unwrap();
+    let readout = json!({ "input": 100, "cacheRead": 1500, "cacheWrite": 400, "output": 9, "summaryPrompt": 1000, "summaryCacheRead": 600 });
+    let extra = ["lead", "other"].map(|id| (id.to_owned(), json!({ "usageReadout": readout }))).into_iter().collect();
+    let service = service(&dir, Arc::new(Records { extra, ..Records::default() })).await;
+    let asked = usage_of(&service, "lead", Some(json!({ "sessionIds": ["other"], "agents": true }))).await;
+    assert_eq!(asked["cacheHitRate"].as_f64(), Some(0.9));
+    assert_eq!((asked["sessions"]["other"]["cacheHitRate"].as_f64(), asked["agents"]["cacheHitRate"].as_f64()), (Some(0.0), Some(0.0)));
+}
+
 #[tokio::test]
 async fn the_sessions_and_agents_asked_for_are_answered_beside_the_callers_own() {
     let dir = tempfile::tempdir().unwrap();

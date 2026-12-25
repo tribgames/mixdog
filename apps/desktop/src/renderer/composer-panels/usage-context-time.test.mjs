@@ -113,6 +113,7 @@ const STATS = {
     input: 100_000,
     cacheRead: 4_900_000,
     cacheWrite: 0,
+    cacheHitShare: 0.98,
     output: 40_000,
     requestMs: 1000,
     requestOutputTokens: 62,
@@ -195,7 +196,7 @@ test.describe('usage', () => {
 
   test('a new task has no foot, a session without a cost or a cache hit no word of them', async (t) => {
     assert.equal((await open(t, 'usage')).foot(), null);
-    const stats = { usageReadout: { ...STATS.usageReadout, cacheRead: 0 }, costUsd: 0 };
+    const stats = { usageReadout: { ...STATS.usageReadout, cacheRead: 0, cacheHitShare: undefined }, costUsd: 0 };
     const { foot } = await open(t, 'tokens', { sessionId: priced(conversation({ stats }).sessionId, 0) });
     assert.equal(text(foot()), '140.0k tokens·62 tok/s');
   });

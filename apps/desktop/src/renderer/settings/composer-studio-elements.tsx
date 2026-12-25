@@ -91,6 +91,7 @@ const READOUT = usageReadoutParts({
   input: 89_900_000,
   cacheRead: 4_405_000_000,
   cacheWrite: 0,
+  cacheHitShare: 0.98,
   output: 5_100_000,
   speedOutputTokens: 84_000,
   speedMs: 1_000_000,
