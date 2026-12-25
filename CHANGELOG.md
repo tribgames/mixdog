@@ -2,6 +2,7 @@
 
 Notable changes, newest first. The Deploy pipeline refuses to release while
 the Unreleased section is empty, and stamps it with the released version.
+How to write it, the update banner included: `docs/release-notes.md`.
 
 ## Unreleased
 

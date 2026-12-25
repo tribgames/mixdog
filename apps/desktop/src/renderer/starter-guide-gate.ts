@@ -1,6 +1,6 @@
 // The getting-started guide's welcome card (and the tour it starts) is a
-// modal over the whole window. Anything else that must be seen on top of
-// the window — the What's new notice — waits until the guide has released it.
+// modal over the whole window. The update's banner (use-release-banner.ts)
+// waits until the guide has released it.
 import { useSyncExternalStore } from 'react';
 
 /** The guide's local copy (StarterGuide keeps it; the config file is the durable one). */

@@ -44,10 +44,11 @@ use mixdog_core_base::support::decode;
 use mixdog_core_base::support::invalid;
 use mixdog_core_base::support::wrong_method;
 
-/// `hostState` key `remoteViewing`: the sessions a paired device views as a visualize panel
-/// ([`DeviceRegistry::visualize_viewed_sessions`]).
+/// `hostState` key `remoteViewing`: `sessionIds`, the sessions a paired device views as a visualize panel
+/// ([`DeviceRegistry::visualize_viewed_sessions`]), and `conversationIds`, those it has in view as a conversation
+/// ([`DeviceRegistry::viewed_conversations`]).
 pub fn remote_viewing_value(registry: &DeviceRegistry) -> Value {
-    json!({ "sessionIds": registry.visualize_viewed_sessions() })
+    json!({ "sessionIds": registry.visualize_viewed_sessions(), "conversationIds": registry.viewed_conversations() })
 }
 
 /// `hostState` key `remoteSession`: the session the channel bridge is pinned to, which the host stamps on every

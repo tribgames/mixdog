@@ -1,15 +1,12 @@
 // Window title bar: a clean drag band. The workspace tab strips moved into
 // the panes themselves (WorkspaceTabStrip); the bar keeps the draggable run
 // and the Windows caption reserve. The updater lives in the activity rail.
-import { useEffect, useLayoutEffect, useState, useSyncExternalStore, type ComponentType } from 'react';
-import { createPortal } from 'react-dom';
+import { useLayoutEffect, useSyncExternalStore } from 'react';
 
-import { appVersion } from './app-meta';
 import { t } from './i18n';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { RemotePcSwitcher } from './RemotePcSwitcher';
 import { isElectronRenderer } from './remote-ui-projection';
-import { useWhatsNewNotice } from './settings/use-whats-new-notice';
 
 type WindowControlsOverlay = EventTarget & { readonly visible: boolean };
 
@@ -39,39 +36,6 @@ export function usePlainBrowserChrome(): boolean {
   return !isElectronRenderer() && !phoneLayout && !captionOverlay;
 }
 
-function useWhatsNewDialogs() {
-  const { notice, closeNotice } = useWhatsNewNotice(appVersion());
-  const [ChangelogDialog, setChangelogDialog] = useState<ComponentType<{ onClose(): void }> | null>(null);
-  const closeChangelog = () => setChangelogDialog(null);
-  const openChangelog = () => {
-    closeNotice();
-    void import('./settings/changelog-dialog')
-      .then(async (module) => {
-        await module.prepareChangelog();
-        setChangelogDialog(() => module.default);
-      })
-      .catch(() => undefined);
-  };
-  useEffect(() => {
-    if (!ChangelogDialog) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setChangelogDialog(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [ChangelogDialog]);
-  return (
-    <>
-      {notice &&
-        createPortal(
-          <notice.Dialog release={notice.release} onClose={closeNotice} onViewAll={openChangelog} />,
-          document.body
-        )}
-      {ChangelogDialog && createPortal(<ChangelogDialog onClose={closeChangelog} />, document.body)}
-    </>
-  );
-}
-
 export function DesktopTitlebar() {
   const phoneLayout = useMobileRemoteSurface();
   const windowsCaptionControls = useWindowControlsOverlayVisible();
@@ -84,8 +48,7 @@ export function DesktopTitlebar() {
     root.setAttribute('data-mixdog-titlebar', 'hidden');
     return () => root.removeAttribute('data-mixdog-titlebar');
   }, [bandless]);
-  const dialogs = useWhatsNewDialogs();
-  if (bandless) return dialogs;
+  if (bandless) return null;
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: the top-level header is the window's banner landmark, which takes a name.
     <header className="topbar" aria-label={t('Window bar')}>
@@ -96,7 +59,6 @@ export function DesktopTitlebar() {
       {!phoneLayout && <RemotePcSwitcher />}
       <div className="titlebar-spacer" aria-hidden="true" />
       {windowsCaptionControls && <div className="titlebar-caption-space" aria-hidden="true" />}
-      {dialogs}
     </header>
   );
 }

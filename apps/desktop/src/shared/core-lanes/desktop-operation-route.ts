@@ -20,6 +20,7 @@ import type { ProtocolConnection, ProtocolWindow } from '../../main/protocol/con
 import { coreErrorForWindow } from './core-error';
 import { remoteAccessInfo, remotePagedMember } from './remote-reads';
 import {
+  visualizeRemoteConversation,
   visualizeRemoteViewing,
   listConversationNotifications,
   notificationPreferencesState,
@@ -483,6 +484,7 @@ const SECTION_READS: Readonly<Record<string, SectionRead>> = {
   listConversationNotifications: (snapshot) => listConversationNotifications(snapshot, Date.now()),
   notificationPreferencesState: (snapshot, args, host) => notificationPreferencesState(snapshot, args, host),
   visualizeRemoteViewing: (snapshot, args) => visualizeRemoteViewing(snapshot, args),
+  visualizeRemoteConversation: (snapshot, args) => visualizeRemoteConversation(snapshot, args),
   remoteAccessInfo: (snapshot, args, _host, call) => remoteAccessInfo(snapshot, args, call),
   remoteAccessSettings: (snapshot, _args, _host, call) => remotePagedMember(snapshot, 'settings', call),
   remoteAccessListClaims: (snapshot, _args, _host, call) => remotePagedMember(snapshot, 'claims', call),

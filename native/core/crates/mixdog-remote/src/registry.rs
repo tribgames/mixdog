@@ -110,6 +110,11 @@ impl Inner {
     fn attached(&self, peer_id: &str, generation: Option<u64>) -> bool {
         self.described(peer_id, generation).is_some()
     }
+
+    /// The peer's leg of the open `generation` (any, when it has none) ended or was put away, its session kept for its return.
+    fn away(&self, peer_id: &str, generation: Option<u64>) -> bool {
+        self.transport.get(peer_id).is_some_and(|leg| leg.background && (generation.is_none() || leg.generation == generation))
+    }
 }
 
 #[derive(Default)]
@@ -288,7 +293,7 @@ impl DeviceRegistry {
     pub fn peer_away(&self, connection: u64) -> bool {
         let inner = self.inner();
         let Some(Link::Relay { peer_id, generation, .. }) = inner.connections.get(&connection) else { return false };
-        inner.transport.get(peer_id).is_some_and(|leg| leg.background && (generation.is_none() || leg.generation == *generation))
+        inner.away(peer_id, *generation)
     }
 
     /// The relay client id behind `connection` while its peer is attached.
@@ -423,13 +428,25 @@ impl DeviceRegistry {
     /// live channel (a peer attached after its handshake) in the foreground, and only for the
     /// panels it reported.
     pub fn visualize_viewed_sessions(&self) -> std::collections::BTreeSet<String> {
+        self.on_screens(|screen| &screen.visualize)
+    }
+
+    /// Every session some paired device has in view as a conversation, by the rule of
+    /// [`visualize_viewed_sessions`](Self::visualize_viewed_sessions).
+    pub fn viewed_conversations(&self) -> std::collections::BTreeSet<String> {
+        self.on_screens(|screen| &screen.sessions)
+    }
+
+    fn on_screens(&self, ids: impl Fn(&Screen) -> &HashSet<String>) -> std::collections::BTreeSet<String> {
         let inner = self.inner();
         inner
             .connections
             .values()
             .filter_map(|link| match link {
-                Link::Relay { peer_id, generation, screen } if inner.attached(peer_id, *generation) && !screen.background => {
-                    Some(screen.visualize.iter().cloned())
+                Link::Relay { peer_id, generation, screen }
+                    if inner.attached(peer_id, *generation) && !screen.background && !inner.away(peer_id, *generation) =>
+                {
+                    Some(ids(screen).iter().cloned())
                 }
                 _ => None,
             })
@@ -592,6 +609,42 @@ mod tests {
         registry.detach_peer_in(3, "gone");
         assert_eq!(registry.visualize_connections(false), vec![10], "registered and attached; no panel needed");
         assert_eq!(registry.visualize_connections(true), vec![10, 11], "a URL to open goes to every attached phone");
+    }
+
+    /// A phone in the foreground on a conversation views it whether or not its visualize panel is open; one gone to the background,
+    /// or detached, views nothing.
+    #[test]
+    fn a_phone_on_a_conversation_views_it_without_its_visualize_panel() {
+        let registry = DeviceRegistry::default();
+        registry.attach_peer_in(1, "p", "cred", "Pixel", "Safari");
+        registry.connect_relay_in(10, "p", 1);
+        let report = |foreground| ScreenReport { sessions: Some(["chat".to_owned()].into()), browser_id: None, visualize: None, foreground: Some(foreground) };
+        registry.report_screen(10, report(true));
+        assert_eq!(registry.viewed_conversations(), ["chat".to_owned()].into());
+        assert!(registry.visualize_viewed_sessions().is_empty(), "its panel is closed");
+        registry.report_screen(10, report(false));
+        assert!(registry.viewed_conversations().is_empty(), "in the background");
+        registry.report_screen(10, report(true));
+        registry.detach_peer_in(1, "p");
+        assert!(registry.viewed_conversations().is_empty(), "detached");
+    }
+
+    /// A phone whose transport was cut or put away keeps its connection and its last report for its return: it views nothing
+    /// until it is back.
+    #[test]
+    fn a_phone_away_from_its_kept_session_views_nothing() {
+        let registry = DeviceRegistry::default();
+        registry.attach_peer_in(1, "p", "cred", "Pixel", "Safari");
+        registry.connect_relay_in(10, "p", 1);
+        registry.set_peer_transport_in(1, "p");
+        let panel = ["chat".to_owned()];
+        registry.report_screen(10, ScreenReport { sessions: Some(panel.clone().into()), browser_id: None, visualize: Some(&panel), foreground: Some(true) });
+        let viewed = || (registry.viewed_conversations().len(), registry.visualize_viewed_sessions().len());
+        assert_eq!(viewed(), (1, 1));
+        registry.set_peer_background_in(1, "p");
+        assert_eq!(viewed(), (0, 0), "away");
+        registry.set_peer_transport_in(1, "p");
+        assert_eq!(viewed(), (1, 1), "back");
     }
 }
 

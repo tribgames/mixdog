@@ -1,4 +1,4 @@
-// Last app version whose first launch was announced. A fresh install has
+// Last app version whose banner was closed or followed on this device. A fresh install has
 // nothing to announce, so it only records the current version.
 import { compareSemver } from '../../shared/core-src/runtime/shared/semver.mjs';
 
@@ -12,20 +12,19 @@ export type WhatsNewStatus =
   | 'current'
   | 'already-shown'
   | 'downgrade'
-  | 'storage-unavailable'
-  | 'mobile-device';
+  | 'storage-unavailable';
 
-// Versions announced during this session, so a remount never repeats one even
+// Versions closed during this session, so a remount never repeats one even
 // when the stored mark could not be written.
 const shownVersions = new Set<string>();
 
 /**
  * Whether `version` should be announced. Only a fresh install writes (it has
  * nothing to announce, so it records the version); an update leaves the stored
- * value alone until `markWhatsNewSeen`, so a notice that failed to render is
- * retried on the next launch. An empty mark is a fresh install only when the
- * main process does not report this launch as following an update
- * (`afterUpdate`): localStorage can be lost while the install lives on.
+ * value alone until `markWhatsNewSeen`, so a banner left open, or one that
+ * failed to load, is there on the next launch. An empty mark is a fresh install
+ * only when this launch is not known to follow an update (`afterUpdate`):
+ * localStorage can be lost while the install lives on.
  */
 export function peekWhatsNew(
   storage: VersionStorage | undefined,
@@ -51,7 +50,7 @@ export function peekWhatsNew(
   }
 }
 
-/** Record `version` as announced; call once the notice is actually on screen. */
+/** Record `version` as announced; call once its banner was closed or followed. */
 export function markWhatsNewSeen(storage: VersionStorage | undefined, version: string): void {
   shownVersions.add(version);
   try {
@@ -61,7 +60,7 @@ export function markWhatsNewSeen(storage: VersionStorage | undefined, version: s
   }
 }
 
-/** Trace the notice in desktop-diagnostics.jsonl (`renderer-whats-new`). */
+/** Trace the banner in desktop-diagnostics.jsonl (`renderer-whats-new`). */
 export function reportWhatsNew(
   event: 'taken' | 'shown' | 'skipped' | 'failed',
   version: string,

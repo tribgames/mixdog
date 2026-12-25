@@ -718,6 +718,7 @@ test('gate-local-clean skips full suite for docs/changelog-only commits over a p
 
   assert.equal(isGateNoOpPath('CHANGELOG.md'), true);
   assert.equal(isGateNoOpPath('changelog/ko.md'), true);
+  assert.equal(isGateNoOpPath('changelog/pictures/release-default.png'), true);
   assert.equal(isGateNoOpPath('docs/testing.md'), true);
   assert.equal(isGateNoOpPath('docs/nested/guide.md'), true);
   assert.equal(isGateNoOpPath('src/index.mjs'), false);
@@ -844,6 +845,21 @@ test('gate-local-clean skips full suite for docs/changelog-only commits over a p
   assert.equal(badChangelog.ok, false);
   assert.equal(badChangelog.preCheck.reason, 'changelog_locales');
   assert.equal(findGatePass(passFile, SHA_C), null);
+
+  // A banner whose picture the commit lacks fails the same way.
+  const item = ['<!-- release banner', 'title: A', 'text: B', 'picture: gone.png', 'alt: C', '-->', ''].join('\n');
+  const bannerBlobs = new Map(blobs);
+  bannerBlobs.set('CHANGELOG.md', englishChangelog.replace('- Fixed a bug.', `${item}\n- Fixed a bug.`));
+  const missingPicture = await runCleanLocalGate({
+    commit: 'HEAD',
+    dryRun: true,
+    repoRoot,
+    gitCommonDir,
+    gitRunner: makeGitRunner({ headSha: SHA_C, diffPaths: ['CHANGELOG.md'], blobMap: bannerBlobs }),
+    checkCiPass: (sha) => (sha === SHA_A ? { source: 'ci', runId: 4242, htmlUrl: null } : null),
+    log: () => {},
+  });
+  assert.match(missingPicture.preCheck.message, /CHANGELOG\.md: v1\.5\.4 .*changelog\/pictures\/gone\.png does not exist/);
 
   // A docs-only commit with no passed ancestor (local or CI) runs the full suite.
   const noPassedAncestor = decideGateSkip({

@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom';
 import type { DesktopUpdaterState } from '../shared/contract';
 import {
   RAIL_UPDATE_SLOT_HEIGHT,
+  RailNewsMark,
   RailUpdateSlot,
   type RailUpdateSettingsTarget,
   useRailUpdate,
@@ -298,6 +299,8 @@ export const ActivityRail = memo(function ActivityRail({
   activeNavigationIds,
   onSelectNavigation,
   onShowAttachedUsage,
+  newsVersion,
+  onOpenNews,
 }: {
   /** The settings surface is open, so the rail-foot button reads selected. */
   settingsOpen: boolean;
@@ -317,6 +320,9 @@ export const ActivityRail = memo(function ActivityRail({
   onSelectNavigation(id: WorkbenchSideViewId): void;
   /** Leads to the usage list where it is attached. False: it is not, or shows nowhere now, and the popup opens. */
   onShowAttachedUsage?(): boolean;
+  /** The version whose news waits in the closed left panel. */
+  newsVersion?: string;
+  onOpenNews?(): void;
 }) {
   const attachedUsage = useSideUsageSlot();
   const attachedShown = attachedUsage.element !== null && attachedUsage.active;
@@ -353,7 +359,7 @@ export const ActivityRail = memo(function ActivityRail({
     usageSnapshot,
     { rail: railRef, nav: navRef, settings: settingsRef },
     usageEnabled,
-    railUpdate ? RAIL_UPDATE_SLOT_HEIGHT : 0,
+    [railUpdate, newsVersion].filter(Boolean).length * RAIL_UPDATE_SLOT_HEIGHT,
     usageApi ?? window.mixdogDesktop
   );
   const { stepOnWheel, stepFromControl } = useUsageSlotStepping(usagePinScroll, railRef);
@@ -432,6 +438,7 @@ export const ActivityRail = memo(function ActivityRail({
         />
       </nav>
       <div className="activity-rail-spacer" />
+      {newsVersion && onOpenNews && <RailNewsMark version={newsVersion} onOpen={onOpenNews} />}
       {usageEnabled && usagePinScroll.hasPrev && (
         <div className="rail-usage-pin-step-row">
           <button

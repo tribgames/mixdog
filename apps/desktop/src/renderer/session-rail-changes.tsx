@@ -179,12 +179,15 @@ function pickedGitAction(): IslandGitAction {
 export function GitSection({
   sessionId,
   cwd,
+  branch,
   open,
   onToggle,
 }: {
   sessionId: string;
   /** The session's checkout. */
   cwd: string;
+  /** The branch it is on ('' detached); undefined while unknown. */
+  branch?: string;
   open: boolean;
   onToggle(): void;
 }) {
@@ -192,7 +195,7 @@ export function GitSection({
   const listed = changes.summary.files.size + changes.untrackedOmitted;
   // A listed file already decides visibility; the open category and an empty list read the
   // working tree itself (the list follows the Changes source, which may show none of it).
-  const status = useIslandGitStatus(git.ready && (open || !listed) ? cwd : '');
+  const status = useIslandGitStatus(git.ready && (open || !listed) ? cwd : '', branch);
   const ahead = status?.repository ? status.ahead : 0;
   const files = listed || (status?.repository ? status.files.length : 0);
   const [picked, setPicked] = useState(pickedGitAction);

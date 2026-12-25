@@ -1,9 +1,11 @@
-// The version and changelogs come from the page (#mixdog-app-meta, scripts/app-meta.mjs), not from the bundle: a release
-// bump then leaves every chunk unchanged.
+// The version, the changelogs and their pictures come from the page (#mixdog-app-meta, scripts/app-meta.mjs), not from the
+// bundle: a release bump then leaves every chunk unchanged.
 interface AppMeta {
   version: string;
   /** Language → changelog module path, relative to the page. */
   changelog: Record<string, string>;
+  /** File name in changelog/pictures/ → its path, relative to the page. */
+  pictures: Record<string, string>;
 }
 
 let meta: AppMeta | undefined;
@@ -19,6 +21,9 @@ function appMeta(): AppMeta {
 }
 
 export const appVersion = (): string => appMeta().version;
+
+/** Where a picture of changelog/pictures/ loads from. */
+export const releasePictureUrl = (file: string): string | undefined => appMeta().pictures[file];
 
 /** The changelog in `language` (`en` is CHANGELOG.md), or undefined when none ships. */
 export async function loadChangelogText(language: string): Promise<string | undefined> {

@@ -1534,6 +1534,73 @@ test('failed reads keep the last good rows and retry on the next evidence, never
   assert.equal(states.a.error, '');
 });
 
+test('"This branch" never shows the rows of the branch left, though the reads after the switch fail', async (t) => {
+  const cwd = 'C:/work/switched';
+  const session = 'switched';
+  let answer = async () => ({
+    repository: true,
+    root: cwd,
+    base: 'origin/main',
+    files: [reviewFile('left-a.ts'), reviewFile('left-b.ts')],
+  });
+  const view = mount(t, { gitReview: () => answer() });
+  setSessionChangesSource('branch');
+  t.after(() => purgeSessionChanges(session));
+  // A lane tells its readers in a frame.
+  const told = () => new Promise((resolve) => setTimeout(resolve, 40));
+  const checkout = (branch) =>
+    act(async () => {
+      defaultSessionLaneStore.apply({
+        sessionId: session,
+        snapshot: {
+          sessionId: session,
+          items: [],
+          // The core writes the same folder with Windows separators.
+          workspace: { cwd: 'C:\\work\\switched', projectPath: cwd, repoCommonDir: `${cwd}/.git`, branch },
+        },
+      });
+      await told();
+    });
+  await checkout('left');
+  const states = {};
+  const Probe = probes(states);
+  const render = (shown) =>
+    act(async () => view.root.render(shown && h(Probe, { name: 'a', cwd, sessionId: session, active: true })));
+  const seen = () => [states.a.repository, states.a.rows.map((row) => row.path)];
+  await render(true);
+  await view.settle();
+  assert.deepEqual(seen(), [true, ['left-a.ts', 'left-b.ts']]);
+  // A read of the branch left is still out as the checkout moves; every later one fails.
+  const late = Promise.withResolvers();
+  const old = answer;
+  answer = () => late.promise;
+  await act(async () => view.window.dispatchEvent(new view.window.Event('mixdog:git-changed')));
+  answer = async () => {
+    throw new Error('offline');
+  };
+  await checkout('taken');
+  assert.deepEqual(seen(), [false, []], 'at once');
+  await act(async () => late.resolve(await old()));
+  await view.settle();
+  assert.deepEqual(seen(), [false, []], 'after the late answer and the failed read');
+  assert.equal(states.a.error, 'offline');
+  assert.equal(states.a.loading, false);
+  await render(false);
+  await render(true);
+  await view.settle();
+  assert.deepEqual(seen(), [false, []], 'a later mount');
+  answer = async () => ({ repository: true, root: cwd, base: 'origin/main', files: [reviewFile('taken.ts')] });
+  await act(async () => view.window.dispatchEvent(new view.window.Event('mixdog:git-changed')));
+  await view.settle();
+  assert.deepEqual(seen(), [true, ['taken.ts']]);
+  // A lane without its workspace (a reconnect) says nothing about the branch.
+  await act(async () => {
+    defaultSessionLaneStore.apply({ sessionId: session, snapshot: { sessionId: session, items: [], workspace: null } });
+    await told();
+  });
+  assert.deepEqual(seen(), [true, ['taken.ts']]);
+});
+
 test('a root that is not a repository falls back to the session diff', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000 });
   let reviews = 0;

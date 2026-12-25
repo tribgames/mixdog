@@ -77,7 +77,7 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   const turn = useTurnReviewSummaries({ items, reviewScope, reviewState, revertedBoundary, turnBoundaryKey });
   const { authoritativeWorktreeSnapshot, transcriptSummary, agentSources, agentSummary } = turn;
   const sessionScoped = variant === 'segment';
-  const { shownSummary, headlineStats, sources, segmentLabel, sourcePicker, emptyText, ready, unlistedCount } =
+  const { shownSummary, headlineStats, sources, segmentLabel, sourcePicker, emptyText, ready, failed, unlistedCount } =
     useShownTurnReview({
       sessionScoped,
       sessionId,
@@ -89,8 +89,10 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   // picker in it can switch back.
   const [filesMenuOpen] = useComposerIslandTab('files-menu');
   // The island shows (and counts) its Changes source; it hides at zero files.
+  // Its files are the session's changes: once those are known, the entry's own review read holds nothing back.
+  const entryWaits = entryPending && !(sessionScoped && ready);
   const reviewVisible =
-    !entryPending && (shownSummary.files.size > 0 || (variant === 'segment' && !expanded && filesMenuOpen));
+    !entryWaits && (shownSummary.files.size > 0 || (variant === 'segment' && !expanded && filesMenuOpen));
   // An island tab whose files went away closes with them.
   const closeEmptyTab = islandTab && expanded && !reviewVisible;
   // biome-ignore lint/correctness/useExhaustiveDependencies: closeEmptyTab is the trigger; setExpanded is rebuilt each render
@@ -118,10 +120,7 @@ export const TurnReviewBar = memo(function TurnReviewBar({
   // Another host decides on an empty source itself (its picker stays reachable); keep cached data visible while revalidating.
   if (renderSegment && variant === 'segment') return !ready ? null : renderSegment(segmentView());
   if (!reviewVisible) {
-    // The island's count waits on a read of the core (the entry's first, or the session's changes): until it
-    // answers the segment keeps its room. No view waits for it: a read can stay unanswered. The session's changes
-    // answered with no file decide the segment absent, whatever the entry's read.
-    const undecided = sessionScoped ? !ready || shownSummary.files.size > 0 : entryPending;
+    const undecided = sessionScoped ? !ready && !failed : entryPending;
     return undecided ? <IslandSegmentPending kind="files" /> : null;
   }
   if (variant === 'segment' && !expanded) {

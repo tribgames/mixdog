@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import type { DesktopGitFile } from '../shared/contract';
+import { checkedOutBranch } from './checkout-branch';
 import { SESSION_CHANGES_SOURCE_KEY, type Snapshot, type TranscriptItem } from './desktop-types';
 import { createGitRefreshScheduler, watchGitRefreshEvidence } from './git-refresh-scheduler';
 import { t } from './i18n';
 import { registerIdleReclaim } from './idle-reclaim';
 import { carriedSum, placedHash, textHash } from './list-carry';
+import { projectWatchKey } from './project-file-changes';
 import { RendererLruCache } from './renderer-lru-cache';
 import {
   fetchOmittedSessionDiffFilePatch,
@@ -141,13 +143,21 @@ export function sessionChangesEmptyText(source: SessionChangesSource): string {
 // One entry per (root, source) — the last turn per session — shared by the
 // chip and the pane, read single-flight and refreshed only by Git evidence.
 
-type ChangesTarget = { cwd: string; source: SessionChangesSource; sessionId: string };
+type ChangesTarget = {
+  cwd: string;
+  source: SessionChangesSource;
+  sessionId: string;
+  /** Of the `branch` source: the branch the folder is on ('' detached); undefined while unknown. */
+  branch?: string;
+};
 
 type ChangesEntry = {
   /** null: the first read failed, so whether this is a repository is unknown. */
   repository: boolean | null;
   root: string;
   base: string;
+  /** The branch it was read on, as its target knew it. */
+  branch?: string;
   rows: readonly SessionDiffRow[];
   untracked: ReadonlySet<string>;
   /** Per-file content revision from the review read (path → revision); a
@@ -201,6 +211,7 @@ const ENTRIES_CACHE_MAX_CHARS = 16 * 1024 * 1024;
 const CWD_ROOTS_MAX_ENTRIES = 128;
 
 const requests = new Map<string, Promise<boolean>>();
+const requestBranches = new WeakMap<Promise<boolean>, string | undefined>();
 const entryListeners = new Set<() => void>();
 const scopedEntryReaders = new Map<string, number>();
 let scopedGeneration = 0;
@@ -287,8 +298,40 @@ function notifySessionDiffSettled(): void {
   for (const listener of [...sessionDiffSettledListeners]) listener();
 }
 
+/** Whether what was read on `known` stands for `branch`; an unknown one contradicts nothing. */
+const sameBranch = (known: string | undefined, branch: string | undefined) =>
+  known === undefined || branch === undefined || known === branch;
+
 function readEntry(target: ChangesTarget): ChangesEntry | undefined {
-  return entries.peek(changesKey(target));
+  return ownEntry(entries.peek(changesKey(target)), target);
+}
+
+/** "This branch" tells nothing of another branch checked out in the same folder. */
+function ownEntry(entry: ChangesEntry | undefined, { branch }: ChangesTarget): ChangesEntry | undefined {
+  return entry && sameBranch(entry.branch, branch) ? entry : undefined;
+}
+
+/** The branch the session's workspace names for `cwd`, for the one source whose rows belong to it. */
+function branchFor(source: SessionChangesSource, lane: Snapshot | null, cwd: string): string | undefined {
+  const workspace = source === 'branch' ? lane?.workspace : null;
+  return workspace?.cwd && projectWatchKey(workspace.cwd) === projectWatchKey(cwd)
+    ? checkedOutBranch(workspace)
+    : undefined;
+}
+
+const sameCheckout = (left: Snapshot, right: Snapshot) =>
+  left.workspace?.cwd === right.workspace?.cwd &&
+  checkedOutBranch(left.workspace) === checkedOutBranch(right.workspace);
+
+function useChangesTarget(
+  cwd: string,
+  source: SessionChangesSource,
+  sessionId: string,
+  active: boolean
+): ChangesTarget {
+  const lane = useSessionLane(sessionId, defaultSessionLaneStore, sameCheckout, active && source === 'branch');
+  const branch = branchFor(source, lane, cwd);
+  return useMemo(() => ({ cwd, source, sessionId, branch }), [cwd, source, sessionId, branch]);
 }
 
 function subscribeEntries(listener: () => void) {
@@ -553,6 +596,7 @@ function adopt(target: ChangesTarget, read: ChangesRead, mode: LoadMode): void {
     previous.repository !== read.repository ||
     previous.root !== read.root ||
     previous.base !== read.base ||
+    previous.branch !== target.branch ||
     previous.diffTooLarge !== read.diffTooLarge ||
     previous.untrackedOmitted !== read.untrackedOmitted ||
     rows.some(
@@ -568,6 +612,7 @@ function adopt(target: ChangesTarget, read: ChangesRead, mode: LoadMode): void {
   }
   const next = {
     ...read,
+    branch: target.branch,
     rows,
     generation,
     patchEpoch: (previous?.patchEpoch ?? 0) + (mode === 'foreground' ? 1 : 0),
@@ -592,6 +637,10 @@ function loadChanges(target: ChangesTarget, mode: LoadMode): Promise<boolean> {
   if (sessionScopedSource(target.source) && !scopedEntryReaders.has(key)) return Promise.resolve(false);
   if (mode === 'foreground') markLoading(target);
   const pending = requests.get(key);
+  // A read of the branch left may have answered before the checkout moved: this one follows it.
+  if (pending && !sameBranch(requestBranches.get(pending), target.branch)) {
+    return pending.then(() => loadChanges(target, mode));
+  }
   if (pending) return pending;
   const ticket = target.source === 'last-turn' ? nextLastTurnRequest() : undefined;
   const validation: LastTurnAdoption | undefined = ticket === undefined ? undefined : { ticket };
@@ -620,7 +669,14 @@ function loadChanges(target: ChangesTarget, mode: LoadMode): Promise<boolean> {
       staleKeys.delete(key);
       const previous = entries.peek(key);
       publish(key, {
-        ...(previous ?? { ...NO_REPOSITORY, repository: null, generation: 0, patchEpoch: 0, evidenceEpoch: 0 }),
+        ...(previous ?? {
+          ...NO_REPOSITORY,
+          repository: null,
+          branch: target.branch,
+          generation: 0,
+          patchEpoch: 0,
+          evidenceEpoch: 0,
+        }),
         loading: false,
         error: reason instanceof Error ? reason.message : String(reason),
       });
@@ -628,6 +684,7 @@ function loadChanges(target: ChangesTarget, mode: LoadMode): Promise<boolean> {
     }
   );
   requests.set(key, request);
+  requestBranches.set(request, target.branch);
   void request.finally(() => {
     if (requests.get(key) === request) requests.delete(key);
   });
@@ -670,7 +727,8 @@ function retainChangesView(target: ChangesTarget): () => void {
 /** Ref-counted Git evidence watch per (cwd, source): the chip and the pane
  *  share one scheduler, which also performs the first read. */
 function retainChangesWatch(target: ChangesTarget): () => void {
-  const id = `${target.cwd}\0${target.source}\0${sessionScopedSource(target.source) ? target.sessionId : ''}`;
+  const scope = sessionScopedSource(target.source) ? target.sessionId : (target.branch ?? '');
+  const id = `${target.cwd}\0${target.source}\0${scope}`;
   let watch = watches.get(id);
   if (!watch) {
     const stop = watchGitRefreshEvidence(
@@ -1208,7 +1266,9 @@ export function prefetchSessionChanges(
 ): void {
   const session = String(sessionId || '');
   for (const cwd of changesReaders.get(session)?.keys() ?? []) {
-    const target: ChangesTarget = { cwd, source: readSessionChangesSource(), sessionId: session };
+    const source = readSessionChangesSource();
+    const branch = branchFor(source, defaultSessionLaneStore.get(session), cwd);
+    const target: ChangesTarget = { cwd, source, sessionId: session, branch };
     const warm = () => {
       const entry = readEntry(target);
       if (entry?.repository !== true) return;
@@ -1251,7 +1311,7 @@ export function useSessionChangePatches({
 }): { withPatch(row: SessionDiffRow): SessionDiffRow; capped: boolean } {
   const surfaceActive = useSurfaceActive();
   const source = useSessionChangesSource();
-  const target = useMemo(() => ({ cwd: String(cwd || ''), source, sessionId }), [cwd, source, sessionId]);
+  const target = useChangesTarget(String(cwd || ''), source, sessionId, surfaceActive);
   const entry = useSyncExternalStore(subscribeEntries, () => (target.cwd ? readEntry(target) : undefined));
   const version = useSyncExternalStore(subscribePatches, () => patchVersion);
   const evictionEpoch = useSyncExternalStore(subscribePatches, () => patchEvictionEpoch);
@@ -1427,7 +1487,7 @@ export function useSessionChanges({
   const source = useSessionChangesSource();
   const project = String(cwd || '');
   const session = String(sessionId || '');
-  const target = useMemo(() => ({ cwd: project, source, sessionId: session }), [project, source, session]);
+  const target = useChangesTarget(project, source, session, active);
   // The workspace moved (a merge or removal back to the project folder): the
   // new cwd's cached counts predate the move, so none render until it is read.
   const seenCwd = useRef(project);
@@ -1438,7 +1498,8 @@ export function useSessionChanges({
     }
     seenCwd.current = project;
   }
-  const entry = useSyncExternalStore(subscribeEntries, () => (project ? readEntry(target) : undefined));
+  const held = useSyncExternalStore(subscribeEntries, () => (project ? entries.peek(changesKey(target)) : undefined));
+  const entry = ownEntry(held, target);
   // A project folder is a Git candidate until a read answers otherwise.
   const git = Boolean(project) && entry?.repository !== false;
   const watchable = git && (!sessionScopedSource(source) || Boolean(session));
@@ -1504,6 +1565,7 @@ export function useSessionChanges({
     return resolvedSessionRows(diff.result, items, project);
   }, [fallback, diff.result, laneItems, project, entry?.rows]);
   const summary = rowsSummary(rows);
+  const ready = fallback ? Boolean(diff.result) : entry !== undefined && entry.repository !== null;
   const diffRefresh = diff.refresh;
   const refresh = useCallback(
     async (force = true, background = false): Promise<boolean> => {
@@ -1521,12 +1583,14 @@ export function useSessionChanges({
     setSource: setSessionChangesSource,
     rows,
     summary,
-    loading: git ? (watchable && !entry) || Boolean(entry?.loading) : diff.loading,
-    error: git ? (entry?.error ?? '') : diff.error,
+    loading: git ? (watchable && !entry && !held?.error) || Boolean(held?.loading) : diff.loading,
+    error: git ? (held?.error ?? '') : diff.error,
     refresh,
     /** A read has answered (Git entry, or the session diff). An entry whose
      *  reads have only failed is unknown, not an empty answer. */
-    ready: fallback ? Boolean(diff.result) : entry !== undefined && entry.repository !== null,
+    ready,
+    /** Reads have failed with nothing known before them: there is nothing to show until a later one answers. */
+    failed: !ready && Boolean(fallback ? diff.error : held?.error),
     /** Adopted reads, so a waiter can tell a refresh it did not issue landed. */
     adoptions: git ? (entry?.generation ?? 0) : diff.adoptions,
     /** The non-Git session diff (null for a Git root). */
@@ -1550,11 +1614,13 @@ export function useSessionChangesSettled(cwd: string, sessionId: string, enabled
   const source = useSessionChangesSource();
   const project = String(cwd || '');
   const session = String(sessionId || '');
-  const entry = useSyncExternalStore(
+  const target = useChangesTarget(project, source, session, enabled);
+  const held = useSyncExternalStore(
     subscribeEntries,
-    () => (enabled && project ? readEntry({ cwd: project, source, sessionId: session }) : undefined),
+    () => (enabled && project ? entries.peek(changesKey(target)) : undefined),
     () => undefined
   );
+  const entry = ownEntry(held, target);
   const needsSessionDiff = enabled && Boolean(project) && Boolean(session) && entry?.repository === false;
   const sessionDiffReady = useSyncExternalStore(
     subscribeSessionDiffSettled,
@@ -1570,7 +1636,7 @@ export function useSessionChangesSettled(cwd: string, sessionId: string, enabled
   const dockReady = useDockGitReady(needsDockStatus ? project : '');
   if (!enabled || !project) return true;
   if (sessionScopedSource(source) && !session) return true;
-  if (!entry) return false;
+  if (!entry) return Boolean(held?.error);
   if (entry.repository === false) return sessionDiffReady;
   if (needsDockStatus) return dockReady;
   return true;

@@ -1,5 +1,4 @@
-import { useEffect, useId, useRef } from 'react';
-import { appVersion } from '../app-meta';
+import { type RefObject, useEffect, useId, useLayoutEffect, useRef } from 'react';
 import MarkdownBody from '../MarkdownBody';
 import { parseStreamingMarkdownAst } from '../markdown-worker-client';
 import { t } from '../i18n';
@@ -8,30 +7,53 @@ import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { CopyControl } from '../transcript-primitives';
 import { DialogCloseGlyphs } from '../ui/primitives';
-import { type ChangelogRelease, selectWhatsNew } from './changelog';
-import { loadReleases } from './changelog-source';
+import type { ChangelogRelease } from './changelog';
 import { openModal } from './dialog-modality';
+import { ReleaseCopy, ReleasePicture } from './ReleaseBanner';
 import './changelog-dialog.css';
 
-/** The running version's section in the UI language, parsed and ready to paint. */
-export async function prepareWhatsNew(): Promise<ChangelogRelease | undefined> {
-  const release = selectWhatsNew(await loadReleases(), appVersion());
-  if (release) await parseStreamingMarkdownAst(release.body).catch(() => undefined);
-  return release;
+/** Parses the notes, so the dialog opens fully rendered. */
+export async function prepareWhatsNew(release: ChangelogRelease): Promise<void> {
+  await parseStreamingMarkdownAst(release.body).catch(() => undefined);
+}
+
+/** The dialog may still change its size as it opens: until the reader moves, the notes stand at the banner's item. */
+function useStandAtItem(item: number, layerRef: RefObject<HTMLElement | null>) {
+  useLayoutEffect(() => {
+    const layer = layerRef.current;
+    const list = layer?.querySelector<HTMLElement>('.settings-changelog-list');
+    const items = layer?.querySelectorAll<HTMLElement>('.release-item');
+    if (!layer || !list || !items?.[item]) return undefined;
+    const stand = new ResizeObserver(() => {
+      list.scrollTop = items[item].offsetTop - items[0].offsetTop;
+    });
+    stand.observe(list);
+    const release = () => stand.disconnect();
+    const moves = ['wheel', 'pointerdown', 'keydown'];
+    for (const move of moves) layer.addEventListener(move, release, { capture: true, passive: true });
+    return () => {
+      release();
+      for (const move of moves) layer.removeEventListener(move, release, true);
+    };
+  }, [item, layerRef]);
 }
 
 export default function WhatsNewDialog({
   release,
+  item,
   onClose,
   onViewAll,
 }: {
   release: ChangelogRelease;
+  /** The banner's item the notes open at. */
+  item: number;
   onClose(): void;
   onViewAll(): void;
 }) {
   const uid = useId();
   const closeRef = useRef<HTMLButtonElement>(null);
   const layerRef = useRef<HTMLDivElement>(null);
+  useStandAtItem(item, layerRef);
   useMobileBack(true, onClose);
   useEffect(() => acquireTitleBarDim(), []);
   useEffect(() => {
@@ -68,6 +90,17 @@ export default function WhatsNewDialog({
         </header>
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: scrollable region must be keyboard-focusable to scroll. */}
         <div className="settings-changelog-list" data-scrollable tabIndex={0}>
+          {release.items.map((entry) => (
+            <section key={entry.title} className="release-item">
+              <ReleasePicture {...entry} />
+              <ReleaseCopy {...entry} />
+            </section>
+          ))}
+          {!release.items.length && (
+            <section className="release-item">
+              <ReleasePicture />
+            </section>
+          )}
           <article className="settings-changelog-release">
             {release.date && <span className="settings-changelog-date">{release.date}</span>}
             <div className="markdown">

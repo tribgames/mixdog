@@ -1,12 +1,7 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import { isPhoneSurfaceMarked } from './mobile-surface';
 import { useSurfaceActive } from './surface-activity';
-import {
-  type IslandReservedSegment,
-  type IslandSegmentReserves,
-  petIslandReserveFor,
-  subscribePetIslandReserve,
-} from './composer-island-state';
+import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
 
 /** Most recent last: drops the oldest entries past `max`. */
 export function evictOldest<K>(map: Map<K, unknown>, max: number): void {
@@ -82,8 +77,6 @@ const FORM_WIDTHS_MAX = 200;
 
 /** A wrapped pill's line starts (markLineStarts); they move nothing. */
 const LINE_START_MARKS = / data-line-start=""/g;
-/** A reserve's width, which each form sets (sizeReserves) from the widths it carries. */
-const RESERVE_WIDTH = /(class="composer-island-reserve"[^>]*?) style="[^"]*"/g;
 
 /** The root's attributes (theme, text size, phone): what lays out equal markup to equal widths. */
 export function rootFitKey(): string {
@@ -93,16 +86,8 @@ export function rootFitKey(): string {
 
 /** The pill's markup plus the root's attributes: equal keys lay out to equal widths. */
 function labelFitKey(pill: Element): string {
-  const markup = pill.innerHTML.replace(LINE_START_MARKS, '').replace(RESERVE_WIDTH, '$1');
+  const markup = pill.innerHTML.replace(LINE_START_MARKS, '');
   return `${rootFitKey()}|${markup}`;
-}
-
-/** Each undecided segment's reserve takes the width its segment has in `form`. */
-export function sizeReserves(pill: Element, form: number): void {
-  for (const reserve of pill.querySelectorAll<HTMLElement>('.composer-island-reserve[data-reserve-widths]')) {
-    const width = `${Number(reserve.dataset.reserveWidths?.split(' ')[form]) || 0}px`;
-    if (reserve.style.width !== width) reserve.style.width = width;
-  }
 }
 
 /** Marks the segments that open a wrapped pill's later lines, as laid out
@@ -137,10 +122,9 @@ export const REST_WIDTH = '--island-rest-width';
  *  its floor and its slot's height (15-composer.css). */
 export const REST_HEIGHT = '--island-rest-pill-height';
 
-function applyFit(island: HTMLElement, pill: Element, fit: number): void {
+function applyFit(island: HTMLElement, fit: number): void {
   const tokens = fitTokens(fit);
   if (island.getAttribute('data-fit') !== tokens) island.setAttribute('data-fit', tokens);
-  sizeReserves(pill, fit);
 }
 
 function rememberFit(fit: number, room: number): void {
@@ -181,7 +165,6 @@ export function useIslandFit(
     // shown fit is never taken off to read.
     const readForm = (form: number): FormWidth => {
       island.setAttribute('data-measuring', fitTokens(form));
-      sizeReserves(pill, form);
       const width = pill.getBoundingClientRect().width;
       const name =
         form >= BRANCH_CAPPED && form < BRANCH_GLYPH
@@ -206,9 +189,9 @@ export function useIslandFit(
       return needIn(known, reserve);
     };
     // The fullest form that fits, read from the form shown outward. A wider
-    // form than the one shown needs the expand margin; while a late segment's
-    // reserve (IslandSegmentPending) stands in for it, the pill measures
-    // narrower than it will once the segment arrives, so nothing widens.
+    // form than the one shown needs the expand margin. While a late segment
+    // is undecided (IslandSegmentPending) the words wait for it, which could
+    // fold them again; the branch's name, its value, comes back at once.
     const decide = () => {
       const reserve = petIslandReserveFor(island);
       const budget = room - 2 * reserve;
@@ -216,8 +199,9 @@ export function useIslandFit(
       let next = fit;
       if (shown > budget) {
         while (next < LAST_FIT && needOf(next, reserve) > budget) next += 1;
-      } else if (!pill.querySelector('[data-island-pending]')) {
-        while (next > 0) {
+      } else {
+        const fullest = pill.querySelector('[data-island-pending]') ? BRANCH_CAPPED : 0;
+        while (next > fullest) {
           const wider = needOf(next - 1, reserve);
           if (wider + (wider > shown ? FIT_EXPAND_MARGIN_PX : 0) > budget) break;
           next -= 1;
@@ -236,14 +220,14 @@ export function useIslandFit(
       const key = labelFitKey(pill);
       if (key !== widthsKey) readWidths(key, false);
       let decided = decide();
-      applyFit(island, pill, decided.next);
+      applyFit(island, decided.next);
       // The remembered widths came from other glyph metrics (a web font that
       // landed since, a fallback face): a form that should fit overflows as
       // laid out, so the forms are read again instead of trusted.
       if (decided.fits && overflows()) {
         readWidths(key, true);
         decided = decide();
-        applyFit(island, pill, decided.next);
+        applyFit(island, decided.next);
       }
       fit = decided.next;
       rememberFit(fit, room);
@@ -252,8 +236,6 @@ export function useIslandFit(
       writeRestSize(box.width, box.height, fit === LAST_FIT && !decided.fits);
     };
     const refit = () => {
-      // A reserve arriving while nothing is fitted still takes the shown form's width.
-      sizeReserves(pill, fit);
       // Only the resting pill is fitted: an open tab hides or fills it.
       if (room <= 0 || island.getAttribute('data-mode') !== 'pill') return;
       fitPill();
@@ -286,7 +268,7 @@ export function useIslandFit(
       }
     };
     const initialRoom = stage.clientWidth;
-    applyFit(island, pill, fit);
+    applyFit(island, fit);
     if (initialRoom > 0) {
       room = initialRoom;
       refit();
@@ -384,75 +366,6 @@ function slotHeights(): Map<string, number> {
     /* an unreadable cache only costs one late opening per session */
   }
   return restingSlotHeights;
-}
-
-/** Each session's decided advances (width plus separator margin) of the
- *  segments that read late, one per form of the fit ([] once a segment showed
- *  none). A remount reserves them while the segments re-read
- *  (IslandSegmentPending), each form at the width the segment has in it. */
-const segmentAdvances = new Map<string, Partial<IslandSegmentReserves>>();
-/** The markup each session's advances were read from, per segment. */
-const recordedSegmentMarkup = new Map<string, Partial<Record<IslandReservedSegment, string>>>();
-const RESERVED_SEGMENTS: Record<IslandReservedSegment, string> = {
-  branch: '.composer-island-seg-branch',
-  files: '.turn-review-segment',
-  git: '.composer-island-git',
-};
-
-export function rememberedSegmentAdvances(sessionId: string): Partial<IslandSegmentReserves> | undefined {
-  return sessionId ? segmentAdvances.get(sessionId) : undefined;
-}
-
-/** A segment's advance in every form, each read under data-measuring at the
- *  pill's natural width; the island's own state is put back. */
-function advancesInEveryForm(island: Element, segment: HTMLElement): number[] {
-  const measuring = island.getAttribute('data-measuring');
-  // An island the user arranged is a zone of the composer and folds as one.
-  const folds = island.hasAttribute('data-zone');
-  const fold = Number(island.getAttribute('data-composer-fold'));
-  const advances: number[] = [];
-  const forms = folds ? FOLD_FORMS : LAST_FIT + 1;
-  for (let form = 0; form < forms; form += 1) {
-    if (folds) layOutFold(island, form);
-    else island.setAttribute('data-measuring', fitTokens(form));
-    const margin = Number.parseFloat(window.getComputedStyle(segment).marginInlineStart) || 0;
-    // The laid-out width, fractions included: a reserve of the rounded
-    // offsetWidth stood up to half a pixel off the segment it holds room for.
-    advances.push(segment.getBoundingClientRect().width + margin);
-  }
-  if (folds) foldTo(island, fold);
-  if (measuring === null) island.removeAttribute('data-measuring');
-  else island.setAttribute('data-measuring', measuring);
-  return advances;
-}
-
-/** Records every reserved segment of a pill that has decided. Called where
- *  the slot has just laid the stage out (useIslandSlotPresence sync). */
-function rememberSegmentAdvances(sessionId: string, pill: Element): void {
-  const island = pill.parentElement;
-  if (!sessionId || !island) return;
-  // The same segment markup lays out to the same advances: a remount or a
-  // slot re-sync of unchanged segments skips the style and layout reads.
-  const root = `${rootFitKey()}|${island.hasAttribute('data-zone')}`;
-  const recorded = { ...segmentAdvances.get(sessionId) };
-  const markups = { ...recordedSegmentMarkup.get(sessionId) };
-  let changed = false;
-  for (const kind of Object.keys(RESERVED_SEGMENTS) as IslandReservedSegment[]) {
-    if (pill.querySelector(`[data-island-pending="${kind}"]`)) continue;
-    const segment = pill.querySelector<HTMLElement>(RESERVED_SEGMENTS[kind]);
-    const markup = segment ? `${root}|${segment.outerHTML.replace(LINE_START_MARKS, '')}` : '';
-    if (markups[kind] === markup && recorded[kind]) continue;
-    markups[kind] = markup;
-    recorded[kind] = segment ? advancesInEveryForm(island, segment) : [];
-    changed = true;
-  }
-  if (!changed) return;
-  segmentAdvances.delete(sessionId);
-  segmentAdvances.set(sessionId, recorded);
-  evictOldest(segmentAdvances, RESTING_SLOT_HEIGHTS_MAX);
-  recordedSegmentMarkup.delete(sessionId);
-  recordedSegmentMarkup.set(sessionId, markups);
-  evictOldest(recordedSegmentMarkup, RESTING_SLOT_HEIGHTS_MAX);
 }
 
 /** A session's remembered resting slot height; undefined for a session never
@@ -637,6 +550,9 @@ export function useIslandSlotPresence(
       heldHeightRef.current > 0
         ? heldHeightRef.current
         : (rememberedSlotHeight(sessionIdRef.current) ?? carriedHeightRef.current);
+    // The height the island last rested at: while a segment is undecided the slot keeps it, so that nothing above moves
+    // for a line the segment may bring back.
+    let resting = held;
     let reserving = false;
     // A reserved height is the island's resting height when the session was last shown: the room the transcript is
     // presented above while the segments read. Segments that read as before leave it as it is; an island that
@@ -735,6 +651,7 @@ export function useIslandSlotPresence(
     const collapse = () => {
       // In one step, with what takes its place: the rows go with the dock.
       slot.removeAttribute('data-strip');
+      resting = 0;
       resize(0);
       presence('closed');
     };
@@ -784,6 +701,7 @@ export function useIslandSlotPresence(
         route = nextRoute;
         stopMotion();
         placementSettling = Boolean(nextRoute);
+        resting = rememberedSlotHeight(nextRoute) ?? 0;
       }
       const content = carries(island);
       const undecided = Boolean(island.querySelector(ISLAND_UNDECIDED));
@@ -816,13 +734,12 @@ export function useIslandSlotPresence(
         // Shown first: a closed slot has no box to measure.
         presence('open');
         if (pane && mode === 'approval') measureApprovalRoom(slot, island, stage, pane);
-        const target = natural();
+        const own = natural();
+        const target = undecided ? Math.max(own, resting) : own;
         resize(target, from, undefined, shifted && !snap);
         if (mode === 'pill') {
-          rememberSlotHeight(sessionIdRef.current, target);
-          // Laid out by natural() above.
-          const pill = island.querySelector('.composer-island-pill');
-          if (pill) rememberSegmentAdvances(sessionIdRef.current, pill);
+          resting = target;
+          if (!undecided) rememberSlotHeight(sessionIdRef.current, target);
         }
         return;
       }
@@ -866,6 +783,7 @@ export function useIslandSlotPresence(
       grace = window.setTimeout(() => {
         grace = 0;
         reserve(false);
+        resting = 0;
         rememberSlotHeight(sessionIdRef.current, 0);
         presence('closing');
         resize(0, share(), () => presence('closed'));

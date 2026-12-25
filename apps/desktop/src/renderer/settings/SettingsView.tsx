@@ -33,14 +33,12 @@ import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { createPortal } from 'react-dom';
 
 import type { DesktopApi } from '../../shared/contract';
-import { isRemoteHostRenderer } from '../remote-ui-projection';
-import { isSshConnectionWindow } from '../desktop-connection';
 import { useConversationCover } from '../conversation-cover';
-import { useRemoteHostOpenAccess } from '../remote-host-access';
+import { isSshConnectionWindow } from '../desktop-connection';
 import { t } from '../i18n';
 import { isImeKey } from '../question-card-keys';
 import { scrimDismiss } from '../scrim-dismiss';
-import { useMobileRemoteSurface, usePhoneSurfaceMarked } from '../mobile-surface';
+import { usePhoneSurfaceMarked } from '../mobile-surface';
 import { useMobileBack } from '../mobile-back';
 import { acquireTitleBarDim, refreshTitleBarDim } from '../titlebar-dim';
 import { CapabilitySettings, getCachedCapabilitySettings, preloadCapabilitySettings } from './CapabilitySettings';
@@ -55,17 +53,14 @@ import { ServerSettingsScope } from './server-settings-scope';
 import { onOpenNetworkProxyRequest } from './network-proxy-settings';
 import { RemotePcLabel } from '../RemotePcSwitcher';
 import {
-  DEVICE_SETTINGS_CATEGORIES,
-  type SETTINGS_ITEMS,
   categoryForSettingsItem,
-  settingsCategoriesForSurface,
   settingsCategoryForSurface,
   type SettingsCategory,
   type SettingsCategoryGroup,
+  type SettingsSection,
 } from './settings-items';
+import { useSettingsPages } from './use-settings-pages';
 import './settings.css';
-
-export type SettingsSection = (typeof SETTINGS_ITEMS)[number]['value'];
 
 type SettingsApi = Partial<DesktopApi>;
 
@@ -242,28 +237,21 @@ export const SettingsView = memo(function SettingsView({
   onCompose,
   onClose,
 }: SettingsViewProps) {
-  const remoteSettings = isRemoteHostRenderer();
-  // A host that announces open access serves the Providers and Developer pages;
-  // an older one refuses their calls, so they stay hidden.
-  const hostOpenAccess = useRemoteHostOpenAccess();
-  // Pairing, notification settings and browser credentials belong to this PC's window.
-  const serverWindow = isSshConnectionWindow();
-  // The Shortcuts reference is keyboard-only, so the phone drops the tab.
-  const phone = useMobileRemoteSurface();
-  const hidden = (value: SettingsCategory) =>
-    (serverWindow && (value === 'connection' || value === 'auth' || value === 'notifications')) ||
-    (phone && value === 'shortcuts') ||
-    // 인증 관리 manages this PC's own browser vault; a remote surface has no
-    // access to it, so the page shows only on the PC's own window.
-    (remoteSettings && value === 'auth');
-  const visibleCategories = settingsCategoriesForSurface(remoteSettings, hostOpenAccess).filter(
-    (item) => !hidden(item.value)
+  const {
+    pages: visibleCategories,
+    devicePages: deviceCategories,
+    has: hasPage,
+    remote: remoteSettings,
+    hostOpenAccess,
+    serverWindow,
+  } = useSettingsPages();
+  const surfaceCategory = useCallback(
+    (next: SettingsCategory): SettingsCategory => {
+      const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
+      return hasPage(resolved) ? resolved : 'general';
+    },
+    [remoteSettings, hostOpenAccess, hasPage]
   );
-  const deviceCategories = DEVICE_SETTINGS_CATEGORIES.filter((item) => !hidden(item.value));
-  const surfaceCategory = (next: SettingsCategory): SettingsCategory => {
-    const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
-    return hidden(resolved) ? 'general' : resolved;
-  };
   const startCategory = (): SettingsCategory => (initialSection ? categoryForSettingsItem(initialSection) : 'general');
   const [category, setCategory] = useState<SettingsCategory>(surfaceCategory(startCategory()));
   // A phone shows one screen at a time: the named category list, then the page a row opens. A page opened from the
@@ -283,17 +271,11 @@ export const SettingsView = memo(function SettingsView({
   const pendingPhoneFocusRef = useRef<'page' | 'list' | null>(null);
   const openCategory = useCallback(
     (next: SettingsCategory) => {
-      const resolved = settingsCategoryForSurface(next, remoteSettings, hostOpenAccess);
       if (phoneLayout) pendingPhoneFocusRef.current = 'page';
-      setCategory(
-        (serverWindow && (resolved === 'connection' || resolved === 'auth' || resolved === 'notifications')) ||
-          (remoteSettings && resolved === 'auth')
-          ? 'general'
-          : resolved
-      );
+      setCategory(surfaceCategory(next));
       setListShown(false);
     },
-    [phoneLayout, remoteSettings, hostOpenAccess, serverWindow]
+    [phoneLayout, surfaceCategory]
   );
   // A failed provider check links to the System page's Network proxy group.
   useEffect(() => onOpenNetworkProxyRequest(() => openCategory('system')), [openCategory]);
@@ -307,7 +289,7 @@ export const SettingsView = memo(function SettingsView({
 
   // Every (re)open starts fresh: explicit section when given, else General;
   // the kept-mounted dialog must not resume the last-visited page.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: remoteSettings is the trigger (surfaceCategory depends on it); surfaceCategory is recreated every render.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the opening, its section and the host's access are the triggers; startCategory is recreated every render.
   useEffect(() => {
     if (!open) {
       lastListCategoryRef.current = null;

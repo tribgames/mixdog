@@ -1881,6 +1881,7 @@ test('release-gate.yml: a change to the toolchain pin, the workflow or the core 
     ['apps/relay/lib/media-http.mjs', ['desktop', 'desktop_tests', 'relay']],
     ['CHANGELOG.md', ['desktop', 'desktop_tests']],
     ['changelog/ja.md', ['desktop', 'desktop_tests']],
+    ['changelog/pictures/release-default.png', ['desktop', 'desktop_tests']],
     ['native/mixdog-window/src/lib.rs', ['runtime', 'window']],
     ['native/mixdog-browser-import/Cargo.toml', ['browser_import', 'runtime']],
     ['native/mixdog-graph/Cargo.toml', ['graph', 'runtime']],

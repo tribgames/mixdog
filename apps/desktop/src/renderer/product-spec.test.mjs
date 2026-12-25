@@ -4,9 +4,11 @@ import { desktopSlashCommandDescription, resolveDesktopSlashCommand } from './sl
 import {
   DEVICE_SETTINGS_CATEGORIES,
   SETTINGS_CATEGORIES,
+  categoryForSettingsItem,
   isHarnessCategory,
   settingsCategoriesForSurface,
   settingsCategoryForSurface,
+  settingsPagesFor,
 } from './settings/settings-items.ts';
 
 test('current slash-command and settings product choices', () => {
@@ -30,6 +32,36 @@ test('remote settings hide desktop-local credential categories', () => {
   assert.equal(settingsCategoryForSurface('providers', true), 'general');
   assert.equal(settingsCategoryForSurface('providers', false), 'providers');
   assert.equal(settingsCategoryForSurface('mcp', false), 'general');
+});
+
+test('each surface lists the pages it can serve', () => {
+  const pc = { remote: false, hostOpenAccess: false, serverWindow: false, phone: false };
+  const idsOf = (surface) => {
+    const { pages, devicePages } = settingsPagesFor({ ...pc, ...surface });
+    return { pages: pages.map(({ value }) => value), devicePages: devicePages.map(({ value }) => value) };
+  };
+  assert.deepEqual(
+    idsOf({}).pages,
+    settingsCategoriesForSurface(false).map(({ value }) => value)
+  );
+  assert.deepEqual(idsOf({}).devicePages, []);
+  const server = idsOf({ serverWindow: true }).pages;
+  for (const page of ['connection', 'auth', 'notifications']) assert.equal(server.includes(page), false, page);
+  const browser = idsOf({ remote: true, hostOpenAccess: true });
+  assert.equal(browser.pages.includes('auth'), false);
+  assert.ok(browser.pages.includes('shortcuts'));
+  assert.deepEqual(browser.devicePages, ['skin', 'display', 'composer']);
+  const phone = idsOf({ remote: true, hostOpenAccess: true, phone: true });
+  assert.equal(phone.pages.includes('shortcuts'), false);
+  assert.deepEqual(phone.devicePages, browser.devicePages);
+  assert.ok(phone.pages.includes('providers'));
+});
+
+test('Settings opens on a setting or on a page of its own', () => {
+  assert.equal(categoryForSettingsItem('theme'), 'skin');
+  assert.equal(categoryForSettingsItem('update'), 'system');
+  assert.equal(categoryForSettingsItem('composer'), 'composer');
+  assert.equal(categoryForSettingsItem('providers'), 'providers');
 });
 
 test('developer settings are a local-only Support category ahead of shortcuts', () => {

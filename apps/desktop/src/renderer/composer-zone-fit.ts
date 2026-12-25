@@ -9,7 +9,6 @@ import {
   REST_WIDTH,
   rootFitKey,
   sameFoldFit,
-  sizeReserves,
 } from './composer-island-layout';
 import { petIslandReserveFor, subscribePetIslandReserve } from './composer-island-state';
 import { fitZone, idleSeparators, separatorKind, type Zone, type ZoneFit, type ZoneMeasure } from './composer-layout';
@@ -25,9 +24,9 @@ const LAST_STEP = FOLD_FORMS - 1;
 const PET_RESERVE = '--island-pet-reserve';
 
 const ITEM = '.composer-item';
+const PENDING = '[data-island-pending]';
 /** A capsule of the island, or a place of the other zones: what separators part things in. */
 const HOLDER = '[data-capsule]';
-const PENDING = '[data-island-pending]';
 
 interface Measure {
   widths: Map<string, number[]>;
@@ -88,7 +87,6 @@ const steadyValue = (node: Node) =>
 function contentKey(content: Element, zone: Zone, scale: number): string {
   const markup = content.innerHTML
     .replace(/ (?:data-(?:folded|idle|empty)|title|aria-[a-z]+|stroke-dasharray)="[^"]*"/g, '')
-    .replace(/(class="composer-island-reserve"[^>]*?) style="[^"]*"/g, '$1')
     .replace(/(class="composer-readout-steady"[^>]*>)[^<]*/g, '$1');
   return `${rootFitKey()}|${zone}|${scale}|${markup}`;
 }
@@ -221,7 +219,7 @@ class ZoneFitter {
     const { room, shown } = this;
     const { layout, keep } = this.view;
     const wraps = this.view.wraps === this.zone;
-    // Nothing comes back while a segment still to come is not counted whole.
+    // Words wait for a segment still to come, which could fold them again.
     const spare = this.content.querySelector(PENDING) ? Number.POSITIVE_INFINITY : FIT_EXPAND_MARGIN_PX;
     const fitted = () => fitZone(layout, this.zone, { ...measure, room, keep, wraps, shown, spare });
     const fit = fitted();
@@ -240,7 +238,6 @@ class ZoneFitter {
         continue;
       }
       layOutFold(this.frame, step);
-      sizeReserves(this.content, step);
       this.readStep(measure, items, step);
     }
     measure.forms = forms;
@@ -278,7 +275,6 @@ class ZoneFitter {
 
   private draw(measure: Measure, { step, hidden }: ZoneFit): void {
     foldTo(this.frame, step);
-    sizeReserves(this.content, step);
     for (const item of itemsIn(this.content)) item.toggleAttribute('data-folded', hidden.includes(itemId(item)));
     const isShown = (id: string) => measure.pinned.has(id) || (measure.widths.has(id) && !hidden.includes(id));
     let any = false;
