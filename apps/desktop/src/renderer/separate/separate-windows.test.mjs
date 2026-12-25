@@ -436,6 +436,28 @@ test('a terminal goes under the sections of the side panel at their lower end, a
   await settle();
   assert.equal(placed.length, 1);
 });
+
+test('the mark beside a conversation is as wide as the held panel will be there, whatever is open there now', async (t) => {
+  const seen = await open(t, leaf('1', session('a')));
+  const markOf = async (kind) => {
+    const part = { kind, sessionId: 'a' };
+    await act(async () => seen.windows.emit({ type: 'held', key: `${kind}:a`, part, point: { x: 985, y: 400 } }));
+    const { left, width } = markOn().style;
+    await act(async () => seen.windows.emit({ type: 'held', key: `${kind}:a`, part, point: null }));
+    return [left, width];
+  };
+  // With the dock's two borders.
+  assert.deepEqual(await markOf('terminal'), ['498px', '502px']);
+  assert.deepEqual(await markOf('visualize'), ['362px', '638px'], 'the conversation keeps its floor');
+  window.localStorage.setItem('mixdog.desktop.pane-side-dock-width.browser.v3', '420');
+  assert.deepEqual(await markOf('browser'), ['578px', '422px']);
+  const tree = window.document.createElement('div');
+  tree.className = 'pane-side-dock';
+  Object.assign(tree.dataset, { paneId: '1', open: 'true', placement: 'right', box: '678 0 322 800' });
+  window.document.body.append(tree);
+  t.after(() => tree.remove());
+  assert.deepEqual(await markOf('browser'), ['578px', '422px'], 'not as wide as the tree it takes the place of');
+});
 test('let go over another pane the part splits it there', async (t) => {
   const seen = await open(t, split(leaf('1', session('a')), leaf('2', session('b'))));
   const hand = pointer(seen.tab('session:a'));

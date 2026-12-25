@@ -2,6 +2,7 @@
 // split. Elsewhere its window stands free over this one.
 import {
   SEPARATE_EDGE_PX,
+  type SeparatePanelKind,
   type SeparatePart,
   type SeparatePlace,
   type SeparatePoint,
@@ -11,10 +12,12 @@ import { dropZoneRect, type PaneDropAction, paneHierarchyCandidates, resolvePane
 import { paneDropDirection, paneHierarchyDropTarget } from '../pane-drop-zone';
 import { canSplitPaneSize, paneActiveSelection } from '../pane-layout';
 import type { PaneDropZone, usePaneWorkspace } from '../pane-workspace-state';
-import { readSharedDockWidth } from '../pane-side-dock-model';
+import { paneDockSheetWidth } from '../pane-side-dock-layout';
+import { paneDockWidth } from '../pane-side-dock-width';
 import { markSideViewDrop, sidePanelDropAt, type SideViewDrop } from '../side-view-drag';
 import { navigationKey } from '../text-format';
 import { conversationTab } from './draft-part';
+import type { PanelPart } from './conversation-panels';
 import { type OutPart, outPart } from './out-parts';
 
 /** The place as it is reached; `SeparatePlace` names it for the other process. */
@@ -201,11 +204,7 @@ function nearLine({ half, edge }: SideViewDrop, { y }: SeparatePoint): boolean {
   return Math.abs(y - line) < SEPARATE_EDGE_PX;
 }
 
-function aimPanel(
-  part: Extract<SeparatePart, { sessionId: string }>,
-  point: SeparatePoint,
-  workspace: Workspace
-): Aim | null {
+function aimPanel(part: PanelPart, point: SeparatePoint, workspace: Workspace): Aim | null {
   const { leaves } = workspace;
   const shows = (id: string) => {
     const front = leaves.find((leaf) => leaf.id === id);
@@ -229,19 +228,26 @@ function aimPanel(
       };
     }
   }
-  return aimBeside(point, cell);
+  return aimBeside(part.kind, point, cell);
 }
 
 /** The side of a conversation in its cell, in this window or in the conversation's own: at the title a panel has there, and at
- *  the cell's edge. */
-export function aimBeside(point: SeparatePoint, cell: { id: string; box: DOMRect }): Aim | null {
+ *  the cell's edge. The mark is as wide as the panel will be there. */
+export function aimBeside(
+  kind: SeparatePanelKind,
+  point: SeparatePoint,
+  cell: { id: string; box: DOMRect }
+): Aim | null {
   const { box } = cell;
-  const open = [...document.querySelectorAll<HTMLElement>('.pane-side-dock[data-open="true"]')].find(
-    (dock) => dock.dataset.paneId === cell.id
+  const dock = [...document.querySelectorAll<HTMLElement>('.pane-side-dock')].find(
+    ({ dataset }) => dataset.paneId === cell.id
   );
+  const open = dock?.dataset.open === 'true' ? dock : undefined;
   const shown = open?.getBoundingClientRect();
-  const width = Math.min(readSharedDockWidth(), box.width);
-  const rect = shown?.width ? boxOf(shown) : { left: box.right - width, top: box.top, width, height: box.height };
+  const stands = shown?.width ? shown : box;
+  const width = paneDockSheetWidth(dock?.parentElement?.clientWidth || box.width, paneDockWidth(kind));
+  const beside = { left: stands.right - width, top: stands.top, width, height: stands.height };
+  const rect = shown?.width ? boxOf(shown) : beside;
   const title = open?.querySelector('.dock-header-row')?.getBoundingClientRect();
   const row = title?.height || PANEL_TITLE_PX;
   const atTitle =
@@ -252,7 +258,7 @@ export function aimBeside(point: SeparatePoint, cell: { id: string; box: DOMRect
   return {
     place: { leafId: cell.id, zone: 'dock' },
     landing: { to: 'dock', leafId: cell.id },
-    mark: { rect },
+    mark: { rect: open?.dataset.placement === 'bottom' ? rect : beside },
     ...(atTitle ? {} : { edge: true }),
   };
 }
@@ -261,7 +267,9 @@ export function aimAt(key: string, part: SeparatePart, point: SeparatePoint, wor
   const entry = outPart(key);
   const tab = tabOf(part, entry);
   if (tab) return aimTab(tab, point, workspace, entry);
-  return 'sessionId' in part ? aimPanel(part, point, workspace) : null;
+  return part.kind === 'terminal' || part.kind === 'browser' || part.kind === 'visualize'
+    ? aimPanel(part, point, workspace)
+    : null;
 }
 
 let overlay: HTMLElement | null = null;

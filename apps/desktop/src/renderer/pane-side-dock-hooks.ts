@@ -14,7 +14,7 @@ import {
 } from 'react';
 import { cancelLayoutFrame, scheduleLayoutFrame } from './interaction-frame-scheduler';
 import { PANE_DOCK_CLOSE_EVENT } from './pane-dock-chrome';
-import { paneOverlayRoom } from './pane-side-dock-model';
+import { commitWidthPref, paneOverlayRoom } from './pane-side-dock-model';
 import {
   getSessionPanelShown,
   getSidePanelPosition,
@@ -130,53 +130,13 @@ export function useSideFileProblems(hasSideFile: boolean) {
 }
 export type SideFileProblemsState = ReturnType<typeof useSideFileProblems>;
 
-export const commitWidthPref = (key: string, value: number) => {
-  try {
-    window.localStorage.setItem(key, String(value));
-  } catch {
-    /* session-only */
-  }
-};
-
-/**
- * Drag-resize of the panel column: every surface (panel, browser/file,
- * terminal) shares one width preference, which a gesture previews and
- * commits. A cancel restores the stored preference as it stood when the
- * gesture began, not the constrained rendered width it reports.
- */
-export function usePanelWidthDrag({
-  dockPref,
-  setDockPref,
-  storageKey,
-  preview,
-}: {
-  dockPref: number;
-  setDockPref: (width: number) => void;
-  storageKey: string;
-  preview?: (width: number | null) => void;
-}) {
-  // The stored preference as it stood when a panel resize gesture began: a
-  // cancel restores it rather than the constrained rendered width.
-  const panelWidthSnapshot = useRef<number | null>(null);
+/** What the resize edge of a panel reports while its width is dragged: only the
+ *  preview moves until the width is committed, so a cancel leaves the stored
+ *  preference as it was, not at the constrained rendered width. */
+export function panelWidthDrag(preview: (width: number | null) => void, commit: (width: number) => void) {
   return (next: number, phase: 'preview' | 'commit' | 'cancel') => {
-    if (phase === 'preview' && panelWidthSnapshot.current === null) panelWidthSnapshot.current = dockPref;
-    if (phase === 'cancel') {
-      const snapshot = panelWidthSnapshot.current;
-      panelWidthSnapshot.current = null;
-      preview?.(null);
-      if (snapshot !== null) setDockPref(snapshot);
-      return;
-    }
-    if (phase === 'preview' && preview) {
-      preview(next);
-      return;
-    }
-    if (phase === 'commit') {
-      panelWidthSnapshot.current = null;
-      preview?.(null);
-    }
-    setDockPref(next);
-    if (phase === 'commit') commitWidthPref(storageKey, next);
+    preview(phase === 'preview' ? next : null);
+    if (phase === 'commit') commit(next);
   };
 }
 

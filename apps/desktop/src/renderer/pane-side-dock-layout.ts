@@ -1,6 +1,8 @@
 import {
+  PANE_SIDE_DOCK_BORDERS_WIDTH,
   PANE_SIDE_DOCK_MAX_WIDTH,
   PANE_SIDE_DOCK_MIN_WIDTH,
+  PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
   paneDiffStacks,
   paneOverlayRoom,
   paneSidePresentation,
@@ -19,6 +21,7 @@ export function resolveDockLayout({
   sessionPref,
   panelPref,
   diffPref,
+  panelFloor = panelPref,
 }: {
   cellWidth: number;
   room: number;
@@ -30,6 +33,8 @@ export function resolveDockLayout({
   sessionPref: number;
   panelPref: number;
   diffPref: number;
+  /** What the panel beside a diff narrows to before the pair covers the conversation. */
+  panelFloor?: number;
 }) {
   const panelDesired = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(panelPref, PANE_SIDE_DOCK_MAX_WIDTH));
   const diffDesired = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(diffPref, PANE_SIDE_DOCK_MAX_WIDTH));
@@ -39,28 +44,48 @@ export function resolveDockLayout({
   let columnMin = PANE_SIDE_DOCK_MIN_WIDTH;
   if (sessionSurfaceShowing) columnMin = sessionMin;
   else if (pairShowing) columnMin = pairMin;
-  // Overlay decision: the diff PAIR never shrinks inline — the moment panel+diff no longer fit beside the
-  // conversation floor, the whole unit floats over the pane. View/browser
+  // Overlay decision: beside the conversation only the panel of a diff PAIR shrinks, down to its floor (its own width
+  // unless given) — the moment that and the diff no longer fit, the whole unit floats over the pane. View/browser
   // modes shrink toward their own minimum first.
   let inlineFloor = columnMin;
-  if (pairShowing) inlineFloor = panelDesired + diffDesired;
+  if (pairShowing) inlineFloor = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(panelFloor, panelDesired)) + diffDesired;
   else if (sessionSurfaceShowing) inlineFloor = sessionMin;
   const ladder = paneSidePresentation({ cellWidth, room, columnMin, inlineFloor });
   const fullTakeover = openNow && ladder.presentation === 'full';
   const overlay = openNow && ladder.presentation !== 'beside';
   const avail = openNow ? ladder.avail : room;
-  let asideTarget = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(panelPref, avail));
+  // A stacked diff is all the column shows.
+  let asideTarget = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(twoDepth ? diffPref : panelPref, avail));
   if (fullTakeover) asideTarget = cellWidth;
   else if (sessionSurfaceShowing) {
     asideTarget = Math.max(sessionMin, Math.min(sessionPref, avail));
   } else if (pairShowing) {
-    asideTarget = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(panelDesired, avail - PANE_SIDE_DOCK_MIN_WIDTH));
+    const diffKeeps = ladder.presentation === 'beside' ? diffDesired : PANE_SIDE_DOCK_MIN_WIDTH;
+    asideTarget = Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(panelDesired, avail - diffKeeps));
   }
   const baseAsideWidth = Math.round(asideTarget);
   const diffWidth = pairShowing
     ? Math.round(Math.max(PANE_SIDE_DOCK_MIN_WIDTH, Math.min(diffDesired, avail - baseAsideWidth)))
     : 0;
   return { diffDesired, twoDepth, pairShowing, overlay, baseAsideWidth, diffWidth };
+}
+
+/** How wide the dock stands, borders included, at the side of a pane cell `cellWidth` wide with one surface of width
+ *  `pref` in it. */
+export function paneDockSheetWidth(cellWidth: number, pref: number): number {
+  const { baseAsideWidth } = resolveDockLayout({
+    cellWidth,
+    room: paneSideRoom(cellWidth, PANE_SIDE_DOCK_SHEET_FRAME_WIDTH),
+    openNow: true,
+    mobileSheet: false,
+    diffShowing: false,
+    sessionSurfaceShowing: true,
+    sessionMin: PANE_SIDE_DOCK_MIN_WIDTH,
+    sessionPref: pref,
+    panelPref: pref,
+    diffPref: pref,
+  });
+  return Math.min(cellWidth, baseAsideWidth + PANE_SIDE_DOCK_BORDERS_WIDTH);
 }
 
 type DockLayoutInput = Omit<Parameters<typeof resolveDockLayout>[0], 'room' | 'cellWidth'>;

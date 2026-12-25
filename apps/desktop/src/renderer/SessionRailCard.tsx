@@ -12,11 +12,9 @@ import {
   sessionRailFit,
   setSessionRailWidth,
   useSessionRailSlot,
-  useSessionRailWidth,
 } from './session-rail-layout';
 import { useSessionRailSectionMenu } from './session-rail-section-menu';
-import { SESSION_RAIL_WIDTH_KEY } from './pane-side-dock-model';
-import { usePanelWidthDrag } from './pane-side-dock-hooks';
+import { panelWidthDrag } from './pane-side-dock-hooks';
 import { useSideViewColumn } from './side-view-drag';
 import { SESSION_PART } from './side-view-groups';
 import { KeptScroll, SideViewSash, useSideViewSplit } from './side-view-split';
@@ -153,23 +151,19 @@ export function SessionRailCard({
   }, [reserve, width, covered]);
   // Imperative DOM preview during drag keeps width subscribers from re-rendering
   // every frame; the shared store updates once on commit.
-  const dragRailWidth = usePanelWidthDrag({
-    dockPref: useSessionRailWidth(),
-    setDockPref: (next) => setSessionRailWidth(next, false),
-    storageKey: SESSION_RAIL_WIDTH_KEY,
-    preview: (next) => {
-      if (next === null) {
-        applyRailDom(root.current, covered, width, reserve);
-        return;
-      }
-      const cell = root.current?.parentElement;
-      if (!root.current || !cell || covered) return;
-      const cellWidth = cell.clientWidth;
-      const fitted = cellWidth > 0 ? sessionRailFit({ cellWidth, railPref: next }) : { width: next, reserve };
-      root.current.style.width = `${fitted.width}px`;
-      sizeRailNeighbours(cell, fitted);
-    },
-  });
+  const previewRailWidth = (next: number | null) => {
+    if (next === null) {
+      applyRailDom(root.current, covered, width, reserve);
+      return;
+    }
+    const cell = root.current?.parentElement;
+    if (!root.current || !cell || covered) return;
+    const cellWidth = cell.clientWidth;
+    const fitted = cellWidth > 0 ? sessionRailFit({ cellWidth, railPref: next }) : { width: next, reserve };
+    root.current.style.width = `${fitted.width}px`;
+    sizeRailNeighbours(cell, fitted);
+  };
+  const dragRailWidth = panelWidthDrag(previewRailWidth, (next) => setSessionRailWidth(next, true));
   const { resizeHandleProps } = useSidePanelWidth({
     side: 'right',
     widthRange: WIDTH_RANGE,

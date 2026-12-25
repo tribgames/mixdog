@@ -12,11 +12,11 @@ import { useVisualizeAvailable } from './visualize-store';
 import { publishPhoneDockSwitch, type PhoneDockSwitchItem } from './phone-dock-switch';
 import {
   clampPaneDockHeight,
-  commitWidthPref,
   PANE_SIDE_DOCK_DEFAULT_HEIGHT,
   PANE_SIDE_DOCK_HEIGHT_KEY,
   PANE_SIDE_DOCK_MIN_HEIGHT,
   paneDockResizeAxis,
+  panelWidthDrag,
   useDiffColumnResize,
   useDockCellWidth,
   useDockCloseRequest,
@@ -25,7 +25,6 @@ import {
   useDockMounting,
   useDockRoomHeight,
   useInlineDockFlag,
-  usePanelWidthDrag,
   useSessionPanelShown,
   useSheetExit,
   useSidePanelPlacement,
@@ -35,13 +34,9 @@ import { PaneDockSurfaceSlot } from './pane-side-dock-surface-slot';
 import { DeferredPersistentSurface } from './PaneSurfaceGate';
 import { isActiveResize, onActiveResizeEnd } from './resize-gesture';
 import {
-  PANE_SIDE_DOCK_WIDTH_KEY,
-  PANE_SIDE_DOCK_DEFAULT_WIDTH,
   PANE_SIDE_DOCK_MIN_WIDTH,
   PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH,
   PANE_SIDE_DOCK_MAX_WIDTH,
-  PANE_SIDE_DOCK_DIFF_WIDTH_KEY,
-  PANE_SIDE_DOCK_DIFF_DEFAULT_WIDTH,
   PANE_SIDE_DOCK_SHEET_FRAME_WIDTH,
   PANE_DOCK_BROWSER_SURFACE,
   PANE_DOCK_TERMINAL_SURFACE,
@@ -52,11 +47,19 @@ import {
   paneDiffShowing,
   paneDockActiveRoot,
   readStoredWidth,
-  readSharedDockWidth,
   type PaneSideDockDiff,
   type PaneSideDockFolder,
   type PaneSideDockEntry,
 } from './pane-side-dock-model';
+import {
+  type PaneDockContent,
+  pairedPanelFloor,
+  paneDockContent,
+  paneDockDefaultWidth,
+  paneDockWidthKey,
+  setPaneDockWidth,
+  usePaneDockWidth,
+} from './pane-side-dock-width';
 
 import { DIFF_STARTUP_DELAY_MS, ReadyGitDiffPane } from './app-shell-components';
 import { FileText as FileIcon } from 'lucide-react';
@@ -87,7 +90,6 @@ import {
 } from './session-rail-layout';
 
 export {
-  PANE_SIDE_DOCK_DEFAULT_WIDTH,
   PANE_SIDE_DOCK_MIN_WIDTH,
   PANE_SIDE_DOCK_MAX_WIDTH,
   PANE_SIDE_DOCK_DIFF_DEFAULT_WIDTH,
@@ -119,7 +121,6 @@ export {
   withPaneDockDiffOpened,
   withPaneDockDiffClosed,
   readStoredWidth,
-  readSharedDockWidth,
 } from './pane-side-dock-model';
 export type { PaneSideDockDiff, PaneSideDockFolder, PaneSideDockEntry } from './pane-side-dock-model';
 export type { PaneSideDockFile };
@@ -163,19 +164,6 @@ export function useRetainedDiff(diff: PaneSideDockDiff | null): PaneSideDockDiff
     };
   }, [diff]);
   return retained;
-}
-
-function useDockWidthPrefs() {
-  const [dockPref, setDockPref] = useState(readSharedDockWidth);
-  const [diffPref, setDiffPref] = useState(() =>
-    readStoredWidth(
-      PANE_SIDE_DOCK_DIFF_WIDTH_KEY,
-      PANE_SIDE_DOCK_MIN_WIDTH,
-      PANE_SIDE_DOCK_MAX_WIDTH,
-      PANE_SIDE_DOCK_DIFF_DEFAULT_WIDTH
-    )
-  );
-  return { dockPref, setDockPref, diffPref, setDiffPref };
 }
 
 /** The desktop header row for the diff and the panel views. */
@@ -403,18 +391,6 @@ function paneDockShowing(entry: PaneSideDockEntry, openNow: boolean) {
   };
 }
 
-/** The panel column's drag range: the same for every surface. */
-const PANE_SIDE_DOCK_WIDTH_RANGE = {
-  min: PANE_SIDE_DOCK_MIN_WIDTH,
-  max: PANE_SIDE_DOCK_MAX_WIDTH,
-  initial: PANE_SIDE_DOCK_DEFAULT_WIDTH,
-};
-const PANE_SIDE_DOCK_AGENT_SESSION_WIDTH_RANGE = {
-  min: PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH,
-  max: PANE_SIDE_DOCK_MAX_WIDTH,
-  initial: PANE_SIDE_DOCK_DEFAULT_WIDTH,
-};
-
 /** Expanded, the panel fills the sheet (minus its borders and the diff pair column). */
 function expandedAsideWidth(
   baseAsideWidth: number,
@@ -596,7 +572,8 @@ function renderPaneDockMain(
     surfaces,
     surfacesActive,
     asideWidth,
-    panelWidthDrag,
+    onWidthDrag,
+    widthKey,
     widthRange,
     widthResizable,
   }: {
@@ -607,8 +584,9 @@ function renderPaneDockMain(
     surfaces: ReactNode;
     surfacesActive: boolean;
     asideWidth: number;
-    panelWidthDrag: ReturnType<typeof usePanelWidthDrag>;
-    widthRange: typeof PANE_SIDE_DOCK_WIDTH_RANGE;
+    onWidthDrag: ReturnType<typeof panelWidthDrag>;
+    widthKey: string;
+    widthRange: { min: number; max: number; initial: number };
     widthResizable: boolean;
   }
 ) {
@@ -628,8 +606,9 @@ function renderPaneDockMain(
         surfacesActive={surfacesActive}
         descriptors={descriptors}
         onSelect={onSelect}
+        widthStorageKey={widthKey}
         widthOverride={asideWidth}
-        onWidthDrag={panelWidthDrag}
+        onWidthDrag={onWidthDrag}
         widthRange={widthRange}
         resizable={widthResizable}
         // A sub-agent's conversation under a surface is not shown, so it runs nothing until uncovered; Visualize stays
@@ -784,7 +763,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const { browserShowing, terminalShowing, widthSurfaceShowing, diffShowing, sessionDiffPanelShowing } = showing;
   // The dock measures its own pane cell (see resolveDockLayout).
-  const { dockPref, setDockPref, diffPref, setDiffPref } = useDockWidthPrefs();
+  const panelContent = paneDockContent(entry);
+  const dockPref = usePaneDockWidth(panelContent);
+  const diffPref = usePaneDockWidth('diff');
   // The dock header mounts the diff controls; the pane body shares this state.
   const diffView = useDiffViewState('pane-side-dock');
   const inlineDock = useRef(false);
@@ -849,19 +830,13 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
   });
   const previewPanelWidthRef = useRef<(width: number | null) => void>(() => {});
   const previewDiffWidthRef = useRef<(width: number | null) => void>(() => {});
-  const panelWidthDrag = usePanelWidthDrag({
-    dockPref,
-    setDockPref,
-    storageKey: PANE_SIDE_DOCK_WIDTH_KEY,
-    preview: (width) => previewPanelWidthRef.current(width),
-  });
   const diffResizeProps = useDiffColumnResize({
     diffPref,
-    setDiffPref,
+    setDiffPref: (width) => setPaneDockWidth('diff', width, false),
     getDiffWidth: () => diffWidth,
     minWidth: PANE_SIDE_DOCK_MIN_WIDTH,
     maxWidth: PANE_SIDE_DOCK_MAX_WIDTH,
-    commitWidth: (width) => commitWidthPref(PANE_SIDE_DOCK_DIFF_WIDTH_KEY, width),
+    commitWidth: (width) => setPaneDockWidth('diff', width, true),
     preview: (width) => previewDiffWidthRef.current(width),
   });
   const retainedDiff = useRetainedDiff(entry.diff);
@@ -924,6 +899,7 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
         sessionMin: showing.agentSessionShowing ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH : PANE_SIDE_DOCK_MIN_WIDTH,
         sessionPref: panelPref,
         panelPref,
+        panelFloor: pairedPanelFloor(panelContent, panelPref),
         diffPref: diffPrefValue,
       },
     });
@@ -976,7 +952,9 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
       diffEl.style.setProperty('--pane-dock-diff-width', `${previewLayout.dock.diffWidth}px`);
     }
   };
-  previewPanelWidthRef.current = (next) => applyDockPreview(next, null);
+  // A stacked diff is all the column shows, at the diff's width.
+  const columnContent: PaneDockContent = twoDepth ? 'diff' : panelContent;
+  previewPanelWidthRef.current = (next) => (twoDepth ? applyDockPreview(null, next) : applyDockPreview(next, null));
   previewDiffWidthRef.current = (next) => applyDockPreview(null, next);
   const railVisible = railWanted && !railCovered;
   committedEdge.current = `${placement}|${openNow}|${overlay}|${dockExpanded}|${asideWidth}|${pairShowing ? diffWidth : 0}|${bottom ? dockHeight : 0}|${railVisible}|${railWidth}|${railReserve}`;
@@ -1065,10 +1043,18 @@ export function PaneSideDock(rawProps: PaneSideDockProps) {
               surfaces,
               surfacesActive: bodyShowing.sessionSurfaceShowing || twoDepth,
               asideWidth,
-              panelWidthDrag,
-              widthRange: bodyShowing.agentSessionShowing
-                ? PANE_SIDE_DOCK_AGENT_SESSION_WIDTH_RANGE
-                : PANE_SIDE_DOCK_WIDTH_RANGE,
+              onWidthDrag: panelWidthDrag(
+                (width) => previewPanelWidthRef.current(width),
+                (width) => setPaneDockWidth(columnContent, width, true)
+              ),
+              widthKey: paneDockWidthKey(columnContent),
+              widthRange: {
+                min: bodyShowing.agentSessionShowing
+                  ? PANE_SIDE_DOCK_AGENT_SESSION_MIN_WIDTH
+                  : PANE_SIDE_DOCK_MIN_WIDTH,
+                max: PANE_SIDE_DOCK_MAX_WIDTH,
+                initial: paneDockDefaultWidth(columnContent),
+              },
               // Below the chat the panel fills the width; only the diff pair
               // keeps its width edge (between the diff and the panel).
               widthResizable: !bottom || pairShowing,

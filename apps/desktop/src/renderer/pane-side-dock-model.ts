@@ -83,13 +83,8 @@ export function paneDockOwners(leaves: readonly PaneLeaf[]): Record<string, stri
 export const PANE_SIDE_DOCK_KEY = 'mixdog.desktop.pane-side-dock.v1';
 /** The session panel's one width for every pane. */
 export const SESSION_RAIL_WIDTH_KEY = 'mixdog.desktop.session-rail-width.v1';
-/** One shared width preference for every side-dock surface (panel, browser/
- *  file, terminal): resizing any of them sets the width the next one opens at.
- *  v2 replaces the per-surface v1 keys, which are no longer read except the
- *  browser one below as the first-run seed. */
-export const PANE_SIDE_DOCK_WIDTH_KEY = 'mixdog.desktop.pane-side-dock-width.v2';
-const PANE_SIDE_DOCK_LEGACY_BROWSER_WIDTH_KEY = 'mixdog.desktop.pane-side-dock-browser-width.v1';
-/** Every side-dock surface opens at this width. */
+/** The default of the terminal, a sub-agent's conversation and the diff, and
+ *  what a wider default gives way to beside a diff (pairedPanelFloor). */
 export const PANE_SIDE_DOCK_DEFAULT_WIDTH = 500;
 /** Every side-dock surface floors at the same width (Claude stops at ~282px);
  *  anything narrower is the overlay/takeover ladder's job. */
@@ -104,10 +99,11 @@ export const PANE_SIDE_DOCK_MAX_WIDTH = 1160;
  *  the browser's. */
 export const PANE_SIDE_DOCK_DIFF_WIDTH_KEY = 'mixdog.desktop.pane-side-dock-diff-width.v1';
 export const PANE_SIDE_DOCK_DIFF_DEFAULT_WIDTH = PANE_SIDE_DOCK_DEFAULT_WIDTH;
+export const PANE_SIDE_DOCK_BORDERS_WIDTH = 2;
 /** The dock is its own floating sheet: its left gap plus the two 1px borders
  *  come on top of the measured column width on desktop. Keep in step with
  *  --mx-sheet-gap in pane-layout.css. */
-export const PANE_SIDE_DOCK_SHEET_FRAME_WIDTH = 2 + 2;
+export const PANE_SIDE_DOCK_SHEET_FRAME_WIDTH = 2 + PANE_SIDE_DOCK_BORDERS_WIDTH;
 /** A sheet floating over the conversation leaves it this much on its left. */
 export const PANE_SIDE_OVERLAY_INSET = 48;
 /** Where a sheet at a pane's right edge stands: beside the conversation,
@@ -931,20 +927,10 @@ export function readStoredWidth(key: string, min: number, max: number, initial: 
   }
 }
 
-/** The shared dock width: the v2 key wins whenever it holds anything (a
- *  corrupt value falls back to the default); only an absent or empty v2 seeds
- *  from the legacy browser key. */
-export function readSharedDockWidth(): number {
-  let hasCurrent = false;
+export function commitWidthPref(key: string, value: number): void {
   try {
-    hasCurrent = Boolean(window.localStorage.getItem(PANE_SIDE_DOCK_WIDTH_KEY));
+    window.localStorage.setItem(key, String(value));
   } catch {
-    /* unreadable storage: defaults */
+    /* session-only */
   }
-  return readStoredWidth(
-    hasCurrent ? PANE_SIDE_DOCK_WIDTH_KEY : PANE_SIDE_DOCK_LEGACY_BROWSER_WIDTH_KEY,
-    PANE_SIDE_DOCK_MIN_WIDTH,
-    PANE_SIDE_DOCK_MAX_WIDTH,
-    PANE_SIDE_DOCK_DEFAULT_WIDTH
-  );
 }

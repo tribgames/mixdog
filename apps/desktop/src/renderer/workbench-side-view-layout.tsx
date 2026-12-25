@@ -238,7 +238,7 @@ interface WorkbenchSidePanelProps {
   /** Pane-embedded panel: keeps the horizontal tabs header, skips the window
    *  sheet-band CSS and the idle pre-retain of every view. */
   embedded?: boolean;
-  /** Width preference override; pane docks share one key across panes. */
+  /** Where the width is stored. Another key means another width: a drag of the former one ends without effect. */
   widthStorageKey?: string;
   /** Width clamp override; pane docks widen past the window panel ceiling
    *  because browser/diff surfaces need the room. */
@@ -419,6 +419,13 @@ export function useSidePanelWidth({
     }
     commitWidth(pending);
   });
+  const { cancel: cancelResize } = resizeGesture;
+  const resizedKey = useRef(widthKey);
+  useLayoutEffect(() => {
+    if (resizedKey.current === widthKey) return;
+    resizedKey.current = widthKey;
+    cancelResize();
+  }, [widthKey, cancelResize]);
   const resizeHandleProps = {
     onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
       if (event.button !== 0) return;
@@ -450,7 +457,7 @@ export function useSidePanelWidth({
     },
     ...resizeGesture.handlers,
   };
-  return { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth };
+  return { effectiveWidth, widthMin, widthMax, widthInitial, resizeHandleProps, commitWidth };
 }
 
 /** The destination shown: its views under one another, and the sashes that change their heights. The other views mounted
@@ -542,7 +549,7 @@ export function WorkbenchSidePanel({
   const root = selectedGroup[0] ?? null;
   const mounted = useRetainedViews(groups, selectedGroup, embedded);
   const panelRef = useRef<HTMLElement | null>(null);
-  const { effectiveWidth, widthMin, widthMax, resizeHandleProps, commitWidth } = useSidePanelWidth({
+  const { effectiveWidth, widthMin, widthMax, widthInitial, resizeHandleProps, commitWidth } = useSidePanelWidth({
     side,
     widthStorageKey,
     widthRange,
@@ -591,6 +598,7 @@ export function WorkbenchSidePanel({
             event.preventDefault();
             commitWidth(next);
           }}
+          onDoubleClick={onWidthDrag && (() => commitWidth(widthInitial))}
           {...resizeHandleProps}
         />
       )}

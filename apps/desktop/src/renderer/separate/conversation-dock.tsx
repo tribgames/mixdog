@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { DesktopBrowserOpenRequest } from '../../shared/contract';
-import type { SeparateHandover } from '../../shared/separate-window';
+import type { SeparateHandover, SeparatePanelKind } from '../../shared/separate-window';
 import { DESKTOP_WORKSPACE_MIN_WIDTH } from '../../shared/window-layout';
 import { agentPoolStore } from '../agent-activity-model';
 import { bindAppFrameSideFileGuard } from '../app-root/app-frame-side-file-guard';
@@ -66,8 +66,8 @@ export interface DockControls {
   revealBrowser(request: BrowserPageRequest): void;
   /** The host's own request for the browser: an agent's page, a hand-over. */
   browserAsked(request: DesktopBrowserOpenRequest): void;
-  /** A panel is held over the window, or no longer. */
-  mark(held: boolean): void;
+  /** The panel held over the window, null once none is. */
+  mark(held: SeparatePanelKind | null): void;
 }
 
 export interface ConversationDockProps {
@@ -224,7 +224,7 @@ export default function ConversationDock({
     browserAsked: (request) => browserRequests.current(request, true, false),
     mark: (held) => {
       const box = document.querySelector(`.pane-cell[data-pane-id="${leaf.id}"]`)?.getBoundingClientRect();
-      markPlace(held && box ? aimBeside({ x: box.right - 1, y: box.bottom - 1 }, { id: leaf.id, box }) : null);
+      markPlace(held && box ? aimBeside(held, { x: box.right - 1, y: box.bottom - 1 }, { id: leaf.id, box }) : null);
     },
   } satisfies DockControls);
   useLayoutEffect(() => {

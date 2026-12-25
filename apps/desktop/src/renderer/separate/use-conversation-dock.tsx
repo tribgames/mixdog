@@ -2,7 +2,7 @@
 // asked of it meanwhile waits, and loads it.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import type { SeparateHandover, SeparatePanelKind } from '../../shared/separate-window';
+import type { SeparateHandover, SeparatePanelKind, SeparatePart } from '../../shared/separate-window';
 import { agentPoolStore, preloadAgentPool } from '../agent-activity-model';
 import { isAgentChatSession } from '../agent-chat-mode';
 import { OPEN_AGENT_PANEL_EVENT } from '../agent-panel-tab';
@@ -43,7 +43,7 @@ const CLOSED: DockShown = { root: null, open: false };
 const NO_VIEWS: readonly WorkbenchSideViewId[] = [];
 const noop = (): void => undefined;
 
-const isPanel = (view: WorkbenchSideViewId): view is SeparatePanelKind =>
+const isPanel = (view: WorkbenchSideViewId | SeparatePart['kind']): view is SeparatePanelKind =>
   view === 'terminal' || view === 'browser' || view === 'visualize';
 
 function useOwnLayout() {
@@ -171,7 +171,7 @@ export function useConversationDock({
   }, [terminalRan, whileAway]);
 
   const joins = useStableEvent((panel: JoiningPanel) => {
-    ask((dock) => dock.mark(false));
+    ask((dock) => dock.mark(null));
     void joinPanel(panel).then(() => ask((dock) => dock.select(panel.part.kind)));
   });
   useEffect(() => {
@@ -186,9 +186,10 @@ export function useConversationDock({
         if (part.kind === 'terminal' || part.kind === 'browser' || part.kind === 'visualize')
           joins({ part, handover: given });
       }),
-      self.onHeld((_part, point) => {
+      self.onHeld(({ kind }, point) => {
         // Also off again before the dock that was asked to mark it stands.
-        if (point || controls.current || waiting.current.length) ask((dock) => dock.mark(point !== null));
+        if (point || controls.current || waiting.current.length)
+          ask((dock) => dock.mark(point && isPanel(kind) ? kind : null));
       }),
     ];
     return () => {
