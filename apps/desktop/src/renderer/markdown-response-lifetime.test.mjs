@@ -1381,14 +1381,14 @@ test('text an update adds to an open list the worker parses shows before that pa
   );
 });
 
-test('a parse of an open block’s last lines slower than the budget is not run again at that length, and the text still shows', async (t) => {
+test('a parse of what an open block added since its parse landed, slower than the budget, is not run again: the text goes on from what shows', async (t) => {
   const { root, document } = installTestDom(t, { rootId: 'root' });
   await preloadSyncMarkdownParser();
   let clock = 0;
   let step = 9;
   t.mock.method(performance, 'now', () => (clock += step));
   const before = OPEN_LIST;
-  const first = `${before}\n- added item! with **bold** words`;
+  const first = `${before}${'\n- added item! with **bold** words'.repeat(40)}`;
   const run = await updateOpenList(root, document, 'slow', before, first);
   assert.ok(run.parsedNow.length > 0, 'the added item parsed on the main thread, slowly');
   const slowAt = Math.min(...run.parsedNow);
@@ -1415,15 +1415,16 @@ test('an escaped pipe shown parsed keeps showing when one slow parse leaves its 
   const lead = `Opening ${'word '.repeat(830)}Run \`ls | wc -l\` to`;
   assert.ok(lead.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS, 'the open paragraph parses on the worker');
   // The parse of ` count, ` after the landed parse runs slowly: no last line that long parses again in the render. The
-  // pipe's line after `or` parses (`x a \| `, shorter) and shows `a |`; once ` b a` follows, it is too long and shows as
-  // written, `a \| b a`: the pipe shows again behind its backslash.
+  // pipe's line after `or` parses (`x a \| `, shorter) and shows `a |`; once ` b a …` follows, more than the page parses in
+  // a render, it shows as written, `a \| b a …`: the pipe shows again behind its backslash.
+  const longer = 'and more '.repeat(460);
   const steps = [
     { text: lead, answer: true },
     { text: `${lead} count, `, answer: true, slow: true },
     { text: `${lead} count, or`, answer: true },
     { text: `${lead} count, or a \\| `, shows: 'ora|' },
-    { text: `${lead} count, or a \\| b a`, shows: 'ora\\|ba' },
-    { text: `${lead} count, or a \\| b as text.\n\nAfter.` },
+    { text: `${lead} count, or a \\| b a ${longer}`, shows: `ora\\|ba${longer.replaceAll(' ', '')}` },
+    { text: `${lead} count, or a \\| b a ${longer}as text.\n\nAfter.` },
   ];
   let before = [];
   const check = (when, delivered) => {
@@ -1454,6 +1455,6 @@ test('an escaped pipe shown parsed keeps showing when one slow parse leaves its 
     await show();
     check('a later answer', steps.at(-1).text);
   }
-  assert.ok(shownTextOf(before).endsWith('ora|bastext.After.'), shownTextOf(before).slice(-30));
+  assert.ok(shownTextOf(before).endsWith(`ora|ba${longer.replaceAll(' ', '')}astext.After.`), shownTextOf(before).slice(-30));
   live.doc.retire();
 });

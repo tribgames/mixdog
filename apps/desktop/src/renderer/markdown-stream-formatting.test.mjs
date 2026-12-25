@@ -266,3 +266,94 @@ for (const [kind, source] of Object.entries(LANDING)) {
     assert.deepEqual(off.slice(0, 4), [], `${off.length} landings`);
   });
 }
+
+/** Long blocks whose text a reader sees as items, rows or links. Shown as written, the markers, blank lines and link
+ *  destinations draw the reply taller than it is, and it shrinks as the parse lands. */
+const LINES = {
+  'loose items': Array.from({ length: 40 }, (_, at) => `${at + 1}. **Item ${at}** ${words(9, at)}`).join('\n\n'),
+  'tight items': listOf(40),
+  'table rows': tableOf(70),
+  'quoted items': Array.from({ length: 70 }, (_, at) => `> - point${at} ${words(6, at)}`).join('\n'),
+  'items, then more': `${listOf(45)}${AFTER}`,
+  'linked prose': Array.from({ length: 70 }, (_, at) => `${words(5, at)} and [link${at}](https://example.org/${at}).`).join(' '),
+};
+for (const [kind, source] of Object.entries(LINES)) {
+  test(`${kind}: no line shows as written while the page parses slowly and the worker lags`, async (t) => {
+    await preloadSyncMarkdownParser();
+    let now = 0;
+    t.mock.method(performance, 'now', () => now);
+    const written = [];
+    for (const size of source.includes('\n') ? [60, 400] : [60, 200]) {
+      let parses = 0;
+      // A phone's page: every parse costs what its length does, one in a while stalls.
+      const live = heldLiveDocument(() => {
+        now += (8 * live.parsedNow.at(-1)) / 1024 + (++parses % 25 === 0 ? SYNC_MARKDOWN_PARSE_BUDGET_MS + 1 : 0);
+      });
+      const asked = new Map();
+      for (let end = size; end < source.length + size; end += size) {
+        live.doc.update(source.slice(0, end));
+        live.doc.flush();
+        for (const entry of live.pending) if (!asked.has(entry)) asked.set(entry, end);
+        // The line being written may go on as written; one that is all of the block may not.
+        const lines = source.includes('\n') ? source.slice(0, end).lastIndexOf('\n') : end;
+        for (const [place, shown] of pagePlaced(live.doc.current())) {
+          if (shown !== 'as written' || place > lines) continue;
+          written.push(`${size} a delivery, at ${end}: …${source.slice(Math.max(0, place - 24), place + 1)}`);
+          break;
+        }
+        for (const [entry, at] of asked) if (end - at >= 3 * size && live.pending.includes(entry)) await live.answer(entry);
+      }
+      live.doc.retire();
+    }
+    assert.deepEqual(written.slice(0, 3), [], `${written.length} deliveries`);
+  });
+}
+
+test('links and emphasis open where uneven deliveries end: the prose after them never shows as written', async (t) => {
+  await preloadSyncMarkdownParser();
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const line = (at) => `Line ${at} has *some* plain words, \`code${at}\`, **much ${words(3, at)}** and a [link](https://example.org/${at}).`;
+  const source = Array.from({ length: 60 }, (_, at) => line(at)).join(' ');
+  let seed = 7;
+  const upTo = (most) => {
+    seed = (seed * 16807) % 2147483647;
+    return seed % most;
+  };
+  const written = [];
+  for (let round = 0; round < 12; round += 1) {
+    const live = heldLiveDocument(() => {
+      now += (8 * live.parsedNow.at(-1)) / 1024;
+    });
+    const due = new Map();
+    for (let end = 0, turn = 0; end < source.length; turn += 1) {
+      for (const [entry, at] of due) if (at <= turn && live.pending.includes(entry)) await live.answer(entry);
+      const from = end;
+      end += 20 + upTo(900);
+      live.doc.update(source.slice(0, end));
+      live.doc.flush();
+      for (const entry of live.pending) if (!due.has(entry)) due.set(entry, turn + 1 + upTo(5));
+      const raw = [...pagePlaced(live.doc.current())].filter(([, shown]) => shown === 'as written');
+      if (raw.length > 0) written.push(`${from} to ${end}: ${raw.length} characters from ${raw[0][0]}`);
+    }
+    live.doc.retire();
+  }
+  assert.deepEqual(written.slice(0, 3), [], `${written.length} deliveries`);
+});
+
+test('lists that follow each other indented stand live as the whole reply’s parse shows them', async () => {
+  await preloadSyncMarkdownParser();
+  // From the tenth item on, three spaces are too few for a nested list: each starts a list of its own.
+  const source = Array.from({ length: 12 }, (_, at) => `${at + 1}. step${at}\n   - why${at}\n   - so${at}`).join('\n\n');
+  const live = heldLiveDocument();
+  // A line's marker shows with what follows it (stream-reveal-hold).
+  for (const { index } of source.matchAll(/\n|$/g)) live.doc.update(source.slice(0, index));
+  const shown = pagePlaced(live.doc.current());
+  live.doc.retire();
+  const whole = lettersPlaced(parseMarkdownToHast(source).children, 0);
+  const off = [...whole].filter(([place, formats]) => shown.get(place) !== formats);
+  assert.deepEqual(
+    off.slice(0, 3).map(([place, formats]) => `${source.slice(place - 12, place + 1)}:${shown.get(place)}, not${formats}`),
+    []
+  );
+});

@@ -234,44 +234,60 @@ function lastPathOf(node: MarkdownAstChild, step: (tag: string, parent: string) 
   }
 }
 
-/** The inline code span or link a parse ends in, its text not closing it yet: healing closed it. */
+/** What a parse ends in that its text does not close yet, healing having closed it: an inline code span, a link or
+ *  emphasis (`mark`). */
 interface OpenAtCover {
   readonly code: boolean;
   readonly link: boolean;
+  readonly mark: boolean;
 }
 
-/** `inner`, prose whose parse ends in the open code span or link `open` names, with that span or link parsed again
- *  (by `parse`) from its opener to the end of its line in `text`, the block's text at `start` in the reply; its offsets
+/** What `ahead`, the closers healing added where a parse's text ends, closes there. */
+const openBefore = (ahead: string): OpenAtCover => ({
+  code: ahead.startsWith('`'),
+  // A link healing closed ends `]()`, or only `)` once the text reached its destination.
+  link: /^`*[*_~]*\]*\(?\)/.test(ahead),
+  mark: /^[*_~]/.test(ahead),
+});
+
+/** `inner`, prose whose parse, of `text` (the block's, at `start` in the reply) up to `covered`, ends in what `open`
+ *  names, parsed again (by `parse`) from the outermost opener still open there to the end of that line; its offsets
  *  count from `base`. When that parse cannot be had or does not give the same element there, the text from the opener
  *  on shows as written: none of it hides inside a span or link healing closed. So do the lines after it (see runOn).
- *  Null when no opener is found. */
+ *  Null when no opener is found, or emphasis did not stay open. */
 function resumedOpen(
   inner: MarkdownAstChild,
   base: number,
   start: number,
   text: string,
+  covered: number,
   open: OpenAtCover,
   parse: (source: string, at: number) => MarkdownAstRoot | null
 ): MarkdownAstChild | null {
   const path = lastPathOf(inner, INLINE_STEP);
-  let opened = open.link ? path.findIndex((link) => link.node.tagName === 'a') : -1;
-  if (opened < 1 && open.code && path[path.length - 1].node.tagName === 'code') opened = path.length - 1;
-  const opener = path[opened]?.node;
-  if (opened < 1 || opener?.offset === undefined) return null;
+  const span =
+    (open.link && path.some((link) => link.node.tagName === 'a')) ||
+    (open.code && path[path.length - 1].node.tagName === 'code');
+  // Whatever holds what is open is open too.
+  const opener = path[1]?.node;
+  if ((!span && !open.mark) || opener?.offset === undefined) return null;
   const from = base + opener.offset - start;
   if (from < 0) return null;
-  const parent = path[opened - 1].node;
-  const before = (parent.children ?? []).slice(0, path[opened].at);
-  let lineEnd = text.indexOf('\n', from);
+  const before = (inner.children ?? []).slice(0, path[1].at);
+  let lineEnd = text.indexOf('\n', Math.max(from, covered));
   if (lineEnd < 0) lineEnd = text.length;
   const after = text.slice(lineEnd).trim() ? [sourceRun(text.slice(lineEnd), start + lineEnd - base)] : [];
-  const paragraph = soleElement(parse(`x${text.slice(from, lineEnd)}`, start + from - 1));
+  // The space lets any emphasis open after the letter.
+  const at = start + from - 2;
+  const root = parse(`x ${text.slice(from, lineEnd)}`, at);
+  const paragraph = soleElement(root);
   const [lead, first, ...others] = paragraph?.tagName === 'p' ? (paragraph.children ?? []) : [];
-  const added =
-    lead?.type === 'text' && lead.value === 'x' && first?.tagName === opener.tagName
-      ? [first, ...others].map((part) => shifted(part, start + from - 1 - base))
-      : [sourceRun(text.slice(from, lineEnd), opener.offset)];
-  return replacedOnPath(path, opened - 1, { ...parent, children: [...before, ...added, ...after] });
+  const same = lead?.type === 'text' && lead.value === 'x ' && first?.tagName === opener.tagName;
+  if (root && !same && !span) return null;
+  const added = same
+    ? [first, ...others].map((part) => shifted(part, at - base))
+    : [sourceRun(text.slice(from, lineEnd), opener.offset)];
+  return { ...inner, children: [...before, ...added, ...after] };
 }
 
 /** The text `node` shows. */
@@ -896,9 +912,16 @@ function withoutFirstCharacter(node: MarkdownAstChild): MarkdownAstChild | null 
 }
 
 /** The only element `root` holds, line breaks aside. */
-function soleElement(root: MarkdownAstRoot | null): MarkdownAstChild | null {
+function soleElement(root: Pick<MarkdownAstChild, 'children'> | null): MarkdownAstChild | null {
   const children = (root?.children ?? []).filter((child) => !isBlankText(child));
   return children.length === 1 && children[0].type === 'element' ? children[0] : null;
+}
+
+/** The only list or table `root` holds, out of the quotes its lines are in. */
+function soleBlock(root: MarkdownAstRoot | null, tag: string): MarkdownAstChild | null {
+  let block = soleElement(root);
+  while (block?.tagName === 'blockquote' && tag !== 'blockquote') block = soleElement(block);
+  return block?.tagName === tag ? block : null;
 }
 
 /** `children` without the line breaks they start with. */
@@ -1134,7 +1157,8 @@ export interface MarkdownReplacement {
 
 export const NO_REPLACEMENT: MarkdownReplacement = { count: 0, from: 0 };
 
-/** An open block past this many characters parses whole again only now and then (tailParseWaits). */
+/** An open block past this many characters parses whole again only now and then (tailParseWaits), and what came since
+ *  its last parse, up to this many, parses again however long that took. */
 const OPEN_BLOCK_REPARSE_FROM = 1024;
 /** And then once this many characters came since its last parse, if no line ended before. */
 const OPEN_BLOCK_REPARSE_AFTER = 256;
@@ -1222,6 +1246,11 @@ export class LiveMarkdownDocument {
   private restAhead: RestParse | null = null;
   /** The last parse run for that rendering. */
   private restParsed: RestParse | null = null;
+  /** The rendering being made could not run a parse it asked for: its text was too long for it. */
+  private restRefused = false;
+  /** The last rendering of the block at `start` that placed its text, up to `through`, and the closers healing added
+   *  there. */
+  private placed: { rows: readonly MarkdownUnit[]; start: number; through: number; ahead: string } | null = null;
   private tailShown = false;
   /** Whether a nonempty tail AST was previously shown before the 64 KiB cap
    *  disabled live parsing for the current open block. */
@@ -1338,6 +1367,7 @@ export class LiveMarkdownDocument {
     this.waiting = [];
     this.tailUnits = [];
     this.floor = NO_FLOOR;
+    this.placed = null;
     this.frozen = EMPTY_ROOT;
     this.last = null;
   }
@@ -1360,6 +1390,7 @@ export class LiveMarkdownDocument {
       this.tailStart = -1;
       this.tailUnits = [];
       this.floor = NO_FLOOR;
+      this.placed = null;
       changed = true;
     }
     if (parts.generation !== this.source) {
@@ -1384,7 +1415,17 @@ export class LiveMarkdownDocument {
       while (next < floor.rows.length && floor.rows[next].from < end) next += 1;
       const rows = floor.rows.slice(first, next);
       const through = Math.min(accountedFor(floor, start, blockText).through, end);
-      let units = rows.length > 0 ? extended(rows, start, blockText, through, this.reads) : null;
+      let units: MarkdownUnit[] | null = null;
+      if (rows.length > 0) {
+        const waits = !root && blockText.slice(through - start).trim() !== '';
+        const placed = waits ? this.goneOn(start, blockText) : null;
+        // Nothing comes to close what healing closed or held back: that text is the reply's.
+        const read = placed && this.restAhead;
+        const whole = read && !read.ahead && !blockText.slice(read.through - start).trim();
+        const reads = whole ? readUpTo(blockText, start, read.through, '') : null;
+        const holds = reads && placed && keeps(rows, placed, null, blockText, start, this.reads, [], reads);
+        units = holds ? placed : extended(rows, start, blockText, through, this.reads);
+      }
       if (root) {
         const parsed = holdingUnits(rows, unitsOf(root, start, start, end));
         if (keeps(rows, parsed, [start, end], blockText, start, this.reads)) units = parsed;
@@ -1573,13 +1614,14 @@ export class LiveMarkdownDocument {
     const ahead = parsedText.slice(agreed);
     // The parse of the open block as it is now shows all of it healing keeps.
     if (parsedText === this.tailParseText) {
+      this.placed = { rows: this.tailUnits, start: this.tailStart, through: covered, ahead };
       return { rows: this.tailUnits, through: covered, ahead, whole: [this.tailStart, covered] };
     }
     const made = this.tailRest;
     if (made?.units === this.tailUnits && made.text === this.tailText) return made.rendering;
-    // A link healing closed ends `]()`, or only `)` once the text reached its destination.
-    const context = { code: ahead.startsWith('`'), link: /^`*[*_~]*\]*\(?\)/.test(ahead) };
-    const rows = this.withUnparsedRest(this.tailUnits, this.tailStart, this.tailText, covered, context);
+    let rows = this.withUnparsedRest(this.tailUnits, this.tailStart, this.tailText, covered, ahead);
+    // Too much came since that parse to place in this render: it goes on from a rendering that placed most of it.
+    if (this.restRefused) rows = this.goneOn(this.tailStart, this.tailText) ?? rows;
     // The last parse shown accounts for the text when only white space comes after what it read.
     const read = this.restAhead;
     const last = read && !this.tailText.slice(read.end - this.tailStart).trim() ? read : null;
@@ -1593,6 +1635,7 @@ export class LiveMarkdownDocument {
       read: readUpTo(this.tailText, this.tailStart, reached.through, reached.ahead),
     };
     this.tailRest = { units: this.tailUnits, text: this.tailText, rendering };
+    if (last && !this.restRefused) this.placed = { rows, start: this.tailStart, through: last.through, ahead: last.ahead };
     return rendering;
   }
 
@@ -1601,31 +1644,63 @@ export class LiveMarkdownDocument {
     this.tailParseText = this.tailParse ? healStreamingMarkdownTail(this.tailText, this.healScan) : '';
   }
 
-  /** `units`, a parse of the text of the block at `start` up to `covered` (`context`: the inline code span or link that
-   *  parse ends in, open in the text), showing all of `text`, the block's text now. What their parse has not reached
+  /** `units`, a parse of the text of the block at `start` up to `covered` (`ahead`: the closers healing added there),
+   *  showing all of `text`, the block's text now. What their parse has not reached
    *  shows at once, as near as can be to how the block's parse will show it: a list's last items, a quote's last block
-   *  and a table's last rows parse again from the line they start on, the table's head with them; an open code span or
-   *  link parses again from its opener; other prose parses after the line it continues; code shows the lines its block
+   *  and a table's last rows parse again from the line they start on, the table's head with them; an open code span, link
+   *  or emphasis parses again from its opener; other prose parses after the line it continues; code shows the lines its block
    *  gives it. Those parses take at most SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS characters and SYNC_MARKDOWN_PARSE_BUDGET_MS
-   *  of the render, none of a length that once parsed slower than that; text they cannot place runs on as its source.
-   *  New text so never waits for a parse. */
+   *  of the render, none of a length that once parsed slower than that (`added`: only the first bound holds); text they
+   *  cannot place runs on as its source. New text so never waits for a parse. */
   private withUnparsedRest(
     units: readonly MarkdownUnit[],
     start: number,
     text: string,
     covered: number,
-    context: OpenAtCover
+    ahead: string,
+    added = false
   ): MarkdownUnit[] {
     this.restAhead = null;
     this.restParsed = null;
+    this.restRefused = false;
     const last = units[units.length - 1];
     const end = start + text.length;
     const from = Math.max(0, covered - start);
     if (!last?.node || from >= text.length || !text.slice(from).trim()) return units.slice();
-    const node = this.runOn(last.node, last.base, start, text, from, context);
+    const node = this.runOn(last.node, last.base, start, text, from, openBefore(ahead), added);
     if (node) return [...units.slice(0, -1), { ...last, node, end }];
     // Nothing in the last unit holds text: the rest shows as a paragraph of its own.
     return [...units, restRow(start + from, text.slice(from), end)];
+  }
+
+  /** The block at `start` as the last rendering that placed all its text showed it (`placed`), going on to `text`, its
+   *  text now; null when there is none, or more came since than this render may parse. However slow the page parses, that
+   *  is parsed: it is about what one update added, and shown as written its markers, link destinations and blank lines
+   *  would stand taller than their parse, the reply shrinking as that lands. */
+  private goneOn(start: number, text: string): MarkdownUnit[] | null {
+    const placed = this.placed;
+    if (placed?.start !== start || placed.through > start + text.length) return null;
+    const rows = this.withUnparsedRest(placed.rows, start, text, placed.through, placed.ahead, true);
+    return this.restRefused ? null : rows;
+  }
+
+  /** Parses pieces of a block for one rendering of it, within what one render may take (withUnparsedRest). `added`: the
+   *  rendering goes on from the one before it (goneOn), whatever time that takes. */
+  private withinBudget(added: boolean) {
+    let budget = SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS;
+    let spent = 0;
+    return (source: string, position: number) => {
+      const slow = source.length >= this.restSlowAt || spent >= SYNC_MARKDOWN_PARSE_BUDGET_MS;
+      if (source.length > budget || (slow && !added)) {
+        this.restRefused = true;
+        return null;
+      }
+      budget -= source.length;
+      const startedAt = performance.now();
+      const root = this.parseRest(source, position);
+      spent += performance.now() - startedAt;
+      return root;
+    };
   }
 
   /** `node`, a block's parse whose offsets count from `base`, with the block's `text` (at `start` in the reply) from
@@ -1636,7 +1711,8 @@ export class LiveMarkdownDocument {
     start: number,
     text: string,
     covered: number,
-    context: OpenAtCover
+    context: OpenAtCover,
+    added: boolean
   ): MarkdownAstChild | null {
     // The parse drops white space its text ended on: prose takes it back.
     let from = covered;
@@ -1650,71 +1726,15 @@ export class LiveMarkdownDocument {
     }
     if (node.type !== 'element') return null;
     const path = lastPathOf(node, LINE_STEP);
-    let budget = SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS;
-    let spent = 0;
-    const parsedWithin = (source: string, position: number) => {
-      if (source.length > budget || spent >= SYNC_MARKDOWN_PARSE_BUDGET_MS) return null;
-      budget -= source.length;
-      const startedAt = performance.now();
-      const root = this.parseRest(source, position);
-      spent += performance.now() - startedAt;
-      return root;
-    };
-    // What the rendering shows of the text the last parse read.
-    const used = (shown: MarkdownAstChild) => {
+    const parsedWithin = this.withinBudget(added);
+    // What the rendering shows of the text the last parse read. `whole`: it leaves none of the rest as written.
+    const used = (shown: MarkdownAstChild, whole = true) => {
       this.restAhead = this.restParsed;
+      if (whole) this.restRefused = false;
       return shown;
     };
-    for (let level = 0; level + 1 < path.length; level += 1) {
-      const container = path[level].node;
-      const children = container.children ?? [];
-      const tag = String(container.tagName);
-      const child = path[level + 1];
-      if (LINE_WRAPPERS.has(tag)) {
-        // A list's items are loose or tight together: the item before the last one shows which.
-        let first = child.at;
-        if (tag !== 'blockquote') {
-          for (let index = child.at - 1; index >= 0; index -= 1) {
-            if (children[index].type !== 'element') continue;
-            first = index;
-            break;
-          }
-        }
-        const offset = children[first].offset;
-        if (offset === undefined) continue;
-        const lineStart = lineStartIn(text, base + offset - start);
-        const wrapper = soleElement(parsedWithin(text.slice(lineStart), start + lineStart));
-        if (!wrapper || wrapper.tagName !== container.tagName) continue;
-        const by = start + lineStart - base;
-        const added = fromFirstBlock(wrapper.children ?? []).map((item) => shifted(item, by));
-        return used(replacedOnPath(path, level, { ...container, children: [...children.slice(0, first), ...added] }));
-      }
-      if (tag !== 'table' || container.offset === undefined) continue;
-      const head = lineStartIn(text, base + container.offset - start);
-      const body = child.node.tagName === 'tbody' ? child.node : null;
-      const rows = body?.children ?? [];
-      let row = rows.length - 1;
-      while (row >= 0 && rows[row].type !== 'element') row -= 1;
-      const lastRow = rows[row];
-      if (!body || lastRow?.offset === undefined) {
-        // No body row yet: the table so far parses whole.
-        const table = soleElement(parsedWithin(text.slice(head), start + head));
-        if (table?.tagName !== 'table') continue;
-        return used(replacedOnPath(path, level, shifted(table, start + head - base)));
-      }
-      // A row is one line, its cells counted by the head: the head's two lines and the lines from the last row on.
-      const headEnd = text.indexOf('\n', text.indexOf('\n', head) + 1) + 1;
-      const rowStart = lineStartIn(text, base + lastRow.offset - start);
-      if (headEnd <= head || headEnd > rowStart) continue;
-      const headText = text.slice(head, headEnd);
-      const rowsAt = start + rowStart - headText.length;
-      const table = soleElement(parsedWithin(headText + text.slice(rowStart), rowsAt));
-      const parsedBody =
-        table?.tagName === 'table' ? table.children?.find((part) => part.tagName === 'tbody') : undefined;
-      if (!parsedBody) continue;
-      const added = fromFirstBlock(parsedBody.children ?? []).map((item) => shifted(item, rowsAt - base));
-      return used(replacedOnPath(path, level + 1, { ...body, children: [...rows.slice(0, row), ...added] }));
-    }
+    const placed = this.lastBlocksParsed(path, base, start, text, parsedWithin);
+    if (placed) return used(placed);
     const level = path.length - 1;
     const inner = path[level].node;
     const children = inner.children ?? [];
@@ -1730,9 +1750,15 @@ export class LiveMarkdownDocument {
         children: [...children, sourceRun(text.slice(rowFrom), start + rowFrom - base)],
       });
     }
-    if (context.code || context.link) {
-      const resumed = resumedOpen(inner, base, start, text, context, parsedWithin);
-      return resumed ? used(replacedOnPath(path, level, resumed)) : asSource();
+    if (context.code || context.link || context.mark) {
+      let whole = false;
+      const resumed = resumedOpen(inner, base, start, text, covered, context, (source, position) => {
+        const root = parsedWithin(source, position);
+        whole = root !== null && position + source.length >= start + text.trimEnd().length;
+        return root;
+      });
+      if (resumed) return used(replacedOnPath(path, level, resumed), whole);
+      if (!context.mark) return asSource();
     }
     // Prose: the rest of its line parsed as continuing it, a letter standing for that line (and the backslash escaping
     // the rest's first character). A Windows path the line ends in goes on as written: a letter does not stand for its
@@ -1757,19 +1783,82 @@ export class LiveMarkdownDocument {
     const [first, ...others] = paragraph?.tagName === 'p' ? (paragraph.children ?? []) : [];
     if (first?.type !== 'text' || !String(first.value).startsWith('x')) return asSource();
     const kept = withoutFirstCharacter(first);
-    const added = [...(kept ? [kept] : []), ...others].map((part) => shifted(part, at + written - lead.length));
-    return used(replacedOnPath(path, level, { ...inner, children: [...children, ...asPath, ...added, ...after] }));
+    const parsed = [...(kept ? [kept] : []), ...others].map((part) => shifted(part, at + written - lead.length));
+    const shown = replacedOnPath(path, level, { ...inner, children: [...children, ...asPath, ...parsed, ...after] });
+    return used(shown, after.length === 0);
+  }
+
+  /** The block whose last node is reached by `path` (offsets counting from `base`), its last list items, quoted block or
+   *  table rows parsed again from the line they start on in `text`; null when none of it is one that parses so. */
+  private lastBlocksParsed(
+    path: readonly LineLink[],
+    base: number,
+    start: number,
+    text: string,
+    parsedWithin: (source: string, position: number) => MarkdownAstRoot | null
+  ): MarkdownAstChild | null {
+    for (let level = 0; level + 1 < path.length; level += 1) {
+      const container = path[level].node;
+      const children = container.children ?? [];
+      const tag = String(container.tagName);
+      const child = path[level + 1];
+      if (LINE_WRAPPERS.has(tag)) {
+        // A list's items are loose or tight together: the item before the last one shows which.
+        let first = child.at;
+        if (tag !== 'blockquote') {
+          for (let index = child.at - 1; index >= 0; index -= 1) {
+            if (children[index].type !== 'element') continue;
+            first = index;
+            break;
+          }
+        }
+        const offset = children[first].offset;
+        if (offset === undefined) continue;
+        const lineStart = lineStartIn(text, base + offset - start);
+        const wrapper = soleBlock(parsedWithin(text.slice(lineStart), start + lineStart), tag);
+        if (!wrapper) continue;
+        const by = start + lineStart - base;
+        const added = fromFirstBlock(wrapper.children ?? []).map((item) => shifted(item, by));
+        return replacedOnPath(path, level, { ...container, children: [...children.slice(0, first), ...added] });
+      }
+      if (tag !== 'table' || container.offset === undefined) continue;
+      const head = lineStartIn(text, base + container.offset - start);
+      const body = child.node.tagName === 'tbody' ? child.node : null;
+      const rows = body?.children ?? [];
+      let row = rows.length - 1;
+      while (row >= 0 && rows[row].type !== 'element') row -= 1;
+      const lastRow = rows[row];
+      if (!body || lastRow?.offset === undefined) {
+        // No body row yet: the table so far parses whole.
+        const table = soleBlock(parsedWithin(text.slice(head), start + head), 'table');
+        if (!table) continue;
+        return replacedOnPath(path, level, shifted(table, start + head - base));
+      }
+      // A row is one line, its cells counted by the head: the head's two lines and the lines from the last row on.
+      const headEnd = text.indexOf('\n', text.indexOf('\n', head) + 1) + 1;
+      const rowStart = lineStartIn(text, base + lastRow.offset - start);
+      if (headEnd <= head || headEnd > rowStart) continue;
+      const headText = text.slice(head, headEnd);
+      const rowsAt = start + rowStart - headText.length;
+      const table = soleBlock(parsedWithin(headText + text.slice(rowStart), rowsAt), 'table');
+      const parsedBody = table?.children?.find((part) => part.tagName === 'tbody');
+      if (!parsedBody) continue;
+      const added = fromFirstBlock(parsedBody.children ?? []).map((item) => shifted(item, rowsAt - base));
+      return replacedOnPath(path, level + 1, { ...body, children: [...rows.slice(0, row), ...added] });
+    }
+    return null;
   }
 
   /** The parse of `text`, a block's last lines at `at` in the reply, healed as the open block is; null when it cannot be
    *  had in this render. */
   private parseRest(text: string, at: number): MarkdownAstRoot | null {
-    if (text.length >= this.restSlowAt) return null;
     const source = healStreamingMarkdownTail(text);
     if (!source) return null;
     const startedAt = performance.now();
     const root = this.parseNow(source, false);
-    if (performance.now() - startedAt > SYNC_MARKDOWN_PARSE_BUDGET_MS) this.restSlowAt = text.length;
+    if (performance.now() - startedAt > SYNC_MARKDOWN_PARSE_BUDGET_MS) {
+      this.restSlowAt = Math.max(text.length, OPEN_BLOCK_REPARSE_FROM + 1);
+    }
     if (!root) return null;
     const agreed = sharedLength(source, text);
     this.restParsed = { end: at + text.length, through: at + agreed, ahead: source.slice(agreed) };
