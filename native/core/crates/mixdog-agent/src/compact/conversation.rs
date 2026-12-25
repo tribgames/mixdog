@@ -34,10 +34,13 @@ use crate::message::ToolKind;
 use crate::project::strip_runtime_user_context;
 
 mod batch_read;
+mod old_result;
 
 use batch_read::parse_batch_read_header;
 use batch_read::trim_batch_read_body;
 use batch_read::trim_search_body;
+pub use old_result::SUMMARY_OLD_RESULT_MAX_CHARS;
+use old_result::cut_old_result;
 
 /// What the summary reads of runtime conversation rows.
 const SUMMARY_RUNTIME_ROW_CHARS: usize = 4_000;
@@ -47,17 +50,18 @@ const SUMMARY_TEXT_HEAD_CHARS: usize = 4_000;
 const SUMMARY_TEXT_TAIL_CHARS: usize = 1_500;
 /// Isolated summary projection limits for tool arguments and tool results (UTF-16 units).
 /// The limit is the size above which a result is offloaded from the conversation; under it the summarizer reads a result
-/// as the agent read it, unless it is an old read or search ([`trim_summary_history`]).
+/// as the agent read it, unless it is an old one ([`trim_summary_history`]).
 pub const SUMMARY_TOOL_MAX_CHARS: usize = crate::offload::DEFAULT_THRESHOLD;
 pub const SUMMARY_TOOL_HEAD_CHARS: usize = 34_000;
 pub const SUMMARY_TOOL_TAIL_CHARS: usize = 14_000;
-/// Per-result UTF-16 budget for older successful `read`/`grep` bodies ([`trim_summary_history`]).
+/// Per-result UTF-16 budget for the more recent successful `read`/`grep` bodies of a history that does not fit its route
+/// ([`trim_summary_history`]).
 pub const SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS: usize = 8_000;
 const SUMMARY_TRIMMED_READ_SEARCH_HEAD_CHARS: usize = 5_000;
 const SUMMARY_TRIMMED_READ_SEARCH_TAIL_CHARS: usize = 2_500;
 /// Assistant tool-call groups at the end of the history that every isolated summary reads whole while its window has room:
-/// more than the tail a rebuild kept in nearly all of the recorded compactions (15 groups at the 90th percentile).
-const SUMMARY_WHOLE_RECENT_TOOL_GROUPS: usize = 20;
+/// the steps the work stands in, which the rebuild may have no room to keep verbatim. Older results have been answered.
+const SUMMARY_WHOLE_RECENT_TOOL_GROUPS: usize = 5;
 /// Of those, the newest stay whole even in a history no route's window holds.
 const SUMMARY_PROTECTED_RECENT_TOOL_GROUPS: usize = 2;
 
@@ -125,26 +129,32 @@ fn bounded(text: &str, limit: usize) -> String {
 /// redacted span ending a cut line is kept. A text cut before keeps its count: a marker in what is left out now is
 /// counted as the units it stood for, not as its own.
 pub(super) fn head_tail_bounded(text: &str, max_units: usize, head_units: usize, tail_units: usize) -> String {
-    const NEWLINE: u16 = b'\n' as u16;
-    const TAB: u16 = b'\t' as u16;
-    let digit = |unit: &u16| (u16::from(b'0')..=u16::from(b'9')).contains(unit);
     let units: Vec<u16> = text.encode_utf16().collect();
     if units.len() <= max_units {
         return text.to_owned();
     }
+    let (head_end, tail_start) = split_points(&units, head_units, tail_units);
+    let dropped = String::from_utf16_lossy(&units[head_end..tail_start]);
+    let omitted = tail_start.saturating_sub(head_end) + omitted_before(&dropped);
+    format!("{}\n… [{omitted} chars omitted]\n{}", String::from_utf16_lossy(&units[..head_end]), String::from_utf16_lossy(&units[tail_start..]))
+}
+
+/// Where the head kept of `units` ends and the tail starts, by the rules of [`head_tail_bounded`].
+fn split_points(units: &[u16], head_units: usize, tail_units: usize) -> (usize, usize) {
+    const NEWLINE: u16 = b'\n' as u16;
+    const TAB: u16 = b'\t' as u16;
+    let digit = |unit: &u16| (u16::from(b'0')..=u16::from(b'9')).contains(unit);
     // The start of the row whose `<n>\t` prefix a cut at `at` falls inside, and the end of that prefix.
     let inside_prefix = |at: usize| {
         let row = units[..at].iter().rposition(|unit| *unit == NEWLINE).map_or(0, |line_break| line_break + 1);
         let digits = units[row..].iter().take_while(|unit| digit(unit)).count();
         (row < at && at <= row + digits && units.get(row + digits) == Some(&TAB)).then_some((row, row + digits + 1))
     };
-    let head_end = code_point_end(&units, head_units.min(units.len()));
+    let head_end = code_point_end(units, head_units.min(units.len()));
     let head_end = inside_prefix(head_end).map_or(head_end, |(row, _)| row.saturating_sub(1));
-    let tail_start = code_point_start(&units, units.len().saturating_sub(tail_units).max(head_end));
+    let tail_start = code_point_start(units, units.len().saturating_sub(tail_units).max(head_end));
     let tail_start = inside_prefix(tail_start).map_or(tail_start, |(_, after_tab)| after_tab);
-    let dropped = String::from_utf16_lossy(&units[head_end..tail_start]);
-    let omitted = tail_start.saturating_sub(head_end) + omitted_before(&dropped);
-    format!("{}\n… [{omitted} chars omitted]\n{}", String::from_utf16_lossy(&units[..head_end]), String::from_utf16_lossy(&units[tail_start..]))
+    (head_end, tail_start)
 }
 
 /// What the omission markers whole inside `dropped` stood for, less their own length.
@@ -189,11 +199,21 @@ fn sha256_bytes(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 
+/// What a result's text is, which decides how it is cut.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BodyKind {
+    /// The files of a successful batch `read`.
+    BatchRead,
+    /// Any other successful read or search.
+    Search,
+    /// What a command, an edit or any other tool answered, and every failed call.
+    Output,
+}
+
 struct ProjectedToolRecord {
     text: String,
-    /// When this record is an eligible successful `read`/`grep` call, holds
-    /// `(body_offset, prefix_sha256, is_batch_read)`.
-    trimmable: Option<(usize, [u8; 32], bool)>,
+    /// `(body_offset, prefix_sha256, kind)` of a result that may be cut.
+    trimmable: Option<(usize, [u8; 32], BodyKind)>,
 }
 
 fn is_error_or_absent_result_body(body: &str) -> bool {
@@ -207,57 +227,61 @@ fn is_error_or_absent_result_body(body: &str) -> bool {
 fn project_tool_call_record(call: &ToolCall, result: Option<&AgentMessage>) -> ProjectedToolRecord {
     let label = tool_call_label(call);
     let args = head_tail_bounded(&serialized_tool_args(&call.arguments), SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
-    let (status, body, eligible_success, is_batch_read) = project_tool_result(call, result);
+    let (status, body, kind) = project_tool_result(call, result);
     let prefix = format!("[tool call: {label}]\narguments:\n{args}\n[tool result{status}: {label}]\n");
     let body_offset = prefix.len();
-    let trimmable = eligible_success.then(|| (body_offset, sha256_bytes(&prefix), is_batch_read));
+    let trimmable = kind.map(|kind| (body_offset, sha256_bytes(&prefix), kind));
     let text = format!("{prefix}{body}");
     ProjectedToolRecord { text, trimmable }
 }
 
-/// A call's result as the summary reads it: `(status, body, eligible for trimming, batch read)`.
-fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'static str, String, bool, bool) {
+/// A call's result as the summary reads it: `(status, body, what it may be cut as)`. What the user answered is never cut.
+fn project_tool_result(call: &ToolCall, result: Option<&AgentMessage>) -> (&'static str, String, Option<BodyKind>) {
     let Some(r) = result else {
-        return (" (missing)", "(no result)".to_owned(), false, false);
+        return (" (missing)", "(no result)".to_owned(), None);
     };
     let raw = content_text(&crate::project::model_content(r));
     if js_trim(&raw) == MISSING_TOOL_RESULT {
-        return (" (missing)", "(no result)".to_owned(), false, false);
+        return (" (missing)", "(no result)".to_owned(), None);
     }
     let failed = r.tool_kind == Some(ToolKind::Error) || r.message.is_error;
+    let status = if failed { " (failed)" } else { "" };
     let redacted = redact_raw_secret_string(&raw);
     if js_trim(&redacted).is_empty() {
-        return (if failed { " (failed)" } else { " (empty)" }, "(empty result)".to_owned(), false, false);
+        return (if failed { " (failed)" } else { " (empty)" }, "(empty result)".to_owned(), None);
     }
-    let shown = if matches!(call.name.as_str(), "ask_user" | "handoff_user") {
-        redacted
-    } else {
-        head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS)
-    };
-    let eligible =
+    if matches!(call.name.as_str(), "ask_user" | "handoff_user") {
+        return (status, redacted, None);
+    }
+    let shown = head_tail_bounded(&redacted, SUMMARY_TOOL_MAX_CHARS, SUMMARY_TOOL_HEAD_CHARS, SUMMARY_TOOL_TAIL_CHARS);
+    let searched =
         !failed && matches!(call.name.as_str(), "read" | "grep" | "code_graph" | "glob" | "find" | "list") && !is_error_or_absent_result_body(&shown);
     let first_line = shown.split('\n').next().unwrap_or_default();
     let batch = call.name == "read"
         && (call.arguments.get("file_path").is_some_and(serde_json::Value::is_array)
             || matches!(r.message.content, Content::Parts(_))
             || parse_batch_read_header(first_line).is_some());
-    (if failed { " (failed)" } else { "" }, shown, eligible, batch)
+    let kind = match (searched, batch) {
+        (true, true) => BodyKind::BatchRead,
+        (true, false) => BodyKind::Search,
+        (false, _) => BodyKind::Output,
+    };
+    (status, shown, Some(kind))
 }
 
-/// One older successful `read`/`grep` record projected from a real tool call, carrying its exact
-/// result-body offset, prefix digest, and batch identity so progressive trimming never relies on
-/// parsing assistant prose or slices a misaligned record.
+/// One older tool record projected from a real tool call, carrying its exact result-body offset, prefix digest, and kind so
+/// trimming never relies on parsing assistant prose or slices a misaligned record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct TrimmableRecord {
     pub(crate) head_index: usize,
     pub(crate) body_offset: usize,
     pub(crate) prefix_sha256: [u8; 32],
-    pub(crate) is_batch_read: bool,
+    pub(crate) kind: BodyKind,
     /// Before the newest [`SUMMARY_WHOLE_RECENT_TOOL_GROUPS`] groups.
     pub(crate) old: bool,
 }
 
-/// Provenance-backed list of older successful `read`/`grep` records eligible for progressive trimming
+/// Provenance-backed list of older tool records eligible for trimming
 /// (already excluding the newest protected assistant tool-call groups).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SummaryTrimPlan {
@@ -331,8 +355,8 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
             for call in m.tool_calls() {
                 let head_index = out.len();
                 let projected = project_tool_call_record(call, results.get(call.id.as_str()).copied());
-                if let Some((body_offset, prefix_sha256, is_batch_read)) = projected.trimmable {
-                    staged.push((group_idx, TrimmableRecord { head_index, body_offset, prefix_sha256, is_batch_read, old: false }));
+                if let Some((body_offset, prefix_sha256, kind)) = projected.trimmable {
+                    staged.push((group_idx, TrimmableRecord { head_index, body_offset, prefix_sha256, kind, old: false }));
                 }
                 out.push(single_record(Role::Assistant, projected.text));
             }
@@ -355,7 +379,7 @@ fn conversation_rows_with_trim_plan(messages: &[AgentMessage]) -> (Vec<AgentMess
 pub struct SummaryInput {
     pub messages: Vec<AgentMessage>,
     pub active_request: Option<String>,
-    /// Provenance metadata for progressive trimming of older successful `read`/`grep` records.
+    /// Provenance metadata for trimming older tool records.
     pub(crate) trim_plan: Option<SummaryTrimPlan>,
 }
 
@@ -446,10 +470,11 @@ fn trim_candidate_record(text: &str, candidate: TrimmableRecord) -> Option<Strin
     if sha256_bytes(prefix) != candidate.prefix_sha256 {
         return None;
     }
-    if utf16_len(body) <= SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS {
+    let trimmed_body = if candidate.old {
+        cut_old_result(body, candidate.kind)?
+    } else if utf16_len(body) <= SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS {
         return None;
-    }
-    let trimmed_body = if candidate.is_batch_read {
+    } else if candidate.kind == BodyKind::BatchRead {
         // Known batch read (plain text or rich): use verified batch trimming or keep verbatim—never fall through to single-read slicing.
         trim_batch_read_body(body, SUMMARY_TRIMMED_READ_SEARCH_MAX_CHARS)?
     } else {
@@ -458,10 +483,10 @@ fn trim_candidate_record(text: &str, candidate: TrimmableRecord) -> Option<Strin
     Some(format!("{prefix}{trimmed_body}"))
 }
 
-/// Trims the successful `read`/`grep` result bodies an isolated summary, which reads no cache, can do without: every
-/// [`TrimmableRecord::old`] one, then, where the complete prompt still exceeds `target_tokens`, the more recent ones oldest
-/// first until it fits. Never touches the newest protected tool groups, tool arguments, `edit`, `shell`,
-/// failed/missing/empty results, a failure reported inside a successful one, user/assistant prose, or the previous summary.
+/// Trims what an isolated summary, which reads no cache, can do without: every [`TrimmableRecord::old`] result to its start,
+/// its end and the lines between them that report a failure, then, where the complete prompt still exceeds `target_tokens`,
+/// the more recent successful `read`/`grep` bodies oldest first until it fits. Never touches the newest protected tool
+/// groups, tool arguments, the user's answers, missing/empty results, user/assistant prose, or the previous summary.
 pub(crate) fn trim_summary_history<'a>(
     meter: &MessageMeter<'_>,
     head: &'a [AgentMessage],
@@ -475,7 +500,7 @@ pub(crate) fn trim_summary_history<'a>(
     let Some(plan) = trim_plan.filter(|plan| plan.rows_offset == 0 && head.len() == plan.expected_len) else {
         return untrimmed(0);
     };
-    let candidates = || plan.candidates.iter().filter(|candidate| candidate.old || target_tokens.is_some());
+    let candidates = || plan.candidates.iter().filter(|candidate| candidate.old || (target_tokens.is_some() && candidate.kind != BodyKind::Output));
     if candidates().next().is_none() {
         return untrimmed(0);
     }
@@ -635,11 +660,23 @@ mod tests {
         let edit_body = format!("EDIT_HEAD\n{}\nEDIT_TAIL", "updated diff line row\n".repeat(1_200));
         let failed_read = format!("FAIL_HEAD\n{}\nFAIL_TAIL", "permission denied trace\n".repeat(1_200));
 
-        let mut raw = vec![AgentMessage::user("USER_CONSTRAINT_VERBATIM")];
-        push_tool(&mut raw, "read", "r1", serde_json::json!({ "file_path": "old1.rs", "note": "KEEP_ARG_1" }), &big("OLD1"), false);
-        push_tool(&mut raw, "shell", "s1", serde_json::json!({ "command": "cargo test" }), &shell_body, false);
-        push_tool(&mut raw, "edit", "e1", serde_json::json!({ "file_path": "lib.rs" }), &edit_body, false);
-        push_tool(&mut raw, "read", "rf", serde_json::json!({ "file_path": "bad.rs" }), &failed_read, true);
+        // Five groups, so none is old: the first makes four calls at once.
+        let mut raw = vec![
+            AgentMessage::user("USER_CONSTRAINT_VERBATIM"),
+            AgentMessage::assistant(
+                String::new(),
+                vec![
+                    call("r1", "read", serde_json::json!({ "file_path": "old1.rs", "note": "KEEP_ARG_1" })),
+                    call("s1", "shell", serde_json::json!({ "command": "cargo test" })),
+                    call("e1", "edit", serde_json::json!({ "file_path": "lib.rs" })),
+                    call("rf", "read", serde_json::json!({ "file_path": "bad.rs" })),
+                ],
+            ),
+            AgentMessage::tool_text("r1", big("OLD1"), ToolKind::Normal),
+            AgentMessage::tool_text("s1", &shell_body, ToolKind::Normal),
+            AgentMessage::tool_text("e1", &edit_body, ToolKind::Normal),
+            AgentMessage::tool_text("rf", &failed_read, ToolKind::Error),
+        ];
         push_tool(&mut raw, "grep", "g1", serde_json::json!({ "pattern": "needle" }), &big("GREP1"), false);
         push_tool(&mut raw, "read", "r2", serde_json::json!({ "file_path": "newer.rs" }), &big("NEWER"), false);
         push_tool(&mut raw, "read", "recent1", serde_json::json!({ "file_path": "recent1.rs" }), &big("RECENT1"), false);
@@ -750,7 +787,7 @@ mod tests {
         push_tool(&mut raw, "read", "r3", serde_json::json!({ "file_path": "c.rs" }), "small", false);
 
         let (head, plan) = conversation_rows_with_trim_plan(&raw);
-        assert!(plan.candidates[0].is_batch_read, "rich batch must be marked is_batch_read");
+        assert_eq!(plan.candidates[0].kind, BodyKind::BatchRead, "rich batch must be marked as a batch read");
         let out = trim_summary_history(&meter, &head, None, None, Some(1_000), None, Some(&plan));
         assert_eq!(out.trimmed_records, 0, "unparsed rich batch must fail closed verbatim");
         assert_eq!(text_of(&out.messages[0]), text_of(&head[0]));

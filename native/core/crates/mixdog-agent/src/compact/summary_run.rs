@@ -1235,7 +1235,7 @@ pub async fn generate_fresh_handoff_summary(ctx: &FreshContext<'_>, messages: &[
 }
 
 /// Isolated summary on a route: one request by default, or sequential window folding on Antigravity CLI when the
-/// prompt exceeds its single-block byte cap. It reads no cached prefix, so the bodies of old reads and searches in
+/// prompt exceeds its single-block byte cap. It reads no cached prefix, so the old tool results in
 /// `trim_plan` go to it cut. A history that does not fit the route's token window fails before anything is sent, unless
 /// `trim_oldest` cuts more recent ones too and then leaves out the oldest records.
 #[allow(clippy::too_many_arguments, reason = "internal isolated summary call wiring")]

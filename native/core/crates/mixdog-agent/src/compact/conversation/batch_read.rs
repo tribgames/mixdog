@@ -83,6 +83,10 @@ fn parse_batch_entry_header(line: &str) -> Option<BatchEntryStatus> {
     None
 }
 
+pub(super) fn is_batch_entry_header(line: &str) -> bool {
+    parse_batch_entry_header(line).is_some()
+}
+
 /// Parses a `read_batch::render_text` body only when the number of parsed entries matches the batch
 /// header's count exactly; returns `None` when entry boundaries are ambiguous so callers keep the original.
 fn parse_batch_read_body(body: &str) -> Option<(&str, Vec<BatchEntry<'_>>)> {
@@ -196,7 +200,7 @@ pub(super) fn trim_batch_read_body(body: &str, max_chars: usize) -> Option<Strin
 
 /// Whether a line of a search result reports what failed inside it: a failed section's body, or a warning naming the
 /// folders or files that could not be read. The rows of a result open with their path, line number or symbol.
-fn reports_failure(line: &str) -> bool {
+pub(super) fn reports_failure(line: &str) -> bool {
     is_error_or_absent_result_body(line) || line.starts_with("[warning]") || line.starts_with("... [warning]")
 }
 
