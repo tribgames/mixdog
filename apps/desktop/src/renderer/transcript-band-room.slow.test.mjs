@@ -405,10 +405,12 @@ for (const [name, waits, at, up, tools = false] of [
     assertUp(path, up);
   });
 
-/** What stands under the last report: the room after it, to the end of the list. */
+/** What stands under the last report of the conversation shown: the room after it, to the end of the list. The pane keeps
+ *  the one it left mounted, unseen, its rows in the document too. */
 const underReport = (p) =>
   p.run(() => {
-    const rows = [...document.querySelectorAll('.transcript-virtual-row')];
+    const shown = document.querySelector('.persistent-pane-surface:not([data-retained]):not([data-preparing])');
+    const rows = [...shown.querySelectorAll('.transcript-virtual-row')];
     const report = rows.findLast((row) => row.querySelector('[data-tag="ToolActivity"]'));
     return rows.at(-1).getBoundingClientRect().bottom - report.getBoundingClientRect().bottom;
   });
