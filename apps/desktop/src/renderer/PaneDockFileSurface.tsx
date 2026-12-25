@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import type { SideFileProblemsState } from './pane-side-dock-hooks';
 import { PaneDockSurfaceSlot } from './pane-side-dock-surface-slot';
+import { separateSelf } from './separate/self';
 import { SideFileEditorSlot } from './side-file-editor-portals';
 import { SideFileProblems } from './side-file-problems';
 import { SideFileStatusRow, sideFileHasFooter } from './side-file-status-row';
@@ -61,7 +62,8 @@ export function PaneDockFileSurface({
     setFileProblemsHeight,
     toggleFileProblems,
   } = problems;
-  const singleTab = useSessionTabMode() === 'single';
+  // Nor has a conversation in a window of its own a main tab for a file.
+  const singleTab = useSessionTabMode() === 'single' || separateSelf() !== null;
   const activeFileId = activeFile ? sideFileKey(activeFile) : null;
   const fileChrome = activeFileId ? (fileChromes[activeFileId] ?? null) : null;
   // One editor per file tab, so unsaved edits survive a tab switch; only the

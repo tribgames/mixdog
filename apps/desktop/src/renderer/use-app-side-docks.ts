@@ -42,9 +42,11 @@ import type { usePaneWorkspace } from './pane-workspace-state';
 import type { useSessionPaneSurfaces } from './use-session-pane-surfaces';
 
 interface AppSideDockOptions {
-  paneWorkspace: ReturnType<typeof usePaneWorkspace>;
+  paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'leaves' | 'focusedLeafId'>;
   sessionSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   applySidebarOpen: (open: boolean) => void;
+  /** The only views the window offers; every one of the app without it. */
+  offered?: ReadonlySet<WorkbenchSideViewId>;
 }
 
 type ActiveSideViews = Record<WorkbenchSide, WorkbenchSideViewId | null>;
@@ -69,7 +71,7 @@ function useActiveSideViews(layout: Parameters<typeof initialActiveWorkbenchSide
   return { activeSideViews, setActiveSideViews };
 }
 
-export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOpen }: AppSideDockOptions) {
+export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOpen, offered }: AppSideDockOptions) {
   const {
     sessionDiffs,
     sessionPanelViews,
@@ -86,27 +88,28 @@ export function useAppSideDocks({ paneWorkspace, sessionSurfaces, applySidebarOp
   // Changes slot; a coding pane's phone switch lists it once the agent has
   // shown something (pane-side-dock).
   const availableSideViews = useMemo<WorkbenchSideViewId[]>(
-    () => [
-      ...(desktopFeatureEnabled('sessions') ? ['sessions' as const] : []),
-      'studio' as const,
-      ...DEFAULT_SIDEBAR_VIEW_ORDER.filter((panel) => desktopSidebarDestinationEnabled(panel)),
-      // The Ports panel belongs to server windows.
-      ...(isSshConnectionWindow() ? ['ports' as const] : []),
-      // Shown only on an agent's home thread (paneRightGroupsFor).
-      'routines' as const,
-      // Shown only on a group room (paneRightGroupsFor).
-      'room' as const,
-      'session-diff' as const,
-      'visualize' as const,
-      ...(browserFeatureInstalled ? ['browser' as const] : []),
-      'terminal' as const,
-      ...(['agents', 'search', 'source-control', 'pull-requests'] as const).filter((panel) =>
-        desktopUtilityDockTabEnabled(panel)
-      ),
-      ...(desktopFeatureEnabled('usage') ? ['usage' as const] : []),
-      'files' as const,
-    ],
-    [browserFeatureInstalled]
+    () =>
+      [
+        ...(desktopFeatureEnabled('sessions') ? ['sessions' as const] : []),
+        'studio' as const,
+        ...DEFAULT_SIDEBAR_VIEW_ORDER.filter((panel) => desktopSidebarDestinationEnabled(panel)),
+        // The Ports panel belongs to server windows.
+        ...(isSshConnectionWindow() ? ['ports' as const] : []),
+        // Shown only on an agent's home thread (paneRightGroupsFor).
+        'routines' as const,
+        // Shown only on a group room (paneRightGroupsFor).
+        'room' as const,
+        'session-diff' as const,
+        'visualize' as const,
+        ...(browserFeatureInstalled ? ['browser' as const] : []),
+        'terminal' as const,
+        ...(['agents', 'search', 'source-control', 'pull-requests'] as const).filter((panel) =>
+          desktopUtilityDockTabEnabled(panel)
+        ),
+        ...(desktopFeatureEnabled('usage') ? ['usage' as const] : []),
+        'files' as const,
+      ].filter((id) => !offered || offered.has(id)),
+    [browserFeatureInstalled, offered]
   );
   // The phone combines nothing: every view opens in its own place there.
   const workbenchSideLayout = useWorkbenchSideViewLayout(availableSideViews, useMobileRemoteSurface());

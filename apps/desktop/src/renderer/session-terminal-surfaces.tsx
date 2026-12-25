@@ -17,6 +17,7 @@ import {
 } from './surface-slots';
 import { cachedShellProfiles, loadShellProfiles } from './terminal-shell-profiles';
 import { syncExpandedSurfaceFlag } from './expanded-surface-flag';
+import { ArrivedPanel } from './separate/ArrivedPanel';
 import { registerTerminalPathOpener, type TerminalPathRequest } from './terminal-links';
 
 type TerminalSurfaceSlot = {
@@ -100,15 +101,17 @@ const renderDefaultTerminalSurface: SessionTerminalSurfaceRenderer = ({
   onToggleExpanded,
   place,
 }) => (
-  <SessionTerminalTabs
-    sessionId={sessionId}
-    cwd={cwd}
-    active={active}
-    attachOnly={attachOnly}
-    expanded={expanded}
-    onToggleExpanded={onToggleExpanded}
-    place={place}
-  />
+  <ArrivedPanel kind="terminal" sessionId={sessionId}>
+    <SessionTerminalTabs
+      sessionId={sessionId}
+      cwd={cwd}
+      active={active}
+      attachOnly={attachOnly}
+      expanded={expanded}
+      onToggleExpanded={onToggleExpanded}
+      place={place}
+    />
+  </ArrivedPanel>
 );
 
 export function useSessionTerminalSurfaces(

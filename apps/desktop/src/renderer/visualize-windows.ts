@@ -12,10 +12,13 @@ export interface VisualizePart {
   tabIds?: string[];
 }
 
+/** A window of its own with Visualize tabs of the session: Visualize alone, or beside its conversation. */
+export type VisualizeStand = VisualizePart | { kind: 'conversation'; sessionId: string };
+
 /** What one window of a connection tells the others about its Visualize panels. The tabs themselves come to each from main. */
 type VisualizeNote =
   | { type: 'ask' }
-  | { type: 'stands'; part: VisualizePart; on: boolean }
+  | { type: 'stands'; part: VisualizeStand; on: boolean }
   /** The user chose this tab, in a window it does not stand in. */
   | { type: 'pick'; sessionId: string; tabId: string }
   | { type: 'preview'; sessionId: string; target: string; exact: boolean; silent: boolean }
@@ -29,10 +32,10 @@ type NoteOf<T extends VisualizeNote['type']> = Extract<VisualizeNote, { type: T 
 
 const readers = new Map<string, Set<(note: VisualizeNote) => void>>();
 const listeners = new Set<() => void>();
-/** The part this window shows alone; null in the main window. */
-let own: VisualizePart | null = null;
+/** The part this window shows; null in the main window. */
+let own: VisualizeStand | null = null;
 /** The parts that stand in other windows. */
-const away = new Map<string, VisualizePart>();
+const away = new Map<string, VisualizeStand>();
 let revision = 0;
 let channel: BroadcastChannel | null = null;
 
@@ -71,8 +74,8 @@ export function onVisualizeNote<T extends VisualizeNote['type']>(type: T, read: 
   readers.set(type, reading);
 }
 
-/** This window shows `part` alone, until the returned call or the window's end. */
-export function standVisualizePart(part: VisualizePart): () => void {
+/** This window shows `part`, until the returned call or the window's end. */
+export function standVisualizePart(part: VisualizeStand): () => void {
   own = part;
   placesChanged();
   tellVisualizeWindows({ type: 'stands', part, on: true });
@@ -87,18 +90,27 @@ export function standVisualizePart(part: VisualizePart): () => void {
 }
 
 /** `part` is shown in this window again, before the one it stood in says that it ended. */
-export function takeVisualizePartBack(part: VisualizePart): void {
+export function takeVisualizePartBack(part: VisualizeStand): void {
   if (away.delete(separateKey(part))) placesChanged();
 }
 
-export const visualizeStandsApart = (): boolean => own !== null;
+/** This window is not the main one. */
+export const visualizeStandsOut = (): boolean => own !== null;
+/** This window shows Visualize alone. */
+export const visualizeStandsApart = (): boolean => own?.kind === 'visualize';
+
+const awayOf = (sessionId: string) => [...away.values()].filter((part) => part.sessionId === sessionId);
+
+/** Whether this window has the session's conversation. */
+export const visualizeConversationHere = (sessionId: string): boolean =>
+  own ? own.kind === 'conversation' && own.sessionId === sessionId : !awayOf(sessionId).some(isConversation);
+const isConversation = (part: VisualizeStand): boolean => part.kind === 'conversation';
 
 /** Whether this window is the one to show the tab; without one, a tab the session opens next. */
 export function visualizeStandsHere(sessionId: string, tabId = ''): boolean {
-  if (own) return own.sessionId === sessionId && (!own.tabIds || own.tabIds.includes(tabId));
-  for (const part of away.values())
-    if (part.sessionId === sessionId && (!part.tabIds || part.tabIds.includes(tabId))) return false;
-  return true;
+  if (own?.kind === 'visualize') return own.sessionId === sessionId && (!own.tabIds || own.tabIds.includes(tabId));
+  if (!visualizeConversationHere(sessionId)) return false;
+  return !awayOf(sessionId).some((part) => part.kind === 'visualize' && (!part.tabIds || part.tabIds.includes(tabId)));
 }
 
 /** `state` with the tabs this window's panel shows. While the session's selected tab stands elsewhere, the panel stays on
@@ -117,9 +129,10 @@ export function useVisualizeTabsHere(state: VisualizeSessionState, arrived?: str
   const last = useRef(arrived ?? null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: where the parts stand is read here
   const shown = useMemo(() => {
-    const parted = own
-      ? own.tabIds
-      : [...away.values()].some((part) => part.sessionId === state.sessionId && part.tabIds);
+    const parted =
+      own?.kind === 'visualize'
+        ? own.tabIds
+        : awayOf(state.sessionId).some((part) => part.kind === 'visualize' && part.tabIds);
     if (!parted) return state;
     const tabs = state.tabs.filter((tab) => visualizeStandsHere(state.sessionId, tab.id));
     const has = (id: string | null) => tabs.some((tab) => tab.id === id);

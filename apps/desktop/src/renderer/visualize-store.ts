@@ -24,7 +24,14 @@ import { pruneVisualizeProposals, releaseVisualizeProposals } from './visualize-
 import { pruneVisualizeInlineBodies } from './visualize-inline-body';
 import { dropVisualizeTweakDefs, pruneVisualizeTweaks, releaseVisualizeTweaks } from './visualize-tweaks-store';
 import { pruneVisualizePages } from './visualize-page-memory';
-import { onVisualizeNote, tellVisualizeWindows, visualizeStandsApart, visualizeStandsHere } from './visualize-windows';
+import {
+  onVisualizeNote,
+  tellVisualizeWindows,
+  visualizeConversationHere,
+  visualizeStandsApart,
+  visualizeStandsHere,
+  visualizeStandsOut,
+} from './visualize-windows';
 import { emitVisualizeZoomInput } from './visualize-zoom';
 
 type Listener = () => void;
@@ -169,7 +176,7 @@ function panelMemory(): PanelMemory {
 
 function savePanelMemory(): void {
   // A panel in a window of its own is not one the main window brings back.
-  if (visualizeStandsApart()) return;
+  if (visualizeStandsOut()) return;
   const memory = panelMemory();
   try {
     globalThis.localStorage?.setItem(
@@ -2057,5 +2064,6 @@ onVisualizeNote('missing', ({ sessionId, target }) => {
 });
 onVisualizeNote('closed', ({ sessionId }) => suppressVisualizeReveal(sessionId));
 onVisualizeNote('link', ({ sessionId, url }) => {
-  if (!visualizeStandsApart() && browserPageRequestsAvailable()) requestBrowserPage(sessionId, url, { newTab: true });
+  if (visualizeConversationHere(sessionId) && browserPageRequestsAvailable())
+    requestBrowserPage(sessionId, url, { newTab: true });
 });

@@ -1,7 +1,6 @@
 // What a conversation in a window of its own opens outside itself, done here as for the conversations of this window.
 import { useEffect, useRef } from 'react';
 
-import type { SeparatePanelKind } from '../../shared/separate-window';
 import type { AppSessionCommands } from '../app-root/use-app-session-commands';
 import type { AppSessionLifecycle } from '../app-root/use-app-session-lifecycle';
 import type { AppTabWorkflow } from '../app-root/use-app-tab-workflow';
@@ -19,12 +18,6 @@ import {
 } from './conversation-requests';
 import { separateWindows } from './out-parts';
 import type { SeparateWindowsSide } from './use-separate-windows';
-
-const PANEL_OF_REVEAL: Readonly<Record<string, SeparatePanelKind>> = {
-  'reveal-terminal': 'terminal',
-  'reveal-browser': 'browser',
-  'reveal-visualize': 'visualize',
-};
 
 export function useConversationRequests(
   { showPanelOfOut, bringHome }: SeparateWindowsSide,
@@ -57,13 +50,7 @@ export function useConversationRequests(
         tabWorkflow.openFileInSideDock(pane(), project, rel, line, accessToken, column);
       else tabWorkflow.openFileTab(project, rel, line, accessToken, true);
     },
-    'open-folder': ({ project, rel }) => sideDocks.sideViewPlaces.openFolder(pane(), project, rel),
-    'open-session-diff': ({ sessionId }) =>
-      bringHome(sessionId, (leafId) => hubs.selectWorkbenchSideView('session-diff', leafId)),
-    'open-view': ({ sessionId, view, projectPath }) => {
-      if (view === 'files') composer.openView(view, pane(), projectPath);
-      else showPanelOfOut(view, sessionId);
-    },
+    'open-view': ({ sessionId, view }) => showPanelOfOut(view, sessionId),
     'open-palette': ({ mode }) => {
       if (mode !== 'find') {
         shell.setQuickAccessMode(mode);
@@ -79,8 +66,8 @@ export function useConversationRequests(
   } satisfies ConversationRequestHandlers);
 
   const reveal = useStableEvent((name: string, detail: unknown) => {
-    const kind = PANEL_OF_REVEAL[name];
-    if (kind) showPanelOfOut(kind, (detail as ConversationRequests['reveal-browser']).sessionId);
+    if (name === 'reveal-terminal')
+      showPanelOfOut('terminal', (detail as ConversationRequests['reveal-terminal']).sessionId);
   });
   useEffect(() => {
     const api = separateWindows();

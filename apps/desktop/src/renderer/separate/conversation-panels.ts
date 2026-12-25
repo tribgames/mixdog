@@ -1,7 +1,5 @@
 // The side panels of a conversation, as they move between windows with it: they come along under `panels` of the
 // conversation's handover, in both directions. A panel that has a window of its own stays there.
-import { useSyncExternalStore } from 'react';
-
 import type { SeparateHandover, SeparatePanelKind, SeparatePart } from '../../shared/separate-window';
 import type { PaneDockHeld } from '../pane-side-dock-model';
 import { flushEditorBackups } from '../use-editor-backup';
@@ -55,10 +53,15 @@ export function publishPanelsAway(away: Readonly<Record<string, readonly Separat
   }
 }
 
-function subscribePanelsAway(listener: () => void): () => void {
+const awayListeners = new Set<() => void>();
+export function subscribePanelsAway(listener: () => void): () => void {
   const heard = (event: StorageEvent) => event.key === PANELS_AWAY_KEY && listener();
   window.addEventListener('storage', heard);
-  return () => window.removeEventListener('storage', heard);
+  awayListeners.add(listener);
+  return () => {
+    window.removeEventListener('storage', heard);
+    awayListeners.delete(listener);
+  };
 }
 
 const readPanelsAway = (): string => {
@@ -69,14 +72,24 @@ const readPanelsAway = (): string => {
   }
 };
 
-/** In a conversation's window: those of its panels that stand elsewhere. */
-export function usePanelsAway(sessionId: string): readonly SeparatePanelKind[] {
-  const text = useSyncExternalStore(subscribePanelsAway, readPanelsAway);
+/** The panels that came to this window while the store still had them elsewhere: they arrive ahead of its next change. */
+let came = { text: '', kinds: new Set<SeparatePanelKind>() };
+export function panelCame(kind: SeparatePanelKind): void {
+  const text = readPanelsAway();
+  if (came.text !== text) came = { text, kinds: new Set() };
+  came.kinds.add(kind);
+  for (const listener of [...awayListeners]) listener();
+}
+
+/** In a conversation's window: whether this panel of it stands elsewhere. */
+export function panelAway(kind: SeparatePanelKind, sessionId: string): boolean {
+  const text = readPanelsAway();
+  if (came.text === text && came.kinds.has(kind)) return false;
   try {
     const away = record(JSON.parse(text || '{}'))?.[sessionId];
-    return Array.isArray(away) ? away : [];
+    return Array.isArray(away) && away.includes(kind);
   } catch {
-    return [];
+    return false;
   }
 }
 

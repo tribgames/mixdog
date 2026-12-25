@@ -1,4 +1,3 @@
-import { panelWindow } from '../separate/out-parts';
 import type React from 'react';
 import { useEffect, useMemo } from 'react';
 import { agentIdOfHomeSession } from '../../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
@@ -11,19 +10,9 @@ import type { usePaneWorkspace } from '../pane-workspace-state';
 import { DEFAULT_SIDEBAR_VIEW_ORDER } from '../sidebar-view-layout';
 import type { SidebarPanelKey } from '../app-shell-components';
 import { requestPaneDockClose } from '../pane-dock-chrome';
-import type { SessionDiffPane as SessionDiffPaneComponent } from '../SessionDiffPane';
 import type { ServerPortsPanel as ServerPortsPanelComponent } from '../ServerPortsPanel';
 import { deferredModule, useDeferredModule } from '../deferred-module';
-import {
-  agentRoomPanelModule,
-  routinesPaneModule,
-  serverPortsPanelModule,
-  sessionDiffPaneModule,
-  visualizePaneModule,
-} from '../first-screen-deferred';
-import type { RoutinesPane as RoutinesPaneComponent } from '../RoutinesPane';
-import type { AgentRoomPanel as AgentRoomPanelComponent } from '../AgentRoomPanel';
-import type { VisualizePane as VisualizePaneComponent } from '../VisualizePane';
+import { routinesPaneModule, serverPortsPanelModule } from '../first-screen-deferred';
 import { DesktopLoadingSurface } from '../RendererRecovery';
 import { AgentSessionPanel } from '../AgentSessionPanel';
 import { prefetchDiffView } from '../lazy-widgets';
@@ -49,15 +38,9 @@ import type { useEditorNavigation } from '../use-editor-navigation';
 import type { createSideFileGuard } from '../side-file-guard';
 import { WorkbenchProblemsPane } from '../WorkbenchProblems';
 import type { EditorSaveHandle } from '../use-pane-tab-close';
-import { cleanDiffTarget, sessionChangesCwd, sessionOwnsWorkspace } from './workspace-targets';
-import { useSessionLaneSelector } from '../session-lane-store';
-import { showErrorToast } from '../desktop-toasts';
+import { isSessionSideView, renderSessionSideView } from './session-side-views';
+import { cleanDiffTarget } from './workspace-targets';
 import { t } from '../i18n';
-import { resolveLocalLink } from '../local-link-resolver';
-import { useSessionDiffTurnLifetime } from '../session-diff-focus';
-import { SessionDiffLoadingShell } from '../session-diff-chrome';
-import { isAbsolutePath } from '../session-diff-model';
-import { sideFileKey } from '../side-file-tabs';
 import { closingDrawerFirst } from './drawer-navigation';
 import type { StudioPanel as StudioPanelComponent } from '../StudioPanel';
 
@@ -66,42 +49,6 @@ const studioPanelModule = deferredModule(() => import('../StudioPanel'));
 function StudioPanel(props: React.ComponentProps<typeof StudioPanelComponent>) {
   const module = useDeferredModule(studioPanelModule, { load: props.active });
   return module ? <module.StudioPanel {...props} /> : <DesktopLoadingSurface label={t('Loading view…')} />;
-}
-
-function VisualizePane(props: React.ComponentProps<typeof VisualizePaneComponent>) {
-  const module = useDeferredModule(visualizePaneModule);
-  return module ? <module.VisualizePane {...props} /> : null;
-}
-
-const selectLaneCwd = (lane: Snapshot | null) => lane?.cwd;
-
-// The Changes and Ports views are side views no first screen shows: their
-// chunks load on first mount (or from the idle lane), behind the shared
-// delayed loading surface, which a warm or local load never shows.
-function SessionDiffPane({
-  ownsWorkspace,
-  ...props
-}: React.ComponentProps<typeof SessionDiffPaneComponent> & { ownsWorkspace: boolean }) {
-  const module = useDeferredModule(sessionDiffPaneModule, { bootSurface: props.active ? 'session-diff' : undefined });
-  // Also while the module loads: a turn asked for and left before the pane mounted ends with this view.
-  useSessionDiffTurnLifetime(props.sessionId, props.active);
-  const laneCwd = useSessionLaneSelector(ownsWorkspace ? props.sessionId : '', selectLaneCwd);
-  const cwd = sessionChangesCwd(ownsWorkspace, laneCwd, props.cwd ?? '');
-  const loading = (
-    <SessionDiffLoadingShell headerControlsExternal={props.headerControlsExternal} onClose={props.onClose} />
-  );
-  return module ? <module.SessionDiffPane {...props} cwd={cwd} /> : loading;
-}
-
-function RoutinesPane(props: React.ComponentProps<typeof RoutinesPaneComponent> & { leafId?: string }) {
-  const module = useDeferredModule(routinesPaneModule, { bootSurface: props.active ? 'routines' : undefined });
-  // The home thread's agent panel: 프로필 · 루틴.
-  return module ? <module.AgentPanel {...props} /> : <DesktopLoadingSurface label={t('Loading view…')} />;
-}
-
-function AgentRoomPanel(props: React.ComponentProps<typeof AgentRoomPanelComponent>) {
-  const module = useDeferredModule(agentRoomPanelModule);
-  return module ? <module.AgentRoomPanel {...props} /> : <DesktopLoadingSurface label={t('Loading view…')} />;
 }
 
 function ServerPortsPanel(props: React.ComponentProps<typeof ServerPortsPanelComponent>) {
@@ -208,31 +155,6 @@ export interface UseAppWorkbenchViewsOptions {
   problemsCollapseNonce: number;
   setProblemsCollapseNonce: React.Dispatch<React.SetStateAction<number>>;
   openProblemQuickFix: ReturnType<typeof useEditorNavigation>['openProblemQuickFix'];
-}
-
-// A Changes-pane file opens as a (pinned) tab of the pane's own side dock.
-// Project files are already relative; a file outside the project resolves
-// through the same absolute-path route chat file links use (one-off grant).
-function openSessionDiffFile(
-  sideFileGuard: UseAppWorkbenchViewsOptions['sideFileGuard'],
-  leafId: string,
-  projectPath: string,
-  sessionId: string,
-  path: string
-): void {
-  const open = (project: string, rel: string, accessToken?: string) =>
-    sideFileGuard.openFileInSideDock(leafId, project, rel, undefined, accessToken, undefined, undefined, true);
-  if (!isAbsolutePath(path) && projectPath) {
-    open(projectPath, path);
-    return;
-  }
-  resolveLocalLink(projectPath, path, sessionId)
-    .then((target) => {
-      if (!target.directory) open(target.project, target.path, target.accessToken);
-    })
-    .catch((error: unknown) => {
-      showErrorToast(t('Unable to open file'), error);
-    });
 }
 
 // A bot tab turning active warms its profile panel's data (and chunk), so
@@ -389,56 +311,9 @@ export function useAppWorkbenchViews({
       return sidebarPanel(renderSidebarPanel(id as SidebarPanelKey, active));
     }
     if (id === 'ports') return sidebarPanel(<ServerPortsPanel active={active} />);
-    if (id === 'session-diff') {
+    if (isSessionSideView(id)) {
       if (!pane) return null;
-      const sessionId = pane.sessionId;
-      // Only this session's own file tabs: another tab's stay with it.
-      const dockEntry = paneSideDocks.entryFor(pane.leafId);
-      const sideFiles = dockEntry.owner === sessionId ? (dockEntry.files ?? []) : [];
-      const ownsWorkspace = sessionOwnsWorkspace(sessions, registeredProjectPath, sessionId);
-      return (
-        <SessionDiffPane
-          sessionId={sessionId}
-          active={active}
-          paneKey={pane.leafId}
-          ownsWorkspace={ownsWorkspace}
-          cwd={pane.projectPath}
-          onClose={() => requestPaneDockClose('session-diff')}
-          onOpenFile={(path) =>
-            // Its own folder's files resolve through the session, as chat links do.
-            openSessionDiffFile(sideFileGuard, pane.leafId, ownsWorkspace ? '' : pane.projectPath, sessionId, path)
-          }
-          fileTabs={{
-            tabs: sideFiles.map((file) => ({
-              key: sideFileKey(file),
-              name: file.rel.split('/').at(-1) ?? file.rel,
-              title: file.rel,
-            })),
-            onSelect: (key) => paneSideDocks.activateFile(pane.leafId, key),
-            onClose: (key) => sideFileGuard.closeSideFileTab(pane.leafId, key),
-          }}
-        />
-      );
-    }
-    if (id === 'routines') {
-      if (!pane) return null;
-      // The dock draws this panel view's header (title + fold X).
-      return <RoutinesPane sessionId={pane.sessionId} active={active} leafId={pane.leafId} />;
-    }
-    if (id === 'room') {
-      if (!pane) return null;
-      return <AgentRoomPanel sessionId={pane.sessionId} active={active} leafId={pane.leafId} />;
-    }
-    if (id === 'visualize') {
-      if (!pane || panelWindow('visualize', pane.sessionId)) return null;
-      return (
-        <VisualizePane
-          key={pane.sessionId}
-          sessionId={pane.sessionId}
-          active={active}
-          onClose={() => requestPaneDockClose('visualize')}
-        />
-      );
+      return renderSessionSideView(id, active, pane, { sessions, registeredProjectPath, paneSideDocks, sideFileGuard });
     }
     if (id === 'agent-session') {
       const target = pane ? sessionPaneSurfaces.agentSessionPanels.get(pane.sessionId) : undefined;

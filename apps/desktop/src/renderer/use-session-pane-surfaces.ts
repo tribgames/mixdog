@@ -44,6 +44,7 @@ import {
 import { useSessionTerminalSurfaces } from './session-terminal-surfaces';
 import { forgetPanelTabOrders } from './separate/tab-slide';
 import { type OutPart, outParts, panelWindow, useOutParts } from './separate/out-parts';
+import { separateSelf } from './separate/self';
 import { useStableEvent } from './use-stable-event';
 import {
   readRoutinesTilePreference,
@@ -76,6 +77,8 @@ export type PendingBrowserPage = { tabId: string; ownerName: string } | null;
 /** The stored session surfaces; `stored` is false before this build ever
  *  wrote them (an upgrade: the pane-keyed terminals migrate, useAppSideDocks). */
 function readStoredSessionSurfaces() {
+  // What stands beside a conversation in a window of its own comes along with it.
+  if (separateSelf()) return { ...restoredSessionSurfaces(null), stored: true };
   try {
     const raw = window.localStorage.getItem(SESSION_DOCK_SURFACES_KEY);
     return { ...restoredSessionSurfaces(JSON.parse(raw || 'null')), stored: raw !== null };
@@ -281,7 +284,7 @@ export function useSessionPaneSurfaces(tabSessionIds: readonly string[] = []) {
   }, []);
   const out = useOutParts();
   useEffect(() => {
-    if (!surfacesMigrated) return;
+    if (!surfacesMigrated || separateSelf()) return;
     try {
       window.localStorage.setItem(
         SESSION_DOCK_SURFACES_KEY,

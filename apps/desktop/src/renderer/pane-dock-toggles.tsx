@@ -21,7 +21,7 @@ import { useSessionRailSectionItems } from './session-rail-section-menu';
 import { holdSideView } from './side-view-drag';
 import { attachableTo } from './side-view-groups';
 import { useSideViewArrangement } from './side-view-title';
-import { panelWindow, useOutParts } from './separate/out-parts';
+import { usePanelWindow } from './separate/out-parts';
 import { setSessionPanelShown } from './side-panel-preferences';
 import type {
   WorkbenchSideViewDescriptor,
@@ -135,7 +135,11 @@ export function PaneDockToggles({
   const touch = useTouchPrimaryPointer();
   const find = usePaneConversationFind(phone || touch ? leafId : '');
   const arrangement = useSideViewArrangement();
-  useOutParts();
+  const away = {
+    terminal: usePanelWindow('terminal', sessionId),
+    browser: usePanelWindow('browser', sessionId),
+    visualize: usePanelWindow('visualize', sessionId),
+  };
   if (toggles.length === 0 && !files && !panelToggle && !find.available) return null;
   const shown = toggles
     .filter(({ root }) => isVisible(root))
@@ -147,14 +151,13 @@ export function PaneDockToggles({
         if (active) press(root, false, onClose);
         else press(root, true, () => onSelect(root));
       };
-      const away =
-        (root === 'terminal' || root === 'browser' || root === 'visualize') && panelWindow(root, sessionId) !== null;
-      const inPanel = sessionBound && panelOnScreen && !active && !away && panelViews.includes(root);
+      const standsAway = (root === 'terminal' || root === 'browser' || root === 'visualize') && away[root] !== null;
+      const inPanel = sessionBound && panelOnScreen && !active && !standsAway && panelViews.includes(root);
       return {
         root,
         descriptor,
         active,
-        away,
+        away: standsAway,
         inPanel,
         unavailable,
         label: descriptor.tooltip || descriptor.label,

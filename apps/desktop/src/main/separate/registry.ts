@@ -13,6 +13,7 @@ import {
   type SeparatePlace,
   type SeparatePoint,
   type SeparateSelfEvent,
+  type SeparateSize,
   type SeparateWindowInfo,
   separateKey,
 } from '../../shared/separate-window';
@@ -43,6 +44,8 @@ export interface SeparateWindow extends SeparateGround {
   /** Lets the window under it show through. */
   veil(on: boolean): void;
   toggleMaximize(): void;
+  /** No smaller than `size` from now on, in the page's own pixels, nor than its kind's least. */
+  needs(size: SeparateSize | null): void;
   send(event: SeparateSelfEvent): void;
   reload(): void;
   destroy(): void;
@@ -656,6 +659,9 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       },
       toggleMaximize(contentsId: number): void {
         ofContents(contentsId)?.window.toggleMaximize();
+      },
+      needs(contentsId: number, size: SeparateSize | null): void {
+        ofContents(contentsId)?.window.needs(size);
       },
       grab(contentsId: number): void {
         const entry = ofContents(contentsId);

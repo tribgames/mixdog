@@ -1,5 +1,5 @@
 // The Electron side of separate windows (registry.ts): the frame of one part, and the main window it came from.
-import { BrowserWindow, type Rectangle } from 'electron';
+import { BrowserWindow, type Rectangle, screen } from 'electron';
 
 import {
   SEPARATE_IPC,
@@ -9,6 +9,7 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import { DESKTOP_WINDOW_OPTIONS, initialTitleBarWindowOverrides } from '../window-options';
+import { clampBoundsToWorkArea } from '../window-state';
 import { SEPARATE_SIZES } from './bounds';
 import type { SeparateMainWindow, SeparateWindow, SeparateWindowEvents } from './registry';
 
@@ -150,6 +151,23 @@ export function createSeparateFrame(options: SeparateFrameOptions): SeparateWind
       if (!alive()) return;
       if (window.isMaximized()) window.unmaximize();
       else window.maximize();
+    },
+    needs: (size) => {
+      if (!alive()) return;
+      const outer = window.getBounds();
+      const inner = window.getContentBounds();
+      const zoom = contents.getZoomFactor();
+      const { workArea } = screen.getDisplayMatching(outer);
+      const least = (side: 'width' | 'height') =>
+        Math.min(
+          workArea[side],
+          Math.max(min[side], size ? Math.ceil(size[side] * zoom) + outer[side] - inner[side] : 0)
+        );
+      const width = least('width');
+      const height = least('height');
+      window.setMinimumSize(width, height);
+      if (!size || window.isMaximized() || (outer.width >= width && outer.height >= height)) return;
+      window.setBounds(clampBoundsToWorkArea(outer, workArea, width, height));
     },
     send,
     reload: () => alive() && contents.reload(),

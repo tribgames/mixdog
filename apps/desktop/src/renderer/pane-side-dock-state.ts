@@ -42,10 +42,13 @@ import { getSidePanelMode, sidePanelLayout, subscribeSidePanelMode } from './sid
 import { getLinkPreview, subscribeLinkPreview } from './link-preview-preference';
 import { sameSideFiles, sideFileKey, sideFileTabDirtyKey, type PaneSideDockFile } from './side-file-tabs';
 import { takeLandedDraftPromotions } from './composer-draft';
+import { separateSelf } from './separate/self';
 
 const PANE_SIDE_DOCK_UNSAVED_KEY = 'mixdog.desktop.pane-side-dock-unsaved.v1';
 
+/** The panes' store is the main window's: a conversation in a window of its own brings its panels along. */
 function readStored(key: string): unknown {
+  if (separateSelf()) return null;
   try {
     return JSON.parse(window.localStorage.getItem(key) || 'null');
   } catch {
@@ -164,6 +167,7 @@ const dockFileKeys = (docks: Record<string, PaneSideDockEntry>, owner?: string) 
   );
 
 function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>, isDirty: (fileKey: string) => boolean): void {
+  const [stores] = useState(() => !separateSelf());
   // The retired beside-the-panel surface store is merged into this dock.
   useEffect(() => {
     for (const key of LEGACY_SIDE_SURFACE_KEYS) {
@@ -175,15 +179,17 @@ function usePaneSideDockStorage(docks: Record<string, PaneSideDockEntry>, isDirt
     }
   }, []);
   useEffect(() => {
+    if (!stores) return;
     try {
       window.localStorage.setItem(PANE_SIDE_DOCK_KEY, JSON.stringify(storablePaneSideDocks(docks)));
     } catch {
       // Dock state remains active for this renderer session.
     }
-  }, [docks]);
+  }, [docks, stores]);
   const storedUnsaved = useRef<string>(undefined);
   // Every commit: an editor turning dirty or clean changes no dock.
   useEffect(() => {
+    if (!stores) return;
     const keys = dockFileKeys(docks).filter(isDirty);
     const unsaved = keys.length ? JSON.stringify(keys) : '';
     if (unsaved === storedUnsaved.current) return;

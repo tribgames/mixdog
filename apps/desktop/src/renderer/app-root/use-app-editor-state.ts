@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { primeEditorFileLoad } from '../editor-file-loader';
 import { getEditorCommandCapabilities, subscribeEditorLanguageStore } from '../editor-language-store';
 import { paneActiveSelection } from '../pane-layout';
 import type { usePaneWorkspace } from '../pane-workspace-state';
-import type { EditorSaveHandle } from '../use-pane-tab-close';
 import type { useAppShellPanels } from '../use-app-shell-panels';
-import { useUnsentInput } from '../use-unsent-input';
+import { useDirtyFiles } from '../use-dirty-files';
 
 export interface UseAppEditorStateOptions {
   paneWorkspace: ReturnType<typeof usePaneWorkspace>;
@@ -54,34 +53,9 @@ export function useAppEditorState({
     getEditorCommandCapabilities
   );
 
-  const [dirtyFileKeys, setDirtyFileKeys] = useState<ReadonlySet<string>>(() => new Set());
-  useUnsentInput(() => dirtyFileKeys.size > 0);
-  const editorSaveHandles = useRef(new Map<string, EditorSaveHandle>());
-
   const { pinTabByKey: pinPaneTabByKey } = paneWorkspace;
-  const handleFileDirty = useCallback(
-    (key: string, dirty: boolean) => {
-      if (dirty) pinPaneTabByKey(key);
-      setDirtyFileKeys((current) => {
-        if (current.has(key) === dirty) return current;
-        const next = new Set(current);
-        if (dirty) next.add(key);
-        else next.delete(key);
-        return next;
-      });
-    },
-    [pinPaneTabByKey]
-  );
-
-  const registerEditorSaveHandle = useCallback(
-    (key: string, save: EditorSaveHandle | null, released?: EditorSaveHandle) => {
-      if (save) editorSaveHandles.current.set(key, save);
-      // A pane releases only the handle it registered: the same file may
-      // already be owned by another pane or a newer mount of this one.
-      else if (!released || editorSaveHandles.current.get(key) === released) editorSaveHandles.current.delete(key);
-    },
-    []
-  );
+  const { dirtyFileKeys, editorSaveHandles, handleFileDirty, registerEditorSaveHandle } =
+    useDirtyFiles(pinPaneTabByKey);
 
   return {
     editorCommandCapabilities,

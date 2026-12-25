@@ -44,18 +44,20 @@ test('an event for the app shell reaches the main window whole, and only one it 
   assert.deepEqual(seen, [{ sessionId: 'other' }]);
 });
 
-test('a page the user asks for opens in the main window; one an agent asks for is not sent twice', async (t) => {
-  const { told, tell, answer, forwardShellRequests } = await setup(t);
-  const { onBrowserPageRevealRequested, revealBrowserPane } = await import('../browser-page-request.ts');
+test('a command for the terminal goes to the main window only while the terminal stands elsewhere', async (t) => {
+  const { window, told, tell, forwardShellRequests } = await setup(t);
+  window.mixdogDesktop = { separate: { self: { part: { kind: 'conversation', sessionId: 'chat' } } } };
+  const { requestTerminalCommand } = await import('../terminal-command-request.ts');
   const stop = forwardShellRequests(tell);
-  revealBrowserPane('chat');
+  requestTerminalCommand('chat', 'ls');
+  assert.deepEqual(told, []);
+  window.localStorage.setItem('mixdog.desktop.panels-away.v1', JSON.stringify({ chat: ['terminal'] }));
+  requestTerminalCommand('chat', 'pwd');
   stop();
-  assert.deepEqual(told, [{ name: 'reveal-browser', detail: { sessionId: 'chat' }, raise: true }]);
-  const shown = [];
-  const off = onBrowserPageRevealRequested((request) => shown.push(request.sessionId));
-  answer();
-  off();
-  assert.deepEqual(shown, ['chat']);
+  assert.equal(told.length, 1);
+  const [{ name, detail }] = told;
+  assert.equal(name, 'reveal-terminal');
+  assert.equal(detail.input.length, 2, 'with what was typed for it and not taken');
 });
 
 test('each named request finds its handler, and another kind of part none', async (t) => {

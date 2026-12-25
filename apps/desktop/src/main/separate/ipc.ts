@@ -172,6 +172,9 @@ export function registerSeparateSelfIpc(options: SeparateIpcOptions): void {
       case 'self-toggleMaximize':
         own.toggleMaximize(id);
         break;
+      case 'self-needs':
+        own.needs(id, report.size === null ? null : requiredSize(report.size));
+        break;
       case 'self-reload':
         void own.reload(id);
         break;

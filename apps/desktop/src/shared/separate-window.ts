@@ -144,6 +144,9 @@ export interface SeparateSelf {
   /** The content's own X: the part ends. */
   end(): void;
   toggleMaximize(): void;
+  /** The least size of the page what is open in it needs, in its own pixels; null for the kind's own. The window grows to
+   *  it. */
+  needs(size: SeparateSize | null): void;
   /** Starts the page over in the same window, with what its content has (another language). */
   reload(): void;
   /** Who moves the window by its title bar: the system, or, where that does not say when it is let go, the page, by `grab`
@@ -185,6 +188,7 @@ export type SeparateReport =
   | { type: 'self-putBack' }
   | { type: 'self-end' }
   | { type: 'self-toggleMaximize' }
+  | { type: 'self-needs'; size: SeparateSize | null }
   | { type: 'self-reload' }
   | { type: 'self-grab' }
   | { type: 'self-letGo' };

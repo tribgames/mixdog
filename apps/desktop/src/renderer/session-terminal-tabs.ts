@@ -210,6 +210,9 @@ export function getSessionTerminalTabs(sessionId: string): SessionTerminalTabsSt
   return next;
 }
 
+/** This window is a separate one that holds tabs of the session. */
+export const holdsTerminalTabs = (sessionId: string): boolean => own?.sessionId === sessionId;
+
 /** Some of the session's tabs stand in windows of their own. */
 export const sessionTerminalTabsAway = (sessionId: string): boolean => heldBy(sessionId).length > 0;
 
@@ -275,11 +278,13 @@ export function giveTerminalTabs(): WindowTabs | null {
   return { ...heldState(sessionId), sessionId, closed };
 }
 
-/** In the main window: the tabs of the separate window `key` come back to their places, those made there after them. `given` is
- *  what that window handed over, by which its last change is not missed. */
+/** The tabs of the separate window `key` come back to their places, those made there after them: to the main window, or with
+ *  `given` to the window that holds the session's others. `given` is what that window handed over, by which its last change
+ *  is not missed. */
 export function returnTerminalTabs(key: string, given?: unknown): void {
-  if (own) return;
-  const held = (given ? parseWindow(JSON.stringify(given)) : null) ?? openWindows().get(key);
+  const handed = given ? parseWindow(JSON.stringify(given)) : null;
+  if (own && own.sessionId !== handed?.sessionId) return;
+  const held = handed ?? openWindows().get(key);
   if (!held) return;
   const { sessionId } = held;
   const state = heldState(sessionId);

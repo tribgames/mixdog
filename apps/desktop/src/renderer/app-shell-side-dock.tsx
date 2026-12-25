@@ -76,7 +76,7 @@ function PaneDockFilesSurface(props: React.ComponentProps<typeof PaneDockFilesSu
 }
 
 interface PaneDockContext {
-  paneWorkspace: ReturnType<typeof usePaneWorkspace>;
+  paneWorkspace: Pick<ReturnType<typeof usePaneWorkspace>, 'focusLeaf'>;
   paneSideDocks: ReturnType<typeof useAppSideDocks>['paneSideDocks'];
   sessionSurfaces: ReturnType<typeof useSessionPaneSurfaces>;
   workbenchSideLayout: ReturnType<typeof useAppSideDocks>['workbenchSideLayout'];

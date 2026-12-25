@@ -156,4 +156,5 @@ export function useAgentBrowserSurfaceRequests(options: BrowserSurfaceRequests) 
       revealRef.current(sessionId, surfaceOwnerChain(sessionId, sourcesRef.current()), page, false);
     }
   }, [owners, focusedLeafId, pendingBrowserAutoReveal, select]);
+  return requestRef;
 }

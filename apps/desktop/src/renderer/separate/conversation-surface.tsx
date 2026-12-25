@@ -14,6 +14,7 @@ import { setOpenSessionViews, useSessionCatalog } from '../app-session-catalog';
 import { useUnreadSessions } from '../app-unread-sessions';
 import { useWorkspaceShortcuts } from '../app-workspace-shortcuts';
 import { BrowserApprovalHost } from '../BrowserApprovalHost';
+import { takeBrowserPartBack } from '../browser-windows';
 import { loadCommandSurfaceModule } from '../command-surface-loader';
 import { type ComposerElementActions, ComposerElementActionsProvider } from '../composer-element-actions';
 import { forgetComposerScope } from '../composer-draft';
@@ -24,6 +25,7 @@ import { EMPTY_SNAPSHOT } from '../desktop-types';
 import { emptyDraftPanePrefs } from '../draft-pane-prefs-store';
 import { t } from '../i18n';
 import type { NavigationSelection, WorkspaceTab } from '../nav-types';
+import type { PaneLeaf } from '../pane-layout';
 import { PaneDockToggles } from '../pane-dock-toggles';
 import { PaneKeyContext } from '../pane-key-context';
 import { useSessionPanelShown } from '../pane-side-dock-hooks';
@@ -33,7 +35,6 @@ import { sessionDisplayTitle } from '../session-display-title';
 import { defaultSessionLaneStore, useSessionLane } from '../session-lane-store';
 import { registerSessionRailRoom, sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
 import { SessionRailCard } from '../SessionRailCard';
-import { setSessionPanelShown } from '../side-panel-preferences';
 import type { CommandSurface as CommandSurfaceName } from '../slash-commands';
 import { SurfaceActiveContext } from '../surface-activity';
 import { displayProject, navigationKey } from '../text-format';
@@ -42,10 +43,14 @@ import { usePaneTypingFocus } from '../use-composer-focus';
 import { useSidebarReferences } from '../sidebar-reference-cache';
 import { useStableEvent } from '../use-stable-event';
 import { useScreenSessions, useVisibleSessions } from '../use-visible-sessions';
+import { takeVisualizePartBack } from '../visualize-windows';
 import { WorkspaceTabStrip } from '../WorkspaceTabStrip';
+import { collectArrivedPanels } from './arrived-panels';
 import { askMainWindow, type ConversationRequests, forwardShellRequests } from './conversation-requests';
 import { useEngagedSession } from './engaged-sessions';
+import { separateSelf } from './self';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
+import { useConversationDock, useDockAtOnce } from './use-conversation-dock';
 
 type ConversationPart = Extract<SeparatePart, { kind: 'conversation' }>;
 
@@ -55,8 +60,6 @@ const CommandSurface = lazy(() => loadCommandSurfaceModule().then((module) => ({
 const PANE = 'separate-conversation';
 const TITLE_REFERENCES = ['agents'] as const;
 const NO_REFERENCES: Parameters<typeof useSidebarReferences>[1] = [];
-const NO_VIEWS: ComposerElementActions['views'] = [];
-const NO_DESCRIPTORS: ComposerElementActions['descriptors'] = new Map();
 const noop = (): void => undefined;
 
 function tellMainWindow(message: SeparateMessage): void {
@@ -113,8 +116,9 @@ function useOwnSession(sessionId: string, onClose: () => void) {
   return { sessions, row };
 }
 
-/** The session panel beside the conversation, as wide as the window leaves it (session-rail-layout.ts). */
-function useSessionPanel(cell: { current: HTMLElement | null }) {
+/** The session panel beside the conversation, as wide as the window leaves it (session-rail-layout.ts); a dock that is
+ *  there draws it itself. */
+function useSessionPanel(cell: { current: HTMLElement | null }, docked: boolean) {
   const shown = useSessionPanelShown();
   const preferred = useSessionRailWidth();
   const [cellWidth, setCellWidth] = useState(0);
@@ -130,7 +134,10 @@ function useSessionPanel(cell: { current: HTMLElement | null }) {
   const fit = sessionRailFit({ cellWidth, railPref: preferred });
   const room = useRef(fit);
   room.current = fit;
-  useEffect(() => registerSessionRailRoom(PANE, () => (room.current.width > 0 ? 'free' : 'none')), []);
+  useEffect(
+    () => (docked ? undefined : registerSessionRailRoom(PANE, () => (room.current.width > 0 ? 'free' : 'none'))),
+    [docked]
+  );
   return { shown, fit };
 }
 
@@ -164,7 +171,7 @@ function askSettings(section: ConversationRequests['open-settings']['section'] =
 }
 
 /** The app's own keymap over a window with one tab: what it opens outside the conversation opens in the main window. */
-function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, panelShown: boolean, onClose: () => void): void {
+function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, toggleDock: () => void, onClose: () => void): void {
   const palette = (mode: ConversationRequests['open-palette']['mode']) => () =>
     askMainWindow(tellMainWindow, 'open-palette', { mode });
   useWorkspaceShortcuts({
@@ -176,7 +183,7 @@ function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, panelShown: boole
       askMainWindow(tellMainWindow, 'new-task', { sessionId, inherit: false, projectless: true }),
     openSettings: askSettings,
     toggleSidebar: noop,
-    toggleDock: () => setSessionPanelShown(!panelShown),
+    toggleDock,
     togglePanel: noop,
     openQuickAccess: palette('files'),
     openCommandPalette: palette('commands'),
@@ -202,9 +209,21 @@ async function inheritInMainWindow(
   askMainWindow(tellMainWindow, 'inherit-session', { sessionId, route, ...options });
 }
 
-function ConversationSurface({ part: { sessionId }, handover, onClose }: SeparateSurfaceProps<ConversationPart>) {
-  // Before anything below reads what it brings.
-  useState(() => restoreConversation(sessionId, handover));
+function Surface(props: SeparateSurfaceProps<ConversationPart>) {
+  useDockAtOnce(props.handover);
+  return <ConversationSurface {...props} />;
+}
+
+function ConversationSurface({
+  part: { sessionId },
+  handover: given,
+  onClose,
+}: SeparateSurfaceProps<ConversationPart>) {
+  // Before anything below reads what it brings. One given later brings a panel alone.
+  const [handover] = useState(() => {
+    restoreConversation(sessionId, given);
+    return given;
+  });
   useLayoutEffect(() => {
     defaultSessionLaneStore.start();
     setOpenSessionViews([sessionId]);
@@ -222,7 +241,18 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
     if (error) showDesktopToast(error, 'error');
   }, [error]);
   const { invokeResult, errors } = useAppInvocation({ error, connected: true, setError });
-  const panel = useSessionPanel(cell);
+  const [leaf] = useState<PaneLeaf>(() => {
+    const selection = { kind: 'session', id: sessionId } as const;
+    return { type: 'leaf', id: PANE, tabs: [selection], activeKey: navigationKey(selection) };
+  });
+  const { ask, dock, ...panels } = useConversationDock({
+    leaf,
+    sessionId,
+    handover: given,
+    sessions,
+    registeredProjectPath,
+  });
+  const panel = useSessionPanel(cell, dock !== null);
   const commandSurface = useCommandSurface(sessionId);
 
   const { values: references } = useSidebarReferences(
@@ -235,7 +265,7 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
     sessionDisplayTitle(row, t('Untitled session'));
   const selection: NavigationSelection = { kind: 'session', id: sessionId };
   const tab: WorkspaceTab = { key: navigationKey(selection), title, selection };
-  useOwnShortcuts(sessionId, tab, panel.shown, onClose);
+  useOwnShortcuts(sessionId, tab, () => ask((beside) => beside.toggle()), onClose);
 
   const submit = useCallback<ReturnType<Parameters<typeof createPaneConversationRenderer>[0]['paneSubmitFor']>>(
     async (content, options) => {
@@ -246,14 +276,16 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
   );
   const elementActions = useMemo<ComposerElementActions>(
     () => ({
-      openView: (view, _leafId, projectPath) =>
-        askMainWindow(tellMainWindow, 'open-view', { sessionId, view, projectPath }),
+      openView: (view, _leafId, projectPath) => {
+        if (view === 'files') ask((beside) => beside.openView(view, projectPath));
+        else panels.select(view);
+      },
       openSessions: () => askMainWindow(tellMainWindow, 'open-sessions', {}),
       openUsage: () => commandSurface.open('stats'),
-      views: NO_VIEWS,
-      descriptors: NO_DESCRIPTORS,
+      views: panels.views,
+      descriptors: panels.descriptors,
     }),
-    [sessionId, commandSurface.open]
+    [ask, commandSurface.open, panels.descriptors, panels.select, panels.views]
   );
   const renderConversation = createPaneConversationRenderer({
     conversationHandoff: null,
@@ -293,10 +325,9 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
     openConversationCommandSurface: commandSurface.open,
     openFileTab: noop,
     openFileInSideDock: (_leafId, project, rel, line, accessToken, column) =>
-      askMainWindow(tellMainWindow, 'open-file', { sessionId, project, rel, line, accessToken, column }),
-    openFolderInSideDock: (_leafId, project, rel) =>
-      askMainWindow(tellMainWindow, 'open-folder', { sessionId, project, rel }),
-    openSessionDiffInSideDock: () => askMainWindow(tellMainWindow, 'open-session-diff', { sessionId }),
+      ask((beside) => beside.openFile(project, rel, line, accessToken, column)),
+    openFolderInSideDock: (_leafId, project, rel) => ask((beside) => beside.openFolder(project, rel)),
+    openSessionDiffInSideDock: () => panels.select('session-diff'),
     openAgentSession: (id) => askMainWindow(tellMainWindow, 'open-session', { sessionId: id }),
     replaceWithInheritedSession: inheritInMainWindow,
     moveSessionToProject: async (id, projectPath) => window.mixdogDesktop.setSessionProject?.(id, projectPath),
@@ -316,15 +347,14 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
             single
             trailing={
               <PaneDockToggles
-                groups={NO_VIEWS}
-                descriptors={NO_DESCRIPTORS}
-                activeRoot={null}
+                {...panels.strip}
+                descriptors={panels.descriptors}
                 sessionBound
                 sessionPanel
                 sessionId={sessionId}
                 leafId={PANE}
-                onSelect={noop}
-                onClose={noop}
+                onSelect={panels.select}
+                onClose={() => ask((beside) => beside.close())}
               />
             }
             onSelectTab={() => {
@@ -348,7 +378,8 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
             </div>
           </div>
           <div className="pane-footer-slot" />
-          {panel.shown && (
+          {dock}
+          {!dock && panel.shown && (
             <SessionRailCard
               leafId={PANE}
               sessionId={sessionId}
@@ -367,7 +398,18 @@ function ConversationSurface({ part: { sessionId }, handover, onClose }: Separat
 
 export const separateSurface: SeparateSurface<ConversationPart> = {
   kind: 'conversation',
-  Surface: ConversationSurface,
-  collect: ({ sessionId }) => collectConversation(sessionId),
-  restore: ({ sessionId }, handover) => restoreConversation(sessionId, handover),
+  Surface,
+  collect: async ({ sessionId }) => {
+    // The main window's panels are collected beside its conversation (part-state.ts).
+    const [handover, panels] = await Promise.all([
+      collectConversation(sessionId),
+      separateSelf() ? collectArrivedPanels() : null,
+    ]);
+    return panels ? { ...handover, panels } : handover;
+  },
+  restore: (part, handover) => {
+    takeVisualizePartBack(part);
+    takeBrowserPartBack(part);
+    restoreConversation(part.sessionId, handover);
+  },
 };

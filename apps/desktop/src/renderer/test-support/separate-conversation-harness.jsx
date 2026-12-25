@@ -1,10 +1,12 @@
 // Browser entry of the separate-conversation cases: the session-switch rig, whose page is either the main window or, after
 // `rig.separate`, the window of one conversation with the app's own surface in it.
+import { Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { separateKey } from '../../shared/separate-window';
 import { separateSurface } from '../separate/conversation-surface';
 import { setOutPart } from '../separate/out-parts';
+import { restorePart } from '../separate/part-state';
 import { keepReaderPlaces } from '../transcript-list-reader-place';
 import { surfaceView } from './session-switch-harness';
 
@@ -26,7 +28,8 @@ const row = (id, more) => ({
   projectPath: null,
   ...more,
 });
-const listeners = { deleted: new Set(), listed: new Set() };
+const listeners = { deleted: new Set(), listed: new Set(), panel: new Set(), held: new Set() };
+const needs = [];
 const hears = (set) => (listener) => {
   set.add(listener);
   return () => set.delete(listener);
@@ -36,19 +39,29 @@ Object.assign(mixdogDesktop, {
   listProjects: async () => ({ projects: [] }),
   subscribeSessions: hears(listeners.listed),
   subscribeSessionDeleted: hears(listeners.deleted),
-  separate: { self: { tell: (message) => told.push(message) } },
+  readActivityRailPins: async () => ({ pins: null }),
+  subscribeActivityRailPins: () => () => undefined,
+  separate: {},
+});
+const self = (sessionId) => ({
+  part: part(sessionId),
+  tell: (message) => told.push(message),
+  needs: (size) => needs.push(size?.width ?? null),
+  onPanel: hears(listeners.panel),
+  onHeld: hears(listeners.held),
 });
 
 Object.assign(rig, {
   separated: '',
   /** What the conversation's window gives away, as the bridge hands it over. */
   leave: async (id) => JSON.stringify(await separateSurface.collect(part(id))),
-  back: (id, handover) => separateSurface.restore(part(id), JSON.parse(handover)),
+  back: (id, handover) => restorePart(part(id), JSON.parse(handover)),
   /** Whether conversation `id` stands in a window of its own, as the main window knows it. */
   out: (id, stands) => setOutPart(separateKey(part(id)), stands ? { part: part(id) } : null),
   /** This page becomes the window of conversation `id`. */
   separate(id, handover) {
     rig.separated = id;
+    mixdogDesktop.separate = { self: self(id) };
     document.querySelector('.app-shell').remove();
     // A window of its own never had the main window's panes, whose tabs say what places are kept.
     keepReaderPlaces(new Map([['separate-conversation', new Set([id])]]));
@@ -58,7 +71,11 @@ Object.assign(rig, {
     root = createRoot(shell);
     const { Surface } = separateSurface;
     flushSync(() =>
-      root.render(<Surface part={part(id)} handover={JSON.parse(handover)} onClose={() => (closed += 1)} />)
+      root.render(
+        <Suspense fallback={null}>
+          <Surface part={part(id)} handover={JSON.parse(handover)} onClose={() => (closed += 1)} />
+        </Suspense>
+      )
     );
   },
   endSeparate: () => flushSync(() => root.unmount()),
@@ -67,6 +84,11 @@ Object.assign(rig, {
     return surfaceView('separate', cell.querySelector('.conversation-persistent-surface'), cell);
   },
   told: () => told,
+  needs: () => needs,
+  /** A panel let go over this window comes to it. */
+  panel(panelPart, handover) {
+    for (const listener of listeners.panel) listener(panelPart, handover, { window: 'conversation' });
+  },
   closed: () => closed,
   deleted(id) {
     for (const listener of listeners.deleted) listener(id);

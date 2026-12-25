@@ -23,7 +23,12 @@ function setup(register) {
       open: record('open'),
       end: record('end'),
       list: () => [],
-      own: { handover: record('own.handover'), tell: record('own.tell'), end: record('own.end') },
+      own: {
+        handover: record('own.handover'),
+        tell: record('own.tell'),
+        end: record('own.end'),
+        needs: record('own.needs'),
+      },
     },
   });
   const own = { sender: webContents, senderFrame: mainFrame };
@@ -59,9 +64,13 @@ test('a separate window speaks for itself alone, the main window never as a sepa
   separate.report(separate.own, { type: 'prepare', part: { kind: 'terminal', sessionId: 's1' } });
   separate.report(separate.own, { type: 'close', key: 'terminal:s1' });
   separate.report(separate.own, { type: 'self-end' });
+  separate.report(separate.own, { type: 'self-needs', size: { width: 660, height: 1 } });
+  separate.report(separate.own, { type: 'self-needs', size: null });
   separate.report(separate.own, { type: 'self-tell', message: { name: 'compose', detail: 'text', raise: 'yes' } });
   assert.deepEqual(separate.calls, [
     ['own.end', 5],
+    ['own.needs', 5, { width: 660, height: 1 }],
+    ['own.needs', 5, null],
     ['own.tell', 5, { name: 'compose', detail: 'text' }],
   ]);
   const main = setup(registerSeparateMainIpc);

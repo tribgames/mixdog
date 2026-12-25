@@ -8,8 +8,9 @@ import {
   separateKey,
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
-import { type PanelPart, publishPanelsAway } from './conversation-panels';
+import { panelAway, type PanelPart, publishPanelsAway, subscribePanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
+import { separateSelf } from './self';
 import { canSeparate } from './surfaces';
 import { panelTabOrders, subscribePanelTabOrders, tabsInOrder } from './tab-slide';
 
@@ -103,8 +104,14 @@ export const outParts = (): readonly OutPart[] => [...current().values()];
 export function useOutParts(): ReadonlyMap<string, OutPart> {
   return useSyncExternalStore(subscribeOutParts, current, current);
 }
+/** `panelWindow`, followed. */
+export function usePanelWindow(kind: SeparatePanelKind, sessionId: string): string | null {
+  const read = () => panelWindow(kind, sessionId);
+  return useSyncExternalStore(subscribeOutParts, read, read);
+}
 
 function subscribeOutParts(listener: () => void): () => void {
+  if (separateSelf()) return subscribePanelsAway(listener);
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -148,6 +155,9 @@ export function notePanelTabs(kind: SeparatePanelKind, sessionId: string, ids: r
 
 /** The window that has the panel, when nothing of it is left here: its own, or that of its conversation. */
 export function panelWindow(kind: SeparatePanelKind, sessionId: string): string | null {
+  const self = separateSelf();
+  if (self)
+    return self.part.kind === 'conversation' && panelAway(kind, sessionId) ? separateKey({ kind, sessionId }) : null;
   if (!current().size) return null;
   const own = ownWindow(kind, sessionId);
   if (own) return own;
@@ -203,8 +213,12 @@ export function focusOut(key: string | null): boolean {
 }
 
 export const focusTabWindow = (selection: WorkspaceSelection): boolean => focusOut(tabWindow(selection));
-export const focusPanelWindow = (kind: SeparatePanelKind, sessionId: string): boolean =>
-  focusOut(panelWindow(kind, sessionId));
+export function focusPanelWindow(kind: SeparatePanelKind, sessionId: string): boolean {
+  const key = panelWindow(kind, sessionId);
+  // Only the main window brings another one forward.
+  if (key) separateSelf()?.tell({ name: 'open-view', detail: { sessionId, view: kind }, raise: true });
+  return focusOut(key);
+}
 
 /** The dock owners of each pane, with the conversations in windows of their own: the files they have open beside them stay
  *  theirs until they return. */

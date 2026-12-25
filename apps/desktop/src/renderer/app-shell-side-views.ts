@@ -78,47 +78,52 @@ function searchOpenGateFor(projectPath: string) {
   };
 }
 
-export function useSideViewPrefetch(
-  trackSidebarPanelModule: (panel: SidebarPanelKey, modulePromise: Promise<unknown>) => void,
-  /** The Project the Search view's tree lists: its root is read on open intent. */
+type TrackSidebarPanelModule = (panel: SidebarPanelKey, modulePromise: Promise<unknown>) => void;
+
+/** `explorerProjectPath`: the Project the Search view's tree lists; its root is read on open intent. */
+export function prefetchSideView(
+  id: WorkbenchSideViewId,
+  trackSidebarPanelModule?: TrackSidebarPanelModule,
   explorerProjectPath = ''
-) {
+): void {
+  if (DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey)) {
+    const panel = id as SidebarPanelKey;
+    trackSidebarPanelModule?.(panel, loadSidebarPanelModule[panel]());
+    if (panel === 'workflows') void loadSidebarReferences(window.mixdogDesktop, WORKFLOW_REFERENCE_KEYS);
+    return;
+  }
+  if (id === 'browser') {
+    void prefetchBrowserPane().catch(() => {});
+    return;
+  }
+  if (id === 'terminal') {
+    // The pane chunk and the shell list: a terminal opened next paints
+    // directly (SessionTerminalTabs) with its tab named and its ⋯ ready.
+    void prefetchTerminalPane().catch(() => {});
+    void loadShellProfiles();
+    return;
+  }
+  if (id === 'visualize') {
+    // Its chunk stays out of the idle lane; the toggle's hover or touch-down
+    // loads it, so the sheet opens with its body.
+    void visualizePaneModule.load().catch(() => {});
+    return;
+  }
+  if (id === 'ports') return;
+  if (id === 'session-diff') {
+    void prefetchDiffView().catch(() => {});
+    void sessionDiffPaneModule.load().catch(() => {});
+    return;
+  }
+  // Search opens on its project's file tree: the root listing is read with
+  // the chunk, so the tree paints rows in the open's first frame.
+  if (id === 'search') void prefetchExplorerRoot(window.mixdogDesktop, explorerProjectPath).catch(() => {});
+  if (id !== 'sessions') void preloadUtilityDock().catch(() => {});
+}
+
+export function useSideViewPrefetch(trackSidebarPanelModule: TrackSidebarPanelModule, explorerProjectPath = '') {
   return useCallback(
-    (id: WorkbenchSideViewId) => {
-      if (DEFAULT_SIDEBAR_VIEW_ORDER.includes(id as SidebarPanelKey)) {
-        const panel = id as SidebarPanelKey;
-        trackSidebarPanelModule(panel, loadSidebarPanelModule[panel]());
-        if (panel === 'workflows') void loadSidebarReferences(window.mixdogDesktop, WORKFLOW_REFERENCE_KEYS);
-        return;
-      }
-      if (id === 'browser') {
-        void prefetchBrowserPane().catch(() => {});
-        return;
-      }
-      if (id === 'terminal') {
-        // The pane chunk and the shell list: a terminal opened next paints
-        // directly (SessionTerminalTabs) with its tab named and its ⋯ ready.
-        void prefetchTerminalPane().catch(() => {});
-        void loadShellProfiles();
-        return;
-      }
-      if (id === 'visualize') {
-        // Its chunk stays out of the idle lane; the toggle's hover or touch-down
-        // loads it, so the sheet opens with its body.
-        void visualizePaneModule.load().catch(() => {});
-        return;
-      }
-      if (id === 'ports') return;
-      if (id === 'session-diff') {
-        void prefetchDiffView().catch(() => {});
-        void sessionDiffPaneModule.load().catch(() => {});
-        return;
-      }
-      // Search opens on its project's file tree: the root listing is read with
-      // the chunk, so the tree paints rows in the open's first frame.
-      if (id === 'search') void prefetchExplorerRoot(window.mixdogDesktop, explorerProjectPath).catch(() => {});
-      if (id !== 'sessions') void preloadUtilityDock().catch(() => {});
-    },
+    (id: WorkbenchSideViewId) => prefetchSideView(id, trackSidebarPanelModule, explorerProjectPath),
     [explorerProjectPath, trackSidebarPanelModule]
   );
 }

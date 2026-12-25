@@ -175,6 +175,7 @@ function createSelf(
     putBack: () => report({ type: 'self-putBack' }),
     end: () => report({ type: 'self-end' }),
     toggleMaximize: () => report({ type: 'self-toggleMaximize' }),
+    needs: (size) => report({ type: 'self-needs', size }),
     reload: () => report({ type: 'self-reload' }),
     titleBar,
     grab: () => report({ type: 'self-grab' }),

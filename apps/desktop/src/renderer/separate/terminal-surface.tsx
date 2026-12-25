@@ -8,6 +8,7 @@ import { SessionTerminalTabs } from '../SessionTerminalTabs';
 import {
   getSessionTerminalTabs,
   giveTerminalTabs,
+  holdsTerminalTabs,
   returnTerminalTabs,
   subscribeSessionTerminalTabs,
   takeTerminalTabs,
@@ -61,6 +62,19 @@ function restore(part: TerminalPart, handover: SeparateHandover): void {
   if (activeId) requestTerminalFocus(part.sessionId, activeId);
 }
 
+/** The terminals of `part` stand in this window from now on, beside those of the session it has. */
+export async function takeTerminals(
+  part: TerminalPart,
+  handover: SeparateHandover,
+  onReleased: () => void
+): Promise<void> {
+  if (holdsTerminalTabs(part.sessionId)) return restore(part, handover);
+  const { activeId } = handover as TerminalHandover;
+  receive(handover);
+  await takeTerminalTabs(separateKey(part), part.sessionId, { ids: part.tabIds, activeId, onReleased });
+  requestTerminalFocus(part.sessionId, getSessionTerminalTabs(part.sessionId).activeId);
+}
+
 /** A file its terminals link to opens in the main window, which has the editor. */
 function openPath(sessionId: string, { path, line, column }: TerminalPathRequest): void {
   resolveAbsoluteLocalPath(path, sessionId)
@@ -83,14 +97,7 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
   const [taken, setTaken] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a window takes its part once, when it opens.
   useEffect(() => {
-    const { activeId } = handover as TerminalHandover;
-    receive(handover);
-    void takeTerminalTabs(separateKey(part), sessionId, { ids: part.tabIds, activeId, onReleased: onClose }).then(
-      () => {
-        requestTerminalFocus(sessionId, getSessionTerminalTabs(sessionId).activeId);
-        setTaken(true);
-      }
-    );
+    void takeTerminals(part, handover, onClose).then(() => setTaken(true));
   }, []);
   useEffect(() => registerTerminalPathOpener(sessionId, (request) => openPath(sessionId, request)), [sessionId]);
   const { tabs, activeId } = useSyncExternalStore(subscribeSessionTerminalTabs, () =>

@@ -70,7 +70,7 @@ export function standBrowserPart(part: BrowserStand, asked: (ask: BrowserPaneAsk
 }
 
 /** `part` is shown in this window again, before the one it stood in says that it ended. */
-export const takeBrowserPartBack = (part: BrowserPart): void => void away.delete(separateKey(part));
+export const takeBrowserPartBack = (part: BrowserStand): void => void away.delete(separateKey(part));
 
 /** The window that has everything of the session's panel, when nothing of it is left here. */
 async function holderOf(sessionId: string): Promise<BrowserStand | null> {
