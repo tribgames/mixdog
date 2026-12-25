@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Image } from 'lucide-react';
 import { createAppSideViewDescriptors } from './app-side-view-descriptors.ts';
 
 test('Studio is a rail panel whose selection also brings Studio forward', () => {
@@ -13,15 +12,19 @@ test('Studio is a rail panel whose selection also brings Studio forward', () => 
     () => {}
   ).get('studio');
   assert.equal(studio.label, 'Studio');
-  const skills = createAppSideViewDescriptors(
+  studio.onActivate(false);
+  assert.equal(opened, 1);
+});
+
+test('no two destinations of the left rail share an icon', () => {
+  const views = createAppSideViewDescriptors(
     () => {},
     () => {},
     () => {}
-  ).get('skills');
-  assert.notEqual(studio.icon, skills.icon, 'Studio does not share Skills’ icon');
-  assert.equal(studio.icon, Image, 'Studio uses lucide Image');
-  studio.onActivate(false);
-  assert.equal(opened, 1);
+  );
+  const rail = ['sessions', 'agents', 'schedules', 'workflows', 'projects', 'extensions', 'skills', 'studio'];
+  const icons = [...rail, 'source-control', 'webhooks', 'ports', 'search', 'usage'].map((id) => views.get(id).icon);
+  assert.equal(new Set(icons).size, icons.length);
 });
 
 test('Sessions brings the conversation forward when its panel is revealed, not when its drawer folds', () => {
