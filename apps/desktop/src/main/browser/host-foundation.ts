@@ -25,7 +25,7 @@ import { createBrowserLinkedSignIns } from './linked-sign-in';
 import { LinkedSignInStore } from './linked-sign-in-store';
 import { createBrowserPartition } from './partition';
 import { browserOpenRequest } from './page-reveal';
-import { createBrowserPartViews } from './part-views';
+import { type ConversationsOver, createBrowserPartViews } from './part-views';
 import type { BrowserPermissionPolicyStore } from './permissions';
 import type { FillEngine } from './credential-autofill';
 import { CredentialVault } from './credential-vault';
@@ -401,6 +401,7 @@ export function createBrowserHostFoundation(
     /** The session's work runs on a remote server (ssh window), not this PC. */
     remoteSession: boolean;
     onRendererEvent?: (channel: string, ...args: unknown[]) => void;
+    conversationsOver?: ConversationsOver;
     onDiagnostic?: Diagnostic;
     requestApproval?: (request: BrowserApprovalRequest, signal?: AbortSignal) => Promise<boolean>;
     /** Sites may ask to connect a HID device (the `browserHidDevices` setting). */
@@ -430,6 +431,7 @@ export function createBrowserHostFoundation(
     sessions,
     pageId: (guest) => state.pageId(guest),
     mainWindow: window,
+    over: options.conversationsOver,
     emptied: (sessionId, target) =>
       sendToWindow(target, DESKTOP_IPC.browserOpenRequested, browserOpenRequest(sessionId, 'hide')),
     raise: (target) => {

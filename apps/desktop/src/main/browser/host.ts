@@ -524,6 +524,7 @@ export function createBrowserHost(
     onDiagnostic: options.onDiagnostic,
     requestApproval: options.requestApproval,
     onRendererEvent: options.onRendererEvent,
+    conversationsOver: options.separateWindows?.over,
     hidDevices: options.hidDevices,
     permissionPolicy: options.permissionPolicy,
     onPartitionReady: () => activateCookieAutoImport(),
@@ -711,10 +712,9 @@ export function createBrowserHost(
     remoteWebrtcViewerLeft: (clientId, sourceKey) => webrtc?.viewerLeft(clientId, sourceKey),
     stopRemoteScreens: () => screens?.stopForQuit() ?? Promise.resolve(),
     browserPanelShown: (viewer, shown, sender, pane) => {
-      // A window that closed took its panes with it (panel-fold watches the sender).
-      if (views.isGone(viewer)) return;
-      lifecycle.panelShown(views.sessionOf(viewer), shown, sender, pane);
       views.panelShown(viewer, shown);
+      // A window that closed took its panes with it (panel-fold watches the sender).
+      if (!views.isGone(viewer)) lifecycle.panelShown(views.sessionOf(viewer), shown, sender, pane);
     },
     captureTakeoverPage: (sessionId, takeover) => void handedOver.capture(sessionId, takeover),
     openTakeoverPage: (sessionId, takeover) => handedOver.open(sessionId, takeover),

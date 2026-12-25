@@ -41,8 +41,6 @@ const PREVIEWS = [
   DESKTOP_IPC.openMediaFolder,
 ];
 
-const PICKERS = [DESKTOP_IPC.chooseProject, DESKTOP_IPC.chooseFile, DESKTOP_IPC.chooseFiles];
-
 const ATTACHMENTS = [
   DESKTOP_IPC.openAttachmentImage,
   DESKTOP_IPC.openAttachmentFile,
@@ -124,7 +122,7 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
   settings: rights(
     [
       ...FILES,
-      ...PICKERS,
+      DESKTOP_IPC.chooseFile,
       DESKTOP_IPC.chooseConversationImportFile,
       DESKTOP_IPC.requestLinuxInputAccess,
       DESKTOP_IPC.computerReadiness,
@@ -157,8 +155,6 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
       DESKTOP_IPC.browserPageIdentity,
       DESKTOP_IPC.enableAllowAllActions,
       DESKTOP_IPC.observeSignIn,
-      DESKTOP_IPC.pcQuotaInvoke,
-      DESKTOP_IPC.pcQuotaRead,
     ],
     [
       DESKTOP_IPC.updaterState,
@@ -172,25 +168,13 @@ export const SEPARATE_RIGHTS: Record<SeparateKind, SeparateRights> = {
   terminal: TERMINAL,
   visualize: VISUALIZE,
   browser: BROWSER,
-  studio: rights([...FILES, ...PREVIEWS, ...PICKERS, ...ATTACHMENTS], [], ['fullscreen']),
+  studio: rights([...FILES, ...PREVIEWS, ...ATTACHMENTS], [], ['fullscreen']),
   // Its panels stand in it.
   conversation: together(
     TERMINAL,
     VISUALIZE,
     BROWSER,
-    rights(
-      [
-        ...FILES,
-        ...PREVIEWS,
-        ...PICKERS,
-        ...ATTACHMENTS,
-        DESKTOP_IPC.observeSignIn,
-        DESKTOP_IPC.pcQuotaInvoke,
-        DESKTOP_IPC.pcQuotaRead,
-      ],
-      [],
-      ['media']
-    )
+    rights([...FILES, ...PREVIEWS, ...ATTACHMENTS, DESKTOP_IPC.observeSignIn], [], ['media'])
   ),
 };
 

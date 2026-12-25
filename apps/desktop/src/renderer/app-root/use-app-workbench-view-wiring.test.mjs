@@ -66,6 +66,22 @@ test('"Open in split pane" opens the session beside the focused pane and selects
   assert.deepEqual(app.calls, [['activate', { kind: 'session', id: 's1' }]]);
 });
 
+test('"Fork session" of a conversation that is out opens nothing here: its own window is asked', async (t) => {
+  const { resetOutParts, setOutPart } = await import('../separate/out-parts.ts');
+  const app = await mount(t);
+  const opened = [];
+  window.mixdogDesktop.separate = { open: async (...given) => opened.push(given) };
+  t.after(() => {
+    resetOutParts();
+    delete window.mixdogDesktop.separate;
+  });
+  const part = { kind: 'conversation', sessionId: 's1' };
+  setOutPart('conversation:s1', { part });
+  await act(async () => app.events.sidebarInheritSession('s1'));
+  assert.deepEqual(app.calls, []);
+  assert.deepEqual(opened, [[part, { surface: 'inherit' }]]);
+});
+
 test("a project's + and a session's Inherit do nothing until the view in front may close", async (t) => {
   const held = [];
   const app = await mount(t, { openOverShownView: (key, open) => held.push([key, open]) });

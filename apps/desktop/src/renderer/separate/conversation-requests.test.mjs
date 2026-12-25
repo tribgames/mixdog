@@ -74,6 +74,20 @@ test('each named request finds its handler, and another kind of part none', asyn
   assert.deepEqual(calls, []);
 });
 
+test('a change its agent made to the settings is heard in the main window as one of its own lanes', async (t) => {
+  const { told, tell, answer, askMainWindow } = await setup(t);
+  window.mixdogDesktop = {};
+  const { subscribeSetupLanes } = await import('./setup-lanes.ts');
+  const heard = [];
+  const stop = subscribeSetupLanes((update) => heard.push(update));
+  const lane = { setupUiRequest: null, setupChanged: { action: 'save_provider', seq: 3 } };
+  askMainWindow(tell, 'setup-lane', { sessionId: 'chat', lane });
+  assert.equal(told[0].raise === true, false);
+  answer();
+  stop();
+  assert.deepEqual(heard, [{ sessionId: 'chat', snapshot: lane }]);
+});
+
 test('the choices of a new task in the window reach the main one without bringing it to the front', async (t) => {
   const { told, tell, calls, answer, askMainWindow } = await setup(t);
   askMainWindow(tell, 'open-settings', { section: null });

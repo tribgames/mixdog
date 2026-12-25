@@ -2,6 +2,8 @@
 import { type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 
 import type { SeparateHandover, SeparatePart, SeparateSelf } from '../../shared/separate-window';
+import { useSettingsChangeSync } from '../setup-change-refresh';
+import { useProviderModelsSync } from '../sidebar-reference-cache';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 import { loadSeparateSurface } from './surfaces';
 
@@ -78,6 +80,9 @@ function useShown(self: SeparateSelf) {
 }
 
 export function Content({ self }: { self: SeparateSelf }) {
+  // The window has its own settings, models and connectors in memory, whatever it shows.
+  useSettingsChangeSync(window.mixdogDesktop);
+  useProviderModelsSync(window.mixdogDesktop);
   const { shown, goOn } = useShown(self);
   const [maximized, setMaximized] = useState(false);
   useEffect(() => self.onState((state) => setMaximized(state.maximized)), [self]);

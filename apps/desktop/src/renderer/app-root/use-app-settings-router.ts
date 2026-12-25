@@ -5,8 +5,7 @@ import type { SettingsSection as SlashSettingsSection } from '../slash-commands'
 import { loadSettingsViewModule, loadSidebarPanelModule } from '../app-shell-components';
 import type { SettingsCategory } from '../settings/settings-items';
 import { requestOpenModelPicker } from '../model-picker-event';
-import { useAppUiOpenRequest, type SetupLaneSource } from '../app-shell-ui-open-request';
-import { defaultSessionLaneStore } from '../session-lane-store';
+import { useAppUiOpenRequest } from '../app-shell-ui-open-request';
 import { useSetupDesktopRequest } from '../use-setup-desktop-request';
 import { useSettingsChangeSync, useSetupChangeAnnouncer } from '../setup-change-refresh';
 import { useProviderModelsSync } from '../sidebar-reference-cache';
@@ -18,6 +17,7 @@ import {
   type SettingsTour,
 } from '../separate/settings-window';
 import { followStudioSettings } from '../separate/studio-settings';
+import { subscribeSetupLanes } from '../separate/setup-lanes';
 import type { useAppShellPanels } from '../use-app-shell-panels';
 import type { useAppSideDocks } from '../use-app-side-docks';
 
@@ -110,26 +110,16 @@ export function useAppSettingsRouter({
     ]
   );
 
-  // Setup requests from split-pane sessions arrive on their session lanes.
-  // Only a session this window shows may navigate it or claim a request.
-  const subscribeSessionLanes = useCallback<SetupLaneSource>(
-    (listener) =>
-      window.mixdogDesktop.subscribeSessionState?.((update) => {
-        if (defaultSessionLaneStore.subscribedSessionIds().includes(update.sessionId)) listener(update);
-      }) ?? (() => {}),
-    []
-  );
-
   useAppUiOpenRequest({
     uiOpenRequest,
     sessionId,
     openConversationCommandSurface,
     openSettings,
-    subscribeSessionLanes,
+    subscribeSessionLanes: subscribeSetupLanes,
   });
 
-  useSetupDesktopRequest(setupUiRequest, sessionId, window.mixdogDesktop, subscribeSessionLanes);
-  useSetupChangeAnnouncer(setupChanged, sessionId, subscribeSessionLanes);
+  useSetupDesktopRequest(setupUiRequest, sessionId, window.mixdogDesktop, subscribeSetupLanes);
+  useSetupChangeAnnouncer(setupChanged, sessionId, subscribeSetupLanes);
   useProviderModelsSync(window.mixdogDesktop);
   useSettingsChangeSync(window.mixdogDesktop);
   useEffect(followSettingsWindow, []);

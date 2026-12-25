@@ -42,6 +42,10 @@ const listeners = {
   held: new Set(),
   handover: new Set(),
   browser: new Set(),
+  settings: new Set(),
+  models: new Set(),
+  terminalRun: new Set(),
+  sections: new Set(),
 };
 const needs = [];
 const asked = [];
@@ -50,6 +54,16 @@ const hears = (set) => (listener) => {
   return () => set.delete(listener);
 };
 const snapshots = new Map();
+const lanes = new Set();
+const subscribeSessionState = mixdogDesktop.subscribeSessionState;
+mixdogDesktop.subscribeSessionState = (listener) => {
+  lanes.add(listener);
+  const stop = subscribeSessionState(listener);
+  return () => {
+    lanes.delete(listener);
+    stop();
+  };
+};
 mixdogDesktop.subscribeSessionState(({ sessionId, snapshot }) => snapshots.set(sessionId, snapshot));
 /** A session the core makes for this page, as its answer brings it. */
 const made = (id) => {
@@ -76,6 +90,14 @@ Object.assign(mixdogDesktop, {
   subscribeSessionDeleted: hears(listeners.deleted),
   readActivityRailPins: async () => ({ pins: null }),
   subscribeActivityRailPins: () => () => undefined,
+  subscribeSettingsChanged: hears(listeners.settings),
+  subscribeProviderModelsChanged: hears(listeners.models),
+  onTerminalRunRequested: hears(listeners.terminalRun),
+  sections: {
+    core: async () => false,
+    snapshot: async () => ({ status: 'ready', entries: [] }),
+    subscribe: hears(listeners.sections),
+  },
   inheritSession: async () => {
     rig.core.seed('heir', 4);
     return made('heir');
@@ -148,6 +170,30 @@ Object.assign(rig, {
     rig.sessions.push(id);
     stashComposerDraft(id, prompt);
     window.dispatchEvent(new CustomEvent(OPEN_IMPORTED_SESSION_EVENT, { detail: { sessionId: id } }));
+  },
+  /** `more` on the lane of `id`, as the core publishes it. */
+  lane(id, more) {
+    const update = { sessionId: id, snapshot: { ...snapshots.get(id), ...more }, frameSource: 'live' };
+    for (const listener of [...lanes]) listener(update);
+  },
+  /** Another window wrote a setting, or changed the providers. */
+  settingsChanged() {
+    for (const listener of listeners.settings) listener();
+    for (const listener of listeners.models) listener({ origin: 'another' });
+  },
+  /** The sub-agents the core lists. */
+  pool(agents) {
+    const entry = { section: 'agentPool', key: null, revision: 1, value: agents };
+    const change = { section: 'agentPool', key: null, entry };
+    for (const listener of listeners.sections) listener({ kind: 'sections', changes: [change] });
+  },
+  /** An agent ran a command in a terminal. */
+  terminalRan(request) {
+    for (const listener of listeners.terminalRun) listener(request);
+  },
+  /** The window is asked for more while it stands. */
+  given(handover) {
+    for (const listener of listeners.handover) listener(handover);
   },
   needs: () => needs,
   /** A panel let go over this window comes to it. */

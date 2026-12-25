@@ -1,6 +1,6 @@
 import { useEffect } from 'react';
 import type { DesktopTerminalRunRequest } from '../../shared/terminal-command';
-import { moveChildSurfacePeek, recordChildSurfacePeek } from '../child-surface-peeks';
+import { moveChildSurfacePeek } from '../child-surface-peeks';
 import { prefetchTerminalPane } from '../lazy-widgets';
 import type { usePaneWorkspace } from '../pane-workspace-state';
 import { focusPanelWindow } from '../separate/out-parts';
@@ -8,11 +8,10 @@ import {
   browserSurfaceRevealPlan,
   surfaceOwnerChain,
   surfaceRevealTarget,
-  surfaceSessionName,
   type SurfaceOwnerSources,
 } from '../session-browser-policy';
-import { activeSessionTerminalId } from '../session-terminal-tabs';
-import { handleTerminalRunRequest, onTerminalRevealRequested } from '../terminal-command-request';
+import { onTerminalRevealRequested } from '../terminal-command-request';
+import { noteAgentTerminalRun } from '../terminal-run-notice';
 import type { useAppSideDocks } from '../use-app-side-docks';
 import type { useSessionPaneSurfaces } from '../use-session-pane-surfaces';
 import { useStableEvent } from '../use-stable-event';
@@ -53,28 +52,9 @@ export function useSessionSurfaceReveals({
   });
   useEffect(() => onTerminalRevealRequested(revealSessionTerminal), [revealSessionTerminal]);
 
-  // Agent `terminal` runs: adopt tabs quietly and record a sub-agent's
-  // "Terminal · View" peek line on its owner conversation without opening the
-  // dock, changing the selected surface/tab, or parking a reveal.
-  const observeTerminalRun = useStableEvent((request: DesktopTerminalRunRequest) => {
-    handleTerminalRunRequest(request);
-    if (!request.sessionId) return;
-    const sources = ownerSources();
-    const chain = surfaceOwnerChain(request.sessionId, sources);
-    if (chain.length <= 1) return;
-    const target = surfaceRevealTarget(sessionOwners, chain, paneWorkspace.focusedLeafId);
-    const peekOwner = target.leafId ? target.sessionId : (chain.at(-1) ?? request.sessionId);
-    if (peekOwner === request.sessionId) return;
-    recordChildSurfacePeek(peekOwner, {
-      childSessionId: request.sessionId,
-      childName: surfaceSessionName(request.sessionId, sources),
-      surface: 'terminal',
-      title: '',
-      tabId: request.terminalId || activeSessionTerminalId(request.sessionId),
-      failed: '',
-      at: Date.now(),
-    });
-  });
+  const observeTerminalRun = useStableEvent((request: DesktopTerminalRunRequest) =>
+    noteAgentTerminalRun(request, sessionOwners, paneWorkspace.focusedLeafId, ownerSources())
+  );
   useEffect(() => window.mixdogDesktop?.onTerminalRunRequested?.(observeTerminalRun), [observeTerminalRun]);
 
   const revealSessionVisualize = useStableEvent((sessionId: string) => {

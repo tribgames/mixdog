@@ -1,4 +1,4 @@
-import { focusTabWindow } from '../separate/out-parts';
+import { focusTabWindow, openSurfaceOfOut } from '../separate/out-parts';
 import { navigationKey } from '../text-format';
 import { useStableEvent } from '../use-stable-event';
 import { useAppWorkbenchViews } from './use-app-workbench-views';
@@ -50,6 +50,7 @@ export function useSidebarEntryEvents(
   });
   const sidebarInheritSession = useStableEvent((sessionId: string) => {
     closeSidebarForNavigation();
+    if (openSurfaceOfOut(sessionId, 'inherit')) return;
     openOverShownView(
       navigationKey({ kind: 'session', id: sessionId }),
       () => void openSession(sessionId).then(() => shellPanels.openConversationCommandSurface('inherit', sessionId))

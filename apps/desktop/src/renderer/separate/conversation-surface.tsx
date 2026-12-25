@@ -14,6 +14,7 @@ import { useUnreadViewedSession } from '../app-root/use-unread-viewed-session';
 import { setOpenSessionViews, useSessionCatalog } from '../app-session-catalog';
 import { inheritSessionInPlace } from '../app-session-inheritance';
 import { useUnreadSessions } from '../app-unread-sessions';
+import { subscribeShownLanes, useAppUiOpenRequest } from '../app-shell-ui-open-request';
 import { useWorkspaceShortcuts } from '../app-workspace-shortcuts';
 import { BrowserApprovalHost } from '../BrowserApprovalHost';
 import { takeBrowserPartBack } from '../browser-windows';
@@ -44,6 +45,7 @@ import { defaultSessionLaneStore, seedCreatedSessionLane, useSessionLane } from 
 import { requestSessionRead } from '../session-read-request';
 import { registerSessionRailRoom, sessionRailFit, useSessionRailWidth } from '../session-rail-layout';
 import { SessionRailCard } from '../SessionRailCard';
+import { useSetupChangeAnnouncer } from '../setup-change-refresh';
 import type { CommandSurface as CommandSurfaceName } from '../slash-commands';
 import { SurfaceActiveContext } from '../surface-activity';
 import { displayProject, navigationKey } from '../text-format';
@@ -59,6 +61,7 @@ import { collectArrivedPanels } from './arrived-panels';
 import { askMainWindow, type ConversationRequests, forwardShellRequests } from './conversation-requests';
 import { conversationTab, draftOf } from './draft-part';
 import { useEngagedSession } from './engaged-sessions';
+import { surfaceAsked } from './out-parts';
 import { separateSelf } from './self';
 import type { SeparateSurface, SeparateSurfaceProps } from './surface';
 import { useConversationDock, useDockAtOnce } from './use-conversation-dock';
@@ -369,6 +372,19 @@ function ConversationSurface({ part, handover: given, onClose, onGoOn }: Separat
   useOwnShortcuts(tab, () => ask((beside) => beside.toggle()), onClose);
   const inherit = useSuccessors({ leaf, title, refreshSessions, onGoOn: goOn, setError });
   const commandSurface = useCommandSurface(sessionId, inherit);
+  useSetupChangeAnnouncer(null, sessionId, subscribeShownLanes);
+  useAppUiOpenRequest({
+    uiOpenRequest: null,
+    sessionId,
+    openConversationCommandSurface: commandSurface.open,
+    openSettings: askSettings,
+    subscribeSessionLanes: subscribeShownLanes,
+  });
+  const askedSurface = surfaceAsked(given);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each asking comes with a handover of its own
+  useEffect(() => {
+    if (askedSurface) commandSurface.open(askedSurface);
+  }, [given, askedSurface, commandSurface.open]);
 
   const submit = useCallback<ReturnType<Parameters<typeof createPaneConversationRenderer>[0]['paneSubmitFor']>>(
     async (content, options) => {

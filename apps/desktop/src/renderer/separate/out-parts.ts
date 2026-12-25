@@ -2,6 +2,7 @@
 import { useSyncExternalStore } from 'react';
 
 import {
+  type SeparateHandover,
   type SeparatePanelKind,
   type SeparatePart,
   type SeparateWindowsApi,
@@ -9,6 +10,7 @@ import {
 } from '../../shared/separate-window';
 import type { WorkspaceSelection } from '../nav-types';
 import { paneDockOwnerOf } from '../pane-side-dock-model';
+import type { CommandSurface } from '../slash-commands';
 import { panelAway, type PanelPart, publishPanelsAway, subscribePanelsAway } from './conversation-panels';
 import type { PaneHome } from './pane-places';
 import { closedPanels, keepClosedPart, loadClosedParts, reopenPanel, reopenTab, resetClosedParts } from './part-state';
@@ -234,6 +236,17 @@ const tabKey = (selection: WorkspaceSelection): string => {
   const owner = paneDockOwnerOf(selection);
   return owner && separateKey({ kind: 'conversation', sessionId: owner });
 };
+
+/** Opens `surface` over the conversation in the window of its own it stands in. False: it stands in this one. */
+export function openSurfaceOfOut(sessionId: string, surface: CommandSurface): boolean {
+  if (!tabWindow({ kind: 'session', id: sessionId })) return false;
+  separateWindows()
+    ?.open({ kind: 'conversation', sessionId }, { surface })
+    .catch(() => {});
+  return true;
+}
+/** The surface the window of a conversation was asked to open. */
+export const surfaceAsked = ({ surface }: SeparateHandover) => surface as CommandSurface | undefined;
 
 /** Brings the part's window to the front in place of opening the part here. False: the part is this window's, which opens it
  *  now with what it had when it was closed. */

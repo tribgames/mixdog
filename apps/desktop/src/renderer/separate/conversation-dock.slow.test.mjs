@@ -48,6 +48,15 @@ test('without an open panel no dock is there, and a panel nobody opened goes bac
   assert.deepEqual(await panelsOf(own), { open: null, dock: null, held: [waits] });
 });
 
+test('what the window is asked later leaves the files that wait beside its conversation', async (t) => {
+  const { dock: waiting } = heldFile('src/a.ts');
+  const given = { open: null, dock: { ...waiting, open: false }, held: [] };
+  const own = await opened(t, { panels: given });
+  await own.run(() => window.rig.given({ surface: 'inherit' }));
+  await own.page.waitForSelector('#command-surface-title');
+  assert.deepEqual(await panelsOf(own), given);
+});
+
 test('a panel opened from its strip stands in the window, asks for its room and folds again', async (t) => {
   const own = await opened(t);
   await toggle(own, 'visualize');
@@ -207,4 +216,20 @@ test('a panel let go over the window stands in it, though the store still has it
     held.map(({ part }) => part),
     [{ kind: 'visualize', sessionId: 'A' }]
   );
+});
+
+test('with no panel open, a terminal an agent runs in leaves its line and opens nothing', async (t) => {
+  const own = await rig(t, HARNESS);
+  await own.run(() => window.rig.core.seed('A', 4));
+  await own.run(() => window.rig.separate('A', '{}'));
+  await own.page.waitForSelector('.pane-cell textarea');
+  await own.run(() =>
+    window.rig.pool([
+      { sessionId: 'sub', parentSessionId: 'A', ownerSessionId: 'A', title: 'Survey', tag: 'w1', status: 'running' },
+    ])
+  );
+  await own.run(() => window.rig.terminalRan({ sessionId: 'sub', terminalId: 'sub:2', tabs: [] }));
+  await own.page.waitForSelector('.transcript-terminal-peek');
+  assert.match(await own.run(() => document.querySelector('.transcript-terminal-peek').textContent), /Survey/);
+  assert.equal(await dock(own), null);
 });

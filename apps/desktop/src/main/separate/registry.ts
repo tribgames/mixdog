@@ -117,6 +117,8 @@ interface Entry {
   /** The main window was told that the part has left it. */
   announced: Promise<void>;
   live: boolean;
+  /** What it was given while its page loaded. */
+  later: SeparateHandover[];
   /** The part itself is gone: nothing of it is kept. */
   dropped: boolean;
   crashes: number[];
@@ -196,6 +198,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
       settle,
       announced: Promise.resolve(),
       live: false,
+      later: [],
       dropped: false,
       crashes: [],
       askedAt: Date.now(),
@@ -489,7 +492,9 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     shown.window.focus();
     if (!handover) return;
     if (shown.live) shown.window.send({ type: 'handover', handover: await handover });
-    else shown.handover = handover;
+    // Settings begin with what was asked last; what another part begins with is its own, and this comes after it.
+    else if (part.kind === 'settings') shown.handover = handover;
+    else shown.later.push(await handover);
   }
 
   function forget(entry: Entry): void {
@@ -691,6 +696,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
         entry.live = true;
         entry.picture = Promise.resolve(null);
         if (entries.get(entry.key) === entry) changed(entry, 'live');
+        for (const handover of entry.later.splice(0)) entry.window.send({ type: 'handover', handover });
         deps.diagnose('separate-window-live', { kind: entry.part.kind, durationMs: Date.now() - entry.askedAt });
       },
       collected(contentsId: number, id: number, handover: SeparateHandover): void {

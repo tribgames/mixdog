@@ -21,6 +21,7 @@ async function mountBasicActions() {
   };
 
   const focusedSelections = [];
+  const panels = [];
   let terminalSelected = false;
 
   const paneWorkspace = {
@@ -57,6 +58,7 @@ async function mountBasicActions() {
         dockRevealTick: 0,
         queueDockReveal() {},
         showSessionSurface() {},
+        showAgentSessionPanel: (...panel) => panels.push(panel),
       },
       openFileTab: () => {},
       openSession: async () => {},
@@ -75,6 +77,7 @@ async function mountBasicActions() {
     actions: hookResult,
     tabs,
     focusedSelections,
+    panels,
     terminalSelected: () => terminalSelected,
     unmount: () =>
       act(async () => {
@@ -155,6 +158,21 @@ test('openTerminalTab works when the focused pane is a file or browser, opening 
     assert.equal(calls.opened[0].cwd, expectedCwd);
     assert.equal(consumeTerminalFocus(calls.opened[0].id), true, 'utility terminal tab requests focus');
   }
+});
+
+test('a sub-agent whose tab is out is brought forward in its window, not shown again beside its parent', async (t) => {
+  const mounted = await mountBasicActions();
+  const { resetOutParts, setOutPart } = await import('../separate/out-parts.ts');
+  const focused = [];
+  window.mixdogDesktop = { separate: { focus: (key) => focused.push(key) } };
+  t.after(async () => {
+    resetOutParts();
+    await mounted.unmount();
+  });
+  setOutPart('conversation:child', { part: { kind: 'conversation', sessionId: 'child' } });
+  mounted.actions.dockPeekAgentSession('child', 'Survey', 's1');
+  assert.deepEqual(focused, ['conversation:child']);
+  assert.deepEqual(mounted.panels, []);
 });
 
 test('openDiffTab adds a diff tab and opens it in the focused pane', async () => {

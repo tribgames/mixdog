@@ -292,7 +292,7 @@ export function useAppTabActions({
   );
   const dockPeekAgentSession = useStableEvent((sessionId: string, title: string, ownerSessionId: string) => {
     const childSessionId = String(sessionId || '').trim();
-    if (!childSessionId) return;
+    if (!childSessionId || focusTabWindow({ kind: 'session', id: childSessionId })) return;
     const cleanTitle = String(title || '').trim();
     const target = agentSessionPanelHost(
       paneWorkspace.leaves,

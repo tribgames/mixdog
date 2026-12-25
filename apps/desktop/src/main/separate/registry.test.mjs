@@ -464,3 +464,17 @@ test('a window is told nothing until its page stands, nor while its page starts 
   windows.own.live(1);
   assert.deepEqual(told(), [1]);
 });
+
+test('what a window is asked while its page loads comes after what it began with, which stays its own', async () => {
+  const { windows, made, live } = setup();
+  const conversation = { kind: 'conversation', sessionId: 's1' };
+  void windows.open(1, conversation, true);
+  windows.handover(1, { text: 'unsent' });
+  await settled();
+  const again = windows.open(2, conversation, true);
+  windows.handover(2, { surface: 'inherit' });
+  await again;
+  assert.deepEqual(await windows.own.handover(1), { text: 'unsent' });
+  live(made[0]);
+  assert.deepEqual(made[0].sent.at(-1), { type: 'handover', handover: { surface: 'inherit' } });
+});

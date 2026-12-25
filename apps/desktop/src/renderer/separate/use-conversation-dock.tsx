@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { SeparateHandover, SeparatePanelKind } from '../../shared/separate-window';
+import { agentPoolStore, preloadAgentPool } from '../agent-activity-model';
 import { isAgentChatSession } from '../agent-chat-mode';
 import { OPEN_AGENT_PANEL_EVENT } from '../agent-panel-tab';
 import type { useSessionCatalog } from '../app-session-catalog';
@@ -14,6 +15,7 @@ import type { PaneLeaf } from '../pane-layout';
 import { useSessionPanelShown } from '../pane-side-dock-hooks';
 import { agentChatStripGroups, codingStripGroups, paneRightGroupsFor } from '../routines-tile';
 import { onTerminalRevealRequested } from '../terminal-command-request';
+import { noteAgentTerminalRun } from '../terminal-run-notice';
 import { useStableEvent } from '../use-stable-event';
 import { onVisualizeRevealRequested } from '../visualize-store';
 import { standVisualizePart } from '../visualize-windows';
@@ -138,6 +140,13 @@ export function useConversationDock({
   const whileAway = useStableEvent((request: (dock: DockControls) => void) => {
     if (!controls.current) ask(request);
   });
+  // Whose sub-agent an asking session is.
+  useEffect(() => preloadAgentPool(), []);
+  const terminalRan = useStableEvent((request: Parameters<typeof noteAgentTerminalRun>[0]) => {
+    if (controls.current) return;
+    const pool = agentPoolStore(window.mixdogDesktop).getSnapshot() ?? [];
+    noteAgentTerminalRun(request, sessionId ? [{ leafId: leaf.id, sessionId }] : [], leaf.id, { sessions, pool });
+  });
   useEffect(() => {
     const openAgentPanel = (event: Event) => {
       const { detail } = event as CustomEvent<unknown>;
@@ -153,12 +162,13 @@ export function useConversationDock({
       window.mixdogDesktop?.onBrowserOpenRequested?.((request) => {
         if (request.hide !== true) whileAway((dock) => dock.browserAsked(request));
       }),
+      window.mixdogDesktop?.onTerminalRunRequested?.(terminalRan),
       () => window.removeEventListener(OPEN_AGENT_PANEL_EVENT, openAgentPanel),
     ];
     return () => {
       for (const stop of stops) stop?.();
     };
-  }, [whileAway]);
+  }, [terminalRan, whileAway]);
 
   const joins = useStableEvent((panel: JoiningPanel) => {
     ask((dock) => dock.mark(false));

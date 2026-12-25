@@ -271,3 +271,34 @@ test('the window ends when its session is archived or deleted, and not for anoth
     await own.page.waitForFunction(() => window.rig.closed() === 1);
   }
 });
+
+test('the window hears of settings changed elsewhere, and what its agent asks of them reaches the main window', async (t) => {
+  const own = await rig(t, HARNESS);
+  await own.run(() => window.rig.core.seed('A', 4));
+  await own.run(() => window.rig.separate('A', '{}'));
+  const heard = await own.run(async () => {
+    const { rig } = window;
+    const seen = [];
+    window.addEventListener('mixdog:setup-changed', ({ detail }) => seen.push(detail.action));
+    rig.settingsChanged();
+    rig.lane('A', { setupChanged: { action: 'install_local_model', seq: 1, at: Date.now() } });
+    rig.lane('A', { setupChanged: { action: 'install_local_model', seq: 1, at: Date.now() } });
+    return seen;
+  });
+  assert.deepEqual(heard, ['settings_changed', 'install_local_model']);
+  const [told, ...more] = await own.run(() => window.rig.told());
+  assert.deepEqual([told.name, told.detail.sessionId, told.detail.lane.setupChanged.action], [
+    'setup-lane',
+    'A',
+    'install_local_model',
+  ]);
+  assert.deepEqual(more, [], 'once');
+});
+
+test('"Fork session" of the sidebar opens in the window the conversation stands in', async (t) => {
+  const own = await rig(t, HARNESS);
+  await own.run(() => window.rig.core.seed('A', 4));
+  await own.run(() => window.rig.separate('A', '{}'));
+  await own.run(() => window.rig.given({ surface: 'inherit' }));
+  await own.page.waitForSelector('#command-surface-title');
+});

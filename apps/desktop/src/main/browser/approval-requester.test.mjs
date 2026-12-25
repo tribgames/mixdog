@@ -5,7 +5,12 @@ import { EventEmitter } from 'node:events';
 
 import { waitUntil } from '../bounded-wait.mjs';
 import { decideBrowserApproval, requestBrowserApproval, setBrowserApprovalHooks } from './approval-dialog.ts';
-import { approvalSurfaceSessionId, createApprovalRequesterResolver, ownBotOfSession } from './approval-requester.ts';
+import {
+  approvalSurfaceSessionId,
+  conversationsOver,
+  createApprovalRequesterResolver,
+  ownBotOfSession,
+} from './approval-requester.ts';
 import { desktopSessionSummaries } from '../desktop-state.ts';
 import {
   roomMemberSessionId,
@@ -337,4 +342,11 @@ test('an unavailable agent catalog falls back to the session title', async () =>
     listAgents: () => Promise.reject(new Error('down')),
   });
   assert.deepEqual(await fallback('sess_home_agent-12c3dee5bf'), { name: 'hello' });
+});
+
+test('a sub-agent works for its spawn parents and the conversation those work for, nearest first', () => {
+  const pool = delegation.agentPool();
+  assert.deepEqual(conversationsOver('sess_t2', pool), ['sess_t1', 'sess_task']);
+  assert.deepEqual(conversationsOver('sess_r1', pool), ['sess_lead']);
+  assert.deepEqual(conversationsOver('sess_lead', pool), []);
 });

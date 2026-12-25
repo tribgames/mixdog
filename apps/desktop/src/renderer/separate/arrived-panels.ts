@@ -34,10 +34,12 @@ const inConversationWindow = (): boolean => separateSelf()?.part.kind === 'conve
 /** Whether the panel can be shown: anywhere but in a conversation's window, at once. */
 export const panelReady = (kind: SeparatePanelKind): boolean => !inConversationWindow() || ready.has(kind);
 
-/** What came with the conversation; its arrangement is the dock's to take. */
+/** What came with the conversation; its arrangement is the dock's to take. What the window is given later without panels
+ *  leaves it. */
 export function arrivePanels(handover: SeparateHandover): Arrangement {
   if (arrived?.from === handover) return arrived.arrangement;
   const panels = panelsIn(handover);
+  if (!panels && arrived) return arrived.arrangement;
   arrived = { from: handover, arrangement: panels ? { open: panels.open, dock: panels.dock } : NOTHING };
   for (const panel of panels?.held ?? []) hold(panel);
   return arrived.arrangement;

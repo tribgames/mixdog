@@ -19,6 +19,7 @@ import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
 import type { SeparateMessage, SeparatePanelKind, SeparateWindowsApi } from '../../shared/separate-window';
 import type { DraftPanePrefs } from '../draft-pane-prefs-store';
 import { panelWindow } from './out-parts';
+import { forwardSetupLane, hearSetupLane, type SetupLane } from './setup-lanes';
 
 export interface ConversationRequests {
   'open-session': { sessionId: string };
@@ -41,18 +42,20 @@ export interface ConversationRequests {
   'add-project': Record<string, never>;
   'open-settings': { section: SettingsSection | SettingsCategory | null };
   'reveal-terminal': { sessionId: string; terminalId?: string; input: string[] };
+  /** What the conversation's lane asks of this PC's settings, or changed in them. */
+  'setup-lane': { sessionId: string; lane: SetupLane };
   /** An event the app shell listens to. */
   event: { type: string; detail: unknown };
 }
 
 type RequestName = keyof ConversationRequests;
 export type ConversationRequestHandlers = {
-  [Name in Exclude<RequestName, 'event' | 'reveal-terminal'>]: (detail: ConversationRequests[Name]) => void;
+  [Name in Exclude<RequestName, 'event' | 'reveal-terminal' | 'setup-lane'>]: (detail: ConversationRequests[Name]) => void;
 };
 
 /** News for the main window, which shows nothing for it. */
 const GIT_CHANGED = 'mixdog:git-changed';
-const QUIET: ReadonlySet<string> = new Set([GIT_CHANGED, 'stage-draft']);
+const QUIET: ReadonlySet<string> = new Set([GIT_CHANGED, 'stage-draft', 'setup-lane']);
 const SHELL_EVENTS: ReadonlySet<string> = new Set([
   OPEN_AGENTS_VIEW_EVENT,
   OPEN_AUTH_SETTINGS_EVENT,
@@ -95,9 +98,11 @@ export function forwardShellRequests(tell: Tell): () => void {
       input: terminalId ? takePendingTerminalInput(terminalId) : [],
     });
   });
+  const stopLane = forwardSetupLane((sessionId, lane) => askMainWindow(tell, 'setup-lane', { sessionId, lane }));
   return () => {
     for (const type of SHELL_EVENTS) window.removeEventListener(type, forward);
     stop();
+    stopLane();
   };
 }
 
@@ -117,6 +122,9 @@ export function answerConversationRequests(
       const { sessionId, terminalId, input } = detail as ConversationRequests['reveal-terminal'];
       if (terminalId) for (const line of input) queueTerminalInput(terminalId, line);
       revealSessionTerminalTab(sessionId, terminalId);
+    } else if (name === 'setup-lane') {
+      const { sessionId, lane } = detail as ConversationRequests['setup-lane'];
+      hearSetupLane(sessionId, lane);
     } else handlers[name]?.(detail);
   });
 }

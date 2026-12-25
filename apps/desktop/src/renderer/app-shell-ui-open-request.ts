@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Snapshot } from './desktop-types';
+import { defaultSessionLaneStore } from './session-lane-store';
 import {
   resolveDesktopSlashCommand,
   type CommandSurface as CommandSurfaceName,
@@ -19,6 +20,12 @@ const SETUP_SECTION_TARGETS: Readonly<Record<string, SlashSettingsSection>> = {
 /** Session-lane publications, already limited by the caller to the sessions
  *  this window shows. */
 export type SetupLaneSource = (listener: (update: { sessionId: string; snapshot: unknown }) => void) => () => void;
+
+/** The lanes of the sessions this window shows: only such a session may navigate it or claim a request. */
+export const subscribeShownLanes: SetupLaneSource = (listener) =>
+  window.mixdogDesktop?.subscribeSessionState?.((update) => {
+    if (defaultSessionLaneStore.subscribedSessionIds().includes(update.sessionId)) listener(update);
+  }) ?? (() => {});
 
 interface UiOpenRequestProps {
   uiOpenRequest: Snapshot['uiOpenRequest'];

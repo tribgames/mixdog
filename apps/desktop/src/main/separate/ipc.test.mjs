@@ -182,3 +182,13 @@ test('a browser taken out may import from another browser: every channel its dia
     assert.ok(channels.has(channel), channel);
   assert.ok(pushes.has(DESKTOP_IPC.browserProfileImportProgress));
 });
+
+test('no window may open a file or folder dialog, or read quotas, that nothing in it asks for', () => {
+  const { chooseProject, chooseFile, chooseFiles, pcQuotaInvoke, pcQuotaRead } = DESKTOP_IPC;
+  for (const [kind, { channels }] of Object.entries(SEPARATE_RIGHTS))
+    assert.deepEqual(
+      [chooseProject, chooseFile, chooseFiles, pcQuotaInvoke, pcQuotaRead].filter((channel) => channels.has(channel)),
+      kind === 'settings' ? [chooseFile] : [],
+      kind
+    );
+});

@@ -20,7 +20,7 @@ import { createBrowserTabs } from './tabs.ts';
 const S = 'session';
 const part = (...tabIds) => ({ kind: 'browser', sessionId: S, ...(tabIds.length ? { tabIds } : {}) });
 
-function fixture(pages = ['one', 'two', 'three']) {
+function fixture(pages = ['one', 'two', 'three'], over = undefined) {
   const sessions = new BrowserSessionRegistry();
   const log = [];
   let ids = 0;
@@ -54,11 +54,11 @@ function fixture(pages = ['one', 'two', 'three']) {
       },
     });
   };
-  const addPage = (name, kind, opener) => {
+  const addPage = (name, kind, opener, session = S) => {
     const guest = makeGuest(name);
     const page = { guest, kind, opener, lastUsedAt: 0, window: { isDestroyed: () => guest.isDestroyed() } };
-    sessions.setBackgroundPage(S, name, page);
-    guest.once('destroyed', () => sessions.deleteBackgroundPage(S, name, page));
+    sessions.setBackgroundPage(session, name, page);
+    guest.once('destroyed', () => sessions.deleteBackgroundPage(session, name, page));
     views.watch(guest);
     display.track(guest);
     return page;
@@ -70,6 +70,7 @@ function fixture(pages = ['one', 'two', 'three']) {
     mainWindow: 'main',
     emptied: (sessionId, window) => log.push(['emptied', sessionId, window]),
     raise: (window) => log.push(['raise', window]),
+    over,
   });
   const display = createBrowserDisplayTracking(sessions);
   const guests = pages.map((name) => addPage(name, 'user').guest);
@@ -447,4 +448,43 @@ test('a page shown to the user opens no panel for a tab that stands apart; a han
   assert.deepEqual(log, [['raise', 'apart']]);
   sessions.selectGuest(S, guests[1]);
   assert.equal(views.apart(S).whole, false, 'a request that names no page is about the selected one');
+});
+
+test("a conversation's sub-agents have their browser in its window, until the main window opens it or that window goes", async () => {
+  const over = (sessionId) => ({ sub: [S], below: ['sub', S] })[sessionId] ?? [];
+  const { views, sessions, addPage, seen } = fixture(['one'], over);
+  const conversation = { kind: 'conversation', sessionId: S };
+  const { guest } = addPage('found', 'agent', undefined, 'sub');
+  sessions.selectGuest('sub', guest);
+  assert.equal(views.home('sub'), null);
+  views.open(conversation, 'conversation');
+  const there = browserPartViewer({ kind: 'conversation', sessionId: 'sub' });
+  assert.equal(views.home('sub').window, 'conversation');
+  assert.equal(views.home('below').window, 'conversation');
+  assert.equal(views.home('stranger'), null);
+  assert.equal(views.windowOfGuest(guest), 'conversation');
+  assert.deepEqual(seen(there), ['[found]']);
+
+  // Its page may drive it there; another conversation's stays out of reach.
+  const asked = [];
+  const own = separateBrowserHost(
+    { browserPageMetadata: async (viewer) => asked.push([viewer, views.sessionOf(viewer)]) },
+    conversation,
+    undefined,
+    over
+  );
+  await own.browserPageMetadata('sub');
+  assert.deepEqual(asked, [[there, 'sub']]);
+  await assert.rejects(async () => own.browserPageMetadata('stranger'), /another session/);
+
+  views.panelShown('sub', true);
+  assert.equal(views.windowOfGuest(guest), 'main', 'opened beside its own tab in the main window');
+  assert.equal(views.isGone(there), true);
+  views.panelShown(there, true);
+  assert.equal(views.windowOfGuest(guest), 'conversation', 'and asked for in the conversation again');
+
+  views.close(conversation);
+  assert.equal(views.windowOfGuest(guest), 'main');
+  assert.equal(views.currentGuest('sub'), guest);
+  assert.equal(views.home('below'), null);
 });

@@ -5,8 +5,6 @@ import { SettingsView } from '../settings/SettingsView';
 import { requestConnectionDialog } from '../settings/connection-intent';
 import type { SettingsCategory } from '../settings/settings-items';
 import { loadWorktreeSettings } from '../settings/worktree-settings-store';
-import { useSettingsChangeSync } from '../setup-change-refresh';
-import { useProviderModelsSync } from '../sidebar-reference-cache';
 import {
   COMPOSE_EVENT,
   SETTINGS_EVENTS,
@@ -46,8 +44,6 @@ function askDialog(handover: SettingsHandover): void {
 }
 
 function Surface({ handover, onClose }: SeparateSurfaceProps<SettingsPart>) {
-  useSettingsChangeSync(window.mixdogDesktop);
-  useProviderModelsSync(window.mixdogDesktop);
   useEffect(() => {
     const relay = (event: Event) => tell(event.type, (event as CustomEvent).detail, SETTINGS_EVENTS[event.type]);
     for (const name of Object.keys(SETTINGS_EVENTS)) window.addEventListener(name, relay);
