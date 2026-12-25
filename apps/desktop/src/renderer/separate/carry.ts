@@ -12,8 +12,9 @@ import {
 } from '../../shared/separate-window';
 import { type Aim, aimAt, type Landing, markPlace } from './aim';
 import { carriesNative, type InnerCarry } from './native-carry';
-import { outPart, separable, separateWindows } from './out-parts';
-import { collectPart, loadSeparateSurface, restorePart } from './surfaces';
+import { outPart, separateWindows } from './out-parts';
+import { collectPart, restorePart } from './part-state';
+import { canSeparate, loadSeparateSurface } from './surfaces';
 import './carry.css';
 
 const BEGIN_PX = 10;
@@ -272,7 +273,7 @@ export function hold(down: PointerEvent, grip: Grip): void {
 
 function prepare(part: SeparatePart): void {
   separateWindows()?.prepare(part);
-  void loadSeparateSurface(part.kind).catch(() => {});
+  loadSeparateSurface(part.kind)?.catch(() => {});
 }
 
 /** The props of an element a part is taken out by; none where its kind has no window. `gripAt` says what the pointer went
@@ -281,7 +282,7 @@ export function gripProps(
   kind: SeparatePart['kind'],
   gripAt: (target: Element, event: ReactPointerEvent<HTMLElement>) => Grip | null
 ): { onPointerDown?(event: ReactPointerEvent<HTMLElement>): void; 'data-part-grip'?: string } {
-  if (!separable(kind)) return {};
+  if (!canSeparate(kind)) return {};
   return {
     'data-part-grip': kind,
     onPointerDown(event) {

@@ -1,5 +1,5 @@
-const NEXT_MESSAGE_SUGGESTION_KEY = 'mixdog.desktop.next-message-suggestion.v1';
-const CHANGE_EVENT = 'mixdog:next-message-suggestion-changed';
+export const NEXT_MESSAGE_SUGGESTION_KEY = 'mixdog.desktop.next-message-suggestion.v1';
+export const NEXT_MESSAGE_SUGGESTION_CHANGED = 'mixdog:next-message-suggestion-changed';
 let fallbackEnabled = false;
 
 export function getNextMessageSuggestion(): boolean {
@@ -22,7 +22,7 @@ export function setNextMessageSuggestion(enabled: boolean): boolean {
     // The current renderer still applies the in-memory preference.
   }
   try {
-    window.dispatchEvent(new window.Event(CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(NEXT_MESSAGE_SUGGESTION_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -31,6 +31,6 @@ export function setNextMessageSuggestion(enabled: boolean): boolean {
 
 export function subscribeNextMessageSuggestion(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(NEXT_MESSAGE_SUGGESTION_CHANGED, onChange);
+  return () => window.removeEventListener(NEXT_MESSAGE_SUGGESTION_CHANGED, onChange);
 }

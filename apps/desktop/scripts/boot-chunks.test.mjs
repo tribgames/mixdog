@@ -26,7 +26,18 @@ const project = {
   'strings.js': code('strings'),
   'bootstrap.js': code(
     'bootstrap',
-    ['strings.js', 'text.js', 'sheets.js', 'one.js', 'two.js', 'three.js', 'pet-too.js', 'push-too.js', 'row.js', 'app.css'],
+    [
+      'strings.js',
+      'text.js',
+      'sheets.js',
+      'one.js',
+      'two.js',
+      'three.js',
+      'pet-too.js',
+      'push-too.js',
+      'row.js',
+      'app.css',
+    ],
     ['pane-a.js', 'pane-b.js']
   ),
   'sheets.js': `import './sheets.css';`,
@@ -56,15 +67,21 @@ const plan = {
   pages,
   apps: ['desktop', 'web'],
   opensPanes: ['text.js', 'bootstrap.js'],
+  guests: { pages: [], mounts: [] },
   names: { 'bootstrap.js': 'bootstrap', 'sheets.js': 'sheets' },
   vendors: {},
 };
 
-async function chunksOf(files, output = { onlyExplicitManualChunks: true, manualChunks: bootChunks(plan) }) {
+async function chunksOf(
+  files,
+  output = { onlyExplicitManualChunks: true, manualChunks: bootChunks(plan) },
+  inputs = {}
+) {
   const virtual = {
     name: 'virtual-project',
     enforce: 'pre',
-    resolveId: (path, from) => (path.startsWith('.') ? posix.join(posix.dirname(from), path) : path.startsWith(root) ? path : null),
+    resolveId: (path, from) =>
+      path.startsWith('.') ? posix.join(posix.dirname(from), path) : path.startsWith(root) ? path : null,
     load: (id) => files[posix.relative(root, id)],
   };
   const built = await build({
@@ -77,12 +94,13 @@ async function chunksOf(files, output = { onlyExplicitManualChunks: true, manual
       minify: false,
       target: 'esnext',
       modulePreload: { polyfill: false },
-      rollupOptions: { input: { main: `${root}/main.js`, pet: `${root}/pet.js` }, output },
+      rollupOptions: { input: { main: `${root}/main.js`, pet: `${root}/pet.js`, ...inputs }, output },
     },
   });
   const chunks = built.output.filter((file) => file.type === 'chunk');
   const byFile = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
-  const modulesOf = (chunk) => chunk.moduleIds.filter((id) => id.startsWith(root)).map((id) => posix.relative(root, id));
+  const modulesOf = (chunk) =>
+    chunk.moduleIds.filter((id) => id.startsWith(root)).map((id) => posix.relative(root, id));
   const holding = (path) => chunks.find((chunk) => modulesOf(chunk).includes(path));
   /** The modules that run when a module is imported (Vite takes stylesheets out of the chunks). */
   const loads = (path) => {
@@ -148,11 +166,18 @@ test('no page, no step of a start and no pane loads a module it did not load bef
   for (const pane of ['pane-a.js', 'pane-b.js']) {
     for (const app of ['desktop', 'web']) {
       const was = loaded.get(app).union(cut.loads(pane));
-      assert.deepEqual([...merged.loads(pane)].filter((module) => !was.has(module)), [], `${pane} in ${app}`);
+      assert.deepEqual(
+        [...merged.loads(pane)].filter((module) => !was.has(module)),
+        [],
+        `${pane} in ${app}`
+      );
     }
   }
   // The language is in place before what it brings runs, and that may be before the app does.
-  assert.deepEqual([...merged.loads('push.js')].filter((module) => !cut.loads('push.js').has(module)), []);
+  assert.deepEqual(
+    [...merged.loads('push.js')].filter((module) => !cut.loads('push.js').has(module)),
+    []
+  );
 });
 
 test('a stylesheet a pane may bring keeps its file and its place, and a module that only brings sheets leaves no script', async () => {
@@ -163,6 +188,35 @@ test('a stylesheet a pane may bring keeps its file and its place, and a module t
   const files = merged.output.map((file) => file.fileName);
   assert.ok(files.some((fileName) => /\/sheets-[^/]+\.css$/.test(fileName)));
   assert.ok(!files.some((fileName) => /\/sheets-[^/]+\.js$/.test(fileName)));
+});
+test('a page that shows a part of the app shares the chunks of the start and never mounts it', async () => {
+  const withGuest = {
+    ...project,
+    'guest.js': code('guest', ['strings.js', 'one.js'], ['part.js']),
+    'part.js': code('part', ['two.js', 'row.js']),
+  };
+  const guests = { pages: ['guest.js'], mounts: ['bootstrap.js'] };
+  const guest = { guest: `${root}/guest.js` };
+  const { chunks, holding, loads } = await chunksOf(
+    withGuest,
+    { onlyExplicitManualChunks: true, manualChunks: bootChunks({ ...plan, guests }) },
+    guest
+  );
+  for (const path of ['guest.js', 'part.js']) assert.ok(!loads(path).has('bootstrap.js'), path);
+  assert.equal(holding('one.js').fileName, holding('two.js').fileName);
+  assert.equal(holding('three.js').name, 'bootstrap');
+  // The start has what both take from the app's chunk in one more file.
+  const { chunks: before } = await chunksOf(project);
+  const starting = (list) => list.filter((chunk) => !/^(?:guest|part|pane|push|pet)/.test(chunk.name)).length;
+  assert.equal(starting(chunks), starting(before) + 1);
+  await assert.rejects(
+    chunksOf(
+      { ...withGuest, 'part.js': code('part', ['bootstrap.js']) },
+      { onlyExplicitManualChunks: true, manualChunks: bootChunks({ ...plan, guests }) },
+      guest
+    ),
+    /mounts the app/
+  );
 });
 test('a new pane renames no chunk of the start it leaves as it was', async () => {
   const names = ({ chunks }) => chunks.map((chunk) => chunk.name).sort();

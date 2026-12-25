@@ -1,7 +1,7 @@
 export type ChatTextSize = 'small' | 'default' | 'large' | 'extra-large';
 
-const CHAT_TEXT_SIZE_KEY = 'mixdog.desktop.chat-text-size.v1';
-const CHANGE_EVENT = 'mixdog:chat-text-size-changed';
+export const CHAT_TEXT_SIZE_KEY = 'mixdog.desktop.chat-text-size.v1';
+export const CHAT_TEXT_SIZE_CHANGED = 'mixdog:chat-text-size-changed';
 const CHAT_SCALE_PROPERTY = '--mx-chat-scale';
 
 export const CHAT_TEXT_SCALES: Readonly<Record<ChatTextSize, number>> = {
@@ -46,7 +46,7 @@ export function setChatTextSize(size: ChatTextSize): boolean {
   }
   unsavedSize = persisted ? null : size;
   try {
-    window.dispatchEvent(new window.Event(CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(CHAT_TEXT_SIZE_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -55,8 +55,8 @@ export function setChatTextSize(size: ChatTextSize): boolean {
 
 export function subscribeChatTextSize(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(CHAT_TEXT_SIZE_CHANGED, onChange);
+  return () => window.removeEventListener(CHAT_TEXT_SIZE_CHANGED, onChange);
 }
 
 function applyChatTextScale(): void {

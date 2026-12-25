@@ -7,12 +7,14 @@ import { useMobileBack } from './mobile-back';
 import { useMixyDialogOpen, useMixyStatus } from './mixy-identity';
 import { providerConnected } from './setup-facts';
 import { record } from './record-utils';
+import { SETTINGS_TOUR_ENDED_EVENT, settingsHaveWindow, type SettingsTour } from './separate/settings-window';
 import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import { STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY, setStarterGuideBlocking } from './starter-guide-gate';
 import { StarterTour, StarterWelcome, type TourStop } from './StarterTour';
+import { useStableEvent } from './use-stable-event';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
 import './starter-guide.css';
 
@@ -332,7 +334,7 @@ export function StarterGuide({
   /** Onboarding is open or still deciding: the welcome card waits for it. */
   onboardingActive: boolean;
   onOpenView(id: WorkbenchSideViewId): void;
-  onOpenSettings(section: 'providers' | 'connection'): void;
+  onOpenSettings(section: 'providers' | 'connection', tour: SettingsTour): void;
   onCloseSettings(): void;
 }) {
   const api = window.mixdogDesktop;
@@ -397,7 +399,7 @@ export function StarterGuide({
       doneWhen: t('Done when a provider is connected.'),
       icon: KeyRound,
       done: providerConnected(values.providerSetup),
-      open: () => onOpenSettings('providers'),
+      open: () => onOpenSettings('providers', 'provider'),
       tour: tours.provider,
     },
     {
@@ -429,7 +431,7 @@ export function StarterGuide({
       doneWhen: t('Done when a device is paired or you finish this tour.'),
       icon: Smartphone,
       done: remotePaired || state.visited.includes('remote'),
-      open: () => onOpenSettings('connection'),
+      open: () => onOpenSettings('connection', 'remote'),
       tour: tours.remote,
     },
     {
@@ -478,7 +480,16 @@ export function StarterGuide({
     const next = after.find((entry) => !entry.done);
     if (next) startTour(next.id, true);
   };
-  const activeTour = tour ? steps.find((entry) => entry.id === tour.step) : undefined;
+  const settingsTour = (tour?.step === 'provider' || tour?.step === 'remote') && settingsHaveWindow();
+  const settingsTourEnded = useStableEvent((event: Event) => {
+    const { finished: completed, handedOff } = (event as CustomEvent<{ finished: boolean; handedOff: boolean }>).detail;
+    if (settingsTour) endTour(completed, handedOff);
+  });
+  useEffect(() => {
+    window.addEventListener(SETTINGS_TOUR_ENDED_EVENT, settingsTourEnded);
+    return () => window.removeEventListener(SETTINGS_TOUR_ENDED_EVENT, settingsTourEnded);
+  }, [settingsTourEnded]);
+  const activeTour = tour && !settingsTour ? steps.find((entry) => entry.id === tour.step) : undefined;
   const doneCount = steps.filter((step) => step.done).length;
   // Only the next step explains itself; the rest stay one line each so the
   // open checklist never swallows the panel above it.

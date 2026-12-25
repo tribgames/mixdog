@@ -47,13 +47,13 @@ import {
   panelPart,
   panelWindow,
   readPanelTabs,
-  separable,
   separateWindows,
   setOutPart,
   tabWindow,
 } from './out-parts';
 import { putTabAtNodeEdge, putTabHome, takeTabOut } from './pane-places';
-import { restorePart } from './surfaces';
+import { restorePart } from './part-state';
+import { canSeparate } from './surfaces';
 
 readPanelTabs('terminal', (sessionId) => getSessionTerminalTabs(sessionId).tabs);
 readPanelTabs('visualize', (sessionId) => visualizeStateFor(sessionId).tabs);
@@ -277,7 +277,7 @@ export function useSeparateWindows({
     const pane = guestPane();
     if (pane?.conversation === sessionId) selectSideView(kind, pane.leafId);
     else if (pane && kind !== 'visualize') showGuest(kind, sessionId, pane);
-    else if (separable(kind)) openPartWindow(panelPart(kind, sessionId));
+    else if (canSeparate(kind)) openPartWindow(panelPart(kind, sessionId));
   });
 
   const showPanel = (

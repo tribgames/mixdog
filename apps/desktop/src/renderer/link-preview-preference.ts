@@ -1,5 +1,5 @@
-const LINK_PREVIEW_KEY = 'mixdog.desktop.link-preview.v1';
-const CHANGE_EVENT = 'mixdog:link-preview-changed';
+export const LINK_PREVIEW_KEY = 'mixdog.desktop.link-preview.v1';
+export const LINK_PREVIEW_CHANGED = 'mixdog:link-preview-changed';
 let fallbackEnabled = true;
 
 export function getLinkPreview(): boolean {
@@ -22,7 +22,7 @@ export function setLinkPreview(enabled: boolean): boolean {
     // The current renderer still applies the in-memory preference.
   }
   try {
-    window.dispatchEvent(new window.Event(CHANGE_EVENT));
+    window.dispatchEvent(new window.Event(LINK_PREVIEW_CHANGED));
   } catch {
     // Non-browser imports keep the in-memory preference only.
   }
@@ -31,8 +31,8 @@ export function setLinkPreview(enabled: boolean): boolean {
 
 export function subscribeLinkPreview(listener: () => void): () => void {
   const onChange = () => listener();
-  window.addEventListener(CHANGE_EVENT, onChange);
-  return () => window.removeEventListener(CHANGE_EVENT, onChange);
+  window.addEventListener(LINK_PREVIEW_CHANGED, onChange);
+  return () => window.removeEventListener(LINK_PREVIEW_CHANGED, onChange);
 }
 
 /** Main-tab open mode of a chat link where no side dock hosts files. */

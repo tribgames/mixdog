@@ -73,6 +73,17 @@ const SKIN_PLATE_KEY = 'mixdog.desktop.skin-plate.v1';
 const SKIN_PHOTO_KEY = 'mixdog.desktop.skin-photo.v1';
 const SKIN_ACCENT_KEY = 'mixdog.desktop.skin-accent.v1';
 const CUSTOM_META_KEY = 'mixdog.desktop.skin-custom-meta.v1';
+/** What another window stores as its user changes the skin. */
+export const SKIN_KEYS: readonly string[] = [
+  SKIN_KEY,
+  CUSTOM_IMAGE_KEY,
+  CUSTOM_META_KEY,
+  SKIN_OUTER_TRANSPARENCY_KEY,
+  SKIN_MAIN_TRANSPARENCY_KEY,
+  SKIN_PLATE_KEY,
+  SKIN_PHOTO_KEY,
+  SKIN_ACCENT_KEY,
+];
 const CHANGE_EVENT = 'mixdog:skin-changed';
 const CUSTOM_MAX_EDGE = 2560;
 const FALLBACK_ACCENT = '#1967d2';
@@ -147,14 +158,14 @@ export function getSkinMainTransparency(): number {
 }
 
 /** Paints the stored skin and tells subscribers it changed. */
-function applyAndAnnounce(): void {
+export function takeStoredSkin(): void {
   applyCurrent();
   window.dispatchEvent(new window.Event(CHANGE_EVENT));
 }
 
 function storeTransparency(entries: Array<[string, number]>): void {
   for (const [key, value] of entries) safeLocalStorage()?.setItem(key, String(clampTransparency(value)));
-  applyAndAnnounce();
+  takeStoredSkin();
 }
 
 export function setSkinOuterTransparency(transparency: number): void {
@@ -195,12 +206,12 @@ export function getSkinAccent(): string | null {
 export function setSkinAccent(accent: string | null): void {
   if (accent) safeLocalStorage()?.setItem(SKIN_ACCENT_KEY, accent.toLowerCase());
   else safeLocalStorage()?.removeItem(SKIN_ACCENT_KEY);
-  applyAndAnnounce();
+  takeStoredSkin();
 }
 
 export function setSkinPlate(plate: SkinPlate): void {
   safeLocalStorage()?.setItem(SKIN_PLATE_KEY, plate);
-  applyAndAnnounce();
+  takeStoredSkin();
 }
 
 export function getSkinPhoto(): boolean {
@@ -210,7 +221,7 @@ export function getSkinPhoto(): boolean {
 /** Off keeps the palette (plates, accent) and hides only the picture. */
 export function setSkinPhoto(on: boolean): void {
   safeLocalStorage()?.setItem(SKIN_PHOTO_KEY, on ? 'on' : 'off');
-  applyAndAnnounce();
+  takeStoredSkin();
 }
 
 /** Back to defaults: no skin, normal strength, light glass and picture's own
@@ -548,7 +559,7 @@ function migrateLegacyCustomMeta(): void {
 function save(next: StoredSkin): void {
   migrateLegacyCustomMeta();
   safeLocalStorage()?.setItem(SKIN_KEY, JSON.stringify(next));
-  applyAndAnnounce();
+  takeStoredSkin();
 }
 
 /** Choose a skin. It brings its own plate (a plate chosen for the previous

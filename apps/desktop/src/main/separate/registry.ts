@@ -73,6 +73,8 @@ export interface SeparateWindowEvents {
   moved(phase: 'move' | 'end'): void;
   resized(): void;
   crashed(reason: string): void;
+  /** Gone without being asked (its page closed itself, the system took it). */
+  lost(): void;
 }
 
 /** For main's own parts of a window (browser pages, terminals): `closed` comes while the window still stands. */
@@ -172,6 +174,7 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
           if (entries.get(entry.key) === entry) changed(entry, 'resized');
         },
         crashed: (reason) => crashed(entry, reason),
+        lost: () => lost(entry),
       }),
       phase: 'prepared',
       handover: taken.then(() => entry.handover),
@@ -520,6 +523,16 @@ export function createSeparateWindows(deps: SeparateWindowsDeps) {
     else if (entry.part.kind === 'settings') end(entry.key);
     else {
       rest(false);
+      void putBack(entry.key, null);
+    }
+  }
+
+  function lost(entry: Entry): void {
+    if (prepared === entry) prepared = null;
+    entry.live = false;
+    if (entry.part.kind === 'settings') end(entry.key);
+    else {
+      if (carry?.entry === entry) rest(false);
       void putBack(entry.key, null);
     }
   }

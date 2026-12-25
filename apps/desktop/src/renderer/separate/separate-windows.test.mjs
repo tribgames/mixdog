@@ -11,12 +11,13 @@ const pointer = installPointerPage(window);
 
 const { usePaneWorkspace } = await import('../pane-workspace-state.ts');
 const { useSeparateWindows } = await import('./use-separate-windows.ts');
-const { registerSeparateSurface } = await import('./surfaces.ts');
+const { standInSurface } = await import('./surfaces.ts');
 const { outParts, panelWindow, resetOutParts, useTabsHere } = await import('./out-parts.ts');
 const { panelGrip, panelMenuItem, tabGrip, tabMenuItem } = await import('./part-menu.ts');
 const { closeWindowsOf } = await import('./out-parts.ts');
 const { navigationKey } = await import('../text-format.ts');
 
+const KINDS = ['conversation', 'studio', 'browser', 'terminal', 'visualize'];
 const LAYOUT = 'mixdog.desktop.pane-layout.v1';
 const h = React.createElement;
 const session = (id) => ({ kind: 'session', id });
@@ -105,7 +106,7 @@ function Page({ seen, sessions }) {
   );
 }
 
-async function open(t, layout, { mode = 'multiple', kinds, sessions = ['a', 'b', 'c'], reload = false } = {}) {
+async function open(t, layout, { mode = 'multiple', kinds = KINDS, sessions = ['a', 'b', 'c'], reload = false } = {}) {
   const windows = reload || fakeSeparateWindows();
   if (!reload) {
     window.localStorage.clear();
@@ -116,10 +117,11 @@ async function open(t, layout, { mode = 'multiple', kinds, sessions = ['a', 'b',
   resetOutParts();
   window.mixdogDesktop = { separate: windows.api };
   const seen = { shown: [], docks: [], guests: [], views: [], waiting: [], restored: [], windows };
-  const drop = (kinds ?? ['conversation', 'studio', 'browser', 'terminal', 'visualize']).map((kind) =>
-    registerSeparateSurface(kind, async () => ({
-      surface: { kind, collect: () => ({}), restore: () => seen.restored.push(kind) },
-    }))
+  const drop = KINDS.map((kind) =>
+    standInSurface(
+      kind,
+      kinds.includes(kind) ? async () => ({ kind, collect: () => ({}), restore: () => seen.restored.push(kind) }) : null
+    )
   );
   const host = window.document.createElement('div');
   window.document.body.append(host);
@@ -439,7 +441,7 @@ test('without a surface or a bridge there is no grip and no entry', async (t) =>
   await hand.to(50, 300);
   assert.deepEqual(seen.windows.calls, []);
   await seen.close();
-  const forget = registerSeparateSurface('conversation', async () => ({}));
+  const forget = standInSurface('conversation', async () => ({}));
   t.after(forget);
   assert.equal(tabMenuItem(session('a')).id, 'window-open');
   window.mixdogDesktop = {};
