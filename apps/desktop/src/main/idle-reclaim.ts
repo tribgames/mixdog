@@ -4,9 +4,21 @@ export const IDLE_RECLAIM_EVENT = 'mixdog:idle-reclaim';
 const IDLE_RECLAIM_DELAY_MS = 5 * 60_000;
 const IDLE_RECLAIM_POLL_MS = 30_000;
 
+/** One reclaim. The user coming back, or the window closing, ends it. */
+export interface IdleReclaimRun {
+  /** Asks for the page release alone, which a reply streaming on screen had put off. */
+  readonly again: boolean;
+  /** Aborted when the quiet stretch this run belongs to is over, be it after the run's answer. */
+  readonly signal: AbortSignal;
+  /** For each step to ask first: whether the user is still away. */
+  wanted(): boolean;
+}
+
 interface IdleReclaimHooks {
   isFocused(): boolean;
-  reclaim(): void | Promise<void>;
+  /** One at a time. An answer of `false`, awaited: a reply streaming on screen put off the page release, and the polls of
+   *  the same quiet stretch ask `again`. */
+  reclaim(run: IdleReclaimRun): unknown;
   delayMs?: number;
   /** Milliseconds since the user last touched the machine's keyboard or mouse.
    *  Covers a window that stayed focused (or never blurred) while the user left. */
@@ -27,44 +39,12 @@ export function createIdleReclaim(hooks: IdleReclaimHooks): IdleReclaim {
   let poller: ReturnType<typeof setTimeout> | null = null;
   let released = false;
   let releasedAt = 0;
+  let owed = false;
+  let away = false;
+  let running = false;
+  let stretch = new AbortController();
   let disposed = false;
 
-  const cancel = () => {
-    if (!timer) return;
-    clearTimeout(timer);
-    timer = null;
-  };
-  const run = () => {
-    released = true;
-    releasedAt = Date.now();
-    void Promise.resolve(hooks.reclaim()).catch(() => {
-      /* best effort */
-    });
-  };
-  // Background turns deliberately do not gate or reset this: they kept the
-  // idle clock from ever completing while nobody was at the PC. Only the user
-  // (focus, input) ends a quiet stretch.
-  const poll = () => {
-    poller = null;
-    if (disposed) return;
-    let idleMs = 0;
-    try {
-      idleMs = hooks.systemIdleMs?.() ?? 0;
-    } catch {
-      /* unreadable idle time counts as present */
-    }
-    // Only input newer than the release ends its quiet stretch; a short idle
-    // reading alone does not, or a release by the blur timer would be
-    // repeated here moments later.
-    if (released && idleMs < Date.now() - releasedAt) released = false;
-    if (!released && idleMs >= delayMs) run();
-    poller = setTimeout(poll, pollMs);
-    poller.unref?.();
-  };
-  if (hooks.systemIdleMs) {
-    poller = setTimeout(poll, pollMs);
-    poller.unref?.();
-  }
   // A destroyed or unreadable window counts as focused: the reclaim is an
   // optimization, and skipping it is always the safe answer.
   const focused = () => {
@@ -74,12 +54,80 @@ export function createIdleReclaim(hooks: IdleReclaimHooks): IdleReclaim {
       return true;
     }
   };
+  const idleFor = () => {
+    try {
+      return hooks.systemIdleMs?.() ?? 0;
+    } catch {
+      /* unreadable idle time counts as present */
+      return 0;
+    }
+  };
+  /** The window has gone unused for the full wait: unfocused for that long, or the machine untouched. */
+  const quiet = () => (away && !focused()) || idleFor() >= delayMs;
+  // Only input newer than the release ends its quiet stretch; a short idle
+  // reading alone does not, or a release by the blur timer would be
+  // repeated by the poll moments later.
+  const touchedSinceRelease = () => released && idleFor() < Date.now() - releasedAt;
+  const end = () => {
+    owed = false;
+    running = false;
+    stretch.abort();
+  };
+  const cancel = () => {
+    if (!timer) return;
+    clearTimeout(timer);
+    timer = null;
+  };
+  const run = (again: boolean) => {
+    if (running) return;
+    running = true;
+    owed = false;
+    if (!again) {
+      released = true;
+      releasedAt = Date.now();
+    }
+    const mine = new AbortController();
+    stretch = mine;
+    const settle = (putOff: boolean) => {
+      if (mine.signal.aborted) return;
+      running = false;
+      owed = putOff;
+    };
+    const wanted = () => {
+      if (!mine.signal.aborted && !quiet()) end();
+      return !mine.signal.aborted;
+    };
+    void Promise.resolve(hooks.reclaim({ again, signal: mine.signal, wanted })).then(
+      (done) => settle(done === false),
+      () => settle(false)
+    );
+  };
+  // Background turns deliberately do not gate or reset this: they kept the
+  // idle clock from ever completing while nobody was at the PC. Only the user
+  // (focus, input) ends a quiet stretch.
+  const poll = () => {
+    poller = null;
+    if (disposed) return;
+    if (touchedSinceRelease()) released = false;
+    if (!released && idleFor() >= delayMs) run(false);
+    else if (!quiet()) end();
+    else if (owed) run(true);
+    poller = setTimeout(poll, pollMs);
+    poller.unref?.();
+  };
+  if (hooks.systemIdleMs) {
+    poller = setTimeout(poll, pollMs);
+    poller.unref?.();
+  }
   const arm = () => {
-    if (disposed || released || timer || focused()) return;
+    if (disposed || timer || focused()) return;
+    away = false;
+    const due = !released;
     timer = setTimeout(() => {
       timer = null;
-      if (disposed || released || focused()) return;
-      run();
+      if (disposed || focused()) return;
+      away = true;
+      if (due && !released) run(false);
     }, delayMs);
     timer.unref?.();
   };
@@ -89,13 +137,21 @@ export function createIdleReclaim(hooks: IdleReclaimHooks): IdleReclaim {
       // Touching the window refills what was dropped; the next background
       // stretch earns its own release.
       released = false;
+      away = false;
+      end();
       cancel();
     },
     onBlur() {
+      // Input into a window that never lost the focus ends the stretch with no focus event.
+      if (hooks.systemIdleMs && touchedSinceRelease()) {
+        released = false;
+        end();
+      }
       arm();
     },
     dispose() {
       disposed = true;
+      end();
       cancel();
       if (poller) clearTimeout(poller);
       poller = null;
@@ -142,12 +198,15 @@ interface IdleReclaimTarget {
   executeJavaScript(code: string): Promise<unknown>;
 }
 
-/** Drops the renderer's recomputable caches. Never use the debugger: CDP Memory.forciblyPurgeJavaScriptMemory
+/** Drops the renderer's recomputable caches, and returns once the page has let go of them: React unmounts what the event
+ *  freed in a task of its own. Never use the debugger: CDP Memory.forciblyPurgeJavaScriptMemory
  *  simulates an OomIntervention and crashed the renderer with ACCESS_VIOLATION. */
 export async function purgeRendererMemory(contents: IdleReclaimTarget): Promise<void> {
   if (contents.isDestroyed()) return;
   await contents
-    .executeJavaScript(`window.dispatchEvent(new Event(${JSON.stringify(IDLE_RECLAIM_EVENT)}));true`)
+    .executeJavaScript(
+      `window.dispatchEvent(new Event(${JSON.stringify(IDLE_RECLAIM_EVENT)}));new Promise((done) => setTimeout(done, 0, true))`
+    )
     .catch(() => {
       /* the document is gone or mid-navigation */
     });

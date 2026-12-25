@@ -94,12 +94,13 @@ import { releaseDeletedSession } from './session-release';
 import { createTranscriptTap } from './host/browser-engine/transcript';
 import { boundedNotification } from './connections/server-notifier';
 import type { RemoteHostWindows } from './remote-host-windows';
-import { createWindowIdleReclaims, purgeRendererMemory } from './idle-reclaim';
+import { createWindowIdleReclaims } from './idle-reclaim';
+import { createHeapSampler, readRendererHeap, reclaimRenderer } from './renderer-memory';
 import { createDesktopDiagnostics, type DesktopDiagnostics } from './desktop-diagnostics';
 import {
   sampleProcessMemory,
   sampleStartupProcessMemory,
-  shellRendererWorkingSet,
+  shellRendererMemory,
   tagRendererSurface,
 } from './process-memory-diagnostics';
 import { createStartupMemoryDiagnostics } from './startup-memory-diagnostics';
@@ -1622,12 +1623,12 @@ function currentProcessMemory() {
   return sampleProcessMemory(processMemorySources());
 }
 
-/** Working set of the app's own shell renderers, for the idle-reclaim record. */
-function rendererWorkingSetKb(): { workingSetKb: number; processes: number } {
+/** Memory of the app's own shell renderers, for the idle-reclaim record. */
+function rendererMemory(): ReturnType<typeof shellRendererMemory> {
   try {
-    return shellRendererWorkingSet(currentProcessMemory());
+    return shellRendererMemory(currentProcessMemory());
   } catch {
-    return { workingSetKb: 0, processes: 0 };
+    return { workingSetKb: 0, privateKb: null, processes: 0 };
   }
 }
 
@@ -1659,10 +1660,6 @@ const startupMemory = createStartupMemoryDiagnostics({
   readOwnedCorePid: liveOwnedCorePid,
   writeDiagnostic: writeBootDiagnostic,
 });
-
-// Dropped caches shrink the renderer only once V8 collects them: read at once,
-// afterKb always equalled beforeKb (8 of 8 records), so the record waits.
-const RENDERER_RECLAIM_SETTLE_MS = 60_000;
 
 const DIAGNOSTICS_EVENT_LOOP_INTERVAL_MS = 1_000;
 const DIAGNOSTICS_EVENT_LOOP_LAG_MS = 250;
@@ -2777,30 +2774,22 @@ function windowsRemoteScreens(mod: BrowserSubsystem) {
 // Background memory reclaim: a heavy session leaves the renderer resident
 // above 1 GB and nothing hands that back while the desktop sits untouched.
 const windowIdleReclaims = createWindowIdleReclaims((window: BrowserWindow) => ({
-  reclaim: () => reclaimRendererMemory(window),
+  reclaim: (run) => {
+    if (window.isDestroyed()) return undefined;
+    if (!run.again) fileSnapshots.clear();
+    return reclaimRenderer(window.webContents, run, {
+      memory: rendererMemory,
+      // MIXDOG_IDLE_RELEASE=0 only drops the caches, for a development run that compares the two.
+      releasesPages: process.env.MIXDOG_IDLE_RELEASE !== '0',
+      record: (details) => diagnostics?.write('renderer-idle-reclaim', details),
+    });
+  },
+  // MIXDOG_IDLE_RECLAIM_MS shortens the wait for a development run that measures the release.
+  delayMs: Number(process.env.MIXDOG_IDLE_RECLAIM_MS) || undefined,
   // Whole seconds, rounded down: the upper bound, so input just before a
   // release never reads as newer than it.
   systemIdleMs: () => (powerMonitor.getSystemIdleTime() + 1) * 1000,
 }));
-
-/** Hands a heavy renderer's memory back and reports the working set once it settles. */
-async function reclaimRendererMemory(window: BrowserWindow): Promise<void> {
-  if (window.isDestroyed()) return;
-  fileSnapshots.clear();
-  const startedAt = Date.now();
-  const before = rendererWorkingSetKb();
-  await purgeRendererMemory(window.webContents);
-  const totalMs = Date.now() - startedAt;
-  setTimeout(() => {
-    diagnostics?.write('renderer-idle-reclaim', {
-      beforeKb: before.workingSetKb,
-      afterKb: rendererWorkingSetKb().workingSetKb,
-      shellProcesses: before.processes,
-      totalMs,
-      settleMs: RENDERER_RECLAIM_SETTLE_MS,
-    });
-  }, RENDERER_RECLAIM_SETTLE_MS).unref();
-}
 
 interface LocalWindowTarget {
   window: BrowserWindow;
@@ -3588,14 +3577,19 @@ function watchPowerAndNetwork(): void {
   powerMonitor.on('suspend', () => {
     hostRole.host.reports.power('suspend');
   });
+  const writeWithHeap = createHeapSampler(
+    async (signal) =>
+      mainWindow && !mainWindow.isDestroyed() ? readRendererHeap(mainWindow.webContents, signal) : null,
+    (sample) => diagnostics?.write('process-memory', sample)
+  );
   diagnosticsMemoryTimer = setInterval(
-    () => {
-      diagnostics?.write('process-memory', {
+    () =>
+      writeWithHeap({
         ...currentProcessMemory(),
+        sampledAt: new Date().toISOString(),
         browserPages: browserHost?.pageRetention() ?? [],
         systemMemory: currentSystemMemory(),
-      });
-    },
+      }),
     // MIXDOG_MEMORY_SAMPLE_MS shortens the period for a development run that attributes memory.
     Math.max(2_000, Number(process.env.MIXDOG_MEMORY_SAMPLE_MS) || 5 * 60 * 1000)
   );
