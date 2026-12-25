@@ -3,7 +3,7 @@
 // invoking package. Builds: the build gate's own compile log already is the history (scripts/build-slowdown.mjs).
 // A busy machine is told apart twice: CPU time is judged before elapsed time, and a file's times are divided by how much
 // slower the run's middle file was. Nothing here ever fails a run.
-import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
 // The one place to change what counts as slower. `ratio`: times its normal; `floor`: and at least this much more.
@@ -22,6 +22,7 @@ export const LIMITS = {
 };
 
 const HISTORY_FILE = join('node_modules', '.cache', 'mixdog-test-history.jsonl');
+const HISTORY_PARTS = 3;
 // Set by gate:local: its shards record under this run, and the gate reports once for all of them.
 export const RUN_ENV = 'MIXDOG_TEST_RUN_ID';
 
@@ -29,24 +30,42 @@ const quantile = (values, share) => [...values].sort((a, b) => a - b)[Math.floor
 const median = (values) => quantile(values, 0.5);
 const over = (now, normal, { ratio, floor }) => now >= normal * ratio && now - normal >= floor;
 
+// The history is a few numbered parts, the first without a number. Runs that record at once only ever append, and a full
+// part is followed by a new one: nothing is rewritten, so no line is lost and nothing is left behind.
+const partFile = (dir, part) => join(dir, part === 0 ? HISTORY_FILE : HISTORY_FILE.replace(/jsonl$/, `${part}.jsonl`));
+const PART_NAME = /^mixdog-test-history(?:\.(\d+))?\.jsonl$/;
+
+async function historyParts(dir) {
+  const names = await readdir(dirname(join(dir, HISTORY_FILE))).catch(() => []);
+  return names
+    .map((name) => PART_NAME.exec(name))
+    .filter(Boolean)
+    .map((match) => Number(match[1] ?? 0))
+    .sort((a, b) => a - b);
+}
+
 // `files`: { file: [elapsed ms, CPU ms or null] }. A package (`dir`) without node_modules keeps none.
 export async function recordRun(record, dir = '.') {
   if (!record.suite && Object.keys(record.files).length === 0) return;
   if (!(await stat(join(dir, 'node_modules')).catch(() => null))) return;
-  const file = join(dir, HISTORY_FILE);
-  await mkdir(dirname(file), { recursive: true });
-  await appendFile(file, `${JSON.stringify(record)}\n`);
-  if ((await stat(file)).size <= LIMITS.historyBytes) return;
-  const text = (await readFile(file, 'utf8')).slice(-LIMITS.historyBytes / 2);
-  const temporary = `${file}.${process.pid}.tmp`;
-  await writeFile(temporary, text.slice(text.indexOf('\n') + 1));
-  await rename(temporary, file);
+  await mkdir(dirname(join(dir, HISTORY_FILE)), { recursive: true });
+  const parts = await historyParts(dir);
+  let latest = parts.at(-1) ?? 0;
+  const size = (await stat(partFile(dir, latest)).catch(() => null))?.size ?? 0;
+  if (size > LIMITS.historyBytes / HISTORY_PARTS) latest += 1;
+  await appendFile(partFile(dir, latest), `${JSON.stringify(record)}\n`);
+  for (const part of parts) {
+    // One another process still holds open goes with a later run.
+    if (part <= latest - HISTORY_PARTS) await rm(partFile(dir, part), { force: true }).catch(() => {});
+  }
 }
 
 // The recorded runs, oldest first, with the lines of one run id merged and the run `id` last.
 export async function readRuns(id, dir = '.') {
   const runs = new Map();
-  for (const line of (await readFile(join(dir, HISTORY_FILE), 'utf8').catch(() => '')).split('\n')) {
+  const parts = await historyParts(dir);
+  const texts = await Promise.all(parts.map((part) => readFile(partFile(dir, part), 'utf8').catch(() => '')));
+  for (const line of texts.join('\n').split('\n')) {
     let entry;
     try {
       entry = JSON.parse(line);
@@ -75,16 +94,17 @@ function adjusted(runs, measure) {
   }
   const normal = new Map([...raw].map(([file, values]) => [file, median(values)]));
   const series = new Map();
+  let latestLoad = null;
   for (const { files } of runs) {
     const known = Object.entries(files).filter(([file, times]) => times[measure] > 0 && normal.has(file));
-    const load =
+    latestLoad =
       known.length >= LIMITS.peers ? median(known.map(([file, times]) => times[measure] / normal.get(file))) : null;
-    if (load === null && measure === 0) continue;
+    if (latestLoad === null && measure === 0) continue;
     for (const [file, times] of known) {
-      series.set(file, [...(series.get(file) ?? []), times[measure] / (load ?? 1)]);
+      series.set(file, [...(series.get(file) ?? []), times[measure] / (latestLoad ?? 1)]);
     }
   }
-  return series;
+  return { series, latestLoad };
 }
 
 // The latest `confirm` values are all over the limit of the values before them: { now, normal }, else null.
@@ -102,11 +122,11 @@ export function slowerFiles(runs) {
   const cpu = adjusted(runs, 1);
   return Object.entries(runs.at(-1).files)
     .flatMap(([name, times]) => {
-      const byCpu = times[1] > 0 && grown(cpu.get(name) ?? [], limits.cpu, limits);
+      const byCpu = times[1] > 0 && grown(cpu.series.get(name) ?? [], limits.cpu, limits);
       if (byCpu) return [{ name, unit: 's CPU', ...byCpu }];
-      // A run too small to judge elapsed time by left none for it.
-      const judged = Object.keys(runs.at(-1).files).length >= LIMITS.peers;
-      const byElapsed = judged && times[0] > 0 && grown(elapsed.get(name) ?? [], limits.elapsed, limits);
+      // Without this run's own value the series ends with an earlier run's.
+      const judged = elapsed.latestLoad !== null && times[0] > 0;
+      const byElapsed = judged && grown(elapsed.series.get(name) ?? [], limits.elapsed, limits);
       return byElapsed ? [{ name, unit: 's', ...byElapsed }] : [];
     })
     .sort((a, b) => b.now - b.normal - (a.now - a.normal));

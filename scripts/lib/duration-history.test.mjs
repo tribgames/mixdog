@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -52,6 +52,47 @@ test('a file that waits longer without using more CPU is named by its elapsed ti
   );
   const alone = { files: { 'f3.test.mjs': [40_000, 5_000] } };
   assert.deepEqual(slowerFiles([...usual, alone, alone]), []);
+});
+
+test('new files do not count towards the known ones elapsed time is judged against', () => {
+  const few = (ms) => ({ files: Object.fromEntries(FILES.slice(0, 3).map((file) => [file, [ms, 5_000]])) });
+  const known = [...usual, run({ elapsed: 3 }), run({ elapsed: 3, changed: { 'f0.test.mjs': [90_000, 5_000] } })];
+  const added = Object.fromEntries(Array.from({ length: 9 }, (_, index) => [`new${index}.test.mjs`, [1_000, 500]]));
+  const current = few(30_000);
+  Object.assign(current.files, added);
+  assert.deepEqual(slowerFiles([...known, run({ changed: { 'f0.test.mjs': [90_000, 5_000] } }), current]), []);
+});
+
+test('runs recorded at once while the history is being shortened are all kept, with nothing left behind', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'duration-history-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cache = join(dir, 'node_modules', '.cache');
+  mkdirSync(cache, { recursive: true });
+  const line = `${JSON.stringify({ run: 'old', files: { 'x.test.mjs': [1, 1] }, pad: 'p'.repeat(1_000) })}\n`;
+  writeFileSync(
+    join(cache, 'mixdog-test-history.jsonl'),
+    line.repeat(Math.ceil(LIMITS.historyBytes / line.length) + 1)
+  );
+  const ids = Array.from({ length: 40 }, (_, index) => `run-${index}`);
+  await Promise.all(ids.map((id, index) => recordRun({ run: id, files: { [`${id}.test.mjs`]: [index + 1, 1] } }, dir)));
+  for (const id of ids) assert.equal((await readRuns(id, dir)).length, 41, id);
+  assert.deepEqual(
+    readdirSync(cache).filter((name) => !/^mixdog-test-history(\.\d+)?\.jsonl$/.test(name)),
+    []
+  );
+});
+
+test('the history stays bounded', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'duration-history-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'node_modules'));
+  const pad = 'p'.repeat(LIMITS.historyBytes / 10);
+  for (let index = 0; index < 40; index += 1) await recordRun({ run: `r${index}`, pad, files: { x: [1, 1] } }, dir);
+  const cache = join(dir, 'node_modules', '.cache');
+  const bytes = readdirSync(cache).reduce((sum, name) => sum + statSync(join(cache, name)).size, 0);
+  assert.ok(bytes < LIMITS.historyBytes * 1.5, `${bytes}`);
+  const runs = await readRuns('r39', dir);
+  assert.ok(runs.length >= 5, `${runs.length}`);
 });
 
 test('too short a history names nothing', () => {
