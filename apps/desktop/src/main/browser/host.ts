@@ -487,6 +487,8 @@ export function createBrowserHost(
     onTakeoverChanged?: (sessionId: string, takeover: DesktopLoginTakeover) => void;
     /** The parts of the app in windows of their own: the browser ones show their pages here (part-views). */
     separateWindows?: BrowserPartWindows;
+    /** Every event the window's page is sent, for the pages of its separate windows. */
+    onRendererEvent?: (channel: string, ...args: unknown[]) => void;
     /** Sign in with a saved login by itself (the `browserAutoSignIn` setting). */
     autoSignIn?: () => boolean;
     /** The computer host, for the worker steps of a saved-login fill the core runs. */

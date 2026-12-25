@@ -102,6 +102,8 @@ interface DesktopIpcDependencies {
   /** This PC's own core connection (what reads this computer, e.g. its installed fonts); the window's own when absent. */
   pcCore?: ProtocolConnection | null;
   prepareConfirmedAllowAllActions?: () => (() => Promise<unknown>) | undefined;
+  /** The events a separate window is told (main/separate/rights.ts); every one when absent. */
+  pushes?: ReadonlySet<string>;
   /** Hands the window its own MessagePort to its core (and, for a server window, to this PC's): the renderer's direct lane. */
   corePort?: Pick<CorePortRelay, 'open' | 'retryLaunch'>;
 }
@@ -311,6 +313,7 @@ export function registerDesktopIpc(
     pcCore,
     prepareConfirmedAllowAllActions,
     corePort,
+    pushes,
   }: DesktopIpcDependencies
 ): () => void {
   const nativeT = translateUi || ((key: string) => translateNativeUi(app.getLocale?.() || 'en', key));
@@ -405,7 +408,7 @@ export function registerDesktopIpc(
     signInFocus: connectionKind === 'local' ? createSignInFocus({ activate: () => raiseDesktopWindow(window) }) : null,
   });
 
-  const stateBridge = new DesktopStateBridge({ window, host, handle, updater });
+  const stateBridge = new DesktopStateBridge({ window, host, handle, updater, pushes });
   // The renderer's direct lane: `window.mixdogCorePort.open({slot})` (preload/core-port.ts) asks for the port.
   if (corePort) {
     handle(CORE_PORT_OPEN_CHANNEL, (event, options) => {
