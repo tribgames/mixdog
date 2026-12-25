@@ -138,9 +138,9 @@ type TranscriptListProps = {
   history?: boolean;
 };
 
-/** The height a moving row lands at: what it paints now, with the way each moved box has still to go. A box inside
- *  another moving one counts from the height it had when the outer one read its target, and not at all inside one
- *  that ends at a set height (a collapse). */
+/** The height a moving row lands at: what it paints now, with the way each moved box has still to go. The target of
+ *  a box around another moving one holds what the inner one has grown by so far, this frame's step included; nothing
+ *  counts inside one that ends at a set height (a collapse). */
 function landingHeight(group: { el: HTMLElement; steps: readonly HeightMotionStep[] }, painted: number): number {
   const moving = new Map<Element, HeightMotionStep>();
   for (const step of group.steps) if (!step.landed) moving.set(step.box, step);
@@ -150,8 +150,7 @@ function landingHeight(group: { el: HTMLElement; steps: readonly HeightMotionSte
     for (let node = step.box.parentElement; node && node !== group.el && !outer; node = node.parentElement) {
       outer = moving.get(node);
     }
-    if (!outer) landing += step.target - step.height;
-    else if (!outer.fixed) landing += step.target - step.before;
+    if (!outer?.fixed) landing += step.target - step.height;
   }
   return landing;
 }

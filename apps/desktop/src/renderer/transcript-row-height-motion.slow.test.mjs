@@ -166,7 +166,7 @@ const HARNESS = `
     },
     async mount(next, expansion = 'collapsed') {
       if (expansion === 'all') toggleToolActivityExpandAll();
-      else setToolActivityExpansion(expansion);
+      else if (expansion) setToolActivityExpansion(expansion);
       resetTurnChangesCache();
       resetTurnPreviews();
       state = next;
@@ -223,6 +223,22 @@ const HARNESS = `
       header(key).click();
       for (let at = 0; at < after; at += 1) await frame();
       const moving = rowOf(key).getBoundingClientRect().height;
+      flushSync(() => root.render(null));
+      return moving;
+    },
+    /** \`first\` comes in, then \`second\` \`apart\` frames on, and the session is left \`after\` frames later. */
+    async stepsThenLeave(first, second, apart, after) {
+      const show = (next) => {
+        flushSync(() => {
+          state = next;
+          for (const listener of listeners) listener();
+        });
+      };
+      show(first);
+      for (let at = 0; at < apart; at += 1) await frame();
+      show(second);
+      for (let at = 0; at < after; at += 1) await frame();
+      const moving = view().querySelectorAll('[data-disclosure-animating="true"]').length;
       flushSync(() => root.render(null));
       return moving;
     },
@@ -819,6 +835,28 @@ test('a session left while a round eases keeps the size the round lands at', asy
   await page.evaluate((s) => window.fixture.mount(s), state);
   const landed = await page.evaluate((k) => window.fixture.rowHeight(k), key);
   assert.ok(moving > before + 1 && moving < landed - 1, `left halfway (${before} < ${moving} < ${landed})`);
+  assert.ok(Math.abs(kept[key] - landed) < 1, `the list kept ${kept[key]}px for a row that lands at ${landed}px`);
+  assert.deepEqual(errors, []);
+});
+
+test('a session left while a call comes into an open round and its body opens keeps the size the round lands at', async (t) => {
+  const { page, errors } = await openPage(t);
+  const prompt = { kind: 'user', id: 'u9', text: 'Prompt 9', at: 900 };
+  const printed = Array.from({ length: 12 }, (_, index) => `line ${index}`).join('\n');
+  const running = [...history(5, 2), prompt, call('c9-0', 901)];
+  const arrived = [...running, call('c9-1', 902, false)];
+  const opened = [...running, { ...call('c9-1', 902), result: printed }];
+  const key = 's1:c9-0:tool-activity';
+  await page.evaluate((s) => window.fixture.mount(s, 'all'), { items: running, busy: true });
+  const moving = await page.evaluate(
+    (first, second) => window.fixture.stepsThenLeave(first, second, 3, 4),
+    { items: arrived, busy: true },
+    { items: opened, busy: true }
+  );
+  assert.equal(moving, 2, 'the body eases inside the round that eases');
+  const kept = await page.evaluate(() => window.fixture.kept());
+  await page.evaluate((s) => window.fixture.mount(s, null), { items: opened, busy: true });
+  const landed = await page.evaluate((k) => window.fixture.rowHeight(k), key);
   assert.ok(Math.abs(kept[key] - landed) < 1, `the list kept ${kept[key]}px for a row that lands at ${landed}px`);
   assert.deepEqual(errors, []);
 });

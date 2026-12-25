@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { REMOTE_TRANSCRIPT_ROW_MAX_BYTES, remoteTranscriptSnapshot } from '../main/remote-transcript.ts';
 import { remoteOutputNotice } from './remote-output-notes.ts';
+import { desktopToolActivityItemPresentation } from './transcript-tool-model.ts';
 
 const LONG = `HEAD-${'x'.repeat(30_000)}-TAIL exit code: 2`;
 
@@ -35,6 +36,19 @@ test('the host sends data and the phone writes the words', () => {
   // A host from before parity withheld such a row; its note is still worded.
   const older = { ...host.items[1], result: '', remoteOutputNotes: { result: { kind: 'withheld' } } };
   assert.match(remoteOutputNotice(older), /^Output withheld: this tool call touches a secret file/u);
+});
+
+test('a live command cut for the phone says how much is left out of what it shows, as its stored row does', () => {
+  const head = '[exit code: 0]\n\n';
+  for (const length of [8_180, 9_000]) {
+    const printed = `first line\n${'x'.repeat(length - 11)}`;
+    const command = { kind: 'tool', id: 'c1', name: 'shell', args: { command: 'npm test' }, count: 1, completedCount: 1 };
+    const noticeOf = (row) =>
+      desktopToolActivityItemPresentation(remoteTranscriptSnapshot({ items: [row] }).items[0]).outputNotice;
+    const stored = noticeOf({ ...command, result: head + printed, rawResult: head + printed });
+    assert.match(stored, new RegExp(`^… ${head.length + length - 8_192} characters omitted …$`));
+    assert.equal(noticeOf({ ...command, result: printed, rawResult: head + printed }), stored, `${length} characters`);
+  }
 });
 
 test('a message row over the per-row ceiling is sent whole', () => {

@@ -1197,7 +1197,7 @@ export function desktopToolActivityItemPresentation(
   // A finished background task with nothing to read keeps no disclosure: its
   // command is already the subject, its status and id ride on the closed row.
   const commandIsDetail = Boolean(command) && !(backgroundTask && !outputText.trim() && !outputNote);
-  const outputNotice = remoteOutputNotice(wireItem);
+  const outputNotice = remoteOutputNotice(item === wired ? wireItem : { ...wireItem, result: undefined });
   // A phone's copy of a long edit holds the diff's digest, not its text; the
   // counts, verb and path read from the digest are what the text would give.
   const digest = diffPatch ? null : callDigest;
