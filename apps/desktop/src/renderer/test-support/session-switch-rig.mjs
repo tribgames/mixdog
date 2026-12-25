@@ -5,7 +5,7 @@ import { build } from './cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { testVirtualModules } from '../../../scripts/test-virtual-modules.mjs';
 import { appStyles } from './app-styles.mjs';
-import { LEFT_OUT, leftOutLibraries } from './left-out-libraries.mjs';
+import { LEFT_OUT, leftOutButTerminal, leftOutLibraries } from './left-out-libraries.mjs';
 import { readFileSync } from 'node:fs';
 import { pageAssets } from './page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './virtual-clock.mjs';
@@ -25,8 +25,9 @@ const assets = {
 const PHONE_SHEET = new URL('../mobile-web-runtime.css', import.meta.url);
 
 const built = new Map();
-function bundle(harness) {
-  if (built.has(harness)) return built.get(harness);
+function bundle(harness, terminal) {
+  const key = `${harness} ${terminal}`;
+  if (built.has(key)) return built.get(key);
   const bundled = Promise.all([
     build({
       entryPoints: [fileURLToPath(new URL(harness, import.meta.url))],
@@ -55,7 +56,7 @@ function bundle(harness) {
             }));
           },
         },
-        leftOutLibraries,
+        terminal ? leftOutButTerminal : leftOutLibraries,
       ],
     }).then((result) => ({
       script: result.outputFiles.find((file) => file.path.endsWith('.js')).text,
@@ -63,7 +64,7 @@ function bundle(harness) {
     })),
     appStyles(),
   ]).then(([{ script, imported }, styles]) => pageAssets(script, `${styles}\n${imported}`));
-  built.set(harness, bundled);
+  built.set(key, bundled);
   return bundled;
 }
 
@@ -88,15 +89,16 @@ export function launchSwitchBrowser({ virtualTime = false, dpr = 0 } = {}) {
  *  deadline of the product: the page's time is virtual and passes only while a `run` is under way. Not for a case that
  *  reads composited frames, a running motion's state, or input typed while frames go by. `phoneApp`, with `phone`: the
  *  page as the phone app draws it (its runtime sheet and viewport variables), at the browser's own pixel ratio.
- *  `harness`: another entry, which loads the rig's own and adds to it. */
+ *  `harness`: another entry, which loads the rig's own and adds to it. `terminal`: with the terminal's library, for a page
+ *  that opens one. */
 export async function openSwitchPage(
   browser,
-  { width = 1180, height = 820, phone = false, phoneApp = false, virtualTime = false, harness = HARNESS } = {}
+  { width = 1180, height = 820, phone = false, phoneApp = false, virtualTime = false, harness = HARNESS, terminal = false } = {}
 ) {
   // A profile of its own: what the app keeps across windows (the chat text size a case set) is not what an earlier case
   // left.
   const profile = await browser.createBrowserContext();
-  const [page, installAssets] = await Promise.all([profile.newPage(), bundle(harness)]);
+  const [page, installAssets] = await Promise.all([profile.newPage(), bundle(harness, terminal)]);
   const errors = [];
   let leftOut;
   // Rejects every wait on the page as soon as a case reaches a library left out of the bundle.

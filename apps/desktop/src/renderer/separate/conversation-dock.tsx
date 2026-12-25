@@ -42,6 +42,7 @@ import { aimBeside, markPlace } from './aim';
 import { arrivePanels, tellArrangement } from './arrived-panels';
 import type { ConversationPanels } from './conversation-panels';
 import { draftOf } from './draft-part';
+import { usePanelWindow } from './out-parts';
 import { separateSelf } from './self';
 
 export { prefetchSideView } from '../app-shell-side-views';
@@ -125,6 +126,8 @@ export default function ConversationDock({
   const docks = useAppSideDocks({ paneWorkspace, sessionSurfaces: surfaces, applySidebarOpen: noop, offered });
   const { paneSideDocks, workbenchSideLayout, sideViewPlaces, closePaneRightRegion } = docks;
   const { entry } = docks.displayedDockEntry(leaf.id, sessionId);
+  // Attached, it stands in the side panel from the moment it is this window's.
+  usePanelWindow('terminal', sessionId);
 
   const paneLeavesRef = useRef<PaneLeaf[]>([leaf]);
   const focusedLeafIdRef = useRef(leaf.id);

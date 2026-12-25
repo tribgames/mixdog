@@ -218,6 +218,31 @@ test('a panel let go over the window stands in it, though the store still has it
   );
 });
 
+test('a terminal let go over the window stands under the sections of its side panel, where the user keeps it', async (t) => {
+  const own = await rig(t, { ...HARNESS, terminal: true });
+  const away = (kinds) =>
+    own.run((given) => {
+      localStorage.setItem('mixdog.desktop.panels-away.v1', JSON.stringify(given));
+      window.dispatchEvent(new StorageEvent('storage', { key: 'mixdog.desktop.panels-away.v1' }));
+    }, kinds);
+  await own.run(() => {
+    window.rig.core.seed('A', 4);
+    const right = [['routines'], ['session-diff'], ['visualize'], ['browser'], ['terminal']];
+    localStorage.setItem('mixdog.desktop.workbench-side-view-layout.pane-bound-right.v1', '1');
+    localStorage.setItem(
+      'mixdog.desktop.workbench-side-view-layout.v1',
+      JSON.stringify({ left: [['sessions']], right, panel: ['terminal'] })
+    );
+  });
+  await away({ A: ['terminal'] });
+  await own.run(() => window.rig.separate('A', '{}'));
+  await own.page.waitForSelector('[data-side-part="session"]');
+  assert.equal(await own.run(() => document.querySelector('[data-side-part="terminal"]')), null);
+  await own.run(() => window.rig.panel({ kind: 'terminal', sessionId: 'A' }, {}));
+  await settle(own);
+  await away({});
+  await own.page.waitForSelector('[data-side-part="terminal"]');
+});
 test('with no panel open, a terminal an agent runs in leaves its line and opens nothing', async (t) => {
   const own = await rig(t, HARNESS);
   await own.run(() => window.rig.core.seed('A', 4));
