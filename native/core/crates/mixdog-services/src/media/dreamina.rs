@@ -2200,7 +2200,7 @@ impl Dreamina {
         if late
             && let Some(cutout) = sub.cutouts.iter().rev().find(|cutout| !cutout.failed)
             && let Err(failure) = self.observe(&persist_key, &cutout.submit_id, &cutout.project_id, None, request.cancel, request.progress).await
-            && failure.code.as_deref() == Some(MEDIA_TIMEOUT)
+            && matches!(failure.code.as_deref(), Some(MEDIA_TIMEOUT | "MEDIA_LANE_UNAUTHENTICATED"))
         {
             return Err(uncut(&sub, &failure));
         }
@@ -2213,7 +2213,7 @@ impl Dreamina {
         };
         let resources = match succeeded(&operation) {
             Ok(resources) => resources,
-            Err(failure) => {
+            Err(mut failure) => {
                 let state = operation["state"].as_str().unwrap_or("").to_ascii_lowercase();
                 if matches!(state.as_str(), "failed" | "canceled" | "cancelled" | "rejected") {
                     for (project, node) in cleanup_nodes_for(&sub, sub.kind == "promotion") {
@@ -2222,12 +2222,17 @@ impl Dreamina {
                     self.forget_submission(&persist_key).await;
                     return Err(failure);
                 }
+                if late {
+                    failure.definite = true;
+                    return Err(post_submit_failure(&sub, failure));
+                }
                 return Err(lost_submission_failure(&sub));
             }
         };
         let mut outputs = match self.download_all(&sub.project_id, &resources, sub.duration_seconds, work, request.cancel, &mut None).await {
             Ok(outputs) => outputs,
             Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(&sub)),
+            Err(failure) if late => return Err(post_submit_failure(&sub, failure)),
             Err(_) => return Err(lost_submission_failure(&sub)),
         };
         let charge_node = if sub.kind == "rework" {
@@ -2558,6 +2563,7 @@ impl Dreamina {
             credits: None,
             duration_seconds: duration(&sources[source]),
             failed: None,
+            unsubtitled: None,
             collected: false,
         };
         let items: Vec<BatchItem> = if languages.is_empty() {
@@ -2633,7 +2639,8 @@ impl Dreamina {
     /// its source, language and place in the batch, what made nothing named in the warning of the first result. A
     /// run not collected now (its result could not be downloaded, it was still unfinished at its last query, or Dreamina
     /// left it to the user) stays journaled under its id beside what the others made, so a recovery collects it instead
-    /// of submitting it twice; when no run was collected the batch fails as such a single run does, with its code.
+    /// of submitting it twice; when no run was collected the batch fails as such a single run does, with its code. A batch
+    /// that handed over results before fails with what the warning would say.
     async fn follow_batch(
         self: &Arc<Self>,
         sub: &mut DreaminaSubmission,
@@ -2643,8 +2650,12 @@ impl Dreamina {
     ) -> Result<GeneratedMedia, MediaFailure> {
         let managed = job_id(request.options).is_some();
         let subtitles = request.options["subtitles"] == true;
-        let (mut outputs, mut unsubtitled, mut credits) = (Vec::new(), Vec::new(), None::<i64>);
+        let job = held(&SUBMITTED_HOOKS).get(persist_key).cloned();
+        let late = job.as_ref().is_some_and(|job| job.asked_late());
+        let (mut outputs, mut credits) = (Vec::new(), None::<i64>);
         let (mut collected, mut open, mut open_code, mut timed_out) = (Vec::new(), Vec::new(), None, false);
+        // Whether asking on brings nothing of any run left open.
+        let mut definite = true;
         let total = sub.items.len();
         // Shared by the batch: results that cannot be fetched hold up the others for one such time, not one each.
         let mut retry_until = None;
@@ -2659,6 +2670,7 @@ impl Dreamina {
                 Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
                     timed_out |= failure.code.as_deref() == Some(MEDIA_TIMEOUT);
+                    definite &= failure.definite;
                     open.push(format!("{} ({})", item.label(), failure.message.trim_end_matches('.')));
                     open_code.get_or_insert(failure.code);
                     continue;
@@ -2677,6 +2689,7 @@ impl Dreamina {
                 Ok(made) => made,
                 Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
+                    definite &= failure.definite;
                     open.push(format!("{} ({})", item.label(), failure.message.trim_end_matches('.')));
                     open_code.get_or_insert(failure.code);
                     continue;
@@ -2685,6 +2698,7 @@ impl Dreamina {
             if let Some(node) = item.output_node_id.as_deref() {
                 self.record_charges(&sub.project_id, node, &resources, &mut made).await;
             }
+            let mut unsubtitled = Vec::new();
             for (number, (output, resource)) in made.iter_mut().zip(&resources).enumerate() {
                 output.meta.insert("sourceIndex".into(), json!(item.source));
                 // Its place in the whole batch, the same on every recovery, so a result saved before is not saved again.
@@ -2697,27 +2711,16 @@ impl Dreamina {
                         Ok(subtitle) => {
                             output.meta.insert("subtitle".into(), subtitle);
                         }
-                        Err(failure) => unsubtitled.push(format!("{} came without its subtitle ({})", item.label(), failure.message)),
+                        Err(failure) => unsubtitled.push(failure.message),
                     }
                 }
             }
+            sub.items[position].unsubtitled = (!unsubtitled.is_empty()).then(|| unsubtitled.join("; "));
             if let Some(spent) = item.credits {
                 credits = Some(credits.unwrap_or(0) + spent);
             }
             outputs.extend(made);
             collected.push(position);
-        }
-        if outputs.is_empty() {
-            if open.is_empty() {
-                for (project, node) in cleanup_nodes_for(sub, false) {
-                    self.discard(&project, &node).await;
-                }
-                self.forget_submission(persist_key).await;
-                return Err(MediaFailure::new(bound_message(format!("Dreamina made nothing: {}", failed_items(&sub.items))), "MEDIA_UPSTREAM_FAILED"));
-            }
-            let mut failure = MediaFailure::new(bound_message(format!("Dreamina did not hand over {}", open.join("; "))), "MEDIA_UPSTREAM_FAILED");
-            failure.code = open_code.flatten().or(failure.code);
-            return Err(post_submit_failure(sub, failure));
         }
         let unmade = sub.items.iter().filter(|item| item.failed.is_some()).count();
         let mut warnings = Vec::new();
@@ -2725,10 +2728,29 @@ impl Dreamina {
             warnings.push(format!("Dreamina made {} of {total}; nothing came of {}.", total - unmade, failed_items(&sub.items)));
         }
         if !open.is_empty() {
-            let when = if timed_out { "" } else { " on the next start" };
+            let when = if (late || timed_out) && !definite { "" } else { " on the next start" };
             warnings.push(format!("Still to collect from Dreamina, by its own id{when}: {}.", open.join("; ")));
         }
-        warnings.extend(unsubtitled);
+        warnings.extend(sub.items.iter().filter_map(|item| Some(format!("{} came without its subtitle ({})", item.label(), item.unsubtitled.as_deref()?))));
+        if outputs.is_empty() {
+            let handed_over = sub.items.iter().any(|item| item.collected);
+            if open.is_empty() {
+                for (project, node) in cleanup_nodes_for(sub, false) {
+                    self.discard(&project, &node).await;
+                }
+                self.forget_submission(persist_key).await;
+                let message = if handed_over { warnings.join(" ") } else { format!("Dreamina made nothing: {}", failed_items(&sub.items)) };
+                return Err(MediaFailure::new(bound_message(message), "MEDIA_UPSTREAM_FAILED"));
+            }
+            let message = if handed_over { warnings.join(" ") } else { format!("Dreamina did not hand over {}", open.join("; ")) };
+            let mut failure = MediaFailure::new(bound_message(message), "MEDIA_UPSTREAM_FAILED");
+            failure.code = open_code.flatten().or(failure.code);
+            failure.definite = definite;
+            return Err(post_submit_failure(sub, failure));
+        }
+        if let Some(job) = job.filter(|_| !open.is_empty() && definite) {
+            job.settled();
+        }
         if !warnings.is_empty() {
             outputs[0].meta.insert("warning".into(), json!(bound_message(warnings.join(" "))));
         }
@@ -3876,8 +3898,10 @@ impl Dreamina {
             if tries > 1 && cancel.is_cancelled() {
                 return Err(already_submitted());
             }
-            let failure = step_failure("download the result", &reply);
+            let mut failure = step_failure("download the result", &reply);
             if !fetch_failed_in_passing(&reply) {
+                // A CLI that gave no answer says nothing about the result.
+                failure.definite = reply.exit != EXIT_LOGIN_REQUIRED && reply.body.get("error").is_some();
                 return Err(failure);
             }
             let now = mixdog_rt::time::Instant::now();
@@ -3948,9 +3972,11 @@ pub(super) async fn read_result_bounded(io: DurabilityIo, folder: PathBuf, repor
     .map_err(|error| MediaFailure::new(format!("The Dreamina result could not be read: {error}"), "MEDIA_UPSTREAM_FAILED"))?;
     match outcome {
         ReadOutcome::Ok(bytes) => Ok(bytes),
-        ReadOutcome::OutsideDir => Err(MediaFailure::new("Dreamina reported a result path outside the run's result directory.", "MEDIA_UPSTREAM_FAILED")),
+        ReadOutcome::OutsideDir => {
+            Err(MediaFailure::new("Dreamina reported a result path outside the run's result directory.", "MEDIA_UPSTREAM_FAILED").definite())
+        }
         ReadOutcome::TooLarge => {
-            Err(MediaFailure::new("Dreamina result exceeds the media size limit, so it is kept on the Dreamina canvas.", "MEDIA_RESULT_TOO_LARGE"))
+            Err(MediaFailure::new("Dreamina result exceeds the media size limit, so it is kept on the Dreamina canvas.", "MEDIA_RESULT_TOO_LARGE").definite())
         }
     }
 }

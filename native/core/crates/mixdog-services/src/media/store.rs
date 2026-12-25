@@ -647,6 +647,27 @@ impl MediaStore {
         })
     }
 
+    /// Gives the results of the batch job `job_id` its current `warning`: `bearer` carries it, and no other result keeps
+    /// the one of an earlier collection.
+    pub(super) fn set_job_warning(&self, job_id: &str, bearer: &str, warning: Option<&str>) -> Result<(), MediaError> {
+        self.mutate_assets(|mut assets| {
+            let mut changed = false;
+            for asset in assets.iter_mut().filter(|asset| str_field(asset, "jobId") == job_id) {
+                let own = warning.filter(|_| str_field(asset, "id") == bearer);
+                if asset.get("warning").and_then(Value::as_str) == own {
+                    continue;
+                }
+                let Some(entry) = asset.as_object_mut() else { continue };
+                changed = true;
+                match own {
+                    Some(own) => entry.insert("warning".into(), json!(own)),
+                    None => entry.shift_remove("warning"),
+                };
+            }
+            (changed.then_some(assets), ())
+        })
+    }
+
     /// Base64 of a file for the inline path; larger files belong on the file route.
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
     pub fn inline_base64(path: &Path) -> Result<String, MediaError> {

@@ -109,6 +109,9 @@ pub(in crate::media) struct BatchItem {
     /// Why it made nothing, once Dreamina said so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,
+    /// Why a result of it came without the subtitle asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unsubtitled: Option<String>,
     /// Its result is saved in the gallery: a recovery leaves it be.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub collected: bool,
@@ -229,6 +232,9 @@ pub(in crate::media) trait SubmissionHook: Send + Sync {
     fn moved(&self) {}
     /// The run is no longer waited for: its job ends, and it is asked about late.
     fn timed_out(&self) {}
+    /// Asking on about the runs a batch left open beside its results brings nothing: their failures are
+    /// [`definite`](MediaFailure::definite).
+    fn settled(&self) {}
     /// Whether the job has ended as timed out and its run is asked about once, without a word on the job.
     fn asked_late(&self) -> bool {
         false

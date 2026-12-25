@@ -93,6 +93,7 @@ impl StudioGenerator {
             resets_at: None,
             refusal: None,
             wait: None,
+            definite: false,
         })
     }
 
@@ -123,11 +124,19 @@ fn lane_failure(error: LaneError) -> MediaFailure {
 }
 
 fn fetch_failure(error: FetchError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None, wait: None }
+    MediaFailure { message: error.message, code: error.code, usage: None, resets_at: None, refusal: None, wait: None, definite: false }
 }
 
 fn adapter_failure(error: AdapterError) -> MediaFailure {
-    MediaFailure { message: error.message, code: error.code, usage: error.usage, resets_at: error.resets_at, refusal: error.refusal, wait: error.wait }
+    MediaFailure {
+        message: error.message,
+        code: error.code,
+        usage: error.usage,
+        resets_at: error.resets_at,
+        refusal: error.refusal,
+        wait: error.wait,
+        definite: false,
+    }
 }
 
 /// How many reference images the model takes: an explicit `0` stays `0`; only an omitted or

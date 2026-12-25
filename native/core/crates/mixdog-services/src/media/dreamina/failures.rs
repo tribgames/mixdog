@@ -148,8 +148,11 @@ pub(super) fn ending_with(said: String, notice: &str) -> String {
 /// A transparent picture whose cutout was not collected: the job saves nothing of it yet, and says so.
 pub(super) fn uncut(sub: &DreaminaSubmission, failure: &MediaFailure) -> MediaFailure {
     let message = format!("Dreamina made the picture, but Mixdog has not collected its cutout, so nothing of it is saved yet: {}", failure.message);
-    let code = if failure.code.as_deref() == Some(MEDIA_TIMEOUT) { MEDIA_TIMEOUT } else { MEDIA_ALREADY_SUBMITTED };
-    MediaFailure::new(append_submission_location(sub, message), code)
+    let code = match failure.code.as_deref() {
+        Some(code @ (MEDIA_TIMEOUT | "MEDIA_LANE_UNAUTHENTICATED")) => code,
+        _ => MEDIA_ALREADY_SUBMITTED,
+    };
+    MediaFailure { definite: failure.definite, ..MediaFailure::new(append_submission_location(sub, message), code) }
 }
 
 pub(in crate::media) fn post_submit_failure(sub: &DreaminaSubmission, failure: MediaFailure) -> MediaFailure {
@@ -207,7 +210,7 @@ pub(super) fn unknown_to_dreamina(said: Option<&str>) -> MediaFailure {
             mixdog_js::slice_utf16(said, MAX_SAID_CHARS).trim_end_matches('.')
         ),
     };
-    MediaFailure::new(message, MEDIA_ALREADY_SUBMITTED)
+    MediaFailure::new(message, MEDIA_ALREADY_SUBMITTED).definite()
 }
 
 /// The most of a submission's error quoted beside what to do about it, within [`MAX_ERROR_CHARS`].

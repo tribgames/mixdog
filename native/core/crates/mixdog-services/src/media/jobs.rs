@@ -66,11 +66,17 @@ pub struct MediaFailure {
     pub refusal: Option<Box<mixdog_image_egress::NotSent>>,
     /// The provider refused for a limit that clears: when the same request can be sent again.
     pub wait: Option<ProviderWait>,
+    /// The provider's last word on a charged run whose result is not saved: asking about it on brings nothing.
+    pub definite: bool,
 }
 
 impl MediaFailure {
     pub fn new(message: impl Into<String>, code: &str) -> Self {
-        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None }
+        Self { message: message.into(), code: Some(code.to_owned()), usage: None, resets_at: None, refusal: None, wait: None, definite: false }
+    }
+
+    pub(super) fn definite(self) -> Self {
+        Self { definite: true, ..self }
     }
 }
 
@@ -223,6 +229,8 @@ struct JobSubmissionHook {
     late: bool,
     /// Set once a run of the job gave no result in the time it had.
     timed_out: Arc<AtomicBool>,
+    /// Set once asking on brings nothing of the runs a batch left open.
+    settled: Arc<AtomicBool>,
 }
 
 impl dreamina::SubmissionHook for JobSubmissionHook {
@@ -262,6 +270,10 @@ impl dreamina::SubmissionHook for JobSubmissionHook {
         self.timed_out.store(true, Ordering::Relaxed);
     }
 
+    fn settled(&self) {
+        self.settled.store(true, Ordering::Relaxed);
+    }
+
     fn asked_late(&self) -> bool {
         self.late
     }
@@ -295,6 +307,10 @@ fn with_earlier(assets: &mut Vec<Value>, earlier: Vec<Value>) {
         assets.push(asset);
     }
     assets.sort_by_key(|asset| (asset["sourceIndex"].as_u64(), asset["outputIndex"].as_u64()));
+}
+
+fn first_warning(assets: &[Value]) -> Option<String> {
+    assets.iter().filter_map(|asset| asset["warning"].as_str()).find(|warning| !warning.is_empty()).map(str::to_owned)
 }
 
 fn strip_internal_options(options: &mut Value) {
@@ -1240,9 +1256,16 @@ impl MediaJobs {
                 None => {}
             }
         }
-        let timed_out = Arc::new(AtomicBool::new(false));
+        let (timed_out, settled) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let _submitted_guard = tracked.then(|| {
-            let hook = JobSubmissionHook { jobs: self.clone(), id: id.clone(), follow_until, late: late.is_some(), timed_out: timed_out.clone() };
+            let hook = JobSubmissionHook {
+                jobs: self.clone(),
+                id: id.clone(),
+                follow_until,
+                late: late.is_some(),
+                timed_out: timed_out.clone(),
+                settled: settled.clone(),
+            };
             dreamina::register_submitted_hook(&id, Arc::new(hook))
         });
         let progress = {
@@ -1452,7 +1475,8 @@ impl MediaJobs {
                 }
             }
         }
-        let owed = open && !cancel.is_cancelled() && Instant::now() < follow_until && (late.is_some() || timed_out.load(Ordering::Relaxed));
+        let settled = settled.load(Ordering::Relaxed) || matches!(&outcome, RunOutcome::Failed { failure, .. } if failure.definite);
+        let owed = open && !settled && !cancel.is_cancelled() && Instant::now() < follow_until && (late.is_some() || timed_out.load(Ordering::Relaxed));
         if let (Some(_), true, RunOutcome::Failed { failure, .. }) = (&late, owed, &outcome) {
             // Still open: the job's row stays as it ended, saying what the run waits for.
             if matches!(failure.code.as_deref(), Some(dreamina::MEDIA_TIMEOUT | "MEDIA_LANE_UNAUTHENTICATED")) {
@@ -1460,11 +1484,26 @@ impl MediaJobs {
             }
             return true;
         }
+        if let Some(batch) = resume.as_ref().filter(|sub| sub.kind == "batch") {
+            // What a batch handed over stays its result when nothing comes of a run collected later: the job says why.
+            if batch.items.iter().any(|item| item.collected)
+                && let RunOutcome::Failed { failure, saved } = &mut outcome
+                && !saved.is_empty()
+            {
+                whole_warning = Some(mixdog_js::slice_utf16(&dreamina::redact_cli_text(&failure.message), dreamina::MAX_ERROR_CHARS));
+                outcome = RunOutcome::Saved(std::mem::take(saved));
+            }
+            if let RunOutcome::Saved(assets) = &outcome {
+                let warning = whole_warning.clone().or_else(|| first_warning(assets));
+                let (job, bearer) = (id.clone(), assets[0]["id"].as_str().unwrap_or_default().to_owned());
+                let _ = self.store.run(move |store| store.set_job_warning(&job, &bearer, warning.as_deref())).await;
+            }
+        }
         if record_last_used && late.is_none() && matches!(outcome, RunOutcome::Saved(_)) {
             let selection = json!({"kind": resolved.kind, "lane": resolved.lane, "model": resolved.model, "account": who.account});
             let _ = self.store.run(move |store| store.set_default(&selection)).await;
         }
-        if let (Some(row), RunOutcome::Saved(_)) = (late, &outcome) {
+        if let Some(row) = late.filter(|_| matches!(outcome, RunOutcome::Saved(_)) || !cancel.is_cancelled()) {
             // Its row may have left the table since it ended.
             self.jobs.lock().unwrap().entry(id.clone()).or_insert_with(|| Job::new(row, cancel.clone(), None));
         }
@@ -1482,10 +1521,10 @@ impl MediaJobs {
                 if let Some(revised) = &revised_if_changed {
                     s.insert("revisedPrompt".into(), json!(revised));
                 }
-                let first = || assets.iter().filter_map(|asset| asset.get("warning").and_then(Value::as_str)).find(|w| !w.is_empty()).map(str::to_owned);
-                if let Some(warning) = whole_warning.clone().or_else(first) {
-                    s.insert("warning".into(), json!(warning));
-                }
+                match whole_warning.clone().or_else(|| first_warning(assets)) {
+                    Some(warning) => s.insert("warning".into(), json!(warning)),
+                    None => s.shift_remove("warning"),
+                };
             };
             match outcome {
                 RunOutcome::Saved(assets) => {
