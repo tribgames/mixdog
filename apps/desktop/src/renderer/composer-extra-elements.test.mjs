@@ -29,6 +29,7 @@ const { updateSidebarReference } = await import('./sidebar-reference-cache.ts');
 const { studioRuns, StudioValue } = await import('./composer-element-studio.tsx');
 const { DEFAULT_WORKBENCH_SIDE_VIEW_LAYOUT } = await import('./side-view-groups.ts');
 const { SurfaceActiveContext } = await import('./surface-activity.ts');
+const { focusQuotaUsage, peekQuotaFocus } = await import('./usage-surface-mode.ts');
 const { applyVisualizeEvent } = await import('./visualize-store.ts');
 
 const NOW = 1_800_000_000_000;
@@ -311,10 +312,12 @@ test('cost: the usage ledger’s, whatever the live stats count', async (t) => {
   );
   assert.equal(view.text(), '$3.40');
   assert.equal(view.node().title, '$3.40 est. cost');
-  window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
+  // A limit pressed whose window closed before it had loaded.
+  focusQuotaUsage({ provider: 'openai-oauth' });
   await view.click();
   assert.deepEqual([view.opened(), view.asked], ['', [['usage']]]);
   assert.equal(window.localStorage.getItem('mixdog.desktop.usage-surface-mode.v1'), 'tokens');
+  assert.equal(peekQuotaFocus(), null, 'the window opens on the token usage');
 });
 
 const HOUR = 60 * MINUTE;

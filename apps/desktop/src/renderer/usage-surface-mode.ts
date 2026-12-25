@@ -38,7 +38,9 @@ function readUsageSurfaceMode(): UsageSurfaceMode {
   }
 }
 
+/** A choice of another view than the subscriptions' drops the limit an earlier press meant. */
 export function writeUsageSurfaceMode(mode: UsageSurfaceMode): void {
+  if (mode !== 'quota') pendingFocus = null;
   try {
     window.localStorage.setItem(MODE_STORAGE_KEY, mode);
   } catch {
