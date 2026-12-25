@@ -563,6 +563,9 @@ pub struct CallOptions {
     /// notes it with the rows its answer delivers, and `edit` takes line numbers without `view` only from a read that an
     /// earlier response delivered. `None`, a caller that does not number responses, gets no such edit.
     pub response: Option<u64>,
+    /// The tool results in the calling model's context as it stands, for `read`, which leaves out rows they still show.
+    /// `None`, a caller that does not know that context, gets every row.
+    pub seen_results: Option<Arc<Vec<mixdog_protocol::SharedText>>>,
     /// Passive tool waits (`shell` foreground hold, `task wait`) ignore queued `UserInput` wakes because the active
     /// caller cannot receive mid-turn user steering (for example, an ACP agent without `_meta.steering.supported`).
     pub ignore_user_input_wake: bool,

@@ -57,6 +57,22 @@ async fn a_later_turns_read_of_an_unchanged_file_is_answered_from_the_cache_an_e
     assert_eq!((hit.content.as_str(), hit.first_tool_use_id.as_str()), ("alpha body", "tool_1"));
 }
 
+/// With line views on, `read` answers by what the model's context still shows, which no kept answer does.
+#[tokio::test]
+async fn a_read_that_answers_by_the_models_context_is_never_answered_from_the_cache() {
+    let dir = workspace(&[("a.txt", "alpha")]);
+    let sessions = Arc::new(LiveReuses::default());
+    let state = Arc::new(mixdog_tools::fs::ReadState::new(None));
+    sessions.bind(&state);
+    let run = sessions.run(io(), "sess_1", Arc::new(Fixed));
+    fill(run.as_ref(), dir.path(), "a.txt", "alpha body").await;
+    assert!(run.lookup(&read("a.txt"), dir.path(), true).await.is_some());
+    state.set_line_edits(true);
+    assert!(!run.has_candidate(&read("a.txt"), dir.path()).await);
+    assert!(run.lookup(&read("a.txt"), dir.path(), true).await.is_none());
+    assert!(run.prepare(&read("a.txt"), dir.path()).await.is_none());
+}
+
 #[tokio::test]
 async fn a_file_changed_between_turns_is_read_again() {
     let dir = workspace(&[("a.txt", "alpha")]);

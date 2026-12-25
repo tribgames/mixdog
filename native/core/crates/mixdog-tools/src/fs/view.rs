@@ -14,6 +14,7 @@ use std::sync::atomic::Ordering;
 use mixdog_core_api::domain::tool::ToolContext;
 use sha2::Digest as _;
 
+use super::left_out::Showing;
 use super::read::clip_line;
 use super::read_state::FileVersion;
 
@@ -592,11 +593,32 @@ struct FileViews {
     /// The edits this session made of the file, oldest first: the newest [`STEPS_PER_FILE`], each of at most
     /// [`MAX_STEP_RUNS`] runs, kept while a view of the file is.
     steps: Vec<Step>,
+    showings: Showings,
 }
 
 impl FileViews {
     fn bytes(&self) -> usize {
         self.views.iter().map(View::bytes).sum()
+    }
+}
+
+/// The results that showed a file as it was when a result last showed it, and the rows of it reads left out since.
+#[derive(Default)]
+struct Showings {
+    raw: Hash,
+    results: Vec<Showing>,
+    /// Runs of rows left out and not given since, each with the model response whose read left it out.
+    left_out: Vec<(u64, (u64, u64))>,
+}
+
+impl Showings {
+    fn note(&mut self, raw: Hash, tag: &str, read: bool) {
+        if self.raw != raw {
+            *self = Self { raw, ..Self::default() };
+        }
+        if !self.results.iter().any(|showing| showing.tag == tag) {
+            self.results.push(Showing { tag: tag.to_owned(), read });
+        }
     }
 }
 
@@ -795,7 +817,9 @@ impl ViewStore {
         }
         inner.clock += 1;
         let clock = inner.clock;
-        let file = inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock, steps: Vec::new() });
+        let file =
+            inner.files.entry(key.clone()).or_insert_with(|| FileViews { views: Vec::new(), touched: clock, steps: Vec::new(), showings: Showings::default() });
+        file.showings.note(raw, &tag, matches!(source, Source::Read(_)));
         file.touched = clock;
         let added = view.bytes();
         file.views.insert(0, view);
@@ -850,6 +874,37 @@ impl ViewStore {
         file.steps.push(step);
         let extra = file.steps.len().saturating_sub(STEPS_PER_FILE);
         file.steps.drain(..extra);
+    }
+
+    /// The results that showed `scope` the file at `path` as the bytes hashing to `raw`, when no result showed it as
+    /// other bytes since, and the rows a response before `now` left out of its answer and none gave again.
+    pub(super) fn showings(&self, scope: &str, path: &str, raw: &Hash, now: u64) -> (Vec<Showing>, Vec<(u64, u64)>) {
+        let inner = self.lock();
+        let file = inner.files.get(&(scope.to_owned(), path.to_owned())).filter(|file| file.showings.raw == *raw);
+        file.map(|file| {
+            let asked = file.showings.left_out.iter().filter(|(response, _)| *response < now).map(|(_, run)| *run).collect();
+            (file.showings.results.clone(), asked)
+        })
+        .unwrap_or_default()
+    }
+
+    /// Notes that a read of model response `now` gave the rows `shown` of `path` but for the runs `left_out`.
+    pub(super) fn note_left_out(&self, scope: &str, path: &str, shown: &Shown, left_out: &[(u64, u64)], now: u64) {
+        let mut inner = self.lock();
+        let Some(file) = inner.files.get_mut(&(scope.to_owned(), path.to_owned())) else { return };
+        let runs = |runs: &[(u64, u64)]| Shown { seen: runs.to_vec(), whole: Vec::new() };
+        let given = runs(&shown.seen).minus(&runs(left_out));
+        let owed = std::mem::take(&mut file.showings.left_out);
+        file.showings.left_out =
+            owed.into_iter().flat_map(|(response, run)| runs(&[run]).minus(&given).seen.into_iter().map(move |run| (response, run))).collect();
+        file.showings.left_out.extend(left_out.iter().map(|&run| (now, run)));
+    }
+
+    /// After `scope`'s context was compacted: no row a result showed before is one a read leaves out.
+    pub(super) fn forget_showings(&self, scope: &str) {
+        for (_, file) in self.lock().files.iter_mut().filter(|((of, _), _)| of == scope) {
+            file.showings = Showings::default();
+        }
     }
 
     /// After `scope` wrote `path` whole: no line of the text before is a line of it, whatever edits made that text.
@@ -1297,7 +1352,7 @@ fn evict(inner: &mut Inner, keep: &(String, String), budget: usize) {
 }
 
 /// A row of a rendered read body: its number and its text (`n\ttext`, or `n→text` before the model form).
-fn body_row(line: &str) -> Option<(u64, &str)> {
+pub(super) fn body_row(line: &str) -> Option<(u64, &str)> {
     let digits = line.bytes().take_while(u8::is_ascii_digit).count();
     if digits == 0 {
         return None;

@@ -1118,6 +1118,10 @@ impl ReadState {
         self.views.set_enabled(on);
     }
 
+    pub fn line_edits(&self) -> bool {
+        self.views.enabled()
+    }
+
     /// The changes' numbers: a barrier takes `accepted()` when it arrives, calls [`Self::flush_pending`], and waits for
     /// `reached` of it.
     pub fn marks(&self) -> &mixdog_rt::WriteMarks {
@@ -1245,6 +1249,7 @@ impl ReadState {
     /// `releaseReadSnapshotScope(scope, { deletePersisted: true, persist: false })`: the snapshots of a session whose context was
     /// compacted away leave memory and the store (`resetReadStateAfterCompaction`). The session itself goes on.
     pub fn forget_snapshots(&self, scope: &str) {
+        self.views.forget_showings(scope);
         let mut inner = self.shared.lock();
         match inner.scopes.iter().position(|s| s.key == scope) {
             Some(at) => {

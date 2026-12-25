@@ -308,6 +308,44 @@ async fn a_response_whose_result_is_offloaded_is_reported_cut_short_and_one_deli
     }
 }
 
+/// Answers `body` and notes the tool results its call was told the model has.
+struct TellsSeen(ToolSpec, String, Arc<Mutex<Vec<Option<Vec<String>>>>>);
+
+#[async_trait]
+impl Tool for TellsSeen {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+    async fn call(&self, ctx: &ToolContext, _args: JsonValue) -> ToolOutcome {
+        self.2.lock().unwrap().push(ctx.options.seen_results.as_ref().map(|seen| seen.iter().map(ToString::to_string).collect()));
+        Ok(ToolOutput { parts: vec![ToolPart::Text(self.1.clone())], ..ToolOutput::default() })
+    }
+}
+
+/// A read is told the results of earlier responses that are in the context whole: none of its own response, none left as
+/// a preview. No other tool is told.
+#[tokio::test]
+async fn a_read_is_told_the_whole_results_the_model_has() {
+    let mut h = Harness::new(vec![
+        turn(vec![call("c1", "read", json!({"n": 1})), call("c2", "read", json!({"n": 2})), done(StopReason::ToolUse)]),
+        turn(vec![call("c3", "big", json!({})), done(StopReason::ToolUse)]),
+        turn(vec![call("c4", "read", json!({"n": 4})), done(StopReason::ToolUse)]),
+        turn(vec![text("ok"), done(StopReason::EndTurn)]),
+    ]);
+    h.artifacts = Some(Arc::new(Persisting));
+    let (read, big) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let named = |name: &str, body: String, seen: &Arc<Mutex<Vec<Option<Vec<String>>>>>| -> Arc<dyn Tool> {
+        let mut spec = Echo::tool().spec().clone();
+        spec.name = name.into();
+        Arc::new(TellsSeen(spec, body, seen.clone()))
+    };
+    let tools = vec![named("read", "rows".into(), &read), named("big", "x".repeat(100_000), &big)];
+    finish(h.run(config(), tools, vec![AgentMessage::user("go")])).await;
+    let whole = Some(vec!["rows".to_owned(), "rows".to_owned()]);
+    assert_eq!(*read.lock().unwrap(), [Some(Vec::new()), Some(Vec::new()), whole]);
+    assert_eq!(*big.lock().unwrap(), [None]);
+}
+
 /// A batch the turn's cancel ends reports every call of the batch cut short, the finished one and the one still running.
 #[tokio::test]
 async fn a_cancelled_batch_reports_all_its_calls_cut_short() {
