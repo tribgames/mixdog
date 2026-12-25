@@ -1,0 +1,23 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import { DESKTOP_IPC } from '../../../shared/contract';
+import { createBrowserTextureBridge } from '../../../preload/browser-texture';
+
+const call =
+  (channel: string) =>
+  (...args: unknown[]) =>
+    ipcRenderer.invoke(channel, ...args);
+
+contextBridge.exposeInMainWorld('mixdogDesktop', {
+  ...createBrowserTextureBridge(),
+  browserPageControl: call(DESKTOP_IPC.browserPageControl),
+  browserPageMetadata: call(DESKTOP_IPC.browserPageMetadata),
+  browserPresentNative: call(DESKTOP_IPC.browserPresentNative),
+  browserSetActiveGuest: call(DESKTOP_IPC.browserSetActiveGuest),
+  browserPanelShown: call(DESKTOP_IPC.browserPanelShown),
+  browserConfigureGuestViewport: call(DESKTOP_IPC.browserConfigureGuestViewport),
+  onBrowserOpenRequested: (listener: (request: unknown) => void) => {
+    const receive = (_event: unknown, request: unknown) => listener(request);
+    ipcRenderer.on(DESKTOP_IPC.browserOpenRequested, receive);
+    return () => ipcRenderer.removeListener(DESKTOP_IPC.browserOpenRequested, receive);
+  },
+});
