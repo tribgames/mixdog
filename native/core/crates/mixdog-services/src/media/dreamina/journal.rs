@@ -221,6 +221,18 @@ pub(in crate::media) trait SubmissionHook: Send + Sync {
     fn follow_until(&self) -> Option<mixdog_rt::time::Instant> {
         None
     }
+    /// When its job ends as timed out unless its run has a result by then or has [`moved`](Self::moved).
+    fn overdue_at(&self) -> Option<mixdog_rt::time::Instant> {
+        None
+    }
+    /// Dreamina says the run gets on, or a run of the job has ended: the job is given its time again.
+    fn moved(&self) {}
+    /// The run is no longer waited for: its job ends, and it is asked about late.
+    fn timed_out(&self) {}
+    /// Whether the job has ended as timed out and its run is asked about once, without a word on the job.
+    fn asked_late(&self) -> bool {
+        false
+    }
     /// Says on the job why it waits for the user to sign in to Dreamina, or, with `None`, that it no longer does.
     fn waits_for_sign_in(&self, _reason: Option<&str>) {}
 }

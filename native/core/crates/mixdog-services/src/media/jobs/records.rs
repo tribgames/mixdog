@@ -51,6 +51,22 @@ pub(super) struct PersistedJob {
     pub(super) started_at: i64,
 }
 
+impl PersistedJob {
+    /// The job as it is read again from its record, its charged run still to collect.
+    pub(super) fn snapshot(&self, status: &str) -> Value {
+        let mut snapshot = json!({
+            "id": self.id, "status": status, "kind": self.kind, "lane": self.lane, "model": self.model,
+            "prompt": self.prompt, "options": self.options, "boardId": self.board_id, "progress": 0,
+            "assetId": null, "error": null, "errorCode": null, "startedAt": self.started_at, "endedAt": null,
+            "recovered": true, "submitted": true,
+        });
+        if let Some(edit_name) = &self.edit_name {
+            snapshot["edit"] = json!(edit_name);
+        }
+        snapshot
+    }
+}
+
 pub(super) fn media_dir_of(store: &MediaStore) -> PathBuf {
     store.renditions_dir().parent().unwrap_or(Path::new(".")).to_path_buf()
 }
@@ -184,6 +200,18 @@ impl MediaJobs {
             .await
             .map_err(|e| MediaFailure::new(format!("Could not update job recovery count before saving: {e}"), e.code()))?
             .map_err(|e| MediaFailure::new(format!("Could not update job recovery count before saving: {e}"), "MEDIA_STORAGE_ERROR"))
+    }
+
+    /// A job's record and its journaled run while the run is still to collect; `None` once it is saved or let go of.
+    pub(super) async fn read_open_run(&self, id: &str) -> Result<Option<(PersistedJob, dreamina::DreaminaSubmission)>, String> {
+        let Some(submission) = self.read_submission(id).await? else { return Ok(None) };
+        let id = id.to_owned();
+        let record = self
+            .store
+            .run(move |store| read_persisted_jobs(&media_dir_of(store)).into_iter().find(|record| record.id == id))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(record.map(|record| (record, submission)))
     }
 
     /// The job's journaled run, `None` when it has none; an error when its record or the journal cannot be read.

@@ -12,8 +12,8 @@ use tokio_util::sync::CancellationToken;
 use super::dreamina::{
     AutoUpdate, CliReply, Counts, DREAMINA_LANE, Dreamina, DreaminaCli, DreaminaRequest, EDIT_CUTOUT, EDIT_DEPTH, EDIT_INTERPOLATE, EDIT_PROMOTE,
     EDIT_TRANSLATE, EDIT_UPSCALE, EDIT_VIDEO_EDIT, EXIT_LOGIN_REQUIRED, JOB_ID_OPTION, LOWEST_CLI_VERSION, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED,
-    MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, RESUME_OPTION, SubmissionHook, UPDATE_COMMANDS, edit_offers, format_install_error, mode_for, operation_progress,
-    option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
+    MEDIA_PRICE_DEFERRED, MEDIA_PRICE_TIMEOUT, MEDIA_TIMEOUT, RESUME_OPTION, SubmissionHook, UPDATE_COMMANDS, edit_offers, format_install_error, mode_for,
+    operation_progress, option_flags, project, read_result_bounded, read_submissions, register_submitted_hook,
 };
 use super::edits::{RECOVERY_AREA_UNBLENDED_WARNING, RECOVERY_EXPAND_UNBLENDED_WARNING};
 use super::jobs::{GeneratedMedia, GenerationRequest, JobEvent, MediaClip, MediaFailure, MediaGenerator, MediaJobs, PriceRequest, ResolvedMedia};
@@ -3213,7 +3213,8 @@ async fn save_failure_preserves_canvas_node_and_partial_bundle_recovers_remainin
     std::fs::remove_dir_all(&blocker).unwrap();
     let restarted_inner = FakeCli::new(12);
     let restarted_dreamina = stationary(Arc::new(MultiWaitCli { inner: restarted_inner.clone(), count: 2 }), dir.path(), io);
-    let restarted_store = Arc::new(MediaStore::new(dir.path(), io));
+    let soon_after = Marks { now: Arc::new(|| 2_000), ..Marks::default() };
+    let restarted_store = Arc::new(MediaStore::with_marks(dir.path(), io, soon_after));
     let restarted_jobs = MediaJobs::new(restarted_store.clone(), DreaminaTestGenerator::new(restarted_dreamina.clone()), Some(4));
     let recovered = settle_job(&restarted_jobs, &job_id).await;
     assert_eq!(recovered["status"], "done", "{recovered}");
@@ -5705,6 +5706,8 @@ struct Unfinished {
     resubmittable: Mutex<Vec<String>>,
     signed_out: AtomicBool,
     unanswered: AtomicBool,
+    /// Each query reports another progress.
+    moving: AtomicBool,
     queries: Mutex<Vec<(String, String)>>,
     under_way: AtomicUsize,
     most_at_once: AtomicUsize,
@@ -5720,6 +5723,7 @@ impl Unfinished {
             resubmittable: Mutex::default(),
             signed_out: AtomicBool::new(false),
             unanswered: AtomicBool::new(false),
+            moving: AtomicBool::new(false),
             queries: Mutex::default(),
             under_way: AtomicUsize::new(0),
             most_at_once: AtomicUsize::new(0),
@@ -5771,7 +5775,11 @@ impl DreaminaCli for Unfinished {
             self.most_at_once.fetch_max(under_way, Ordering::SeqCst);
             tokio::time::sleep(Duration::from_secs(if window == "15s" { 15 } else { 1 })).await;
             self.under_way.fetch_sub(1, Ordering::SeqCst);
-            return CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": { "state": "running" } }), output: String::new() };
+            let mut data = json!({ "state": "running" });
+            if self.moving.load(Ordering::SeqCst) {
+                data["progress"] = json!(self.queries.lock().unwrap().len() % 90 + 5);
+            }
+            return CliReply { exit: 20, timed_out: false, body: json!({ "ok": false, "data": data }), output: String::new() };
         }
         if args.starts_with(&["resource".to_owned(), "download".to_owned()]) {
             let _ = self.downloads.subscribe().wait_for(|open| *open).await;
@@ -5829,15 +5837,16 @@ async fn a_charged_run_past_the_time_dreamina_keeps_it_is_asked_about_once_befor
     cli.absent.lock().unwrap().push(absent_submit.clone());
     cli.resubmittable.lock().unwrap().push(unknown_submit.clone());
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
-    let collected = ended(&jobs, &made).await;
+    let settled = |job: &Value| job["errorCode"] != MEDIA_TIMEOUT;
+    let collected = once(&jobs, &made, settled).await;
     assert_eq!(collected["status"], "done", "{collected}");
     for id in [&open, &absent] {
-        let unfinished = ended(&jobs, id).await;
+        let unfinished = once(&jobs, id, settled).await;
         assert_eq!((unfinished["status"].as_str(), unfinished["errorCode"].as_str()), (Some("failed"), Some(MEDIA_ALREADY_SUBMITTED)), "{unfinished}");
         let said = unfinished["error"].as_str().unwrap();
         assert!(said.contains("7 days") && said.contains("project-1"), "it says why and where the result is: {unfinished}");
     }
-    let left = ended(&jobs, &unknown).await;
+    let left = once(&jobs, &unknown, settled).await;
     assert_eq!((left["status"].as_str(), left["errorCode"].as_str()), (Some("failed"), Some(MEDIA_ALREADY_SUBMITTED)), "{left}");
     let said = left["error"].as_str().unwrap();
     assert!(said.contains("could be submitted again") && said.contains("project-1"), "it says what Dreamina said and where to look: {left}");
@@ -5868,7 +5877,7 @@ async fn a_charged_run_dreamina_holds_no_record_of_is_followed_on_and_collected_
     let cli = Unfinished::new();
     cli.absent.lock().unwrap().push(submit.clone());
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
-    tokio::time::sleep(Duration::from_secs(3600)).await;
+    tokio::time::sleep(Duration::from_secs(50 * 60)).await;
     assert_eq!(jobs.get(&job).unwrap()["status"], "running", "{}", jobs.get(&job).unwrap());
     let asked = cli.windows_of(&submit).len();
     // A query after pauses of 30 s doubling to ten minutes: about ten in the hour.
@@ -5895,7 +5904,7 @@ async fn a_charged_run_whose_query_goes_unanswered_is_asked_again_at_a_low_rate_
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
     let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
     let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
-    tokio::time::sleep(Duration::from_secs(3600)).await;
+    tokio::time::sleep(Duration::from_secs(50 * 60)).await;
     assert_eq!(jobs.get(&id).unwrap()["status"], "running", "{}", jobs.get(&id).unwrap());
     let submit = read_submissions(&dir.path().join("media"))[&id].submit_id.clone();
     let asked = cli.windows_of(&submit).len();
@@ -5918,7 +5927,8 @@ async fn a_charged_run_followed_while_dreamina_asks_for_a_sign_in_says_so_on_its
     let cli = Unfinished::new();
     cli.signed_out.store(true, Ordering::SeqCst);
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
-    tokio::time::sleep(Duration::from_secs(3600)).await;
+    // Past the time its job has: waiting for the user is no timeout.
+    tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
     for id in [&job, &stopped] {
         let waiting = jobs.get(id).unwrap();
         assert_eq!((waiting["status"].as_str(), waiting["waitingFor"].as_str()), (Some("running"), Some("signIn")), "{waiting}");
@@ -6231,7 +6241,9 @@ async fn a_handover_made_by_a_recovery_gives_the_job_the_warning_of_the_handover
     unblock(&blockers);
     let waiting = Arc::new(tokio::sync::Notify::new());
     let restarted_cli = Arc::new(RecoveredCutouts { inner: FakeCli::new(6), count: 3, waits: AtomicUsize::new(0), waiting: waiting.clone() });
-    let restarted = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(restarted_cli, dir.path(), io)), Some(4));
+    let soon_after = Marks { now: Arc::new(|| 2_000), ..Marks::default() };
+    let store = Arc::new(MediaStore::with_marks(dir.path(), io, soon_after));
+    let restarted = MediaJobs::new(store, DreaminaTestGenerator::new(stationary(restarted_cli, dir.path(), io)), Some(4));
     waiting.notified().await;
     restarted.cancel(&id).await;
     let done = settle_job(&restarted, &id).await;
@@ -6367,10 +6379,10 @@ async fn a_download_under_way_is_not_cut_when_its_run_reaches_the_time_dreamina_
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
     assert_eq!(cli.windows_of(&submit), ["0"], "its result was found at once");
-    assert_eq!(jobs.get(&job).unwrap()["status"], "running", "its download goes on past the time Dreamina keeps the run");
+    assert_eq!(jobs.get(&job).unwrap()["errorCode"], MEDIA_TIMEOUT, "its download goes on past the time Dreamina keeps the run");
     assert!(read_submissions(&dir.path().join("media")).contains_key(&job), "its records stay while the result is on its way");
     cli.downloads.send_replace(true);
-    let done = ended(&jobs, &job).await;
+    let done = once(&jobs, &job, |job| job["status"] == "done").await;
     assert_eq!(done["status"], "done", "{done}");
     assert!(!read_submissions(&dir.path().join("media")).contains_key(&job), "its records go once the result is saved");
 }
@@ -6386,7 +6398,7 @@ async fn a_charged_run_past_its_slot_time_is_followed_at_a_low_rate() {
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
     let request = json!({ "lane": DREAMINA_LANE, "kind": "image", "model": "seedream_4.5", "prompt": "a paper boat", "options": { "aspectRatio": "1:1", "resolution": "2K" } });
     let id = jobs.start(&request).await.unwrap()["id"].as_str().unwrap().to_owned();
-    tokio::time::sleep(Duration::from_secs(2 * 3600)).await;
+    tokio::time::sleep(Duration::from_secs(50 * 60)).await;
     assert_eq!(jobs.get(&id).unwrap()["status"], "running");
     let submit = read_submissions(&dir.path().join("media"))[&id].submit_id.clone();
     let windows = cli.windows_of(&submit);
@@ -6395,7 +6407,172 @@ async fn a_charged_run_past_its_slot_time_is_followed_at_a_low_rate() {
     assert!(followed <= 42 && (1..=20).contains(&queried), "{followed} windows and {queried} queries: {windows:?}");
 }
 
-/// Charged runs collected after a restart are queried a few at a time and each at a low rate, never all together.
+/// The job once `is` holds for it.
+async fn once(jobs: &MediaJobs, id: &str, is: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        if let Some(job) = jobs.get(id).filter(|job| is(job)) {
+            return job;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// A charged picture without a result for an hour ends its job as timed out, for whoever waits on it, while its run is
+/// still asked about: a result hours later, the ended row long swept, is saved and shown as done, no running row between.
+#[tokio::test(start_paused = true)]
+async fn a_charged_run_without_a_result_times_out_its_job_and_is_collected_once_it_answers() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Unfinished::new();
+    let dreamina = stationary(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let (wall, start) = (Marks::default().now, tokio::time::Instant::now());
+    let began = wall();
+    let clock = Marks { now: Arc::new(move || began + i64::try_from(start.elapsed().as_millis()).unwrap()), ..Marks::default() };
+    let store = Arc::new(MediaStore::with_marks(dir.path(), io, clock));
+    let jobs = MediaJobs::new(store.clone(), DreaminaTestGenerator::new(dreamina), Some(1));
+    let id = jobs.start(&plain_picture()).await.unwrap()["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(55 * 60)).await;
+    assert_eq!(jobs.get(&id).unwrap()["status"], "running");
+    tokio::time::sleep(Duration::from_secs(6 * 60)).await;
+    let ended = jobs.get(&id).unwrap();
+    assert_eq!((ended["status"].as_str(), ended["errorCode"].as_str()), (Some("failed"), Some(MEDIA_TIMEOUT)), "{ended}");
+    let said = ended["error"].as_str().unwrap();
+    assert!(said.contains("timed out") && said.contains("project-1") && !said.contains("credit"), "{said}");
+    let submit = read_submissions(&dir.path().join("media"))[&id].submit_id.clone();
+
+    let mut events = jobs.subscribe();
+    tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
+    jobs.list();
+    assert!(jobs.get(&id).is_none(), "the ended row leaves the table as any other");
+    cli.done.lock().unwrap().push(submit);
+    let done = once(&jobs, &id, |job| job["status"] == "done").await;
+    assert!(done["assetId"].is_string() && done["error"].is_null() && done["errorCode"].is_null(), "{done}");
+    assert_eq!(store.assets_of_job(&id).unwrap().len(), 1);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(&event, JobEvent::Changed(job) if job["status"] == "running"), "{event:?}");
+    }
+    assert_eq!(runs_of(&cli.inner, &["node", "run"]).len(), 1, "the run is sent once");
+    assert!(read_submissions(&dir.path().join("media")).is_empty());
+}
+
+/// Runs left for days are timed out at the next start and asked about at once and then every ten minutes. Canceling one
+/// ends that until the next start; stopping its recovery lets it go; one that needs a sign-in says so.
+#[tokio::test(start_paused = true)]
+async fn runs_left_for_days_are_timed_out_at_the_next_start_and_still_asked_about_until_stopped() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let runs = left_charged(dir.path(), Duration::from_secs(55 * 3600), 3).await;
+    let [(canceled, canceled_submit), (stopped, stopped_submit), (kept, kept_submit)] = <[_; 3]>::try_from(runs).unwrap();
+    let cli = Unfinished::new();
+    let dreamina = stationary(cli.clone(), dir.path(), io);
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina.clone()), Some(4));
+    for id in [&canceled, &stopped, &kept] {
+        let ended = jobs.get(id).unwrap();
+        assert_eq!((ended["status"].as_str(), ended["errorCode"].as_str()), (Some("failed"), Some(MEDIA_TIMEOUT)), "{ended}");
+        assert!(ended["endedAt"].is_i64(), "{ended}");
+    }
+    tokio::time::sleep(Duration::from_secs(65)).await;
+    assert_eq!(cli.windows_of(&kept_submit), ["0"]);
+
+    assert_eq!(jobs.cancel(&canceled).await["alreadySubmitted"], json!(true));
+    dreamina.set(&json!({ "stopRecovery": { "job": stopped, "confirmed": true } })).await.unwrap();
+    cli.signed_out.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(cli.windows_of(&canceled_submit).len(), 1);
+    assert_eq!(jobs.get(&canceled).unwrap()["errorCode"], MEDIA_ALREADY_SUBMITTED);
+    assert_eq!(cli.windows_of(&stopped_submit).len(), 1);
+    assert!((6..=7).contains(&cli.windows_of(&kept_submit).len()), "{:?}", cli.windows_of(&kept_submit));
+    let waiting = jobs.get(&kept).unwrap();
+    assert_eq!(waiting["status"], "failed", "{waiting}");
+    assert!(waiting["error"].as_str().unwrap().contains("sign in again") && waiting.get("waitingFor").is_none(), "{waiting}");
+    let mut journaled: Vec<String> = read_submissions(&media).into_keys().collect();
+    journaled.sort();
+    let mut left = vec![canceled, kept.clone()];
+    left.sort();
+    assert_eq!(journaled, left);
+
+    cli.signed_out.store(false, Ordering::SeqCst);
+    cli.done.lock().unwrap().push(kept_submit);
+    once(&jobs, &kept, |job| job["status"] == "done").await;
+}
+
+/// A run whose progress Dreamina reports moving is not cut off by the clock; once it stands still it is.
+#[tokio::test(start_paused = true)]
+async fn a_run_whose_progress_moves_is_timed_out_only_once_it_stands_still() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Unfinished::new();
+    cli.moving.store(true, Ordering::SeqCst);
+    let dreamina = stationary(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
+    let id = jobs.start(&plain_picture()).await.unwrap()["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(3 * 3600)).await;
+    assert_eq!(jobs.get(&id).unwrap()["status"], "running");
+    cli.moving.store(false, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(3600 + 60)).await;
+    assert_eq!(jobs.get(&id).unwrap()["errorCode"], MEDIA_TIMEOUT);
+}
+
+/// A cutout without a result times the job out rather than handing its picture over with the background: the picture is
+/// not fetched again while the cutout is asked about, and comes transparent once that ends.
+#[tokio::test(start_paused = true)]
+async fn a_cutout_without_a_result_times_out_its_job_and_comes_transparent_later() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let media = dir.path().join("media");
+    let cli = Unfinished::new();
+    let dreamina = stationary(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(dreamina), Some(1));
+    let id = transparent_job(&jobs, 1).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    cli.done.lock().unwrap().push(read_submissions(&media)[&id].submit_id.clone());
+    let ended = ended(&jobs, &id).await;
+    assert_eq!((ended["status"].as_str(), ended["errorCode"].as_str()), (Some("failed"), Some(MEDIA_TIMEOUT)), "{ended}");
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(runs_of(&cli.inner, &["resource", "download"]).len(), 1, "the picture is fetched once");
+    let cutouts = read_submissions(&media)[&id].cutouts.clone();
+    assert_eq!(cutouts.len(), 1);
+    cli.done.lock().unwrap().push(cutouts[0].submit_id.clone());
+    let done = once(&jobs, &id, |job| job["status"] == "done").await;
+    assert!(done.get("warning").is_none(), "it comes without its background: {done}");
+    assert_eq!(runs_of(&cli.inner, &["node", "cutout"]).len(), 1, "one cutout is charged");
+}
+
+/// A batch one of whose runs gives no result hands over the others at its limit, and the missing one joins them later.
+#[tokio::test(start_paused = true)]
+async fn a_batch_run_without_a_result_joins_the_others_once_it_answers() {
+    let io = mixdog_rt::testing::tokens().durability_io;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = Unfinished::new();
+    let dreamina = stationary(cli.clone(), dir.path(), io);
+    dreamina.set(&json!({ "connected": true })).await.unwrap();
+    let store = Arc::new(MediaStore::new(dir.path(), io));
+    let jobs = MediaJobs::new(store.clone(), Arc::new(BatchGenerator(DreaminaTestGenerator::new(dreamina))), Some(4));
+    let video = json!({ "base64": "Y2xpcCBieXRlcw==", "mime": "video/mp4" });
+    let started = jobs
+        .start(&json!({ "lane": DREAMINA_LANE, "kind": "video", "model": EDIT_INTERPOLATE, "prompt": "smoother", "options": { "fps": 60 },
+            "mediaReferences": [video.clone(), video.clone(), video] }))
+        .await
+        .unwrap();
+    let id = started["id"].as_str().unwrap().to_owned();
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let items = read_submissions(&dir.path().join("media"))[&id].items.clone();
+    cli.done.lock().unwrap().extend([items[1].submit_id.clone(), items[2].submit_id.clone()]);
+    let partial = ended(&jobs, &id).await;
+    assert_eq!((partial["status"].as_str(), partial["assetIds"].as_array().map(Vec::len)), (Some("done"), Some(2)), "{partial}");
+    assert!(partial["warning"].as_str().unwrap().contains("timed out"), "{partial}");
+    cli.done.lock().unwrap().push(items[0].submit_id.clone());
+    let whole = once(&jobs, &id, |job| job["assetIds"].as_array().is_some_and(|assets| assets.len() == 3)).await;
+    assert_eq!(whole["status"], "done", "{whole}");
+    assert!(read_submissions(&dir.path().join("media")).is_empty());
+}
+
+/// Charged runs collected after a restart are queried a few at a time and each at a low rate, never all together, and go
+/// on being queried so once their jobs have timed out.
 #[tokio::test(start_paused = true)]
 async fn charged_runs_collected_after_a_restart_are_queried_a_few_at_a_time_at_a_low_rate() {
     let io = mixdog_rt::testing::tokens().durability_io;
@@ -6405,10 +6582,11 @@ async fn charged_runs_collected_after_a_restart_are_queried_a_few_at_a_time_at_a
     let jobs = MediaJobs::new(Arc::new(MediaStore::new(dir.path(), io)), DreaminaTestGenerator::new(stationary(cli.clone(), dir.path(), io)), Some(4));
     tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
     for (job, submit) in &runs {
-        assert_eq!(jobs.get(job).unwrap()["status"], "running", "{job}");
+        let ended = jobs.get(job).unwrap();
+        assert_eq!((ended["status"].as_str(), ended["errorCode"].as_str()), (Some("failed"), Some(MEDIA_TIMEOUT)), "{ended}");
         let windows = cli.windows_of(submit);
         // A query after pauses of 30 s doubling to ten minutes: six hours of them and the seven while the pauses grow.
-        assert!(!windows.is_empty() && windows.len() <= 44 && windows.iter().all(|window| window == "0"), "{job}: {windows:?}");
+        assert!((30..=44).contains(&windows.len()) && windows.iter().all(|window| window == "0"), "{job}: {windows:?}");
     }
     assert!(cli.most_at_once.load(Ordering::SeqCst) <= 2, "{} queries were under way at once", cli.most_at_once.load(Ordering::SeqCst));
 }

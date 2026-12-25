@@ -2,8 +2,8 @@
 //! picture kept its background, and the failures a cancel, a restart or Dreamina's retention leave.
 
 use super::{
-    BatchItem, CutoutSubmission, DreaminaSubmission, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_TIMEOUT, RUN_RETENTION, bound_message,
-    redact_cli_text,
+    BatchItem, CutoutSubmission, DreaminaSubmission, MAX_ERROR_CHARS, MEDIA_ALREADY_SUBMITTED, MEDIA_PRICE_TIMEOUT, MEDIA_TIMEOUT, RUN_RETENTION,
+    bound_message, redact_cli_text,
 };
 use crate::media::jobs::MediaFailure;
 
@@ -53,8 +53,13 @@ pub(super) fn submission_location(sub: &DreaminaSubmission) -> String {
 }
 
 pub(in crate::media) fn append_submission_location(sub: &DreaminaSubmission, message: String) -> String {
+    located(sub, message, "The result is kept on")
+}
+
+/// `message` and then `lead` with where the run is.
+fn located(sub: &DreaminaSubmission, message: String, lead: &str) -> String {
     let location = submission_location(sub);
-    let suffix = format!(". The result is kept on {location}.");
+    let suffix = format!(". {lead} {location}.");
     if message.contains(&location) {
         if message.encode_utf16().count() <= MAX_ERROR_CHARS {
             return message;
@@ -143,11 +148,13 @@ pub(super) fn ending_with(said: String, notice: &str) -> String {
 /// A transparent picture whose cutout was not collected: the job saves nothing of it yet, and says so.
 pub(super) fn uncut(sub: &DreaminaSubmission, failure: &MediaFailure) -> MediaFailure {
     let message = format!("Dreamina made the picture, but Mixdog has not collected its cutout, so nothing of it is saved yet: {}", failure.message);
-    MediaFailure::new(append_submission_location(sub, message), MEDIA_ALREADY_SUBMITTED)
+    let code = if failure.code.as_deref() == Some(MEDIA_TIMEOUT) { MEDIA_TIMEOUT } else { MEDIA_ALREADY_SUBMITTED };
+    MediaFailure::new(append_submission_location(sub, message), code)
 }
 
-pub(super) fn post_submit_failure(sub: &DreaminaSubmission, failure: MediaFailure) -> MediaFailure {
-    MediaFailure { message: append_submission_location(sub, failure.message), ..failure }
+pub(in crate::media) fn post_submit_failure(sub: &DreaminaSubmission, failure: MediaFailure) -> MediaFailure {
+    let lead = if failure.code.as_deref() == Some(MEDIA_TIMEOUT) { "The run is on" } else { "The result is kept on" };
+    MediaFailure { message: located(sub, failure.message, lead), ..failure }
 }
 
 pub(in crate::media) fn already_submitted_at(sub: &DreaminaSubmission) -> MediaFailure {
@@ -179,6 +186,14 @@ pub(super) fn unfinished_in_retention(unanswered: Option<String>) -> MediaFailur
         ),
     };
     MediaFailure::new(bound_message(message), MEDIA_ALREADY_SUBMITTED)
+}
+
+/// A run without a result in the time its job gave it: the job ends, and the run is asked about late.
+pub(in crate::media) fn timed_out() -> MediaFailure {
+    MediaFailure::new(
+        "The generation timed out: Dreamina gave no result in time. Mixdog still asks Dreamina about it from time to time and saves the result in Studio if it comes.",
+        MEDIA_TIMEOUT,
+    )
 }
 
 /// A run Dreamina holds no record of and says could be submitted again: its recovery guide leaves that to the user, so

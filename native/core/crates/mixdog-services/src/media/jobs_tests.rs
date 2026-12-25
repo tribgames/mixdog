@@ -2066,16 +2066,21 @@ async fn a_restart_collects_every_charged_run_at_once_however_old_without_a_lane
     let lane = Deaf::new(Duration::from_secs(30), true, &store);
     let jobs = MediaJobs::new(store.clone(), lane.clone(), Some(DEFAULT_MAX_ACTIVE_JOBS));
     let all: Vec<String> = recent.iter().cloned().chain(["lapsed".to_owned()]).collect();
-    for id in &all {
+    for id in &recent {
         assert_eq!(jobs.get(id).unwrap()["status"], "running", "{id} is collected at once, never in line");
     }
+    let lapsed = jobs.get("lapsed").unwrap();
+    assert_eq!((lapsed["status"].as_str(), lapsed["errorCode"].as_str()), (Some("failed"), Some(dreamina::MEDIA_TIMEOUT)), "past its time: {lapsed}");
     let fresh = start_id(&jobs, &paid()).await;
     assert_eq!(jobs.get(&fresh).unwrap()["status"], "running", "runs collected after a restart hold none of the lane's slots");
     let stopped = recent[DEFAULT_MAX_ACTIVE_JOBS].clone();
     assert_eq!(jobs.cancel(&stopped).await, json!({ "id": stopped, "canceled": false, "alreadySubmitted": true }));
-    for id in all.iter().filter(|id| **id != stopped).chain([&fresh]) {
+    for id in recent.iter().filter(|id| **id != stopped).chain([&fresh]) {
         let done = settled(&jobs, id).await;
         assert_eq!(done["status"], "done", "{id}: {done}");
+    }
+    while jobs.get("lapsed").unwrap()["status"] != "done" {
+        mixdog_rt::time::sleep(Duration::from_secs(1)).await;
     }
     let kept = settled(&jobs, &stopped).await;
     assert_eq!((kept["status"].as_str(), kept["errorCode"].as_str()), (Some("failed"), Some(dreamina::MEDIA_ALREADY_SUBMITTED)), "{kept}");

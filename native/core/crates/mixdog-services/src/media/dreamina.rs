@@ -45,10 +45,9 @@ pub use contract::{
 };
 use failures::{
     CUTOUT_CANCELED_BEFORE, CUTOUT_CANCELED_THERE, CUTOUT_EMPTY, CUTOUT_STOPPED_HERE, CUTOUT_UNFINISHED, CUTOUT_UNKNOWN, canceled, ending_with, failed_items,
-    kept_background, left_on_canvas, lost_submission_failure, post_submit_failure, price_timeout, submission_location, uncut, unfinished_in_retention,
-    unknown_to_dreamina,
+    kept_background, left_on_canvas, lost_submission_failure, price_timeout, submission_location, uncut, unfinished_in_retention, unknown_to_dreamina,
 };
-pub(super) use failures::{already_submitted, already_submitted_at, append_submission_location};
+pub(super) use failures::{already_submitted, already_submitted_at, append_submission_location, post_submit_failure, timed_out};
 use journal::{
     BatchItem, CutoutSubmission, HandedPicture, Handover, JOURNAL_CHANGED, PENDING_CLEANUPS, SUBMITTED_HOOKS, cleanup_nodes_for, clear_submitted,
     register_cleanup_keeping, settled_nodes, try_mark_submitted,
@@ -70,6 +69,8 @@ pub(super) const MEDIA_ALREADY_SUBMITTED: &str = "MEDIA_ALREADY_SUBMITTED";
 pub(super) const MEDIA_PRICE_DEFERRED: &str = "MEDIA_PRICE_DEFERRED";
 /// Failure code returned by `Dreamina::price` when preview pricing exceeds its deadline.
 pub(super) const MEDIA_PRICE_TIMEOUT: &str = "MEDIA_PRICE_TIMEOUT";
+/// Failure code of a run that gave no result in the time its job had.
+pub(super) const MEDIA_TIMEOUT: &str = "MEDIA_TIMEOUT";
 /// Internal option carrying the `MediaJobs` id so a submitted run can be persisted for restart recovery.
 pub(super) const JOB_ID_OPTION: &str = "__mixdogJobId";
 /// Internal option carrying a persisted [`DreaminaSubmission`] to resume after an app restart.
@@ -167,7 +168,14 @@ const QUERY_ONCE: &str = "0";
 /// A run whose job holds no lane slot is queried once, then again after a pause that doubles from the first to the
 /// most: a query every ten minutes where the CLI's own wait polls every five seconds.
 const FOLLOW_PAUSE_FIRST: Duration = Duration::from_secs(30);
-const FOLLOW_PAUSE_MOST: Duration = Duration::from_secs(10 * 60);
+pub(super) const FOLLOW_PAUSE_MOST: Duration = Duration::from_secs(10 * 60);
+/// How long a job gives a charged run before it ends as timed out, the run then asked about late every
+/// [`FOLLOW_PAUSE_MOST`]. 350 picture jobs of this lane ended within 216 s, the longest batch of 20 upscales within 30
+/// minutes of its first result, and a finished file may take [`DOWNLOAD_RETRY`] more.
+const IMAGE_RUN_LIMIT: Duration = Duration::from_secs(60 * 60);
+/// The same for a video or a sound, none measured here: twice a picture's, as its lane slot is, and past the 30 to 90
+/// minutes other video clients allow.
+const CLIP_RUN_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a result whose fetch fails in passing is fetched again. Dreamina answered HTTP 504 for finished files it handed
 /// over on the next fetch, the soonest of those half an hour later; when the file is ready sooner is not known.
 const DOWNLOAD_RETRY: Duration = Duration::from_secs(30 * 60);
@@ -679,6 +687,10 @@ enum Unfollowed {
     Unknown,
     /// Not known to have finished when asked about for the last time (why that question went unanswered).
     Unfinished(Option<String>),
+    /// No result within the time its job gives a run: it is asked about late.
+    TimedOut,
+    /// Asked about late, Dreamina wants the user to sign in first.
+    SignedOut,
 }
 
 impl Unfollowed {
@@ -688,6 +700,8 @@ impl Unfollowed {
             Self::Canceled => already_submitted(),
             Self::Unknown => unknown_to_dreamina(said),
             Self::Unfinished(unanswered) => unfinished_in_retention(unanswered),
+            Self::TimedOut => timed_out(),
+            Self::SignedOut => MediaFailure::new(SIGN_IN_TO_COLLECT, "MEDIA_LANE_UNAUTHENTICATED"),
         }
     }
 }
@@ -847,6 +861,11 @@ fn step_failure(step: &str, reply: &CliReply) -> MediaFailure {
 
 fn gone(reply: &CliReply) -> bool {
     reply.code() == Some(CANVAS_GONE)
+}
+
+/// How long a job of `kind` gives a charged run before it ends as timed out.
+pub(super) fn run_limit(kind: &str) -> Duration {
+    if kind == "image" { IMAGE_RUN_LIMIT } else { CLIP_RUN_LIMIT }
 }
 
 /// A pause of the series that doubles from [`FOLLOW_PAUSE_FIRST`] to [`FOLLOW_PAUSE_MOST`], after `pause` (zero before the first).
@@ -2154,8 +2173,9 @@ impl Dreamina {
         if request.cancel.is_cancelled() {
             return Err(already_submitted_at(&sub));
         }
+        let late = held(&SUBMITTED_HOOKS).get(&persist_key).is_some_and(|job| job.asked_late());
         if !saved.connected {
-            return Err(lost_submission_failure(&sub));
+            return Err(if late { post_submit_failure(&sub, timed_out()) } else { lost_submission_failure(&sub) });
         }
         if sub.kind == "batch" {
             return self.follow_batch(&mut sub, request, work, &persist_key).await;
@@ -2175,6 +2195,14 @@ impl Dreamina {
             }
             self.release_run(&sub, false, managed, &persist_key).await;
             return Ok(GeneratedMedia { outputs, revised_prompt: None, usage: None, credits: handover.credits, warning: Some(handover.warning) });
+        }
+        // Its cutout is asked about first: until that ends, the picture it is cut out from is not fetched again each time.
+        if late
+            && let Some(cutout) = sub.cutouts.iter().rev().find(|cutout| !cutout.failed)
+            && let Err(failure) = self.observe(&persist_key, &cutout.submit_id, &cutout.project_id, None, request.cancel, request.progress).await
+            && failure.code.as_deref() == Some(MEDIA_TIMEOUT)
+        {
+            return Err(uncut(&sub, &failure));
         }
         let said = sub.said.as_deref();
         let operation = match self.observe(&persist_key, &sub.submit_id, &sub.project_id, said, request.cancel, request.progress).await {
@@ -2616,7 +2644,7 @@ impl Dreamina {
         let managed = job_id(request.options).is_some();
         let subtitles = request.options["subtitles"] == true;
         let (mut outputs, mut unsubtitled, mut credits) = (Vec::new(), Vec::new(), None::<i64>);
-        let (mut collected, mut open, mut open_code) = (Vec::new(), Vec::new(), None);
+        let (mut collected, mut open, mut open_code, mut timed_out) = (Vec::new(), Vec::new(), None, false);
         let total = sub.items.len();
         // Shared by the batch: results that cannot be fetched hold up the others for one such time, not one each.
         let mut retry_until = None;
@@ -2630,6 +2658,7 @@ impl Dreamina {
                 Ok(finished) => finished,
                 Err(_) if request.cancel.is_cancelled() => return Err(already_submitted_at(sub)),
                 Err(failure) => {
+                    timed_out |= failure.code.as_deref() == Some(MEDIA_TIMEOUT);
                     open.push(format!("{} ({})", item.label(), failure.message.trim_end_matches('.')));
                     open_code.get_or_insert(failure.code);
                     continue;
@@ -2696,7 +2725,8 @@ impl Dreamina {
             warnings.push(format!("Dreamina made {} of {total}; nothing came of {}.", total - unmade, failed_items(&sub.items)));
         }
         if !open.is_empty() {
-            warnings.push(format!("Still to collect from Dreamina, by its own id on the next start: {}.", open.join("; ")));
+            let when = if timed_out { "" } else { " on the next start" };
+            warnings.push(format!("Still to collect from Dreamina, by its own id{when}: {}.", open.join("; ")));
         }
         warnings.extend(unsubtitled);
         if !warnings.is_empty() {
@@ -3522,15 +3552,18 @@ impl Dreamina {
                 let entry = submission.cutouts[position].clone();
                 let finished = match self.follow(persist_key, &entry.submit_id, &entry.project_id, request.cancel, request.progress).await {
                     Ok(finished) => finished,
-                    // It may still finish: it stays on the canvas, and the handover drops its record.
                     Err(unfollowed) => {
-                        left.push(entry);
-                        break 'uncut match (unfollowed, said) {
+                        let why = match (unfollowed, said) {
                             (Unfollowed::Canceled, _) => CUTOUT_STOPPED_HERE.to_owned(),
                             (Unfollowed::Unknown, Some(said)) => format!("{CUTOUT_UNKNOWN}, which it answered with an error: {said}"),
                             (Unfollowed::Unknown, None) => CUTOUT_UNKNOWN.to_owned(),
                             (Unfollowed::Unfinished(_), _) => CUTOUT_UNFINISHED.to_owned(),
+                            // Asked about late, the picture is collected with its removal rather than handed over without it.
+                            (late @ (Unfollowed::TimedOut | Unfollowed::SignedOut), _) => return Err(late.failure(None)),
                         };
+                        // It may still finish: it stays on the canvas, and the handover drops its record.
+                        left.push(entry);
+                        break 'uncut why;
                     }
                 };
                 let resources = match succeeded(&finished) {
@@ -3720,7 +3753,9 @@ impl Dreamina {
 
     /// Follows a paid submission to its end: window after window while its job holds a lane slot, else one query at a
     /// time, each after a longer pause and in its turn among the runs followed so. A query that goes unanswered is asked
-    /// again on that pacing; while Dreamina asks for a sign-in, the job says it waits for one. At its job's
+    /// again on that pacing; while Dreamina asks for a sign-in, the job says it waits for one. From its job's
+    /// [`SubmissionHook::overdue_at`] a query without a result ends the following as timed out, unless its progress moved
+    /// or Dreamina waits for the user to sign in; a run asked about late ends with its first query. At its job's
     /// [`SubmissionHook::follow_until`] it is asked about once more and then no longer followed. Canceling here stops
     /// waiting without claiming the paid run itself was canceled.
     async fn follow(
@@ -3733,33 +3768,48 @@ impl Dreamina {
     ) -> Result<Value, Unfollowed> {
         let job = held(&SUBMITTED_HOOKS).get(key).cloned();
         let until = job.as_ref().and_then(|job| job.follow_until());
+        let late = job.as_ref().is_some_and(|job| job.asked_late());
         let mut signing_in = SignInWait { job: job.clone(), said: false };
         let mut pause = Duration::ZERO;
         let mut asked_again = false;
+        // The progress last reported, once a query was answered.
+        let mut seen: Option<Option<f64>> = None;
         loop {
             let released = job.as_ref().is_some_and(|job| job.released());
+            let overdue_at = job.as_ref().and_then(|job| job.overdue_at());
             let mut turn = None;
             if released || asked_again {
+                let left = overdue_at.map(|at| at.saturating_duration_since(mixdog_rt::time::Instant::now())).filter(|left| !left.is_zero());
                 tokio::select! {
                     () = cancel.cancelled() => return Err(Unfollowed::Canceled),
-                    () = mixdog_rt::time::sleep(pause) => {}
+                    () = mixdog_rt::time::sleep(left.map_or(pause, |left| pause.min(left))) => {}
                 }
                 turn = tokio::select! {
                     () = cancel.cancelled() => return Err(Unfollowed::Canceled),
                     permit = self.followers.acquire() => permit.ok(),
                 };
             }
-            let last = until.is_some_and(|until| mixdog_rt::time::Instant::now() >= until);
-            let window = if released || last { QUERY_ONCE } else { OBSERVE_WAIT_WINDOW };
+            let now = mixdog_rt::time::Instant::now();
+            let last = until.is_some_and(|until| now >= until);
+            let overdue = late || overdue_at.is_some_and(|at| now >= at);
+            let window = if released || last || overdue { QUERY_ONCE } else { OBSERVE_WAIT_WINDOW };
             let args = vec![arg("operation"), arg("wait"), arg(submit), format!("--project-id={project}"), format!("--timeout={window}")];
             let reply = self.cli.run(args, OBSERVE_WAIT_PROCESS_TIMEOUT, Some(cancel.clone())).await;
             drop(turn);
             if cancel.is_cancelled() {
                 return Err(Unfollowed::Canceled);
             }
-            signing_in.say(reply.exit == EXIT_LOGIN_REQUIRED);
-            if let Some(reported) = operation_progress(&reply) {
+            let signed_out = reply.exit == EXIT_LOGIN_REQUIRED;
+            signing_in.say(signed_out && !late);
+            let mut moved = false;
+            let reported = operation_progress(&reply);
+            if let Some(reported) = reported {
                 progress(reported);
+                moved = seen.is_some_and(|before| before != Some(reported));
+            }
+            seen = Some(reported.or(seen.flatten()));
+            if let Some(job) = job.as_ref().filter(|_| moved) {
+                job.moved();
             }
             // Dreamina's recovery guide: a submission it holds no record of still counts as accepted, unless it says the run
             // could be submitted again, which is for the user to settle.
@@ -3768,11 +3818,24 @@ impl Dreamina {
                 return Err(Unfollowed::Unknown);
             }
             if reply.ok() && unknown.is_none() {
+                // A job of several runs is given its time again with each that ends within it.
+                if let Some(job) = job.as_ref().filter(|_| !overdue) {
+                    job.moved();
+                }
                 return Ok(reply.data().clone());
             }
             let unanswered = unknown.is_none() && reply.exit != EXIT_INCOMPLETE && !reply.timed_out;
             if last {
                 return Err(Unfollowed::Unfinished(unanswered.then(|| reply.error_text())));
+            }
+            if late && signed_out {
+                return Err(Unfollowed::SignedOut);
+            }
+            if overdue && !signed_out && (late || !moved) {
+                if let Some(job) = &job {
+                    job.timed_out();
+                }
+                return Err(Unfollowed::TimedOut);
             }
             asked_again = unanswered || unknown.is_some();
             if released || asked_again {
