@@ -15,7 +15,12 @@ impl SessionActor {
             // snapshot, in any window and after a reload, and the model's context holds none of it.
             RunShown::Reasoning(item) => {
                 if let ThreadItem::Reasoning { id, content, .. } = item.as_ref() {
-                    self.show_reasoning(&turn, id.as_str(), content);
+                    // Thinking the run took back (a turn that ended quietly) is no row: its live one ends.
+                    if content.iter().all(|text| text.trim().is_empty()) {
+                        self.end_unshown(&turn, id.clone(), Some(item.as_ref().clone()));
+                    } else {
+                        self.show_reasoning(&turn, id.as_str(), content);
+                    }
                 }
             }
             RunShown::TextSettled(item) => {
@@ -60,16 +65,7 @@ impl SessionActor {
                     // live row of it ends on its completion, which folds to no row.
                     if text.trim().is_empty() {
                         let ended = self.projected.live.iter().find(|live| live.item.id() == &id).map(|live| live.item.clone());
-                        let notes = ended
-                            .map(|item| {
-                                Note::new(
-                                    "item/completed",
-                                    &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None, texts: Vec::new() },
-                                )
-                            })
-                            .into_iter()
-                            .collect();
-                        self.accept_view(Change::LiveEnded(id), notes);
+                        self.end_unshown(&turn, id, ended);
                         continue;
                     }
                     self.committed_texts.push(id.clone());
@@ -199,6 +195,15 @@ impl SessionActor {
                 self.show_live(turn, item, before);
             }
         }
+    }
+
+    /// The live row `id` ends with nothing stored; `item` is what a client is told it completed as.
+    fn end_unshown(&mut self, turn: &TurnId, id: mixdog_protocol::ItemId, item: Option<ThreadItem>) {
+        let note = |item| {
+            Note::new("item/completed", &ItemNotificationParams { thread_id: self.id.clone(), turn_id: turn.clone(), item, room_view: None, texts: Vec::new() })
+        };
+        let notes = item.map(note).into_iter().collect();
+        self.accept_view(Change::LiveEnded(id), notes);
     }
 
     /// An agent's report of its context between model calls: the context's reading follows it, and no usage figure moves.

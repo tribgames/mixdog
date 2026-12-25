@@ -50,6 +50,14 @@ export function remoteWebrtcHost(api: DesktopApi | undefined): api is RemoteWebr
   );
 }
 
+/** Whether the current host applies input in the order it arrives (`browserInputOrder`), so a control need not wait for the answer
+ *  before it. Read per use: a reconnect may reach another host. */
+export function remoteBrowserInputOrdered(api: DesktopApi | undefined): boolean {
+  return (
+    remoteWebrtcHost(api) && (api as { remoteBrowserInputOrder?: boolean } | undefined)?.remoteBrowserInputOrder === true
+  );
+}
+
 /** A viewer's signal call, read per call. While no host serves the contract
  *  (the relay leg dropped and is being made again) the shim has no
  *  `remoteBrowserWebrtcSignal`: the call is then refused as a rejection,

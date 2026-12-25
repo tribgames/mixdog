@@ -1239,12 +1239,13 @@ impl ResponsesDecoder {
             err.message = "function_call salvage failed: missing call_id or name".into();
             return Err(self.fail(err));
         }
-        self.finish_turn(response, None, out);
+        // The frame says the response is complete; a call it made, or `end_turn: false`, says the turn is not.
+        let ended = self.calls_emitted.is_empty() && response.get("end_turn") != Some(&Value::Bool(false));
+        self.finish_turn(response, ended.then_some(StopReason::EndTurn), out);
         Ok(())
     }
 
-    /// `stop` is what the terminal frame named: `None` for a plain completion
-    /// (Node `stopReason: null`), `MaxTokens` for `incomplete`; a refusal
+    /// `stop` is what the terminal frame named: `EndTurn` for a plain completion, `MaxTokens` for `incomplete`; a refusal
     /// overrides either.
     fn finish_turn(&mut self, response: &Value, stop: Option<StopReason>, out: &mut Vec<StreamEvent>) {
         let tail = self.leak.flush();

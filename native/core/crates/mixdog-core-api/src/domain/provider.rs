@@ -1548,6 +1548,9 @@ pub struct RequestOptions {
     /// Upper bound that only narrows an output limit the provider would already send
     /// (never raises it and never causes a provider to emit a limit it would omit).
     pub max_output_tokens_at_most: Option<u32>,
+    /// Nobody waits for an answer to this request: a turn the model ends with nothing to say is a finished one, and no wire
+    /// asks for it again.
+    pub may_end_empty: bool,
     pub fast: bool,
     /// `None` is the wire default (`auto`); `"auto"`, `"none"`, `"required"`,
     /// or a tool name, which forces that tool.

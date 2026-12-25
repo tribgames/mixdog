@@ -295,15 +295,23 @@ async fn a_turn_only_notices_started_may_end_without_an_answer() {
             let h = Harness::new(vec![script]);
             let output = finish(started(&h, row, agent)).await;
             assert_eq!((output.termination, output.transcript.len(), h.provider.requests().len()), (Some(Termination::Quiet), 1, 1), "{row} {agent}");
+            assert!(h.provider.requests()[0].options.may_end_empty, "no wire asks again for an answer");
         }
     }
     let h = Harness::new(vec![empty(), empty(), empty(), empty()]);
     assert_eq!(finish(started(&h, &ended, true)).await.termination, Some(Termination::Empty), "an agent owes the report of its task");
+    let stops = [Some(StopReason::ContentFilter), Some(StopReason::ToolUse), Some(StopReason::Other("reasoning_deadline_exceeded".into())), None];
+    for stop in stops {
+        let cut = || turn(vec![Step::Event(StreamEvent::Completed { stop: stop.clone(), pricing_model: None, request_ms: None })]);
+        let h = Harness::new(vec![cut(), cut(), cut(), cut()]);
+        assert_ne!(finish(started(&h, &check_in, false)).await.termination, Some(Termination::Quiet), "{stop:?} ends no turn");
+    }
     let h = Harness::new(vec![empty(), empty(), turn(vec![text("on it"), done(StopReason::EndTurn)])]);
     h.steer.push(DrainStage::Terminal, "and the docs?");
     let output = finish(started(&h, &check_in, false)).await;
     assert_eq!((output.termination, output.response.content.as_str()), (None, "on it"), "the steered prompt is answered");
-    assert_eq!(h.provider.requests().len(), 3);
+    let asked: Vec<bool> = h.provider.requests().iter().map(|request| request.options.may_end_empty).collect();
+    assert_eq!(asked, [true, false, false]);
 }
 
 #[tokio::test]

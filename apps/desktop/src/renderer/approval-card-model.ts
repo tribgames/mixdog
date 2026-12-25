@@ -4,7 +4,12 @@
 import type { ToolApprovalDecision } from '../shared/contract';
 import { connectorById } from '../shared/core-src/runtime/shared/connector-catalog.mjs';
 import { loginSiteLabel } from '../shared/login-site';
-import { approveClickDecision, permissionAllowDecision, permissionChoices } from '../shared/approval-enter-rule';
+import {
+  approvalEffectUnverified,
+  approveClickDecision,
+  permissionAllowDecision,
+  permissionChoices,
+} from '../shared/approval-enter-rule';
 import type { Approval } from './desktop-types';
 import { t, uiFormatLocale } from './i18n';
 import { asRecord, textOf } from './text-format';
@@ -112,6 +117,9 @@ export function actionLabel(action: string): string {
     browser_submit: t('Submit a form in the browser'),
     browser_post: t('Click a send or post button in the browser'),
     browser_upload: t('Upload files in the browser'),
+    merge: t('Merge a pull request'),
+    setting: t('Change a setting'),
+    remote_write: t('Send a change to an outside service'),
   };
   return labels[action] || t('Tool approval required');
 }
@@ -147,7 +155,7 @@ export function actionQuestion(action: string): string {
     review: t('Post this review?'),
     message: t('Send this message?'),
     email: t('Send this email?'),
-    publish: t('Publish this post?'),
+    publish: t('Publish this?'),
     form: t('Submit this form?'),
     payment: t('Make this payment?'),
     delete: t('Delete these permanently?'),
@@ -155,6 +163,9 @@ export function actionQuestion(action: string): string {
     browser_submit: t('Submit this form?'),
     browser_post: t('Send or post this?'),
     browser_upload: t('Upload these files?'),
+    merge: t('Merge this pull request?'),
+    setting: t('Change this setting?'),
+    remote_write: t('Send this change to an outside service?'),
   };
   return questions[action] || actionLabel(action);
 }
@@ -394,6 +405,8 @@ export function approvalCardModel(approval: Approval) {
     const noun = toolActionNoun(String(approval.name || ''));
     if (noun) title = t('Approval: {{action}}', { action: noun });
   }
+  const unverified = approvalEffectUnverified(approval);
+  if (unverified) text = t('This was read from the command alone. Check the command before you allow it.');
   const signIn = signInRequest(kind, kind === 'secret' ? secret : takeover);
   return {
     kind,
@@ -436,6 +449,8 @@ export function approvalCardModel(approval: Approval) {
     payload: String(outbound?.payload || ''),
     editable: Array.isArray(outbound?.editable) ? outbound.editable.map(String) : [],
     details,
+    /** The action was read from the command alone: what and how much it touches is not known, so nothing counts it. */
+    unverified,
     remember: Array.isArray(approval.remember) && approval.remember.includes('agent'),
     /** "Allow for this conversation" is offered (requests.mjs: only for an action kind that can be remembered). */
     rememberSession: Array.isArray(approval.remember) && approval.remember.includes('session'),
@@ -586,6 +601,9 @@ export function approvalCardRows(
       { label: officeLabel, decision: approveClickDecision() },
       { label: t('Keep editing'), decision: { approved: false } },
     ];
+  }
+  if (model.unverified) {
+    return [{ label: t('Allow just once'), decision: approveClickDecision() }, deny];
   }
   if (model.action === 'payment') {
     return [{ label: t('Allow payment'), decision: approveClickDecision() }, deny];

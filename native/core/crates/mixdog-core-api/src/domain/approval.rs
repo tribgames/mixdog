@@ -67,9 +67,16 @@ pub enum ActionKind {
     BrowserSubmit,
     BrowserPost,
     BrowserUpload,
+    /// What a card asks about an outbound call that is judged as a [`Self::Delete`] (`Tool::outbound_question`); never what a
+    /// permission or grant covers.
+    Merge,
+    Setting,
+    /// A write to a service whose effect is not known.
+    RemoteWrite,
 }
 
 impl ActionKind {
+    /// The kinds a permission or grant covers.
     pub const ALL: [ActionKind; 12] = [
         Self::Comment,
         Self::Review,
@@ -85,9 +92,9 @@ impl ActionKind {
         Self::BrowserUpload,
     ];
 
-    /// Payments and permanent deletes always ask.
+    /// Payments, permanent deletes and what is judged as one always ask.
     pub const fn rememberable(self) -> bool {
-        !matches!(self, Self::Payment | Self::Delete)
+        !matches!(self, Self::Payment | Self::Delete | Self::Merge | Self::Setting | Self::RemoteWrite)
     }
 }
 

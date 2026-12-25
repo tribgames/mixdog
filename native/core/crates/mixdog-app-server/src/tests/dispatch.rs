@@ -441,6 +441,28 @@ async fn requests_of_one_key_run_one_at_a_time_and_other_keys_run_beside_them() 
     assert!(a_ends[0] < a_starts[1], "second `a` started before the first ended: {log:?}");
 }
 
+/// A phone sends its input to a page without waiting for answers: each control is applied after the one before it has been, another
+/// page's and every other browser action beside them.
+#[tokio::test(start_paused = true)]
+async fn input_of_one_page_is_applied_in_the_order_it_arrived() {
+    let rig = Rig::gated(&["browser"]);
+    let client = rig.ready(1, json!({}));
+    let gate = rig.gate("browser");
+    let input = |id: i64, page: &str| client.request(id, "browser/command", json!({ "action": "input", "input": { "type": "reload", "session_id": page } }));
+    for id in 1..=4 {
+        input(id, "a");
+    }
+    input(5, "b");
+    client.request(6, "browser/command", json!({ "action": "history", "input": { "query": "q" } }));
+    client.request(7, "browser/command", json!({ "action": "history", "input": { "query": "r" } }));
+    settle().await;
+    assert_eq!(gate.log().iter().filter(|line| line.starts_with("start")).count(), 4, "one of page a, one of b, both others: {:?}", gate.log());
+    gate.permits.add_permits(7);
+    let answers = client.frames(7).await;
+    let page_a: Vec<i64> = answers.iter().filter_map(|frame| frame.body["id"].as_i64()).filter(|id| *id <= 4).collect();
+    assert_eq!(page_a, [1, 2, 3, 4]);
+}
+
 #[tokio::test(start_paused = true)]
 async fn reads_share_a_domain_and_queue_behind_its_writes() {
     let rig = Rig::gated(&["project"]);

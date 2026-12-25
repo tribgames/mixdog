@@ -70,7 +70,9 @@ function rig({ answer, pending = [] } = {}) {
 test('the page input and the parity actions are browser/command requests with the fields the core checks', async () => {
   const { host, requests } = rig();
   const c = browser.calls;
-  await c.browserRemoteControl(['s1', { type: 'reload' }, 4], host);
+  const order = { v: 1, stream: 'q', run: 1, seq: 4 };
+  await c.browserRemoteControl(['s1', { type: 'reload' }], host);
+  await c.browserRemoteControl(['s1', { type: 'reload' }, order], host);
   await c.browserRemoteTabOpen(['https://example.com'], host);
   await c.browserRemoteTabClose(['main-browser-a'], host);
   await c.browserHistorySearch(['docs'], host);
@@ -81,6 +83,7 @@ test('the page input and the parity actions are browser/command requests with th
   assert.equal(await c.browserReleasePage(['main-browser-a'], host), undefined, 'Node answered nothing');
   assert.deepEqual(requests, [
     ['browser/command', { action: 'input', input: { type: 'reload', session_id: 's1' } }],
+    ['browser/command', { action: 'input', input: { type: 'reload', session_id: 's1' }, order }],
     ['browser/command', { action: 'tabOpen', input: { url: 'https://example.com' } }],
     ['browser/command', { action: 'release', input: { id: 'main-browser-a' } }],
     ['browser/command', { action: 'history', input: { query: 'docs' } }],

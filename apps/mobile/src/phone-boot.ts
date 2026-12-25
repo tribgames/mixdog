@@ -379,6 +379,7 @@ export function bootPhone(ctx: RemoteShimContext, env: PhoneEnv): PhoneBoot {
         ctx.connectionReady = false;
         ctx.peerBrowserWebrtc = 0;
         ctx.peerBrowserFit = null;
+        ctx.peerBrowserInputOrder = false;
         setRemoteConnectionState(next.state);
         return;
       case 'connected':

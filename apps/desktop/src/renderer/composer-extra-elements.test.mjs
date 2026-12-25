@@ -158,6 +158,8 @@ test('time: the running turn counts by itself, stands while it waits on the pers
   await lane('s1', { busy: false, items: [end('e1', 125_400)] });
   assert.equal(view.text(), '2m 5s');
   assert.equal(view.node().title, 'Worked for 2m 5s');
+  await lane('s1', { busy: false, items: [end('e1', 125_400), { ...end('e0', 3_000), reacted: true }] });
+  assert.equal(view.text(), '2m 5s', 'a turn that ended without a word shows no length of its own');
 
   // Sent, and no phase yet: the last length stands until the turn names its start.
   await lane('s1', { busy: true, spinner: null, items: [end('e1', 125_400)] });

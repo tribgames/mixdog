@@ -41,6 +41,7 @@ pub fn fork_options(saved: &RequestOptions) -> RequestOptions {
     options.send_identity = Default::default();
     options.max_output_tokens_override = None;
     options.max_output_tokens_at_most = None;
+    options.may_end_empty = false;
     if options.tool_choice.as_deref() != Some("none") {
         options.tool_choice = None;
     }

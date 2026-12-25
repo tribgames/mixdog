@@ -322,6 +322,11 @@
           "description": "A take-over's fit is honored and frames are marked.",
           "type": "boolean"
         },
+        "browserInputOrder": {
+          "default": false,
+          "description": "Input to a page is applied one at a time in the order it arrives, and its `order` (`browser/command`) is kept, so a phone sends it without waiting for each answer.",
+          "type": "boolean"
+        },
         "browserSessionTabs": {
           "description": "A conversation browser's tabs ride its frames and its tab controls are accepted.",
           "type": "boolean"
@@ -425,6 +430,7 @@
           "default": {
             "browserDrive": false,
             "browserFit": false,
+            "browserInputOrder": false,
             "browserSessionTabs": false,
             "browserWebrtc": 0,
             "fileDownloads": false,

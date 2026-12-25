@@ -1287,10 +1287,10 @@ ul.composer-island-jobs > .composer-island-row {
   white-space: pre-wrap;
   word-break: break-all;
   scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--mx-text) 24%, transparent) transparent;
+  scrollbar-color: color-mix(in srgb, var(--mx-terminal-fg) 24%, transparent) transparent;
 }
 .composer-island-output-log[data-empty="true"] {
-  color: var(--mx-text-muted);
+  color: color-mix(in srgb, var(--mx-terminal-fg) 67%, transparent);
   font-family: var(--mx-font-sans);
 }
 .composer-island-output-log:focus-visible {

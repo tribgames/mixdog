@@ -126,6 +126,8 @@ pub(super) struct PortObserver {
     /// The thread's model context, whose sensitive marks a tool batch's execution calls set.
     pub(super) context: mixdog_core_session::session::run::ModelContext,
     pub(super) agent_route: Option<(Arc<mixdog_services::task_reports::runtime_state::RuntimeLiveness>, ThreadId)>,
+    /// The turn may end quietly: the thinking of a finished response stays open until the turn goes on or ends.
+    pub(super) holds_thinking: bool,
 }
 
 impl PortObserver {
@@ -263,6 +265,13 @@ impl PortObserver {
         let done = lock(&self.reasoning).take();
         if let Some((id, text)) = done {
             let _ = self.out.send(Shown::ReasoningDone(id, text));
+        }
+    }
+
+    /// The run ended quietly: the thinking it held shows no row.
+    pub(super) fn withdraw_reasoning(&self) {
+        if let Some((id, _)) = lock(&self.reasoning).take() {
+            let _ = self.out.send(Shown::ReasoningDone(id, String::new()));
         }
     }
     /// `text` is shown: the reply's own, or an `update`.
@@ -453,7 +462,9 @@ impl RunObserver for PortObserver {
                 let _ = self.out.send(Shown::Notice(message, tone, Some(notice)));
             }
             RunEvent::Usage { iteration, usage, delta } => {
-                self.end_reasoning();
+                if !self.holds_thinking {
+                    self.end_reasoning();
+                }
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 // The request's completion, with the calls its response streamed, before its usage (Node observes each call as
                 // it streams, then the usage that completes the request).

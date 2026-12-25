@@ -1679,7 +1679,10 @@
         "action": {
           "type": "string"
         },
-        "input": true
+        "input": true,
+        "order": {
+          "description": "The place of an `input` action in its sender's queue: `{v: 1, stream, run, seq}` (`RemoteWebrtcRelayInputOrder`). Once one of a run fails, the rest of that run is refused."
+        }
       },
       "required": [
         "action"
@@ -15121,6 +15124,11 @@
             "null"
           ]
         },
+        "mayEndEmpty": {
+          "default": false,
+          "description": "Nobody waits for an answer: an empty one is not asked for again. A peer that predates this field asks again.",
+          "type": "boolean"
+        },
         "modelParameters": true,
         "parallelToolCalls": {
           "type": [
@@ -16267,6 +16275,11 @@
           "description": "A take-over's fit is honored and frames are marked.",
           "type": "boolean"
         },
+        "browserInputOrder": {
+          "default": false,
+          "description": "Input to a page is applied one at a time in the order it arrives, and its `order` (`browser/command`) is kept, so a phone sends it without waiting for each answer.",
+          "type": "boolean"
+        },
         "browserSessionTabs": {
           "description": "A conversation browser's tabs ride its frames and its tab controls are accepted.",
           "type": "boolean"
@@ -17167,6 +17180,7 @@
           "default": {
             "browserDrive": false,
             "browserFit": false,
+            "browserInputOrder": false,
             "browserSessionTabs": false,
             "browserWebrtc": 0,
             "fileDownloads": false,

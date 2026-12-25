@@ -65,6 +65,8 @@ const DOMAIN: &str = "thread";
 /// `Number.MAX_SAFE_INTEGER`.
 const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
 /// `markRead`'s bound on a read count.
+/// Header field of the session's read cursor.
+pub(super) const READ_STATE: &str = "readState";
 const MAX_READ_COUNT: i64 = 10_000_000;
 
 const SESSION_UNAVAILABLE: &str = "Session is not available.";
@@ -369,6 +371,16 @@ pub fn mark_read(stored: Option<&Map<String, Value>>, count: i64, consumed_unrea
         cursor.insert("epoch".into(), epoch);
     }
     ReadMark { store: Some(cursor), changed: true }
+}
+
+/// `cursor` moved over `rows` messages that were added with nothing in them to read; `told`: as a read of its own.
+pub(super) fn read_past(cursor: &Map<String, Value>, rows: u64, told: bool) -> Option<Map<String, Value>> {
+    let mut next = cursor.clone();
+    next.insert("messageCount".into(), whole((number(cursor, "messageCount") + rows as f64).min(MAX_READ_COUNT as f64)));
+    if told {
+        next.insert("revision".into(), whole((number(cursor, "revision") + 1.0).min(MAX_SAFE)));
+    }
+    (next != *cursor).then_some(next)
 }
 
 /// `normalizeToolMode`: `full`, `readonly` or `lead`; anything else is `full`.

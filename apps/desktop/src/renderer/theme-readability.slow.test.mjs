@@ -748,3 +748,67 @@ test('diff line numbers keep 4.5:1 on every row background in both themes', asyn
     assert.ok(contrast(row.ink, row.bg) >= 4.5, `${row.theme} ${row.id}: ${row.ink} on ${row.bg}`);
   }
 });
+
+test('on the phone the terminal keys read on the dark terminal in every theme, and a chosen theme paints the composer card', async (t) => {
+  const page = await freshPage(t);
+  await page.setContent(`
+    <div class="terminal-key-bar" id="bar">
+      <button class="terminal-key-bar-key" id="key" style="transition:none">Esc</button>
+      <button class="terminal-key-bar-key" id="armed" aria-pressed="true" style="transition:none">Ctrl</button>
+    </div>
+    <pre class="composer-island-output-log" data-empty="true" id="empty">No output</pre>
+    <form class="composer" id="composer"></form>
+    <div id="surface" style="background:var(--mx-composer-surface)"></div>
+  `);
+  for (const file of [
+    './ui/tokens.css',
+    './desktop/01-tokens.css',
+    './desktop/07-mobile-chrome.css',
+    './desktop/15-composer.css',
+    './desktop/26-editor.css',
+  ])
+    await page.addStyleTag({ content: await readFile(new URL(file, import.meta.url), 'utf8') });
+  const read = (theme, vars = {}) =>
+    page.evaluate(
+      ([theme, vars]) => {
+        const root = document.documentElement;
+        root.dataset.mixdogMobileTabs = '';
+        root.dataset.mixdogTheme = theme;
+        root.removeAttribute('style');
+        for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+        const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const over = (...paints) => {
+          context.clearRect(0, 0, 1, 1);
+          for (const paint of paints) {
+            context.fillStyle = paint;
+            context.fillRect(0, 0, 1, 1);
+          }
+          return `#${[...context.getImageData(0, 0, 1, 1).data]
+            .slice(0, 3)
+            .map((value) => value.toString(16).padStart(2, '0'))
+            .join('')}`;
+        };
+        const style = (id) => getComputedStyle(document.getElementById(id));
+        const terminal = style('bar').backgroundColor;
+        const ink = (id) => [
+          id,
+          over(terminal, style(id).backgroundColor, style(id).color),
+          over(terminal, style(id).backgroundColor),
+        ];
+        return {
+          inks: [ink('key'), ink('armed'), ['empty', over(terminal, style('empty').color), over(terminal)]],
+          composer: over(style('composer').backgroundColor),
+          surface: over(style('surface').backgroundColor),
+        };
+      },
+      [theme, vars]
+    );
+  for (const theme of ['basic', 'light']) {
+    for (const [id, ink, plate] of (await read(theme)).inks) {
+      const ratio = contrast(ink, plate);
+      assert.ok(ratio >= 4.5, `${theme} ${id}: ${ink} on ${plate} = ${ratio.toFixed(2)}`);
+    }
+  }
+  const chosen = await read('dracula', { '--mx-bg-base': '#301050', '--mx-bg-layer-1': '#401860' });
+  assert.equal(chosen.composer, chosen.surface, "the card follows the theme's surface");
+});

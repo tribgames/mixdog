@@ -354,12 +354,13 @@ impl ToolPolicy {
         let account = bound.as_ref().map(|bound| bound.label.as_str()).or_else(|| rq.account.filter(|_| call_name == name));
 
         let called = if call_name == name { resolved } else { rq.tools.resolve(rq.surface.mcp_scope.as_deref(), &call_name) };
-        let kind = called.and_then(|tool| judged_kind(rq.facts, tool.as_ref(), &call_args));
+        let kind = called.as_ref().and_then(|tool| judged_kind(rq.facts, tool.as_ref(), &call_args));
+        let asks = called.filter(|_| kind.is_some()).and_then(|tool| tool.outbound_question(&call_args));
         let cx = self.gate_cx(&rq, self.enricher.as_deref());
         let identity = self.connectors.tool_identity(&call_name);
         let verdict = decide(
             &cx,
-            &GateCall { name: &call_name, identity: &identity, args: &call_args, kind, hook: decision.action, hook_reason: decision.reason.as_deref() },
+            &GateCall { name: &call_name, identity: &identity, args: &call_args, kind, asks, hook: decision.action, hook_reason: decision.reason.as_deref() },
         )
         .await
         .map_err(|error| check_failed(name, &error.0))?;
@@ -431,7 +432,8 @@ impl ToolPolicy {
             HookAction::Ask => {
                 let cx = self.gate_cx(&rq, None);
                 let identity = self.connectors.tool_identity(name);
-                let call = GateCall { name, identity: &identity, args: &rq.args, kind, hook: decision.action, hook_reason: decision.reason.as_deref() };
+                let call =
+                    GateCall { name, identity: &identity, args: &rq.args, kind, asks: None, hook: decision.action, hook_reason: decision.reason.as_deref() };
                 if let Some(reason) = unanswered_hook_ask(&cx, &call).await.map_err(|error| check_failed(name, &error.0))? {
                     return Err(asks(&reason));
                 }
@@ -715,6 +717,10 @@ mod tests {
 
         fn bot_outbound_kind(&self, _args: &Value) -> Option<ActionKind> {
             self.bot_kind
+        }
+
+        fn outbound_question(&self, _args: &Value) -> Option<ActionKind> {
+            self.bot_kind.filter(|kind| *kind == ActionKind::Delete).map(|_| ActionKind::Merge)
         }
 
         async fn call(&self, _ctx: &ToolContext, _args: Value) -> ToolOutcome {
@@ -1280,6 +1286,11 @@ mod tests {
             h.answer(decided(true, None));
             h.run(&h.policy(None), &bot(), "shell", args.clone()).await.expect("approved on the card");
             assert_eq!(h.asks().len(), 1, "{kind:?}: an acting bot is asked");
+            if kind == ActionKind::Delete {
+                let ask = &h.asks()[0];
+                assert_eq!((&ask.payload["outbound"]["category"], ask.action_kind), (&json!("merge"), Some(ActionKind::Delete)), "asks as a merge");
+                assert!(ask.remember.is_empty(), "and is answered once, as a deletion is");
+            }
             let h = shell();
             h.answer(decided(true, None));
             let room = SessionFacts { run: Some(RunKind::Room), ..bot() };

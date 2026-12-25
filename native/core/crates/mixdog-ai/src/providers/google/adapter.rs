@@ -29,6 +29,7 @@ use mixdog_core_api::domain::provider::RetryLineStyle;
 use mixdog_core_api::domain::provider::Role;
 use mixdog_core_api::domain::provider::SendEnd;
 use mixdog_core_api::domain::provider::SendStages;
+use mixdog_core_api::domain::provider::StopReason;
 use mixdog_core_api::domain::provider::StreamEvent;
 use mixdog_core_api::domain::provider::WireCodec;
 use mixdog_core_api::domain::provider::WireDecoder;
@@ -1505,6 +1506,9 @@ impl GoogleStream {
     }
 
     fn require_answer(&mut self, request: &ModelRequest) {
+        if request.options.may_end_empty {
+            return;
+        }
         self.answer_required = true;
         self.after_tool_result = request.messages.iter().rev().find(|m| m.role != Role::System).is_some_and(|m| m.role == Role::Tool);
         // The turn-wide check above judges the first hop; each continued hop is judged on its own answer.
@@ -1709,7 +1713,9 @@ impl GoogleStream {
         for mut event in events {
             match &mut event {
                 StreamEvent::TextDelta(_) | StreamEvent::ToolCallDone(_) => self.produced_output = true,
-                StreamEvent::Completed { stop: None, .. } if self.answer_required && !self.produced_output && !self.after_tool_result => {
+                StreamEvent::Completed { stop: None | Some(StopReason::EndTurn), .. }
+                    if self.answer_required && !self.produced_output && !self.after_tool_result =>
+                {
                     let mut err = ProviderError::new(ErrorKind::Transient, DeliveryState::Accepted);
                     err.code = Some("no_response_text".into());
                     err.message = "the response finished without any answer".into();

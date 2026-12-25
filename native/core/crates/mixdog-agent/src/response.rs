@@ -180,6 +180,16 @@ pub fn is_incomplete(stop: Option<&StopReason>) -> bool {
     }
 }
 
+/// The provider said the turn is over: `end_turn`, or the `stop` chat wires call it. A filter, a cut, a tool stop with no call
+/// and a response that names no reason are not that.
+pub fn ends_turn(stop: Option<&StopReason>) -> bool {
+    match stop {
+        Some(StopReason::EndTurn) => true,
+        Some(StopReason::Other(value)) => value == "stop",
+        _ => false,
+    }
+}
+
 /// A provider-declared continuation: the provider intends to keep sampling
 /// inside the same user turn. Structural only.
 pub fn continuation_signal(stop: Option<&StopReason>) -> Option<&'static str> {
@@ -197,8 +207,8 @@ pub enum Termination {
     Refusal,
     Truncated,
     Empty,
-    /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and it had nothing to say. The last
-    /// answer before it stands.
+    /// Not abnormal: nobody asked the turn anything ([`crate::notice_turn::NoticeTurn`]) and the model ended it with nothing to
+    /// say. It leaves no message, and the last answer before it stands.
     Quiet,
 }
 

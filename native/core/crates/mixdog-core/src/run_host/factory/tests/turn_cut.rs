@@ -136,7 +136,7 @@ struct CutOutcome {
 /// A turn started over `script` through the run host's own observer and sink, not waited for yet.
 struct CutTurn {
     rig: Rig,
-    directory: SessionDirectory,
+    directory: Arc<SessionDirectory>,
     id: ThreadId,
     handle: Arc<mixdog_core_session::session::SessionHandle>,
     provider: Arc<CutScripted>,
@@ -181,7 +181,7 @@ async fn start_cut_turn_with_policy(
     });
     let workspace = tempfile::tempdir().unwrap();
     let rig = Rig::new();
-    let directory = SessionDirectory::new(Arc::new(cut_deps(&rig, &provider, workspace.path())));
+    let directory = Arc::new(SessionDirectory::new(Arc::new(cut_deps(&rig, &provider, workspace.path()))));
     let reply = directory
         .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
         .await
@@ -947,58 +947,85 @@ async fn a_call_id_given_again_after_a_restart_is_a_row_of_its_own() {
     reopened.shutdown().await;
 }
 
-/// A check-in's turn that ends without a word is over: it was sent once, shows and stores no reply, its input row records the end,
-/// the answer before it stays the session's result, and the next request holds the notice and the prompt, no blank reply.
+/// A check-in's turn that ends without a word is over: it was sent once and stores no message, what it thought shows nothing,
+/// the answer before it stays the session's result, whoever reads the turn's answer is told there is none, a session that was
+/// read stays read, and the next request adds to what the turn sent and changes none of it, whether the turn used tools or not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_check_ins_turn_may_end_without_a_word() {
+    use mixdog_core_ports::ports::threads::ThreadState;
     use mixdog_tools::exec::TaskNotifier;
 
     let say = |text: &str| (vec![StreamEvent::TextDelta(text.into()), done()], None);
-    let script = vec![say("the server runs"), (vec![StreamEvent::ReasoningDelta("still serving".into()), done()], None), say("yes")];
-    let turn = start_cut_turn(script, Vec::new()).await;
+    let thinks = vec![StreamEvent::ReasoningDelta("still serving".into()), StreamEvent::Usage(Default::default()), done()];
+    let calls = vec![begins("c1"), tool_call("c1", "echo"), tool_use()];
+    let turn = start_cut_turn(vec![say("the server runs"), (thinks, None), (calls, None), (vec![done()], None), say("it stopped")], Vec::new()).await;
     until_settled(&turn.handle).await;
     let result = turn.handle.header_snapshot()["lastHandoffTurn"].clone();
-    turn.directory.finished(&turn.id, "shell", "task-1:check-in:5", "check-in", "task-1 wrote no output".into()).await;
-    let bodies = || -> Vec<Value> {
+    let stored = |matches: &dyn Fn(&Value) -> bool| {
         let records = turn.rig.store.records(&turn.id);
         let body = |record: &Record| match record {
-            Record::Item(item) => match &item.body {
-                Slot::Inline(body) => Some(body.clone()),
-                Slot::Blob(_) => None,
-            },
-            Record::Amend(amend) => match &amend.body {
-                Slot::Inline(body) => Some(body.clone()),
-                Slot::Blob(_) => None,
-            },
+            Record::Item(item) => Some(item.body.clone()),
             _ => None,
         };
-        records.iter().filter_map(|(_, record)| body(record)).filter(|body| body["role"].is_string()).collect()
+        records.iter().filter_map(|(_, record)| body(record)).filter(|body| matches!(body, Slot::Inline(body) if matches(body))).count()
     };
-    let ended = |body: &Value| body["meta"]["source"] == "task-notification" && body["meta"]["transcript"]["completion"]["status"] == "done";
-    eventually_on_awaiting(
-        || format!("the check-in's end: {:?}", bodies()),
-        &[turn.handle.stepped()],
-        || (bodies().iter().any(ended) && !turn.handle.turn_busy()).then_some(()),
-    )
-    .await;
-    assert_eq!(lock(&turn.provider.requests).len(), 2, "sent once");
-    let header = turn.handle.header_snapshot();
-    assert_eq!((&header["lastHandoff"], &header["lastHandoffTurn"]), (&json!("the server runs"), &result));
-    assert_eq!(shown_rows(&turn.handle.view_items()), ["the server runs", "card ", "thinking [\"still serving\"]"], "no reply row");
+    let messages = || stored(&|body| body["role"] == "user" || body["role"] == "assistant");
+    let quiet_ends = || stored(&|body| body["kind"] == "turndone" && body["reacted"] == true);
+    let read = json!({ "messageCount": messages(), "revision": 1 });
+    let threads = mixdog_core_session::session::thread_state::SessionThreads::new(turn.directory.clone());
+    threads.patch_header(&turn.id, serde_json::Map::from_iter([("readState".to_owned(), read)]), Vec::new()).await.expect("read so far");
+    for (ended, sent) in [(1, 2), (2, 4)] {
+        turn.directory.finished(&turn.id, "shell", &format!("task-1:check-in:{ended}"), "check-in", "task-1 wrote no output".into()).await;
+        eventually_on_awaiting(
+            || format!("check-in {ended}'s end"),
+            &[turn.handle.stepped()],
+            || (quiet_ends() == ended && turn.handle.header_snapshot()["readState"]["revision"] == json!(ended + 1) && !turn.handle.turn_busy()).then_some(()),
+        )
+        .await;
+        assert_eq!(lock(&turn.provider.requests).len(), sent);
+        let header = turn.handle.header_snapshot();
+        assert_eq!((&header["lastHandoff"], &header["lastHandoffTurn"]), (&json!("the server runs"), &result));
+        assert_eq!(header["readState"]["messageCount"], json!(messages()), "nothing to read");
+        assert_eq!(stored(&|body| body["role"] == "assistant" && body["content"] == "" && body.get("toolCalls").is_none()), 0, "no blank message");
+        // As the notifier asks: again while the answer is pending.
+        let told = async {
+            loop {
+                let ask = request("thread/finalAnswer/read", json!({ "threadId": turn.id, "startedAt": 0 }), "op-read");
+                let Reply::Value(answer) = turn.directory.request(ask).await.expect("finalAnswer") else { panic!("a value") };
+                if !answer.is_null() {
+                    return answer;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        };
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(30), told).await.expect("the turn's answer is settled");
+        assert_eq!((&answer["status"], &answer["text"], &answer["reacted"]), (&json!("done"), &json!(""), &json!(true)), "{answer}");
+    }
+    let shown = shown_rows(&turn.handle.view_items());
+    assert!(!shown.iter().any(|row| row.is_empty() || row.starts_with("thinking")), "{shown:?}");
 
-    turn.handle.request(request("turn/start", json!({ "threadId": turn.id, "opId": "op-2", "input": { "prompt": "up?" } }), "op-2")).await.expect("turn/start");
+    turn.directory.finished(&turn.id, "shell", "task-1:check-in:3", "check-in", "task-1 wrote no output".into()).await;
     eventually_on_awaiting(
         || "the next answer".to_owned(),
         &[turn.handle.stepped()],
-        || (turn.handle.header_snapshot()["lastHandoff"] == json!("yes") && !turn.handle.turn_busy()).then_some(()),
+        || (turn.handle.header_snapshot()["lastHandoff"] == json!("it stopped") && !turn.handle.turn_busy()).then_some(()),
+    )
+    .await;
+    eventually_on_awaiting(
+        || "the reply alone is news".to_owned(),
+        &[turn.handle.stepped()],
+        || (turn.handle.header_snapshot()["readState"]["messageCount"] == json!(messages() - 1)).then_some(()),
     )
     .await;
     let requests = lock(&turn.provider.requests).clone();
-    let sent = encode_messages(&anthropic_codec(), &requests[2]);
-    let replies: Vec<&Value> = sent.iter().filter(|message| message["role"] == "assistant").collect();
-    assert_eq!(replies.len(), 1, "{sent:?}");
-    let rest = json!(sent[sent.len() - 2..]).to_string();
-    assert!(rest.contains("wrote no output") && rest.contains("up?"), "{rest}");
+    let ran = |request: &ModelRequest| {
+        let sent = encode_messages(&anthropic_codec(), request);
+        let mut blocks = sent.iter().filter_map(|message| message["content"].as_array()).flatten();
+        let mut result = blocks.find(|block| block["type"] == "tool_result").expect("the call's result").clone();
+        result.as_object_mut().unwrap().remove("cache_control");
+        result
+    };
+    assert_eq!(ran(&requests[3]), ran(&requests[4]), "the result keeps the bytes it was sent with");
     let shown = shown_rows(&turn.handle.view_items());
     assert_eq!(reopened_rows(turn).await, shown);
 }

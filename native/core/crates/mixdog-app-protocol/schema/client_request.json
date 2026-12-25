@@ -1326,7 +1326,10 @@
         "action": {
           "type": "string"
         },
-        "input": true
+        "input": true,
+        "order": {
+          "description": "The place of an `input` action in its sender's queue: `{v: 1, stream, run, seq}` (`RemoteWebrtcRelayInputOrder`). Once one of a run fails, the rest of that run is refused."
+        }
       },
       "required": [
         "action"
@@ -10654,6 +10657,11 @@
             "integer",
             "null"
           ]
+        },
+        "mayEndEmpty": {
+          "default": false,
+          "description": "Nobody waits for an answer: an empty one is not asked for again. A peer that predates this field asks again.",
+          "type": "boolean"
         },
         "modelParameters": true,
         "parallelToolCalls": {
@@ -29371,7 +29379,7 @@
       "type": "object"
     },
     {
-      "description": "UI-originated in-app browser control; forwarded as `host/browser/command`.",
+      "description": "UI-originated in-app browser control; forwarded as `host/browser/command`. Input of one page (`action: \"input\"`) is applied one at a time in the order it arrived.",
       "properties": {
         "id": {
           "$ref": "#/definitions/RequestId"

@@ -60,6 +60,8 @@ export function createRemoteTouchController(options: {
   let mode: 'idle' | 'drag' | 'long' | 'pan' | 'two' | 'scroll' | 'pinch' | 'ended' = 'idle';
   let last: Point | null = null;
   let centroid: Point | null = null;
+  /** What a two-finger scroll began over: it scrolls that to its end, wherever the fingers go meanwhile. */
+  let scrolled: Point | null = null;
   let spread = 0;
   let lastTap: { at: number; x: number; y: number } | null = null;
 
@@ -106,11 +108,11 @@ export function createRemoteTouchController(options: {
       }
       spread = nextSpread;
     } else if (next.x !== centroid.x || next.y !== centroid.y) {
-      const origin = options.page(next.x, next.y);
-      if (origin) {
+      scrolled ??= options.page(next.x, next.y);
+      if (scrolled) {
         // Fingers moving up scroll the page down.
         const delta = options.pageDelta(centroid.x - next.x, centroid.y - next.y);
-        options.send({ type: 'wheel', ...origin, deltaX: delta.x, deltaY: delta.y });
+        options.send({ type: 'wheel', ...scrolled, deltaX: delta.x, deltaY: delta.y });
       }
     }
     centroid = next;
@@ -148,6 +150,7 @@ export function createRemoteTouchController(options: {
       clearTimer();
       release();
       mode = options.pinch ? 'two' : 'scroll';
+      scrolled = null;
       centroid = center();
       spread = spreadOf();
     },

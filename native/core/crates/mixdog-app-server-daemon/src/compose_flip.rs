@@ -6467,7 +6467,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     ));
     let _ = live_view_slot.set(Arc::downgrade(&live_view));
     live_view.follow_presence(built_remote.registry.clone());
-    browser_input.bind(Arc::new(crate::live_view::LiveInputGate(Arc::downgrade(&live_view))));
+    live_view.bind_input(browser_input);
     visualize_panes
         .bind_push(Arc::new(crate::domain_seams::remote::VisualizeNotifications { notifier: b.notifier.clone(), registry: built_remote.registry.clone() }));
     builder.register(live_view.clone())?;

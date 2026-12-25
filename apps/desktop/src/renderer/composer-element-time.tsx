@@ -22,6 +22,8 @@ interface TurnTime {
 
 const NO_ITEMS: readonly TranscriptItem[] = [];
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
+/** The last end that has a length to show: a turn that ended without a word has none. */
+const lastTimedEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone' && item.reacted !== true);
 
 /** The row that ended the conversation's last finished turn. */
 export function lastTurnEndOf(snapshot: Snapshot | null): TranscriptItem | undefined {
@@ -32,7 +34,8 @@ export function lastTurnEndOf(snapshot: Snapshot | null): TranscriptItem | undef
 function turnTimeOf(snapshot: Snapshot | null): TurnTime {
   const spinner = asRecord(snapshot?.spinner);
   const turn = spinner && spinner.active !== false && spinner.mode !== 'resuming' ? spinner : null;
-  const end = lastTurnEndOf(snapshot);
+  const items = snapshot?.items ?? NO_ITEMS;
+  const end = items[lastTimedEnd(items)];
   return {
     busy: snapshot?.busy === true,
     startedAt: Number(turn?.startedAt) || 0,

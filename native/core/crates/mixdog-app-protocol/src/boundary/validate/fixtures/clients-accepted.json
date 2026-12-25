@@ -4960,7 +4960,8 @@
     "method": "browser/command",
     "params": {
       "action": "action-1",
-      "input": {}
+      "input": {},
+      "order": {}
     },
     "source": "apps/desktop/src/renderer/remote-protocol-browser.ts:browser/command",
     "case": "every optional field"

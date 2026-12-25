@@ -94,6 +94,38 @@ async fn an_unpaired_viewer_stops_the_pictures_at_once() {
     assert_eq!(view_requests(&desktop).last().map(|(on, _)| *on), Some(false));
 }
 
+/// The order of a phone's input to a page lives as long as its stream of the page: a run that failed stays refused while the page is
+/// streamed, also under a renewal, and is forgotten once the stream ends or the phone is unpaired.
+#[tokio::test]
+async fn the_order_of_a_phones_input_ends_with_its_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let desktop = Arc::new(Desktop(Mutex::default()));
+    let live = service(&desktop, dir.path());
+    let slot = Arc::new(mixdog_exthost::InputGateSlot::default());
+    live.bind_input(slot.clone());
+    let browser = mixdog_exthost::BrowserService::new(desktop.clone()).with_input_gate(slot);
+    let control = async |kind: &str, seq: u64| {
+        let params = json!({
+            "action": "input", "input": { "type": kind, "session_id": "sess_1" },
+            "order": { "v": 1, "stream": "q1", "run": 1, "seq": seq },
+        });
+        let ctx = CallContext::connection(ConnectionId(1), Origin::Relay, tokio_util::sync::CancellationToken::new());
+        browser.call(CoreRequest { method: Method("browser/command"), params, op: None, ctx }).await.is_ok()
+    };
+    live.call(stream_call(1, true)).await.unwrap();
+    assert!(!control("no such control", 1).await);
+    live.call(stream_call(1, true)).await.unwrap();
+    assert!(!control("reload", 2).await, "behind the failed one of its run");
+    live.call(stream_call(1, false)).await.unwrap();
+    live.call(stream_call(1, true)).await.unwrap();
+    assert!(control("reload", 3).await);
+    assert!(!control("no such control", 4).await);
+    assert!(!control("reload", 5).await);
+    live.unpaired(ConnectionId(1));
+    live.call(stream_call(1, true)).await.unwrap();
+    assert!(control("reload", 6).await);
+}
+
 fn signal_call(connection: u64, signal: Value) -> CoreRequest {
     CoreRequest {
         method: Method("browser/webrtcSignal"),

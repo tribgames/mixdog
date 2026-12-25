@@ -37,6 +37,7 @@ function webrtcHostApi({ fit = false } = {}) {
     remoteBrowserDrive: true,
     remoteBrowserWebrtc: 1,
     remoteBrowserFit: fit,
+    remoteBrowserInputOrder: true,
     remoteBrowserStream: async (sessionId, options) => {
       state.streams.push([sessionId, options]);
       if (state.fail?.(options)) throw new Error('relay call failed');
@@ -114,19 +115,23 @@ test('a browserWebrtc host keeps its geometry: no viewport on start or resize', 
     assert.deepEqual(viewports, [], 'the page is not re-laid out to the phone');
   }));
 
-test('a browserWebrtc host streams taps without waiting for replies', () =>
+async function tapPage() {
+  const content = document.querySelector('.browser-remote-content');
+  content.setPointerCapture = () => {};
+  const touch = (type) => {
+    const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 50, clientY: 25 });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    Object.defineProperty(event, 'pointerType', { value: 'touch' });
+    content.dispatchEvent(event);
+  };
+  await act(async () => touch('pointerdown'));
+  await act(async () => touch('pointerup'));
+  await flush();
+}
+
+test('a host that orders input takes taps without waiting for replies', () =>
   withWebrtcPane(async (state) => {
-    const content = document.querySelector('.browser-remote-content');
-    content.setPointerCapture = () => {};
-    const touch = (type) => {
-      const event = new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: 50, clientY: 25 });
-      Object.defineProperty(event, 'pointerId', { value: 1 });
-      Object.defineProperty(event, 'pointerType', { value: 'touch' });
-      content.dispatchEvent(event);
-    };
-    await act(async () => touch('pointerdown'));
-    await act(async () => touch('pointerup'));
-    await flush();
+    await tapPage();
     const tap = state.ordered.filter(({ input }) => input.type === 'pointer');
     assert.deepEqual(
       tap.map(({ input, order }) => [input.phase, order.seq]),
@@ -139,6 +144,26 @@ test('a browserWebrtc host streams taps without waiting for replies', () =>
     );
     assert.ok(tap.every(({ order }) => order.run === 1 && order.stream === tap[0].order.stream));
   }));
+
+test('an older browserWebrtc host takes a tap step by step, each after the reply before it', () =>
+  withWebrtcPane(async (state) => {
+    window.mixdogDesktop.remoteBrowserInputOrder = undefined;
+    const replies = [];
+    window.mixdogDesktop.remoteBrowserControl = (_sessionId, input) => {
+      state.plain.push(input.phase);
+      return new Promise((resolve) => replies.push(resolve));
+    };
+    await tapPage();
+    assert.deepEqual(state.plain, ['mouseMoved']);
+    replies[0]();
+    await flush();
+    assert.deepEqual(state.plain, ['mouseMoved', 'mousePressed']);
+    replies[1]();
+    await flush();
+    assert.deepEqual(state.plain, ['mouseMoved', 'mousePressed', 'mouseReleased']);
+    assert.deepEqual(state.ordered, []);
+  }));
+
 /** A pane on a browserWebrtc host whose content box is `box.current` CSS px at DPR 2. */
 async function fitPane({ fit = true } = {}) {
   const state = webrtcHostApi({ fit });

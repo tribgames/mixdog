@@ -113,6 +113,8 @@ struct Agent {
     holds_fallback: bool,
     /// The round (counted from 1 over every turn it ran) its quota runs out on, after it began the round.
     quota_on_round: Option<usize>,
+    /// The stop reason its finished turns report.
+    stops: Option<&'static str>,
 }
 
 /// When the stand-in agent's spent quota resets.
@@ -428,7 +430,7 @@ impl OutsideAgents for Agent {
             termination: None,
             iterations: 1,
             tool_calls_total: 0,
-            stop_reason: None,
+            stop_reason: self.stops.map(str::to_owned),
         }))
     }
 

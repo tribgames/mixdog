@@ -6625,6 +6625,11 @@
             "null"
           ]
         },
+        "mayEndEmpty": {
+          "default": false,
+          "description": "Nobody waits for an answer: an empty one is not asked for again. A peer that predates this field asks again.",
+          "type": "boolean"
+        },
         "modelParameters": true,
         "parallelToolCalls": {
           "type": [

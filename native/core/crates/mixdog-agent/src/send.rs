@@ -430,6 +430,7 @@ impl Run {
         options.send_identity = self.send_identity.clone();
         options.send_identity.turn_cancel = Some(self.provider_turn.token().clone());
         options.provider_state = self.provider_state.clone();
+        options.may_end_empty = self.no_tool.notice_turn.is_some();
         let provider = Arc::clone(&self.provider);
         options.send_group = Some(self.send_group.get_or_insert_with(|| SendGroup::new(provider)).id.clone());
         // The output-limit escalation is one-shot: this attempt alone carries it.

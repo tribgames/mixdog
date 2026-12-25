@@ -74,6 +74,25 @@ async fn an_outside_agents_finished_turn_without_text_keeps_an_empty_result_for_
     assert!(header["lastHandoffTurn"].as_str().is_some_and(|turn| !turn.is_empty()), "{header:?}");
 }
 
+/// A check-in's turn an outside agent ended without a word leaves the result before it, unless the agent named no end; the same
+/// end of a task's result, in a session somebody waits for, is an empty result as any other turn's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_outside_agents_silent_end_of_a_check_in_keeps_the_result_before_it() {
+    use mixdog_tools::exec::TaskNotifier;
+
+    let bots = json!({ "agentId": "ann", "sessionId": "sess_home_ann" });
+    for (stops, notice, origin, kept) in
+        [(Some("end_turn"), "task-1:check-in:5", Value::Null, "serving"), (Some("end_turn"), "task-1", bots, ""), (None, "task-1:check-in:5", Value::Null, "")]
+    {
+        let agent = Arc::new(Agent { silent: true, stops, ..Agent::default() });
+        let header = json!({ "provider": "outside", "model": "default", "lastHandoff": "serving", "taskOrigin": origin });
+        let (world, id, handle) = on_agents_route(&agent, &[], header).await;
+        world.directory.finished(&id, "shell", notice, "completed", "task-1 wrote no output".into()).await;
+        until(&world, &handle, "the agent's turn", || !lock(&agent.turns).is_empty()).await;
+        assert_eq!(handle.live_header().header()["lastHandoff"], kept, "{stops:?} {notice}");
+    }
+}
+
 /// The asks the world's sessions recorded where the statusline footer reads a route's spend, every one written.
 async fn recorded_asks(world: &World) -> Vec<Value> {
     world.gateway.flush_final().await;

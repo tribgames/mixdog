@@ -276,6 +276,12 @@ pub fn required_text(value: Option<&mixdog_protocol::JsonValue>, maximum: usize)
     (!text.is_empty() && mixdog_js::utf16_len(text) <= maximum).then_some(text)
 }
 
+/// The browser session whose page an `input` action of `browser/command` drives (`session_id` of its input, as the domain reads
+/// it). `None` for any other action, and for one the domain refuses.
+pub fn browser_input_page<'a>(action: &str, input: Option<&'a mixdog_protocol::JsonValue>) -> Option<&'a str> {
+    if action == "input" { required_text(input?.get("session_id"), 256) } else { None }
+}
+
 /// `path.isAbsolute` of Node on the platform the core runs on: on Windows a leading `/` or `\`, or a drive letter, `:` and a
 /// separator; elsewhere a leading `/`.
 pub fn path_is_absolute(path: &str) -> bool {

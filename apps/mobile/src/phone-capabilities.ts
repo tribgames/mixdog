@@ -21,6 +21,7 @@ export interface PeerFlags {
   peerSecretInput: boolean;
   peerBrowserWebrtc: number;
   peerBrowserFit: boolean;
+  peerBrowserInputOrder: boolean;
   peerMediaE2ee: boolean;
 }
 
@@ -48,6 +49,7 @@ export function peerFlagsOf(capabilities: ServerCapabilities): PeerFlags {
     peerSecretInput: on('secretInput'),
     peerBrowserWebrtc: typeof remote.browserWebrtc === 'number' ? remote.browserWebrtc : 0,
     peerBrowserFit: on('browserFit'),
+    peerBrowserInputOrder: on('browserInputOrder'),
     peerMediaE2ee: on('mediaE2ee'),
   };
 }

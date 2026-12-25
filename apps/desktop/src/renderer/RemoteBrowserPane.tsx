@@ -14,7 +14,7 @@ import {
 import type { DesktopRemoteBrowserControl } from '../shared/contract';
 import { remoteBrowserDriveViewport, remoteBrowserImagePoint } from '../shared/remote-browser';
 import { useCompositionFinisher } from './remote-composition';
-import { remoteWebrtcHost } from './remote-webrtc-bridge';
+import { remoteBrowserInputOrdered, remoteWebrtcHost } from './remote-webrtc-bridge';
 import { remotePinchMaxZoom } from './remote-view-zoom';
 import { useNarrowToolbar, useRemoteFrameZoom, useRemoteView, type RemoteZoom } from './remote-browser-view';
 import { useRemoteWebrtc } from './use-remote-webrtc';
@@ -217,7 +217,7 @@ function useRemotePageInput({
             await api.remoteBrowserControlOrdered(ownerSessionId, input, order);
           else await api?.remoteBrowserControl?.(ownerSessionId, input);
         },
-        pipelined: () => remoteWebrtcHost(api),
+        pipelined: () => remoteBrowserInputOrdered(api),
         failure: (message) => setActionFailure(browserInputNotice(message)),
         settled: () => {},
         lost: typingLost,
@@ -241,12 +241,13 @@ function useRemotePageInput({
           setActionFailure('');
           return routeRef.current ? routeRef.current(input) : inputQueue.enqueue(input);
         },
+        pipelined: () => remoteBrowserInputOrdered(api),
         failure: (message) => setActionFailure(browserInputNotice(message)),
         secretField: () => secretFieldRef.current,
         lost: typingLost,
         shortcut: (name) => shortcutRef.current(name),
       }),
-    [inputQueue, frameRef, setActionFailure, routeRef, secretFieldRef, typingLost]
+    [api, inputQueue, frameRef, setActionFailure, routeRef, secretFieldRef, typingLost]
   );
   // The phone's typing bar sends at once (what is typed stays in the bar until
   // send), so no half-typed syllable ever needs finishing before a touch; the

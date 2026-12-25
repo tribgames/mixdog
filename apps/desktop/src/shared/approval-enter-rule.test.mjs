@@ -54,6 +54,8 @@ test('what a bare Enter does not allow has no once decision', () => {
   for (const approval of [
     { kind: 'outbound', outbound: { category: 'payment' } },
     { kind: 'outbound', outbound: { category: 'delete' } },
+    { kind: 'outbound', outbound: { category: 'merge', details: { effect: 'unverified' } } },
+    { kind: 'outbound', outbound: { category: 'comment', details: { effect: 'unverified' } } },
     { kind: 'approval', name: 'office', args: { action: 'rollback' } },
     { kind: 'approval', name: 'office', args: { action: 'discard' } },
     { kind: 'connector' },

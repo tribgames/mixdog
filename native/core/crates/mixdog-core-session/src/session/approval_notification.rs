@@ -4,7 +4,7 @@
 //! The rule is the core's, whatever the phone offered: Deny answers as the card's 거절 (`{approved: false}`); Allow answers
 //! once with the very decision this PC's card sends for its 한 번만 허용, and only for the approval the thread shows now where
 //! that card allows it with a bare Enter (`shared/approval-enter-rule.ts` `approvalAllowOnceDecision`, read by
-//! `push-notifier.ts` `approvalAllowDecision`); any other Allow (a payment, a permanent delete, an Office rollback or discard,
+//! `push-notifier.ts` `approvalAllowDecision`); any other Allow (a payment, a permanent delete, an effect read from a command alone, an Office rollback or discard,
 //! a connector widening, an always-only permission, a sign-in, a takeover, a secret, a question) is not taken and answers
 //! `open`. The answer goes through the thread's one decision path, stamped with the answering connection's device.
 
@@ -32,6 +32,7 @@ use mixdog_core_api::domain::approval::ApprovalRequest;
 use mixdog_protocol::Origin;
 
 use super::SessionDirectory;
+use super::room_approval::effect_unverified;
 use super::room_approval::tool_approval;
 
 /// `requiredString(id, 'approval id', 1_024)`.
@@ -92,7 +93,7 @@ fn pointer_only(request: &Map<String, Value>) -> bool {
 /// `state.toolApproval`); `None` where a bare Enter does not allow it once.
 pub fn allow_once_decision(approval: &Value) -> Option<Value> {
     let request = record(Some(approval))?;
-    if pointer_only(request) {
+    if pointer_only(request) || effect_unverified(request) {
         return None;
     }
     let kind = or_text(request.get("kind"), "approval");
@@ -120,7 +121,8 @@ fn bare_allow(result: &Value) -> bool {
 /// Node's remote `resolveToolApprovalForSession` (remote-session-methods.ts:168-183): a bare Allow (`approved` with no `response`) from a
 /// device over the relay, for the approval the thread shows now where only a click on its card may allow it (push-notifier.ts
 /// `approvalPointerOnly`), is not taken. Checked where every answer is decided (the actor's `Ctl::Decide`), whichever route it came
-/// by. Remote is the transport the answer was admitted by (`Decision.origin`): the relay. This PC's connections and an SSH tunnel's
+/// by. An older client's card has no other Allow for a category it does not know, so an unverified effect is not refused here.
+/// Remote is the transport the answer was admitted by (`Decision.origin`): the relay. This PC's connections and an SSH tunnel's
 /// (a TUI on this PC reached over SSH, which Node served through its local path) answer unchecked, as Node's IPC path does.
 pub(super) fn refuses_remote_allow(origin: Origin, shown: Option<&ApprovalRequest>, request: &ServerRequestId, result: &Value) -> bool {
     if origin != Origin::Relay || result.get("approved") != Some(&Value::Bool(true)) {

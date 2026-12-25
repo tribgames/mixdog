@@ -399,12 +399,14 @@ One reliable, ordered channel (`mixdog-input`), JSON text:
 
 ## Ordered relay input
 
-On a host that advertises `browserWebrtc` the phone may pipeline relay input:
+On a host that advertises `browserInputOrder` the phone pipelines relay input;
+an older one may swap two controls it holds at once, so there each waits for the
+answer before it:
 `browserRemoteControl([sessionId, control, order])` with
 `order = {v: 1, stream, run, seq}` (`RemoteWebrtcRelayInputOrder`). The service
-keeps `{stream, run, lastSeq, poisoned}` per client × session and judges each
-ordered control where relay page input executes — general-lane writes, one at
-a time in decode order:
+keeps `{stream, run, lastSeq, poisoned}` per client × session the client streams,
+from its first ordered control until that stream ends, and judges each ordered control where page input executes, one at a time per page in the order
+it arrived (`browser/command`'s `browserInput` scope):
 
 1. a new `stream` resets the state;
 2. `run` below the current: refused, not dispatched;
@@ -413,7 +415,8 @@ a time in decode order:
 5. `poisoned`: refused; else dispatched — a dispatch that throws sets
    `poisoned` and its error is the reply.
 
-A control without an order keeps the unordered behaviour. The WebRTC input gate
+A control without an order, or for a page its client does not stream, is applied in its turn, whatever failed
+before it. The phone's tab controls carry none: it sends what comes after one once that one is answered. The WebRTC input gate
 (relay input refused while the channel owns input) applies to both, at decode.
 
 ## Sender

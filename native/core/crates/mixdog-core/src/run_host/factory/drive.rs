@@ -1241,7 +1241,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     let preloaded_after_input = committed_after_input.clone();
     let agent = mixdog_store::agent_mode::is_agent_owner(&header);
     let input_rows = std::iter::once(&input_body).chain(committed_after_input.iter().map(|(_, row)| row));
-    let notice_turn = mixdog_agent::notice_turn::NoticeTurn::started_by(input_rows, agent);
+    let notice_turn = mixdog_agent::notice_turn::NoticeTurn::started_by(input_rows, mixdog_agent::notice_turn::owes_report(&header));
     let started = starting_messages(&sink, &header, stored_ids.into_iter().zip(prior), (input_item, input, input_body), committed_after_input);
     let messages = match started {
         Ok(messages) => messages,
@@ -1308,6 +1308,7 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
         sink: sink.clone(),
         transcript: turn_transcript.clone(),
         agent_route,
+        holds_thinking: notice_turn.is_some(),
     });
     let closing = observer.clone();
 
@@ -1369,7 +1370,12 @@ async fn drive_loop(ctx: &DriveContext, state: LoopState) -> PhaseOutcome {
     drop(hears_search);
     // The model work is over: the watchdog, which judges only that, stops here.
     drop(watchdog);
-    closing.end_reasoning();
+    let quiet = matches!(&result, Ok(output) if output.termination == Some(Termination::Quiet));
+    if quiet {
+        closing.withdraw_reasoning();
+    } else {
+        closing.end_reasoning();
+    }
     // No hint is published once the run's outcome is on its way: the run owns the runtime section.
     hints.finish().await;
     quiet_watch.finish().await;

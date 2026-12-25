@@ -6,6 +6,9 @@
 //! `requiredSessionId`, checked before anything is forwarded.
 
 use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 
 use async_trait::async_trait;
 use mixdog_core_api::CoreError;
@@ -15,6 +18,7 @@ use mixdog_core_api::HostCapability;
 use mixdog_core_api::HostChannel;
 use mixdog_core_api::Reply;
 use mixdog_core_api::browser_action;
+use mixdog_core_api::call::Caller;
 use mixdog_core_api::ids::ConnectionId;
 use mixdog_core_api::ids::Method;
 use mixdog_core_api::service::Admit;
@@ -22,6 +26,9 @@ use mixdog_protocol::Origin;
 use serde_json::Map;
 use serde_json::Value;
 
+use crate::browser_input_order::InputOrder;
+use crate::browser_input_order::RelayInputOrder;
+use crate::browser_input_order::Verdict;
 use crate::browser_validate::validate_ui_action;
 use crate::host_forward::forward;
 
@@ -50,19 +57,41 @@ fn relay_admit(action: &str, input: &mut Option<Value>) -> Result<(), CoreError>
 /// `remote-relay-client-calls.ts:338-350`); the composition binds the live view's relay once it is built.
 pub trait RelayInputGate: Send + Sync {
     fn allowed(&self, connection: ConnectionId, session: &str) -> bool;
+    /// Whether the connection streams the page of `session` now; [`InputGateSlot::stream_ended`] is told when it no longer does.
+    /// Asked with the order's state locked.
+    fn streams(&self, connection: ConnectionId, session: &str) -> bool;
 }
 
 #[derive(Default)]
-pub struct InputGateSlot(std::sync::OnceLock<Arc<dyn RelayInputGate>>);
+pub struct InputGateSlot {
+    gate: std::sync::OnceLock<Arc<dyn RelayInputGate>>,
+    order: Mutex<RelayInputOrder>,
+}
 
 impl InputGateSlot {
     pub fn bind(&self, gate: Arc<dyn RelayInputGate>) {
-        let _ = self.0.set(gate);
+        let _ = self.gate.set(gate);
+    }
+
+    /// The connection no longer streams the page: the order of its input is let go.
+    pub fn stream_ended(&self, connection: ConnectionId, session: &str) {
+        self.order().forget(connection, session);
+    }
+
+    fn order(&self) -> MutexGuard<'_, RelayInputOrder> {
+        self.order.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Judges input for a page the connection streams, the only pages an order is kept for; `None` for any other.
+    fn admit(&self, connection: ConnectionId, session: &str, order: &InputOrder) -> Option<Verdict> {
+        let mut held = self.order();
+        self.gate.get().filter(|gate| gate.streams(connection, session))?;
+        Some(held.admit(connection, session, order))
     }
 
     /// Unbound (no live view, as Node's `deps.webrtc` absent): input runs.
     fn allowed(&self, connection: ConnectionId, session: &str) -> bool {
-        self.0.get().is_none_or(|gate| gate.allowed(connection, session))
+        self.gate.get().is_none_or(|gate| gate.allowed(connection, session))
     }
 }
 
@@ -76,28 +105,43 @@ fn is_relay_page_input(input: Option<&Value>) -> bool {
 
 pub struct BrowserService {
     channel: Arc<dyn HostChannel>,
-    gate: Option<Arc<InputGateSlot>>,
+    gate: Arc<InputGateSlot>,
 }
 
 impl BrowserService {
     /// Commands go to the desktop that claimed the host role and declared `browser`.
     pub fn new(channel: Arc<dyn HostChannel>) -> Self {
-        Self { channel, gate: None }
+        Self { channel, gate: Arc::default() }
     }
 
     /// A phone's page input is refused while the WebRTC channel owns it.
     pub fn with_input_gate(mut self, gate: Arc<InputGateSlot>) -> Self {
-        self.gate = Some(gate);
+        self.gate = gate;
         self
     }
-}
 
-#[async_trait]
-impl DomainService for BrowserService {
-    async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
-        if req.method.as_str() != "browser/command" {
-            return Err(CoreError::InvalidParams { path: "method".into(), expected: "browser/command".into() });
+    /// Input that names its place in its sender's queue: refused behind a failure of its run, and its own failure ends the run. For a
+    /// page its sender does not stream (a press let go as the pane closes) it runs as input without a place.
+    async fn ordered(&self, req: CoreRequest, order: &Value) -> Result<Reply, CoreError> {
+        let order = InputOrder::parse(order).map_err(|malformed| refused(format!("remote webrtc {} is invalid.", malformed.0)))?;
+        let page = crate::domain_visualize::required_session_id(req.params.get("input").and_then(|input| input.get("session_id")));
+        let (Caller::Connection(connection), Ok(page)) = (req.ctx.caller.clone(), page) else {
+            return self.command(req).await;
+        };
+        match self.gate.admit(connection, &page, &order) {
+            None => self.command(req).await,
+            Some(Verdict::Refuse(why)) => Err(refused(why.to_owned())),
+            Some(Verdict::Dispatch) => {
+                let outcome = self.command(req).await;
+                if outcome.is_err() {
+                    self.gate.order().failed(connection, &page, &order);
+                }
+                outcome
+            }
         }
+    }
+
+    async fn command(&self, req: CoreRequest) -> Result<Reply, CoreError> {
         let action =
             req.params.get("action").and_then(Value::as_str).ok_or_else(|| CoreError::InvalidParams { path: "action".into(), expected: "a string".into() })?;
         let mut input = req.params.get("input").cloned();
@@ -107,9 +151,9 @@ impl DomainService for BrowserService {
             // session, its relay page input is refused.
             if action == "input"
                 && is_relay_page_input(input.as_ref())
-                && let (Some(gate), mixdog_core_api::call::Caller::Connection(connection)) = (&self.gate, &req.ctx.caller)
+                && let Caller::Connection(connection) = &req.ctx.caller
                 && let Some(session) = input.as_ref().and_then(|input| input.get("session_id")).and_then(Value::as_str)
-                && !gate.allowed(*connection, session)
+                && !self.gate.allowed(*connection, session)
             {
                 return Err(refused(WEBRTC_OWNS_INPUT.to_owned()));
             }
@@ -125,6 +169,20 @@ impl DomainService for BrowserService {
         }
         let result = forward(&*self.channel, HostCapability::Browser, "browser", "host/browser/command", Value::Object(command), &req.ctx.cancel).await?;
         Ok(Reply::Value(result))
+    }
+}
+
+#[async_trait]
+impl DomainService for BrowserService {
+    async fn call(&self, req: CoreRequest) -> Result<Reply, CoreError> {
+        if req.method.as_str() != "browser/command" {
+            return Err(CoreError::InvalidParams { path: "method".into(), expected: "browser/command".into() });
+        }
+        let order = req.params.get("order").filter(|_| req.params.get("action").and_then(Value::as_str) == Some("input")).cloned();
+        match order {
+            Some(order) => self.ordered(req, &order).await,
+            None => self.command(req).await,
+        }
     }
 
     fn methods(&self) -> &'static [&'static str] {
@@ -173,6 +231,49 @@ mod tests {
         fn allowed(&self, _: ConnectionId, session: &str) -> bool {
             self.0 || session != "s1"
         }
+
+        fn streams(&self, _: ConnectionId, session: &str) -> bool {
+            matches!(session, "s1" | "s2")
+        }
+    }
+
+    fn streaming(channel: &Arc<MockHostChannel>) -> (BrowserService, Arc<InputGateSlot>) {
+        let slot = Arc::new(InputGateSlot::default());
+        slot.bind(Arc::new(Owned(true)));
+        (BrowserService::new(channel.clone()).with_input_gate(slot.clone()), slot)
+    }
+
+    fn placed(session: &str, input_type: &str, run: u64, seq: u64) -> CoreRequest {
+        let mut request = relay_request("input", json!({ "type": input_type, "session_id": session }));
+        request.params["order"] = json!({ "v": 1, "stream": "q1", "run": run, "seq": seq });
+        request
+    }
+
+    /// The order is kept for the pages a phone streams and no other, under one name each, and goes when the stream does; input for
+    /// another page still runs, and an invalid id is refused as ever.
+    #[tokio::test]
+    async fn an_order_is_kept_only_for_the_pages_a_phone_streams_and_as_long() {
+        let channel = Arc::new(MockHostChannel::default());
+        channel.claim(HostCapability::Browser);
+        channel.reply(Method("host/browser/command"), json!({}));
+        let (service, slot) = streaming(&channel);
+        for n in 0..200 {
+            service.call(placed(&format!("fresh-{n}"), "reload", 1, 1)).await.unwrap();
+            let Err(CoreError::DomainError { message, .. }) = service.call(placed(&format!("{}!{n}", "x".repeat(4096)), "reload", 1, 1)).await else {
+                panic!("refused")
+            };
+            assert_eq!(message.as_deref(), Some("session id is invalid."));
+        }
+        assert_eq!(slot.order().len(), 0);
+        service.call(placed("s1", "reload", 1, 1)).await.unwrap();
+        assert!(service.call(placed(" s1 ", "no such control", 1, 2)).await.is_err());
+        assert!(service.call(placed("s1", "reload", 1, 3)).await.is_err(), "the same page under a padded id");
+        assert!(service.call(placed("\ts1", "reload", 1, 4)).await.is_err());
+        service.call(placed("s2", "reload", 1, 1)).await.unwrap();
+        assert_eq!(slot.order().len(), 2);
+        slot.stream_ended(ConnectionId(1), "s1");
+        assert_eq!(slot.order().len(), 1);
+        service.call(placed("s1", "reload", 1, 5)).await.unwrap();
     }
 
     /// While the WebRTC channel owns a phone's input for a session, its relay gestures are refused with Node's text and reach no
@@ -197,6 +298,36 @@ mod tests {
         call(Origin::Relay, json!({ "type": "reload", "session_id": "s1" })).await.unwrap();
         call(Origin::Relay, json!({ "type": "key", "session_id": "s2" })).await.ok();
         assert!(!channel.sent().is_empty());
+    }
+
+    /// Ordered input behind a failure of its run is refused and reaches no page; a newer run, another page and input without an order
+    /// run, and the order itself never reaches the host.
+    #[tokio::test]
+    async fn input_behind_a_failed_one_of_its_run_is_refused() {
+        let channel = Arc::new(MockHostChannel::default());
+        channel.claim(HostCapability::Browser);
+        channel.reply(Method("host/browser/command"), json!({}));
+        let (service, _) = streaming(&channel);
+        let send = |session: &str, input_type: &str, order: Option<Value>| {
+            let ctx = CallContext::connection(ConnectionId(1), Origin::Relay, tokio_util::sync::CancellationToken::new());
+            let mut params = json!({ "action": "input", "input": { "type": input_type, "session_id": session } });
+            if let Some(order) = order {
+                params["order"] = order;
+            }
+            service.call(CoreRequest { method: Method("browser/command"), params, op: None, ctx })
+        };
+        let place = |run: u64, seq: u64| Some(json!({ "v": 1, "stream": "q1", "run": run, "seq": seq }));
+        send("s1", "reload", place(1, 1)).await.unwrap();
+        assert_eq!(channel.sent()[0].2, json!({ "action": "input", "input": { "type": "reload", "session_id": "s1" } }));
+        assert!(send("s1", "no such control", place(1, 2)).await.is_err());
+        let CoreError::DomainError { message, .. } = send("s1", "reload", place(1, 3)).await.unwrap_err() else { panic!("a refusal") };
+        assert_eq!(message.as_deref(), Some("Remote Browser Use input behind a failed one; input was not sent."));
+        assert_eq!(channel.sent().len(), 1);
+        send("s2", "reload", place(1, 1)).await.unwrap();
+        send("s1", "reload", None).await.unwrap();
+        send("s1", "reload", place(2, 4)).await.unwrap();
+        assert_eq!(channel.sent().len(), 4);
+        assert!(send("s1", "reload", Some(json!({ "v": 2 }))).await.is_err());
     }
 
     /// A desktop window's socket (loopback, or an SSH forward) is a `Local` / `Ssh` connection, never `Relay`: a window's command

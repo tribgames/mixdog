@@ -772,8 +772,8 @@ export interface RemoteWebrtcReceiverStats {
 
 /**
  * The order a phone sends beside each relay control on a host that advertises
- * `browserWebrtc`, so relay input can be pipelined. Kept per client × session,
- * judged in decode order:
+ * `browserInputOrder`, so relay input can be pipelined. Kept per client × session,
+ * judged in the order it arrives:
  * - a new `stream` starts fresh (run and seq forgotten);
  * - `run` older than the newest seen: refused, not dispatched;
  * - `run` newer: adopted, and the run is no longer poisoned;
@@ -781,7 +781,7 @@ export interface RemoteWebrtcReceiverStats {
  * - a poisoned run: refused; otherwise dispatched, and a dispatch that throws
  *   poisons the run (its error is the reply), so nothing sent behind an
  *   uncertain failure is applied.
- * A control without an order keeps the unordered behaviour.
+ * A control without an order is applied in its turn, whatever failed before it.
  */
 export interface RemoteWebrtcRelayInputOrder {
   v: typeof REMOTE_WEBRTC_VERSION;

@@ -20,7 +20,7 @@ function agentOwnName(agent: DesktopAgentPoolRow, lead: boolean): string {
 }
 
 function stepGlyph(state: DesktopAgentActivityState, finished: boolean): StepGlyph {
-  if (state === 'cancelled') return 'dropped';
+  if (state === 'cancelled' || state === 'failed') return 'dropped';
   return finished ? 'complete' : 'active';
 }
 

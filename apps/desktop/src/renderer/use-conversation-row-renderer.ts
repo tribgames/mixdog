@@ -274,7 +274,7 @@ function toolRoundAside(
   const { asked, waiting } = splitAskUser(items, cardKey !== undefined, cardKey);
   if (asked.length || waiting) return undefined;
   const withLines = (node: ReactNode): ReactNode => withHandoffLines(handoffLines, node);
-  const terminalRuns = desktopToolActivityTerminalRuns(items).length;
+  const terminalRuns = desktopToolActivityTerminalRuns(items, disclosureScope).length;
   if (connectorCards) {
     // A round that connected an account and ran a command keeps both; the command's line, there before the card, is
     // not part of what arrives.

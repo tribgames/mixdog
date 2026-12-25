@@ -14,8 +14,13 @@ import { asRecord } from './text-format';
 
 type Client = ProtocolClient<SessionFold>;
 
-const command = (host: PhoneProtocolHost, action: string, input?: Record<string, unknown>): Promise<unknown> =>
-  rpc(host, 'browser/command', input ? { action, input } : { action });
+const command = (
+  host: PhoneProtocolHost,
+  action: string,
+  input?: Record<string, unknown>,
+  order?: unknown
+): Promise<unknown> =>
+  rpc(host, 'browser/command', { action, ...(input ? { input } : {}), ...(order == null ? {} : { order }) });
 
 const hostState = (client: Client, key: string): unknown => client.store.section('hostState' as never, key)?.value;
 
@@ -65,10 +70,10 @@ function createApprovalMarks(ctx: PhoneProtocolHost['ctx']) {
 export const adapter: PhoneProtocolAdapter = {
   group: 'browser',
   calls: {
-    // Node: `browserRemote('control', [sessionId, normalizeRemoteBrowserControl(input)])`; the order a relay call carried only fenced
-    // the PC's own queue, which the connection's call queue (remote-protocol-queue.ts) keeps here.
-    browserRemoteControl: ([sessionId, input], host) => {
-      const send = (control: Record<string, unknown>) => command(host, 'input', { ...control, session_id: sessionId });
+    // Node: `browserRemote('control', [sessionId, normalizeRemoteBrowserControl(input)])`. `order`: sent only to a host that keeps it.
+    browserRemoteControl: ([sessionId, input, order], host) => {
+      const send = (control: Record<string, unknown>) =>
+        command(host, 'input', { ...control, session_id: sessionId }, order);
       const control = asRecord(input) ?? {};
       return control.type === 'select-tab' && typeof control.tabId === 'string'
         ? selectSessionTab(host.ctx, host.client, String(sessionId), control as { tabId: string }, send)

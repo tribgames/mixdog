@@ -49,7 +49,8 @@ export function latestCompletion(items: readonly TranscriptItem[]): CompanionCom
       if (!isTranscriptCancelledStatusText(String(item.text || ''))) return null;
       return { key: itemKey(item, index), kind: 'cancelled', at: Number(item.at) || 0, text: '' };
     }
-    if (item?.kind !== 'turndone') continue;
+    // A turn that ended without a word leaves the completion before it.
+    if (item?.kind !== 'turndone' || item.reacted === true) continue;
     const tone = completionTone(item);
     const at = Number(item.at) || 0;
     if (tone === 'failed') return { key: itemKey(item, index), kind: 'failed', at, text: '' };

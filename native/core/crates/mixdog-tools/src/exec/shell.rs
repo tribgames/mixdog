@@ -261,7 +261,11 @@ impl Tool for ForeignShellTool {
     }
 
     fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.shell.outbound_kind_as(args, self.posix)
+        self.shell.outbound_as(args, self.posix, super::guard::gh_outbound_kind)
+    }
+
+    fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
+        self.shell.outbound_as(args, self.posix, super::gh_effect::gh_question)
     }
 
     /// `adaptBash`: only the command is required; the other CLI's own extras (a description, a timeout in its unit) are
@@ -939,7 +943,11 @@ impl Tool for ShellTool {
     /// A GitHub write the command runs with `gh` (a comment, a review, a merge or deletion) is outbound where a bot acts or a run
     /// owns the session; every other command, and any command of an interactive coding session, is not.
     fn bot_outbound_kind(&self, args: &JsonValue) -> Option<ActionKind> {
-        self.outbound_kind_as(args, false)
+        self.outbound_as(args, false, super::guard::gh_outbound_kind)
+    }
+
+    fn outbound_question(&self, args: &JsonValue) -> Option<ActionKind> {
+        self.outbound_as(args, false, super::gh_effect::gh_question)
     }
 
     async fn call(&self, ctx: &ToolContext, args: JsonValue) -> ToolOutcome {
@@ -948,9 +956,9 @@ impl Tool for ShellTool {
 }
 
 impl ShellTool {
-    /// `bot_outbound_kind` for a call that asks for the POSIX shell when `posix`, the command read in the shell it runs in. A
+    /// What `read` makes of the command of a call that asks for the POSIX shell when `posix`, read in the shell it runs in. A
     /// POSIX call runs in bash on Windows only when one resolves, which only the call probes, so there both readings count.
-    fn outbound_kind_as(&self, args: &JsonValue, posix: bool) -> Option<ActionKind> {
+    fn outbound_as(&self, args: &JsonValue, posix: bool, read: fn(&str, &[bool]) -> Option<ActionKind>) -> Option<ActionKind> {
         let command = args.get("command")?.as_str()?;
         let config = &self.runtime.config;
         let shells: &[bool] = match (config.powershell, posix) {
@@ -959,7 +967,7 @@ impl ShellTool {
             (true, true) if config.windows => &[true, false],
             (true, true) => &[false],
         };
-        super::guard::gh_outbound_kind(command, shells)
+        read(command, shells)
     }
 
     /// The call, its misuse guards reading the command as POSIX syntax when `posix` and a bash resolves (`requestedShellType`: a call a foreign

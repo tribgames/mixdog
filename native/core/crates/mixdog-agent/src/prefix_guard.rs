@@ -95,7 +95,8 @@ impl std::fmt::Write for DualSha256Writer<'_> {
 }
 
 /// Zero-clone `Debug` view of a [`Message`] matching its derived `Debug` format with `message_id: None`,
-/// `media_taken: None` and `stored_parts: []` so multi-MB payloads are hashed directly without cloning.
+/// `media_taken: None`, `sent_request_tail: false` and `stored_parts: []` so multi-MB payloads are hashed directly without
+/// cloning. The tail's mark says how the text after the message is kept apart from it: the message is the one that was sent.
 struct MessageDigestView<'a>(&'a Message);
 
 impl std::fmt::Debug for MessageDigestView<'_> {
@@ -121,7 +122,7 @@ impl std::fmt::Debug for MessageDigestView<'_> {
             .field("replay_account", &m.replay_account)
             .field("gemini_metadata", &m.gemini_metadata)
             .field("media_taken", &none_id)
-            .field("sent_request_tail", &m.sent_request_tail)
+            .field("sent_request_tail", &false)
             .field("typed", &m.typed)
             .field("message_id", &none_id)
             .field("stored_parts", &EMPTY_STORED_PARTS)
@@ -153,7 +154,7 @@ fn message_digest(m: &Message) -> String {
     #[cfg(test)]
     TEST_DIGEST_CALLS.with(|c| c.set(c.get() + 1));
     let mut writer = Sha256Writer(Sha256::new());
-    if m.message_id.is_none() && m.media_taken.is_none() && m.stored_parts.is_empty() {
+    if m.message_id.is_none() && m.media_taken.is_none() && !m.sent_request_tail && m.stored_parts.is_empty() {
         let _ = write!(&mut writer, "{m:?}");
     } else {
         let _ = write!(&mut writer, "{:?}", MessageDigestView(m));
@@ -311,7 +312,6 @@ fn same_wire_message(a: &Message, b: &Message) -> bool {
         && a.turn_reminder == b.turn_reminder
         && a.account_routing == b.account_routing
         && a.replay_account == b.replay_account
-        && a.sent_request_tail == b.sent_request_tail
         && a.typed == b.typed
         && content_eq_ordered(&a.content, &b.content)
         && tool_calls_eq_ordered(&a.tool_calls, &b.tool_calls)
@@ -629,6 +629,7 @@ mod tests {
         let mut stripped = message.clone();
         stripped.media_taken = None;
         stripped.message_id = None;
+        stripped.sent_request_tail = false;
         stripped.stored_parts = Vec::new();
         let expected_debug = format!("{stripped:?}");
         let view_debug = format!("{:?}", MessageDigestView(&message));
@@ -657,8 +658,9 @@ mod tests {
         assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 1);
         assert_eq!(s2, snapshot::<()>(&msgs, &[], &[], "anthropic", "m"));
 
-        // Non-wire metadata (`message_id`) does not invalidate cached digests.
+        // Non-wire metadata (`message_id`), and the mark of a request's last message, do not invalidate cached digests.
         msgs[1].message_id = Some("stored-1".into());
+        msgs[2].sent_request_tail = true;
         TEST_DIGEST_CALLS.with(|c| c.set(0));
         let s3 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
         assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 0);
@@ -666,7 +668,7 @@ mod tests {
 
         // Modifying earlier wire fields recomputes only the modified indices and matches fresh `snapshot`.
         msgs[1].content = Content::Text("m1-edited".into());
-        msgs[2].sent_request_tail = true;
+        msgs[2].typed = true;
         TEST_DIGEST_CALLS.with(|c| c.set(0));
         let s4 = snapshot_with_cache::<()>(&mut cache, &msgs, &[], &[], "anthropic", "m");
         assert_eq!(TEST_DIGEST_CALLS.with(std::cell::Cell::get), 2);

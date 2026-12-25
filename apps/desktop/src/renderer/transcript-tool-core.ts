@@ -534,14 +534,11 @@ function replyTabTerminalId(reply: string, sessionId: string): string {
   return tab === '1' ? `session-terminal:${sessionId}` : `session-terminal:${sessionId}:${tab}`;
 }
 
-/** The commands a group's `terminal` calls ran, for the "터미널 · … · 보기" cards.
- *  Only a run whose reply names its terminal leaves a card: a call still
- *  running, a failed run, a read or a list has no tab to reveal. */
-export function desktopToolActivityTerminalRuns(
-  items: readonly TranscriptItem[],
-  sessionId = ''
-): ToolActivityTerminalRun[] {
-  const runs: ToolActivityTerminalRun[] = [];
+/** The `terminal` runs of `items` whose reply names their terminal, each with that reply: a call still running, a failed
+ *  run, a read or a list has no tab to reveal. */
+function* terminalRunReplies(
+  items: readonly TranscriptItem[]
+): Generator<{ id: string; command: string; reply: string }> {
   for (const item of flattenedToolActivityItems(items)) {
     if (item.isError) continue;
     const surface = desktopToolActivitySurface(item.name, item.args);
@@ -550,8 +547,26 @@ export function desktopToolActivityTerminalRuns(
     if (!command) continue;
     const value = item.result ?? item.rawResult;
     const reply = typeof value === 'string' ? value : JSON.stringify(value ?? '');
+    if (!TERMINAL_RUN_REPLY.test(reply) && !TERMINAL_RUN_TAB_REPLY.test(reply)) continue;
+    yield { id: String(item.id), command, reply };
+  }
+}
+
+/** Whether a group ran a command in a side terminal, whichever session's it is. */
+export function desktopToolActivityRanInTerminal(items: readonly TranscriptItem[]): boolean {
+  return !terminalRunReplies(items).next().done;
+}
+
+/** The commands a group's `terminal` calls ran, for the "터미널 · … · 보기" cards. `sessionId` is the conversation the
+ *  calls are in: a reply names its tab only within it. */
+export function desktopToolActivityTerminalRuns(
+  items: readonly TranscriptItem[],
+  sessionId: string
+): ToolActivityTerminalRun[] {
+  const runs: ToolActivityTerminalRun[] = [];
+  for (const { id, command, reply } of terminalRunReplies(items)) {
     const terminalId = TERMINAL_RUN_REPLY.exec(reply)?.[1] ?? replyTabTerminalId(reply, sessionId);
-    if (terminalId) runs.push({ id: String(item.id), command, terminalId });
+    if (terminalId) runs.push({ id, command, terminalId });
   }
   return runs;
 }

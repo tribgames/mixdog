@@ -755,7 +755,11 @@ mod tests {
             json!({ "name": "shell", "kind": "outbound", "reason": "r", "args": { "command": command }, "outbound": outbound, "remember": ["once"] });
         let waiting = tokio::spawn(async move { gate.request(asked).await });
         let row = first_row(&home).await;
-        let expected = std::collections::BTreeMap::from([("command".to_owned(), command.clone()), ("note".to_owned(), "a  b".to_owned())]);
+        let expected = std::collections::BTreeMap::from([
+            ("command".to_owned(), command.clone()),
+            ("effect".to_owned(), "unverified".to_owned()),
+            ("note".to_owned(), "a  b".to_owned()),
+        ]);
         assert_eq!(row.details.as_ref(), Some(&expected));
         assert_eq!(held.pending()[0].details.as_ref(), Some(&expected));
         assert!(held.resolve(&row.id, HeldAnswer { approved: false, ..HeldAnswer::default() }).await);

@@ -404,9 +404,10 @@ html[data-mixdog-mobile-tabs] .composer-model-line {
   justify-content: center;
 }
 /* The phone's dark ramp is neutral grey (below); the card keeps the PC's own
-   composer plate so it reads the same on both. A skin's frosted card still
-   wins (33-skin.css sets the background itself). */
-:root[data-mixdog-mobile-tabs]:not([data-mixdog-theme="light"]) form.composer {
+   composer plate so it reads the same on both. A chosen theme paints it from its
+   own surface, and a skin's frosted card sets the background itself (33-skin.css). */
+:root[data-mixdog-mobile-tabs]:is([data-mixdog-theme="basic"], [data-mixdog-theme="dark"]):not([data-mixdog-user-theme])
+  form.composer {
   --mx-composer-surface: color-mix(in srgb, #222225 87.5%, #2a2a2d);
 }
 /* The readout line under the card at the PC's 36 line and 4 gap (not the 44
