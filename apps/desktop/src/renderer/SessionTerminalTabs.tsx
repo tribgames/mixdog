@@ -356,10 +356,11 @@ export function SessionTerminalTabs({
     followSessionTerminalRoot(sessionId, cwd, followedRoot.current !== null && followedRoot.current !== cwd);
     followedRoot.current = cwd;
   }, [sessionId, cwd, hasTabs, hasUnboundTab]);
-  // Showing a closed terminal creates its fresh tab (in the execution root).
+  // Showing a closed terminal creates its fresh tab (in the execution root); a window of its own ends with its last tab.
   useEffect(() => {
-    if (active && !getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId, '', cwd ?? '');
-  }, [active, sessionId, cwd]);
+    if (active && !onClose && !getSessionTerminalTabs(sessionId).tabs.length)
+      openSessionTerminalTab(sessionId, '', cwd ?? '');
+  }, [active, sessionId, cwd, onClose]);
   const closePanel = onClose ?? (() => requestPaneDockClose('terminal', sessionId));
   // The dock closes with its last tab; the attached terminal stays, on a new one.
   const leaveEmpty = () => {

@@ -8,6 +8,7 @@ import { SessionTerminalTabs } from '../SessionTerminalTabs';
 import {
   getSessionTerminalTabs,
   giveTerminalTabs,
+  openSessionTerminalTab,
   returnTerminalTabs,
   subscribeSessionTerminalTabs,
   takeTerminalTabs,
@@ -88,6 +89,7 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
     receive(handover);
     void takeTerminalTabs(separateKey(part), sessionId, { ids: part.tabIds, activeId, onReleased: onClose }).then(
       () => {
+        if (!getSessionTerminalTabs(sessionId).tabs.length) openSessionTerminalTab(sessionId);
         requestTerminalFocus(sessionId, getSessionTerminalTabs(sessionId).activeId);
         setTaken(true);
       }
