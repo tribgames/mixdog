@@ -15,6 +15,9 @@ const osOnlyShows = (path: string): boolean =>
 // The Office formats that cannot hold macros.
 const MACRO_FREE_DOCUMENTS: ReadonlySet<string> = new Set(['docx', 'dotx', 'xlsx', 'pptx']);
 
+// Text no operating system runs. XML is not here: an app may act on what it names.
+const PLAIN_TEXT: ReadonlySet<string> = new Set(['txt', 'md', 'csv', 'tsv', 'log', 'json']);
+
 /** Whether a pressed link asks before `canonical`, the file it leads to, opens in another app: the link's author chose the
  *  file, so only a type that carries neither script nor macros goes without a question, and never one on a server the
  *  link's own path (`file`) does not name. */
@@ -22,6 +25,7 @@ export function pressedLinkAsks(file: string, canonical: string): boolean {
   const onServer = (path: string) => /^[\\/]{2}/.test(path);
   if (onServer(canonical) && !onServer(file)) return true;
   const extension = fileExtension(canonical);
+  if (PLAIN_TEXT.has(extension)) return onServer(canonical);
   if (MACRO_FREE_DOCUMENTS.has(extension)) return false;
   return extension === 'svg' || filePreviewTypeForPath(canonical) === null;
 }

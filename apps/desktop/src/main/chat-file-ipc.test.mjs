@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -241,7 +241,7 @@ test('a pressed link asks before any file that may carry a script or macros leav
     await writeFile(file, 'sample');
     return file;
   };
-  for (const extension of 'doc xls ppt odt ods odp rtf svg xml html htm txt md csv json docm xlsm py exe'.split(' ')) {
+  for (const extension of 'doc xls ppt odt ods odp rtf svg xml html htm yaml docm xlsm py exe'.split(' ')) {
     const file = await sample(`a.${extension}`);
     const canonical = await realpath(file);
     assert.deepEqual(await openOffered(f, file, 'link'), { confirmationPath: canonical }, extension);
@@ -251,10 +251,15 @@ test('a pressed link asks before any file that may carry a script or macros leav
   await openOffered(f, page, 'link', await realpath(page));
   assert.deepEqual(f.opened, [await realpath(page)], 'the answer opens it');
   f.opened.length = 0;
-  for (const extension of 'pdf docx dotx xlsx pptx png jpg gif webp mp3 mp4'.split(' ')) {
+  for (const extension of 'pdf docx dotx xlsx pptx png jpg gif webp mp3 mp4 txt md csv tsv log json'.split(' ')) {
     assert.equal(await openOffered(f, await sample(`b.${extension}`), 'link'), undefined, extension);
   }
-  assert.equal(f.opened.length, 11);
+  assert.equal(f.opened.length, 17);
+  if (process.platform !== 'win32') {
+    const script = await sample('c.txt');
+    await chmod(script, 0o755);
+    assert.deepEqual(await openOffered(f, script, 'link'), { confirmationPath: await realpath(script) });
+  }
 });
 
 test('a pressed link is judged by the file it leads to, not by its name', async (t) => {
@@ -280,6 +285,9 @@ test('a pressed link is judged by the file it leads to, not by its name', async 
 
 test('a pressed link that turns out to lead to a web page or to a server asks first', () => {
   assert.equal(pressedLinkAsks('C:\\work\\a.docx', 'C:\\work\\b.html'), true);
+  assert.equal(pressedLinkAsks('C:\\work\\a.txt', 'C:\\work\\b.html'), true);
+  assert.equal(pressedLinkAsks('C:\\work\\a.html', 'C:\\work\\b.txt'), false);
+  assert.equal(pressedLinkAsks('\\\\host\\work\\a.txt', '\\\\host\\work\\a.txt'), true);
   assert.equal(pressedLinkAsks('C:\\work\\a.docx', '\\\\host\\share\\a.docx'), true);
   assert.equal(pressedLinkAsks('\\\\host\\work\\a.docx', '\\\\host\\work\\a.docx'), false);
 });
