@@ -336,7 +336,8 @@ export const ComposerIsland = memo(function ComposerIsland({
     carriedHeightRef,
     routeSessionId,
     closeSnapKey,
-    onCloseSnap
+    onCloseSnap,
+    Boolean(approval)
   );
   // Finished background work announces nothing: a flash per job would make
   // the island pop in and out.

@@ -993,6 +993,29 @@ test('desktop: a waiting card takes the composer row; the composer is back with 
   assert.deepEqual(await composer(), { shown: true, draft: 'my unsent draft' }, 'back with its draft');
 });
 
+test('a card that docks where the island carried nothing takes the focus of the empty composer it replaces', async (t) => {
+  const tab = await page(t);
+  await tab.setViewport({ width: 1200, height: 800 });
+  await tab.evaluate(() => {
+    window.__pressed = [];
+    window.__renderDesktopShell(false);
+  });
+  await idle(tab);
+  const slot = () => tab.evaluate(() => document.querySelector('.composer-island-slot').dataset.presence);
+  assert.equal(await slot(), 'closed');
+  await tab.evaluate(() => {
+    const field = document.querySelector('form.composer textarea');
+    field.value = '';
+    field.focus();
+    window.__renderDesktopShell(true);
+  });
+  await idle(tab);
+  assert.equal(await slot(), 'open');
+  assert.equal(await tab.evaluate(() => document.activeElement.textContent), 'Allow just once');
+  await keysOpen(tab);
+  await tab.keyboard.press('Enter');
+  assert.deepEqual(await tab.evaluate(() => window.__pressed), ['once']);
+});
 test('a card that docks while the user types takes none of their keys; it answers keys once they Tab to it', async (t) => {
   const tab = await page(t);
   await tab.setViewport({ width: 1200, height: 800 });

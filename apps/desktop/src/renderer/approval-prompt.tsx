@@ -24,10 +24,15 @@ import { ErrorNotice, type ScreenNotice, screenNoticeProps } from './ErrorNotice
 import { t } from './i18n';
 import { formatCompactElapsed, formatElapsedOrZero } from './text-format';
 import { ImageLightbox, type LightboxItem } from './image-lightbox';
-import { bindCardKeys, cardScrolledAway, isTypingTarget } from './question-card-keys';
-import { useSurfaceActive } from './surface-activity';
+import {
+  bindCardKeys,
+  cardScrolledAway,
+  composerTyping,
+  focusApprovalCard,
+  isTypingTarget,
+} from './question-card-keys';
+import { useSurfaceActive, useSurfaceInteractive } from './surface-activity';
 import { touchPrimaryPointer } from './surface-input-focus';
-import { isComposerComposing } from './use-composer-ime';
 
 /** Opens a sub-agent's session from the card ("세션 열기"); provided by the dock. */
 export const ApprovalOpenSessionContext = createContext<((sessionId: string) => void) | null>(null);
@@ -324,12 +329,6 @@ function arrivalComposer(scope: Element | null, arrival: Element | null): HTMLEl
   return arrival;
 }
 
-const composerTyping = (field: HTMLElement): boolean => {
-  const draft =
-    field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.value : field.textContent;
-  return Boolean(draft?.trim()) || isComposerComposing(field);
-};
-
 /** `arrival`: what held focus as the card rendered, before its commit hid the
  *  composer row. `armed` goes false when the user was typing there: their
  *  focus falls to the page with the row, and keys landing there are not
@@ -360,8 +359,7 @@ function useApprovalInitialFocus(
       return giveBack;
     }
     if (!idle() && !node.contains(document.activeElement)) return;
-    const target = node.querySelector<HTMLElement>('[data-initial]') ?? node;
-    target.focus({ preventScroll: true });
+    focusApprovalCard(node);
     return giveBack;
   }, [ref, decided, arrival, armed]);
 }
@@ -480,6 +478,11 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
   const titleId = useId();
   const ref = useRef<HTMLElement | null>(null);
   const mountedAt = useRef(Date.now());
+  // Put in front, it is as new to the user as one that just came: a key pressed on the way there does not answer it.
+  const interactive = useSurfaceInteractive();
+  useLayoutEffect(() => {
+    if (interactive) mountedAt.current = Date.now();
+  }, [interactive]);
   const now = useNow(Boolean(expiresAt || deadline) && !status);
   const openSession = useOpenSession();
   const decided = Boolean(status);

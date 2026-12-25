@@ -1,5 +1,6 @@
 import { modalDialogPresented } from './surface-input-focus';
 import { transcriptDockInset } from './transcript-list-dock-inset';
+import { isComposerComposing } from './use-composer-ime';
 
 const cards = new Set<HTMLElement>();
 let lastPane: Element | null = null;
@@ -95,3 +96,21 @@ export function focusCardWhenIdle(card: HTMLElement): void {
   if (active && active !== document.body) return;
   card.focus({ preventScroll: true });
 }
+
+/** Whether the composer's field holds a draft or a syllable being composed. */
+export function composerTyping(field: HTMLElement): boolean {
+  const draft =
+    field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement ? field.value : field.textContent;
+  return Boolean(draft?.trim()) || isComposerComposing(field);
+}
+
+/** Focus an approval card at the button it opens on. */
+export function focusApprovalCard(card: HTMLElement): void {
+  (card.querySelector<HTMLElement>('[data-initial]') ?? card).focus({ preventScroll: true });
+}
+
+/** The approval card waiting in the place of this composer, which is not drawn meanwhile (15-approval-prompt.css). */
+export const approvalInPlaceOf = (field: HTMLElement): HTMLElement | null =>
+  field
+    .closest('.composer-region')
+    ?.querySelector<HTMLElement>('.composer-island-approval > .approval-prompt:not([data-settled])') ?? null;

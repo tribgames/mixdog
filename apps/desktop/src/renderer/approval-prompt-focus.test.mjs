@@ -34,6 +34,7 @@ const { default: React, act } = await import('react');
 const { createRoot } = await import('react-dom/client');
 const { ApprovalPrompt } = await import('./approval-prompt.tsx');
 const { focusCardWhenIdle } = await import('./question-card-keys.ts');
+const { SurfaceActiveContext } = await import('./surface-activity.ts');
 
 const promptElement = (handlers = {}) =>
   React.createElement(ApprovalPrompt, {
@@ -396,6 +397,38 @@ test('an armed inline card still fully in sight after a small scroll up answers 
   }
 });
 
+test('a card whose conversation is put in front takes no key pressed on the way there', async (t) => {
+  const doc = dom.window.document;
+  const settle = settleClock(t);
+  let allowed = 0;
+  const root = createRoot(doc.getElementById('dock'));
+  const render = (front) =>
+    act(async () =>
+      root.render(
+        React.createElement(
+          SurfaceActiveContext.Provider,
+          { value: front },
+          promptElement({
+            onAllow: () => {
+              allowed += 1;
+            },
+          })
+        )
+      )
+    );
+  try {
+    await render(false);
+    await settle();
+    await render(true);
+    await pressKey(doc.body, 'Enter');
+    assert.equal(allowed, 0);
+    await settle();
+    await pressKey(doc.body, 'Enter');
+    assert.equal(allowed, 1);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
 test('focusCardWhenIdle never calls scrollIntoView, skips scrolled-away transcripts, and preserves composer focus', () => {
   const doc = dom.window.document;
   const transcript = doc.querySelector('.transcript');

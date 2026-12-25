@@ -537,7 +537,8 @@ export function useIslandSlotPresence(
   carriedHeightRef: RefObject<number>,
   routeSessionId?: string,
   closeSnapKey?: string,
-  onCloseSnap?: () => void
+  onCloseSnap?: () => void,
+  carriesCard = false
 ) {
   // A surface kept off screen has its style and layout skipped: measured, it lays its whole transcript out for nothing.
   // What changed there is taken as it is put up again.
@@ -848,6 +849,11 @@ export function useIslandSlotPresence(
       if (shownRef.current && missedRef.current) settleMissedRef.current?.();
     };
   }, [shown]);
+  // A card takes the focus in an effect of the commit that brings it, which can run before the observer's sync: a slot
+  // still closed then has no box, and nothing in it can hold the focus.
+  useLayoutEffect(() => {
+    if (carriesCard) syncRef.current?.(true);
+  }, [carriesCard]);
   // Synchronously settle the slot when island ownership flips (`routeSessionId`)
   // or an idle submit retires goal chrome (`closeSnapKey`). Closing during the
   // cleanup pass (mutation phase) hides an emptied slot before preceding sibling
