@@ -379,7 +379,9 @@ export function useSeparateWindows({
     tabWindow({ kind: 'session', id: part.sessionId }) !== null && (part.kind === 'visualize' || !guestPane());
   const join = (key: string, part: PanelPart, handover: SeparateHandover) => {
     joined(key, part);
-    void separateWindows()?.open({ kind: 'conversation', sessionId: part.sessionId }, { joins: { part, handover } });
+    separateWindows()
+      ?.open({ kind: 'conversation', sessionId: part.sessionId }, { joins: { part, handover } })
+      .catch(() => keepClosed({ part, handover, along: [] }));
   };
   /** The panel stands in the window of its conversation from now on. */
   const joined = (key: string, part: SeparatePart) => {
@@ -520,7 +522,7 @@ export function useSeparateWindows({
     }
     // Its other tabs, or its place in the side panel, stand open here.
     if (besideNow(kind, sessionId) || (kind === 'terminal' && workbenchSideLayout.sideOf(kind) === 'panel'))
-      opensHere(kind, sessionId);
+      opensHere(kind, sessionId, 'kept');
   });
 
   const reconcile = useStableEvent((windows: ReadonlyMap<string, SeparatePart>, settled: ReadonlySet<string>) => {

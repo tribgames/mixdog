@@ -9,6 +9,7 @@ import {
   getSessionTerminalTabs,
   giveTerminalTabs,
   holdsTerminalTabs,
+  openSessionTerminalTab,
   returnTerminalTabs,
   subscribeSessionTerminalTabs,
   takeTerminalTabs,
@@ -98,7 +99,11 @@ function Surface({ part, handover, onClose, onToggleMaximize, maximized }: Separ
   const [taken, setTaken] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a window takes its part once, when it opens.
   useEffect(() => {
-    void takeTerminals(part, handover, onClose).then(() => setTaken(true));
+    void takeTerminals(part, handover, onClose).then(() => {
+      if (!getSessionTerminalTabs(sessionId).tabs.length)
+        requestTerminalFocus(sessionId, openSessionTerminalTab(sessionId).id);
+      setTaken(true);
+    });
   }, []);
   useEffect(() => registerTerminalPathOpener(sessionId, (request) => openPath(sessionId, request)), [sessionId]);
   const { tabs, activeId } = useSyncExternalStore(subscribeSessionTerminalTabs, () =>

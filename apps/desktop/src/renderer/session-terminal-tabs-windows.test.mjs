@@ -64,13 +64,21 @@ async function desktop(t) {
     setItem: (key, value) => set(key, String(value)),
     removeItem: (key) => stored.has(key) && set(key, null),
   };
-  return {
+  const pc = {
     locks,
     stored,
     takeWrites: () => writes.splice(0),
-    async open(name) {
+    /** `key` names the part of a separate window. */
+    async open(name, key) {
       const host = {
         name,
+        key,
+        mixdogDesktop: {
+          separate: {
+            list: async () => windows.flatMap((open) => (open.key ? [{ key: open.key }] : [])),
+            ...(key ? { self: { key } } : {}),
+          },
+        },
         localStorage,
         listeners: [],
         addEventListener: (_type, listener) => host.listeners.push(listener),
@@ -92,9 +100,17 @@ async function desktop(t) {
           return [list.map((tab) => tab.name ?? tab.n), activeId];
         },
         close: () => windows.splice(windows.indexOf(host), 1),
+        /** The page starts over in the same window: its lock is free until the new one asks for it. */
+        async reload(main) {
+          host.listeners = [];
+          await main.run(() => locks.end(`mixdog.desktop-terminal-window.v1:${key}`));
+          windows.splice(windows.indexOf(host), 1);
+          return pc.open(name, key);
+        },
       };
     },
   };
+  return pc;
 }
 
 async function threeTabs(pc) {
@@ -110,7 +126,7 @@ async function threeTabs(pc) {
 test('a tab taken out leaves the strip, and comes back to its place with what was made and changed beside it', async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
-  const separate = await pc.open('separate');
+  const separate = await pc.open('separate', 'terminal:s:2');
   await separate.run((tabs) => tabs.takeTerminalTabs('terminal:s:2', SID, { ids: [id(2)] }));
   assert.deepEqual(separate.shown(), [[2], id(2)]);
   assert.deepEqual(main.shown(), [[1, 3], id(3)], 'the tab after it is shown in its place');
@@ -136,7 +152,7 @@ test('a tab taken out leaves the strip, and comes back to its place with what wa
 test('the whole panel out leaves the main window none; a tab closed out there does not come back', async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
-  const separate = await pc.open('separate');
+  const separate = await pc.open('separate', 'terminal:s');
   await separate.run((tabs) => tabs.takeTerminalTabs('terminal:s', SID, { activeId: id(3) }));
   assert.deepEqual(separate.shown(), [[1, 2, 3], id(3)]);
   assert.deepEqual(main.shown(), [[], '']);
@@ -153,7 +169,7 @@ test('the whole panel out leaves the main window none; a tab closed out there do
 test('a main window that starts again keeps out what an open window holds and takes back what none does', async (t) => {
   const pc = await desktop(t);
   const first = await threeTabs(pc);
-  const separate = await pc.open('separate');
+  const separate = await pc.open('separate', 'terminal:s:2');
   await separate.run((tabs) => tabs.takeTerminalTabs('terminal:s:2', SID, { ids: [id(2)] }));
   first.close();
   const again = await pc.open('main');
@@ -161,13 +177,37 @@ test('a main window that starts again keeps out what an open window holds and ta
   assert.deepEqual(again.shown(), [[1, 3], id(3)]);
   separate.close();
   await again.run(() => pc.locks.end('mixdog.desktop-terminal-window.v1:terminal:s:2'));
-  assert.deepEqual(again.shown(), [[1, 2, 3], id(3)]);
+  assert.deepEqual(again.shown(), [[1, 2, 3], id(3)], 'the tab shown here stays the one shown');
+});
+
+test('a separate window loaded again keeps its tabs, and gives them back once it is closed', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const key = 'terminal:s:2';
+  let separate = await pc.open('separate', key);
+  await separate.run((tabs) => tabs.takeTerminalTabs(key, SID, { ids: [id(2)] }));
+  const beside = await pc.open('conversation', 'conversation:s');
+  assert.deepEqual(beside.shown()[0], [1, 3]);
+  await separate.run((tabs) => tabs.openSessionTerminalTab(SID));
+  for (let time = 0; time < 2; time += 1) {
+    separate = await separate.reload(main);
+    assert.deepEqual(main.shown()[0], [1, 3], 'the main window leaves them to the window that loads');
+    await separate.run((tabs) => tabs.takeTerminalTabs(key, SID, { ids: [id(2)] }));
+    assert.deepEqual(separate.shown(), [[2, 4], id(4)]);
+    assert.deepEqual(main.shown()[0], [1, 3]);
+  }
+
+  separate.close();
+  await main.run(() => pc.locks.end(`mixdog.desktop-terminal-window.v1:${key}`));
+  assert.deepEqual(main.shown(), [[1, 2, 3, 4], id(3)]);
+  assert.deepEqual(beside.shown()[0], [1, 2, 3, 4]);
+  assert.deepEqual([...pc.stored.keys()], [MAIN_KEY]);
 });
 
 test("a session's end takes the tabs of its separate window with it", async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
-  const separate = await pc.open('separate');
+  const separate = await pc.open('separate', 'terminal:s:2');
   let ended = 0;
   await separate.run((tabs) =>
     tabs.takeTerminalTabs('terminal:s:2', SID, {
