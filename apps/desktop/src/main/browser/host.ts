@@ -61,6 +61,7 @@ import { createBrowserLocalPageControl } from './local-page-control';
 import { closePage } from './leave-confirmation';
 import { readSignInPage, signInStarts } from './imported-sign-in';
 import { loginNavigationUrl, reloadPageAfterSignIn } from './login-takeover';
+import { createNativeFallback } from './native-fallback';
 import type { BrowserNativePlacement, BrowserNativeRect } from './native-view';
 import { createNewTabWaiters, type NewTabWatch } from './new-tab-waiters';
 import { type BrowserPartWindows, followBrowserParts } from './part-views';
@@ -660,6 +661,15 @@ export function createBrowserHost(
   };
   if (partitionReady) activateCookieAutoImport();
 
+  const nativeFallback =
+    nativeViews &&
+    createNativeFallback({
+      app,
+      views: nativeViews,
+      picture: (viewer) => shown.presentationReads.read(viewer),
+      ended: (viewer) => display.setNativeShown(viewer, null),
+      log: options.onDiagnostic,
+    });
   const { partClosed, ...displayMethods } = createBrowserHostDisplayMethods({
     sessions,
     views,
@@ -668,6 +678,7 @@ export function createBrowserHost(
     pageSurface: shown.pageSurface,
     remoteDrive: shown.remoteDrive,
     nativeViews,
+    nativeFallback,
     fullscreen,
     display,
     pageIdentity: base.pageIdentity.store,
@@ -786,7 +797,10 @@ export function createBrowserHost(
       userReclaimTimer,
       stopFollowingScale: shown.stopFollowingScale,
       lists: shown.lists,
-      stopPageDrags,
+      stopPageDrags: () => {
+        stopPageDrags();
+        nativeFallback?.dispose();
+      },
       presentationReads: shown.presentationReads,
       stopSessionAutosave: base.stopSessionAutosave,
       sessionStore: base.sessionStore,

@@ -78,9 +78,11 @@ async function run(): Promise<unknown> {
     return window;
   };
   const main = shell(700, 600);
+  const logged: Array<[string, Record<string, unknown>]> = [];
   let watcher: Parameters<BrowserPartWindows['watch']>[0] = () => undefined;
   const host = createBrowserHost(main, {
     ...{ hostId: 'part-windows', remoteSession: false, requestApproval: async () => true },
+    onDiagnostic: (event, data) => logged.push([event, data]),
     separateWindows: {
       list: () => [],
       holder: () => null,
@@ -106,7 +108,10 @@ async function run(): Promise<unknown> {
   const drawn = async (window: BrowserWindow, page: WebContents): Promise<string | null> => {
     if (native)
       return window.contentView.children.some((view) => view === browserPageView(page)) ? page.getTitle() : null;
-    return inPage(
+    return pictured(window);
+  };
+  const pictured = (window: BrowserWindow): Promise<string | null> =>
+    inPage(
       window.webContents,
       `(() => {
         const face = document.querySelector('.browser-isolated-pixels > canvas, .browser-isolated-pixels > img');
@@ -123,7 +128,6 @@ async function run(): Promise<unknown> {
         return green > 100 && blue < 100 ? 'moves' : blue > 150 ? 'stays' : 'other ' + [red, green, blue];
       })()`
     );
-  };
   const paneSize = (window: BrowserWindow): Promise<string> =>
     inPage(
       window.webContents,
@@ -275,6 +279,120 @@ async function run(): Promise<unknown> {
     return { fromApp, givenUp, fromElsewhere, own };
   }
 
+  const agent = async (command: Record<string, unknown>) =>
+    (await host.commandRunner.execute(
+      { session_id: 's', turn_id: 1, tab: tabId, ...command } as never,
+      new AbortController().signal
+    )) as { text?: string };
+
+  /** What the page's own view must not lose: the app's keys and approvals, a syllable, and the way back to a picture. */
+  async function keeps(): Promise<Record<string, unknown>> {
+    const shell = main.webContents;
+    const hold = (ms: number) =>
+      inPage(page, `setTimeout(() => { for (const end = Date.now() + ${ms}; Date.now() < end; ); }, 20); void 0`);
+    const clear = async () => {
+      await inPage(shell, `document.getElementById('asks')?.remove()`);
+      await until('the page back', async () => (await drawn(main, page)) === 'moves' && fits(main, page));
+    };
+
+    // An approval over a page that hangs, and so gives no picture.
+    await inPage(page, `globalThis.pressed = 0; addEventListener('mousedown', () => { pressed += 1; }, true); void 0`);
+    await hold(1500);
+    await pause(100);
+    const place = await inPage(
+      shell,
+      `(() => {
+        const face = document.querySelector('.browser-isolated-surface').getBoundingClientRect();
+        globalThis.allowed = 0;
+        document.body.insertAdjacentHTML('beforeend', '<section id="asks" class="approval-prompt" role="alertdialog" style="position:fixed;z-index:99;width:200px;height:80px;background:#fff"><button style="width:100%;height:100%" onclick="allowed += 1">Allow</button></section>');
+        const asks = document.getElementById('asks');
+        asks.style.left = face.x + 40 + 'px';
+        asks.style.top = face.y + 40 + 'px';
+        return new Promise((painted) => requestAnimationFrame(() => painted({ x: Math.round(face.x + 140), y: Math.round(face.y + 80) })));
+      })()`
+    );
+    const asked = Date.now();
+    await until('the page away for the approval', async () => (await drawn(main, page)) === null);
+    const approval = { ms: Date.now() - asked, allowed: 0, pressed: 0 };
+    for (const type of ['mouseDown', 'mouseUp'] as const)
+      shell.sendInputEvent({ type, ...place, button: 'left', clickCount: 1 });
+    approval.allowed = await until('the approval clicked', () => inPage(shell, 'allowed'));
+    approval.pressed = await inPage(page, 'pressed');
+    await clear();
+
+    // The app's keys with the keyboard in the page.
+    await inPage(
+      shell,
+      `globalThis.keys = []; addEventListener('keydown', (event) => {
+        keys.push(event.key);
+        if (event.key !== 'b') return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }, true); void 0`
+    );
+    await inPage(page, `globalThis.keys = []; addEventListener('keydown', (event) => keys.push(event.key), true); void 0`);
+    const press = (keyCode: string, modifiers: Array<'control'>) => {
+      for (const type of ['keyDown', 'keyUp'] as const) page.sendInputEvent({ type, keyCode, modifiers });
+    };
+    const zoom = page.getZoomFactor();
+    press('B', ['control']);
+    press('A', ['control']);
+    press('=', ['control']);
+    await until('the page zoomed', () => page.getZoomFactor() > zoom);
+    press('0', ['control']);
+    await until('its zoom reset', () => page.getZoomFactor() === zoom);
+    const keys = { app: await inPage(shell, 'keys'), page: await inPage(page, 'keys') };
+
+    // A syllable begun, and something opens over the page.
+    if (!page.debugger.isAttached()) page.debugger.attach('1.3');
+    await inPage(
+      page,
+      `(() => {
+        const field = document.getElementById('field');
+        field.value = '';
+        field.focus();
+        globalThis.composed = [];
+        for (const type of ['compositionstart', 'compositionend']) field.addEventListener(type, (event) => composed.push([type, event.data]));
+      })()`
+    );
+    const syllable = async () => {
+      await page.debugger.sendCommand('Input.imeSetComposition', { text: '하', selectionStart: 1, selectionEnd: 1 });
+      await until('the syllable begun', () => inPage(page, `document.getElementById('field').value.endsWith('하')`));
+    };
+    await syllable();
+    await inPage(
+      shell,
+      `document.body.insertAdjacentHTML('beforeend', '<div id="asks" role="dialog" aria-modal="true" style="position:fixed;inset:0;background:#fff">?</div>')`
+    );
+    await until('the page away for a dialog', async () => (await drawn(main, page)) === null);
+    // The agent goes on with a page out of sight.
+    await inPage(page, `document.body.insertAdjacentHTML('beforeend', '<button style="position:fixed;left:20px;top:200px">Go</button>')`);
+    await agent({ action: 'snapshot' });
+    await agent({ action: 'click', target: { role: 'button', name: 'Go', exact: true } });
+    const driven = await agent({ action: 'evaluate', script: 'document.title + pressed' });
+    const hidden = (await drawn(main, page)) === null;
+    await clear();
+    const composed = { events: await inPage(page, 'composed'), text: await inPage(page, `document.getElementById('field').value`) };
+    await inPage(page, `document.getElementById('field').value = ''; void 0`);
+
+    // The GPU process dies: pictures from then on.
+    const gpu = app.getAppMetrics().find(({ type }) => type === 'GPU');
+    if (!gpu) throw new Error('no GPU process');
+    process.kill(gpu.pid);
+    const off = () => logged.filter(([event]) => event === 'browser-native-view-off').map(([, data]) => data);
+    await until('the line about it', () => off().length > 0);
+    await until('the page a picture', async () => (await drawn(main, page)) === null && (await pictured(main)) === 'moves');
+    await pause(600);
+    const after = { lines: off(), native: await drawn(main, page) };
+    return { approval, keys, composed, agent: [driven.text, hidden], after };
+  }
+  if (process.env.PART_WINDOWS_CASE === 'keeps') {
+    const seen = await keeps();
+    await host.dispose();
+    main.destroy();
+    return seen;
+  }
+
   // Its fullscreen fills the window that shows it, never the hidden one it draws in.
   const fill = async () => {
     await page.executeJavaScript('document.documentElement.requestFullscreen()', true);
@@ -321,11 +439,6 @@ async function run(): Promise<unknown> {
   const drags = native ? await dragsOver() : null;
 
   // The agent works on it all the way out.
-  const agent = async (command: Record<string, unknown>) =>
-    (await host.commandRunner.execute(
-      { session_id: 's', turn_id: 1, tab: tabId, ...command } as never,
-      new AbortController().signal
-    )) as { text?: string };
   await agent({ action: 'snapshot' });
   let moving = true;
   const work = (async () => {

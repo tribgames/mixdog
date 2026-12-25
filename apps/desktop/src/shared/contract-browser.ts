@@ -298,6 +298,8 @@ export interface DesktopBrowserPageResample {
 }
 
 export interface DesktopBrowserPageFrame extends DesktopRemoteBrowserFrame {
+  /** The host shows no page natively any more, this one included: it is a picture from now on. */
+  nativeOff?: boolean;
   /** Local-only GPU frame, received separately by the trusted preload. */
   textureId?: string;
   webContentsId: number;

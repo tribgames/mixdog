@@ -15,6 +15,7 @@ import { browserLocalInputOptions } from './host-policy';
 import type { BrowserHost, BrowserHostFoundation } from './host-types';
 import type { createBrowserHostPageIdentity } from './host-page-identity';
 import type { createBrowserHostPresentation } from './host-presentation';
+import type { createNativeFallback } from './native-fallback';
 import type { createBrowserNativeViews } from './native-view';
 import type { createPageFullscreen } from './page-fullscreen';
 import type { createBrowserPartition } from './partition';
@@ -39,6 +40,7 @@ export function createBrowserHostDisplayMethods(options: {
   pageSurface: Presentation['pageSurface'];
   remoteDrive: Presentation['remoteDrive'];
   nativeViews: NativeViews;
+  nativeFallback?: Pick<ReturnType<typeof createNativeFallback>, 'off' | 'engage' | 'shown'> | null;
   fullscreen: Pick<ReturnType<typeof createPageFullscreen>, 'reconcile' | 'leave'>;
   display: Display;
   pageIdentity: PageIdentity['store'];
@@ -56,7 +58,7 @@ export function createBrowserHostDisplayMethods(options: {
   /** The window of a part closes: it shows none of its pages any more. */
   partClosed(viewer: string): void;
 } {
-  const { sessions, nativeViews, display } = options;
+  const { sessions, nativeViews, nativeFallback, display } = options;
   const views = options.views ?? {
     isGone: () => false,
     sessionOf: (viewer: string) => viewer,
@@ -87,18 +89,27 @@ export function createBrowserHostDisplayMethods(options: {
       options.fullscreen.reconcile(owner);
       return options.presentationReads.read(owner, previousFrameId, texture);
     },
-    browserPageMetadata(sessionId) {
+    async browserPageMetadata(sessionId) {
       options.fullscreen.reconcile(browserSessionId(sessionId));
-      return options.pageSurface.metadata(browserSessionId(sessionId));
+      const facts = await options.pageSurface.metadata(browserSessionId(sessionId));
+      return nativeFallback?.off() ? { ...facts, nativeOff: true } : facts;
     },
     browserPresentNative(sessionId, rect, placement) {
-      if (!nativeViews) return { enabled: false, shown: false };
+      const pictures = { enabled: false, shown: false };
+      if (!nativeViews || nativeFallback?.off()) return pictures;
       const owner = browserSessionId(sessionId);
       if (views.isGone(owner)) return { enabled: true, shown: false };
       const guest = rect ? views.currentGuest(owner) : null;
-      const { shown, focused } = nativeViews.present(owner, rect, placement);
-      display.setNativeShown(owner, shown ? guest : null);
-      return { enabled: true, shown, focused };
+      try {
+        const { shown, focused } = nativeViews.present(owner, rect, placement);
+        display.setNativeShown(owner, shown ? guest : null);
+        if (shown && guest) void nativeFallback?.shown(guest);
+        return { enabled: true, shown, focused };
+      } catch (error) {
+        if (!nativeFallback) throw error;
+        void nativeFallback.engage('place', error);
+        return pictures;
+      }
     },
     browserLeaveFullscreen(sessionId) {
       options.fullscreen.leave(browserSessionId(sessionId));

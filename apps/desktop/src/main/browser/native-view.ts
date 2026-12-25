@@ -284,5 +284,21 @@ export function createBrowserNativeViews(host: BrowserNativeViewHost) {
       });
     },
     parkAll: () => parkAll(),
+    /** Every page out of its window, one whose placing failed halfway included; who showed one. */
+    giveUp(): string[] {
+      const viewers = [...presented];
+      presented.clear();
+      for (const [, { guest }] of viewers) {
+        const view = browserPageView(guest);
+        const owner = browserPageWindow(guest);
+        if (view && owner && !adopter(guest) && !owner.contentView.children.includes(view)) {
+          owner.contentView.addChildView(view);
+          holdBrowserPage(guest, null);
+        }
+        park(guest);
+      }
+      return viewers.map(([viewer]) => viewer);
+    },
+    isShown: (guest: WebContents): boolean => !guest.isDestroyed() && adopter(guest) !== null,
   };
 }

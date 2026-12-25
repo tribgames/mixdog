@@ -173,6 +173,26 @@ test('what asks the person takes the place at once, though the page gives no pic
   assert.equal(p.names().at(-1), 'park');
 });
 
+test('the app takes the keyboard from the page, and a host that gives native pages up ends it', async (t) => {
+  const p = await pane(t);
+  p.cover(false);
+  await waitFor(() => p.views.length === 1 && p.steps.at(-1)[1].over.length === 1);
+  p.steps.length = 0;
+  p.presentation.takeKeyboard();
+  await waitFor(() => p.steps.length === 1);
+  assert.equal(p.steps[0][1].focus, 'app');
+  p.steps.length = 0;
+  p.page.nativeOff = true;
+  p.presentation.recheck();
+  await waitFor(() => p.shown.at(-1) === false);
+  assert.equal(p.views[0].closed, true);
+  p.page.nativeOff = false;
+  p.presentation.recheck();
+  p.cover(false);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(p.names(), [], 'nothing is asked of it any more');
+});
+
 test('typing goes on where the page goes: into its picture, and back into the page', async (t) => {
   const p = await pane(t, { parked: { focused: true } });
   p.at('composer').focus();

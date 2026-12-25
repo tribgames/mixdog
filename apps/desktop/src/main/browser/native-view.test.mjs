@@ -144,6 +144,23 @@ function fixture() {
   };
 }
 
+test('every page goes back to its own window when they are given up, one placed halfway too', () => {
+  const { main, guest, views, where } = fixture();
+  views.present('main', RECT);
+  assert.equal(views.isShown(guest), true);
+  assert.deepEqual(views.giveUp(), ['main']);
+  assert.equal(where(), 'own');
+  assert.equal(views.isShown(guest), false);
+  const { addChildView } = main.contentView;
+  main.contentView.addChildView = () => {
+    throw new Error('no view');
+  };
+  assert.throws(() => views.present('main', RECT), /no view/);
+  assert.deepEqual(views.giveUp(), ['main']);
+  assert.equal(where(), 'own');
+  main.contentView.addChildView = addChildView;
+});
+
 test('the app takes the keyboard from the page', () => {
   const { main, guest, views } = fixture();
   views.present('main', RECT, { focus: true });

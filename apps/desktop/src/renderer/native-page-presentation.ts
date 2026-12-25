@@ -24,7 +24,7 @@ export function presentPageNatively(options: {
   cover: Element;
   /** Takes the typing for the page's picture. */
   keyboard(): HTMLElement | null;
-  page(): { webContentsId: number; dialog?: unknown; fileChooser?: unknown } | null;
+  page(): { webContentsId: number; dialog?: unknown; fileChooser?: unknown; nativeOff?: boolean } | null;
   present(
     rect: Rect | null,
     placement?: { focus: boolean | 'app'; over: OverPagePlace[] }
@@ -131,6 +131,12 @@ export function presentPageNatively(options: {
     animation = 0;
     if (stopped) return;
     const page = options.page();
+    if (page?.nativeOff) {
+      report(false);
+      if (document.hasFocus() && document.activeElement === document.body) options.keyboard()?.focus();
+      stop();
+      return;
+    }
     // What the person has to answer takes the place at once, with or without a picture of the page.
     const asked = Boolean(page?.dialog || page?.fileChooser) || personAskedOver(face);
     if (asked) hurry();
