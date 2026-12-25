@@ -514,7 +514,7 @@ export const ActivityRail = memo(function ActivityRail({
         </button>
       )}
       {/* The flyout's bottom edge tracks the Usage button itself (user). */}
-      {usageEnabled && usageOpen && (
+      {usageOnRail && usageOpen && (
         <div
           className="rail-usage-popup"
           role="dialog"
