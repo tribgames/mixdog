@@ -7,6 +7,7 @@ import { separateKey } from '../../shared/separate-window';
 import { separateSurface } from '../separate/conversation-surface';
 import { setOutPart } from '../separate/out-parts';
 import { restorePart } from '../separate/part-state';
+import { loadSeparateSurface } from '../separate/surfaces';
 import { keepReaderPlaces } from '../transcript-list-reader-place';
 import { surfaceView } from './session-switch-harness';
 
@@ -54,7 +55,10 @@ const self = (sessionId) => ({
 Object.assign(rig, {
   separated: '',
   /** What the conversation's window gives away, as the bridge hands it over. */
-  leave: async (id) => JSON.stringify(await separateSurface.collect(part(id))),
+  leave: async (id) => {
+    const surface = await loadSeparateSurface('conversation');
+    return JSON.stringify(await surface.collect(part(id)));
+  },
   back: (id, handover) => restorePart(part(id), JSON.parse(handover)),
   /** Whether conversation `id` stands in a window of its own, as the main window knows it. */
   out: (id, stands) => setOutPart(separateKey(part(id)), stands ? { part: part(id) } : null),

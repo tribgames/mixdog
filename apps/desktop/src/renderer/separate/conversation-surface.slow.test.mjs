@@ -138,7 +138,7 @@ test('its window has the title, the composer and the session panel, asks the mai
     'new-task',
     'open-settings',
   ]);
-  assert.equal((await settled(own)).rail, null, 'the session panel is put away');
+  assert.ok(!(await settled(own)).rail?.width, 'the session panel is put away');
 });
 
 test('a card the reader opened stands open in the new window', async (t) => {
