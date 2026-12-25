@@ -63,6 +63,8 @@ export interface ConversationHandover {
   sideChat: Awaited<ReturnType<typeof leaveSideChat>>;
   /** The prompt an undo handed back that waits beside the editor. */
   undoOffer: ReturnType<typeof sessionUndoState>['offer'] | null;
+  /** What the last undo or fork said. */
+  undoFailure: ReturnType<typeof sessionUndoState>['failure'] | null;
 }
 
 const NO_QUOTES = { passages: [], words: [] };
@@ -96,6 +98,7 @@ export async function collectConversation(sessionId: string): Promise<SeparateHa
     submissionIds: ownSubmissionIdsNow(),
     promptRestores: appliedPromptRestores.get(sessionId) ?? null,
     undoOffer: sessionUndoState(sessionId).offer ?? null,
+    undoFailure: sessionUndoState(sessionId).failure ?? null,
   };
   const spoken = leaveTakes(sessionId);
   const message = lendComposer(sessionId);
@@ -202,6 +205,7 @@ export function restoreConversation(sessionId: string, handover: SeparateHandove
   adoptVisualizeFeedback(sessionId, handover.feedback);
   adoptHandedOver(sessionId, handover.parts);
   if (handover.undoOffer) updateSessionUndo(sessionId, { offer: handover.undoOffer });
+  if (handover.undoFailure) updateSessionUndo(sessionId, { failure: handover.undoFailure });
   returnComposer(sessionId, handover.message);
   for (const refused of handover.refused) {
     retain(sessionId, refused);

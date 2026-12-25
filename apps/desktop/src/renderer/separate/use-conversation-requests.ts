@@ -8,6 +8,7 @@ import type { AppWorkbenchHubs } from '../app-root/use-app-workbench-hubs';
 import type { AppWorkspaceShell } from '../app-root/use-app-workspace-shell';
 import { useComposerElementActionValues } from '../app-root/use-composer-element-actions';
 import { t } from '../i18n';
+import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from '../import-conversation-events';
 import { showErrorToast } from '../notifications';
 import { requestOpenDockTab } from '../open-dock-tab-event';
 import { useStableEvent } from '../use-stable-event';
@@ -17,6 +18,7 @@ import {
   type ConversationRequests,
 } from './conversation-requests';
 import { separateWindows } from './out-parts';
+import { restorePart } from './part-state';
 import type { SeparateWindowsSide } from './use-separate-windows';
 
 export function useConversationRequests(
@@ -34,6 +36,11 @@ export function useConversationRequests(
   const handlers = useRef({} as ConversationRequestHandlers);
   Object.assign(handlers.current, {
     'open-session': ({ sessionId }) => taskLifecycle.conversationResumeSession(sessionId),
+    'open-fork': async ({ sessionId, handover }) => {
+      await restorePart({ kind: 'conversation', sessionId }, handover);
+      const detail: OpenImportedSessionDetail = { sessionId };
+      window.dispatchEvent(new CustomEvent(OPEN_IMPORTED_SESSION_EVENT, { detail }));
+    },
     'new-task': ({ sessionId, inherit, projectless }) => {
       if (inherit) bringHome(sessionId, () => taskLifecycle.conversationClearToNewTask(sessionId));
       else if (projectless) taskLifecycle.startProjectlessTask();

@@ -24,6 +24,7 @@ import { showDesktopToast } from '../desktop-toasts';
 import { EMPTY_SNAPSHOT } from '../desktop-types';
 import { emptyDraftPanePrefs } from '../draft-pane-prefs-store';
 import { t } from '../i18n';
+import { OPEN_IMPORTED_SESSION_EVENT, type OpenImportedSessionDetail } from '../import-conversation-events';
 import type { NavigationSelection, WorkspaceTab } from '../nav-types';
 import type { PaneLeaf } from '../pane-layout';
 import { PaneDockToggles } from '../pane-dock-toggles';
@@ -201,6 +202,16 @@ function useOwnShortcuts(sessionId: string, tab: WorkspaceTab, toggleDock: () =>
   }, [close]);
 }
 
+/** A fork was put into the session list by the core; its draft is in this window (message-undo.tsx). */
+function openForksInMainWindow(): () => void {
+  const open = async (event: Event) => {
+    const { sessionId } = (event as CustomEvent<OpenImportedSessionDetail>).detail;
+    askMainWindow(tellMainWindow, 'open-fork', { sessionId, handover: await collectConversation(sessionId) });
+  };
+  window.addEventListener(OPEN_IMPORTED_SESSION_EVENT, open);
+  return () => window.removeEventListener(OPEN_IMPORTED_SESSION_EVENT, open);
+}
+
 async function inheritInMainWindow(
   sessionId: string,
   route: DesktopModelSelection,
@@ -229,6 +240,7 @@ function ConversationSurface({
     setOpenSessionViews([sessionId]);
   }, [sessionId]);
   useEffect(() => forwardShellRequests(tellMainWindow), []);
+  useEffect(openForksInMainWindow, []);
   useVisibleSessions([sessionId]);
   useScreenSessions([sessionId]);
   useEngagedSession(sessionId);

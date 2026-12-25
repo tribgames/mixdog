@@ -17,11 +17,18 @@ import type { SettingsSection } from '../slash-commands';
 import { onTerminalRevealRequested, revealSessionTerminalTab } from '../terminal-command-request';
 import { NEW_TASK_IN_WORKTREE_EVENT } from '../worktree-session-events';
 import type { DesktopModelSelection } from '../../shared/contract';
-import type { SeparateMessage, SeparatePanelKind, SeparateWindowsApi } from '../../shared/separate-window';
+import type {
+  SeparateHandover,
+  SeparateMessage,
+  SeparatePanelKind,
+  SeparateWindowsApi,
+} from '../../shared/separate-window';
 import { panelWindow } from './out-parts';
 
 export interface ConversationRequests {
   'open-session': { sessionId: string };
+  /** `handover` is what the fork's draft got in this window: the prompt it was cut before. */
+  'open-fork': { sessionId: string; handover: SeparateHandover };
   /** A new task in place of the conversation: with `inherit` it takes over its settings (/clear). */
   'new-task': { sessionId: string; inherit: boolean; projectless?: boolean };
   'inherit-session': { sessionId: string; route: DesktopModelSelection; compact?: boolean };

@@ -4,6 +4,8 @@ import { Suspense } from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { separateKey } from '../../shared/separate-window';
+import { stashComposerDraft } from '../composer-draft';
+import { OPEN_IMPORTED_SESSION_EVENT } from '../import-conversation-events';
 import { separateSurface } from '../separate/conversation-surface';
 import { setOutPart } from '../separate/out-parts';
 import { restorePart } from '../separate/part-state';
@@ -88,6 +90,11 @@ Object.assign(rig, {
     return surfaceView('separate', cell.querySelector('.conversation-persistent-surface'), cell);
   },
   told: () => told,
+  /** What a fork from this window's conversation does once the core made it (message-undo.tsx). */
+  forked(id, prompt) {
+    stashComposerDraft(id, prompt);
+    window.dispatchEvent(new CustomEvent(OPEN_IMPORTED_SESSION_EVENT, { detail: { sessionId: id } }));
+  },
   needs: () => needs,
   /** A panel let go over this window comes to it. */
   panel(panelPart, handover) {

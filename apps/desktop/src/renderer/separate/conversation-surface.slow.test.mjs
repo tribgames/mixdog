@@ -141,6 +141,24 @@ test('its window has the title, the composer and the session panel, asks the mai
   assert.ok(!(await settled(own)).rail?.width, 'the session panel is put away');
 });
 
+test('a fork from its window opens in the main window, with the prompt it was cut before', async (t) => {
+  const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
+  await history(own);
+  await own.run(() => window.rig.separate('A', '{}'));
+  await settled(own);
+  await own.run(() => window.rig.forked('F', 'ask it another way'));
+  await own.page.waitForFunction(() => window.rig.told().length === 1);
+  const [{ name, detail }] = await own.run(() => window.rig.told());
+  assert.deepEqual([name, detail.sessionId], ['open-fork', 'F']);
+
+  await from.act((handover) => {
+    window.rig.core.seed('F', 4);
+    return window.rig.back('F', handover);
+  }, JSON.stringify(detail.handover));
+  await from.act(() => window.rig.ws.open(window.rig.ws.session('F')));
+  assert.equal(await from.run(() => document.querySelector('.pane-cell textarea').value), 'ask it another way');
+});
+
 test('a card the reader opened stands open in the new window', async (t) => {
   const [from, own] = [await rig(t, HARNESS), await rig(t, HARNESS)];
   await history(from);
