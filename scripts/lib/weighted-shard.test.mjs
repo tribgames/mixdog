@@ -97,7 +97,7 @@ test('desktop-shard-weights.json covers desktop slow and fast lanes as complete 
       .filter(Boolean);
 
   for (const [lane, excludePath, count] of [
-    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs', 7],
+    ['slow', 'src/main/web-push-electron-runtime.slow.test.mjs', 6],
     ['fast', 'src/main/protocol/event-loop-lag.test.mjs', 4],
   ]) {
     const all = listDesktop(['--lane', lane, '--exclude-path', excludePath]).sort();

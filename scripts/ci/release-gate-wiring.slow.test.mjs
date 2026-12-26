@@ -660,7 +660,7 @@ test('a pull request finds the Windows dev mixdogd and its dependencies in entri
   const daemon = stepsOf(gate.jobs['mixdogd-windows']);
   const named = (steps, name) => steps.find((step) => step.name === name);
 
-  // The PC's store entries are gzip, which a hosted runner cannot read: the boot job, hosted, saves the same programs again.
+  // An entry the PC saves is gzip, which a hosted runner cannot read: the boot job, hosted, saves the PC's programs instead.
   const boot = gate.jobs['desktop-computer-boot'];
   const store = daemon.find((step) => step.id === 'store');
   assert.deepEqual(gate.jobs['mixdogd-windows'].outputs, {
@@ -787,7 +787,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
     assert.ok(!stepsOf(gate.jobs[name]).some((step) => /\bcargo\s/.test(step.run ?? '')), name);
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-slow']), /MIXDOGD_BIN|mixdogd/);
   assert.deepEqual(gate.jobs['desktop-slow'].needs, 'changes');
-  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3, 4, 5, 6, 7] });
+  assert.deepEqual(gate.jobs['desktop-slow'].strategy.matrix, { shard: [1, 2, 3, 4, 5, 6] });
   assert.deepEqual(gate.jobs['desktop-tests'].needs, 'changes');
   assert.doesNotMatch(JSON.stringify(gate.jobs['desktop-tests']), /MIXDOGD_BIN|computer|windows|mixdogd/);
 
@@ -800,7 +800,7 @@ test('release-gate.yml: the desktop replays and fast shards build no Rust and de
   );
   assert.match(
     runOf(gate.jobs['desktop-slow']),
-    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/7/
+    /--shard-weights \.\.\/\.\.\/scripts\/ci\/desktop-shard-weights\.json --test-shard=\$\{\{ matrix\.shard \}\}\/6/
   );
   assert.doesNotMatch(
     JSON.stringify(gate.jobs['desktop-tests']),
@@ -2707,6 +2707,8 @@ test('release-gate.yml: a program of unchanged inputs is taken from a store keye
     assert.ok(steps.indexOf(build) < steps.indexOf(proof) && steps.indexOf(proof) < steps.indexOf(save), job);
     assert.match(proof.run, /dev-store\.mjs dev-controls/);
     assert.match(save.if, /steps\.dev-inputs\.outputs\.cacheable == 'true'/);
+    // The PC writes no entry of its own: the boot job saves its programs for every hosted runner.
+    if (job === 'mixdogd-windows') assert.match(save.if, /^runner\.environment == 'github-hosted' && /);
   }
   // mixdogd-windows separates its store key by active cache compression flavor (zstd vs gzip), and changes queries
   // only zstd entries so a gzip entry written by self-hosted mixdog-pc2 never routes mixdogd-windows to a cold hosted miss.
@@ -2908,6 +2910,7 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
           PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
           GITHUB_WORKSPACE: slash(lintDir),
           RUNNER_TEMP: slash(lintDir),
+          GITHUB_OUTPUT: slash(join(lintDir, 'compile.output')),
           RUNNER_OS: 'Linux',
           ARCHIVE_ARGS: '--workspace',
           FEATURES: '',
@@ -3004,8 +3007,10 @@ exit 0`
       assert.equal(res.status, 0, `clean step failed: ${res.stderr}`);
       return { cleaned: existsSync(cleanLog), stamp };
     };
-    const runPlainWithStamp = (stamp, extra = {}) =>
-      spawnSync(bashPath(), [slash(scriptPath)], {
+    const compileOutput = join(lintDir, 'compile.output');
+    const runPlainWithStamp = (stamp, extra = {}) => {
+      writeFileSync(compileOutput, '');
+      return spawnSync(bashPath(), [slash(scriptPath)], {
         cwd: lintDir,
         encoding: 'utf8',
         env: {
@@ -3013,6 +3018,7 @@ exit 0`
           PATH: `${binDir}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}`,
           GITHUB_WORKSPACE: slash(lintDir),
           RUNNER_TEMP: slash(lintDir),
+          GITHUB_OUTPUT: slash(compileOutput),
           RUNNER_OS: 'Linux',
           CARGO_TARGET_DIR: slash(targetDir),
           MIXDOG_LINT_STAMP: stamp,
@@ -3022,14 +3028,28 @@ exit 0`
           ...extra,
         },
       });
+    };
     // 1. Cold target (no .lint-passed): must clean.
     const first = runCleanStep();
     assert.equal(first.cleaned, true, 'missing .lint-passed must trigger cargo clean');
     // 2. Warning failure and cargo failure both fail and leave no .lint-passed.
     assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1' }).status, 0);
     assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'warning must not write .lint-passed');
+    assert.equal(readFileSync(compileOutput, 'utf8'), 'checked=true\n', 'a finding leaves every dependency checked');
     assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CARGO_FAIL: '1' }).status, 0);
     assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'cargo failure must not write .lint-passed');
+    assert.equal(readFileSync(compileOutput, 'utf8'), '', 'a check that did not end reports nothing');
+    // The entry of a key is never written again: only a check that ended may write it, whatever ends the job.
+    assert.equal(plain.id, 'compile');
+    for (const name of [
+      'Keep only the third-party dependencies in the cache',
+      'Save the checked dependencies',
+    ])
+      assert.match(
+        stepsOf(lint).find((step) => step.name === name).if,
+        /^always\(\) && !cancelled\(\) && .* && steps\.compile\.outputs\.checked == 'true'$/,
+        name
+      );
     // 3. After a warning failure, next run must clean again.
     const afterWarn = runCleanStep();
     assert.equal(afterWarn.cleaned, true, 'after warning failure, next run must clean');
@@ -3094,10 +3114,10 @@ exit 0`
       compiler,
       `import { appendFileSync } from 'node:fs';\nconst args = process.argv.slice(2);\nappendFileSync(${JSON.stringify(log)}, JSON.stringify({ args, bootstrap: process.env.RUSTC_BOOTSTRAP ?? null }) + '\\n');\nprocess.exit(process.env.CRASH && args.some((arg) => arg.startsWith('-Zthreads')) ? 101 : 0);\n`
     );
-    const compile = (env = {}) => {
+    const compile = (env = {}, kind = []) => {
       writeFileSync(log, '');
       const { RUSTC_BOOTSTRAP, CARGO_CFG_TARGET_OS, MIXDOG_RUSTC_THREADS, GITHUB_STEP_SUMMARY, ...base } = process.env;
-      const run = spawnSync(wrapper, [process.execPath, compiler, '--crate-name', 'a'], {
+      const run = spawnSync(wrapper, [process.execPath, compiler, '--crate-name', 'a', ...kind], {
         env: { ...base, ...env },
         encoding: 'utf8',
       });
@@ -3113,6 +3133,17 @@ exit 0`
       'a probe compiles plain'
     );
     assert.deepEqual(compile({ CRASH: '1' }), { status: 0, calls: [flagged, plain] }, 'a crash compiles again plain');
+    // on Linux, whose test archive travels, the programs carry no symbol table; a library is linked by no one here
+    const strip = process.platform === 'linux' ? ['-C', 'strip=symbols'] : [];
+    for (const kind of [['--test'], ['--crate-type', 'bin']])
+      assert.deepEqual(compile({}, kind).calls[0].args, ['--crate-name', 'a', ...kind, ...strip, '-Zthreads=4']);
+    assert.deepEqual(compile({}, ['--crate-type', 'lib']).calls[0].args, [
+      '--crate-name',
+      'a',
+      '--crate-type',
+      'lib',
+      '-Zthreads=4',
+    ]);
   } finally {
     rmSync(wrapperDir, { recursive: true, force: true });
   }
@@ -3735,18 +3766,24 @@ test('kept build folders survive lockfile changes, libvpx builds in parallel, ma
     );
     assert.match(step.run, /rustc\b.*--version/, `${label} stamp tracks compiler version`);
   }
-  // Both Windows self-hosted kept target dirs in release-gate.yml share the shared-wrapper-v1 stamp epoch;
-  // mixdogd-build.yml builds shipped binaries on plain stable without rustc-threads, so it must not use shared-wrapper-v1.
-  for (const jobName of ['mixdogd-windows', 'core-tests-windows']) {
-    const step = stepsOf(gate.jobs[jobName]).find((s) => /\.build-stamp/.test(s.run ?? ''));
+  // Both Windows self-hosted kept target dirs in release-gate.yml share the shared-wrapper-v2 stamp epoch;
+  // mixdogd-build.yml builds shipped binaries on plain stable without rustc-threads, so it must not use a shared-wrapper stamp.
+  // Each caps its jobs on its own, and rav1e's build script would write that number into the library: one override for both.
+  const rav1eJobs = ['mixdogd-windows', 'core-tests-windows'].map((jobName) => {
+    const steps = stepsOf(gate.jobs[jobName]);
+    const step = steps.find((s) => /\.build-stamp/.test(s.run ?? ''));
     assert.match(
       step.run,
-      /stamp="\$\(rustc --version\)\|shared-wrapper-v1"/,
-      `${jobName} uses shared-wrapper-v1 stamp`
+      /stamp="\$\(rustc --version\)\|shared-wrapper-v2"/,
+      `${jobName} uses shared-wrapper-v2 stamp`
     );
-  }
+    const cap = steps.find((s) => s.name === 'Cap parallel compile jobs on self-hosted runners');
+    return /BUILT_OVERRIDE_rav1e_NUM_JOBS=(\d+)\\n/.exec(cap.run)?.[1];
+  });
+  assert.ok(rav1eJobs[0], 'mixdogd-windows overrides the job count rav1e records');
+  assert.equal(rav1eJobs[0], rav1eJobs[1], 'both Windows builds record the same job count in rav1e');
   const mixdogdStampStep = stepsOf(mixdogdBuild.jobs.build).find((s) => /\.build-stamp/.test(s.run ?? ''));
-  assert.doesNotMatch(mixdogdStampStep.run, /shared-wrapper-v1/, 'mixdogd-build.yml does not use shared-wrapper-v1');
+  assert.doesNotMatch(mixdogdStampStep.run, /shared-wrapper/, 'mixdogd-build.yml does not use a shared-wrapper stamp');
   // Evaluate mixdogd-build.yml's real `runners.if`, `build.if`, and `build['runs-on']` expressions under GitHub Actions
   // semantics (inside a called workflow `github.event_name` is the caller's trigger event, never `'workflow_call'`, and
   // an omitted input evaluates to `''`).

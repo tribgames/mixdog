@@ -1270,7 +1270,7 @@ jobs:
 
   # Every *.test.mjs under apps/desktop runs here by existing. The fast lane is
   # split in four; the slow lane (*.slow.test.mjs, git-cli owns minutes of real
-  # git process work) is its own job (desktop-slow), in seven shards; the gate finishes at the longest of them.
+  # git process work) is its own job (desktop-slow), in six shards; the gate finishes at the longest of them.
   # Depends on nothing a producer builds, so its receipts do not wait on or die with the Windows boot's inputs (desktop-computer-boot).
   desktop-tests:
     needs: changes
@@ -1663,9 +1663,9 @@ jobs:
         uses: ./.github/actions/upload-evidence
         with:
           name: windows-desktop-computer-boot-1of1
-      # A hosted runner reads zstd entries alone, and `mixdogd-windows` writes gzip ones on the PC: this hosted job saves the same
-      # programs again, so a pull request that changes none of their inputs takes them instead of building them (20 to 29
-      # minutes, runs 51465062001 and 51515045534).
+      # `mixdogd-windows` saves no entry on the PC, where it would be gzip and a hosted runner reads zstd alone: this hosted job
+      # saves the programs, so a run that changes none of their inputs takes them instead of building them (20 to 29
+      # minutes on a hosted runner, runs 51465062001 and 51515045534).
       - name: Keep the programs where a hosted runner can read them
         if: needs.mixdogd-windows.outputs.store_flavor == 'gzip' && needs.mixdogd-windows.outputs.storable == 'true' && github.ref == 'refs/heads/main' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -1673,7 +1673,8 @@ jobs:
           path: mixdogd-store
           key: mixdogd-dev-windows-X64-zstd-dev-controls-${{ needs.changes.outputs.store_key_mixdogd_dev }}
 
-  # The desktop's slow lane, in seven shards. No *.slow.test.* file under apps/desktop reads MIXDOGD_BIN or
+  # The desktop's slow lane, in six shards: as long as the fast lane's longest shard, and hosted jobs beyond twenty wait for
+  # another to end (run 52013643351: from 74 to 276 s). No *.slow.test.* file under apps/desktop reads MIXDOGD_BIN or
   # MIXDOG_TEST_NATIVE_DIR (nor imports a module that does), so it takes no daemon and waits for no producer.
   desktop-slow:
     needs: changes
@@ -1683,12 +1684,12 @@ jobs:
     timeout-minutes: 20
     runs-on: ubuntu-22.04
     env:
-      MIXDOG_LEG: linux/desktop-slow/${{ matrix.shard }}of7
+      MIXDOG_LEG: linux/desktop-slow/${{ matrix.shard }}of6
       MIXDOG_LEG_OS: linux
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7]
+        shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -1794,14 +1795,14 @@ jobs:
       # suites resolve in native-tools/.
       - name: Stage the native tools
         run: node scripts/stage-native-tools.mjs
-      - name: Run the desktop slow lane (shard ${{ matrix.shard }}/7)
+      - name: Run the desktop slow lane (shard ${{ matrix.shard }}/6)
         shell: bash
         env:
           MIXDOG_RECEIPT: ${{ runner.temp }}/receipts/desktop-slow.json
           # Shard 1 alone installs the binary; on the others an import must not fetch it (see desktop-tests).
           ELECTRON_OVERRIDE_DIST_PATH: ${{ matrix.shard != 1 && '/electron-not-installed' || '' }}
         # Cap worker processes on 4-vCPU runners so concurrent cold Chrome + esbuild launches do not contend with heavy bundling tests.
-        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/7 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
+        run: npm run test:slow --prefix apps/desktop -- --test-concurrency=2 --shard-weights ../../scripts/ci/desktop-shard-weights.json --test-shard=${{ matrix.shard }}/6 --exclude-path src/main/web-push-electron-runtime.slow.test.mjs
       # web-push-electron-runtime.slow.test.mjs runs apps/relay/lib/web-push.test.mjs under Electron, whose receipt is a child slot of
       # the plan's: a shard gets its files by their place in the lane's list, which any new slow file moves, so it runs here, in shard 1.
       - name: Run the Electron Web Push check by itself
@@ -1848,7 +1849,7 @@ jobs:
       - name: Upload the evidence of this leg
         uses: ./.github/actions/upload-evidence
         with:
-          name: linux-desktop-slow-${{ matrix.shard }}of7
+          name: linux-desktop-slow-${{ matrix.shard }}of6
 
 
   # Every *.test.mjs in the relay package runs here by existing
@@ -3145,7 +3146,7 @@ jobs:
       - name: Empty the kept build folder when the compiler changed (the project's own machine)
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
         run: |
-          stamp="$(rustc --version)|shared-wrapper-v1"
+          stamp="$(rustc --version)|shared-wrapper-v2"
           if [[ -d "$CARGO_TARGET_DIR" && "$(cat "$CARGO_TARGET_DIR/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$CARGO_TARGET_DIR"; fi
           mkdir -p "$CARGO_TARGET_DIR"
           printf '%s' "$stamp" > "$CARGO_TARGET_DIR/.build-stamp"
@@ -3156,7 +3157,11 @@ jobs:
         run: node scripts/ci/forget-kept-programs.mjs --manifest-path native/core/Cargo.toml
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted' && steps.store.outputs.cache-hit != 'true'
-        run: printf 'CARGO_BUILD_JOBS=4\nMIXDOG_RUSTC_THREADS=4\n' >> "$GITHUB_ENV"
+        # rav1e's build script (the `built` crate) writes the job count into the library, so this build and core-tests (windows),
+        # with counts of their own, had different bytes from rav1e up: 30 of 32 libraries compiled twice (run 52013643351). The
+        # override writes one number, whatever each build runs with. A changed value needs a new `shared-wrapper` epoch: a kept
+        # folder does not run the build script again for it.
+        run: printf 'CARGO_BUILD_JOBS=4\nMIXDOG_RUSTC_THREADS=4\nBUILT_OVERRIDE_rav1e_NUM_JOBS=20\n' >> "$GITHUB_ENV"
       # The parallel front end for the workspace crates: these programs only drive tests, none is shipped.
       - uses: ./.github/actions/rustc-threads
         if: steps.store.outputs.cache-hit != 'true'
@@ -3178,8 +3183,11 @@ jobs:
           rm -rf ../../mixdogd-store && mkdir -p ../../mixdogd-store
           cp "$target_dir/debug/mixdogd${{ matrix.exe }}" "$target_dir/debug/mixdog${{ matrix.exe }}" "$target_dir/debug/mixdog-askpass${{ matrix.exe }}" ../../mixdogd-store/
       - *dev-store-inputs
+      # Not from the PC: its entries are gzip, which only it reads, and the boot job saves the same programs for the hosted runners,
+      # after which `changes` hands this job to one of them. The save held the job 68 s and shared the PC's uplink with the Linux
+      # test archive, which nine jobs wait for (run 52013643351).
       - name: Keep the programs in the store
-        if: steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && steps.dev-inputs.outputs.cacheable == 'true' && !inputs.read_only_program_cache
+        if: runner.environment == 'github-hosted' && steps.store.outputs.cache-hit != 'true' && github.event_name != 'pull_request' && steps.dev-inputs.outputs.cacheable == 'true' && !inputs.read_only_program_cache
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: mixdogd-store
@@ -3848,7 +3856,7 @@ jobs:
           else
             target_dir="native/core/target"
           fi
-          stamp="$(rustc --version)|shared-wrapper-v1"
+          stamp="$(rustc --version)|shared-wrapper-v2"
           if [[ -d "$target_dir" && "$(cat "$target_dir/.build-stamp" 2>/dev/null)" != "$stamp" ]]; then rm -rf "$target_dir"; fi
           mkdir -p "$target_dir"
           printf '%s' "$stamp" > "$target_dir/.build-stamp"
@@ -3863,7 +3871,8 @@ jobs:
       # saturate the single-crate tail (mixdog-core-session -> mixdog-core -> test).
       - name: Cap parallel compile jobs on self-hosted runners
         if: runner.environment == 'self-hosted'
-        run: printf 'CARGO_BUILD_JOBS=9\nMIXDOG_RUSTC_THREADS=8\n' >> "$GITHUB_ENV"
+        # BUILT_OVERRIDE_rav1e_NUM_JOBS: see mixdogd-windows.
+        run: printf 'CARGO_BUILD_JOBS=9\nMIXDOG_RUSTC_THREADS=8\nBUILT_OVERRIDE_rav1e_NUM_JOBS=20\n' >> "$GITHUB_ENV"
       - uses: ./.github/actions/rustc-threads
       # The one build of this job: every later nextest command is given the two files written here and compiles nothing.
       - name: Build the test binaries once
@@ -4417,7 +4426,8 @@ jobs:
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/registry
             ${{ runner.os == 'Windows' && 'D:/.cargo' || '~/.cargo' }}/git
             native/core/target
-          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
+          # `-checked`: the entries without it may be of a check that did not end; they still serve as a start (restore-keys).
+          key: core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}-checked
           restore-keys: |
             core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported. Fresh workspace
@@ -4552,6 +4562,7 @@ jobs:
       # to plain-stable `clippy-driver` and every other target to plain `rustc` — neither uses RUSTC_BOOTSTRAP or -Z flags.
       # Lints are not denied in the compile itself so every crate is linted before any clippy warning fails the step.
       - name: Compile the archive's crates on plain stable
+        id: compile
         env:
           ARCHIVE_ARGS: ${{ needs.changes.outputs.core_build_args }}
           FEATURES: ${{ needs.changes.outputs.core_build_features }}
@@ -4596,6 +4607,7 @@ jobs:
           # shellcheck disable=SC2086
           cargo check --color never --manifest-path Cargo.toml --locked --all-targets $ARCHIVE_ARGS "${features[@]}" \
             --message-format json-render-diagnostics > "$RUNNER_TEMP/core-lint-messages.jsonl"
+          echo "checked=true" >> "$GITHUB_OUTPUT"
           if [[ "$CORE_DAEMON" == true && -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
             echo "::error::clippy reported warnings in:"
             sort -u "$MIXDOG_CLIPPY_WARNINGS_FILE" >&2
@@ -4619,12 +4631,13 @@ jobs:
           path: ${{ runner.temp }}/core-lint-units
           key: ${{ steps.units.outputs.cache-primary-key }}
       # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
-      # later run to compile the dependencies again (cargo writes CACHEDIR.TAG when it creates the target folder).
+      # later run to compile the dependencies again. Only a check that ended: an entry of its key is never written twice, and
+      # one saved by a job that failed before the check (run 52004242861) left 222 packages for every later run to check.
       - name: Keep only the third-party dependencies in the cache
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.checked == 'true'
         run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
       - name: Save the checked dependencies
-        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && hashFiles('native/core/target/CACHEDIR.TAG') != ''
+        if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.checked == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
