@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
 
 // What a workflow runs must exist on the branch: every script, manifest and action it names by a repository path, and
 // every npm script it runs. Build outputs (apps/desktop/dist, .runtime, native/*/target) and the mobile workflows, whose
@@ -110,4 +111,18 @@ test('no workflow names the deleted Node core pieces', () => {
       .filter(Boolean)
   );
   assert.deepEqual(found, []);
+});
+
+// In an unquoted value ` #` starts a comment: YAML cuts an expression there and GitHub refuses the whole workflow file.
+test('no expression of a workflow is cut short by a YAML comment', () => {
+  const cut = [];
+  const visit = (node, at) => {
+    if (typeof node === 'string') {
+      if (node.split('${{').length > node.split('}}').length) cut.push(at);
+    } else if (node && typeof node === 'object') {
+      for (const [key, value] of Object.entries(node)) visit(value, `${at} ${key}`);
+    }
+  };
+  for (const file of workflowFiles()) visit(parse(read(file)), file);
+  assert.deepEqual(cut, []);
 });

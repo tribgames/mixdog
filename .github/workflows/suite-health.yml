@@ -1,5 +1,5 @@
 name: Suite Health
-run-name: ${{ github.event_name == 'workflow_run' && format('Time budget of {0} #{1}', github.event.workflow_run.name, github.event.workflow_run.run_number) || 'Weekly health' }}
+run-name: "${{ github.event_name == 'workflow_run' && format('Time budget of {0} #{1}', github.event.workflow_run.name, github.event.workflow_run.run_number) || 'Weekly health' }}"
 
 # Weekly opt-out sweep of every test:*/smoke:* npm script that is not gated
 # elsewhere: a suite that runs nowhere automatic drifts silently
