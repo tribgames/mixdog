@@ -207,7 +207,8 @@ export function installStoredView(ctx: RemoteShimContext): RemoteStoredView {
     if (timer !== null) return;
     timer = window.setTimeout(() => {
       timer = null;
-      if (typeof window.requestIdleCallback === 'function') window.requestIdleCallback(save, { timeout: SAVE_AFTER_MS });
+      if (typeof window.requestIdleCallback === 'function')
+        window.requestIdleCallback(save, { timeout: SAVE_AFTER_MS });
       else save();
     }, SAVE_AFTER_MS);
   };

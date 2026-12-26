@@ -524,7 +524,13 @@ test('termEnsure forwards valid positive cols/rows in options, clamps bounds, an
     method: 'terminal/ensure',
     params: { tabId: 't1', options: { cwd: R, cols: 2, rows: 200 } },
   });
-  for (const invalid of [null, undefined, { cols: 0, rows: 24 }, { cols: 80, rows: 0 }, { cols: Number.NaN, rows: 20 }]) {
+  for (const invalid of [
+    null,
+    undefined,
+    { cols: 0, rows: 24 },
+    { cols: 80, rows: 0 },
+    { cols: Number.NaN, rows: 20 },
+  ]) {
     assert.deepEqual(routeDesktopOperation('termEnsure', ['t1', R, null, invalid]), {
       method: 'terminal/ensure',
       params: { tabId: 't1', options: { cwd: R } },

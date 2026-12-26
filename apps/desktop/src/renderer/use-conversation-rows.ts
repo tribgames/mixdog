@@ -326,9 +326,7 @@ export function useTranscriptRows({
   // band's place, at the band's height, as a row that had stood there showing nothing could not.
   const liveRowItem = chat && liveItem && agentReplyUnfinished(true, liveItem) ? null : liveItem;
   const liveTextPaints = liveRowItem?.kind === 'assistant' && streamingTextPaints(String(liveRowItem.text || ''));
-  const callsFrom = liveTextPaints
-    ? callsAfterLiveText(settledRowItems, liveRowItem?.follows)
-    : settledRowItems.length;
+  const callsFrom = liveTextPaints ? callsAfterLiveText(settledRowItems, liveRowItem?.follows) : settledRowItems.length;
   const heldRowItems = useRef<{ from: readonly TranscriptItem[]; items: TranscriptItem[] } | null>(null);
   const rowItems = useMemo(() => {
     const items = callsFrom < settledRowItems.length ? settledRowItems.slice(0, callsFrom) : settledRowItems;

@@ -647,7 +647,8 @@ export function createOperationLane({
       // Node answers these at once and never fails them: a read that comes before the first app snapshot is folded
       // waits for it (the handshake's or close's own failure is the read's failure) and takes the snapshot from that client.
       const heldSections = async () => {
-        if (!protocol.whenAppSnapshot) throw new Error(`desktop operation ${name} needs the connection's held sections.`);
+        if (!protocol.whenAppSnapshot)
+          throw new Error(`desktop operation ${name} needs the connection's held sections.`);
         return protocol.whenAppSnapshot();
       };
       // Reads no section: it does not wait for the snapshot.
