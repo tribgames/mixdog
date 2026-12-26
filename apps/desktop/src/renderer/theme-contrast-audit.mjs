@@ -3,17 +3,14 @@
 // mounted in Chrome with the app's stylesheets, under the default look, every preset and sparse imports, in both
 // appearances. Every visible text node is measured against the pixels it is drawn on: the page is captured with the
 // glyphs hidden and each text box is read from that capture, so gradients, stacked washes and overlays count.
-// The looks are dealt across the PART_FILES test files so their file processes audit them side by side.
 import assert from 'node:assert/strict';
-import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { THEME_PRESETS } from './appearance/theme-presets.ts';
+import { SPARSE_THEMES } from './test-support/sparse-themes.mjs';
 import { build } from './test-support/cached-build.mjs';
 import { freshPage } from './test-support/shared-chrome.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
-// Parts run side by side: each names its AUDIT_DEBUG files apart.
-let debugPrefix = '';
 
 const HARNESS = `
   import 'virtual:sync-markdown-worker';
@@ -177,7 +174,8 @@ const HARNESS = `
     { value: 'low', label: 'Low' }, { value: 'high', label: 'High' }, { value: 'persistent', label: 'Persistent' },
   ];
 
-  function Page() {
+  // The panel reads the appearance as it renders: another look is another panel.
+  function Page({ look }) {
     return h(Fragment, null,
       h('div', { className: 'audit-block', 'data-audit': 'coding' },
         h('section', { className: 'conversation' }, h(Rows, { session: 'sess_audit_coding', agentMode: false }))),
@@ -207,11 +205,20 @@ const HARNESS = `
         ),
         // The Studio's dragged ghost over a place that removes it.
         h(StudioDragGhost, { ghostRef: ghost, source: { from: 'recent', item: { kind: 'image' } }, action: 'remove' })),
-      h('div', { className: 'audit-block mixdog-settings', 'data-audit': 'settings' }, h(SkinPanel, {})),
+      h('div', { className: 'audit-block mixdog-settings', 'data-audit': 'settings' }, h(SkinPanel, { key: look })),
     );
   }
 
   const frames = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  // The page's reads have landed and its parts are fitted: its markup stands.
+  const settled = async () => {
+    for (let still = 0, before = ''; still < 6; ) {
+      await frames();
+      const { innerHTML } = document.getElementById('root');
+      still = innerHTML === before ? still + 1 : 0;
+      before = innerHTML;
+    }
+  };
   // A look is applied the way the app applies it: the appearance preference, then the colour theme through the
   // user-theme store (a preset id, an imported file, or none), which paints its own sheet.
   window.applyLook = async ({ mode, theme }) => {
@@ -252,11 +259,12 @@ const HARNESS = `
     }
     await frames();
   };
-  // Each look mounts the page afresh, as opening it under that look would: a panel reads the appearance as it renders.
+  window.redrawPanel = (look) => flushSync(() => root.render(h(Page, { key: 'at rest', look })));
+  // Each look mounts the page afresh, as opening it under that look would.
   window.mount = async (key) => {
     await preloadSyncMarkdownParser();
     flushSync(() => root.render(h(Page, { key })));
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
     // A conversation is a size container (it takes its pane's height): each is given the height its content needs.
     for (const conversation of document.querySelectorAll('.audit-block > .conversation')) {
       const thread = conversation.querySelector('.thread');
@@ -268,7 +276,7 @@ const HARNESS = `
     if (!edit) throw new Error('no file edit row');
     // The disclosure is remembered across mounts: opened once, it stays open.
     if (edit.dataset.open !== 'true') flushSync(() => edit.querySelector(':scope > .tool-activity-header').click());
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
     for (const conversation of document.querySelectorAll('[data-audit="coding"] > .conversation')) {
       conversation.style.height = conversation.querySelector('.thread').scrollHeight + 40 + 'px';
     }
@@ -280,7 +288,7 @@ const HARNESS = `
     // The ghost shown where the pointer would hold it, beside the page's blocks over the canvas.
     ghost.current.style.visibility = 'visible';
     ghost.current.style.transform = 'translate(900px, 260px)';
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await settled();
     await document.fonts.ready;
   };
 `;
@@ -515,9 +523,9 @@ async function measureRuns(shownPng, hiddenPng, blackPng, whitePng, runs) {
   });
 }
 
-/** Every glyph filled with one colour (transparent: hidden), its shadow and decorations gone. */
-const glyphsFilled = (fill) => `
-  *, *::before, *::after, *::placeholder, *::marker {
+/** Every glyph of `boxes` filled with one colour (transparent: hidden), its shadow and decorations gone. */
+const glyphsFilled = (fill, boxes = '*') => `
+  ${['', '::before', '::after', '::placeholder', '::marker'].map((part) => boxes + part).join(', ')} {
     -webkit-text-fill-color: ${fill} !important;
     text-shadow: none !important;
     text-decoration-color: transparent !important;
@@ -551,25 +559,30 @@ async function auditPass(page, scope) {
       captureBeyondViewport: false,
       ...(clip ? { clip } : {}),
     });
+  // Only the scope's own text is read and painted anew: the rest of the page stands without its glyphs in every capture.
+  const inside = scope ? `:is(${scope}, :is(${scope}) *)` : '*';
+  const outside = scope && (await page.addStyleTag({ content: glyphsFilled('transparent', `:not(${inside})`) }));
   const shown = await capture();
-  const style = await page.addStyleTag({ content: glyphsFilled('transparent') });
+  const style = await page.addStyleTag({ content: glyphsFilled('transparent', inside) });
   const recolor = async (fill) => {
     await style.evaluate((node, css) => {
       node.textContent = css;
-    }, glyphsFilled(fill));
+    }, glyphsFilled(fill, inside));
     return capture();
   };
   const hidden = await capture();
   const black = await recolor('#000');
   const white = await recolor('#fff');
-  await style.evaluate((node) => node.remove());
-  await style.dispose();
+  for (const sheet of [style, outside].filter(Boolean)) {
+    await sheet.evaluate((node) => node.remove());
+    await sheet.dispose();
+  }
   if (process.env.AUDIT_DEBUG && !auditPass.saved) {
     auditPass.saved = true;
     const { writeFileSync } = await import('node:fs');
-    writeFileSync(`${process.env.AUDIT_DEBUG}/${debugPrefix}hidden.png`, Buffer.from(hidden, 'base64'));
-    writeFileSync(`${process.env.AUDIT_DEBUG}/${debugPrefix}shown.png`, Buffer.from(shown, 'base64'));
-    writeFileSync(`${process.env.AUDIT_DEBUG}/${debugPrefix}runs.json`, JSON.stringify(runs, null, 1));
+    writeFileSync(`${process.env.AUDIT_DEBUG}/hidden.png`, Buffer.from(hidden, 'base64'));
+    writeFileSync(`${process.env.AUDIT_DEBUG}/shown.png`, Buffer.from(shown, 'base64'));
+    writeFileSync(`${process.env.AUDIT_DEBUG}/runs.json`, JSON.stringify(runs, null, 1));
   }
   return page.evaluate(measureRuns, shown, hidden, black, white, placed);
 }
@@ -695,31 +708,18 @@ async function mountPage(page, errors, key) {
   await page.setViewport({ width: 1280, height, deviceScaleFactor: 1 });
 }
 
-/** Sparse imports: a theme that sets one role leaves the rest to the stylesheets. */
-const SPARSE = [
-  { name: 'Only border', roles: { border: { dark: '#5a5a66', light: '#b8b0a0' } } },
-  { name: 'Only background', roles: { background: { dark: '#303030', light: '#ece6d8' } } },
-  { name: 'Only accent', roles: { accent: { dark: '#ff9e3d', light: '#c2410c' } } },
-];
-
+/** Audited by their pixels: the built-in look, which no theme's guard fits, and the preset the guard fits the most of,
+ *  the code card's hues too. Which ink stands on which plate is the page's and the stylesheets', the same in every look:
+ *  the other looks only give the tokens other colours. */
 const LOOKS = [
   { name: 'Default look', theme: null },
-  ...THEME_PRESETS.map((preset) => ({ name: preset.name, theme: preset.id })),
-  ...SPARSE.map(({ name, roles }) => ({ name, theme: JSON.stringify({ name, roles }) })),
+  { name: 'Kanagawa', theme: 'preset:kanagawa' },
+].filter((look) => !process.env.AUDIT_ONLY || process.env.AUDIT_ONLY.split(',').includes(look.name));
+/** Read by their computed colours. */
+const OTHER_LOOKS = [
+  ...THEME_PRESETS.filter(({ id }) => id !== 'preset:kanagawa').map(({ name, id }) => ({ name, theme: id })),
+  ...SPARSE_THEMES.map((theme) => ({ name: theme.name, theme: JSON.stringify(theme) })),
 ];
-
-/** The test files in src/renderer that audit the looks; each takes every PART_FILES.length-th look. */
-export const PART_FILES = [
-  'theme-contrast-audit.slow.test.mjs',
-  'theme-contrast-audit-part2.slow.test.mjs',
-  'theme-contrast-audit-part3.slow.test.mjs',
-];
-
-export const looksOfPart = (part) =>
-  LOOKS.filter((_, index) => index % PART_FILES.length === part).filter(
-    (look) => !process.env.AUDIT_ONLY || process.env.AUDIT_ONLY.split(',').includes(look.name)
-  );
-
 /** What may sit under 4.5:1, and the floor it must still clear. A disabled control's own label (exempt from WCAG
     1.4.3) is drawn at `--mx-op-disabled` of its ink, which reaches 2.5:1 at least on the menu plates of every look;
     placeholder text is held to the full 4.5:1. */
@@ -849,7 +849,7 @@ async function auditLook(page, errors, look, mode) {
   for (const chip of await page.$$(`${CHIP_BELOW}, ${CHIP_IN}`)) {
     if (!(await chip.$('.model-route-label-fast, .model-route-label-ultra'))) continue;
     await chip.hover();
-    chips.push(...(await auditPass(page, '[data-audit="composer"], [data-audit="narrow"]')));
+    chips.push(...(await auditPass(page, '.model-trigger:hover')));
   }
   // A destructive confirmation over the page: its button at rest, hovered and pressed.
   await page.mouse.move(1270, 2);
@@ -876,17 +876,12 @@ async function auditLook(page, errors, look, mode) {
   return [...all, ...rows, ...stacked, ...effort, ...speed, ...chips, ...dialog];
 }
 
-/** Audits the looks dealt to the test file at `fileUrl`. That file declares the test: the runner times a test by the
-    file that declares it. */
-export async function auditLooksOf(t, fileUrl) {
-  const part = PART_FILES.indexOf(basename(fileURLToPath(fileUrl)));
-  debugPrefix = `part${part + 1}-`;
-  assert.ok(part >= 0, `${fileUrl} is not one of PART_FILES`);
+export async function auditLooks(t) {
   const { page, errors } = await openAudit(t);
   const failures = [];
   const counts = [];
   const exempted = [];
-  for (const look of looksOfPart(part)) {
+  for (const look of LOOKS) {
     for (const mode of ['dark', 'light']) {
       const runs = await auditLook(page, errors, look, mode);
       counts.push(`${look.name} ${mode}: ${runs.length}`);
@@ -909,8 +904,74 @@ export async function auditLooksOf(t, fileUrl) {
   console.log(`exempt under 4.5:1:\n${exempted.join('\n')}`);
   if (process.env.AUDIT_DEBUG) {
     const { writeFileSync } = await import('node:fs');
-    writeFileSync(`${process.env.AUDIT_DEBUG}/${debugPrefix}failures.txt`, failures.join('\n'));
+    writeFileSync(`${process.env.AUDIT_DEBUG}/failures.txt`, failures.join('\n'));
   }
+  assert.deepEqual(errors, []);
+  assert.equal(failures.length, 0, failures.join('\n'));
+}
+
+/** Runs in the page: the contrast each run's ink has on the backgrounds of the boxes it stands in, laid over each other. */
+function composedContrast(runs) {
+  const canvas = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+  const seen = new Map();
+  const laid = (color, opacity, under) => {
+    const key = `${color} ${opacity} ${under}`;
+    if (!seen.has(key)) seen.set(key, drawn(color, opacity, under));
+    return seen.get(key);
+  };
+  const drawn = (color, opacity, under) => {
+    canvas.globalAlpha = 1;
+    canvas.fillStyle = `rgb(${under})`;
+    canvas.fillRect(0, 0, 1, 1);
+    canvas.globalAlpha = opacity;
+    canvas.fillStyle = color;
+    canvas.fillRect(0, 0, 1, 1);
+    return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+  };
+  const channel = (value) => (value <= 10.31 ? value / 255 / 12.92 : ((value / 255 + 0.055) / 1.055) ** 2.4);
+  const lum = ([r, g, b]) => 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+  return runs.map(({ ink, boxes: [box], ...run }) => {
+    const at = document.elementsFromPoint(box.x + box.w / 2, box.y + box.h / 2);
+    const plates = at.toReversed().map((element) => {
+      const { backgroundColor, backgroundImage, opacity } = getComputedStyle(element);
+      return { backgroundColor, picture: backgroundImage !== 'none' && backgroundColor === 'rgba(0, 0, 0, 0)', opacity };
+    });
+    const under = plates.reduce(
+      (color, { backgroundColor, opacity }) => laid(backgroundColor, Number(opacity), color),
+      [0, 0, 0]
+    );
+    const [a, b] = [lum(laid(`rgb(${ink.rgb})`, ink.alpha, under)), lum(under)].sort((x, y) => y - x);
+    return { ...run, ink, under, ratio: (a + 0.05) / (b + 0.05), picture: plates.some(({ picture }) => picture) };
+  });
+}
+
+/** The page at rest in every other look, by the colours its styles compute to. The rows, menus and buttons under a pointer
+    are the arithmetic's (appearance/theme-presets.test.mjs), which the pixels above hold it to. */
+export async function auditOtherLooks(t) {
+  const { page, errors } = await openAudit(t);
+  await mountPage(page, errors, 'at rest');
+  await page.mouse.move(1270, 2);
+  const failures = [];
+  for (const look of OTHER_LOOKS)
+    for (const mode of ['dark', 'light']) {
+      const applied = await page.evaluate(
+        async (next, name) => {
+          const drawn = await window.applyLook(next);
+          window.redrawPanel(name);
+          return drawn;
+        },
+        { mode, theme: look.theme },
+        `${look.name} ${mode}`
+      );
+      assert.ok(applied.user !== null && applied.theme === (mode === 'light' ? 'light' : 'basic'), look.name);
+      const runs = await page.evaluate(composedContrast, await page.evaluate(collectText, null, EXPECTED));
+      assert.ok(runs.length > 200, `${look.name} ${mode}: ${runs.length} runs`);
+      for (const run of runs)
+        if (run.ratio < (run.exempt ? EXEMPT_FLOOR[run.exempt] : 4.5))
+          failures.push(
+            `${look.name} ${mode} ${run.ratio.toFixed(3)}:1 ${run.where} "${run.text}" ink ${run.ink.rgb}/${run.ink.alpha.toFixed(2)} on ${run.under}${run.picture ? ' PICTURE' : ''}`
+          );
+    }
   assert.deepEqual(errors, []);
   assert.equal(failures.length, 0, failures.join('\n'));
 }

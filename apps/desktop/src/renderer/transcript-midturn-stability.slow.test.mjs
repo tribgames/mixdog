@@ -9,6 +9,7 @@ import { build } from './test-support/cached-build.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS, wheelUnderVirtualClock } from './test-support/virtual-clock.mjs';
 import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
+import { openWarmPage } from './test-support/warm-pages.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 
@@ -468,9 +469,9 @@ async function openPage(t, { phone = false, touch = false } = {}) {
     return { installAssets, browser };
   })();
   const { installAssets, browser } = await shared;
-  const page = await browser.newPage();
+  const { page, close } = await openWarmPage(browser);
   await pageHearsReplyStyle(page);
-  t.after(() => page.close());
+  t.after(close);
   const errors = [];
   page.on('pageerror', (error) => {
     errors.push(error.message);
@@ -487,7 +488,7 @@ async function openPage(t, { phone = false, touch = false } = {}) {
   );
   await installVirtualClock(page);
   await installAssets(page, '#root { position: fixed; inset: 0; display: flex; container-type: size; }');
-  return { page, errors };
+  return { page, errors, close };
 }
 test.after(async () => {
   if (shared) await (await shared).browser.close();
@@ -728,7 +729,7 @@ async function playCase(
   { remountAt = -1, phone = false, touch = false, band = false, frames = null } = {}
 ) {
   for (const mode of ['pinned', 'scrolled']) {
-    const { page, errors } = await openPage(t, { phone, touch });
+    const { page, errors, close } = await openPage(t, { phone, touch });
     const mount = await page.evaluate((s) => window.fixture.mount(s), start);
     const mounted = mount.frames;
     assert.ok(!mounted.at(-1).hidden, `${mode}: the pane is shown once mounted`);
@@ -828,6 +829,7 @@ async function playCase(
         .rows.map((row) => row.key)
         .join(' ')}`
     );
+    await close();
   }
 }
 

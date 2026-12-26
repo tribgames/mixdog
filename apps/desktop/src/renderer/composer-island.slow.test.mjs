@@ -8,7 +8,9 @@ import React, { act } from 'react';
 import { _runIdleReclaimForTest } from './idle-reclaim';
 import { dialogTitled, footButton, footButtons } from './test-support/parts.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { pageAssets } from './test-support/page-assets.mjs';
 import { installVirtualClock } from './test-support/virtual-clock.mjs';
+import { openWarmPage } from './test-support/warm-pages.mjs';
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
 
 // Transitive component imports load react-dom before mount() runs. Give its
@@ -1994,14 +1996,19 @@ const bundles = new Map();
 let sharedBrowser;
 after(async () => (await sharedBrowser)?.close());
 const bundled = (contents) => {
-  if (!bundles.has(contents)) bundles.set(contents, bundleRealPage(contents));
+  if (!bundles.has(contents))
+    bundles.set(
+      contents,
+      bundleRealPage(contents).then(({ outputFiles }) =>
+        pageAssets(outputFiles.find((file) => file.path.endsWith('.js')).text, '')
+      )
+    );
   return bundles.get(contents);
 };
 
 /** `virtual`: the page's time passes a frame at a time, so every step of a motion is seen on any machine. */
 async function realPage(t, contents, baseCss = '', { virtual = false } = {}) {
-  const bundle = await bundled(contents);
-  const script = bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
+  const installScript = await bundled(contents);
   const css =
     registeredProperties() +
     ['15-composer', '15-composer-zones']
@@ -2012,10 +2019,10 @@ async function realPage(t, contents, baseCss = '', { virtual = false } = {}) {
     headless: true,
   });
   const browser = await sharedBrowser;
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const { page, close } = await openWarmPage(browser);
+  t.after(close);
   await page.setViewport({ width: 900, height: 700 });
-  return await finishRealPage(page, script, css, baseCss, virtual);
+  return await finishRealPage(page, installScript, css, baseCss, virtual);
 }
 
 function bundleRealPage(contents) {
@@ -2053,7 +2060,7 @@ function bundleRealPage(contents) {
   });
 }
 
-async function finishRealPage(page, script, css, baseCss, virtual) {
+async function finishRealPage(page, installScript, css, baseCss, virtual) {
   await page.setContent(`<!doctype html><html><head><style>
     body { margin: 0; font-family: sans-serif; }
     ${baseCss}
@@ -2061,7 +2068,7 @@ async function finishRealPage(page, script, css, baseCss, virtual) {
     #root { position: fixed; right: 0; bottom: 0; left: 0; display: flex; flex-direction: column; }
   </style></head><body><div id="root"></div></body></html>`);
   if (virtual) await installVirtualClock(page);
-  await page.addScriptTag({ content: script });
+  await installScript(page);
   await page.evaluate(() => {
     window.__frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
     // The island's own entry fades (pulses and spinners are not entries).

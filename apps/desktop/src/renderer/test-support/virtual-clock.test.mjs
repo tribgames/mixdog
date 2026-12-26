@@ -21,7 +21,8 @@ function clockPage(globals = {}) {
       }),
     clearTimeout: clearImmediate,
   };
-  const document = { hidden: false, getAnimations: () => page.animations };
+  const element = () => ({ style: {}, isConnected: true, attachShadow: () => ({ appendChild: (child) => child }) });
+  const document = { hidden: false, getAnimations: () => page.animations, createElement: element };
   const performance = {};
   const context = vm.createContext({ window, document, performance, MessageChannel: Channel, ...globals });
   vm.runInContext(VIRTUAL_CLOCK, context);

@@ -1,11 +1,12 @@
-// Launch the browser with these args: each virtual frame runs in a real one, whose rate then only costs time.
-export const VIRTUAL_CLOCK_ARGS = ['--disable-frame-rate-limit'];
+// Launch the browser with these args: each virtual frame runs in a real one, as soon as the one before is drawn. No case
+// under the clock looks at pixels, which a GPU process costs a fifth more CPU to draw, and far more on a machine with none.
+// The browser's own window would draw its tabs' motions at that pace too.
+export const VIRTUAL_CLOCK_ARGS = ['--disable-frame-rate-limit', '--disable-gpu', '--animation-duration-scale=0'];
 
 /** Install before the bundle under test. The document timeline is stopped first, for as long as the page lives: an
  *  animation stands at its start however long the machine takes, until the clock moves it. */
 export async function installVirtualClock(page) {
   const cdp = await page.createCDPSession();
-  await cdp.send('Animation.enable');
   await cdp.send('Animation.setPlaybackRate', { playbackRate: 0 });
   await page.evaluate(VIRTUAL_CLOCK);
 }
@@ -183,6 +184,15 @@ export const VIRTUAL_CLOCK = `
         ' frame callbacks, ' + timers.size + ' timers' + (timer ? ' (the next at ' + timer.timer.at + ' ms)' : '') + '; ' +
         missedFrames + ' of ' + realFrames + ' real frames did not come in 250 ms';
     };
+    // Chrome leaves out the wait for the screen only after a frame that drew something new: each draws one pixel anew. It
+    // stands in a shadow tree of its own, where no observer of the page hears of it.
+    const beat = document.createElement('frame-beat');
+    beat.style.cssText = 'position:fixed;right:0;bottom:0;width:1px;height:1px;pointer-events:none;contain:strict';
+    const pixel = beat.attachShadow({ mode: 'closed' }).appendChild(document.createElement('i'));
+    const repaint = () => {
+      if (!beat.isConnected) document.documentElement.append(beat);
+      pixel.style.cssText = 'display:block;height:1px;background:rgb(0 0 0 / ' + (1 + (realFrames % 2)) + '%)';
+    };
     // Runs act among a real frame's callbacks, then lets that frame lay out and deliver its observers.
     // A page that is not on screen gets no frames: the timeout keeps the clock going (its observers then do not fire).
     // One that is on screen gets its frame, however late.
@@ -194,6 +204,7 @@ export const VIRTUAL_CLOCK = `
         const run = () => {
           if (ran) return;
           ran = true;
+          repaint();
           act().catch(report);
           void channelTask().then(resolve);
         };
