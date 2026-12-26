@@ -24,12 +24,28 @@ import {
 } from './tab-state';
 import { resolveCaptureOutput, type VisualizeRequest } from './targets';
 import { OFFSCREEN_VIEWPORT } from './export-render';
+import { withDeadline } from './page-content';
 import { heldTurn, offscreen, offscreenTabPng } from './turn-hold';
 
 type ReadContext = Pick<
   VisualizeServiceContext,
   'deps' | 'sessions' | 'tabs' | 'problems' | 'publish' | 'holds' | 'panelSize'
 >;
+
+/** Longest an off-screen reading the agent asked for may take: the core gives its command up after 30 s, without a word
+ *  of what took so long. */
+const READING_LIMIT_MS = 25_000;
+
+const readingOffscreen = <T>(tab: TabState, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> =>
+  withDeadline(
+    tab.lifetime.signal,
+    READING_LIMIT_MS,
+    () =>
+      new Error(
+        `${what} did not finish within ${READING_LIMIT_MS / 1000} s: its page was still loading, or does not answer`
+      ),
+    work
+  );
 
 /** Max raw bytes for an inline capture image (~171 KiB base64, safely inside
  *  the 192 KiB host result budget / 256 KiB RPC frame cap and all API caps). */
@@ -122,20 +138,25 @@ async function annotateTab(
   } else if (marks.length > 0 && ctx.deps.annotateOffscreen) {
     const { size } = offscreenSize(ctx, undefined);
     const roots = [request.cwd, ...problemRootsOf(tab)];
-    const checked: Array<{ pane: string; result: import('./overlay-script').VisualizeOverlayResult }> = [];
-    for (const index of htmlPanes) {
-      const pane = displayedPanes(tab)[index];
-      const paneMarks = visualizePaneMarks(marks, index);
-      if (!pane || !paneMarks.length) continue;
-      const read = await ctx.deps.annotateOffscreen(pane, tab.allowNetwork === true, {
-        marks: paneMarks,
-        viewport: size,
-        roots,
-      });
-      checked.push({ pane: pane.label, result: read.result });
-    }
-    results = checked;
+    const { annotateOffscreen } = ctx.deps;
+    results = await readingOffscreen(tab, `checking the marks of tab ${tab.id} off screen`, async (signal) => {
+      const checked: Array<{ pane: string; result: import('./overlay-script').VisualizeOverlayResult }> = [];
+      for (const index of htmlPanes) {
+        const pane = displayedPanes(tab)[index];
+        const paneMarks = visualizePaneMarks(marks, index);
+        if (!pane || !paneMarks.length) continue;
+        const read = await annotateOffscreen(pane, tab.allowNetwork === true, {
+          marks: paneMarks,
+          viewport: size,
+          roots,
+          signal,
+        });
+        checked.push({ pane: pane.label, result: read.result });
+      }
+      return checked;
+    });
   }
+  tab.lifetime.signal.throwIfAborted();
   // A selector the page's own parser refused is no mark anywhere.
   const invalid = new Set((results ?? []).flatMap(({ result }) => result.invalid));
   if (invalid.size) marks = marks.filter((mark) => !invalid.has(mark.selector));
@@ -169,7 +190,7 @@ async function readPagesOffscreen(
   { deps }: Pick<ReadContext, 'deps'>,
   cwd: string,
   tab: TabState,
-  options: { viewport?: { width: number; height: number }; selector?: string }
+  options: { viewport?: { width: number; height: number }; selector?: string; signal: AbortSignal }
 ): Promise<{ answers: Array<{ pane: string; result: unknown }>; problems: string[] }> {
   if (!deps.inspectOffscreen) throw new Error('reading a page off screen is unavailable here');
   const pages = displayedPanes(tab).filter((pane) => pane.kind === 'html');
@@ -199,7 +220,8 @@ export async function checkTabOffscreen(
   ctx: Pick<ReadContext, 'deps' | 'panelSize'>,
   sessionId: string,
   cwd: string,
-  tab: TabState
+  tab: TabState,
+  signal: AbortSignal
 ): Promise<{
   problems: string[];
   findings: number;
@@ -209,14 +231,14 @@ export async function checkTabOffscreen(
 }> {
   const { deps } = ctx;
   const { size, panel } = offscreenSize(ctx, undefined);
-  const read = await readPagesOffscreen(ctx, cwd, tab, { viewport: size });
+  const read = await readPagesOffscreen(ctx, cwd, tab, { viewport: size, signal });
   const problems = [...read.problems];
   const findings = countInspectionFindings(read.answers);
   const findingsText = inspectionFindingsBlock(read.answers);
   for (const pane of displayedPanes(tab)) {
     if (pane.kind !== 'inline' || !deps.exportBytes) continue;
     try {
-      await deps.exportBytes(sessionId, { ...view(tab), panes: [pane] }, 'png', 0, ['']);
+      await deps.exportBytes(sessionId, { ...view(tab), panes: [pane] }, 'png', 0, [''], undefined, signal);
     } catch (error) {
       problems.push(`render failed: ${(error as Error).message}`);
     }
@@ -249,7 +271,9 @@ async function inspectTab(
     viewport: size,
     ...(request.selector ? { selector: request.selector } : {}),
   };
-  const read = await readPagesOffscreen(ctx, request.cwd, tab, options);
+  const read = await readingOffscreen(tab, `the off-screen inspection of tab ${tab.id}`, (signal) =>
+    readPagesOffscreen(ctx, request.cwd, tab, { ...options, signal })
+  );
   const problems = read.problems.length
     ? `\nPage problems while it loaded:\n${read.problems.map((line) => `- ${line}`).join('\n')}`
     : '';
@@ -308,12 +332,16 @@ async function actTab(
   };
   if (!deps.actOffscreen) throw new Error('operating a page off screen is unavailable here');
   const { size, panel } = offscreenSize(ctx, request.viewport);
-  const run = await deps.actOffscreen(pane, tab.allowNetwork === true, {
-    steps: request.steps,
-    viewport: size,
-    roots: [request.cwd, ...problemRootsOf(tab)],
-    capture: wantCapture,
-  });
+  const { signal } = tab.lifetime;
+  const run = await deps
+    .actOffscreen(pane, tab.allowNetwork === true, {
+      steps: request.steps,
+      viewport: size,
+      roots: [request.cwd, ...problemRootsOf(tab)],
+      capture: wantCapture,
+      signal,
+    })
+    .finally(() => signal.throwIfAborted());
   const taken = Boolean(wantCapture && run.png && !actScriptStillRunning(run.outcomes));
   let image: VisualizeInlineImage | undefined;
   if (taken && run.png) {
@@ -366,7 +394,11 @@ export function createReadActions(ctx: ReadContext) {
     tab: TabState,
     idle = false
   ): Promise<VisualizeResult> {
-    const { problems, findingsText, size, panel } = await checkTabOffscreen(ctx, request.sessionId, request.cwd, tab);
+    const { problems, findingsText, size, panel } = await readingOffscreen(
+      tab,
+      `the off-screen check of tab ${tab.id}`,
+      (signal) => checkTabOffscreen(ctx, request.sessionId, request.cwd, tab, signal)
+    );
     const where = `checked off screen${panel ? ` at the side panel's width ${size.width}×${size.height}` : ''}${tab.verify || idle ? '' : '; the side panel shows the tab when this turn ends'}`;
     const text =
       (problems.length
@@ -391,8 +423,11 @@ export function createReadActions(ctx: ReadContext) {
       let drawn = '';
       if (held) drawn = `, drawn off screen${tab.verify ? '' : ' (the side panel shows the tab when this turn ends)'}`;
       let png: Buffer;
-      if (held) png = await offscreenTabPng(ctx, request.sessionId, tab);
-      else {
+      if (held) {
+        png = await readingOffscreen(tab, `drawing tab ${tab.id} off screen`, (signal) =>
+          offscreenTabPng(ctx, request.sessionId, tab, signal)
+        );
+      } else {
         await ctx.tabs.display(request.sessionId, tab);
         png = await deps.capture(request.sessionId, view(tab));
       }

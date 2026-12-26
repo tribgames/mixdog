@@ -32,6 +32,34 @@ export const pauseAbortable = (ms: number, signal?: AbortSignal): Promise<void> 
     signal?.addEventListener('abort', done, { once: true });
   });
 
+/** `work`, given up with the reason `life` ends for, or with the error `late` makes once `ms` have passed; its signal
+ *  aborts then. */
+export async function withDeadline<T>(
+  life: AbortSignal,
+  ms: number,
+  late: () => Error,
+  work: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  life.throwIfAborted();
+  const controller = new AbortController();
+  let giveUp = (_reason: unknown): void => {};
+  const givenUp = new Promise<never>((_resolve, reject) => {
+    giveUp = (reason) => {
+      reject(reason);
+      controller.abort(reason);
+    };
+  });
+  const ended = () => giveUp(life.reason);
+  life.addEventListener('abort', ended, { once: true });
+  const timer = setTimeout(() => giveUp(late()), ms);
+  try {
+    return await Promise.race([work(controller.signal), givenUp]);
+  } finally {
+    clearTimeout(timer);
+    life.removeEventListener('abort', ended);
+  }
+}
+
 /** In a page: whether it has painted any text, image or canvas. */
 const CONTENT_DRAWN = "performance.getEntriesByName('first-contentful-paint').length > 0";
 

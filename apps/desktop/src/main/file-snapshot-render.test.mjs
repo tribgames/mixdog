@@ -42,6 +42,9 @@ class FakeWindow {
   async loadURL(url) {
     loadedUrl = url;
   }
+  isDestroyed() {
+    return false;
+  }
   destroy() {
     this.webContents.session = undefined;
   }

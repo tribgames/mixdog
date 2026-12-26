@@ -30,6 +30,7 @@ import {
   DocumentConverting,
   type ExportRenderers,
   exportRenderers,
+  exportRenderersUntil,
   exportTabBytes,
   isThumbnailRefused,
   thumbnailRenderers,
@@ -529,10 +530,11 @@ export function createDesktopVisualize(options: {
       }
       return annotatePanes(window, tab, marks);
     },
-    async annotateOffscreen(pane, allowNetwork, { marks, viewport, roots }) {
+    async annotateOffscreen(pane, allowNetwork, { marks, viewport, roots, signal }) {
       const read = await inspectPageOffscreen(pane.url, allowNetwork, visualizeOverlayScript(marks), {
         ...(viewport ? { viewport } : {}),
         roots,
+        signal,
       });
       const raw = read.data as { invalid?: unknown; marks?: unknown } | null;
       const result = {
@@ -555,22 +557,23 @@ export function createDesktopVisualize(options: {
     // Screen reading always runs off screen in a hidden window so the user's panel stays untouched.
     inspectOffscreen:
       options.inspectOffscreen ??
-      (async (pane, allowNetwork, { viewport, selector, roots }) => {
+      (async (pane, allowNetwork, { viewport, selector, roots, signal }) => {
         const read = await inspectPageOffscreen(
           pane.url,
           allowNetwork,
           visualizeInspectScript(selector ? { selector } : {}),
-          { ...(viewport ? { viewport } : {}), roots }
+          { ...(viewport ? { viewport } : {}), roots, signal }
         );
         return { result: read.data, problems: read.problems };
       }),
     // `act` always runs off screen in a hidden window so the user's panel stays untouched.
     actOffscreen:
       options.actOffscreen ??
-      (async (pane, allowNetwork, { steps, viewport, roots, capture }) => {
+      (async (pane, allowNetwork, { steps, viewport, roots, capture, signal }) => {
         const read = await actPageOffscreen(pane.url, allowNetwork, (exec) => runActSteps(steps, exec), {
           viewport,
           roots,
+          signal,
           capture: (outcomes) => capture && !actScriptStillRunning(outcomes),
         });
         return {
@@ -609,13 +612,13 @@ export function createDesktopVisualize(options: {
       chooseExportPath(() => separateWindows().find((window) => window.isFocused()) ?? requireWindow(), request),
     renderExport: (pane, format, allowNetwork, options) =>
       renderPageExportDetailed(pane.url, format, allowNetwork, options),
-    exportBytes: (sessionId, tab, format, paneIndex, files, onPagesCut) =>
+    exportBytes: (sessionId, tab, format, paneIndex, files, onPagesCut, signal) =>
       exportTabBytes(
         () => captureBody(sessionId, tab),
         tab,
         format,
         paneIndex,
-        files && { files, renderers: { ...exportRenderers, documentPages }, onPagesCut }
+        files && { files, renderers: { ...exportRenderersUntil(signal), documentPages }, onPagesCut }
       ),
   });
   for (const window of allWindows()) observeContents(window.webContents);

@@ -122,6 +122,7 @@ export interface VisualizeServiceDeps {
       marks: Array<{ selector: string; label?: string }>;
       viewport?: { width: number; height: number };
       roots: readonly string[];
+      signal?: AbortSignal;
     }
   ): Promise<{ result: VisualizeOverlayResult; problems: string[] }>;
   /** `check`'s layout findings: the inspection of every HTML pane of the
@@ -134,7 +135,12 @@ export interface VisualizeServiceDeps {
   inspectOffscreen?(
     pane: VisualizePaneView,
     allowNetwork: boolean,
-    options: { viewport?: { width: number; height: number }; selector?: string; roots: readonly string[] }
+    options: {
+      viewport?: { width: number; height: number };
+      selector?: string;
+      roots: readonly string[];
+      signal?: AbortSignal;
+    }
   ): Promise<{ result: unknown; problems: string[] }>;
   /** `act` in a hidden window (never disturbs the panel): one HTML pane loaded
    *  at `viewport`, the steps run in it, then (`capture`) a PNG of what it
@@ -147,6 +153,7 @@ export interface VisualizeServiceDeps {
       viewport: { width: number; height: number };
       roots: readonly string[];
       capture: boolean;
+      signal?: AbortSignal;
     }
   ): Promise<{ outcomes: ActStepOutcome[]; png?: Buffer; problems: string[] }>;
   /** PNG bytes of the displayed tab body. */
@@ -235,7 +242,9 @@ export interface VisualizeServiceDeps {
     pane: number,
     offscreenFiles?: readonly string[],
     /** A document had more pages than one PNG stacks (first `included` of `total`). */
-    onPagesCut?: (included: number, total: number) => void
+    onPagesCut?: (included: number, total: number) => void,
+    /** Ends an off-screen drawing once it aborts. */
+    signal?: AbortSignal
   ): Promise<Buffer>;
   delay?(ms: number): Promise<void>;
   reloadDebounceMs?: number;

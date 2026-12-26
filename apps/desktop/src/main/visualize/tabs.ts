@@ -87,7 +87,7 @@ export function createTabs(
   /** The tab is gone (closed, evicted, its session deleted): its work stops
    *  where it waits, its watchers, timers and jobs with it. */
   const end = (tab: TabState): void => {
-    tab.lifetime.abort();
+    tab.lifetime.abort(new Error(`visualize tab "${tab.id}" was closed`));
     dispose(tab);
   };
 

@@ -1,5 +1,5 @@
 import { INLINE_CHART_RENDERED } from '../../shared/visualize-inline-page';
-import { getSharedOffscreenPartition, type OffscreenRenderHooks } from '../offscreen-partition';
+import { getSharedOffscreenPartition, offscreenPageGone, type OffscreenRenderHooks } from '../offscreen-partition';
 import { tagRendererSurface } from '../process-memory-diagnostics';
 import { IGNORED_REQUEST_ERRORS } from './host-page-observer';
 import { isOffscreenOriginUrl } from './offscreen-origins';
@@ -122,9 +122,6 @@ export function failedRequestLine(
 }
 const MAX_EXPORT_PROBLEMS = 10;
 
-export async function renderPageExport(pageUrl: string, format: 'png' | 'pdf', allowNetwork: boolean): Promise<Buffer> {
-  return (await renderPageExportDetailed(pageUrl, format, allowNetwork)).data;
-}
 
 /** The export plus what went wrong in the page while it rendered (uncaught
  *  errors and console errors/warnings, blocked requests, failed loads and
@@ -186,6 +183,7 @@ export async function actPageOffscreen<T>(
   options: {
     viewport: { width: number; height: number };
     roots?: readonly string[];
+    signal?: AbortSignal;
     capture: (result: T) => boolean;
   }
 ): Promise<{ data: { result: T; png?: Buffer }; problems: string[] }> {
@@ -704,9 +702,9 @@ async function withOffscreenPage<T>(
   ) => Promise<T>
 ): Promise<{ data: T; problems: string[] }> {
   const roots = options.roots ?? [];
-  options.signal?.throwIfAborted();
   const { net, session } = await import('electron');
   const { BrowserWindow } = await import('../browser-window');
+  options.signal?.throwIfAborted();
   const setup = getSharedOffscreenPartition(session, net);
   const page = new URL(pageUrl);
   const window = new BrowserWindow({
@@ -732,13 +730,12 @@ async function withOffscreenPage<T>(
   };
   const contentsId = contents.id;
   // The page's own origin, its every request answered by the page's server.
-  const own = setup.origins.open((url, request) =>
+  const own = setup.origins.open((url, request, signal) =>
     setup.fetch(`${page.origin}${url.pathname}${url.search}`, {
       method: request.method,
       headers: ownOriginProxyHeaders(request.headers),
       redirect: 'manual',
-      // One still unanswered when the render ends would keep its connection.
-      signal: renderAbort.signal,
+      signal,
     })
   );
   const { origin } = own;
@@ -783,6 +780,7 @@ async function withOffscreenPage<T>(
     contents.on('did-fail-load', (_event, _code, description, _url, isMainFrame) => {
       if (isMainFrame) note(exportProblemLine('load failed', description, 0, roots));
     });
+    const gone = offscreenPageGone(contents);
     // One deadline for the whole render: a step that never settles (the
     // DevTools `Page.captureScreenshot` of a never-shown window does exactly
     // that) must fail the export visibly instead of hanging it.
@@ -831,14 +829,14 @@ async function withOffscreenPage<T>(
     // The window is destroyed when the deadline wins: a late failure of the
     // abandoned render is not an unhandled rejection.
     rendering.catch(() => {});
-    return { data: await Promise.race([rendering, deadline]), problems };
+    return { data: await Promise.race([gone, rendering, deadline]), problems };
   } finally {
     clearTimeout(timer);
     linkAbort();
     options.signal?.removeEventListener('abort', linkAbort);
     options.signal?.removeEventListener('abort', onAbort);
     unregister();
-    window.destroy();
+    if (!window.isDestroyed()) window.destroy();
     await own.release();
   }
 }

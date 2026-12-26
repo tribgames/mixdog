@@ -41,6 +41,7 @@ import {
   type VisualizeRequest,
   type VisualizeTarget,
 } from './targets';
+import { withDeadline } from './page-content';
 import { checkTabOffscreen } from './read-actions';
 import {
   heldTurn,
@@ -53,6 +54,10 @@ import {
   type TurnHold,
 } from './turn-hold';
 import { shownVersionOf } from './version-thumbnails';
+
+/** Longest an open waits for its load check. The core gives the whole command up after 30 s: the rest is for what comes
+ *  before the check. */
+const OPEN_CHECK_MS = 10_000;
 
 type OpenRequest = Extract<VisualizeRequest, { action: 'open' }>;
 
@@ -479,6 +484,9 @@ function describeFiles(cwd: string, files: FileTarget[]): string {
     .join(', ');
 }
 
+class CheckUnfinished extends Error {}
+
+/** What the load check of a tab that is open found; the open stands whatever becomes of the check. */
 async function heldLoadCheck(
   ctx: Pick<OpenContext, 'deps' | 'panelSize'>,
   sessionId: string,
@@ -490,7 +498,12 @@ async function heldLoadCheck(
   const inline = panes.some((pane) => pane.kind === 'inline');
   if (pages ? !ctx.deps.inspectOffscreen : !(inline && ctx.deps.exportBytes)) return '';
   try {
-    const { problems, findingsText } = await checkTabOffscreen(ctx, sessionId, cwd, tab);
+    const { problems, findingsText } = await withDeadline(
+      tab.lifetime.signal,
+      OPEN_CHECK_MS,
+      () => new CheckUnfinished(),
+      (signal) => checkTabOffscreen(ctx, sessionId, cwd, tab, signal)
+    );
     const sections: string[] = [];
     if (problems.length) {
       sections.push(`Page problems while it loaded off screen:\n${problems.map((line) => `- ${line}`).join('\n')}`);
@@ -498,7 +511,11 @@ async function heldLoadCheck(
     if (findingsText) sections.push(findingsText);
     return sections.length ? `\n${sections.join('\n')}` : '';
   } catch (error) {
-    return `\nThe off-screen load check failed: ${(error as Error).message}`;
+    tab.lifetime.signal.throwIfAborted();
+    if (error instanceof CheckUnfinished) {
+      return `\nThe tab is open, but its off-screen load check had not finished after ${OPEN_CHECK_MS / 1000} s and was stopped, so problems of the page are not known; run check on tab ${tab.id} to look again.`;
+    }
+    return `\nThe tab is open, but its off-screen load check failed: ${(error as Error).message}`;
   }
 }
 
@@ -536,7 +553,6 @@ async function openInline(
   const { sessionOf } = ctx;
   const { sessionId, cwd } = request;
   const releaseEpoch = ctx.sessionReleaseEpoch?.(sessionId) ?? 0;
-  const held = !user && heldTurn(ctx, sessionId) !== null;
   const verify = request.verify === true;
   const key = inlineKey(content);
   if (user && viewsWithoutOpening(ctx, sessionId, key)) return { text: '' };
@@ -579,6 +595,7 @@ async function openInline(
   const versionError =
     request.version === undefined ? null : await selectRequested(ctx, sessionId, tab, request.version);
   assertOpenTabActive(ctx, sessionId, releaseEpoch, tab, false);
+  const held = !user && heldTurn(ctx, sessionId) !== null;
   const target = tab;
   return finishOpen(ctx, request, target, {
     releaseEpoch,
