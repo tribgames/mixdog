@@ -32,7 +32,7 @@ import {
   type TrendFact,
   valueOn,
 } from './stats-figures';
-import { duration, percent, perSecond, perTask, seconds, tokens, whole } from './stats-format';
+import { duration, onOneLine, percent, perSecond, perTask, seconds, tokens, whole } from './stats-format';
 import {
   Act,
   Cell,
@@ -173,38 +173,40 @@ export function SharePage({ view }: { view: StatsView }) {
   );
 }
 
+const headed = (name: string) => ({ name: onOneLine(name), folded: name.replace(' ', '\n') });
+
 /** What the columns of 모델 성능 are called and mean, what they say, and what a figure that is missing means. */
 export const speedFacts = (): Record<
   SpeedFact,
-  { name: string; tip: string; say(value: number): string; none: string }
+  { name: string; folded: string; tip: string; say(value: number): string; none: string }
 > => ({
-  kept: { name: t('Code kept'), tip: t('Lines still in git after 7 days'), say: whole, none: t('No measurement') },
+  kept: { ...headed(t('Code kept')), tip: t('Lines still in git after 7 days'), say: whole, none: t('No measurement') },
   taskTokens: {
-    name: t('Tokens per task'),
+    ...headed(t('Tokens per task')),
     tip: t('All tokens of one task'),
     say: tokens,
     none: t('No measurement'),
   },
   taskLimit: {
-    name: t('Limit per task'),
+    ...headed(t('Limit per task')),
     tip: t('Of a $20 subscription'),
     say: perTask,
     none: t('No such subscription'),
   },
   taskMs: {
-    name: t('Time per task'),
+    ...headed(t('Time per task')),
     tip: t('Without waiting for you'),
     say: duration,
     none: t('No measurement'),
   },
   tokS: {
-    name: 'tok/s',
+    ...headed('tok/s'),
     tip: t('Output tokens per second'),
     say: perSecond,
     none: t('Speed not provided'),
   },
   ttftMs: {
-    name: 'TTFT',
+    ...headed('TTFT'),
     tip: t('Time to the first token'),
     say: seconds,
     none: t('Speed not provided'),
@@ -253,14 +255,14 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
   const { phone, tight, slim } = useStatsLayout();
   // Words of two take two lines where the columns are slim, and in the languages whose words are long.
   const folded = tight || uiFormatLocale() !== 'ko';
-  const rows = (figures.speed[agent] ?? []).filter(filter ?? (() => true));
+  const rows = (figures.speed.get(agent) ?? []).filter(filter ?? (() => true));
   // What none of them has a figure for is no column: kept code comes a week after the first reports.
   const facts = SPEED_FACTS.filter(({ key }) => rows.some((row) => row[key] !== undefined));
   const shown = phone ? facts.slice(0, 3) : facts;
   const sort = speedSort(rows, shown.some(({ key }) => key === wanted.key) ? wanted : { key: 'kept', turned: false });
   const all = speedsOf(figures, agent, sort, filter);
   if (!all.length) return nothing(view);
-  const leads = new Set((figures.speed.lead ?? []).map(({ model }) => model));
+  const leads = new Set((figures.speed.get('lead') ?? []).map(({ model }) => model));
   const words = speedFacts();
   const wide = SPEED_WIDE[phone ? 'phone' : tight ? 'tight' : slim ? 'slim' : 'full'];
   const cols = shown.map(({ key }) => `${wide[key]}px`).join(' ');
@@ -273,7 +275,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
           <>
             <Head className="pubstats-in">{t('Model')}</Head>
             {shown.map(({ key, low = false }) => {
-              const { name, tip } = words[key];
+              const { name, folded: twoLines, tip } = words[key];
               const on = sort.key === key;
               return (
                 <Head key={key} className="pubstats-end">
@@ -288,7 +290,7 @@ function AllSpeeds({ view, onOpen }: { view: StatsView; onOpen(model: string): v
                   >
                     <span>
                       {on && <ArrowDown size={12} aria-hidden="true" />}
-                      {folded ? name.replace(' ', '\n') : name}
+                      {folded ? twoLines : name}
                     </span>
                   </button>
                 </Head>

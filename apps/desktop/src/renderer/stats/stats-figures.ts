@@ -91,10 +91,10 @@ interface ValueRow {
 export interface StatsFigures {
   /** The last day they cover, `YYYY-MM-DD`. */
   to: string;
-  picks: Record<string, PickRow[]>;
+  picks: ReadonlyMap<string, PickRow[]>;
   /** By built-in agent, and `all` of them together. */
-  share: Record<string, ShareRow[]>;
-  speed: Record<string, SpeedRow[]>;
+  share: ReadonlyMap<string, ShareRow[]>;
+  speed: ReadonlyMap<string, SpeedRow[]>;
   languages: LanguageRows[];
   trend: TrendRow[];
   sweet: SweetRow[];
@@ -111,20 +111,47 @@ const within =
   (low: number, high: number) =>
   (value: unknown): number | undefined =>
     typeof value === 'number' && value >= low && value <= high ? value : undefined;
-const amount = within(0, Number.MAX_VALUE);
-const portion = within(0, 100);
-const change = within(-Number.MAX_VALUE, Number.MAX_VALUE);
-const placeOf = (value: unknown) => (Number.isInteger(value) ? within(1, Number.MAX_VALUE)(value) : undefined);
+/** Nothing, or up to `most`; not so little that another figure over it is without end. */
+const upTo = (most: number) => {
+  const some = within(1e-9, most);
+  return (value: unknown) => (value === 0 ? 0 : some(value));
+};
+const portion = upTo(100);
+/** What each can be at the most: what the server takes in a report, and what it reckons from that. */
+const amounts = {
+  taskTokens: upTo(50_000_000),
+  taskMs: upTo(86_400_000),
+  tokS: upTo(20_000),
+  ttftMs: upTo(600_000),
+  // $2,000, where one per cent of the week is worth a tenth of a cent.
+  limit: upTo(2_000_000),
+  // What a day's tasks at once can take.
+  keptMs: upTo(8_640_000_000),
+  keptTokens: upTo(50_000_000_000),
+  usd: upTo(10_000),
+  // One per cent of the week worth $1,000, for a plan of $1 a month.
+  factor: upTo(435_000),
+};
+const MOST_ROWS = 100;
+/** Five subscriptions and more are told as one, without their names. */
+const MOST_MEMBERS = 4;
+/** Places, of a hundred, and points. */
+const change = within(-100, 100);
+const placeOf = (value: unknown) => (Number.isInteger(value) ? within(1, MOST_ROWS)(value) : undefined);
 const moveOf = (value: unknown): Move => (value === null ? null : change(value));
 /** An id of the server's; pages find their parts by it. */
 const idOf = (value: unknown) => (typeof value === 'string' && /^[a-z0-9][\w.-]*$/i.test(value) ? value : undefined);
-const courseOf = (value: unknown, read = amount) =>
-  Array.isArray(value) ? value.map((one) => read(one) ?? null) : undefined;
+/** A figure for each day of the period, null for one that has none; a single day has no course. */
+const courseOf = (value: unknown, days: StatsPeriod, read: (one: unknown) => number | undefined) =>
+  Array.isArray(value) && days > 1
+    ? Array.from({ length: days }, (_, at) => read(value.at(at - days)) ?? null)
+    : undefined;
 
-/** The rows that fit of a list, given as such or under `rows`; each stands in it once. */
+/** The rows that fit of a list, given as such or under `rows`, a hundred at the most; each stands in it once. */
 function listOf<T>(value: unknown, read: (row: RecordValue) => T | null, keyOf: (row: T) => string): T[] {
   const found = new Map<string, T>();
   for (const one of rows(Array.isArray(value) ? value : record(value).rows)) {
+    if (found.size === MOST_ROWS) break;
     const row = read(one);
     if (row && !found.has(keyOf(row))) found.set(keyOf(row), row);
   }
@@ -140,8 +167,12 @@ const modelsOf = <T extends ModelRow>(value: unknown, read: (row: RecordValue, o
     },
     ({ model }) => model
   );
-const byAgent = <T>(value: unknown, read: (list: unknown) => T[]): Record<string, T[]> =>
-  Object.fromEntries(Object.entries(record(value)).map(([agent, list]) => [agent, read(list)]));
+const byAgent = <T>(value: unknown, read: (list: unknown) => T[]): ReadonlyMap<string, T[]> =>
+  new Map(
+    Object.entries(record(value))
+      .slice(0, MOST_ROWS)
+      .map(([agent, list]) => [agent, read(list)])
+  );
 
 function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: number; move: Move }) | null {
   const share = portion(row.share);
@@ -150,19 +181,19 @@ function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: numb
 }
 
 const picksIn = (list: unknown) => modelsOf<PickRow>(list, rankedOf);
-const sharesIn = (list: unknown) =>
+const sharesIn = (days: StatsPeriod) => (list: unknown) =>
   modelsOf<ShareRow>(list, (row, own) =>
-    rankedOf(row, { ...own, gain: change(row.gain), course: courseOf(row.course, portion) })
+    rankedOf(row, { ...own, gain: change(row.gain), course: courseOf(row.course, days, portion) })
   );
 const speedsIn = (list: unknown) =>
   modelsOf<SpeedRow>(list, (row, own) => ({
     ...own,
     kept: portion(row.kept),
-    taskTokens: amount(row.taskTokens),
-    taskLimit: amount(row.taskLimit),
-    taskMs: amount(row.taskMs),
-    tokS: amount(row.tokS),
-    ttftMs: amount(row.ttftMs),
+    taskTokens: amounts.taskTokens(row.taskTokens),
+    taskLimit: amounts.limit(row.taskLimit),
+    taskMs: amounts.taskMs(row.taskMs),
+    tokS: amounts.tokS(row.tokS),
+    ttftMs: amounts.ttftMs(row.ttftMs),
   }));
 
 function languageIn(row: RecordValue): LanguageRows | null {
@@ -178,7 +209,8 @@ function effortIn(row: RecordValue): EffortRow | null {
   const effort = idOf(row.effort);
   const kept = portion(row.kept);
   if (!effort || kept === undefined) return null;
-  return { effort, kept, limit: amount(row.limit), ms: amount(row.ms), tokens: amount(row.tokens) };
+  const [limit, ms, tokens] = [amounts.limit(row.limit), amounts.keptMs(row.ms), amounts.keptTokens(row.tokens)];
+  return { effort, kept, limit, ms, tokens };
 }
 
 function planIn(row: RecordValue): PlanShareRow | null {
@@ -193,7 +225,7 @@ function planIn(row: RecordValue): PlanShareRow | null {
 }
 
 function mixIn(row: RecordValue): MixRow | null {
-  if (!Array.isArray(row.members)) return null;
+  if (!Array.isArray(row.members) || row.members.length > MOST_MEMBERS) return null;
   const members = row.members.flatMap((one) => idOf(one) ?? []);
   return members.length === row.members.length ? rankedOf(row, { members }) : null;
 }
@@ -205,12 +237,14 @@ function addonIn(row: RecordValue): AddonRow | null {
   return { id, on, used, rank, move: moveOf(row.move) };
 }
 
-function valueIn(row: RecordValue): ValueRow | null {
-  const [provider, tier] = [idOf(row.provider), idOf(row.tier)];
-  const [usd, factor] = [amount(row.usd), amount(row.factor)];
-  if (!provider || !tier || usd === undefined || factor === undefined) return null;
-  return { provider, tier, usd, factor, course: courseOf(row.course) };
-}
+const valueIn =
+  (days: StatsPeriod) =>
+  (row: RecordValue): ValueRow | null => {
+    const [provider, tier] = [idOf(row.provider), idOf(row.tier)];
+    const [usd, factor] = [amounts.usd(row.usd), amounts.factor(row.factor)];
+    if (!provider || !tier || usd === undefined || factor === undefined) return null;
+    return { provider, tier, usd, factor, course: courseOf(row.course, days, amounts.factor) };
+  };
 
 const DAY = 86_400_000;
 const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
@@ -220,17 +254,17 @@ const isDay = (value: unknown): value is string =>
   Number.isFinite(dayStart(value)) &&
   new Date(dayStart(value)).toISOString().startsWith(value);
 
-const read = (figures: RecordValue, to: string): StatsFigures => ({
+const read = (figures: RecordValue, to: string, days: StatsPeriod): StatsFigures => ({
   to,
   picks: byAgent(figures.picks, picksIn),
-  share: byAgent(figures.share, sharesIn),
+  share: byAgent(figures.share, sharesIn(days)),
   speed: byAgent(figures.speed, speedsIn),
   languages: listOf(figures.languages, languageIn, ({ lang }) => lang),
   trend: modelsOf<TrendRow>(figures.trend, (row, own) => ({
     ...own,
-    kept: courseOf(row.kept, portion),
-    taskMs: courseOf(row.taskMs),
-    tokS: courseOf(row.tokS),
+    kept: courseOf(row.kept, days, portion),
+    taskMs: courseOf(row.taskMs, days, amounts.taskMs),
+    tokS: courseOf(row.tokS, days, amounts.tokS),
   })),
   sweet: modelsOf<SweetRow>(figures.sweet, (row, own) => ({
     ...own,
@@ -241,18 +275,20 @@ const read = (figures: RecordValue, to: string): StatsFigures => ({
   mix: listOf(figures.mix, mixIn, ({ members }) => members.join(' ')),
   extensions: listOf(figures.extensions, addonIn, ({ id }) => id),
   connectors: listOf(figures.connectors, addonIn, ({ id }) => id),
-  value: listOf(figures.value, valueIn, ({ provider, tier }) => `${provider} ${tier}`),
+  value: listOf(figures.value, valueIn(days), ({ provider, tier }) => `${provider} ${tier}`),
 });
 
-/** null for what is no figures of a version this app knows. Rows that do not fit are left out and a measurement that is
- *  none is not known, so the pages need not ask. */
+/** null for what is no figures of a version and a period this app knows. Rows that do not fit are left out, lists end
+ *  where the contract ends them and a measurement that can be none is not known, so the pages need not ask. */
 export function readStatsFigures(value: unknown): StatsFigures | null {
   const figures = record(value);
-  return figures.kind === 'mixdog-stats' && figures.v === 1 && isDay(figures.to) ? read(figures, figures.to) : null;
+  const { kind, v, to } = figures;
+  const period = STATS_PERIODS.find((days) => days === figures.period);
+  return kind === 'mixdog-stats' && v === 1 && isDay(to) && period ? read(figures, to, period) : null;
 }
 
 /** What there is before anything is published. */
-export const NO_FIGURES = read({}, '');
+export const NO_FIGURES = read({}, '', 1);
 
 const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
 
@@ -276,13 +312,13 @@ export type ModelFilter = (row: { model: string; maker: string }) => boolean;
 
 /** The first `most` models of an agent; their shares stay those of everybody who uses it. */
 export function picksOf(figures: StatsFigures, agent: string, filter?: ModelFilter, most = 3): PickRow[] {
-  const all = figures.picks[agent] ?? [];
+  const all = figures.picks.get(agent) ?? [];
   return (filter ? all.filter(filter) : all).slice(0, most);
 }
 
 /** The models by share. Under a filter the ones left are ranked, moved and shared out among themselves. */
 export function sharesOf(figures: StatsFigures, filter?: ModelFilter): ShareRow[] {
-  const rows = figures.share.all ?? [];
+  const rows = figures.share.get('all') ?? [];
   if (!filter) return rows;
   const left = rows.filter(filter);
   const all = sum(left.map(({ share }) => share)) / 100 || 1;
@@ -330,7 +366,7 @@ export function speedsOf(
   { key, turned }: SpeedSort,
   filter?: ModelFilter
 ): SpeedRow[] {
-  const all = figures.speed[agent] ?? [];
+  const all = figures.speed.get(agent) ?? [];
   const way = (SPEED_FACTS.find((fact) => fact.key === key)?.low ? 1 : -1) * (turned ? -1 : 1);
   return (filter ? all.filter(filter) : [...all]).sort((a, b) => {
     const [one, other] = [a[key], b[key]];
@@ -343,7 +379,7 @@ export function speedsOf(
 
 /** The most used Lead model first; one that is no longer among them stands last. */
 export function byLead(figures: StatsFigures): (a: { model: string }, b: { model: string }) => number {
-  const leads = (figures.picks.lead ?? []).map(({ model }) => model);
+  const leads = (figures.picks.get('lead') ?? []).map(({ model }) => model);
   const place = ({ model }: { model: string }) => (leads.includes(model) ? leads.indexOf(model) : leads.length);
   return (a, b) => place(a) - place(b);
 }
@@ -566,7 +602,7 @@ export function statsAgents(
   figures?: StatsFigures | null
 ): StatsAgent[] {
   const own = live.filter(({ custom, contact }) => !custom && !contact).map(({ id, label }) => ({ id, name: label }));
-  const told = Object.keys(figures?.picks ?? {}).filter((id) => !FIRST_AGENTS.some((first) => first.id === id));
+  const told = [...(figures?.picks.keys() ?? [])].filter((id) => !FIRST_AGENTS.some((first) => first.id === id));
   const known = own.length ? own : told.map((id) => ({ id, name: titled(id) }));
   const services = SERVICES.flatMap((service) => known.find(({ id }) => id === service) ?? []);
   return [...FIRST_AGENTS, ...services, ...known.filter((agent) => !services.includes(agent))];

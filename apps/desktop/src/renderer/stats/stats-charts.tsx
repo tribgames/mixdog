@@ -55,16 +55,18 @@ export function Rod({ on, used }: { on: number; used: number }) {
 const BAND_TONES = [0.42, 0.31, 0.23, 0.16];
 const MARK_TONES = [1, 0.8, 0.6, 0.45];
 
-/** `parts` as heights that fill `total`: in proportion, but none below `least`; alike where all are nothing. */
-function heights(given: readonly number[], total: number, least: number): number[] {
+/** `parts` as heights that fill `total`: in proportion, but none below `wanted`, or below what each has if all are
+ *  alike; so they are where all are nothing. */
+export function heights(given: readonly number[], total: number, wanted: number): number[] {
   const parts = given.some((part) => part > 0) ? given : given.map(() => 1);
+  const least = Math.min(wanted, total / parts.length);
   const raised = new Set<number>();
   for (;;) {
     const room = total - raised.size * least;
     const all = parts.reduce((sum, part, index) => (raised.has(index) ? sum : sum + part), 0);
-    const low = parts.findIndex((part, index) => !raised.has(index) && (part / all) * room < least);
-    if (low < 0) return parts.map((part, index) => (raised.has(index) ? least : (part / all) * room));
-    raised.add(low);
+    const low = parts.flatMap((part, index) => (!raised.has(index) && (part / all) * room < least ? [index] : []));
+    if (!low.length) return parts.map((part, index) => (raised.has(index) ? least : (part / all) * room));
+    for (const index of low) raised.add(index);
   }
 }
 

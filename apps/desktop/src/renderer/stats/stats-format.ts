@@ -12,6 +12,10 @@ export function percent(value: number): string {
   return `${uiNumber(value, short ? 0 : value < 0.095 ? 2 : 1)}%`;
 }
 
+/** A name on one line: between Japanese or Chinese letters a space is only where a folded head breaks. */
+export const onOneLine = (name: string) =>
+  name.replace(/([\p{sc=Han}\p{sc=Hira}\p{sc=Kana}]) (?=[\p{sc=Han}\p{sc=Hira}\p{sc=Kana}])/gu, '$1');
+
 /** Published as whole per cents. */
 export const whole = (value: number) => `${uiNumber(rounded(value, 1))}%`;
 

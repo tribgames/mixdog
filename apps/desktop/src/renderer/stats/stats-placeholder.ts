@@ -28,9 +28,10 @@ const month = (value: number) => Array.from({ length: 30 }, () => value);
 
 function placeholder(): StatsFigures | null {
   const rows = Array.from({ length: 14 }, (_, index) => {
-    const [maker, model, effort] = MODELS[index % MODELS.length] ?? MODELS[0];
+    const [maker, name, effort] = MODELS[index % MODELS.length] ?? MODELS[0];
+    const model = index < MODELS.length ? name : `${name}-${index}`;
     const share = 24 / (index + 1);
-    return { maker, model, effort, share, rank: index + 1, move: 0, course: [share, share] };
+    return { maker, model, effort, share, rank: index + 1, move: 0, course: month(share) };
   });
   const speeds = rows.map(({ maker, model, effort }) => ({
     ...{
@@ -50,6 +51,7 @@ function placeholder(): StatsFigures | null {
   return readStatsFigures({
     kind: 'mixdog-stats',
     v: 1,
+    period: 30,
     to: '2026-01-31',
     picks: Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
     share: { all: rows, lead: rows.map((row) => ({ ...row, gain: 3.3 })) },
@@ -72,12 +74,9 @@ function placeholder(): StatsFigures | null {
       })),
     },
     mix: {
-      rows: Array.from({ length: 12 }, (_, index) => ({
-        members: ['anthropic'],
-        share: 11.1,
-        rank: index + 1,
-        move: 0,
-      })),
+      rows: PLANS.flatMap(([one], at) => PLANS.slice(at).map(([other]) => (one === other ? [one] : [one, other])))
+        .slice(0, 12)
+        .map((members, index) => ({ members, share: 11.1, rank: index + 1, move: 0 })),
     },
     extensions: addons(ADDONS.extensions),
     connectors: addons(ADDONS.connectors),

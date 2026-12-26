@@ -331,6 +331,9 @@ export function CurveChart({
         onPointerLeave={(event) => {
           if (event.pointerType !== 'touch') onDay(null);
         }}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) onDay(null);
+        }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
           event.preventDefault();

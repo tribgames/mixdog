@@ -206,8 +206,8 @@ export function ValueTrendPage({
   const page = useRef<HTMLDivElement>(null);
   const scroller = useContext(ScrollerContext);
   const { phone } = useStatsLayout();
-  const [fronts, setFronts] = useState<Record<string, string>>(() =>
-    opened?.tier ? { [opened.provider]: opened.tier } : {}
+  const [fronts, setFronts] = useState<ReadonlyMap<string, string>>(
+    () => new Map(opened?.tier ? [[opened.provider, opened.tier]] : [])
   );
   const [probe, setProbe] = useState<Probe | null>(() =>
     opened?.touched ? { provider: opened.provider, day: 0 } : null
@@ -256,11 +256,11 @@ export function ValueTrendPage({
               scale={{ top, step: stepOf([1, 2, 5, 10, 20, 50, 100, 200], top, 5.6), tick: times }}
               side={phone ? 132 : 176}
               high={phone ? 240 : 270}
-              front={fronts[provider]}
-              onFront={(tier) => setFronts((now) => ({ ...now, [provider]: tier }))}
+              front={fronts.get(provider)}
+              onFront={(tier) => setFronts((now) => new Map(now).set(provider, tier))}
               day={probe?.provider === provider ? probe.day : null}
               onDay={(day) => {
-                if (day === null) setProbe(null);
+                if (day === null) setProbe((now) => (now?.provider === provider ? null : now));
                 else setProbe((now) => (now?.provider === provider && now.day === day ? now : { provider, day }));
               }}
               pointed={(day) =>

@@ -3,14 +3,14 @@ import { type CSSProperties, type KeyboardEvent, useState } from 'react';
 import { t } from '../i18n';
 import { cut } from './stats-charts';
 import { type EffortRow, effortsOf, statsInk, statsModelName, type SweetRow, sweetsOf } from './stats-figures';
-import { byPercent, duration, perLines, points, tokens, whole } from './stats-format';
+import { byPercent, duration, onOneLine, perLines, points, tokens, whole } from './stats-format';
 import { nothing, type StatsView } from './stats-pages';
 import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
 
 type EffortFact = Exclude<keyof EffortRow, 'effort'>;
 
 const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
-  { key: 'kept', name: t('Code kept'), tip: t('Lines still in git after 7 days'), say: whole },
+  { key: 'kept', name: onOneLine(t('Code kept')), tip: t('Lines still in git after 7 days'), say: whole },
   { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: perLines },
   { key: 'ms', name: t('Statistics: Time'), tip: t('Per 100 kept lines'), say: duration },
   { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: tokens },

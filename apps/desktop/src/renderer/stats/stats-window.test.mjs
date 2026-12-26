@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
 import { publishAutoEffort } from '../auto-effort-store.ts';
+import i18n from '../i18n.ts';
 import { __resetMobileBackForTest } from '../mobile-back.ts';
 import {
   FOLLOWS_MAIN,
@@ -179,6 +181,7 @@ test('while it loads every page has its places, and no word or colour of the pla
     const page = document.querySelector('.pubstats-page, .pubstats-dash');
     assert.ok(page?.closest('[data-loading]'), `page ${at}`);
     assert.ok(page.querySelector('.pubstats-bone'), `page ${at}`);
+    if ([2, 3, 7].includes(at)) assert.ok(page.querySelectorAll('.pubstats-row').length >= 10, `page ${at}`);
     assert.doesNotMatch(page.textContent, /NaN|undefined/);
   }
 });
@@ -440,6 +443,30 @@ test('Performance: a Lead model opens its figures over time, in front', async (t
   assert.match(texts('.pubstats-chart [data-front] button')[0], /^GPT-6.3 Astra/);
 });
 
+test('Performance over time: the day under the arrow keys goes with the focus', async (t) => {
+  const { all, window } = await open(t, { page: 'Performance over time' });
+  const [chart] = all('.pubstats-chart');
+  const fire = (event) => act(async () => chart.dispatchEvent(event));
+  const leave = (relatedTarget) => fire(new window.FocusEvent('focusout', { bubbles: true, relatedTarget }));
+  await fire(new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }));
+  assert.equal(all('.pubstats-card').length, 1);
+  await leave(chart.querySelector('button'));
+  assert.equal(all('.pubstats-card').length, 1);
+  await leave(null);
+  assert.equal(all('.pubstats-card').length, 0);
+});
+
+test('Value over time: focus that leaves a chart takes no day from another', async (t) => {
+  const { all, window } = await open(t, { page: 'Value over time' });
+  const [first, second] = all('.pubstats-chart');
+  const left = new window.KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true });
+  await act(async () => second.dispatchEvent(left));
+  await act(async () =>
+    first.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true, relatedTarget: second }))
+  );
+  assert.equal(second.querySelectorAll('.pubstats-card').length, 1);
+});
+
 test('Performance over time, some missing: no choice of what nobody measured, a late model begins late', async (t) => {
   const trend = sharedFigures(30).trend.map((row, index) => ({
     ...row,
@@ -651,20 +678,48 @@ test('on a phone Back goes from a page to the list, and from there closes the st
   assert.deepEqual(opened, ['closed']);
 });
 
+for (const [language, kept, limit, time, trends] of [
+  ['ja', 'コード維持率', '消費', '時間', ['コード維持率', 'タスクあたり時間', 'tok/s']],
+  ['zh-CN', '代码保留率', '消耗', '时间', ['代码保留率', '单任务时间', 'tok/s']],
+  ['zh-TW', '程式碼保留率', '消耗', '時間', ['程式碼保留率', '單任務時間', 'tok/s']],
+  ['ko', '코드 유지율', '소진', '시간', ['코드 유지율', '작업당 시간', 'tok/s']],
+]) {
+  test(`in ${language} a name has no space of its folded head`, async (t) => {
+    const words = JSON.parse(readFileSync(new URL(`../locales/${language}.json`, import.meta.url), 'utf8'));
+    i18n.addResourceBundle(language, 'translation', words);
+    await i18n.changeLanguage(language);
+    t.after(() => i18n.changeLanguage('en'));
+    const { texts, click, all } = await open(t);
+    await click(all('.pubstats-menu button')[4]);
+    assert.deepEqual(texts('.pubstats-tools .mx-segments button'), trends);
+    assert.ok(all('.pubstats-chart')[0].getAttribute('aria-label').startsWith(`${kept}:`));
+    await click(all('.pubstats-menu button')[5]);
+    assert.deepEqual(texts('.pubstats-four-names > *').slice(0, 3), [kept, limit, time]);
+  });
+}
+
 /** Figures a server of another mind could send: every page stands all the same. */
 const odd = (period) => {
   const none = [null, 7, 'x', [], {}, { model: '' }, { model: 'half' }, { provider: 'half' }, { id: 'half' }];
   const zero = { share: 0, rank: 1, move: null };
   const model = { model: 'constructor', maker: '__proto__' };
   const course = Array.from({ length: period }, (_, day) => (day % 3 ? 0 : 'x'));
+  const tiers = Array.from({ length: 40 }, (_, index) => ({ tier: `t-${index}`, share: index ? 0 : 100 }));
   return sharedFigures(period, {
     picks: { lead: { rows: [...none, { ...model, ...zero }] }, worker: 7 },
     share: { all: { rows: [...none, { ...model, ...zero, course }] }, lead: null },
     speed: { all: [...none, { ...model, kept: null, taskMs: 0, tokS: 'x' }], lead: [{ ...model, taskMs: 0 }] },
     languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
     trend: [...none, { ...model, taskMs: course, tokS: course }],
-    sweet: [...none, { ...model, sweet: 9 }, { ...model, sweet: 'low', efforts: [{ effort: 'low', kept: 0 }, 4] }],
-    plans: { rows: [...none, { provider: 'constructor', ...zero }, { provider: 'a"b]', share: 40, tiers: null }] },
+    sweet: [...none, { ...model, sweet: 9 }, { model: 'x', sweet: 'low', efforts: [{ effort: 'low', kept: 0 }, 4] }],
+    plans: {
+      rows: [
+        ...none,
+        { provider: 'constructor', share: 9, tiers },
+        { provider: 'openai', share: 91 },
+        { provider: 'a"b]', share: 40, tiers: null },
+      ],
+    },
     mix: { rows: [...none, { ...zero, share: 40 }, { members: [], ...zero }, { members: ['constructor'], ...zero }] },
     extensions: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }],
     connectors: { rows: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }] },

@@ -92,7 +92,7 @@ interface MenuPage {
   curves?: boolean;
 }
 
-const some = (lists: Record<string, readonly unknown[]>) => Object.values(lists).some(({ length }) => length > 0);
+const some = (lists: ReadonlyMap<string, readonly unknown[]>) => [...lists.values()].some(({ length }) => length > 0);
 const VALUE = t('Full limit at API prices, against the plan price');
 
 const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> = [

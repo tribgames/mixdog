@@ -347,7 +347,7 @@ export function DashboardPage({
       />
     );
   };
-  const [risen] = [...(figures.share.lead ?? [])]
+  const [risen] = [...(figures.share.get('lead') ?? [])]
     .filter(({ gain = 0 }) => gain > 0)
     .sort((a, b) => (b.gain ?? 0) - (a.gain ?? 0));
   const models = sharesOf(figures).slice(0, 5);

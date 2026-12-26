@@ -4,11 +4,14 @@ import test from 'node:test';
 
 import i18n from '../i18n.ts';
 import { modelsOf, sharedFigures, valueRows } from '../test-support/shared-stats-fixture.mjs';
+import { heights } from './stats-charts.tsx';
 import { daysTold } from './stats-curves.tsx';
 import {
+  byLead,
   evenedOf,
   levelOn,
   levelsOf,
+  picksOf,
   plansOf,
   readStatsFigures,
   sharesOf,
@@ -23,6 +26,11 @@ import { dollars, duration, percent, points, seconds, times, tokens } from './st
 import { routeFor } from './stats-routes.ts';
 
 const read = (over) => readStatsFigures(sharedFigures(7, over));
+
+test('figures of a period there is not are no figures', () => {
+  for (const period of [undefined, null, 0, 14, '7', 1e9])
+    assert.equal(readStatsFigures({ ...sharedFigures(), period }), null, String(period));
+});
 
 test('figures of another version or kind are no figures', () => {
   assert.equal(readStatsFigures({ ...sharedFigures(), v: 2 }), null);
@@ -39,38 +47,37 @@ const plain = (value) => JSON.parse(JSON.stringify(value));
 
 test('what does not fit is left out, and what is not known has no figure', () => {
   const row = { model: 'a', maker: 'openai', share: 40, rank: 1 };
-  const { picks, share, speed, sweet, plans, mix, value, extensions } = plain(
-    read({
-      picks: { lead: { rows: [null, 7, { ...row, share: '40' }, { ...row, rank: 0 }, { ...row, extra: 1 }, row] } },
-      share: {
-        all: {
-          rows: [
-            { ...row, share: 101 },
-            { ...row, move: 'up', gain: null, course: [1, null, 'x'] },
-          ],
-        },
-      },
-      speed: { all: [{ model: 'a', kept: null, taskMs: null, taskLimit: 0, tokS: -1 }, { kept: 80 }] },
-      sweet: [{ model: 'a' }, { model: 'b', sweet: null, efforts: [{ effort: 'low', kept: 80, limit: null }, {}] }],
-      plans: {
+  const figures = read({
+    picks: { lead: { rows: [null, 7, { ...row, share: '40' }, { ...row, rank: 0 }, { ...row, extra: 1 }, row] } },
+    share: {
+      all: {
         rows: [
-          { provider: 'openai', share: 60 },
-          { provider: 'a"]', share: 40, tiers: [] },
+          { ...row, share: 101 },
+          { ...row, move: 'up', gain: null, course: [1, null, 'x'] },
         ],
       },
-      mix: {
-        rows: [
-          { share: 60, rank: 1 },
-          { members: [], share: 40, rank: 2, move: null },
-        ],
-      },
-      value: [{ provider: 'openai', tier: 'plus', usd: 20, factor: null }],
-      extensions: [{ id: 'git', on: 90, used: 'x', rank: 1 }],
-    })
-  );
-  assert.deepEqual(picks, { lead: [row] });
-  assert.deepEqual(share.all, [{ ...row, course: [1, null, null] }]);
-  assert.deepEqual(speed.all, [{ model: 'a', maker: '', taskLimit: 0 }]);
+    },
+    speed: { all: [{ model: 'a', kept: null, taskMs: null, taskLimit: 0, tokS: -1 }, { kept: 80 }] },
+    sweet: [{ model: 'a' }, { model: 'b', sweet: null, efforts: [{ effort: 'low', kept: 80, limit: null }, {}] }],
+    plans: {
+      rows: [
+        { provider: 'openai', share: 60 },
+        { provider: 'a"]', share: 40, tiers: [] },
+      ],
+    },
+    mix: {
+      rows: [
+        { share: 60, rank: 1 },
+        { members: [], share: 40, rank: 2, move: null },
+      ],
+    },
+    value: [{ provider: 'openai', tier: 'plus', usd: 20, factor: null }],
+    extensions: [{ id: 'git', on: 90, used: 'x', rank: 1 }],
+  });
+  const { sweet, plans, mix, value, extensions } = plain(figures);
+  assert.deepEqual(plain([...figures.picks]), [['lead', [row]]]);
+  assert.deepEqual(plain(figures.share.get('all')), [{ ...row, course: [null, null, null, null, 1, null, null] }]);
+  assert.deepEqual(plain(figures.speed.get('all')), [{ model: 'a', maker: '', taskLimit: 0 }]);
   assert.deepEqual(sweet, [
     { model: 'a', maker: '', efforts: [] },
     { model: 'b', maker: '', sweet: null, efforts: [{ effort: 'low', kept: 80 }] },
@@ -78,6 +85,147 @@ test('what does not fit is left out, and what is not known has no figure', () =>
   assert.deepEqual(plans, [{ provider: 'openai', share: 60, tiers: [] }]);
   assert.deepEqual(mix, [{ members: [], share: 40, rank: 2, move: null }]);
   assert.deepEqual([value, extensions], [[], []]);
+});
+
+const many = (count, row) => Array.from({ length: count }, (_, index) => row(index));
+
+test('a list holds a hundred rows, and as many as fit', () => {
+  const row = (index) => ({ model: `m-${index}`, maker: 'openai', kept: 80, share: 1, rank: (index % 100) + 1 });
+  const rows = [...many(50, () => null), ...many(300, row)];
+  const ids = many(300, (index) => ({ id: `a-${index}`, on: 1, used: 1, rank: 1 }));
+  const tiers = many(300, (index) => ({ tier: `t-${index}`, share: 1 }));
+  const efforts = many(300, (index) => ({ effort: `e-${index}`, kept: 80 }));
+  const figures = read({
+    ...{ picks: { lead: { rows } }, share: { all: { rows } }, speed: { all: rows }, trend: rows },
+    languages: many(300, (index) => ({ lang: `l-${index}`, rows })),
+    sweet: rows.map((one) => one && { ...one, efforts }),
+    plans: { rows: many(300, (index) => ({ provider: `p-${index}`, share: 1, tiers })) },
+    mix: { rows: many(300, (index) => ({ members: [`p-${index}`], share: 1, rank: 1 })) },
+    ...{ extensions: ids, connectors: { rows: ids } },
+    value: many(300, (index) => ({ provider: `p-${index}`, tier: 'x', usd: 20, factor: 9 })),
+  });
+  const lists = [
+    ...[figures.picks.get('lead'), figures.share.get('all'), figures.speed.get('all'), figures.trend],
+    ...[figures.languages, figures.languages[0].rows, figures.sweet, figures.sweet[0].efforts],
+    ...[figures.plans, figures.plans[0].tiers, figures.mix, figures.extensions, figures.connectors, figures.value],
+  ];
+  assert.deepEqual(
+    lists.map(({ length }) => length),
+    lists.map(() => 100)
+  );
+  assert.equal(figures.trend[99].model, 'm-99');
+});
+
+test('a course has the days of the period, the last ones; a single day has none', () => {
+  const row = { model: 'a', maker: 'openai', share: 1, rank: 1 };
+  const given = (course) => ({
+    share: { all: [{ ...row, course }] },
+    trend: [{ ...row, kept: course, taskMs: course, tokS: course }],
+    value: [{ provider: 'openai', tier: 'plus', usd: 20, factor: 9, course }],
+  });
+  const courses = (period, course) => {
+    const { share, trend, value } = readStatsFigures(sharedFigures(period, given(course)));
+    return [share.get('all')[0].course, trend[0].kept, trend[0].taskMs, trend[0].tokS, value[0].course];
+  };
+  const alike = (course) => Array(5).fill(course);
+  const long = many(90, (day) => day);
+  assert.deepEqual(courses(7, long), alike(long.slice(-7)));
+  assert.deepEqual(courses(30, long), alike(long.slice(-30)));
+  assert.deepEqual(courses(7, [4, 5]), alike([null, null, null, null, null, 4, 5]));
+  assert.deepEqual(courses(1, [4]), alike(undefined));
+});
+
+test('an amount beyond what it can be is not known', () => {
+  const facts = ['kept', 'taskTokens', 'taskLimit', 'taskMs', 'tokS', 'ttftMs'];
+  const all = (value) => Object.fromEntries(facts.map((fact) => [fact, value]));
+  for (const wrong of [1e300, Number.MAX_VALUE, Number.POSITIVE_INFINITY, Number.NaN, 1e11, -1, 1e-300]) {
+    const { speed, sweet, value, share, extensions } = read({
+      speed: { all: [{ model: 'a', ...all(wrong) }] },
+      sweet: [{ model: 'a', efforts: [{ effort: 'low', kept: 80, limit: wrong, ms: wrong, tokens: wrong }] }],
+      value: [
+        { provider: 'openai', tier: 'plus', usd: wrong, factor: 9 },
+        { provider: 'openai', tier: 'pro', usd: 20, factor: wrong },
+        { provider: 'xai', tier: 'plus', usd: 20, factor: 9, course: [wrong, 9] },
+      ],
+      share: {
+        all: [
+          { model: 'a', share: 1, rank: 1, move: wrong * 1e3, gain: wrong * 1e3 },
+          { model: 'b', share: 1, rank: wrong },
+        ],
+      },
+      extensions: [{ id: 'git', on: wrong, used: 1, rank: 1 }],
+    });
+    assert.deepEqual(plain(speed.get('all')), [{ model: 'a', maker: '' }], `${wrong}`);
+    assert.deepEqual(plain(sweet[0].efforts), [{ effort: 'low', kept: 80 }], `${wrong}`);
+    assert.deepEqual(
+      value.map(({ provider, course }) => [provider, course.at(-2)]),
+      [['xai', null]],
+      `${wrong}`
+    );
+    assert.equal(share.get('all').length, 1, `${wrong}`);
+    if (Math.abs(wrong) > 1e-9)
+      assert.deepEqual([share.get('all')[0].move, share.get('all')[0].gain], [undefined, undefined]);
+    assert.deepEqual(extensions, [], `${wrong}`);
+  }
+});
+
+test('what the server can publish at its ends is known', () => {
+  const row = { taskTokens: 50_000_000, taskLimit: 4000, taskMs: 86_400_000, tokS: 20_000, ttftMs: 600_000, kept: 100 };
+  const { speed, value } = read({
+    speed: { all: [{ model: 'a', maker: 'xai', ...row }] },
+    value: [{ provider: 'meta', tier: 'power', usd: 1, factor: 435_000 }],
+  });
+  assert.deepEqual(plain(speed.get('all')), [{ model: 'a', maker: 'xai', ...row }]);
+  assert.equal(value[0].factor, 435_000);
+});
+
+test('a combination is of four at most; more are told as one', () => {
+  const members = ['a', 'b', 'c', 'd', 'e'];
+  const { mix } = read({
+    mix: [
+      { members, share: 1, rank: 1 },
+      { members: members.slice(1), share: 1, rank: 2 },
+    ],
+  });
+  assert.deepEqual(
+    mix.map((row) => row.members),
+    [members.slice(1)]
+  );
+});
+
+test('no name in the figures or of an agent is one an object has', () => {
+  const row = { model: 'a', maker: 'openai', share: 1, rank: 1 };
+  const own = JSON.parse(`{"__proto__": [${JSON.stringify(row)}], "worker": [${JSON.stringify(row)}]}`);
+  const figures = read({ picks: own, share: own, speed: own });
+  for (const name of ['constructor', 'toString', 'hasOwnProperty']) {
+    assert.deepEqual(picksOf(figures, name), []);
+    assert.deepEqual(speedsOf(figures, name, { key: 'kept', turned: false }), []);
+  }
+  assert.deepEqual([sharesOf(figures), byLead(figures)({ model: 'a' }, { model: 'b' })], [[], 0]);
+  assert.equal(picksOf(figures, 'worker').length, 1);
+});
+
+test('parts fill their height however many and small they are, and none is without', () => {
+  for (const [parts, total, least] of [
+    [[5, 0, 0, 0, 0, 0, 0, 0, 0], 28, 4],
+    [[99.2, ...many(8, () => 0.1)], 28, 4],
+    [[0, 0, 0.1, 0, 0, 0, 0, 0, 0, 0], 28, 4],
+    [many(100, (index) => (index ? 0 : 100)), 28, 4],
+    [many(50, () => 0), 28, 4],
+    [many(3, () => 0.1), 66, 22],
+    [[60, 30, 10], 694, 28],
+    [[], 28, 4],
+  ]) {
+    const all = heights(parts, total, least);
+    const low = Math.min(least, total / parts.length);
+    assert.equal(all.length, parts.length);
+    assert.ok(
+      all.every((one) => one >= low - 1e-9),
+      `${parts}: ${all}`
+    );
+    if (parts.length) assert.ok(Math.abs(all.reduce((sum, one) => sum + one, 0) - total) < 1e-6, `${parts}: ${all}`);
+  }
+  assert.deepEqual(heights([50, 50, 0], 100, 20), [40, 40, 20]);
 });
 
 test('a figure that is null stands below, whichever way round', () => {
@@ -103,13 +251,15 @@ test('nothing in all is shared out as nothing', () => {
     plans: { rows: [{ provider: 'openai', share: 0, tiers: [{ tier: 'plus', share: 0 }] }] },
   });
   const [{ share, course }] = sharesOf(figures, () => true);
-  assert.deepEqual([share, course], [0, [0, 0]]);
+  assert.deepEqual([share, course.slice(-2)], [0, [0, 0]]);
   assert.deepEqual(plansOf(figures), [{ provider: 'openai', share: 0, plans: [{ tier: 'plus', share: 0 }] }]);
 });
 
 test('a part the server left out is an empty list', () => {
-  const { value, trend, languages, picks } = readStatsFigures({ v: 1, kind: 'mixdog-stats', to: '2026-12-24' });
-  assert.deepEqual([value, trend, languages, picks], [[], [], [], {}]);
+  const { value, trend, languages, picks } = readStatsFigures({
+    ...{ v: 1, kind: 'mixdog-stats', period: 7, to: '2026-12-24' },
+  });
+  assert.deepEqual([value, trend, languages, picks], [[], [], [], new Map()]);
 });
 
 test('a limit that changed is a step; a day that is off is none', () => {
@@ -231,7 +381,10 @@ test('what was not measured stands below, whichever way round', () => {
   const order = (turned) => speedsOf(figures, 'all', { key: 'taskLimit', turned }).map(({ model }) => model);
   assert.deepEqual(order(false), ['c', 'a', 'b']);
   assert.deepEqual(order(true), ['a', 'c', 'b']);
-  assert.deepEqual(speedSort(figures.speed.all, { key: 'kept', turned: true }), { key: 'taskLimit', turned: false });
+  assert.deepEqual(speedSort(figures.speed.get('all'), { key: 'kept', turned: true }), {
+    key: 'taskLimit',
+    turned: false,
+  });
 });
 
 test('the agents are those of this app, in the order of its Workflows page', () => {
