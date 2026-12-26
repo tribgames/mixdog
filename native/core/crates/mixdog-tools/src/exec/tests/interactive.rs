@@ -1,4 +1,7 @@
-//! Commands that ask the user, with real programs in a real pseudo-console.
+//! Commands that ask the user, with real programs in a real pseudo-console. What only a Unix terminal does is in
+//! [`super::interactive_unix`].
+
+#![cfg_attr(unix, allow(dead_code, unused_imports, reason = "the tests here drive PowerShell; those of a Unix terminal use a part of the harness"))]
 
 use std::time::Duration;
 
@@ -14,8 +17,8 @@ use crate::exec::TypedSecret;
 
 const LIMIT: Duration = Duration::from_secs(60);
 
-struct Asking {
-    rig: Rig,
+pub(super) struct Asking {
+    pub(super) rig: Rig,
     runtime: Arc<ExecRuntime>,
     clock: Arc<std::sync::atomic::AtomicU64>,
     told: Arc<Told>,
@@ -34,16 +37,16 @@ impl TaskNotifier for Told {
     }
 }
 
-fn asking() -> Asking {
+pub(super) fn asking() -> Asking {
     let mut rig = rig();
     let manager = mixdog_spawn::LocalProcessManager::new(rig.tokens.spawn_io, mixdog_spawn::ProcessConfig::default());
     rig.manager = Arc::new(manager.clone());
     let clock = Arc::new(std::sync::atomic::AtomicU64::new(golden_ms()));
     let told = Arc::new(Told::default());
     let mut config = rig.runtime.config.clone_for_test();
-    config.windows = true;
-    config.powershell = true;
-    config.shell = Arc::new(FixedShell("powershell.exe".into()));
+    config.windows = cfg!(windows);
+    config.powershell = cfg!(windows);
+    config.shell = Arc::new(FixedShell(if cfg!(windows) { "powershell.exe" } else { "/bin/bash" }.into()));
     config.survivors = Some(Arc::new(mixdog_spawn::survivors::ProcessSurvivors::new(manager)));
     config.notifier = Some(told.clone());
     let now = clock.clone();
@@ -59,12 +62,12 @@ impl Asking {
         tokio::spawn(async move { shell.call(&ctx, args).await })
     }
 
-    fn ask(&self, call: &str, command: &str) -> tokio::task::JoinHandle<ToolOutcome> {
+    pub(super) fn ask(&self, call: &str, command: &str) -> tokio::task::JoinHandle<ToolOutcome> {
         self.run(call, serde_json::json!({ "command": command, "interactive": true }))
     }
 
     /// The prompt open next that is not `last`.
-    async fn prompt(&self, last: &str) -> ShellPrompt {
+    pub(super) async fn prompt(&self, last: &str) -> ShellPrompt {
         let mut updates = self.runtime.prompt_updates();
         let found = async {
             loop {
@@ -90,7 +93,7 @@ impl Asking {
         tokio::time::timeout(LIMIT, found).await.expect("the prompt did not end")
     }
 
-    async fn reply(&self, id: &str, reply: PromptReply) -> Result<PromptOutcome, PromptRefusal> {
+    pub(super) async fn reply(&self, id: &str, reply: PromptReply) -> Result<PromptOutcome, PromptRefusal> {
         self.runtime.reply_to_prompt(&self.rig.manager, id, reply, "PC").await
     }
 
@@ -113,18 +116,19 @@ impl Asking {
     }
 }
 
-fn text(answer: &str) -> PromptReply {
+pub(super) fn text(answer: &str) -> PromptReply {
     PromptReply::Text(TypedSecret(answer.to_owned()))
 }
 
-fn secret(answer: &str) -> PromptReply {
+pub(super) fn secret(answer: &str) -> PromptReply {
     PromptReply::Secret(TypedSecret(answer.to_owned()))
 }
 
-async fn result(call: tokio::task::JoinHandle<ToolOutcome>) -> String {
+pub(super) async fn result(call: tokio::task::JoinHandle<ToolOutcome>) -> String {
     body(tokio::time::timeout(LIMIT, call).await.expect("the command did not end").unwrap())
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_yes_no_question_is_answered_and_the_exit_code_is_the_programs() {
     let on = asking();
@@ -134,7 +138,6 @@ async fn a_yes_no_question_is_answered_and_the_exit_code_is_the_programs() {
     assert_eq!((prompt.task_id.as_str(), prompt.owner.as_str(), prompt.can_rerun), ("task-y1", "t", false));
     let waiting = on.runtime.get_by_id("task-y1").unwrap().render(false, None);
     assert!(waiting.contains("input: waiting for the user"), "{waiting}");
-    assert_eq!(on.reply(&prompt.id, secret("y")).await, Err(PromptRefusal::NotSecret));
     assert_eq!(on.reply(&prompt.id, text("y\nrm")).await, Err(PromptRefusal::BadAnswer));
     assert_eq!(on.reply(&prompt.id, text("y")).await, Ok(PromptOutcome::Accepted));
     let result = result(call).await;
@@ -142,7 +145,56 @@ async fn a_yes_no_question_is_answered_and_the_exit_code_is_the_programs() {
     assert!(!result.contains('\u{1b}'), "{result:?}");
 }
 
+/// Whatever a question says, a person may answer it privately: the answer is then kept as a password is.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_answer_to_an_ordinary_question_reaches_no_store() {
+    let on = asking();
+    let call = on.ask("v1", "$a = Read-Host 'Enter code'; \"$('x' * 196)$a\"; \"length $($a.Length)\"; Read-Host 'Next?'");
+    let prompt = on.prompt("").await;
+    assert_eq!(prompt.kind, PromptKind::Text);
+    assert_eq!(on.reply(&prompt.id, secret("hunter2")).await, Ok(PromptOutcome::Accepted));
+    let next = on.prompt(&prompt.id).await;
+    on.reply(&next.id, text("")).await.unwrap();
+    let shown = result(call).await;
+    assert!(shown.contains("length 7") && shown.contains(&format!("{}[hidden]", "x".repeat(196))), "{shown}");
+    let mut kept = format!("{shown}{next:?}");
+    for entry in walk(on.rig.dir.path()) {
+        kept.push_str(&String::from_utf8_lossy(&std::fs::read(entry).unwrap()));
+    }
+    assert!(!kept.contains("hunt") && !kept.contains("er2"), "{kept}");
+}
+
+/// The code a native program left behind is told once, in the header, and its line is no output.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_last_native_exit_code_is_no_line_of_the_output() {
+    let on = asking();
+    for (n, tail) in ["'after'", "[Console]::Write('after')"].into_iter().enumerate() {
+        let shown = result(on.ask(&format!("l{n}"), &format!("cmd /c 'exit 5'; {tail}"))).await;
+        assert_eq!(shown.trim(), "[exit code: 0]\n[note: final $LASTEXITCODE=5]\n\nafter", "{shown:?}");
+    }
+    let shown = result(on.run("l9", serde_json::json!({ "command": "cmd /c 'exit 5'; 'after'", "interactive": true, "background": true }))).await;
+    assert!(shown.contains("task-l9"), "{shown}");
+    let told = on.completion("task-l9").await;
+    assert!(told.contains("after") && told.matches("$LASTEXITCODE=5").count() == 1, "{told}");
+}
+
+/// The answer that came in the last moment took the prompt: the time that ran out meanwhile ends nothing.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_in_the_last_moment_is_not_ended_as_expired() {
+    let on = asking();
+    let call = on.ask("m1", "$a = Read-Host 'Name?'; sleep 2; \"got $a\"");
+    let prompt = on.prompt("").await;
+    assert_eq!(on.reply(&prompt.id, text("Ada")).await, Ok(PromptOutcome::Accepted));
+    on.runtime.expire_prompt(&on.runtime.get_by_id("task-m1").unwrap(), &on.rig.manager);
+    let shown = result(call).await;
+    assert!(shown.contains("got Ada") && shown.contains("[input: answered by the user]"), "{shown}");
+}
+
 /// What a program shows of a typed password, and what it prints of it later, reaches nothing that is kept or passed on.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_typed_password_reaches_no_store() {
     const TYPED: &str = "hunter2-비밀";
@@ -170,7 +222,7 @@ async fn a_typed_password_reaches_no_store() {
     assert!(!kept.contains("hunter2") && !kept.contains("****"), "{kept}");
 }
 
-fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+pub(super) fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut files = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap().flatten() {
         if entry.path().is_dir() { files.extend(walk(&entry.path())) } else { files.push(entry.path()) }
@@ -178,6 +230,7 @@ fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     files
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_and_a_python_program_ask_one_question_after_another() {
     let on = asking();
@@ -210,6 +263,7 @@ async fn a_node_and_a_python_program_ask_one_question_after_another() {
     assert!(shown.contains("ok\nCode (6 digits):\n[hidden]") && !shown.contains("s3cret!") && !shown.contains("482190"), "{shown}");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn colours_and_progress_leave_the_lines_a_person_would_read() {
     let on = asking();
@@ -222,6 +276,7 @@ async fn colours_and_progress_leave_the_lines_a_person_would_read() {
     assert!(on.runtime.prompts().1.is_none(), "nothing was asked");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_first_answer_wins_and_the_later_one_is_told_whose_it_was() {
     let on = asking();
@@ -246,6 +301,7 @@ async fn the_first_answer_wins_and_the_later_one_is_told_whose_it_was() {
     assert!(shown.contains("[input: stopped by the user at its question]") && !shown.contains("late"), "{shown}");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_prompt_is_withdrawn_when_the_command_goes_on_by_itself() {
     let on = asking();
@@ -260,6 +316,7 @@ async fn a_prompt_is_withdrawn_when_the_command_goes_on_by_itself() {
     assert!(shown.contains("skipped") && !shown.contains("[input:"), "{shown}");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_limit_and_the_hold_stand_still_while_the_user_is_asked() {
     let on = asking();
@@ -274,6 +331,7 @@ async fn a_run_limit_and_the_hold_stand_still_while_the_user_is_asked() {
     assert!(shown.contains("[timeout: 1500ms"), "{shown}");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_nobody_answers_ends_the_command_with_a_plain_result() {
     let on = asking();
@@ -286,6 +344,7 @@ async fn a_question_nobody_answers_ends_the_command_with_a_plain_result() {
     assert!(shown.contains("before"), "{shown}");
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_prompt_does_not_come_back_and_the_command_goes_to_the_background() {
     let on = asking();
@@ -300,6 +359,7 @@ async fn a_closed_prompt_does_not_come_back_and_the_command_goes_to_the_backgrou
 }
 
 /// `choice` reads the hidden console of an ordinary background command: a person may stop it, or have it run again where it can ask.
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ordinary_command_found_waiting_is_run_again_interactively_by_a_person() {
     let on = asking();

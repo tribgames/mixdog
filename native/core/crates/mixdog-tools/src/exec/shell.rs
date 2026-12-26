@@ -786,6 +786,7 @@ async fn completed(
             tee_tail.is_some(),
         ),
     };
+    output.last_exit_code = output.last_exit_code.or_else(|| job.last_exit_code());
     // The result points at the logs: say when one of them lacks part of the output.
     if let Some(note) = job.log_note() {
         output.payload.push_str(&format!("\n\n{note}"));

@@ -12,7 +12,7 @@ pub enum ShellPromptKind {
     /// Answered with `y` or `n`; the core spells the word out where the question asks for it.
     YesNo,
     Text,
-    /// A secret: `shell/prompt/provideSecret` alone answers it.
+    /// A secret, by its wording or because the terminal hides what is typed: `shell/prompt/provideSecret` alone answers it.
     Password,
     /// A secret, as `password`.
     Code,
@@ -104,7 +104,8 @@ pub struct ShellPromptAnswerParams {
     pub text: String,
 }
 
-/// `shell/prompt/provideSecret`: the answer to a `password` or `code` prompt. It goes to the command alone.
+/// `shell/prompt/provideSecret`: the private answer. A `password` or `code` prompt takes no other, and every other `interactive`
+/// prompt takes it too (a person may know that a question is one the core did not take for a secret). It goes to the command alone.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
 #[serde(rename_all = "camelCase")]

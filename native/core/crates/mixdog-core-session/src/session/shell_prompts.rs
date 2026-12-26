@@ -124,7 +124,6 @@ impl ShellPromptService {
                 "shellPrompt",
                 match refusal {
                     PromptRefusal::SecretOnly => "This question asks for a secret: enter it on your PC.",
-                    PromptRefusal::NotSecret => "This question does not ask for a secret.",
                     PromptRefusal::NotOffered => "This command does not take that reply.",
                     PromptRefusal::BadAnswer => "The answer must be one line of at most 4096 characters.",
                 },

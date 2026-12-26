@@ -1924,6 +1924,11 @@ impl ProcessManager for LocalProcessManager {
         Ok(())
     }
 
+    #[cfg(unix)]
+    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
+        self.inner.lookup(handle).is_ok_and(|proc| proc.pty.as_ref().is_some_and(Pty::hides_input))
+    }
+
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
         self.kill_with(handle, KillReason::Requested)
     }

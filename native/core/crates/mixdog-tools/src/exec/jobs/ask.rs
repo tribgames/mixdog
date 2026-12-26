@@ -9,6 +9,8 @@ use std::sync::OnceLock;
 use mixdog_core_api::domain::process::OutputFilter;
 use tokio::time::Instant;
 
+use super::super::invocation::POWERSHELL_LAST_EXIT_MARKER_PREFIX;
+use super::super::invocation::extract_powershell_last_exit_code;
 use super::super::pty_text::LastLine;
 use super::super::pty_text::PtyText;
 use super::*;
@@ -129,6 +131,7 @@ impl std::fmt::Debug for TypedSecret {
 pub enum PromptReply {
     /// The answer to a prompt that is no secret. It does not print either: what a question asks for may not have been told.
     Text(TypedSecret),
+    /// The private answer any interactive prompt takes: what is typed is kept from every store, whatever the question said.
     Secret(TypedSecret),
     Dismiss,
     Stop,
@@ -148,8 +151,6 @@ pub enum PromptOutcome {
 pub enum PromptRefusal {
     /// The answer to a secret prompt came the ordinary way.
     SecretOnly,
-    /// A secret for a prompt that asks for none.
-    NotSecret,
     /// The prompt does not offer this.
     NotOffered,
     /// Too long, or more than one line.
@@ -312,8 +313,12 @@ impl ExecRuntime {
         self.prompts.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
 
-    fn ask(&self, job: &Job, line: LastLine, interactive: bool) {
-        let kind = PromptKind::of(&line.text);
+    /// Asks a person what `line` asks; `hidden`: the terminal shows nothing of what is typed, so it asks for a secret whatever it says.
+    fn ask(&self, job: &Job, line: LastLine, interactive: bool, hidden: bool) {
+        let kind = match PromptKind::of(&line.text) {
+            kind if hidden && !kind.secret() => PromptKind::Password,
+            kind => kind,
+        };
         let chars = line.text.chars().count();
         let question: String = line.text.chars().skip(chars.saturating_sub(prompt::LONGEST_PROMPT)).collect();
         let now = self.now_ms();
@@ -356,15 +361,16 @@ impl ExecRuntime {
         self.prompts_changed();
     }
 
-    /// The prompt of `job` ends without a person's reply unless the command still stands at `seen`.
-    fn end_prompt(&self, job: &Job, end: PromptEnd, seen: Option<u64>) {
+    /// The prompt of `job` ends without a person's reply unless the command still stands at `seen`; `false` when none was open.
+    fn end_prompt(&self, job: &Job, end: PromptEnd, seen: Option<u64>) -> bool {
         {
             let mut book = lock(&self.prompts.book);
-            let Some(at) = book.open.iter().position(|open| open.prompt.task_id == job.id && seen != Some(open.seen)) else { return };
+            let Some(at) = book.open.iter().position(|open| open.prompt.task_id == job.id && seen != Some(open.seen)) else { return false };
             book.close(at, end, None);
         }
         job.replied(None);
         self.prompts_changed();
+        true
     }
 
     /// `job` wrote or ended: what it asked is no longer waited for.
@@ -379,7 +385,7 @@ impl ExecRuntime {
             state.waiting_prompt(now).map(|text| LastLine { revision: state.written(), text, open: true, reply: None })
         };
         if let Some(line) = line {
-            self.ask(job, line, false);
+            self.ask(job, line, false, false);
         }
     }
 
@@ -404,12 +410,12 @@ impl ExecRuntime {
                     return Err(PromptRefusal::NotOffered);
                 }
                 PromptReply::Text(_) if open.prompt.kind.secret() => return Err(PromptRefusal::SecretOnly),
-                PromptReply::Secret(_) if !open.prompt.kind.secret() => return Err(PromptRefusal::NotSecret),
-                PromptReply::Text(answer) | PromptReply::Secret(answer) => {
+                PromptReply::Text(ref answer) | PromptReply::Secret(ref answer) => {
                     if answer.0.chars().any(char::is_control) || mixdog_js::utf16_len(&answer.0) > LONGEST_ANSWER {
                         return Err(PromptRefusal::BadAnswer);
                     }
-                    let secret = open.prompt.kind.secret().then_some(answer.0.as_str());
+                    let answer = as_typed(&open.prompt, &answer.0);
+                    let secret = matches!(reply, PromptReply::Secret(_)).then_some(answer.0.as_str());
                     if !job.pty.get().is_some_and(|pty| pty.text.answer_at(open.seen, secret)) {
                         book.close(at, PromptEnd::Withdrawn, None);
                         let ended = book.ended.back().cloned();
@@ -494,7 +500,11 @@ impl ExecRuntime {
                 () = text.changed() => {}
                 () = again => {}
             }
-            let (lines, unsettled) = text.take(exit.is_some());
+            let ended = exit.is_some() || text.ended();
+            let (mut lines, unsettled) = text.take(ended);
+            if let Some(code) = ended.then(|| take_last_exit_code(&mut lines)).flatten() {
+                job.state().last_exit_code = Some(code);
+            }
             if !lines.is_empty() {
                 let bytes = lines.into_bytes();
                 let over = job.state().take_output(0, &bytes, self.now_ms(), OUTPUT_DISK_CAP);
@@ -514,6 +524,15 @@ impl ExecRuntime {
         exit
     }
 
+    /// Nobody answered `job` in time: it is ended, unless a person's reply took the prompt first.
+    pub(in crate::exec) fn expire_prompt(&self, job: &Job, processes: &Arc<dyn ProcessManager>) {
+        if !self.end_prompt(job, PromptEnd::Expired, None) {
+            return;
+        }
+        job.replied(Some(InputNote::Expired));
+        let _ = processes.kill(&job.handle);
+    }
+
     /// One look at an interactive command's last line: when to look again without output.
     async fn look_at_screen(&self, job: &Arc<Job>, text: &PtyText, look: &mut Look, processes: &Arc<dyn ProcessManager>) -> Option<Duration> {
         let revision = text.revision();
@@ -530,9 +549,7 @@ impl ExecRuntime {
             if !left.is_zero() {
                 return Some(left);
             }
-            self.end_prompt(job, PromptEnd::Expired, None);
-            job.replied(Some(InputNote::Expired));
-            let _ = processes.kill(&job.handle);
+            self.expire_prompt(job, processes);
             return None;
         }
         if job.state().closed_to_prompts {
@@ -565,7 +582,7 @@ impl ExecRuntime {
             return Some(pause);
         }
         look.asked = Some(now);
-        self.ask(job, line, true);
+        self.ask(job, line, true, processes.pty_hides_input(&job.handle));
         Some(self.answer_wait())
     }
 }
@@ -585,10 +602,20 @@ impl Job {
     }
 }
 
-/// `answer` as it is typed at `prompt`: a bare `y` or `n` spelled out where the question asks for the word, and Enter behind it
-/// unless one key is read.
-fn keys(prompt: &ShellPrompt, answer: TypedSecret) -> Vec<u8> {
-    let mut typed = answer.0;
+/// Cuts the line the script's own frame closes with from the end of `output`: the code it tells.
+fn take_last_exit_code(output: &mut String) -> Option<i32> {
+    let at = output.rfind(POWERSHELL_LAST_EXIT_MARKER_PREFIX)?;
+    let (rest, code) = extract_powershell_last_exit_code(&output[at..]);
+    if code.is_some() && rest.is_empty() {
+        output.truncate(at);
+        return code;
+    }
+    None
+}
+
+/// `answer` as it is typed at `prompt`: a bare `y` or `n` spelled out where the question asks for the word.
+fn as_typed(prompt: &ShellPrompt, answer: &str) -> TypedSecret {
+    let mut typed = answer.to_owned();
     let words = YES_NO.captures(&prompt.question).is_some_and(|found| found[1].eq_ignore_ascii_case("yes"));
     if prompt.kind == PromptKind::YesNo && words {
         match typed.as_str() {
@@ -597,6 +624,12 @@ fn keys(prompt: &ShellPrompt, answer: TypedSecret) -> Vec<u8> {
             _ => {}
         }
     }
+    TypedSecret(typed)
+}
+
+/// The keys of `answer`: Enter behind it unless one key is read.
+fn keys(prompt: &ShellPrompt, answer: TypedSecret) -> Vec<u8> {
+    let mut typed = answer.0;
     if !ONE_KEY.is_match(&prompt.question) {
         typed.push('\r');
     }

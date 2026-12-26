@@ -174,6 +174,19 @@ async fn a_secret_is_taken_from_the_pc_alone_and_never_from_the_core_itself() {
     assert!(result.contains("length 7") && !result.contains("hunter2"), "{result}");
 }
 
+/// The person knows better than the wording: the lock on the card sends an ordinary question's answer privately, from the PC alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ordinary_question_is_answered_privately_from_the_pc_alone() {
+    let on = asking(("$a = Read-Host 'Enter code'; \"length $($a.Length) $a\"", "read -r -p 'Enter code: ' a; echo \"length ${#a} $a\""));
+    let prompt = on.prompt().await;
+    assert_eq!(prompt.kind, PromptKind::Text);
+    let secret = json!({ "promptId": prompt.id, "secret": "hunter2" });
+    assert!(matches!(on.send(PROVIDE_SECRET, Origin::Relay, secret.clone()).await, Err(CoreError::PermissionDenied { .. })));
+    assert_eq!(on.send(PROVIDE_SECRET, Origin::Local, secret).await.unwrap(), json!({ "outcome": "accepted" }));
+    let result = on.result().await;
+    assert!(result.contains("length 7 [hidden]") && !result.contains("hunter2"), "{result}");
+}
+
 #[test]
 fn a_workers_prompt_is_shown_in_its_owners_conversation() {
     let prompt = ShellPrompt {

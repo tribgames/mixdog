@@ -17,6 +17,8 @@ use vte::Params;
 use vte::Parser;
 use vte::Perform;
 
+use super::invocation::POWERSHELL_LAST_EXIT_MARKER_PREFIX;
+
 /// Wide enough that ordinary lines and paths are not wrapped.
 pub(super) const PTY_SIZE: PtySize = PtySize { cols: 200, rows: 50 };
 const COLS: usize = PTY_SIZE.cols as usize;
@@ -25,9 +27,11 @@ const ROWS: usize = PTY_SIZE.rows as usize;
 const SETTLE: Duration = Duration::from_millis(700);
 /// What stands for a typed secret in later output.
 const HIDDEN: &str = "[hidden]";
-/// A secret shorter than this is not looked for in later output, where it would match ordinary text; its echo is left out all
-/// the same.
+/// A secret shorter than this is not looked for in later output, where it would match ordinary text: what follows it on its line
+/// and the first line after that stay back instead.
 const SHORTEST_MASKED: usize = 4;
+/// The bytes of a line that scrolled out without having ended that are kept to be handed on whole.
+const LONGEST_HELD: usize = 64 * 1024;
 
 /// The line the cursor stands on or under, as [`PtyText::last_line`] reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -60,6 +64,10 @@ struct Row {
     wrapped: bool,
     /// A secret was typed on it: it stays as it was before, whatever is drawn there.
     sealed: bool,
+    /// Where the program went on behind a secret it did not end the line of: what stands before was asked and answered.
+    fresh: Option<usize>,
+    /// From here on it may tell a secret too short to be looked for: it is not handed on.
+    held: Option<usize>,
     changed: Instant,
     /// The text already handed on for the line that starts here (empty for the rows it wrapped to).
     given: Option<String>,
@@ -67,16 +75,103 @@ struct Row {
 
 impl Row {
     fn new(wrapped: bool, sealed: bool) -> Self {
-        Self { cells: Vec::new(), wrapped, sealed, changed: Instant::now(), given: None }
+        Self { cells: Vec::new(), wrapped, sealed, fresh: None, held: None, changed: Instant::now(), given: None }
     }
 
     fn text(&self) -> String {
-        let mut text = String::new();
-        for cell in &self.cells {
-            text.extend(cell.ch);
-            text.extend(&cell.marks);
+        text_of(&self.cells)
+    }
+
+    /// Its text as it may be handed on, behind `text`.
+    fn add_to(&self, text: &mut String) {
+        let (open, held) = self.cells.split_at(self.held.unwrap_or(COLS).min(self.cells.len()));
+        text.push_str(&text_of(open));
+        if !text_of(held).trim().is_empty() && !text.ends_with(HIDDEN) {
+            text.push_str(HIDDEN);
         }
-        text
+    }
+}
+
+fn text_of(cells: &[Cell]) -> String {
+    let mut text = String::new();
+    for cell in cells {
+        text.extend(cell.ch);
+        text.extend(&cell.marks);
+    }
+    text
+}
+
+/// The part of a line that scrolled out while the line went on.
+#[derive(Default)]
+struct Head {
+    text: String,
+    given: Option<String>,
+}
+
+/// What a program shows of a typed secret on the line it was typed on: the secret itself, a sign for each character, the line drawn
+/// anew. The first other character is the program's next words and ends it, so a program that shows nothing and goes on behind its
+/// question is read again.
+struct Echo {
+    row: usize,
+    /// The row as the program has it, the echo left blank; the screen shows it as it was asked on until the echo ends.
+    live: Vec<Cell>,
+    secret: Vec<char>,
+    /// How much of the secret was shown in one piece, now and at the most.
+    at: usize,
+    most: usize,
+    signs: usize,
+    /// What was taken for an echo, while it can still turn out to be the program's own words.
+    run: Vec<(usize, char)>,
+}
+
+impl Echo {
+    fn new(row: usize, live: Vec<Cell>, secret: &str) -> Self {
+        Self { row, live, secret: secret.chars().collect(), at: 0, most: 0, signs: 0, run: Vec::new() }
+    }
+
+    fn short(&self) -> bool {
+        (1..SHORTEST_MASKED).contains(&self.secret.len())
+    }
+
+    fn write(&mut self, col: usize, c: char) {
+        let end = col + width(c);
+        if self.live.len() < end {
+            self.live.resize_with(end, Cell::blank);
+        }
+        self.live[col] = Cell { ch: Some(c), marks: Vec::new() };
+        if end == col + 2 {
+            self.live[col + 1] = Cell::default();
+        }
+    }
+
+    /// Takes `c`, drawn at `col` where `asked` stood, as part of the echo; otherwise where the program's own words start.
+    fn take(&mut self, col: usize, c: char, asked: Option<&Cell>) -> Option<usize> {
+        let whole = self.most == self.secret.len() || self.signs == self.secret.len();
+        let next = [self.at, 0].into_iter().find(|at| self.secret.get(*at) == Some(&c));
+        if let Some(at) = next {
+            self.at = at + 1;
+            self.most = self.most.max(self.at);
+        } else if matches!(c, '*' | '•' | '●') && self.signs < self.secret.len() {
+            self.signs += 1;
+        } else if asked.is_none_or(|cell| cell.ch != Some(c)) && c != ' ' {
+            // An echo is whole before anything else is written: a shorter piece was not one.
+            let own = !whole && self.most.max(self.signs) < SHORTEST_MASKED;
+            let mut from = col;
+            for (col, c) in std::mem::take(&mut self.run).into_iter().filter(|_| own) {
+                self.write(col, c);
+                from = from.min(col);
+            }
+            return Some(from);
+        }
+        if c != ' ' && !whole && self.run.len() < COLS {
+            self.run.push((col, c));
+        }
+        let shown = if asked.is_some_and(|cell| cell.ch == Some(c)) { c } else { ' ' };
+        self.write(col, shown);
+        if shown == ' ' && width(c) == 2 {
+            self.write(col + 1, ' ');
+        }
+        None
     }
 }
 
@@ -91,7 +186,12 @@ struct Screen {
     /// A program draws its own full screen (an editor, a pager): none of it is output.
     alternate: Option<(usize, usize)>,
     done: String,
+    /// What scrolled out of the line that goes on in the first row.
+    head: Option<Head>,
     secrets: Vec<String>,
+    echo: Option<Echo>,
+    /// The last answer, when it was too short to be looked for, and whether the first line after it is still to come.
+    short: Option<(String, bool)>,
     /// The row an answer was given on.
     answered: Option<usize>,
     revision: u64,
@@ -130,7 +230,10 @@ impl Screen {
             saved: (0, 0),
             alternate: None,
             done: String::new(),
+            head: None,
             secrets: Vec::new(),
+            echo: None,
+            short: None,
             answered: None,
             revision: 0,
             moved: Instant::now(),
@@ -142,36 +245,79 @@ impl Screen {
         self.secrets.iter().fold(text, |text, secret| if text.contains(secret.as_str()) { text.replace(secret.as_str(), HIDDEN) } else { text })
     }
 
-    /// The line that starts at row `from`: its text and the row after it.
+    /// The line that starts at row `from` as it may be handed on, typed secrets not looked for yet, and the row after it.
     fn line(&self, from: usize) -> (String, usize) {
+        let mut text = self.head.as_ref().filter(|_| from == 0).map_or_else(String::new, |head| head.text.clone());
+        self.rows[from].add_to(&mut text);
         let mut end = from + 1;
-        let mut text = self.rows[from].text();
         while end < self.rows.len() && self.rows[end].wrapped {
-            text.push_str(&self.rows[end].text());
+            self.rows[end].add_to(&mut text);
             end += 1;
         }
-        (self.masked(text).trim_end().to_owned(), end)
+        text.truncate(text.trim_end().len());
+        (text, end)
     }
 
     /// Hands on the line that starts at row `from` unless it was: the row after it.
     fn give(&mut self, from: usize) -> usize {
         let (text, end) = self.line(from);
-        let given = self.rows[from].given.as_ref();
+        let head = self.head.as_mut().filter(|_| from == 0);
+        let given = head.map_or(&mut self.rows[from].given, |head| &mut head.given);
         // A line that was handed on and is blank now was wiped, not written.
-        if given != Some(&text) && (given.is_none() || !text.is_empty()) {
+        let written = given.as_ref() != Some(&text) && (given.is_none() || !text.is_empty());
+        *given = Some(text.clone());
+        if written {
+            let text = self.masked(text);
             self.done.push_str(&text);
             self.done.push('\n');
-        }
-        self.rows[from].given = Some(text);
-        for row in self.rows.range_mut(from + 1..end) {
-            row.given = Some(String::new());
         }
         end
     }
 
+    /// The first row scrolls out: its line is handed on, or kept until it ends.
+    fn scroll_out(&mut self) {
+        if self.rows[1].wrapped {
+            let row = &self.rows[0];
+            let mut head = self.head.take().unwrap_or_else(|| Head { text: String::new(), given: row.given.clone() });
+            row.add_to(&mut head.text);
+            if head.text.len() > LONGEST_HELD {
+                self.give_start(&mut head);
+            }
+            self.head = Some(head);
+        } else {
+            self.give(0);
+            self.head = None;
+        }
+        self.rows.pop_front();
+        let up = |row: usize| row.checked_sub(1);
+        self.saved.0 = up(self.saved.0).unwrap_or(0);
+        self.answered = self.answered.and_then(up);
+        self.echo = self.echo.take().and_then(|echo| Some(Echo { row: up(echo.row)?, ..echo }));
+    }
+
+    /// Hands on the start of a line that does not end, short of where a secret may stand that is not whole yet.
+    fn give_start(&mut self, head: &mut Head) {
+        let longest = self.secrets.first().map_or(0, String::len);
+        let mut cut = head.text.floor_char_boundary(head.text.len() - longest);
+        while let Some(at) = self
+            .secrets
+            .iter()
+            .flat_map(|secret| head.text.match_indices(secret.as_str()))
+            .find(|(at, secret)| *at < cut && cut < at + secret.len())
+            .map(|(at, _)| at)
+        {
+            cut = at;
+        }
+        let start = self.masked(head.text[..cut].to_owned());
+        self.done.push_str(&start);
+        head.text.drain(..cut);
+        head.given = None;
+    }
+
     /// The rows from the top to the last one written, handed on.
     fn give_all(&mut self) {
-        let Some(last) = self.rows.iter().rposition(|row| !row.text().trim().is_empty()) else { return };
+        let last = self.rows.iter().rposition(|row| !row.text().trim().is_empty());
+        let Some(last) = last.or(self.head.as_ref().map(|_| 0)) else { return };
         let mut at = 0;
         while at <= last {
             at = self.give(at);
@@ -186,13 +332,49 @@ impl Screen {
         }
         let mut at = 0;
         while at < cursor {
-            let (_, end) = self.line(at);
+            let (text, end) = self.line(at);
+            // The script's own closing line, which is no output, is told from output at the command's end.
+            if text.contains(POWERSHELL_LAST_EXIT_MARKER_PREFIX) && self.rows.range(end..).all(|row| row.text().trim().is_empty()) {
+                return false;
+            }
             if self.rows.range(at..end).any(|row| now.saturating_duration_since(row.changed) < SETTLE) {
                 return true;
             }
             at = self.give(at);
         }
         false
+    }
+
+    /// What is asked on the line row `at` belongs to: all of it, or what the program wrote on it behind a secret. A person has to
+    /// see it even where it is not handed on, without a short secret it repeats.
+    fn question(&self, at: usize) -> String {
+        let mut text = self.head.as_ref().filter(|_| at == 0).map_or_else(String::new, |head| head.text.clone());
+        let mut held = false;
+        for (n, row) in self.rows.range(at..).enumerate().take_while(|(n, row)| *n == 0 || row.wrapped) {
+            let from = if n == 0 { row.fresh.unwrap_or(0).min(row.cells.len()) } else { 0 };
+            text.push_str(&text_of(&row.cells[from..]));
+            held |= row.held.is_some();
+        }
+        let text = self.masked(text);
+        match &self.short {
+            Some((secret, _)) if held => text.replace(secret.as_str(), HIDDEN).trim().to_owned(),
+            _ => text.trim().to_owned(),
+        }
+    }
+
+    /// The last line written between the last answer and row `before`.
+    fn reply_before(&self, before: usize) -> Option<String> {
+        let mut at = self.answered? + 1;
+        let mut reply = None;
+        while at < before {
+            let (text, end) = self.line(at);
+            let text = self.masked(text).trim().to_owned();
+            if !self.rows[at].wrapped && self.rows[at].held.is_none() && !text.is_empty() {
+                reply = Some(text);
+            }
+            at = end;
+        }
+        reply
     }
 
     fn touch(&mut self) {
@@ -204,15 +386,11 @@ impl Screen {
 
     /// The cursor to the row below, the screen scrolled at its end; `wrapped` when a line goes on there.
     fn down(&mut self, wrapped: bool) {
-        let sealed = wrapped && self.rows[self.row].sealed;
+        let (sealed, held) = (wrapped && self.rows[self.row].sealed, wrapped && self.rows[self.row].held.is_some());
+        let echoing = self.echoing();
         if self.row + 1 == ROWS {
-            if self.rows[0].given.is_none() || !self.rows[0].wrapped {
-                self.give(0);
-            }
-            self.rows.pop_front();
             self.rows.push_back(Row::new(wrapped, sealed));
-            self.saved.0 = self.saved.0.saturating_sub(1);
-            self.answered = self.answered.and_then(|row| row.checked_sub(1));
+            self.scroll_out();
             self.touch();
         } else {
             self.row += 1;
@@ -220,6 +398,46 @@ impl Screen {
                 self.rows[self.row].wrapped = true;
                 self.rows[self.row].sealed = sealed;
             }
+        }
+        if held {
+            self.rows[self.row].held = Some(0);
+        }
+        if echoing {
+            // An echo that wraps goes on; the end of its line is its own.
+            self.echo = self.echo.take().filter(|_| wrapped).map(|echo| Echo { row: self.row, live: self.rows[self.row].cells.clone(), ..echo });
+        }
+    }
+
+    fn echoing(&self) -> bool {
+        self.echo.as_ref().is_some_and(|echo| echo.row == self.row)
+    }
+
+    /// Whether `c`, drawn at the cursor, belongs to a line that stays as it was asked on.
+    fn stays_back(&mut self, c: char) -> bool {
+        let (row, col) = (self.row, self.col);
+        if !self.rows[row].sealed {
+            return false;
+        }
+        let asked = self.rows[row].cells.get(col);
+        let Some(from) = self.echo.as_mut().filter(|echo| echo.row == row).and_then(|echo| echo.take(col, c, asked)) else { return true };
+        if let Some(echo) = self.echo.take() {
+            let at = &mut self.rows[row];
+            at.held = if echo.short() { Some(from) } else { at.held };
+            (at.cells, at.sealed, at.fresh) = (echo.live, false, Some(from));
+        }
+        false
+    }
+
+    /// Keeps what is drawn at the cursor back where it may tell a short secret.
+    fn hold(&mut self, c: char) {
+        let (row, col) = (self.row, self.col);
+        let below = self.answered.is_none_or(|answered| row > answered) && self.rows[row].fresh.is_none();
+        if let Some((_, first @ true)) = self.short.as_mut().filter(|_| below && c != ' ') {
+            *first = false;
+            self.rows[row].held = Some(0);
+        }
+        if let Some(held) = &mut self.rows[row].held {
+            *held = col.min(*held);
         }
     }
 
@@ -241,9 +459,10 @@ impl Screen {
         }
         let (row, col) = (self.row, self.col);
         let cell = Cell { ch: Some(c), marks: Vec::new() };
-        if self.rows[row].sealed {
+        if self.stays_back(c) {
             self.touch();
         } else if self.rows[row].cells.get(col) != Some(&cell) {
+            self.hold(c);
             let cells = &mut self.rows[row].cells;
             if cells.len() < col + wide {
                 cells.resize_with(col + wide, Cell::blank);
@@ -263,14 +482,21 @@ impl Screen {
 
     fn place(&mut self, row: usize, col: usize) {
         self.wrap_pending = false;
+        if let Some(echo) = self.echo.as_mut().filter(|echo| echo.row == row && col < self.col) {
+            echo.signs = 0;
+        }
         self.row = row.min(ROWS - 1);
         self.col = col.min(COLS - 1);
     }
 
     fn blank(&mut self, row: usize, from: usize, to: usize) {
         let sealed = self.rows[row].sealed;
-        let cells = &mut self.rows[row].cells;
-        if sealed || from >= cells.len() {
+        let cells = match self.echo.as_mut().filter(|echo| echo.row == row) {
+            Some(echo) => &mut echo.live,
+            None if sealed => return,
+            None => &mut self.rows[row].cells,
+        };
+        if from >= cells.len() {
             return;
         }
         if to >= cells.len() {
@@ -299,7 +525,7 @@ impl Screen {
                 for at in &mut self.rows {
                     *at = Row::new(false, false);
                 }
-                self.answered = None;
+                (self.head, self.echo, self.answered) = (None, None, None);
                 self.touch();
             }
         }
@@ -444,10 +670,15 @@ impl PtyText {
         self.changed.notified().await;
     }
 
+    /// The program's output is whole.
+    pub(super) fn ended(&self) -> bool {
+        self.lock().1.ended
+    }
+
     /// The lines done since the last call; with `end` all that is left. `true` while a line may still settle.
     pub(super) fn take(&self, end: bool) -> (String, bool) {
         let screen = &mut self.lock().1;
-        let unsettled = if end || screen.ended {
+        let unsettled = if end {
             screen.give_all();
             false
         } else {
@@ -471,15 +702,11 @@ impl PtyText {
         if screen.rows.range(at..=screen.row).any(|row| row.sealed) {
             return None;
         }
-        while at > 0 && screen.rows[at].wrapped {
+        while at > 0 && screen.rows[at].wrapped && screen.rows[at].fresh.is_none() {
             at -= 1;
         }
-        let (text, _) = screen.line(at);
-        let reply = screen
-            .answered
-            .filter(|answered| *answered < at)
-            .and_then(|answered| (answered + 1..at).rev().map(|row| screen.masked(screen.rows[row].text()).trim().to_owned()).find(|text| !text.is_empty()));
-        Some((LastLine { revision: screen.revision, text: text.trim().to_owned(), open, reply }, screen.moved.elapsed()))
+        let text = screen.question(at);
+        (!text.is_empty()).then(|| (LastLine { revision: screen.revision, text, open, reply: screen.reply_before(at) }, screen.moved.elapsed()))
     }
 
     pub(super) fn revision(&self) -> u64 {
@@ -487,21 +714,26 @@ impl PtyText {
     }
 
     /// Makes the screen ready for an answer to what stood on it at `revision`; `false` when it changed since. For a `secret`
-    /// the line the cursor stands on is kept as it is now, and the secret is hidden wherever it is written later.
+    /// the line the cursor stands on is kept as it is now while it is echoed, and the secret is hidden wherever it is written later.
     pub(super) fn answer_at(&self, revision: u64, secret: Option<&str>) -> bool {
         let screen = &mut self.lock().1;
         if screen.revision != revision || screen.ended {
             return false;
         }
-        screen.answered = Some(screen.row);
+        let at = screen.row;
+        screen.answered = Some(at);
+        screen.short = None;
         if let Some(secret) = secret {
-            let row = screen.row;
-            screen.rows[row].sealed = true;
-            if secret.chars().count() >= SHORTEST_MASKED && !screen.secrets.iter().any(|known| known == secret) {
+            let echo = Echo::new(at, screen.rows[at].cells.clone(), secret);
+            if echo.short() {
+                screen.short = Some((secret.to_owned(), true));
+            } else if !secret.is_empty() && !screen.secrets.iter().any(|known| known == secret) {
                 screen.secrets.push(secret.to_owned());
                 // One that holds another is hidden whole.
                 screen.secrets.sort_by_key(|known| std::cmp::Reverse(known.len()));
             }
+            screen.echo = Some(echo);
+            (screen.rows[at].sealed, screen.rows[at].fresh) = (true, None);
         }
         true
     }
@@ -606,9 +838,110 @@ mod tests {
                 text.feed(format!("you typed {secret}!\r\n").as_bytes());
                 assert_eq!(all(&text), "Password:\nwelcome\nyou typed [hidden]!\n", "{echo:?}");
             } else {
-                assert_eq!(all(&text), "Password:\nwelcome\n");
+                text.feed(b"done\r\n");
+                assert_eq!(all(&text), "Password:\n[hidden]\ndone\n");
             }
         }
+    }
+
+    fn answered(question: &str, secret: &str) -> Arc<PtyText> {
+        let text = PtyText::new();
+        text.feed(question.as_bytes());
+        assert!(text.answer_at(text.revision(), Some(secret)));
+        text
+    }
+
+    fn question(text: &PtyText) -> Option<String> {
+        text.last_line().map(|(line, _)| line.text)
+    }
+
+    /// A line longer than the screen is wide, and one longer than the whole screen, are looked through as one.
+    #[test]
+    fn a_secret_that_wraps_is_hidden_whole_wherever_the_screen_is_read() {
+        let text = answered("Password: ", "hunter2");
+        let line = format!("{}hunter2 refused", "x".repeat(COLS - 3));
+        for part in format!("\r\n{line}\r\nName: ").as_bytes().chunks(7) {
+            text.feed(part);
+        }
+        let reply = text.last_line().unwrap().0.reply.unwrap();
+        assert_eq!(reply, line.replace("hunter2", HIDDEN));
+
+        for pad in COLS * ROWS - 8..COLS * ROWS + 8 {
+            let text = answered("Password: ", "hunter2");
+            let line = format!("{}hunter2{}hunter2 end", "x".repeat(pad), "y".repeat(COLS * 3 - 4));
+            text.feed(format!("\r\n{line}\r\n").as_bytes());
+            assert_eq!(all(&text), format!("Password:\n{}\n", line.replace("hunter2", HIDDEN)), "{pad}");
+        }
+        let text = answered("Password: ", "hunter2");
+        text.feed(b"\r\n");
+        let mut kept = String::new();
+        for _ in 0..30_000 {
+            text.feed(b"hunter2");
+            kept.push_str(&text.take(false).0);
+        }
+        assert!(!kept.is_empty(), "a line without an end is not kept whole in memory");
+        kept.push_str(&all(&text));
+        assert_eq!(kept, format!("Password:\n{}\n", HIDDEN.repeat(30_000)));
+    }
+
+    /// `read -rsp 'Password: ' a; read -rp 'Again: ' b`: nothing is echoed and no line ends between the two.
+    #[test]
+    fn what_follows_a_silent_answer_on_its_line_is_shown_and_can_ask() {
+        for (secret, next) in [("hunter2", "Again: "), ("Agamemnon", "Again: "), ("again", "Go on? [y/n] "), ("x", "Again: "), ("*?", "** ok? ")] {
+            let text = answered("Password: ", secret);
+            assert_eq!(question(&text), None, "it is not asked twice");
+            text.feed(next.as_bytes());
+            assert_eq!(question(&text).as_deref(), Some(next.trim()), "{secret}");
+            if secret.len() < SHORTEST_MASKED {
+                assert_eq!(all(&text), "Password: [hidden]\n");
+            } else {
+                assert_eq!(all(&text), format!("Password: {}\n", next.trim()));
+            }
+        }
+        // Echoed, and going on behind it.
+        let text = answered("Password: ", "hunter2");
+        text.feed(b"hun");
+        text.feed(b"ter2");
+        assert_eq!(question(&text), None);
+        text.feed(b" Again: ");
+        assert_eq!(question(&text).as_deref(), Some("Again:"));
+        // The line drawn anew for the next question.
+        let text = answered("Password: ", "hunter2");
+        text.feed(b"\r\x1b[KAgain: ");
+        assert_eq!(question(&text).as_deref(), Some("Again:"));
+        assert!(text.answer_at(text.revision(), Some("hunter3")));
+        text.feed(b"*******\r\nhunter2 hunter3 ok\r\n");
+        assert_eq!(all(&text), "Again:\n[hidden] [hidden] ok\n");
+    }
+
+    /// Of a secret too short to look for, the answer's line and the first one after it stay back, and only those.
+    #[test]
+    fn a_short_secret_keeps_two_lines_back_and_no_more() {
+        let text = answered("PIN: ", "7");
+        text.feed(b"7\r\n\r\nyou typed 7\r\nready 7\r\n");
+        assert_eq!(all(&text), "PIN:\n\n[hidden]\nready 7\n");
+        // The next question is asked all the same.
+        let text = answered("PIN: ", "7");
+        text.feed(b"\r\nnot 7, again: ");
+        let (line, _) = text.last_line().unwrap();
+        assert_eq!((line.text.as_str(), line.reply), ("not [hidden], again:", None));
+        assert!(text.answer_at(text.revision(), None));
+        text.feed(b"8\r\nok\r\n");
+        assert_eq!(all(&text), "PIN:\n[hidden]\nok\n");
+        // An empty answer is nothing to keep back.
+        let text = answered("Press Enter ", "");
+        text.feed(b"\r\nok\r\n");
+        assert_eq!(all(&text), "Press Enter\nok\n");
+    }
+
+    #[test]
+    fn a_line_printed_before_the_secret_was_typed_is_not_given_again() {
+        let text = PtyText::new();
+        text.feed(b"user hunter2\r\nPassword: ");
+        text.lock().1.give(0);
+        assert!(text.answer_at(text.revision(), Some("hunter2")));
+        text.feed(b"\r\n");
+        assert_eq!(all(&text), "user hunter2\nPassword:\n");
     }
 
     #[test]

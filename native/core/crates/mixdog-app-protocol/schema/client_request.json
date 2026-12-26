@@ -11726,7 +11726,7 @@
       "type": "object"
     },
     "ShellPromptProvideSecretParams": {
-      "description": "`shell/prompt/provideSecret`: the answer to a `password` or `code` prompt. It goes to the command alone.",
+      "description": "`shell/prompt/provideSecret`: the private answer. A `password` or `code` prompt takes no other, and every other `interactive` prompt takes it too (a person may know that a question is one the core did not take for a secret). It goes to the command alone.",
       "properties": {
         "promptId": {
           "type": "string"

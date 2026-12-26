@@ -142,6 +142,8 @@ pub(super) struct JobState {
     pub(super) prompt: prompt::PromptLook,
     /// A person's part in the command, as the model reads it ([`super::ask`]).
     pub(super) input: Option<InputNote>,
+    /// The last native code a PowerShell script in a pseudo-terminal left behind while it ended well itself.
+    pub(super) last_exit_code: Option<i32>,
     /// A person closed its prompt: it shows none any more.
     pub(super) closed_to_prompts: bool,
 }
@@ -183,6 +185,7 @@ impl JobState {
             looked: None,
             prompt: prompt::PromptLook::default(),
             input: None,
+            last_exit_code: None,
             closed_to_prompts: false,
         }
     }
@@ -815,6 +818,9 @@ impl Job {
             if let Some(code) = facts.exit_code {
                 lines.push(format!("exit_code: {code}"));
             }
+            if let Some(code) = self.last_exit_code() {
+                lines.push(format!("note: final $LASTEXITCODE={code}"));
+            }
             if facts.timed_out {
                 lines.push("timed_out: true".into());
             }
@@ -1005,6 +1011,10 @@ impl Job {
         out.join("\n")
     }
 
+    pub(in crate::exec) fn last_exit_code(&self) -> Option<i32> {
+        self.state().last_exit_code
+    }
+
     /// `renderShellCompletionNotice` for the survivors task that ended on its own.
     pub(super) fn survivors_notification(&self) -> String {
         [
@@ -1033,6 +1043,9 @@ impl Job {
             Some(code) => out.push(format!("<exit-code>{code}</exit-code>")),
             None if facts.status == JobStatus::Completed => out.push("<exit-code>n/a</exit-code>".to_owned()),
             None => {}
+        }
+        if let Some(code) = state.last_exit_code {
+            out.push(format!("<note>final $LASTEXITCODE={code}</note>"));
         }
         if let Some(input) = &state.input {
             out.push(format!("<input>{}</input>", input.text()));

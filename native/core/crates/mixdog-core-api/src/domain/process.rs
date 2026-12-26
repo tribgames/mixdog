@@ -376,6 +376,12 @@ pub trait ProcessManager: Send + Sync {
     }
     fn close_stdin(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
     fn resize_pty(&self, handle: &ProcessHandle, size: PtySize) -> Result<(), ProcessError>;
+    /// Whether the process's terminal takes whole lines without showing them, as a program that asks for a secret sets it; `false`
+    /// where that cannot be told (a Windows pseudo-console). A program that reads key by key shows what is typed itself.
+    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
+        let _ = handle;
+        false
+    }
     /// Tree kill; returns once the kill is issued, the exit follows as an event.
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError>;
     /// Whether any process in `handle`'s containment (root or surviving descendant) may still be

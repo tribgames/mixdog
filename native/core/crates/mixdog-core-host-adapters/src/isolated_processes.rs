@@ -158,6 +158,10 @@ impl ProcessManager for IsolatedProcessManager {
         self.inner.resize_pty(handle, size)
     }
 
+    fn pty_hides_input(&self, handle: &ProcessHandle) -> bool {
+        self.inner.pty_hides_input(handle)
+    }
+
     fn kill(&self, handle: &ProcessHandle) -> Result<(), ProcessError> {
         self.inner.kill(handle)
     }
