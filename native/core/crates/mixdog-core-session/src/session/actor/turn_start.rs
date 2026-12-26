@@ -180,6 +180,9 @@ impl SessionActor {
         if let Some(sid) = self.stop_or_latched(&work) {
             return self.finish_stopped_start(work, reply, &sid);
         }
+        if self.core_stops() {
+            return self.refuse_at_core_stop(reply);
+        }
         // Queued work whose entries left the queue while deferred (e.g. deleted or handed back to the composer) never starts.
         if self.left_queue(&work) {
             self.submitter = None;
@@ -397,6 +400,15 @@ impl SessionActor {
         self.try_unload();
     }
 
+    /// The core stops: the turn never starts. What it would have taken from the queue is still there for the next start.
+    fn refuse_at_core_stop(&mut self, reply: Option<Effect>) {
+        self.pending_work = None;
+        self.submitter = None;
+        self.forget_retry();
+        self.wake_undo_idle_waiters();
+        self.refuse_start(reply, &CoreError::ThreadClosing { thread_id: self.id.clone() });
+    }
+
     fn stamp_input_meta(&self, body: &mut Value, input: &TurnInput, submitter: Option<&Submitter>) {
         let route = super::super::live_end::route_meta(
             self.acked.header.get("provider").and_then(Value::as_str).unwrap_or_default(),
@@ -594,8 +606,10 @@ impl SessionActor {
         let token = CancellationToken::new();
         let cancel = mixdog_agent::cancel::Cancel::from_token_with_parent_tools(&token, self.cell.parent_tools_snapshot());
         if !self.cell.stop_latches.begin(&self.id, &turn, &start.work.identities(), &cancel) {
-            let sid = self.stop_or_latched(&start.work).expect("a latched start is frozen");
-            return self.finish_stopped_start(start.work, start.reply, &sid);
+            return match self.stop_or_latched(&start.work) {
+                Some(sid) => self.finish_stopped_start(start.work, start.reply, &sid),
+                None => self.refuse_at_core_stop(start.reply),
+            };
         }
         #[cfg(any(test, feature = "test-support"))]
         self.cell.start_fence("gate");

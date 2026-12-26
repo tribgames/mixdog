@@ -252,7 +252,16 @@ impl AgentSessions {
         if crate::session::close::write_detach(&*self.threads, &thread, reason, options.owner_close, self.clock.now_ms(), None).await.is_err() {
             return Err(format!("agent session {session_id} could not be durably closed"));
         }
-        crate::session::close::stop_session_work(&self.directory, &*self.shells, &self.read_state, &thread, reason, "agent-close").await;
+        crate::session::close::stop_session_work(
+            &self.directory,
+            &*self.shells,
+            &self.read_state,
+            &thread,
+            reason,
+            "agent-close",
+            crate::session::close::Waiting::Dropped,
+        )
+        .await;
         self.directory.deps().side.forget(&thread, crate::session::turn_ops::SideEnd::Detach);
         self.directory.deps().deletion.release_agent_process(session_id);
         // Only a close that stopped a running turn is a cancellation; closing a finished agent keeps its status.

@@ -72,9 +72,14 @@ impl Runs {
     }
 }
 
-fn source(input: &Value) -> String {
-    let text = || input["text"].as_str().or(input["content"].as_str()).unwrap_or_default().to_owned();
+/// What started a run: the source of its input row, else its prompt.
+fn source(input: &Value, prompt: &impl serde::Serialize) -> String {
+    let text = || shown(&serde_json::to_value(prompt).expect("a prompt"));
     input.pointer("/meta/source").and_then(Value::as_str).map_or_else(text, str::to_owned)
+}
+
+fn shown(prompt: &Value) -> String {
+    prompt.as_str().map_or_else(|| prompt.to_string(), str::to_owned)
 }
 
 struct World {
@@ -109,7 +114,7 @@ impl World {
                 let runs = runs.clone();
                 Box::pin(async move {
                     run.port.input_durable().await.expect("input durable");
-                    runs.started.lock().unwrap().push(source(&run.input_body));
+                    runs.started.lock().unwrap().push(source(&run.input_body, &run.input.prompt));
                     runs.moved.notify_waiters();
                     run.cancel.cancelled().await;
                     *runs.aborted.lock().unwrap() = true;
@@ -196,6 +201,25 @@ impl World {
         self.runtime.block_on(self.stored().read_snapshot(self.id().as_str())).expect("read").expect("a goal")
     }
 
+    /// The queue as the next start finds it.
+    fn stored_queue(&self) -> Vec<(String, Value)> {
+        use mixdog_store::schema::blob::Slot;
+        use mixdog_store::schema::record::QueueAction;
+        use mixdog_store::schema::record::Record;
+        let mut queue: Vec<(String, Value)> = Vec::new();
+        for (_, record) in self.rig.store.records(self.id()) {
+            let Record::Queue(record) = record else { continue };
+            let qid = record.qid.as_str().to_owned();
+            match (record.action, record.entry) {
+                (QueueAction::Enqueue, Some(Slot::Inline(entry))) => queue.push((qid, entry)),
+                (QueueAction::Dequeue, _) => queue.retain(|(queued, _)| *queued != qid),
+                (_, Some(Slot::Inline(entry))) => queue.iter_mut().filter(|(queued, _)| *queued == qid).for_each(|(_, held)| *held = entry.clone()),
+                _ => {}
+            }
+        }
+        queue
+    }
+
     /// The next start over the same files: its Goal recovery, with every run completing at once and the Goal paused by the first.
     fn restart(&self) -> (RecoverySummary, Arc<SessionDirectory>) {
         let (runs, goals) = (self.runs.clone(), self.rig.goals.clone());
@@ -204,7 +228,7 @@ impl World {
             Box::pin(async move {
                 run.port.input_durable().await.expect("input durable");
                 goals.goal_control(&run.thread, json!({ "action": "pause" })).await.expect("pause");
-                runs.started.lock().unwrap().push(source(&run.input_body));
+                runs.started.lock().unwrap().push(source(&run.input_body, &run.input.prompt));
                 runs.moved.notify_waiters();
                 RunOutcome::Completed(Default::default())
             })
@@ -289,23 +313,40 @@ fn a_goal_the_user_stopped_stays_paused_through_the_cores_stop() {
     }
 }
 
-/// A prompt queued behind the turn is no more held back than one a core stopped between turns left queued.
+/// The messages that wait behind the turn, one with an attachment, are what the next start finds, whatever stopped the core, as
+/// they were at the stop and none held as by the user; resumed, the session runs them in their order, each once.
 #[test]
-fn a_prompt_queued_behind_the_cut_turn_is_not_held_as_by_the_user() {
-    let world = World::in_a_goal_turn();
-    let input = json!({ "input": { "prompt": "after that", "options": { "priority": "later" } } });
-    let queued = world.runtime.block_on(world.handle.request(session(world.id(), "turn/start", input, "op-later"))).expect("turn/start");
-    assert!(matches!(&queued, Reply::Value(value) if value["kind"] == "queued"), "behind the running turn");
-    world.stop_core(CoreStop::Confirmed);
-    world.recorder.wait_exit();
-    let queue: Vec<String> = world
-        .rig
-        .store
-        .records(world.id())
-        .into_iter()
-        .filter(|(_, record)| matches!(record, mixdog_store::schema::record::Record::Queue(_)))
-        .map(|(_, record)| serde_json::to_string(&record).expect("a record"))
-        .collect();
-    assert!(queue.iter().all(|record| !record.contains("heldByStop")), "{queue:#?}");
-    assert_eq!(world.runs.started(), ["goal-continuation"], "and the stopping core does not start it");
+fn the_messages_queued_behind_the_cut_turn_run_after_the_restart() {
+    for by in [CoreStop::Forced, CoreStop::Confirmed, CoreStop::Fenced] {
+        let world = World::in_a_goal_turn();
+        let document =
+            json!([{ "type": "text", "text": "look" }, { "type": "file", "mimeType": "application/pdf", "data": "JVBERi0xLjc=", "filename": "r.pdf" }]);
+        let sent = [("last", json!("after that"), "later"), ("first", document, "next"), ("second", json!("and this"), "next")];
+        for (op, prompt, priority) in &sent {
+            let input = json!({ "input": { "prompt": prompt, "options": { "priority": priority, "clientSubmissionId": op } } });
+            let queued = world.runtime.block_on(world.handle.request(session(world.id(), "turn/start", input, op))).expect("turn/start");
+            assert!(matches!(&queued, Reply::Value(value) if value["kind"] == "queued"), "behind the running turn");
+        }
+        let waiting = world.stored_queue();
+        assert_eq!(waiting.len(), 3);
+        world.stop_core(by);
+        world.recorder.wait_exit();
+        assert_eq!(world.stored_queue(), waiting, "{by:?}");
+        assert_eq!(world.runs.started(), ["goal-continuation"], "{by:?}: the stopping core starts none of them");
+
+        let (_, next) = world.restart();
+        world.runtime.block_on(async {
+            let handle = next.handle(world.id()).expect("loaded");
+            handle.request(session(world.id(), "thread/resume", json!({ "window": { "lastItems": 10 } }), "op-resume")).await.expect("resume");
+            world.runs.until_started(4).await;
+            eventually_on_awaiting(|| "the last turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+            awaiting(|| "the next stop".to_owned(), next.shutdown()).await;
+        });
+        let ran = world.runs.started();
+        let message = |op: &str| waiting.iter().find(|(_, entry)| entry["options"]["clientSubmissionId"] == op).map(|(_, entry)| shown(&entry["message"]));
+        let sources = ["first", "second", "last"].map(|op| message(op).expect("queued"));
+        assert!(sources[0].contains("r.pdf") && sources[0].contains("attachmentRef"), "{sources:?}");
+        assert_eq!(ran[1..], sources, "{by:?}");
+        assert!(world.stored_queue().is_empty(), "{by:?}: each was taken once");
+    }
 }

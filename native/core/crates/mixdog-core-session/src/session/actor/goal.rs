@@ -207,7 +207,7 @@ impl SessionActor {
             && !self.pending_undo_blocking()
             && !self.deleting
             && !self.tombstoned
-            && !self.core_stopping
+            && !self.core_stops()
             && !self.cell.closed.load(SeqCst)
     }
 
@@ -285,6 +285,14 @@ impl SessionActor {
         self.goal_checking = false;
         let deferred = std::mem::take(&mut self.goal_deferred);
         if self.deleting || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        if self.core_stops() {
+            // The next start decides an active Goal's continuation by itself; nothing decides a closeout again.
+            if super::super::goal_lane::is_closeout(&entry) {
+                self.enqueue_goal_entry(entry);
+            }
+            self.try_unload();
             return;
         }
         if self.goal_due(&entry, seen) {

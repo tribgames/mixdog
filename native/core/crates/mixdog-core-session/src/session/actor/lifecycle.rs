@@ -200,7 +200,11 @@ impl SessionActor {
     /// that follows gives, so it reads the same whichever of the two comes first.
     pub(super) fn abort_with_core(&mut self, cancel: &mixdog_agent::cancel::Cancel) -> Box<dyn Send + Sync> {
         let (cancel, abort) = (cancel.clone(), mixdog_agent::cancel::Abort::core_stop(self.id.as_str()));
-        self.hold_core().run(Box::new(move || cancel.abort_with(&abort)))
+        let latches = self.cell.stop_latches.clone();
+        self.hold_core().run(Box::new(move || {
+            latches.stop_core();
+            cancel.abort_with(&abort);
+        }))
     }
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no

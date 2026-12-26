@@ -2673,18 +2673,15 @@ impl SessionDirectory {
     /// all of them together bounded at 2500 ms. Before all of it, the new-task attempts in flight are cut ([`super::new_task::NewTaskReceipts::shutdown`]).
     pub async fn shutdown_for(&self, reason: &str) {
         shutdown_stage(format_args!("begins: the new-task attempts"));
+        // Cut before the turns are: an attempt whose first turn is refused below would answer its caller otherwise.
+        self.cut_new_tasks();
+        // A stop that aborted no running work (a fence) reaches the turns here first: the closes below would end them as
+        // any other close of a session does.
+        self.inner.stop_latches.stop_core();
         if let Err(overrun) = self.inner.deps.new_tasks.shutdown(NEW_TASK_SHUTDOWN_BOUND).await {
             tracing::error!(%overrun, "the new-task receipts did not shut down in time");
         }
         self.begin_close();
-        // A stop that aborted no running work (a fence) reaches the turns here first: the closes below would end them as
-        // any other close of a session does.
-        for handle in self.loaded_handles() {
-            if let Some(run) = handle.cell.run.load_full() {
-                // The only error is a turn that ended since the load above.
-                let _ = handle.cell.abort(&run.turn, &mixdog_agent::cancel::Abort::core_stop(handle.id.as_str()));
-            }
-        }
         shutdown_stage(format_args!("the agents' teardown and the sessions' own close"));
         if is_process_exit_reason(reason)
             && let Some(hook) = self.inner.owner_teardown.get()

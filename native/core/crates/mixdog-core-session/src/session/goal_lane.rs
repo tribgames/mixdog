@@ -206,6 +206,12 @@ pub fn is_goal_entry(entry: &Value) -> bool {
     matches!(entry.get("mode").and_then(Value::as_str), Some(CONTINUATION_MODE | CLOSEOUT_MODE))
 }
 
+/// What an active Goal queues by itself and decides again at the next start: its continuation and the notice of its nearing
+/// deadline.
+pub fn decided_again(entry: &Value) -> bool {
+    !is_closeout(entry) && (is_goal_entry(entry) || (entry.get("isMeta") == Some(&Value::Bool(true)) && entry.get("goalId").is_some()))
+}
+
 /// The statuses a user prompt retires (`ARCHIVED_STATUSES`).
 fn archived(goal: &Goal) -> bool {
     matches!(goal.get("status").and_then(Value::as_str), Some("complete" | "stopped"))

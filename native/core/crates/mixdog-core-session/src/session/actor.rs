@@ -2348,9 +2348,6 @@ pub(crate) struct SessionActor {
     unload_owed: bool,
     /// Core shutdown stops the thread (`Ctl::Shutdown`).
     shutting_down: bool,
-    /// The core's stop reached a turn of the session: nothing more of it starts in this process. The core's own hold on
-    /// starts ([`Self::core_hold`]) says so only a moment later, and a fence sets none.
-    core_stopping: bool,
     /// Shutdown's write failed: nothing more is written ([`Self::exit_unwritten`]).
     exit_failed: Option<CoreError>,
     /// Callers released by this pump's entries ([`Effect::AfterPublish`]), told once its frames are published.
@@ -2741,7 +2738,6 @@ impl SessionActor {
             unload_due: false,
             unload_owed: false,
             shutting_down: false,
-            core_stopping: false,
             exit_failed: None,
             after_publish: Vec::new(),
             reconciles: Vec::new(),
@@ -3934,7 +3930,12 @@ impl SessionActor {
             return;
         }
         let skip_drain = std::mem::take(&mut self.skip_drain_after_settle);
-        if !self.pending_undo_blocking() && (std::mem::take(&mut self.compact_scheduled) | self.cell.pending_compact.swap(false, SeqCst)) {
+        if !self.pending_undo_blocking()
+            && !self.tombstoned
+            && self.acked.header.get("closed") != Some(&Value::Bool(true))
+            && !self.compaction_refused()
+            && (std::mem::take(&mut self.compact_scheduled) | self.cell.pending_compact.swap(false, SeqCst))
+        {
             self.run_scheduled_compaction(active);
             self.flush_settling_retries();
             return;
@@ -4496,7 +4497,13 @@ impl SessionActor {
     fn drain_gated(&self) -> bool {
         // A manual compaction holds the queue too (`commandBusy`, `drain.mjs` `mayStartDrain`); a turn already admitted goes on.
         // So does a Project move, recorded or under way: what queued behind it runs where the session is wanted.
-        self.starts_gated() || self.move_held() || self.compacting() || self.core_stopping || self.core_hold() != StartHold::Open
+        self.starts_gated() || self.move_held() || self.compacting() || self.core_stops() || self.core_hold() != StartHold::Open
+    }
+
+    /// The core stops: nothing of the session starts in this process any more. Its hold on starts ([`Self::core_hold`]) says so
+    /// only a moment later, and a fence sets none.
+    fn core_stops(&self) -> bool {
+        self.cell.stop_latches.core_stops()
     }
 
     /// The core's hold on new turn starts as it reads now.
@@ -5269,9 +5276,14 @@ impl SessionActor {
         let listened = self.listened.remove(mixdog_js::js_trim(&task_id));
         // A closing or closed owner never queues a completion (`notification-bus.mjs` `notifySessionCompletion`: `if
         // (!open) return handled`): the close cancels the session's shells, and their completions must not enqueue
-        // model work for it.
+        // model work for it. Nor does the owner in a core that stops, which ends its agents and shells: its queue is the next
+        // start's.
         if origin.is_none()
-            && (self.deleting || self.tombstoned || self.cell.closed.load(SeqCst) || self.acked.header.get("closed") == Some(&Value::Bool(true)))
+            && (self.deleting
+                || self.tombstoned
+                || self.core_stops()
+                || self.cell.closed.load(SeqCst)
+                || self.acked.header.get("closed") == Some(&Value::Bool(true)))
         {
             if let Some(durable) = durable {
                 let _ = durable.send(Err(RunError::NotApplied));

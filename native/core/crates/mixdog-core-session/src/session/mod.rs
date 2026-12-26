@@ -42,6 +42,8 @@ mod completion_card_tests;
 pub mod completion_holders;
 mod completions;
 mod control;
+#[cfg(test)]
+mod core_stop_tests;
 pub mod delegation;
 pub mod delete;
 pub mod delivered;
