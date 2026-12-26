@@ -33,7 +33,8 @@ async function textOf(
   return new TextDecoder().decode(await read);
 }
 
-/** The uncut output of one tool row, read from the core: what "show full output" shows. Null when the core no longer has the row. */
+/** The uncut output of one tool row, or the whole of a thought as its `result`, read from the core: what "show full output" shows.
+ *  Null when the core no longer has the row. */
 export async function readWholeToolOutput(
   reader: WholeOutputReader,
   threadId: string,
@@ -64,6 +65,7 @@ export async function readWholeToolOutput(
   };
   const row = rowOf(whole as Parameters<typeof rowOf>[0]);
   if (!row) return null;
+  if (row.kind === 'thought') return { id: itemId, result: row.text };
   return {
     id: itemId,
     ...(Object.hasOwn(row, 'result') ? { result: row.result } : {}),

@@ -7212,6 +7212,8 @@
   "This webhook is turned off. Turn it on, then test again.": "이 웹훅이 꺼져 있습니다. 켠 다음 다시 테스트하세요.",
   "This week": "이번 주",
   "Thought": "깊이 있게 고민함",
+  "Thought (group)": "생각함",
+  "Thought for {{elapsed}}": "{{elapsed}} 동안 생각함",
   "Thumbnail size": "썸네일 크기",
   "Thundering": "우르릉 중",
   "Thursday": "목요일",

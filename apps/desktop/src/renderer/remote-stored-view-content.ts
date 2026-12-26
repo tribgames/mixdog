@@ -89,7 +89,7 @@ function storedItems(snapshot: Snapshot): { items: TranscriptItem[]; cut: boolea
     if (!item || live(item) || (snapshot.busy === true && unsettledCall(item))) continue;
     const kept = bounded(
       item,
-      item.kind === 'tool' ? MAX_TOOL_TEXT_CHARS : Number.POSITIVE_INFINITY
+      item.kind === 'tool' || item.kind === 'thought' ? MAX_TOOL_TEXT_CHARS : Number.POSITIVE_INFINITY
     ) as TranscriptItem;
     chars += JSON.stringify(kept).length;
     if (chars > MAX_TRANSCRIPT_CHARS || items.length >= MAX_ITEMS) return { items: items.reverse(), cut: true };

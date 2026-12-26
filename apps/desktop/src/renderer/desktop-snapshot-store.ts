@@ -258,7 +258,7 @@ const CONVERSATION_FIELDS = [
 const TURN_LOOP_FIELDS = ['startedAt'] as const;
 
 type ComparedFields = {
-  [Field in (typeof CONVERSATION_FIELDS)[number] | 'spinner' | 'streamingTail']?: Snapshot[Field];
+  [Field in (typeof CONVERSATION_FIELDS)[number] | 'spinner' | 'streamingTail' | 'streamingThought']?: Snapshot[Field];
 };
 /** What a conversation is drawn from: the fields desktopConversationShellSnapshotsEqual compares. What else moves is heard from
  *  the lane by what shows it (session-work.ts, paneShellOutput): an interface has no index signature, so a view neither gives
@@ -268,7 +268,7 @@ export interface ConversationView extends ComparedFields {
 }
 
 export const paneConversationView: (lane: Snapshot) => ConversationView = snapshotView(
-  [...CONVERSATION_FIELDS, 'spinner', 'streamingTail', 'turnLoop'],
+  [...CONVERSATION_FIELDS, 'spinner', 'streamingTail', 'streamingThought', 'turnLoop'],
   (lane, key) =>
     key === 'turnLoop' && lane.turnLoop
       ? Object.fromEntries(TURN_LOOP_FIELDS.map((field) => [field, lane.turnLoop?.[field]]))
@@ -362,7 +362,8 @@ function turnLoopShellEqual(left: Snapshot, right: Snapshot): boolean {
 }
 
 // The historical conversation shell needs tail presence/identity for layout,
-// but token text is rendered by its own selector-driven live row.
+// but token text is rendered by its own selector-driven live row, and a thought's words by the line and the group
+// that show it.
 export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {
   if (left === right) return true;
   if (!preservesInitialBoundary(left, right)) return false;
@@ -370,15 +371,20 @@ export function desktopConversationShellSnapshotsEqual(left: Snapshot, right: Sn
     snapshotFieldsEqual(left, right, CONVERSATION_FIELDS) &&
     spinnerShellEqual(left, right) &&
     turnLoopShellEqual(left, right) &&
-    streamingTailIdentityEqual(left, right)
+    streamingTailIdentityEqual(left, right) &&
+    left.streamingThought?.id === right.streamingThought?.id
   );
 }
 
-/** Whether two lanes show the same rows: the shell's equality, and the tail's text its live row draws. */
+/** Whether two lanes show the same rows: the shell's equality, and the text of the tail and of the thought under way. */
 export function conversationRowsEqual(left: Snapshot | null, right: Snapshot | null): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
-  return desktopConversationShellSnapshotsEqual(left, right) && left.streamingTail === right.streamingTail;
+  return (
+    desktopConversationShellSnapshotsEqual(left, right) &&
+    left.streamingTail === right.streamingTail &&
+    left.streamingThought?.text === right.streamingThought?.text
+  );
 }
 
 export function desktopStreamingTailSnapshotsEqual(left: Snapshot, right: Snapshot): boolean {

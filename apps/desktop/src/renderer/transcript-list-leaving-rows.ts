@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { CarriedFacts, carriedFirsts, carriedState, keptFrom, noteCarried, sharedPrefix } from './list-carry';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { flattenedToolActivityItems } from './transcript-tool-core';
 
 const NONE: ReadonlySet<unknown> = new Set();
@@ -16,9 +16,11 @@ type Committed = Drawn & { rows: readonly TranscriptRowModel[]; sessionKey: stri
 /** Each key's first place among the rows. */
 const rowPlaces = carriedFirsts((row: TranscriptRowModel) => row.key);
 
-/** The calls a row shows, by the id of the row each stands for. */
+/** The calls and thoughts a row shows, by the id of the row each stands for. */
 const callIds = (row: TranscriptRowModel): string[] =>
-  row._tag === 'ToolActivity' ? flattenedToolActivityItems(row.items).map((call) => String(call.rowId ?? call.id)) : [];
+  row._tag === 'ToolActivity'
+    ? flattenedToolActivityItems(groupSteps(row)).map((call) => String(call.rowId ?? call.id))
+    : [];
 
 /** The calls the rows show. */
 const callsShown = carriedState<TranscriptRowModel, CarriedFacts<string, true>>({
@@ -31,11 +33,12 @@ const callsShown = carriedState<TranscriptRowModel, CarriedFacts<string, true>>(
   },
 });
 
-/** A tool row that goes with its calls: the model started them and withdrew them before any was committed. One whose
- *  calls the rows still show only changed its row. */
+/** A tool row that goes with what it held: the model started it and withdrew it before any was committed. One whose
+ *  calls and thoughts the rows still show only changed its row. */
 function withdrawn(row: TranscriptRowModel, shown: CarriedFacts<string, true>): boolean {
   if (row._tag !== 'ToolActivity') return false;
-  if (!flattenedToolActivityItems(row.items).every((call) => call.provisional === true)) return false;
+  const steps = flattenedToolActivityItems(groupSteps(row));
+  if (!steps.every((step) => step.provisional === true || step.streaming === true)) return false;
   return !callIds(row).some((id) => shown.has(id));
 }
 

@@ -407,6 +407,7 @@ export function TranscriptList({
   const {
     roomRef: endRoomRef,
     giveEndRoom,
+    foldEndRoom,
     dropEndRoom,
     scrollFromEnd,
     leaveEndRoom,
@@ -1873,6 +1874,7 @@ export function TranscriptList({
         (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && !row.active));
       for (const step of group.steps) {
         if (roomLeaves) giveEndRoom(Math.max(0, step.before - step.height));
+        else if (step.box.matches('[data-line="over"] > .tool-activity-work')) foldEndRoom(step.before - step.height);
         if (step.landed) {
           boxes.delete(step.box);
           easingBoxRowsRef.current.delete(step.box);

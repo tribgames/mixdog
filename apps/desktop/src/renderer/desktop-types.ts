@@ -227,6 +227,8 @@ export type Snapshot = RecordValue & {
    *  by the pane's watch only (use-session-lane-read.ts); the frame after the restore does not carry it. */
   restoreOwed?: true;
   streamingTail?: TranscriptItem | null;
+  /** The thought the model is at (`kind: 'thought'`), its words so far; it joins `items` under its own id once whole. */
+  streamingThought?: TranscriptItem | null;
   busy?: boolean;
   commandBusy?: boolean;
   queued?: unknown[];

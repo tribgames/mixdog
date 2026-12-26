@@ -1225,6 +1225,29 @@ pub(crate) enum ProducerMsg {
         ack: oneshot::Sender<Result<(), RunError>>,
     },
 }
+/// A thought of the model: its row's id, what it said, and when it began and ended.
+#[derive(Clone, Debug)]
+pub struct Thought {
+    pub id: ItemId,
+    pub text: String,
+    pub started_at: i64,
+    pub at: i64,
+}
+
+impl Thought {
+    /// Its transcript row.
+    pub fn row(&self) -> Value {
+        serde_json::json!({ "kind": "reasoning", "id": self.id.as_str(), "content": [self.text], "at": self.at, "startedAt": self.started_at })
+    }
+}
+
+/// A part of what a cut attempt showed.
+#[derive(Clone, Debug)]
+pub enum ShownPart {
+    Text(ItemId, String),
+    Thought(Thought),
+}
+
 /// What the run shows besides its rows and deltas.
 pub(crate) enum RunShown {
     /// A transcript notice (`pushNotice(text, tone, {transcript: true})`).
@@ -1236,10 +1259,13 @@ pub(crate) enum RunShown {
     /// The assistant text streamed before a tool call, final as the call starts (`settleSegmentBeforeToolCall`): its row
     /// until the assistant row that carries it is committed under the same id.
     TextSettled(ItemId),
-    /// A cut attempt's shown output settled for display only: its text segments, each stored once as a non-model display
-    /// record (`Form::Display`) or, blank, ended with no row, then the reasoning it was still showing as a thinking row, all
-    /// after the end of the draft's message, whose write `ack` tells.
-    DisplaySettled { segments: Vec<(ItemId, String)>, reasoning: Option<(ItemId, String)>, ack: oneshot::Sender<Result<(), RunError>> },
+    /// A finished thought of a response that showed text or a call before it: its row until the assistant row that names it
+    /// where it stood (`meta.segments`) is committed.
+    ThoughtSettled(Thought),
+    /// A cut attempt's shown output settled for display only: its texts and thoughts in the order shown, each stored once as a
+    /// non-model display record (`Form::Display`) or, blank, ended with no row, all after the end of the draft's message, whose
+    /// write `ack` tells.
+    DisplaySettled { parts: Vec<ShownPart>, ack: oneshot::Sender<Result<(), RunError>> },
     /// The compact marker (`applyCompactEvent`).
     Compact(mixdog_agent::env::CompactEvent),
     /// The pre-send check of a request (`compactTelemetry(ctx, 'pre_send_check')`).
@@ -1585,14 +1611,19 @@ impl RunPort {
         self.shown(RunShown::TextSettled(item)).await
     }
 
+    /// A thought the run started (`item_started`) after its response had shown text or a call is over: `item/completed` with
+    /// what it said. Live only; the response's assistant row, which names it where it stood, takes its place.
+    pub async fn thought_settled(&self, thought: Thought) -> Result<(), RunError> {
+        self.shown(RunShown::ThoughtSettled(thought)).await
+    }
+
     /// A cut attempt's shown output settled for display only, handed on in order with the run's drafts (after every one of
-    /// the attempt, before any of the next): the run's draft ends its message as an assistant commit does, then each text
-    /// segment is stored once as a non-model display item (`Form::Display`, `model: false`), a blank one ended with no row, and
-    /// the reasoning still open as a thinking row. Neither the records nor a recovery take any of it into model history. Its
-    /// write is told by [`Self::saved`].
-    pub async fn queue_display_settled(&self, segments: Vec<(ItemId, String)>, reasoning: Option<(ItemId, String)>) -> Result<Queued, RunError> {
+    /// the attempt, before any of the next): the run's draft ends its message as an assistant commit does, then each text and
+    /// each thought is stored once as a non-model display item (`Form::Display`, `model: false`), a blank one ended with no
+    /// row. Neither the records nor a recovery take any of it into model history. Its write is told by [`Self::saved`].
+    pub async fn queue_display_settled(&self, parts: Vec<ShownPart>) -> Result<Queued, RunError> {
         let (ack, rx) = oneshot::channel();
-        self.shown(RunShown::DisplaySettled { segments, reasoning, ack }).await?;
+        self.shown(RunShown::DisplaySettled { parts, ack }).await?;
         Ok(Queued { rx, scoped: false })
     }
 

@@ -18,6 +18,7 @@ use mixdog_core_api::feed::GrantAsk;
 use mixdog_core_api::feed::GrantRange;
 use mixdog_core_api::feed::Window;
 use mixdog_core_api::ids::FeedId;
+use mixdog_core_api::ids::ItemId;
 use mixdog_core_api::ids::TurnId;
 use mixdog_protocol::ItemMeta;
 use mixdog_protocol::ItemStatus;
@@ -30,14 +31,17 @@ use serde::Serialize;
 use super::frames::Note;
 use super::frames::frame;
 use super::reads::StoredUnit;
+use super::state::LiveItem;
 use super::state::SessionState;
 
 pub(crate) struct SessionView {
     pub feed: FeedId,
     pub summary: Arc<ThreadSummary>,
     pub state: ThreadState,
-    /// The UI window, oldest first, then the in-progress items.
+    /// The UI window, oldest first, and the in-progress items ([`Self::items_of`]).
     pub items: Arc<[Arc<ThreadItem>]>,
+    /// Those of `items` that settled ahead of their record.
+    settled: Vec<ItemId>,
     pub has_older: bool,
     /// The history revision the window's records belong to: the lineage of a positioned grant.
     pub lineage: u64,
@@ -117,6 +121,7 @@ impl SessionView {
             summary,
             state: state.thread_state(storage),
             items,
+            settled: state.window.iter().filter(|row| row.settled).map(|row| row.item.id().clone()).collect(),
             has_older: state.has_older,
             lineage: state.history_rev,
             tail: StoredTail::default(),
@@ -124,11 +129,12 @@ impl SessionView {
         }
     }
 
-    fn in_progress_items(&self) -> Vec<&ThreadItem> {
+    /// What the running turn shows that no record holds yet.
+    fn unrecorded_items(&self) -> Vec<&ThreadItem> {
         // A record's row is its unit's, whatever its status says.
         let in_progress =
-            |item: &&ThreadItem| matches!(meta(item).status, Some(ItemStatus::InProgress)) && !meta(item).ext.contains_key(super::reads::HISTORY_POSITION);
-        self.items.iter().map(|item| item.as_ref()).filter(in_progress).collect()
+            |item: &ThreadItem| matches!(meta(item).status, Some(ItemStatus::InProgress)) && !meta(item).ext.contains_key(super::reads::HISTORY_POSITION);
+        self.items.iter().map(|item| item.as_ref()).filter(|item| self.settled.contains(item.id()) || in_progress(item)).collect()
     }
 
     /// Worst-case encoded byte length of a positioned snapshot frame carrying an empty `tail` range (covering the
@@ -142,7 +148,7 @@ impl SessionView {
                 added: vec![WindowAdded { range: TAIL_RANGE.into(), units: Vec::new() }],
                 follow_tail: true,
             };
-            let params = SnapshotParams { thread: &self.summary, state: &self.state, items: self.in_progress_items(), has_older: false, window: Some(window) };
+            let params = SnapshotParams { thread: &self.summary, state: &self.state, items: self.unrecorded_items(), has_older: false, window: Some(window) };
             const OUTER_OVERHEAD: usize = 200;
             super::reads::json_bytes(&params) + super::reads::json_bytes(&self.feed.as_str()) + OUTER_OVERHEAD
         })
@@ -184,9 +190,9 @@ impl SessionView {
     }
 
     /// The positioned snapshot's rows and the range that holds them, as of feed seq `at`: the stored records it
-    /// carries, as units, and beside them only the output still in progress, whatever the window asks for. Every
-    /// settled row is an occurrence of the log and reaches the subscription as its unit: a record shown and not yet
-    /// stored is in neither, and its unit follows once it is stored.
+    /// carries, as units, and beside them only the output still in progress or settled ahead of its record, whatever the
+    /// window asks for. A record's row is an occurrence of the log and reaches the subscription as its unit: a record shown
+    /// and not yet stored is in neither, and its unit follows once it is stored.
     fn positioned(&self, rows: u16, at: u64) -> (Vec<&ThreadItem>, bool, PositionedSnapshotWindow<'_>) {
         let (carried, has_older) = self.carried(rows);
         let older = match carried.first() {
@@ -202,21 +208,31 @@ impl SessionView {
             added: held.then_some(PositionedWindowAdded { range: TAIL_RANGE, units }).into_iter().collect(),
             follow_tail: true,
         };
-        (self.in_progress_items(), has_older, window)
+        (self.unrecorded_items(), has_older, window)
     }
 
-    /// Window rows plus in-progress items (status `inProgress`).
+    /// Window rows, then the in-progress items (status `inProgress`); a call among these stands above the rows shown after it
+    /// with no record, as a client that followed it has it.
     pub fn items_of(state: &SessionState) -> Arc<[Arc<ThreadItem>]> {
-        state
-            .window
-            .iter()
-            .map(|row| row.item.clone())
-            .chain(state.live.iter().map(|live| {
-                let mut item = live.item.clone();
-                meta_mut(&mut item).status = Some(ItemStatus::InProgress);
-                Arc::new(item)
-            }))
-            .collect()
+        let in_progress = |live: &LiveItem| {
+            let mut item = live.item.clone();
+            meta_mut(&mut item).status = Some(ItemStatus::InProgress);
+            Arc::new(item)
+        };
+        let mut items = Vec::with_capacity(state.window.len() + state.live.len());
+        let mut left: Vec<&LiveItem> = state.live.iter().collect();
+        for row in &state.window {
+            left.retain(|live| {
+                let above = live.place < row.place && matches!(live.item, ThreadItem::ToolCall { .. });
+                if above {
+                    items.push(in_progress(live));
+                }
+                !above
+            });
+            items.push(row.item.clone());
+        }
+        items.extend(left.into_iter().map(in_progress));
+        items.into()
     }
 
     pub(crate) fn select(&self, window: &Window) -> Vec<&ThreadItem> {
@@ -517,7 +533,7 @@ mod has_older_tests {
             follow_tail: true,
         };
         let protocol_params =
-            SnapshotParams { thread: &view.summary, state: &view.state, items: view.in_progress_items(), has_older: true, window: Some(protocol_window) };
+            SnapshotParams { thread: &view.summary, state: &view.state, items: view.unrecorded_items(), has_older: true, window: Some(protocol_window) };
         let owned = frame(&Note::new("thread/snapshot", &protocol_params), &view.feed, &at.epoch, at.seq);
         assert_eq!(borrowed, owned, "zero-copy positioned snapshot must serialize byte-for-byte identically to protocol types");
     }

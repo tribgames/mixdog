@@ -7212,6 +7212,8 @@
   "This webhook is turned off. Turn it on, then test again.": "Webhook này đang tắt. Bật rồi thử lại.",
   "This week": "Tuần này",
   "Thought": "Đã suy nghĩ",
+  "Thought (group)": "Đã suy nghĩ",
+  "Thought for {{elapsed}}": "Đã suy nghĩ trong {{elapsed}}",
   "Thumbnail size": "Kích thước ảnh thu nhỏ",
   "Thundering": "Sấm sét",
   "Thursday": "Thứ năm",

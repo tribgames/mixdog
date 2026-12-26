@@ -402,11 +402,13 @@ test('the end of a long transcript is stored, without files or whole outputs', (
     items: [
       { ...question, attachments: [{ name: 'a.png', url: `data:image/png;base64,${'A'.repeat(900_000)}` }] },
       { id: 't1', kind: 'tool', name: 'shell', result: 'r'.repeat(900_000) },
+      { id: 'r1', kind: 'thought', text: 't'.repeat(900_000) },
     ],
   });
-  assert.equal(heavy.items.length, 2);
+  assert.equal(heavy.items.length, 3);
   assert.equal(heavy.items[0].attachments[0].url, '');
   assert.equal(heavy.items[1].result.length, 16_384);
+  assert.equal(heavy.items[2].text.length, 16_384);
 
   assert.equal(storedRows(Array.from({ length: 900 }, (_, index) => row(`r${index}`))).length, 200);
 });

@@ -22,7 +22,7 @@ import {
 import { usePaneKey } from './pane-key-context';
 import { useSurfaceActive } from './surface-activity';
 import { transcriptDockInset } from './transcript-list-dock-inset';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 
 /** A reader off the end: the stored record the row at the top of its view shows, and where that row stood. A reader
  *  who follows the end has none. */
@@ -232,7 +232,7 @@ export function useReaderPlaceVersion(): number {
 }
 
 function itemsOf(row: TranscriptRowModel) {
-  if ('items' in row) return row.items;
+  if (row._tag === 'ToolActivity') return groupSteps(row);
   return 'item' in row && row.item ? [row.item] : [];
 }
 

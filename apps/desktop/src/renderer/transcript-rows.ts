@@ -54,10 +54,17 @@ export type TranscriptRowModel =
       _tag: 'ToolActivity';
       key: string;
       turnKey: string;
+      /** The group's calls. */
       items: readonly TranscriptItem[];
+      /** All the group holds in the order it happened, its calls and the model's thoughts among them; absent while it
+       *  holds calls alone (`groupSteps`). */
+      steps?: readonly TranscriptItem[];
       /** A running turn ends in this group: its next call lands here, so the
        *  group does not read finished between two calls (appendLiveTranscriptRows). */
       open?: boolean;
+      /** The turn is at work in this group, which opens over its header: `true` while the turn's working line stands in
+       *  that header and the band under it shows nothing, `false` while the line stands under the messages that wait. */
+      line?: boolean;
     }
   | {
       _tag: 'Thinking';
@@ -65,6 +72,11 @@ export type TranscriptRowModel =
       turnKey: string;
       /** false: nothing runs, the row only keeps the band's room (use-conversation-rows.ts `useNextTurnRoom`). */
       active: boolean;
+      /** The working line stands in the header of the group the turn is at work in (`line`). */
+      hosted?: true;
+      /** What the turn does now, for a line of the band's own: the group it ends in, or the text it is writing. */
+      work?: ToolActivityRow;
+      writing?: true;
     }
   | {
       /** The working band's room once no turn runs, at the transcript's live end alone: what the status line of the last
@@ -84,6 +96,13 @@ export type TranscriptRowModel =
       turnChanges?: TurnChangesRef;
     };
 
+export type ToolActivityRow = Extract<TranscriptRowModel, { _tag: 'ToolActivity' }>;
+
+/** What a tool group holds in the order it happened: its calls, and the model's thoughts among them. */
+export const groupSteps = (row: ToolActivityRow): readonly TranscriptItem[] => row.steps ?? row.items;
+
+export const isThought = (item: TranscriptItem | undefined): boolean => item?.kind === 'thought';
+
 function isCompletionTranscriptItem(item: TranscriptItem | undefined): boolean {
   return item?.kind === 'turndone';
 }
@@ -91,7 +110,7 @@ function isCompletionTranscriptItem(item: TranscriptItem | undefined): boolean {
 /** Whether a row shows only conversation a compaction took out of the model
  *  context: rendered dimmed, with no action that would act on model state. */
 export function transcriptRowArchived(row: TranscriptRowModel): boolean {
-  if (row._tag === 'ToolActivity') return row.items.length > 0 && row.items.every((item) => item?.archived === true);
+  if (row._tag === 'ToolActivity') return groupSteps(row).every((item) => item?.archived === true);
   if (row._tag === 'UserMessage' || row._tag === 'AssistantPart' || row._tag === 'Error') {
     return row.item?.archived === true;
   }
@@ -116,8 +135,9 @@ interface GroupKeyMemory {
 
 const newGroupKeyMemory = (): GroupKeyMemory => ({ keys: new Map(), leaving: new Set() });
 
-/** The ids a tool item's calls go by: its own (a card's is its first call's) and each call's of a card. */
+/** The ids a step of a group goes by: its own (a card's is its first call's) and each call's of a card. */
 function groupIdsOf(item: TranscriptItem | undefined): string[] {
+  if (isThought(item) && item?.id != null) return [String(item.id)];
   if (item?.kind !== 'tool') return [];
   const members = Array.isArray(item.toolMembers) ? (item.toolMembers as ({ rowId?: unknown } | null)[]) : [];
   return [item.id, ...members.map((member) => member?.rowId)]
@@ -269,8 +289,9 @@ export function isTaskReportCard(item: TranscriptItem): boolean {
   );
 }
 
-/** A row of the turn's own work: a visible call, not a background task's report that landed meanwhile. */
+/** A row of the turn's own work: a visible call, not a background task's report that landed meanwhile, or a thought. */
 function isTurnWork(item: TranscriptItem | undefined): boolean {
+  if (isThought(item)) return true;
   return item?.kind === 'tool' && isVisibleTranscriptItem(item) && !isTaskReportCard(item);
 }
 
@@ -280,7 +301,7 @@ export function endBeforeTrailingReports(rows: readonly TranscriptRowModel[]): n
   let end = rows.length;
   while (end > 0) {
     const row = rows[end - 1];
-    if (row?._tag !== 'ToolActivity' || !row.items.every(isTaskReportCard)) break;
+    if (row?._tag !== 'ToolActivity' || !groupSteps(row).every(isTaskReportCard)) break;
     end -= 1;
   }
   const gap = rows[end - 1];
@@ -335,18 +356,30 @@ function pushToolActivity(
   beginBuilderTurn(builder, sessionKey, first.turnKey, first.item);
   const key = toolActivityRowKey(builder, sessionKey, pending);
   builder.toolGroupKeys.add(key);
-  const held = groupRows.get(first.item);
-  const row: TranscriptRowModel =
-    held?._tag === 'ToolActivity' &&
-    held.key === key &&
-    held.turnKey === first.turnKey &&
-    held.items.length === pending.length &&
-    pending.every(({ item }, at) => held.items[at] === item)
-      ? held
-      : { _tag: 'ToolActivity', key, turnKey: first.turnKey, items: pending.map(({ item }) => item) };
-  if (row !== held) groupRows.set(first.item, row);
+  const steps = pending.map(({ item }) => item);
+  const row = heldGroup(groupRows.get(first.item), key, first.turnKey, steps) ?? groupRow(key, first.turnKey, steps);
+  groupRows.set(first.item, row);
   builder.rows.push(row);
   builder.previousRowWasUser = false;
+}
+
+/** `held` when it is the group of `steps`, item for item. */
+function heldGroup(
+  held: TranscriptRowModel | undefined,
+  key: string,
+  turnKey: string,
+  steps: readonly TranscriptItem[]
+): TranscriptRowModel | undefined {
+  if (held?._tag !== 'ToolActivity' || held.key !== key || held.turnKey !== turnKey) return undefined;
+  const own = groupSteps(held);
+  return own.length === steps.length && steps.every((item, at) => own[at] === item) ? held : undefined;
+}
+
+function groupRow(key: string, turnKey: string, steps: readonly TranscriptItem[]): ToolActivityRow {
+  const calls = steps.filter((item) => !isThought(item));
+  return calls.length === steps.length
+    ? { _tag: 'ToolActivity', key, turnKey, items: steps }
+    : { _tag: 'ToolActivity', key, turnKey, items: calls, steps };
 }
 
 interface SettledTranscriptProjection {
@@ -780,19 +813,25 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
       for (let at = facts.dones.length - 1; at >= 0 && !card; at -= 1) card = cardAt(facts.dones[at] as number);
       const replies: string[] = [];
       let workShown = false;
+      let thought = false;
       for (let at = facts.first; at <= index; at += 1) {
         const reply = items[at];
         if (keyAt(at) !== turnKey) continue;
         if (reply?.kind === 'assistant' && isVisibleTranscriptItem(reply)) replies.push(String(reply.text || ''));
+        else if (isThought(reply)) thought = true;
         else if (isTurnWork(reply)) workShown = true;
       }
       // The run's own count of the cards it showed (the core's `toolCount` on its end) holds the calls before a steer and
-      // those a history page has not loaded; only an end stored without it is read from the rows shown.
+      // those a history page has not loaded, as its `thoughtShown` does the thoughts; only an end stored without it is read
+      // from the rows shown.
       const counts = facts.dones
         .map((at) => items[at]?.toolCount)
         .filter((count): count is number => typeof count === 'number' && Number.isFinite(count));
       const worked =
-        (counts.length > 0 ? counts.some((count) => count > 0) : workShown) || (card?.changes?.files.length ?? 0) > 0;
+        thought ||
+        facts.dones.some((at) => items[at]?.thoughtShown === true) ||
+        (counts.length > 0 ? counts.some((count) => count > 0) : workShown) ||
+        (card?.changes?.files.length ?? 0) > 0;
       return {
         completion: items[finalDone],
         card,
@@ -855,7 +894,7 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         return;
       }
       if (!isVisibleTranscriptItem(item)) return;
-      if (item.kind === 'tool') {
+      if (item.kind === 'tool' || isThought(item)) {
         if (pendingToolActivity.length > 0 && pendingToolActivity[0]?.turnKey !== turnKey) {
           flushToolActivity();
         }
@@ -958,6 +997,7 @@ export function appendLiveTranscriptRows({
   pendingItems = [],
   steerItems = [],
   liveItem,
+  liveThought,
   callsAfterLive = [],
   afterLiveTurnKeys,
   thinking = false,
@@ -967,6 +1007,7 @@ export function appendLiveTranscriptRows({
   opening = false,
   closing = false,
   turnRunning = false,
+  hostsLine,
   bandTaken,
   prior,
 }: {
@@ -986,6 +1027,8 @@ export function appendLiveTranscriptRows({
    *  output, where their durable rows land once the model reads them. */
   steerItems?: readonly TranscriptItem[];
   liveItem?: TranscriptItem | null;
+  /** The thought the model is at: the last step of the work so far, over the text it may already be writing. */
+  liveThought?: TranscriptItem | null;
   /** The calls the live reply announced after its text, left out of `settled`: they follow it, as they will settle. */
   callsAfterLive?: readonly TranscriptItem[];
   /** The turn key each of `callsAfterLive` settles under, by index. */
@@ -1000,6 +1043,8 @@ export function appendLiveTranscriptRows({
   restUnderReports?: boolean;
   /** The session reports a running turn: the tool group it ends in stays open. */
   turnRunning?: boolean;
+  /** Whether the turn's working line can stand in the header of the group the turn is at work in. */
+  hostsLine?: (group: ToolActivityRow) => boolean;
   /** Whether the row the band would stand under has its place already: a band that shows nothing is no row. */
   bandTaken?: (above: TranscriptRowModel | undefined, turnKey: string) => boolean;
 }): TranscriptRowModel[] {
@@ -1029,6 +1074,12 @@ export function appendLiveTranscriptRows({
   // A turn opening after reports its end passed on opens under them: they are what woke it.
   const openingKey = (pendingItems.length === 0 && settled.afterEndTurnKey) || `${sessionKey}:active`;
   const activeTurnKey = (!opening && (openTurnKey || builder.currentTurnKey)) || openingKey;
+  // The calls a text announced come before the thought that follows them; any other thought was had before the text.
+  const thoughtLast = callsAfterLive.some(isVisibleTranscriptItem);
+  const thoughtIndex = itemCount + pendingItems.length + callsAfterLive.length;
+  const thinks = liveThought && !settled.hasSettledItem(liveThought.id) ? liveThought : null;
+  const joined =
+    thinks && !thoughtLast ? pushLiveThought(builder, sessionKey, thinks, thoughtIndex, activeTurnKey) : -1;
   if (liveItem) pushLiveAssistantRow(builder, sessionKey, settled, liveItem, activeTurnKey);
   // The calls group as they will settle; anything else that came after them (a steered prompt, a notice, the turn's end)
   // keeps a row of its own, under the turn it will settle in.
@@ -1038,7 +1089,7 @@ export function appendLiveTranscriptRows({
     if (!isVisibleTranscriptItem(item)) return;
     const index = itemCount + pendingItems.length + shown;
     shown += 1;
-    if (item.kind === 'tool') {
+    if (item.kind === 'tool' || isThought(item)) {
       calls.push({ item, index, turnKey: activeTurnKey });
       return;
     }
@@ -1046,10 +1097,18 @@ export function appendLiveTranscriptRows({
     calls = [];
     pushBuilderItem(builder, sessionKey, item, index, afterLiveTurnKeys?.[at] ?? activeTurnKey);
   });
+  if (thinks && thoughtLast) calls.push({ item: thinks, index: thoughtIndex, turnKey: activeTurnKey });
   pushToolActivity(builder, sessionKey, calls);
 
   // Unread prompts are not output of the running turn.
-  const opened = turnRunning && !opening ? openTailToolActivity(builder.rows) : -1;
+  const opened = turnRunning && (!opening || thinks) ? openTailToolActivity(builder.rows) : -1;
+  const work = builder.rows[opened] as ToolActivityRow | undefined;
+  const hosts = thinking && work !== undefined && hostsLine?.(work) === true;
+  // Messages that wait stand under the turn's work, and the line goes on under them.
+  const hosted = hosts && steerItems.length === 0;
+  if (hosts) builder.rows[opened] = lineRowOf(work, hosted);
+  const tail = builder.rows.at(-1);
+  const writing = tail?._tag === 'AssistantPart' && tail.live === true;
   steerItems.forEach((item, index) => {
     pushBuilderItem(
       builder,
@@ -1068,7 +1127,12 @@ export function appendLiveTranscriptRows({
       builder,
       sessionKey,
       bandTurnKey,
-      thinking || optimisticSubmission,
+      {
+        active: thinking || optimisticSubmission,
+        ...(hosted ? { hosted } : {}),
+        ...(work && !hosted ? { work } : {}),
+        ...(writing ? { writing } : {}),
+      },
       prior?.at(-1),
       steerItems.length && opening
         ? builder.currentTurnKey
@@ -1077,13 +1141,13 @@ export function appendLiveTranscriptRows({
   } else if (rest) {
     pushBandRest(builder.rows, restUnderReports, prior?.at(-1));
   }
-  settledUnder.set(builder.rows, { rows: settled.rows, opened, waits });
+  settledUnder.set(builder.rows, { rows: settled.rows, opened, joined, waits });
   const under = prior ? settledUnder.get(prior) : undefined;
   if (prior && under) {
-    // The settled rows both lists begin with, less the group either shows open in place of its settled row and the end
-    // either leaves out.
+    // The settled rows both lists begin with, less the group either shows open, or with the thought under way, in place of
+    // its settled row and the end either leaves out.
     let kept = Math.min(keptFrom(settled.rows, under.rows), settled.rows.length, under.rows.length);
-    for (const at of [opened, under.opened, waits, under.waits]) {
+    for (const at of [opened, under.opened, joined, under.joined, waits, under.waits]) {
       if (at >= 0 && at < kept && builder.rows[at] !== prior[at]) kept = at;
     }
     noteCarried(builder.rows, prior, kept);
@@ -1091,12 +1155,50 @@ export function appendLiveTranscriptRows({
   return builder.rows;
 }
 
-/** The settled rows a live list was appended to, the row it shows open and the end it leaves out (-1: none), by the
- *  list. */
+/** The settled rows a live list was appended to, the row it shows open, the one the thought under way joined and the end
+ *  it leaves out (-1: none), by the list. */
 const settledUnder = new WeakMap<
   readonly TranscriptRowModel[],
-  { rows: readonly TranscriptRowModel[]; opened: number; waits: number }
+  { rows: readonly TranscriptRowModel[]; opened: number; joined: number; waits: number }
 >();
+
+/** The group a thought under way joined, by the group's row. */
+const thinkingGroupRows = new WeakMap<TranscriptRowModel, ToolActivityRow>();
+
+/** Puts the thought under way where it will settle: in the group of the turn's work it follows (returned by its place), or
+ *  in one of its own (-1). */
+function pushLiveThought(
+  builder: TranscriptRowBuilder,
+  sessionKey: string,
+  thought: TranscriptItem,
+  index: number,
+  turnKey: string
+): number {
+  const at = builder.rows.length - 1;
+  const group = builder.rows[at];
+  if (group?._tag !== 'ToolActivity' || group.turnKey !== turnKey) {
+    pushToolActivity(builder, sessionKey, [{ item: thought, index, turnKey }]);
+    return -1;
+  }
+  const steps = [...groupSteps(group), thought];
+  const held = heldGroup(thinkingGroupRows.get(group), group.key, turnKey, steps) as ToolActivityRow | undefined;
+  const row = held ?? groupRow(group.key, turnKey, steps);
+  thinkingGroupRows.set(group, row);
+  builder.groupKeyMemory.keys.set(String(thought.id), group.key);
+  builder.rows[at] = row;
+  return at;
+}
+
+/** The group the turn is at work in, by its row (`line`). */
+const lineRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
+function lineRowOf(group: ToolActivityRow, line: boolean): ToolActivityRow {
+  let row = lineRows.get(group);
+  if (row?.line !== line) {
+    row = { ...group, line };
+    lineRows.set(group, row);
+  }
+  return row;
+}
 
 /** A turn's end in a row of its own, not folded into its reply. */
 function endsTurnAlone(row: TranscriptRowModel | undefined): boolean {
@@ -1178,7 +1280,7 @@ function pushThinkingRow(
   builder: TranscriptRowBuilder,
   sessionKey: string,
   turnKey: string,
-  active: boolean,
+  shows: Pick<Extract<TranscriptRowModel, { _tag: 'Thinking' }>, 'active' | 'hosted' | 'work' | 'writing'>,
   held?: TranscriptRowModel,
   /** The running turn the band stands for: its identity while messages queue under it and leave. */
   keyTurn = turnKey
@@ -1188,9 +1290,15 @@ function pushThinkingRow(
   // by its end, and passes to the turn that follows with no pause.
   const key = standingBand(sessionKey, held)?.key ?? thinkingRowKey(sessionKey, keyTurn);
   builder.rows.push(
-    held?._tag === 'Thinking' && held.key === key && held.turnKey === turnKey && held.active === active
+    held?._tag === 'Thinking' &&
+      held.key === key &&
+      held.turnKey === turnKey &&
+      held.active === shows.active &&
+      held.hosted === shows.hosted &&
+      held.work === shows.work &&
+      held.writing === shows.writing
       ? held
-      : { _tag: 'Thinking', key, turnKey, active }
+      : { _tag: 'Thinking', key, turnKey, ...shows }
   );
   builder.previousRowWasUser = false;
 }
@@ -1238,7 +1346,7 @@ function openTailToolActivity(rows: TranscriptRowModel[]): number {
   return tail;
 }
 
-const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice']);
+const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice', 'thought']);
 
 /** Whether the turn produced assistant or tool output before it ended — a
  *  retry then continues from that output instead of resubmitting the prompt.
@@ -1274,7 +1382,7 @@ const stamp = (value: unknown): number =>
 /** Whether a row shows the user an item: the gap between turns and the working band show none. */
 function rowShowsItem(row: TranscriptRowModel): boolean {
   if (row._tag === 'UserMessage' || row._tag === 'AssistantPart') return isVisibleTranscriptItem(row.item);
-  if (row._tag === 'ToolActivity') return row.items.some((item) => isVisibleTranscriptItem(item));
+  if (row._tag === 'ToolActivity') return groupSteps(row).some((item) => isVisibleTranscriptItem(item));
   return row._tag === 'Error';
 }
 

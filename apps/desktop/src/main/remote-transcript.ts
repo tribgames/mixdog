@@ -316,12 +316,13 @@ const asRecord = (value: unknown): Record<string, unknown> | null =>
 
 /** One tool call of a transcript by id: a standalone row, an aggregate's member
  *  by its own id, or by the `<aggregate id>:member:<index>` name the renderer
- *  gives an id-less member. */
+ *  gives an id-less member. A thought is found by its id as a call is. */
 export function findToolRecord(snapshot: unknown, itemId: string): Record<string, unknown> | null {
   const items = (snapshot as { items?: unknown } | null | undefined)?.items;
   if (!Array.isArray(items)) return null;
   for (const item of items) {
     const row = asRecord(item);
+    if (row?.kind === 'thought' && String(row.id) === itemId) return row;
     if (row?.kind !== 'tool') continue;
     // The wrapper can share its first call's ID, but its numbered output is
     // presentation, not that call's original body.
@@ -334,7 +335,7 @@ export function findToolRecord(snapshot: unknown, itemId: string): Record<string
   return null;
 }
 
-/** The uncapped output of one tool row. This is the other half of the cap:
+/** The uncapped output of one tool row, or a thought's words as its `result`. This is the other half of the cap:
  *  what the phone asks for when the user presses "Show full output". */
 export function remoteToolOutput(
   snapshot: unknown,
@@ -342,6 +343,7 @@ export function remoteToolOutput(
 ): { id: string; result?: unknown; rawResult?: unknown; uiDiff?: unknown } | null {
   const record = findToolRecord(snapshot, itemId);
   if (!record) return null;
+  if (record.kind === 'thought') return { id: itemId, result: record.text };
   return {
     id: itemId,
     ...(Object.hasOwn(record, 'result') ? { result: record.result } : {}),

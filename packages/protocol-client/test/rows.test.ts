@@ -20,7 +20,7 @@ import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
 import { windowDrawsFrom } from '../src/transcript-window.ts';
 const project = (items: Obj[]): Obj[] => mergeToolRows(items.map(rowOf).filter((row): row is Obj => row !== null));
 
-test('a tool call still running is its own card, never part of an aggregate; reasoning has no row', () => {
+test('a tool call still running is its own card, never part of an aggregate; thinking with no word has no row', () => {
   const call = (id: string, status: string, output?: string): Obj => ({
     type: 'toolCall',
     id,
@@ -33,7 +33,7 @@ test('a tool call still running is its own card, never part of an aggregate; rea
     call('a', 'completed', 'one'),
     call('b', 'completed', 'two'),
     call('c', 'inProgress'),
-    { type: 'reasoning', id: 'r', summary: ['x'], content: [], meta: {} },
+    { type: 'reasoning', id: 'r', summary: [], content: ['  \n'], meta: {} },
   ]);
   assert.deepEqual(
     rows.map((r) => [r.id, r.name]),
@@ -44,6 +44,34 @@ test('a tool call still running is its own card, never part of an aggregate; rea
   );
   assert.equal(rows[1]?.completedCount, 0);
   assert.equal('result' in (rows[1] ?? {}), false);
+});
+
+test('a thought is a row of its own in the order it happened: its whole text, else its summary', () => {
+  const thought = (id: string, said: Obj): Obj => ({
+    type: 'reasoning',
+    id,
+    summary: [],
+    content: [],
+    meta: {},
+    ...said,
+  });
+  const rows = project([
+    finishedCall('a', 'read', { path: 'a' }, 'one'),
+    thought('t1', { content: ['**Look**\n\nFirst.', 'Second.'], summary: ['short'], meta: { at: 5, turnId: 'u1' } }),
+    finishedCall('b', 'read', { path: 'b' }, 'two'),
+    thought('t2', { summary: ['short'] }),
+  ]);
+  assert.deepEqual(
+    rows.map((row) => [row.kind, row.id]),
+    [
+      ['tool', 'a'],
+      ['thought', 't1'],
+      ['tool', 'b'],
+      ['thought', 't2'],
+    ]
+  );
+  assert.deepEqual(rows[1], { kind: 'thought', id: 't1', text: '**Look**\n\nFirst.\n\nSecond.', at: 5, turnId: 'u1' });
+  assert.equal(rows[3]?.text, 'short');
 });
 
 const finishedCall = (id: string, name: string, input: Obj, output: string, live = false): Obj => ({

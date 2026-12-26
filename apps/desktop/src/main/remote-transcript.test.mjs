@@ -112,7 +112,9 @@ test('the full output is found by row id, member id or the renderer member name'
     uiDiff: LONG,
   });
   assert.deepEqual(remoteToolOutput(snapshot, 'agg:member:2'), { id: 'agg:member:2', result: LONG });
-  assert.equal(remoteToolOutput(snapshot, 'u1'), null, 'only tool rows are served');
+  assert.equal(remoteToolOutput(snapshot, 'u1'), null, 'only tool rows and thoughts are served');
+  const thinking = { items: [{ id: 'r1', kind: 'thought', text: LONG }] };
+  assert.deepEqual(remoteToolOutput(thinking, 'r1'), { id: 'r1', result: LONG });
   assert.equal(remoteToolOutput(snapshot, 'missing'), null);
   assert.equal(remoteToolOutput(null, 't1'), null);
 });

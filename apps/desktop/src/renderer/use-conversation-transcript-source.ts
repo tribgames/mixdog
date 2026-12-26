@@ -52,6 +52,7 @@ export function useConversationTranscriptSource({
     history.historyActive ? null : (snapshot.streamingTail as TranscriptItem | null | undefined),
     settledItems
   );
+  const streamingThought = history.historyActive ? null : (snapshot.streamingThought ?? null);
   const identity = useConversationTranscriptIdentity({
     transcriptSessionKey,
     transcriptPending,
@@ -64,6 +65,7 @@ export function useConversationTranscriptSource({
      *  window the reader scrolled into. */
     liveSettledItems: liveItems,
     activeStreamingTail,
+    streamingThought,
     liveItemCount,
     settledRowItems,
     requestEarlierTranscript: history.requestEarlier,

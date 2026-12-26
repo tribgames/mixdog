@@ -18,9 +18,12 @@ const wireItem = {
 test("only a row the core cut says so: the phone's own cut of a whole fold is not one", () => {
   const cutRow = { kind: 'tool', id: 'i1', result: 'a line', remoteOutputTruncated: whole.length };
   const wholeRow = { kind: 'tool', id: 'i2', result: whole };
-  const state = { items: [cutRow, wholeRow] };
+  const cutThought = { kind: 'thought', id: 'r1', text: 'One more look', remoteOutputTruncated: 9_000 };
+  const state = { items: [cutRow, wholeRow, cutThought, { kind: 'thought', id: 'r2', text: 'Short.' }] };
   assert.equal(outputCutByCore(state, 'i1'), true);
   assert.equal(outputCutByCore(state, 'i2'), false);
+  assert.equal(outputCutByCore(state, 'r1'), true);
+  assert.equal(outputCutByCore(state, 'r2'), false);
 });
 
 test('the whole output is fetched from the core by item id, and a stored large field is read as its blob', async () => {
@@ -47,6 +50,15 @@ test('the whole output is fetched from the core by item id, and a stored large f
   assert.equal(output.id, 'i1');
   assert.equal(output.result, whole);
   assert.equal(output.rawResult, 'raw body');
+});
+
+test('a thought the core cut is read whole the same way', async () => {
+  const words = 'One more look at the list. '.repeat(400);
+  const reader = {
+    call: async () => ({ items: [{ type: 'reasoning', id: 'r1', summary: [], content: [words], meta: { at: 1 } }] }),
+    readBlob: async () => assert.fail('no blob is named'),
+  };
+  assert.deepEqual(await readWholeToolOutput(reader, 't1', 'r1'), { id: 'r1', result: words });
 });
 
 for (const [what, rawDigest, reads] of [

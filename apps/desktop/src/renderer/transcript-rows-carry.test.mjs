@@ -293,7 +293,8 @@ test('a frame that changes one row derives that row alone: every other row model
     [again.length - 1, again.length],
     'the new round, and the live band moved below it'
   );
-  assert.equal(grown.at(-1), again.at(-1), 'the live band is the row it was');
+  assert.equal(grown.at(-1).key, again.at(-1).key, 'the live band is the row it was');
+  assert.equal(grown.at(-1).work, grown.at(-2), 'and names the new round');
   assert.deepEqual(
     [...reads.keys()].filter((id) => id !== 't-new'),
     []

@@ -1,23 +1,7 @@
 import { t, uiFormatLocale, type UiLanguage } from './i18n';
 import { formatElapsed } from './text-format';
 // @ts-expect-error The shared TUI module is plain ESM and has no declaration file.
-import { SPINNER_MODE_OVERRIDE_VERBS, SPINNER_VERBS, spinnerVerbFor } from '../../../../src/tui/spinner-verbs.mjs';
-
-/** Pool used outside English: every entry is a catalog key in all 11 locales. */
-export const LOCALIZED_ACTIVITY_VERBS: string[] = [
-  'Thinking',
-  'Pondering',
-  'Musing',
-  'Mulling',
-  'Ruminating',
-  'Contemplating',
-  'Considering',
-  'Deliberating',
-  'Cogitating',
-  'Inferring',
-  'Ideating',
-  'Envisioning',
-];
+import { SPINNER_MODE_OVERRIDE_VERBS } from '../../../../src/tui/spinner-verbs.mjs';
 
 /** Catalog keys for the state modes; the shared table may carry a surface-specific
  *  (Korean) string for `task-wait` that is not a key. */
@@ -26,7 +10,6 @@ const MODE_VERB_KEYS: Record<string, string> = {
   'auto-clear': 'Auto-clearing conversation',
   resuming: 'Resuming conversation',
   'task-wait': 'Waiting for tasks',
-  'model-thinking': 'Model thinking',
 };
 
 const RESPONSE_PHASE_MODES = new Set(['requesting', 'model-thinking', 'thinking', 'responding']);
@@ -37,10 +20,6 @@ export function isResponsePhaseMode(mode: string): boolean {
 
 export type ResponsePhaseVerb = { phase: 'waiting' } | { phase: 'quiet'; elapsedMs: number };
 const HAS_LATIN = /[A-Za-z]/;
-
-export function activityVerbPool(language: UiLanguage = uiFormatLocale()): string[] {
-  return language === 'en' ? (SPINNER_VERBS as string[]) : LOCALIZED_ACTIVITY_VERBS;
-}
 
 function localizedOrFallback(key: string, language: UiLanguage): string {
   const text = t(key);
@@ -179,6 +158,8 @@ export function reconnectActivityVerb(
   return `${base} ${counter} · ${t('retry in {{time}}', { time })}`;
 }
 
+/** What the turn's state says in place of its work (a compaction, a retry, a stall, the stop); null while the working line
+ *  names the work itself (working-line.ts). */
 export function activityVerb({
   mode,
   runtimeVerb = '',
@@ -186,7 +167,6 @@ export function activityVerb({
   retryInMs,
   retry,
   response,
-  anchor,
   now,
   language = uiFormatLocale(),
 }: {
@@ -200,10 +180,9 @@ export function activityVerb({
   retry?: RetryStage;
   /** Stalled response state, passed only once the quiet/stall signal is active. */
   response?: ResponsePhaseVerb;
-  anchor: number;
   now: number;
   language?: UiLanguage;
-}): string {
+}): string | null {
   if (mode === 'stopping') return localizedOrFallback('Stopping…', language);
   if (mode !== 'model-thinking' && SPINNER_MODE_OVERRIDE_VERBS[mode]) {
     const key = MODE_VERB_KEYS[mode] || String(SPINNER_MODE_OVERRIDE_VERBS[mode]);
@@ -219,11 +198,10 @@ export function activityVerb({
     // Keep the verb fixed: changing it every second restarted its sweep.
     if (response.phase === 'quiet') return localizedOrFallback('Still thinking', language);
   }
-  if (mode === 'model-thinking') return localizedOrFallback(MODE_VERB_KEYS['model-thinking'], language);
-  return localizedOrFallback(String(spinnerVerbFor(anchor, now, activityVerbPool(language))), language);
+  return null;
 }
 
-/** The "thinking" part of the byline while a thinking block is open. */
+/** What the working line says while the model thinks and gives no words of it. */
 export function thinkingLabel(language: UiLanguage = uiFormatLocale()): string {
   return t('Thinking (spinner)', { defaultValue: language === 'en' ? 'Thinking' : t('Thinking') });
 }

@@ -102,6 +102,7 @@ function sameJson(a: unknown, b: unknown): boolean {
  *  the row it has, as the desktop does, would otherwise keep a second. A row shown before its record was stored has no
  *  position yet: it takes the record's. Null when they differ. */
 export function heldInPlace(told: Obj, held: Obj): Obj | null {
+  if (told.kind === 'thought') keepWholeThought(told, held);
   if (liveRows.has(told) !== liveRows.has(held) || stoppedRows.has(told) !== stoppedRows.has(held)) return null;
   const at = positions.get(told);
   const was = positions.get(held);
@@ -111,9 +112,21 @@ export function heldInPlace(told: Obj, held: Obj): Obj | null {
   return held;
 }
 
-/** One `ThreadItem` as its transcript row; `null` for an item that has none (reasoning: today's thinking is the `thinking` state
- * field, never a row). A control tool's or a task wait's row is one the merge draws nothing for (`isTranscriptHiddenToolRow`), so
- * the record's position stands with the row merged after it. */
+/** `told`, a thought the core cut for this client, takes the whole text `held` has of it: a client that followed the thought
+ *  as it streamed reads nothing again, and shows no less of it once its record comes. */
+export function keepWholeThought(told: Obj, held: { readonly text?: unknown }): void {
+  const whole = text(held.text);
+  const shown = text(told.text);
+  if (told.remoteOutputOnRequest !== true || whole.length <= shown.length || !whole.startsWith(shown)) return;
+  if (Array.from(whole).length !== told.remoteOutputTruncated) return;
+  told.text = whole;
+  delete told.remoteOutputTruncated;
+  delete told.remoteOutputOnRequest;
+}
+
+/** One `ThreadItem` as its transcript row; `null` for an item that has none (thinking its provider told no word of). A control
+ * tool's or a task wait's row is one the merge draws nothing for (`isTranscriptHiddenToolRow`), so the record's position stands
+ * with the row merged after it. */
 export function rowOf(item: Obj): Obj | null {
   const m = asObj(item.meta);
   const row = item.type === 'roomRow' ? roomRowItem(item, m) : rowBody(item, m);
@@ -354,6 +367,16 @@ export function itemRows(item: Obj): Obj[] {
   const row = rowOf(item);
   return row === null ? [] : [row];
 }
+
+/** A model's thinking as its provider gave it: the whole text, else its summary; '' when it gave neither. */
+export function thoughtText(item: Obj): string {
+  for (const parts of [item.content, item.summary]) {
+    const told = Array.isArray(parts) ? parts.filter((part) => typeof part === 'string' && /\S/.test(part)) : [];
+    if (told.length > 0) return told.join('\n\n');
+  }
+  return '';
+}
+
 function rowBody(item: Obj, m: Obj): Obj | null {
   const id = item.id as Json;
   const failed = m.status === 'failed';
@@ -369,8 +392,13 @@ function rowBody(item: Obj, m: Obj): Obj | null {
         ...atField(m),
         ...routeFields(m),
       };
-    case 'reasoning':
-      return null;
+    case 'reasoning': {
+      const said = thoughtText(item);
+      const { startedAt } = asObj(m.ext);
+      return said
+        ? { kind: 'thought', id, text: said, ...(finite(startedAt) ? { startedAt } : {}), ...atField(m) }
+        : null;
+    }
     case 'turnEnd':
       return turnEndRow(item, m);
     case 'mcpToolCall':
@@ -441,7 +469,7 @@ function rowBody(item: Obj, m: Obj): Obj | null {
 
 /** The `turndone` row of a turn end (turn.mjs `turnDoneItem`, restore.mjs `restoredTranscriptItems` for a stored completion): the
  * typed members are the row's own attributes, and what only the live end states (`outputTokens`, `thinkingElapsedMs`, `toolCount`,
- * `attemptId`, `completionVerb`, `loopStartedAt`, `backgroundRemaining`) is `meta.ext`, applied last by `rowOf`. */
+ * `thoughtShown`, `attemptId`, `completionVerb`, `loopStartedAt`, `backgroundRemaining`) is `meta.ext`, applied last by `rowOf`. */
 function turnEndRow(item: Obj, m: Obj): Obj {
   return {
     kind: 'turndone',

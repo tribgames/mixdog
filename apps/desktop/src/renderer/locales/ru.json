@@ -7449,6 +7449,8 @@
   "This webhook is turned off. Turn it on, then test again.": "Этот вебхук выключен. Включите его и повторите проверку.",
   "This week": "На этой неделе",
   "Thought": "Обдумано",
+  "Thought (group)": "Обдумано",
+  "Thought for {{elapsed}}": "Размышление заняло {{elapsed}}",
   "Thumbnail size": "Размер миниатюр",
   "Thundering": "Громовой",
   "Thursday": "Четверг",

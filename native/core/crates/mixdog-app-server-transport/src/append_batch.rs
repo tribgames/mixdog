@@ -1,8 +1,9 @@
 //! A thread's text appends coalesced on the writer, for a peer that announced `feedRanges` (a phone, on the native client or the
-//! web one). An append is an `item/agentMessage/delta` frame, and the `thread/frame` the core publishes behind it (9 ms later) is
-//! what lets the phone show it: the run of consecutive appends of one item on one lane, with the frame marks between them, is one
-//! append and the last of those marks. The first append after a quiet spell is written at once, with its mark, and opens a window
-//! of [`BATCH_MS`]; what follows of that item within the window is held and leaves when the window ends as one append
+//! web one). An append is an `item/agentMessage/delta` or `item/reasoning/textDelta` frame, and the `thread/frame` the core
+//! publishes behind it (9 ms later) is what lets the phone show it: the run of consecutive appends of one item on one lane, with
+//! the frame marks between them, is one append and the last of those marks. The first append after a quiet spell is written at
+//! once, with its mark, and opens a window of [`BATCH_MS`]; what follows of that item within the window is held and leaves when
+//! the window ends as one append
 //! (`feed.from..=feed.seq`, the deltas joined) and one mark, which opens the next window. Any other frame (a different item's
 //! append, a completion, a tool, an approval, a mark that shows such a frame, a frame of no feed) is never held: what is held
 //! leaves before it, in order, and the window starts again. The writer writes one frame at a time and waits for the socket to take
@@ -16,7 +17,7 @@ use tokio::time::Instant;
 /// `REMOTE_STREAM_BATCH_MS`.
 pub const BATCH_MS: u64 = 90;
 
-const DELTA: &str = "item/agentMessage/delta";
+const DELTAS: [&str; 2] = ["item/agentMessage/delta", "item/reasoning/textDelta"];
 const MARK: &[u8] = b"thread/frame";
 
 /// A frame for the socket and what it holds until the socket has taken it.
@@ -80,12 +81,13 @@ fn mark_of(frame: &[u8]) -> Option<Kind> {
 }
 
 fn append_of(frame: &[u8]) -> Option<Kind> {
-    // Only a frame that names the method is parsed.
-    if !frame.windows(DELTA.len()).any(|window| window == DELTA.as_bytes()) {
+    // Only a frame that names an append is parsed.
+    let named = method_of(frame)?;
+    if !DELTAS.iter().any(|delta| delta.as_bytes() == named) {
         return None;
     }
     let value: Value = serde_json::from_slice(frame).ok()?;
-    if value.get("method").and_then(Value::as_str) != Some(DELTA) || value.get("id").is_some() {
+    if value.get("id").is_some() {
         return None;
     }
     let params = value.get("params")?;
@@ -246,7 +248,7 @@ mod tests {
     }
 
     fn delta(item: &str, seq: u64, text: &str) -> Bytes {
-        frame(DELTA, json!({ "threadId": "t", "turnId": "u", "itemId": item, "delta": text }), seq)
+        frame(DELTAS[0], json!({ "threadId": "t", "turnId": "u", "itemId": item, "delta": text }), seq)
     }
 
     fn mark(seq: u64) -> Bytes {
@@ -296,6 +298,18 @@ mod tests {
         assert_eq!(appends.due(), None, "nothing is held after the last text: nothing wakes the writer");
         assert!(appends.fire(t + ms(450)).is_empty());
         assert_eq!(told(&appends.admit(Some(1), delta("a", 21, "x"), 21, t + ms(450))), ["21 x"], "the window ended: the next text leaves at once");
+    }
+
+    #[test]
+    fn a_thought_streams_as_a_reply_does() {
+        let t = Instant::now();
+        let thought = |seq: u64, text: &str| frame(DELTAS[1], json!({ "threadId": "t", "itemId": "r", "delta": text }), seq);
+        let mut appends = Appends::<u64>::default();
+        assert_eq!(told(&appends.admit(Some(1), thought(1, "x"), 1, t)), ["1 x"]);
+        assert_eq!(told(&appends.admit(Some(1), mark(2), 2, t)), ["2 thread/frame"]);
+        assert!(appends.admit(Some(1), thought(3, "y"), 3, t + ms(10)).is_empty());
+        assert!(appends.admit(Some(1), thought(4, "z"), 4, t + ms(20)).is_empty());
+        assert_eq!(told(&appends.admit(Some(1), delta("a", 5, "Hello"), 5, t + ms(30))), ["3-4 yz", "5 Hello"], "the reply waits for no thought");
     }
 
     /// The mark of a text that left goes at once, with what was held meanwhile: a text sent is a text shown.

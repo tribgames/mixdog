@@ -125,25 +125,40 @@ impl SessionActor {
         // stop that handed the prompt back takes the turn's rows with it (`reclaimInFlightPrompt`): nothing is settled then.
         // A text no record of the turn holds (the reply a failed turn streamed in part) is stored as a record of its
         // own that is no message: it reads the same live, in a snapshot, in any window and after a reload, and the
-        // model's context holds none of it.
+        // model's context holds none of it. So is a thought: a stopped run no longer tells the end of the one it was at.
         let (settled, committed) = (std::mem::take(&mut self.settled_texts), std::mem::take(&mut self.committed_texts));
         if reclaimed.is_none() {
-            // The texts that settled before a tool call, were shown so, and that no commit followed: each ahead of the text still
-            // open, as it was shown.
+            // What settled, was shown so, and that no commit followed: each ahead of what is still open, as it was shown.
             let uncommitted = settled.iter().filter(|id| !committed.contains(id));
             let mut shown: Vec<ThreadItem> =
                 uncommitted.filter_map(|id| self.projected.window.iter().find(|row| row.item.id() == id)).map(|row| (*row.item).clone()).collect();
             let open = self.projected.live.iter().filter(|live| {
                 live.turn == turn
-                    && matches!(&live.item, ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } if !text.trim().is_empty())
+                    && match &live.item {
+                        ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } => !text.trim().is_empty(),
+                        ThreadItem::Reasoning { content, .. } => content.iter().any(|text| !text.trim().is_empty()),
+                        _ => false,
+                    }
             });
             shown.extend(open.map(|live| live.item.clone()));
             for item in shown {
                 // A text whose commit was accepted is that record's: the settle shows it only if the record is never written.
                 if committed.contains(item.id()) {
                     self.accept_view(Change::Settled { turn: turn.clone(), item }, Vec::new());
-                } else if let ThreadItem::AgentMessage { id, text: mixdog_protocol::MaybeBlob::Inline(text), .. } = &item {
-                    self.show_stored(Some(&turn), id.as_str(), json!({ "kind": "assistant", "id": id.as_str(), "text": text }));
+                    continue;
+                }
+                match &item {
+                    ThreadItem::AgentMessage { id, text: mixdog_protocol::MaybeBlob::Inline(text), .. } => {
+                        self.show_stored(Some(&turn), id.as_str(), json!({ "kind": "assistant", "id": id.as_str(), "text": text }));
+                    }
+                    ThreadItem::Reasoning { id, content, meta, .. } => match meta.at.zip(meta.ext.get("startedAt").and_then(Value::as_i64)) {
+                        Some((at, started_at)) => {
+                            let ended = super::super::run::Thought { id: id.clone(), text: content.concat(), started_at, at };
+                            self.show_stored(Some(&turn), id.as_str(), ended.row());
+                        }
+                        None => self.show_reasoning(&turn, id.as_str(), content),
+                    },
+                    _ => {}
                 }
             }
         }

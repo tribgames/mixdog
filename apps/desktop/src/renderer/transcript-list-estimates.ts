@@ -74,7 +74,7 @@ export function transcriptVariantsChangedBefore(
 const paintsNothing = (row: TranscriptRowModel, variant: string, surface: TranscriptRowSurface) =>
   variant === 'hidden' ||
   (row._tag === 'AssistantPart' && (roomPassIsQuiet(row.item) || routineReplyIsQuiet(row.item))) ||
-  (row._tag === 'Thinking' && surface === 'room' && !variant) ||
+  (row._tag === 'Thinking' && (surface === 'room' || row.hosted === true) && !variant) ||
   // A chat paints of a tool round only its questions and the lines and cards its calls leave under it: known from
   // the row, not learned from a first paint at an estimate, which moved every row under it once per shape and width.
   (row._tag === 'ToolActivity' && surface !== 'coding' && !variant && !chatRoundPaints(row.items));

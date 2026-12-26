@@ -30,13 +30,14 @@ function collectStrings(value: unknown, out: string[], depth: number): void {
   }
 }
 
-/** What a folded tool round holds in memory: its calls' arguments and outputs as received. */
+/** What a folded tool round holds in memory: its calls' arguments and outputs as received, and the thoughts among them. */
 export function toolItemsFindText(items: readonly TranscriptItem[]): string {
   return items
     .map((item) => {
       let text = toolTexts.get(item);
       if (text === undefined) {
         const parts: string[] = [];
+        if (item.kind === 'thought') parts.push(String(item.text ?? ''));
         collectStrings(item.args, parts, 0);
         if (typeof item.result === 'string') parts.push(item.result);
         if (typeof item.rawResult === 'string' && item.rawResult !== item.result) parts.push(item.rawResult);

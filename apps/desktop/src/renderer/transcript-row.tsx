@@ -252,7 +252,7 @@ function readsVisible(item: TranscriptItem): boolean {
   }
   if (item.kind === 'statusdone' || item.kind === 'turndone' || item.kind === 'notice') return true;
   // A reply of only whitespace has no row after a reload either.
-  if (item.kind === 'assistant') return Boolean(String(item.text ?? '').trim());
+  if (item.kind === 'assistant' || item.kind === 'thought') return Boolean(String(item.text ?? '').trim());
   if (item.kind !== 'user') return false;
   const metadataRecord =
     item.metadata && typeof item.metadata === 'object' ? (item.metadata as Record<string, unknown>) : null;

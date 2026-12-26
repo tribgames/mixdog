@@ -149,7 +149,8 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
 
 function isStreamingSnapshot(snapshot: Snapshot | null): boolean {
   return (
-    Boolean(snapshot?.streamingTail) || (Array.isArray(snapshot?.items) && snapshot.items.at(-1)?.streaming === true)
+    Boolean(snapshot?.streamingTail || snapshot?.streamingThought) ||
+    (Array.isArray(snapshot?.items) && snapshot.items.at(-1)?.streaming === true)
   );
 }
 

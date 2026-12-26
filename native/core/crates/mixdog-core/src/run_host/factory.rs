@@ -43,6 +43,8 @@ use mixdog_core_session::session::StoredRows;
 use mixdog_core_session::session::failure_record::provider_turn_error;
 use mixdog_core_session::session::run::Queued;
 use mixdog_core_session::session::run::RunError;
+use mixdog_core_session::session::run::ShownPart;
+use mixdog_core_session::session::run::Thought;
 use mixdog_core_session::session::turn_snapshot::ReviewGate;
 use mixdog_protocol::message_class::row_facts;
 use mixdog_protocol::message_class::user_text::UserText;
