@@ -269,6 +269,46 @@ test('Escape belongs to a popover open in it, even one that closes before the di
   assert.deepEqual(calls, ['close']);
 });
 
+test('a poster fills the card and keeps its title for the ear; on a phone it is a sheet, no page', async (t) => {
+  const poster = { poster: true, badge: h('button', { type: 'button' }, 'All of it'), children: h('p', null, 'News') };
+  await open(t, poster, { phone: true });
+  assert.equal(card().parentElement.hasAttribute('data-fill'), false);
+  assert.ok(card().parentElement.hasAttribute('data-poster'));
+  assert.equal(card().querySelector('.mx-dialog-content'), null);
+  assert.equal(document.getElementById(card().getAttribute('aria-labelledby')).textContent, 'Name it');
+  assert.equal(document.activeElement, card());
+});
+
+test('one that takes another’s place leaves the focus to whoever opened the first', async (t) => {
+  opener.focus();
+  const root = createRoot(document.body.appendChild(document.createElement('div')));
+  t.after(() => act(async () => root.unmount()));
+  const show = (props) =>
+    act(async () => root.render(props && h(Dialog, { size: 'small', onClose() {}, key: props.title, ...props })));
+  await show({ title: 'First' });
+  await show({ title: 'Second', follows: true });
+  assert.ok(card().parentElement.hasAttribute('data-follows'));
+  assert.deepEqual([document.activeElement, opener.closest('main').inert], [card(), true]);
+  await show(null);
+  assert.equal(opener.closest('main').inert, false);
+  assert.notEqual(document.activeElement, opener, 'its opener is a popup that is gone: the caller says where it goes');
+});
+
+test('one that leaves gives the page and the focus back at once, answers nothing more, and tells when it is gone', async (t) => {
+  let gone;
+  const faded = new Promise((resolve) => {
+    gone = resolve;
+  });
+  const { calls, render } = await open(t, { children: field, onGone: () => gone() });
+  await render({ leaving: true });
+  assert.ok(card().parentElement.hasAttribute('data-leaving'));
+  assert.deepEqual([opener.closest('main').inert, document.activeElement, hasOpenModal()], [false, opener, false]);
+  await press('Escape', document.body);
+  await act(async () => button('Close').click());
+  assert.deepEqual(calls, []);
+  await faded;
+});
+
 test('while its work runs neither the main button nor Enter does anything', async (t) => {
   const done = [];
   await open(t, { children: field, locked: true, main: { label: 'Save', onClick: () => done.push('saved') } });

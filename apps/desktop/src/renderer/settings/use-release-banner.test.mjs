@@ -16,8 +16,9 @@ const release = (version) => ({ version: `v${version}`, date: '2026-10-12', body
 const ReleaseBanner = ({ release: shown, onClose }) =>
   React.createElement('button', { type: 'button', className: 'banner', onClick: onClose }, shown.version);
 
-function Probe({ version, load, ranBefore }) {
-  const { shown, retire } = useReleaseBanner(version, load, ranBefore);
+function Probe({ version, load, ranBefore, onWaiting }) {
+  const { shown, waiting, retire } = useReleaseBanner(version, load, ranBefore);
+  onWaiting(waiting);
   return shown ? React.createElement(shown.ReleaseBanner, { release: shown.release, onClose: retire }) : null;
 }
 
@@ -26,17 +27,20 @@ const settle = () =>
     for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
-/** One launch of `version` with the given stored mark; `boot: null` is a phone, which has no main process. */
-async function launch(t, { version, seen, boot = { afterUpdate: true }, ranBefore = false, prepare }) {
+/** One launch of `version` with the given stored mark; `boot: null` is a phone, which has no main process. `onPc` is what
+ *  the PC's own window has seen. */
+async function launch(t, { version, seen, boot = { afterUpdate: true }, ranBefore = false, prepare, onPc }) {
   if (seen === undefined) window.localStorage.removeItem(SEEN_VERSION_KEY);
   else if (seen !== null) window.localStorage.setItem(SEEN_VERSION_KEY, seen);
   const acknowledged = [];
   const steps = [];
   let loads = 0;
+  let waiting;
   window.mixdogDesktop = {
     ...(boot ? { bootContext: { bootId: 'b', processStartedAt: 1, ...boot } } : {}),
     acknowledgeWhatsNew: (acked) => acknowledged.push(acked),
     rendererDiagnostic: (diagnostic) => steps.push(diagnostic.reason ?? diagnostic.event),
+    ...(onPc ? { readHostDisplayPreferences: onPc } : {}),
   };
   const load = async () => {
     loads += 1;
@@ -50,11 +54,14 @@ async function launch(t, { version, seen, boot = { afterUpdate: true }, ranBefor
     container.remove();
   };
   t.after(end);
-  await act(async () => root.render(React.createElement(Probe, { version, load, ranBefore })));
+  const onWaiting = (now) => {
+    waiting = now;
+  };
+  await act(async () => root.render(React.createElement(Probe, { version, load, ranBefore, onWaiting })));
   await settle();
   const banner = () => container.querySelector('.banner');
   const close = () => act(async () => banner().click());
-  return { acknowledged, steps, banner, close, end, loads: () => loads };
+  return { acknowledged, steps, banner, close, end, loads: () => loads, waiting: () => waiting };
 }
 const seenVersion = () => window.localStorage.getItem(SEEN_VERSION_KEY);
 
@@ -168,6 +175,33 @@ test('a phone shows it after its page moved to a newer version, also where no ma
   assert.deepEqual(marked.acknowledged, [], 'there is no record of main’s to retire');
   const unmarked = await launch(t, { version: '6.2.0', boot: null, ranBefore: true });
   assert.equal(unmarked.banner()?.textContent, 'v6.2.0');
+});
+
+test('what the PC’s own window has closed does not come up on a phone, and what it has not does', async (t) => {
+  const seenThere = (seenVersion) => async () => ({ theme: null, language: null, seenVersion });
+  const phone = { boot: null, ranBefore: true };
+  const closed = await launch(t, { ...phone, version: '6.3.0', seen: '6.2.0', onPc: seenThere('6.3.0') });
+  assert.deepEqual([closed.banner(), closed.steps], [null, ['taken', 'closed-on-pc']]);
+  assert.equal(seenVersion(), '6.3.0', 'the next launch does not ask again');
+  const open = await launch(t, { ...phone, version: '6.4.0', seen: null, onPc: seenThere('6.3.0') });
+  assert.equal(open.banner()?.textContent, 'v6.4.0');
+  const older = () => Promise.reject(new Error('unknown method'));
+  const untold = await launch(t, { ...phone, version: '6.5.0', seen: '6.4.0', onPc: older });
+  assert.equal(untold.banner()?.textContent, 'v6.5.0', 'a PC that cannot tell');
+});
+
+test('it tells that news are still to come, until they are there, closed or failed', async (t) => {
+  setStarterGuideBlocking(true);
+  t.after(() => setStarterGuideBlocking(false));
+  const held = await launch(t, { version: '6.6.0', seen: '6.5.0' });
+  assert.equal(held.waiting(), true);
+  await act(async () => setStarterGuideBlocking(false));
+  await settle();
+  assert.deepEqual([held.waiting(), Boolean(held.banner())], [false, true]);
+  const none = await launch(t, { version: '6.6.0', seen: '6.6.0' });
+  assert.equal(none.waiting(), false);
+  const failed = await launch(t, { version: '6.7.0', seen: '6.6.0', prepare: () => Promise.reject(new Error('gone')) });
+  assert.equal(failed.waiting(), false);
 });
 
 test('a downgrade neither shows nor acknowledges anything', async (t) => {

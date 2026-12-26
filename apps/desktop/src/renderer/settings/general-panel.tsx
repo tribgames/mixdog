@@ -58,6 +58,7 @@ import { label, rows, type PanelContext, sectionError } from './capability-data'
 import { ImportConversationsDialog } from './import-conversations-dialog';
 import { SessionRetentionSettings } from './session-retention-settings';
 import { AutoCleanupSetting } from './auto-cleanup-setting';
+import { StatsSharingSetting } from './stats-sharing-setting';
 import { NARROW_SHELL_QUERY, TOUCH_POINTER_QUERY, useMediaBand } from '../use-responsive-shell-bands';
 import { reloadPage } from '../separate/reload-page';
 import { desktopBridge } from './desktop-bridge';
@@ -506,6 +507,7 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
       <TerminalScrollbackGroup pending={pending} />
       <SessionRetentionSettings pending={pending} />
       <AutoCleanupSetting pending={pending} />
+      <StatsSharingSetting pending={pending} />
     </>
   );
 }

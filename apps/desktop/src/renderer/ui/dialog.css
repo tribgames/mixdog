@@ -263,6 +263,15 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
 .mx-dialog-room[data-follows] > .mx-dialog-card > * {
   animation: mx-scrim-in var(--mx-motion-slow) var(--mx-ease-standard);
 }
+/* LEAVES_MS. */
+.mx-dialog-room[data-leaving]:not(#_) {
+  animation: mx-dialog-out 180ms var(--mx-ease-exit) both;
+}
+@keyframes mx-dialog-out {
+  to {
+    opacity: 0;
+  }
+}
 
 /* A phone: everything but a question is a page of its own behind a back arrow. */
 html[data-mixdog-mobile-tabs] .mx-dialog-room[data-fill]:not(#_) {
@@ -362,6 +371,18 @@ html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
 }
 html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster[data-pulled] {
   transition: none;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-room[data-leaving] > .mx-dialog-card.is-poster {
+  animation: mx-dialog-sink 180ms var(--mx-ease-exit) both;
+}
+/* What scrolls gives the finger to the browser again, whatever the card around it says. */
+.is-poster > .mx-dialog-main {
+  touch-action: inherit;
+}
+@keyframes mx-dialog-sink {
+  to {
+    transform: translateY(100%);
+  }
 }
 @media (max-height: 540px) {
   html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {

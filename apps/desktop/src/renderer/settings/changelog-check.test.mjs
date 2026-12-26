@@ -195,6 +195,14 @@ test('a missing picture, alt text or sentence, an unknown shortcut, a fifth item
   says(block(replaced(ITEM, 'text', '가'.repeat(51))), /banner item 1: text is 102 wide, at most 100/);
 });
 
+test('a picture the app draws needs no file, and an item can lead to a panel or a window', () => {
+  const drawn = (name) => replaced(ITEM, 'picture', `drawn:${name}`);
+  const items = [drawn('composer'), replaced(drawn('panels'), 'open', 'panel:files')];
+  assert.equal(bannerProblems(block(...items, replaced(drawn('windows'), 'open', 'window:conversation'))), '');
+  assert.match(bannerProblems(block(drawn('nothing'))), /item 1: the app draws no picture "drawn:nothing".*drawn:composer/);
+  assert.match(bannerProblems(block(without(drawn('panels'), 'alt'))), /banner item 1: the picture has no alt text/);
+});
+
 test('a picture that is not 4:3 in 1024 x 768 is named with its size, whatever its format', () => {
   const webp = (kind, ...fields) => {
     const bytes = Buffer.alloc(30);

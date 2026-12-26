@@ -12,7 +12,11 @@ import { SettingsConfirmDialog } from './settings/capability-controls';
 import { getCachedConnectionInfo } from './settings/connection-info';
 import { invokeOrHeld } from './section-capabilities';
 import { useSidebarReferences } from './sidebar-reference-cache';
-import { STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY, setStarterGuideBlocking } from './starter-guide-gate';
+import {
+  announceStarterGuideGone,
+  STARTER_GUIDE_STORAGE_KEY as STORAGE_KEY,
+  setStarterGuideBlocking,
+} from './starter-guide-gate';
 import { StarterTour, StarterWelcome, type TourStop } from './StarterTour';
 import { useStableEvent } from './use-stable-event';
 import type { WorkbenchSideViewDescriptor, WorkbenchSideViewId } from './workbench-side-view-layout';
@@ -473,12 +477,13 @@ export function StarterGuide({
   const endTour = (finished: boolean, handedOff: boolean) => {
     const current = tour;
     setTour(null);
-    if (!current || !finished) return;
-    visit(current.step);
-    if (!current.chain || handedOff) return;
+    if (!current) return;
+    if (finished) visit(current.step);
+    if (handedOff) return;
     const after = steps.slice(steps.findIndex((entry) => entry.id === current.step) + 1);
-    const next = after.find((entry) => !entry.done);
+    const next = finished && current.chain ? after.find((entry) => !entry.done) : undefined;
     if (next) startTour(next.id, true);
+    else announceStarterGuideGone();
   };
   const settingsTour = (tour?.step === 'provider' || tour?.step === 'remote') && settingsHaveWindow();
   const settingsTourEnded = useStableEvent((event: Event) => {
@@ -525,6 +530,11 @@ export function StarterGuide({
   const noticeLabel = notice ? steps.find((step) => step.id === notice.step)?.label : undefined;
   // The last step's notice plays over the pill, which folds away as it ends.
   const lastNotice = notice !== null && notice.to === steps.length;
+  const lastNoticeShown = useRef(false);
+  useEffect(() => {
+    if (lastNoticeShown.current && !lastNotice) announceStarterGuideGone();
+    lastNoticeShown.current = lastNotice;
+  }, [lastNotice]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: api is the window bridge read each render, listed so the save follows a replaced bridge
   useEffect(() => {
@@ -645,7 +655,10 @@ export function StarterGuide({
       {welcoming && (
         <StarterWelcome
           steps={steps.map((step) => step.label)}
-          onLater={answerWelcome}
+          onLater={() => {
+            answerWelcome();
+            announceStarterGuideGone();
+          }}
           onStart={() => {
             answerWelcome();
             const first = steps.find((step) => !step.done);
@@ -688,7 +701,10 @@ export function StarterGuide({
               title: t('Close the getting started guide?'),
               description: t('It will not appear again.'),
               confirmLabel: t('Close'),
-              onConfirm: () => update((current) => ({ ...current, closed: true })),
+              onConfirm: () => {
+                update((current) => ({ ...current, closed: true }));
+                announceStarterGuideGone();
+              },
             }}
             onClose={() => setConfirmClose(false)}
           />,

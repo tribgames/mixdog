@@ -1,8 +1,9 @@
-// Last app version whose banner was closed or followed on this device. A fresh install has
+// Last app version whose news were closed or followed on this device. A fresh install has
 // nothing to announce, so it only records the current version.
 import { compareSemver } from '../../shared/core-src/runtime/shared/semver.mjs';
+import { SEEN_VERSION_KEY } from '../../shared/host-display-preferences';
 
-export const SEEN_VERSION_KEY = 'mixdog.desktop.whats-new-seen-version';
+export { SEEN_VERSION_KEY };
 
 type VersionStorage = Pick<Storage, 'getItem' | 'setItem'>;
 
@@ -21,8 +22,8 @@ const shownVersions = new Set<string>();
 /**
  * Whether `version` should be announced. Only a fresh install writes (it has
  * nothing to announce, so it records the version); an update leaves the stored
- * value alone until `markWhatsNewSeen`, so a banner left open, or one that
- * failed to load, is there on the next launch. An empty mark is a fresh install
+ * value alone until `markWhatsNewSeen`, so news left open, or some that
+ * failed to load, are there on the next launch. An empty mark is a fresh install
  * only when this launch is not known to follow an update (`afterUpdate`):
  * localStorage can be lost while the install lives on.
  */
@@ -50,7 +51,7 @@ export function peekWhatsNew(
   }
 }
 
-/** Record `version` as announced; call once its banner was closed or followed. */
+/** Record `version` as announced; call once its news were closed or followed. */
 export function markWhatsNewSeen(storage: VersionStorage | undefined, version: string): void {
   shownVersions.add(version);
   try {
@@ -60,7 +61,7 @@ export function markWhatsNewSeen(storage: VersionStorage | undefined, version: s
   }
 }
 
-/** Trace the banner in desktop-diagnostics.jsonl (`renderer-whats-new`). */
+/** Trace the news in desktop-diagnostics.jsonl (`renderer-whats-new`). */
 export function reportWhatsNew(
   event: 'taken' | 'shown' | 'skipped' | 'failed',
   version: string,

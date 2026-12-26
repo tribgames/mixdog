@@ -3480,7 +3480,11 @@ async function createWindow(connection: DesktopConnection): Promise<void> {
     installWhatsNewAcknowledge(ipcMain, window, {
       version: app.getVersion(),
       launchRecorded: () => Promise.resolve(launchFollowsUpdate),
-      acknowledge: (version) => acknowledgeAnnouncement(launchVersionPath(), version, launchRecordWriteFailure),
+      acknowledge: async (version) => {
+        await acknowledgeAnnouncement(launchVersionPath(), version, launchRecordWriteFailure);
+        // Paired browsers read from the host's display state that these news were seen here.
+        await localService.invokeDesktopOperation('notifySettingsChanged', ['desktop']).catch(() => {});
+      },
     });
   }
   diagnostics?.write('ipc-ready', {

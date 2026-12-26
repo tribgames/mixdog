@@ -36,18 +36,23 @@ function ReleasePicture({ picture = DEFAULT_PICTURE, alt = '' }: Pick<ReleaseIte
 /** What the running version brings, in the middle of the window once after an update (useReleaseNews). */
 export function ReleasePopup({
   release,
+  leaving,
   placeOf,
   onNotes,
   onFollow,
   onClose,
+  onGone,
 }: {
   release: ChangelogRelease;
+  /** It fades from over the window, until `onGone`. */
+  leaving: boolean;
   /** The way to an item's `open` from here; null where this device has no such place. */
   placeOf(open: string | undefined): (() => void) | null;
   onNotes(): void;
   /** Leaves by the way of the item shown. */
   onFollow(go: () => void): void;
   onClose(): void;
+  onGone(): void;
 }) {
   const { items } = release;
   const strip = useRef<HTMLDivElement>(null);
@@ -87,7 +92,8 @@ export function ReleasePopup({
   const reachable = way !== null;
   // The keyboard stands on nothing that went out of sight.
   useLayoutEffect(() => {
-    if (!reachable && document.activeElement === go.current) go.current?.closest<HTMLElement>('[role="dialog"]')?.focus();
+    if (!reachable && document.activeElement === go.current)
+      go.current?.closest<HTMLElement>('[role="dialog"]')?.focus();
   }, [reachable]);
   useLayoutEffect(() => {
     if (dots.current?.contains(document.activeElement)) (dots.current.children[shown] as HTMLElement).focus();
@@ -99,6 +105,8 @@ export function ReleasePopup({
     <Dialog
       size="small"
       poster
+      leaving={leaving}
+      onGone={onGone}
       title={t('Update {{version}}', { version: releaseNumber(release) })}
       badge={<ReleaseNotesButton release={release} onClick={onNotes} />}
       onClose={onClose}

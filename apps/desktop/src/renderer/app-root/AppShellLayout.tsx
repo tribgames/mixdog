@@ -21,6 +21,7 @@ import { PanelBackdrop, SidebarBackdrop } from './app-backdrops';
 import { AppShellOverlays } from './AppShellOverlays';
 import { AppWorkspaceMain } from './AppWorkspaceMain';
 import { AppSidebarDrawer } from './AppSidebarDrawer';
+import { releaseWays } from './release-places';
 import { useComposerElementActionValues } from './use-composer-element-actions';
 import type { useAppWorkbenchViews } from './use-app-workbench-views';
 import type { AppWorkspaceShell } from './use-app-workspace-shell';
@@ -95,6 +96,7 @@ export function AppShellLayout({
   const sidebarCollapsed = !(sidebarOpen && workbenchSideLayout.layout.left.length);
   useRootFlag('data-sidebar-collapsed', sidebarCollapsed);
   const {
+    sessions,
     onboardingOpen,
     onboardingReady,
     closeSidebarForNavigation,
@@ -153,6 +155,12 @@ export function AppShellLayout({
                 openDesktopUpdate={openDesktopUpdate}
                 focusComposer={() => setComposerFocusRequest((value) => value + 1)}
                 shownKey={navigationKey(navigationSelection)}
+                releaseWays={releaseWays({
+                  openFiles: (path) => composerElementActions.openView('files', paneWorkspace.focusedLeafId, path),
+                  projectPaths: [activeProjectPath, ...projectCatalog.projects.map(({ path }) => path)],
+                  selection: navigationSelection,
+                  sessions,
+                })}
                 workbenchSideLayout={workbenchSideLayout}
                 showInSidePanel={sideDocks.sideViewPlaces.showInSidePanel}
                 sideViewDescriptors={sideViewDescriptors}

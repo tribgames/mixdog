@@ -244,6 +244,9 @@ export const DESKTOP_CAPABILITIES = [
   'getUsageStats',
   'getUsageRequests',
   'getQuotaHistory',
+  // getSharedStats({ period? }): taking part in the shared statistics; with a period also their figures.
+  'getSharedStats',
+  'setStatsSharing',
   'getSessionUsage',
   'consumeCodexRateLimitResetCredit',
   'getOnboardingStatus',
@@ -389,6 +392,7 @@ export const DESKTOP_READ_CAPABILITIES = [
   'getUsageStats',
   'getUsageRequests',
   'getQuotaHistory',
+  'getSharedStats',
   'getSessionUsage',
   'getProviderAccounts',
   'getOnboardingStatus',
