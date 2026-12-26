@@ -29,6 +29,9 @@ export interface ApprovalHold {
   own: boolean;
   /** The keys are the card's. */
   mine: boolean;
+  /** When a word was last typed on a question whose keys had settled: the composer takes it, and no key right after it
+   *  answers. */
+  word: number;
 }
 
 const holds = new WeakMap<HTMLElement, ApprovalHold>();
@@ -142,11 +145,14 @@ export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold, picks?:
     // Words written with no field to take them are meant for a composer, and so is the Enter that ends them.
     const word = event.key.length === 1 && event.key !== ' ' && !event.ctrlKey && !event.metaKey && !event.altKey;
     const typed = isTypingTarget(event.target);
-    if (word && !typed && !(picks?.test(event.key) && !settleLeft(hold.since))) hold.mine = false;
+    if (word && !typed && !(picks?.test(event.key) && !questionLeft(hold))) {
+      if (picks && !settleLeft(hold.since)) hold.word = Date.now();
+      else hold.mine = false;
+    }
     // Nothing tells that a control which had the focus is gone: the key that finds it so was meant for it.
     check();
     if (!picks || typed || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.type !== 'keydown' || !settleLeft(hold.since) || !ownsKeyboard(card)) return;
+    if (event.type !== 'keydown' || !(word ? settleLeft(hold.since) : questionLeft(hold)) || !ownsKeyboard(card)) return;
     if (!keysOpen(card, document.activeElement)) return;
     event.preventDefault();
     event.stopPropagation();
@@ -196,16 +202,18 @@ export function watchApprovalKeys(card: HTMLElement, hold: ApprovalHold, picks?:
   };
 }
 
+const questionLeft = (hold: ApprovalHold) => settleLeft(Math.max(hold.since, hold.word));
+
 /** The keys of a waiting question: `answer` hears those that come once it has settled. */
 export function bindQuestionKeys(
   card: HTMLElement,
   picks: RegExp,
   answer: (event: globalThis.KeyboardEvent) => void
 ): () => void {
-  const hold: ApprovalHold = { armed: true, since: Date.now(), space: false, own: false, mine: false };
+  const hold: ApprovalHold = { armed: true, since: Date.now(), space: false, own: false, mine: false, word: 0 };
   holds.set(card, hold);
   const unbind = bindCardKeys(card, (event) => {
-    if (settleLeft(hold.since)) return;
+    if (questionLeft(hold)) return;
     // Where its own keys move the focus, the user moves it.
     hold.own = true;
     answer(event);
@@ -293,7 +301,14 @@ export function useApprovalHold(
   decided: boolean,
   arrival: Element | null
 ): ApprovalHold {
-  const [hold] = useState<ApprovalHold>(() => ({ armed: true, since: 0, space: false, own: false, mine: false }));
+  const [hold] = useState<ApprovalHold>(() => ({
+    armed: true,
+    since: 0,
+    space: false,
+    own: false,
+    mine: false,
+    word: 0,
+  }));
   useEffect(() => {
     const card = ref.current;
     if (!card || decided) return undefined;

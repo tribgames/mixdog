@@ -152,13 +152,13 @@ async function mountDock(t) {
   const ran = [];
   const does = (name) => () => ran.push(name);
   const tab = { key: 'one', selection: { kind: 'session' } };
-  function App(asks) {
+  function App({ leaf = 'one', ...asks }) {
     const controller = useSessionBrowserSurfaces();
     useWorkspaceShortcuts({
       ...{ tabs: [tab], activeTabKey: 'one', navigateTab: does('tab'), togglePanel: does('panel') },
       ...{ toggleSidebar: does('side bar'), openQuickAccess: does('quick') },
     });
-    usePaneTypingFocus('one', 'session');
+    usePaneTypingFocus(leaf, 'session');
     const slot = h(SessionBrowserSlot, { controller, sessionId: 'task', active: true, foreground: true });
     return h(
       React.Fragment,
@@ -430,4 +430,17 @@ test('a question that comes up while the page is typed in is answered by no key 
   skew += 450;
   await press('a');
   assert.equal(document.activeElement, composer, 'words are written in the composer, as before');
+
+  // Another pane and back: the composer now hears a key after the card does.
+  const card = await come();
+  await dock.show({ leaf: 'two', one: { question } });
+  await dock.show({ one: { question } });
+  card.focus();
+  skew += 450;
+  answers.length = 0;
+  await press('a');
+  assert.equal(document.activeElement, composer, 'whichever of the two hears the key first');
+  card.focus();
+  await press('1');
+  assert.deepEqual(answers, [], 'a number that belongs to the word');
 });
