@@ -154,6 +154,8 @@ const PAGE_TYPES: Record<string, string> = {
 const folders = new Map<string, string>();
 let pageServer: ReturnType<typeof createHttpServer> | undefined;
 let fontOriginHeader: string | null = null;
+/** A file the page server takes the request for and never answers. */
+const UNANSWERED = 'unanswered.bin';
 
 /** The page server's stand-in: `/<token>/<file>` answers the file of the folder the token names. */
 async function servePage(request: IncomingMessage, response: ServerResponse): Promise<void> {
@@ -167,6 +169,7 @@ async function servePage(request: IncomingMessage, response: ServerResponse): Pr
   if (extname(file) === '.woff') {
     fontOriginHeader = request.headers.origin ?? null;
   }
+  if (file === UNANSWERED) return;
   try {
     const body = await readFile(join(folder, file));
     response.writeHead(200, {
@@ -366,6 +369,29 @@ async function run() {
   stalled.closeAllConnections();
   stalled.close();
 
+  // More renders than Chromium opens connections to one host (6), each leaving a request behind: a download it
+  // cancelled, one the server never answers.
+  await writeFile(join(first, 'large.bin'), Buffer.alloc(8 * 1024 * 1024));
+  const leaving = {
+    cancelled: `const stop = new AbortController(); fetch('large.bin', { signal: stop.signal }).then(() => stop.abort())`,
+    unanswered: `fetch('${UNANSWERED}').catch(() => {})`,
+  };
+  const left: Record<string, string> = {};
+  for (const [name, script] of Object.entries(leaving)) {
+    await writeFile(join(first, `${name}.html`), `<!doctype html><h1>${name}</h1><script>${script}</script>`);
+    left[name] = 'every render ended';
+    for (let i = 1; i <= 8; i++) {
+      try {
+        await inspectPageOffscreen(pageA.replace(/page\.html$/, `${name}.html`), false, '1', {
+          signal: AbortSignal.timeout(10_000),
+        });
+      } catch (error) {
+        left[name] = `render ${i}: ${(error as Error).message}`;
+        break;
+      }
+    }
+  }
+
   return {
     written,
     laterOther,
@@ -380,6 +406,7 @@ async function run() {
     snapshotPicture: picture.slice(0, 22),
     font,
     cards,
+    left,
   };
 }
 

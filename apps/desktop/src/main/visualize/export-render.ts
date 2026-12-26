@@ -736,6 +736,8 @@ async function withOffscreenPage<T>(
       method: request.method,
       headers: ownOriginProxyHeaders(request.headers),
       redirect: 'manual',
+      // One still unanswered when the render ends would keep its connection.
+      signal: renderAbort.signal,
     })
   );
   const { origin } = own;

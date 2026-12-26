@@ -27,6 +27,25 @@ export interface SharedOffscreenPartition {
 const without = <T>(headers: Record<string, T>, name: string): Record<string, T> =>
   Object.fromEntries(Object.entries(headers).filter(([key]) => key.toLowerCase() !== name));
 
+/** `response`, its request aborted once its reader cancels: Electron leaves a cancelled body's request paused, and six
+ *  of those take every connection Chromium opens to one host. */
+function releasedOnCancel(
+  response: Response,
+  source: NonNullable<Response['body']>,
+  upstream: AbortController
+): Response {
+  const reader = source.getReader();
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: () => upstream.abort(),
+  });
+  return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+}
+
 let sharedPartition: SharedOffscreenPartition | null = null;
 
 /** Lazily creates and returns the single non-persistent off-screen partition. */
@@ -77,8 +96,17 @@ export function getSharedOffscreenPartition(
   fetchSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
   fetchSession.setPermissionCheckHandler(() => false);
 
-  const fetchUncached: SharedOffscreenPartition['fetch'] = (input, init) =>
-    fetchSession.fetch(input, { ...init, cache: 'no-store', credentials: 'omit', bypassCustomProtocolHandlers: true });
+  const fetchUncached: SharedOffscreenPartition['fetch'] = async (input, init) => {
+    const upstream = new AbortController();
+    const response = await fetchSession.fetch(input, {
+      ...init,
+      cache: 'no-store',
+      credentials: 'omit',
+      bypassCustomProtocolHandlers: true,
+      signal: init?.signal ? AbortSignal.any([init.signal, upstream.signal]) : upstream.signal,
+    });
+    return response.body ? releasedOnCancel(response, response.body, upstream) : response;
+  };
 
   const origins = offscreenOrigins(shared, (request) => fetchUncached(request));
 

@@ -110,4 +110,10 @@ test('off-screen renders and snapshots keep origin-scoped storage to themselves 
     frames: 'drawn',
     empty: 'blank',
   });
+
+  assert.deepEqual(
+    result.left,
+    { cancelled: 'every render ended', unanswered: 'every render ended' },
+    'a request a render leaves behind gives its page-server connection back'
+  );
 });
