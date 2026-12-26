@@ -730,7 +730,14 @@ async fn nothing_goes_when_the_record_cannot_be_written() {
     let rig = Rig::new();
     let picture = rig.picture("a red fox", 10_000);
     let house = rig.measured().await;
-    std::fs::create_dir_all(rig.data.join("storage").join("clean.journal").join("in the way")).unwrap();
+    let journal = rig.data.join("storage").join("clean.journal");
+    if cfg!(windows) {
+        // Refused at once; a folder in its place is taken for a file somebody holds, and tried again for seconds.
+        std::fs::write(&journal, "").unwrap();
+        mixdog_testkit::set_readonly(&journal, true);
+    } else {
+        std::fs::create_dir_all(journal.join("in the way")).unwrap();
+    }
     let run = cleaned(&house, &listed(&house, StorageKind::Media).await).await;
     assert_eq!((run.state, run.done, run.freed_bytes), (StorageCleanState::Failed, 0, 0));
     assert!(picture.exists());

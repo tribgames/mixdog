@@ -247,6 +247,11 @@ debug-assertions = false
 [profile.dev.package.mixdog-xlsx-formula]
 opt-level = 3
 
+# Walks every character of what it is given (token estimates, JSON, locale order), over the whole conversation at each
+# compaction: a small crate everything builds on and few edits touch.
+[profile.dev.package.mixdog-js]
+opt-level = 3
+
 # Pixel loops (Lanczos3 resampling, AVIF 10-bit YCbCr conversion) run over 12-16.7 MP canvases in tests; unoptimised, they time out at 120 s on 4-core CI runners.
 [profile.dev.package.mixdog-imaging]
 opt-level = 3

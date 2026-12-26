@@ -2637,7 +2637,7 @@ async fn abandon_explicit_on_rollback_conflict_settles_abandoned_and_keeps_op_di
     // Explicit abandon must restore b.txt, leave a.txt untouched, settle Abandoned { paths: ["a.txt"] },
     // unlock the thread, and preserve the operation directory on disk.
     let proof = find_first_op_dir(&env.review_dir).join("settled.sha256");
-    std::fs::create_dir(&proof).unwrap();
+    super::fixture_fs::refuse_replacing(&proof);
     let abandoned = env.abandon(&reopened, "op-abandon-conflict").await.expect("abandon settles Abandoned");
     match &abandoned.outcome {
         UndoOutcome::Abandoned { reason, paths, .. } => {
@@ -2657,7 +2657,7 @@ async fn abandon_explicit_on_rollback_conflict_settles_abandoned_and_keeps_op_di
     env.run_turn(&reopened, "t3", "sub-3").await;
     assert_eq!(rows(&reopened).len(), 6);
     assert!(reopened.cell.view.load_full().state.pending_undo.is_none());
-    std::fs::remove_dir(&proof).unwrap();
+    super::fixture_fs::allow_replacing(&proof);
     drop(reopened);
     let restarted = env.restart_and_reopen(&thread_id).await;
     wait_until(|| proof.is_file()).await;
@@ -3767,11 +3767,11 @@ async fn repro_defect1_post_cut_needs_attention_has_unlock_exit_keeping_cut_and_
 
     let proof = find_first_op_dir(&env.review_dir).join("settled.sha256");
     std::fs::remove_file(&proof).unwrap();
-    std::fs::create_dir(&proof).unwrap();
+    super::fixture_fs::refuse_replacing(&proof);
     env.rig.store.listed.store(true, std::sync::atomic::Ordering::SeqCst);
     let blocked = reopened.request(request("thread/delete", json!({ "threadId": thread_id, "opId": "op-del-blocked" }), "op-del-blocked")).await.unwrap();
     assert!(matches!(blocked, Reply::Value(serde_json::Value::Bool(false))), "the last settlement receipt must survive a write error");
-    std::fs::remove_dir(&proof).unwrap();
+    super::fixture_fs::allow_replacing(&proof);
     drop(reopened);
     let reopened2 = env.restart_and_reopen(&thread_id).await;
     caught_up(&reopened2).await;
