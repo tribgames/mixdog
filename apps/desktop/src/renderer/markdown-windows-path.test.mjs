@@ -473,21 +473,18 @@ test('long lines read in time that grows with their length', async () => {
   };
   // Micromark's merging of text around escapes and GFM's e-mail search are quadratic here without a path too.
   const slowInTheParser = new Set(['open TeX', 'open TeX, no path', 'escapes', 'underscores']);
-  const time = (run, text) => {
-    let best = Number.POSITIVE_INFINITY;
-    for (let round = 0; round < 3; round += 1) {
-      const from = performance.now();
-      run(text);
-      best = Math.min(best, performance.now() - from);
-    }
-    return best;
+  const elapsed = (run, text) => {
+    const from = performance.now();
+    run(text);
+    return performance.now() - from;
   };
   for (const [kind, line] of Object.entries(lines)) {
     for (const [name, run] of Object.entries(work)) {
       if (name === 'parse' && slowInTheParser.has(kind)) continue;
       const texts = [line(25_000), line(200_000)];
-      time(run, texts[0]);
-      let [short, long] = texts.map((text) => time(run, text));
+      elapsed(run, texts[0]);
+      let short = Math.min(...[1, 2, 3].map(() => elapsed(run, texts[0])));
+      let long = elapsed(run, texts[1]);
       // Eight times the text: about 8 times the work when linear, 64 when each step reads the line again.
       const linear = () => long < Math.max(short, 0.5) * 24;
       // A busy machine stretches the long read's elapsed time: the CPU time decides then.

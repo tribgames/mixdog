@@ -41,8 +41,8 @@ const unix = parse(read('.github/workflows/rust-core-unix.yml'));
 const execFile = promisify(execFileCallback);
 const bashPath = () =>
   process.platform === 'win32' ? `${process.env.ProgramFiles || 'C:/Program Files'}/Git/bin/bash.exe` : 'bash';
-// The scripts run here mostly wait for the processes they start: as many run at once as there are processors.
-let idle = availableParallelism();
+// Each script run here starts some thirty processes: four at once, as on a hosted runner, leave a developer's PC usable.
+let idle = Math.min(4, availableParallelism());
 const waiting = [];
 async function limited(run) {
   if (idle > 0) idle -= 1;
