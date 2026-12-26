@@ -15,7 +15,8 @@ import {
 import { t } from '../i18n';
 import { modelRouteDisplayParts, ProviderIcon } from '../provider-display';
 import { Button } from '../ui/primitives';
-import { MAKERS, type Move, statsInk, statsModelName } from './stats-figures';
+import { uiNumber } from '../ui-format';
+import { makerMark, type Move, statsInk, statsModelName } from './stats-figures';
 
 export interface StatsLayout {
   phone: boolean;
@@ -56,7 +57,7 @@ export const inked = (ink: string, more?: Record<string, string | number>) =>
 export const modelEffort = (effort: string) => modelRouteDisplayParts('', effort).effort;
 
 export function ModelMark({ maker, model, size = 28 }: { maker: string; model: string; size?: number }) {
-  const icon = MAKERS[maker]?.icon;
+  const icon = makerMark(maker);
   return (
     <span className="pubstats-tile" style={inked(statsInk(maker), { '--s': `${size}px` })} aria-hidden="true">
       {icon ? <ProviderIcon provider={icon} width={size} height={size} /> : <b>{statsModelName(model).charAt(0)}</b>}
@@ -87,8 +88,6 @@ export function ModelName({
   );
 }
 
-const ENTERED = 'NEW';
-
 /** How far something went up or down since the period before. */
 export function Moved({ move }: { move: Move }) {
   if (move === undefined) return null;
@@ -96,14 +95,14 @@ export function Moved({ move }: { move: Move }) {
   return (
     <i className="pubstats-moved" data-none={move === 0 ? '' : undefined}>
       {move === null ? (
-        ENTERED
+        t('Statistics: New')
       ) : far ? (
         <>
           <svg width="7" height="6" viewBox="0 0 7 6" aria-hidden="true">
             <path fill="currentColor" d={move > 0 ? 'M3.5 0 7 6H0z' : 'M3.5 6 0 0h7z'} />
           </svg>
-          <span className="pubstats-sr">{move > 0 ? '+' : '−'}</span>
-          {far}
+          <span className="sr-only">{move > 0 ? '+' : '−'}</span>
+          {uiNumber(far)}
         </>
       ) : (
         '–'
@@ -123,19 +122,22 @@ export function Rank({ rank, move }: { rank: number; move?: Move }) {
   );
 }
 
+/** The figures in what a language makes of one: its digits, with what parts them, and a sign before them. */
+const FIGURES = /((?:[+−]|\p{Nd}+(?:[.,’\u00a0\u202f]\p{Nd}+)*|—)+)/u;
+
 /** A figure with its units small beside it. */
 export function Big({ children }: { children: string }) {
   return (
     <strong>
       <Word>
-        {children.split(/([^\d.+—]+)/).map((part, index) =>
-          index % 2 ? (
+        {children.split(FIGURES).map((part, index) =>
+          index % 2 || !part.trim() ? (
+            part
+          ) : (
             // biome-ignore lint/suspicious/noArrayIndexKey: the parts of one figure
             <small key={index} data-gap={part.endsWith(' ') ? '' : undefined}>
               {part.trim()}
             </small>
-          ) : (
-            part
           )
         )}
       </Word>
@@ -143,9 +145,8 @@ export function Big({ children }: { children: string }) {
   );
 }
 
-export const percent = (value: number) => `${value.toFixed(value === 100 ? 0 : value < 0.095 ? 2 : 1)}%`;
-
-/** One place, one width: what is in use says so there, what is not has its button there. */
+/** One place, one width: what is in use says so there, what is not has its button there, and it stays empty while that is
+ *  not known and where nothing can be done. */
 export function Act({
   used,
   label,
@@ -154,7 +155,7 @@ export function Act({
   disabled,
   onPress,
 }: {
-  used: boolean;
+  used?: boolean;
   label: string;
   /** What it is about, for whoever does not see the row. */
   name: string;
@@ -162,7 +163,7 @@ export function Act({
   disabled?: boolean;
   onPress(): void;
 }) {
-  if (useContext(LoadingContext)) return <span className="pubstats-act" />;
+  if (useContext(LoadingContext) || used === undefined) return <span className="pubstats-act" />;
   if (used) {
     return (
       <span className="pubstats-act">
@@ -312,15 +313,17 @@ export function StatsList({
   );
 }
 
-/** What a figure's name means, as the app's own tooltip. */
-export const hinted = (tip: string) => ({ 'data-tooltip': tip, 'data-tooltip-press': '' });
+/** What a figure's name means, as the app's own tooltip: on something that does more when it is pressed. */
+export const hinted = (tip: string) => ({ 'data-tooltip': tip });
+/** The same on a word that only tells: there a press shows it, too, as a finger points at nothing. */
+export const told = (tip: string) => ({ ...hinted(tip), 'data-tooltip-press': '' });
 
 export function Head({ children, className, tip }: { children?: ReactNode; className?: string; tip?: string }) {
   return (
     <span role="columnheader" className={className}>
       {tip ? (
         // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-        <span className="pubstats-hint" tabIndex={0} {...hinted(tip)}>
+        <span className="pubstats-hint" tabIndex={0} {...told(tip)}>
           {children}
         </span>
       ) : (

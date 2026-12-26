@@ -18,19 +18,24 @@ import {
 import { connectorRowView } from '../connectors-model';
 import type { RecordValue } from '../desktop-types';
 import { t } from '../i18n';
-import { showDesktopToast, showErrorToast, showLocalizedErrorToast } from '../notifications';
+import { showErrorToast, showLocalizedErrorToast } from '../notifications';
 import { record } from '../record-utils';
 import { useSection } from '../section-store';
-import { BUILT_IN_FEATURES, type BuiltInFeatureId } from '../settings/built-in-feature-registry';
+import {
+  BUILT_IN_FEATURES,
+  builtInFeatureSupported,
+  type BuiltInFeatureId,
+} from '../settings/built-in-feature-registry';
 import { requestBuiltInFeature } from '../settings/built-in-feature-request';
 import { getCachedDesktopStatus, writeDesktopStatus } from '../settings/desktop-status-cache';
-import { capabilityBlockedRemotely, manageOnHostNote } from '../settings/remote-capability-guard';
+import { capabilityBlockedRemotely } from '../settings/remote-capability-guard';
 import { useDesktopStatus } from '../settings/use-desktop-status';
 import { subscribeSetupChanges } from '../setup-change-refresh';
 import { Act } from './stats-parts';
 import type { StatsApi } from './stats-routes';
 
-export const extensionName = (id: string) => t(BUILT_IN_FEATURES.find((feature) => feature.id === id)?.title ?? id);
+const featureOf = (id: string) => BUILT_IN_FEATURES.find((feature) => feature.id === id);
+export const extensionName = (id: string) => t(featureOf(id)?.title ?? id);
 export const connectorName = (id: string) => connectorById(id)?.name ?? id;
 
 const DESKTOP_SWITCHES = {
@@ -39,14 +44,9 @@ const DESKTOP_SWITCHES = {
 } as const;
 const isDesktopSwitch = (id: string): id is keyof typeof DESKTOP_SWITCHES => Object.hasOwn(DESKTOP_SWITCHES, id);
 
-/** As Extensions reads them: these two are off until switched on, the others on until switched off. */
-const OFF_BY_DEFAULT = new Set(['localProvider', 'autoEffort']);
-/** They ship with the app and have no install step. */
-const ALWAYS_INSTALLED = new Set(['media', 'visualize']);
-
 export function useStatsExtensions(api: StatsApi | undefined, openExtension: () => void) {
   const pushed = useSection<RecordValue>('toolModules');
-  const settings = record(useDesktopStatus(api, 'settings'));
+  const settings = useDesktopStatus(api, 'settings');
   const [read, setRead] = useState<{ modules: RecordValue; voice: RecordValue }>({ modules: {}, voice: {} });
   const [adding, setAdding] = useState('');
   useEffect(() => {
@@ -65,15 +65,20 @@ export function useStatsExtensions(api: StatsApi | undefined, openExtension: () 
   }, [pushed]);
   const modules = useMemo(() => ({ ...read.modules, ...record(pushed) }), [read.modules, pushed]);
 
-  const stateOf = (id: string) => {
-    if (isDesktopSwitch(id)) {
-      const { on, installed } = DESKTOP_SWITCHES[id];
-      return { on: settings[on] === true, installed: settings[installed] === true };
+  /** undefined while the host has not said it, and for what this app or its host does not have. */
+  const stateOf = (id: string): { on: boolean; installed: boolean } | undefined => {
+    const feature = featureOf(id)?.id;
+    if (!feature) return undefined;
+    if (isDesktopSwitch(feature)) {
+      const { on, installed } = DESKTOP_SWITCHES[feature];
+      if (!settings || !api?.updateSetting) return undefined;
+      return { on: settings[on] === true && settings[installed] === true, installed: settings[installed] === true };
     }
-    const entry = record(id === 'voice' ? read.voice : modules[id]);
-    const installed = ALWAYS_INSTALLED.has(id) || entry.installed === true;
-    const on = id === 'voice' || OFF_BY_DEFAULT.has(id) ? entry.enabled === true : entry.enabled !== false;
-    return { on: on && installed, installed };
+    const entry = record(feature === 'voice' ? read.voice : modules[feature]);
+    const { enabled, installed } = entry;
+    if (typeof enabled !== 'boolean' || typeof installed !== 'boolean') return undefined;
+    const on = enabled && installed;
+    return on || builtInFeatureSupported(feature, entry) ? { on, installed } : undefined;
   };
 
   const switchOn = async (id: BuiltInFeatureId): Promise<boolean> => {
@@ -101,12 +106,12 @@ export function useStatsExtensions(api: StatsApi | undefined, openExtension: () 
   };
 
   return {
-    inUse: (id: string) => stateOf(id).on,
+    stateOf,
     adding,
     async add(id: string) {
       const feature = id as BuiltInFeatureId;
       // Its install, with what it needs and how far it is, has its place there.
-      if (!stateOf(id).installed) {
+      if (!stateOf(id)?.installed) {
         requestBuiltInFeature(feature);
         openExtension();
         return;
@@ -172,11 +177,9 @@ export function ConnectorAct({
     else if (view.justConnected && listed) retireConnectorLogin(name);
   }, [view.finished, view.justConnected, listed, name]);
   if (!entry) return null;
+  const used = view.status === 'connected';
+  const unknown = servers === null || (!used && capabilityBlockedRemotely('beginMcpOAuthLogin'));
   const add = () => {
-    if (capabilityBlockedRemotely('beginMcpOAuthLogin')) {
-      showDesktopToast(manageOnHostNote(), 'info');
-      return;
-    }
     const appPassword = connectorAppPasswordOnly(entry) && (!server || Boolean(appPasswordAccount(server)));
     // A key, an app password or the person's own Google client is given on the Connectors tab.
     if (entry.backend.kind !== 'oauth' || appPassword || needsOwnGoogleClient(entry, server, googleClient)) {
@@ -190,11 +193,10 @@ export function ConnectorAct({
   };
   return (
     <Act
-      used={view.status === 'connected'}
+      used={unknown ? undefined : used}
       label={t('Add')}
       name={entry.name}
       busy={view.status === 'pending'}
-      disabled={servers === null}
       onPress={add}
     />
   );

@@ -15,12 +15,10 @@ import {
   valueOn,
   valuesOf,
 } from './stats-figures';
+import { dollars, times } from './stats-format';
 import { Big, Empty, inked, ScrollerContext, useStatsLayout, Word } from './stats-parts';
 
-export const times = (factor: number) => t('{{factor}}×', { factor });
-
 const WEEKS_A_MONTH = 4.35;
-const dollars = (usd: number) => `$${usd.toLocaleString('en-US')}`;
 /** An amount with the words its language puts before or after it. */
 function per(words: (amount: string) => string, usd: number) {
   const [before = '', after = ''] = words('|').split('|');
@@ -61,7 +59,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   if (!all.length) return <Empty text={t('Collecting data')} />;
   const across = tight ? 3 : 6;
   const stacked = tight || all.length > across;
-  const most = all[0]?.plans[0]?.factor ?? 1;
+  const most = all[0]?.plans[0]?.factor || 1;
   // As wide as a full line has them, however few there are.
   const gap = phone ? 8 : 12;
   const wide = cut((width - gap * (across - 1)) / across - 0.05);
@@ -118,7 +116,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
           // Best first: the first of a line is its highest.
           const from = Math.floor(index / across) * across;
           const line = all.slice(from, from + across);
-          const max = line[0]?.plans[0]?.factor ?? 1;
+          const max = line[0]?.plans[0]?.factor || 1;
           const lines = Math.max(...line.map((one) => one.plans.length));
           const [best] = plans;
           return (
@@ -135,7 +133,9 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                   undefined,
                   <>
                     <span className="pubstats-worth-name">
-                      <Word>{name}</Word>
+                      <span>
+                        <Word>{name}</Word>
+                      </span>
                       <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
                     </span>
                     <span className="pubstats-worth-top">
@@ -162,7 +162,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
                             <Word>{planName(plan.tier)}</Word>
                           </span>
                           <small>
-                            <Word>{`$${plan.usd}`}</Word>
+                            <Word>{dollars(plan.usd)}</Word>
                           </small>
                           <b>
                             <Word>{times(plan.factor)}</Word>
@@ -228,7 +228,7 @@ export function ValueTrendPage({
       {all.map(({ provider, plans }) => {
         const { name, icon, ink } = subscriptionOf(provider);
         const top =
-          Math.max(...plans.flatMap(({ was, changes }) => [was, ...changes.map(({ factor }) => factor)])) * 1.12;
+          Math.max(...plans.flatMap(({ was, changes }) => [was, ...changes.map(({ factor }) => factor)])) * 1.12 || 1;
         return (
           <section key={provider} className="pubstats-frame" data-provider={provider} style={inked(ink)}>
             <h3>
@@ -243,7 +243,7 @@ export function ValueTrendPage({
               curves={plans.map((plan) => ({
                 id: plan.tier,
                 name: planName(plan.tier),
-                note: `$${plan.usd}`,
+                note: dollars(plan.usd),
                 days: plan.days,
                 end: plan.factor,
                 said: times(plan.factor),

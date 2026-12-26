@@ -5,31 +5,21 @@ import { ProviderIcon } from '../provider-display';
 import { connectorName, extensionName } from './stats-addons';
 import { cut } from './stats-charts';
 import {
-  MAKERS,
+  makerMark,
   picksOf,
   plansOf,
   sharesOf,
   type SpeedFact,
   speedsOf,
-  STATS_AGENTS,
   type StatsFigures,
   statsModelName,
   subscriptionOf,
   valuesOf,
 } from './stats-figures';
+import { percent, points, times, whole } from './stats-format';
 import { AddonMark, speedFacts, type StatsView } from './stats-pages';
-import {
-  Big,
-  hinted,
-  inked,
-  LoadingContext,
-  ModelMark,
-  modelEffort,
-  percent,
-  useStatsLayout,
-  Word,
-} from './stats-parts';
-import { planLines, times, worthRow } from './stats-value';
+import { Big, hinted, inked, LoadingContext, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
+import { planLines, worthRow } from './stats-value';
 
 type Target = 'picks' | 'share' | 'plans' | 'value' | 'extensions' | 'connectors';
 
@@ -67,7 +57,7 @@ function Tile({
             {title}
           </button>
         ) : (
-          <span {...hinted(tip)}>{title}</span>
+          <span {...told(tip)}>{title}</span>
         )}
       </h3>
       {known ? children : missing}
@@ -76,13 +66,14 @@ function Tile({
 }
 
 /** The agents whose model matters most. */
-const LEADING = STATS_AGENTS.filter(({ id }) => id === 'lead' || id === 'worker' || id === 'reviewer');
+const LEADING = new Set(['lead', 'worker', 'reviewer']);
 
 /** The best model of the three leading agents, of those a connected provider runs. */
-function PicksTile({ view: { figures, routes }, onPress }: { view: StatsView; onPress(): void }) {
+function PicksTile({ view: { figures, agents, routes }, onPress }: { view: StatsView; onPress(): void }) {
   const loading = useContext(LoadingContext);
-  const best = LEADING.flatMap((agent) => {
-    const [own] = picksOf(figures, agent.id, (row) => routes.routeOf(agent.id, row) !== null, 1);
+  const best = agents.flatMap((agent) => {
+    if (!LEADING.has(agent.id)) return [];
+    const [own] = picksOf(figures, agent.id, (row) => routes.canRun(agent.id, row), 1);
     const [row] = own ? [own] : picksOf(figures, agent.id, undefined, 1);
     return row ? [{ agent, row }] : [];
   });
@@ -243,7 +234,7 @@ function ValueTile({ figures, onPress }: { figures: StatsFigures | null; onPress
   const all = (figures ? valuesOf(figures) : [])
     .slice(0, MOST_PARTS)
     .flatMap(({ provider, plans: [best] }) => (best ? [{ provider, best, row: worthRow(best, best.factor) }] : []));
-  const most = all[0]?.best.factor ?? 1;
+  const most = all[0]?.best.factor || 1;
   const shown = all.find(({ provider }) => provider === pointed);
   const spelled = (says: (typeof all)[number]['row']['says']) =>
     says
@@ -280,7 +271,7 @@ function ValueTile({ figures, onPress }: { figures: StatsFigures | null; onPress
                 </span>
               ))}
             </span>
-            <span className="pubstats-sr">{spelled(row.says)}</span>
+            <span className="sr-only">{spelled(row.says)}</span>
           </li>
         ))}
       </ol>
@@ -318,7 +309,7 @@ function AddonsTile({
                 <Word>{nameOf(id)}</Word>
               </b>
               <small>
-                <Word>{`${on}%`}</Word>
+                <Word>{whole(on)}</Word>
               </small>
             </span>
           </li>
@@ -327,8 +318,6 @@ function AddonsTile({
     </Tile>
   );
 }
-
-const points = (gain: number) => ['+', gain.toFixed(1), '%p'].join('');
 
 export function DashboardPage({
   view,
@@ -362,7 +351,7 @@ export function DashboardPage({
     .filter(({ gain = 0 }) => gain > 0)
     .sort((a, b) => (b.gain ?? 0) - (a.gain ?? 0));
   const models = sharesOf(figures).slice(0, 5);
-  const most = models[0]?.share ?? 1;
+  const most = models[0]?.share || 1;
   return (
     <div className="pubstats-page is-full">
       <div className="pubstats-board">
@@ -388,7 +377,7 @@ export function DashboardPage({
         >
           <ol>
             {models.map(({ model, maker, share }) => {
-              const icon = MAKERS[maker]?.icon;
+              const icon = makerMark(maker);
               return (
                 <li key={model} style={{ '--h': (share / most).toFixed(4) } as CSSProperties}>
                   <span>{icon && <ProviderIcon provider={icon} width={16} height={16} />}</span>

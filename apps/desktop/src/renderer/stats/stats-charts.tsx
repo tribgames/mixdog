@@ -1,6 +1,7 @@
 import { ProviderIcon } from '../provider-display';
 import { type PlanGroup, planName, subscriptionOf } from './stats-figures';
-import { Big, inked, percent, useStatsLayout, Word } from './stats-parts';
+import { percent } from './stats-format';
+import { Big, inked, useStatsLayout, Word } from './stats-parts';
 
 export const cut = (value: number) => Math.round(value * 10) / 10;
 
@@ -54,8 +55,9 @@ export function Rod({ on, used }: { on: number; used: number }) {
 const BAND_TONES = [0.42, 0.31, 0.23, 0.16];
 const MARK_TONES = [1, 0.8, 0.6, 0.45];
 
-/** `parts` as heights that fill `total`: in proportion, but none below `least`. */
-function heights(parts: readonly number[], total: number, least: number): number[] {
+/** `parts` as heights that fill `total`: in proportion, but none below `least`; alike where all are nothing. */
+function heights(given: readonly number[], total: number, least: number): number[] {
+  const parts = given.some((part) => part > 0) ? given : given.map(() => 1);
   const raised = new Set<number>();
   for (;;) {
     const room = total - raised.size * least;
@@ -152,7 +154,9 @@ export function PlanFlow({ groups, high: room }: { groups: readonly PlanGroup[];
                 <span>
                   {icon && !(tight && low) && <ProviderIcon provider={icon} width={16} height={16} />}
                   {!icon && !tight && <i aria-hidden="true" />}
-                  <Word>{name}</Word>
+                  <span>
+                    <Word>{name}</Word>
+                  </span>
                 </span>
                 {low ? (
                   <b>

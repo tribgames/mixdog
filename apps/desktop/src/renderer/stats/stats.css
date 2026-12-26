@@ -47,14 +47,6 @@
 .pubstats-window strong small[data-gap] {
   margin-inline-end: 7px;
 }
-.pubstats-sr {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
 .pubstats-window .pubstats-grounds {
   position: absolute;
 }
@@ -289,7 +281,7 @@
   height: 56px;
   pointer-events: none;
   background: linear-gradient(transparent, var(--mx-popup-bg));
-  transition: opacity 0.18s;
+  transition: opacity var(--mx-motion-chrome);
 }
 .pubstats-fade[data-end] {
   opacity: 0;
@@ -306,6 +298,28 @@
 }
 
 /* ── pieces ── */
+/* Names that may be longer than their room. */
+.pubstats-name > b,
+.pubstats-window .pubstats-picks h3,
+.pubstats-tilefield > h3 > *,
+.pubstats-mix-head > span:not(.sr-only),
+.pubstats-worth-name > span,
+.pubstats-worth section li > button > span,
+.pubstats-flow ul > li > span > span,
+.pubstats-flow ol > li > span,
+.pubstats-chart li > button > span,
+.pubstats-curve-names button > span > span,
+.is-share li > span,
+.is-plans li > span,
+.is-plans p > small,
+.is-value li > span:not(.sr-only) > span,
+.is-addons b {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 /* A word that says more when one points at it, as the app's own tooltip. */
 .pubstats-hint,
 .pubstats-sort > span {
@@ -318,6 +332,10 @@
   letter-spacing: var(--mx-tracking-tight);
   text-decoration-thickness: 1.5px;
   text-underline-offset: 6px;
+  min-width: 0;
+  /* Its line stands below the box. */
+  overflow-x: clip;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 /* It stands in the title's place, which is still what the window is called. */
@@ -374,11 +392,6 @@
 .pubstats-name {
   min-width: 0;
   display: grid;
-}
-.pubstats-name > b {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .pubstats-rank {
   display: flex;
@@ -588,6 +601,7 @@
   position: sticky;
   top: 0;
   align-self: start;
+  padding-inline-end: 8px;
   line-height: 51px;
 }
 .pubstats-picks li {
@@ -636,7 +650,9 @@
   display: flex;
   white-space: nowrap;
 }
-.pubstats-flow li > span {
+.pubstats-flow ul > li > span {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -663,6 +679,7 @@
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
 }
 .pubstats-window .pubstats-flow strong {
   margin-inline-start: -1px;
@@ -687,6 +704,7 @@
 
 /* ── plan combinations ── */
 .pubstats-mix-head {
+  max-width: 100%;
   justify-self: center;
   display: flex;
   align-items: center;
@@ -927,7 +945,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   padding: 14px 12px 4px;
 }
 :is(.pubstats-worth, .pubstats-trend) > section {
-  transition: background-color 0.12s;
+  transition: background-color var(--mx-motion-ink);
 }
 :is(.pubstats-worth, .pubstats-trend) > section:hover {
   background: color-mix(in srgb, var(--mx-text) 3%, transparent);
@@ -939,6 +957,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   grid-template-rows: 20px minmax(0, 1fr) 36px;
 }
 .pubstats-worth-name {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -949,7 +968,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-worth-name > svg {
   opacity: 0;
-  transition: opacity 0.12s;
+  transition: opacity var(--mx-motion-ink);
 }
 .pubstats-worth > section:hover .pubstats-worth-name {
   color: var(--mx-text);
@@ -1233,6 +1252,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   color: var(--mx-text-soft);
 }
 .pubstats-curve-names button > span {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1287,7 +1307,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   flex-direction: column;
   padding: 14px 16px 16px;
   border-radius: 10px;
-  transition: background-color 0.12s;
+  transition: background-color var(--mx-motion-ink);
 }
 .pubstats-tilefield:not([data-empty]) {
   cursor: pointer;
@@ -1311,9 +1331,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 }
 .pubstats-window .pubstats-tilefield:hover > h3 {
   color: var(--mx-text);
-}
-.pubstats-to {
-  white-space: nowrap;
 }
 /* The whole field is what one is at. */
 .pubstats-window .pubstats-to:focus-visible {
@@ -1345,7 +1362,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   background: var(--ink);
 }
 [data-one] :is(li, circle) {
-  transition: opacity 0.12s;
+  transition: opacity var(--mx-motion-ink);
 }
 .pubstats-tilefield.is-picks {
   padding-bottom: 18px;
@@ -1404,7 +1421,7 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .is-share > ol {
   flex: 1;
   display: grid;
-  grid-template: repeat(5, minmax(0, 25px)) / 16px auto minmax(0, 1fr) 44px;
+  grid-template: repeat(5, minmax(0, 25px)) / 16px minmax(0, max-content) minmax(24px, 1fr) 44px;
   column-gap: 8px;
   margin-top: 8px;
 }
@@ -1517,12 +1534,15 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   width: 12px;
   height: calc((100% - 60px) * var(--h));
   border-radius: 3px 3px 0 0;
-  transition: opacity 0.12s;
+  transition: opacity var(--mx-motion-ink);
 }
 .is-value [data-one] > li:not([data-on]) > i {
   opacity: 0.35;
 }
-.is-value li > span:not(.pubstats-sr) {
+.is-value li > span:not(.sr-only) {
+  /* Into the gaps beside it: the next one's words are rarely as long. */
+  width: max-content;
+  max-width: calc(100% + 16px);
   flex: none;
   height: 32px;
   display: grid;
@@ -1532,7 +1552,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-micro);
   text-align: center;
-  white-space: nowrap;
 }
 .pubstats-window .is-value > p:not(.pubstats-wait) {
   position: absolute;
@@ -1567,7 +1586,6 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
 .pubstats-window .is-addons b {
   font-weight: var(--mx-weight-medium);
   line-height: 18px;
-  white-space: nowrap;
 }
 
 /* ── a window of about 990 px ── */

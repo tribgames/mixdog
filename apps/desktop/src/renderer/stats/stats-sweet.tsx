@@ -1,38 +1,27 @@
 import { type CSSProperties, type KeyboardEvent, useState } from 'react';
 
 import { t } from '../i18n';
-import { formatTurnDuration } from '../text-format';
 import { cut } from './stats-charts';
 import { type EffortRow, effortsOf, statsInk, statsModelName, type SweetRow, sweetsOf } from './stats-figures';
-import { nothing, type StatsView, thousands, whole } from './stats-pages';
-import { hinted, inked, ModelMark, modelEffort, useStatsLayout, Word } from './stats-parts';
+import { byPercent, duration, perLines, points, tokens, whole } from './stats-format';
+import { nothing, type StatsView } from './stats-pages';
+import { inked, ModelMark, modelEffort, told, useStatsLayout, Word } from './stats-parts';
 
 type EffortFact = Exclude<keyof EffortRow, 'effort'>;
 
 const facts = (): ReadonlyArray<{ key: EffortFact; name: string; tip: string; say(value: number): string }> => [
   { key: 'kept', name: t('Code kept'), tip: t('Lines still in git after 7 days'), say: whole },
-  {
-    key: 'limit',
-    name: t('Statistics: Limit'),
-    tip: t('Per 100 kept lines'),
-    say: (value) => `${value < 1 ? value.toFixed(2) : Number(value.toPrecision(3))}%`,
-  },
-  {
-    key: 'ms',
-    name: t('Statistics: Time'),
-    tip: t('Per 100 kept lines'),
-    say: (value) => formatTurnDuration(value) || formatTurnDuration(1000),
-  },
-  { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: thousands },
+  { key: 'limit', name: t('Statistics: Limit'), tip: t('Per 100 kept lines'), say: perLines },
+  { key: 'ms', name: t('Statistics: Time'), tip: t('Per 100 kept lines'), say: duration },
+  { key: 'tokens', name: t('Tokens'), tip: t('Per 100 kept lines'), say: tokens },
 ];
 
 /** What another effort brings, in points, and what it costs, in per cent. */
 function apart(key: EffortFact, from: EffortRow, to: EffortRow): string {
   const [was, now] = [from[key], to[key]];
-  if (!was || now === undefined) return '';
-  const by = key === 'kept' ? now - was : (now / was - 1) * 100;
-  const far = key === 'kept' ? `${Math.abs(by).toFixed(1)}%p` : `${Math.round(Math.abs(by))}%`;
-  return `${by < 0 ? '−' : '+'}${far}`;
+  if (was === undefined || now === undefined) return '';
+  if (key === 'kept') return points(now - was);
+  return was ? byPercent((now / was - 1) * 100) : '';
 }
 
 const range = ({ efforts }: SweetRow) => {
@@ -161,7 +150,7 @@ export function SweetPage({ view }: { view: StatsView }) {
           <p className="pubstats-four-names">
             {facts().map(({ key, name, tip }) => (
               // biome-ignore lint/a11y/noNoninteractiveTabindex: it says more once it is reached
-              <span key={key} className="pubstats-hint" tabIndex={0} {...hinted(tip)}>
+              <span key={key} className="pubstats-hint" tabIndex={0} {...told(tip)}>
                 {name}
               </span>
             ))}

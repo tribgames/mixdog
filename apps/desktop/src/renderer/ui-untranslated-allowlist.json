@@ -237,6 +237,7 @@
       "Releases": "established GitHub feature name in German UI"
     },
     "es": {
+      "{{points}} pts": "same abbreviation of points in Spanish",
       "Simple": "same spelling in Spanish",
       "Collar": "same spelling in Spanish (avatar accessory)",
       "1 error": "same spelling in Spanish",
@@ -293,6 +294,7 @@
       "{{count}} worktrees": "established Git term in Spanish UI"
     },
     "fr": {
+      "{{points}} pts": "same abbreviation of points in French",
       "option": "same spelling for a list option in French",
       "Menu": "same spelling in French",
       "Suggestions": "same spelling in French",
@@ -491,6 +493,7 @@
       "Web": "established loanword in Japanese UI"
     },
     "pt-BR": {
+      "{{points}} pts": "same abbreviation of points in Portuguese",
       "link": "established web loanword in Brazilian Portuguese UI",
       "Downloads": "established loanword for the downloads folder in Brazilian Portuguese UI",
       "Menu": "same spelling in Portuguese",

@@ -2,7 +2,16 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 
-import { PROVIDERS, sharedFigures, sharedStatsHost, valueRows } from '../test-support/shared-stats-fixture.mjs';
+import { publishAutoEffort } from '../auto-effort-store.ts';
+import { __resetMobileBackForTest } from '../mobile-back.ts';
+import {
+  FOLLOWS_MAIN,
+  LEAD,
+  PROVIDERS,
+  sharedFigures,
+  sharedStatsHost,
+  valueRows,
+} from '../test-support/shared-stats-fixture.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { waitFor } from '../test-support/wait-for.mjs';
 import StatsWindow from './StatsWindow.tsx';
@@ -10,18 +19,25 @@ import StatsWindow from './StatsWindow.tsx';
 const COUNTS = [1, 2, 3, 6, 8];
 
 /** Opens the window at the size it has on a desktop, on the page of that name; `later` for the second one called so. */
-async function open(t, { page, later = 0, loading = false, ...options } = {}) {
+async function open(t, { page, later = 0, loading = false, phone = false, ...options } = {}) {
   const { root, document, window } = installTestDom(t, {
-    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent'],
+    expose: ['HTMLElement', 'Node', 'Element', 'CustomEvent', 'history'],
     rootId: 'root',
   });
+  if (phone) {
+    document.documentElement.setAttribute('data-mixdog-mobile-tabs', '');
+    __resetMobileBackForTest();
+  }
   const size = (name, value) =>
     Object.defineProperty(window.HTMLElement.prototype, name, { configurable: true, get: () => value });
   size('clientWidth', 790);
   size('clientHeight', 694);
   const host = sharedStatsHost(options);
   window.mixdogDesktop = host;
+  publishAutoEffort({ autoEffort: { installed: true, enabled: true, ...options.modules?.autoEffort } });
   const opened = [];
+  const toasts = [];
+  window.addEventListener('mixdog:desktop-toast', ({ detail }) => toasts.push(detail.text));
   await act(async () =>
     root.render(
       React.createElement(StatsWindow, {
@@ -41,7 +57,7 @@ async function open(t, { page, later = 0, loading = false, ...options } = {}) {
   await settled();
   if (page) await goTo(page, later);
   const texts = (selector) => all(selector).map(({ textContent }) => textContent.replaceAll('\n', ' ').trim());
-  return { host, opened, document, window, all, texts, click, goTo, text: () => document.body.textContent };
+  return { host, opened, toasts, document, window, all, texts, click, goTo, text: () => document.body.textContent };
 }
 const week = (over) => ({
   answers: { 7: { figures: sharedFigures(7, over) }, 30: { figures: sharedFigures(30, over) } },
@@ -75,7 +91,7 @@ test('Dashboard: the four figures, each with the leading model that has it', asy
     'Best kept code84%Claude Opus 5.6',
     'Lowest limit per task2.0%Claude Opus 5.6',
     'Fastest6m40sClaude Opus 5.6',
-    'Rising+2.4%pGemini 4 Neon',
+    'Rising+2.4ptsGemini 4 Neon',
   ]);
 });
 
@@ -254,6 +270,16 @@ test('every name of a figure says on pointing what it means', async (t) => {
   }
 });
 
+test('a press on what does something does not say its meaning, too', async (t) => {
+  const { all, goTo } = await open(t);
+  const pressed = (selector) => all(selector).map((one) => one.hasAttribute('data-tooltip-press'));
+  assert.ok(all('.pubstats-to').length && !pressed('.pubstats-to').includes(true));
+  await goTo('Performance');
+  assert.ok(all('.pubstats-sort').length && !pressed('.pubstats-sort').includes(true));
+  await goTo('Extensions');
+  assert.deepEqual(pressed('.pubstats-list-head .pubstats-hint'), [true, true]);
+});
+
 test('a hundred rows are drawn as one goes down to them', async (t) => {
   const rows = Array.from({ length: 100 }, (_, index) => ({
     ...{ model: `model-${index}`, maker: 'openai', share: 1, rank: index + 1, move: 0, course: [1, 1] },
@@ -273,18 +299,85 @@ test('Recommended models, some missing: an agent without any has no row', async 
   assert.deepEqual(texts('.pubstats-picks h3'), ['Lead', 'Worker']);
 });
 
-test('Recommended models: one press sets the model for its agent, through what is connected', async (t) => {
+/** Waits until `read` says `wanted`, and fails with what it says instead. */
+async function becomes(read, wanted) {
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
+  for (let turn = 0; turn < 50 && read() !== wanted; turn++) await act(tick);
+  assert.equal(read(), wanted);
+}
+
+const pickOf = (all, name) => {
+  const section = all('.pubstats-picks section').find((one) => one.querySelector('h3').textContent === name);
+  return [...section.querySelectorAll('.pubstats-act')].map(({ textContent }) => textContent);
+};
+const pickButton = (all, label) =>
+  all('.pubstats-picks button').find((one) => one.getAttribute('aria-label') === label);
+const ASTRA = { provider: 'openai-oauth', model: 'gpt-6.3-astra', effort: 'high' };
+const OPUS = { provider: 'anthropic-oauth', model: 'claude-opus-5-6', effort: 'high' };
+const worker = (route) => [{ id: 'worker', label: 'Worker', routeConfigured: Boolean(route), route: route ?? LEAD }];
+
+test('Recommended models: one press sets the model for its agent alone, through what is connected', async (t) => {
   const { host, all, click, opened } = await open(t, { page: 'Recommended models' });
-  const button = (label) => all('.pubstats-picks button').find((one) => one.getAttribute('aria-label') === label);
-  await click(button('Worker GPT-6.3 Astra Apply'));
-  assert.deepEqual(host.calls, [
-    ['setAgentRoute', 'worker', { provider: 'openai-oauth', model: 'gpt-6.3-astra', effort: 'high' }],
-  ]);
-  await click(button('Lead Claude Opus 5.6 Apply'));
+  assert.deepEqual(pickOf(all, 'Worker'), ['Apply']);
+  await click(pickButton(all, 'Worker GPT-6.3 Astra Apply'));
+  assert.deepEqual(host.calls, [['setAgentRoute', 'worker', { ...ASTRA, effortAuto: false }]]);
+  await becomes(() => pickOf(all, 'Worker')[0], 'In use');
+  assert.deepEqual(pickOf(all, 'Lead'), ['Apply', 'Apply', 'Connect']);
+  await click(pickButton(all, 'Lead Claude Opus 5.6 Apply'));
+  assert.equal(host.calls.length, 2);
   assert.equal(host.calls[1][0], 'setRoute');
   assert.equal(host.calls[1][1].model, 'claude-opus-5-6');
-  await click(button('Lead Gemini 4 Neon Connect'));
+  await becomes(() => pickOf(all, 'Lead')[0], 'In use');
+  await click(pickButton(all, 'Lead Gemini 4 Neon Connect'));
   assert.deepEqual(opened, ['closed', 'providers']);
+});
+
+for (const [what, options, said] of [
+  ['the model with its effort', { agents: worker(ASTRA) }, 'In use'],
+  ['another effort', { agents: worker({ ...ASTRA, effort: 'low' }) }, 'Apply'],
+  ['the automatic effort', { agents: worker({ ...ASTRA, effortAuto: true }) }, 'Apply'],
+  [
+    'the automatic effort, which is switched off',
+    {
+      agents: worker({ ...ASTRA, effortAuto: true }),
+      modules: { git: { installed: true, enabled: true }, autoEffort: { installed: true, enabled: false } },
+    },
+    'In use',
+  ],
+  ['the main route, which is it', { agents: worker(), lead: ASTRA }, 'In use'],
+  ['a provider that is not connected', { agents: worker(ASTRA), connected: ['anthropic'] }, 'Connect'],
+  [
+    'the model at a provider that is not connected, which another one runs',
+    { agents: worker({ ...ASTRA, provider: 'openai' }) },
+    'Apply',
+  ],
+]) {
+  test(`Recommended models: an agent on ${what} says ${said}`, async (t) => {
+    const { all } = await open(t, { page: 'Recommended models', ...options });
+    await becomes(() => pickOf(all, 'Worker')[0], said);
+  });
+}
+
+test('Recommended models: Web Search on its default follows the main route', async (t) => {
+  const picks = { 'web-search': { rows: sharedFigures().picks.lead.rows.slice(0, 1) } };
+  const options = { page: 'Recommended models', ...week({ picks }) };
+  await t.test('which is the model', async (each) => {
+    const { all } = await open(each, { ...options, lead: OPUS });
+    await becomes(() => pickOf(all, 'Web Search')[0], 'In use');
+  });
+  await t.test('which is another', async (each) => {
+    const { all, host, click } = await open(each, { ...options, webSearch: FOLLOWS_MAIN });
+    await click(pickButton(all, 'Web Search Claude Opus 5.6 Apply'));
+    assert.deepEqual(host.calls, [['setWebSearchRoute', OPUS]]);
+  });
+});
+
+test('Recommended models: what could not be set says so, and is not in use', async (t) => {
+  const { all, click, toasts } = await open(t, { page: 'Recommended models', failing: ['setAgentRoute'] });
+  await click(pickButton(all, 'Worker GPT-6.3 Astra Apply'));
+  await becomes(() => toasts.length, 1);
+  assert.deepEqual(toasts, ["Couldn't save the route."]);
+  assert.deepEqual(pickOf(all, 'Worker'), ['Apply']);
 });
 
 for (const [connected, usable] of [
@@ -371,10 +464,10 @@ test('Sweet spot: the effort that is worth it stands out; another says what it b
   assert.deepEqual(texts('.pubstats-sweet .pubstats-name > b'), ['Claude Opus 5.6', 'Gemini 4 Neon']);
   const [opus] = all('.pubstats-sweet > section');
   assert.equal(opus.querySelector('[data-spot]').dataset.effort, 'medium');
-  assert.deepEqual(wordsOf(opus, '.pubstats-four p'), ['84%', '0.50%', '3m', '80k']);
+  assert.deepEqual(wordsOf(opus, '.pubstats-four p'), ['84%', '0.50%', '3m', '80K']);
   await click(opus.querySelector('[data-effort="high"]'));
   assert.equal(wordsOf(opus, '.pubstats-name > span')[0], 'High');
-  assert.deepEqual(wordsOf(opus, '.pubstats-four p'), ['85%+1.0%p', '1%+100%', '4m 30s+50%', '120k+50%']);
+  assert.deepEqual(wordsOf(opus, '.pubstats-four p'), ['85%+1.0 pts', '1%+100%', '4m 30s+50%', '120K+50%']);
 });
 
 test('Sweet spot: the arrows go from effort to effort, and stop at the ends', async (t) => {
@@ -502,10 +595,94 @@ for (const [page, kind, name] of [
   });
 }
 
+const rowActs = (all) => all('.pubstats-row .pubstats-act').map(({ textContent }) => textContent);
+const addons = (...ids) => ids.map((id, index) => ({ id, on: 50, used: 20, rank: index + 1, move: 0 }));
+
 test('Extensions: what is off here is switched on as in Settings', async (t) => {
   const { all, click, host } = await open(t, { page: 'Extensions' });
-  const add = all('.pubstats-row button');
-  assert.equal(add.length, 1);
-  await click(add[0]);
+  assert.deepEqual(rowActs(all), ['In use', 'Add']);
+  await click(all('.pubstats-row button')[0]);
   assert.deepEqual(host.calls, [['setBuiltinToolEnabled', 'media', true]]);
+});
+
+test('Extensions: nothing is in use or to be added before the host said what it has', async (t) => {
+  const extensions = addons('git', 'media', 'visualize', 'localProvider', 'voice', 'browser');
+  const { all } = await open(t, { page: 'Extensions', modules: null, settings: null, ...week({ extensions }) });
+  assert.deepEqual(rowActs(all), ['', '', '', '', '', '']);
+});
+
+test('Extensions: what this machine cannot run, or this app does not know, is not to be added', async (t) => {
+  const extensions = addons('localProvider', 'autoEffort', 'tidy', 'something-new');
+  const modules = {
+    localProvider: { installed: false, enabled: false, platformSupported: false },
+    autoEffort: { installed: false, enabled: false, supported: false },
+    tidy: { installed: false, enabled: false },
+  };
+  const { all } = await open(t, { page: 'Extensions', modules, ...week({ extensions }) });
+  assert.deepEqual(rowActs(all), ['', '', 'Add', '']);
+});
+
+test('Connectors: nothing is in use or to be added before the host said what is connected', async (t) => {
+  const servers = [{ name: 'gmail', connector: 'gmail', connected: true }];
+  await t.test('not said', async (each) => {
+    const { all } = await open(each, { page: 'Connectors', mcpStatus: null });
+    assert.deepEqual(rowActs(all), ['', '']);
+  });
+  await t.test('said', async (each) => {
+    const { all } = await open(each, { page: 'Connectors', mcpStatus: { servers } });
+    await becomes(() => rowActs(all).join(), 'In use,Add');
+  });
+});
+
+test('on a phone Back goes from a page to the list, and from there closes the statistics', async (t) => {
+  const { opened, window, texts, click, all } = await open(t, { phone: true });
+  const title = () => texts('.mx-dialog-name h2')[0];
+  const back = () => act(async () => window.history.back());
+  assert.equal(title(), 'Dashboard');
+  await back();
+  await becomes(() => title(), 'Statistics');
+  await click(all('.pubstats-menu button')[1]);
+  assert.equal(title(), 'Recommended models');
+  await back();
+  await becomes(() => title(), 'Statistics');
+  assert.deepEqual(opened, []);
+  await back();
+  await becomes(() => opened.length, 1);
+  assert.deepEqual(opened, ['closed']);
+});
+
+/** Figures a server of another mind could send: every page stands all the same. */
+const odd = (period) => {
+  const none = [null, 7, 'x', [], {}, { model: '' }, { model: 'half' }, { provider: 'half' }, { id: 'half' }];
+  const zero = { share: 0, rank: 1, move: null };
+  const model = { model: 'constructor', maker: '__proto__' };
+  const course = Array.from({ length: period }, (_, day) => (day % 3 ? 0 : 'x'));
+  return sharedFigures(period, {
+    picks: { lead: { rows: [...none, { ...model, ...zero }] }, worker: 7 },
+    share: { all: { rows: [...none, { ...model, ...zero, course }] }, lead: null },
+    speed: { all: [...none, { ...model, kept: null, taskMs: 0, tokS: 'x' }], lead: [{ ...model, taskMs: 0 }] },
+    languages: [...none, { lang: 'constructor', rows: [...none, { ...model, kept: 0 }] }, { lang: 'go' }],
+    trend: [...none, { ...model, taskMs: course, tokS: course }],
+    sweet: [...none, { ...model, sweet: 9 }, { ...model, sweet: 'low', efforts: [{ effort: 'low', kept: 0 }, 4] }],
+    plans: { rows: [...none, { provider: 'constructor', ...zero }, { provider: 'a"b]', share: 40, tiers: null }] },
+    mix: { rows: [...none, { ...zero, share: 40 }, { members: [], ...zero }, { members: ['constructor'], ...zero }] },
+    extensions: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }],
+    connectors: { rows: [...none, { id: 'constructor', on: 0, used: 0, rank: 1 }] },
+    value: [
+      ...[...none, { provider: 'a"b]', tier: 'x', usd: 20, factor: 9 }],
+      ...['x', 'y'].map((tier) => ({ provider: 'constructor', tier, usd: 0, factor: 0, course })),
+    ],
+  });
+};
+
+test('figures that do not fit leave every page standing', async (t) => {
+  const answers = { 7: { figures: odd(7) }, 30: { figures: odd(30) } };
+  const { all, click, document } = await open(t, { answers });
+  const pages = all('.pubstats-menu button').length;
+  assert.ok(pages >= 10, `${pages} pages`);
+  for (let at = 0; at < pages; at++) {
+    await click(all('.pubstats-menu button')[at]);
+    assert.ok(document.querySelector('.pubstats-page'), `page ${at}`);
+    assert.doesNotMatch(document.querySelector('.pubstats-window').innerHTML, /NaN|undefined|Infinity|\[object/);
+  }
 });

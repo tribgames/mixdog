@@ -127,31 +127,74 @@ const RUNS = {
 };
 const effortOptions = ['low', 'medium', 'high'].map((value) => ({ value, label: value }));
 
-/** The models a person can use with these subscriptions connected. */
+/** The models a person can use with these subscriptions connected; all of them can be left to the automatic effort. */
 export const modelsOf = (connected) =>
   connected.flatMap((key) =>
-    RUNS[key].map((model) => ({ provider: OAUTH[key], id: model, model, display: model, effortOptions }))
+    RUNS[key].map((model) => ({
+      ...{ provider: OAUTH[key], id: model, model, display: model, effortOptions, autoEffortCapable: true },
+    }))
   );
 
-/** The app's host as the statistics use it. `answers` has what the core says for a period; `calls` keeps what is written. */
-export function sharedStatsHost({ connected = ['anthropic', 'openai'], answers = {} } = {}) {
+export const LEAD = { provider: 'anthropic-oauth', model: 'claude-sonnet-5', effort: 'high' };
+export const FOLLOWS_MAIN = { provider: 'default', model: 'default' };
+const MODULES = {
+  git: { installed: true, enabled: true },
+  media: { installed: true, enabled: false },
+  autoEffort: { installed: true, enabled: true },
+};
+
+/** The app's host as the statistics use it. `answers` has what the core says for a period; `calls` keeps what is written,
+ *  which its sections then hold. `modules`, `mcpStatus` and `settings`: null is what the host never says. */
+export function sharedStatsHost({
+  connected = ['anthropic', 'openai'],
+  answers = {},
+  lead = LEAD,
+  agents = [{ id: 'worker', label: 'Worker', routeConfigured: true, route: LEAD }],
+  webSearch = FOLLOWS_MAIN,
+  modules = MODULES,
+  settings = {},
+  mcpStatus = { servers: [] },
+  failing = [],
+} = {}) {
   const calls = [];
   const options = modelsOf(connected);
   const source = toolModulesSource();
-  const lead = { provider: 'anthropic-oauth', model: 'claude-sonnet-5', effort: 'high' };
-  source.publish({ git: { installed: true, enabled: true }, media: { installed: true, enabled: false } });
-  source.publishSection('agents', [{ id: 'worker', name: 'Worker', routeConfigured: true, route: lead }]);
-  source.publishSection('webSearch', {});
+  let main = lead;
+  if (modules) source.publish(modules);
+  source.publishSection('agents', agents);
+  source.publishSection('webSearch', webSearch);
   source.publishSection('presets', [{ id: 'workflow-lead', ...lead }]);
   source.publishSection('providerSetup', {
     oauth: Object.entries(OAUTH).map(([key, id]) => ({ id, authenticated: connected.includes(key) })),
     api: [],
     local: [],
   });
-  const replies = { listProviderModels: options, listWebSearchModels: options, mcpStatus: { servers: [] } };
+  const never = new Promise(() => {});
+  const replies = {
+    listProviderModels: options,
+    listWebSearchModels: options,
+    getToolModuleSettings: modules ?? never,
+    mcpStatus: mcpStatus ?? never,
+    setAgentRoute(id, route) {
+      const saved = agents.map((agent) => (agent.id === id ? { ...agent, routeConfigured: true, route } : agent));
+      source.publishSection('agents', saved);
+      return route;
+    },
+    setWebSearchRoute(route) {
+      source.publishSection('webSearch', route);
+      return route;
+    },
+    setRoute({ provider, model, effort, effortAuto }) {
+      main = { provider, model, effort, effortAuto };
+      const preset = { id: 'workflow-lead', ...main };
+      source.publishSection('presets', [preset]);
+      return { ...main, preset };
+    },
+  };
   return {
     calls,
     asked: [],
+    routeAutoEffort: true,
     readCapabilities(requests) {
       return Promise.all(
         requests.map(async ({ capability, args }) => {
@@ -162,13 +205,15 @@ export function sharedStatsHost({ connected = ['anthropic', 'openai'], answers =
         })
       );
     },
-    async invokeCapability({ capability, args }) {
+    async invokeCapability({ capability, args = [] }) {
       if (/^(set|toggle|begin|add)/.test(capability)) calls.push([capability, ...args]);
-      return { value: replies[capability] ?? {} };
+      if (failing.includes(capability)) throw new Error(`${capability} was refused`);
+      const reply = replies[capability] ?? {};
+      return { value: await (typeof reply === 'function' ? reply(...args) : reply) };
     },
     listProviderModels: async () => options,
-    getSnapshot: async () => lead,
-    readSettings: async () => ({}),
+    getSnapshot: async () => main,
+    readSettings: async () => settings ?? never,
     updateSetting: async (key, value) => ({ [key]: value }),
     sections: source.sections,
   };

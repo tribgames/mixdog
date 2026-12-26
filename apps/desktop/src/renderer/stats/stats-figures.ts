@@ -1,24 +1,12 @@
 // The published figures (`stats/getSharedStats`, the shapes of the server's `sample/`) as the pages show them.
-import { modelDisplayName } from '../provider-display';
+import type { RecordValue } from '../desktop-types';
+import { modelDisplayName, providerDisplayName } from '../provider-display';
 import { record, rows } from '../record-utils';
+import { subscriptionLabel } from '../subscription-providers';
+import { usageProviderLabel } from '../usage-format';
 
 export const STATS_PERIODS = [1, 7, 30] as const;
 export type StatsPeriod = (typeof STATS_PERIODS)[number];
-
-/** The built-in agents, by the names they carry in every language. */
-export const STATS_AGENTS: ReadonlyArray<{ id: string; name: string }> = [
-  { id: 'lead', name: 'Lead' },
-  { id: 'web-search', name: 'Web Search' },
-  { id: 'explore', name: 'Explore' },
-  { id: 'maintainer', name: 'Maintainer' },
-  { id: 'worker', name: 'Worker' },
-  { id: 'heavy-worker', name: 'Heavy Worker' },
-  { id: 'reviewer', name: 'Reviewer' },
-  { id: 'advisor', name: 'Advisor' },
-  { id: 'front-worker', name: 'Front Worker' },
-  { id: 'writer', name: 'Writer' },
-  { id: 'security', name: 'Security' },
-];
 
 /** Places or points won since the period before; null: it was not there then; undefined: there was no such period. */
 export type Move = number | null | undefined;
@@ -97,7 +85,6 @@ interface ValueRow {
   tier: string;
   usd: number;
   factor: number;
-  move?: Move;
   course?: Array<number | null>;
 }
 
@@ -118,33 +105,154 @@ export interface StatsFigures {
   value: ValueRow[];
 }
 
-/** A list, given as such or under `rows`. */
-const listOf = <T>(value: unknown): T[] => rows(Array.isArray(value) ? value : record(value).rows) as unknown as T[];
-const listsOf = <T>(value: unknown): Record<string, T[]> =>
-  Object.fromEntries(Object.entries(record(value)).map(([key, list]) => [key, listOf<T>(list)]));
+// ── the door: what comes in fits, or is left out ──
 
-/** null for what is no figures of a version this app knows. */
+const within =
+  (low: number, high: number) =>
+  (value: unknown): number | undefined =>
+    typeof value === 'number' && value >= low && value <= high ? value : undefined;
+const amount = within(0, Number.MAX_VALUE);
+const portion = within(0, 100);
+const change = within(-Number.MAX_VALUE, Number.MAX_VALUE);
+const placeOf = (value: unknown) => (Number.isInteger(value) ? within(1, Number.MAX_VALUE)(value) : undefined);
+const moveOf = (value: unknown): Move => (value === null ? null : change(value));
+/** An id of the server's; pages find their parts by it. */
+const idOf = (value: unknown) => (typeof value === 'string' && /^[a-z0-9][\w.-]*$/i.test(value) ? value : undefined);
+const courseOf = (value: unknown, read = amount) =>
+  Array.isArray(value) ? value.map((one) => read(one) ?? null) : undefined;
+
+/** The rows that fit of a list, given as such or under `rows`; each stands in it once. */
+function listOf<T>(value: unknown, read: (row: RecordValue) => T | null, keyOf: (row: T) => string): T[] {
+  const found = new Map<string, T>();
+  for (const one of rows(Array.isArray(value) ? value : record(value).rows)) {
+    const row = read(one);
+    if (row && !found.has(keyOf(row))) found.set(keyOf(row), row);
+  }
+  return [...found.values()];
+}
+const modelsOf = <T extends ModelRow>(value: unknown, read: (row: RecordValue, own: ModelRow) => T | null) =>
+  listOf(
+    value,
+    (row) => {
+      const { model } = row;
+      if (typeof model !== 'string' || !model.trim()) return null;
+      return read(row, { model, maker: idOf(row.maker) ?? '', effort: idOf(row.effort) });
+    },
+    ({ model }) => model
+  );
+const byAgent = <T>(value: unknown, read: (list: unknown) => T[]): Record<string, T[]> =>
+  Object.fromEntries(Object.entries(record(value)).map(([agent, list]) => [agent, read(list)]));
+
+function rankedOf<T>(row: RecordValue, own: T): (T & { share: number; rank: number; move: Move }) | null {
+  const share = portion(row.share);
+  const rank = placeOf(row.rank);
+  return share === undefined || rank === undefined ? null : { ...own, share, rank, move: moveOf(row.move) };
+}
+
+const picksIn = (list: unknown) => modelsOf<PickRow>(list, rankedOf);
+const sharesIn = (list: unknown) =>
+  modelsOf<ShareRow>(list, (row, own) =>
+    rankedOf(row, { ...own, gain: change(row.gain), course: courseOf(row.course, portion) })
+  );
+const speedsIn = (list: unknown) =>
+  modelsOf<SpeedRow>(list, (row, own) => ({
+    ...own,
+    kept: portion(row.kept),
+    taskTokens: amount(row.taskTokens),
+    taskLimit: amount(row.taskLimit),
+    taskMs: amount(row.taskMs),
+    tokS: amount(row.tokS),
+    ttftMs: amount(row.ttftMs),
+  }));
+
+function languageIn(row: RecordValue): LanguageRows | null {
+  const lang = idOf(row.lang);
+  const known = modelsOf(row.rows, (one, own) => {
+    const kept = portion(one.kept);
+    return kept === undefined ? null : { ...own, kept };
+  });
+  return lang && known.length ? { lang, rows: known } : null;
+}
+
+function effortIn(row: RecordValue): EffortRow | null {
+  const effort = idOf(row.effort);
+  const kept = portion(row.kept);
+  if (!effort || kept === undefined) return null;
+  return { effort, kept, limit: amount(row.limit), ms: amount(row.ms), tokens: amount(row.tokens) };
+}
+
+function planIn(row: RecordValue): PlanShareRow | null {
+  const provider = idOf(row.provider);
+  const share = portion(row.share);
+  if (!provider || share === undefined) return null;
+  const tierIn = (one: RecordValue) => {
+    const [tier, part] = [idOf(one.tier), portion(one.share)];
+    return tier && part !== undefined ? { tier, share: part } : null;
+  };
+  return { provider, share, tiers: listOf(row.tiers, tierIn, ({ tier }) => tier) };
+}
+
+function mixIn(row: RecordValue): MixRow | null {
+  if (!Array.isArray(row.members)) return null;
+  const members = row.members.flatMap((one) => idOf(one) ?? []);
+  return members.length === row.members.length ? rankedOf(row, { members }) : null;
+}
+
+function addonIn(row: RecordValue): AddonRow | null {
+  const id = idOf(row.id);
+  const [on, used, rank] = [portion(row.on), portion(row.used), placeOf(row.rank)];
+  if (!id || on === undefined || used === undefined || rank === undefined) return null;
+  return { id, on, used, rank, move: moveOf(row.move) };
+}
+
+function valueIn(row: RecordValue): ValueRow | null {
+  const [provider, tier] = [idOf(row.provider), idOf(row.tier)];
+  const [usd, factor] = [amount(row.usd), amount(row.factor)];
+  if (!provider || !tier || usd === undefined || factor === undefined) return null;
+  return { provider, tier, usd, factor, course: courseOf(row.course) };
+}
+
+const DAY = 86_400_000;
+const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
+const isDay = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+  Number.isFinite(dayStart(value)) &&
+  new Date(dayStart(value)).toISOString().startsWith(value);
+
+const read = (figures: RecordValue, to: string): StatsFigures => ({
+  to,
+  picks: byAgent(figures.picks, picksIn),
+  share: byAgent(figures.share, sharesIn),
+  speed: byAgent(figures.speed, speedsIn),
+  languages: listOf(figures.languages, languageIn, ({ lang }) => lang),
+  trend: modelsOf<TrendRow>(figures.trend, (row, own) => ({
+    ...own,
+    kept: courseOf(row.kept, portion),
+    taskMs: courseOf(row.taskMs),
+    tokS: courseOf(row.tokS),
+  })),
+  sweet: modelsOf<SweetRow>(figures.sweet, (row, own) => ({
+    ...own,
+    sweet: row.sweet === null ? null : idOf(row.sweet),
+    efforts: listOf(row.efforts, effortIn, ({ effort }) => effort),
+  })),
+  plans: listOf(figures.plans, planIn, ({ provider }) => provider),
+  mix: listOf(figures.mix, mixIn, ({ members }) => members.join(' ')),
+  extensions: listOf(figures.extensions, addonIn, ({ id }) => id),
+  connectors: listOf(figures.connectors, addonIn, ({ id }) => id),
+  value: listOf(figures.value, valueIn, ({ provider, tier }) => `${provider} ${tier}`),
+});
+
+/** null for what is no figures of a version this app knows. Rows that do not fit are left out and a measurement that is
+ *  none is not known, so the pages need not ask. */
 export function readStatsFigures(value: unknown): StatsFigures | null {
   const figures = record(value);
-  if (figures.kind !== 'mixdog-stats' || figures.v !== 1) return null;
-  return {
-    to: String(figures.to ?? ''),
-    picks: listsOf<PickRow>(figures.picks),
-    share: listsOf<ShareRow>(figures.share),
-    speed: listsOf<SpeedRow>(figures.speed),
-    languages: listOf<LanguageRows>(figures.languages),
-    trend: listOf<TrendRow>(figures.trend),
-    sweet: listOf<SweetRow>(figures.sweet),
-    plans: listOf<PlanShareRow>(figures.plans),
-    mix: listOf<MixRow>(figures.mix),
-    extensions: listOf<AddonRow>(figures.extensions),
-    connectors: listOf<AddonRow>(figures.connectors),
-    value: listOf<ValueRow>(figures.value),
-  };
+  return figures.kind === 'mixdog-stats' && figures.v === 1 && isDay(figures.to) ? read(figures, figures.to) : null;
 }
 
 /** What there is before anything is published. */
-export const NO_FIGURES = readStatsFigures({ kind: 'mixdog-stats', v: 1 }) as StatsFigures;
+export const NO_FIGURES = read({}, '');
 
 const sum = (values: readonly number[]) => values.reduce((all, value) => all + value, 0);
 
@@ -177,7 +285,7 @@ export function sharesOf(figures: StatsFigures, filter?: ModelFilter): ShareRow[
   const rows = figures.share.all ?? [];
   if (!filter) return rows;
   const left = rows.filter(filter);
-  const all = sum(left.map(({ share }) => share)) / 100;
+  const all = sum(left.map(({ share }) => share)) / 100 || 1;
   const before = left
     .filter(({ move }) => typeof move === 'number')
     .sort((a, b) => a.rank + (a.move ?? 0) - (b.rank + (b.move ?? 0)));
@@ -314,7 +422,6 @@ export interface PlanValue {
   factor: number;
   /** The same where the period begins. */
   was: number;
-  move: Move;
   /** Where its limit changed: how many days before the last one of the figures, and the factor from then on. */
   changes: Array<{ ago: number; factor: number }>;
   days: CurveDay[];
@@ -327,6 +434,17 @@ export interface ProviderValue {
 
 const middle = (values: readonly number[]) => [...values].sort((a, b) => a - b)[values.length >> 1] ?? 0;
 
+/** Puts `value` in its place among the `sorted` ones; how much farther the whole then lies from its median. */
+function putIn(sorted: number[], value: number): number {
+  const half = sorted.length >> 1;
+  const high = sorted[half] ?? value;
+  const low = sorted.length % 2 ? high : (sorted[half - 1] ?? value);
+  let at = sorted.length;
+  while (at && (sorted[at - 1] ?? 0) > value) at--;
+  sorted.splice(at, 0, value);
+  return Math.max(0, low - value, value - high);
+}
+
 /** The line through the days: the fewest level stretches that explain them, each at the median of its days. A day is off
  *  by a few, since use is told in whole per cents: a new stretch must save more than it costs, and is no single day. */
 export function levelsOf(course: ReadonlyArray<number | null>): Array<{ ago: number; factor: number }> {
@@ -337,12 +455,14 @@ export function levelsOf(course: ReadonlyArray<number | null>): Array<{ ago: num
   const from = [0];
   for (let end = 1; end <= values.length; end++) {
     least[end] = Number.POSITIVE_INFINITY;
-    for (let start = 0; start < end; start++) {
+    // The stretch grows towards the first day, and with it what its days are off by.
+    const stretch: number[] = [];
+    let off = 0;
+    for (let start = end - 1; start >= 0; start--) {
+      off += putIn(stretch, values[start] ?? 0);
       if (start && end - start < 2) continue;
-      const part = values.slice(start, end);
-      const level = middle(part);
-      const cost = (least[start] ?? 0) + price + sum(part.map((value) => Math.abs(value - level)));
-      if (cost < (least[end] ?? 0)) {
+      const cost = (least[start] ?? 0) + price + off;
+      if (cost <= (least[end] ?? 0)) {
         least[end] = cost;
         from[end] = start;
       }
@@ -391,14 +511,14 @@ export function valueOn(days: readonly CurveDay[], ago: number): number | null {
 export const levelOn = ({ was, changes }: PlanValue, ago: number) =>
   changes.findLast((change) => change.ago >= ago)?.factor ?? was;
 
-function planValue({ tier, usd, factor, move, course = [] }: ValueRow): PlanValue {
+function planValue({ tier, usd, factor, course = [] }: ValueRow): PlanValue {
   const [first, ...changes] = levelsOf(course);
   const days = evenedOf(course);
   const now = changes.at(-1)?.factor;
   // The published factor is the period's median; where the limit changed within it, what it is now counts.
   return first && now !== undefined
-    ? { tier, usd, factor: now, was: first.factor, move: now - first.factor, changes, days }
-    : { tier, usd, factor, was: factor, move, changes: [], days };
+    ? { tier, usd, factor: now, was: first.factor, changes, days }
+    : { tier, usd, factor, was: factor, changes: [], days };
 }
 
 /** The providers by their best plan, each with its plans by factor. */
@@ -417,50 +537,57 @@ export function valuesOf(figures: StatsFigures): ProviderValue[] {
     .sort((a, b) => (b.plans[0]?.factor ?? 0) - (a.plans[0]?.factor ?? 0));
 }
 
-const DAY = 86_400_000;
-
 /** How many days the last day of the figures lies back: they end the day before yesterday, or when they were kept. */
-export function daysBehind({ to }: StatsFigures, now = Date.now()): number {
-  const last = Date.parse(`${to}T00:00:00Z`);
-  return Number.isFinite(last) ? Math.max(0, Math.floor((now - last) / DAY)) : 0;
-}
+export const daysBehind = ({ to }: StatsFigures, now = Date.now()) =>
+  Math.max(0, Math.floor((now - dayStart(to)) / DAY));
 
 /** The date `ago` days before the last day of the figures. */
-export function dayOf({ to }: StatsFigures, ago: number, locale: string): string {
-  const last = Date.parse(`${to}T00:00:00Z`);
-  return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(last - ago * DAY);
-}
+export const dayOf = ({ to }: StatsFigures, ago: number, locale: string) =>
+  new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(dayStart(to) - ago * DAY);
 
 // ── names ──
 
+export interface StatsAgent {
+  id: string;
+  name: string;
+}
+/** They have a route of their own, but no row among the agents. */
+const FIRST_AGENTS: readonly StatsAgent[] = [
+  { id: 'lead', name: 'Lead' },
+  { id: 'web-search', name: 'Web Search' },
+];
+
+/** They stand before the agents that work for another. */
+const SERVICES = ['explore', 'maintainer'];
+
+/** The built-in agents of this app as its Workflows page has them; until they are read, those the figures are about. */
+export function statsAgents(
+  live: ReadonlyArray<{ id: string; label: string; custom: boolean; contact: boolean }>,
+  figures?: StatsFigures | null
+): StatsAgent[] {
+  const own = live.filter(({ custom, contact }) => !custom && !contact).map(({ id, label }) => ({ id, name: label }));
+  const told = Object.keys(figures?.picks ?? {}).filter((id) => !FIRST_AGENTS.some((first) => first.id === id));
+  const known = own.length ? own : told.map((id) => ({ id, name: titled(id) }));
+  const services = SERVICES.flatMap((service) => known.find(({ id }) => id === service) ?? []);
+  return [...FIRST_AGENTS, ...services, ...known.filter((agent) => !services.includes(agent))];
+}
+
 /** The ink a provider or a maker has in every picture of the window, by the names stats.css has them under; what has none
  *  is grey. */
-const INKS: Record<string, string> = {
-  anthropic: 'purple',
-  openai: 'teal',
-  google: 'mauve',
-  antigravity: 'mauve',
-  xai: 'gold',
-  opencode: 'green',
-  meta: 'blue',
-};
-const inkOf = (ink: string) => `var(--stats-${ink})`;
-export const statsInk = (id: string) => inkOf(INKS[id] ?? 'grey');
-
-/** The subscriptions: one name for a provider wherever it stands, the id its mark is drawn from, and what its plans are
- *  called in full. */
-const SUBSCRIPTIONS: Record<string, { name: string; icon: string; plan?: string; ink?: string }> = {
-  anthropic: { name: 'Anthropic', icon: 'anthropic', plan: 'Claude' },
-  openai: { name: 'OpenAI', icon: 'openai', plan: 'ChatGPT' },
-  antigravity: { name: 'Antigravity', icon: 'antigravity-oauth' },
-  xai: { name: 'Grok', icon: 'xai', plan: 'Grok' },
-  opencode: { name: 'OpenCode', icon: 'opencode-go-oauth' },
-  meta: { name: 'Muse', icon: 'muse-code-oauth', plan: 'Muse' },
-  'command-code': { name: 'Command Code', icon: 'command-code-oauth', plan: 'Command Code', ink: 'orange' },
-  mimo: { name: 'MiMo', icon: 'mimo-oauth', plan: 'MiMo', ink: 'sky' },
-  cursor: { name: 'Cursor', icon: 'cursor-oauth', plan: 'Cursor', ink: 'rose' },
-  devin: { name: 'Devin', icon: '', plan: 'Devin', ink: 'lime' },
-};
+const INKS = new Map([
+  ['anthropic', 'purple'],
+  ['openai', 'teal'],
+  ['google', 'mauve'],
+  ['antigravity', 'mauve'],
+  ['xai', 'gold'],
+  ['opencode', 'green'],
+  ['meta', 'blue'],
+  ['command-code', 'orange'],
+  ['mimo', 'sky'],
+  ['cursor', 'rose'],
+  ['devin', 'lime'],
+]);
+export const statsInk = (id: string) => `var(--stats-${INKS.get(id) ?? 'grey'})`;
 
 /** "ai-ultra-5x" as "AI Ultra 5x". */
 const titled = (id: string) =>
@@ -469,48 +596,73 @@ const titled = (id: string) =>
     .map((word) => (word === 'ai' ? 'AI' : word.charAt(0).toUpperCase() + word.slice(1)))
     .join(' ');
 
+/** The providers whose id in the figures is not the one they have here. */
+const SIGNED_IN_AS = new Map([
+  ['xai', 'grok'],
+  ['meta', 'muse-code'],
+  ['opencode', 'opencode-go'],
+]);
+/** The provider of this app a subscription belongs to. */
+function providerOf(id: string): string | null {
+  const provider = `${SIGNED_IN_AS.get(id) ?? id}-oauth`;
+  return subscriptionLabel(provider) ? provider : null;
+}
+/** Shorter than this app has them elsewhere: they stand over a column. */
+const SHORT_NAMES = new Map([
+  ['meta', 'Muse'],
+  ['opencode', 'OpenCode'],
+]);
+
+/** A subscription: one name for a provider wherever it stands, and the id its mark is drawn from. */
 export function subscriptionOf(id: string): { name: string; icon: string; ink: string } {
-  const known = SUBSCRIPTIONS[id];
-  return known
-    ? { name: known.name, icon: known.icon, ink: known.ink ? inkOf(known.ink) : statsInk(id) }
-    : { name: titled(id), icon: '', ink: statsInk(id) };
+  const provider = providerOf(id);
+  const name = SHORT_NAMES.get(id) ?? (provider ? usageProviderLabel(providerDisplayName(provider)) : titled(id));
+  return { name, icon: provider ?? '', ink: statsInk(id) };
 }
 export const planName = titled;
+/** What the plans of a provider are sold under, where that is not its name here. */
+const PLAN_BRANDS = new Map([
+  ['openai', 'ChatGPT'],
+  ['meta', 'Muse'],
+  ['antigravity', ''],
+  ['opencode', ''],
+]);
 export function planFullName(provider: string, tier: string): string {
   if (provider === 'opencode' && tier === 'go') return 'OpenCode Go';
-  return [SUBSCRIPTIONS[provider]?.plan, titled(tier)].filter(Boolean).join(' ');
+  const brand = PLAN_BRANDS.get(provider) ?? subscriptionLabel(providerOf(provider) ?? '');
+  return [brand, titled(tier)].filter(Boolean).join(' ');
 }
 
 /** The makers of models: the name in the list of choices, and the id its mark is drawn from. */
-export const MAKERS: Record<string, { name: string; icon?: string }> = {
-  anthropic: { name: 'Anthropic', icon: 'anthropic' },
-  openai: { name: 'OpenAI', icon: 'openai' },
-  google: { name: 'Google', icon: 'google' },
-  xai: { name: 'xAI', icon: 'xai' },
-  deepseek: { name: 'DeepSeek', icon: 'deepseek' },
-  moonshot: { name: 'Moonshot AI' },
-  zai: { name: 'Z.ai' },
-  alibaba: { name: 'Alibaba' },
-  minimax: { name: 'MiniMax' },
-  xiaomi: { name: 'Xiaomi', icon: 'mimo' },
-  mistral: { name: 'Mistral' },
-  meta: { name: 'Meta', icon: 'muse-code-oauth' },
-};
+const MAKERS = new Map<string, { name: string; icon?: string }>([
+  ...['anthropic', 'openai', 'xai', 'deepseek'].map(
+    (id) => [id, { name: usageProviderLabel(providerDisplayName(id)), icon: id }] as const
+  ),
+  ['google', { name: 'Google', icon: 'google' }],
+  ['moonshot', { name: 'Moonshot AI' }],
+  ['zai', { name: 'Z.ai' }],
+  ['alibaba', { name: 'Alibaba' }],
+  ['minimax', { name: 'MiniMax' }],
+  ['xiaomi', { name: 'Xiaomi', icon: 'mimo' }],
+  ['mistral', { name: 'Mistral' }],
+  ['meta', { name: 'Meta', icon: 'muse-code' }],
+]);
+export const makerMark = (maker: string) => MAKERS.get(maker)?.icon;
+export const makerNames = () => [...MAKERS].map(([id, { name }]) => ({ id, name }));
 
-const LANGUAGES: Record<string, string> = {
-  typescript: 'TypeScript',
-  javascript: 'JavaScript',
-  csharp: 'C#',
-  cpp: 'C++',
-  objc: 'Objective-C',
-  php: 'PHP',
-  bash: 'Bash',
-  powershell: 'PowerShell',
-  sql: 'SQL',
-  html: 'HTML',
-  css: 'CSS',
-};
-export const languageName = (id: string) => LANGUAGES[id] ?? titled(id);
+const LANGUAGES = new Map([
+  ['typescript', 'TypeScript'],
+  ['javascript', 'JavaScript'],
+  ['csharp', 'C#'],
+  ['cpp', 'C++'],
+  ['objc', 'Objective-C'],
+  ['php', 'PHP'],
+  ['powershell', 'PowerShell'],
+  ['sql', 'SQL'],
+  ['html', 'HTML'],
+  ['css', 'CSS'],
+]);
+export const languageName = (id: string) => LANGUAGES.get(id) ?? titled(id);
 
 /** The app's own name of a model; one it has no name for is read from its id. */
 export function statsModelName(model: string): string {

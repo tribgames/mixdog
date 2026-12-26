@@ -1,6 +1,6 @@
 // What stands under the bars while the figures load: nobody reads it, it gives the page its places and the bars their
 // lengths.
-import { readStatsFigures, STATS_AGENTS, type StatsFigures } from './stats-figures';
+import { readStatsFigures, type StatsFigures } from './stats-figures';
 
 const MODELS = [
   ['anthropic', 'claude-opus-5', 'high'],
@@ -18,6 +18,7 @@ const PLANS = [
   ['opencode', 5, ['go', 'go-plus', 'go-teams']],
   ['meta', 4, ['everyday', 'high', 'power', 'maximum']],
 ] as const;
+const AGENTS = ['lead', 'web-search', 'explore', 'maintainer', 'worker', 'heavy-worker', 'reviewer', 'advisor'];
 const ADDONS = {
   extensions: ['git', 'memory', 'browser', 'autoEffort', 'visualize', 'office', 'tidy', 'media', 'voice', 'computer'],
   connectors: ['gmail', 'notion', 'google-calendar', 'google-drive', 'jira', 'linear', 'supabase', 'vercel', 'sentry'],
@@ -50,11 +51,9 @@ function placeholder(): StatsFigures | null {
     kind: 'mixdog-stats',
     v: 1,
     to: '2026-01-31',
-    picks: Object.fromEntries(
-      STATS_AGENTS.map(({ id }) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])
-    ),
+    picks: Object.fromEntries(AGENTS.map((id) => [id, rows.slice(0, 3).map((row) => ({ ...row, share: 33 }))])),
     share: { all: rows, lead: rows.map((row) => ({ ...row, gain: 3.3 })) },
-    speed: Object.fromEntries(['all', ...STATS_AGENTS.map(({ id }) => id)].map((id) => [id, speeds])),
+    speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
     trend: rows.slice(0, 6).map(({ maker, model }, index) => ({
       ...{ maker, model },
       kept: month(92 - index * 3),

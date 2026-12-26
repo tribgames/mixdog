@@ -17,6 +17,7 @@ import {
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../i18n';
+import { useMobileBack } from '../mobile-back';
 import { usePhoneSurfaceMarked } from '../mobile-surface';
 import type { SettingsSection } from '../slash-commands';
 import { Dialog } from '../ui/dialog';
@@ -27,14 +28,14 @@ import { DashboardPage } from './stats-dashboard';
 import {
   hasDays,
   languageName,
-  MAKERS,
+  makerNames,
   NO_FIGURES,
   sharesOf,
   type SpeedSort,
-  STATS_AGENTS,
   STATS_PERIODS,
   type StatsFigures,
   type StatsPeriod,
+  statsAgents,
   sweetsOf,
   type TrendFact,
   trendFacts,
@@ -52,7 +53,7 @@ import {
   SpeedTrendPage,
   type StatsView,
 } from './stats-pages';
-import { Empty, hinted, LayoutContext, LoadingContext, type StatsLayout, StatsScroller } from './stats-parts';
+import { Empty, LayoutContext, LoadingContext, type StatsLayout, StatsScroller, told } from './stats-parts';
 import { placeholderFigures } from './stats-placeholder';
 import { type StatsApi, useStatsRoutes } from './stats-routes';
 import { SweetPage } from './stats-sweet';
@@ -336,6 +337,7 @@ export default function StatsWindow({
   const loading = !ready || (answer === undefined && !held.current);
   const shown = loading ? { figures: placeholderFigures(), days } : held.current;
 
+  const agents = useMemo(() => statsAgents(routes.agents, shown?.figures), [routes.agents, shown?.figures]);
   // Kept code alone is told by language, of all agents together.
   const languages = (typeof answer === 'object' ? answer : held.current?.figures)?.languages ?? [];
   const lang = page === 'speed' && languages.some((one) => one.lang === spoken) ? spoken : 'all';
@@ -343,7 +345,7 @@ export default function StatsWindow({
     one === 'lang' ? loading || languages.length > 0 : one !== 'agent' || lang === 'all'
   );
   const facts = shown?.figures && page === 'speedTrend' ? trendFacts(shown.figures) : [];
-  const told = facts.includes(fact) ? fact : (facts[0] ?? fact);
+  const trend = facts.includes(fact) ? fact : (facts[0] ?? fact);
 
   // A page is there once any period that was read has something for it; until one was, all of them are.
   const answers = STATS_PERIODS.map((one) => figures.of(one)).filter((one) => one !== undefined && one !== 'offline');
@@ -354,6 +356,8 @@ export default function StatsWindow({
     onClose();
     onOpenSettings?.(section);
   };
+  // The window's own way back closes it: on a page this one comes before it.
+  useMobileBack(phone && !listing, () => setListing(true));
   const goTo = (next: PageId) => {
     setPage(next);
     setListing(false);
@@ -363,7 +367,7 @@ export default function StatsWindow({
 
   const makers = useMemo(() => {
     const found = new Set(typeof answer === 'object' ? sharesOf(answer).map(({ maker }) => maker) : []);
-    return Object.entries(MAKERS).filter(([id]) => !found.size || found.has(id) || id === models);
+    return makerNames().filter(({ id }) => !found.size || found.has(id) || id === models);
   }, [answer, models]);
   const filter =
     loading || models === 'all' || !choices.includes('models')
@@ -389,6 +393,7 @@ export default function StatsWindow({
     }
     const view: StatsView = {
       figures: known ?? NO_FIGURES,
+      agents,
       filter,
       agent,
       sort,
@@ -429,7 +434,7 @@ export default function StatsWindow({
           />
         );
       case 'speedTrend':
-        return <SpeedTrendPage figures={view.figures} fact={told} opened={model} />;
+        return <SpeedTrendPage figures={view.figures} fact={trend} opened={model} />;
       case 'sweet':
         return <SweetPage view={view} />;
       case 'plans':
@@ -479,7 +484,7 @@ export default function StatsWindow({
       {facts.length > 1 && (
         <Segmented
           label={t('View')}
-          value={told}
+          value={trend}
           fill={phone}
           options={facts.map((key) => ({ value: key, label: speedFacts()[key].name }))}
           onChange={(key) => setFact(key as TrendFact)}
@@ -508,7 +513,7 @@ export default function StatsWindow({
           value={agent}
           options={[
             { value: 'all', label: t('All agents') },
-            ...STATS_AGENTS.map(({ id, name }) => ({ value: id, label: name })),
+            ...agents.map(({ id, name }) => ({ value: id, label: name })),
           ]}
           onChange={setAgent}
         />
@@ -521,7 +526,7 @@ export default function StatsWindow({
           options={[
             { value: 'all', label: t('All models') },
             { value: 'ready', label: t('Usable models') },
-            ...makers.map(([id, { name }]) => ({ value: id, label: name })),
+            ...makers.map(({ id, name }) => ({ value: id, label: name })),
           ]}
           onChange={setModels}
         />
@@ -553,7 +558,7 @@ export default function StatsWindow({
             type="button"
             className="pubstats-hint pubstats-title"
             aria-label={`${title}, ${hint}`}
-            {...hinted(hint)}
+            {...told(hint)}
           >
             {title}
           </button>

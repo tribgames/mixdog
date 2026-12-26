@@ -301,7 +301,9 @@ export function CurveChart({
     <button type="button" aria-pressed={curve === front} onClick={() => onFront(curve.id)}>
       <span>
         {!side && <i />}
-        <Word>{curve.name}</Word>
+        <span>
+          <Word>{curve.name}</Word>
+        </span>
         {curve.note && side > 140 && (
           <small>
             <Word>{curve.note}</Word>

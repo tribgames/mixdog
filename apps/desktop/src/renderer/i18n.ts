@@ -181,6 +181,7 @@ i18next.addResourceBundle('en', 'translation', {
   'Statistics: Used': 'Used',
   'Statistics: Limit': 'Limit',
   'Statistics: Rising': 'Rising',
+  'Statistics: New': 'NEW',
   'Statistics: Time': 'Time',
   'Statistics: Recommended': 'Recommended',
   'Model rule: Lead': 'Lead',

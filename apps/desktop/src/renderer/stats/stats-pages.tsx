@@ -6,7 +6,6 @@ import { ConnectorIcon } from '../connector-icon';
 import { ConnectorLoginDialogs } from '../connector-login-dialogs';
 import { uiFormatLocale, t } from '../i18n';
 import { ProviderIcon } from '../provider-display';
-import { formatTurnDuration } from '../text-format';
 import { ConnectorAct, connectorName, extensionName, useConnectorServers, useStatsExtensions } from './stats-addons';
 import { PlanFlow, Rod, Spark } from './stats-charts';
 import { CurveChart, spanOf, stepOf } from './stats-curves';
@@ -25,7 +24,7 @@ import {
   type SpeedSort,
   speedSort,
   speedsOf,
-  STATS_AGENTS,
+  type StatsAgent,
   type StatsFigures,
   statsInk,
   statsModelName,
@@ -33,6 +32,7 @@ import {
   type TrendFact,
   valueOn,
 } from './stats-figures';
+import { duration, percent, perSecond, perTask, seconds, tokens, whole } from './stats-format';
 import {
   Act,
   Cell,
@@ -42,17 +42,19 @@ import {
   inked,
   ModelMark,
   ModelName,
-  percent,
   Rank,
   StatsList,
   useStatsLayout,
   Word,
 } from './stats-parts';
 import type { StatsApi, StatsRoutes } from './stats-routes';
+import { uiNumber } from '../ui-format';
 
 /** What every page is drawn from. */
 export interface StatsView {
   figures: StatsFigures;
+  /** The agents of this app, in its order. */
+  agents: readonly StatsAgent[];
   filter?: ModelFilter;
   /** `all`, or the id of an agent. */
   agent: string;
@@ -66,28 +68,27 @@ export const collecting = () => <Empty text={t('Collecting data')} />;
 export const nothing = ({ filter }: StatsView) => (filter ? <Empty text={t('No models')} /> : collecting());
 
 /** The button of a recommendation: only what a connected provider runs can be set, the rest leads to connecting one. */
-function PickAct({ view, agent, row }: { view: StatsView; agent: { id: string; name: string }; row: PickRow }) {
+function PickAct({ view, agent, row }: { view: StatsView; agent: StatsAgent; row: PickRow }) {
   const { routes } = view;
-  if (!routes.ready) return <span className="pubstats-act" />;
-  const usable = routes.routeOf(agent.id, row) !== null;
-  const key = `${agent.id} ${row.model}`;
+  const place = routes.placeOf(agent.id, row);
+  const usable = place !== 'elsewhere';
   return (
     <Act
-      used={usable && routes.inUse(agent.id, row)}
+      used={place === 'unknown' ? undefined : place === 'used'}
       label={usable ? t('Apply') : t('Connect')}
       name={`${agent.name} ${statsModelName(row.model)}`}
-      busy={routes.saving === key}
-      disabled={Boolean(routes.saving)}
-      onPress={() => (usable ? void routes.apply(key, [{ agent: agent.id, row }]) : view.onConnectProvider())}
+      busy={routes.isSaving(agent.id, row)}
+      disabled={routes.saving}
+      onPress={() => (usable ? void routes.apply(agent.id, row) : view.onConnectProvider())}
     />
   );
 }
 
 export function PicksPage({ view }: { view: StatsView }) {
-  const { figures, filter } = view;
-  const all = STATS_AGENTS.map((agent) => ({ agent, rows: picksOf(figures, agent.id, filter) })).filter(
-    ({ rows }) => rows.length
-  );
+  const { figures, filter, agents } = view;
+  const all = agents
+    .map((agent) => ({ agent, rows: picksOf(figures, agent.id, filter) }))
+    .filter(({ rows }) => rows.length);
   if (!all.length) return nothing(view);
   return (
     <div className="pubstats-page">
@@ -99,12 +100,12 @@ export function PicksPage({ view }: { view: StatsView }) {
               {rows.map((row, index) => (
                 <li key={row.model}>
                   <span className="pubstats-place">
-                    <Word>{index + 1}</Word>
+                    <Word>{uiNumber(index + 1)}</Word>
                   </span>
                   <ModelMark maker={row.maker} model={row.model} />
                   <ModelName model={row.model} effort={row.effort} />
                   <b className="pubstats-big">
-                    <Word>{`${Math.round(row.share)}%`}</Word>
+                    <Word>{`${uiNumber(Math.round(row.share))}%`}</Word>
                   </b>
                   <PickAct view={view} agent={agent} row={row} />
                 </li>
@@ -172,12 +173,6 @@ export function SharePage({ view }: { view: StatsView }) {
   );
 }
 
-export const thousands = (tokens: number) =>
-  `${tokens >= 9_950 ? Math.round(tokens / 1000) : (tokens / 1000).toFixed(1)}k`;
-
-/** Published as whole per cents. */
-export const whole = (value: number) => `${Number(value.toFixed(1))}%`;
-
 /** What the columns of 모델 성능 are called and mean, what they say, and what a figure that is missing means. */
 export const speedFacts = (): Record<
   SpeedFact,
@@ -187,31 +182,31 @@ export const speedFacts = (): Record<
   taskTokens: {
     name: t('Tokens per task'),
     tip: t('All tokens of one task'),
-    say: thousands,
+    say: tokens,
     none: t('No measurement'),
   },
   taskLimit: {
     name: t('Limit per task'),
     tip: t('Of a $20 subscription'),
-    say: (value) => `${value < 1 ? Number(value.toPrecision(2)) : value.toFixed(1)}%`,
+    say: perTask,
     none: t('No such subscription'),
   },
   taskMs: {
     name: t('Time per task'),
     tip: t('Without waiting for you'),
-    say: (value) => formatTurnDuration(value) || formatTurnDuration(1000),
+    say: duration,
     none: t('No measurement'),
   },
   tokS: {
     name: 'tok/s',
     tip: t('Output tokens per second'),
-    say: (value) => String(Math.round(value)),
+    say: perSecond,
     none: t('Speed not provided'),
   },
   ttftMs: {
     name: 'TTFT',
     tip: t('Time to the first token'),
-    say: (value) => t('{{seconds}}s', { seconds: (value / 1000).toFixed(1) }),
+    say: seconds,
     none: t('Speed not provided'),
   },
 });
@@ -223,7 +218,7 @@ export function speedFigure(
 ): ReactNode {
   const value = row[key];
   return value === undefined ? (
-    <span className="pubstats-none" title={none}>
+    <span className="pubstats-none" {...hinted(none)}>
       —
     </span>
   ) : (
@@ -390,8 +385,10 @@ const TREND_MODELS = 6;
 const KEPT_LATER = 7;
 
 /** A time as its curve has it: beyond a minute to ten seconds. */
-const roundTime = (ms: number) =>
-  Math.max(1000, ms < 59_500 ? Math.round(ms / 1000) * 1000 : Math.round(ms / 10_000) * 10_000);
+const roundTime = (ms: number) => {
+  const step = ms < 1000 ? 1 : ms < 59_500 ? 1000 : 10_000;
+  return Math.round(ms / step) * step;
+};
 
 /** 성능 추이: one figure of the most used Lead models over the days; the one that was pressed stands in front. */
 export function SpeedTrendPage({
@@ -429,7 +426,7 @@ export function SpeedTrendPage({
     };
   });
   const values = curves.flatMap(({ days: line }) => line.map(({ value }) => value));
-  const top = Math.max(...values) * 1.12;
+  const top = Math.max(...values) * 1.12 || 1;
   const scale = {
     // A difference of a few points would not show from nothing.
     kept: {
@@ -441,9 +438,9 @@ export function SpeedTrendPage({
     taskMs: {
       top,
       step: stepOf([15_000, 30_000, 60_000, 120_000, 300_000, 600_000, 1_200_000], top, 6.6),
-      tick: (value: number) => (value ? words.taskMs.say(value) : '0'),
+      tick: (value: number) => (value ? words.taskMs.say(value) : uiNumber(0)),
     },
-    tokS: { top, step: stepOf([5, 10, 20, 50, 100, 200, 500], top, 6.6), tick: String },
+    tokS: { top, step: stepOf([5, 10, 20, 50, 100, 200, 500], top, 6.6), tick: uiNumber },
   }[fact];
   return (
     <div className={tight ? 'pubstats-page pubstats-trend' : 'pubstats-page is-full'}>
@@ -510,7 +507,7 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
               return (
                 <Head key={id} className="pubstats-mix-head">
                   {icon && <ProviderIcon provider={icon} width={size} height={size} />}
-                  <span className={named || !icon ? undefined : 'pubstats-sr'}>{name}</span>
+                  <span className={named || !icon ? undefined : 'sr-only'}>{name}</span>
                 </Head>
               );
             })}
@@ -549,7 +546,7 @@ export function MixPage({ view: { figures } }: { view: StatsView }) {
                         className={on[at] ? 'pubstats-dot is-on' : 'pubstats-dot'}
                         style={inked(ink, { gridColumn: at + 2 })}
                       >
-                        {on[at] && <span className="pubstats-sr">{name}</span>}
+                        {on[at] && <span className="sr-only">{name}</span>}
                       </Cell>
                     );
                   })}
@@ -655,10 +652,10 @@ function AddonsPage({
                 </Cell>
               )}
               <Cell className="pubstats-end">
-                <Word>{`${row.used}%`}</Word>
+                <Word>{whole(row.used)}</Word>
               </Cell>
               <Cell className="pubstats-end pubstats-big">
-                <Word>{`${row.on}%`}</Word>
+                <Word>{whole(row.on)}</Word>
               </Cell>
               <Cell className="pubstats-end">{act(row.id, name)}</Cell>
             </>
@@ -679,14 +676,14 @@ export function ExtensionsPage({
   /** Opens the settings that install the extension asked for. */
   onInstall(): void;
 }) {
-  const { inUse, adding, add } = useStatsExtensions(api, onInstall);
+  const { stateOf, adding, add } = useStatsExtensions(api, onInstall);
   return (
     <AddonsPage
       kind="extensions"
       figures={figures}
       act={(id, name) => (
         <Act
-          used={inUse(id)}
+          used={stateOf(id)?.on}
           label={t('Add')}
           name={name}
           busy={adding === id}
