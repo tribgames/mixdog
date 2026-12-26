@@ -104,15 +104,10 @@ pub(super) async fn close_cancelled(
             };
         } else {
             // The shown reply is the item of the partial text it ends as, with the segments it was shown as.
-            let shown = if message.role() == Role::Assistant { lock(&sink.streaming).take() } else { None };
+            let (shown, named) = if message.role() == Role::Assistant { lock(&sink.streaming).take() } else { Default::default() };
             body = row_of(message);
-            iid = match shown {
-                Some((iid, named)) => {
-                    with_shown(&mut body, named);
-                    iid
-                }
-                None => new_item_id(),
-            };
+            with_shown(&mut body, named);
+            iid = shown.unwrap_or_else(new_item_id);
             rows.record(message, body.clone());
             let role = finalized_role(message);
             let item = ItemCommit {

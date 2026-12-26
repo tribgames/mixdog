@@ -9,7 +9,7 @@ import { renderedFallbackCode } from './MarkdownSourceFallback';
 import { readCachedStreamingMarkdownAst, syncMarkdownParser } from './markdown-worker-client';
 import { extractPastedTextMarkers, sentPastes, storedPasteRead } from './transcript-attachments';
 import { isVisibleTranscriptItem, sentPastePreview, userTranscriptDisplayText } from './transcript-row';
-import type { TranscriptRowModel } from './transcript-rows';
+import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 
 /** A row that holds the query. `index` is the row's place in the rows it was found in, read at once and never kept. */
 export interface FindMatch {
@@ -192,7 +192,7 @@ function rowText(row: TranscriptRowModel, sources: FindSources): RowText | null 
     const shown = replyText(String(reply.text || ''));
     text = shown === null ? null : { shown: foldCase(shown), folded: '' };
   } else if (row._tag === 'ToolActivity') {
-    text = { shown: '', folded: toolItemsFindText(row.items) };
+    text = { shown: '', folded: toolItemsFindText(groupSteps(row)) };
   }
   if (text) sources.reading?.rowTexts.set(source, text);
   return text;

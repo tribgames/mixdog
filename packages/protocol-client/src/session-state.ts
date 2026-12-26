@@ -950,20 +950,34 @@ function beforeText(s: SessionFold, method: string, p: Obj): SessionFold {
   return s.held && shownIn(s.held, item.id) ? s : withLiveHeld(s);
 }
 
-/** `s` with the thinking `method` tells of: begun, or grown by a delta; undefined when it tells of none. */
+/** `s` with the thinking `method` tells of: begun, or grown by a delta; undefined when it tells of none. The text live as it
+ *  says its first word is held (`withLiveHeld`): the thought stands after it. */
 function withThinking(s: SessionFold, method: string, p: Obj): SessionFold | undefined {
+  const at = (thought: Thought): SessionFold => ({ ...(thought.said ? withLiveHeld(s) : s), thought });
   if (method === 'item/reasoning/textDelta') {
     const id = String(p.itemId);
     const delta = typeof p.delta === 'string' ? p.delta : '';
     const { thought } = s;
-    if (thought?.id !== id) return { ...s, thought: thoughtOf(id, delta, p.turnId) };
-    return { ...s, thought: { ...thought, text: thought.text + delta, said: thought.said || /\S/.test(delta) } };
+    if (thought?.id !== id) return at(thoughtOf(id, delta, p.turnId));
+    return at({ ...thought, text: thought.text + delta, said: thought.said || /\S/.test(delta) });
   }
   const item = asObj(p.item);
   if (method !== 'item/started' || item.type !== 'reasoning') return undefined;
-  const thought = thoughtOf(String(item.id), thoughtText(item), p.turnId);
+  const begun = at(thoughtOf(String(item.id), thoughtText(item), p.turnId));
   // The item is held from here on, as one with a row is.
-  return s.held ? { ...s, thought } : { ...s, thought, coreItems: holding(s.coreItems ?? [], item) };
+  return s.held ? begun : { ...begun, coreItems: holding(begun.coreItems ?? [], item) };
+}
+
+/** `s` without the row that holds the text `id` (`withLiveHeld`), and that text: an older core goes on with the text it had
+ *  begun before a thought. */
+function resumed(s: SessionFold, id: string): { s: SessionFold; text: string } {
+  const row = s.items[placeOfRow(s.items, id)];
+  if (!row || !isHeldText(row)) return { s, text: '' };
+  const loose = (s.loose ?? []).filter((held) => held !== row);
+  const left = s.held
+    ? withHeld(s, s.held, loose, false, NO_POSITIONS)
+    : withoutItems(s, (held) => held === row, s.live);
+  return { s: left, text: String(row.text) };
 }
 
 /** `s` as `method` leaves its thinking: none once its item ends, or its turn, or the history it stood in. */
@@ -1017,13 +1031,27 @@ const withField = (s: SessionFold, key: string, value: Json | undefined): Sessio
 /** Rows of the snapshot's items, yielding every `ITEMS_PER_STEP` so a long transcript folds in budgeted turns. The merged transcript
  * is built in steps too and cached before the state is returned, so the first read does not pay for it. */
 const ITEMS_PER_STEP = 16;
+
+/** The reply a snapshot tells as streaming, and how many of its rows came before it. */
+interface Streaming {
+  readonly item: Obj;
+  readonly row: Obj;
+  readonly after: number;
+}
+/** `streaming` among `items` once something follows it: a text whose record is still to come stands as the row the feed left
+ *  it (`withLiveHeld`). */
+function holdStreamed(items: Obj[], { item, row, after }: Streaming): void {
+  if (!/\S/.test(String(row.text))) return;
+  rowItems.set(row, String(item.id));
+  provisionalRows.add(row);
+  items.splice(after, 0, row);
+}
 function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
   const p = asObj(snapshot);
   const source = Array.isArray(p.items) ? p.items : [];
   const items: Obj[] = [];
   const coreItems: string[] = [];
-  // The reply streaming, and how many of the snapshot's rows came before it.
-  let streaming: { item: Obj; row: Obj; after: number } | null = null;
+  let streaming: Streaming | null = null;
   let thought: Thought | null = null;
   for (let i = 0; i < source.length; i++) {
     const item = asObj(source[i]);
@@ -1031,21 +1059,22 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     if (id !== undefined) coreItems.push(id);
     if (isLiveThought(item)) {
       thought = thoughtOf(String(id), thoughtText(item), asObj(item.meta).turnId);
+      if (streaming && thought.said) {
+        holdStreamed(items, streaming);
+        streaming = null;
+      }
       continue;
     }
     // The reply the turn is streaming (the core's in-progress item, its text so far) is the live row `item/started` and its deltas
     // made, not a settled row: a snapshot taken mid-stream folds to the state the live feed had, and the next delta extends it.
     const row = item.type === 'agentMessage' && asObj(item.meta).status === 'inProgress' ? rowOf(item) : null;
     if (row) {
-      // A text that streamed before it, its record still to come, stands as the row the feed left it (`withLiveHeld`).
-      if (streaming && /\S/.test(String(streaming.row.text))) {
-        rowItems.set(streaming.row, String(streaming.item.id));
-        provisionalRows.add(streaming.row);
-        items.splice(streaming.after, 0, streaming.row);
-      }
+      if (streaming) holdStreamed(items, streaming);
       streaming = { item, row, after: items.length };
     } else {
-      const provisional = isProvisionalToolItem(item, 'snapshot');
+      // A window's records are its units: a text beside them has settled ahead of its own.
+      const provisional =
+        isProvisionalToolItem(item, 'snapshot') || (p.window !== undefined && item.type === 'agentMessage');
       for (const folded of rowsOf(item)) {
         if (id !== undefined) rowItems.set(folded, id);
         if (provisional) provisionalRows.add(folded);
@@ -1171,27 +1200,25 @@ export const sessionReducer: ThreadReducer<SessionFold> = {
         const id = String(p.itemId);
         const delta = typeof p.delta === 'string' ? p.delta : '';
         const turnId = typeof p.turnId === 'string' && p.turnId ? p.turnId : '';
-        let live: Live;
         if (s.live?.id === id) {
           const base =
             turnId && !s.live.identity.turnId ? { ...s.live, identity: { ...s.live.identity, turnId } } : s.live;
-          live = appendLive(base, delta);
-        } else {
-          live = {
-            id,
-            identity: {
-              id,
-              kind: 'assistant',
-              streaming: true,
-              ...(turnId ? { turnId } : {}),
-              textEpoch: newTextEpoch(),
-              follows: drawnRowBefore(s.items),
-            },
-            ...splitLive(delta),
-            after: rowBefore(s.items),
-          };
+          return withLive(s, appendLive(base, delta));
         }
-        return withLive(s, live);
+        const { s: left, text } = resumed(s, id);
+        return withLive(left, {
+          id,
+          identity: {
+            id,
+            kind: 'assistant',
+            streaming: true,
+            ...(turnId ? { turnId } : {}),
+            textEpoch: newTextEpoch(),
+            follows: drawnRowBefore(left.items),
+          },
+          ...splitLive(text + delta),
+          after: rowBefore(left.items),
+        });
       }
       case 'thread/historyReset': {
         // `hasOlder` speaks of the core's own window (mutation.rs `history_reset`), which may reach further back than this

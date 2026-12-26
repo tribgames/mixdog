@@ -99,7 +99,7 @@ pub(super) struct PortObserver {
     pub(super) streaming: Arc<Mutex<Segments>>,
     /// The Reasoning item the thinking text streams into, until the model moves on to text,
     /// tool calls or its usage report.
-    pub(super) reasoning: Mutex<Option<(ItemId, String)>>,
+    pub(super) reasoning: Mutex<Option<Thought>>,
     /// The tools of the latest request (`result.lastSendTools`).
     pub(super) last_send_tools: Mutex<Arc<[mixdog_core_api::domain::provider::ToolDefinition]>>,
     pub(super) chunked: ChunkReporting,
@@ -239,17 +239,24 @@ impl PortObserver {
         }
     }
 
+    /// The text shown before a thought is final as it begins, and text after it is a segment of its own.
     pub(super) fn reasoning(&self, text: String) {
         let id = {
             let mut open = lock(&self.reasoning);
             match open.as_mut() {
-                Some((id, all)) => {
-                    all.push_str(&text);
-                    id.clone()
+                Some(thought) => {
+                    thought.text.push_str(&text);
+                    thought.id.clone()
+                }
+                // No word yet: the model thinks, and no thought is shown that could cut the text around it.
+                None if text.trim().is_empty() => {
+                    let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
+                    return;
                 }
                 None => {
-                    let id = new_item_id();
-                    *open = Some((id.clone(), text.clone()));
+                    self.settle_text();
+                    let (id, now) = (new_item_id(), self.clock.now_ms());
+                    *open = Some(Thought { id: id.clone(), text: text.clone(), started_at: now, at: now });
                     let item = ThreadItem::Reasoning { id: id.clone(), summary: Vec::new(), content: Vec::new(), meta: ItemMeta::default() };
                     let _ = self.out.send(Shown::Started(item));
                     id
@@ -260,18 +267,24 @@ impl PortObserver {
     }
 
     /// The model moved on (text, tool calls, usage) or the run ended: the open Reasoning item is
-    /// complete, with all its thinking text.
+    /// complete, with all its thinking text. One that came after something its response showed is stored with the response's
+    /// message, where it stood; any other is a row ahead of it.
     pub(super) fn end_reasoning(&self) {
-        let done = lock(&self.reasoning).take();
-        if let Some((id, text)) = done {
-            let _ = self.out.send(Shown::ReasoningDone(id, text));
-        }
+        let Some(mut thought) = lock(&self.reasoning).take() else { return };
+        thought.at = self.clock.now_ms();
+        let mut streaming = lock(&self.streaming);
+        let _ = self.out.send(if streaming.shows() {
+            streaming.thought(thought.clone());
+            Shown::ThoughtSettled(thought)
+        } else {
+            Shown::ReasoningDone(thought.id, thought.text)
+        });
     }
 
     /// The run ended quietly: the thinking it held shows no row.
     pub(super) fn withdraw_reasoning(&self) {
-        if let Some((id, _)) = lock(&self.reasoning).take() {
-            let _ = self.out.send(Shown::ReasoningDone(id, String::new()));
+        if let Some(thought) = lock(&self.reasoning).take() {
+            let _ = self.out.send(Shown::ReasoningDone(thought.id, String::new()));
         }
     }
     /// `text` is shown: the reply's own, or an `update`.
@@ -453,9 +466,10 @@ impl RunObserver for PortObserver {
             }
             RunEvent::AttemptDisplaySettled => {
                 // The reasoning still open goes with the settle, stored behind the end of the draft's message as its text is.
-                let reasoning = lock(&self.reasoning).take();
-                let segments = lock(&self.streaming).drain_display();
-                self.sink.jobs.settle(segments, reasoning);
+                let open = lock(&self.reasoning).take();
+                let mut parts = lock(&self.streaming).drain_display();
+                parts.extend(open.map(|thought| ShownPart::Thought(Thought { at: self.clock.now_ms(), ..thought })));
+                self.sink.jobs.settle(parts);
                 *lock(&self.attempt) = uuid::Uuid::new_v4();
             }
             RunEvent::Stage(Stage::Notice { message, tone }) => {

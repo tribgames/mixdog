@@ -7,6 +7,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
   useSyncExternalStore,
 } from 'react';
 import { thinkingLabel } from './activity-verbs';
@@ -17,7 +18,7 @@ import { connectorCardIds } from './connectors-model';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { defaultSessionLaneStore } from './session-lane-store';
-import { thoughtTitle } from './thought-text';
+import { thoughtReader, thoughtTitle } from './thought-text';
 import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
 import { transcriptArtifacts } from './transcript-artifacts';
 import { groupSteps, isThought, type ToolActivityRow } from './transcript-rows';
@@ -91,15 +92,15 @@ export function useOpenedWork(sessionId: string, turnKey: string): [open: boolea
   return [open, toggle];
 }
 
-const titles = new WeakMap<object, string>();
-
-function titleOf(thought: Pick<TranscriptItem, 'text' | 'streaming'>): string {
-  let title = titles.get(thought);
-  if (title === undefined) {
-    title = thoughtTitle(String(thought.text ?? ''), thought.streaming === true);
-    titles.set(thought, title);
-  }
-  return title;
+/** Reads the title of the thought it is given, as far as that one has come. */
+function titleReader(): (thought: TranscriptItem) => string {
+  const read = thoughtReader();
+  let last: { thought: TranscriptItem; title: string } | undefined;
+  return (thought) => {
+    if (last?.thought !== thought)
+      last = { thought, title: thoughtTitle(String(thought.text ?? ''), thought.streaming === true, read) };
+    return last.title;
+  };
 }
 
 const liveThoughtOf = (lane: Snapshot | null, id: unknown): TranscriptItem | undefined =>
@@ -132,6 +133,7 @@ function useToldWords(sessionId: string, work: ToolActivityRow | undefined, writ
   const outcomeUnknown = useToolOutcomeUnknown();
   const calls = useMemo(() => (work ? flattenedToolActivityItems(work.items) : []), [work]);
   const last = work && groupSteps(work).at(-1);
+  const [titleOf] = useState(titleReader);
   const title = useLiveThought(sessionId, isThought(last) ? last : undefined, titleOf);
   if (writing) return { text: t('Writing'), unseen: true };
   const running = calls.filter((item) => !toolItemDone(item) && !outcomeUnknown(item.id));

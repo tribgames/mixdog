@@ -31,6 +31,7 @@ const HARNESS = `
   import { TranscriptEnteringContext } from './use-transcript-text-reveal';
   import { defaultSessionLaneStore } from './session-lane-store';
   import { transcriptUnsettled } from './test-support/transcript-settle.mjs';
+  import { toggleToolActivityExpandAll } from './tool-activity-expansion';
 
   const control = { sealed: true };
   // The pane's steer actions (steer-actions.ts): the line under a queued message draws its controls.
@@ -345,6 +346,11 @@ const HARNESS = `
     // The reader presses what 'selector' names.
     press(selector) {
       document.querySelector(selector).click();
+      return untilSettled(shownNow(), false);
+    },
+    // Every call and thought stands open, as by the setting.
+    expandAll() {
+      toggleToolActivityExpandAll();
       return untilSettled(shownNow(), false);
     },
     // The reader left the end and the scroll that took them there is over, as the pane's follow state says.
@@ -1660,6 +1666,28 @@ for (const [surface, options] of [
     assert.deepEqual(errors, []);
   });
 }
+
+test('phone: a thought shows six lines at most wherever it stands open: in a card of its own, by the setting, as it comes', async (t) => {
+  const { page, errors } = await openPage(t, { phone: true });
+  const longest = async (label) => {
+    const lines = await page.evaluate(() =>
+      [...document.querySelectorAll('.thought-words[data-short]')].map(
+        (words) => words.clientHeight / Number.parseFloat(getComputedStyle(words).lineHeight)
+      )
+    );
+    assert.ok(lines.length > 0, `${label}: a thought stands open`);
+    assert.ok(Math.max(...lines) > 5 && Math.max(...lines) <= 6, `${label}: ${lines.join(', ')} lines`);
+  };
+  await page.evaluate((s) => window.fixture.mount(s), THINKING_TURN.at(-1));
+  await page.evaluate(() => window.fixture.press('.tool-activity-header'));
+  await longest('a card the reader opened');
+  await page.evaluate(() => window.fixture.expandAll());
+  await longest('the setting');
+  await page.evaluate((s) => window.fixture.mount(s), running([]));
+  await page.evaluate((s) => window.fixture.step(s), THINKING_TURN[2]);
+  await longest('a thought under way, by the setting');
+  assert.deepEqual(errors, []);
+});
 
 test('a message sent during a thought, a tool or a text, and two in a row: nothing above it moves back', async (t) => {
   const first = queued('q1', 'Also the docs');

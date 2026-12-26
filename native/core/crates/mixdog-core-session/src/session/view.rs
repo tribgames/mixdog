@@ -38,6 +38,8 @@ pub(crate) struct SessionView {
     pub state: ThreadState,
     /// The UI window, oldest first, then the in-progress items.
     pub items: Arc<[Arc<ThreadItem>]>,
+    /// The places among `items` of the rows that settled ahead of their record.
+    settled: Vec<usize>,
     pub has_older: bool,
     /// The history revision the window's records belong to: the lineage of a positioned grant.
     pub lineage: u64,
@@ -117,6 +119,7 @@ impl SessionView {
             summary,
             state: state.thread_state(storage),
             items,
+            settled: state.window.iter().enumerate().filter(|(_, row)| row.settled).map(|(at, _)| at).collect(),
             has_older: state.has_older,
             lineage: state.history_rev,
             tail: StoredTail::default(),
@@ -124,11 +127,12 @@ impl SessionView {
         }
     }
 
-    fn in_progress_items(&self) -> Vec<&ThreadItem> {
+    /// What the running turn shows that no record holds yet.
+    fn unrecorded_items(&self) -> Vec<&ThreadItem> {
         // A record's row is its unit's, whatever its status says.
         let in_progress =
-            |item: &&ThreadItem| matches!(meta(item).status, Some(ItemStatus::InProgress)) && !meta(item).ext.contains_key(super::reads::HISTORY_POSITION);
-        self.items.iter().map(|item| item.as_ref()).filter(in_progress).collect()
+            |item: &ThreadItem| matches!(meta(item).status, Some(ItemStatus::InProgress)) && !meta(item).ext.contains_key(super::reads::HISTORY_POSITION);
+        self.items.iter().enumerate().filter(|(at, item)| self.settled.contains(at) || in_progress(item)).map(|(_, item)| item.as_ref()).collect()
     }
 
     /// Worst-case encoded byte length of a positioned snapshot frame carrying an empty `tail` range (covering the
@@ -142,7 +146,7 @@ impl SessionView {
                 added: vec![WindowAdded { range: TAIL_RANGE.into(), units: Vec::new() }],
                 follow_tail: true,
             };
-            let params = SnapshotParams { thread: &self.summary, state: &self.state, items: self.in_progress_items(), has_older: false, window: Some(window) };
+            let params = SnapshotParams { thread: &self.summary, state: &self.state, items: self.unrecorded_items(), has_older: false, window: Some(window) };
             const OUTER_OVERHEAD: usize = 200;
             super::reads::json_bytes(&params) + super::reads::json_bytes(&self.feed.as_str()) + OUTER_OVERHEAD
         })
@@ -184,9 +188,9 @@ impl SessionView {
     }
 
     /// The positioned snapshot's rows and the range that holds them, as of feed seq `at`: the stored records it
-    /// carries, as units, and beside them only the output still in progress, whatever the window asks for. Every
-    /// settled row is an occurrence of the log and reaches the subscription as its unit: a record shown and not yet
-    /// stored is in neither, and its unit follows once it is stored.
+    /// carries, as units, and beside them only the output still in progress or settled ahead of its record, whatever the
+    /// window asks for. A record's row is an occurrence of the log and reaches the subscription as its unit: a record shown
+    /// and not yet stored is in neither, and its unit follows once it is stored.
     fn positioned(&self, rows: u16, at: u64) -> (Vec<&ThreadItem>, bool, PositionedSnapshotWindow<'_>) {
         let (carried, has_older) = self.carried(rows);
         let older = match carried.first() {
@@ -202,7 +206,7 @@ impl SessionView {
             added: held.then_some(PositionedWindowAdded { range: TAIL_RANGE, units }).into_iter().collect(),
             follow_tail: true,
         };
-        (self.in_progress_items(), has_older, window)
+        (self.unrecorded_items(), has_older, window)
     }
 
     /// Window rows plus in-progress items (status `inProgress`).
@@ -517,7 +521,7 @@ mod has_older_tests {
             follow_tail: true,
         };
         let protocol_params =
-            SnapshotParams { thread: &view.summary, state: &view.state, items: view.in_progress_items(), has_older: true, window: Some(protocol_window) };
+            SnapshotParams { thread: &view.summary, state: &view.state, items: view.unrecorded_items(), has_older: true, window: Some(protocol_window) };
         let owned = frame(&Note::new("thread/snapshot", &protocol_params), &view.feed, &at.epoch, at.seq);
         assert_eq!(borrowed, owned, "zero-copy positioned snapshot must serialize byte-for-byte identically to protocol types");
     }

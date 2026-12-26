@@ -420,6 +420,10 @@ pub(crate) fn live_end_row(
     row.insert("outputTokens".into(), json!(counts.final_output_tokens()));
     row.insert("thinkingElapsedMs".into(), json!(if counts.thought { counts.thinking_ms } else { 0 }));
     row.insert("toolCount".into(), json!(counts.tool_cards));
+    // Not read from the thinking time, which a model that shows no words of its thinking has too.
+    if counts.reasoning_units > 0 {
+        row.insert("thoughtShown".into(), json!(true));
+    }
     row.insert("verb".into(), json!(facts.verb()));
     row.insert("at".into(), json!(facts.now));
     for key in ["detail", "errorDetails"] {
@@ -653,6 +657,10 @@ mod tests {
         };
         let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
         assert_eq!(row.get("thinkingElapsedMs"), Some(&json!(9_500 + THINKING_SEGMENT_MAX_MS)));
+        assert_eq!(row.get("thoughtShown"), None, "no word of it was shown");
+        counts.reasoning("why", 1_000_000);
+        let row = live_end_row(&counts, &facts, &Map::new(), "done", None, &Map::new(), None, "end");
+        assert_eq!(row.get("thoughtShown"), Some(&json!(true)));
     }
 
     /// Thinking shown as progress updates is one segment however many updates stream: their text ends none, and the figures

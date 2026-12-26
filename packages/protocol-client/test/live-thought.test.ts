@@ -74,6 +74,33 @@ for (const [name, opened] of Object.entries(folds)) {
     assert.equal(blank.thought ?? null, null);
   });
 
+  test(`a thought begun after a text stands after it, and the text after it after both (a fold ${name})`, () => {
+    const says = (s: SessionFold, id: string, delta: string): SessionFold =>
+      at(s, 'item/agentMessage/delta', { turnId, itemId: id, delta });
+    const order = (s: SessionFold): unknown[] => {
+      const { items, streamingThought, streamingPartial } = state(s);
+      const live = streamingPartial ? [streamingPartial.id] : [];
+      return [...items.slice(1).map((row: O) => row.id), ...live, ...(streamingThought ? [streamingThought.id] : [])];
+    };
+    const said = says(opened(), 'm1', 'Reading.');
+    const thinking1 = thinks(said, 'r1', 'So');
+    assert.equal(state(thinking1).streamingPartial ?? null, null, 'the text before it streams no more');
+    assert.equal(rows(thinking1).at(-1)?.[2], 'Reading.');
+    const ended = at(thinking1, 'item/completed', { turnId, item: thinking('r1', ['So']) });
+    const goesOn = says(ended, 'm2', 'Done.');
+    assert.deepEqual(order(thinking1), ['m1', 'r1']);
+    assert.deepEqual(order(ended), ['m1', 'r1']);
+    assert.deepEqual(order(goesOn), ['m1', 'r1', 'm2']);
+
+    const text = { type: 'agentMessage', id: 'm1', text: 'Reading.', meta: { status: 'inProgress', turnId } };
+    const read = opened([text, thinking('r1', ['So'], { status: 'inProgress', turnId })]);
+    assert.deepEqual(order(read), ['m1', 'r1'], 'read while the thought streams');
+
+    const older = says(ended, 'm1', ' And on.');
+    assert.deepEqual(order(older), ['r1', 'm1'], 'an older core goes on with the text it began: one row of it');
+    assert.equal(state(older).streamingPartial.text, 'Reading. And on.');
+  });
+
   test(`a thought ends with its turn, and one read mid-stream goes on (a fold ${name})`, () => {
     const live = opened([thinking('r1', ['So'], { status: 'inProgress', turnId })]);
     assert.equal(state(live).streamingThought.text, 'So');
@@ -95,6 +122,22 @@ for (const [name, opened] of Object.entries(folds)) {
     assert.equal(state(other).items.at(-1).remoteOutputOnRequest, true);
   });
 }
+
+test('a window opened among the texts and thoughts of a reply shows them in order, and once as its record comes', () => {
+  const text = (id: string, said: string, meta: O = {}): O => ({ type: 'agentMessage', id, text: said, meta });
+  const thought = thinking('r1', ['So'], { at: 5 });
+  const read = folds.positioned!([text('m1', 'Reading.'), thought, text('m2', 'Do', { status: 'inProgress', turnId })]);
+  const ids = (s: SessionFold): unknown[] =>
+    rows(s)
+      .slice(1)
+      .map((row) => row[1]);
+  assert.deepEqual(ids(read), ['m1', 'r1']);
+  assert.equal(state(read).streamingPartial.id, 'm2');
+  const unit = { position: pos('m1'), ordinal: 2, items: [text('m1', 'Reading.'), thought, text('m2', 'Done.')] };
+  const stored = at(read, 'thread/transcript/changed', { lineage: 1, change: { op: 'insert', unit } });
+  assert.deepEqual(ids(stored), ['m1', 'r1', 'm2']);
+  assert.equal(rows(at(read, 'turn/completed', { turnId })).at(-1)?.[1], 'r1', 'a text no record came for goes');
+});
 
 test('a record told alone ends the thought it holds, with the text it streamed', () => {
   const whole = `${'word '.repeat(40)}end`;

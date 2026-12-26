@@ -822,12 +822,14 @@ export function createSettledProjector(): { project(input: SettledTranscriptInpu
         else if (isTurnWork(reply)) workShown = true;
       }
       // The run's own count of the cards it showed (the core's `toolCount` on its end) holds the calls before a steer and
-      // those a history page has not loaded; only an end stored without it is read from the rows shown.
+      // those a history page has not loaded, as its `thoughtShown` does the thoughts; only an end stored without it is read
+      // from the rows shown.
       const counts = facts.dones
         .map((at) => items[at]?.toolCount)
         .filter((count): count is number => typeof count === 'number' && Number.isFinite(count));
       const worked =
         thought ||
+        facts.dones.some((at) => items[at]?.thoughtShown === true) ||
         (counts.length > 0 ? counts.some((count) => count > 0) : workShown) ||
         (card?.changes?.files.length ?? 0) > 0;
       return {
@@ -1344,7 +1346,7 @@ function openTailToolActivity(rows: TranscriptRowModel[]): number {
   return tail;
 }
 
-const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice']);
+const TURN_CHROME_KINDS = new Set(['user', 'turndone', 'statusdone', 'notice', 'thought']);
 
 /** Whether the turn produced assistant or tool output before it ended — a
  *  retry then continues from that output instead of resubmitting the prompt.

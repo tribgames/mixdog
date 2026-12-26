@@ -739,15 +739,18 @@ impl SensitiveStore {
         (next != calls).then_some(Value::Array(next))
     }
 
-    /// A completion's meta with the values redacted in its card and in the facts its card shows beyond the text.
-    fn redact_task_card(&self, session: &str, message: &Value) -> Option<Value> {
+    /// A message's meta with the values redacted in what it shows beyond the text: a completion's card and its facts, a
+    /// reply's thoughts.
+    fn redact_shown_meta(&self, session: &str, message: &Value) -> Option<Value> {
         let meta = message.get("meta").filter(|meta| meta.is_object())?;
         let mut next = meta.clone();
         let batch = meta.pointer("/transcript/completions").and_then(Value::as_array).map_or(0, Vec::len);
         let cards = ["/taskCard".to_owned(), "/execution/card".to_owned()].into_iter().chain((0..batch).map(|at| format!("/transcript/completions/{at}/card")));
-        for card in cards {
-            if let Some(card) = next.pointer_mut(&card) {
-                *card = redact_json_value(self, session, card);
+        let segments = meta.pointer("/segments").and_then(Value::as_array).map_or(0, Vec::len);
+        let thoughts = (0..segments).map(|at| format!("/segments/{at}/thought/content"));
+        for shown in cards.chain(thoughts) {
+            if let Some(shown) = next.pointer_mut(&shown) {
+                *shown = redact_json_value(self, session, shown);
             }
         }
         (next != *meta).then_some(next)
@@ -771,7 +774,7 @@ impl SensitiveStore {
             out.insert("toolCalls".into(), next);
             changed = true;
         }
-        if let Some(meta) = self.redact_task_card(session, message) {
+        if let Some(meta) = self.redact_shown_meta(session, message) {
             out.insert("meta".into(), meta);
             changed = true;
         }

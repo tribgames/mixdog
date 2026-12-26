@@ -18,9 +18,12 @@ const wireItem = {
 test("only a row the core cut says so: the phone's own cut of a whole fold is not one", () => {
   const cutRow = { kind: 'tool', id: 'i1', result: 'a line', remoteOutputTruncated: whole.length };
   const wholeRow = { kind: 'tool', id: 'i2', result: whole };
-  const state = { items: [cutRow, wholeRow] };
+  const cutThought = { kind: 'thought', id: 'r1', text: 'One more look', remoteOutputTruncated: 9_000 };
+  const state = { items: [cutRow, wholeRow, cutThought, { kind: 'thought', id: 'r2', text: 'Short.' }] };
   assert.equal(outputCutByCore(state, 'i1'), true);
   assert.equal(outputCutByCore(state, 'i2'), false);
+  assert.equal(outputCutByCore(state, 'r1'), true);
+  assert.equal(outputCutByCore(state, 'r2'), false);
 });
 
 test('the whole output is fetched from the core by item id, and a stored large field is read as its blob', async () => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { thoughtParts, thoughtTitle } from './thought-text.ts';
+import { thoughtParts, thoughtReader, thoughtTitle } from './thought-text.ts';
 
 test('a heading starts a part of a thought, and paragraphs without one go on with the part before', () => {
   const text =
@@ -34,4 +34,19 @@ test('a thought without headings is named by the first sentence of its newest pa
   assert.equal(thoughtTitle('one line with no stop'), 'one line with no stop', 'a thought that has ended is whole');
   const long = thoughtTitle('word '.repeat(200));
   assert.ok(long.length <= 161 && long.endsWith('…'), long);
+});
+
+test('a thought read as it comes gives at every step what it gives read whole, and keeps the parts already whole', () => {
+  const text =
+    'First words.\r\n\r\n**Reading the store**\n\nThe rows come  \nin two lists.\n\n```sh\n# build\n\nmake\n```\n## Next step ##\nI open the file.\n\n**Done';
+  const read = thoughtReader();
+  let before = [];
+  for (let end = 0; end <= text.length; end += 1) {
+    const parts = read(text.slice(0, end), true);
+    assert.deepEqual(parts, thoughtParts(text.slice(0, end), true), `at ${end}`);
+    for (const [at, part] of before.slice(0, -1).entries()) assert.equal(parts[at], part, `part ${at} at ${end}`);
+    before = parts;
+  }
+  assert.deepEqual(read(text), thoughtParts(text), 'and once it is over');
+  assert.deepEqual(read('Another.'), thoughtParts('Another.'), 'a text that does not go on is read anew');
 });

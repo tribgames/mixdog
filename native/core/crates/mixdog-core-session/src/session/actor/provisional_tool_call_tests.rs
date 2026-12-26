@@ -993,7 +993,7 @@ async fn stop_after_uncommitted_provisional_tool_call_restores_prompt_and_withdr
                 let _ = tx.send(());
             }
             run.cancel.cancelled().await;
-            let _ = run.port.queue_display_settled(Vec::new(), None).await;
+            let _ = run.port.queue_display_settled(Vec::new()).await;
             RunOutcome::Interrupted
         })
     }));
@@ -1157,7 +1157,7 @@ async fn a_retried_call_that_repeats_the_id_of_the_cut_one_gets_a_fresh_timestam
             let _ = stage.send("first_started");
             go.recv().await;
 
-            run.port.queue_display_settled(Vec::new(), None).await.expect("the attempt settles");
+            run.port.queue_display_settled(Vec::new()).await.expect("the attempt settles");
             let _ = stage.send("cut");
             go.recv().await;
 

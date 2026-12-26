@@ -947,9 +947,6 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
 .tool-activity-work .thought-words[data-short] {
   max-height: calc(8 * var(--mx-line-ui));
 }
-html[data-mixdog-mobile-tabs] .tool-activity-work .thought-words[data-short] {
-  max-height: calc(6 * var(--mx-line-ui));
-}
 .tool-activity-work .thought-more {
   padding-inline: 14px 0;
 }
@@ -1743,6 +1740,9 @@ html[data-mixdog-mobile-tabs] .tool-activity-work .thought-words[data-short] {
 .thought-words[data-short] {
   max-height: calc(8 * var(--mx-line-ui) + 24px);
   overflow: hidden;
+}
+html[data-mixdog-mobile-tabs] .thought-words[data-short] {
+  max-height: calc(6 * var(--mx-line-ui));
 }
 .thought-words[data-cut="end"] {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 20px), transparent);

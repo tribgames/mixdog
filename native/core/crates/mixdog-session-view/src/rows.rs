@@ -507,7 +507,7 @@ fn row_body(item: &Value, meta: Opt) -> Option<Row> {
 
 /// The `turndone` row of a turn end (turn.mjs `turnDoneItem`, restore.mjs `restoredTranscriptItems` for a stored completion): the
 /// typed members are the row's own attributes, and what only the live end states (`outputTokens`, `thinkingElapsedMs`, `toolCount`,
-/// `attemptId`, `completionVerb`) is `meta.ext`, applied last by `row_of`.
+/// `thoughtShown`, `attemptId`, `completionVerb`) is `meta.ext`, applied last by `row_of`.
 fn turn_end_row(item: &Value, meta: Opt) -> Value {
     let item_ref = Some(item);
     let mut row = Map::new();

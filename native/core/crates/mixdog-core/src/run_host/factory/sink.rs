@@ -86,9 +86,9 @@ pub(super) enum Job {
     /// A rewrite that is not a compaction: the model context restarts at these rows, with no divider.
     Rewound(u64, Vec<(ItemId, Value)>),
     Draft(u64, Value),
-    /// A cut attempt's shown output settled for display only ([`Jobs::settle`]): its text segments and the reasoning it was
-    /// still showing, with the settle's place among the run's shown reports.
-    Settle(u64, Vec<(ItemId, String)>, Option<(ItemId, String)>, Option<RowPlace>),
+    /// A cut attempt's shown output settled for display only ([`Jobs::settle`]), with the settle's place among the run's
+    /// shown reports.
+    Settle(u64, Vec<ShownPart>, Option<RowPlace>),
 }
 
 /// A test's hold of a settle on its way to the session, after [`Jobs::settle`] took the attempt's text and before the session
@@ -100,10 +100,10 @@ pub(super) type SettleHold = (String, Arc<tokio::sync::Notify>, Arc<tokio::sync:
 pub(super) static SETTLE_HOLDS: std::sync::Mutex<Vec<SettleHold>> = std::sync::Mutex::new(Vec::new());
 
 #[cfg(any(test, feature = "test-support"))]
-async fn settle_held(segments: &[(ItemId, String)]) {
+async fn settle_held(parts: &[ShownPart]) {
     let hold = {
         let mut holds = SETTLE_HOLDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let at = holds.iter().position(|(text, ..)| segments.iter().any(|(_, shown)| shown == text));
+        let at = holds.iter().position(|(text, ..)| parts.iter().any(|part| matches!(part, ShownPart::Text(_, shown) if shown == text)));
         at.map(|at| holds.remove(at))
     };
     if let Some((_, held, go)) = hold {
@@ -222,11 +222,11 @@ impl Jobs {
     /// Queues the settle of a cut attempt's shown output for display only (`RunEvent::AttemptDisplaySettled`), which ends the
     /// draft's message as an assistant row does: in the one order of the run's jobs, so the session takes it after every
     /// draft of the attempt and before any of the next.
-    pub(super) fn settle(&self, segments: Vec<(ItemId, String)>, reasoning: Option<(ItemId, String)>) -> u64 {
+    pub(super) fn settle(&self, parts: Vec<ShownPart>) -> u64 {
         let mut observed = lock(&self.observed);
         observed.message_committed();
         let place = self.place();
-        self.queue(&mut observed, |n| Job::Settle(n, segments, reasoning, place))
+        self.queue(&mut observed, |n| Job::Settle(n, parts, place))
     }
 
     /// The rows and the shown reports reach the port on two tasks: a row takes its place among the reports here, after every
@@ -367,11 +367,11 @@ impl PortSink {
                             (n, wait, "[session] message save failed", false)
                         }
                         // Its write is the draft's: told once the draft no longer holds the attempt.
-                        Job::Settle(n, segments, reasoning, place) => {
+                        Job::Settle(n, parts, place) => {
                             #[cfg(any(test, feature = "test-support"))]
-                            settle_held(&segments).await;
+                            settle_held(&parts).await;
                             let handover = row_handover(place).await;
-                            let queued = handover.port(&worker, &unheld).queue_display_settled(segments, reasoning).await;
+                            let queued = handover.port(&worker, &unheld).queue_display_settled(parts).await;
                             handover.handed();
                             (n, queued.map(SaveWait::Queued), "[turn-checkpoint] write failed", false)
                         }
@@ -676,16 +676,12 @@ impl TranscriptSink for PortSink {
         // and the row that counts for prompt history carries its display text.
         let (row, visible, prompt) = if message.role() == Role::User { self.classify_user_row(row).await? } else { (row, true, None) };
         // The segments the reply was shown as: its row names them, so the transcript shows the same rows, live and on reload.
-        let shown = if message.role() == Role::Assistant {
+        let (shown, named) = if message.role() == Role::Assistant {
             let mut streaming = lock(&self.streaming);
             streaming.answered(&message.text());
             streaming.take()
         } else {
-            None
-        };
-        let (shown, named) = match shown {
-            Some((iid, named)) => (Some(iid), named),
-            None => (None, serde_json::Map::new()),
+            Default::default()
         };
         let mut row = row;
         with_shown(&mut row, named);

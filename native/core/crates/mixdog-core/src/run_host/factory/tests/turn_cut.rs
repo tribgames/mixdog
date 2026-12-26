@@ -510,6 +510,63 @@ async fn reasoning_after_kept_text_is_closed_before_the_replay_reasons() {
     assert_eq!(outcome.handoff, json!("part\n\nsplit"));
 }
 
+/// A thought stands where it came among what its response showed: behind the text or the call before it and ahead of what
+/// follows, while it streams, once the response is stored and when the thread is opened anew. The model's history holds none
+/// of its words.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thought_after_text_or_a_call_stays_where_it_came() {
+    let thinks = |text: &str| StreamEvent::ReasoningDelta(text.into());
+    let says = |text: &str| StreamEvent::TextDelta(text.into());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let script = vec![
+        (vec![thinks("one"), says("Reading."), thinks("two"), tool_call("c1", "echo"), thinks("three"), tool_use()], None),
+        (vec![says("Half."), thinks("four"), says("Done."), done()], None),
+    ];
+    let turn = start_cut_turn(script, vec![(0, release.clone())]).await;
+    let mut expected = vec!["thinking [\"one\"]", "Reading.", "thinking [\"two\"]", "card c1", "thinking [\"three\"]"];
+    let rows = || shown_rows(&turn.handle.view_items());
+    eventually_on_awaiting(|| format!("the rows as they stream: {:?}", rows()), &[turn.handle.stepped()], || (rows() == expected).then_some(())).await;
+    release.notify_one();
+    until_settled(&turn.handle).await;
+    expected.extend(["Half.", "thinking [\"four\"]", "Done."]);
+    assert_eq!(rows(), expected, "the stored rows");
+    let requests = lock(&turn.provider.requests).clone();
+    let sent = Value::Array(encode_messages(&anthropic_codec(), &requests[1])).to_string();
+    assert!(sent.contains("Reading.") && !sent.contains("three"), "{sent}");
+    assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
+}
+
+/// A Stop in the middle of a thought, after the turn worked or said something: what the thought said by then stays behind it,
+/// on the screen and when the thread is opened anew.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thought_a_stop_cut_after_earlier_work_is_kept() {
+    for said in [None, Some("Half.")] {
+        let mut cut: Vec<StreamEvent> = said.map(|text| StreamEvent::TextDelta(text.into())).into_iter().collect();
+        cut.extend([StreamEvent::ReasoningDelta("weighing".into()), StreamEvent::ProviderKeepalive]);
+        let script = vec![(vec![tool_call("c1", "echo"), tool_use()], None), (cut, None)];
+        let turn = start_cut_turn(script, vec![(1, Arc::new(tokio::sync::Notify::new()))]).await;
+        let mut expected = vec!["card c1"];
+        expected.extend(said);
+        expected.push("thinking [\"weighing\"]");
+        let rows = || shown_rows(&turn.handle.view_items());
+        eventually_on_awaiting(|| format!("the thought streaming: {:?}", rows()), &[turn.handle.stepped()], || (rows() == expected).then_some(())).await;
+        let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+        turn.handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx }).await.expect("stop");
+        let ended = || {
+            let records = turn.rig.store.records(&turn.id);
+            records.iter().any(|(_, record)| matches!(record, Record::Run(run) if matches!(run.phase, mixdog_store::schema::record::RunPhase::Interrupted)))
+        };
+        eventually_on_awaiting(
+            || "the stopped turn's end".to_owned(),
+            &[&turn.rig.store.committed, turn.handle.stepped()],
+            || (!turn.handle.turn_busy() && ended()).then_some(()),
+        )
+        .await;
+        assert_eq!(rows(), expected, "{said:?}");
+        assert_eq!(reopened_rows(turn).await, expected, "{said:?}: the reopened rows");
+    }
+}
+
 /// The draft a recovery of the running turn would take: its file folded as the store folds it at open.
 fn recovered_draft(rig: &Rig, id: &ThreadId) -> mixdog_core_session::session::turn_draft::RunDraft {
     let records = rig.store.records(id);
@@ -539,7 +596,7 @@ fn a_settle_is_queued_between_the_drafts_of_its_attempt_and_the_next() {
     let observed = Observed { started: true, text: "thinking it over".into(), ..Observed::default() };
     let jobs = Jobs { observed: Arc::new(Mutex::new(observed)), seq: AtomicU64::new(0), tx, shown: None, taken: Mutex::default() };
     jobs.draft();
-    jobs.settle(vec![(ItemId::from("segment"), "thinking it over".to_owned())], None);
+    jobs.settle(vec![ShownPart::Text(ItemId::from("segment"), "thinking it over".to_owned())]);
     jobs.draft();
     lock(&jobs.observed).text.push_str("the answer");
     jobs.draft();
@@ -547,7 +604,10 @@ fn a_settle_is_queued_between_the_drafts_of_its_attempt_and_the_next() {
     while let Ok(job) = rx.try_recv() {
         order.push(match job {
             Job::Draft(_, body) => format!("draft {}", body["text"].as_str().unwrap_or_default()),
-            Job::Settle(_, segments, ..) => format!("settle {}", segments[0].1),
+            Job::Settle(_, parts, ..) => match &parts[..] {
+                [ShownPart::Text(_, text)] => format!("settle {text}"),
+                other => panic!("one text: {other:?}"),
+            },
             Job::Commit(..) | Job::Steers { .. } | Job::Compact(..) | Job::Rewound(..) => "other".to_owned(),
         });
     }

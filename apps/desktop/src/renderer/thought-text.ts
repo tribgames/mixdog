@@ -15,32 +15,63 @@ const headingOf = (line: string): string => {
   return (match?.[1] ?? match?.[2] ?? '').trim();
 };
 
-/** A thought as its reader is shown it: a heading starts a part, a paragraph without one goes on with the part before it.
- *  `coming`: more of it is on its way, and a heading still being written is not shown as a paragraph first. */
-export function thoughtParts(text: string, coming = false): ThoughtPart[] {
-  const parts: ThoughtPart[] = [];
-  let paragraph: string[] = [];
-  let fenced = false;
-  const close = () => {
-    if (paragraph.length === 0) return;
-    if (parts.length === 0) parts.push({ title: '', paragraphs: [] });
-    parts.at(-1)?.paragraphs.push(paragraph.join('\n'));
-    paragraph = [];
-  };
-  const lines = text.replace(/\r\n?/g, '\n').split('\n');
-  for (const [at, line] of lines.entries()) {
-    if (FENCE.test(line)) fenced = !fenced;
-    if (coming && !fenced && at === lines.length - 1 && OPENING.test(line)) break;
-    const title = fenced ? '' : headingOf(line);
-    if (title) {
-      close();
-      parts.push({ title, paragraphs: [] });
-    } else if (!fenced && line.trim() === '') close();
-    else paragraph.push(at === lines.length - 1 ? line : line.trimEnd());
-  }
-  close();
-  return parts;
+/** A thought read to the end of a line: its parts, the lines of the paragraph still open, and whether a fence is. */
+interface Reading {
+  parts: ThoughtPart[];
+  open: string[];
+  fenced: boolean;
 }
+
+function close(reading: Reading): void {
+  if (reading.open.length === 0) return;
+  const { title, paragraphs } = reading.parts.pop() ?? { title: '', paragraphs: [] };
+  reading.parts.push({ title, paragraphs: [...paragraphs, reading.open.join('\n')] });
+  reading.open = [];
+}
+
+/** `at`: whether `line` is over, the thought's last, or its last so far. */
+function take(reading: Reading, line: string, at: 'over' | 'last' | 'coming'): void {
+  if (FENCE.test(line)) reading.fenced = !reading.fenced;
+  if (at === 'coming' && !reading.fenced && OPENING.test(line)) return;
+  const title = reading.fenced ? '' : headingOf(line);
+  if (title) {
+    close(reading);
+    reading.parts.push({ title, paragraphs: [] });
+  } else if (!reading.fenced && line.trim() === '') close(reading);
+  else reading.open.push(at === 'over' ? line.trimEnd() : line);
+}
+
+const linesOf = (text: string): string[] => text.replace(/\r\n?/g, '\n').split('\n');
+
+/** Reads a thought as its reader is shown it: a heading starts a part, a paragraph without one goes on with the part before
+ *  it. `coming`: more of it is on its way, and a heading still being written is not shown as a paragraph first. Given more of
+ *  the text it read last it reads only the lines not over then, and the parts already whole are the ones it gave. */
+export type ThoughtReader = (text: string, coming?: boolean) => ThoughtPart[];
+
+export function thoughtReader(): ThoughtReader {
+  let read = '';
+  let over: Reading = { parts: [], open: [], fenced: false };
+  return (text, coming = false) => {
+    if (!text.startsWith(read)) {
+      read = '';
+      over = { parts: [], open: [], fenced: false };
+    }
+    const end = text.lastIndexOf('\n') + 1;
+    if (end > read.length) {
+      for (const line of linesOf(text.slice(read.length, end - 1))) take(over, line, 'over');
+      read = text.slice(0, end);
+    }
+    const now: Reading = { parts: over.parts.slice(), open: over.open.slice(), fenced: over.fenced };
+    const rest = linesOf(text.slice(read.length));
+    const last = rest.pop() as string;
+    for (const line of rest) take(now, line, 'over');
+    take(now, last, coming ? 'coming' : 'last');
+    close(now);
+    return now.parts;
+  };
+}
+
+export const thoughtParts = (text: string, coming = false): ThoughtPart[] => thoughtReader()(text, coming);
 
 const SENTENCE = /^[\s\S]*?(?:[.!?…](?=["'”’)\]]*(?:\s|$))|[。！？])/;
 const LEAD = /^(?:[-*•+]\s+|\d{1,3}[.)]\s+|>\s*)+/;
@@ -64,8 +95,8 @@ function firstSentence(paragraph: string, coming: boolean): string {
 
 /** What a thought is about where it has come to: its last heading, else the first sentence of its newest paragraph that has
  *  a whole one. '' while it says neither. */
-export function thoughtTitle(text: string, coming = false): string {
-  const parts = thoughtParts(text, coming);
+export function thoughtTitle(text: string, coming = false, read: ThoughtReader = thoughtParts): string {
+  const parts = read(text, coming);
   const headed = parts.findLast((part) => part.title);
   if (headed) return headed.title;
   const paragraphs = parts.at(-1)?.paragraphs ?? [];

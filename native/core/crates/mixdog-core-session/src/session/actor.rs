@@ -1990,8 +1990,9 @@ pub(crate) struct SessionActor {
     /// The line of unit reads (`units.rs`), and whether one is being read.
     unit_jobs: std::collections::VecDeque<units::UnitJob>,
     unit_reading: bool,
-    /// The text items of the running turn that settled before a tool call ([`RunShown::TextSettled`]): at the turn's
-    /// close, one no record of the turn holds is stored as a record of its own.
+    /// The text items of the running turn that settled before a tool call or a thought ([`RunShown::TextSettled`]), and its
+    /// thoughts that wait for their response's row ([`RunShown::ThoughtSettled`]): at the turn's close, one no record of the
+    /// turn holds is stored as a record of its own.
     settled_texts: Vec<mixdog_core_api::ids::ItemId>,
     /// The rows of the running turn whose commit was accepted, stored or not yet: a text one of them holds is that
     /// record's, or the settle's when its record cannot be written ([`Change::Settled`]).

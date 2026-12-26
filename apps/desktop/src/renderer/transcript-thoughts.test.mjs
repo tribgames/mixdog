@@ -6,6 +6,8 @@ import { act } from 'react';
 import { desktopSessionState, sessionReducer } from '../../../../packages/protocol-client/src/session-state.ts';
 import { defaultSessionLaneStore } from './session-lane-store.ts';
 import { assertSteadyFrames, mountTranscriptPane } from './test-support/transcript-pane.mjs';
+import { transcriptTurnKeys } from './renderer-logic.mjs';
+import { useConversationRetry } from './use-conversation-retry.ts';
 
 const turnId = 'turn1';
 const user = (id, text, source) => ({
@@ -41,6 +43,8 @@ const turnEnd = (extra = {}) => ({
   meta: { at: 9_000 },
   ...extra,
 });
+/** An end as the core states it: what the turn showed beside its replies. */
+const counted = (ext) => ({ finalAssistantId: 'a1', meta: { at: 9_000, ext: { thinkingElapsedMs: 5_000, ...ext } } });
 
 /** The reply under way, its lines and the one still being written. */
 function liveReply({ streamingTail, streamingPartial }) {
@@ -151,6 +155,11 @@ async function openTurn(t) {
       assert.deepEqual(await show(false), live, 'read again, the conversation shows the same rows');
       return live.map(({ tag, text }) => [tag, text]);
     },
+    /** The conversation read again from item `id` on: what came before is on a page not loaded. */
+    async reopensFrom(id) {
+      fold = initial(items.slice(items.findIndex((item) => item.id === id)));
+      return drawn(await show(false));
+    },
   };
 }
 
@@ -236,6 +245,53 @@ test('a message sent while the model thinks splits its work: the thought stays a
   );
   assert.deepEqual([rows[1][1], rows[3][1]], ['Thought for 2s', 'Thought for 4s']);
   assert.match(rows.at(-1)[1], /Both done\..*Worked for 40s/, 'the end counts the whole turn');
+});
+
+test('a turn that only thought before a message sent into it, and then answered, tells how long it worked', async (t) => {
+  const turn = await openTurn(t);
+  await turn.thinks('r1', 'First I look.');
+  await turn.sends('q1', 'Also the docs');
+  await turn.thought('r1', 'First I look.', 2);
+  await turn.reads('q1');
+  await turn.lands(reply('a1', 'Both done.'));
+  const rows = await turn.ends(counted({ toolCount: 0, thoughtShown: true }));
+  assert.deepEqual(
+    rows.map(([tag]) => tag),
+    ['UserMessage', 'ToolActivity', 'UserMessage', 'AssistantPart']
+  );
+  assert.match(rows.at(-1)[1], /Both done\..*Worked for 40s/);
+  assert.match((await turn.reopensFrom('q1')).at(-1)[1], /Both done\..*Worked for 40s/, 'the thought is not loaded');
+});
+
+test('a turn whose model shows no words of its thinking and calls no tool does not say it worked', async (t) => {
+  const turn = await openTurn(t);
+  await turn.thinks('r1');
+  await turn.lands(thinking('r1', '', 0), reply('a1', 'Done.'));
+  const rows = await turn.ends(counted({ toolCount: 0 }));
+  assert.doesNotMatch(rows.at(-1)[1], /Worked for/);
+});
+
+test('a retry of a turn that failed with thoughts alone sends its message again', async () => {
+  const items = [
+    { kind: 'user', id: 'u1', text: 'Fix it', checkpointId: 'cp1' },
+    { kind: 'thought', id: 'r1', text: 'First I look.' },
+    { kind: 'turndone', id: 'd1', status: 'error', attemptId: 'att1', checkpointId: 'cp1' },
+  ];
+  const retry = async (all) => {
+    const keys = transcriptTurnKeys(all);
+    const done = [];
+    const { retryTurn } = useConversationRetry(
+      all,
+      keys,
+      async (text) => done.push(`sent ${text}`) > 0,
+      async () => done.push('resumed') > 0
+    );
+    assert.equal(await retryTurn(keys[0]), true);
+    return done;
+  };
+  assert.deepEqual(await retry(items), ['sent Fix it']);
+  const answered = items.toSpliced(2, 0, { kind: 'assistant', id: 'a1', text: 'It is' });
+  assert.deepEqual(await retry(answered), ['resumed'], 'a turn that wrote something goes on from there');
 });
 
 test('a message sent while a tool runs, and two in a row, stand between the work done before and after them', async (t) => {

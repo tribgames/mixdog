@@ -91,7 +91,7 @@ import { useToolOutputPrefetch } from './tool-output-prefetch';
 import { TranscriptArtifacts } from './transcript-artifacts-ui';
 import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { isThought } from './transcript-rows';
-import { thoughtParts, type ThoughtPart } from './thought-text';
+import { thoughtReader, type ThoughtPart } from './thought-text';
 import { lineStands, useLiveThought, useOpenedWork, type WorkingLine } from './working-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
@@ -531,11 +531,17 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   const open = chosenOpen && !atWork;
   const groupRef = useRef<HTMLElement | null>(null);
   const [workOpen, toggleWork] = useWorkOverLine(disclosureScope, turnKey, atWork);
-  const work = useToolActivityDisclosure(workOpen, groupRef);
+  // What the line opens stands over it: the line, not the group's top, is what stays in view.
+  const lineRef = useRef<HTMLButtonElement | null>(null);
+  const work = useToolActivityDisclosure(workOpen, lineRef);
   const { rendered, appear, onLanded, announce } = useToolActivityDisclosure(open, groupRef);
   const handleToggleOpen = () => {
     announce();
     toggleOpen();
+  };
+  const handleToggleWork = () => {
+    work.announce();
+    toggleWork();
   };
   const contentId = useId();
   const workId = useId();
@@ -605,10 +611,11 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
         </HeightSeat>
       )}
       <button
+        ref={lineRef}
         type="button"
         className="tool-header tool-activity-header"
         onPointerDown={(event) => event.stopPropagation()}
-        onClick={atWork ? toggleWork : handleToggleOpen}
+        onClick={atWork ? handleToggleWork : handleToggleOpen}
         aria-expanded={atWork ? workOpen : open}
         aria-controls={atWork ? workId : contentId}
         aria-labelledby={line ? lineSaidId : undefined}
@@ -627,7 +634,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
             <ToolWorkingStatus startedAt={startedAt} counts={lineCounts} />
           </React.Fragment>
         )}
-        <FoldedFindHint folded={!open} text={() => toolItemsFindText(items)} />
+        <FoldedFindHint folded={!open && !workOpen} text={() => toolItemsFindText(steps)} />
         <span className="tool-chevron" aria-hidden="true">
           <ChevronRight size={16} />
         </span>
@@ -1499,7 +1506,8 @@ const ThoughtItem = React.memo(function ThoughtItem({
   const whole = useFullToolOutput(scope, heard, asked);
   const live = heard.streaming === true;
   const text = String((typeof whole.item.result === 'string' ? whole.item.result : heard.text) ?? '');
-  const parts = useMemo(() => thoughtParts(text, live), [text, live]);
+  const [read] = useState(thoughtReader);
+  const parts = useMemo(() => read(text, live), [read, text, live]);
   const cut = whole.copyPending;
   return parts.map((part, index) => {
     const last = index === parts.length - 1;
@@ -1529,7 +1537,7 @@ const wholeThought = (item: TranscriptItem): TranscriptItem => item;
 
 /** A thought's heading over its words, eight lines of them until the reader asks for the rest. The one that still comes
  *  keeps its end in view, and stays there once it is over. */
-function ThoughtPartItem({
+const ThoughtPartItem = React.memo(function ThoughtPartItem({
   part,
   live,
   disclosureKey,
@@ -1589,7 +1597,7 @@ function ThoughtPartItem({
       )}
     </article>
   );
-}
+});
 
 /** Marks a box of words that is cut short (`data-cut`: the side that is), and keeps the end of words still coming in view.
  *  Marked in the page itself, before it is painted: the button under the box comes and goes with the mark. */
