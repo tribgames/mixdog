@@ -2270,6 +2270,17 @@ impl SessionDirectory {
         self.inner.shards.iter().flat_map(|shard| lock(shard).keys().cloned().collect::<Vec<_>>()).collect()
     }
 
+    /// The ids of the loaded threads that hold a turn's run ([`SessionHandle::run_held`]).
+    pub fn held_runs(&self) -> Vec<ThreadId> {
+        self.inner
+            .shards
+            .iter()
+            .flat_map(|shard| {
+                lock(shard).iter().filter(|(_, slot)| matches!(slot, Slot_::Loaded(handle) if handle.run_held())).map(|(id, _)| id.clone()).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     /// Whether thread `id` may use its files now: a turn runs, starts, settles or waits to run, a call went on past its turn, or
     /// the thread is being opened or created.
     pub fn thread_working(&self, id: &ThreadId) -> bool {

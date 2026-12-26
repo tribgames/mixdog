@@ -385,7 +385,7 @@ async fn a_settle_identity_is_fixed_once_per_turn_and_a_scan_of_that_turn_does_n
     TurnStarts::turn_started(&registry, &"s-a".into(), &"turn-1".into());
     registry.upsert_session_row(&scanned, "a", &obj(json!({ "status": "running", "turnStartedAt": at(NOW + 1_000) })));
     assert_eq!(rig.store.map("s-a").expect("the row")["startedTurns"], json!(1), "the start is counted");
-    assert_eq!(registry.settle_identities(&[fix(0, json!(at(NOW)))]), [Value::Null], "a listing of the earlier turn fixes nothing");
+    assert_eq!(registry.settle_identities(&[fix(0, json!(at(NOW)))]), [first], "a listing of the earlier turn reads the identity its outcome was fixed under");
     let next = json!(at(NOW + 2_000));
     assert_eq!(registry.settle_identities(&[fix(1, next.clone())]), [next.clone()]);
     assert_eq!(registry.settle_identities(&[fix(1, json!(at(NOW + 3_000)))]), [next]);
@@ -450,9 +450,11 @@ async fn two_turn_ids_with_equal_start_stamps_are_two_outcomes_with_two_settle_i
     let first = registry.settle_identities(&[fix(1)])[0].clone();
 
     start("turn-2");
+    assert_eq!(stored()["turnStartedAt"], json!(at(NOW)), "an ended row holds the start of the turn it counts");
     WorkerRows::upsert(&registry, "s-a", Some("a"), running());
     assert_eq!((stored()["startedTurns"].clone(), stored()["turnStartedAt"].clone()), (json!(2), json!(at(NOW - 9_000))));
-    assert_eq!(registry.settle_identities(&[fix(1)]), [Value::Null], "a listing of the first turn fixes nothing");
+    assert_eq!(registry.settle_identities(&[fix(1)]), [first.clone()], "a listing of the first turn moves nothing");
+    assert_eq!(registry.settle_identities(&[fix(0)]), [Value::Null], "an outcome no list fixed has none");
     WorkerRows::upsert(&registry, "s-a", Some("a"), settle());
     let second = registry.settle_identities(&[fix(2)])[0].clone();
     assert!(stamp_ms(Some(&second)) > stamp_ms(Some(&first)), "two turns, two identities: {first} {second}");
@@ -487,7 +489,7 @@ async fn a_turn_nothing_observes_is_counted_on_its_workers_row_and_settles_under
     turn(&handle, "more work", "op-1").await;
     eventually_on!(&[&handle.cell.stepped], || idle(&handle).then_some(())).await;
     assert_eq!(rig.store.map(&id).expect("the row")["startedTurns"], json!(1), "the session's own start counted the turn");
-    assert_eq!(registry.settle_identities(&[fix(0)]), [Value::Null], "the cleared outcome is no longer the row's");
+    assert_eq!(registry.settle_identities(&[fix(0)]), [cleared.clone()], "a listing that read the cleared outcome still names it so");
     let next = registry.settle_identities(&[fix(1)])[0].clone();
     assert!(stamp_ms(Some(&next)) > stamp_ms(Some(&cleared)), "the new outcome's identity is later: {cleared} {next}");
     let row = rig.store.map(&id).expect("the row");

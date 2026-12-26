@@ -255,38 +255,60 @@ async fn a_row_declared_working_that_nothing_runs_any_more_reads_unknown() {
     }
 }
 
-/// The frames of a worker's turn, in the order the core makes them: the session holds the run before its drive counts as
-/// running, the drive runs, the drive ends (stopped or not) with the run still held, the session settles the row, then
-/// lets the run go. No frame reads `unknown`.
+/// The frames of a worker's turn, in the order the core makes them: its last end, the turn counted while the row still states
+/// that end, the row written running, the row settled while the session still holds the run, the run let go. It reads working
+/// from the first of the turn to the last, never `unknown`, and ended once.
 #[tokio::test]
 async fn a_turn_its_session_holds_reads_running_from_its_start_to_its_settle() {
-    let frame = |status: &str, running: bool, held: Option<bool>| {
+    let frame = |status: &str, running: bool| {
         let mut row = worker("s1", "a1", status);
         if status == "idle" {
             row["finishedAt"] = json!(NOW - 10.0);
         }
-        Rig {
-            workers: vec![row],
-            running: if running { HashSet::from(["s1".into()]) } else { HashSet::new() },
-            entries: held
-                .map(|live| HashMap::from([("s1".into(), RuntimeEntry { liveness: Row::new(), controller_live: live, run_held: true })]))
-                .unwrap_or_default(),
-            ..Rig::default()
-        }
+        Rig { workers: vec![row], running: if running { HashSet::from(["s1".into()]) } else { HashSet::new() }, ..Rig::default() }
     };
-    let frames = [
-        frame("running", false, Some(true)),
-        frame("running", true, Some(true)),
-        frame("running", false, Some(true)),
-        frame("running", false, Some(false)),
-        frame("idle", false, Some(true)),
-        frame("idle", false, None),
-    ];
+    let frames = [frame("idle", false), frame("idle", true), frame("running", true), frame("idle", true), frame("idle", false)];
     let mut shown = Vec::new();
     for rig in frames {
         shown.push(list(rig).await.remove(0)["status"].as_str().unwrap_or_default().to_owned());
     }
-    assert_eq!(shown, ["running", "running", "running", "running", "completed", "completed"]);
+    assert_eq!(shown, ["completed", "running", "running", "running", "completed"]);
+}
+
+/// A spawned agent's row stands idle before its first turn: it has ended nothing, and no list shows it as ended.
+#[tokio::test]
+async fn an_agent_that_has_run_no_turn_is_not_listed_as_ended() {
+    let mut spawned = worker("s_new", "new", "idle");
+    spawned["updatedAt"] = json!(NOW - 10.0);
+    let mut ended = worker("s_old", "old", "idle");
+    ended["finishedAt"] = json!(NOW - 10.0);
+    let rows = list(Rig { workers: vec![spawned.clone(), ended], ..Rig::default() }).await;
+    assert_eq!(rows.iter().map(|row| row["tag"].as_str().unwrap()).collect::<Vec<_>>(), ["old"]);
+    let started = list(Rig { workers: vec![spawned], running: HashSet::from(["s_new".into()]), ..Rig::default() }).await;
+    assert_eq!(started[0]["status"], "running");
+}
+
+/// A cancelled agent whose row holds a newer turn's start reads working; while the cancelled turn still unwinds it stays
+/// cancelled.
+#[tokio::test]
+async fn a_cancelled_agent_reads_working_once_a_newer_turn_is_counted_on_it() {
+    for (started, shown) in [(NOW, "running"), (NOW - 5000.0, "cancelled")] {
+        let mut row = worker("s1", "a1", "cancelled");
+        row["cancelledAt"] = json!(NOW - 1000.0);
+        row["turnStartedAt"] = json!(started);
+        let rig = Rig { workers: vec![row], running: HashSet::from(["s1".into()]), ..Rig::default() };
+        assert_eq!(list(rig).await[0]["status"], shown);
+    }
+}
+
+/// The cancel a row states is of the last turn counted on it, whatever the two clock readings say: a clock set back while
+/// that turn ran neither takes the cancel for an earlier one nor leaves the agent out.
+#[tokio::test]
+async fn a_cancel_told_before_its_own_turns_start_still_reads_cancelled() {
+    let mut row = worker("s1", "a1", "cancelled");
+    row.as_object_mut().unwrap().extend(object(json!({ "startedTurns": 2, "turnStartedAt": NOW - 1000.0, "finishedAt": NOW - 5000.0 })));
+    let rows = list(Rig { workers: vec![row], ..Rig::default() }).await;
+    assert_eq!(rows.iter().map(|row| &row["status"]).collect::<Vec<_>>(), ["cancelled"]);
 }
 
 #[tokio::test]
@@ -310,10 +332,7 @@ async fn a_child_route_is_empty_until_send_and_switches_as_one_tuple_on_fallback
             ),
         ]),
         running: HashSet::from(["busy".into(), "queued".into()]),
-        entries: HashMap::from([(
-            "queued".into(),
-            RuntimeEntry { liveness: object(json!({ "stage": "resource_wait" })), controller_live: true, run_held: true },
-        )]),
+        entries: HashMap::from([("queued".into(), RuntimeEntry { liveness: object(json!({ "stage": "resource_wait" })), controller_live: true })]),
         ..Rig::default()
     });
     let pool = AgentPool::new(rig.clone(), rig.clone());
@@ -412,11 +431,7 @@ async fn a_turn_in_flight_adds_its_progress_and_a_waiting_agent_says_what_it_wai
     // The request was sent at 5000 and no transport answered since: the model is thinking.
     rig.entries.insert(
         "s1".into(),
-        RuntimeEntry {
-            liveness: object(json!({ "stage": "requesting", "requestSentAt": 5000, "lastProgressAt": 4000 })),
-            controller_live: true,
-            run_held: true,
-        },
+        RuntimeEntry { liveness: object(json!({ "stage": "requesting", "requestSentAt": 5000, "lastProgressAt": 4000 })), controller_live: true },
     );
     rig.awaiting.insert("s2".into());
     let rows = list(rig).await;
@@ -496,14 +511,8 @@ async fn active_turn_keeps_its_origin_across_later_asks_and_replaces_only_settle
     rig.workers = vec![active, woken];
     rig.running = ["s_active", "s_woken"].map(String::from).into_iter().collect();
     let later_ask = date_parse("2026-03-01T10:00:02.000Z");
-    rig.entries.insert(
-        "s_active".into(),
-        RuntimeEntry { liveness: object(json!({ "stage": "streaming", "askStartedAt": later_ask })), controller_live: true, run_held: true },
-    );
-    rig.entries.insert(
-        "s_woken".into(),
-        RuntimeEntry { liveness: object(json!({ "stage": "requesting", "askStartedAt": later_ask })), controller_live: true, run_held: true },
-    );
+    rig.entries.insert("s_active".into(), RuntimeEntry { liveness: object(json!({ "stage": "streaming", "askStartedAt": later_ask })), controller_live: true });
+    rig.entries.insert("s_woken".into(), RuntimeEntry { liveness: object(json!({ "stage": "requesting", "askStartedAt": later_ask })), controller_live: true });
     let rows = list(rig).await;
     let by_tag = |tag: &str| rows.iter().find(|row| row["tag"] == tag).unwrap()["turnStartedAt"].clone();
     assert_eq!(by_tag("active"), json!("2026-03-01T10:00:00.000Z"));

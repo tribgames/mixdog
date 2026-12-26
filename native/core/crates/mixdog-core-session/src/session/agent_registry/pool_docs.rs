@@ -100,7 +100,8 @@ impl AgentRegistry {
     /// `PoolStore::settle_identities`: each worker row keeps the settle identity of its outcome as `settledAt`, with the count
     /// of turns started on it ([`STARTED_TURNS`]) it belongs to as `settledTurn`. A whole-row write merges onto the stored row
     /// and a restart settlement clones it, so neither a later scan of the same turn nor the restart moves them; only a new
-    /// turn id does, and the identity fixed for that next outcome is always later than the one before.
+    /// turn id does, and the identity fixed for that next outcome is always later than the one before. A listing that read the
+    /// row before another turn started on it is still answered the identity held for the turn it read.
     pub fn settle_identities(&self, fixes: &[SettleFix]) -> Vec<Value> {
         let now = self.now();
         let mut guard = self.lock();
@@ -109,14 +110,14 @@ impl AgentRegistry {
             .iter()
             .map(|fix| {
                 let Some(mut map) = st.map(&fix.session_id).filter(|map| normalize_row(map).is_some()).cloned() else { return Value::Null };
-                if started_turns(&map) != fix.turns {
-                    return Value::Null;
-                }
                 let held = map.get(SETTLED_AT).filter(|at| stamp_ms(Some(at)) > 0.0).cloned();
                 if map.get(SETTLED_TURN).and_then(Value::as_u64) == Some(fix.turns)
                     && let Some(held) = held
                 {
                     return held;
+                }
+                if started_turns(&map) != fix.turns {
+                    return Value::Null;
                 }
                 let floor = stamp_ms(held.as_ref());
                 let identity = if stamp_ms(Some(&fix.candidate)) > floor { fix.candidate.clone() } else { Value::String(iso(now.max(floor + 1.0))) };

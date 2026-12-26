@@ -73,14 +73,6 @@ struct Store {
     refused: Mutex<HashSet<String>>,
 }
 
-impl Store {
-    fn announce(&self, session: &str) {
-        if let Some(changed) = self.on_write.get() {
-            changed(session);
-        }
-    }
-}
-
 #[async_trait]
 impl WorkerStore for Store {
     async fn index_since(&self, since: Option<Revision>) -> Result<Index, String> {
@@ -170,6 +162,12 @@ impl WorkerStore for Store {
         }
         // `registry.onWorkerRowsChange`: the product's `StoreWorkers::write` announces each row change where it is made.
         self.announce(session);
+    }
+
+    fn announce(&self, session: &str) {
+        if let Some(changed) = self.on_write.get() {
+            changed(session);
+        }
     }
 
     fn refused(&self, session: &str) -> bool {

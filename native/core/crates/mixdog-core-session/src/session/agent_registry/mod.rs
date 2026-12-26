@@ -213,6 +213,8 @@ pub trait WorkerStore: Send + Sync {
     /// Replaces the session's `worker` map (`None` removes it). One session's writes apply in
     /// call order. A kept session's map is written where it is kept.
     fn write(&self, session: &str, worker: Option<Row>);
+    /// Tells the listeners of `session`'s row that what the pool lists of it changed, though the row did not.
+    fn announce(&self, _session: &str) {}
     /// Every row of the Lead index (1.4.5 `lead-workers.json`): a Lead's pool row, kept apart from its session's header so a
     /// Lead's turn changes no session record. A store with no Lead index has none.
     async fn lead_rows(&self) -> Result<Vec<(String, Row)>, String> {
@@ -1966,6 +1968,15 @@ impl super::TurnStarts for AgentRegistry {
             if let Some(mut map) = st.map(id).cloned() {
                 let released = map.shift_remove("releasedAt").is_some();
                 let counted = normalize_row(&map).is_some() && pool_docs::count_turn_start(&mut map, turn.as_str());
+                // With the count: the cancel was the turn's before this one, and no two clock readings need say so.
+                if counted && worker_view::states_cancel(&map) {
+                    map.insert("status".into(), "idle".into());
+                    map.insert("stage".into(), "idle".into());
+                    map.shift_remove("finishedAt");
+                }
+                if counted && is_terminal_row(&map) {
+                    map.insert("turnStartedAt".into(), Value::String(iso(self.now())));
+                }
                 if released || counted {
                     self.persist(&mut st, id, (!map.is_empty()).then_some(map));
                 }
@@ -1975,19 +1986,26 @@ impl super::TurnStarts for AgentRegistry {
         self.upsert_lead_session(id, LeadTurn::Running);
     }
 
-    /// `turn-settle.mjs:105`: a Lead's settled turn marks its pool row idle. A worker's row takes the turn's end here,
-    /// where the session itself ends it: the pool lists an outcome by its row's finish, whether or not a listener that
-    /// saw the turn start settled the row at its ending.
+    /// A worker's row takes the turn's end here, where the session itself ends it: the pool lists an outcome by its row's
+    /// finish, whether or not a listener that saw the turn start settled the row at its ending.
+    fn turn_ending(&self, thread: &ThreadId) {
+        let id = thread.as_str();
+        let mut st = self.lock();
+        if let Some(mut map) = st.map(id).filter(|map| normalize_row(map).is_some()).cloned() {
+            let ended = Value::String(iso(self.now()));
+            map.insert("finishedAt".into(), ended.clone());
+            map.insert("updatedAt".into(), ended);
+            self.persist(&mut st, id, Some(map));
+        }
+    }
+
+    /// `turn-settle.mjs:105`: a Lead's settled turn marks its pool row idle. A worker's row holds its end already, and the
+    /// pool, which lists it as working until its run is let go, is told that it was.
     fn turn_settled(&self, thread: &ThreadId) {
         let id = thread.as_str();
-        {
-            let mut st = self.lock();
-            if let Some(mut map) = st.map(id).filter(|map| normalize_row(map).is_some()).cloned() {
-                let ended = Value::String(iso(self.now()));
-                map.insert("finishedAt".into(), ended.clone());
-                map.insert("updatedAt".into(), ended);
-                self.persist(&mut st, id, Some(map));
-            }
+        let worker = self.lock().map(id).is_some_and(|map| normalize_row(map).is_some());
+        if worker {
+            self.store.announce(id);
         }
         self.upsert_lead_session(id, LeadTurn::Idle);
     }

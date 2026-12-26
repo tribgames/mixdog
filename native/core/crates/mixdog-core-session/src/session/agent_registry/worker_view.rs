@@ -32,6 +32,11 @@ fn is_cancelled_status(status: &str) -> bool {
     matches!(rest, "unconfirmed" | "pending")
 }
 
+/// Whether a stored worker row says its last turn was cancelled, by its `status` or its `stage`.
+pub(super) fn states_cancel(row: &Row) -> bool {
+    ["status", "stage"].iter().any(|key| is_cancelled_status(&clean(row.get(*key)).to_lowercase()))
+}
+
 /// `isActiveWorkerRow`: `status` decides, the stage only stands in for a row with no status, and a
 /// cancel in either field is not work.
 fn is_active_worker_row(status: &str, stage: &str) -> bool {

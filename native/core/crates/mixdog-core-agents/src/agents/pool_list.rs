@@ -121,7 +121,7 @@ pub trait PoolStore: Send + Sync {
         Ok(self.headers(session_ids).await)
     }
     /// One answer per fix, in order: the settle identity the stored row holds for its `fix.turns`-th turn, fixed and
-    /// persisted from `fix.candidate` when it holds none; null when the stored row has started another turn since. An
+    /// persisted from `fix.candidate` when it holds none; null when that turn has none and the stored row has started another since. An
     /// identity once fixed is never changed by a later write of the same turn, and a later turn's is always later.
     async fn settle_identities(&self, fixes: &[SettleFix]) -> Vec<Value>;
 }
@@ -142,8 +142,6 @@ pub struct SettleFix {
 pub struct RuntimeEntry {
     pub liveness: Row,
     pub controller_live: bool,
-    /// The session still holds its turn's run, aborted or not: the turn has not been settled.
-    pub run_held: bool,
 }
 
 impl RuntimeEntry {
@@ -160,7 +158,8 @@ impl RuntimeEntry {
 pub trait PoolLive: Send + Sync {
     /// `Date.now()`.
     fn now(&self) -> f64;
-    /// `inFlightSessionActivity().working`.
+    /// The sessions a turn works on (`inFlightSessionActivity().working`, and those that hold their turn's run): from
+    /// before the turn is counted on the row until after its end is written there, so a row outside it has ended.
     fn running(&self) -> HashSet<String>;
     /// `activeBackgroundTaskSessionIds({ surface: 'shell', awaitedOnly: true })`.
     fn awaiting_shell(&self) -> HashSet<String>;
@@ -376,16 +375,17 @@ fn cancel_state(source: Option<&Row>) -> Option<Cancel> {
     Some(Cancel { status: status.clone(), at: cancel_stamp(Some(source)) })
 }
 
-/// `effectiveCancel(row, session)`: the cancel that still holds across the index row and the header.
+/// `effectiveCancel(row, session)`: the cancel that still holds across the index row and the header. A row's own holds when
+/// the row counts its turns: counting a turn takes the cancel of the one before off the row.
 fn effective_cancel(row: &Row, session: Option<&Row>) -> Option<Cancel> {
     let row_cancel = cancel_state(Some(row));
     let session_cancel = cancel_state(session);
-    let cancel = match (row_cancel, session_cancel) {
-        (Some(row_cancel), Some(session_cancel)) if status_is(&CANCEL_UNCONFIRMED, &session_cancel.status) => {
-            if status_is(&CANCEL_UNCONFIRMED, &row_cancel.status) { row_cancel } else { session_cancel }
-        }
-        (row_cancel, session_cancel) => row_cancel.or(session_cancel)?,
-    };
+    let unconfirmed = |cancel: &Option<Cancel>| cancel.as_ref().is_some_and(|cancel| status_is(&CANCEL_UNCONFIRMED, &cancel.status));
+    let row_decides = row_cancel.is_some() && (unconfirmed(&row_cancel) || !unconfirmed(&session_cancel));
+    let cancel = if row_decides { row_cancel } else { session_cancel }?;
+    if row_decides && row.get("startedTurns").is_some() {
+        return Some(cancel);
+    }
     let newer_work = cancel.at > 0.0 && work_stamp(Some(row)).max(work_stamp(session)) > cancel.at;
     (!newer_work).then_some(cancel)
 }
@@ -557,11 +557,8 @@ impl Assembly<'_> {
         let life = lifecycle(row);
         let declared_working = declared_working(row);
         let cancel = effective_cancel(row, session);
-        // A run counts as running only while its drive lasts; the session holds it from before the drive starts until it
-        // has settled the row. A turn its session still holds is working, not a worker nothing runs.
         let working = cancel.is_none()
-            && (self.running.contains(&session_id)
-                || (declared_working && self.live.runtime_entry(&session_id).is_some_and(|entry| entry.run_held || entry.in_flight())));
+            && (self.running.contains(&session_id) || (declared_working && self.live.runtime_entry(&session_id).is_some_and(|entry| entry.in_flight())));
         let request_route = working.then(|| self.live.request_route(&session_id)).flatten();
         let live_queue = (working && request_route.is_none())
             .then(|| self.live.runtime_entry(&session_id))
@@ -573,6 +570,10 @@ impl Assembly<'_> {
         let outcome = !working && !unconfirmed_cancel && (cancel.is_some() || !declared_working);
         if outcome {
             if cancel.is_none() && !completed && !status_is(&FAILED, &life) {
+                return None;
+            }
+            // A spawned row stands idle before its first turn.
+            if cancel.is_none() && life.eq_ignore_ascii_case("idle") && row.get("startedTurns").is_none() && settled_at(row).is_null() {
                 return None;
             }
             if !pane_visible(finished_at(row, session), self.now) {

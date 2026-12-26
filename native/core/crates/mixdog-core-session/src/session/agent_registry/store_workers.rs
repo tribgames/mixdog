@@ -1411,6 +1411,10 @@ impl WorkerStore for StoreWorkers {
     fn write(&self, session: &str, worker: Option<Row>) {
         self.queue_write(session, worker);
         // Node's registry announces a row change where it makes it, not when the file settles.
+        self.announce(session);
+    }
+
+    fn announce(&self, session: &str) {
         if let Some(signals) = self.signals.get() {
             signals.worker_rows(session);
         }

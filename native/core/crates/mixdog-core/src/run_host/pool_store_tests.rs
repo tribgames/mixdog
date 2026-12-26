@@ -123,19 +123,143 @@ pub(super) async fn world_with_reap(
 }
 
 fn worker_header(id: &str, tag: &str, status: &str) -> Map<String, Value> {
-    json!({
+    let mut header = json!({
         "owner": "agent",
         "agent": "worker",
         "title": format!("title of {tag}"),
         "worker": { "tag": tag, "sessionId": id, "agent": "worker", "status": status, "startedAt": NOW - 5000 },
-    })
-    .as_object()
-    .unwrap()
-    .clone()
+    });
+    if status == "idle" {
+        header["worker"]["finishedAt"] = json!(NOW - 1000);
+    }
+    header.as_object().unwrap().clone()
 }
 
 async fn listed(world: &World) -> Vec<Value> {
     world.pool.list().await.expect("agent/pool/list")
+}
+
+/// The lists a turn on a finished agent publishes, in the order its session makes them: the start counted on the row, the
+/// drive, its end, the row settled. The agent reads working from its start to its end and then ended once, under a settle
+/// identity of its own; no list shows its last outcome again, as a new one, and none leaves the agent out in between. So it is
+/// for a cancelled agent too when the clock tells the new turn no later than the cancel: the same millisecond, or set back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_finished_agent_that_starts_again_reads_working_until_it_has_ended_once() {
+    use std::sync::Mutex;
+
+    use mixdog_agent::agent_tool::progress::ToolSilence;
+    use mixdog_core_run::run_host::progress::WaitedJobs;
+    use mixdog_core_session::eventually_on;
+    use mixdog_core_session::session::RunOutcome;
+    use mixdog_core_session::session::TurnStarts;
+    use mixdog_core_session::session::tests::turn;
+    use mixdog_services::task_reports::runtime_state::RuntimeLiveness;
+
+    use super::group_usage_tokens::GroupUsageTokens;
+    use super::group_usage_tokens::LedgerIfOpen;
+    use super::group_usage_tokens::TokenLedger;
+    use super::pool_inputs::AwaitedShells;
+    use super::pool_inputs::DirectoryPoolLive;
+
+    struct Nothing;
+    impl LedgerIfOpen for Nothing {
+        fn if_open(&self) -> Option<Arc<dyn TokenLedger>> {
+            None
+        }
+    }
+    impl WaitedJobs for Nothing {
+        fn silence(&self, _: &[String], _: i64) -> Option<ToolSilence> {
+            None
+        }
+    }
+    impl AwaitedShells for Nothing {
+        fn awaited_owners(&self) -> HashSet<String> {
+            HashSet::new()
+        }
+    }
+    /// Lists the pool at each boundary the registry is told of, and while the turn is driven.
+    struct Boundaries {
+        registry: Arc<AgentRegistry>,
+        pool: Arc<AgentPool>,
+        runtime: tokio::runtime::Handle,
+        seen: Mutex<Vec<(Value, Value)>>,
+    }
+    impl Boundaries {
+        fn look(&self) {
+            let (pool, runtime) = (self.pool.clone(), self.runtime.clone());
+            let rows = std::thread::spawn(move || runtime.block_on(pool.list())).join().expect("the listing thread").expect("agent/pool/list");
+            let now = rows.first().map_or((Value::Null, Value::Null), |row| (row["status"].clone(), row["settledAt"].clone()));
+            let mut seen = self.seen.lock().unwrap();
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+    }
+    impl TurnStarts for Boundaries {
+        fn turn_started(&self, thread: &ThreadId, turn: &mixdog_core_api::ids::TurnId) {
+            self.registry.turn_started(thread, turn);
+            self.look();
+        }
+        fn turn_ending(&self, thread: &ThreadId) {
+            self.registry.turn_ending(thread);
+            self.look();
+        }
+        fn turn_settled(&self, thread: &ThreadId) {
+            self.look();
+            self.registry.turn_settled(thread);
+            self.look();
+        }
+    }
+
+    let id = ThreadId::from("sess_alpha");
+    let starts = [
+        ("idle", NOW - 1000, json!("completed")),
+        ("idle", NOW - 7_200_000, Value::Null),
+        ("cancelled", NOW + 5000, json!("cancelled")),
+        ("cancelled", NOW, json!("cancelled")),
+    ];
+    for (status, finished, first) in starts {
+        let world = world(&[]).await;
+        let liveness = RuntimeLiveness::new();
+        let nothing = Arc::new(Nothing);
+        let clock: Arc<dyn mixdog_agent::env::Clock> = Arc::new(super::agent_send_world::tests::Now);
+        let live = DirectoryPoolLive::new(
+            world.directory.clone(),
+            liveness.clone(),
+            nothing.clone(),
+            Arc::new(Held),
+            nothing.clone(),
+            GroupUsageTokens::new(nothing, Arc::new(|| {})),
+            Arc::new(|_| None),
+            mixdog_agent::agent_tool::board::JobBoard::new(clock, None, None),
+        );
+        let pool = Arc::new(AgentPool::new(Arc::new(RegistryPoolStore::new(world.registry.clone(), world.directory.clone())), Arc::new(live)));
+        let lists = Arc::new(Boundaries { registry: world.registry.clone(), pool, runtime: tokio::runtime::Handle::current(), seen: Mutex::default() });
+        assert!(world._rig.turn_starts.bind(lists.clone()).is_ok());
+        let driven = lists.clone();
+        world._rig.set_script(Arc::new(move |run| {
+            let (liveness, lists) = (liveness.clone(), driven.clone());
+            Box::pin(async move {
+                let _drive = liveness.dispatched(run.thread.as_str());
+                lists.look();
+                RunOutcome::Completed(Default::default())
+            })
+        }));
+        let mut header = worker_header(id.as_str(), "alpha", status);
+        header["worker"].as_object_mut().unwrap().extend(json!({ "startedTurns": 1, "finishedAt": finished }).as_object().unwrap().clone());
+        world.directory.create_with_id(id.clone(), header, json!({})).await.expect("alpha");
+        let handle = world.directory.handle(&id).expect("loaded");
+        lists.look();
+        turn(&handle, "go on", "op-1").await;
+        eventually_on!(&[handle.stepped()], || (!handle.run_held() && lists.seen.lock().unwrap().last().is_some_and(|(_, at)| !at.is_null())).then_some(()))
+            .await;
+
+        let seen = lists.seen.lock().unwrap().clone();
+        let shown: Vec<&Value> = seen.iter().map(|(status, _)| status).collect();
+        assert_eq!(shown, [&first, &json!("running"), &json!("completed")], "{seen:?}");
+        assert_ne!(seen[0].1, seen[2].1, "the new end has an identity of its own: {seen:?}");
+        world.directory.shutdown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
