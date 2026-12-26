@@ -1954,6 +1954,12 @@ impl ProvisionalToolIdentity {
     }
 }
 
+/// A busy session's hold on the core, and its registration for a confirmed stop, which lasts as long.
+struct CoreHold {
+    _stops: Box<dyn Send + Sync>,
+    busy: Box<dyn super::BusyHold>,
+}
+
 pub(crate) struct SessionActor {
     /// The directory slot the actor holds from its launch to its end. The first field, so it is released before anything else
     /// the actor holds is dropped, the create's reply among them: whoever learns the actor ended finds the slot gone.
@@ -2113,7 +2119,7 @@ pub(crate) struct SessionActor {
     /// was admitted (`SessionHandle::turn_start`).
     start_hold: watch::Receiver<StartHold>,
     /// The session's hold on the core while it is busy ([`Self::core_busy`], [`SessionDeps::core_work`]).
-    core_busy_hold: Option<Box<dyn super::BusyHold>>,
+    core_busy_hold: Option<CoreHold>,
     /// The outbox entry of the last closed turn's `turnCoverage` record: the turn is settled once it is gone.
     coverage: Option<u64>,
     book: ApprovalBook,

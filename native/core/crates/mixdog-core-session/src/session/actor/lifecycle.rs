@@ -193,16 +193,19 @@ impl SessionActor {
     /// The session's hold on the core, taken now if the session held none.
     pub(super) fn hold_core(&mut self) -> &dyn super::super::BusyHold {
         let title = self.acked.header.get("title").and_then(Value::as_str).unwrap_or_default();
-        &**self.core_busy_hold.get_or_insert_with(|| self.deps.core_work.busy(&self.id, title))
+        let hold = self.core_busy_hold.get_or_insert_with(|| {
+            let (busy, latches) = (self.deps.core_work.busy(&self.id, title), self.cell.stop_latches.clone());
+            // A confirmed stop waits for a session between two pieces of work, too, and nothing may start in it meanwhile.
+            super::CoreHold { _stops: busy.run(Box::new(move || latches.stop_core())), busy }
+        });
+        &*hold.busy
     }
 
     /// Registers the running work `cancel` ends with the core's lifecycle: a confirmed stop aborts it with the reason the shutdown
     /// that follows gives, so it reads the same whichever of the two comes first.
     pub(super) fn abort_with_core(&mut self, cancel: &mixdog_agent::cancel::Cancel) -> Box<dyn Send + Sync> {
         let (cancel, abort) = (cancel.clone(), mixdog_agent::cancel::Abort::core_stop(self.id.as_str()));
-        let latches = self.cell.stop_latches.clone();
         self.hold_core().run(Box::new(move || {
-            latches.stop_core();
             cancel.abort_with(&abort);
         }))
     }
