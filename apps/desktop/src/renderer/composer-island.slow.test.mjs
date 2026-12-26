@@ -11,6 +11,7 @@ import { installTestDom } from './test-support/test-dom.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
 import { installVirtualClock } from './test-support/virtual-clock.mjs';
 import { openWarmPage } from './test-support/warm-pages.mjs';
+import { LEFT_OUT, leftOutLibraries } from './test-support/left-out-libraries.mjs';
 const { overrideConfirmAction } = await import('./app-confirm.tsx');
 
 // Transitive component imports load react-dom before mount() runs. Give its
@@ -1677,11 +1678,10 @@ test('opening and closing the slot snap at once without motion or reduced-motion
   assert.equal(listeners.size, 0);
 });
 
-/** ComposerIsland on a real page with the real stylesheet. */
-function islandPage(t, options) {
-  return realPage(
-    t,
-    `
+// The scripts of the pages the browser cases draw, all in one bundle (realPage): Chrome compiles the app once for them.
+const pageScripts = [];
+const pageScript = (contents) => pageScripts.push(contents) - 1;
+const ISLAND_PAGE = pageScript(`
         import React from 'react';
         import { flushSync } from 'react-dom';
         import { createRoot } from 'react-dom/client';
@@ -1702,33 +1702,8 @@ function islandPage(t, options) {
               })
             )
           );
-      `,
-    '',
-    options
-  );
-}
-
-/** Resolves once the island has fitted what the page last changed: this
- *  observer, registered after the island's own, delivers after it and the
- *  re-fits it caused in the same rendering step. */
-const fitted = (page) =>
-  page.evaluate(
-    () =>
-      new Promise((resolve) => {
-        const observer = new ResizeObserver(() => {
-          observer.disconnect();
-          resolve();
-        });
-        observer.observe(document.querySelector('.composer-island').parentElement);
-      })
-  );
-
-/** A full island (13 agents / 2 running, a long branch, many changed files
- *  with big diff numbers, the git action) on a real page with the app's CSS. */
-function crowdedIslandPage(t) {
-  return realPage(
-    t,
-    `
+      `);
+const CROWDED_ISLAND_PAGE = pageScript(`
         import React from 'react';
         import { flushSync } from 'react-dom';
         import { createRoot } from 'react-dom/client';
@@ -1763,8 +1738,291 @@ function crowdedIslandPage(t) {
               })
             )
           );
-      `
+      `);
+const PET_RESERVE_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
+        import { setPetIslandReserve } from './composer-island-state.ts';
+        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
+        const region = document.getElementById('root');
+        const elsewhere = document.body.appendChild(document.createElement('div'));
+        window.__reserve = (width, here = true) => setPetIslandReserve(here ? region : elsewhere, width);
+        const h = React.createElement;
+        flushSync(() =>
+          createRoot(region).render(
+            h(ComposerIsland, {
+              sessionId: 'reserve',
+              files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
+                h(IslandSegLabel, { text: '12 files changed', count: 12, icon: 'file-diff' }),
+                h('span', { className: 'diff-stats' }, h('i', null, '+764'), ' ', h('em', null, '-132'))),
+              git: h('span', { className: 'composer-island-seg composer-island-git' },
+                h('button', { type: 'button', className: 'composer-island-git-main' }, h('span', null, 'Git'))),
+            })
+          )
+        );
+      `);
+const SIDE_PANEL_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
+        import { setPetIslandReserve } from './composer-island-state.ts';
+        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
+        const region = document.getElementById('root');
+        window.__reserve = (width) => setPetIslandReserve(region, width);
+        const h = React.createElement;
+        const root = createRoot(region);
+        window.__render = (count) =>
+          flushSync(() =>
+            root.render(
+              h(ComposerIsland, {
+                sessionId: 'side-panel',
+                branch: () =>
+                  h('button', { type: 'button', className: 'composer-island-seg composer-island-seg-branch' },
+                    h(IslandSegLabel, { text: '', count: 0, icon: 'git-branch' }),
+                    h('span', { className: 'composer-island-seg-text' },
+                      h('span', { className: 'composer-island-seg-label' },
+                        h('span', { className: 'composer-island-seg-prefix' }, 'feature/'), 'island-fits-narrow-phones'))),
+                files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
+                  h(IslandSegLabel, { text: count + ' files changed', count, icon: 'file-diff' }),
+                  h('span', { className: 'diff-stats' }, h('i', null, '+764'), ' ', h('em', null, '-132'))),
+                git: h('span', { className: 'composer-island-seg composer-island-git' },
+                  h('button', { type: 'button', className: 'composer-island-git-main' }, h('span', null, 'Git'))),
+              })
+            )
+          );
+      `);
+const DOCK_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerDock } from './ComposerDock.tsx';
+        window.mixdogDesktop = new Proxy({
+          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [] }), subscribe: () => () => {} },
+        }, {
+          get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []),
+        });
+        const root = createRoot(document.getElementById('root'));
+        // An empty island, or one carrying a flash.
+        window.__render = (flash) =>
+          flushSync(() =>
+            root.render(
+              React.createElement(ComposerDock, {
+                sessionId: 'first-session',
+                reviewSessionId: 'first-session',
+                goalSubmissionId: '',
+                showProjectSelector: false,
+                islandFlash: flash ? { key: 'f', text: 'Notice' } : null,
+                reviewItems: [],
+                reviewActive: true,
+                reviewBusy: false,
+                reviewCwd: '',
+                children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
+              })
+            )
+          );
+      `);
+const PET_SWITCH_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerDock } from './ComposerDock.tsx';
+        import { DesktopPetPublisher } from './desktop-pet-publisher.tsx';
+        import { defaultSessionLaneStore } from './session-lane-store.ts';
+        const sessions = {
+          'sw-a': { cwd: 'C:/sw-a', branch: 'main', files: ['a.ts', 'b.ts', 'c.ts'], agents: 4 },
+          'sw-b': { cwd: 'C:/sw-b', branch: 'feature', files: ['a.ts'], agents: 2 },
+          'sw-c': { cwd: 'C:/sw-c', branch: 'main', files: ['a.ts', 'b.ts', 'c.ts'], agents: 4 },
+        };
+        const status = (cwd) => {
+          const s = Object.values(sessions).find((x) => x.cwd === cwd);
+          return { repository: true, root: cwd, branch: s.branch, detached: false, unborn: false, upstream: true, upstreamName: 'o/m', remote: true, ahead: 0, behind: 0, operation: '',
+            files: s.files.map((path) => ({ path, status: 'M', additions: 11, deletions: 2 })) };
+        };
+        const rows = Object.keys(sessions).flatMap((id) => Array.from({ length: sessions[id].agents }, (_, i) => ({ tag: id + i, agent: 'worker', ownerSessionId: id, stage: 'running', status: 'running', startedAt: Date.now() - 5000 })));
+        const workspace = (id) => ({ projectPath: '/repo', repoCommonDir: '/repo/.git', cwd: sessions[id].cwd, worktreeId: null, branch: sessions[id].branch, baseCommit: 'abc', mergeTarget: null, revision: 1, transition: { state: 'idle', txId: null } });
+        window.__sent = [];
+        window.__tick = 0;
+        const loop = () => { window.__tick += 1; requestAnimationFrame(loop); };
+        requestAnimationFrame(loop);
+        const rec = (kind) => (value) => window.__sent.push({ kind, tick: window.__tick, t: Math.round(performance.now()), value: JSON.parse(JSON.stringify(value)) });
+        window.mixdogDesktop = new Proxy({
+          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: rows }] }), subscribe: () => () => {} },
+          gitStatus: async (cwd) => status(cwd),
+          gitReview: async (cwd) => ({ repository: true, root: cwd, base: 'HEAD', files: status(cwd).files.map((f) => ({ ...f, untracked: false })) }),
+          invokeCapability: async (request) => request.capability === 'getBranchMenu'
+            ? { value: { workspace: workspace(request.sessionId), branches: [], occupancy: [], retainedWorktree: null } }
+            : { value: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 } },
+          getDesktopPetConfig: async () => ({ enabled: true, pinned: true }),
+          subscribeDesktopPetConfig: () => () => {},
+          subscribeDesktopPetAppLayout: () => () => {},
+          publishDesktopPet: () => {},
+          publishDesktopPetComposer: rec('composer'),
+          publishDesktopPetTheme: () => {},
+          publishDesktopPetLayers: () => {},
+          publishDesktopPetAvailable: () => {},
+        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
+        for (const id of Object.keys(sessions)) {
+          defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, shellJobs: { count: 1, jobs: [{ taskId: id + 'j', command: 'npm test', startedAt: Date.now() - 10000 }] } } });
+        }
+        const root = createRoot(document.getElementById('root'));
+        window.__render = (id) =>
+          flushSync(() =>
+            root.render(
+              React.createElement(React.Fragment, null,
+                React.createElement('div', { className: 'pane-cell is-focused conversation' },
+                  React.createElement(ComposerDock, {
+                    sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
+                    reviewItems: [{ kind: 'turndone', id: id + '-done' }], reviewActive: true, reviewBusy: false,
+                    reviewCwd: sessions[id].cwd, workspace: workspace(id), onOpenSessionDiff: () => {},
+                    children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
+                  })),
+                React.createElement(DesktopPetPublisher, { focusKey: 'leaf' }))
+            )
+          );
+      `);
+const FIT_STABILITY_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
+        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
+        const root = createRoot(document.getElementById('root'));
+        const h = React.createElement;
+        window.__render = (count) =>
+          flushSync(() =>
+            root.render(
+              h(ComposerIsland, {
+                sessionId: 'fit-stability',
+                files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
+                  h(IslandSegLabel, { text: count + ' changed files in this session', count, icon: 'file-diff' })),
+              })
+            )
+          );
+        window.__toggles = 0;
+        // Counts the forms shown, not those only laid out to be read.
+        window.__watch = () => {
+          const island = document.querySelector('.composer-island');
+          let shown = island.getAttribute('data-fit');
+          new MutationObserver(() => {
+            const next = island.getAttribute('data-fit');
+            if (next !== shown) window.__toggles += 1;
+            shown = next;
+          }).observe(island, { attributes: true, attributeFilter: ['data-fit'] });
+        };
+        window.__compact = () => document.querySelector('.composer-island').getAttribute('data-fit') !== '';
+        window.__needed = () => document.querySelector('.composer-island-pill').offsetWidth;
+      `);
+const FULL_PILL_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
+        import { IslandSegmentPending } from './composer-island-state.ts';
+        import { defaultSessionLaneStore } from './session-lane-store.ts';
+        const rows = Array.from({ length: 13 }, (_, index) => ({
+          tag: 'agent-' + index, agent: 'worker', ownerSessionId: 'full',
+          stage: index < 2 ? 'running' : 'done', status: index < 2 ? 'running' : 'done', startedAt: Date.now() - 5000,
+        }));
+        window.mixdogDesktop = new Proxy({
+          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: rows }] }), subscribe: () => () => {} },
+        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
+        window.__shells = (count) => defaultSessionLaneStore.apply({ sessionId: 'full', snapshot: { sessionId: 'full', shellJobs: { count,
+          jobs: Array.from({ length: count }, (_, i) => ({ taskId: 'job-' + i, command: 'npm test ' + i, startedAt: Date.now() - 10000 })) } } });
+        window.__shells(1);
+        const h = React.createElement;
+        const glyph = () => h('svg', { className: 'composer-island-seg-icon', width: 14, height: 14 });
+        const root = createRoot(document.getElementById('root'));
+        const resumeAt = Date.now() + (4 * 60 + 54) * 60000;
+        window.__render = ({
+          all = true,
+          approval = false,
+          resume = false,
+          session = 'full',
+          parts = all ? ['goal', 'branch', 'files', 'git'] : [],
+          pendingFiles = false,
+          key,
+        } = {}) =>
+          flushSync(() =>
+            root.render(
+              h(ComposerIsland, {
+                key,
+                sessionId: session,
+                quotaResume: resume
+                  ? { model: typeof resume === 'string' ? resume : 'GPT-6.2-Astra', resetAt: resumeAt, onCancel() {} }
+                  : null,
+                goal: parts.includes('goal') ? h('div', { className: 'session-goal-island', 'data-state': 'running' },
+                  h('button', { type: 'button', className: 'session-goal-trigger' },
+                    h('svg', { className: 'session-goal-ring', width: 16, height: 16 }),
+                    h('span', { className: 'session-goal-meta' },
+                      h('span', { className: 'session-goal-progress' }, '1/5'),
+                      h('span', { className: 'session-goal-trigger-time' }, '1h 4m')))) : null,
+                branch: parts.includes('branch') ? () => h('button', { type: 'button', className: 'composer-island-seg composer-island-seg-branch' }, glyph(),
+                  h('span', { className: 'composer-island-seg-text' },
+                    h('span', { className: 'composer-island-seg-label' }, h('span', { className: 'composer-island-seg-prefix' }, 'feature/'), 'island-fits-every-room')),
+                  h('span', { className: 'composer-island-seg-sub' }, 'main')) : undefined,
+                files: !parts.includes('files') ? null : pendingFiles ? h(IslandSegmentPending, { kind: 'files' }) : h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
+                  h(IslandSegLabel, { text: '1041 files', count: 1041, icon: 'file-diff' }),
+                  h('span', { className: 'diff-stats' }, h('i', null, '+76424'), ' ', h('em', null, '-13245'))),
+                git: parts.includes('git') ? h('span', { className: 'composer-island-seg composer-island-git' },
+                  h('button', { type: 'button', className: 'composer-island-git-main' }, glyph(), h('span', null, 'Git'))) : null,
+                approval: approval ? h('div', { className: 'approval-prompt' }, 'Allow npm test?') : undefined,
+              })
+            )
+          );
+        // Sets the island's room and resolves once the island has fitted it.
+        window.__room = (width) =>
+          new Promise((resolve) => {
+            document.getElementById('root').style.width = width + 'px';
+            const observer = new ResizeObserver(() => {
+              observer.disconnect();
+              resolve();
+            });
+            observer.observe(document.querySelector('.composer-island').parentElement);
+          });
+      `);
+const SHELL_PANEL_PAGE = pageScript(`
+        import React from 'react';
+        import { flushSync } from 'react-dom';
+        import { createRoot } from 'react-dom/client';
+        import { ComposerIsland } from './ComposerIsland.tsx';
+        import { defaultSessionLaneStore } from './session-lane-store.ts';
+        window.mixdogDesktop = new Proxy({
+          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} },
+        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
+        defaultSessionLaneStore.apply({ sessionId: 'sh', snapshot: { sessionId: 'sh', shellJobs: { count: 1, jobs: [
+          { taskId: 'job-1', command: 'gh run watch 45497374141 --repo mixdog/mixdog --exit-status', startedAt: Date.now() - 436000 },
+        ] } } });
+        const root = createRoot(document.getElementById('root'));
+        window.__render = () => flushSync(() => root.render(React.createElement(ComposerIsland, { sessionId: 'sh' })));
+      `);
+
+/** ComposerIsland on a real page with the real stylesheet. */
+function islandPage(t, options) {
+  return realPage(t, ISLAND_PAGE, '', options);
+}
+
+/** Resolves once the island has fitted what the page last changed: this
+ *  observer, registered after the island's own, delivers after it and the
+ *  re-fits it caused in the same rendering step. */
+const fitted = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const observer = new ResizeObserver(() => {
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(document.querySelector('.composer-island').parentElement);
+      })
   );
+
+/** A full island (13 agents / 2 running, a long branch, many changed files
+ *  with big diff numbers, the git action) on a real page with the app's CSS. */
+function crowdedIslandPage(t) {
+  return realPage(t, CROWDED_ISLAND_PAGE);
 }
 
 for (const width of [900, 412, 360, 300]) {
@@ -1803,33 +2061,7 @@ for (const width of [900, 412, 360, 300]) {
 }
 
 test("the overlay bot pinned above the message box takes its width from the island's room: labels give way where they were full", async (t) => {
-  const page = await realPage(
-    t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
-        import { setPetIslandReserve } from './composer-island-state.ts';
-        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
-        const region = document.getElementById('root');
-        const elsewhere = document.body.appendChild(document.createElement('div'));
-        window.__reserve = (width, here = true) => setPetIslandReserve(here ? region : elsewhere, width);
-        const h = React.createElement;
-        flushSync(() =>
-          createRoot(region).render(
-            h(ComposerIsland, {
-              sessionId: 'reserve',
-              files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
-                h(IslandSegLabel, { text: '12 files changed', count: 12, icon: 'file-diff' }),
-                h('span', { className: 'diff-stats' }, h('i', null, '+764'), ' ', h('em', null, '-132'))),
-              git: h('span', { className: 'composer-island-seg composer-island-git' },
-                h('button', { type: 'button', className: 'composer-island-git-main' }, h('span', null, 'Git'))),
-            })
-          )
-        );
-      `
-  );
+  const page = await realPage(t, PET_RESERVE_PAGE);
   await page.setViewport({ width: 900, height: 800 });
   await fitted(page);
   const state = (reserve, here) =>
@@ -1876,40 +2108,7 @@ test("the overlay bot pinned above the message box takes its width from the isla
 });
 
 test('labels that change beside an open side panel still give way under the pinned bot once it closes', async (t) => {
-  const page = await realPage(
-    t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
-        import { setPetIslandReserve } from './composer-island-state.ts';
-        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
-        const region = document.getElementById('root');
-        window.__reserve = (width) => setPetIslandReserve(region, width);
-        const h = React.createElement;
-        const root = createRoot(region);
-        window.__render = (count) =>
-          flushSync(() =>
-            root.render(
-              h(ComposerIsland, {
-                sessionId: 'side-panel',
-                branch: () =>
-                  h('button', { type: 'button', className: 'composer-island-seg composer-island-seg-branch' },
-                    h(IslandSegLabel, { text: '', count: 0, icon: 'git-branch' }),
-                    h('span', { className: 'composer-island-seg-text' },
-                      h('span', { className: 'composer-island-seg-label' },
-                        h('span', { className: 'composer-island-seg-prefix' }, 'feature/'), 'island-fits-narrow-phones'))),
-                files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
-                  h(IslandSegLabel, { text: count + ' files changed', count, icon: 'file-diff' }),
-                  h('span', { className: 'diff-stats' }, h('i', null, '+764'), ' ', h('em', null, '-132'))),
-                git: h('span', { className: 'composer-island-seg composer-island-git' },
-                  h('button', { type: 'button', className: 'composer-island-git-main' }, h('span', null, 'Git'))),
-              })
-            )
-          );
-      `
-  );
+  const page = await realPage(t, SIDE_PANEL_PAGE);
   const settle = () => fitted(page);
   const state = () =>
     page.evaluate(() => {
@@ -1952,63 +2151,26 @@ test('labels that change beside an open side panel still give way under the pinn
 
 /** ComposerDock of a session on a real page. */
 function dockPage(t) {
-  return realPage(
-    t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerDock } from './ComposerDock.tsx';
-        window.mixdogDesktop = new Proxy({
-          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [] }), subscribe: () => () => {} },
-        }, {
-          get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []),
-        });
-        const root = createRoot(document.getElementById('root'));
-        // An empty island, or one carrying a flash.
-        window.__render = (flash) =>
-          flushSync(() =>
-            root.render(
-              React.createElement(ComposerDock, {
-                sessionId: 'first-session',
-                reviewSessionId: 'first-session',
-                goalSubmissionId: '',
-                showProjectSelector: false,
-                islandFlash: flash ? { key: 'f', text: 'Notice' } : null,
-                reviewItems: [],
-                reviewActive: true,
-                reviewBusy: false,
-                reviewCwd: '',
-                children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
-              })
-            )
-          );
-      `,
-    readFileSync(new URL('./styles.css', import.meta.url), 'utf8'),
-    { virtual: true }
-  );
+  return realPage(t, DOCK_PAGE, readFileSync(new URL('./styles.css', import.meta.url), 'utf8'), { virtual: true });
 }
 
-// One Chrome and one bundle per distinct page script for the whole file: every
-// browser test gets its own fresh page, but not its own esbuild run and browser
-// launch (which, repeated, outlast the file's time budget on a busy machine).
-const bundles = new Map();
+// One Chrome and one bundle for the whole file: every browser test gets its own fresh page, but not its own esbuild run
+// and browser launch (which, repeated, outlast the file's time budget on a busy machine).
+let assets;
 let sharedBrowser;
 after(async () => (await sharedBrowser)?.close());
-const bundled = (contents) => {
-  if (!bundles.has(contents))
-    bundles.set(
-      contents,
-      bundleRealPage(contents).then(({ outputFiles }) =>
-        pageAssets(outputFiles.find((file) => file.path.endsWith('.js')).text, '')
-      )
-    );
-  return bundles.get(contents);
-};
 
-/** `virtual`: the page's time passes a frame at a time, so every step of a motion is seen on any machine. */
-async function realPage(t, contents, baseCss = '', { virtual = false } = {}) {
-  const installScript = await bundled(contents);
+/** `script`: one of `pageScripts`. `virtual`: the page's time passes a frame at a time, so every step of a motion is seen
+ *  on any machine. */
+async function realPage(t, script, baseCss = '', { virtual = false } = {}) {
+  assets ??= bundlePageScripts().then(({ outputFiles }) =>
+    pageAssets(outputFiles.find((file) => file.path.endsWith('.js')).text, '')
+  );
+  const load = await assets;
+  const installScript = async (page) => {
+    await load(page);
+    await page.evaluate((index) => void window.runPageScript[index](), script);
+  };
   const css =
     registeredProperties() +
     ['15-composer', '15-composer-zones']
@@ -2021,11 +2183,20 @@ async function realPage(t, contents, baseCss = '', { virtual = false } = {}) {
   const browser = await sharedBrowser;
   const { page, close } = await openWarmPage(browser);
   t.after(close);
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(String(error)));
+  t.after(() =>
+    assert.deepEqual(
+      errors.filter((error) => error.includes(LEFT_OUT)),
+      []
+    )
+  );
   await page.setViewport({ width: 900, height: 700 });
   return await finishRealPage(page, installScript, css, baseCss, virtual);
 }
 
-function bundleRealPage(contents) {
+function bundlePageScripts() {
+  const resolveDir = fileURLToPath(new URL('.', import.meta.url));
   return build({
     plugins: [
       {
@@ -2038,11 +2209,23 @@ function bundleRealPage(contents) {
           }));
         },
       },
+      {
+        name: 'page-scripts',
+        setup(builder) {
+          builder.onResolve({ filter: /^page-script:/ }, ({ path }) => ({ path, namespace: 'page-script' }));
+          builder.onLoad({ filter: /.*/, namespace: 'page-script' }, ({ path }) => ({
+            contents: pageScripts[Number(path.slice('page-script:'.length))],
+            resolveDir,
+            loader: 'tsx',
+          }));
+        },
+      },
+      leftOutLibraries,
     ],
     stdin: {
-      contents,
-      resolveDir: fileURLToPath(new URL('.', import.meta.url)),
-      loader: 'tsx',
+      contents: `window.runPageScript = [${pageScripts.map((_, index) => `() => require('page-script:${index}')`)}];`,
+      resolveDir,
+      loader: 'js',
     },
     outfile: 'composer-island-page.js',
     bundle: true,
@@ -3820,65 +4003,7 @@ test('the worktree menu prefetches Changes on open and on pressing or focusing V
 function petSwitchPage(t) {
   return realPage(
     t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerDock } from './ComposerDock.tsx';
-        import { DesktopPetPublisher } from './desktop-pet-publisher.tsx';
-        import { defaultSessionLaneStore } from './session-lane-store.ts';
-        const sessions = {
-          'sw-a': { cwd: 'C:/sw-a', branch: 'main', files: ['a.ts', 'b.ts', 'c.ts'], agents: 4 },
-          'sw-b': { cwd: 'C:/sw-b', branch: 'feature', files: ['a.ts'], agents: 2 },
-          'sw-c': { cwd: 'C:/sw-c', branch: 'main', files: ['a.ts', 'b.ts', 'c.ts'], agents: 4 },
-        };
-        const status = (cwd) => {
-          const s = Object.values(sessions).find((x) => x.cwd === cwd);
-          return { repository: true, root: cwd, branch: s.branch, detached: false, unborn: false, upstream: true, upstreamName: 'o/m', remote: true, ahead: 0, behind: 0, operation: '',
-            files: s.files.map((path) => ({ path, status: 'M', additions: 11, deletions: 2 })) };
-        };
-        const rows = Object.keys(sessions).flatMap((id) => Array.from({ length: sessions[id].agents }, (_, i) => ({ tag: id + i, agent: 'worker', ownerSessionId: id, stage: 'running', status: 'running', startedAt: Date.now() - 5000 })));
-        const workspace = (id) => ({ projectPath: '/repo', repoCommonDir: '/repo/.git', cwd: sessions[id].cwd, worktreeId: null, branch: sessions[id].branch, baseCommit: 'abc', mergeTarget: null, revision: 1, transition: { state: 'idle', txId: null } });
-        window.__sent = [];
-        window.__tick = 0;
-        const loop = () => { window.__tick += 1; requestAnimationFrame(loop); };
-        requestAnimationFrame(loop);
-        const rec = (kind) => (value) => window.__sent.push({ kind, tick: window.__tick, t: Math.round(performance.now()), value: JSON.parse(JSON.stringify(value)) });
-        window.mixdogDesktop = new Proxy({
-          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: rows }] }), subscribe: () => () => {} },
-          gitStatus: async (cwd) => status(cwd),
-          gitReview: async (cwd) => ({ repository: true, root: cwd, base: 'HEAD', files: status(cwd).files.map((f) => ({ ...f, untracked: false })) }),
-          invokeCapability: async (request) => request.capability === 'getBranchMenu'
-            ? { value: { workspace: workspace(request.sessionId), branches: [], occupancy: [], retainedWorktree: null } }
-            : { value: { supported: true, authoritative: true, files: [], patch: '', historyTurns: 1 } },
-          getDesktopPetConfig: async () => ({ enabled: true, pinned: true }),
-          subscribeDesktopPetConfig: () => () => {},
-          subscribeDesktopPetAppLayout: () => () => {},
-          publishDesktopPet: () => {},
-          publishDesktopPetComposer: rec('composer'),
-          publishDesktopPetTheme: () => {},
-          publishDesktopPetLayers: () => {},
-          publishDesktopPetAvailable: () => {},
-        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
-        for (const id of Object.keys(sessions)) {
-          defaultSessionLaneStore.apply({ sessionId: id, snapshot: { sessionId: id, shellJobs: { count: 1, jobs: [{ taskId: id + 'j', command: 'npm test', startedAt: Date.now() - 10000 }] } } });
-        }
-        const root = createRoot(document.getElementById('root'));
-        window.__render = (id) =>
-          flushSync(() =>
-            root.render(
-              React.createElement(React.Fragment, null,
-                React.createElement('div', { className: 'pane-cell is-focused conversation' },
-                  React.createElement(ComposerDock, {
-                    sessionId: id, reviewSessionId: id, goalSubmissionId: '', showProjectSelector: false,
-                    reviewItems: [{ kind: 'turndone', id: id + '-done' }], reviewActive: true, reviewBusy: false,
-                    reviewCwd: sessions[id].cwd, workspace: workspace(id), onOpenSessionDiff: () => {},
-                    children: React.createElement('form', { className: 'composer', style: { height: '96px' } }),
-                  })),
-                React.createElement(DesktopPetPublisher, { focusKey: 'leaf' }))
-            )
-          );
-      `,
+    PET_SWITCH_PAGE,
     readFileSync(new URL('./styles.css', import.meta.url), 'utf8') +
       resolvedImports(new URL('./desktop.css', import.meta.url))
   );
@@ -3974,41 +4099,7 @@ for (const width of [440, 480]) {
 }
 
 function fitStabilityPage(t) {
-  return realPage(
-    t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
-        window.mixdogDesktop = { sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} } };
-        const root = createRoot(document.getElementById('root'));
-        const h = React.createElement;
-        window.__render = (count) =>
-          flushSync(() =>
-            root.render(
-              h(ComposerIsland, {
-                sessionId: 'fit-stability',
-                files: h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
-                  h(IslandSegLabel, { text: count + ' changed files in this session', count, icon: 'file-diff' })),
-              })
-            )
-          );
-        window.__toggles = 0;
-        // Counts the forms shown, not those only laid out to be read.
-        window.__watch = () => {
-          const island = document.querySelector('.composer-island');
-          let shown = island.getAttribute('data-fit');
-          new MutationObserver(() => {
-            const next = island.getAttribute('data-fit');
-            if (next !== shown) window.__toggles += 1;
-            shown = next;
-          }).observe(island, { attributes: true, attributeFilter: ['data-fit'] });
-        };
-        window.__compact = () => document.querySelector('.composer-island').getAttribute('data-fit') !== '';
-        window.__needed = () => document.querySelector('.composer-island-pill').offsetWidth;
-      `
-  );
+  return realPage(t, FIT_STABILITY_PAGE);
 }
 
 test('the fit holds its form near the threshold: updates never flip it, and it expands once with real room', async (t) => {
@@ -4062,74 +4153,7 @@ function fullPillPage({ dock = false, phone = false, t } = {}) {
     const page = await realPage(
       // The shared page closes with the shared browser; a dock page closes with its test.
       dock ? t : { after() {} },
-      `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerIsland, IslandSegLabel } from './ComposerIsland.tsx';
-        import { IslandSegmentPending } from './composer-island-state.ts';
-        import { defaultSessionLaneStore } from './session-lane-store.ts';
-        const rows = Array.from({ length: 13 }, (_, index) => ({
-          tag: 'agent-' + index, agent: 'worker', ownerSessionId: 'full',
-          stage: index < 2 ? 'running' : 'done', status: index < 2 ? 'running' : 'done', startedAt: Date.now() - 5000,
-        }));
-        window.mixdogDesktop = new Proxy({
-          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: rows }] }), subscribe: () => () => {} },
-        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
-        window.__shells = (count) => defaultSessionLaneStore.apply({ sessionId: 'full', snapshot: { sessionId: 'full', shellJobs: { count,
-          jobs: Array.from({ length: count }, (_, i) => ({ taskId: 'job-' + i, command: 'npm test ' + i, startedAt: Date.now() - 10000 })) } } });
-        window.__shells(1);
-        const h = React.createElement;
-        const glyph = () => h('svg', { className: 'composer-island-seg-icon', width: 14, height: 14 });
-        const root = createRoot(document.getElementById('root'));
-        const resumeAt = Date.now() + (4 * 60 + 54) * 60000;
-        window.__render = ({
-          all = true,
-          approval = false,
-          resume = false,
-          session = 'full',
-          parts = all ? ['goal', 'branch', 'files', 'git'] : [],
-          pendingFiles = false,
-          key,
-        } = {}) =>
-          flushSync(() =>
-            root.render(
-              h(ComposerIsland, {
-                key,
-                sessionId: session,
-                quotaResume: resume
-                  ? { model: typeof resume === 'string' ? resume : 'GPT-6.2-Astra', resetAt: resumeAt, onCancel() {} }
-                  : null,
-                goal: parts.includes('goal') ? h('div', { className: 'session-goal-island', 'data-state': 'running' },
-                  h('button', { type: 'button', className: 'session-goal-trigger' },
-                    h('svg', { className: 'session-goal-ring', width: 16, height: 16 }),
-                    h('span', { className: 'session-goal-meta' },
-                      h('span', { className: 'session-goal-progress' }, '1/5'),
-                      h('span', { className: 'session-goal-trigger-time' }, '1h 4m')))) : null,
-                branch: parts.includes('branch') ? () => h('button', { type: 'button', className: 'composer-island-seg composer-island-seg-branch' }, glyph(),
-                  h('span', { className: 'composer-island-seg-text' },
-                    h('span', { className: 'composer-island-seg-label' }, h('span', { className: 'composer-island-seg-prefix' }, 'feature/'), 'island-fits-every-room')),
-                  h('span', { className: 'composer-island-seg-sub' }, 'main')) : undefined,
-                files: !parts.includes('files') ? null : pendingFiles ? h(IslandSegmentPending, { kind: 'files' }) : h('button', { type: 'button', className: 'composer-island-seg turn-review-segment' },
-                  h(IslandSegLabel, { text: '1041 files', count: 1041, icon: 'file-diff' }),
-                  h('span', { className: 'diff-stats' }, h('i', null, '+76424'), ' ', h('em', null, '-13245'))),
-                git: parts.includes('git') ? h('span', { className: 'composer-island-seg composer-island-git' },
-                  h('button', { type: 'button', className: 'composer-island-git-main' }, glyph(), h('span', null, 'Git'))) : null,
-                approval: approval ? h('div', { className: 'approval-prompt' }, 'Allow npm test?') : undefined,
-              })
-            )
-          );
-        // Sets the island's room and resolves once the island has fitted it.
-        window.__room = (width) =>
-          new Promise((resolve) => {
-            document.getElementById('root').style.width = width + 'px';
-            const observer = new ResizeObserver(() => {
-              observer.disconnect();
-              resolve();
-            });
-            observer.observe(document.querySelector('.composer-island').parentElement);
-          });
-      `,
+      FULL_PILL_PAGE,
       readFileSync(new URL('./desktop/22-markdown.css', import.meta.url), 'utf8') +
         readFileSync(new URL('./session-rail.css', import.meta.url), 'utf8')
     );
@@ -4601,21 +4625,7 @@ test('an opened panel is as wide as the pill at rest, between its floor and the 
 function shellPanelPage(t) {
   return realPage(
     t,
-    `
-        import React from 'react';
-        import { flushSync } from 'react-dom';
-        import { createRoot } from 'react-dom/client';
-        import { ComposerIsland } from './ComposerIsland.tsx';
-        import { defaultSessionLaneStore } from './session-lane-store.ts';
-        window.mixdogDesktop = new Proxy({
-          sections: { core: async () => false, snapshot: async () => ({ status: 'ready', entries: [{ section: 'agentPool', key: null, revision: 1, value: [] }] }), subscribe: () => () => {} },
-        }, { get: (target, name) => (name in target ? target[name] : String(name).startsWith('subscribe') ? () => () => {} : async () => []) });
-        defaultSessionLaneStore.apply({ sessionId: 'sh', snapshot: { sessionId: 'sh', shellJobs: { count: 1, jobs: [
-          { taskId: 'job-1', command: 'gh run watch 45497374141 --repo mixdog/mixdog --exit-status', startedAt: Date.now() - 436000 },
-        ] } } });
-        const root = createRoot(document.getElementById('root'));
-        window.__render = () => flushSync(() => root.render(React.createElement(ComposerIsland, { sessionId: 'sh' })));
-      `,
+    SHELL_PANEL_PAGE,
     readFileSync(new URL('./styles.css', import.meta.url), 'utf8') +
       resolvedImports(new URL('./desktop.css', import.meta.url))
   );

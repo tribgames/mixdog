@@ -11,7 +11,8 @@ after(async () => {
   await browser?.close();
 });
 
-function sharedBrowser(launch) {
+/** The file's Chrome, for a file that opens contexts of its own in it. */
+export function sharedBrowser(launch = (options) => puppeteer.launch(options)) {
   if (shared) return shared;
   const pending = launch({
     ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
