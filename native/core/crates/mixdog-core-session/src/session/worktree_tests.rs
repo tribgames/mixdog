@@ -372,6 +372,10 @@ pub struct HostState {
     pub sharing_shell_jobs: u64,
     /// The workers moved with the Lead, as `(worker, cwd)`.
     pub retargeted: Vec<(String, String)>,
+    /// The stored sessions a folder removal considers.
+    pub stored: Vec<LiveSession>,
+    /// The folders running terminals were started in.
+    pub terminals: Vec<String>,
 }
 struct FakeHost {
     state: Arc<Mutex<HostState>>,
@@ -419,11 +423,15 @@ impl WorkspaceHost for FakeHost {
     }
 
     async fn stored_consumers(&self) -> Result<Vec<LiveSession>, ScmFailure> {
-        Ok(Vec::new())
+        Ok(self.state.lock().unwrap().stored.clone())
     }
 
     async fn running_jobs(&self) -> Vec<JobCwd> {
         Vec::new()
+    }
+
+    async fn terminal_folders(&self) -> Vec<String> {
+        self.state.lock().unwrap().terminals.clone()
     }
 
     async fn shell_job_count(&self, _session_ids: &[String]) -> u64 {

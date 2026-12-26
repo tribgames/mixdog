@@ -292,7 +292,7 @@ fn assert_plain_parents(worktree: &Path, dest: &Path) -> Result<(), ()> {
     Ok(())
 }
 
-fn make_link(kind: &str, source: &Path, dest: &Path) -> std::io::Result<()> {
+pub(crate) fn make_link(kind: &str, source: &Path, dest: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
         match kind {

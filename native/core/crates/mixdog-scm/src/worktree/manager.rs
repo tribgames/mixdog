@@ -145,6 +145,8 @@ pub struct Worktrees {
     activity: Option<Arc<crate::worktree::activity::Activity>>,
     cleanups: Vec<Arc<dyn crate::worktree::removal::RootCleanup>>,
     sizes: Arc<crate::worktree::disk::SizeCache>,
+    freed: Arc<std::sync::atomic::AtomicU64>,
+    folder_users: std::sync::Mutex<Option<Arc<dyn crate::worktree::idle::FolderUsers>>>,
 }
 
 /// The public shape of a record.
@@ -327,6 +329,8 @@ impl Worktrees {
             activity: None,
             cleanups: Vec::new(),
             sizes: Arc::default(),
+            freed: Arc::default(),
+            folder_users: std::sync::Mutex::new(None),
             scm,
             data_dir,
         }
@@ -334,6 +338,33 @@ impl Worktrees {
 
     pub(crate) fn sizes(&self) -> &Arc<crate::worktree::disk::SizeCache> {
         &self.sizes
+    }
+
+    /// The bytes every deletion of this process freed so far.
+    pub fn freed_bytes(&self) -> u64 {
+        self.freed.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn freed(&self) -> &std::sync::atomic::AtomicU64 {
+        &self.freed
+    }
+
+    /// Who is asked for a checkout's folder before a cleanup takes it.
+    pub fn set_folder_users(&self, users: Arc<dyn crate::worktree::idle::FolderUsers>) {
+        *self.folder_users.lock().expect("folder users") = Some(users);
+    }
+
+    pub(crate) fn folder_users(&self) -> Option<Arc<dyn crate::worktree::idle::FolderUsers>> {
+        self.folder_users.lock().expect("folder users").clone()
+    }
+
+    /// Every id in use, lowercase, those of retired worktrees included: their folder and branch come back under it.
+    async fn taken_ids(&self, cancel: &CancellationToken) -> Result<HashSet<String>, ScmFailure> {
+        self.with_registry(cancel, |r| {
+            let retired = r.retired()?.into_iter().map(|entry| entry.record.id.to_lowercase());
+            Ok(r.read()?.into_keys().map(|id| id.to_lowercase()).chain(retired).collect())
+        })
+        .await
     }
 
     /// A host cleanup that runs when a folder is removed (desktop terminals, caches keyed by it).
@@ -531,7 +562,7 @@ impl Worktrees {
                 let key = format!("{prefix}{name}").to_lowercase();
                 branches.contains(&key) || branches.iter().any(|b| b.starts_with(&format!("{key}/")))
             };
-            let ids: HashSet<String> = self.all(cancel).await?.into_iter().map(|r| r.id.to_lowercase()).collect();
+            let ids = self.taken_ids(cancel).await?;
             let slug = names::unique_slug(&names::slug_from_hint(&request.name_hint), |candidate| {
                 ids.contains(&candidate.to_lowercase()) || taken(candidate) || root.join(candidate).exists()
             });
@@ -696,7 +727,15 @@ impl Worktrees {
             }
             // An earlier attempt of this session never finished (or its removal was interrupted): complete that first.
             let (removed, remaining) = if record.state == "deleting" {
-                let deletion = self.finish_deletion(&mut record, cancel).await?;
+                // An interrupted automatic removal whose checkout is still there leaves this session its worktree.
+                let settled = if Self::is_automatic(&record) { self.settle_automatic(&mut record, cancel).await? } else { None };
+                if record.state == "ready" {
+                    return self.settled(record, request, cancel).await.map(Some);
+                }
+                let deletion = match settled {
+                    Some(deletion) => deletion,
+                    None => self.finish_deletion(&mut record, cancel).await?,
+                };
                 (deletion.removed, deletion.remaining)
             } else {
                 self.rollback_record(&mut record, None, cancel).await?
@@ -843,7 +882,7 @@ impl Worktrees {
         if let Some(found) = self.all(cancel).await?.into_iter().find(|r| r.repo_common_dir == common && is_snapshot_of(r, holder_id, tx_id)) {
             return Ok(found);
         }
-        let ids: HashSet<String> = self.all(cancel).await?.into_iter().map(|r| r.id.to_lowercase()).collect();
+        let ids = self.taken_ids(cancel).await?;
         let root = names::managed_root(&self.data_dir, &facts.common_dir);
         // The same size preflight as a branch worktree, before anything is made.
         let settings = self.current_settings().await;

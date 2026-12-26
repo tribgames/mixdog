@@ -52,11 +52,11 @@ fn cleanup_row(row: &Value) -> CleanupRow {
         state: text(row, "state").unwrap_or_default(),
         dirty: count("dirty"),
         unmerged: count("unmerged"),
-        owner_live: row.get("ownerLive") == Some(&Value::Bool(true)),
         in_use: false,
         owner_session_id: text(row, "ownerSessionId"),
         shared_session_ids: row.get("sharedSessionIds").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         created_at: row.get("createdAt").and_then(Value::as_i64).unwrap_or(0),
+        ..CleanupRow::default()
     }
 }
 
@@ -160,6 +160,7 @@ impl Worktrees {
             potential: false,
             repo_common_dir: None,
             max_removals: usize::MAX,
+            idle_ms: None,
         };
         Some(select_worktree_cleanup(&policy_rows, &settings, &options).into_iter().map(|picked| (picked.id, picked.reason)).collect())
     }

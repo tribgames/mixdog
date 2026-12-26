@@ -198,7 +198,7 @@ pub(crate) fn engine_scratch() -> std::path::PathBuf {
     std::env::temp_dir().join(format!("mixdog-scm-test-{}-{nanos}", std::process::id()))
 }
 
-fn scm() -> std::sync::Arc<Scm> {
+pub(crate) fn scm() -> std::sync::Arc<Scm> {
     Scm::new(TestProcesses::shared(), mixdog_rt::testing::tokens().maintenance_io, engine_scratch())
 }
 
@@ -993,7 +993,7 @@ async fn a_managed_worktree_is_created_refused_while_unmerged_then_merged_and_re
 }
 
 /// A store over a clean repository, holding one ready worktree for each `(session, name)`.
-async fn managed_worktrees<const N: usize>(
+pub(crate) async fn managed_worktrees<const N: usize>(
     owners: [(&str, &str); N],
 ) -> (
     tempfile::TempDir,
@@ -1023,8 +1023,8 @@ async fn managed_worktrees<const N: usize>(
     (guard, data, repo, worktrees, made.try_into().unwrap(), cancel)
 }
 
-const FIRST: (&str, &str) = ("s1", "first");
-const SECOND: (&str, &str) = ("s2", "second");
+pub(crate) const FIRST: (&str, &str) = ("s1", "first");
+pub(crate) const SECOND: (&str, &str) = ("s2", "second");
 
 #[tokio::test]
 async fn a_removal_is_decided_then_finished_and_keeps_work_reachable() {
@@ -1274,7 +1274,7 @@ async fn a_registered_recovery_store_keeps_its_worktree_through_a_restart_until_
     worktrees.with_recovery_store(data.path(), &directory, RecoveryAction::Write, || async { Ok(()) }, &cancel).await.unwrap();
 }
 
-fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+pub(crate) fn link_dir(target: &std::path::Path, link: &std::path::Path) {
     #[cfg(windows)]
     let made = std::os::windows::fs::symlink_dir(target, link).is_ok()
         || std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success());
@@ -1344,19 +1344,16 @@ async fn a_snapshot_owned_by_another_session_is_refused_without_a_live_lease() {
 }
 
 #[tokio::test]
-async fn an_unrecorded_link_still_refuses_the_removal_and_nothing_is_deleted() {
+async fn an_unrecorded_link_is_unlinked_itself_and_the_removal_finishes() {
     let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
     let shared = data.path().join("elsewhere");
     std::fs::create_dir_all(&shared).unwrap();
     std::fs::write(shared.join("pkg.txt"), "kept\n").unwrap();
     link_dir(&shared, &std::path::Path::new(&entry.path).join("deps"));
-    let refused = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await;
-    let remaining = match refused {
-        Ok(result) => result["remaining"].to_string(),
-        Err(failure) => failure.to_string(),
-    };
-    assert!(remaining.contains("linked folders it did not create") || remaining.contains("unrecorded-links") || remaining.contains("deps"), "{remaining}");
-    assert!(std::path::Path::new(&entry.path).join("deps").exists());
+    let removed = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await.unwrap();
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert!(!std::path::Path::new(&entry.path).exists());
+    assert!(worktrees.record(&cancel, &entry.id).await.unwrap().is_none(), "nothing is left deleting");
     assert_eq!(std::fs::read_to_string(shared.join("pkg.txt")).unwrap(), "kept\n");
 }
 

@@ -2,7 +2,17 @@
 //! New task default or an explicit choice) or by `requestWorktree`, and provisioned at the
 //! start of the next turn (or at once, for a New Task's first send); plus `selectBranch`.
 
+use mixdog_scm::worktree::restore;
+
 use super::*;
+
+/// The refusal of a turn whose worktree is gone: Node's gate throws its own text here, not the code's default.
+fn recovery_refusal(missing: ScmFailure) -> ScmFailure {
+    match missing.detail().cloned() {
+        Some(detail) => ScmFailure::coded_with_message(errors::WORKTREE_MISSING, detail, RECOVERY_TURN_REFUSAL),
+        None => missing,
+    }
+}
 
 impl Inner {
     /// The pending intent that applies to `session`'s next turn, if any.
@@ -38,6 +48,30 @@ impl Inner {
         Ok(result)
     }
 
+    /// The turn runs in the folder it had: one the idle cleanup took is made again there, and one that cannot be refuses
+    /// the turn as a session in recovery does.
+    async fn ensure_checkout(&self, session: &str, view: &SessionView, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let Some(cwd) = [Some(view.runtime_cwd.as_str()), view.cwd.as_deref()].into_iter().flatten().find(|cwd| !cwd.is_empty()) else {
+            return Ok(());
+        };
+        match self.ops.wt.checkout_for_turn(std::path::Path::new(cwd), &self.ops.owner(session), cancel).await {
+            Ok(restore::Checkout::Restored(record)) => {
+                self.ops.make_dir(cwd, cancel).await?;
+                if let Err(error) = self.host.copy_project_identity(&record.project_path, cwd).await {
+                    tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
+                }
+                self.host.checkout_restored(session).await;
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(failure) if failure.code() == Some(errors::WORKTREE_MISSING) => {
+                tracing::warn!(session, "the turn's worktree cannot be made again: {failure}");
+                Err(recovery_refusal(failure))
+            }
+            Err(failure) => Err(failure),
+        }
+    }
+
     pub(super) async fn prepare_turn_workspace(
         self: &Arc<Self>,
         session: &str,
@@ -46,13 +80,9 @@ impl Inner {
     ) -> Result<Option<JsonValue>, ScmFailure> {
         let view = self.hosted(session)?;
         if let Some(stored) = read_session_workspace(view.workspace.as_ref()).filter(|w| w.state == TransitionState::Recovery) {
-            // Node's gate throws its own text here, not the code's default.
-            let missing = errors::missing(None, stored.worktree_id.clone(), Some(stored.cwd.clone()));
-            return Err(match missing.detail().cloned() {
-                Some(detail) => ScmFailure::coded_with_message(errors::WORKTREE_MISSING, detail, RECOVERY_TURN_REFUSAL),
-                None => missing,
-            });
+            return Err(recovery_refusal(errors::missing(None, stored.worktree_id.clone(), Some(stored.cwd.clone()))));
         }
+        self.ensure_checkout(session, &view, cancel).await?;
         let mut result = None;
         if let Some(intent) = self.intent_for(session, &view).await? {
             let options = Options { confirm_large: intent.confirm_large || start.confirm_large, own_turn: true, ..Options::default() };
@@ -94,8 +124,17 @@ impl Inner {
         if current.is_bound() {
             return Ok(json!({ "revision": current.revision, "workspace": current.to_value(), "pending": false }));
         }
-        if self.ops.session_worktree(session, cancel).await?.is_some() {
-            let options = Options { expected_revision: input.expected_revision, own_turn, ..Options::default() };
+        let taken = self.ops.wt.retired_of_session(session, cancel).await?.is_some();
+        if taken || self.ops.session_worktree(session, cancel).await?.is_some() {
+            // Read only when a worktree the cleanup took cannot be made again and a new one is created.
+            let options = Options {
+                expected_revision: input.expected_revision,
+                changes: input.provision.then(|| input.carry_changes.clone().unwrap_or_else(|| "ask".into())),
+                confirm_large: input.confirm_large,
+                name_hint: name_hint.clone(),
+                tx_id: input.tx_id.clone(),
+                own_turn,
+            };
             let entered = self.run_worktree(session, None, options, cancel).await?;
             return Ok(with_fields(entered, vec![("pending", json!(false))]));
         }

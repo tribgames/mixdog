@@ -49,6 +49,7 @@ pub struct LiveHostRuntime {
     /// The settings gates as they stand (`LeadSurfaceHost`'s own reader): the startup Git facts follow the Git feature's state,
     /// whatever the header has staged so far.
     pub feature_denied: Arc<dyn mixdog_core::run_host::surface_host::FeatureDenied>,
+    pub terminals: Arc<mixdog_spawn::TerminalTabs>,
 }
 
 /// `activity-guards.mjs:14-17`.
@@ -238,6 +239,7 @@ impl HostRuntime for LiveHostRuntime {
                     cwd: text(&header, "cwd"),
                     active: LiveSessions::running(&*self.directory, &id) || ACTIVE_STAGES.contains(&stage.as_str()),
                     closed: header.get("closed") == Some(&Value::Bool(true)),
+                    owner_closed: mixdog_core_session::session::worktree::worktree_consumers::owner_closed(&header),
                     owner_session_id: text(&header, "ownerSessionId"),
                     parent_session_id: text(&header, "parentSessionId"),
                     owner: text(&header, "owner"),
@@ -254,6 +256,10 @@ impl HostRuntime for LiveHostRuntime {
 
     async fn running_jobs(&self) -> Vec<JobCwd> {
         self.shells.tasks().host_state().jobs.iter().map(|row| JobCwd { cwd: row.cwd.clone(), terminal: false }).collect()
+    }
+
+    async fn terminal_folders(&self) -> Vec<String> {
+        self.terminals.list_tabs().into_iter().filter(|tab| tab.running).filter_map(|tab| tab.cwd).collect()
     }
 
     async fn shell_job_count(&self, ids: &[String]) -> u64 {

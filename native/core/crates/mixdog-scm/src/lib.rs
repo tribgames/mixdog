@@ -31,3 +31,5 @@ mod input_tests;
 mod review_dispatch_tests;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod worktree_cleanup_tests;

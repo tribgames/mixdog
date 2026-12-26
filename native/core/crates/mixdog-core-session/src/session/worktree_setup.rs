@@ -137,6 +137,7 @@ impl WorktreeSetup {
                 worktree_dir: here.cwd.clone().into(),
                 main_dir: Some(here.project_path.clone().into()),
                 shared: claimed.shared.clone(),
+                reinstall: claimed.reinstall.clone(),
                 path_var: None,
             },
         )

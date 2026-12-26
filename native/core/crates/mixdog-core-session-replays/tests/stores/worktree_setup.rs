@@ -205,6 +205,14 @@ fn the_daemon_log_lines_equal_nodes() {
     assert_eq!(cleanup_summary(&busy).unwrap(), "worktree cleanup: removed 1, incomplete 2 (x, y), errors 1");
     let none = json!({"removed": [], "kept": [{"id": "x", "reason": "incomplete"}], "errors": []});
     assert_eq!(cleanup_summary(&none).unwrap(), "worktree cleanup: removed 0, incomplete 1 (x), errors 0");
+    let blocked = json!({
+        "removed": [], "reproducible": [{"id": "b", "folders": ["node_modules"]}], "errors": [],
+        "kept": [{"id": "x", "reason": "deleting", "remaining": [{"kind": "directory", "path": "/w/x", "error": "in use"}]}],
+    });
+    assert_eq!(
+        cleanup_summary(&blocked).unwrap(),
+        "worktree cleanup: removed 0, dependencies and caches freed in 1, incomplete 1 (x blocked by /w/x: in use), errors 0"
+    );
 }
 
 fn runner() -> SetupRunner {
@@ -517,8 +525,50 @@ async fn a_delete_stops_the_sessions_worktree_cleanups() {
     world.deletion.forget_session_search("sess_gone");
 }
 
+/// Everything of the rig's worktrees looks as last used `hours` ago.
+fn aged(rig: &mixdog_core_session::session::worktree::worktree_tests::Rig, hours: u64) {
+    fn files(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() { files(&entry.path(), found) } else { found.push(entry.path()) }
+        }
+    }
+    let ago = Duration::from_secs(hours * 60 * 60);
+    let registry = rig.data.join("worktrees-v1/registry.json");
+    let mut stored: Value = serde_json::from_slice(&std::fs::read(&registry).unwrap()).unwrap();
+    for entry in stored["entries"].as_object_mut().unwrap().values_mut() {
+        entry["createdAt"] = json!(entry["createdAt"].as_i64().unwrap() - ago.as_millis() as i64);
+    }
+    std::fs::write(&registry, stored.to_string()).unwrap();
+    let mut all = Vec::new();
+    files(&rig.data.join("worktrees-v1"), &mut all);
+    files(&rig.repo.join(".git/worktrees"), &mut all);
+    for file in all {
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
+    }
+}
+
+/// The entry for a full volume: an hour without a use is enough, although the hourly cleanup still waits for the day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
+    let rig = rig();
+    let entered = run(&rig, enter("feat", "c1")).await.unwrap();
+    let folder = PathBuf::from(entered["workspace"]["cwd"].as_str().unwrap());
+    run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
+    let sessions = Arc::new(Sessions::default());
+    sessions.stored.lock().unwrap().insert("lead".into());
+    let maintenance = maintenance(&rig, sessions, &["lead"], Arc::default());
+    let cancel = CancellationToken::new();
+    assert_eq!(maintenance.reclaim_for_space(&cancel).await, 0, "it was used just now");
+    aged(&rig, 2);
+    assert_eq!(maintenance.run_cleanup(&cancel).await.unwrap()["removed"], json!([]));
+    assert!(maintenance.reclaim_for_space(&cancel).await > 0);
+    assert!(!folder.exists());
+    cancel.cancel();
+    assert_eq!(maintenance.reclaim_for_space(&cancel).await, 0);
+}
+
 /// The daemon's jobs: the startup reconcile runs at once and logs what it did; the cleanup task
-/// is due 3 minutes after the start and every hour after that (never earlier).
+/// is due 3 minutes after the start and every hour after that (never earlier), whether sessions work or not.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     use mixdog_core_base::maintenance::MaintenanceSchedule;
@@ -532,6 +582,7 @@ async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     let logged = Arc::new(tokio::sync::Notify::new());
     let announce = logged.clone();
     let schedule = MaintenanceSchedule::new();
+    schedule.register_idle_probe(Arc::new(|| Box::pin(async { false })));
     let clock: mixdog_core_base::maintenance::Clock = Arc::new(|| 1_000);
     maintenance.start(
         &schedule,

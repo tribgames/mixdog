@@ -27,7 +27,12 @@ async fn timeline(tasks: &[Task], steps: &[Step]) -> (Vec<String>, Vec<String>) 
         let run: TaskFn = Arc::new(move || async move { if fails { Err("boom".to_owned()) } else { Ok(()) } }.boxed());
         let (sink, failed) = (errors.clone(), name.to_owned());
         let on_error: ErrorSink = Arc::new(move |_| sink.lock().unwrap().push(failed.clone()));
-        let options = TaskOptions { interval: Duration::from_millis(interval), initial_delay: Duration::from_millis(initial_delay), on_error: Some(on_error) };
+        let options = TaskOptions {
+            interval: Duration::from_millis(interval),
+            initial_delay: Duration::from_millis(initial_delay),
+            on_error: Some(on_error),
+            needs_idle: true,
+        };
         drop(schedule.register_task(name, run, options, T0));
     }
     let mut ran_all = Vec::new();

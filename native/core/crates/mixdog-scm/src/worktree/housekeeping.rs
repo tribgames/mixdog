@@ -1,13 +1,11 @@
 //! The folder-level checks and clean-ups a removal rests on (Node `manager.mjs` helpers and
-//! `file-recovery.mjs`): git's own registration of a checkout, retained editor-recovery stores,
-//! links the ledger does not know, and the recursive delete. The sync functions are bodies of
-//! lane jobs; the `Worktrees` methods run them there.
+//! `file-recovery.mjs`): git's own registration of a checkout and retained editor-recovery
+//! stores. The sync functions are bodies of lane jobs; the `Worktrees` methods run them there.
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
 use std::path::Path;
 use std::path::PathBuf;
-use std::time::Duration;
 
 use mixdog_protocol::RemovalRemnant;
 use mixdog_workspace::pathguard::canonical_path;
@@ -19,15 +17,10 @@ use crate::error::ScmFailure;
 use crate::locks::path_key;
 use crate::repo::on_lane;
 use crate::worktree::errors;
-use crate::worktree::include;
 use crate::worktree::manager::GitWorktree;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::registry::WorktreeRecord;
 
-/// Entries a folder-only removal checks for unrecorded directory links.
-const LINK_SCAN_LIMIT: usize = 250_000;
-const REMOVE_RETRIES: u32 = 6;
-const REMOVE_RETRY_DELAY: Duration = Duration::from_millis(150);
 const EDITOR_RECOVERY: &str = "editor-recovery";
 
 /// A directory git can run in for this record's repository.
@@ -92,26 +85,10 @@ pub(crate) fn prune_registration(common_dir: &Path, worktree_path: &Path, allow_
     pruned
 }
 
-/// Recursive delete with the retries a busy Windows folder needs. The error text, if it stays.
-pub(crate) fn remove_tree(path: &Path) -> Option<String> {
-    let mut last = None;
-    for attempt in 0..=REMOVE_RETRIES {
-        match std::fs::remove_dir_all(path) {
-            Ok(()) => return None,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(error) => last = Some(error.to_string()),
-        }
-        if attempt < REMOVE_RETRIES {
-            std::thread::sleep(REMOVE_RETRY_DELAY);
-        }
-    }
-    last
-}
-
 /// After the last worktree of a repository is gone, its empty store folder goes (rmdir only,
 /// so another checkout or owner lease keeps it).
 pub(crate) fn prune_empty_root(root: &Path) {
-    for dir in [root.join(".owners"), root.to_path_buf()] {
+    for dir in [root.join(".owners"), root.join(crate::worktree::trash::TRASH_DIR), root.to_path_buf()] {
         let _ = std::fs::remove_dir(dir);
     }
 }
@@ -204,59 +181,6 @@ fn retained_store(record: &WorktreeRecord, journals: &Path) -> Option<String> {
     }
 }
 
-fn links_to_directory(path: &Path) -> bool {
-    match std::fs::metadata(path) {
-        Ok(info) => info.is_dir(),
-        // Dangling: nothing to descend into.
-        Err(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory),
-    }
-}
-
-/// The directory links in the checkout that the ledger does not know, or why it cannot tell.
-fn unrecorded_links(record: &WorktreeRecord) -> Result<Vec<String>, (&'static str, String)> {
-    let recorded: std::collections::HashSet<String> =
-        include::ledger_of(record).iter().filter(|item| item.mode == "link").map(|item| path_key(Path::new(&item.path))).collect();
-    let base = PathBuf::from(&record.path);
-    let mut found = Vec::new();
-    let mut pending = vec![base.clone()];
-    let mut scanned = 0usize;
-    while let Some(dir) = pending.pop() {
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => {
-                return Err(("unreadable", format!("The worktree folder could not be checked for links ({error}); nothing was deleted.")));
-            }
-        };
-        for entry in entries.filter_map(|e| e.ok()) {
-            scanned += 1;
-            mixdog_rt::job_progress();
-            if scanned > LINK_SCAN_LIMIT {
-                return Err((
-                    "too-many-entries",
-                    format!("The worktree folder has more than {LINK_SCAN_LIMIT} entries to check for links; nothing was deleted."),
-                ));
-            }
-            if entry.file_name().to_string_lossy().eq_ignore_ascii_case(".git") {
-                continue;
-            }
-            let path = entry.path();
-            let Ok(meta) = entry.metadata() else { continue };
-            // A junction is a link here too (a reparse point), so it is never descended.
-            let link = meta.file_type().is_symlink() || include::is_junction(&meta);
-            if link {
-                if !recorded.contains(&path_key(&path)) && links_to_directory(&path) {
-                    let rel = path.strip_prefix(&base).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                    found.push(rel);
-                }
-            } else if meta.is_dir() {
-                pending.push(path);
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// `{kind, path?, error?}` as the records keep what a removal left behind.
 pub(crate) fn remnant(kind: &str, path: Option<&str>, error: Option<&str>) -> RemovalRemnant {
     RemovalRemnant { kind: kind.into(), path: path.map(str::to_owned), name: None, error: error.map(str::to_owned) }
@@ -280,30 +204,6 @@ mod tests {
         assert!(!admin.exists());
         std::fs::create_dir_all(&gone).unwrap();
         assert!(!prune_registration(&common, &gone, true), "an existing checkout is never pruned");
-    }
-
-    #[test]
-    fn an_unrecorded_directory_link_is_found_and_a_recorded_one_is_not() {
-        let dir = crate::golden_tests::real_tempdir();
-        let checkout = dir.path().join("co");
-        let target = dir.path().join("target");
-        std::fs::create_dir_all(checkout.join("sub")).unwrap();
-        std::fs::create_dir_all(&target).unwrap();
-        let link = checkout.join("sub").join("deps");
-        #[cfg(windows)]
-        let made = std::os::windows::fs::symlink_dir(&target, &link).is_ok()
-            || std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&target).output().is_ok_and(|o| o.status.success());
-        #[cfg(unix)]
-        let made = std::os::unix::fs::symlink(&target, &link).is_ok();
-        assert!(made);
-        let mut record = crate::worktree::retention::test_record(&checkout);
-        assert_eq!(unrecorded_links(&record).unwrap(), ["sub/deps"]);
-        record.extra.insert(
-            "resources".into(),
-            serde_json::json!({ "includes": [{ "rel": "sub/deps", "path": link.to_string_lossy(), "mode": "link", "status": "created" }] }),
-        );
-        assert!(unrecorded_links(&record).unwrap().is_empty());
-        assert!(std::fs::read_dir(&target).unwrap().next().is_none());
     }
 
     #[test]
@@ -366,11 +266,6 @@ impl Worktrees {
     pub(crate) async fn prune_registration(&self, record: &WorktreeRecord, allow_locked: bool, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
         let (common, path) = (PathBuf::from(&record.repo_common_dir), PathBuf::from(&record.path));
         on_lane(self.scm().lane, cancel, move || prune_registration(&common, &path, allow_locked)).await
-    }
-
-    pub(crate) async fn remove_tree(&self, path: &Path, cancel: &CancellationToken) -> Result<Option<String>, ScmFailure> {
-        let path = path.to_path_buf();
-        on_lane(self.scm().lane, cancel, move || remove_tree(&path)).await
     }
 
     pub(crate) async fn prune_empty_repo_root(&self, repo_common_dir: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
@@ -475,33 +370,6 @@ impl Worktrees {
         match on_lane(self.scm().lane, cancel, move || retained_store(&probe, &journals)).await? {
             Some(root) => Err(errors::file_recovery(record.id.clone(), record.path.clone(), root)),
             None => Ok(()),
-        }
-    }
-
-    /// Refuses a checkout holding a directory link the ledger did not make: `git worktree
-    /// remove` can descend through one on Windows and delete its target's files.
-    pub(crate) async fn assert_no_unrecorded_links(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let probe = record.clone();
-        let scan = on_lane(self.scm().lane, cancel, move || unrecorded_links(&probe)).await?;
-        match scan {
-            Err((reason, message)) => Err(errors::path_unsafe_with(record.id.clone(), record.path.clone(), reason, message, None)),
-            Ok(found) if found.is_empty() => Ok(()),
-            Ok(found) => {
-                let shown: Vec<String> = found.iter().take(10).cloned().collect();
-                let message = format!(
-                    "The worktree contains linked folders it did not create ({}{}). Removing the folder could delete their targets: remove those links (not their targets) first; nothing was deleted.",
-                    shown.join(", "),
-                    if found.len() > 10 { ", …" } else { "" }
-                );
-                let count = found.len() as u64;
-                Err(errors::path_unsafe_with(
-                    record.id.clone(),
-                    record.path.clone(),
-                    "unrecorded-links",
-                    message,
-                    Some((found.into_iter().take(50).collect(), count)),
-                ))
-            }
         }
     }
 }

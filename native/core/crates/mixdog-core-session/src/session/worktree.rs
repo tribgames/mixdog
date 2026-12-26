@@ -34,6 +34,9 @@ use mixdog_tools::git::SessionOp;
 use mixdog_tools::git::SessionWorktrees;
 use serde_json::json;
 
+#[cfg(test)]
+#[path = "worktree_cleanup_tests.rs"]
+mod worktree_cleanup_tests;
 #[path = "worktree_consumers.rs"]
 pub mod worktree_consumers;
 #[path = "worktree_gate.rs"]
@@ -82,6 +85,8 @@ mod worktree_steps;
 pub mod worktree_tests;
 #[path = "worktree_texts.rs"]
 mod worktree_texts;
+#[path = "worktree_users.rs"]
+mod worktree_users;
 
 pub use self::worktree_consumers::StoredConsumers;
 pub use self::worktree_gate::AdmissionGate;
@@ -410,21 +415,21 @@ impl SessionWorkspaces {
         host: Arc<dyn WorkspaceHost>,
         gate: Arc<AdmissionGate>,
     ) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                ops: Ops { wt: worktrees, settings, runtime_token: new_tx_id() },
-                sessions,
-                live,
-                host,
-                gate,
-                intents: Mutex::new(HashMap::new()),
-                settled_moves: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                before_remove: Mutex::new(None),
-                #[cfg(any(test, feature = "test-support"))]
-                fail_project_switch: Mutex::new(None),
-            }),
-        }
+        let inner = Arc::new(Inner {
+            ops: Ops { wt: worktrees.clone(), settings, runtime_token: new_tx_id() },
+            sessions,
+            live,
+            host,
+            gate,
+            intents: Mutex::new(HashMap::new()),
+            settled_moves: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            before_remove: Mutex::new(None),
+            #[cfg(any(test, feature = "test-support"))]
+            fail_project_switch: Mutex::new(None),
+        });
+        worktrees.set_folder_users(Arc::new(self::worktree_users::CheckoutUsers(Arc::downgrade(&inner))));
+        Self { inner }
     }
 
     pub fn gate(&self) -> &Arc<AdmissionGate> {

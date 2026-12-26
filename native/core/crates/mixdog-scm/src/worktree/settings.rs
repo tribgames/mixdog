@@ -22,9 +22,10 @@ pub struct WorktreeSettings {
     /// Remove clean, merged worktrees when their session ends. The settings below apply only
     /// while it is on.
     pub auto_cleanup: bool,
-    /// Keep at most this many managed worktrees (oldest activity cleaned first); 0 keeps any.
+    /// Keep at most this many managed worktrees (longest unused cleaned first); 0 keeps any, and
+    /// then no per-repository limit applies either.
     pub max_worktrees: u64,
-    /// Clean up worktrees unused this many days; 0 never.
+    /// Clean up worktrees unused this many days; 0 never, which also keeps their installed dependencies.
     pub unused_days: u64,
     /// Archiving a session makes its worktrees disposable.
     pub cleanup_archived: bool,
@@ -41,7 +42,7 @@ impl Default for WorktreeSettings {
             size_warn_bytes: DEFAULT_SIZE_WARN_BYTES,
             auto_cleanup: true,
             max_worktrees: 15,
-            unused_days: 30,
+            unused_days: 1,
             cleanup_archived: true,
             delete_branch: false,
         }
@@ -140,7 +141,7 @@ mod tests {
     #[test]
     fn invalid_stored_values_fall_back_and_patches_are_strict() {
         let settings = normalize(&json!({"maxWorktrees": 5, "unusedDays": -1, "branchPrefix": "bad"}));
-        assert_eq!((settings.max_worktrees, settings.unused_days), (5, 30));
+        assert_eq!((settings.max_worktrees, settings.unused_days), (5, 1));
         assert_eq!(settings.branch_prefix, "");
         assert!(apply_patch(&json!({}), &json!({"branchPrefix": "mixdog/"})).is_ok());
         assert!(apply_patch(&json!({}), &json!({"maxWorktrees": 5000})).is_err());

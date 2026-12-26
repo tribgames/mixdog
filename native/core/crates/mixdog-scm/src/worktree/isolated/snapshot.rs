@@ -544,7 +544,13 @@ impl IsolatedWorkers {
         let dep_plan = plan_dependency_setup(
             self.worktrees.scm(),
             cancel,
-            PlanInput { worktree_dir: worktree_root.to_path_buf(), main_dir: Some(lead_top_level.to_path_buf()), shared, path_var: None },
+            PlanInput {
+                worktree_dir: worktree_root.to_path_buf(),
+                main_dir: Some(lead_top_level.to_path_buf()),
+                shared,
+                reinstall: Vec::new(),
+                path_var: None,
+            },
         )
         .await;
         match dep_plan {
