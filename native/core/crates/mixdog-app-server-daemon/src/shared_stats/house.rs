@@ -554,23 +554,28 @@ impl House {
         if period == DEFAULT {
             headers.push(("user-agent".to_owned(), format!("Mixdog/{}", mixdog_rt::app_version())));
         }
-        let known = asked.map(|asked| asked.etag).unwrap_or_default();
-        // The answer to a tag may be that its copy is still the newest.
-        headers.extend(Some(known.clone()).filter(|tag| kept.is_some() && !tag.is_empty()).map(|tag| ("if-none-match".to_owned(), tag)));
+        let asked = asked.unwrap_or_default();
+        // The answer to a tag may be that its file is still the newest, which is no use without the file, unless it was refused.
+        let tag = Some(&asked.etag).filter(|tag| !tag.is_empty() && (kept.is_some() || asked.refused));
+        headers.extend(tag.map(|tag| ("if-none-match".to_owned(), tag.clone())));
         let Some(answer) = self.server.ask("GET", &format!("/v1/public/{period}.json"), headers, Vec::new()).await else { return Ok(false) };
-        let etag = answer.header("etag").map_or_else(|| known.clone(), str::to_owned);
-        let file = match answer.status {
+        let etag = answer.header("etag").map_or_else(|| asked.etag.clone(), str::to_owned);
+        let (file, refused) = match answer.status {
             200 => {
                 let file = String::from_utf8(answer.body).ok().filter(|file| published::open(file, &self.keys, period).is_some());
-                let Some(file) = file else { return Ok(false) };
-                Some(file)
+                let refused = file.is_none();
+                (file, refused)
             }
             // Not changed, or none made yet.
-            304 | 404 => None,
+            304 | 404 => (None, asked.refused),
             _ => return Ok(false),
         };
-        if file.is_some() || etag != known {
-            self.write(move |conn| share::keep(conn, period, file.as_deref(), &Asked { at: now, etag })).await?;
+        if file.is_some() || etag != asked.etag || refused != asked.refused {
+            let at = if refused { asked.at } else { now };
+            self.write(move |conn| share::keep(conn, period, file.as_deref(), &Asked { at, etag, refused })).await?;
+        }
+        if refused {
+            return Ok(false);
         }
         self.answered.lock().unwrap_or_else(PoisonError::into_inner).insert(period, now);
         Ok(true)

@@ -271,9 +271,13 @@ pub struct Control {
 /// The server's last answer for a published file.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Asked {
+    /// When it last spoke for a file that was taken.
     pub at: i64,
     /// Its `ETag` as it came: the server tells from it when this data folder asked last.
     pub etag: String,
+    /// The `etag` is of a file that was not taken: its signature is wrong.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub refused: bool,
 }
 
 fn get<T: for<'de> Deserialize<'de>>(conn: &Connection, key: &str) -> Result<Option<T>> {

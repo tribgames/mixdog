@@ -67,6 +67,14 @@ impl BodyStream for OneChunk {
     }
 }
 
+/// Stands for the hash in the tag of a file.
+fn hash_of(file: &str) -> u64 {
+    use std::hash::Hasher;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    hasher.write(file.as_bytes());
+    hasher.finish()
+}
+
 /// The statistics server, as its README tells it.
 struct Fake {
     clock: Arc<AtomicI64>,
@@ -110,7 +118,7 @@ impl HttpSend for Fake {
             }
             (None, _) => {
                 let file = self.file.lock().unwrap().clone();
-                let hash = file.as_ref().map(|file| format!("\"{}.", file.len()));
+                let hash = file.as_ref().map(|file| format!("\"{}.", hash_of(file)));
                 headers.extend(hash.clone().map(|hash| ("ETag".to_owned(), format!("{hash}{}\"", now.div_euclid(DAY)))));
                 match file {
                     None => (404, String::new()),
@@ -324,26 +332,50 @@ async fn without_a_consent_only_the_published_file_is_looked_at_when_the_app_loo
         assert!(Fake::header(request, "user-agent").is_some());
     }
     // The tag goes back exactly as the last answer had it, a 304 included.
-    let length = rig.server.file.lock().unwrap().as_ref().unwrap().len();
-    let tag = |days: i64| Some(format!("\"{length}.{}\"", NOON.div_euclid(DAY) + days));
+    let hash = hash_of(rig.server.file.lock().unwrap().as_ref().unwrap());
+    let tag = |days: i64| Some(format!("\"{hash}.{}\"", NOON.div_euclid(DAY) + days));
     assert_eq!(seen.iter().map(|request| Fake::header(request, "if-none-match")).collect::<Vec<_>>(), [None, tag(2), tag(2), tag(3)]);
     assert!(rig.stored("share:row:").is_empty() && rig.stored("share:ctl:").is_empty());
 }
 
 #[tokio::test]
-async fn a_look_that_fails_is_left_to_the_next_and_one_goes_on_behind_the_answer() {
+async fn a_file_that_is_refused_is_not_fetched_again_until_it_changes() {
     let rig = Rig::new("http://stats");
     let file = rig.publish(&json!({ "kind": "mixdog-stats", "period": 7, "share": 12 }));
-    *rig.server.file.lock().unwrap() = Some(file.replace("12", "99"));
+    let forged = file.replace("12", "99");
+    let tag = |file: &str, days: i64| Some(format!("\"{}.{}\"", hash_of(file), NOON.div_euclid(DAY) + days));
+    *rig.server.file.lock().unwrap() = Some(forged.clone());
     rig.house.look().await;
-    rig.pass(HOUR).await;
-    assert_eq!((rig.server.seen("GET").len(), rig.stored("share:").len()), (1, 0));
-    *rig.server.file.lock().unwrap() = Some(file);
+    let stored = rig.stored("share:");
+    rig.house.look().await;
+    assert_eq!(rig.stored("share:"), stored);
+    assert!(rig.stored("share:pub:").is_empty());
+    let refused = rig.house.figures(7).await.unwrap();
+    assert_eq!((refused.figures, refused.checked_at, refused.unreachable), (None, None, true));
+    *rig.server.file.lock().unwrap() = Some(file.clone());
     rig.house.look_in();
     while rig.stored("share:pub:").is_empty() {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    assert_eq!(rig.server.seen("GET").len(), 2);
+
+    // Waits for the look to end.
+    assert!(!rig.house.figures(7).await.unwrap().unreachable);
+
+    // The figures kept stay, and nobody says that they are the newest.
+    rig.clock.fetch_add(DAY, Ordering::Relaxed);
+    *rig.server.file.lock().unwrap() = Some(forged.clone());
+    rig.house.look().await;
+    let (house, _ledger) =
+        core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", &URL_SAFE_NO_PAD.encode(rig.signer.public_key()), &rig.clock);
+    for house in [&rig.house, &house] {
+        let old = house.figures(7).await.unwrap();
+        assert_eq!((old.figures.unwrap()["share"].as_i64(), old.checked_at, old.unreachable), (Some(12), Some(NOON), true));
+    }
+    *rig.server.file.lock().unwrap() = Some(file.clone());
+    assert!(!rig.house.figures(7).await.unwrap().unreachable);
+    let sent: Vec<_> = rig.server.seen("GET").iter().map(|request| Fake::header(request, "if-none-match")).collect();
+    let bad = tag(&forged, 0);
+    assert_eq!(sent, [None, bad.clone(), bad.clone(), bad, tag(&file, 0), tag(&forged, 1), tag(&forged, 1), tag(&forged, 1)]);
 }
 
 #[tokio::test]

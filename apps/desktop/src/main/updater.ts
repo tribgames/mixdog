@@ -102,7 +102,7 @@ export function startAutoUpdater(
     const [
       electronUpdaterModule,
       { createUpdaterController, startUnattendedInstall },
-      { normalizeUpdaterDevFeed },
+      { isRehearsal, normalizeUpdaterDevFeed },
     ] = await Promise.all([import('electron-updater'), import('./updater-controller'), import('./updater-feed')]);
     const electronUpdater = electronUpdaterModule.default;
     const { autoUpdater } = electronUpdater;
@@ -141,7 +141,8 @@ export function startAutoUpdater(
         app.exit(0);
       },
       automaticAllowed,
-      onCheck,
+      // The statistics' server counts every look as a PC that is on.
+      onCheck: isRehearsal(devFeed, process.env) ? undefined : onCheck,
       // The packaged app's own core (extraResources `core/`) reports the old core's exit.
       core: createCoreUpdateGate({
         waitExit: ctlWaitExit(

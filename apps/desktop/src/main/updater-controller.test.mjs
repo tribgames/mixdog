@@ -4,7 +4,9 @@ import { test } from 'node:test';
 import { flushEditorBackups } from './editor-backup-flush.ts';
 import { backupWindow } from './test-support/editor-backup-window.mjs';
 import { createUpdaterController, startUnattendedInstall } from './updater-controller.ts';
-import { normalizeUpdaterDevFeed } from './updater-feed.ts';
+import * as updaterFeed from './updater-feed.ts';
+
+const { normalizeUpdaterDevFeed } = updaterFeed;
 
 /** The local core as the controller sees it; each answer defaults to an idle core. */
 const coreOf = ({
@@ -615,6 +617,13 @@ test('disabled and unreachable update feeds are safe no-ops', async () => {
     stop: async () => {},
   });
   assert.deepEqual(await unavailable.start(), { status: 'error', message: 'publish feed unavailable' });
+});
+
+test('the statistics are not looked at from a rehearsal: a dev feed, or a profile of its own', () => {
+  const feed = 'http://127.0.0.1:9123/feed';
+  assert.equal(updaterFeed.isRehearsal(null, {}), false);
+  assert.equal(updaterFeed.isRehearsal(feed, {}), true);
+  assert.equal(updaterFeed.isRehearsal(null, { MIXDOG_DESKTOP_USER_DATA: '/tmp/mixdog-smoke/user-data' }), true);
 });
 
 test('packaged updater dev feeds are limited to credential-free loopback HTTP', () => {
