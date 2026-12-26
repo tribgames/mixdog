@@ -194,6 +194,8 @@ pub struct ExecRuntime {
     /// Whether the expired logs of the spill directory were swept.
     swept: std::sync::atomic::AtomicBool,
     kill_verify_ms: std::sync::atomic::AtomicU64,
+    /// [`ask::ANSWER_WAIT`], shorter in a test.
+    pub(super) answer_wait_ms: std::sync::atomic::AtomicU64,
     /// How [`Self::reconcile_lost_jobs`] ended, `None` until it has: `true` when it told every owner of a job an earlier
     /// runtime left running, and from then on a job whose completion can still be delivered is one this runtime holds.
     reconciled: tokio::sync::watch::Sender<Option<bool>>,
@@ -222,6 +224,8 @@ pub struct ExecRuntime {
     /// The jobs an earlier runtime left running whose process still lives, by task id, with their owner, until their record
     /// says they ended.
     adopted: Mutex<HashMap<String, ThreadId>>,
+    /// The questions its commands ask a person ([`super::ask`]).
+    pub(super) prompts: ask::PromptBook,
     /// Off: a test looks at the owners' shells itself instead of their watchers.
     #[cfg(test)]
     pub(crate) check_in_watchers: std::sync::atomic::AtomicBool,
@@ -244,12 +248,18 @@ async fn collect(
 ) {
     let mut exit = None;
     logs.open().await;
+    if job.pty.get().is_some() {
+        let exit = runtime.collect_pty(&job, source, &logs, &processes).await;
+        finish_job(&job, exit, &runtime, logs).await;
+        return;
+    }
     while let Some(event) = source.next().await {
         match event {
             ProcessEvent::Output { stream, bytes, .. } => {
                 let index = usize::from(stream == OutputStream::Stderr);
                 let over = job.state().take_output(index, &bytes, runtime.now_ms(), OUTPUT_DISK_CAP);
                 job.notify_output_changed();
+                runtime.withdraw_prompt(&job);
                 if over {
                     let _ = processes.kill(&job.handle);
                 }
@@ -298,6 +308,7 @@ pub(super) async fn finish_job(job: &Arc<Job>, exit: Option<ProcessExit>, runtim
         };
         (outcome, completion)
     };
+    runtime.withdraw_prompt(job);
     runtime.withdraw_job_check_in(job).await;
     // A detached command that left processes running keeps its row (and the folder it holds) running until they are
     // tracked under it, so no reader sees the hold released while they live.
@@ -387,6 +398,7 @@ impl ExecRuntime {
             reaped: Mutex::new(ReapedState::default()),
             swept: std::sync::atomic::AtomicBool::new(false),
             kill_verify_ms: std::sync::atomic::AtomicU64::new(super::super::KILL_VERIFY.as_millis() as u64),
+            answer_wait_ms: std::sync::atomic::AtomicU64::new(ask::ANSWER_WAIT.as_millis() as u64),
             reconciled: tokio::sync::watch::Sender::new(None),
             sweep: Mutex::new(None),
             artifacts: Mutex::new(Vec::new()),
@@ -402,6 +414,7 @@ impl ExecRuntime {
             check_ins: Mutex::new(HashMap::new()),
             check_in_gate: tokio::sync::Mutex::new(()),
             adopted: Mutex::new(HashMap::new()),
+            prompts: ask::PromptBook::default(),
             #[cfg(test)]
             check_in_watchers: std::sync::atomic::AtomicBool::new(true),
         })
@@ -674,6 +687,15 @@ impl ExecRuntime {
         self.kill_verify_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub(super) fn answer_wait(&self) -> Duration {
+        Duration::from_millis(self.answer_wait_ms.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_answer_wait(&self, duration: Duration) {
+        self.answer_wait_ms.store(duration.as_millis() as u64, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Spawns the process, or claims the parked `standby` taken for it, registers the task and starts the collector on a
     /// lane. A standby that cannot be claimed is ended, unfed, and the process spawned.
     #[allow(clippy::too_many_arguments, reason = "Preserve the existing process ownership and result-rendering boundary and its explicit call arguments.")]
@@ -695,7 +717,9 @@ impl ExecRuntime {
         let [stdout_log, stderr_log] = spill::log_paths(&self.config.spill_dir, &task_id);
         let logs = spill::LogWriter::new(self.config.lanes.pty, &stdout_log, &stderr_log);
         self.ensure_log_sweep();
-        let (handle, source, pid) = Self::spawn_or_claim(processes, request, standby, cancel, spawn_limit).await?;
+        let pty = ask::PtySlot::new();
+        let filter = request.pty.is_some().then(|| ask::open_pty(&pty));
+        let (handle, source, pid) = Self::spawn_or_claim(processes, request, filter, standby, cancel, spawn_limit).await?;
         let (settled, _) = watch::channel(false);
         let started_ms = self.now_ms();
         let oem = self.config.oem;
@@ -737,8 +761,11 @@ impl ExecRuntime {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
             mask: self.mask.clone(),
+            pty,
+            rerun: ask::RerunSlot::new(),
         });
         lock(&self.jobs).insert(task_id, job.clone());
+        ask::limit_interactive(&job, processes);
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         Ok(job)
     }
@@ -808,6 +835,8 @@ impl ExecRuntime {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
             mask: self.mask.clone(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         });
         lock(&self.jobs).insert(task_id, job.clone());
         (job, queued_cancel, logs)
@@ -824,7 +853,8 @@ impl ExecRuntime {
         cancel: &CancellationToken,
         spawn_limit: Option<(Duration, u64)>,
     ) -> Result<(), StartError> {
-        let (handle, source, pid) = Self::spawn_or_claim(processes, request, None, cancel, spawn_limit).await?;
+        let filter = request.pty.is_some().then(|| ask::open_pty(&job.pty));
+        let (handle, source, pid) = Self::spawn_or_claim(processes, request, filter, None, cancel, spawn_limit).await?;
         let _ = self.config.tasks.attach_process(&job.id, handle.clone());
         let cancelled = {
             let mut state = job.state();
@@ -836,6 +866,7 @@ impl ExecRuntime {
             let _ = processes.kill(&handle);
         }
         logs.describe(job.background_record(pid, job.started_ms, job.provenance().as_ref()));
+        ask::limit_interactive(job, processes);
         mixdog_rt::spawn("shell-collect", TaskClass::Work, collect(job.clone(), source, self.clone(), logs, processes.clone()));
         self.watch_check_ins(&job.owner);
         Ok(())
@@ -887,6 +918,7 @@ impl ExecRuntime {
     async fn spawn_or_claim(
         processes: &Arc<dyn ProcessManager>,
         request: SpawnRequest,
+        filter: Option<Box<dyn mixdog_core_api::domain::process::OutputFilter>>,
         standby: Option<ProcessHandle>,
         cancel: &CancellationToken,
         spawn_limit: Option<(Duration, u64)>,
@@ -915,7 +947,10 @@ impl ExecRuntime {
             None => {
                 // Dropping the spawn future abandons the launch (`LocalProcessManager::Abandon`):
                 // queued starts drop unrun and late-returning children are killed without running.
-                let spawn = processes.spawn_subscribed(request);
+                let spawn = match filter {
+                    Some(filter) => processes.spawn_subscribed_filtered(request, filter),
+                    None => processes.spawn_subscribed(request),
+                };
                 let (spawned, source) = match spawn_limit {
                     Some((dur, reported_ms)) => tokio::select! {
                         biased;
@@ -1164,6 +1199,8 @@ impl ExecRuntime {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
             mask: self.mask.clone(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         });
         // The survivors run on the job's lease and finished viewer: move both under `job`'s state
         // lock while linking `survivor_successor`, avoiding a duplicate `VIEWER_MEMORY_CAP` copy.
@@ -1435,6 +1472,8 @@ impl ExecRuntime {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(self.delivered_changed.clone()),
             mask: self.mask.clone(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         }
     }
 

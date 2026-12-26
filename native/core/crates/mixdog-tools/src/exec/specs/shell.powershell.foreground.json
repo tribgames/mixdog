@@ -25,6 +25,10 @@
         "type": "integer",
         "minimum": 0,
         "description": "Hard kill ms (0/omit=none); use on throwaway probes."
+      },
+      "interactive": {
+        "type": "boolean",
+        "description": "Set true when the command will ask the user something (y/n, a choice, a password, a code): it runs in a terminal and the user answers on a card. You never see or give the answer."
       }
     },
     "required": [

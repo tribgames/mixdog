@@ -163,6 +163,8 @@ export interface ApprovalPromptProps {
   tooltip?: string;
   /** Said politely to a screen reader when it changes ('' says nothing). */
   announce?: string;
+  /** The id of the words in the body that say what is asked, read out with the title as the card takes the focus. */
+  describedBy?: string;
   /** Another agent asking in this conversation ("Lead › Reviewer"); the conversation's own goes unnamed. */
   requester?: string;
   /** The session whose request this is, when it is another one's: one this chat handed work to, or a hand-over's. */
@@ -289,6 +291,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
     service,
     tooltip,
     announce,
+    describedBy,
     requester,
     target,
     sessionLink,
@@ -370,6 +373,7 @@ export function ApprovalPrompt(props: ApprovalPromptProps) {
       className="approval-prompt"
       role="alertdialog"
       aria-labelledby={titleId}
+      aria-describedby={describedBy}
       data-tone={decided ? 'done' : 'need'}
       data-approval={kind}
       data-agent-mode={agentMode || undefined}

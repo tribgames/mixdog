@@ -23,6 +23,7 @@ pub use mixdog_app_protocol_params::v2::domain;
 pub use mixdog_app_protocol_params::v2::import_progress;
 pub use mixdog_app_protocol_params::v2::op;
 pub use mixdog_app_protocol_params::v2::params;
+pub use mixdog_app_protocol_params::v2::shell_prompt;
 pub use mixdog_app_protocol_params::v2::statusline;
 pub use mixdog_app_protocol_params::v2::thread;
 pub use mixdog_app_wire::v2::feed;

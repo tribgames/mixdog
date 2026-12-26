@@ -12,11 +12,12 @@ import {
   subscribeCatalogApprovalSessions,
 } from './session-catalog-approvals';
 import { defaultSessionLaneStore } from './session-lane-store';
+import { shellPromptSessionIds, subscribeShellPrompts } from './shell-prompts';
 
 interface SessionAttentionIndex {
   needsUser: ReadonlySet<string>;
-  /** The needsUser sessions whose wait is an ask_user question (known from a
-   *  shown session's lane, any other's from the catalog's `awaitingQuestion`). */
+  /** The needsUser sessions whose wait is for an answer: an ask_user question (known from a shown session's lane, any
+   *  other's from the catalog's `awaitingQuestion`) or a running command's. */
   asking: ReadonlySet<string>;
   failed: ReadonlySet<string>;
   /** Sessions whose own agent waits on background work it handed off. */
@@ -59,10 +60,14 @@ export function sessionAttentionIndex(
   pool: readonly DesktopAgentPoolRow[] | null | undefined,
   approvalSessionIds: ReadonlySet<string>,
   browserApprovalSessionIds: ReadonlySet<string> = new Set(),
-  questionSessionIds: ReadonlySet<string> = new Set()
+  questionSessionIds: ReadonlySet<string> = new Set(),
+  commandSessionIds: ReadonlySet<string> = new Set()
 ): SessionAttentionIndex {
-  const needsUser = new Set([...approvalSessionIds, ...browserApprovalSessionIds]);
-  const asking = new Set([...questionSessionIds].filter((id) => approvalSessionIds.has(id)));
+  const needsUser = new Set([...approvalSessionIds, ...browserApprovalSessionIds, ...commandSessionIds]);
+  const asking = new Set([
+    ...[...questionSessionIds].filter((id) => approvalSessionIds.has(id)),
+    ...[...commandSessionIds].filter((id) => !approvalSessionIds.has(id)),
+  ]);
   const failed = new Set<string>();
   const waiting = new Set<string>();
   for (const agent of pool || []) {
@@ -122,6 +127,7 @@ interface AttentionSelection {
   catalogApprovals: ReadonlySet<string>;
   catalogQuestions: ReadonlySet<string>;
   liveSessions: ReadonlySet<string>;
+  commandPrompts: ReadonlySet<string>;
   dismissedRevision: number;
   index: SessionAttentionIndex;
 }
@@ -138,6 +144,7 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
   const catalogApprovals = catalogApprovalSessionIds();
   const catalogQuestions = catalogQuestionSessionIds();
   const liveSessions = defaultSessionLaneStore.liveSessionIds();
+  const commandPrompts = shellPromptSessionIds();
   const dismissedRevision = dismissedJobsRevision();
   const cached = selections.get(store);
   if (
@@ -149,6 +156,7 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     cached.catalogApprovals === catalogApprovals &&
     cached.catalogQuestions === catalogQuestions &&
     cached.liveSessions === liveSessions &&
+    cached.commandPrompts === commandPrompts &&
     cached.dismissedRevision === dismissedRevision
   ) {
     return cached.index;
@@ -163,7 +171,8 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     new Set([
       ...[...questions].filter((id) => liveSessions.has(id)),
       ...[...catalogQuestions].filter((id) => !liveSessions.has(id)),
-    ])
+    ]),
+    commandPrompts
   );
   const kept = cached?.index ?? EMPTY_INDEX;
   const needsUser = sameIds(kept.needsUser, next.needsUser) ? kept.needsUser : next.needsUser;
@@ -182,6 +191,7 @@ function selectSessionAttentionIndex(store: AttentionPoolStore): SessionAttentio
     catalogApprovals,
     catalogQuestions,
     liveSessions,
+    commandPrompts,
     dismissedRevision,
     index,
   });
@@ -198,6 +208,7 @@ function useAttentionSelection<T>(pick: (index: SessionAttentionIndex) => T): T 
         defaultSessionLaneStore.subscribeApprovals(listener),
         subscribeBrowserApprovalSessions(listener),
         subscribeCatalogApprovalSessions(listener),
+        subscribeShellPrompts(listener),
         subscribeDismissedJobs(listener),
       ];
       return () => {

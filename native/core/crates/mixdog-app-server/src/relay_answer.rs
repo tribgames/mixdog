@@ -50,7 +50,7 @@ const SECRET_METHODS: [&str; 24] = [
     "mcp/probeMcpServerAuth",
 ];
 /// A phone's handoff secret (`provideSecretInput`).
-const PROVIDE_SECRET: &str = "approval/provideSecret";
+const PROVIDE_SECRET: [&str; 2] = ["approval/provideSecret", "shell/prompt/provideSecret"];
 
 /// The answer of one request to a relay client, cleaned of what that client must not read.
 pub(crate) struct RelayAnswer {
@@ -121,7 +121,7 @@ impl RelayAnswer {
 /// arguments; any other has its fields beside the envelope's (`opId`, `threadId`).
 fn secret_strings(method: &str, params: Option<&Value>) -> Vec<String> {
     let Some(params) = params else { return Vec::new() };
-    if method == PROVIDE_SECRET {
+    if PROVIDE_SECRET.contains(&method) {
         return params.get("secret").and_then(Value::as_str).filter(|secret| !secret.is_empty()).map(str::to_owned).into_iter().collect();
     }
     if !SECRET_METHODS.contains(&method) {

@@ -29,6 +29,7 @@ export const SECTION_NAMES = [
   'providerAccounts',
   'usage',
   'hostShellJobs',
+  'shellPrompts',
   'terminalActivity',
   'terminalTabs',
   'remote',

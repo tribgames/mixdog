@@ -54,6 +54,14 @@ test('provideSecretInput passes the core refusal on', async () => {
   await assert.rejects(() => api.provideSecretInput('secret_abcdefgh1234', 'v'), /refused/);
 });
 
+test('provideShellPromptSecret sends the private answer as typed and passes on what the core says of it', async () => {
+  const { calls, api } = setup(async () => ({ outcome: 'accepted' }));
+  assert.deepEqual(await api.provideShellPromptSecret('task_1:2', ' hunter2 '), { outcome: 'accepted' });
+  assert.deepEqual(calls, [
+    { method: 'shell/prompt/provideSecret', params: { promptId: 'task_1:2', secret: ' hunter2 ' } },
+  ]);
+});
+
 test('takeoverReady sends takeover/ready and answers the core ready flag', async () => {
   const { calls, api } = setup(async () => ({ ready: true }));
   assert.equal(await api.takeoverReady('s1', 't1'), true);

@@ -110,6 +110,35 @@ crate::client_request_definitions! {
         mutation: op(Approval),
         origins: [Local, Ssh],
     },
+    /// The answer to a command's question that is no secret (section `shellPrompts`); the first one for a prompt takes it. Like an
+    /// approval's answer it is not an op.
+    ShellPromptAnswer => "shell/prompt/answer" {
+        params: v2::shell_prompt::ShellPromptAnswerParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// The password or code a command asks for, from a local or SSH desktop, never a paired relay. Not an op, whose record would
+    /// hold it.
+    ShellPromptProvideSecret => "shell/prompt/provideSecret" {
+        params: v2::shell_prompt::ShellPromptProvideSecretParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh],
+    },
+    /// Closes a command's prompt, stops the command, or runs an ordinary one again where it can ask.
+    ShellPromptAct => "shell/prompt/act" {
+        params: v2::shell_prompt::ShellPromptActParams,
+        result: v2::shell_prompt::ShellPromptReplyResponse,
+        scope: none,
+        class: C2,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
     /// Channel-bridge tool call (P §12.1).
     ChannelCall => "channel/call" {
         params: v2::domain::ChannelCallParams,

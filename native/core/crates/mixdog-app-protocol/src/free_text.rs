@@ -174,6 +174,7 @@ pub static FREE_TEXT: &[(Kind, &str, &[&str])] = &[
     (Kind::Request, "git/amend", &["/message"]),
     (Kind::Request, "git/stash", &["/message"]),
     // A person's answer to a tool approval or a question (the decision itself is `approved`/`response`, an enum).
+    (Kind::Request, "shell/prompt/answer", &["/text"]),
     (Kind::Request, "thread/approval/answer", &["/result/reason", "/result/reply", "/result/answers/*/text", "/result/editedArgs/*"]),
     (Kind::Answer, "item/tool/requestUserInput", &["/answers/*/text", "/reply", "/reason", "/editedArgs/*"]),
     (Kind::Answer, "item/tool/requestApproval", &["/answers/*/text", "/reply", "/reason", "/editedArgs/*"]),

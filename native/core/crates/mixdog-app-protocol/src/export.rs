@@ -239,6 +239,7 @@ fn typescript() -> String {
     collector.visit::<mixdog_protocol::ProviderId>();
     collector.visit::<mixdog_protocol::NotificationPreferences>();
     collector.visit::<mixdog_protocol::RemotePairCode>();
+    collector.visit::<crate::v2::shell_prompt::ShellPrompts>();
     collector.visit::<mixdog_protocol::ToolModuleSettings>();
     // The error data of a failed `model/proxy/*` call; no method result reaches it.
     collector.visit::<crate::v2::model_proxy::ProxyFailure>();

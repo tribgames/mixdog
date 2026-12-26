@@ -15,6 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::jobs::ExecRuntime;
 use super::jobs::JobOutputChunk;
+use super::jobs::PromptOutcome;
+use super::jobs::PromptRefusal;
+use super::jobs::PromptReply;
 use super::task::CancelOutcome;
 use super::task::cancel_job;
 use super::task::send_kill;
@@ -43,6 +46,11 @@ impl ShellControl {
 
     pub fn runtime(&self) -> &Arc<ExecRuntime> {
         &self.runtime
+    }
+
+    /// A person's reply to an open prompt ([`ExecRuntime::reply_to_prompt`]).
+    pub async fn reply_to_prompt(&self, id: &str, reply: PromptReply, by: &str) -> Result<PromptOutcome, PromptRefusal> {
+        self.runtime.reply_to_prompt(&self.processes, id, reply, by).await
     }
 
     /// Settles `id` as `state`: confirmed stopped once the settlement is stored.

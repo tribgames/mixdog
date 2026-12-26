@@ -6,5 +6,6 @@ pub mod domain;
 pub mod import_progress;
 pub mod op;
 pub mod params;
+pub mod shell_prompt;
 pub mod statusline;
 pub mod thread;

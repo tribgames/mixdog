@@ -35,6 +35,10 @@
       "background": {
         "type": "boolean",
         "description": "Start independent long runs, servers, or watchers in background immediately; answers with the task's id."
+      },
+      "interactive": {
+        "type": "boolean",
+        "description": "Set true when the command will ask the user something (y/n, a choice, a password, a code): it runs in a terminal and the user answers on a card. You never see or give the answer."
       }
     },
     "required": [

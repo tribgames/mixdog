@@ -269,6 +269,15 @@ mod unix {
             Ok(())
         }
 
+        /// Its programs read whole lines that are not echoed. The master answers for the terminal's own settings.
+        pub(crate) fn hides_input(&self) -> bool {
+            let mut set = std::mem::MaybeUninit::<libc::termios>::uninit();
+            // SAFETY: `set` is written in full when the call succeeds, and read only then.
+            unsafe {
+                libc::tcgetattr(self.master.as_raw_fd(), set.as_mut_ptr()) == 0 && set.assume_init().c_lflag & (libc::ECHO | libc::ICANON) == libc::ICANON
+            }
+        }
+
         /// The kernel ends the stream when the session leader exits.
         pub(crate) fn close(&self) {}
     }

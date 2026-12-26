@@ -599,6 +599,51 @@ html[data-mixdog-mobile-tabs] .approval-prompt > .approval-head.composer-island-
 .approval-control input:disabled {
   color: var(--mx-text-muted);
 }
+/* A command's question (ShellPromptCard.tsx): its command in two lines at most, one field as wide as the card. */
+.approval-prompt[data-approval="terminal"] .approval-quiet {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+@container approval-prompt (min-width: 560px) {
+  .approval-prompt[data-approval="terminal"] .approval-controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* Whether what is typed stays the user's own. */
+.approval-lock {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  margin-inline: 4px -8px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--mx-text-muted);
+  cursor: pointer;
+}
+.approval-lock:hover:not(:disabled),
+.approval-lock[aria-pressed="true"] {
+  color: var(--mx-text);
+}
+.approval-lock[aria-pressed="true"]:not(:disabled) {
+  background: var(--mx-bg-layer-1);
+}
+.approval-lock:focus-visible {
+  outline: 2px solid var(--mx-focus, #5bb0ff);
+  outline-offset: -2px;
+}
+.approval-lock:disabled {
+  cursor: default;
+}
+.approval-lock > svg {
+  width: 14px;
+  height: 14px;
+}
 .approval-accounts {
   display: grid;
   margin-top: -4px;
