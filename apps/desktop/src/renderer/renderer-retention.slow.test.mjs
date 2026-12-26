@@ -84,6 +84,7 @@ async function measureCycles(t) {
   const { ReaderPlaceScope, readerPlaceCount } = await import('./transcript-list-reader-place.ts');
   const { sentPastedTexts } = await import('./transcript-attachments.tsx');
   const { totalBudgetedChars } = await import('./renderer-cache-budget.ts');
+  const { useReplyStyle } = await import('./reply-style-store.ts');
   const store = pane.defaultSessionLaneStore;
   const settle = async () => {
     for (let round = 0; round < 12; round += 1) {
@@ -103,6 +104,13 @@ async function measureCycles(t) {
       ? React.createElement(ReaderPlaceScope, { session: sessionId, shown: true }, conversation)
       : conversation;
   }
+  // The reply style is heard once for the whole app, from the first conversation on.
+  const Style = () => {
+    useReplyStyle();
+    return null;
+  };
+  await act(async () => pane.root.render(React.createElement(Style)));
+  await act(async () => pane.root.render(null));
   const baseline = { ...net };
   const sessions = [];
   for (let cycle = 0; cycle < CYCLES; cycle += 1) {
