@@ -23,6 +23,7 @@ import {
 import { subscribeUserTheme, userThemeBubble } from '../appearance/user-theme';
 import { t } from '../i18n';
 import { ACCENT_SWATCHES } from '../skin-manifest';
+import { Segmented } from '../ui/segments';
 import { ActionButton, CompactSwitch, Group } from './capability-controls';
 import type { PanelContext } from './capability-data';
 import { AppearanceChoice } from './appearance-choice';
@@ -108,36 +109,6 @@ function SkinPreview({
           <span className="skin-preview-send">↑</span>
         </div>
       </div>
-    </div>
-  );
-}
-
-/** A row of pressed/unpressed buttons. */
-export function Segmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: ReadonlyArray<{ value: T; label: string }>;
-  onChange(value: T): void;
-}) {
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a fieldset's default border and padding would change the segmented control; only the group role is wanted
-    <div className="skin-seg" role="group" aria-label={label}>
-      {options.map((option) => (
-        <button
-          type="button"
-          key={option.value}
-          aria-pressed={option.value === value}
-          data-value={option.value}
-          onClick={() => onChange(option.value)}
-        >
-          {option.label}
-        </button>
-      ))}
     </div>
   );
 }

@@ -441,9 +441,7 @@
 .core-memory-edit input,
 .settings-provider-secret input,
 .settings-custom-provider-form input:not([type="checkbox"]),
-.settings-custom-provider-form select,
-.settings-oauth-code input,
-.settings-oauth-url textarea {
+.settings-custom-provider-form select {
   box-sizing: border-box;
   min-width: 100px;
   height: 28px;
@@ -457,11 +455,6 @@
   font-size: var(--mx-font-ui);
   font-weight: var(--mx-weight-regular);
   line-height: 1;
-}
-.settings-oauth-url textarea {
-  min-height: 72px;
-  padding-block: 8px;
-  line-height: var(--mx-line-ui);
 }
 .settings-custom-provider-form > label,
 .settings-custom-provider-form > .settings-model-label {

@@ -45,7 +45,7 @@ test('period arrows update cards and models, block future navigation, and need n
   assert.deepEqual(calls.at(-1), { view: 'day', anchor: '2026-08-14' });
   assert.equal(named('Next period').disabled, false);
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '600');
-  assert.equal(document.querySelector('.stats-model-row').cells[8].textContent, '600');
+  assert.equal(document.querySelector('tr[data-usage-provider]:not([data-heading])').cells[8].textContent, '600');
   assert.equal(button('Current period'), undefined);
   await act(async () => named('Next period').click());
   assert.deepEqual(calls.at(-1), { view: 'day', anchor: '2026-09-13' });
@@ -435,7 +435,7 @@ test('Korean chart hover uses the same K and M token units as the table, as ever
   assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, '135.8M');
   assert.equal(document.querySelector('.stats-trend-detail dd').textContent, '135.8M');
   assert.deepEqual(
-    [...document.querySelectorAll('td.stats-total-cell')].map((node) => node.textContent),
+    [...document.querySelectorAll('tr[data-usage-provider]')].map((row) => row.cells[8].textContent),
     ['123.5M', '12.3M', '1.2K']
   );
   assert.deepEqual(

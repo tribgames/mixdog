@@ -193,9 +193,9 @@ async function openEdited(t) {
     saves,
     tell,
     text,
-    notice: () => document.querySelector('.schedules-editor-dialog .changed-elsewhere'),
+    notice: () => document.querySelector('.mx-dialog-card .changed-elsewhere'),
     name: () => document.querySelector('input[name="schedule-name"]'),
-    title: () => document.querySelector('#schedules-dialog-title').textContent,
+    title: () => document.querySelector('.mx-dialog-card h2').textContent,
     save: () =>
       act(async () =>
         document.querySelector('form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))

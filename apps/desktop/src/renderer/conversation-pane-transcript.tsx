@@ -371,7 +371,7 @@ export function ConversationTranscript({
       {source.transcriptHistoryFailed && (
         <div className="mx-toast transcript-history-failed" role="alert" data-tone="error">
           <span className="mx-toast-copy">{t('Part of this conversation could not be loaded.')}</span>
-          <Button className="mx-toast-action" onClick={source.retryTranscriptHistory}>
+          <Button size="sm" className="mx-toast-action" onClick={source.retryTranscriptHistory}>
             {t('Retry')}
           </Button>
         </div>

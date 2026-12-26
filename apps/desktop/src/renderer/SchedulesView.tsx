@@ -1,5 +1,5 @@
-import { AlertCircle, Plus, Search } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Plus, Search } from 'lucide-react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { SCHEDULE_CRON_INVALID, scheduleErrorCode } from '../shared/schedule-error-codes';
@@ -24,7 +24,6 @@ import {
 import { ChangedElsewhere } from './changed-elsewhere';
 import { localizeCodedError } from './localized-error';
 import { showDesktopToast, showErrorToast } from './notifications';
-import { OpenSelect } from './OpenSelect';
 import { record, rows } from './record-utils';
 import { RoutineItem, relativeTime } from './routine-list-item';
 import {
@@ -51,8 +50,12 @@ import {
 } from './automation-attachments';
 import { automationEditorCwd, automationProjectOptions, useTaskWorkspace } from './automation-editor-support';
 import { SidebarPanelAction } from './session-sidebar-sections';
-import { EditorDialogFooter, SidebarDialogLayer } from './sidebar-dialog';
-import { DialogCloseGlyphs } from './ui/primitives';
+import { Dialog } from './ui/dialog';
+import { NumberField, TextArea, TextField } from './ui/fields';
+import { Group, Row } from './ui/group';
+import { Button } from './ui/primitives';
+import { Select } from './ui/select';
+import { Switch } from './ui/switch';
 import { useSidebarPanelDismiss } from './sidebar-panel-surface';
 import {
   AUTOMATION_FILES_BY_REFERENCE,
@@ -62,7 +65,6 @@ import {
   useSidebarReferences,
 } from './sidebar-reference-cache';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
-import { CompactSwitch } from './settings/capability-controls';
 import { emptyStateHost } from './empty-state-host';
 
 type SchedulesApi = Partial<Pick<DesktopApi, 'invokeCapability' | 'getSnapshot' | 'listProjects' | 'getTaskWorkspace'>>;
@@ -286,7 +288,6 @@ function ScheduleEditor({
   const [cron, setCron] = useState(draft.cron);
   const [every, setEvery] = useState(draft.every);
   const [first] = useState(() => draft.first || nextFullHour());
-  const cronErrorId = useId();
   const [agent, setAgent] = useState(draft.agent);
   const [executor, setExecutor] = useState(draft.executor);
   const [cwdEdit, setCwdEdit] = useState<string | null>(null);
@@ -311,282 +312,251 @@ function ScheduleEditor({
       ? error.summary || localizeCodedError(error.error)
       : '';
   return (
-    <SidebarDialogLayer onClose={onCancel}>
-      <section
-        className="schedules-dialog schedules-editor-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="schedules-dialog-title"
-      >
-        <header>
-          <h2 id="schedules-dialog-title">{editing ? t('Edit scheduled task') : t('Create scheduled task')}</h2>
-          <div className="schedules-dialog-header-actions">
-            <CompactSwitch
-              label={t('Enabled')}
-              checked={enabled}
-              disabled={busy}
-              onChange={(next) => {
-                setEnabled(next);
-                if (!editing || !onToggle) return;
-                // A refused toggle left the stored value, so Save must not write the flipped one.
-                void onToggle(next).then((applied) => {
-                  if (!applied) setEnabled(!next);
-                });
-              }}
-            />
-            <button type="button" aria-label={t('Close schedule editor')} onClick={onCancel}>
-              <DialogCloseGlyphs />
-            </button>
-          </div>
-        </header>
-        <form
-          onSubmit={(event: FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            setFormError('');
-            onSave(
-              scheduleEntryFromForm(new FormData(event.currentTarget), {
-                draft,
-                editing,
-                frequency,
-                weekday,
-                cron,
-                every,
-                agent,
-                executor,
-                cwd,
-                attachments,
-                enabled,
-              })
-            );
-          }}
-        >
-          <label className="schedules-field">
-            <span>{t('Name')}</span>
-            <input
-              ref={nameField}
-              name="schedule-name"
-              defaultValue={draft.name}
-              placeholder="daily-briefing"
-              required
-              // biome-ignore lint/a11y/noAutofocus: the schedule name field is the first input of a freshly opened editor form
-              autoFocus
-              disabled={busy}
-              maxLength={64}
-            />
-          </label>
-          {/* Field order: composer right under Name, then
-            Project → Delivery → Frequency as labeled fields. */}
-          <div className="schedules-composer">
-            <textarea
-              name="schedule-instructions"
-              defaultValue={draft.instructions}
-              required
-              disabled={busy}
-              placeholder={t('What should happen when this schedule fires?')}
-              aria-label={t('Schedule instructions')}
-            />
-            <AutomationAttachmentChips attachments={attachments} disabled={busy} onChange={setAttachments} />
-            <div className="composer-footer schedules-composer-footer">
-              <AutomationAttachButton
-                attachments={attachments}
-                disabled={busy}
-                ariaLabel={t('Attach files to this schedule')}
-                onChange={setAttachments}
-                onError={setFormError}
-              />
-              <AutomationAgentPicker
-                api={api}
-                value={agent}
-                disabled={busy}
-                ariaLabel={t('Schedule bot')}
-                onChange={(next) => {
-                  setAgent(next);
-                  setFormError('');
-                }}
-              />
-            </div>
-          </div>
-          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
-          <div className="schedules-field">
-            <span>{t('Project')}</span>
-            <div className="schedules-frequency">
-              <OpenSelect
-                ariaLabel={t('Schedule project')}
-                value={shownCwd || '__none__'}
-                disabled={busy}
-                options={projectOptions}
-                onChange={(next) => setCwdEdit(next === '__none__' ? '' : next)}
-              />
-            </div>
-          </div>
-          <div className="schedules-field">
-            <span>{t('Executor')}</span>
-            <div className="schedules-frequency">
-              <ExecutorAgentPicker
-                api={api}
-                value={executor}
-                disabled={busy}
-                ariaLabel={t('Schedule executor')}
-                onChange={(next) => {
-                  setExecutor(next);
-                  setFormError('');
-                }}
-              />
-            </div>
-          </div>
-          <div className="schedules-field">
-            <span>{t('Frequency')}</span>
-            <div className="schedules-frequency">
-              <OpenSelect
-                ariaLabel={t('Schedule frequency')}
-                value={frequency}
-                disabled={busy}
-                options={frequencyOptions()}
-                onChange={(value) => {
-                  setAnsweredError(error);
-                  setFrequency(
-                    (frequencyOptions().some((option) => option.value === value) ? value : 'daily') as Cadence
-                  );
-                }}
-              />
-              {frequency === 'custom' && (
-                <input
-                  name="schedule-cron"
-                  className="schedules-cron"
-                  value={cron}
-                  onChange={(event) => {
-                    setAnsweredError(error);
-                    setCron(event.currentTarget.value);
-                  }}
-                  disabled={busy}
-                  autoComplete="off"
-                  spellCheck={false}
-                  placeholder="*/15 9-18 * * 1-5"
-                  aria-label={t('Cron expression')}
-                  aria-invalid={cronError ? true : undefined}
-                  aria-describedby={cronError ? cronErrorId : undefined}
-                />
-              )}
-              {frequency === 'hourly' && (
-                <input
-                  name="schedule-minute"
-                  type="number"
-                  min={0}
-                  max={59}
-                  defaultValue={draft.minute}
-                  required
-                  disabled={busy}
-                  aria-label={t('Minute of each hour')}
-                />
-              )}
-              {frequency === 'interval' && (
-                <>
-                  <input
-                    type="number"
-                    className="schedules-every"
-                    min={0}
-                    value={every.hours}
-                    onChange={(event) => setEvery({ ...every, hours: event.currentTarget.value })}
-                    required
-                    disabled={busy}
-                    aria-label={t('Hours')}
-                  />
-                  <span aria-hidden="true">{t('Interval: hours')}</span>
-                  <input
-                    type="number"
-                    className="schedules-every"
-                    min={0}
-                    max={59}
-                    value={every.minutes}
-                    onChange={(event) => setEvery({ ...every, minutes: event.currentTarget.value })}
-                    required
-                    disabled={busy}
-                    aria-label={t('Minutes')}
-                  />
-                  <span aria-hidden="true">{t('Interval: minutes')}</span>
-                </>
-              )}
-              {(frequency === 'daily' || frequency === 'weekdays') && (
-                <input
-                  name="schedule-clock"
-                  type="time"
-                  defaultValue={draft.clock}
-                  required
-                  disabled={busy}
-                  aria-label={t('Time of day')}
-                />
-              )}
-              {frequency === 'weekly' && (
-                <>
-                  <OpenSelect
-                    ariaLabel={t('Weekday')}
-                    value={weekday}
-                    disabled={busy}
-                    options={weekdayOptions()}
-                    onChange={setWeekday}
-                  />
-                  <input
-                    name="schedule-clock"
-                    type="time"
-                    defaultValue={draft.clock}
-                    required
-                    disabled={busy}
-                    aria-label={t('Time of day')}
-                  />
-                </>
-              )}
-              {frequency === 'once' && (
-                <input
-                  name="schedule-at"
-                  type="datetime-local"
-                  defaultValue={draft.at}
-                  required
-                  disabled={busy}
-                  aria-label={t('Run at')}
-                />
-              )}
-            </div>
-            {frequency === 'interval' && (
-              <div className="schedules-frequency">
-                <span className="schedules-first" aria-hidden="true">
-                  {t('First run')}
-                </span>
-                <input
-                  name="schedule-first"
-                  type="datetime-local"
-                  defaultValue={first}
-                  required
-                  disabled={busy}
-                  aria-label={t('First run')}
-                />
-              </div>
-            )}
-            {cronError && (
-              <p id={cronErrorId} className="schedules-field-error" role="alert">
-                <AlertCircle size={14} aria-hidden="true" />
-                <span>{cronError}</span>
-              </p>
-            )}
-          </div>
-          <EditorDialogFooter
-            error={formError || (cronRefused ? '' : error)}
-            notice={notice}
-            busy={busy}
-            saveDisabled={
-              (frequency === 'custom' && !cron.trim()) || (frequency === 'interval' && intervalMinutes(every) < 1)
+    <Dialog
+      size="middle"
+      title={editing ? t('Edit scheduled task') : t('Create scheduled task')}
+      closeLabel={t('Close schedule editor')}
+      onClose={onCancel}
+      onSubmit={(form) => {
+        setFormError('');
+        onSave(
+          scheduleEntryFromForm(new FormData(form), {
+            draft,
+            editing,
+            frequency,
+            weekday,
+            cron,
+            every,
+            agent,
+            executor,
+            cwd,
+            attachments,
+            enabled,
+          })
+        );
+      }}
+      main={{
+        label: t('Save'),
+        disabled:
+          busy || (frequency === 'custom' && !cron.trim()) || (frequency === 'interval' && intervalMinutes(every) < 1),
+      }}
+      del={
+        editing && onDelete
+          ? {
+              title: t('Delete this schedule?'),
+              text: t('"{{name}}" is deleted from this PC. This cannot be undone.', { name: draft.name }),
+              onDelete,
+              disabled: busy,
             }
-            onCancel={onCancel}
-            onDelete={editing ? onDelete : undefined}
-          >
-            {editing && onRun && (
-              <button type="button" disabled={busy || running} onClick={onRun}>
-                {running ? t('Running…') : t('Run now')}
-              </button>
-            )}
-          </EditorDialogFooter>
-        </form>
-      </section>
-    </SidebarDialogLayer>
+          : undefined
+      }
+      left={
+        editing &&
+        onRun && (
+          <Button variant="quiet" disabled={busy} busy={running} onClick={onRun}>
+            {running ? t('Running…') : t('Run now')}
+          </Button>
+        )
+      }
+      notice={notice}
+      error={formError || (cronRefused ? '' : error)}
+    >
+      <Group>
+        <Row title={t('Name')}>
+          <TextField
+            ref={nameField}
+            name="schedule-name"
+            defaultValue={draft.name}
+            placeholder="daily-briefing"
+            required
+            disabled={busy}
+            maxLength={64}
+          />
+        </Row>
+        <Row title={t('Use')} layout="auto">
+          <Switch
+            checked={enabled}
+            disabled={busy}
+            onChange={(next) => {
+              setEnabled(next);
+              if (!editing || !onToggle) return;
+              // A refused toggle left the stored value, so Save must not write the flipped one.
+              void onToggle(next).then((applied) => {
+                if (!applied) setEnabled(!next);
+              });
+            }}
+          />
+        </Row>
+        <Row title={t('Frequency')} layout="auto" error={cronError}>
+          <Select
+            width={120}
+            value={frequency}
+            disabled={busy}
+            options={frequencyOptions()}
+            onChange={(value) => {
+              setAnsweredError(error);
+              setFrequency(value);
+            }}
+          />
+          {frequency === 'custom' && (
+            <TextField
+              name="schedule-cron"
+              label={t('Cron expression')}
+              mono
+              width={200}
+              value={cron}
+              onChange={(value) => {
+                setAnsweredError(error);
+                setCron(value);
+              }}
+              invalid={Boolean(cronError)}
+              disabled={busy}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="*/15 9-18 * * 1-5"
+            />
+          )}
+          {frequency === 'hourly' && (
+            <NumberField
+              name="schedule-minute"
+              label={t('Minute of each hour')}
+              width={96}
+              min={0}
+              max={59}
+              defaultValue={draft.minute}
+              required
+              disabled={busy}
+            />
+          )}
+          {frequency === 'interval' && (
+            <>
+              <NumberField
+                label={t('Hours')}
+                width={112}
+                unit={t('Interval: hours')}
+                min={0}
+                value={every.hours}
+                onChange={(hours) => setEvery({ ...every, hours })}
+                required
+                disabled={busy}
+              />
+              <NumberField
+                label={t('Minutes')}
+                width={112}
+                unit={t('Interval: minutes')}
+                min={0}
+                max={59}
+                value={every.minutes}
+                onChange={(minutes) => setEvery({ ...every, minutes })}
+                required
+                disabled={busy}
+              />
+            </>
+          )}
+          {frequency === 'weekly' && (
+            <Select
+              label={t('Weekday')}
+              width={120}
+              value={weekday}
+              disabled={busy}
+              options={weekdayOptions()}
+              onChange={setWeekday}
+            />
+          )}
+          {(frequency === 'daily' || frequency === 'weekdays' || frequency === 'weekly') && (
+            <TextField
+              type="time"
+              name="schedule-clock"
+              label={t('Time of day')}
+              width={136}
+              defaultValue={draft.clock}
+              required
+              disabled={busy}
+            />
+          )}
+          {frequency === 'once' && (
+            <TextField
+              type="datetime-local"
+              name="schedule-at"
+              label={t('Run at')}
+              width={220}
+              defaultValue={draft.at}
+              required
+              disabled={busy}
+            />
+          )}
+        </Row>
+        {frequency === 'interval' && (
+          <Row title={t('First run')} layout="auto">
+            <TextField
+              type="datetime-local"
+              name="schedule-first"
+              width={220}
+              defaultValue={first}
+              required
+              disabled={busy}
+            />
+          </Row>
+        )}
+      </Group>
+      <Group title={t('What to do')}>
+        <Row title={t('Schedule instructions')} titleHidden layout="wide">
+          <TextArea
+            name="schedule-instructions"
+            defaultValue={draft.instructions}
+            rows={7}
+            required
+            disabled={busy}
+            placeholder={t('What should happen when this schedule fires?')}
+          />
+        </Row>
+        <Row
+          title={t('Attachments')}
+          layout="wide"
+          side={
+            <AutomationAttachButton
+              attachments={attachments}
+              disabled={busy}
+              onChange={setAttachments}
+              onError={setFormError}
+            />
+          }
+        >
+          <AutomationAttachmentChips attachments={attachments} disabled={busy} onChange={setAttachments} />
+          <AutomationMediaRefusal api={api} attachments={attachments} agent={agent} executor={executor} />
+        </Row>
+        <Row title={t('Bot')}>
+          <AutomationAgentPicker
+            api={api}
+            value={agent}
+            disabled={busy}
+            onChange={(next) => {
+              setAgent(next);
+              setFormError('');
+            }}
+          />
+        </Row>
+        <Row title={t('Project')}>
+          <Select
+            value={shownCwd || '__none__'}
+            disabled={busy}
+            options={projectOptions}
+            onChange={(next) => setCwdEdit(next === '__none__' ? '' : next)}
+          />
+        </Row>
+        <Row title={t('Executor')}>
+          <ExecutorAgentPicker
+            api={api}
+            value={executor}
+            disabled={busy}
+            onChange={(next) => {
+              setExecutor(next);
+              setFormError('');
+            }}
+          />
+        </Row>
+      </Group>
+    </Dialog>
   );
 }
 
@@ -771,11 +741,9 @@ export function SchedulesPane({
           />
         </div>
         {active && editor && editorBlocked && (
-          <SidebarDialogLayer onClose={closeEditor}>
-            <section className="schedules-dialog" role="dialog" aria-modal="true" aria-label={t('New schedule')}>
-              <RoutineNeedsBot />
-            </section>
-          </SidebarDialogLayer>
+          <Dialog size="small" title={t('New schedule')} onClose={closeEditor}>
+            <RoutineNeedsBot />
+          </Dialog>
         )}
         {active && editor && !editorBlocked && (
           <ScheduleEditor

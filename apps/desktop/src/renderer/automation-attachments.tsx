@@ -1,4 +1,3 @@
-import { AlertCircle } from 'lucide-react';
 import { type MouseEvent, useMemo, useRef } from 'react';
 import { type AgentRoutesApi, useAgentRoutes } from './agent-routes';
 import { AttachmentCard, composerCardKind, composerCardMeta } from './attachment-card';
@@ -29,6 +28,8 @@ import { MxIcon } from './MxIcon';
 import { record } from './record-utils';
 import { bytesFromBase64 } from './remote-file-range';
 import { byteSize } from './text-format';
+import { FieldNote } from './ui/field';
+import { Button } from './ui/primitives';
 
 // Shape and limits mirror the core's bots/attachments.rs (mixdog-services).
 export type AutomationAttachment = {
@@ -229,7 +230,7 @@ export async function readAutomationFiles(
   return { attachments: next, error: '' };
 }
 
-/** Composer-style "+" attach tool + hidden input; reports the merged list via onChange. */
+/** The button that adds files, with its hidden input; reports the merged list via onChange. */
 export function AutomationAttachButton({
   attachments,
   disabled,
@@ -239,24 +240,32 @@ export function AutomationAttachButton({
 }: {
   attachments: AutomationAttachment[];
   disabled: boolean;
-  ariaLabel: string;
+  /** For a composer's "+" tool. Left out it is a form's button that says what it does. */
+  ariaLabel?: string;
   onChange(next: AutomationAttachment[]): void;
   onError(message: string): void;
 }) {
   const input = useRef<HTMLInputElement>(null);
+  const choose = () => input.current?.click();
   return (
     <>
-      <button
-        type="button"
-        className="composer-tool"
-        disabled={disabled}
-        aria-label={ariaLabel}
-        data-tooltip={t('Attach files')}
-        data-tooltip-side="top"
-        onClick={() => input.current?.click()}
-      >
-        <MxIcon name="plus" size={16} />
-      </button>
+      {ariaLabel === undefined ? (
+        <Button variant="quiet" icon="plus" disabled={disabled} onClick={choose}>
+          {t('Attach files')}
+        </Button>
+      ) : (
+        <button
+          type="button"
+          className="composer-tool"
+          disabled={disabled}
+          aria-label={ariaLabel}
+          data-tooltip={t('Attach files')}
+          data-tooltip-side="top"
+          onClick={choose}
+        >
+          <MxIcon name="plus" size={16} />
+        </button>
+      )}
       <input
         ref={input}
         type="file"
@@ -347,10 +356,5 @@ export function AutomationMediaRefusal({
   const [route] = useAgentRoutes(api, [executor || agent], hasMedia);
   const refusal = useMediaModelRefusal(files, String(route.provider || ''), String(route.model || ''));
   if (!refusal) return null;
-  return (
-    <p className="schedules-field-error" role="status">
-      <AlertCircle size={14} aria-hidden="true" />
-      <span>{refusal}</span>
-    </p>
-  );
+  return <FieldNote error>{refusal}</FieldNote>;
 }

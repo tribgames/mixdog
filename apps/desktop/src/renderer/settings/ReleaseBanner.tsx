@@ -163,7 +163,6 @@ export function ReleaseBanner({
             <Button
               ref={go}
               variant="primary"
-              size="md"
               style={page ? undefined : { visibility: 'hidden' }}
               onClick={() => page && onOpenPage(page)}
             >
@@ -173,10 +172,16 @@ export function ReleaseBanner({
         </div>
       )}
       <div className="release-banner-top">
-        <Button ref={notes} variant="ghost" className="release-banner-notes" onClick={() => onNotes(shown)}>
+        <Button ref={notes} variant="quiet" size="sm" className="release-banner-notes" onClick={() => onNotes(shown)}>
           {t('View update notes')}
         </Button>
-        <IconButton icon="close-small" className="release-banner-close" label={t('Close')} onClick={onClose} />
+        <IconButton
+          icon="close-small"
+          size="sm"
+          className="release-banner-close"
+          label={t('Close')}
+          onClick={onClose}
+        />
       </div>
     </section>
   );

@@ -31,6 +31,20 @@ export function hasOpenModal(): boolean {
   return openModals.length > 0;
 }
 
+/** True for the modal that covers all the others. */
+export function isTopModal(host: HTMLElement): boolean {
+  return openModals[openModals.length - 1]?.host === host;
+}
+
+/** The dialog on top of Settings or the first setup, inside it or portaled to the body: it answers the keys first. */
+export function topNestedDialog(): HTMLElement | null {
+  return (
+    Array.from(document.querySelectorAll<HTMLElement>('[data-settings-nested-dialog]'))
+      .filter((node) => !node.closest('[inert]'))
+      .at(-1) ?? null
+  );
+}
+
 /** Calls `listener` whenever a modal opens or closes; returns the unsubscribe. */
 export function subscribeModals(listener: () => void): () => void {
   listeners.add(listener);
@@ -113,6 +127,24 @@ export function openModal(host: HTMLElement): () => void {
     applyModality();
     watchBackground();
   };
+}
+
+/** Hands focus back after a modal closes: the opener, else the focused pane's composer, else another visible
+ *  composer; nothing if none is usable (gone, disabled, or still inert behind another modal). */
+export function refocusAfterModal(opener: Element | null): void {
+  const usable = (element: Element | null | undefined): element is HTMLElement =>
+    Boolean(
+      element?.isConnected &&
+        !(element as HTMLButtonElement).disabled &&
+        !element.closest('[inert]') &&
+        typeof (element as HTMLElement).focus === 'function'
+    );
+  const visible = (element: HTMLElement) => element.getClientRects().length > 0;
+  const composers = [
+    ...document.querySelectorAll<HTMLElement>('.pane-cell.is-focused .composer textarea'),
+    ...document.querySelectorAll<HTMLElement>('.composer textarea'),
+  ];
+  [opener, ...composers.filter(visible)].find(usable)?.focus();
 }
 
 const DOCUMENT_POSITION_FOLLOWING = 4;

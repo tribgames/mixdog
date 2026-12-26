@@ -640,13 +640,16 @@ function signInCore() {
   };
   return { calls, run, begun: () => calls.filter(([capability]) => capability === 'beginOAuthProviderLogin') };
 }
-const signInDialog = () => document.querySelector('.settings-oauth-dialog');
+const signInDialog = () => document.querySelector('.mx-dialog-card');
 /** The dialog's step as the user reads it: its counter (none for a single step) and what it signs in to. */
 const signInStep = () => {
-  const step = signInDialog().querySelector('[data-oauth-step]');
-  return step && [step.querySelector('small')?.textContent ?? null, step.querySelector('b').textContent];
+  const dialog = signInDialog();
+  return [
+    dialog.querySelector('.mx-chip')?.textContent ?? null,
+    dialog.querySelector('.mixdog-settings__row-title').textContent,
+  ];
 };
-const waitLine = () => signInDialog().querySelector('.settings-oauth-wait').textContent;
+const waitLine = () => signInDialog().querySelector('[role="status"]').textContent;
 const consentPage = 'https://accounts.google.com/o/oauth2/auth?client=acp';
 const cliPage = 'https://antigravity.example/cli-login';
 
@@ -673,7 +676,10 @@ test('one Sign in walks the signed-out presets as numbered steps of one dialog, 
   assert.deepEqual(signInStep(), ['Step 2 of 2', 'Google sign-in for Claude models']);
   await act(async () => pushLogin('fs2', { flowId: 'fs2', state: 'pending', url: cliPage }));
   assert.deepEqual(opened.slice(before), [consentPage]);
-  assert.equal(signInDialog().querySelector('.settings-oauth-host').textContent, 'antigravity.example');
+  assert.equal(
+    signInDialog().querySelector('.mixdog-settings__row-desc').textContent.split(' · ')[0],
+    'antigravity.example'
+  );
   for (const action of ['Open again', 'Copy link']) assert.ok(signInDialog().querySelector(`[aria-label="${action}"]`));
 
   // The last step done, the dialog closes by itself and cancels nothing.
@@ -918,13 +924,16 @@ test('a sign-in dialog distinguishes waiting for the sign-in page from finishing
   // Before the agent emits a sign-in URL, both dialog and row say we are starting the agent and waiting for its page.
   assert.equal(waitLine(), 'Starting the agent and waiting for the sign-in page…');
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Starting the agent and waiting for the sign-in page…']);
-  assert.equal(signInDialog().querySelector('.settings-oauth-host'), null);
+  assert.equal(signInDialog().querySelector('[aria-label="Open again"]'), null);
 
   // Once the URL arrives, both switch to finishing sign-in in the browser alongside the host controls.
   await act(async () => pushLogin('fs1', { flowId: 'fs1', state: 'pending', url: consentPage }));
   assert.equal(waitLine(), 'Finish signing in in your browser.');
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
-  assert.equal(signInDialog().querySelector('.settings-oauth-host')?.textContent, 'accounts.google.com');
+  assert.equal(
+    signInDialog().querySelector('.mixdog-settings__row-desc').textContent.split(' · ')[0],
+    'accounts.google.com'
+  );
   await act(async () => button(signInDialog(), 'Cancel').click());
 });
 
@@ -997,7 +1006,7 @@ test('after pasting the redirect address, the wait line does not keep asking to 
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
 
   // Submitting a pasted address switches both the dialog and row back to the pre-change generic wait while pending.
-  const form = signInDialog().querySelector('.settings-oauth-code');
+  const form = signInDialog();
   form.querySelector('input[name="code"]').value = 'http://127.0.0.1:4321/callback?code=ok';
   await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   assert.equal(waitLine(), 'Waiting…');
@@ -1020,7 +1029,7 @@ test('after pasting the redirect address, the wait line does not keep asking to 
   await act(async () => button(agentRow(), 'Connect').click());
   assert.equal(waitLine(), 'Finish signing in in your browser.');
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
-  const retryForm = signInDialog().querySelector('.settings-oauth-code');
+  const retryForm = signInDialog();
   retryForm.querySelector('input[name="code"]').value = 'not-a-redirect';
   await act(async () => retryForm.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   assert.equal(waitLine(), 'Waiting…');
@@ -1044,7 +1053,7 @@ test('a sign-in done while the core reads its models says so, and closing it the
   await act(async () => pushLogin('fs1', { flowId: 'fs1', state: 'pending', url: consentPage, settling: true }));
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Signed in. Reading the models…']);
   assert.equal(waitLine(), 'Signed in. Reading the models…');
-  assert.equal(signInDialog().querySelector('.settings-oauth-host'), null);
+  assert.equal(signInDialog().querySelector('[aria-label="Open again"]'), null);
   assert.equal(button(signInDialog(), 'Cancel'), undefined);
   await act(async () => button(signInDialog(), 'Close').click());
   assert.equal(signInDialog(), null);
@@ -1085,7 +1094,7 @@ test('Sign in opens the page the core hands over, takes the code, and can be can
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Starting the agent and waiting for the sign-in page…']);
   // No look again (which updates the CLI) while the CLI's own sign-in runs; the dialog names no OAuth.
   assert.equal(agentRow().querySelector('button'), null);
-  const signIn = document.querySelector('.settings-oauth-dialog');
+  const signIn = document.querySelector('.mx-dialog-card');
   assert.doesNotMatch(
     [...signIn.querySelectorAll('[aria-label]')].map((node) => node.getAttribute('aria-label')).join(' '),
     /OAuth/
@@ -1097,14 +1106,14 @@ test('Sign in opens the page the core hands over, takes the code, and can be can
   assert.deepEqual(opened.slice(before), [page]);
   assert.deepEqual(words(agentRow()), ['Signing in…', 'Finish signing in in your browser.']);
 
-  const form = document.querySelector('.settings-oauth-code');
+  const form = document.querySelector('.mx-dialog-card');
   form.querySelector('input[name="code"]').value = 'ABCD-1234';
   await act(async () => form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
   assert.deepEqual(calls.at(-1), ['completeOAuthProviderLogin', ['f1', 'ABCD-1234']]);
 
-  await act(async () => button(document.querySelector('.settings-oauth-dialog'), 'Cancel').click());
+  await act(async () => button(document.querySelector('.mx-dialog-card'), 'Cancel').click());
   assert.deepEqual(calls.at(-1), ['cancelOAuthProviderLogin', ['f1']]);
-  assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+  assert.equal(document.querySelector('.mx-dialog-card'), null);
   // Closed before it finished, the sign-in says so beside a Retry.
   assert.deepEqual(words(agentRow()), ['Signed out', 'Sign in to use Antigravity here.']);
   assert.equal(fault(agentRow()), 'The sign-in was closed before it finished.');
@@ -1258,8 +1267,8 @@ test("the official server's sign-in asks a browser elsewhere for the address its
   await act(async () =>
     pushLogin('fr1', { flowId: 'fr1', state: 'pending', url: consentPage, manualCodeSupported: true })
   );
-  const form = signInDialog().querySelector('.settings-oauth-code');
-  assert.equal(form.querySelector('b').textContent, 'Sign-in redirect URL or code');
+  const form = signInDialog();
+  assert.equal(form.querySelector('.is-wide .mixdog-settings__row-title').textContent, 'Sign-in redirect URL or code');
   assert.equal(
     form.querySelector('input[name="code"]').getAttribute('placeholder'),
     'Paste the final redirect URL or code'
@@ -1282,7 +1291,7 @@ test('the + of a signed-in agent runs its sign-in again, which replaces the one 
   assert.deepEqual(calls.at(-1), ['beginOAuthProviderLogin', ['acp-antigravity']]);
   assert.equal(agentRow().getAttribute('data-acp-state'), 'signingIn');
   assert.equal(add().disabled, true);
-  assert.ok(document.querySelector('.settings-oauth-dialog'));
+  assert.ok(document.querySelector('.mx-dialog-card'));
 });
 
 test("the agent's card shows its reading also when a provider's row lists the same quota", async (t) => {

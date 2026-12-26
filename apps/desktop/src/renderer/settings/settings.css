@@ -92,7 +92,6 @@
   .settings-form-controls,
   .settings-resource-actions,
   .settings-provider-secret,
-  .settings-oauth-code,
   .settings-oauth-dialog > footer {
     min-width: 0;
     display: flex;
@@ -213,13 +212,6 @@
     min-width: 0;
     flex: 1;
     display: grid;
-  }
-  .settings-oauth-url {
-    display: grid;
-  }
-  .settings-oauth-code input {
-    min-width: 0;
-    flex: 1;
   }
   .settings-oauth-dialog > footer {
     justify-content: flex-end;

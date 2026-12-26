@@ -114,11 +114,11 @@ function daemon({ accounts }) {
 }
 
 const click = (el) => act(async () => el.dispatchEvent(new window.MouseEvent('click', { bubbles: true })));
-const dialog = () => document.querySelector('[role="dialog"].settings-oauth-dialog');
+const dialog = () => document.querySelector('[role="dialog"].mx-dialog-card');
 const footerClose = () => dialog()?.querySelector('footer button');
 const settle = (ms = 30) => act(async () => sleep(ms));
 const addAccount = () => document.querySelector('button[aria-label="Add account"]');
-const waitStep = () => dialog()?.querySelector('.settings-oauth-wait')?.textContent ?? '';
+const waitStep = () => dialog()?.querySelector('[role="status"]')?.textContent ?? '';
 
 async function openCompletedSignIn(t, { accounts, loseFeed = false }) {
   const host = daemon({ accounts });
@@ -145,7 +145,7 @@ async function openCompletedSignIn(t, { accounts, loseFeed = false }) {
   await waitFor(() => /Complete/.test(waitStep()));
   assert.ok(host.state.complete, 'the sign-in completed');
   assert.ok(dialog(), 'the completed step is on screen while the provider data refreshes');
-  assert.match(dialog().querySelector('.settings-oauth-wait').textContent, /Complete/);
+  assert.match(dialog().querySelector('[role="status"]').textContent, /Complete/);
   return host;
 }
 
@@ -233,7 +233,7 @@ test('a lost feed can report terminal expiry without marking the provider connec
   const setupReads = host.state.setupReads;
   host.state.expired = true;
   await act(async () => feed.lose('flow-1'));
-  assert.match(dialog().querySelector('.settings-oauth-wait').textContent, /Expired/);
+  assert.match(dialog().querySelector('[role="status"]').textContent, /Expired/);
   // The flow's own text is behind the notice's Show details.
   const notice = dialog().querySelector('.error-notice');
   await act(async () => notice.querySelector('[aria-expanded]').click());

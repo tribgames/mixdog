@@ -15,7 +15,7 @@ import { t } from '../i18n';
 import { record } from '../record-utils';
 import { invalidateSidebarReferenceForMutation } from '../sidebar-reference-cache';
 import type { RecordValue } from './capability-data';
-import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
+import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, topNestedDialog, trapTab } from './dialog-modality';
 import { friendlyCapabilityError } from './remote-capability-guard';
 import { invokeOrHeld, readOrHeld, sectionSourceOf } from '../section-capabilities';
 
@@ -258,7 +258,7 @@ export function useOnboardingModality({
     const onKeyDown = (event: KeyboardEvent) => {
       const dialog = dialogRef.current;
       if (!dialog) return;
-      const nested = dialog.querySelector<HTMLElement>('[data-settings-nested-dialog]');
+      const nested = topNestedDialog();
       if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
         // Screen-local submit: never advance underneath a
         // nested dialog (OAuth login, skip confirmation).
@@ -269,7 +269,7 @@ export function useOnboardingModality({
         return;
       }
       if (event.key === 'Escape') {
-        if (portaledMenuOpen(dialog)) return;
+        if (portaledMenuOpen(dialog) || portaledMenuOpen(nested)) return;
         event.preventDefault();
         event.stopPropagation();
         // The close buttons' labels are translated, so they are found by their marker.

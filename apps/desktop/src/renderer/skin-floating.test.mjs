@@ -63,14 +63,14 @@ const PORTALED = `
       </div>
     </section>
   </div>
-  <div class="schedules-dialog-layer">
-    <section class="schedules-dialog schedules-editor-dialog" role="dialog">
-      <header><h2 id="schedule-title">Edit scheduled task</h2></header>
-      <form>
-        <label class="schedules-field"><span id="schedule-name">Name</span><small id="schedule-help">Shown in schedule lists and notifications.</small><input id="schedule-input" value="daily-briefing"></label>
-        <div class="schedules-composer"><textarea id="schedule-prompt">Summarize the inbox</textarea></div>
-        <footer><button type="button" class="danger" id="schedule-delete">Delete</button><button type="button" id="schedule-run">Run now</button><button type="button" class="secondary" id="schedule-cancel">Cancel</button><button type="submit" id="schedule-save">Save</button></footer>
-      </form>
+  <div class="mx-dialog-layer mx-dialog-room">
+    <section class="mx-dialog-card is-middle" role="dialog">
+      <header class="mx-dialog-head"><div class="mx-dialog-name"><h2 id="schedule-title">Edit scheduled task</h2></div></header>
+      <div class="mx-dialog-main"><div class="mx-dialog-content"><section class="settings-group mx-group"><div class="settings-group-body">
+        <div class="mixdog-settings__row mx-row is-value"><div class="mixdog-settings__copy"><label class="mixdog-settings__row-title" id="schedule-name">Name</label><span class="mixdog-settings__row-desc" id="schedule-help">Shown in schedule lists and notifications.</span></div><div class="settings-row-control mx-row-control"><span class="mx-field"><input id="schedule-input" value="daily-briefing"></span></div></div>
+        <div class="mixdog-settings__row mx-row is-wide"><div class="settings-row-control mx-row-control"><span class="mx-field is-area"><textarea id="schedule-prompt">Summarize the inbox</textarea></span></div></div>
+      </div></section></div></div>
+      <footer class="mx-dialog-foot"><button type="button" class="mx-button is-set is-quiet-danger is-md" id="schedule-delete">Delete</button><button type="button" class="mx-button is-set is-quiet is-md" id="schedule-run">Run now</button><button type="button" class="mx-button is-set is-quiet is-md" id="schedule-cancel">Cancel</button><button type="submit" class="mx-button is-set is-primary is-md" id="schedule-save">Save</button></footer>
     </section>
   </div>
   <div class="schedules-dialog-layer"><section class="schedules-dialog agent-create-dialog" role="dialog"><header><h2 id="agent-title">Lead appearance</h2></header><form><label class="schedules-field"><span id="agent-label">Name</span><small id="agent-help">Shown on the bot's messages.</small></label></form></section></div>
@@ -152,7 +152,7 @@ const PLATES = {
   'composer-pill': '.composer-island',
   'pane-dialog': '.pane-dialog-layer .schedules-dialog',
   settings: '.mixdog-settings',
-  'schedule-editor': '.schedules-editor-dialog',
+  'schedule-editor': '.mx-dialog-card',
   'agent-editor': '.agent-create-dialog',
   'workflow-editor': '.workflows-dialog',
   'mx-dialog': '.mx-dialog',
@@ -192,7 +192,7 @@ async function openFloatingProbe(t) {
     content: `body::before { background-image: none !important; }
       * { transition: none !important; animation: none !important; }
       :is(.mixdog-settings-layer, .schedules-dialog-layer, .settings-confirm-layer, .onboarding-layer, .workbench-quick-access-layer, .pane-dialog-layer, .mx-dialog-layer) { position: static !important; background: none !important; backdrop-filter: none !important; display: block !important; width: auto !important; height: auto !important; padding: 0 !important; }
-      :is(.mixdog-settings, .schedules-dialog, .settings-confirm-dialog, .conn-dialog, .onboarding-dialog, .workbench-quick-access, .mx-dialog) { position: relative !important; height: auto !important; max-height: none !important; }`,
+      :is(.mixdog-settings, .schedules-dialog, .settings-confirm-dialog, .conn-dialog, .onboarding-dialog, .workbench-quick-access, .mx-dialog, .mx-dialog-card) { position: relative !important; height: auto !important; max-height: none !important; }`,
   });
   await page.evaluate((plates) => {
     for (const [name, selector] of Object.entries(plates)) document.querySelector(selector).id ||= `plate-${name}`;

@@ -65,7 +65,7 @@ function PeopleGroup({
             <nav className="credits-pager" aria-label={title}>
               <button
                 type="button"
-                className="mx-icon-button is-sm"
+                className="mx-icon-button is-xs"
                 aria-label={t('Previous page')}
                 title={t('Previous page')}
                 disabled={page === 0}
@@ -76,7 +76,7 @@ function PeopleGroup({
               <span>{`${page + 1} / ${pageCount}`}</span>
               <button
                 type="button"
-                className="mx-icon-button is-sm"
+                className="mx-icon-button is-xs"
                 aria-label={t('Next page')}
                 title={t('Next page')}
                 disabled={page === pageCount - 1}

@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { type HTMLAttributes, type ReactNode, type Ref, useEffect, useId, useRef, useState } from 'react';
+import { type HTMLAttributes, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
 import { registerMobileBack } from '../mobile-back';
@@ -12,48 +12,12 @@ import { scrimDismiss } from '../scrim-dismiss';
 import { acquireTitleBarDim } from '../titlebar-dim';
 
 import type { SettingsConfirmation } from './capability-data';
-import { openModal } from './dialog-modality';
+import { openModal, refocusAfterModal } from './dialog-modality';
 import { emptyStateHost } from '../empty-state-host';
+import { Group } from '../ui/group';
+import { Switch as CompactSwitch } from '../ui/switch';
 
-export function Group({
-  title,
-  description,
-  actions,
-  className,
-  bodyRef,
-  children,
-}: {
-  title?: string;
-  description?: string;
-  /** Sits at the right end of the title line. */
-  actions?: ReactNode;
-  /** Added to `settings-group`. */
-  className?: string;
-  /** The card holding the rows. */
-  bodyRef?: Ref<HTMLDivElement>;
-  children: ReactNode;
-}) {
-  return (
-    <section className={className ? `settings-group ${className}` : 'settings-group'}>
-      {(title || description) && (
-        <header>
-          {actions ? (
-            <div className="settings-group-head">
-              {title && <h3>{title}</h3>}
-              {actions}
-            </div>
-          ) : (
-            title && <h3>{title}</h3>
-          )}
-          {description && <p>{description}</p>}
-        </header>
-      )}
-      <div className="settings-group-body" ref={bodyRef}>
-        {children}
-      </div>
-    </section>
-  );
-}
+export { CompactSwitch, Group };
 
 export function ToggleRow({
   title,
@@ -123,48 +87,6 @@ export function CheckRow({
           onChange={(event) => onChange(event.currentTarget.checked)}
         />
       </span>
-    </label>
-  );
-}
-
-export function CompactSwitch({
-  label,
-  checked,
-  disabled,
-  optimistic = true,
-  className = '',
-  onChange,
-}: {
-  label: string;
-  checked: boolean;
-  disabled?: boolean;
-  optimistic?: boolean;
-  className?: string;
-  onChange(value: boolean): void;
-}) {
-  const [override, setOverride] = useState<boolean | null>(null);
-  useEffect(() => {
-    setOverride((current) => (!optimistic || current === null || current === checked ? null : current));
-  }, [checked, optimistic]);
-  const value = optimistic ? (override ?? checked) : checked;
-  const blocked = disabled === true && (!optimistic || override === null);
-  return (
-    <label className={`mixdog-settings__switch compact-switch ${className}`.trim()}>
-      <input
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        aria-checked={value}
-        checked={value}
-        disabled={blocked}
-        onChange={(event) => {
-          if (blocked) return;
-          const next = event.currentTarget.checked;
-          if (optimistic) setOverride(next);
-          onChange(next);
-        }}
-      />
-      <span aria-hidden="true" />
     </label>
   );
 }
@@ -295,24 +217,6 @@ export function ActionButton({
       {children}
     </button>
   );
-}
-
-/** Hands focus back after a modal closes: the opener, else the focused pane's composer, else another visible
- *  composer; nothing if none is usable (gone, disabled, or still inert behind another modal). */
-function refocusAfterModal(opener: Element | null) {
-  const usable = (element: Element | null | undefined): element is HTMLElement =>
-    Boolean(
-      element?.isConnected &&
-        !(element as HTMLButtonElement).disabled &&
-        !element.closest('[inert]') &&
-        typeof (element as HTMLElement).focus === 'function'
-    );
-  const visible = (element: HTMLElement) => element.getClientRects().length > 0;
-  const composers = [
-    ...document.querySelectorAll<HTMLElement>('.pane-cell.is-focused .composer textarea'),
-    ...document.querySelectorAll<HTMLElement>('.composer textarea'),
-  ];
-  [opener, ...composers.filter(visible)].find(usable)?.focus();
 }
 
 export function SettingsConfirmDialog({

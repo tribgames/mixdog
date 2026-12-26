@@ -350,8 +350,6 @@ function AcpAgentRow({
     statusError: t('Sign-in status could not be checked.'),
     // The core opens no browser for this sign-in: this window opens its page below.
     remote: false,
-    // Back closes the whole sign-in, between two steps too.
-    dialog: { open: steps.length > 0 && !hidden, close: closeSignIn },
     // A finished sign-in has the core look at the agent again; the row follows its report, and the account's usage
     // is read again without holding the dialog for it.
     refresh: async () => {
@@ -610,8 +608,6 @@ function AcpAgentRow({
       )}
       {dialogFlow && !hidden && (
         <OAuthLoginDialog
-          portal
-          id={`acp-${agent.id}`}
           closeLabel={t('Close sign-in')}
           flow={dialogFlow}
           error={login.error}
@@ -634,12 +630,10 @@ function AcpAgentRow({
                     ? {
                         title: t('Sign-in redirect URL or code'),
                         placeholder: t('Paste the final redirect URL or code'),
-                        ariaLabel: t('Sign-in redirect URL or code'),
                       }
                     : {
                         title: t('Code from the sign-in page'),
                         placeholder: t('Paste the code'),
-                        ariaLabel: t('Code from the sign-in page'),
                       }),
                   error: login.pasteError,
                   onSubmit: (code, form) => {

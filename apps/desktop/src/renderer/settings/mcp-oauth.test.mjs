@@ -237,16 +237,16 @@ test('a sign-in required server connects through the login wait dialog and refre
       document.querySelector('.extensions-mcp-dialog .extensions-action').click();
     });
     assert.deepEqual(calls.at(-1), ['beginMcpOAuthLogin', ['cloudflare']]);
-    const dialog = document.querySelector('.settings-oauth-dialog');
-    assert.equal(dialog.querySelector('h3').textContent, 'Sign in');
+    const dialog = document.querySelector('.mx-dialog-card');
+    assert.equal(dialog.querySelector('h2').textContent, 'Sign in');
     assert.equal(dialog.querySelector('header p'), null, 'no subtitle under the title');
-    assert.equal(dialog.querySelector('.settings-oauth-host').textContent, 'auth.test', 'host only');
-    assert.equal(dialog.querySelector('.settings-oauth-hint').textContent, 'Sign in in the browser');
+    assert.equal(dialog.querySelector('.mixdog-settings__row-title').textContent, 'auth.test', 'host only');
+    assert.equal(dialog.querySelector('.mixdog-settings__row-desc').textContent, 'Sign in in the browser · Waiting…');
     assert.ok(dialog.querySelector('[aria-label="Open again"]'));
     assert.ok(dialog.querySelector('[aria-label="Copy link"]'));
-    assert.match(dialog.querySelector('.settings-oauth-wait').textContent, /Waiting…/);
+    assert.match(dialog.querySelector('[role="status"]').textContent, /Waiting…/);
     assert.equal(dialog.querySelector('textarea'), null, 'no manual URL box');
-    assert.equal(dialog.querySelector('form.settings-oauth-code'), null, 'a local client has no paste field');
+    assert.equal(dialog.querySelector('input[name="code"]'), null, 'a local client has no paste field');
     const written = [];
     Object.defineProperty(window.navigator, 'clipboard', {
       configurable: true,
@@ -261,9 +261,9 @@ test('a sign-in required server connects through the login wait dialog and refre
     t.mock.timers.reset();
     // The browser sign-in finishes: the core pushes the flow's completed status on its feed.
     await act(async () => feed.push('f1', { flowId: 'f1', state: 'complete' }));
-    await waitFor(() => document.querySelector('.settings-oauth-dialog') === null);
+    await waitFor(() => document.querySelector('.mx-dialog-card') === null);
     assert.equal(refreshed, 1, 'MCP data re-reads once the login completed');
-    assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+    assert.equal(document.querySelector('.mx-dialog-card'), null);
   } finally {
     await view.cleanup();
   }
@@ -286,9 +286,9 @@ test('closing the login wait dialog cancels the flow', async () => {
       document.querySelector('.extensions-mcp-dialog .extensions-action').click();
     });
     await act(async () => {
-      document.querySelector('.settings-oauth-dialog [aria-label="Close OAuth login"]').click();
+      document.querySelector('.mx-dialog-card [aria-label="Close OAuth login"]').click();
     });
-    assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+    assert.equal(document.querySelector('.mx-dialog-card'), null);
     assert.deepEqual(calls.at(-1), ['cancelMcpOAuthLogin', ['f2']]);
   } finally {
     await view.cleanup();
@@ -309,12 +309,10 @@ test('a failed login shows its error in the wait dialog', async () => {
       document.querySelector('.extensions-mcp-dialog .extensions-action').click();
     });
     await act(async () => feed.push('f3', { flowId: 'f3', state: 'failed', error: 'access_denied' }));
-    await waitFor(() =>
-      /Failed/.test(document.querySelector('.settings-oauth-dialog .settings-oauth-wait')?.textContent ?? '')
-    );
-    const dialog = document.querySelector('.settings-oauth-dialog');
+    await waitFor(() => /Failed/.test(document.querySelector('.mx-dialog-card [role="status"]')?.textContent ?? ''));
+    const dialog = document.querySelector('.mx-dialog-card');
     assert.ok(dialog, 'the dialog stays open on failure');
-    assert.match(dialog.querySelector('.settings-oauth-wait').textContent, /Failed/);
+    assert.match(dialog.querySelector('[role="status"]').textContent, /Failed/);
     // The flow's raw error sits behind the notice's Show details.
     const notice = dialog.querySelector('.error-notice');
     await act(async () => notice.querySelector('[aria-expanded]').click());
@@ -348,13 +346,13 @@ test('after a lost feed the wait dialog follows the host until the actual sign-i
     await act(async () => document.querySelector('.extensions-mcp-dialog .extensions-action').click());
     holdTimers(t);
     await act(async () => feed.lose('recover'));
-    const dialog = document.querySelector('.settings-oauth-dialog');
+    const dialog = document.querySelector('.mx-dialog-card');
     assert.ok(dialog);
-    assert.match(dialog.querySelector('.settings-oauth-wait').textContent, /Waiting…/);
-    assert.equal(dialog.querySelector('.settings-oauth-host').textContent, 'auth.test');
+    assert.match(dialog.querySelector('[role="status"]').textContent, /Waiting…/);
+    assert.equal(dialog.querySelector('.mixdog-settings__row-title').textContent, 'auth.test');
     assert.equal(reads, 1, 'the status is read at once');
     await act(async () => t.mock.timers.tick(500));
-    assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+    assert.equal(document.querySelector('.mx-dialog-card'), null);
     assert.equal(refreshed, 1);
   } finally {
     await view.cleanup();
@@ -390,13 +388,13 @@ for (const timing of ['retained', 'while polling']) {
         await act(async () => feed.lose('terminal'));
         assert.ok(finishRead, 'a status read is outstanding');
         await act(async () => feed.push('other', { flowId: 'other', state: 'complete' }));
-        assert.ok(document.querySelector('.settings-oauth-dialog'));
+        assert.ok(document.querySelector('.mx-dialog-card'));
         await act(async () => {
           feed.push('terminal', { flowId: 'terminal', state: 'complete' });
           finishRead({ flowId: 'terminal', state: 'pending' });
         });
       }
-      assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+      assert.equal(document.querySelector('.mx-dialog-card'), null);
       assert.equal(refreshed, 1);
     } finally {
       await view.cleanup();
@@ -444,7 +442,7 @@ for (const [name, failure] of Object.entries(feedFailures)) {
         document.querySelector('.extensions-mcp-dialog .extensions-action').click();
       });
       await failure.after();
-      const dialog = document.querySelector('.settings-oauth-dialog');
+      const dialog = document.querySelector('.mx-dialog-card');
       assert.ok(dialog, 'the dialog stays open so the sign-in can be cancelled or pasted');
       assert.match(dialog.textContent, /OAuth status could not be checked\./);
     } finally {
@@ -468,7 +466,7 @@ test('a client with neither a feed nor a status reply shows the status-failure n
     await act(async () => {
       document.querySelector('.extensions-mcp-dialog .extensions-action').click();
     });
-    assert.match(document.querySelector('.settings-oauth-dialog').textContent, /OAuth status could not be checked\./);
+    assert.match(document.querySelector('.mx-dialog-card').textContent, /OAuth status could not be checked\./);
   } finally {
     await view.cleanup();
     window.mixdogDesktop.sections = sections;
@@ -493,7 +491,7 @@ test('a status the feed delivered before the dialog listened completes the sign-
     await act(async () => {
       document.querySelector('.extensions-mcp-dialog .extensions-action').click();
     });
-    await waitFor(() => document.querySelector('.settings-oauth-dialog') === null);
+    await waitFor(() => document.querySelector('.mx-dialog-card') === null);
     assert.equal(refreshed, 1);
   } finally {
     await view.cleanup();
@@ -603,19 +601,19 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       });
       assert.deepEqual(calls.at(-1), ['beginMcpOAuthLogin', ['cloudflare', { openBrowser: false }]]);
       assert.deepEqual(opened, ['https://auth.test/x'], 'the sign-in page opens on this device');
-      const dialog = document.querySelector('.settings-oauth-dialog');
-      assert.equal(dialog.querySelector('h3').textContent, 'Sign in');
-      assert.equal(dialog.querySelector('.settings-oauth-host').textContent, 'auth.test');
-      assert.match(dialog.querySelector('form.settings-oauth-code > b').textContent, /Sign-in redirect URL or code/);
-      assert.equal(
-        dialog.querySelector('form.settings-oauth-code input').placeholder,
-        'Paste the final redirect URL or code'
+      const dialog = document.querySelector('.mx-dialog-card');
+      assert.equal(dialog.querySelector('h2').textContent, 'Sign in');
+      assert.equal(dialog.querySelector('.mixdog-settings__row-title').textContent, 'auth.test');
+      assert.match(
+        dialog.querySelector('.mx-row.is-wide .mixdog-settings__row-title').textContent,
+        /Sign-in redirect URL or code/
       );
+      assert.equal(dialog.querySelector('input[name="code"]').placeholder, 'Paste the final redirect URL or code');
       assert.ok(dialog.querySelector('[aria-label="Open again"]'));
       // The first pushed status omits the sign-in url; then the feed is lost.
       await act(async () => feed.push('f9', { flowId: 'f9', state: 'pending' }));
       assert.equal(
-        dialog.querySelector('.settings-oauth-host').textContent,
+        dialog.querySelector('.mixdog-settings__row-title').textContent,
         'auth.test',
         'a status without url keeps the link'
       );
@@ -625,34 +623,31 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
       holdTimers(t);
       await act(async () => feed.lose('f9'));
       assert.match(dialog.textContent, /OAuth status could not be checked\./);
-      const paste = dialog.querySelector('form.settings-oauth-code input[name="code"]');
+      const paste = dialog.querySelector('input[name="code"]');
       assert.ok(paste);
       await act(async () => setInput(paste, 'nonsense'));
       await act(async () => {
-        dialog.querySelector('form.settings-oauth-code').requestSubmit();
+        dialog.requestSubmit();
       });
       assert.deepEqual(calls.at(-1), ['completeMcpOAuthLogin', ['f9', 'nonsense']]);
-      const afterPaste = document.querySelector('.settings-oauth-dialog').textContent;
+      const afterPaste = document.querySelector('.mx-dialog-card').textContent;
       assert.match(
-        document.querySelector('.settings-oauth-paste-error .error-notice-copy').textContent,
+        document.querySelector('.mx-row .error-notice-copy').textContent,
         /^Invalid sign-in address\. Paste the full address you were redirected to after signing in\.$/,
         'the runtime error maps to the friendly sentence'
       );
       assert.equal(
-        document.querySelector('form.settings-oauth-code input').getAttribute('aria-invalid'),
+        document.querySelector('input[name="code"]').getAttribute('aria-invalid'),
         'true',
         'the field is marked invalid'
       );
       assert.match(afterPaste, /OAuth status could not be checked\./, 'the status error is its own notice');
       assert.equal(refreshed, 0, 'an invalid paste keeps the dialog open');
       await act(async () =>
-        setInput(
-          document.querySelector('form.settings-oauth-code input[name="code"]'),
-          'http://127.0.0.1:1/cb?code=a&state=b'
-        )
+        setInput(document.querySelector('input[name="code"]'), 'http://127.0.0.1:1/cb?code=a&state=b')
       );
       await act(async () => {
-        document.querySelector('form.settings-oauth-code').requestSubmit();
+        document.querySelector('form.mx-dialog-card').requestSubmit();
       });
       t.mock.timers.reset();
       await waitFor(() => calls.filter(([capability]) => capability === 'completeMcpOAuthLogin').length === 2);
@@ -661,7 +656,7 @@ for (const [variant, enter] of Object.entries(awayVariants)) {
         ['f9', 'http://127.0.0.1:1/cb?code=a&state=b'],
       ]);
       assert.equal(refreshed, 1);
-      assert.equal(document.querySelector('.settings-oauth-dialog'), null);
+      assert.equal(document.querySelector('.mx-dialog-card'), null);
     } finally {
       await view.cleanup();
       leave();
@@ -818,7 +813,7 @@ test('the add dialog probes the URL, offers Connect for OAuth servers and saves 
     assert.equal(calls[1][1][0].url, 'https://mcp.cloudflare.com/mcp');
     assert.deepEqual(calls[2][1], ['cloudflare']);
     assert.equal(closed, 1);
-    assert.equal(document.querySelector('.settings-oauth-dialog h3').textContent, 'Sign in');
+    assert.equal(document.querySelector('.mx-dialog-card h2').textContent, 'Sign in');
   } finally {
     await view.cleanup();
   }
@@ -907,28 +902,30 @@ test('the shared dialog keeps provider extras: device code, manual code paste, o
           paste: {
             title: 'Anthropic authorization code',
             placeholder: 'Authorization code or code#state',
-            ariaLabel: 'Anthropic authorization code',
             error: 'Some other failure',
             onSubmit: (value) => submitted.push(value),
           },
           disabled: false,
           onClose() {},
         },
-        React.createElement('section', { className: 'settings-oauth-verify' }, 'verify extra')
+        React.createElement('section', { className: 'verify-extra' }, 'verify extra')
       )
     )
   );
   try {
-    const dialog = document.querySelector('.settings-oauth-dialog');
-    assert.equal(dialog.querySelector('h3').textContent, 'Sign in');
-    assert.equal(dialog.querySelector('.settings-oauth-host').textContent, 'claude.ai');
-    assert.equal(dialog.querySelector('.settings-oauth-url input').value, 'ABCD-1234');
-    assert.match(dialog.querySelector('form.settings-oauth-code > b').textContent, /Anthropic authorization code/);
-    assert.equal(dialog.querySelector('.settings-oauth-paste-error').textContent, 'Some other failure');
+    const dialog = document.querySelector('.mx-dialog-card');
+    assert.equal(dialog.querySelector('h2').textContent, 'Sign in');
+    assert.equal(dialog.querySelector('.mixdog-settings__row-title').textContent, 'claude.ai');
+    assert.equal(dialog.querySelector('.mx-row.is-wide input[readonly]').value, 'ABCD-1234');
+    assert.match(
+      dialog.querySelector('.mx-row.is-wide:last-child .mixdog-settings__row-title').textContent,
+      /Anthropic authorization code/
+    );
+    assert.equal(dialog.querySelector('.mx-row [role="alert"]').textContent, 'Some other failure');
     assert.match(dialog.textContent, /verify extra/);
-    await act(async () => setInput(dialog.querySelector('form input[name="code"]'), 'abc#def'));
+    await act(async () => setInput(dialog.querySelector('input[name="code"]'), 'abc#def'));
     await act(async () => {
-      dialog.querySelector('form.settings-oauth-code').requestSubmit();
+      dialog.requestSubmit();
     });
     assert.deepEqual(submitted, ['abc#def']);
   } finally {
@@ -957,8 +954,7 @@ test('the local MiMo sign-in names its manual field a redirect URL or code, not 
   );
   try {
     await act(async () => [...host.querySelectorAll('button')].find((node) => node.textContent === 'Connect').click());
-    const form = document.querySelector('.settings-oauth-dialog form.settings-oauth-code');
-    assert.equal(form.querySelector(':scope > b').textContent, 'Sign-in redirect URL or code');
+    const form = document.querySelector('form.mx-dialog-card');
     assert.equal(form.querySelector('input[name="code"]').getAttribute('aria-label'), 'Sign-in redirect URL or code');
   } finally {
     await act(async () => root.unmount());
@@ -1075,14 +1071,11 @@ test('MCP OAuth dialog preserves codes and raw diagnostics on begin failure, fai
         })
       )
     );
-    const flowCopy = document.querySelector('.settings-oauth-dialog .error-notice-copy')?.textContent ?? '';
+    const flowCopy = document.querySelector('.mx-dialog-card .error-notice-copy')?.textContent ?? '';
     assert.equal(flowCopy, ko['Sign-in timed out. Try again.']);
     assert.doesNotMatch(flowCopy, /MCP OAuth sign-in timed out/);
-    await act(async () => document.querySelector('.settings-oauth-dialog [aria-expanded]')?.click());
-    assert.match(
-      document.querySelector('.settings-oauth-dialog pre')?.textContent ?? '',
-      /MCP OAuth sign-in timed out/
-    );
+    await act(async () => document.querySelector('.mx-dialog-card [aria-expanded]')?.click());
+    assert.match(document.querySelector('.mx-dialog-card pre')?.textContent ?? '', /MCP OAuth sign-in timed out/);
 
     // 3. Remote paste completion failure preserves code + raw diagnostic behind details
     const { setRemoteHostOpenAccess } = await import('../remote-host-access.ts');
@@ -1102,14 +1095,14 @@ test('MCP OAuth dialog preserves codes and raw diagnostics on begin failure, fai
       await act(async () => {
         await handle.connect('srv');
       });
-      const pasteInput = document.querySelector('.settings-oauth-dialog form input[name="code"]');
+      const pasteInput = document.querySelector('.mx-dialog-card input[name="code"]');
       assert.ok(pasteInput, 'remote paste field rendered');
       await act(async () => setInput(pasteInput, 'https://localhost/callback?code=abc'));
       await act(async () => {
-        document.querySelector('.settings-oauth-dialog form.settings-oauth-code').requestSubmit();
+        document.querySelector('form.mx-dialog-card').requestSubmit();
       });
-      await waitFor(() => document.querySelector('.settings-oauth-paste-error'));
-      const pasteErrorNode = document.querySelector('.settings-oauth-paste-error');
+      await waitFor(() => document.querySelector('.mx-row [role="alert"]'));
+      const pasteErrorNode = document.querySelector('.mx-row [role="alert"]');
       assert.ok(pasteErrorNode, 'paste error rendered');
       assert.equal(
         pasteErrorNode.querySelector('.error-notice-copy')?.textContent,

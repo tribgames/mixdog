@@ -38,16 +38,11 @@
   height: 218px;
   overflow: hidden;
 }
-.composer-studio-stage > .skin-seg {
+.composer-studio-stage > .mx-segments {
   position: absolute;
   z-index: 3;
   top: 12px;
   left: 12px;
-}
-.composer-studio-stage > .skin-seg > button {
-  min-height: 26px;
-  padding: 0 11px;
-  font-size: var(--mx-font-meta);
 }
 .composer-studio-talk {
   padding: 14px 28px 0;
@@ -761,7 +756,7 @@ html[data-mixdog-mobile-tabs] .composer-studio-stage {
   background: var(--mx-sheet-surface, var(--mx-workspace-sheet));
   box-shadow: 0 var(--mx-hairline) 0 var(--mx-border-muted);
 }
-html[data-mixdog-mobile-tabs] .composer-studio-stage > .skin-seg {
+html[data-mixdog-mobile-tabs] .composer-studio-stage > .mx-segments {
   position: static;
   margin: 12px 0 auto;
 }

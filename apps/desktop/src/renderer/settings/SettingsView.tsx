@@ -47,7 +47,7 @@ import { preloadConnectionInfo } from './connection-info';
 import { preloadDesktopStatus } from './desktop-status-cache';
 import { preloadNetworkProxy } from './network-proxy-settings';
 import { preloadProviderPanel } from './provider-panel';
-import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, trapTab } from './dialog-modality';
+import { FOCUSABLE_SELECTOR, openModal, portaledMenuOpen, topNestedDialog, trapTab } from './dialog-modality';
 import { preloadGitPanelInfo } from './git-panel-info';
 import { ServerSettingsScope } from './server-settings-scope';
 import { onOpenNetworkProxyRequest } from './network-proxy-settings';
@@ -396,12 +396,9 @@ export const SettingsView = memo(function SettingsView({
       const dialog = dialogRef.current;
       // A nested dialog sits inside Settings or is portaled to document.body
       // (a saved-login editor, a confirmation); the last live one is on top.
-      const nestedDialog =
-        Array.from(document.querySelectorAll<HTMLElement>('[data-settings-nested-dialog]'))
-          .filter((node) => !node.closest('[inert]'))
-          .at(-1) ?? null;
+      const nestedDialog = topNestedDialog();
       if (event.key === 'Escape') {
-        if (portaledMenuOpen(dialog) || isImeKey(event)) return;
+        if (portaledMenuOpen(dialog) || portaledMenuOpen(nestedDialog) || isImeKey(event)) return;
         event.preventDefault();
         event.stopPropagation();
         if (nestedDialog) {

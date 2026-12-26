@@ -34,8 +34,7 @@
    sibling panes stay clear and interactive, and the caption band is not in
    play, so no titlebar reserve is needed. Sits above the pane's dock overlay
    (30) and below the transient file-drop overlay (240). The card centres in
-   the room the pane's conversation keeps (--pane-dialog-*, sidebar-dialog.tsx
-   centreOnPaneSurface), clear of the tab strip and the side panels. */
+   the room the pane's conversation keeps (--pane-dialog-*, pane-dialog-room.ts), clear of the tab strip and the side panels. */
 .pane-dialog-layer {
   --pane-dialog-gutter: clamp(12px, 3vw, 24px);
   position: absolute;
@@ -512,7 +511,8 @@
     .settings-confirm-dialog > footer button.danger,
     .settings-oauth-dialog > footer button.danger,
     .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger
+    .mx-dialog > footer button.danger,
+    .mx-button:is(.is-danger, .is-quiet-danger)
   ) {
   --mx-danger: #ff7d78;
   --mx-danger-bg: color-mix(in srgb, #4a1618 70%, #111113);
@@ -524,7 +524,8 @@
     .settings-confirm-dialog > footer button.danger,
     .settings-oauth-dialog > footer button.danger,
     .onboarding-dialog > footer button.danger,
-    .mx-dialog > footer button.danger
+    .mx-dialog > footer button.danger,
+    .mx-button:is(.is-danger, .is-quiet-danger)
   ) {
   --mx-danger: #b61d1c;
   --mx-danger-bg: color-mix(in srgb, #fdeaea 70%, #fcfcfc);

@@ -44,7 +44,6 @@
 /* Height ladder for the rail editors: forms stop
    at 640, Markdown editors at 720, short route/loading cards at 480; the
    form body scrolls past the cap. */
-.schedules-editor-dialog,
 .webhooks-editor-dialog {
   --mx-dialog-max-height: 640px;
 }
@@ -173,6 +172,9 @@
   flex-wrap: wrap;
   padding: 8px 12px 0;
 }
+.mx-row .schedules-attachments {
+  padding: 0;
+}
 /* The editor's composer-footer clone uses the same flat chip skin as the
    chat composer (model/effort/fast/workflow read as quiet text triggers). */
 .schedules-composer-footer .mx-select-trigger,
@@ -194,53 +196,6 @@
 .schedules-frequency .mx-select-trigger {
   height: 32px;
   border-radius: var(--mx-radius-md);
-}
-.schedules-frequency input {
-  flex: 1;
-  min-width: 130px;
-}
-.schedules-frequency input[type="number"] {
-  flex: 0 0 90px;
-  min-width: 90px;
-}
-.schedules-frequency input[type="time"] {
-  flex: 0 0 130px;
-  min-width: 130px;
-}
-.schedules-frequency input[type="datetime-local"] {
-  flex: 0 0 220px;
-  min-width: 200px;
-}
-.schedules-frequency input.schedules-every {
-  flex-basis: 64px;
-  min-width: 64px;
-}
-.schedules-frequency > span {
-  color: var(--mx-text);
-  font-size: var(--mx-font-ui);
-}
-.schedules-frequency > .schedules-first {
-  color: var(--mx-text-muted);
-}
-.schedules-frequency input.schedules-cron {
-  font-family: var(--mx-font-mono);
-  font-size: var(--mx-font-meta);
-}
-.schedules-frequency input[aria-invalid="true"] {
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.schedules-field-error {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 0;
-  color: var(--mx-danger);
-  font-size: var(--mx-font-meta);
-  line-height: var(--mx-line-meta);
-}
-.schedules-field-error > svg {
-  flex: none;
-  margin-top: 1px;
 }
 /* Webhook editor "Connection" field: a settings-style card under the field
    title — one row each for the endpoint URL, signing secret and test send,
@@ -936,204 +891,6 @@ html[data-mixdog-mobile-tabs] .host-folder-actions > button {
   color: var(--mx-icon);
   background: var(--mx-hover);
 }
-.settings-oauth-body {
-  display: grid;
-  gap: 12px;
-  padding: 0 20px 20px;
-}
-/* Google's own account check: the one action that unblocks the sign-in. */
-.settings-oauth-verify {
-  display: grid;
-  gap: 8px;
-  padding: 12px;
-  border-radius: var(--mx-radius-md);
-  background: color-mix(in srgb, var(--mx-warning) 10%, var(--mx-bg-deep));
-  box-shadow: inset 0 0 0 var(--mx-hairline) color-mix(in srgb, var(--mx-warning) 45%, var(--mx-border));
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-verify b {
-  color: var(--mx-warning);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-verify p {
-  margin: 0;
-  color: var(--mx-text-muted);
-  line-height: var(--mx-line-ui);
-}
-.settings-oauth-verify-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.settings-oauth-verify-actions button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-text);
-  background: var(--mx-action-bg);
-  box-shadow: none;
-  cursor: pointer;
-}
-.settings-oauth-verify-actions button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-verify-actions button:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
-}
-.settings-oauth-url {
-  display: grid;
-  gap: 6px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-meta);
-}
-.settings-oauth-url textarea {
-  box-sizing: border-box;
-  width: 100%;
-  min-height: 64px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: none;
-  color: var(--mx-text-muted);
-  background: var(--mx-bg-deep);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border);
-  font-family: var(--mx-font-mono);
-  /* Code size like every other mono field; 11px made this the one text box
-     that read smaller than its neighbours. */
-  font-size: var(--mx-font-code);
-  font-weight: var(--mx-weight-regular);
-  line-height: var(--mx-line-minor);
-  resize: none;
-}
-.settings-oauth-code {
-  display: grid;
-  gap: 8px;
-}
-.settings-oauth-code > b {
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-step {
-  display: grid;
-  gap: 2px;
-}
-.settings-oauth-step > small {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-step > b {
-  font-size: var(--mx-font-minor);
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-code-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-.settings-oauth-code input[aria-invalid="true"] {
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-danger);
-}
-.settings-oauth-paste-error {
-  margin: 0;
-  color: var(--mx-danger);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-domain {
-  min-height: 48px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
-  border-radius: var(--mx-radius-md);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-}
-.settings-oauth-domain > div:first-child {
-  min-width: 0;
-  display: grid;
-}
-.settings-oauth-host {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: var(--mx-weight-semibold);
-}
-.settings-oauth-hint {
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-domain-actions {
-  display: flex;
-  gap: 4px;
-}
-.settings-oauth-domain-actions button {
-  width: 28px;
-  height: 28px;
-  display: inline-grid;
-  place-items: center;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  color: var(--mx-icon-muted);
-  background: transparent;
-  cursor: pointer;
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-domain-actions button {
-  width: var(--mx-touch);
-  height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code-row {
-  flex-wrap: wrap;
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code input {
-  min-width: 160px;
-  height: var(--mx-touch);
-}
-html[data-mixdog-mobile-tabs] .settings-oauth-code button {
-  min-height: var(--mx-touch);
-}
-.settings-oauth-domain-actions button:hover {
-  color: var(--mx-icon);
-  background: var(--mx-hover);
-}
-.settings-oauth-wait {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-wait .tone-warning {
-  color: var(--mx-warning);
-}
-.settings-oauth-wait .tone-danger {
-  color: var(--mx-danger);
-}
-.settings-oauth-code input {
-  min-width: 0;
-  height: 30px;
-  flex: 1;
-  padding: 0 10px;
-  border: 0;
-  border-radius: var(--mx-radius-md);
-  outline: none;
-  color: var(--mx-text);
-  background: var(--mx-bg-deep);
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-border-strong);
-  font-size: var(--mx-font-minor);
-}
-.settings-oauth-code input:focus {
-  box-shadow: inset 0 0 0 var(--mx-hairline) var(--mx-focus);
-}
-.settings-oauth-code button,
 .settings-oauth-dialog > footer button {
   min-height: 28px;
   padding: 0 11px;
@@ -1146,12 +903,6 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
   font-weight: var(--mx-weight-regular);
   cursor: pointer;
 }
-.settings-oauth-code button.primary {
-  color: var(--mx-grey-100);
-  background: var(--mx-bg-contrast);
-  box-shadow: var(--mx-button-contrast);
-}
-.settings-oauth-code button:disabled,
 .settings-oauth-dialog > footer button:disabled {
   opacity: var(--mx-op-disabled);
   cursor: default;
@@ -1163,23 +914,11 @@ html[data-mixdog-mobile-tabs] .settings-oauth-code button {
   border-top: 0;
   background: var(--mx-bg-base);
 }
-.settings-oauth-dialog > footer button:hover:not(:disabled),
-.settings-oauth-code button:hover:not(:disabled) {
+.settings-oauth-dialog > footer button:hover:not(:disabled) {
   background-image: linear-gradient(var(--mx-hover), var(--mx-hover));
 }
-.settings-oauth-dialog > footer button:active:not(:disabled),
-.settings-oauth-code button:active:not(:disabled) {
+.settings-oauth-dialog > footer button:active:not(:disabled) {
   background: linear-gradient(var(--mx-pressed), var(--mx-pressed)), var(--mx-action-bg);
-}
-.settings-oauth-code button.primary:hover:not(:disabled) {
-  background: var(--mx-flat-hover-contrast);
-}
-.settings-oauth-code button.primary:active:not(:disabled) {
-  background: var(--mx-flat-press-contrast);
-}
-.settings-oauth-code input:disabled {
-  opacity: var(--mx-op-disabled);
-  cursor: default;
 }
 .settings-oauth-dialog button:focus-visible,
 .settings-oauth-dialog input:focus-visible {

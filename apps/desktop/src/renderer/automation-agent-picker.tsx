@@ -10,6 +10,7 @@ import { OpenSelect } from './OpenSelect';
 import { useSidebarReferences } from './sidebar-reference-cache';
 import { DEFAULT_AGENT_IDS, agentRosterOf } from './workflows-agent-rows';
 import { emptyStateHost } from './empty-state-host';
+import { Select } from './ui/select';
 import './mixy-first.css';
 
 const AGENT_KEYS = ['agents'] as const;
@@ -73,7 +74,8 @@ export function ExecutorAgentPicker({
   /** The sub-agent id; '' for none. */
   value: string;
   disabled: boolean;
-  ariaLabel: string;
+  /** For a composer's tool. Left out it is a field of a form (ui/select.tsx), named by its `Row`. */
+  ariaLabel?: string;
   onChange(executor: string): void;
 }) {
   const executors = useExecutorAgents(api, true);
@@ -82,19 +84,16 @@ export function ExecutorAgentPicker({
     value && !executors.choices.some((choice) => choice.id === value)
       ? [...executors.choices, { id: value, name: executors.label(value) }]
       : executors.choices;
-  return (
-    <OpenSelect
-      className="automation-executor-picker"
-      ariaLabel={ariaLabel}
-      value={value || NO_EXECUTOR}
-      disabled={disabled}
-      options={[
-        { value: NO_EXECUTOR, label: t('The bot itself') },
-        ...choices.map((choice) => ({ value: choice.id, label: choice.name })),
-      ]}
-      onChange={(next) => onChange(next === NO_EXECUTOR ? '' : next)}
-    />
-  );
+  const pick = {
+    value: value || NO_EXECUTOR,
+    disabled,
+    options: [
+      { value: NO_EXECUTOR, label: t('The bot itself') },
+      ...choices.map((choice) => ({ value: choice.id, label: choice.name })),
+    ],
+    onChange: (next: string) => onChange(next === NO_EXECUTOR ? '' : next),
+  };
+  return ariaLabel === undefined ? <Select {...pick} /> : <OpenSelect ariaLabel={ariaLabel} {...pick} />;
 }
 
 /** The bot a saved row belongs to (a row without an owner: Mixy); a new row's
@@ -215,7 +214,8 @@ export function AutomationAgentPicker({
   /** The bot id. */
   value: string;
   disabled: boolean;
-  ariaLabel: string;
+  /** As `ExecutorAgentPicker`'s. */
+  ariaLabel?: string;
   onChange(agent: string): void;
 }) {
   const agents = useAutomationAgents(api, true);
@@ -227,16 +227,17 @@ export function AutomationAgentPicker({
   const face = (member: RoomMemberLabel) => <RoomMemberFace member={member} className="automation-agent-face" />;
   const options = members.map((member) => ({ value: member.id, label: member.name, leading: face(member) }));
   const selected = members.find((member) => member.id === value);
-  return (
-    <OpenSelect
-      className="automation-agent-picker"
-      ariaLabel={ariaLabel}
-      tooltip={t("The bot that runs this. Its result posts in that bot's chat.")}
-      value={value}
-      disabled={disabled}
-      options={options}
-      leading={selected ? face(selected) : undefined}
-      onChange={onChange}
-    />
+  const pick = {
+    tooltip: t("The bot that runs this. Its result posts in that bot's chat."),
+    value,
+    disabled,
+    options,
+    leading: selected ? face(selected) : undefined,
+    onChange,
+  };
+  return ariaLabel === undefined ? (
+    <Select {...pick} />
+  ) : (
+    <OpenSelect className="automation-agent-picker" ariaLabel={ariaLabel} {...pick} />
   );
 }

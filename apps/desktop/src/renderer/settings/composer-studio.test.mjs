@@ -194,7 +194,8 @@ async function drag(source, x, y) {
   await pointer('pointerup', document.body, x, y);
 }
 /** Shows the conversation or a new task: the layout of that one is arranged. */
-const scene = (name) => press(all('.composer-studio-stage .skin-seg button').find((one) => one.textContent === name));
+const scene = (name) =>
+  press(all('.composer-studio-stage .mx-segments button').find((one) => one.textContent === name));
 const look = (name) => all('.composer-studio-looks button').find((one) => one.textContent === name);
 const looksPressed = () => all('.composer-studio-looks [aria-pressed="true"]').map((one) => one.textContent);
 const ISLAND_Y = 117;

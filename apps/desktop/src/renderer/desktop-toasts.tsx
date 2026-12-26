@@ -436,7 +436,7 @@ export function DesktopToastRegion({
                   ) : null}
                 </span>
                 {action ? (
-                  <Button className="mx-toast-action" onClick={runAction}>
+                  <Button size="sm" className="mx-toast-action" onClick={runAction}>
                     {action.label}
                   </Button>
                 ) : null}

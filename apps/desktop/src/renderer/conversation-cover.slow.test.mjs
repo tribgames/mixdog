@@ -20,6 +20,7 @@ const ENTRY = `
   import { SessionSearchHost } from './SessionSearchDialog.tsx';
   import { SettingsView } from './settings/SettingsView.tsx';
   import { SidebarLoadingDialog } from './sidebar-dialog.tsx';
+import { Dialog } from './ui/dialog.tsx';
   import { TextShimmer } from './transcript-primitives.tsx';
   import { useEdgeSwipeDrawers } from './use-edge-swipe-drawers.ts';
   import { UnsavedChangesDialog } from './WorkbenchOverlays.tsx';
@@ -61,6 +62,7 @@ const ENTRY = `
     doctor: () => h(CommandSurface, { api, surface: 'doctor', onClose: noop }),
     usage: () => h(CommandSurface, { api, surface: 'stats', onClose: noop }),
     editor: () => h(SidebarLoadingDialog, { title: 'Agent', onClose: noop }),
+  dialog: () => h(Dialog, { size: 'middle', title: 'Agent', onClose: noop }),
     confirm: () => h(UnsavedChangesDialog, { title: 'a.ts', busy: false, error: '', onSave: noop, onDiscard: noop, onCancel: noop }),
   };
   const root = createRoot(document.getElementById('root'));
@@ -227,6 +229,7 @@ const LAYERS = {
   doctor: '.command-surface',
   usage: '.command-surface',
   editor: '.schedules-dialog-layer',
+  dialog: '.mx-dialog-room',
   search: '.workbench-quick-access-layer',
   screen: '.remote-screen-overlay',
 };

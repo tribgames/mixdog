@@ -266,17 +266,17 @@ html[data-mixdog-mobile-tabs] .skin-card {
 /* A segmented group is wider than the shared 140-220px control column, so its
    row sizes the control to the buttons and wraps: the description shrinks
    first, and a row too narrow for both puts the group below it, left-aligned. */
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 16px;
 }
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) > .mixdog-settings__copy {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) > .mixdog-settings__copy {
   flex: 1 1 240px;
   min-width: 0;
 }
-.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .skin-seg) > .settings-row-control {
+.mixdog-settings-v2 .mixdog-settings__row:has(> .settings-row-control > .mx-segments) > .settings-row-control {
   flex: none;
   width: auto;
   max-width: 100%;

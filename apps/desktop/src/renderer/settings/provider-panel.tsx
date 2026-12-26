@@ -23,6 +23,8 @@ import {
 import { ProviderIcon } from '../provider-display';
 import { useProviderReorder } from '../provider-reorder';
 import { subscriptionOrder } from '../subscription-providers';
+import { Row } from '../ui/group';
+import { Button } from '../ui/primitives';
 import { ActionButton, Group, ListEmpty, ResourceRow, SettingsPanelPlaceholder } from './capability-controls';
 import { ClientManagedProviders } from './client-managed-providers';
 import { QuotaAutoResumeToggle } from './quota-auto-resume-toggle';
@@ -764,7 +766,6 @@ export function OAuthControl({
       {!flow && error && <ErrorNotice {...screenNoticeProps(error)} />}
       {flow && (
         <OAuthLoginDialog
-          id={providerId}
           closeLabel={t(providerId === 'cursor-oauth' ? 'Close Cursor OAuth' : 'Close OAuth login')}
           flow={flow}
           error={error}
@@ -781,7 +782,6 @@ export function OAuthControl({
               ? {
                   title: pasteLabels.title,
                   placeholder: pasteLabels.placeholder,
-                  ariaLabel: pasteLabels.title,
                   error: pasteError,
                   onSubmit: (code, form) => {
                     form.reset();
@@ -811,23 +811,27 @@ export function OAuthControl({
           onClose={close}
         >
           {verificationUrl && (
-            <section className="settings-oauth-verify" role="alert">
-              <b>{t('Additional verification required')}</b>
-              <p>
-                {t(
-                  'Google asks for an extra check on this account before Antigravity can be used. Open the verification page, finish the steps there, then sign in again.'
-                )}
-              </p>
-              <div className="settings-oauth-verify-actions">
-                <button type="button" className="primary" onClick={() => openExternalUrl(verificationUrl)}>
-                  <ExternalLink size={14} aria-hidden="true" />
-                  {t('Open verification page')}
-                </button>
-                <button type="button" disabled={disabled} onClick={() => void start()}>
-                  {t('Sign in again')}
-                </button>
-              </div>
-            </section>
+            <div role="alert">
+              <Group>
+                <Row
+                  title={t('Additional verification required')}
+                  description={t(
+                    'Google asks for an extra check on this account before Antigravity can be used. Open the verification page, finish the steps there, then sign in again.'
+                  )}
+                  layout="wide"
+                >
+                  <Button
+                    icon={<ExternalLink size={14} aria-hidden="true" />}
+                    onClick={() => openExternalUrl(verificationUrl)}
+                  >
+                    {t('Open verification page')}
+                  </Button>
+                  <Button variant="quiet" disabled={disabled} onClick={() => void start()}>
+                    {t('Sign in again')}
+                  </Button>
+                </Row>
+              </Group>
+            </div>
           )}
         </OAuthLoginDialog>
       )}

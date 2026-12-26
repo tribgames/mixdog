@@ -79,10 +79,10 @@ test('panel color segmented group never overlaps its description and drops below
   await page.addScriptTag({ content: bundle.outputFiles.find((file) => file.path.endsWith('.js')).text });
   await page.waitForSelector('.skin-card[data-skin="glass-flow"]');
   await page.click('.skin-card[data-skin="glass-flow"]');
-  await page.waitForSelector('.skin-seg[aria-label="Panel color"]');
+  await page.waitForSelector('.mx-segments[aria-label="Panel color"]');
   // The reported Korean copy; the panel renders English in a test locale.
   await page.evaluate(() => {
-    const seg = document.querySelector('.skin-seg[aria-label="Panel color"]');
+    const seg = document.querySelector('.mx-segments[aria-label="Panel color"]');
     ['밝은 유리', '어두운 유리', '그림 색'].forEach((label, i) => {
       seg.children[i].textContent = label;
     });
@@ -91,11 +91,11 @@ test('panel color segmented group never overlaps its description and drops below
 
   const measure = () =>
     page.evaluate(async () => {
-      const row = document.querySelector('.skin-seg[aria-label="Panel color"]').closest('.skin-row');
+      const row = document.querySelector('.mx-segments[aria-label="Panel color"]').closest('.skin-row');
       // Pretendard loads its Hangul in unicode-range slices on first use.
       await document.fonts.load('14px "Pretendard Variable"', row.textContent);
       await document.fonts.ready;
-      const seg = row.querySelector('.skin-seg').getBoundingClientRect();
+      const seg = row.querySelector('.mx-segments').getBoundingClientRect();
       const descNode = row.querySelector('.skin-row-desc');
       const range = document.createRange();
       range.selectNodeContents(descNode);
@@ -107,7 +107,7 @@ test('panel color segmented group never overlaps its description and drops below
       }));
       const box = (r) => ({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
       return {
-        font: getComputedStyle(row.querySelector('.skin-seg > button')).fontFamily,
+        font: getComputedStyle(row.querySelector('.mx-segments > button')).fontFamily,
         fontLoaded: document.fonts.check('14px "Pretendard Variable"', row.textContent),
         seg: box(seg),
         text,

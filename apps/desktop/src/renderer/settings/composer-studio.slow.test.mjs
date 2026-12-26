@@ -14,7 +14,7 @@ const OWN = {
 /** The composer in a scene and its settings page beside it, showing the same one. */
 async function showBoth(page, scene) {
   await show(page, { todo: true, studio: true, ...scene });
-  if (scene.draft) await page.click('.composer-studio-stage .skin-seg button:nth-child(2)');
+  if (scene.draft) await page.click('.composer-studio-stage .mx-segments button:nth-child(2)');
 }
 
 /** Narrows the preview as its handle does, and gives the conversation the same width. */
@@ -118,7 +118,7 @@ test('the sample conversation stands clear of the scene switch and of the island
       const { bars, over } = await page.evaluate(() => {
         const boxOf = (node) => node.getBoundingClientRect();
         const bars = [...document.querySelectorAll('.composer-studio-talk > i')].map(boxOf);
-        const others = ['.composer-studio-stage > .skin-seg', '.composer-studio-island'].map((selector) =>
+        const others = ['.composer-studio-stage > .mx-segments', '.composer-studio-island'].map((selector) =>
           boxOf(document.querySelector(selector))
         );
         const meets = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom + 4 && b.top < a.bottom + 4;

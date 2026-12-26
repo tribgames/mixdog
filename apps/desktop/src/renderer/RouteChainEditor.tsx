@@ -96,6 +96,7 @@ export function RouteChainEditor({
           <IconButton
             icon="plus"
             label={t('Add fallback model')}
+            size="sm"
             className="route-chain-add"
             disabled={disabled || !canAdd}
             onClick={() => save([...rows, {}])}

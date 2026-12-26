@@ -405,6 +405,7 @@ export function HarnessAddButton({ ariaLabel, tooltip, disabled = false, onClick
     <IconButton
       icon="plus"
       label={ariaLabel}
+      size="sm"
       className="harness-add-btn"
       data-tooltip={tooltip ?? ariaLabel}
       disabled={disabled}

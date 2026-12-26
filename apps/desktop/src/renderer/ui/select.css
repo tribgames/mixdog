@@ -1,0 +1,96 @@
+/* A field that opens a list (select.tsx): the plate is the field's (field.css), its button fills it. */
+.mx-pick-room {
+  min-width: 0;
+  width: 100%;
+  display: flex;
+}
+.mx-pick-room.is-own {
+  flex: 0 1 auto;
+  width: auto;
+  min-width: calc(var(--own) * var(--mx-content-scale, 1));
+  max-width: 100%;
+}
+.mx-pick-room.is-own > .mx-pick:not(#_),
+.mx-pick-room.is-own > .mx-pick:not(#_) > button,
+.mx-pick-room.is-own > .mx-pick:not(#_) > button > .mx-select-value {
+  flex: 1 1 auto;
+  width: auto;
+}
+.mx-pick:not(#_) {
+  flex: 1 1 0;
+  width: 0;
+  max-width: none;
+  min-height: 0;
+  padding: 0;
+  cursor: default;
+}
+.mx-pick:not(#_) > button {
+  box-sizing: border-box;
+  flex: 1 1 0;
+  width: 0;
+  min-width: 0;
+  max-width: none;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: inherit;
+  margin: 0;
+  padding: 0 var(--field-inset);
+  border: 0;
+  border-radius: inherit;
+  outline: 0;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  text-align: start;
+  opacity: 1;
+  cursor: default;
+}
+.mx-pick:not(#_) > button > .mx-select-leading {
+  flex: none;
+  display: inline-flex;
+  margin: 0;
+  color: var(--mx-icon-muted);
+}
+.mx-pick:not(#_) > button > .mx-select-value {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: inherit;
+  font-weight: inherit;
+  text-align: start;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mx-pick:not(#_) > button > .mx-select-value[data-empty] {
+  color: var(--mx-text-faint);
+}
+.mx-pick:not(#_) > button > svg:last-child {
+  flex: none;
+  margin-inline-end: -4px;
+  color: var(--mx-icon-muted);
+  transform: none;
+}
+/* The focus a press leaves behind draws nothing; the keyboard's draws its ring around the field. */
+.mx-pick:not(#_):focus-within {
+  box-shadow: var(--mx-button);
+}
+.mx-pick:not(#_):has(> button[aria-expanded="true"]) {
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-field-ring-focus);
+}
+html[data-mx-input="keyboard"] .mx-pick:not(#_):has(> button:focus-visible) {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
+.mx-pick:not(#_):has(> button[aria-invalid="true"]) {
+  box-shadow: var(--mx-field-ring-invalid);
+}
+.mx-pick:not(#_):has(> button:disabled) {
+  opacity: var(--mx-op-disabled);
+  background: var(--mx-bg-base);
+  box-shadow: var(--mx-button);
+}

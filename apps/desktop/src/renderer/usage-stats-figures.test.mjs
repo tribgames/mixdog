@@ -20,6 +20,9 @@ import {
 
 after(restore);
 
+const PROVIDER_ROW = 'tr[data-usage-provider][data-heading]';
+const MODEL_ROW = 'tr[data-usage-provider]:not([data-heading])';
+
 test('unmeasured Cursor usage is not displayed as zero cache, zero hit rate or a confirmed cost', async (context) => {
   const render = harness(context);
   const stats = snapshot();
@@ -41,7 +44,7 @@ test('unmeasured Cursor usage is not displayed as zero cache, zero hit rate or a
   stats.providers = [cursor];
   stats.totals = { ...cursor };
   await render({ data: { getUsageStats: stats }, request: async () => stats });
-  const row = document.querySelector('.stats-provider tr');
+  const row = document.querySelector(PROVIDER_ROW);
   assert.equal(row.cells[1].textContent, '—');
   assert.equal(row.cells[2].textContent, '1');
   assert.equal(row.cells[3].textContent, '—');
@@ -72,7 +75,7 @@ test('a request counted by its part inside the period reads as a whole one', asy
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   const cards = [...document.querySelectorAll('.stats-card > b')].map((node) => node.textContent);
   assert.ok(cards.includes('21,264'), cards.join());
-  assert.equal(document.querySelector('.stats-provider tr').cells[2].textContent, '1');
+  assert.equal(document.querySelector(PROVIDER_ROW).cells[2].textContent, '1');
 });
 
 test('API-only catalog estimates are not labeled subscription value, estimated or no bill', async (context) => {
@@ -159,7 +162,7 @@ test('a custom provider is named by its registered name in the table and the cha
   stats.providers = [{ ...stats.providers[0], provider: custom, providerKind: 'custom' }];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   const surface = document.querySelector('.stats-surface');
-  assert.equal(document.querySelector('.stats-provider-toggle b').textContent, 'Team Gateway');
+  assert.equal(document.querySelector(`${PROVIDER_ROW} .mx-table-word`).textContent, 'Team Gateway');
   assert.match(document.querySelector('.stats-trend-legend').textContent, /Team Gateway/);
   assert.equal(surface.textContent.includes('custom-c07a1b4c'), false);
 });
@@ -178,9 +181,9 @@ test('models start expanded, request counts lead numeric columns, and cache hits
       (key) => t(key)
     )
   );
-  assert.equal(document.querySelectorAll('.stats-model-row').length, 2);
-  assert.equal(document.querySelectorAll('.stats-model-row')[0].cells[3].textContent, '42');
-  const providerRow = document.querySelector('.stats-provider tr');
+  assert.equal(document.querySelectorAll(MODEL_ROW).length, 2);
+  assert.equal(document.querySelectorAll(MODEL_ROW)[0].cells[3].textContent, '42');
+  const providerRow = document.querySelector(PROVIDER_ROW);
   assert.deepEqual(
     axisLabels(),
     ['03:00', '07:00', '11:00', '15:00', '19:00', '23:00'],
@@ -196,19 +199,19 @@ test('models start expanded, request counts lead numeric columns, and cache hits
     [...document.querySelectorAll('.stats-mix li b')].map((node) => node.textContent),
     ['1.8K', '200', '500']
   );
-  const unknown = document.querySelectorAll('.stats-model-row')[1];
+  const unknown = document.querySelectorAll(MODEL_ROW)[1];
   assert.equal(unknown.cells[2].textContent, '1');
   assert.equal(unknown.cells[3].textContent, '—');
   assert.equal(unknown.cells[9].textContent, '—');
   for (const note of ['Not billed', 'Not an invoice', 'Cache excluded', 'per day']) {
     assert.equal(document.querySelector('.stats-surface').textContent.includes(t(note)), false);
   }
-  const toggle = document.querySelector('.stats-provider-toggle');
+  const toggle = document.querySelector('button.mx-table-name');
   await act(async () => toggle.click());
   assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  assert.equal(document.querySelectorAll('.stats-model-row').length, 0);
+  assert.equal(document.querySelectorAll(MODEL_ROW).length, 0);
   await act(async () => toggle.click());
-  assert.equal(document.querySelectorAll('.stats-model-row').length, 2);
+  assert.equal(document.querySelectorAll(MODEL_ROW).length, 2);
 });
 
 test('a model used in Fast mode shows a second row marked Fast; a model used one way keeps one row', async (context) => {
@@ -221,7 +224,7 @@ test('a model used in Fast mode shows a second row marked Fast; a model used one
     { ...stats.providers[0], model: 'normal-only', outputTokensPerSecond: 42.4 },
   ];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
-  const rows = [...document.querySelectorAll('.stats-model-row')];
+  const rows = [...document.querySelectorAll(MODEL_ROW)];
   assert.deepEqual(
     rows.map((row) => row.cells[0].textContent),
     ['both-modes', `both-modes · ${t('Fast')}`, `fast-only · ${t('Fast')}`, 'normal-only']
@@ -249,9 +252,9 @@ test('cache hit rates show one decimal in the summary, provider and model rows',
   ];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   assert.equal(document.querySelector('.stats-mix header span').textContent, `${t('Cache hit rate')} 98.3%`);
-  assert.equal(document.querySelector('.stats-provider tr').cells[7].textContent, '85.5%');
+  assert.equal(document.querySelector(PROVIDER_ROW).cells[7].textContent, '85.5%');
   assert.deepEqual(
-    [...document.querySelectorAll('.stats-model-row')].map((row) => row.cells[7].textContent),
+    [...document.querySelectorAll(MODEL_ROW)].map((row) => row.cells[7].textContent),
     ['98.4%', '0.0%', '100.0%', '—']
   );
 });
@@ -272,7 +275,7 @@ test('a rate over the measured requests alone says so, in the summary and on eve
   const shown = (node) => [node.textContent, node.title];
   assert.deepEqual(shown(document.querySelector('.stats-mix header span')), [`${t('Cache hit rate')} 90.0%`, note]);
   assert.deepEqual(
-    [...document.querySelectorAll('.stats-provider tr')].map((row) => shown(row.cells[7])),
+    [...document.querySelectorAll('tr[data-usage-provider]')].map((row) => shown(row.cells[7])),
     [
       ['90.0%', note],
       ['90.0%', note],
@@ -297,10 +300,10 @@ test('incomplete session metadata is not exposed and an empty period says so', a
     [...document.querySelectorAll('[title]')].some((node) => node.title === note),
     false
   );
-  const providerRow = document.querySelector('.stats-provider tr');
+  const providerRow = document.querySelector(PROVIDER_ROW);
   assert.equal(providerRow.cells.length, 10);
   assert.equal(providerRow.cells[2].textContent, '1');
-  assert.equal(document.querySelector('.stats-model-row').cells[2].textContent, '1');
+  assert.equal(document.querySelector(MODEL_ROW).cells[2].textContent, '1');
   assert.equal(document.querySelector('.stats-trend-bars'), null);
   assert.equal(document.querySelector('.stats-trend-empty').textContent, t('No usage in this period.'));
   assert.equal(document.querySelector('.stats-trend header > span'), null);
@@ -325,7 +328,7 @@ test('unpriced models appear only as actual rows of the selected period, with re
   stats.unpricedModels = [{ provider: 'openai', model: 'custom-used-model', missingRates: ['input'] }];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   assert.equal(document.querySelector('.stats-unpriced'), null);
-  const modelRows = [...document.querySelectorAll('.stats-model-row')];
+  const modelRows = [...document.querySelectorAll(MODEL_ROW)];
   assert.equal(modelRows.length, 2, 'only models used in the period are listed');
   const row = modelRows[1];
   assert.equal(row.cells[2].textContent, '4', 'request count is kept');
@@ -381,9 +384,9 @@ test('partial totals keep their amounts and price tooltip without trailing plus 
   ];
   await render({ data: { getUsageStats: stats }, request: async () => stats });
   assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '$1.04');
-  assert.equal(document.querySelector('.stats-provider tr').cells[9].textContent, '$1.04');
-  assert.equal(document.querySelector('.stats-model-row').cells[9].textContent, '$1.04');
-  assert.equal(document.querySelector('.stats-provider tr').cells[9].title, t('Partial cost'));
+  assert.equal(document.querySelector(PROVIDER_ROW).cells[9].textContent, '$1.04');
+  assert.equal(document.querySelector(MODEL_ROW).cells[9].textContent, '$1.04');
+  assert.equal(document.querySelector(PROVIDER_ROW).cells[9].title, t('Partial cost'));
   assert.equal(
     document
       .querySelector('.stats-surface')
@@ -402,15 +405,41 @@ test('partial totals keep their amounts and price tooltip without trailing plus 
   assert.equal(document.querySelector('.stats-trend-legend').textContent.includes(`Grok · ${t('OAuth')}`), true);
 });
 
-test('on a phone the token table reads as two lines and names its API cost cells Cost, as the header does', async (context) => {
+test('on a phone the sorted figure stays a column and the others stand under the name', async (context) => {
   const render = harness(context);
   window.matchMedia = () => ({ matches: true, addEventListener() {}, removeEventListener() {} });
   const stats = snapshot();
   await render({ data: { getUsageStats: stats }, request: async () => stats });
-  assert.ok(document.querySelector('.stats-table.usage-two-line'));
-  const costCells = [...document.querySelectorAll('.stats-provider .stats-cost-cell')];
-  assert.ok(costCells.length > 0);
-  for (const cell of costCells) {
-    assert.equal(cell.getAttribute('aria-label'), `${t('Cost')} ${cell.textContent}`);
-  }
+  assert.deepEqual(
+    [...document.querySelectorAll('thead th')].map((th) => th.textContent),
+    [t('Provider'), t('Tokens')]
+  );
+  const [name, tokens] = document.querySelector(PROVIDER_ROW).cells;
+  assert.equal(tokens.textContent, '1.2K');
+  const { outputTokensPerSecond, costUsd } = stats.providers[0];
+  assert.equal(
+    name.querySelector('.mx-table-sub').textContent,
+    `${t('Share')} 100% · ${t('Requests')} 1 · ${outputTokensPerSecond ? outputTokensPerSecond : '—'} tok/s · ${usageMoney(costUsd)}`
+  );
+});
+
+test('a head sorts by its figure, largest first, and turns the order when pressed again', async (context) => {
+  const render = harness(context);
+  const stats = snapshot();
+  const [route] = stats.providers;
+  stats.providers = [
+    { ...route, provider: 'openai', tokens: 10, turns: 9, models: [] },
+    { ...route, provider: 'gemini', tokens: 20, turns: 1, models: [] },
+  ];
+  await render({ data: { getUsageStats: stats }, request: async () => stats });
+  const order = () => [...document.querySelectorAll(PROVIDER_ROW)].map((row) => row.dataset.usageProvider);
+  const press = async (label) =>
+    act(async () => [...document.querySelectorAll('thead button')].find((head) => head.textContent === t(label)).click());
+  assert.deepEqual(order(), ['gemini', 'openai']);
+  await press('Requests');
+  assert.deepEqual(order(), ['openai', 'gemini']);
+  assert.equal(document.querySelector('[aria-sort="descending"]').textContent, t('Requests'));
+  await press('Requests');
+  assert.deepEqual(order(), ['gemini', 'openai']);
+  assert.equal(document.querySelector('[aria-sort="ascending"]').textContent, t('Requests'));
 });
