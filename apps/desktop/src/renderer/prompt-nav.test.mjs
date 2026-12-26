@@ -113,7 +113,7 @@ async function mount(rows, { sessionId = '', before } = {}) {
     /** The dots lit as `state` (`active`, `hover`), by their place on the rail. */
     lit: (state) =>
       [...shell.querySelectorAll('.prompt-nav-mark')].flatMap((node, dot) => (node.dataset[state] ? [dot] : [])),
-    railHeight: () => shell.querySelector('.prompt-nav-rail')?.style.height,
+    railHeight: () => shell.querySelector('.prompt-nav-rail')?.style.getPropertyValue('--prompt-nav-rail-height'),
     /** Points at prompt `index` of `count` on a laid-out rail. */
     async pointAt(index, count) {
       const height = Number.parseFloat(this.railHeight());

@@ -592,7 +592,11 @@ function PromptRail(props: PromptNavProps) {
       data-gutter={fit}
       style={gutter === null ? undefined : ({ '--prompt-nav-gutter': `${gutter}px` } as CSSProperties)}
     >
-      <nav className="prompt-nav-rail" aria-label={t('My messages')} style={{ height: promptRailHeight(marks) }}>
+      <nav
+        className="prompt-nav-rail"
+        aria-label={t('My messages')}
+        style={{ '--prompt-nav-rail-height': `${promptRailHeight(marks)}px` } as CSSProperties}
+      >
         <button
           type="button"
           ref={hitRef}
