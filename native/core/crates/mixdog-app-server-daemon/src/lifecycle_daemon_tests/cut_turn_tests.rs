@@ -137,8 +137,10 @@ impl World {
         let install = tempfile::tempdir().expect("an install");
         let recorder = Arc::new(Recorder::default());
         let stopping = (runtime.handle().clone(), directory.clone());
+        let confirmed = directory.clone();
         let core = RuntimeCore::new(CoreWiring {
             cancel: late.cancels().clone(),
+            stop_starts: Arc::new(move || confirmed.stop_starts()),
             close_data_handles: Arc::new(move |_| stopping.0.block_on(stopping.1.shutdown_for(FORCED_STOP_TEXT))),
             ..idle_wiring(&runtime, install.path())
         });

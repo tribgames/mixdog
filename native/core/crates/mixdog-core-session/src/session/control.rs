@@ -625,13 +625,13 @@ impl Gate {
 /// The core's own stop ([`Self::stop_core`]) latches every thread under the same lock, for good: no run begins behind it, and
 /// each one running saw it.
 #[derive(Default)]
-pub(crate) struct StopLatches(Mutex<std::collections::HashMap<String, Gate>>, std::sync::atomic::AtomicBool);
+pub(crate) struct StopLatches(Mutex<std::collections::HashMap<String, Gate>>, tokio::sync::watch::Sender<bool>);
 
 impl StopLatches {
     /// The core stops: every run is ended as the core's stop ends it, and none begins from here on.
     pub fn stop_core(&self) {
         let gates = lock(&self.0);
-        if self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        if self.1.send_replace(true) {
             return;
         }
         for (thread, gate) in gates.iter() {
@@ -643,7 +643,12 @@ impl StopLatches {
 
     /// Whether the core stops ([`Self::stop_core`]).
     pub fn core_stops(&self) -> bool {
-        self.1.load(std::sync::atomic::Ordering::SeqCst)
+        *self.1.borrow()
+    }
+
+    /// Moves once the core stops.
+    pub fn core_stop(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.1.subscribe()
     }
 
     /// Latches `identities` in `thread` (a Stop's linearization point). A run already running any of them is aborted now with the

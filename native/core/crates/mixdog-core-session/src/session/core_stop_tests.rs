@@ -18,7 +18,6 @@ use mixdog_tools::exec::TaskNotifier;
 use serde_json::Value;
 use serde_json::json;
 
-use super::BusyHold;
 use super::CoreWork;
 use super::SessionDirectory;
 use super::SessionHandle;
@@ -89,43 +88,11 @@ impl super::directory::ExitClose for Exiting {
     }
 }
 
-/// The core's lifecycle at a confirmed stop: it aborts what the sessions have registered, before the shutdown.
-#[derive(Clone, Default)]
-struct Registered(Arc<Mutex<Vec<(Arc<()>, Box<dyn Fn() + Send + Sync>)>>>);
-
-struct Registration(Registered, Arc<()>);
-
-impl Registered {
-    fn confirmed_stop(&self) {
-        lock(&self.0).iter().for_each(|(_, abort)| abort());
-    }
-}
-
-impl CoreWork for Registered {
-    fn busy(&self, _: &ThreadId, _: &str) -> Box<dyn BusyHold> {
-        Box::new(self.clone())
-    }
-}
-
-impl BusyHold for Registered {
-    fn run(&self, abort: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
-        let key = Arc::new(());
-        lock(&self.0).push((key.clone(), abort));
-        Box::new(Registration(self.clone(), key))
-    }
-}
-
-impl Drop for Registration {
-    fn drop(&mut self) {
-        lock(&self.0.0).retain(|(key, _)| !Arc::ptr_eq(key, &self.1));
-    }
-}
-
 fn exiting(rig: &Rig) -> (Arc<SessionDirectory>, std::sync::mpsc::Receiver<()>) {
     exiting_counting(rig, Arc::new(super::NoCoreWork))
 }
 
-/// [`exiting`], with the sessions' work registered in `work`.
+/// [`exiting`], with the sessions' busy periods counted by `work`.
 fn exiting_counting(rig: &Rig, work: Arc<dyn CoreWork>) -> (Arc<SessionDirectory>, std::sync::mpsc::Receiver<()>) {
     let mut deps = rig.deps_parts(rig.store.clone());
     deps.core_work = work;
@@ -152,12 +119,12 @@ fn hold_start_at(handle: &SessionHandle, fence: &'static str, closing: std::sync
 }
 
 /// The confirmed stop lands on the next start, right before its start gate.
-fn confirmed_stop_at_start(handle: &SessionHandle, work: Registered) -> Arc<tokio::sync::Notify> {
+fn confirmed_stop_at_start(handle: &SessionHandle, directory: &Arc<SessionDirectory>) -> Arc<tokio::sync::Notify> {
     let landed = Arc::new(tokio::sync::Notify::new());
-    let told = landed.clone();
+    let (told, directory) = (landed.clone(), Arc::downgrade(directory));
     *lock(&handle.cell.start_fences) = Some(Arc::new(move |at| {
         if at == "check" {
-            work.confirmed_stop();
+            directory.upgrade().expect("the directory").stop_starts();
             told.notify_one();
         }
     }));
@@ -216,26 +183,30 @@ async fn a_prompt_about_to_start_as_the_core_stops_is_refused() {
 }
 
 /// A message on its way from the queue to its turn when the core stops is still queued, once, and the next start runs it once:
-/// whether the shutdown finds it there, or the confirmed stop before it, when the session has no run to abort.
+/// whether the shutdown finds it there, or the confirmed stop before it, which then waits for the session no longer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_queued_message_about_to_start_as_the_core_stops_waits_for_the_next_start() {
     for confirmed in [false, true] {
         let rig = Rig::new();
         let ran = script(&rig, &["first"]);
-        let work = Registered::default();
-        let (directory, closing) = exiting_counting(&rig, Arc::new(work.clone()));
+        let work = Arc::new(super::start_hold_tests::Counted::default());
+        let (directory, closing) = exiting_counting(&rig, work.clone());
         let handle = start_thread(&directory).await;
         turn(&handle, "first", "op-1").await;
         eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
         turn(&handle, "second", "op-2").await;
         let waiting = stored_queue(&rig, &handle.id);
         assert_eq!(waiting.len(), 1);
-        let reached = if confirmed { confirmed_stop_at_start(&handle, work) } else { hold_start_at(&handle, "read", closing) };
+        let reached = if confirmed { confirmed_stop_at_start(&handle, &directory) } else { hold_start_at(&handle, "read", closing) };
         // The turn ahead of it ends as a turn that failed does: the queue goes on.
         let run = handle.cell.run.load_full().expect("a run");
         let gave_up = mixdog_agent::cancel::Abort::close_session(handle.id.as_str(), "watchdog");
         handle.cell.abort(&run.turn, &gave_up).expect("aborted");
         awaiting(|| format!("the second start, confirmed: {confirmed}"), reached.notified()).await;
+        if confirmed {
+            // The stop waits for the sessions' work to end, which a message left for the next start is not.
+            eventually_on!(&[&handle.cell.stepped], || (work.held.load(std::sync::atomic::Ordering::SeqCst) == 0).then_some(())).await;
+        }
         stop(&directory).await;
         assert_eq!(stored_queue(&rig, &handle.id), waiting, "confirmed: {confirmed}: neither lost, nor changed, nor joined by the exit's own notices");
         assert_eq!(runs_begun(&rig, &handle.id), 1, "confirmed: {confirmed}");

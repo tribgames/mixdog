@@ -157,6 +157,7 @@ pub(super) fn idle_wiring(runtime: &tokio::runtime::Runtime, install: &Path) -> 
         ext_host,
         runtime: runtime.handle().clone(),
         cancel: Arc::default(),
+        stop_starts: Arc::new(|| {}),
         cut_new_tasks: Arc::new(|| {}),
         reopen_new_tasks: Arc::new(|| {}),
         final_barriers: Arc::new(|| {}),

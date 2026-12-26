@@ -114,6 +114,8 @@ pub struct CoreWiring {
     /// The core's runtime, to await the extension host's close from the release thread.
     pub runtime: tokio::runtime::Handle,
     pub cancel: Arc<CancelRegistry>,
+    /// A confirmed stop: no session starts work from here on (`SessionDirectory::stop_starts`).
+    pub stop_starts: Hook,
     /// Ends the new-task attempts in flight at a stop request (`SessionDirectory::cut_new_tasks`).
     pub cut_new_tasks: Hook,
     /// Starts them again once the drain of the stop request that cut them is cancelled (`SessionDirectory::reopen_new_tasks`).
@@ -180,6 +182,8 @@ impl CorePort for RuntimeCore {
     }
 
     fn cancel_running(&self, running: &[Running]) {
+        // First, and for every session: one between two pieces of work has nothing registered to cancel.
+        (self.wiring.stop_starts)();
         self.wiring.cancel.cancel(running);
     }
 

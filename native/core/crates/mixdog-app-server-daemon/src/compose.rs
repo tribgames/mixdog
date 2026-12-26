@@ -1507,6 +1507,11 @@ impl ComposedCore {
         self.run_stop_steps().await;
     }
 
+    /// The stop is confirmed: no session starts work any more (`SessionDirectory::stop_starts`).
+    pub fn stop_starts(&self) {
+        self.real.directory.stop_starts();
+    }
+
     /// A stop was requested: the new-task attempts in flight end now (`SessionDirectory::cut_new_tasks`), before the drain.
     pub fn cut_new_tasks(&self) {
         self.real.directory.cut_new_tasks();

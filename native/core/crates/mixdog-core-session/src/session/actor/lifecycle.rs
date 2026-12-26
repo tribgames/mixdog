@@ -172,13 +172,14 @@ impl SessionActor {
     /// checked, a compaction runs, or any input is queued (`queued.length > 0`: one waiting for the previous turn to land, for the
     /// scheduled compaction to end or for a quota resume, which keeps Node's daemon up until the resume). The one input not counted
     /// is what the core's own hold keeps queued once nothing but the hold keeps it from starting: under Node's hold a client's submit
-    /// is refused and nothing queues, and counting it would hold the core the drain waits to see idle.
+    /// is refused and nothing queues, and counting it would hold the core the drain waits to see idle. Nor is any once the core
+    /// stops: it waits for the next start.
     pub(super) fn core_busy(&self) -> bool {
         self.turn_held()
             || self.goal_checking
             || self.goal_scheduled
             || self.compactions > 0
-            || (!self.restored_queue && (self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
+            || (!self.restored_queue && !self.core_stops() && (self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
     }
 
     /// The session's hold on the core follows [`Self::core_busy`], after every step.
@@ -193,12 +194,7 @@ impl SessionActor {
     /// The session's hold on the core, taken now if the session held none.
     pub(super) fn hold_core(&mut self) -> &dyn super::super::BusyHold {
         let title = self.acked.header.get("title").and_then(Value::as_str).unwrap_or_default();
-        let hold = self.core_busy_hold.get_or_insert_with(|| {
-            let (busy, latches) = (self.deps.core_work.busy(&self.id, title), self.cell.stop_latches.clone());
-            // A confirmed stop waits for a session between two pieces of work, too, and nothing may start in it meanwhile.
-            super::CoreHold { _stops: busy.run(Box::new(move || latches.stop_core())), busy }
-        });
-        &*hold.busy
+        &**self.core_busy_hold.get_or_insert_with(|| self.deps.core_work.busy(&self.id, title))
     }
 
     /// Registers the running work `cancel` ends with the core's lifecycle: a confirmed stop aborts it with the reason the shutdown

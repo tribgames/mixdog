@@ -2642,6 +2642,11 @@ impl SessionDirectory {
         }
     }
 
+    /// The core stops for certain: every turn that runs ends as its stop ends it, and nothing starts in any session from here on.
+    pub fn stop_starts(&self) {
+        self.inner.stop_latches.stop_core();
+    }
+
     /// A stop was requested: the new-task attempts in flight end now, each as Node's attempt ends at the call it was awaiting when its
     /// host is disposed ([`super::new_task::NewTaskReceipts::cut`]); [`Self::shutdown_for`] later waits for the writes they began.
     pub fn cut_new_tasks(&self) {
@@ -2677,7 +2682,7 @@ impl SessionDirectory {
         self.cut_new_tasks();
         // A stop that aborted no running work (a fence) reaches the turns here first: the closes below would end them as
         // any other close of a session does.
-        self.inner.stop_latches.stop_core();
+        self.stop_starts();
         if let Err(overrun) = self.inner.deps.new_tasks.shutdown(NEW_TASK_SHUTDOWN_BOUND).await {
             tracing::error!(%overrun, "the new-task receipts did not shut down in time");
         }

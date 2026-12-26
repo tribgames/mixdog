@@ -1954,12 +1954,6 @@ impl ProvisionalToolIdentity {
     }
 }
 
-/// A busy session's hold on the core, and its registration for a confirmed stop, which lasts as long.
-struct CoreHold {
-    _stops: Box<dyn Send + Sync>,
-    busy: Box<dyn super::BusyHold>,
-}
-
 pub(crate) struct SessionActor {
     /// The directory slot the actor holds from its launch to its end. The first field, so it is released before anything else
     /// the actor holds is dropped, the create's reply among them: whoever learns the actor ended finds the slot gone.
@@ -2118,8 +2112,10 @@ pub(crate) struct SessionActor {
     /// `turn/start` ([`Self::turn_start`]) and a queue drain ([`Self::drain_gated`]). An in-core start waited it out before it
     /// was admitted (`SessionHandle::turn_start`).
     start_hold: watch::Receiver<StartHold>,
+    /// Moves once the core stops: what the session only waits for no longer keeps the core.
+    core_stop: watch::Receiver<bool>,
     /// The session's hold on the core while it is busy ([`Self::core_busy`], [`SessionDeps::core_work`]).
-    core_busy_hold: Option<CoreHold>,
+    core_busy_hold: Option<Box<dyn super::BusyHold>>,
     /// The outbox entry of the last closed turn's `turnCoverage` record: the turn is settled once it is gone.
     coverage: Option<u64>,
     book: ApprovalBook,
@@ -2572,6 +2568,7 @@ impl SessionActor {
             seed: None,
             uncreated: false,
             id,
+            core_stop: cell.stop_latches.core_stop(),
             cell,
             feed,
             deferred_frames: 0,
@@ -2829,6 +2826,7 @@ impl SessionActor {
                 // The core's hold moved while a queue drain waits on it: the pump below drains once it is open (a release, a
                 // cancelled drain).
                 Ok(()) = self.start_hold.changed(), if self.drain_held => self.stepping(),
+                Ok(()) = self.core_stop.changed() => self.stepping(),
                 () = resumed_tools_settled(self.resumed_tools.as_deref()), if self.resumed_tools.is_some() => {
                     self.stepping();
                     let cancelled = self.resumed_tools.take().is_some_and(|gate| gate.is_cancelled());

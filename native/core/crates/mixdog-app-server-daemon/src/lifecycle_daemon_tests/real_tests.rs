@@ -86,6 +86,7 @@ fn fixture() -> Fixture {
         ext_host: ext_host.clone(),
         runtime: runtime.handle().clone(),
         cancel: cancel.clone(),
+        stop_starts: Arc::new(|| {}),
         cut_new_tasks: Arc::new(|| {}),
         reopen_new_tasks: Arc::new(|| {}),
         final_barriers: counter(&barriers),
