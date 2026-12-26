@@ -1451,7 +1451,8 @@ jobs:
       # (sharp/tesseract). The boot's dev core install needs two things from the root tree: onnxruntime-node (its library) and
       # pptxgenjs/jszip, the sources of the four data/pptxgenjs files `writeDevInstall` requires in the package root. test-env.mjs
       # treats a root tree without the rest as "nothing to compare". strip-ansi and unpdf are imported by the renderer
-      # sources the tab-motion probe bundles (protocol-client tool-card model, attachment-card). tsx is the loader
+      # sources the tab-motion probe bundles (protocol-client tool-card model, attachment-card), and @mixdog/protocol, a folder
+      # of this repository and so copied below, by those of the status-line probe. tsx is the loader
       # scripts/test.mjs always imports (scripts/test-tsx.mjs), for the root-tree invocation of the suites below.
       - &computer-install
         name: Install dependencies
@@ -1480,6 +1481,7 @@ jobs:
         shell: bash
         run: |
           cp -R ci-boot-subset/node_modules node_modules
+          mkdir -p node_modules/@mixdog && cp -R packages/protocol node_modules/@mixdog/protocol
           node --input-type=module -e "import { copyPptxgenjsData } from './apps/desktop/scripts/stage-js-bundle.mjs'; await copyPptxgenjsData({ modulesDir: 'node_modules', packageDir: '.' });"
           test -f node_modules/onnxruntime-node/package.json
           test -f node_modules/tsx/package.json

@@ -930,6 +930,7 @@ test('release-gate.yml: desktop-computer installs and stages the root packages b
     // scripts/test.mjs always loads tsx (scripts/test-tsx.mjs): the root-tree invocation fails without it
     assert.match(stage.run, /test -f node_modules\/tsx\/package\.json/);
     assert.match(stage.run, /copyPptxgenjsData/);
+    assert.match(stage.run, /cp -R packages\/protocol node_modules\/@mixdog\/protocol/);
     assert.ok(
       job.steps.indexOf(install) < job.steps.indexOf(stage) && job.steps.indexOf(stage) < job.steps.indexOf(run)
     );
