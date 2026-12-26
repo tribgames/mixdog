@@ -50,7 +50,7 @@ impl StatsService {
 
     fn sharing(&self, standing: Standing) -> StatsSharing {
         let asked = self.config.get(DESKTOP_STATS_ASKED) == Some(Value::Bool(true));
-        StatsSharing { offered: standing.offered, joined: standing.since.is_some(), asked, since: standing.since }
+        StatsSharing { offered: standing.offered, joined: standing.since.is_some(), asked, since: standing.since, awaits: standing.awaits }
     }
 
     async fn standing(&self) -> Result<StatsSharing, CoreError> {

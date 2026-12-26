@@ -159,6 +159,7 @@ export function sharedStatsHost({
   settings = {},
   mcpStatus = { servers: [] },
   failing = [],
+  awaits,
 } = {}) {
   const calls = [];
   const options = modelsOf(connected);
@@ -198,15 +199,18 @@ export function sharedStatsHost({
   return {
     calls,
     asked: [],
+    /** What the core still waits for after joining: the first `report`, or the `file` with it. */
+    awaits,
     routeAutoEffort: true,
     readCapabilities(requests) {
       return Promise.all(
         requests.map(async ({ capability, args }) => {
           const { period, held } = args[0];
-          if (held) return { ok: true, value: { sharing: { offered: true, joined: true }, figures: kept[period] } };
+          const sharing = { offered: true, joined: true, awaits: this.awaits };
+          if (held) return { ok: true, value: { sharing, figures: kept[period] } };
           this.asked.push([capability, period]);
           const answer = (await answers[period]) ?? { figures: sharedFigures(period) };
-          return { ok: true, value: { sharing: { offered: true, joined: true }, unreachable: false, ...answer } };
+          return { ok: true, value: { sharing, unreachable: false, ...answer } };
         })
       );
     },

@@ -201,6 +201,9 @@ pub struct State {
     /// The last day whose report has its [`Measured`].
     #[serde(default)]
     pub measured: i64,
+    /// When the server took the first report of this consent; 0 until it has. Absent in a consent of an earlier build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<i64>,
 }
 
 impl State {
@@ -227,6 +230,9 @@ pub struct Told {
     /// It has the code of the week before.
     #[serde(default)]
     pub code: bool,
+    /// When the limits of the plans in `body` were read.
+    #[serde(default)]
+    pub planned: i64,
     pub body: String,
 }
 
@@ -519,7 +525,8 @@ pub fn join(conn: &mut Connection, epoch: &str, now: i64) -> Result<()> {
         forget(&tx)?;
         delete(&tx, RETRY)?;
         let sealed = now.div_euclid(DAY_MS) - 2;
-        put(&tx, STATE, &State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0 })?;
+        let state = State { epoch: epoch.to_owned(), since: now, ticket: None, skew: 0, noted: now, sealed, told: None, measured: 0, first: Some(0) };
+        put(&tx, STATE, &state)?;
     }
     Ok(tx.commit()?)
 }
@@ -617,6 +624,9 @@ pub fn revise(conn: &mut Connection, epoch: &str, day: i64, last: Option<u64>) -
 /// The server has the report `told`, unless it is known to have a later one.
 pub fn told(conn: &mut Connection, epoch: &str, told: Told) -> Result<()> {
     within(conn, epoch, |_, state| {
+        if state.first == Some(0) {
+            state.first = Some(told.at);
+        }
         if state.told.as_ref().is_none_or(|last| last.revision <= told.revision) {
             state.told = Some(told);
         }

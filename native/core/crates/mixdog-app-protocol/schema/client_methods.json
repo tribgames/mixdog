@@ -19660,6 +19660,14 @@
       ],
       "type": "object"
     },
+    "StatsAwaits": {
+      "description": "`report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.",
+      "enum": [
+        "report",
+        "file"
+      ],
+      "type": "string"
+    },
     "StatsGetSharedStatsParams": {
       "additionalProperties": false,
       "description": "Params of `stats/getSharedStats`.",
@@ -19766,6 +19774,17 @@
         "asked": {
           "description": "The person answered whether to take part, or put it off, on any client: the `desktop.statsAsked` of the `config` section, written with `config/value/write` or by an answer (`stats/setStatsSharing`).",
           "type": "boolean"
+        },
+        "awaits": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StatsAwaits"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What is still on its way after joining; absent when nothing is."
         },
         "joined": {
           "type": "boolean"

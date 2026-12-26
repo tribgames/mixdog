@@ -6944,6 +6944,11 @@ keychain?: SshKeychainIssue, };
 export type SshUpdateSettingsParams = { id: string, settings: SshHostSettings, };
 
 /**
+ * `report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.
+ */
+export type StatsAwaits = "report" | "file";
+
+/**
  * Params of `stats/getSharedStats`.
  */
 export type StatsGetSharedStatsParams = { threadId?: ThreadId, input: SharedStatsQuery, };
@@ -7005,7 +7010,11 @@ asked: boolean,
 /**
  * Since when it takes part; absent when it does not.
  */
-since?: number, };
+since?: number,
+/**
+ * What is still on its way after joining; absent when nothing is.
+ */
+awaits?: StatsAwaits, };
 
 /**
  * Params of `statusline/read`.

@@ -25,6 +25,18 @@ pub struct StatsSharing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "codegen", ts(type = "number"))]
     pub since: Option<i64>,
+    /// What is still on its way after joining; absent when nothing is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub awaits: Option<StatsAwaits>,
+}
+
+/// `report`: the server has not taken the first report yet. `file`: it just has, and the published figures are about to follow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase")]
+pub enum StatsAwaits {
+    Report,
+    File,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

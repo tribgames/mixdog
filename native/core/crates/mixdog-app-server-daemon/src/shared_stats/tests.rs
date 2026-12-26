@@ -19,9 +19,11 @@ use mixdog_ai::transport::BodyStream;
 use mixdog_ai::transport::Exchange;
 use mixdog_ai::transport::HttpResponse;
 use mixdog_ai::transport::HttpSend;
+use mixdog_app_protocol::v2::stats::StatsAwaits;
 use mixdog_core_api::domain::provider::ProviderError;
 use mixdog_core_api::domain::provider::TransportFault;
 use mixdog_core_api::domain::provider::WireRequest;
+use mixdog_core_base::maintenance::MaintenanceSchedule;
 use mixdog_ledger::append::UsageRecord;
 use mixdog_ledger::db::Connection;
 use mixdog_ledger::ledger::UsageLedger;
@@ -162,7 +164,7 @@ struct App;
 
 /// What is recorded of the turns of a session.
 static TURNS: Mutex<Vec<(&str, Turn)>> = Mutex::new(Vec::new());
-/// How many times the plans were read.
+/// How many times the limits of a plan were read.
 static PLANS_READ: AtomicUsize = AtomicUsize::new(0);
 
 fn id(id: Option<Id>) -> Id {
@@ -175,9 +177,15 @@ impl AppFacts for App {
         Setup { extensions: BTreeSet::from([id(catalogue::extension("git"))]), connectors: BTreeSet::from([id(catalogue::connector("gmail"))]) }
     }
 
-    async fn plans(&self, used: &[Id]) -> Vec<PlanRow> {
-        PLANS_READ.fetch_add(1, Ordering::Relaxed);
-        let row = |provider: &Id| Some(PlanRow { provider: *provider, tier: catalogue::tier(*provider, "Max")?, week_pct: Some(58), usd_per_pct: Some(3.1) });
+    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow> {
+        let row = |provider: &Id| {
+            let tier = catalogue::tier(*provider, "Max")?;
+            let held = known.iter().find(|row| (row.provider, row.tier) == (*provider, tier)).cloned();
+            Some(held.unwrap_or_else(|| {
+                PLANS_READ.fetch_add(1, Ordering::Relaxed);
+                PlanRow { provider: *provider, tier, week_pct: Some(58), usd_per_pct: Some(3.1) }
+            }))
+        };
         used.iter().filter_map(row).collect()
     }
 
@@ -253,6 +261,7 @@ impl Rig {
     async fn pass(&self, ms: i64) {
         for _ in 0..ms / (10 * MINUTE) {
             self.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
+            self.house.tell().await.unwrap();
             self.house.tick().await.unwrap();
         }
     }
@@ -542,7 +551,11 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
     rig.request("b").await;
     for _ in 0..40 {
         rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
-        let (one, two) = tokio::join!(rig.house.tick(), second.tick());
+        let round = async |house: &House| {
+            house.tell().await?;
+            house.tick().await
+        };
+        let (one, two) = tokio::join!(round(&rig.house), round(&second));
         one.unwrap();
         two.unwrap();
     }
@@ -603,11 +616,11 @@ async fn the_first_task_that_ends_is_told_of_at_once_and_later_ones_once_an_hour
     // As after a restart, and in a second core on the data folder.
     let other = || core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
     let (second, _ledger) = other();
-    second.tick().await.unwrap();
+    second.tell().await.unwrap();
     assert_eq!(rig.reports().len(), 2);
     rig.clock.fetch_add(10 * MINUTE, Ordering::Relaxed);
     let ((second, _ledger), (third, _other)) = (other(), other());
-    let (one, two) = tokio::join!(second.tick(), third.tick());
+    let (one, two) = tokio::join!(second.tell(), third.tell());
     one.unwrap();
     two.unwrap();
     let reports = rig.reports();
@@ -617,9 +630,57 @@ async fn the_first_task_that_ends_is_told_of_at_once_and_later_ones_once_an_hour
     rig.pass(HOUR).await;
     let (stored, read) = (rig.stored("share:"), PLANS_READ.load(Ordering::Relaxed));
     rig.pass(3 * HOUR).await;
-    other().0.tick().await.unwrap();
+    other().0.tell().await.unwrap();
     assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (3, read), "nothing changed");
     assert_eq!(rig.stored("share:"), stored);
+}
+
+#[tokio::test]
+async fn work_without_a_pause_is_told_of_every_hour_and_no_code_is_looked_at() {
+    let rig = Rig::new("http://stats");
+    let schedule = MaintenanceSchedule::new();
+    schedule.register_idle_probe(Arc::new(|| Box::pin(async { false })));
+    rig.house.clone().register(&schedule);
+    rig.join_telling().await;
+    mixdog_rt::uses::task_started("turn-1", "checkpoint-1");
+    let state = || serde_json::from_str::<Value>(rig.stored("share:ctl:state")[0].split_once('=').unwrap().1).unwrap();
+    let (before, read) = (state(), PLANS_READ.load(Ordering::Relaxed));
+    for id in ["a", "b", "c"] {
+        rig.request(id).await;
+        rig.clock.fetch_add(HOUR, Ordering::Relaxed);
+        assert!(schedule.run_tasks(false, rig.now()).await.busy);
+    }
+    assert_eq!(rig.reports().iter().map(|(_, body)| requests(body)).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert_eq!(["noted", "sealed", "measured"].map(|key| state()[key].clone()), ["noted", "sealed", "measured"].map(|key| before[key].clone()));
+
+    assert_eq!(PLANS_READ.load(Ordering::Relaxed), read, "read for the first report");
+    rig.clock.fetch_add(21 * HOUR, Ordering::Relaxed);
+    rig.request("d").await;
+    rig.house.tell().await.unwrap();
+    assert_eq!((rig.reports().len(), PLANS_READ.load(Ordering::Relaxed)), (5, read + 1), "a day later again");
+}
+
+#[tokio::test]
+async fn who_joined_awaits_the_first_report_and_then_the_file_for_two_minutes() {
+    let rig = Rig::new("http://stats");
+    let awaits = async || rig.house.standing().await.unwrap().awaits;
+    rig.server.refusals.lock().unwrap().push_back(503);
+    assert_eq!(rig.house.set_sharing(true).await.unwrap().awaits, Some(StatsAwaits::Report));
+    while rig.stored("share:ctl:retry").is_empty() {
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    while rig.reports().is_empty() {
+        assert_eq!(awaits().await, Some(StatsAwaits::Report));
+        rig.minutes(1).await;
+    }
+    assert_eq!(awaits().await, Some(StatsAwaits::File));
+    rig.minutes(1).await;
+    assert_eq!(awaits().await, Some(StatsAwaits::File));
+    rig.minutes(1).await;
+    assert_eq!(awaits().await, None);
+    rig.request("a").await;
+    rig.pass(HOUR).await;
+    assert_eq!((rig.reports().len(), awaits().await), (2, None), "only the first is awaited");
 }
 
 #[tokio::test]
@@ -634,7 +695,7 @@ async fn what_is_counted_while_a_report_is_under_way_or_fails_is_in_the_next() {
         }
         rig.request("b").await;
     };
-    let (told, ()) = tokio::join!(rig.house.tick(), late);
+    let (told, ()) = tokio::join!(rig.house.tell(), late);
     told.unwrap();
     assert_eq!(requests(&rig.reports()[1].1), 1);
     rig.server.refusals.lock().unwrap().push_back(503);
@@ -756,6 +817,7 @@ async fn a_ledger_of_an_earlier_build_goes_on() {
     assert_eq!((sent[0].url.as_str(), sent[0].body.as_slice()), ("http://stats/v1/reports/2026-03-09", br#"{"v":1}"#.as_slice()));
     assert!(sent[1].url.ends_with("/2026-03-10") && requests(&serde_json::from_slice(&sent[1].body).unwrap()) == 1);
     assert!(rig.stored("share:out:").is_empty());
+    assert_eq!(rig.house.standing().await.unwrap().awaits, None);
 }
 
 #[tokio::test]

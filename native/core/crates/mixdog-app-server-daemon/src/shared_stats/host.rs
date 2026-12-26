@@ -94,7 +94,7 @@ impl HostFacts {
         on
     }
 
-    async fn plan(&self, subscription: Id) -> Option<PlanRow> {
+    async fn plan(&self, subscription: Id, known: &[PlanRow]) -> Option<PlanRow> {
         for provider in catalogue::signed_in_as(subscription) {
             let account =
                 self.accounts.pool(provider).await.ok().and_then(|pool| pool.selected_id).filter(|id| !id.is_empty()).unwrap_or_else(|| "default".to_owned());
@@ -108,6 +108,9 @@ impl HostFacts {
                 None => self.usage.cached_oauth(provider, true).await.as_ref().and_then(tier),
             };
             if let Some(tier) = tier {
+                if let Some(known) = known.iter().find(|row| row.provider == subscription && row.tier == tier) {
+                    return Some(known.clone());
+                }
                 let (week_pct, usd_per_pct) = self.week(provider, account).await.unwrap_or_default();
                 return Some(PlanRow { provider: subscription, tier, week_pct, usd_per_pct });
             }
@@ -152,10 +155,10 @@ impl AppFacts for HostFacts {
         }
     }
 
-    async fn plans(&self, used: &[Id]) -> Vec<PlanRow> {
+    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow> {
         let mut plans = Vec::new();
         for subscription in used {
-            plans.extend(self.plan(*subscription).await);
+            plans.extend(self.plan(*subscription, known).await);
         }
         plans
     }

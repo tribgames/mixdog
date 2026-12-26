@@ -6,6 +6,7 @@ import React, { act } from 'react';
 import { publishAutoEffort } from '../auto-effort-store.ts';
 import i18n from '../i18n.ts';
 import { __resetMobileBackForTest } from '../mobile-back.ts';
+import { _forgetStatsForTest, setStatsSharing } from '../shared-stats.ts';
 import {
   FOLLOWS_MAIN,
   LEAD,
@@ -59,7 +60,9 @@ async function open(t, { page, later = 0, loading = false, phone = false, ...opt
   await settled();
   if (page) await goTo(page, later);
   const texts = (selector) => all(selector).map(({ textContent }) => textContent.replaceAll('\n', ' ').trim());
-  return { host, opened, toasts, document, window, all, texts, click, goTo, text: () => document.body.textContent };
+  const close = () => act(async () => root.render(null));
+  const text = () => document.body.textContent;
+  return { host, opened, toasts, document, window, all, texts, click, goTo, close, text };
 }
 const week = (over) => ({
   answers: { 7: { figures: sharedFigures(7, over) }, 30: { figures: sharedFigures(30, over) } },
@@ -222,6 +225,69 @@ test('nothing is asked again while the window stays open', async (t) => {
   }
   await goTo('Combinations');
   assert.deepEqual([host.asked.length, timers.length], [1, 0]);
+});
+
+const seconds = (t, count) => act(async () => t.mock.timers.tick(count * 1000));
+/** Lets `count` times ten seconds pass, each with its answer. */
+async function rounds(t, count) {
+  for (let round = 0; round < count; round++) await seconds(t, 10);
+}
+
+test('after joining it fills by itself once the first report is in the file, and asks no more', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const answers = { 7: {} };
+  const { host, texts } = await open(t, { loading: true, answers, awaits: 'report' });
+  const filled = () => texts('.pubstats-menu button').length > 1;
+  await rounds(t, 3);
+  assert.deepEqual([host.asked.length, filled()], [1, false], 'nothing is asked before the report is taken');
+  host.awaits = 'file';
+  await rounds(t, 2);
+  assert.deepEqual([host.asked.length, filled()], [2, false]);
+  answers[7] = { figures: sharedFigures() };
+  await seconds(t, 9);
+  assert.equal(filled(), false);
+  await seconds(t, 1);
+  assert.deepEqual([host.asked.length, filled()], [3, true]);
+  await rounds(t, 6);
+  assert.equal(host.asked.length, 3);
+});
+
+test('after joining it stops asking once the core awaits nothing more, and when it is closed', async (t) => {
+  await t.test('awaits nothing more', async (each) => {
+    each.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host } = await open(each, { loading: true, awaits: 'file' });
+    await rounds(each, 3);
+    assert.equal(host.asked.length, 4, 'the same figures are no end');
+    host.awaits = undefined;
+    await rounds(each, 5);
+    assert.equal(host.asked.length, 5);
+  });
+  await t.test('closed', async (each) => {
+    each.mock.timers.enable({ apis: ['setTimeout'] });
+    const { host, close } = await open(each, { loading: true, awaits: 'file' });
+    await close();
+    await rounds(each, 3);
+    assert.equal(host.asked.length, 1);
+  });
+});
+
+test('who joins while the window stands open sees it fill as well', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.after(_forgetStatsForTest);
+  const answers = { 7: {} };
+  let joined = false;
+  const { host, texts } = await open(t, { loading: true, answers });
+  host.invokeCapability = async () => ({ value: { offered: true, joined } });
+  await act(() => setStatsSharing(false));
+  await rounds(t, 3);
+  assert.equal(host.asked.length, 1, 'an ordinary opening asks once');
+  joined = true;
+  host.awaits = 'file';
+  answers[7] = { figures: sharedFigures() };
+  await act(() => setStatsSharing(true));
+  await rounds(t, 2);
+  assert.ok(texts('.pubstats-menu button').length > 1);
+  assert.equal(host.asked.length, 2);
 });
 
 test('while it loads every page has its places, and no word or colour of the placeholders', async (t) => {

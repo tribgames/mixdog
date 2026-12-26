@@ -426,11 +426,11 @@ async fn the_code_of_a_week_before_joining_is_told_from_the_day_of_joining_where
     git_at(&work.top, rig.now(), &["commit", "-q", "-a", "-m", "c"]);
     let (second, _ledger) = core(&rig.dir.path().join("ledger.sqlite"), rig.server.clone(), "http://stats", "", &rig.clock);
     rig.clock.fetch_add(HOUR, Ordering::Relaxed);
-    second.tick().await.unwrap();
+    second.tell().await.unwrap();
     assert_eq!(rig.reports().len(), 2);
     rig.request("a").await;
     rig.clock.fetch_add(HOUR, Ordering::Relaxed);
-    second.tick().await.unwrap();
+    second.tell().await.unwrap();
     assert_eq!((rig.reports().len(), code_told(&rig)), (3, known.to_vec()));
     // The PC is off as the day ends.
     rig.request("b").await;

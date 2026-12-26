@@ -14,6 +14,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::FutureExt;
 use mixdog_agent::effort::model_key;
+use mixdog_app_protocol::v2::stats::StatsAwaits;
 use mixdog_core_base::maintenance::MaintenanceSchedule;
 use mixdog_core_base::maintenance::TaskOptions;
 use mixdog_core_domains::domains::ai_account::usage::LedgerAccess;
@@ -64,6 +65,8 @@ const SPREAD: i64 = 6 * HOUR;
 const RETRY: i64 = 15 * MINUTE;
 /// Something another core wrote is noticed after this long at the latest.
 const LONGEST_REST: i64 = HOUR;
+/// The published figures follow the first report within this time, or not because of it.
+const APPEARS: i64 = 2 * MINUTE;
 /// A look at the published file only says that this PC is on while the file held is this new; then it asks for the file, which
 /// names the new models.
 const FRESH: i64 = 6 * HOUR;
@@ -91,8 +94,8 @@ pub struct Turn {
 #[async_trait]
 pub trait AppFacts: Send + Sync {
     async fn setup(&self) -> Setup;
-    /// The plans of the subscriptions among `used`.
-    async fn plans(&self, used: &[Id]) -> Vec<PlanRow>;
+    /// The plans of the subscriptions among `used`. The limits of one that is among the `known` are not read again.
+    async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow>;
     /// The turn of `session` whose change record names `checkpoint`; none where not all of it was recorded.
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn>;
 }
@@ -126,7 +129,7 @@ pub struct House {
     fetching: tokio::sync::Semaphore,
     /// Nothing is due before.
     rest: AtomicI64,
-    /// The open day is not told of before, except by the rounds.
+    /// The open day is not told of before.
     pub(super) open_rest: AtomicI64,
     /// How many tasks had ended when the first to be told of was waited for; `u64::MAX` when none is.
     ends: AtomicU64,
@@ -140,6 +143,7 @@ pub struct Standing {
     pub offered: bool,
     /// When the person began taking part.
     pub since: Option<i64>,
+    pub awaits: Option<StatsAwaits>,
 }
 
 /// The published figures of a period, as they were last fetched.
@@ -208,7 +212,12 @@ fn open_day(state: &State, now: i64) -> i64 {
 fn rests(until: &AtomicI64, now: i64) -> bool {
     let until = until.load(Ordering::Relaxed);
     // A rest longer than any was set by a clock that has been changed since.
-    now < until && until - now <= 2 * LONGEST_REST
+    now < until && until - now <= LONGEST_REST
+}
+
+/// The plans the server was last told of, while what a percent of their limits is worth holds: a day.
+fn known_plans(last: Option<&Told>, now: i64) -> Vec<PlanRow> {
+    last.filter(|last| (0..DAY_MS).contains(&(now - last.planned))).map(|last| plans_in(&last.body)).unwrap_or_default()
 }
 
 fn next_step(control: &Control, now: i64) -> Option<Step> {
@@ -273,7 +282,13 @@ impl House {
         if !self.offered() {
             return Ok(Standing::default());
         }
-        Ok(Standing { offered: true, since: self.control(true).await?.state.map(|state| state.since) })
+        let Some(state) = self.control(true).await?.state else { return Ok(Standing { offered: true, ..Standing::default() }) };
+        let awaits = match state.first {
+            Some(0) => Some(StatsAwaits::Report),
+            Some(at) if (0..APPEARS).contains(&((self.now)() - at)) => Some(StatsAwaits::File),
+            _ => None,
+        };
+        Ok(Standing { offered: true, since: Some(state.since), awaits })
     }
 
     /// Takes part from now on, or no more. What is asked of the server for it goes on behind the answer.
@@ -307,8 +322,8 @@ impl House {
         Ok(())
     }
 
-    /// Looks for what is due, never while the app starts: the first of the open day by itself, all else at quiet
-    /// moments.
+    /// Looks for what is due, never while the app starts: the reports whether tasks run or not, all that looks at code or closes
+    /// days at quiet moments.
     pub fn register(self: Arc<Self>, schedule: &Arc<MaintenanceSchedule>) {
         const AFTER_START: Duration = Duration::from_secs(300);
         let house = self.clone();
@@ -388,25 +403,13 @@ impl House {
             if day > state.measured.max(state.sealed) {
                 let (epoch, measured) = (state.epoch.clone(), self.measure(state, day).await?);
                 self.write(move |conn| share::note_measured(conn, &epoch, &measured)).await?;
-                control = self.control(false).await?;
             }
-        }
-        if control.retry.at <= now
-            && let Some(state) = &control.state
-            && let Some(draft) = self.draft(state, now).await?
-        {
-            self.talk(Some(draft)).await?;
-            control = self.control(false).await?;
-        }
-        if control.state.as_ref().is_none_or(|state| state.told.is_some()) {
-            // The round looked for `tell` as well.
-            self.open_rest.fetch_max(now + 2 * LONGEST_REST, Ordering::Relaxed);
         }
         self.rest.store(self.next_due(&control, now), Ordering::Relaxed);
         Ok(())
     }
 
-    /// Tells the server of the open day once the person takes part, and once the first task ended; the rounds tell the rest.
+    /// Tells the server of the open day: once the person takes part, once the first task ended, and an hour after the last time.
     pub async fn tell(&self) -> Result<(), Failed> {
         let (now, ends) = ((self.now)(), mixdog_rt::uses::ends());
         if !self.offered() || (rests(&self.open_rest, now) && ends <= self.ends.load(Ordering::Relaxed)) {
@@ -415,28 +418,31 @@ impl House {
         // Whatever fails below is not tried at every tick.
         self.open_rest.store(now + RETRY, Ordering::Relaxed);
         self.ends.store(u64::MAX, Ordering::Relaxed);
-        let first = |control: &Control| control.state.as_ref().is_some_and(|state| state.told.as_ref().is_none_or(|told| !told.ended));
         let mut control = self.control(false).await?;
-        if control.retry.at <= now && control.state.as_ref().is_some_and(|state| state.ticket.is_none()) {
-            // The server's clock comes with the ticket, and says which day is open.
+        // The server's clock comes with the ticket, and says which day is open.
+        if control.retry.at <= now && next_step(&control, now).is_some() {
             self.talk(None).await?;
             control = self.control(false).await?;
         }
-        if first(&control)
-            && control.retry.at <= now
+        if control.retry.at <= now
             && let Some(state) = &control.state
             && let Some(draft) = self.draft(state, now).await?
         {
             self.talk(Some(draft)).await?;
             control = self.control(false).await?;
         }
-        let begun = control.state.as_ref().is_some_and(|state| state.told.is_some());
-        if begun && first(&control) {
+        let told = control.state.as_ref().and_then(|state| state.told.as_ref());
+        if told.is_some_and(|told| !told.ended) {
             self.ends.store(ends, Ordering::Relaxed);
         }
-        // Joined through another core, it is noticed in time.
-        let next = if begun || control.state.is_none() { now + LONGEST_REST } else { now.max(control.retry.at).min(now + LONGEST_REST) };
-        self.open_rest.store(next, Ordering::Relaxed);
+        let next = match told {
+            _ if control.retry.at > now => control.retry.at,
+            Some(told) if told.at + EVERY > now => told.at + EVERY,
+            None if control.state.is_some() => now,
+            // Joined through another core, it is noticed in time.
+            _ => now + LONGEST_REST,
+        };
+        self.open_rest.store(next.min(now + LONGEST_REST), Ordering::Relaxed);
         Ok(())
     }
 
@@ -467,20 +473,23 @@ impl House {
             return Ok(None);
         }
         let code = if untold { code } else { self.code_of(state, day).await? };
-        let body = self.body_so_far(tally, code).await;
+        let known = known_plans(last.as_ref(), now);
+        let planned = last.as_ref().filter(|_| !known.is_empty()).map_or(now, |last| last.planned);
+        let body = self.body_so_far(tally, code, &known).await;
         if let Some(last) = last.clone().filter(|last| last.day == day && last.body == body) {
             let epoch = state.epoch.clone();
-            self.write(move |conn| share::told(conn, &epoch, Told { rows, ended, code: measured, ..last })).await?;
+            self.write(move |conn| share::told(conn, &epoch, Told { rows, ended, code: measured, planned, ..last })).await?;
             return Ok(None);
         }
         let last = last.map(|last| last.revision);
-        Ok(Some(Draft { epoch: state.epoch.clone(), last, told: Told { day, at: now, revision: 0, rows, ended, code: measured, body } }))
+        let told = Told { day, at: now, revision: 0, rows, ended, code: measured, planned, body };
+        Ok(Some(Draft { epoch: state.epoch.clone(), last, told }))
     }
 
     /// The report of a day that is not over. Before the first request every subscription is told of, after it those in use.
-    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>) -> String {
+    async fn body_so_far(&self, tally: Tally, code: Vec<CodeRow>, known: &[PlanRow]) -> String {
         let used = if tally.is_empty() { catalogue::subscriptions() } else { tally.providers().clone() };
-        let plans = self.app.plans(&used.into_iter().collect::<Vec<_>>()).await;
+        let plans = self.app.plans(&used.into_iter().collect::<Vec<_>>(), known).await;
         tally.report(Some(&self.app.setup().await), plans, code).body()
     }
 
@@ -625,7 +634,7 @@ impl House {
             }
             // How far a weekly limit is used up is known for now alone, or from what was told on the day.
             let plans = if day == last && !tally.is_empty() {
-                self.app.plans(&tally.providers().iter().copied().collect::<Vec<_>>()).await
+                self.app.plans(&tally.providers().iter().copied().collect::<Vec<_>>(), &known_plans(state.told.as_ref(), now)).await
             } else {
                 told.map(|told| plans_in(&told.body)).unwrap_or_default()
             };
@@ -660,12 +669,14 @@ impl House {
         if let Some((day, report)) = control.reports.into_iter().next() {
             return Ok(Some(Next { day: day_text(day), body: sent(&report.body, report.revision), closed: true }));
         }
-        let today = state.day_of((self.now)());
+        let now = (self.now)();
+        let today = state.day_of(now);
         let mut days = self.tallies(&state, today, true).await?;
         // A day that ended and is not summed yet goes first.
         let (day, tally) = days.pop_first().unwrap_or((today, Tally::default()));
         let code = self.code_of(&state, day).await?;
-        Ok(Some(Next { day: day_text(day), body: self.body_so_far(tally, code).await, closed: false }))
+        let body = self.body_so_far(tally, code, &known_plans(state.told.as_ref(), now)).await;
+        Ok(Some(Next { day: day_text(day), body, closed: false }))
     }
 
     /// Asks of the server what is due, one after the other, and tells it of the open day last, while the lease is this core's.
@@ -766,9 +777,10 @@ impl House {
         match answer.as_ref().map(|answer| answer.status) {
             // Taken, or refused for good.
             Some(200 | 400 | 410 | 413 | 415) => {
+                let at = (self.now)();
                 let done = move |conn: &mut Connection| match report {
                     Report::Closed(..) => share::settled(conn, &epoch, day, revision),
-                    Report::Open(told) => share::told(conn, &epoch, told),
+                    Report::Open(told) => share::told(conn, &epoch, Told { at, ..told }),
                 };
                 self.write(done).await?;
                 self.follow(&state, answer.as_ref()).await?;
