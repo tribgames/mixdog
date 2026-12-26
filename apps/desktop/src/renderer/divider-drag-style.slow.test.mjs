@@ -29,7 +29,7 @@ async function workbench(t) {
   await page.setContent(`<!doctype html><html><body style="margin:0"><div class="app-shell"><div class="desktop-body">
     <div class="sidebar-drawer-frame"><aside class="workbench-side-panel" data-side="left" style="--workbench-side-panel-width:300px">
       <div class="workbench-side-panel-content"><div class="workbench-side-panel-body">
-        ${section('<div class="sidebar session-sidebar"><div class="session-sidebar-scroll"><p id="row">row</p></div></div>')}
+        ${section('<div class="sidebar session-sidebar" style="--session-sidebar-width:480px"><div class="session-sidebar-scroll"><p id="row">row</p></div><div class="session-sidebar-panels"><p id="page">row</p></div></div>')}
         ${section('<p id="other">row</p>')}
       </div></div></aside></div>
     <main class="main-panel"><div class="pane-split pane-split-row">${PANE}<div class="pane-resize-handle"></div>${PANE}</div></main>
@@ -62,14 +62,21 @@ test('a dragged panel’s width reaches what reads it, and restyles nothing the 
       panel.style.setProperty('--workbench-side-panel-width', panelWidth);
       return {
         panel: panel.getBoundingClientRect().width,
-        floor: getComputedStyle(document.querySelector('.session-sidebar-scroll')).minWidth,
-        held: ['#row', '#other'].map((id) =>
+        floors: ['.session-sidebar-scroll', '.session-sidebar-panels'].map(
+          (list) => getComputedStyle(document.querySelector(list)).minWidth
+        ),
+        held: ['#row', '#page', '#other'].map((id) =>
           getComputedStyle(document.querySelector(id)).getPropertyValue('--workbench-side-panel-width')
         ),
       };
     }, width);
+  // The sidebar's own stored width is older than the panel's.
   for (const width of [320, 360])
-    assert.deepEqual(await read(`${width}px`), { panel: width, floor: `${width - 16}px`, held: ['', ''] });
+    assert.deepEqual(await read(`${width}px`), {
+      panel: width,
+      floors: [`${width - 16}px`, `${width - 8}px`],
+      held: ['', '', ''],
+    });
 });
 
 test('the workbench takes the window’s height without being measured at its own first', async (t) => {
