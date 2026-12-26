@@ -341,6 +341,13 @@ fn left_turn(sink: &PortSink, rows: &StoredRows, input_item: &ItemId, preloaded_
     }
 }
 
+/// How a turn a full disk stopped ends, an outside agent's as the loop's own.
+pub(super) fn disk_full_stopped(mut data: Value) -> RunOutcome {
+    let notice = mixdog_agent::env::NoticePayload::new(mixdog_agent::env::DISK_FULL_STOPPED);
+    mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &notice);
+    failed(mixdog_agent::env::CommitError::DiskFull.to_string(), data)
+}
+
 /// What a run that failed on its own reports: its error, with the report it carried and the fallbacks it skipped.
 fn run_failed(failure: mixdog_agent::run::RunFailure) -> RunOutcome {
     let data = if failure.carried_report.is_empty() { Value::Null } else { json!({ "carriedReport": failure.carried_report }) };
@@ -363,9 +370,7 @@ fn run_failed(failure: mixdog_agent::run::RunFailure) -> RunOutcome {
         return failed(failure.error.to_string(), Value::Object(fields));
     }
     if matches!(failure.error, AgentError::Commit(mixdog_agent::env::CommitError::DiskFull)) {
-        let mut data = data;
-        mixdog_core_session::session::failure_record::attach_failure_notice(&mut data, &mixdog_agent::env::NoticePayload::new("disk-full-stopped"));
-        return failed(failure.error.to_string(), data);
+        return disk_full_stopped(data);
     }
     failed(failure.error.to_string(), data)
 }

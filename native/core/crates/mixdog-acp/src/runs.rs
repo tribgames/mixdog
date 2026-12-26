@@ -273,6 +273,7 @@ pub(crate) fn save_error_message(subject: &str, err: &mixdog_core_session::sessi
     match err {
         mixdog_core_session::session::run::RunError::Closed => format!("{subject} could not be saved because the session closed."),
         mixdog_core_session::session::run::RunError::NotApplied => format!("{subject} could not be saved."),
+        mixdog_core_session::session::run::RunError::DiskFull => mixdog_agent::env::CommitError::DiskFull.to_string(),
         mixdog_core_session::session::run::RunError::Cancelled => format!("{subject} was cancelled before it could be saved."),
     }
 }
@@ -286,6 +287,7 @@ pub(crate) fn save_error_notice(subject: &str, err: &mixdog_core_session::sessio
     let cause = match err {
         mixdog_core_session::session::run::RunError::Closed => "closed",
         mixdog_core_session::session::run::RunError::NotApplied => "not_applied",
+        mixdog_core_session::session::run::RunError::DiskFull => return mixdog_agent::env::NoticePayload::new(mixdog_agent::env::DISK_FULL_STOPPED),
         mixdog_core_session::session::run::RunError::Cancelled => "cancelled",
     };
     mixdog_agent::env::NoticePayload::new("acp-save-failed").param("subject", subject_key).param("cause", cause)

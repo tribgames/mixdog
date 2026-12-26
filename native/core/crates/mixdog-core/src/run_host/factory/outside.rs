@@ -47,6 +47,7 @@ fn final_reply_save_failed(err: &RunError) -> RunOutcome {
     let (cause, message) = match err {
         RunError::Closed => ("closed", "The turn's final reply could not be saved because the session closed."),
         RunError::NotApplied => ("not_applied", "The turn's final reply could not be saved."),
+        RunError::DiskFull => return super::drive::disk_full_stopped(json!({})),
         RunError::Cancelled => ("cancelled", "The turn's final reply was cancelled before it could be saved."),
     };
     let payload = mixdog_agent::env::NoticePayload::new("acp-save-failed").param("subject", "final_reply").param("cause", cause);

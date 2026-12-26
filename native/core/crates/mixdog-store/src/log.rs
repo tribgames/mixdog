@@ -913,7 +913,8 @@ pub trait WriterIo: Send + Sync {
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn LogFile>>;
     /// `publish_file` (SM §7.2).
     fn publish(&self, path: &Path, bytes: &[u8]) -> Result<(), IoError>;
-    /// Frees room after `error`, a write a full disk refused: true when the write is worth repeating once.
+    /// Frees room after `error`, a write a full disk refused: true when the write is worth repeating once. The repeat may fail
+    /// too, as another program can take the room first.
     fn make_room(&self, _error: &io::Error) -> bool {
         false
     }
@@ -1406,7 +1407,14 @@ impl LogWriter {
             revalidate(&deps)?;
             let path = self.path(file_no);
             // A failed publish leaves the writer Clean on the old file (SM §8 rule 4).
-            deps.io.publish(&path, buf).map_err(AppendError::BarrierFailed)?;
+            if let Err(failed) = deps.io.publish(&path, buf) {
+                // One that failed after its rename left this batch in place: refused, it goes as a rollback cuts a frame, or a
+                // later batch that still fits the old file would be read before it.
+                if std::fs::read(&path).is_ok_and(|held| held == buf) {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return Err(AppendError::BarrierFailed(failed));
+            }
             self.file_no = file_no;
             self.file = deps.io.open_append(&path).ok();
             self.state = WriterState::Clean { end: buf.len() as u64 };

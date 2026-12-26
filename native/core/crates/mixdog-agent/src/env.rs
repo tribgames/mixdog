@@ -630,6 +630,9 @@ pub trait RunObserver: Send + Sync {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Ticket(pub u64);
 
+/// The notice of a turn a full disk stopped ([`CommitError::DiskFull`]).
+pub const DISK_FULL_STOPPED: &str = "disk-full-stopped";
+
 /// A message could not be committed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitError {
@@ -715,15 +718,16 @@ pub trait TranscriptSink: Send + Sync {
         true
     }
 
-    /// Whether messages of the session wait in memory for a full disk: no tool call starts while they do. Read before every
+    /// Whether messages of the session wait in memory for a full disk: no tool starts while they do. Read before every
     /// call, so it asks nobody.
     fn disk_full(&self) -> bool {
         false
     }
 
-    /// One fresh save of what waits for a full disk ([`Self::disk_full`]): whether all of it is stored now. Cancel-safe.
-    async fn saved_again(&self) -> bool {
-        true
+    /// One fresh save of what waits for a full disk ([`Self::disk_full`]): whether the disk is still full. A save that fails for
+    /// another cause is no full disk; it is told as any failed save is, and the run goes on. Cancel-safe.
+    async fn still_full(&self) -> bool {
+        false
     }
 }
 

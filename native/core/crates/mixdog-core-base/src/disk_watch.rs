@@ -2,6 +2,7 @@
 //! first cleaned without a word ([`Reclaim`]); one still low then is told once ([`DiskNotices`]) until its room is back.
 //! Nothing here deletes anything: what may go is each reclaimer's to know.
 
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
@@ -10,7 +11,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use mixdog_fsio::space::Space;
-use mixdog_fsio::space::volume_root;
+use mixdog_fsio::space::Volume;
+use mixdog_fsio::space::volume_of;
 use mixdog_fsio::space::volume_space;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::LaneToken;
@@ -25,8 +27,8 @@ pub const CHECK_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const CHECK_EVERY_NEAR: Duration = Duration::from_secs(60);
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// Something that can free room by itself: called one after another when a drive is low, none while the last calls freed
-/// nothing and nothing has changed since ([`DiskWatch::may_reclaim`]).
+/// Something that can free room by itself: called one after another when a drive they help is low, none while the last calls
+/// freed nothing and nothing has changed since ([`DiskWatch::may_reclaim`]).
 #[async_trait]
 pub trait Reclaim: Send + Sync {
     /// Frees what nobody needs, with nothing asked and nothing told; the bytes it freed.
@@ -36,15 +38,22 @@ pub trait Reclaim: Send + Sync {
     async fn reclaimable(&self) -> Option<u64> {
         None
     }
+
+    /// Whether what it frees is on `drive`: the data directory's, unless it says otherwise.
+    fn helps(&self, drive: &Drive) -> bool {
+        drive.data
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Drive {
-    pub root: PathBuf,
+    pub volume: Volume,
     pub space: Space,
+    /// It holds the data directory.
+    pub data: bool,
 }
 
-/// The drives to watch, each once. One that cannot be read is left out: it counts as fine.
+/// The drives to watch, each volume once. One that cannot be read is left out: it counts as fine.
 #[async_trait]
 pub trait DriveProbe: Send + Sync {
     async fn drives(&self) -> Vec<Drive>;
@@ -52,6 +61,8 @@ pub trait DriveProbe: Send + Sync {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LowDrive {
+    /// The volume's id, the same whichever path led to it.
+    pub volume: String,
     /// `C:`, `/`, `/mnt/data`.
     pub drive: String,
     pub free: u64,
@@ -60,8 +71,8 @@ pub struct LowDrive {
 
 pub trait DiskNotices: Send + Sync {
     fn low(&self, drive: &LowDrive);
-    /// The notice of `drive` goes: it has room again, or the user put it away.
-    fn withdrawn(&self, drive: &str);
+    /// The notice of `volume` goes: it has room again, or the user put it away.
+    fn withdrawn(&self, volume: &str);
 }
 
 /// The drives of the data directory and of `folders` as they are now.
@@ -78,12 +89,12 @@ impl DriveProbe for DrivesInUse {
         paths.extend((self.folders)());
         let job = self.lane.submit(&CancellationToken::new(), move |lane| {
             let mut drives: Vec<Drive> = Vec::new();
-            for path in paths {
-                let Some(root) = volume_root(lane, &path) else { continue };
-                if drives.iter().all(|drive| drive.root != root)
+            for (at, path) in paths.into_iter().enumerate() {
+                let Some(volume) = volume_of(lane, &path) else { continue };
+                if drives.iter().all(|drive| drive.volume.id != volume.id)
                     && let Some(space) = volume_space(lane, &path)
                 {
-                    drives.push(Drive { root, space });
+                    drives.push(Drive { volume, space, data: at == 0 });
                 }
             }
             drives
@@ -106,7 +117,7 @@ pub struct DiskWatchDeps {
     pub reserve: Option<(Arc<Reserve>, MaintenanceIo)>,
 }
 
-/// The reclaimers freed nothing: at which level, and when.
+/// The reclaimers of a drive freed nothing: at which level, and when.
 struct Spent {
     critical: bool,
     at: i64,
@@ -115,9 +126,10 @@ struct Spent {
 pub struct DiskWatch {
     deps: DiskWatchDeps,
     low: Vec<Drive>,
-    /// The drives with a notice standing.
+    /// The volumes with a notice standing.
     told: BTreeSet<String>,
-    spent: Option<Spent>,
+    /// By volume.
+    spent: BTreeMap<String, Spent>,
 }
 
 fn drive_name(root: &Path) -> String {
@@ -127,7 +139,7 @@ fn drive_name(root: &Path) -> String {
 
 impl DiskWatch {
     pub fn new(deps: DiskWatchDeps) -> Self {
-        Self { deps, low: Vec::new(), told: BTreeSet::new(), spent: None }
+        Self { deps, low: Vec::new(), told: BTreeSet::new(), spent: BTreeMap::new() }
     }
 
     /// Checks now and from then on until `cancel`. `changes` moves with the settings, the dismissal's among them: the notice
@@ -150,16 +162,20 @@ impl DiskWatch {
     /// One check: the drives read, cleaned when low, and told when still low. The wait until the next.
     pub async fn check(&mut self, cancel: &CancellationToken) -> Duration {
         let mut drives = self.read().await;
-        if self.may_reclaim() {
+        for drive in self.low.clone() {
+            let helpers: Vec<_> = self.deps.reclaimers.iter().filter(|reclaimer| reclaimer.helps(&drive)).cloned().collect();
+            if helpers.is_empty() || !self.may_reclaim(&drive) {
+                continue;
+            }
             let mut freed = 0u64;
-            for reclaimer in &self.deps.reclaimers {
+            for reclaimer in helpers {
                 if cancel.is_cancelled() {
                     break;
                 }
                 freed = freed.saturating_add(reclaimer.reclaim_for_space(cancel).await);
             }
             if freed == 0 {
-                self.spent = Some(Spent { critical: self.critical(), at: (self.deps.now)() });
+                self.spent.insert(drive.volume.id, Spent { critical: drive.space.critical(), at: (self.deps.now)() });
             } else {
                 drives = self.read().await;
             }
@@ -172,47 +188,42 @@ impl DiskWatch {
 
     async fn read(&mut self) -> Vec<Drive> {
         let drives = self.deps.probe.drives().await;
-        let was_low = |root: &Path| self.low.iter().any(|low| low.root == root);
-        self.low = drives.iter().filter(|drive| drive.space.low(was_low(&drive.root))).cloned().collect();
-        if self.low.is_empty() {
-            self.spent = None;
-        }
+        let low_now = |id: &str, low: &[Drive]| low.iter().any(|low| low.volume.id == id);
+        let low = drives.iter().filter(|drive| drive.space.low(low_now(&drive.volume.id, &self.low))).cloned().collect();
+        self.low = low;
+        self.spent.retain(|id, _| low_now(id, &self.low));
         drives
     }
 
-    fn critical(&self) -> bool {
-        self.low.iter().any(|drive| drive.space.critical())
-    }
-
-    /// Once the reclaimers freed nothing they are not asked again while that stands: until every drive had its room back, a
-    /// low drive turned critical, or a day made more of what they may free old enough.
-    fn may_reclaim(&self) -> bool {
-        !self.low.is_empty()
-            && self.spent.as_ref().is_none_or(|spent| (self.critical() && !spent.critical) || (self.deps.now)().saturating_sub(spent.at) >= DAY_MS)
+    /// Once the reclaimers freed nothing on a drive they are not asked for it again while that stands: until it had its room
+    /// back, it turned critical, or a day made more of what they may free old enough.
+    fn may_reclaim(&self, drive: &Drive) -> bool {
+        self.spent.get(&drive.volume.id).is_none_or(|spent| (drive.space.critical() && !spent.critical) || (self.deps.now)().saturating_sub(spent.at) >= DAY_MS)
     }
 
     async fn tell(&mut self) {
         // Either side of now: the device that wrote it may run ahead of this one.
         let away = (self.deps.dismissed_at)().is_some_and(|at| (self.deps.now)().abs_diff(at) < DAY_MS as u64);
-        let low: Vec<(String, u64)> = if away { Vec::new() } else { self.low.iter().map(|drive| (drive_name(&drive.root), drive.space.free)).collect() };
+        let low: Vec<&Drive> = if away { Vec::new() } else { self.low.iter().collect() };
         self.told.retain(|told| {
-            let stands = low.iter().any(|(drive, _)| drive == told);
+            let stands = low.iter().any(|drive| drive.volume.id == *told);
             if !stands {
                 self.deps.notices.withdrawn(told);
             }
             stands
         });
-        for (drive, free) in low {
-            if !self.told.insert(drive.clone()) {
+        for drive in low {
+            if !self.told.insert(drive.volume.id.clone()) {
                 continue;
             }
             let mut reclaimable = None;
-            for reclaimer in &self.deps.reclaimers {
+            for reclaimer in self.deps.reclaimers.iter().filter(|reclaimer| reclaimer.helps(drive)) {
                 if let Some(bytes) = reclaimer.reclaimable().await {
                     reclaimable = Some(reclaimable.unwrap_or(0u64).saturating_add(bytes));
                 }
             }
-            self.deps.notices.low(&LowDrive { drive, free, reclaimable });
+            let told = LowDrive { volume: drive.volume.id.clone(), drive: drive_name(&drive.volume.root), free: drive.space.free, reclaimable };
+            self.deps.notices.low(&told);
         }
     }
 
@@ -255,7 +266,12 @@ mod tests {
     impl DriveProbe for Disks {
         async fn drives(&self) -> Vec<Drive> {
             let disks = self.0.lock().unwrap();
-            disks.iter().filter_map(|(root, free)| Some(Drive { root: PathBuf::from(root), space: Space { free: (*free)?, total: TOTAL } })).collect()
+            let drive = |root: &str, free| Drive {
+                volume: Volume { id: root.to_owned(), root: PathBuf::from(root) },
+                space: Space { free, total: TOTAL },
+                data: root == "D:",
+            };
+            disks.iter().filter_map(|(root, free)| Some(drive(root, (*free)?))).collect()
         }
     }
 
@@ -425,6 +441,27 @@ mod tests {
         assert_eq!(f.called(), ["a"], "a new episode");
     }
 
+    /// A project's drive is told with no cleaner asked and no estimate given: what they free is the data directory's.
+    #[tokio::test]
+    async fn the_cleaners_and_their_estimate_are_the_data_drives_alone() {
+        let mut f = fixture(&[("a", 0, Some(7 * GIB))]);
+        f.disks.set("C:", Some(10 * GIB));
+        f.check().await;
+        assert_eq!((f.called(), f.told.take()), (vec![], vec!["low C: 10 -".to_owned()]));
+        f.disks.set("D:", Some(12 * GIB));
+        f.check().await;
+        assert_eq!((f.called(), f.told.take()), (vec!["a"], vec!["low D: 12 7".to_owned()]));
+        // Another drive turning critical asks nothing again, and the data drive's next episode does while C: stays low.
+        f.disks.set("C:", Some(GIB));
+        f.check().await;
+        assert!(f.called().is_empty());
+        f.disks.set("D:", Some(100 * GIB));
+        f.check().await;
+        f.disks.set("D:", Some(12 * GIB));
+        f.check().await;
+        assert_eq!(f.called(), ["a"]);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_dismissal_takes_the_notice_away_at_once_and_holds_for_a_day() {
         let Fixture { disks, told, now, dismissed, watch, .. } = fixture(&[]);
@@ -472,5 +509,23 @@ mod tests {
         });
         watch.check(&CancellationToken::new()).await;
         assert!(dir.path().join(mixdog_store::reserve::RESERVE_FILE).exists());
+    }
+
+    /// One volume met by two paths is one drive, the data directory's marked as the one the cleaners help.
+    #[tokio::test]
+    async fn a_volume_reached_by_two_paths_is_one_drive() {
+        use mixdog_fsio::space::testing::set_volume;
+        let dir = tempfile::tempdir().unwrap();
+        mixdog_fsio::space::testing::set_space(dir.path(), Some(Space { free: 100 * GIB, total: TOTAL }));
+        let at = |name: &str, id: &str| {
+            let folder = dir.path().join(name);
+            set_volume(&folder, Volume { id: id.into(), root: folder.clone() });
+            folder
+        };
+        let (data, bound, other) = (at("data", "8"), at("bound", "8"), at("other", "9"));
+        let folders = vec![other.clone(), bound];
+        let probe = DrivesInUse { data_dir: data.clone(), folders: Arc::new(move || folders.clone()), lane: mixdog_rt::testing::tokens().maintenance_io };
+        let drives: Vec<_> = probe.drives().await.into_iter().map(|drive| (drive.volume.id, drive.volume.root, drive.data)).collect();
+        assert_eq!(drives, [("8".into(), data, true), ("9".into(), other, false)]);
     }
 }

@@ -36,9 +36,8 @@ fn a_composed_core_tells_a_low_disk_and_takes_its_dismissal() {
         let config = tests::config_without_postgres(&data, dir.path(), log, stop, "the disk watch test must not install PostgreSQL");
         let core = mixdog_rt::time::timeout(Duration::from_secs(60), compose(&tokens, config)).await.expect("composed in time").unwrap();
 
-        let root = mixdog_fsio::space::volume_root(&mixdog_fsio::Unlaned, &data).expect("the tempdir has a volume");
-        let root = root.to_string_lossy();
-        let key = format!("disk-low:{}", if cfg!(windows) { root.trim_end_matches('\\') } else { &root });
+        let volume = mixdog_fsio::space::volume_of(&mixdog_fsio::Unlaned, &data).expect("the tempdir has a volume");
+        let key = format!("disk-low:{}", volume.id);
         let stands = || matches!(core.sections().current(SectionName::Notice, Some(&key)), Some((_, SectionChange::Set(_))));
         eventually("the notice", stands).await;
         eventually("the reserve", || {

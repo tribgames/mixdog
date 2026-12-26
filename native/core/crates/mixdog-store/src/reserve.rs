@@ -1,6 +1,8 @@
 //! The disk reserve: [`RESERVE_BYTES`] of the data directory's volume held by a file of their own, given up when the
-//! conversation log meets a full disk, so what was said last still has room. The one file serves every core on the data
-//! directory: whichever meets the full disk first gives it up, and whichever finds ample room again makes it.
+//! conversation log or its index meets a full disk, so what was said last has a chance to be saved. It is a help and no
+//! guarantee: any other program on the volume may take the room first, and what needs more than it still fails and is kept as
+//! any failed save is. The one file serves every core on the data directory: whichever meets the full disk first gives it up,
+//! and whichever finds ample room again makes it.
 
 use std::io;
 use std::io::Seek;
@@ -73,8 +75,9 @@ impl Reserve {
         mixdog_fsio::metadata(proof, &self.path).is_ok_and(|meta| meta.len() >= RESERVE_BYTES)
     }
 
-    /// Gives the reserve up; true when that left room, by this process or by another core since this one last saw it.
-    fn release(&self) -> bool {
+    /// Gives the reserve up after a write met a full disk; true when that may have left room, by this process or by another
+    /// core since this one last saw it.
+    pub fn release(&self) -> bool {
         let seen = self.seen.swap(false, Ordering::SeqCst);
         match mixdog_fsio::remove_file(&Unlaned, &self.path) {
             Ok(()) => {
@@ -86,7 +89,7 @@ impl Reserve {
     }
 }
 
-/// The log's file operations over a [`Reserve`]: a write a full disk refused gives it up and is repeated.
+/// The log's file operations over a [`Reserve`]: a write a full disk refused gives it up and is repeated once.
 pub struct ReservedIo {
     reserve: std::sync::Arc<Reserve>,
 }

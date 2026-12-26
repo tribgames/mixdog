@@ -217,8 +217,8 @@ impl TranscriptSink for Sink {
     fn disk_full(&self) -> bool {
         self.disk_full.load(Ordering::Relaxed)
     }
-    async fn saved_again(&self) -> bool {
-        !self.still_full.load(Ordering::Relaxed)
+    async fn still_full(&self) -> bool {
+        self.still_full.load(Ordering::Relaxed)
     }
 }
 

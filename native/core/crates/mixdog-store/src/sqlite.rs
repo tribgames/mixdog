@@ -162,6 +162,9 @@ pub enum DbError {
     /// waiter of that transaction).
     #[error("index write failed: {0}")]
     Write(String),
+    /// As [`Self::Write`], for a disk that takes no writes: full, read-only or failing. Nothing of the request is at fault.
+    #[error("index write failed: {0}")]
+    Unwritable(String),
     #[error("index writer stopped")]
     Stopped,
     /// The repair of a session the request rests on failed in this start ([`ProjectionError::Failed`]): the index has no
@@ -257,8 +260,8 @@ struct Shared {
     /// The read pool and the writer channel, with the sessions still owed a repair.
     gate: gate::Gate,
     rows: RowSinkCell,
-    /// [`SqliteStore::on_caught_up`]'s.
-    caught_up: writer::CaughtUpCell,
+    /// [`SqliteStore::make_room_with`]'s.
+    room: writer::RoomCell,
     /// The archive authority's snapshot, which the writer resolves each row through and the lead listing reads.
     archive: ArchiveCell,
     /// The sessions whose archive projection failed ([`SqliteStore::project_archive`]), each with the writer's read sequence when
@@ -411,7 +414,7 @@ impl SqliteStore {
             progress.begin(dirty.len());
         }
         let rows = writer.sink.clone();
-        let caught_up = writer.caught_up.clone();
+        let room = writer.room.clone();
         let archive = writer.archive.clone();
         let archive_reads = writer.archive_reads.clone();
         let ranks = writer.ranks.clone();
@@ -437,7 +440,7 @@ impl SqliteStore {
                 purge_lock: tokio::sync::Mutex::new(()),
                 gate,
                 rows,
-                caught_up,
+                room,
                 archive,
                 archive_owed: Mutex::default(),
                 rewrites: withheld::Rewrites::default(),
@@ -547,10 +550,10 @@ impl SqliteStore {
         self.shared.rows.set(sink).map_err(|_| "the row sink is already set")
     }
 
-    /// `told` hears of each session whose writes a disk that took none had refused (their askers heard the failure) and that
-    /// the index holds now. The latest call's is the one told.
-    pub fn on_caught_up(&self, told: Arc<dyn Fn(&str) + Send + Sync>) {
-        *self.shared.caught_up.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(told);
+    /// `make_room` is asked when a transaction of the serving core meets a full disk: `true` when there is room now, and the
+    /// transaction is tried again before anything of it is answered. It runs on the writer thread. Set once.
+    pub fn make_room_with(&self, make_room: Box<dyn Fn() -> bool + Send + Sync>) -> Result<(), &'static str> {
+        self.shared.room.set(make_room).map_err(|_| "what makes room is already set")
     }
 
     /// A writer request that concerns no session in particular: sent at once.
@@ -720,6 +723,16 @@ impl SqliteStore {
         // writer applies what it reads a transaction at a time, behind the serving core's writes.
         let (pool, sender) = self.shared.gate.private();
         pool.run_in_lane(move |_, _| replay_rewritten(&sender, &rewrite).map_err(DbError::Write)).await
+    }
+
+    /// Brings the rows of `session` up to its log again after the index refused projections of it on a disk that took no writes
+    /// ([`DbError::Unwritable`]), with none of them kept meanwhile: what the log held when this was asked is in once it resolves
+    /// `true`. `false`: its sensitive rewrite is owed, which reads it first. Asked only while no projection of the session is
+    /// queued at the writer: the frames read here would pass it.
+    pub async fn catch_up(&self, session: &str) -> Result<bool, DbError> {
+        let (pool, sender) = self.shared.gate.private();
+        let (data, session) = (self.shared.data.clone(), session.to_owned());
+        pool.run_in_lane(move |_, c| project::catch_up(c, &sender, &data, &session)).await
     }
 
     /// Refuse the next request to replace a rewritten session's rows.

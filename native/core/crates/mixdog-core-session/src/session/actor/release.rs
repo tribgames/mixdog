@@ -402,7 +402,7 @@ impl SessionActor {
                 "a commit was acknowledged while earlier records were unsaved"
             );
         }
-        if !self.outbox.has_unsaved() {
+        if !self.outbox.has_failed_writes() {
             self.disk_full.store(false, SeqCst);
             self.save_retry_at = None;
             for rid in std::mem::take(&mut self.drafts_after_save) {
@@ -455,16 +455,15 @@ impl SessionActor {
             self.answer_idle();
         }
         self.answer_closes();
-        // Told before the runs hear that their rows are kept: one that goes on from that sees it.
+        // Told before the runs hear that their rows are kept: one that goes on from that sees it. A later failure of another
+        // cause met the same records first, so it is what keeps them now.
         let full = &*stage == mixdog_store::log::DISK_FULL;
-        self.disk_full.store(full || self.disk_full.load(SeqCst), SeqCst);
+        self.disk_full.store(full, SeqCst);
         self.hold_failed(&error, cause, retain);
         self.save_risk.retained.extend(self.outbox.unsaved_conversation());
-        if !self.outbox.has_unsaved() {
-            self.disk_full.store(false, SeqCst);
-        } else if full {
-            self.save_retry_at = Some(tokio::time::Instant::now() + DISK_FULL_RETRY);
-        }
+        let waits = full && self.outbox.has_failed_writes();
+        self.disk_full.store(waits, SeqCst);
+        self.save_retry_at = waits.then(|| tokio::time::Instant::now() + DISK_FULL_RETRY);
         tracing::warn!(
             session = self.id.as_str(),
             generation,

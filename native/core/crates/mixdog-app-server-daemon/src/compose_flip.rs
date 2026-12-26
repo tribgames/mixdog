@@ -3627,6 +3627,9 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let start_notices = MemoryStartNotices::new(desktop_notices.clone());
     let pg_runtime = pg_runtime_install(&b, &now_ms, &start_notices);
     let disk_reserve = Arc::new(mixdog_store::reserve::Reserve::new(&b.data_dir));
+    // A full disk the index meets first gives the reserve up as the logs do.
+    let reserve_of_index = disk_reserve.clone();
+    catalog_index.make_room_with(Box::new(move || reserve_of_index.release())).expect("the index of this core is opened once");
     let store_threads = Arc::new(mixdog_core_session::session::StoreThreads::new(
         &b.data_dir,
         blobs.clone(),

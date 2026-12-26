@@ -58,7 +58,7 @@ impl SteerSource for NoSteer {
 }
 
 /// A one-shot call commits nothing.
-struct DiscardSink;
+pub(crate) struct DiscardSink;
 
 #[async_trait]
 impl TranscriptSink for DiscardSink {

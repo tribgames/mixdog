@@ -1387,13 +1387,22 @@ async fn second_fault_is_indeterminate_until_rollback_succeeds() {
     assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 1));
 }
 
-/// A disk with no room but what the reserve holds: every write fails as on a full disk while the reserve is there, and,
-/// once `stuck`, without it too.
+/// A disk with no room but what the reserve holds: every write fails as on a full disk while the reserve is there, half of it
+/// written, and, once `stuck`, without it too.
 #[derive(Clone)]
 struct FullDisk {
     reserved: Arc<crate::reserve::ReservedIo>,
     reserve: PathBuf,
     stuck: Arc<std::sync::atomic::AtomicBool>,
+    faults: Arc<Mutex<FullDiskFaults>>,
+}
+
+#[derive(Default)]
+struct FullDiskFaults {
+    /// How many truncates it refuses.
+    truncate: usize,
+    /// A refused file was renamed in place first.
+    renamed: bool,
 }
 
 impl FullDisk {
@@ -1403,7 +1412,7 @@ impl FullDisk {
         let kept = reserve.clone();
         on_lane(move |lane| kept.keep(lane).unwrap()).await;
         let reserve_file = env.data.join(crate::reserve::RESERVE_FILE);
-        FullDisk { reserved: Arc::new(crate::reserve::ReservedIo::new(reserve)), reserve: reserve_file, stuck: Arc::default() }
+        FullDisk { reserved: Arc::new(crate::reserve::ReservedIo::new(reserve)), reserve: reserve_file, stuck: Arc::default(), faults: Arc::default() }
     }
 
     fn write(&self) -> io::Result<()> {
@@ -1416,13 +1425,21 @@ struct FullFile(Box<dyn LogFile>, FullDisk);
 
 impl LogFile for FullFile {
     fn write_at(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
-        self.1.write()?;
+        if let Err(full) = self.1.write() {
+            self.0.write_at(offset, &bytes[..bytes.len() / 2])?;
+            return Err(full);
+        }
         self.0.write_at(offset, bytes)
     }
     fn sync(&mut self) -> io::Result<()> {
         self.0.sync()
     }
     fn truncate(&mut self, len: u64) -> io::Result<()> {
+        let left = &mut self.1.faults.lock().unwrap().truncate;
+        if *left > 0 {
+            *left -= 1;
+            return Err(io::ErrorKind::StorageFull.into());
+        }
         self.0.truncate(len)
     }
     fn size(&mut self) -> io::Result<u64> {
@@ -1435,7 +1452,12 @@ impl WriterIo for FullDisk {
         Ok(Box::new(FullFile(self.reserved.open_append(path)?, self.clone())))
     }
     fn publish(&self, path: &Path, bytes: &[u8]) -> Result<(), IoError> {
-        self.write().map_err(crate::fsio::err(crate::fsio::IoOp::Write, path))?;
+        if let Err(full) = self.write() {
+            if self.faults.lock().unwrap().renamed {
+                self.reserved.publish(path, bytes)?;
+            }
+            return Err(crate::fsio::err(crate::fsio::IoOp::Write, path)(full));
+        }
         self.reserved.publish(path, bytes)
     }
     fn make_room(&self, error: &io::Error) -> bool {
@@ -1479,6 +1501,79 @@ async fn a_disk_still_full_without_its_reserve_fails_the_write_as_a_full_disk() 
     assert_eq!(ords, vec![1]);
     let other = AppendError::BarrierFailed(crate::fsio::err(crate::fsio::IoOp::Write, Path::new("log"))(io::ErrorKind::PermissionDenied.into()));
     assert_ne!(other.io_kind(), DISK_FULL);
+}
+
+/// A write that filled the disk partway, and whose rollback the full disk refused too: with the reserve given up the rollback
+/// runs first, the write is repeated, and the log reads whole when it is opened again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partial_write_whose_rollback_failed_is_undone_before_the_repeat() {
+    let env = Env::new();
+    let mut w = env.create("s1", None).await;
+    let disk = FullDisk::new(&env).await;
+    disk.faults.lock().unwrap().truncate = 1;
+    w.set_io(Arc::new(disk.clone()));
+    let (w, r) = env.append(w, vec![item("a")]).await;
+    assert_eq!(r.unwrap().positions[0].ordinal, 1);
+    assert!(!disk.reserve.exists() && matches!(w.state(), WriterState::Clean { .. }));
+    drop(w);
+    let opened = env.reopen("s1").await;
+    assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 1));
+}
+
+/// With no room even then the outcome is unknown until a rollback runs: nothing is written over the partial frame before it,
+/// and a process that ended there finds a torn tail it cuts off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partial_write_left_on_a_full_disk_is_cut_off_by_the_next_writer() {
+    let env = Env::new();
+    let mut w = env.create("s1", None).await;
+    let path = env.dir("s1").join(log_name(0));
+    let good = std::fs::metadata(&path).unwrap().len();
+    let disk = FullDisk::new(&env).await;
+    disk.stuck.store(true, std::sync::atomic::Ordering::SeqCst);
+    disk.faults.lock().unwrap().truncate = usize::MAX;
+    w.set_io(Arc::new(disk.clone()));
+    let (w, r) = env.append(w, vec![item("a")]).await;
+    let failed = r.unwrap_err();
+    assert_eq!((failed.io_kind().as_str(), failed.outcome()), (DISK_FULL, Outcome::Unknown));
+    drop(w);
+    let opened = env.reopen("s1").await;
+    assert_eq!((opened.status, opened.fold.rows), (LogStatus::Torn { offset: good }, 0));
+    let deps = env.deps();
+    let w = on_lane(move |l| LogWriter::open(l, opened, deps).unwrap()).await;
+    let (w, ords) = env.commit(w, vec![item("b")]).await;
+    assert_eq!(ords, vec![1]);
+    drop(w);
+    let opened = env.reopen("s1").await;
+    assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 1));
+}
+
+/// The next log file renamed in place and refused by a full disk after it: repeated once there is room, it holds the batch
+/// once; refused for good, it is gone, and a batch that still fits the old file is read whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotation_refused_after_its_rename_leaves_no_file_behind() {
+    for stuck in [false, true] {
+        let env = Env::new();
+        let mut w = env.create("s1", None).await;
+        let disk = FullDisk::new(&env).await;
+        disk.stuck.store(stuck, std::sync::atomic::Ordering::SeqCst);
+        disk.faults.lock().unwrap().renamed = true;
+        w.set_io(Arc::new(disk.clone()));
+        w.set_rotate_at(1);
+        let (mut w, r) = env.append(w, vec![item("a")]).await;
+        if stuck {
+            assert_eq!(r.unwrap_err().outcome(), Outcome::NotApplied);
+            disk.stuck.store(false, std::sync::atomic::Ordering::SeqCst);
+            w.set_rotate_at(u64::MAX);
+            let (w, _) = env.commit(w, vec![item("b")]).await;
+            drop(w);
+        } else {
+            r.unwrap();
+            drop(w);
+        }
+        assert_eq!(list_logs(&env.dir("s1")).unwrap(), if stuck { vec![0] } else { vec![0, 1] });
+        let opened = env.reopen("s1").await;
+        assert_eq!((opened.status, opened.fold.rows), (LogStatus::Clean, 1), "stuck: {stuck}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1576,6 +1671,38 @@ async fn boot_projects_the_frames_a_crash_left_unprojected() {
     let again = open_index(&env.data).unwrap();
     let (rows, _) = again.history_page(lineage(&[("s1", None)]), None, None, 10).await.unwrap();
     assert_eq!(iids(&rows), ["c", "b", "a"]);
+}
+
+/// What a full disk kept out of the index goes in from the session's log once it takes writes: the frames past the index's
+/// cursor, or all of them when a later projection went in past a refused one. Nothing of a try the disk refused is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_index_catches_up_from_the_log_with_what_a_full_disk_refused() {
+    use crate::sqlite::reconcile_seam::fill_disk;
+    let env = Env::new();
+    let shown = async || iids(&env.store.history_page(lineage(&[("s1", None)]), None, None, 10).await.unwrap().0);
+    let w = env.create("s1", None).await;
+    let (w, _) = env.commit(w, vec![item("a")]).await;
+
+    fill_disk(&env.data, true);
+    let (w, b) = env.append(w, vec![item("b")]).await;
+    assert!(matches!(env.store.project(b.unwrap().projection).await, Err(DbError::Unwritable(_))));
+    assert!(matches!(env.store.catch_up("s1").await, Err(DbError::Unwritable(_))));
+    fill_disk(&env.data, false);
+    assert_eq!(shown().await, ["a"]);
+    assert!(env.store.catch_up("s1").await.unwrap());
+    assert_eq!(shown().await, ["b", "a"]);
+
+    fill_disk(&env.data, true);
+    let (w, c) = env.append(w, vec![item("c")]).await;
+    env.store.project(c.unwrap().projection).await.unwrap_err();
+    fill_disk(&env.data, false);
+    let (_w, d) = env.append(w, vec![item("d")]).await;
+    let end = d.as_ref().unwrap().positions[0].ordinal + 1;
+    env.store.project(d.unwrap().projection).await.unwrap();
+    assert_eq!(shown().await, ["d", "b", "a"], "a projection went in past the refused one");
+    assert!(env.store.catch_up("s1").await.unwrap());
+    assert_eq!(shown().await, ["d", "c", "b", "a"]);
+    assert_eq!(env.store.projected("s1").await.unwrap().unwrap().ordinal, end);
 }
 
 /// Every column of every `sessions` row of the index under `data`, in id order.

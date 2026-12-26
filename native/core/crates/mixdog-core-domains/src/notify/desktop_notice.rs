@@ -157,21 +157,21 @@ impl DesktopNotices {
     }
 }
 
-fn disk_low_key(drive: &str) -> String {
-    format!("disk-low:{drive}")
+fn disk_low_key(volume: &str) -> String {
+    format!("disk-low:{volume}")
 }
 
-/// A drive low on room: one standing entry per drive, with its free bytes and, when known, what a cleanup would free.
+/// A drive low on room: one standing entry per volume, with its free bytes and, when known, what a cleanup would free.
 impl DiskNotices for DesktopNotices {
     fn low(&self, low: &LowDrive) {
         let (free, reclaimable) = (low.free.to_string(), low.reclaimable.filter(|bytes| *bytes > 0).map(|bytes| bytes.to_string()));
         let mut params = vec![("drive", low.drive.as_str()), ("freeBytes", free.as_str())];
         params.extend(reclaimable.as_deref().map(|bytes| ("reclaimableBytes", bytes)));
-        self.raise(&disk_low_key(&low.drive), "disk-low", &params);
+        self.raise(&disk_low_key(&low.volume), "disk-low", &params);
     }
 
-    fn withdrawn(&self, drive: &str) {
-        self.clear(&disk_low_key(drive));
+    fn withdrawn(&self, volume: &str) {
+        self.clear(&disk_low_key(volume));
     }
 }
 
@@ -337,18 +337,18 @@ mod tests {
     fn a_low_drive_is_a_standing_entry_with_its_numbers_until_it_is_withdrawn() {
         let publisher = Arc::new(MockStatePublisher::default());
         let notices = DesktopNotices::new(publisher.clone());
-        notices.low(&LowDrive { drive: "C:".into(), free: 5, reclaimable: Some(7) });
-        notices.low(&LowDrive { drive: "D:".into(), free: 6, reclaimable: None });
+        notices.low(&LowDrive { volume: "c".into(), drive: "C:".into(), free: 5, reclaimable: Some(7) });
+        notices.low(&LowDrive { volume: "d".into(), drive: "D:".into(), free: 6, reclaimable: None });
         assert_eq!(
             sets(&publisher, 0),
             [
-                json!({ "key": "disk-low:C:", "code": "disk-low", "params": { "drive": "C:", "freeBytes": "5", "reclaimableBytes": "7" } }),
-                json!({ "key": "disk-low:D:", "code": "disk-low", "params": { "drive": "D:", "freeBytes": "6" } }),
+                json!({ "key": "disk-low:c", "code": "disk-low", "params": { "drive": "C:", "freeBytes": "5", "reclaimableBytes": "7" } }),
+                json!({ "key": "disk-low:d", "code": "disk-low", "params": { "drive": "D:", "freeBytes": "6" } }),
             ]
         );
-        notices.withdrawn("C:");
+        notices.withdrawn("c");
         let published = publisher.published();
-        assert_eq!((published[2].1.as_deref(), &published[2].2), (Some("disk-low:C:"), &SectionChange::Removed));
+        assert_eq!((published[2].1.as_deref(), &published[2].2), (Some("disk-low:c"), &SectionChange::Removed));
         assert_eq!(published.len(), 3);
     }
 

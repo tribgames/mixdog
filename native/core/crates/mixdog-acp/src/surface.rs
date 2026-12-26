@@ -206,8 +206,8 @@ impl TurnSurface for RunPort {
     async fn commit(&self, item: ItemCommit) -> Result<(), RunError> {
         let calls = item.body.get("toolCalls").and_then(serde_json::Value::as_array).is_some_and(|calls| !calls.is_empty());
         self.commit_item(item).await?;
-        if calls && self.disk_full() {
-            self.writes_landed().await?;
+        if calls && self.disk_full() && self.still_full().await {
+            return Err(RunError::DiskFull);
         }
         Ok(())
     }

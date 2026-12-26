@@ -1884,6 +1884,12 @@ test('typed failures carry their details across IPC: disk sizes and the holder p
     model.worktreeFailureText(critical),
     'The disk is almost full (2.0 GB free). Free up space, then try again.'
   );
+  const none = model.worktreeFailure(
+    new Error(
+      'WORKTREE_DISK_INSUFFICIENT: full\n[worktree-details] {"reason":"disk-critical","requiredBytes":1024,"freeBytes":0}'
+    )
+  );
+  assert.equal(model.worktreeFailureText(none), 'The disk is almost full (0 B free). Free up space, then try again.');
   const occupied = model.worktreeFailure(
     new Error('WORKTREE_BRANCH_OCCUPIED: taken\n[worktree-details] {"branch":"dev","path":"/elsewhere/dev"}')
   );

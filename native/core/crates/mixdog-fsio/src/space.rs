@@ -76,9 +76,20 @@ pub fn format_byte_size(bytes: u64) -> String {
     if value >= 10.0 || unit == 0 { format!("{} {}", value.round() as u64, units[unit]) } else { format!("{value:.1} {}", units[unit]) }
 }
 
-/// Where the volume of `path` (or of its nearest existing parent) is mounted: `C:\`, `/`, `/mnt/data`. One volume has one root.
-pub fn volume_root<P: ReadProof>(_proof: &P, path: &Path) -> Option<PathBuf> {
-    root_of(existing(path)?)
+/// A volume: `id` is one however a path leads to it, `root` a place it is mounted at, to name it by (`C:\`, `/`, `/mnt/data`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Volume {
+    pub id: String,
+    pub root: PathBuf,
+}
+
+/// The volume of `path`, or of its nearest existing parent.
+pub fn volume_of<P: ReadProof>(_proof: &P, path: &Path) -> Option<Volume> {
+    #[cfg(feature = "elide-syncs")]
+    if let Some(told) = testing::told_volume(path) {
+        return Some(told);
+    }
+    read_volume(existing(path)?)
 }
 
 /// The write failed because the volume, or this user's share of it, is full.
@@ -122,23 +133,46 @@ fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
 
+/// The volume by its own name, which no letter, case or folder it is mounted at changes; a share, which has none, by its root.
 #[cfg(windows)]
-fn root_of(dir: &Path) -> Option<PathBuf> {
+fn read_volume(dir: &Path) -> Option<Volume> {
     use std::os::windows::ffi::OsStringExt;
-    let wide = wide(dir);
-    let mut root = vec![0u16; wide.len().max(260) + 1];
-    // SAFETY: `wide` is NUL-terminated and `root` is writable for the length given.
-    let read = unsafe { windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW(wide.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
-    let end = root.iter().position(|unit| *unit == 0)?;
-    (read != 0).then(|| PathBuf::from(std::ffi::OsString::from_wide(&root[..end])))
+    use windows_sys::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW;
+    use windows_sys::Win32::Storage::FileSystem::GetVolumePathNameW;
+    let text = |units: &[u16]| Some(std::ffi::OsString::from_wide(&units[..units.iter().position(|unit| *unit == 0)?]).to_string_lossy().into_owned());
+    // The real path: a letter made by `subst` leads to the volume under it.
+    let path = wide(&dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf()));
+    let mut root = vec![0u16; path.len().max(260) + 1];
+    // SAFETY: `path` is NUL-terminated and `root` is writable for the length given.
+    if unsafe { GetVolumePathNameW(path.as_ptr(), root.as_mut_ptr(), root.len() as u32) } == 0 {
+        return None;
+    }
+    let mut name = [0u16; 64];
+    // SAFETY: `root` was NUL-terminated by the call above and `name` is writable for the length given.
+    let named = unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), name.len() as u32) } != 0;
+    let root = text(&root)?;
+    let id = if named { text(&name)? } else { root.to_lowercase() };
+    let shown = match root.strip_prefix(r"\\?\UNC\") {
+        Some(share) => format!(r"\\{share}"),
+        None => root.strip_prefix(r"\\?\").unwrap_or(&root).to_owned(),
+    };
+    Some(Volume { id, root: PathBuf::from(shown) })
 }
 
+/// The volume by its device, which every bind mount and firmlink of it shares.
 #[cfg(unix)]
-fn root_of(dir: &Path) -> Option<PathBuf> {
+fn read_volume(dir: &Path) -> Option<Volume> {
     use std::os::unix::fs::MetadataExt;
     let dir = dir.canonicalize().ok()?;
     let device = dir.metadata().ok()?.dev();
-    dir.ancestors().take_while(|dir| dir.metadata().is_ok_and(|meta| meta.dev() == device)).last().map(Path::to_path_buf)
+    let on_device = |dir: &Path| dir.metadata().is_ok_and(|meta| meta.dev() == device);
+    // The volume macOS keeps everything of the user's on: it shows as folders of `/`, each a firmlink.
+    let root = if cfg!(target_os = "macos") && on_device(Path::new("/System/Volumes/Data")) {
+        PathBuf::from("/")
+    } else {
+        dir.ancestors().take_while(|dir| on_device(dir)).last()?.to_path_buf()
+    };
+    Some(Volume { id: device.to_string(), root })
 }
 
 /// Test seam: what a folder's volume is said to hold, in place of the disk the test runs on.
@@ -149,8 +183,19 @@ pub mod testing {
     use std::sync::Mutex;
 
     use super::Space;
+    use super::Volume;
 
     static TOLD: Mutex<Vec<(PathBuf, Option<Space>)>> = Mutex::new(Vec::new());
+    static VOLUMES: Mutex<Vec<(PathBuf, Volume)>> = Mutex::new(Vec::new());
+
+    /// From now on `folder` and all under it is on `volume`.
+    pub fn set_volume(folder: &Path, volume: Volume) {
+        VOLUMES.lock().unwrap_or_else(|e| e.into_inner()).push((folder.to_path_buf(), volume));
+    }
+
+    pub(super) fn told_volume(path: &Path) -> Option<Volume> {
+        VOLUMES.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(of, _)| path.starts_with(of)).map(|(_, volume)| volume.clone())
+    }
 
     /// From now on the volume of `folder` and of all under it holds `space` (`None`: it cannot be read).
     pub fn set_space(folder: &Path, space: Option<Space>) {
@@ -215,9 +260,28 @@ mod tests {
         let missing = here.join("mixdog-no-such-folder/below/it");
         let space = volume_space(&Unlaned, &missing).expect("the temp folder's volume is readable");
         assert!(space.total >= space.free && space.total > 0);
-        let root = volume_root(&Unlaned, &missing).expect("a root");
-        assert_eq!(Some(&root), volume_root(&Unlaned, &here).as_ref());
-        assert_eq!(volume_root(&Unlaned, &root).as_ref(), Some(&root));
+        let volume = volume_of(&Unlaned, &missing).expect("a volume");
+        assert_eq!(Some(&volume), volume_of(&Unlaned, &here).as_ref());
+        assert_eq!(volume_of(&Unlaned, &volume.root).as_ref(), Some(&volume));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_volume_is_one_whatever_the_case_of_the_letter_it_is_named_by() {
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let [upper, lower] = [here.to_uppercase(), here.to_lowercase()].map(|path| volume_of(&Unlaned, Path::new(&path)).expect("a volume"));
+        assert_eq!(upper, lower);
+        assert!(!upper.root.to_string_lossy().starts_with(r"\\?\"), "{}", upper.root.display());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_volume_is_one_by_its_device_whatever_link_leads_to_it() {
+        let dir = std::env::temp_dir().join(format!("mixdog-volume-{}", std::process::id()));
+        std::os::unix::fs::symlink("/", &dir).unwrap();
+        let linked = volume_of(&Unlaned, &dir);
+        std::fs::remove_file(&dir).unwrap();
+        assert_eq!(linked, volume_of(&Unlaned, Path::new("/")));
     }
 
     #[test]

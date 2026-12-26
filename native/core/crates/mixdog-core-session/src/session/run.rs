@@ -265,6 +265,8 @@ pub enum RunError {
     Closed,
     /// The record failed its barrier and was not applied.
     NotApplied,
+    /// The row is kept in memory for a full disk, and the turn goes no further than it.
+    DiskFull,
     /// The run's token fired while the call waited on the lane or its reply; the message may or
     /// may not have been taken.
     Cancelled,
@@ -1486,6 +1488,12 @@ impl RunPort {
     pub async fn writes_landed(&self) -> Result<(), RunError> {
         let (ack, rx) = oneshot::channel();
         self.call(ProducerMsg::WritesLanded { ack }, rx).await?
+    }
+
+    /// One fresh save while [`Self::disk_full`] holds: whether the disk is full still. The flag is set for the cause of the last
+    /// failure before that failure is told, so a save that fails for another cause reads as no full disk.
+    pub async fn still_full(&self) -> bool {
+        self.writes_landed().await.is_err() && self.disk_full()
     }
 
     /// Resolves once the run's input rows are durable (the first model call waits on it).

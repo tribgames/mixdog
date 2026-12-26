@@ -2835,7 +2835,7 @@ impl SessionActor {
                 _ = sleep_until(self.save_retry_at), if self.save_retry_at.is_some() => {
                     self.stepping();
                     self.save_retry_at = None;
-                    self.retry_due |= self.outbox.has_unsaved();
+                    self.retry_due |= self.outbox.has_failed_writes();
                 }
                 _ = sleep_until(self.frames.due()), if self.frames.due().is_some() => {
                     self.stepping();
