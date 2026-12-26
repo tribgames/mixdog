@@ -47,7 +47,7 @@ jobs:
   plan:
     name: plan-incremental-deploy
     runs-on: ubuntu-22.04
-    timeout-minutes: 180
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:

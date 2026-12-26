@@ -137,8 +137,14 @@ test('an input with listed readers selects those crates, and the dependents of a
   const manifest = packages(pick(['src/runtime/memory/data/runtime-manifest.json']));
   assert.ok(manifest.includes('mixdog-services') && manifest.includes('above-services'), manifest.join(' '));
   assert.ok(!packages(pick(['src/runtime/shared/config.mjs'])).includes('mixdog-services'));
+  assert.deepEqual(packages(pick(['package-lock.json'])), [
+    'mixdog-cli',
+    'mixdog-entry',
+    'mixdog-office',
+    'mixdog-tui',
+  ]);
   // an input no entry names, beside one that is listed, still selects every crate
-  assert.equal(pick(['packages/protocol/src/index.ts', 'package-lock.json']).core_scope, 'all');
+  assert.equal(pick(['packages/protocol/src/index.ts', 'scripts/rust-crates-notice.mjs']).core_scope, 'all');
 });
 
 test("the build's own inputs and the gate itself reach every crate", () => {

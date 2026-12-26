@@ -72,6 +72,17 @@ function ancestors(jobs, name, seen = new Set()) {
   return seen;
 }
 
+// Without a limit GitHub lets a hung job run for six hours, on a self-hosted runner for five days.
+test('every job of every workflow has a time limit, a call of another workflow aside', () => {
+  const files = readdirSync(new URL('.github/workflows/', ROOT)).filter((file) => file.endsWith('.yml'));
+  const unlimited = files.flatMap((file) =>
+    Object.entries(parse(read(`.github/workflows/${file}`)).jobs)
+      .filter(([, job]) => !job.uses && job['timeout-minutes'] === undefined)
+      .map(([name]) => `${file}: ${name}`)
+  );
+  assert.deepEqual(unlimited, []);
+});
+
 // the tables name their workflows by literal file name so the coverage inventory can name every case they register
 for (const label of ['release-gate.yml', 'rust-core-unix.yml']) {
   const workflow = { 'release-gate.yml': gate, 'rust-core-unix.yml': unix }[label];
