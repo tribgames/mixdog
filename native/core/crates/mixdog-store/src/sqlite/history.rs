@@ -422,9 +422,8 @@ impl SqliteStore {
 }
 
 impl SqliteStore {
-    /// The header members a listing reads of `session`, and the messages that began its turns after the one named `after`, by the
-    /// names of the turns and as they were sent: at most `most`, so that a long session is read in portions. None where the index
-    /// has no such session. A message the log cannot tell is `Null`.
+    /// The header members a listing reads of `session`, and its turns after the one named `after`: at most `most`, so that a long
+    /// session is read in portions. None where the index has no such session. A message the log cannot tell is `Null`.
     pub fn turns_on_lane(&self, lane: &InLane<MaintenanceIo>, session: &str, after: &str, most: usize) -> Result<Option<SessionTurns>, DbError> {
         let found = self.with_of(&[session], |c| {
             let header = c
@@ -434,8 +433,7 @@ impl SqliteStore {
             let Some(header) = header else { return Ok(None) };
             let mut turns = c.prepare_cached(TURNS_SQL)?;
             let turns = turns.query_map(params![session, after, most as i64], |r| {
-                let pos = FramePos { ordinal: r.get::<_, i64>(1)? as u64, file_no: r.get(2)?, offset: r.get::<_, i64>(3)? as u64 };
-                Ok((r.get::<_, String>(0)?, pos, r.get::<_, i64>(4)? as u64))
+                Ok((r.get::<_, String>(0)?, frame_at(r, 1)?, r.get::<_, i64>(5)? as usize, r.get::<_, bool>(6)?))
             })?;
             Ok(Some((header, turns.collect::<rusqlite::Result<Vec<_>>>()?)))
         })?;
@@ -445,23 +443,46 @@ impl SqliteStore {
         header.insert("sourceName".to_owned(), source_name.into());
         let folder = self.shared.data.join("sessions").join(session);
         let mut reader = crate::log::FrameReader::default();
-        let mut body = |pos, len| match reader.read(lane, &folder, pos, len) {
-            Ok(crate::schema::record::Record::Item(item)) => item.body,
-            Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
-            _ => crate::schema::blob::Slot::Inline(serde_json::Value::Null),
-        };
-        let turns = turns.into_iter().map(|(turn, pos, len)| match body(pos, len) {
-            crate::schema::blob::Slot::Inline(body) => (turn, body),
-            _ => (turn, serde_json::Value::Null),
-        });
+        let turns =
+            turns.into_iter().map(|(turn, input, answers, completed)| TurnKept { turn, input: body_at(&mut reader, lane, &folder, input), answers, completed });
         Ok(Some(SessionTurns { header, turns: turns.collect() }))
     }
+
+    /// The messages the model wrote in `turn` of `session`, to be read one by one.
+    pub fn answers_on_lane(&self, _lane: &InLane<MaintenanceIo>, session: &str, turn: &str) -> Result<TurnAnswers, DbError> {
+        let frames = self.with_of(&[session], |c| {
+            let mut rows = c.prepare_cached(
+                "SELECT ordinal, file_no, frame_offset, frame_len FROM history
+                 WHERE session = ?1 AND turn = ?2 AND model = 1 AND json_extract(facets, '$.role') = 'assistant' ORDER BY ordinal",
+            )?;
+            Ok(rows.query_map([session, turn], |r| frame_at(r, 0))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        Ok(TurnAnswers { folder: self.shared.data.join("sessions").join(session), frames, reader: crate::log::FrameReader::default() })
+    }
+}
+
+/// Where a frame is, in four columns from `first` on, and its length.
+fn frame_at(r: &rusqlite::Row, first: usize) -> rusqlite::Result<(FramePos, u64)> {
+    let pos = FramePos { ordinal: r.get::<_, i64>(first)? as u64, file_no: r.get(first + 1)?, offset: r.get::<_, i64>(first + 2)? as u64 };
+    Ok((pos, r.get::<_, i64>(first + 3)? as u64))
+}
+
+/// `Null` for a message the log cannot tell, or keeps apart for its size.
+fn body_at(reader: &mut crate::log::FrameReader, lane: &InLane<MaintenanceIo>, folder: &std::path::Path, (pos, len): (FramePos, u64)) -> serde_json::Value {
+    let body = match reader.read(lane, folder, pos, len) {
+        Ok(crate::schema::record::Record::Item(item)) => item.body,
+        Ok(crate::schema::record::Record::Amend(amend)) => amend.body,
+        _ => return serde_json::Value::Null,
+    };
+    if let crate::schema::blob::Slot::Inline(body) = body { body } else { serde_json::Value::Null }
 }
 
 /// The names of turns sort by the time they began.
 const TURNS_SQL: &str = "SELECT t.turn,
-        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len)
-     FROM (SELECT turn, min(ordinal) AS ordinal FROM history WHERE session = ?1 AND model = 1 AND turn > ?2 GROUP BY turn ORDER BY turn LIMIT ?3) t
+        COALESCE(a.ordinal, h.ordinal), COALESCE(a.file_no, h.file_no), COALESCE(a.frame_offset, h.frame_offset), COALESCE(a.frame_len, h.frame_len),
+        t.answers, EXISTS (SELECT 1 FROM turns r WHERE r.session = ?1 AND r.rid = t.turn AND r.phase = 'completed')
+     FROM (SELECT turn, min(ordinal) AS ordinal, count(*) FILTER (WHERE json_extract(facets, '$.role') = 'assistant') AS answers
+        FROM history WHERE session = ?1 AND model = 1 AND turn > ?2 GROUP BY turn ORDER BY turn LIMIT ?3) t
      CROSS JOIN history h ON h.session = ?1 AND h.ordinal = t.ordinal
      LEFT JOIN amends a ON a.session = ?1 AND a.ordinal =
         (SELECT max(ordinal) FROM amends WHERE session = ?1 AND target_ordinal = h.ordinal)
@@ -471,7 +492,37 @@ const TURNS_SQL: &str = "SELECT t.turn,
 #[derive(Debug, Clone, PartialEq)]
 pub struct SessionTurns {
     pub header: serde_json::Map<String, serde_json::Value>,
-    pub turns: Vec<(String, serde_json::Value)>,
+    pub turns: Vec<TurnKept>,
+}
+
+/// A turn of a session.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TurnKept {
+    pub turn: String,
+    /// The message that began it, as it was sent.
+    pub input: serde_json::Value,
+    /// How many messages the model wrote in it.
+    pub answers: usize,
+    /// It came to its end by itself, so none of them is a part of one that broke off.
+    pub completed: bool,
+}
+
+/// What [`SqliteStore::answers_on_lane`] found.
+pub struct TurnAnswers {
+    folder: std::path::PathBuf,
+    frames: Vec<(FramePos, u64)>,
+    reader: crate::log::FrameReader,
+}
+
+impl TurnAnswers {
+    pub fn count(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// The one at `at`, the oldest first; `Null` for one the log cannot tell.
+    pub fn read(&mut self, lane: &InLane<MaintenanceIo>, at: usize) -> serde_json::Value {
+        self.frames.get(at).map_or(serde_json::Value::Null, |frame| body_at(&mut self.reader, lane, &self.folder, *frame))
+    }
 }
 
 /// What [`SqliteStore::turn_input_on_lane`] found.

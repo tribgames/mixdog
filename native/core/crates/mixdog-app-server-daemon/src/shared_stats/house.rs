@@ -33,6 +33,7 @@ use mixdog_ledger::share::LATE_DAYS;
 use mixdog_ledger::share::Measured;
 use mixdog_ledger::share::Ran;
 use mixdog_ledger::share::Retry;
+use mixdog_ledger::share::Route;
 use mixdog_ledger::share::Sealed;
 use mixdog_ledger::share::Spent;
 use mixdog_ledger::share::State;
@@ -51,6 +52,7 @@ use super::report::CodeRow;
 use super::report::PlanRow;
 use super::report::Setup;
 use super::report::Tally;
+use super::report::UNTOLD;
 use super::report::code_rows;
 use super::report::plans_in;
 use super::report::sent;
@@ -80,8 +82,6 @@ const FRESH: i64 = 6 * HOUR;
 const DEFAULT: u32 = 7;
 /// More than a week of late reports, and a ticket among them.
 const MOST_REQUESTS: usize = 16;
-/// In place of an effort nobody kept. It is no effort, so such a request tells of its provider alone.
-const UNTOLD: &str = "untold";
 /// So many rows are written at once at the most.
 const WRITTEN: usize = 256;
 
@@ -106,6 +106,25 @@ pub struct Past {
     pub role: String,
     pub source: String,
     pub turns: Vec<Began>,
+    /// The time and the route of the requests in its name that no message of its turns came from: summaries, titles and the like.
+    pub others: Vec<(i64, i64)>,
+}
+
+/// The requests of the ledger from before the consent.
+#[derive(Default)]
+struct MadeBefore {
+    /// Their times and routes in their order, by session.
+    of: HashMap<i64, Vec<(i64, i64)>>,
+    routes: HashMap<i64, Route>,
+}
+
+/// The requests in the name of one session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Made {
+    /// Their times and routes in their order, up to `until`.
+    pub at: Vec<(i64, i64)>,
+    pub routes: HashMap<i64, Route>,
+    pub until: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,8 +143,9 @@ pub trait AppFacts: Send + Sync {
     async fn plans(&self, used: &[Id], known: &[PlanRow]) -> Vec<PlanRow>;
     /// The plans of the subscriptions among `used` as they stood at each of `times`, the last of which is now.
     async fn plans_at(&self, used: &[Id], times: &[i64]) -> Vec<Vec<PlanRow>>;
-    /// The session and its turns since `since`; none where it is nobody's work.
-    async fn past(&self, session: &str, since: i64) -> Option<Past>;
+    /// The session and its turns since `since`, with those of the requests `made` in its name that are not its own; none where it
+    /// is nobody's work.
+    async fn past(&self, session: &str, since: i64, made: Made) -> Option<Past>;
     /// The turn of `session` whose change record names `checkpoint`; none where not all of it was recorded.
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn>;
 }
@@ -252,6 +272,35 @@ fn rests(until: &AtomicI64, now: i64) -> bool {
     let until = until.load(Ordering::Relaxed);
     // A rest longer than any was set by a clock that has been changed since.
     now < until && until - now <= LONGEST_REST
+}
+
+/// The row of an earlier request with the agent, the effort and the task it was for; none for what is nobody's work.
+fn placed(sessions: &mut HashMap<i64, Option<Past>>, Earlier { at, session, route, abandoned, source, row, .. }: Earlier) -> Option<Counted> {
+    let row = Counted { thread: String::new(), effort: UNTOLD.to_owned(), ..row };
+    // These two have no session of their own, and their effort is not kept.
+    let helper = match source.as_str() {
+        "explore" => Some("explore"),
+        "native-web-search" => Some("web-search"),
+        // Sent for no session.
+        "" => return None,
+        _ => None,
+    };
+    if let Some(role) = helper {
+        return Some(Counted { role: role.to_owned(), ..row });
+    }
+    let past = sessions.get_mut(&session)?.as_mut().filter(|past| past.source == source)?;
+    let began = past.turns[..past.turns.partition_point(|turn| turn.at <= at)].last()?;
+    let (role, turn) = (past.role.clone(), began.turn.clone());
+    let other = past.others.iter().position(|other| *other == (at, route)).map(|other| past.others.swap_remove(other)).is_some();
+    if other || abandoned {
+        // One that was answered is another's. One that broke off, or was given up, may be the task's: nothing tells.
+        let unused = row.failed && row.tokens.is_none() && row.usd.is_none_or(|usd| usd == 0.0);
+        let answered = !abandoned && row.request && !row.failed;
+        return (!answered && !unused).then(|| Counted { role, turn, request: false, ..row });
+    }
+    let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && *model == model_key(&row.model));
+    let effort = sent.map_or(row.effort, |(.., effort)| effort.clone());
+    Some(Counted { role, turn, effort, ..row })
 }
 
 /// The plans whose limits were read last, while what a percent of them is worth holds: a day.
@@ -507,15 +556,24 @@ impl House {
         let begin = state.end_of(first - LATE_DAYS - 1);
         let mut days: BTreeMap<i64, Tally> = BTreeMap::new();
         let mut today = BTreeSet::new();
-        let mut sessions: HashMap<String, Option<Past>> = HashMap::new();
+        let mut sessions: HashMap<i64, Option<Past>> = HashMap::new();
+        // A turn may have begun the day before.
+        let (since, made_until) = (begin - DAY_MS, (self.now)());
+        let mut made = self.made(since, made_until).await?;
         let mut from = Some(begin);
         while let Some(at) = from {
             let until = state.since;
             let (rows, next) = self.read(false, move |conn| share::earlier(conn, at, until)).await?;
             let mut open = Vec::new();
-            for Earlier { at, id, source, row } in rows {
-                // A turn may have begun the day before.
-                let Some(row) = self.placed(&mut sessions, begin - DAY_MS, at, &source, row).await else { continue };
+            for earlier in rows {
+                if !sessions.contains_key(&earlier.session) && !matches!(earlier.source.as_str(), "" | "explore" | "native-web-search") {
+                    let of = made.of.remove(&earlier.session).unwrap_or_default();
+                    let routes = of.iter().filter_map(|(_, route)| Some((*route, made.routes.get(route)?.clone()))).collect();
+                    let past = self.app.past(&earlier.row.thread, since, Made { at: of, routes, until: made_until }).await;
+                    sessions.insert(earlier.session, past);
+                }
+                let (at, id) = (earlier.at, earlier.id.clone());
+                let Some(row) = placed(&mut sessions, earlier) else { continue };
                 let day = state.day_of(at);
                 if day < first {
                     days.entry(day).or_default().add(row);
@@ -560,30 +618,19 @@ impl House {
         Ok(state.filter(|state| state.earlier && state.ticket.is_some() && of.is_none_or(|of| of.epoch == state.epoch)))
     }
 
-    /// The `row` of an earlier request with the agent, the effort and the task it was for; none for what is nobody's work.
-    async fn placed(&self, sessions: &mut HashMap<String, Option<Past>>, since: i64, at: i64, source: &str, row: Counted) -> Option<Counted> {
-        let session = row.thread.clone();
-        let row = Counted { thread: String::new(), effort: UNTOLD.to_owned(), ..row };
-        // These two have no session of their own, and their effort is not kept.
-        let helper = match source {
-            "explore" => Some("explore"),
-            "native-web-search" => Some("web-search"),
-            // Sent for no session.
-            "" => return None,
-            _ => None,
-        };
-        if let Some(role) = helper {
-            return Some(Counted { role: role.to_owned(), ..row });
+    /// The requests of the ledger from `from` through `to`, without their figures.
+    async fn made(&self, from: i64, to: i64) -> Result<MadeBefore, Failed> {
+        let mut made = MadeBefore::default();
+        let mut from = Some(from);
+        while let Some(at) = from {
+            let (found, next) = self.read(false, move |conn| share::made(conn, at, to)).await?;
+            for share::Made { at, session, route } in found {
+                made.of.entry(session).or_default().push((at, route));
+            }
+            from = next;
         }
-        if !sessions.contains_key(&session) {
-            let past = self.app.past(&session, since).await;
-            sessions.insert(session.clone(), past);
-        }
-        let past = sessions.get(&session)?.as_ref().filter(|past| past.source == source)?;
-        let began = past.turns[..past.turns.partition_point(|turn| turn.at <= at)].last()?;
-        let sent = began.sent.as_ref().filter(|(provider, model, _)| *provider == row.provider && *model == model_key(&row.model));
-        let effort = sent.map_or(row.effort, |(.., effort)| effort.clone());
-        Some(Counted { role: past.role.clone(), turn: began.turn.clone(), effort, ..row })
+        made.routes = self.read(false, share::routes).await?;
+        Ok(made)
     }
 
     /// The report of the open day, where it is due and another than the last. Whether anything was counted since is asked first.

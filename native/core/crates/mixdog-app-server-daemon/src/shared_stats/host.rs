@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -22,6 +23,7 @@ use mixdog_core_domains::domains::ai_account::usage::dashboard::UsageSources;
 use mixdog_ledger::quota::QuotaHistoryOptions;
 use mixdog_ledger::quota::get_quota_history;
 use mixdog_ledger::quota::quota_reading_at;
+use mixdog_ledger::share::Route;
 use mixdog_rt::CancellationToken;
 use mixdog_rt::InLane;
 use mixdog_rt::LaneToken;
@@ -34,6 +36,7 @@ use super::catalogue;
 use super::catalogue::Id;
 use super::house::AppFacts;
 use super::house::Began;
+use super::house::Made;
 use super::house::Past;
 use super::house::Turn;
 use super::report::PlanRow;
@@ -45,7 +48,8 @@ const MIN_SAMPLES: u64 = 10;
 /// A reading of a limit older than this says nothing of the day.
 const READING_MS: f64 = 36.0 * 3_600_000.0;
 /// So many turns of a session are read at once at the most.
-const PORTION: usize = 200;
+const PORTION: usize = 100;
+const LATELY: i64 = 3_600_000;
 
 pub struct HostFacts {
     pub config: Config,
@@ -91,6 +95,60 @@ fn worth_of(history: &Value) -> Option<f64> {
     let summary = &history["summary"];
     let worth = summary["costPerPercent"].as_f64().filter(|_| summary["estimateSamples"].as_u64().is_some_and(|samples| samples >= MIN_SAMPLES));
     worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))
+}
+
+/// When the model's message was done, and the provider and model it is from.
+pub(super) type Answer = (i64, String, String);
+
+/// None for a message nobody noted a time of: a part of one that broke off.
+fn answer_of(message: &Value) -> Option<Answer> {
+    let transcript = message.pointer("/meta/transcript").unwrap_or(&Value::Null);
+    let at = message.get("createdAt").or_else(|| transcript.get("at"))?.as_i64()?;
+    Some((at, text(transcript, "provider").to_owned(), text(transcript, "modelId").to_owned()))
+}
+
+/// Those of the requests `made` during a turn, by time and route, that none of its `count` messages of the model came from: a
+/// request of its own is the last one recorded before its message. Of the messages, only those around such others are read.
+pub(super) fn others(
+    made: &[(i64, i64)],
+    routes: &HashMap<i64, Route>,
+    until: i64,
+    mut count: usize,
+    mut read: impl FnMut(usize) -> Option<Answer>,
+) -> Vec<(i64, i64)> {
+    let mut known = HashMap::new();
+    let mut read = |at: usize| known.entry(at).or_insert_with(|| read(at)).clone();
+    let mut end = 0;
+    while count > 0 {
+        if let Some((at, ..)) = read(count - 1).filter(|(at, ..)| *at <= until) {
+            end = made.partition_point(|(made, _)| *made <= at);
+            break;
+        }
+        count -= 1;
+    }
+    let mut others = made[end..].to_vec();
+    let mut spans = vec![(0..count, 0..end)];
+    while let Some((messages, requests)) = spans.pop() {
+        if messages.len() == requests.len() {
+            continue;
+        }
+        // One without a time came before the next that has one.
+        let middle = messages.start + messages.len() / 2;
+        let first = if messages.len() == 1 { messages.start } else { middle - 1 };
+        let Some((at, provider, model)) = (first..count).find_map(&mut read) else { continue };
+        if messages.len() == 1 {
+            let of = |(_, route): &(i64, i64)| routes.get(route).is_some_and(|route| route.provider == provider && route.model == model);
+            let span = &made[requests];
+            // Where the route was changed during the turn, the message may name another.
+            let own = span.iter().rposition(of).or(span.len().checked_sub(1));
+            others.extend(span.iter().enumerate().filter(|(at, _)| Some(*at) != own).map(|(_, other)| *other));
+            continue;
+        }
+        let split = made.partition_point(|(made, _)| *made <= at).clamp(requests.start, requests.end);
+        spans.push((messages.start..middle, requests.start..split));
+        spans.push((middle..messages.end, split..requests.end));
+    }
+    others
 }
 
 impl HostFacts {
@@ -236,10 +294,11 @@ impl AppFacts for HostFacts {
         plans
     }
 
-    async fn past(&self, session: &str, since: i64) -> Option<Past> {
+    async fn past(&self, session: &str, since: i64, mut made: Made) -> Option<Past> {
         let mut after = uuid::Builder::from_unix_timestamp_millis(since.max(0) as u64, &[0; 10]).into_uuid().to_string();
         let mut past: Option<Past> = None;
         let mut settled = None;
+        let mut answers = Vec::new();
         loop {
             let (sessions, id, from) = (self.sessions.clone(), session.to_owned(), after.clone());
             let read = move |lane: &InLane<MaintenanceIo>| sessions.turns_on_lane(lane, &id, &from, PORTION);
@@ -250,27 +309,49 @@ impl AppFacts for HostFacts {
                 // An agent keeps the route it was made with; the Lead's may have been another then.
                 let keeps = of("owner") == "agent" && !EffortAuto::resolve(&found.header, true).is_auto();
                 settled = keeps.then(|| (of("provider").to_owned(), model_key(of("model")), of("effort").to_owned()));
-                past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new() });
+                past = Some(Past { role, source: of("sourceType").to_owned(), turns: Vec::new(), others: Vec::new() });
             }
             let read = found.turns.len();
-            after = found.turns.last().map(|(turn, _)| turn.clone()).unwrap_or_default();
-            let began = |(turn, body): (String, Value)| {
+            after = found.turns.last().map(|kept| kept.turn.clone()).unwrap_or_default();
+            let past = past.as_mut()?;
+            for kept in found.turns {
                 // The name of a turn holds the time it was made.
-                let (seconds, nanos) = uuid::Uuid::parse_str(&turn).ok()?.get_timestamp()?.to_unix();
-                let sent = match EffortSnapshot::from_body(&body) {
+                let Some(at) = uuid::Uuid::parse_str(&kept.turn).ok().and_then(|turn| turn.get_timestamp()) else { continue };
+                let (seconds, nanos) = at.to_unix();
+                let sent = match EffortSnapshot::from_body(&kept.input) {
                     // The automatic adjustment may have changed the effort at each step, which is not kept in one place.
                     Some(sent) => (!sent.judged).then_some((sent.provider, sent.model, sent.effort)),
                     None => settled.clone(),
                 };
-                Some(Began { at: seconds as i64 * 1000 + i64::from(nanos / 1_000_000), turn, sent })
-            };
-            let past = past.as_mut()?;
-            past.turns.extend(found.turns.into_iter().filter_map(began));
+                past.turns.push(Began { at: seconds as i64 * 1000 + i64::from(nanos / 1_000_000), turn: kept.turn, sent });
+                answers.push((kept.answers, kept.completed));
+            }
             if read < PORTION {
                 break;
             }
         }
-        past
+        let mut past = past?;
+        made.at.retain(|(_, route)| made.routes.get(route).is_some_and(|route| route.source == past.source));
+        let routes = Arc::new(made.routes);
+        for (number, (count, completed)) in answers.into_iter().enumerate() {
+            let from = made.at.partition_point(|(at, _)| *at < past.turns[number].at);
+            let to = past.turns.get(number + 1).map_or(made.at.len(), |next| made.at.partition_point(|(at, _)| *at < next.at));
+            let of_turn = made.at.get(from..to).unwrap_or_default();
+            let Some((last, _)) = of_turn.last() else { continue };
+            // Each message has a request of its own. One that went on until lately may have some that are not among those `made`.
+            let over = completed && (number + 1 < past.turns.len() || made.until - last > LATELY);
+            if over && of_turn.len() == count {
+                continue;
+            }
+            let (sessions, id, turn) = (self.sessions.clone(), session.to_owned(), past.turns[number].turn.clone());
+            let (of_turn, routes, until) = (of_turn.to_vec(), routes.clone(), made.until);
+            let read = move |lane: &InLane<MaintenanceIo>| {
+                let mut kept = sessions.answers_on_lane(lane, &id, &turn)?;
+                Ok::<_, mixdog_store::sqlite::DbError>(others(&of_turn, &routes, until, kept.count(), |at| answer_of(&kept.read(lane, at))))
+            };
+            past.others.extend(self.lane.submit(&CancellationToken::new(), read).ok()?.await.ok()?.ok()?);
+        }
+        Some(past)
     }
 
     async fn turn(&self, session: &str, checkpoint: &str) -> Option<Turn> {

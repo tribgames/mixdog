@@ -46,6 +46,7 @@ use super::code::Code;
 use super::house::AppFacts;
 use super::house::Began;
 use super::house::House;
+use super::house::Made;
 use super::house::Parts;
 use super::house::Past;
 use super::house::Turn;
@@ -168,6 +169,8 @@ struct App;
 static TURNS: Mutex<Vec<(&str, Turn)>> = Mutex::new(Vec::new());
 /// What is kept of the sessions from before the consent.
 static PASTS: Mutex<Vec<(String, Past)>> = Mutex::new(Vec::new());
+/// When the messages of the model in the one turn of that session were done; none for a part of one that broke off.
+static ANSWERS: Mutex<Vec<Option<i64>>> = Mutex::new(Vec::new());
 /// Whose person leaves while their earlier usage is read.
 static LEAVES: Mutex<Option<Arc<House>>> = Mutex::new(None);
 /// How many times the limits of a plan were read.
@@ -199,12 +202,18 @@ impl AppFacts for App {
         vec![if used.is_empty() { Vec::new() } else { self.plans(used, &[]).await }; times.len()]
     }
 
-    async fn past(&self, session: &str, _: i64) -> Option<Past> {
+    async fn past(&self, session: &str, _: i64, made: Made) -> Option<Past> {
         let leaves = LEAVES.lock().unwrap().take();
         if let Some(house) = leaves {
             house.set_sharing(false).await.unwrap();
         }
-        PASTS.lock().unwrap().iter().find(|(of, _)| of == session).map(|(_, past)| past.clone())
+        let mut past = PASTS.lock().unwrap().iter().find(|(of, _)| of == session).map(|(_, past)| past.clone())?;
+        let answers = ANSWERS.lock().unwrap();
+        if !answers.is_empty() {
+            let read = |at: usize| answers[at].map(|at| (at, "anthropic-oauth".to_owned(), "claude-opus-4-5".to_owned()));
+            past.others = super::host::others(&made.at, &made.routes, made.until, answers.len(), read);
+        }
+        Some(past)
     }
 
     async fn turn(&self, session: &str, _: &str) -> Option<Turn> {
@@ -588,13 +597,13 @@ async fn a_day_is_sent_once_as_it_was_shown_and_several_cores_send_it_once() {
 fn worked(turns: &[i64]) {
     let sent = Some(["anthropic-oauth", "claude-opus-4-5", "xhigh"].map(str::to_owned).into());
     let turns = turns.iter().map(|at| Began { at: *at, turn: format!("turn at {at}"), sent: sent.clone() }).collect();
-    *PASTS.lock().unwrap() = vec![(format!("{PRIVATE}-session"), Past { role: "lead".to_owned(), source: "lead".to_owned(), turns })];
+    *PASTS.lock().unwrap() = vec![(format!("{PRIVATE}-session"), Past { role: "lead".to_owned(), source: "lead".to_owned(), turns, others: Vec::new() })];
 }
 
 #[tokio::test]
 async fn joining_tells_the_seven_days_before_as_they_would_have_been_told() {
     let rig = Rig::new("http://stats");
-    worked(&[NOON - 9 * DAY, NOON - 7 * DAY, NOON - DAY, NOON - DAY + HOUR, NOON - HOUR]);
+    worked(&[NOON - 9 * DAY, NOON - 7 * DAY, NOON - DAY, NOON - DAY + HOUR, NOON - DAY + 4 * HOUR, NOON - HOUR]);
     for (id, at) in [("eight", -8 * DAY), ("seven", -7 * DAY), ("one", -DAY + MINUTE), ("more", -DAY + 2 * MINUTE), ("next", -DAY + 2 * HOUR), ("now", -MINUTE)]
     {
         rig.record(record(id, NOON + at)).await;
@@ -608,7 +617,8 @@ async fn joining_tells_the_seven_days_before_as_they_would_have_been_told() {
     })
     .await;
     rig.record(UsageRecord { source_type: "session-title".to_owned(), ..row("a title") }).await;
-    rig.record(UsageRecord { provider: "openai-oauth".to_owned(), model: "gpt-5.5".to_owned(), ..row("another model") }).await;
+    let another = record("another model", NOON - DAY + 5 * HOUR);
+    rig.record(UsageRecord { provider: "openai-oauth".to_owned(), model: "gpt-5.5".to_owned(), ..another }).await;
     rig.record(UsageRecord { origin: "import".to_owned(), ..row("imported") }).await;
     rig.record(UsageRecord { status: "cancelled".to_owned(), cost_usd: Some(0.3), ..row("given up") }).await;
     assert!(rig.server.seen.lock().unwrap().is_empty(), "nothing before the consent");
@@ -631,6 +641,43 @@ async fn joining_tells_the_seven_days_before_as_they_would_have_been_told() {
     let reports = rig.reports();
     assert_eq!((reports.len(), reports[3].0.as_str(), requests(&reports[3].1)), (4, "2026-03-10", 2));
     assert!(!format!("{:?}", rig.stored("share:")).contains(PRIVATE));
+}
+
+#[tokio::test]
+async fn a_request_for_a_title_or_a_summary_in_the_leads_name_is_not_the_leads() {
+    let rig = Rig::new("http://stats");
+    let before = NOON - 2 * DAY;
+    let made = async |id: &str, at: i64, change: fn(&mut UsageRecord)| {
+        let mut row = record(id, at);
+        change(&mut row);
+        rig.record(row).await;
+    };
+    worked(&[before]);
+    *ANSWERS.lock().unwrap() = (1..=9).map(|n| Some(before + n * MINUTE + 20)).chain([None]).collect();
+    for n in 1..=9 {
+        made(&format!("own {n}"), before + n * MINUTE, |_| {}).await;
+    }
+    // On the way of the ninth message, as the turn compacted, and once it was over.
+    made("title", before + 9 * MINUTE + 10, |row| row.provider = "openai-oauth".to_owned()).await;
+    made("summary", before + 4 * MINUTE + 30_000, |row| row.output = 20_000.0).await;
+    made("judge", before + HOUR, |row| (row.provider, row.model) = ("xai".to_owned(), "grok-4".to_owned())).await;
+    made("no answer", before + 5 * MINUTE + 30_000, |row| {
+        (row.status, row.input, row.output, row.cost_usd) = ("failed".to_owned(), 0.0, 0.0, Some(0.0));
+    })
+    .await;
+    rig.join_telling().await;
+    let report = &rig.reports()[0];
+    let row = json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "xhigh", "requests": 9, "tokS": 50, "ttftMs": 700, "taskTokens": 9000, "taskUsd": 0.9 }]);
+    assert_eq!((report.0.as_str(), &report.1["models"], &report.1["providers"]), ("2026-03-08", &row, &json!(["anthropic"])));
+
+    // Whether one that broke off with a bill was the task's is not known: then what the task took is not told.
+    rig.house.set_sharing(false).await.unwrap();
+    rig.pass(10 * MINUTE).await;
+    rig.server.seen.lock().unwrap().clear();
+    made("broke off", before + 2 * HOUR, |row| row.status = "cancelled".to_owned()).await;
+    rig.join_telling().await;
+    let row = json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "xhigh", "requests": 9, "tokS": 50, "ttftMs": 700 }]);
+    assert_eq!(rig.reports()[0].1["models"], row);
 }
 
 #[tokio::test]

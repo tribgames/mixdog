@@ -266,16 +266,41 @@ async fn the_turns_of_a_session_are_read_in_portions() {
         )
     };
     let amend = rec(json!({"k":"amend","iid":"c","refs":[],"body":{"inline":{"content":"c!","role":"user"}}}));
-    let (_w, _) = env.commit(w, vec![of("a", "t1"), of("b", "t2"), of("b2", "t2"), of("c", "t3"), amend, of("d", "t4")]).await;
+    let answer = |iid: &str, turn: &str| {
+        rec(
+            json!({"k":"item","iid":iid,"turn":turn,"role":"assistant","form":"message","model":true,"visible":true,"refs":[],"body":{"inline":{"content":iid,"role":"assistant"}}}),
+        )
+    };
+    let run = |turn: &str, phase: &str| rec(json!({"k":"run","rid":turn,"phase":phase,"at":1}));
+    let rows = vec![
+        of("a", "t1"),
+        of("b", "t2"),
+        answer("b1", "t2"),
+        of("b2", "t2"),
+        answer("b3", "t2"),
+        run("t2", "started"),
+        run("t2", "completed"),
+        of("c", "t3"),
+        amend,
+        of("d", "t4"),
+    ];
+    let (_w, _) = env.commit(w, rows).await;
     let turns = async |after: &'static str| {
         let store = env.store.clone();
         let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| store.turns_on_lane(lane, "s1", after, 2).unwrap().unwrap();
         let found = tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap();
         assert_eq!((&found.header["owner"], &found.header["effort"], &found.header["sourceName"]), (&json!("cli"), &json!("high"), &json!("agent:x")));
-        found.turns.into_iter().map(|(turn, body)| format!("{turn} {}", body["content"].as_str().unwrap())).collect::<Vec<_>>()
+        let turns = found.turns.into_iter();
+        turns.map(|kept| format!("{} {} {} {}", kept.turn, kept.input["content"], kept.answers, kept.completed)).collect::<Vec<_>>()
     };
-    assert_eq!(turns("t1").await, ["t2 b", "t3 c!"]);
-    assert_eq!(turns("t3").await, ["t4 d"]);
+    assert_eq!(turns("t1").await, [r#"t2 "b" 2 true"#, r#"t3 "c!" 0 false"#]);
+    assert_eq!(turns("t3").await, [r#"t4 "d" 0 false"#]);
+    let store = env.store.clone();
+    let read = move |lane: &InLane<mixdog_rt::MaintenanceIo>| {
+        let mut answers = store.answers_on_lane(lane, "s1", "t2").unwrap();
+        (0..answers.count()).map(|at| answers.read(lane, at)["content"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(tokens().maintenance_io.submit(&CancellationToken::new(), read).unwrap().await.unwrap(), ["b1", "b3"]);
 }
 
 /// Every batch's catalog head shares the values of the session's header instead of copying them, whether or not the batch

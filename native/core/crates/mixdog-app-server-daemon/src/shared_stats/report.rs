@@ -14,6 +14,8 @@ use serde::Serialize;
 use super::catalogue;
 use super::catalogue::Id;
 
+/// In place of an effort nobody kept. It is no effort, so such a request tells of its provider alone.
+pub(super) const UNTOLD: &str = "untold";
 /// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
 /// leave out those that were measured wrongly.
 const MEASURE: u32 = 1;
@@ -225,7 +227,13 @@ impl Tally {
         if provider == catalogue::LOCAL {
             self.extensions.extend(catalogue::extension("localProvider"));
         }
-        let Some(key) = key_of(&row.role, &row.provider, &row.model, &row.effort, row.auto) else { return };
+        let Some(key) = key_of(&row.role, &row.provider, &row.model, &row.effort, row.auto) else {
+            if row.effort == UNTOLD && !row.turn.is_empty() {
+                // What this request has to do with its task is not known, so what the task took is not either.
+                self.tasks.entry(row.turn).or_insert_with(|| Task { key: None, spent: Spent::default() }).key = None;
+            }
+            return;
+        };
         let tally = self.models.entry(key).or_default();
         if row.request {
             tally.requests += 1;

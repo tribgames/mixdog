@@ -4,7 +4,8 @@
 //! Node's `accountProviderSend` (`usage-accounting.mjs:55-79`) reads the send's `opts.session`:
 //!
 //! - `sessionId = opts.usageSessionId || opts.sessionId || opts.session.id`;
-//! - `sourceType = session.sourceType || opts.sourceType || opts.requestKind || ''`;
+//! - `sourceType = opts.sourceType || opts.requestKind || session.sourceType || ''`: a title or a summary that names its session
+//!   is told apart from the session's own requests (Node had the session's first);
 //! - the owner = `session.ownerSessionId || session.parentSessionId`, else that of the session the request states ([`spend_owner`]);
 //! - the route-fallback primary = `session.routeFallbackPrimary` while `session.provider` is the
 //!   provider the send goes to.
@@ -119,9 +120,10 @@ impl SendScope for HeaderScope {
         Scope {
             share: share.map(|share| ShareTag { thread: session_id.clone().unwrap_or_default(), ..share }),
             session_id,
-            source_type: from_header("sourceType")
-                .or_else(|| options.source_type.clone().filter(|s| !s.is_empty()))
-                .or_else(|| options.request_kind.clone().filter(|s| !s.is_empty()))
+            source_type: [&options.source_type, &options.request_kind]
+                .into_iter()
+                .find_map(|stated| stated.clone().filter(|s| !s.is_empty()))
+                .or_else(|| from_header("sourceType"))
                 .unwrap_or_default(),
             owner_session_id: header.and_then(owner_of).or_else(|| {
                 let stated = options.usage_owner_session_id.as_deref().filter(|s| !s.is_empty())?;

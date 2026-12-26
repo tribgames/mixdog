@@ -19,6 +19,7 @@ use crate::db::params;
 use crate::error::Result;
 use crate::measure::NO_USAGE_COST_SOURCE;
 use crate::measure::is_unmeasuring_provider;
+use crate::requests::NOT_ABANDONED;
 
 pub const DAY_MS: i64 = 86_400_000;
 /// The server takes a report up to this many days after its day.
@@ -474,12 +475,69 @@ pub fn ran(conn: &Connection, from: i64, to: i64) -> Result<Vec<Ran>> {
 /// So many records are read at once at the most.
 const PORTION: usize = 1000;
 
+/// Takes out of what was `found` of a portion of `read` rows the moment it ended in, more of which may follow, and gives where
+/// the next portion begins; none after the last.
+fn next_portion<T>(found: &mut Vec<T>, read: usize, (from, last): (i64, i64), at: impl Fn(&T) -> i64) -> Option<i64> {
+    if read < PORTION {
+        return None;
+    }
+    if last == from {
+        return Some(last + 1);
+    }
+    found.truncate(found.iter().take_while(|row| at(row) < last).count());
+    Some(last)
+}
+
+/// When a request was recorded, for which session and by which route, both by their numbers in the ledger.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Made {
+    pub at: i64,
+    pub session: i64,
+    pub route: i64,
+}
+
+/// A portion of those from `from` through `to`, the oldest first, without the attempts a request gave up, and where the next
+/// one begins.
+pub fn made(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Made>, Option<i64>)> {
+    let sql = format!("SELECT e.ts,e.session,e.route FROM usage_events e WHERE e.ts>=?1 AND e.ts<=?2 AND {NOT_ABANDONED} ORDER BY e.ts LIMIT ?3");
+    let mut rows = conn.prepare_cached(&sql)?;
+    let rows = rows.query_map(params![from, to, PORTION as i64], |r| Ok(Made { at: r.get(0)?, session: r.get(1)?, route: r.get(2)? }))?;
+    let mut found = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+    let (read, last) = (found.len(), found.last().map_or(from, |made| made.at));
+    let next = next_portion(&mut found, read, (from, last), |made| made.at);
+    Ok((found, next))
+}
+
+/// What the requests of a route have in common.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub provider: String,
+    pub model: String,
+    /// The kind of session, or of request, they were sent for.
+    pub source: String,
+}
+
+/// Every route of requests this app sent, by its number.
+pub fn routes(conn: &Connection) -> Result<std::collections::HashMap<i64, Route>> {
+    let mut rows = conn.prepare_cached(
+        "SELECT id,json_extract(signature,'$[0]'),json_extract(signature,'$[1]'),COALESCE(json_extract(signature,'$[3]'),'') FROM usage_routes
+         WHERE json_extract(signature,'$[6]')='live'",
+    )?;
+    let rows = rows.query_map([], |r| Ok((r.get(0)?, Route { provider: r.get(1)?, model: r.get(2)?, source: r.get(3)? })))?;
+    Ok(rows.collect::<std::result::Result<_, _>>()?)
+}
+
 /// A request of the ledger as it is counted, but for what the ledger does not hold: its agent, effort and task. `row.thread` is
 /// its session.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Earlier {
     pub at: i64,
     pub id: String,
+    /// Its session and its route, by their numbers.
+    pub session: i64,
+    pub route: i64,
+    /// An attempt a request gave up, which has a record of its own.
+    pub abandoned: bool,
     /// The kind of session it was sent for.
     pub source: String,
     pub row: Counted,
@@ -487,17 +545,19 @@ pub struct Earlier {
 
 /// A [`PORTION`] of those from `from` through `to`, the oldest first, and where the next one begins; none after the last.
 pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, Option<i64>)> {
-    let mut statement = conn.prepare_cached(
-        "SELECT e.ts,e.id,e.route,s.value,e.input,e.output,e.cache_write,e.cost_usd,e.duration_ms,COALESCE(r.status,'completed'),f.ttft_ms
+    let mut statement = conn.prepare_cached(&format!(
+        "SELECT e.ts,e.id,e.route,s.value,e.input,e.output,e.cache_write,e.cost_usd,e.duration_ms,COALESCE(r.status,'completed'),f.ttft_ms,
+         e.session,{NOT_ABANDONED}
          FROM usage_events e CROSS JOIN usage_sessions s ON s.id=e.session LEFT JOIN usage_requests r ON r.id=e.id
          LEFT JOIN usage_request_first_output f ON f.id=e.id WHERE e.ts>=?1 AND e.ts<=?2 ORDER BY e.ts LIMIT ?3",
-    )?;
+    ))?;
     let mut routes = std::collections::HashMap::new();
     let (mut read, mut last, mut found) = (0, from, Vec::new());
     let mut rows = statement.query(params![from, to, PORTION as i64])?;
     while let Some(row) = rows.next()? {
         (read, last) = (read + 1, row.get(0)?);
-        let route = match routes.entry(row.get::<_, i64>(2)?) {
+        let (number, abandoned) = (row.get::<_, i64>(2)?, !row.get::<_, bool>(12)?);
+        let route = match routes.entry(number) {
             std::collections::hash_map::Entry::Occupied(known) => known.into_mut(),
             std::collections::hash_map::Entry::Vacant(new) => {
                 let route = conn.prepare_cached("SELECT signature FROM usage_routes WHERE id=?1")?.query_row([*new.key()], |r| r.get::<_, String>(0))?;
@@ -514,24 +574,17 @@ pub fn earlier(conn: &Connection, from: i64, to: i64) -> Result<(Vec<Earlier>, O
         let (provider, tokens, output, duration): (_, f64, f64, f64) = (part(0), row.get::<_, f64>(4)? + row.get::<_, f64>(6)?, row.get(5)?, row.get(8)?);
         let counted = Counted {
             thread: row.get(3)?,
-            request: status != "cancelled",
+            request: status != "cancelled" && !abandoned,
             failed: status == "failed",
             usd: row.get(7)?,
             ttft_ms: row.get::<_, Option<f64>>(10)?.filter(|ms| *ms > 0.0),
             ..Counted::measured(provider, part(1), known, tokens, output, duration)
         };
-        found.push(Earlier { at: last, id: decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default()), source: part(3), row: counted });
+        let id = decode_usage_id(row.get_ref(1)?.as_blob().unwrap_or_default());
+        found.push(Earlier { at: last, id, session: row.get(11)?, route: number, abandoned, source: part(3), row: counted });
     }
-    if read < PORTION {
-        return Ok((found, None));
-    }
-    // More of the same moment may follow: they are read together.
-    let whole = found.iter().take_while(|request| request.at < last).count();
-    if last == from {
-        return Ok((found, Some(last + 1)));
-    }
-    found.truncate(whole);
-    Ok((found, Some(last)))
+    let next = next_portion(&mut found, read, (from, last), |request| request.at);
+    Ok((found, next))
 }
 
 /// Counts requests made before the consent on the day it was given: time, id and row. One that is counted already is not again.
@@ -811,6 +864,23 @@ mod tests {
         assert_eq!((ids.len(), ids.first().unwrap().len()), (PORTION + 3, 64));
         let row = &first[0].row;
         assert_eq!((row.thread.as_str(), row.request, row.tokens, row.speed, row.usd), ("s", true, None, None, Some(0.5)));
+    }
+
+    #[test]
+    fn an_attempt_that_was_given_up_is_no_request_of_the_days_before() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&mut conn).unwrap();
+        let route = json!(["anthropic-oauth", "m", "oauth", "lead", "catalog", "{}", "live", 0]).to_string();
+        conn.execute("INSERT INTO usage_routes VALUES (1,?1)", [route]).unwrap();
+        conn.execute("INSERT INTO usage_sessions VALUES (1,'s')", []).unwrap();
+        for (ts, id) in [(1, "a:abandoned:0"), (2, "a")] {
+            let id = crate::append::encode_usage_id(id);
+            conn.execute("INSERT INTO usage_events VALUES (?1,?2,20260101,1,1,10,1,1,0,0.5,9)", params![id, ts]).unwrap();
+        }
+        let (found, _) = earlier(&conn, 0, i64::MAX).unwrap();
+        let told = |request: &Earlier| (request.abandoned, request.row.request, request.row.tokens);
+        assert_eq!(found.iter().map(told).collect::<Vec<_>>(), [(true, false, Some(11.0)), (false, true, Some(11.0))]);
+        assert_eq!(made(&conn, 0, i64::MAX).unwrap(), (vec![Made { at: 2, session: 1, route: 1 }], None));
     }
 
     #[test]
