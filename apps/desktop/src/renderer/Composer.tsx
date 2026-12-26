@@ -40,6 +40,7 @@ import { MessageUndoBand } from './MessageUndoBand';
 import {
   dropComposerDraft,
   noteComposerContent,
+  noteDraftTyped,
   stashComposerAttachments,
   stashComposerDraft,
   stashComposerTags,
@@ -130,7 +131,12 @@ import { ReplyQuoteBlocks } from './ReplyQuoteBlocks';
 import { onSideChatRequest, useReplyQuotes } from './reply-quotes';
 import { defaultParkedPayloadStore } from './composer-parked-payloads';
 import { handleComposerPaste } from './composer-paste';
-import { liveDraftText, switchComposerIdentity, usePersistDraftOnHide } from './composer-identity-switch';
+import {
+  liveDraftText,
+  switchComposerIdentity,
+  useLateDraft,
+  usePersistDraftOnHide,
+} from './composer-identity-switch';
 import { useComposerSteerHandoff } from './use-composer-steer-handoff';
 import { useLaneLanding } from './use-composer-lane-landing';
 
@@ -667,11 +673,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   useEffect(() => {
     const sameScope = emptiedScope.current === identityScope;
     emptiedScope.current = identityScope;
-    if (sameScope && draftEmpty) dropComposerDraft(identityScope);
+    if (!sameScope) return;
+    if (draftEmpty) dropComposerDraft(identityScope);
+    else noteDraftTyped(identityScope);
   }, [identityScope, draftEmpty]);
   // Leaving the screen (home button, app switch) is the last moment the page
   // is sure to run: the OS may kill it or a deploy may reload it afterwards.
   usePersistDraftOnHide(identityScope, textarea, draftRef);
+  useLateDraft(identityScope, textarea, draftRef, setDraft);
   const [goalDialogOpen, setGoalDialogOpen] = useState(false);
   const [addMenuRequest, setAddMenuRequest] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: identityScope and paneActive are reset triggers; the effect body does not read them

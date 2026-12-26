@@ -1405,7 +1405,8 @@ html[data-mixdog-mobile-tabs] .dock-terminal .xterm {
   animation-delay: -750ms !important;
 }
 /* Phone key bar: a compact row under the xterm, i.e. right above the soft
-   keyboard (the sheet shrinks to the visible viewport). Phone layout only. */
+   keyboard (the sheet shrinks to the visible viewport), its keys sharing the
+   width of the screen. Phone layout only. */
 .terminal-key-bar {
   display: none;
 }
@@ -1414,8 +1415,6 @@ html[data-mixdog-mobile-tabs] .terminal-key-bar {
   flex: 0 0 auto;
   gap: 2px;
   padding: 4px 6px calc(4px + env(safe-area-inset-bottom, 0px));
-  overflow-x: auto;
-  scrollbar-width: none;
   background: var(--mx-terminal-bg);
   /* The terminal is dark in the light theme too: the keys take its ink, not the app's. */
   --terminal-key-plate: color-mix(in srgb, var(--mx-terminal-fg) 9%, transparent);
@@ -1424,14 +1423,11 @@ html[data-mixdog-mobile-tabs] .terminal-key-bar {
   user-select: none;
   -webkit-user-select: none;
 }
-html[data-mixdog-mobile-tabs] .terminal-key-bar::-webkit-scrollbar {
-  display: none;
-}
 html[data-mixdog-mobile-tabs] .terminal-key-bar-key {
-  flex: 1 0 auto;
-  min-width: var(--mx-touch);
+  flex: 1 1 0;
+  min-width: 0;
   height: var(--mx-touch);
-  padding: 0 10px;
+  padding: 0;
   border: 0;
   /* The app's own button grammar (.browser-pane-nav-button / .browser-tab) in the
      terminal's ink: --mx-radius-md plate, idle ink, resting plate, a stronger one
@@ -1443,18 +1439,6 @@ html[data-mixdog-mobile-tabs] .terminal-key-bar-key {
   font-size: var(--mx-font-item);
   font-weight: var(--mx-weight-regular);
   -webkit-tap-highlight-color: transparent;
-}
-/* A row wider than the screen scrolls under ^C, which stays at the end on an
-   opaque plate. */
-html[data-mixdog-mobile-tabs] .terminal-key-bar-key[data-key="ctrl-c"] {
-  position: sticky;
-  right: 0;
-  z-index: 1;
-  background: linear-gradient(var(--terminal-key-plate), var(--terminal-key-plate)), var(--mx-terminal-bg);
-  /* Covers the 2px gap before it and the bar's 6px end padding after it. */
-  box-shadow:
-    -2px 0 0 var(--mx-terminal-bg),
-    6px 0 0 var(--mx-terminal-bg);
 }
 html[data-mixdog-mobile-tabs] .terminal-key-bar-key:active {
   background: color-mix(in srgb, var(--mx-terminal-fg) 13%, transparent);

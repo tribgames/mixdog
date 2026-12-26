@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback, useEffect } from 'react';
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useLayoutEffect } from 'react';
 import type React from 'react';
 import type { ComposerAttachment } from './composer-support';
 import {
@@ -10,6 +10,7 @@ import {
   stashComposerAttachments,
   stashComposerDraft,
   stashedComposerDraft,
+  subscribeLateDrafts,
   takeDraftPromotion,
   takeStashedComposerAttachments,
 } from './composer-draft';
@@ -111,6 +112,24 @@ export function switchComposerIdentity({
   selector.reset();
   leavePromptHistory(historyNavigation, attachmentsRef.current);
   return promotingDraft;
+}
+
+/** An empty composer shows the draft of its own conversation that reached storage after it opened. */
+export function useLateDraft(
+  identityScope: string,
+  textarea: React.RefObject<HTMLTextAreaElement | null>,
+  draftRef: React.RefObject<string>,
+  setDraft: (draft: string) => void
+) {
+  useLayoutEffect(
+    () =>
+      subscribeLateDrafts((scope, text) => {
+        if (scope !== identityScope || liveDraftText(textarea, draftRef)) return;
+        draftRef.current = text;
+        setDraft(text);
+      }),
+    [identityScope, textarea, draftRef, setDraft]
+  );
 }
 
 // The document listener can survive many composer renders. Keep its

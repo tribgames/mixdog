@@ -29,6 +29,20 @@ function rootOf(row: DesktopSessionSummary, byId: ReadonlyMap<string, DesktopSes
   }
 }
 
+/** The conversations `sessionId` inherited what happened at `at` (ms) from, nearest first: none for what is its own. */
+export function forkSourcesAt(rows: readonly DesktopSessionSummary[], sessionId: string, at: number): string[] {
+  const sources: string[] = [];
+  let id = sessionId;
+  for (;;) {
+    const row = rows.find((candidate) => candidate.id === id);
+    const source = row?.inheritedFromSessionId;
+    if (!row || !source || source === sessionId || sources.includes(source)) return sources;
+    if (row.createdAt && at > row.createdAt) return sources;
+    sources.push(source);
+    id = source;
+  }
+}
+
 function creationTime(row: DesktopSessionSummary) {
   return Number(row.createdAt) || row.updatedAt;
 }
