@@ -301,6 +301,77 @@ fn closing_an_unedited_session_deletes_its_copy_only_while_it_holds_what_mixdog_
     assert_eq!(office.read("out.csv"), "the person's\n");
 }
 
+#[test]
+fn a_document_saved_as_a_named_output_leaves_no_working_copy_beside_it() {
+    let files = |office: &Harness| {
+        let mut names: Vec<String> = mixdog_fsio::read_dir(&Unlaned, &office.docs)
+            .expect("docs")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let source = "a,b\n1,2\n";
+    let office = Harness::new();
+    office.put("hubs.csv", source);
+    let open = || session_of(&office.call(json!({ "action": "open", "path": "hubs.csv", "mode": "portable" })));
+    let set = |session: &str, value: &str| {
+        let operations = json!([{ "op": "set_cell", "cell": "A1", "value": value }]);
+        assert_eq!(office.call(json!({ "action": "batch", "session": session, "operations": operations }))["ok"], true);
+    };
+    let save = |session: &str, output: &str| {
+        let saved = office.call(json!({ "action": "save", "session": session, "output": output }));
+        assert!(saved["output"].as_str().is_some_and(|path| path.ends_with(output)), "{saved}");
+    };
+    let close = |session: &str| assert_eq!(office.call(json!({ "action": "close", "session": session }))["closed"], true);
+
+    // One document filled twice from one session: each output keeps what it was saved with.
+    let session = open();
+    set(&session, "first");
+    save(&session, "one.csv");
+    assert_eq!(files(&office), ["hubs.csv", "one.csv"]);
+    save(&session, "one.csv");
+    set(&session, "second");
+    save(&session, "two.csv");
+    assert_eq!(files(&office), ["hubs.csv", "one.csv", "two.csv"]);
+    assert!(office.read("one.csv").starts_with("first,b") && office.read("two.csv").starts_with("second,b"));
+
+    // An edit that was not saved under a name stays in its copy.
+    set(&session, "third");
+    close(&session);
+    assert!(office.read("hubs.mixdog-edit.csv").starts_with("third,b"));
+
+    // An earlier copy, one another session was opened from and one somebody else changed stay as they are.
+    let session = open();
+    set(&session, "fourth");
+    let reader = office.call(json!({ "action": "open", "path": "hubs.mixdog-edit-2.csv", "mode": "portable", "output": "from-copy.csv" }));
+    save(&session, "four.csv");
+    close(&session);
+    assert!(office.read("hubs.mixdog-edit-2.csv").starts_with("fourth,b"));
+    close(&session_of(&reader));
+    let session = open();
+    set(&session, "fifth");
+    office.put("hubs.mixdog-edit-3.csv", "the person's\n");
+    save(&session, "five.csv");
+    close(&session);
+    assert_eq!(office.read("hubs.mixdog-edit-3.csv"), "the person's\n");
+    assert!(office.read("hubs.mixdog-edit.csv").starts_with("third,b"));
+    assert_eq!(office.read("hubs.csv"), source);
+
+    // An output in the other Hangul format does not hold the copy's bytes: the copy goes when the session ends.
+    let office = Harness::new();
+    let form = crate::hwp_fixture::hwpx(&crate::hwp_fixture::p(&crate::hwp_fixture::t("2025년")));
+    mixdog_fsio::write(&Unlaned, office.docs.join("form.hwpx"), form).expect("write");
+    let session = session_of(&office.call(json!({ "action": "open", "path": "form.hwpx" })));
+    let operations = json!([{ "op": "replace_text", "find": "2025년", "replace": "2026년" }]);
+    assert_eq!(office.call(json!({ "action": "batch", "session": session, "operations": operations }))["ok"], true);
+    office.call(json!({ "action": "save", "session": session, "output": "filled.hwp" }));
+    assert_eq!(files(&office), ["filled.hwp", "form.hwpx", "form.mixdog-edit.hwpx"]);
+    let finished = office.call(json!({ "action": "finalize", "session": session }));
+    assert_eq!(finished["finalized"], true, "{finished}");
+    assert_eq!(files(&office), ["filled.hwp", "form.hwpx"]);
+}
+
 /// Microsoft Office as open sees it, with nothing started.
 struct InstalledOffice;
 
