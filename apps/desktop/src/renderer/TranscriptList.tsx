@@ -202,18 +202,18 @@ function foldedAway(
   return folded;
 }
 
-/** The line over whose work the turn ended with an answer that comes whole under it. */
+/** The line over whose work the turn ended with an answer that comes whole under it, and that answer. */
 function lineAnswered(
   before: readonly TranscriptRowModel[],
   rows: readonly TranscriptRowModel[],
   indexOfKey: (key: unknown) => number
-): unknown {
+): { line: unknown; answer: unknown } | undefined {
   const line = before[lastLine(before)];
   const at = line ? indexOfKey(line.key) : -1;
   const now = rows[at];
   const answer = rows[at + 1];
   if (now?._tag !== 'TurnWork' || now.line || answer?._tag !== 'AssistantPart' || answer.inside) return undefined;
-  return before.some((row) => row.key === answer.key) ? undefined : now.key;
+  return before.some((row) => row.key === answer.key) ? undefined : { line: now.key, answer: answer.key };
 }
 
 /** Whether another turn comes under the row `at`. */
@@ -436,8 +436,7 @@ export function TranscriptList({
   const folds = bandRowsRef.current !== rows && wholeRows(rows) !== rows;
   // As a turn's work folds while it goes on, what its rows give up stays the end's room. Not for a reader who comes back to
   // the end: what he then reads stands there, and what folds is above it.
-  const foldedAwayRef = useRef(0);
-  foldedAwayRef.current =
+  const foldedAwayPx =
     folds &&
     following &&
     prevFollowingRef.current &&
@@ -445,8 +444,7 @@ export function TranscriptList({
     Math.max(lastBand(bandRowsRef.current), lastLine(bandRowsRef.current)) >= 0
       ? foldedAway(bandRowsRef.current, rows, givenUp)
       : 0;
-  const answeredRef = useRef<unknown>(undefined);
-  answeredRef.current = folds ? lineAnswered(bandRowsRef.current, rows, (key) => model.indexOfKey(key)) : undefined;
+  const answered = folds ? lineAnswered(bandRowsRef.current, rows, (key) => model.indexOfKey(key)) : undefined;
 
   const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
   const bandHeight =
@@ -1584,21 +1582,17 @@ export function TranscriptList({
         frame = window.requestAnimationFrame(fill);
       });
     };
-    if (element.style.visibility !== 'hidden') {
-      afterPaint();
-      return () => {
-        window.cancelAnimationFrame(frame);
-        endReadAhead();
-      };
-    }
-    const uncovered = new MutationObserver(() => {
-      if (element.style.visibility === 'hidden') return;
-      uncovered.disconnect();
-      afterPaint();
-    });
-    uncovered.observe(element, { attributes: true, attributeFilter: ['style'] });
+    let uncovered: MutationObserver | undefined;
+    if (element.style.visibility === 'hidden') {
+      uncovered = new MutationObserver(() => {
+        if (element.style.visibility === 'hidden') return;
+        uncovered?.disconnect();
+        afterPaint();
+      });
+      uncovered.observe(element, { attributes: true, attributeFilter: ['style'] });
+    } else afterPaint();
     return () => {
-      uncovered.disconnect();
+      uncovered?.disconnect();
       window.cancelAnimationFrame(frame);
       endReadAhead();
     };
@@ -1717,21 +1711,18 @@ export function TranscriptList({
   const holdAnswerStart = () => {
     const held = openedHeaderRef.current;
     if (held?.until && !held.yielded && turnFollows(rows, model.indexOfKey(held.key))) openedHeaderRef.current = null;
-    const key = answeredRef.current;
-    answeredRef.current = undefined;
-    if (key === undefined || !followingRef.current) return;
-    const header = rowElementsRef.current.get(key);
+    if (!answered || !followingRef.current) return;
+    const header = rowElementsRef.current.get(answered.line);
     const top = viewport.current?.getBoundingClientRect().top;
-    const answer = rows[model.indexOfKey(key) + 1];
-    if (!header?.isConnected || top === undefined || !answer) return;
+    if (!header?.isConnected || top === undefined) return;
     openedHeaderRef.current = {
       header,
-      key,
+      key: answered.line,
       floor: Math.min(0, header.getBoundingClientRect().top - top),
       yielded: false,
       landed: false,
       until: () => {
-        const row = rowElementsRef.current.get(answer.key);
+        const row = rowElementsRef.current.get(answered.answer);
         return !row?.matches(
           '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])'
         );
@@ -1866,8 +1857,7 @@ export function TranscriptList({
       }
       const told = viewportBindingRef.current?.takeChanges() !== undefined;
       const measuredChanged = measureMountedRows(!told || !wasLaidOut || widthChanged);
-      if (foldedAwayRef.current > 0) foldEndRoom(foldedAwayRef.current);
-      foldedAwayRef.current = 0;
+      foldEndRoom(foldedAwayPx);
       holdAnswerStart();
       applySpacers(renderWindow);
       // Rows at the pane's foot begin wherever their height leaves them.

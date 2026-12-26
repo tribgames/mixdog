@@ -3,15 +3,24 @@ import type { FlowWindow, TranscriptFlowModel } from './transcript-flow-virtuali
 import { END_TOLERANCE_PX } from './transcript-follow-rules';
 import type { TranscriptRowModel } from './transcript-rows';
 
+/** Where the row `rows[at]` stood, once it is gone: right under the nearest row over it that is still there; -1 for none. */
+function placeLeft(model: TranscriptFlowModel, rows: readonly TranscriptRowModel[], at: number): number {
+  for (let above = at - 1; above >= 0; above -= 1) {
+    const stays = model.indexOfKey(rows[above]?.key);
+    if (stays >= 0) return stays + 1;
+  }
+  return -1;
+}
+
 /** The room under a followed transcript's rows that the strip above the composer had and gave up as it closed. A send
  *  raises the rows and the strip often closes right after it (the finished list, job or change it carried is gone): with
  *  the end taken back to the composer at once, the rows would drop by what they had just risen. They stay instead, and
  *  what comes next under them, rows or a taller dock, takes the room before it moves anything. The room the working line's
- *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`), and so does what
- *  the turn's work gives up as it folds, open over its line or in the rows that go behind it (`foldEndRoom`). A layout that is no such
- *  growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends it. Once the
- *  reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave them at
- *  the end without it. It ends as they scroll above it, or come back to the end from above it. */
+ *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`), and so does
+ *  what the turn's work gives up as it folds, open over its line or in the rows that go behind it (`foldEndRoom`). A layout
+ *  that is no such growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends
+ *  it. Once the reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave
+ *  them at the end without it. It ends as they scroll above it, or come back to the end from above it. */
 export function useEndRoom({
   model,
   rowsRef,
@@ -97,18 +106,6 @@ export function useEndRoom({
     return true;
   }, [aboveEnd, followingRef]);
 
-  /** Where the marked row stood, once it is gone: right under the nearest row over it that is still there; -1 for none. */
-  const placeLeft = useCallback(
-    (rows: readonly TranscriptRowModel[], at: number): number => {
-      for (let above = at - 1; above >= 0; above -= 1) {
-        const stays = model.indexOfKey(rows[above]?.key);
-        if (stays >= 0) return stays + 1;
-      }
-      return -1;
-    },
-    [model]
-  );
-
   /** Takes what the rows grew by since the last layout out of the room; what folded meanwhile, and was not filled by that,
    *  adds to it. */
   const fillEndRoom = useCallback(() => {
@@ -123,7 +120,7 @@ export function useEndRoom({
     const over = model.totalExtent(bottomInset.current) - height;
     if (roomRef.current > 0 || folded > 0) {
       const own = mark ? model.indexOfKey(mark.rows[mark.at]?.key) : -1;
-      const at = mark && own < 0 && folded > 0 ? placeLeft(mark.rows, mark.at) : own;
+      const at = mark && own < 0 && folded > 0 ? placeLeft(model, mark.rows, mark.at) : own;
       const sameView = mark && Math.abs(width - mark.width) < 0.5 && Math.abs(height - mark.height) < 0.5;
       if (rows.length === 0) roomRef.current = 0;
       else if (reshownRef.current || at < 0 || !sameView) dropEndRoom();
@@ -141,19 +138,7 @@ export function useEndRoom({
       ? model.findRowEndingAfter(over + roomRef.current)
       : Math.max(0, windowRef.current.visibleStart);
     markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
-  }, [
-    aboveEnd,
-    bottomInset,
-    dropEndRoom,
-    followingRef,
-    giveEndRoom,
-    heightRef,
-    model,
-    placeLeft,
-    rowsRef,
-    widthRef,
-    windowRef,
-  ]);
+  }, [aboveEnd, bottomInset, dropEndRoom, followingRef, giveEndRoom, heightRef, model, rowsRef, widthRef, windowRef]);
 
   return { roomRef, giveEndRoom, foldEndRoom, dropEndRoom, scrollFromEnd, leaveEndRoom, fillEndRoom };
 }

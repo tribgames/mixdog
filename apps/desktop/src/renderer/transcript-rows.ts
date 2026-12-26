@@ -1,4 +1,5 @@
 import type { TranscriptItem } from './desktop-types';
+import { toolCallsOf } from './ask-user-record';
 import { CarriedFacts, carriedState, keptFrom, noteCarried } from './list-carry';
 import type { TurnChangesRef } from './turn-changes-model';
 import { completionTone, isTakenOverTurnEnd } from './transcript-primitives';
@@ -347,11 +348,6 @@ export function isTaskReportCard(item: TranscriptItem): boolean {
   );
 }
 
-const callsOf = (item: TranscriptItem): readonly TranscriptItem[] =>
-  item.aggregate === true && Array.isArray(item.toolMembers) && item.toolMembers.length > 0
-    ? (item.toolMembers as TranscriptItem[])
-    : [item];
-
 /** A report that what ran in the background failed, not that it finished or was stopped. */
 function reportsFailure(item: TranscriptItem): boolean {
   if (!isTaskReportCard(item)) return false;
@@ -366,7 +362,7 @@ const reportParts = new WeakMap<TranscriptItem, readonly TranscriptItem[]>();
 
 /** A card of several calls cut around the reports of a failure among them, each an item of its own; any other as it is. */
 function failuresApart(item: TranscriptItem): readonly TranscriptItem[] {
-  const calls = item.kind === 'tool' ? callsOf(item) : [];
+  const calls = item.kind === 'tool' ? toolCallsOf(item) : [];
   if (calls.length < 2 || !calls.some(reportsFailure)) return [item];
   const held = reportParts.get(item);
   if (held) return held;

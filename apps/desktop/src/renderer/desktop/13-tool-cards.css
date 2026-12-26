@@ -2315,15 +2315,6 @@ button[data-copied="true"] > svg {
 .tool-detail-copy[data-copied="true"] {
   color: var(--mx-text);
 }
-.shell-output {
-  overflow: hidden;
-  border: 1px solid var(--mx-border-muted);
-  border-radius: var(--mx-radius-lg);
-  background: transparent;
-}
-.shell-output pre {
-  padding: 12px;
-}
 /* Transcript notices are a card, not bare text: without an inset the copy sat
    flush against the hairline and read as a broken quote block. */
 .notice {

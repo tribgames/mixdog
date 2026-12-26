@@ -123,7 +123,8 @@ export function transcriptRowKind(row: TranscriptRowModel): string {
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':
-      if (row.line || row.made) return row.line ? 'tool:line' : 'tool:made';
+      if (row.line) return 'tool:line';
+      if (row.made) return 'tool:made';
       return `tool:${Math.min(9, groupSteps(row).length)}${row.bare || row.apart ? ':bare' : ''}`;
     case 'Error':
       return 'error';

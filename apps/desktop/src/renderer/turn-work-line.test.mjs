@@ -39,7 +39,7 @@ const seconds = (text) => {
 };
 
 /** Draws a turn as it goes on, second by second: `steps` gives, by the second each begins, its rows and its live reply. */
-async function drawn(t, steps, until, style = 'concise') {
+async function drawn(t, steps, until) {
   mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: NOW });
   t.after(() => mock.timers.reset());
   const host = document.createElement('div');
@@ -75,7 +75,7 @@ async function drawn(t, steps, until, style = 'concise') {
         ...(busy ? { spinner: { active: true, startedAt: NOW, mode, ...extra } } : {}),
       };
       const options = { snapshot, optimisticActivityStartedAt: 0 };
-      const nodes = fold(rows, { style, chosen: new Map(), waits: false })
+      const nodes = fold(rows, { style: 'concise', chosen: new Map(), waits: false })
         .filter(({ _tag }) => _tag === 'TurnWork' || _tag === 'Thinking')
         .map((row) => {
           const line = row.line ? (line) => hostedLineNode(row, options, line) : undefined;

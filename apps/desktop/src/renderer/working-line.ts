@@ -224,7 +224,7 @@ function useToldWords(
   folds: boolean
 ): LineWords | null {
   const outcomeUnknown = useToolOutcomeUnknown();
-  const calls = useMemo(() => (work ? callsMade(work.items) : []), [work]);
+  const calls = work ? callsMade(work.items) : [];
   const last = work && groupSteps(work).at(-1);
   const [titleOf] = useState(titleReader);
   const title = useLiveThought(sessionId, !folds && isThought(last) ? last : undefined, titleOf);
@@ -242,7 +242,7 @@ function useToldWords(
  *  model thinks: over a turn's folded work (`TurnWorkRow`), once a thought has gone on for a while. */
 const WORDS_STAND_MS = 650;
 const SILENCE_MS = 1_000;
-export const THOUGHT_MS = 5_000;
+const THOUGHT_MS = 5_000;
 
 /** `null`: the model thinks. */
 type Shown = LineWords | null;

@@ -1220,7 +1220,7 @@ export function LiveActivity({
   if (compactingSince > 0) elapsedMs = Math.max(0, nowMs - compactingSince);
   else if (heldTurn?.from) elapsedMs = Math.max(0, nowMs - heldTurn.from - personWaitMs(heldTurn.activity, nowMs));
   else if (startedAt) elapsedMs = Math.max(0, nowMs - startedAt - personWaitMs(activity, nowMs));
-  const states = verb !== null;
+  const words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
   let metaActivity = activity;
   if (activity) {
     heldActivityRef.current = { session: liveSessionId, activity, from: startedAt };
@@ -1229,7 +1229,7 @@ export function LiveActivity({
   }
   // The row names the turn's time and output once it has worked LIVE_META_AFTER_MS; the clock hides while the turn waits on
   // the person, whose wait its time leaves out.
-  const metaShown = elapsedMs >= LIVE_META_AFTER_MS && (states || !folds || lineWords !== null);
+  const metaShown = elapsedMs >= LIVE_META_AFTER_MS && (!folds || words !== null);
   const waitingOnPerson = compactingSince === 0 && Number(asRecord(metaActivity)?.pausedSince) > 0;
   const { line: activityMeta, quietParts } = liveActivityMeta({
     elapsedMs: metaShown && !waitingOnPerson ? elapsedMs : 0,
@@ -1243,7 +1243,6 @@ export function LiveActivity({
   const reasoning = publicThinkingSummary(snapshot.thinking);
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
-  const words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
   // Where work folds, nothing stands under a text being written, but the band keeps its room.
   if (writing && folds && !fold && verb === null) return <span className="sr-only">{t('Writing')}</span>;
   const persistent = persistentTurn ? '' : undefined;

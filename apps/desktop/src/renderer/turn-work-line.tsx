@@ -13,10 +13,10 @@ import { chooseWork, slideAfterWords, thoughtSummary, type WorkingLine } from '.
 
 /** What the line says once its work is over: how long that took, what woke its turn, how many tools it used. */
 export function turnWorkLabel(row: TurnWorkRow, style: ReplyStyle): string {
-  const tools = Number(row.tools) || 0;
   if (row.thoughts)
     return thoughtSummary(row.rows.flatMap((own) => (own._tag === 'ToolActivity' ? groupSteps(own) : [])));
   const elapsed = formatTurnDuration((row.end ? finishedTurnMs(row.end) : row.ms) || 0);
+  const { tools = 0 } = row;
   const used = tools > 0 ? t('{{count}} tools used', { count: tools }) : '';
   const { agent = 0, shell = 0, other = 0 } = row.woke ?? {};
   const said = [

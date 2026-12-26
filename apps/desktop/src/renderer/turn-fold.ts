@@ -51,8 +51,9 @@ function countReports(items: readonly TranscriptItem[], into: WokenBy): void {
   }
 }
 
-/** The key of the row a drawn row was made of, where the two differ. */
+/** The key of the row a drawn row was made of. */
 const madeOf = new WeakMap<Row, string>();
+const sourceOf = (row: Row): string => madeOf.get(row) ?? row.key;
 const cutRows = new WeakMap<ToolActivityRow, readonly ToolActivityRow[]>();
 const openRows = new WeakMap<Row, { bare: boolean; rows: Rows }>();
 const madeRows = new WeakMap<ToolActivityRow, ToolActivityRow>();
@@ -69,7 +70,6 @@ function cut(row: ToolActivityRow, apart: (step: TranscriptItem) => unknown): re
   }
   if (runs.length < 2) return [row];
   const { steps: _steps, open, line: _line, ...own } = row;
-  const source = madeOf.get(row);
   return runs.map((steps, at) => {
     const calls = steps.filter((step) => !isThought(step));
     const part: ToolActivityRow = {
@@ -79,7 +79,7 @@ function cut(row: ToolActivityRow, apart: (step: TranscriptItem) => unknown): re
       ...(calls.length === steps.length ? {} : { steps }),
       ...(open && at === runs.length - 1 ? { open } : {}),
     };
-    if (at > 0 || source !== undefined) madeOf.set(part, source ?? row.key);
+    madeOf.set(part, sourceOf(row));
     return part;
   });
 }
@@ -103,7 +103,7 @@ function openedRows(row: Row, bare: boolean): Rows {
   if (row._tag === 'ToolActivity') {
     rows = cut(row, (step) => (isThought(step) ? undefined : 'calls')).map((part) => {
       const inside: ToolActivityRow = { ...part, inside: true, ...(bare ? { bare } : {}) };
-      if (madeOf.has(part)) madeOf.set(inside, madeOf.get(part) as string);
+      madeOf.set(inside, sourceOf(part));
       return inside;
     });
   } else if (row._tag === 'AssistantPart') rows = [{ ...row, inside: true }];
@@ -115,7 +115,7 @@ function openedRows(row: Row, bare: boolean): Rows {
 export const isInside = (row: Row | undefined): boolean => row !== undefined && 'inside' in row && row.inside === true;
 
 /** A row of calls, which stand with the words, the thought or the report they came from. */
-const isCalls = (row: Row | undefined): boolean =>
+const isCalls = (row: Row | undefined): row is ToolActivityRow =>
   row?._tag === 'ToolActivity' && !stepsOf(row).every((step) => isThought(step) || isReport(step));
 
 /** Whether an opened row stands right under what led to it. */
@@ -148,10 +148,10 @@ export function workSign(row: Row, next: Row | undefined): WorkSign {
   if (steps.length > 0 && steps.every(isReport)) return 'reply';
   if (row._tag === 'ToolActivity' && steps.every(isThought)) return 'think';
   const calls = isCalls(row) ? row : next;
-  if (!calls || !isInside(calls) || !isCalls(calls)) return 'say';
-  const kinds = flattenedToolActivityItems(itemsOf(calls))
-    .filter((step) => !isThought(step))
-    .map(({ name, args }) => desktopToolActivityCategory(name, args));
+  if (!isCalls(calls) || !isInside(calls)) return 'say';
+  const kinds = flattenedToolActivityItems(calls.items).map(({ name, args }) =>
+    desktopToolActivityCategory(name, args)
+  );
   return kinds.includes('Patch') ? 'edit' : (SIGNS[kinds[0] ?? ''] ?? 'use');
 }
 
@@ -159,7 +159,7 @@ function madeRow(row: ToolActivityRow): ToolActivityRow {
   let made = madeRows.get(row);
   if (!made) {
     made = { ...row, made: true };
-    if (madeOf.has(row)) madeOf.set(made, madeOf.get(row) as string);
+    madeOf.set(made, sourceOf(row));
     madeRows.set(row, made);
   }
   return made;
@@ -413,14 +413,13 @@ function foldRun(
       entries.map(({ row }) => chosen.get(row.key)).find((said) => said !== undefined) ?? (stopped && isLast);
     const steps = entries.flatMap(({ row, does }) => (does === 'work' ? itemsOf(row) : []));
     const thoughts = steps.every(isThought);
-    const words = entries.filter(isWord);
     // With the answer alone chosen the words stand until the turn does work of its own.
     const shows =
       !live || style === 'concise' || entries.every((entry) => entry.does !== 'work' || isReportEntry(entry));
-    const newest = isLast && shows && !answer ? words.at(-1)?.row : undefined;
-    const stands = ({ row, does }: Entry) =>
-      does === 'kept' || (does === 'text' && (row === newest || stays.has(row.key)));
-    const shown = open ? [] : [...words, ...entries.filter(({ does }) => does === 'kept')].filter(stands);
+    const newest = isLast && shows && !answer ? entries.findLast(isWord)?.row : undefined;
+    const stands = (entry: Entry) =>
+      entry.does === 'kept' || (isWord(entry) && (entry.row === newest || stays.has(entry.row.key)));
+    const shown = open ? [] : entries.filter(stands);
     const tail = entries.findLast(({ does }) => does !== 'kept');
     const trailing = isLast && tail?.does === 'text' ? tail.row : undefined;
     const work = entries.findLast(({ row }) => row._tag === 'ToolActivity')?.row as ToolActivityRow | undefined;
@@ -594,7 +593,7 @@ export function noteFoldedAs(list: Rows, rows: Rows): void {
 export const silentEndsOf = (rows: Rows): ReadonlyMap<string, TranscriptItem> => silences.get(rows) ?? NO_SILENCE;
 
 const wholePlaces = carriedFirsts((row: Row) => row.key);
-const shownPlaces = carriedFirsts((row: Row) => (row._tag === 'TurnWork' ? undefined : (madeOf.get(row) ?? row.key)));
+const shownPlaces = carriedFirsts((row: Row) => (row._tag === 'TurnWork' ? undefined : sourceOf(row)));
 /** The line each folded row stands behind, by the key of the row. */
 const linePlaces = carriedState<Row, CarriedFacts<string, number>>({
   make: () => new CarriedFacts(),
@@ -612,7 +611,7 @@ export function wholeIndex(rows: Rows, index: number): number {
   const whole = wholeRows(rows);
   const row = rows[index] as Row;
   if (whole === rows) return index;
-  return row._tag === 'TurnWork' ? -1 : (wholePlaces(whole).get(madeOf.get(row) ?? row.key) ?? -1);
+  return row._tag === 'TurnWork' ? -1 : (wholePlaces(whole).get(sourceOf(row)) ?? -1);
 }
 
 /** Where `whole[at]` is drawn among `rows`: the last row made of it, else the line it is folded behind, else the row it
@@ -657,8 +656,6 @@ export function handoffsShown(rows: Rows): ReadonlyMap<number, readonly Handoff[
 
 export const handoffsShownAt = (rows: Rows, index: number): readonly Handoff[] =>
   handoffsShown(rows).get(index) ?? NO_HANDOFFS;
-
-const sourceOf = (row: Row): string => madeOf.get(row) ?? row.key;
 
 const behind = (row: TurnWorkRow): Rows => row.rows.flatMap((own) => openedRows(own, row.thoughts === true));
 
