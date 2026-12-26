@@ -64,6 +64,12 @@ keepSidebarPart('mixy', {
     publishMixyStatus(value);
     stored = true;
   },
+  clear() {
+    const asked = status.created !== null || reading !== null || retryTimer !== null;
+    resetMixyStatus();
+    // Its readers ask once, as they mount: the next PC is asked for them.
+    if (asked) requestMixyStatus(readingApi);
+  },
 });
 
 /** Waits before each new read after a failed one (the last one repeats). A
@@ -76,7 +82,7 @@ let retryTimer: ReturnType<typeof setTimeout> | null = null;
  *  answers, retries or ends the current one. */
 let generation = 0;
 
-/** Tests: back to unread. */
+/** Back to unread. */
 export function resetMixyStatus(value: Partial<MixyStatus> | null = null): void {
   status = value ? { ...UNREAD, ...value } : UNREAD;
   stored = false;

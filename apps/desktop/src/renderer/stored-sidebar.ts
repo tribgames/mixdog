@@ -5,6 +5,8 @@ export interface SidebarPart {
   read(): unknown;
   /** Shows what was stored, until the PC answers. */
   show(value: unknown): void;
+  /** Drops what the PC stored or answered: its pairing ended. */
+  clear(): void;
 }
 
 export type StoredSidebar = Readonly<Record<string, unknown>>;
@@ -24,4 +26,9 @@ export function readSidebarParts(): StoredSidebar {
 export function showStoredSidebar(stored: StoredSidebar): void {
   shown = stored;
   for (const [name, part] of parts) if (name in stored) part.show(stored[name]);
+}
+
+export function clearSidebarParts(): void {
+  shown = {};
+  for (const part of parts.values()) part.clear();
 }

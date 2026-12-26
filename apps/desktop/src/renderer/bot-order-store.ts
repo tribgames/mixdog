@@ -31,7 +31,7 @@ function publish(next: readonly string[]): void {
   for (const listener of listeners) listener();
 }
 
-/** Tests: back to no stored order, as a fresh window. */
+/** Back to no stored order, as a fresh window. */
 export function resetBotOrder(): void {
   generation += 1;
   loaded = false;
@@ -96,6 +96,7 @@ keepSidebarPart('botOrder', {
   show(value) {
     if (!loaded) publish(parseBotOrder(value));
   },
+  clear: resetBotOrder,
 });
 
 /** Read the host's order. An older host has none: keep what is shown. */

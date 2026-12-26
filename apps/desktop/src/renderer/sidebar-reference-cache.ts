@@ -333,6 +333,11 @@ export function adoptSidebarReferenceHost(api: SidebarReferenceApi | undefined):
   hostBound = true;
   followPushedSections(api);
   if (!rebind) return false;
+  dropHostSnapshots();
+  return true;
+}
+
+function dropHostSnapshots(): void {
   const affected = [...new Set([...entries.keys(), ...failures.keys(), ...inflight.keys()])];
   entries.clear();
   clearExpiryTimers();
@@ -343,7 +348,6 @@ export function adoptSidebarReferenceHost(api: SidebarReferenceApi | undefined):
     queueMicrotask(() => {
       for (const key of affected) notify(key);
     });
-  return true;
 }
 
 function hasSidebarReference(key: SidebarReferenceKey): boolean {
@@ -398,6 +402,7 @@ keepSidebarPart('agents', {
     entries.set('agents', { value: rows(value), updatedAt: clock(), invalid: true });
     notify('agents');
   },
+  clear: dropHostSnapshots,
 });
 
 export function readSidebarReference<K extends SidebarReferenceKey>(key: K): SidebarReferenceValues[K] {
