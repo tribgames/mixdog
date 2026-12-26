@@ -10,6 +10,7 @@ import {
   openUnattributed,
   opened,
   quotaApi,
+  quotaClock,
   quotaWorld,
   resetAt,
   t,
@@ -17,32 +18,30 @@ import {
   usageMoney,
 } from './quota-usage-surface-fixtures.mjs';
 
-test('the five-hour window reads its used share, allowance and unvalued cost', async (context) => {
+test('the running window leads with what is left and its reset, then the allowance and an unvalued cost', async (context) => {
   const { calls, responses } = await openClaudeFiveHour(context);
   assert.deepEqual(calls.at(-1), { provider: 'anthropic-oauth', account: '', window: '5H', view: 'window' });
-  assert.deepEqual(texts('.stats-card small'), [t('Used'), t('Allowance to reset'), t('Est. value'), t('Per 1%')]);
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '30%');
-  assert.equal(
-    document.querySelectorAll('.stats-card > b')[1].textContent,
-    t('{{percent}} an hour', { percent: '20%' })
-  );
+  assert.deepEqual(texts('.stats-card small'), [
+    t('Remaining'),
+    t('Until reset'),
+    t('Allowance to reset'),
+    t('Est. value'),
+  ]);
+  assert.deepEqual(texts('.stats-card > b'), ['70%', '3h 30m', t('{{percent}} an hour', { percent: '20%' }), '—']);
   assert.equal(
     document.querySelectorAll('.stats-card')[1].querySelector('em').textContent,
-    t('{{time}} left', { time: '3h 30m' })
+    quotaClock(resetAt, responses.at(-1).generatedAt)
   );
   const { summary } = responses.at(-1);
   assert.equal(summary.costPerPercent, null);
   const notEnough = t('Not enough measured usage to estimate.');
-  for (const index of [2, 3]) {
-    assert.equal(document.querySelectorAll('.stats-card > b')[index].textContent, '—');
-    assert.equal(document.querySelectorAll('.stats-card')[index].querySelector('em'), null, 'no note per figure');
-  }
-  assert.deepEqual(texts('.stats-note'), [notEnough], 'the note both figures share reads once, under the row');
+  assert.equal(document.querySelectorAll('.stats-card')[3].querySelector('em'), null, 'no rate is made up');
+  assert.deepEqual(texts('.stats-note'), [notEnough], 'why it has no value reads once, under the row');
   assert.equal(document.querySelectorAll('.stats-card')[0].dataset.tone, 'danger');
 });
 
 test('the five-hour chart draws the measured line, the forecast, the models and the slots', async (context) => {
-  await openClaudeFiveHour(context);
+  const { responses } = await openClaudeFiveHour(context);
   assert.deepEqual(texts('.quota-mix li > b'), ['20%', '10%', '70%']);
   assert.equal(
     [...document.querySelectorAll('.quota-trend header *')].some((node) => node.textContent === t('Trend')),
@@ -53,6 +52,9 @@ test('the five-hour chart draws the measured line, the forecast, the models and 
   assert.ok(document.querySelector('.quota-chart-line').getAttribute('d'));
   assert.match(document.querySelector('.quota-chart-forecast').getAttribute('d'), /L666\.7,0\.0$/);
   assert.ok(document.querySelector('.quota-chart-pace'));
+  const runsOut = t('Runs out {{time}}', { time: quotaClock(responses.at(-1).forecast.exhaustAt, now) });
+  assert.equal(document.querySelector('.quota-chart').textContent.includes(runsOut), false);
+  assert.equal(document.querySelector('.quota-chart-dot-target').getAttribute('aria-label'), runsOut);
   assert.equal(document.querySelectorAll('.quota-chart-stack').length, 2);
   assert.equal(document.querySelectorAll('.quota-legend li').length, 2);
   assert.equal(document.querySelectorAll('.quota-legend li > i[data-series]').length, 2);
@@ -154,11 +156,11 @@ test('subscription values distinguish recorded money, inferred outside use and t
   focusQuotaUsage('anthropic-oauth');
   await render({ surface: 'stats', open: true, onClose() {}, api });
   const cards = document.querySelectorAll('.stats-card');
-  assert.match(cards[2].querySelector('b').textContent, /^\$/);
-  const amount = Number(cards[2].querySelector('b').textContent.replace(/[^0-9.]/g, ''));
+  assert.match(cards[3].querySelector('b').textContent, /^\$/);
+  const amount = Number(cards[3].querySelector('b').textContent.replace(/[^0-9.]/g, ''));
   assert.ok(amount > 95 && amount < 105, 'before 100%, the card shows the full-limit estimate');
-  assert.equal(cards[2].querySelector('em'), null, 'no forecast sentence or breakdown under the amount');
-  assert.ok(cards[2].querySelector('b').title.includes(`${t('Recorded value')}: ${usageMoney(30)}`));
+  assert.equal(cards[3].querySelector('em').textContent, `${t('Per 1%')} ${usageMoney(1)}`);
+  assert.ok(cards[3].querySelector('b').title.includes(`${t('Recorded value')}: ${usageMoney(30)}`));
   const outside = [...document.querySelectorAll('.quota-table .stats-model-row')].find(
     (row) => row.firstElementChild.textContent === t('Outside Mixdog')
   );

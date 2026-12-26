@@ -878,7 +878,7 @@ test('every summary figure is a framed card, the cards share one height, and the
   const { page, errors } = await openSurface(t);
   const surfaces = [
     { kind: 'token usage', render: () => window.renderStats(), notes: 0 },
-    { kind: 'OAuth usage', render: (value) => window.renderQuota(value), notes: 2 },
+    { kind: 'OAuth usage', render: (value) => window.renderQuota(value), notes: 3 },
   ];
   for (const width of [375, 1160]) {
     await page.setViewport({ width, height: 900 });
@@ -981,7 +981,7 @@ test('the subscription cards hold their height while loading, so the notes arriv
     );
     const loading = await measure();
     await page.evaluate(() => window.releaseQuota());
-    await page.waitForFunction(() => document.querySelectorAll('.stats-card > em').length === 2, { timeout: 5000 });
+    await page.waitForFunction(() => document.querySelectorAll('.stats-card > em').length === 3, { timeout: 5000 });
     const loaded = await measure();
     const label = `at ${width}px: ${JSON.stringify({ loading, loaded })}`;
     assert.equal(loading.notes, 0, `the notes wait for the data ${label}`);

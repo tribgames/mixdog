@@ -4,6 +4,7 @@ import { act } from 'react';
 import {
   CommandSurface,
   adoptSidebarReferenceHost,
+  axisLabels,
   button,
   harness,
   periodOptions,
@@ -61,6 +62,17 @@ test('unmeasured Cursor usage is not displayed as zero cache, zero hit rate or a
       ),
     false
   );
+});
+
+test('a request counted by its part inside the period reads as a whole one', async (context) => {
+  const render = harness(context);
+  const stats = snapshot();
+  stats.providers = [{ ...stats.providers[0], turns: 0.2 }];
+  stats.totals = { ...stats.totals, turns: 21263.528 };
+  await render({ data: { getUsageStats: stats }, request: async () => stats });
+  const cards = [...document.querySelectorAll('.stats-card > b')].map((node) => node.textContent);
+  assert.ok(cards.includes('21,264'), cards.join());
+  assert.equal(document.querySelector('.stats-provider tr').cells[2].textContent, '1');
 });
 
 test('API-only catalog estimates are not labeled subscription value, estimated or no bill', async (context) => {
@@ -170,8 +182,9 @@ test('models start expanded, request counts lead numeric columns, and cache hits
   assert.equal(document.querySelectorAll('.stats-model-row')[0].cells[3].textContent, '42');
   const providerRow = document.querySelector('.stats-provider tr');
   assert.deepEqual(
-    [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent),
-    ['00:00', '23:00']
+    axisLabels(),
+    ['03:00', '07:00', '11:00', '15:00', '19:00', '23:00'],
+    'at most seven labels, counted back from the last hour'
   );
   assert.equal(providerRow.cells[2].textContent, '1');
   // Input = 1,000 fresh + 800 written to cache; the split lives in the tooltip.

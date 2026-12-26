@@ -8,7 +8,7 @@ import { prefetchQuotaUsage } from './quota-usage-cache.ts';
 import { applyAccountUsageWindows } from './usage-dashboard-store.ts';
 import { t } from './i18n.ts';
 import { usageMoney } from './usage-format.ts';
-import { quotaValue } from './quota-usage-model.ts';
+import { quotaClock, quotaValue } from './quota-usage-model.ts';
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -347,6 +347,7 @@ export {
   peekQuotaFocus,
   prefetchQuotaUsage,
   quotaApi,
+  quotaClock,
   quotaValue,
   quotaWorld,
   resetAt,
