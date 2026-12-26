@@ -31,6 +31,7 @@ import {
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { classes } from './classes';
 import { Button } from './primitives';
+import { pullAway } from './pull-away';
 import './dialog.css';
 
 /** `large` 1040 x 760: usage, statistics. `middle` 800: context and the editors. `small` 520: a few fields. `question`
@@ -62,6 +63,12 @@ interface DialogProps {
   flush?: boolean;
   /** A `middle` one as high as a `large` one, whatever it holds. */
   tall?: boolean;
+  /** The children fill the card to its edges, under the badge and the close button, and the title is only read out (an
+   *  update's popup). On a phone it is a sheet at the foot of the screen, which a finger pulls away. */
+  poster?: boolean;
+  /** It takes the place of a popup or of the starter guide, in one frame: their dimmed ground stays, and whoever opened
+   *  the first of them hands the focus back. */
+  follows?: boolean;
 
   /** The button at the end. Without an `onClick` it submits the form. */
   main?: { label: string; onClick?(): void; disabled?: boolean; busy?: boolean; danger?: boolean };
@@ -116,6 +123,8 @@ export function Dialog({
   children,
   flush = false,
   tall = false,
+  poster = false,
+  follows = false,
   main,
   cancel,
   onSubmit,
@@ -134,7 +143,8 @@ export function Dialog({
     isPhoneSurfaceMarked() ? null : (anchor?.current?.closest<HTMLElement>('.pane-cell') ?? null)
   );
   const [asking, setAsking] = useState(del?.asking ?? false);
-  const fill = usePhoneSurfaceMarked() && size !== 'question';
+  const phone = usePhoneSurfaceMarked();
+  const fill = phone && size !== 'question' && !poster;
   const close = () => {
     if (!locked) onClose();
   };
@@ -149,6 +159,8 @@ export function Dialog({
   useLayoutEffect(() => (pane && layer.current ? centreOnPaneSurface(pane, layer.current) : undefined), [pane]);
   useLayoutEffect(() => (fill ? coverConversation(layer.current) : undefined), [fill]);
   useMoreBelow(card, body, Boolean(onSubmit));
+  const sheet = phone && poster;
+  useEffect(() => (sheet && card.current ? pullAway(card.current, () => closeNow.current()) : undefined), [sheet]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page behind and the focus are taken once, as it opens
   useEffect(() => {
     const root = layer.current;
@@ -170,7 +182,7 @@ export function Dialog({
     return () => {
       document.removeEventListener('keydown', onKeyDown);
       release?.();
-      refocusAfterModal(opener);
+      if (!follows) refocusAfterModal(opener);
     };
   }, []);
 
@@ -210,12 +222,20 @@ export function Dialog({
       ref={layer}
       className={pane ? 'pane-dialog-layer mx-dialog-room' : 'mx-dialog-layer mx-dialog-room'}
       data-fill={fill ? '' : undefined}
+      data-poster={poster ? '' : undefined}
+      data-follows={follows ? '' : undefined}
       {...scrimDismiss(close)}
       onKeyDown={onKeyDown}
     >
       <Card
         ref={card as RefObject<HTMLFormElement | null>}
-        className={classes('mx-dialog-card', `is-${size}`, tall && 'is-tall', Boolean(rail) && !fill && 'has-rail')}
+        className={classes(
+          'mx-dialog-card',
+          `is-${size}`,
+          tall && 'is-tall',
+          poster && 'is-poster',
+          Boolean(rail) && !fill && 'has-rail'
+        )}
         role={question ? 'alertdialog' : 'dialog'}
         aria-modal={pane ? undefined : 'true'}
         aria-labelledby={`${id}-title`}
@@ -243,8 +263,8 @@ export function Dialog({
           {tools && <div className="mx-dialog-tools">{tools}</div>}
           {!fill && closeButton}
         </header>
-        <div ref={body} className={classes('mx-dialog-main', flush && 'is-flush')}>
-          {flush ? (
+        <div ref={body} className={classes('mx-dialog-main', (flush || poster) && 'is-flush')}>
+          {flush || poster ? (
             children
           ) : (
             <div className="mx-dialog-content">

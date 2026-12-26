@@ -4,7 +4,12 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { parseEncodedImageDimensions } from '../apps/desktop/src/main/capture-image-worker.ts';
-import { readBanner } from '../apps/desktop/src/renderer/settings/changelog.ts';
+import {
+  DRAWN_PICTURES,
+  drawnName,
+  RELEASE_PLACES,
+  readBanner,
+} from '../apps/desktop/src/renderer/settings/changelog.ts';
 import { settingsCategoriesForSurface } from '../apps/desktop/src/renderer/settings/settings-items.ts';
 
 /** Non-English UI languages (the keys of CATALOGS in the desktop i18n.ts). */
@@ -157,8 +162,8 @@ const BANNER_ITEMS_MAX = 4;
 const BANNER_WIDTHS = { title: 40, text: 100 };
 const WIDE = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/gu;
 const widthOf = (text) => [...text].length + (text.match(WIDE)?.length ?? 0);
-/** What an item's `open` can name: the pages Settings lists on the PC. */
-const PLACES = settingsCategoriesForSurface(false).map(({ value }) => `settings:${value}`);
+/** What an item's `open` can name: the pages Settings lists on the PC, a panel, a window. */
+const PLACES = [...settingsCategoriesForSurface(false).map(({ value }) => `settings:${value}`), ...RELEASE_PLACES];
 
 /** The banner's own rules, alike in every language. */
 function checkBannerWords(label, { notes, items, unread }, problems) {
@@ -220,7 +225,13 @@ export function checkBanners(englishText, { includeUnreleased = false, readPictu
     }
     items.forEach(({ picture, open }, index) => {
       const at = `${key}: banner item ${index + 1}`;
-      if (picture && !PICTURE_NAME.test(picture)) {
+      const drawn = drawnName(picture);
+      if (drawn !== null) {
+        if (!DRAWN_PICTURES.includes(drawn)) {
+          const known = DRAWN_PICTURES.map((name) => `drawn:${name}`).join(', ');
+          problems.push(`${at}: the app draws no picture ${JSON.stringify(picture)}, expected one of ${known}`);
+        }
+      } else if (picture && !PICTURE_NAME.test(picture)) {
         problems.push(`${at}: picture ${JSON.stringify(picture)} is not a file name (lower case, .png, .jpg or .webp)`);
       } else if (picture) {
         const bytes = readPicture(picture);

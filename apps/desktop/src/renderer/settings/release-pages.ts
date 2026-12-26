@@ -19,10 +19,11 @@ interface Drag {
   trail: { x: number; at: number }[];
 }
 
-/** Turns the pages of a banner's strip, which stand side by side. Everything moves it alike: it stands some points beside
- *  its page, and glides back to none. `onTurn` tells the page as soon as the strip leaves for it. */
+/** Turns the pages of a popup's strip, which stand side by side, by a drag anywhere on its `card`. Everything moves the
+ *  strip alike: it stands some points beside its page, and glides back to none. `onTurn` tells the page as soon as the
+ *  strip leaves for it. */
 export function turnPages(
-  banner: HTMLElement,
+  card: HTMLElement,
   strip: HTMLElement,
   count: number,
   onTurn: (page: number) => void
@@ -70,7 +71,7 @@ export function turnPages(
     else stand(0, true);
   };
 
-  const { on, off } = listening(banner);
+  const { on, off } = listening(card);
   let drag: Drag | null = null;
   /** The last press carried the strip: a click it still ends in, as on iOS, presses nothing. */
   let carried = false;
@@ -86,7 +87,7 @@ export function turnPages(
     const end = trail.at(-1);
     if (!end) return;
     carried = true;
-    delete banner.dataset.carried;
+    delete card.dataset.carried;
     const first = trail.find((place) => timeStamp - place.at < 100) ?? end;
     const speed = type === 'pointerup' ? (end.x - first.x) / Math.max(1, timeStamp - first.at) : 0;
     letGo(from + end.x - x, speed);
@@ -94,7 +95,7 @@ export function turnPages(
   on('pointermove', (event) => {
     const { pointerId, buttons, clientX: x, clientY: y, timeStamp: at } = event;
     if (pointerId !== drag?.id) return;
-    // Its button came up unseen: outside the banner before the drag took the pointer, or while another one was down.
+    // Its button came up unseen: outside the card before the drag took the pointer, or while another one was down.
     if (!(buttons & 1)) {
       endDrag(event);
       return;
@@ -108,8 +109,8 @@ export function turnPages(
         return;
       }
       drag = { ...drag, x, from: hold(), trail: [{ x: drag.x, at: drag.at }] };
-      banner.setPointerCapture(pointerId);
-      banner.dataset.carried = '';
+      card.setPointerCapture(pointerId);
+      card.dataset.carried = '';
     }
     drag.trail = [...drag.trail.filter((place) => at - place.at < 80), { x, at }];
     carry(drag.from + x - drag.x);
@@ -117,8 +118,8 @@ export function turnPages(
   on('pointerup', endDrag);
   on('pointercancel', endDrag);
   on('lostpointercapture', (event) => {
-    // What a finger came down on loses it to the banner first.
-    if (event.target === banner) endDrag(event);
+    // What a finger came down on loses it to the card first.
+    if (event.target === card) endDrag(event);
   });
   on(
     'click',
@@ -199,7 +200,7 @@ function listening(target: HTMLElement) {
   };
 }
 
-/** The banner stands under the panel's list, not in it: an upward or downward scroll over the banner goes on in the list. */
+/** The small card stands under the panel's list, not in it: an upward or downward scroll over it goes on in the list. */
 export function scrollPanelList(banner: HTMLElement): () => void {
   const { on, off } = listening(banner);
   const scroll = (top: number) => {
@@ -225,7 +226,7 @@ export function scrollPanelList(banner: HTMLElement): () => void {
   on(
     'touchmove',
     ({ touches }) => {
-      if (!('carried' in banner.dataset)) scroll(last - touches[0].clientY);
+      scroll(last - touches[0].clientY);
       last = touches[0].clientY;
     },
     { passive: true }

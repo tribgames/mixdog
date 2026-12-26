@@ -223,6 +223,47 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
   background: var(--mx-window-band);
 }
 
+/* Its children lie under its head, to the card's edges; the title is only read out. */
+.mx-dialog-card.is-poster {
+  --top: 12px;
+  position: relative;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head {
+  position: absolute;
+  z-index: 1;
+  inset: 0 0 auto;
+  align-items: center;
+  min-height: 0;
+  padding: var(--top);
+  pointer-events: none;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head > .mx-dialog-name {
+  min-height: 0;
+}
+.mx-dialog-card.is-poster > .mx-dialog-head button {
+  pointer-events: auto;
+}
+.is-poster > .mx-dialog-head > .mx-dialog-name > h2 {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.is-poster > .mx-dialog-main {
+  overflow: hidden auto;
+  scrollbar-width: none;
+}
+
+/* The ground stands already, and so does the plate: only what lies on it comes. */
+.mx-dialog-room[data-follows]:not(#_),
+.mx-dialog-room[data-follows] > .mx-dialog-card {
+  animation: none;
+}
+.mx-dialog-room[data-follows] > .mx-dialog-card > * {
+  animation: mx-scrim-in var(--mx-motion-slow) var(--mx-ease-standard);
+}
+
 /* A phone: everything but a question is a page of its own behind a back arrow. */
 html[data-mixdog-mobile-tabs] .mx-dialog-room[data-fill]:not(#_) {
   bottom: auto;
@@ -300,4 +341,29 @@ html[data-mixdog-mobile-tabs] .is-question > .mx-dialog-head > .mx-dialog-close:
   width: var(--mx-touch);
   height: var(--mx-touch);
   margin-block: -6px;
+}
+/* A sheet at the foot of the screen. A low one scrolls, and the finger is the scroll's. */
+html[data-mixdog-mobile-tabs] .mx-dialog-room[data-poster]:not(#_) {
+  place-items: end stretch;
+  padding: 0;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
+  --top: 16px;
+  width: 100%;
+  max-height: calc(var(--mx-visible-height) * 0.9);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border: 0;
+  border-radius: var(--mx-radius-sheet) var(--mx-radius-sheet) 0 0;
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 32%);
+  touch-action: none;
+  animation: mx-sheet-in var(--mx-motion-slow) var(--mx-ease-emphasized);
+  transition: translate var(--mx-motion-slow) var(--mx-ease-emphasized);
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster[data-pulled] {
+  transition: none;
+}
+@media (max-height: 540px) {
+  html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
+    touch-action: pan-y;
+  }
 }
