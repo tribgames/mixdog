@@ -162,7 +162,7 @@ test('what cannot open in one of the two opens in the other, whatever the choice
     setLinkOpenPlace('inside');
     await f.press();
     assert.deepEqual(f.opened, []);
-    assert.deepEqual(f.calls.at(-1).slice(2), ['plan.hwp', undefined, undefined]);
+    assert.deepEqual(f.calls.at(-1).slice(2), ['plan.hwp', undefined, 'link']);
     await f.rightClick();
     assert.deepEqual(f.items(), ['open-default', 'save']);
   });

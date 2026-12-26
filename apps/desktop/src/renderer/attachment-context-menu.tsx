@@ -224,7 +224,7 @@ export function useAttachmentContextMenu(
       if (either && inside && defaultApp && !isStoredViewShown()) {
         press({ inside: () => run(inside()), defaultApp: () => run(defaultApp(true)) }, anchor, other);
       } else if (inside) run(inside());
-      else if (defaultApp) run(defaultApp());
+      else if (defaultApp) run(defaultApp(true));
       else if (save) run(save());
     };
   };
