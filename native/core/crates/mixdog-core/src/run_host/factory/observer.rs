@@ -88,6 +88,14 @@ impl ChunkReporting {
 #[cfg(any(test, feature = "test-support"))]
 pub(super) static SETTLED_HOOKS: std::sync::Mutex<Vec<(String, Arc<tokio::sync::Notify>)>> = std::sync::Mutex::new(Vec::new());
 
+/// The thought the model is at.
+pub(super) struct OpenThought {
+    thought: Thought,
+    /// Its response shows other output already and its words are still to come (`RunEvent::ReasoningHeld`): it ended thinking
+    /// as that output began, and stands ahead of it.
+    held: bool,
+}
+
 /// `RunObserver` over progress and the port: stage and stream marks feed the progress cell, shown
 /// assistant text becomes `item/started` + `item/agentMessage/delta`.
 pub(super) struct PortObserver {
@@ -99,7 +107,9 @@ pub(super) struct PortObserver {
     pub(super) streaming: Arc<Mutex<Segments>>,
     /// The Reasoning item the thinking text streams into, until the model moves on to text,
     /// tool calls or its usage report.
-    pub(super) reasoning: Mutex<Option<Thought>>,
+    pub(super) reasoning: Mutex<Option<OpenThought>>,
+    /// When the model's last output ended or its request started: a thought told of only once it is over began here.
+    pub(super) output_at: std::sync::atomic::AtomicI64,
     /// The tools of the latest request (`result.lastSendTools`).
     pub(super) last_send_tools: Mutex<Arc<[mixdog_core_api::domain::provider::ToolDefinition]>>,
     pub(super) chunked: ChunkReporting,
@@ -239,54 +249,113 @@ impl PortObserver {
         }
     }
 
-    /// The text shown before a thought is final as it begins, and text after it is a segment of its own.
+    /// A thought begins. The text shown before it is final now, and text after it is a segment of its own.
+    fn begin_thought<'o>(&self, open: &'o mut Option<OpenThought>, started_at: i64, redacted: bool) -> &'o mut OpenThought {
+        self.settle_text();
+        let thought = Thought { id: new_item_id(), text: String::new(), started_at, at: self.clock.now_ms(), redacted };
+        let _ = self.out.send(Shown::Started(thought.begun()));
+        lock(&self.observed).thinks(thought.clone());
+        open.insert(OpenThought { thought, held: false })
+    }
+
+    /// The thought open now says `text`, or one that begins with it.
     pub(super) fn reasoning(&self, text: String) {
-        let id = {
-            let mut open = lock(&self.reasoning);
-            match open.as_mut() {
-                Some(thought) => {
-                    thought.text.push_str(&text);
-                    thought.id.clone()
-                }
-                // No word yet: the model thinks, and no thought is shown that could cut the text around it.
-                None if text.trim().is_empty() => {
-                    let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
-                    return;
-                }
-                None => {
-                    self.settle_text();
-                    let (id, now) = (new_item_id(), self.clock.now_ms());
-                    *open = Some(Thought { id: id.clone(), text: text.clone(), started_at: now, at: now });
-                    let item = ThreadItem::Reasoning { id: id.clone(), summary: Vec::new(), content: Vec::new(), meta: ItemMeta::default() };
-                    let _ = self.out.send(Shown::Started(item));
-                    id
-                }
+        let mut open = lock(&self.reasoning);
+        let now = self.clock.now_ms();
+        let OpenThought { thought, held } = match open.as_mut() {
+            Some(open) => open,
+            // No word yet: the model thinks, and no thought is shown that could cut the text around it.
+            None if text.trim().is_empty() => {
+                let mut observed = lock(&self.observed);
+                observed.started |= !text.is_empty();
+                observed.reasoning.push_str(&text);
+                let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Thinking));
+                return;
             }
+            None => self.begin_thought(&mut open, now, false),
         };
-        let _ = self.out.send(Shown::ReasoningDelta(id, text));
+        thought.text.push_str(&text);
+        thought.redacted &= thought.text.trim().is_empty();
+        if !*held {
+            thought.at = now;
+        }
+        lock(&self.observed).thinks(Thought { text: text.clone(), ..thought.clone() });
+        let _ = self.out.send(Shown::ReasoningDelta(thought.id.clone(), text));
+    }
+
+    /// The text of the response begins while words of the thought before it may still come: the thought keeps its place ahead of it.
+    fn hold_thought(&self) {
+        let mut open = lock(&self.reasoning);
+        let open = match open.as_mut() {
+            Some(open) => open,
+            None => self.begin_thought(&mut open, self.output_at.load(Ordering::Relaxed), false),
+        };
+        if !std::mem::replace(&mut open.held, true) {
+            open.thought.at = self.clock.now_ms();
+            lock(&self.streaming).thought(open.thought.clone());
+        }
+    }
+
+    /// A thought came whose words its provider keeps to itself: a line of its own, unless it is part of one open now.
+    fn redacted_thought(&self) {
+        let mut open = lock(&self.reasoning);
+        if open.is_none() {
+            self.begin_thought(&mut open, self.output_at.load(Ordering::Relaxed), true);
+        }
+    }
+
+    /// The model shows output that is no thought: the open thought is over, unless it is held.
+    fn moved_on(&self) {
+        if !self.thought_held() {
+            self.end_reasoning();
+        }
+        self.output_at.store(self.clock.now_ms(), Ordering::Relaxed);
+    }
+
+    fn thought_held(&self) -> bool {
+        lock(&self.reasoning).as_ref().is_some_and(|open| open.held)
+    }
+
+    /// The open thought as it ended.
+    fn take_thought(&self) -> Option<Thought> {
+        let OpenThought { mut thought, held } = lock(&self.reasoning).take()?;
+        let now = self.clock.now_ms();
+        self.output_at.store(now, Ordering::Relaxed);
+        if !held {
+            thought.at = now;
+        }
+        Some(thought)
     }
 
     /// The model moved on (text, tool calls, usage) or the run ended: the open Reasoning item is
     /// complete, with all its thinking text. One that came after something its response showed is stored with the response's
     /// message, where it stood; any other is a row ahead of it.
     pub(super) fn end_reasoning(&self) {
-        let Some(mut thought) = lock(&self.reasoning).take() else { return };
-        thought.at = self.clock.now_ms();
-        let mut streaming = lock(&self.streaming);
-        let _ = self.out.send(if streaming.shows() {
-            streaming.thought(thought.clone());
-            Shown::ThoughtSettled(thought)
-        } else {
-            Shown::ReasoningDone(thought.id, thought.text)
-        });
+        if let Some(thought) = self.take_thought() {
+            self.thought_over(thought);
+        }
     }
 
     /// The run ended quietly: the thinking it held shows no row.
     pub(super) fn withdraw_reasoning(&self) {
-        if let Some(thought) = lock(&self.reasoning).take() {
-            let _ = self.out.send(Shown::ReasoningDone(thought.id, String::new()));
+        if let Some(thought) = self.take_thought() {
+            self.thought_over(Thought { text: String::new(), redacted: false, ..thought });
         }
     }
+
+    fn thought_over(&self, thought: Thought) {
+        let mut streaming = lock(&self.streaming);
+        let _ = self.out.send(if !thought.shows() {
+            streaming.withdraw(&thought.id);
+            Shown::ThoughtDone(thought)
+        } else if streaming.shows() {
+            streaming.thought(thought.clone());
+            Shown::ThoughtSettled(thought)
+        } else {
+            Shown::ThoughtDone(thought)
+        });
+    }
+
     /// `text` is shown: the reply's own, or an `update`.
     pub(super) fn text(&self, text: String, update: bool) {
         // An empty delta opens no segment: a segment is text shown.
@@ -369,7 +438,7 @@ impl RunObserver for PortObserver {
             RunEvent::ToolCallObserved { call, provisional, replaces } => {
                 // A stream that reports no tool progress settles the text at the call's start/end; text after the call shows
                 // after its card.
-                self.end_reasoning();
+                self.moved_on();
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 self.settle_text();
                 let item = observe_tool_call(&mut lock(&self.streamed_calls), &mut lock(&self.streaming), &call, provisional, replaces.as_deref());
@@ -421,7 +490,7 @@ impl RunObserver for PortObserver {
                 self.progress.approval_wait(waiting);
             }
             RunEvent::TextDelta(text) => {
-                self.end_reasoning();
+                self.moved_on();
                 if self.thinking_updates.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(false)));
                     // The reply's own text is a row of its own after its updates: the last row of a turn is its answer.
@@ -440,7 +509,7 @@ impl RunObserver for PortObserver {
             // An interrupted request keeps it as text it had shown (Node relays it through the callback its interruption
             // snapshot records).
             RunEvent::ProgressDelta(text) => {
-                self.end_reasoning();
+                self.moved_on();
                 // Updates are the model's thinking shown as it goes: their time is thinking time until other output follows.
                 if !self.thinking_updates.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::ThinkingUpdates(true)));
@@ -456,19 +525,29 @@ impl RunObserver for PortObserver {
             }
             RunEvent::ReasoningDelta(text) => {
                 self.chunked.delta_quiet(&self.progress_tx, self.clock.as_ref(), StreamKind::Reasoning);
-                if !text.is_empty() {
-                    let mut observed = lock(&self.observed);
-                    observed.started = true;
-                    observed.reasoning.push_str(&text);
-                }
-                self.sink.draft(false);
                 self.reasoning(text);
+                self.sink.draft(false);
+            }
+            RunEvent::ReasoningHeld(true) => self.hold_thought(),
+            RunEvent::ReasoningHeld(false) => {
+                if self.thought_held() {
+                    self.end_reasoning();
+                }
+            }
+            RunEvent::ReasoningRedacted => {
+                self.redacted_thought();
+                self.sink.draft(false);
             }
             RunEvent::AttemptDisplaySettled => {
                 // The reasoning still open goes with the settle, stored behind the end of the draft's message as its text is.
-                let open = lock(&self.reasoning).take();
-                let mut parts = lock(&self.streaming).drain_display();
-                parts.extend(open.map(|thought| ShownPart::Thought(Thought { at: self.clock.now_ms(), ..thought })));
+                let open = self.take_thought();
+                let parts = {
+                    let mut streaming = lock(&self.streaming);
+                    if let Some(thought) = open {
+                        streaming.thought(thought);
+                    }
+                    streaming.drain_display()
+                };
                 self.sink.jobs.settle(parts);
                 *lock(&self.attempt) = uuid::Uuid::new_v4();
             }
@@ -479,7 +558,7 @@ impl RunObserver for PortObserver {
                 let _ = self.out.send(Shown::Notice(message, tone, Some(notice)));
             }
             RunEvent::Usage { iteration, usage, delta } => {
-                if !self.holds_thinking {
+                if !self.holds_thinking || self.thought_held() {
                     self.end_reasoning();
                 }
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -519,6 +598,7 @@ impl RunObserver for PortObserver {
                 // No thinking row spans two attempts: a replay's reasoning is an item of its own, and its thinking time counts
                 // from the attempt's start.
                 self.end_reasoning();
+                self.output_at.store(self.clock.now_ms(), Ordering::Relaxed);
                 self.thinking_updates.store(false, std::sync::atomic::Ordering::Relaxed);
                 let _ = self.out.send(Shown::Call(mixdog_core_session::session::run::CallMark::Attempt));
                 self.chunked.submission_started();

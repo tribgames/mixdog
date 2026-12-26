@@ -1,6 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
 import {
-  shellCommandTitle,
   shellFinishedLabel,
   shellFinishedOk,
   shellRowAction,
@@ -129,7 +128,7 @@ export function ShellJobContent({
             className="agent-pool-name composer-island-shell-command"
             title={row.cwd ? `${row.label}\n${row.cwd}` : row.label}
           >
-            {shellCommandTitle(row.label)}
+            {row.title}
           </b>
         </span>
         {stop === 'failed' && (

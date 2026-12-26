@@ -536,6 +536,107 @@ async fn a_thought_after_text_or_a_call_stays_where_it_came() {
     assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
 }
 
+/// The words of a thought whose block is still open as the text begins are that thought's: it stands ahead of the text, after what
+/// the response showed before it, and the text stays one row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn words_a_thought_gets_after_the_text_began_stand_ahead_of_it() {
+    let thinks = |text: &str| StreamEvent::ReasoningDelta(text.into());
+    let says = |text: &str| StreamEvent::TextDelta(text.into());
+    let late = |first: &[StreamEvent]| {
+        let held = [StreamEvent::ReasoningHeld(true), says("The ans"), thinks("late "), says("wer"), thinks("words"), StreamEvent::ReasoningHeld(false)];
+        [first, &held, &[says(" is 4."), done()]].concat()
+    };
+    for (first, expected) in [
+        (vec![], vec!["thinking [\"late words\"]", "The answer is 4."]),
+        (vec![thinks("So ")], vec!["thinking [\"So late words\"]", "The answer is 4."]),
+        (vec![says("Reading.")], vec!["Reading.", "thinking [\"late words\"]", "The answer is 4."]),
+    ] {
+        let turn = start_cut_turn(vec![(late(&first), None)], Vec::new()).await;
+        until_settled(&turn.handle).await;
+        assert_eq!(shown_rows(&turn.handle.view_items()), expected);
+        assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
+    }
+    // A block that says nothing after all shows nothing.
+    let silent = vec![StreamEvent::ReasoningHeld(true), says("The answer."), StreamEvent::ReasoningHeld(false), done()];
+    let turn = start_cut_turn(vec![(silent, None)], Vec::new()).await;
+    until_settled(&turn.handle).await;
+    assert_eq!(shown_rows(&turn.handle.view_items()), ["The answer."]);
+}
+
+/// A thought whose words its provider keeps to itself is a line of its own that says when it began and ended, wherever it came,
+/// and the turn's end says a thought was shown; next to a thought with words it is part of that one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redacted_thought_keeps_its_line() {
+    let thinks = |text: &str| StreamEvent::ReasoningDelta(text.into());
+    let says = |text: &str| StreamEvent::TextDelta(text.into());
+    let redacted = || StreamEvent::ReasoningRedacted;
+    for (script, expected) in [
+        (vec![redacted(), redacted(), says("Done."), done()], vec!["thinking []", "Done."]),
+        (vec![says("Reading."), redacted(), says("Done."), done()], vec!["Reading.", "thinking []", "Done."]),
+        (vec![redacted(), thinks("So"), redacted(), says("Done."), done()], vec!["thinking [\"So\"]", "Done."]),
+    ] {
+        let turn = start_cut_turn(vec![(script, None)], Vec::new()).await;
+        until_settled(&turn.handle).await;
+        let items = turn.handle.view_items();
+        assert_eq!(shown_rows(&items), expected);
+        for item in items.iter() {
+            match item.as_ref() {
+                ThreadItem::Reasoning { content, meta, .. } => {
+                    assert_eq!(meta.ext.get("redacted"), content.is_empty().then_some(&json!(true)));
+                    assert!(meta.ext["startedAt"].as_i64().zip(meta.at).is_some_and(|(from, to)| from <= to), "{meta:?}");
+                }
+                ThreadItem::TurnEnd { meta, .. } => assert_eq!(meta.ext.get("thoughtShown"), Some(&json!(true)), "{expected:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(reopened_rows(turn).await, expected, "the reopened rows");
+    }
+}
+
+/// The process dies in the middle of a thought: the next one shows it where it stood, once and with its times, beside a thought
+/// that had its row by then, and the model is sent none of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thought_a_crash_cut_is_kept_and_never_sent() {
+    let thinks = |text: &str| StreamEvent::ReasoningDelta(text.into());
+    let says = |text: &str| StreamEvent::TextDelta(text.into());
+    for (streamed, expected) in [
+        (vec![thinks("weighing")], vec!["thinking [\"weighing\"]"]),
+        (vec![says("Half."), thinks("weighing")], vec!["Half.", "thinking [\"weighing\"]"]),
+        (vec![thinks("one"), says("Half."), thinks("weighing")], vec!["thinking [\"one\"]", "Half.", "thinking [\"weighing\"]"]),
+    ] {
+        let script = vec![([streamed, vec![StreamEvent::ProviderKeepalive]].concat(), None), (vec![says("Going on."), done()], None)];
+        let turn = start_cut_turn(script, vec![(0, Arc::new(tokio::sync::Notify::new()))]).await;
+        until_drafted(&turn, "weighing").await;
+        // The process ends here: what the next one finds is the log and the draft file.
+        let next = Rig::new();
+        for (_, record) in turn.rig.store.records(&turn.id) {
+            next.store.append_record(&turn.id, record);
+        }
+        for (rid, bodies) in turn.rig.store.draft_files(&turn.id) {
+            lock(&next.store.drafts).insert((turn.id.as_str().to_owned(), rid), bodies);
+        }
+        let reopened = Arc::new(SessionDirectory::new(Arc::new(cut_deps(&next, &turn.provider, turn._workspace.path()))));
+        let handle = reopened.open_handle(&turn.id, &CallContext::internal("test")).await.expect("reopen");
+        eventually_on_awaiting(|| "the recovery".to_owned(), &[handle.stepped()], || handle.recovered().then_some(())).await;
+        let items = handle.view_items();
+        assert_eq!(shown_rows(&items), expected);
+        for item in items.iter() {
+            if let ThreadItem::Reasoning { meta, .. } = item.as_ref() {
+                assert!(meta.ext["startedAt"].as_i64().zip(meta.at).is_some_and(|(from, to)| from <= to), "{meta:?}");
+            }
+        }
+        handle
+            .request(request("turn/start", json!({ "threadId": turn.id, "opId": "op-2", "input": { "prompt": "go on" } }), "op-2"))
+            .await
+            .expect("turn/start");
+        until_settled(&handle).await;
+        let requests = lock(&turn.provider.requests).clone();
+        let sent = Value::Array(encode_messages(&anthropic_codec(), requests.last().expect("the next request"))).to_string();
+        assert!(sent.contains("go on") && !sent.contains("weighing") && !sent.contains("\"thinking\""), "{sent}");
+        reopened.shutdown().await;
+        turn.directory.shutdown().await;
+    }
+}
 /// A Stop in the middle of a thought, after the turn worked or said something: what the thought said by then stays behind it,
 /// on the screen and when the thread is opened anew.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -655,7 +756,7 @@ async fn the_replays_drafts_follow_the_settle_of_the_cut_attempt() {
         || {
             let draft = recovered_draft(rig, id);
             let settled = rig.store.records(id).iter().any(|(_, record)| display_row(record, "thinking it over"));
-            (settled && draft.text == "the answer" && draft.reasoning == "second thought").then_some(())
+            (settled && draft.text == "the answer" && drafted(rig, id, "second thought")).then_some(())
         },
     )
     .await;
@@ -712,7 +813,7 @@ async fn the_settled_reasoning_row_is_written_after_the_draft_gives_it_up() {
     mixdog_core_session::session::testing::awaiting(|| "the thinking row's write".to_owned(), arrived.notified()).await;
     let draft = recovered_draft(rig, id);
     go.send(()).expect("the held write waits");
-    assert!(!draft.reasoning.contains("first thought"), "the draft gave up the settled reasoning before its row's write: {draft:?}");
+    assert!(draft.thoughts.is_empty(), "the draft gave up the settled reasoning before its row's write: {draft:?}");
     let outcome = settle_cut_turn(turn).await;
     assert_eq!(outcome.handoff, json!("the answer"));
     let thoughts: Vec<&Vec<String>> = outcome.reasoning.iter().map(|(_, content)| content).collect();

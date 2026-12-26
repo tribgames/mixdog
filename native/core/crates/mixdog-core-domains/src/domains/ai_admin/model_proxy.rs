@@ -464,6 +464,8 @@ pub fn event_out(e: &p::StreamEvent) -> w::ProxyEvent {
         E::ServerToolBlock(value) => w::ProxyEvent::ServerToolBlock { value: value.clone() },
         E::ProviderKeepalive => w::ProxyEvent::ProviderKeepalive,
         E::Progress(kind) => w::ProxyEvent::Progress { kind: progress_out(*kind) },
+        // No word of an older peer's protocol: it hears that the model reasons, as it did.
+        E::ReasoningHeld(_) | E::ReasoningRedacted => w::ProxyEvent::Progress { kind: progress_out(p::ProgressKind::Reasoning) },
         E::ChunkProgress(kind) => w::ProxyEvent::ChunkProgress { kind: kind.map(progress_out) },
         E::FinalContent(text) => w::ProxyEvent::FinalContent { text: text.clone() },
         E::ReturnedCalls(calls) => w::ProxyEvent::ReturnedCalls { calls: calls.iter().map(tool_call_out).collect() },

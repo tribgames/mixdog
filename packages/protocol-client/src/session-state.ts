@@ -89,18 +89,22 @@ function appendLive(live: Live, delta: string): Live {
 const showsPartial = (live: Live): boolean => (live.lines ? live.rest !== '' : /\S/.test(live.rest));
 
 /** The thinking the model is at: the reasoning item in progress and its text so far. Its row enters the rows when it ends;
- *  the core tells it ended before the text that follows it, so while it is live it stands after every row held. */
+ *  the core tells it ended before the text that follows it, or that text goes on under it while its words are still to come:
+ *  while it is live it stands after every row held. */
 interface Thought {
   readonly id: string;
   readonly turnId?: string;
   readonly text: string;
   /** Something of it paints: a provider that tells no thinking opens an item and says nothing in it. */
   readonly said: boolean;
+  /** The text that was live as it began: it stands after that one, and before any begun since. */
+  readonly behind?: string | undefined;
 }
-const thoughtOf = (id: string, text: string, turnId: unknown): Thought => ({
+const thoughtOf = (id: string, text: string, turnId: unknown, behind: string | undefined): Thought => ({
   id,
   text,
   said: /\S/.test(text),
+  behind,
   ...(typeof turnId === 'string' && turnId ? { turnId } : {}),
 });
 const isLiveThought = (item: Obj): boolean => item.type === 'reasoning' && asObj(item.meta).status === 'inProgress';
@@ -950,26 +954,29 @@ function beforeText(s: SessionFold, method: string, p: Obj): SessionFold {
   return s.held && shownIn(s.held, item.id) ? s : withLiveHeld(s);
 }
 
-/** `s` with the thinking `method` tells of: begun, or grown by a delta; undefined when it tells of none. The text live as it
- *  says its first word is held (`withLiveHeld`): the thought stands after it. */
+/** `s` with the thinking `method` tells of: begun, or grown by a delta; undefined when it tells of none. The text it began
+ *  behind is held as it says its first word (`withLiveHeld`): the thought stands after it. */
 function withThinking(s: SessionFold, method: string, p: Obj): SessionFold | undefined {
-  const at = (thought: Thought): SessionFold => ({ ...(thought.said ? withLiveHeld(s) : s), thought });
+  const at = (thought: Thought): SessionFold => ({
+    ...(thought.said && s.live?.id === thought.behind ? withLiveHeld(s) : s),
+    thought,
+  });
   if (method === 'item/reasoning/textDelta') {
     const id = String(p.itemId);
     const delta = typeof p.delta === 'string' ? p.delta : '';
     const { thought } = s;
-    if (thought?.id !== id) return at(thoughtOf(id, delta, p.turnId));
+    if (thought?.id !== id) return at(thoughtOf(id, delta, p.turnId, s.live?.id));
     return at({ ...thought, text: thought.text + delta, said: thought.said || /\S/.test(delta) });
   }
   const item = asObj(p.item);
   if (method !== 'item/started' || item.type !== 'reasoning') return undefined;
-  const begun = at(thoughtOf(String(item.id), thoughtText(item), p.turnId));
+  const begun = at(thoughtOf(String(item.id), thoughtText(item), p.turnId, s.live?.id));
   // The item is held from here on, as one with a row is.
   return s.held ? begun : { ...begun, coreItems: holding(begun.coreItems ?? [], item) };
 }
 
-/** `s` without the row that holds the text `id` (`withLiveHeld`), and that text: an older core goes on with the text it had
- *  begun before a thought. */
+/** `s` without the row that holds the text `id` (`withLiveHeld`), and that text: a core up to 1.5.9, which a phone or another
+ *  PC's app may still be connected to, goes on with the text it had begun before a thought. */
 function resumed(s: SessionFold, id: string): { s: SessionFold; text: string } {
   const row = s.items[placeOfRow(s.items, id)];
   if (!row || !isHeldText(row)) return { s, text: '' };
@@ -1058,7 +1065,8 @@ function* initialSteps(snapshot: Json): Generator<void, SessionFold, void> {
     const id = typeof item.id === 'string' ? item.id : undefined;
     if (id !== undefined) coreItems.push(id);
     if (isLiveThought(item)) {
-      thought = thoughtOf(String(id), thoughtText(item), asObj(item.meta).turnId);
+      const behind = streaming ? String(streaming.item.id) : undefined;
+      thought = thoughtOf(String(id), thoughtText(item), asObj(item.meta).turnId, behind);
       if (streaming && thought.said) {
         holdStreamed(items, streaming);
         streaming = null;

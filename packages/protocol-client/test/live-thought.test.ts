@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Json } from '../src/api.ts';
+import { textDigest } from '../src/rows/cut-output.ts';
 import { desktopSessionState, sessionReducer } from '../src/session-state.ts';
 import type { SessionFold } from '../src/session-state.ts';
 import { at, end, pos } from './positioned-fixtures.ts';
@@ -50,8 +51,17 @@ const thinks = (s: SessionFold, id: string, ...deltas: string[]): SessionFold =>
 const cut = (id: string, whole: string, kept: number): O =>
   thinking(id, [whole.slice(0, kept)], {
     at: 5,
-    ext: { remoteOutputTruncated: Array.from(whole).length, remoteOutputOnRequest: true },
+    ext: {
+      remoteOutputTruncated: Array.from(whole).length,
+      remoteOutputOnRequest: true,
+      remoteOutputDigest: textDigest(whole),
+    },
   });
+
+// The same text and mark as in tool_output_cut.rs.
+test("a text's digest is the one the core says of it", () => {
+  assert.equal(textDigest('So: 생각 🙂'), '47dc664246629386');
+});
 
 for (const [name, opened] of Object.entries(folds)) {
   test(`a thought is published as it grows and is a row once it ends (a fold ${name})`, () => {
@@ -101,6 +111,44 @@ for (const [name, opened] of Object.entries(folds)) {
     assert.equal(state(older).streamingPartial.text, 'Reading. And on.');
   });
 
+  test(`words that come late join the thought begun before the text, which goes on whole (a fold ${name})`, () => {
+    const says = (s: SessionFold, delta: string): SessionFold =>
+      at(s, 'item/agentMessage/delta', { turnId, itemId: 'm1', delta });
+    const settled = (s: SessionFold): unknown[] =>
+      rows(s)
+        .slice(1)
+        .map(([, id, text]) => [id, text]);
+    const late = (s: SessionFold): SessionFold =>
+      at(s, 'item/reasoning/textDelta', { turnId, itemId: 'r1', delta: 'So' });
+    const read = opened([
+      thinking('r1', [], { status: 'inProgress', turnId }),
+      { type: 'agentMessage', id: 'm1', text: 'Read', meta: { status: 'inProgress', turnId } },
+    ]);
+    for (const begun of [says(thinks(opened(), 'r1'), 'Read'), read]) {
+      assert.equal(state(late(begun)).streamingPartial?.text, 'Read', 'the text is not over');
+      const told = says(late(begun), 'ing.');
+      assert.deepEqual(settled(told), [], 'neither is over');
+      assert.equal(state(told).streamingThought.text, 'So');
+      assert.equal(state(told).streamingPartial.text, 'Reading.');
+      const ended = at(told, 'item/completed', { turnId, item: thinking('r1', ['So'], { at: 5 }) });
+      assert.deepEqual(settled(ended), [['r1', 'So']]);
+      assert.equal(state(ended).streamingPartial.text, 'Reading.');
+      const text = { type: 'agentMessage', id: 'm1', text: 'Reading.', meta: {} };
+      const over = at(ended, 'item/completed', { turnId, item: text });
+      assert.deepEqual(settled(over), [
+        ['r1', 'So'],
+        ['m1', 'Reading.'],
+      ]);
+    }
+  });
+
+  test(`a thought whose words are kept from the reader is a row that says how long it took (a fold ${name})`, () => {
+    const item = thinking('r1', [], { at: 5_000, ext: { startedAt: 2_000, redacted: true } });
+    const row = state(at(thinks(opened(), 'r1'), 'item/completed', { turnId, item })).items.at(-1);
+    assert.deepEqual([row.kind, row.id, row.text], ['thought', 'r1', '']);
+    assert.deepEqual([row.redacted, row.startedAt, row.at], [true, 2_000, 5_000]);
+  });
+
   test(`a thought ends with its turn, and one read mid-stream goes on (a fold ${name})`, () => {
     const live = opened([thinking('r1', ['So'], { status: 'inProgress', turnId })]);
     assert.equal(state(live).streamingThought.text, 'So');
@@ -120,6 +168,12 @@ for (const [name, opened] of Object.entries(folds)) {
     const other = at(opened(), 'item/completed', { turnId, item: cut('r1', whole, 12) });
     assert.equal(state(other).items.at(-1).text, whole.slice(0, 12), 'a reader that never held it shows the cut');
     assert.equal(state(other).items.at(-1).remoteOutputOnRequest, true);
+    // The value taken out of what is stored is as long as its mark: length and beginning are the same, the text is not.
+    const secret = whole.replace('word word ', 'hunter2abc');
+    const redacted = whole.replace('word word ', '[redacted]');
+    assert.equal(redacted.length, secret.length);
+    const told = at(thinks(opened(), 'r1', secret), 'item/completed', { turnId, item: cut('r1', redacted, 12) });
+    assert.equal(state(told).items.at(-1).text, redacted.slice(0, 12), 'what was redacted is not brought back');
   });
 }
 

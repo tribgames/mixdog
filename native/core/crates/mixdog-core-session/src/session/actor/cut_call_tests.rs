@@ -288,7 +288,7 @@ impl Stage {
         let item = ThreadItem::Reasoning { id: id.clone(), summary: Vec::new(), content: Vec::new(), meta: ItemMeta::default() };
         self.port().item_started(item).await.expect("a thought");
         self.port().reasoning_delta(id.clone(), text.to_owned()).await.expect("its words");
-        Thought { id, text: text.to_owned(), started_at: 10_000, at: 12_000 }
+        Thought { id, text: text.to_owned(), started_at: 10_000, at: 12_000, redacted: false }
     }
 
     /// The model starts to stream the call `call` of `tool`; the text before it settles.

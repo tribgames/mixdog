@@ -3289,6 +3289,10 @@ impl StoreThreads {
                             draft.message_committed();
                         }
                         Some("tool") => tool_rows.push(item.body.clone()),
+                        // A display row: a thought's may still be in the draft.
+                        None => {
+                            landed.insert(item.iid.as_str().to_owned());
+                        }
                         _ => {}
                     },
                     _ => {}

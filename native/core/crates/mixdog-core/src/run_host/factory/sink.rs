@@ -13,15 +13,16 @@ pub(super) struct Observed {
     pub(super) started: bool,
     pub(super) text: String,
     pub(super) reasoning: String,
+    /// What its thoughts gained since the draft's last write.
+    pub(super) undrafted_thoughts: Vec<mixdog_core_session::session::turn_draft::DraftThought>,
     /// `markToolPhaseStarted`; a new send (`markProviderSendStarted`) puts it back.
     pub(super) tools: bool,
     pub(super) calls: Vec<mixdog_core_api::domain::provider::ToolCall>,
     /// Results that settled but were not committed in call order (`__earlyNotify`).
     pub(super) results: Vec<AgentMessage>,
-    /// How much of the above the run's draft holds (`journalDelta`'s cursor): the lengths of `text`, `reasoning` and
+    /// How much of the above the run's draft holds (`journalDelta`'s cursor): the lengths of `text` and
     /// `calls`, the phase, and the early results not yet written.
     pub(super) drafted_text: usize,
-    pub(super) drafted_reasoning: usize,
     pub(super) drafted_calls: usize,
     pub(super) drafted_tools: bool,
     pub(super) undrafted_results: Vec<Value>,
@@ -31,13 +32,23 @@ pub(super) struct Observed {
 }
 
 impl Observed {
+    /// `thought`, its text what it said since last told, or nothing as it begins.
+    pub(super) fn thinks(&mut self, thought: Thought) {
+        self.started = true;
+        self.reasoning.push_str(&thought.text);
+        match self.undrafted_thoughts.last_mut().filter(|last| last.thought.id == thought.id) {
+            Some(last) => last.grow(&thought),
+            None => self.undrafted_thoughts.push(mixdog_core_session::session::turn_draft::DraftThought { thought, behind: self.text.len() }),
+        }
+    }
+
     /// `markAssistantMessageCommitted`: the message holds what was drafted of it.
     pub(super) fn message_committed(&mut self) {
         self.text.clear();
         self.reasoning.clear();
+        self.undrafted_thoughts.clear();
         self.calls.clear();
         self.drafted_text = 0;
-        self.drafted_reasoning = 0;
         self.drafted_calls = 0;
     }
 
@@ -48,9 +59,8 @@ impl Observed {
             body.insert("text".into(), json!(self.text[self.drafted_text..]));
             self.drafted_text = self.text.len();
         }
-        if self.reasoning.len() > self.drafted_reasoning {
-            body.insert("reasoning".into(), json!(self.reasoning[self.drafted_reasoning..]));
-            self.drafted_reasoning = self.reasoning.len();
+        if !self.undrafted_thoughts.is_empty() {
+            body.insert("thoughts".into(), std::mem::take(&mut self.undrafted_thoughts).iter().map(|thought| thought.told()).collect());
         }
         if self.calls.len() > self.drafted_calls {
             let calls = row_of(&AgentMessage::assistant("", self.calls[self.drafted_calls..].to_vec()));

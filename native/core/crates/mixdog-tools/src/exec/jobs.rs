@@ -48,6 +48,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::admission::LocalShellAdmission;
 use super::admission::ShellAdmission;
+use super::benign::split_outputs_as;
+use super::benign::split_statements_as;
 use super::codepage::Label;
 use super::codepage::ShellStreamDecoder;
 use super::codepage::Sniffer;
@@ -66,6 +68,8 @@ use super::delivery::prepare_shell_text;
 use super::delivery::text_piece;
 use super::outcome::OutcomeScan;
 use super::outcome::failures_in;
+use super::scan::JsRegex;
+use super::scan::ci;
 use super::spill;
 use super::text::CarriageReturnFolder;
 use super::text::count_newlines;
@@ -567,6 +571,30 @@ pub fn label_of(command: &str) -> String {
     mixdog_js::slice_utf16(&mixdog_js::js_words(command).collect::<Vec<_>>().join(" "), 120)
 }
 
+/// A statement that only waits or prepares the ones after it: a sleep, a change of folder, shell options, or a variable set to a
+/// literal (a substitution, or a PowerShell value that is a bare word, runs a command).
+static SETUP: LazyLock<JsRegex> = LazyLock::new(|| {
+    ci(concat!(
+        r#"^(?:(?:start-sleep|sleep|cd|chdir|pushd|set-location|push-location|set-strictmode|set|export)(?:\s(?:'[^']*'|"[^"`(]*"|[^'"`(])*)?"#,
+        r#"|\$(?:env:\w+|\w+preference)\s*=\s*(?:'[^']*'|"[^"`(]*"|-?\d[\w.]*|\$(?:true|false|null|env:\w+)))$"#
+    ))
+});
+
+/// The title of `command`'s row in a session's list of shells: the first statement that does its work (the set-up before it is
+/// passed over), without what it is piped or redirected into.
+pub fn row_label(command: &str, powershell: bool) -> String {
+    let mut shown = None;
+    for statement in split_statements_as(command, powershell) {
+        let parts = split_outputs_as(&statement, powershell);
+        let sets_up = parts.len() == 1 && SETUP.is_match(&statement);
+        shown = parts.into_iter().next();
+        if !sets_up {
+            break;
+        }
+    }
+    label_of(shown.as_deref().unwrap_or(command))
+}
+
 /// How the task view and the cursors see one read.
 #[derive(Clone, Default)]
 pub struct ReadOptions {
@@ -867,6 +895,38 @@ mod tests {
             process: None,
             started_at_ms,
         }
+    }
+
+    #[test]
+    fn a_shell_row_is_titled_by_the_first_statement_that_does_its_work() {
+        for (command, title) in [
+            ("npm test -- --changed 2>&1 | Select-String fail", "npm test -- --changed"),
+            ("npm run build; npm test", "npm run build"),
+            ("cargo check && cargo test", "cargo check"),
+            ("node run.mjs \"a | b; c\" 9407 > out.txt", "node run.mjs \"a | b; c\" 9407"),
+            ("npm run dev", "npm run dev"),
+            ("  npm   run dev ", "npm run dev"),
+            ("Start-Sleep -Milliseconds 100; node \"C:/t/a;b.cjs\"; Get-Content C:/t/task-*.log -Tail 14 | Select-Object -Last 14", "node \"C:/t/a;b.cjs\""),
+            ("sleep 5 && cd \"/w/my app\" && npm run dev", "npm run dev"),
+            ("$env:CI = '1'; $ErrorActionPreference = 'Stop'; cargo test", "cargo test"),
+            ("Start-Sleep 30", "Start-Sleep 30"),
+            ("cd app; sleep 100;", "sleep 100"),
+            ("export TOKEN=$(slow-login); run", "export TOKEN=$(slow-login)"),
+            ("$env:TOKEN = gh auth token; cargo test", "$env:TOKEN = gh auth token"),
+            ("$env:TOKEN = \"$(gh auth token)\"; cargo test", "$env:TOKEN = \"$(gh auth token)\""),
+            ("sleepwalk --all; run", "sleepwalk --all"),
+            ("$env:A = 'x (y)'; $env:B = \"$env:A/bin\"; $env:C = 1; $env:D = $null; cargo test", "cargo test"),
+        ] {
+            assert_eq!([row_label(command, false), row_label(command, true)], [title, title], "{command}");
+        }
+        for (command, title) in [
+            ("set -e\nexport CI=1 B=\"two words\"\n./build.sh", "./build.sh"),
+            ("export TOKEN=`gh auth token`; cargo test", "export TOKEN=`gh auth token`"),
+            ("cd `git rev-parse --show-toplevel`; cargo test", "cd `git rev-parse --show-toplevel`"),
+        ] {
+            assert_eq!(row_label(command, false), title);
+        }
+        assert_eq!(row_label("node C:\\t\\; npm test", true), "node C:\\t\\", "a backslash is no escape there");
     }
 
     /// A completion says each fact once: a clean one its id, status and command, a failed one its exit and error too; the

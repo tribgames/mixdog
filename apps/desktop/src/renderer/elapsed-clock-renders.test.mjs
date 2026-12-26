@@ -172,6 +172,7 @@ const shell = (key, extra = {}) => ({
   key: `shell:${key}`,
   kind: 'shell',
   label: `npm run ${key}`,
+  title: `npm run ${key}`,
   startedAt: NOW - 59 * SECOND,
   taskId: key,
   cwd: '',

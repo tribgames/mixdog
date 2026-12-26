@@ -195,7 +195,8 @@ pub(super) async fn close_stalled(port: &RunPort, sink: &PortSink, rows: &Stored
 /// completion) stays as it is. Otherwise its draft is finalized as `finalizeTurnInterruptionSnapshot(.., 'process-crash')`
 /// finalizes the checkpoint: the partial reply, every unanswered call closed with an unconfirmed result and the restart line are
 /// committed, and the model context restarts on the finalized transcript, with `sentRequestTail` on the message the
-/// request ended with (as [`close_cancelled`] leaves a stopped turn).
+/// request ended with (as [`close_cancelled`] leaves a stopped turn). The partial reply's row names the thoughts the draft
+/// holds where they stood: the transcript shows them, and the model, whose signature of them was never received, is sent none.
 pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mixdog_core_session::session::CrashedRows {
     use mixdog_agent::interrupt::{AbortReason, Interrupted, Phase, finalize_interrupted_turn};
     use mixdog_core_session::session::CrashedRows;
@@ -248,12 +249,14 @@ pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mix
     let calls =
         message_of(&json!({ "role": "assistant", "content": "", "toolCalls": draft.calls })).map(|message| message.tool_calls().to_vec()).unwrap_or_default();
     let results = draft.results.iter().filter_map(|row| message_of(row).ok()).collect();
+    let partial_reasoning = draft.thoughts.iter().map(|held| held.thought.text.as_str()).collect();
+    let mut shown = drafted_segments(&draft.text, draft.thoughts);
     let finalized = finalize_interrupted_turn(Interrupted {
         transcript,
         current_user_text: input.map(|at| known[at].1.text()).unwrap_or_default(),
         response_started: draft.started || answered,
         partial_assistant: draft.text,
-        partial_reasoning: draft.reasoning,
+        partial_reasoning,
         observed_tool_calls: calls,
         observed_tool_results: results,
         phase: if draft.tools { Phase::Tools } else { Phase::Streaming },
@@ -268,7 +271,9 @@ pub(super) fn crashed_rows(run: mixdog_core_session::session::CrashedRun) -> mix
         let (iid, mut body) = match known.get(index).filter(|(_, was)| was == message || (restart(was) && restart(message))) {
             Some((iid, _)) => (iid.clone(), run.context[index].1.clone()),
             None => {
-                let (iid, mut body) = (new_item_id(), row_of(message));
+                let (reply, named) = if message.role() == Role::Assistant { shown.take() } else { Default::default() };
+                let (iid, mut body) = (reply.unwrap_or_else(new_item_id), row_of(message));
+                with_shown(&mut body, named);
                 let role = finalized_role(message);
                 // The restart line is classified as a live commit's is (a cancel line shows as the turn's end); it names
                 // no attachment, so no attachment is read.

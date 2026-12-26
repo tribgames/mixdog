@@ -1209,6 +1209,8 @@ impl Run {
                 shown.reasoning = true;
                 self.emit(RunEvent::ReasoningDelta(text.clone()));
             }
+            StreamEvent::ReasoningHeld(held) => self.emit(RunEvent::ReasoningHeld(*held)),
+            StreamEvent::ReasoningRedacted => self.emit(RunEvent::ReasoningRedacted),
             // Thinking updates: shown, but no part of the turn's content, so they expose like reasoning, not like text.
             StreamEvent::ProgressDelta(text) => {
                 shown.reasoning = true;

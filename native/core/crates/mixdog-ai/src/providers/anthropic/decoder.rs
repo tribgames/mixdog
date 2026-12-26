@@ -336,6 +336,8 @@ pub(crate) struct AnthropicDecoder {
     /// The request asked for `thinking.display: "updates"` (`relayProgressUpdates`): reasoning streams no text, so thinking
     /// text is a progress update, relayed as [`StreamEvent::ProgressDelta`].
     relays_updates: bool,
+    /// The thinking block still open as text began: its reasoning is held ([`StreamEvent::ReasoningHeld`]) until its stop.
+    held_thinking: Option<u64>,
     /// The thinking block the last relayed progress update belongs to (`progressIndex`).
     progress_index: Option<u64>,
     /// Text of the turn was relayed (`turn.content` holds some).
@@ -476,6 +478,7 @@ impl AnthropicDecoder {
             block_types: Vec::new(),
             output_started: false,
             relays_updates: false,
+            held_thinking: None,
             progress_index: None,
             text_relayed: false,
             update_shown_last: false,
@@ -697,6 +700,23 @@ impl AnthropicDecoder {
         }
     }
 
+    /// A block of text begins: the reasoning of a thinking block still open is held.
+    fn hold_thinking(&mut self, out: &mut Vec<StreamEvent>) {
+        if self.relays_updates || self.held_thinking.is_some() {
+            return;
+        }
+        self.held_thinking = self.receipt.open.iter().copied().filter(|index| matches!(self.blocks.get(index), Some(Block::Thinking { .. }))).max();
+        if self.held_thinking.is_some() {
+            out.push(StreamEvent::ReasoningHeld(true));
+        }
+    }
+
+    fn release_thinking(&mut self, out: &mut Vec<StreamEvent>) {
+        if self.held_thinking.take().is_some() {
+            out.push(StreamEvent::ReasoningHeld(false));
+        }
+    }
+
     fn block_start(&mut self, index: u64, block: Option<&Value>, out: &mut Vec<StreamEvent>) {
         let Some(block) = block.filter(|b| b.is_object()) else {
             self.receipt.opaque = true;
@@ -726,6 +746,7 @@ impl AnthropicDecoder {
         let text_of = |field: &str| block.get(field).and_then(Value::as_str).unwrap_or("").to_owned();
         match block.get("type").and_then(Value::as_str).unwrap_or("") {
             "text" => {
+                self.hold_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Text, phase: None });
                 let citations = block.get("citations").and_then(Value::as_array).cloned().unwrap_or_default();
                 let has_text = block.get("text").is_some();
@@ -738,6 +759,7 @@ impl AnthropicDecoder {
                 }
             }
             "thinking" => {
+                self.release_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None });
                 // Thinking that shows no text may stream nothing until the signature: the opening can be the only sign.
                 out.push(StreamEvent::Progress(ProgressKind::Reasoning));
@@ -749,8 +771,10 @@ impl AnthropicDecoder {
             }
             "redacted_thinking" => {
                 self.has_thinking = true;
+                self.release_thinking(out);
                 out.push(StreamEvent::ItemStart { kind: ItemKind::Reasoning, phase: None });
                 out.push(StreamEvent::Progress(ProgressKind::Reasoning));
+                out.push(StreamEvent::ReasoningRedacted);
                 let has_data = block.get("data").is_some();
                 let extras = extra_fields(block, &["type", "data"]);
                 self.blocks.insert(index, Block::Redacted { data: text_of("data"), has_data, extras });
@@ -963,6 +987,9 @@ impl AnthropicDecoder {
     fn block_stop(&mut self, index: u64, out: &mut Vec<StreamEvent>) {
         if !self.receipt.open.remove(&index) {
             self.receipt.opaque = true;
+        }
+        if self.held_thinking == Some(index) {
+            self.release_thinking(out);
         }
         match self.blocks.get_mut(&index) {
             Some(Block::ToolUse { id, name, opening_input, json, done, has_input, .. }) if done.is_none() => {
@@ -1409,6 +1436,49 @@ mod tests {
                 { "type": "redacted_thinking", "data": "sealed" },
                 { "type": "thinking", "thinking": "no estimate", "signature": "sig-2" },
             ]))
+        );
+    }
+
+    /// Text that begins while a thinking block is open holds that block's reasoning until its stop; a block that ended first is held
+    /// by nothing, and one whose words are redacted says so.
+    #[test]
+    fn a_thinking_block_open_as_the_text_begins_is_held_until_it_stops() {
+        let start = |index: u64, block: Value| json!({ "type": "content_block_start", "index": index, "content_block": block });
+        let delta = |index: u64, delta: Value| json!({ "type": "content_block_delta", "index": index, "delta": delta });
+        let stop = |index: u64| json!({ "type": "content_block_stop", "index": index });
+        let thinking = || json!({ "type": "thinking", "thinking": "", "signature": "" });
+        let thinks = |index: u64, text: &str| delta(index, json!({ "type": "thinking_delta", "thinking": text }));
+        let events = decode(&[
+            message_start(),
+            start(0, thinking()),
+            thinks(0, "first"),
+            stop(0),
+            start(1, json!({ "type": "redacted_thinking", "data": "sealed" })),
+            stop(1),
+            start(2, thinking()),
+            start(3, json!({ "type": "text", "text": "" })),
+            delta(3, json!({ "type": "text_delta", "text": "answer" })),
+            thinks(2, "late"),
+            stop(2),
+            stop(3),
+        ])
+        .expect("decoded");
+        let told: Vec<StreamEvent> = events
+            .into_iter()
+            .filter(|e| {
+                matches!(e, StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_) | StreamEvent::ReasoningHeld(_) | StreamEvent::ReasoningRedacted)
+            })
+            .collect();
+        assert_eq!(
+            told,
+            [
+                StreamEvent::ReasoningDelta("first".into()),
+                StreamEvent::ReasoningRedacted,
+                StreamEvent::ReasoningHeld(true),
+                StreamEvent::TextDelta("answer".into()),
+                StreamEvent::ReasoningDelta("late".into()),
+                StreamEvent::ReasoningHeld(false),
+            ]
         );
     }
 

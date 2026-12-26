@@ -136,7 +136,9 @@ impl SessionActor {
                 live.turn == turn
                     && match &live.item {
                         ThreadItem::AgentMessage { text: mixdog_protocol::MaybeBlob::Inline(text), .. } => !text.trim().is_empty(),
-                        ThreadItem::Reasoning { content, .. } => content.iter().any(|text| !text.trim().is_empty()),
+                        ThreadItem::Reasoning { content, meta, .. } => {
+                            super::super::run::Thought::redacted_in(meta) || content.iter().any(|text| !text.trim().is_empty())
+                        }
                         _ => false,
                     }
             });
@@ -151,13 +153,18 @@ impl SessionActor {
                     ThreadItem::AgentMessage { id, text: mixdog_protocol::MaybeBlob::Inline(text), .. } => {
                         self.show_stored(Some(&turn), id.as_str(), json!({ "kind": "assistant", "id": id.as_str(), "text": text }));
                     }
-                    ThreadItem::Reasoning { id, content, meta, .. } => match meta.at.zip(meta.ext.get("startedAt").and_then(Value::as_i64)) {
-                        Some((at, started_at)) => {
-                            let ended = super::super::run::Thought { id: id.clone(), text: content.concat(), started_at, at };
-                            self.show_stored(Some(&turn), id.as_str(), ended.row());
-                        }
-                        None => self.show_reasoning(&turn, id.as_str(), content),
-                    },
+                    ThreadItem::Reasoning { id, content, meta, .. } => {
+                        let now = self.deps.clock.now_ms();
+                        let (started_at, at) = match meta.ext.get("startedAt").and_then(Value::as_i64) {
+                            Some(started) => (started, meta.at.unwrap_or(now)),
+                            // One still open states when it began as its time.
+                            None => (meta.at.unwrap_or(now), now),
+                        };
+                        let text = content.concat();
+                        let redacted = text.is_empty() && super::super::run::Thought::redacted_in(meta);
+                        let ended = super::super::run::Thought { id: id.clone(), text, started_at, at, redacted };
+                        self.show_stored(Some(&turn), ended.id.as_str(), ended.row());
+                    }
                     _ => {}
                 }
             }

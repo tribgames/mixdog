@@ -191,6 +191,10 @@ pub struct ResponsesDecoder {
     /// these and not by its id, which some routes change between an item's events.
     open_reasoning: HashSet<(&'static str, u64)>,
     reasoning_emitted: bool,
+    /// The reasoning items begun and not done, by their place in the response, and the one still open as a message began: its
+    /// reasoning is held ([`StreamEvent::ReasoningHeld`]) until it is done.
+    reasoning_items: Vec<u64>,
+    held_item: Option<u64>,
     /// The stream is a compatible route's, folded by Node's compatible events collector.
     compat: bool,
     /// `state.model`: the model the response named (`response.created`, a terminal frame).
@@ -528,6 +532,8 @@ impl ResponsesDecoder {
             reasoning_text_seen: HashSet::new(),
             open_reasoning: HashSet::new(),
             reasoning_emitted: false,
+            reasoning_items: Vec::new(),
+            held_item: None,
             last_reasoning_summary: None,
             compat: false,
             model: None,
@@ -796,6 +802,7 @@ impl ResponsesDecoder {
                     self.output_started = true;
                     out.push(StreamEvent::OutputStarted);
                 }
+                self.hold_reasoning(event, item, out);
                 self.item_added(item, out);
                 self.flight.item_added(self.collector(), item);
                 // A new item is a lifecycle transition, named by what the item is: a call, else a boundary after earlier
@@ -898,6 +905,12 @@ impl ResponsesDecoder {
                 let item = event.get("item").unwrap_or(&Value::Null);
                 if str_of(item, "type") == "reasoning" {
                     self.finished_reasoning(item, out);
+                    let index = event.get("output_index").and_then(Value::as_u64);
+                    self.reasoning_items.retain(|open| Some(*open) != index);
+                    if self.held_item.is_some() && self.held_item == index {
+                        self.held_item = None;
+                        out.push(StreamEvent::ReasoningHeld(false));
+                    }
                 }
                 self.item_done(item, out);
                 self.settle_flight(item);
@@ -925,6 +938,25 @@ impl ResponsesDecoder {
             }
         }
         Ok(())
+    }
+
+    /// The item `added` begins: a message holds the reasoning of an item still open, and a new reasoning item ends the hold.
+    fn hold_reasoning(&mut self, added: &Value, item: &Value, out: &mut Vec<StreamEvent>) {
+        match str_of(item, "type") {
+            "message" if self.held_item.is_none() => {
+                self.held_item = self.reasoning_items.last().copied();
+                if self.held_item.is_some() {
+                    out.push(StreamEvent::ReasoningHeld(true));
+                }
+            }
+            "reasoning" => {
+                if self.held_item.take().is_some() {
+                    out.push(StreamEvent::ReasoningHeld(false));
+                }
+                self.reasoning_items.extend(added.get("output_index").and_then(Value::as_u64));
+            }
+            _ => {}
+        }
     }
 
     fn emit_reasoning_summary(&mut self, key: (String, u64), text: &str, out: &mut Vec<StreamEvent>) {
@@ -1937,5 +1969,45 @@ mod split_read_tests {
         // The part streamed under another id than the finished item's.
         let streamed = json!({ "type": "response.reasoning_summary_text.delta", "item_id": "other", "summary_index": 0, "delta": "First." });
         assert_eq!(reasoning_of(&[streamed, done(&item), completed(json!([item]))]), "First.\n\nSecond.");
+    }
+
+    /// A message that begins while a reasoning item is not done holds that item's reasoning until it is; one that ended first is
+    /// held by nothing.
+    #[test]
+    fn a_reasoning_item_open_as_the_message_begins_is_held_until_it_is_done() {
+        let added = |index: u64, item: Value| json!({ "type": "response.output_item.added", "output_index": index, "item": item });
+        let done = |index: u64, item: Value| json!({ "type": "response.output_item.done", "output_index": index, "item": item });
+        let reasoning = |id: &str, parts: Value| json!({ "type": "reasoning", "id": id, "summary": parts });
+        let message = |id: &str| json!({ "type": "message", "id": id, "role": "assistant", "content": [] });
+        let says = |index: u64, id: &str, text: &str| json!({ "type": "response.output_text.delta", "output_index": index, "item_id": id, "delta": text });
+        let late = json!({ "type": "response.reasoning_summary_text.delta", "output_index": 2, "item_id": "r2", "summary_index": 0, "delta": "late" });
+        let frames = [
+            added(0, reasoning("r1", json!([]))),
+            done(0, reasoning("r1", json!([{ "type": "summary_text", "text": "first" }]))),
+            added(1, message("m1")),
+            says(1, "m1", "one"),
+            added(2, reasoning("r2", json!([]))),
+            added(3, message("m2")),
+            says(3, "m2", "two"),
+            late,
+            done(2, reasoning("r2", json!([{ "type": "summary_text", "text": "late" }]))),
+            json!({ "type": "response.completed", "response": { "id": "resp_1", "status": "completed", "output": [] } }),
+        ];
+        let wire: String = frames.iter().map(|f| format!("data: {f}\n\n")).collect();
+        let (events, err) = read(&[wire.as_bytes()]);
+        assert!(err.is_none(), "{err:?}");
+        let told: Vec<&StreamEvent> =
+            events.iter().filter(|e| matches!(e, StreamEvent::ReasoningHeld(_) | StreamEvent::ReasoningDelta(_) | StreamEvent::TextDelta(_))).collect();
+        assert_eq!(
+            told,
+            [
+                &StreamEvent::ReasoningDelta("first".into()),
+                &StreamEvent::TextDelta("one".into()),
+                &StreamEvent::ReasoningHeld(true),
+                &StreamEvent::TextDelta("two".into()),
+                &StreamEvent::ReasoningDelta("late".into()),
+                &StreamEvent::ReasoningHeld(false),
+            ]
+        );
     }
 }
