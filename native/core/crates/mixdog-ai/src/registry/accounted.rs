@@ -20,14 +20,14 @@ use futures::FutureExt;
 use mixdog_core_api::domain::keepalive::KeepaliveSchedule;
 use mixdog_core_api::domain::media_input::MediaInputs;
 use mixdog_core_api::domain::provider::{
-    DeliveryState, ModelListing, ModelRequest, ModelStream, ProviderAdapter, ProviderError, RequestOptions, SendEnd, StreamEvent, TransportFault, Usage,
-    WireCodec, WireRouting,
+    DeliveryState, ModelListing, ModelRequest, ModelStream, ProviderAdapter, ProviderError, RequestOptions, SendEnd, StopReason, StreamEvent, TransportFault,
+    Usage, WireCodec, WireRouting,
 };
 use mixdog_core_api::domain::retry::RetryPolicy;
 use mixdog_protocol::ProviderId;
 use serde_json::Value;
 
-use super::accounting::{Completed, Facts, Outcome, Recorded, SendAccounting, SendIdentity, UsagePricing, UsageSink, random_uuid, wall_ms};
+use super::accounting::{Completed, Facts, Outcome, Recorded, SendAccounting, SendIdentity, ShareTag, UsagePricing, UsageSink, random_uuid, wall_ms};
 use super::egress::InputsOf;
 use crate::providers::media_part::holds_media;
 
@@ -265,6 +265,8 @@ pub struct Scope {
     pub owner_session_id: Option<String>,
     /// `session.routeFallbackPrimary` while the session stands on `provider`.
     pub primary: Option<(String, String)>,
+    /// What the shared statistics count the send by; none for a send they leave out.
+    pub share: Option<ShareTag>,
 }
 
 /// Reads the [`Scope`] of a send. The host implements it over the session directory.
@@ -492,6 +494,7 @@ impl AccountedAdapter {
         SendAccounting::new(identity, Arc::clone(&deps.pricing), (deps.ledger)())
             .with_sources(Arc::clone(&deps.now), Arc::clone(&deps.new_id))
             .with_account(Arc::clone(&deps.account))
+            .with_share(scope.share)
     }
 }
 
@@ -790,9 +793,7 @@ impl ModelStream for AccountedStream {
                 let ended = (self.now)();
                 let (partial, model) = report.partial();
                 let facts = report.usage.as_ref().or(partial).map(Facts::from);
-                let parked_only = report.disposition == Some(StepDisposition::ParkedOnly)
-                    && matches!(stop, Some(mixdog_core_api::domain::provider::StopReason::ToolUse))
-                    && facts.is_none();
+                let parked_only = report.disposition == Some(StepDisposition::ParkedOnly) && matches!(stop, Some(StopReason::ToolUse)) && facts.is_none();
                 let settled_wall = match report.disposition {
                     Some(StepDisposition::Settled { wall: Some(wall) }) if !parked_only => Some(wall.resolve(ended, mixdog_rt::time::Instant::now())),
                     _ => None,
@@ -808,10 +809,11 @@ impl ModelStream for AccountedStream {
                     generation_ms: report.output_at.map(|at| (ended - at) as f64),
                     stream_ended_at: ended,
                     settled_wall,
+                    ends_turn: !matches!(stop, Some(StopReason::ToolUse | StopReason::ContinueTurn)),
                     ..Completed::default()
                 };
                 self.leave_wire();
-                let parked = matches!(stop, Some(mixdog_core_api::domain::provider::StopReason::ToolUse)).then_some(report.cancellation).flatten();
+                let parked = matches!(stop, Some(StopReason::ToolUse)).then_some(report.cancellation).flatten();
                 let outcome = if parked_only { Outcome::Deferred(done) } else { Outcome::Completed(done) };
                 let write = self.pending.write(async move {
                     let recorded = accounting.finish(outcome).await;

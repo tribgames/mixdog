@@ -116,6 +116,7 @@ impl SessionActor {
             run.paused.close(now);
         }
         let paused = run.paused;
+        mixdog_rt::uses::task_waits(run.turn.as_str(), waiting);
         self.patch_spinner([(super::super::spinner::PAUSED_MS, json!(paused.total)), (super::super::spinner::PAUSED_SINCE, json!(paused.since.unwrap_or(0)))]);
         true
     }

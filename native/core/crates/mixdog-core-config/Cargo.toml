@@ -31,6 +31,7 @@ mixdog-services = { workspace = true }
 mixdog-statefile = { workspace = true }
 # The session classes `harness.json` `classDisabledTools` is keyed by (`policy::surface::SessionClass`).
 mixdog-tools = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

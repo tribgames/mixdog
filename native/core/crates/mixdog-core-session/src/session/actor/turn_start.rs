@@ -769,6 +769,7 @@ impl SessionActor {
             shown: shown.clone(),
             _core_abort: core_abort,
         });
+        mixdog_rt::uses::task_started(turn.as_str());
         self.sync_wake_pending();
         // `onGoalTurnStarted`: the turn takes the Goal's open clock segment.
         let (goals, thread) = (self.deps.goals.clone(), self.id.clone());

@@ -11709,6 +11709,21 @@
       ],
       "type": "string"
     },
+    "SharedStatsQuery": {
+      "additionalProperties": false,
+      "properties": {
+        "period": {
+          "description": "Days the figures cover: 1, 7 or 30. Without it only `sharing` is answered and nothing is fetched.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "SkillsAddSkillParams": {
       "description": "Params of `skills/addSkill`.",
       "properties": {
@@ -12241,6 +12256,61 @@
       "required": [
         "id",
         "settings"
+      ],
+      "type": "object"
+    },
+    "StatsGetSharedStatsParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/getSharedStats`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/SharedStatsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
+    "StatsPreviewStatsReportParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/previewStatsReport`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StatsSetStatsSharingParams": {
+      "additionalProperties": false,
+      "description": "Params of `stats/setStatsSharing`.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "enabled",
+        "opId"
       ],
       "type": "object"
     },
@@ -24089,6 +24159,75 @@
         },
         "params": {
           "$ref": "#/definitions/StorageCancelStorageCleanParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `getSharedStats`: the statistics people share, and whether this data folder takes part.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/getSharedStats"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsGetSharedStatsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `previewStatsReport`: what the next report to the statistics server holds.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/previewStatsReport"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsPreviewStatsReportParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `setStatsSharing`: takes part in the shared statistics, or no more.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "stats/setStatsSharing"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StatsSetStatsSharingParams"
         }
       },
       "required": [

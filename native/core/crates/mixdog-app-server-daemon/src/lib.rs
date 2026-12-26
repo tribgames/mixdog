@@ -118,6 +118,7 @@ pub mod session_retention;
 pub mod session_sweep;
 pub mod setup_host;
 pub mod setup_status;
+pub mod shared_stats;
 pub mod shell_name;
 #[cfg(test)]
 mod ssh_origin_tests;

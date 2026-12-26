@@ -206,6 +206,7 @@ mod tests {
             ttft_ms: None,
             elapsed_ms: 0.0,
             id: "row-1".into(),
+            share: None,
         }
     }
 

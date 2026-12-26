@@ -3089,6 +3089,33 @@ crate::client_request_definitions! {
         mutation: op(Storage),
         origins: [Local, Ssh, Relay],
     },
+    /// Session read action `getSharedStats`: the statistics people share, and whether this data folder takes part.
+    StatsGetSharedStats => "stats/getSharedStats" {
+        params: v2::stats::StatsGetSharedStatsParams,
+        result: v2::stats::SharedStats,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `previewStatsReport`: what the next report to the statistics server holds.
+    StatsPreviewStatsReport => "stats/previewStatsReport" {
+        params: v2::stats::StatsPreviewStatsReportParams,
+        result: v2::stats::StatsReportPreview,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `setStatsSharing`: takes part in the shared statistics, or no more.
+    StatsSetStatsSharing => "stats/setStatsSharing" {
+        params: v2::stats::StatsSetStatsSharingParams,
+        result: v2::stats::StatsSharing,
+        scope: none,
+        class: C2,
+        mutation: op(Stats),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `skillsStatus`.
     SkillsSkillsStatus => "skills/skillsStatus" {
         params: SkillsSkillsStatusParams,

@@ -70,6 +70,7 @@ pub(in crate::turn_review) struct RecordIndexMeta {
     pub kind: RecordKind,
     pub has_files: bool,
     pub has_outside: bool,
+    pub created_at: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -99,7 +100,7 @@ pub(super) struct RecordMeta {
 
 impl RecordMeta {
     pub(super) fn index_meta(&self) -> RecordIndexMeta {
-        RecordIndexMeta { kind: self.kind, has_files: self.has_files, has_outside: self.has_outside }
+        RecordIndexMeta { kind: self.kind, has_files: self.has_files, has_outside: self.has_outside, created_at: self.created_at }
     }
 }
 

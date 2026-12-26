@@ -269,7 +269,7 @@ fn relay_setting_allowed(path: &str) -> bool {
 /// retention flags), `updateActivityRailPins` (:915, whole pins only, never `initializeIfMissing`),
 /// `setNotificationPreferences` (:1116, one device's merge), `setConversationNotification` (:1126) and
 /// `setQuotaAutoResume` (remote-session-methods.ts:89-92, a boolean); [`MARKDOWN_DEFAULT_VIEW`]; and
-/// `diskNoticeDismissedAt`, since a phone shows that notice too. Remote access,
+/// `diskNoticeDismissedAt`, `statsAsked` and `releaseSeen`, since a phone shows those notices too. Remote access,
 /// browser site permissions, cookie auto-import, retention, volume and every other key were the desktop's alone.
 fn relay_may_write(edit: &ConfigEdit) -> bool {
     let path = edit.path.as_str();
@@ -277,7 +277,12 @@ fn relay_may_write(edit: &ConfigEdit) -> bool {
         ConfigWriteMode::Replace => {
             relay_setting_allowed(path)
                 || path == "desktop.activityRailPins"
-                || path == mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT
+                || [
+                    mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT,
+                    mixdog_protocol::config::keys::DESKTOP_STATS_ASKED,
+                    mixdog_protocol::config::keys::DESKTOP_RELEASE_SEEN,
+                ]
+                .contains(&path)
                 || (path == "quotaAutoResume" && edit.value.is_boolean())
         }
         ConfigWriteMode::MergePatch | ConfigWriteMode::MergePatchBots => {

@@ -2443,7 +2443,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         keys: media_keys.clone(), // the registry's `ApiKeyStore`
         vault: process.vault.clone(),
         accounts: account_store.clone(),
-        providers: oauth_providers,
+        providers: oauth_providers.clone(),
         builder: default_builder.clone(),
         keychain: keychain_live.clone(),
         local: Arc::new(crate::compose_mcp::LocalStatusOf(local_provider.clone())),
@@ -4121,13 +4121,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let startup_observed = Arc::new(mixdog_core_prompt::prompt::probes::StartupObservations::new(clock_agent.clone()));
     let prompt_facts =
         Arc::new(mixdog_core::run_host::prewarm::PromptFacts::from_process(b.package_root.join("src"), b.data_dir.clone(), config.stored_instruction_files()));
+    let feature_probes = Arc::new(crate::feature_probes::HostFeatureProbes::new(bridges.clone(), b.tokens.interactive_io, b.env.clone(), clock_agent.clone()));
     let run_workflow_surface =
         Arc::new(mixdog_core::run_host::workflow_surface::RunWorkflowSurface::new(mixdog_core::run_host::workflow_surface::SurfaceParts {
             lane: b.tokens.interactive_io,
             paths: mixdog_core_config::workflow::WorkflowPaths { root: b.package_root.join("src"), data: b.data_dir.clone() },
             config: config.clone(),
             agents: agents.clone(),
-            probes: Arc::new(crate::feature_probes::HostFeatureProbes::new(bridges.clone(), b.tokens.interactive_io, b.env.clone(), clock_agent.clone())),
+            probes: feature_probes.clone(),
             env: b.env.clone(),
             tool_profile: mixdog_app_protocol::v2::thread::ToolProfile::Interactive, // `normalizeToolProfile(undefined)`: the daemon's lead runtime is interactive; headless and heartbeat sessions carry their own profile in the header
             // `standaloneTools`, not the whole pool: the built-ins, `todo` and `call_tool` are no standalone tools (`collectStandaloneToolDefs`).
@@ -6536,6 +6537,31 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             usage: agent_usage.clone(),
         }))
         .map_err(|_| ComposeError::AlreadyBound("usage dashboard source"))?;
+    let shared_stats = crate::shared_stats::house::House::new(crate::shared_stats::house::Parts {
+        address: crate::shared_stats::SERVER.to_owned(),
+        key: crate::shared_stats::PUBLIC_KEY.to_owned(),
+        http: http_send.clone(),
+        ledger: ledger_source.clone(),
+        app: Arc::new(crate::shared_stats::host::HostFacts {
+            config: config.clone(),
+            env: b.env.clone(),
+            probes: feature_probes,
+            accounts: account_store.clone(),
+            providers: oauth_providers,
+            usage: usage_sources.clone(),
+            ledger: ledger_source.clone(),
+            meter_providers: crate::acp_usage::meter_providers(acp_agents.presets()),
+            now: now_ms.clone(),
+        }),
+        code: crate::shared_stats::code::Code::new(b.process_manager.clone(), b.tokens, &b.data_dir),
+        now: now_ms.clone(),
+    });
+    // A run's core (`mixdog exec`) is not an app somebody has open, and has a data folder of its own.
+    if shared_stats.offered() && b.acp_data_dir.is_none() {
+        shared_stats.clone().register(&maintenance_schedule);
+    }
+    let stats_ops = domain_inputs.scopes.scopes("stats").map_err(ComposeError::ComposeDomains)?;
+    builder.register(Arc::new(crate::shared_stats::service::StatsService::new(shared_stats, config.clone(), stats_ops)))?;
     // The ledger opens here, at startup, rather than at its first record or statistics question: opening starts the feeds, which publish both
     // `usage` entries at once, so a client that subscribes later is handed them. An open that fails is logged and tried again at the next ask.
     boot.boot_mark("before-ledger-source");
