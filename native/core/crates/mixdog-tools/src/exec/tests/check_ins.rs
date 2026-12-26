@@ -486,7 +486,7 @@ async fn a_shell_waiting_at_a_prompt_is_told_of_once() {
     assert_eq!((look(120).await, look(135).await), (1, 1), "the first still waits in the queue");
     *queue.held.lock().unwrap() = None;
     assert_eq!(look(150).await, 2);
-    print(&rig, &job, b"\ndownloading 10% ").await;
+    print(&rig, &job, b"\ndownloading: ").await;
     assert_eq!((look(180).await, look(195).await), (2, 2), "no prompt");
     exit_process(&rig, "task-p1");
     job.settled().await;

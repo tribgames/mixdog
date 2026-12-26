@@ -415,9 +415,17 @@ impl ExecRuntime {
                     if answer.0.chars().any(char::is_control) || mixdog_js::utf16_len(&answer.0) > LONGEST_ANSWER {
                         return Err(PromptRefusal::BadAnswer);
                     }
+                    let input = processes.pty_input(&job.handle);
                     let secret = matches!(reply, PromptReply::Secret(_)).then_some(answer.0.as_str());
+                    // The terminal began to hide what is typed after the question was shown.
+                    if secret.is_none() && input.is_some_and(|input| input.hidden) {
+                        book.open[at].prompt.kind = PromptKind::Password;
+                        drop(book);
+                        self.prompts_changed();
+                        return Err(PromptRefusal::SecretOnly);
+                    }
                     if job.pty.get().is_some_and(|pty| pty.text.answer_at(open.seen, secret)) {
-                        let enter = if takes_enter(processes.pty_input(&job.handle), &open.prompt.question) { "\r" } else { "" };
+                        let enter = if takes_enter(input, &open.prompt.question, &answer.0) { "\r" } else { "" };
                         typed = Some(format!("{}{enter}", answer.0).into_bytes());
                         (PromptEnd::Answered, Some(InputNote::Answered))
                     } else {
@@ -558,7 +566,7 @@ impl ExecRuntime {
             return Some(first - quiet);
         }
         if !(TELLS_READS && self.terminal_is_read(job, processes).await) {
-            let needed = match (line.open, prompt::asks(&line.text)) {
+            let needed = match (line.open, prompt::asks(&line.text, true)) {
                 (true, true) => QUIET,
                 // The command was said to ask: a line left open, or a question with its end, is one after a while.
                 (true, false) | (false, true) => Duration::from_millis(prompt::PROMPT_QUIET_MS),
@@ -637,10 +645,10 @@ fn shown_command(job: &Job) -> String {
     if shown.len() < command.len() { format!("{shown}…") } else { shown }
 }
 
-/// Whether a program with this `input` takes Enter behind an answer. A pseudo-console does not tell its mode: there only
-/// `choice`'s own list is known to be read as one key.
-fn takes_enter(input: Option<PtyInput>, question: &str) -> bool {
-    input.map_or_else(|| !ONE_KEY.is_match(question), |input| !input.single_keys)
+/// Whether Enter goes behind `answer` to a program with this `input`; an empty answer is the key itself. A pseudo-console does not
+/// tell its mode: there only `choice`'s own list is known to be read as one key.
+fn takes_enter(input: Option<PtyInput>, question: &str, answer: &str) -> bool {
+    answer.is_empty() || input.map_or_else(|| !ONE_KEY.is_match(question), |input| !input.single_keys)
 }
 
 /// The pseudo-terminal, its prompts' switches and the way to run again that a [`Job`] keeps.
@@ -679,7 +687,8 @@ mod tests {
         for (input, question, enter) in
             [(input(false), "Proceed [Y,N]?", true), (input(true), "Name:", false), (None, "Proceed [Y,N]?", false), (None, "Proceed? [y/n]", true)]
         {
-            assert_eq!(takes_enter(input, question), enter, "{input:?} {question}");
+            assert_eq!(takes_enter(input, question, "y"), enter, "{input:?} {question}");
+            assert!(takes_enter(input, question, ""), "{input:?} {question}");
         }
     }
 
