@@ -1318,12 +1318,21 @@ pub struct Real {
     pub acp_agents: Arc<mixdog_acp::agents::Agents>,
     /// The reconcile of the agents' session storage the idle sweep repeats while a preset was busy; none for a core borrowing another's agent home.
     pub acp_storage: Option<Arc<crate::acp_tools::AgentStorageReaper>>,
+    pub storage: StoragePage,
     /// The agent registry, as composed: a test reads the worker rows through it, as the pool and the status do.
     #[cfg(test)]
     pub agent_registry: Arc<mixdog_core_session::session::agent_registry::AgentRegistry>,
     /// Signals once the background startup ACP session-storage reconcile task has finished (immediately `true` when skipped).
     #[cfg(test)]
     pub acp_storage_reconcile: tokio::sync::watch::Receiver<bool>,
+}
+
+/// What the storage page is opened with once the core serves, and the cell its service reads it from.
+pub struct StoragePage {
+    pub house: Arc<std::sync::OnceLock<Arc<crate::storage::house::House>>>,
+    pub projects: Arc<mixdog_core_session::project::service::ProjectService>,
+    pub media: Arc<mixdog_services::media::MediaStore>,
+    pub announce: Arc<dyn Fn(crate::storage::house::News) + Send + Sync>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1594,6 +1603,46 @@ impl Real {
             earlier: std::sync::Mutex::new(None),
         });
         Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions))
+    }
+
+    /// Opens the storage page: what an earlier core left of a deletion is ended first.
+    pub async fn open_storage(
+        &self,
+        temps: Arc<crate::temp_sweep::TempSweeper>,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+        stop: tokio_util::sync::CancellationToken,
+    ) {
+        use crate::storage::keepers;
+        if let Err(error) = self.storage.media.run(|store| store.finish_deletes()).await.and_then(|ended| ended) {
+            tracing::warn!(%error, "a deletion of pictures an earlier core began was not ended");
+        }
+        let (data, lane) = (temps.data_dir().to_path_buf(), self.maintenance_io);
+        let conversations: Arc<dyn crate::storage::conversations::Conversations> = Arc::new(crate::storage::conversations::CoreConversations {
+            data: data.clone(),
+            lane,
+            index: self.catalog_index.clone(),
+            directory: self.directory.clone(),
+            temps: temps.sessions().clone(),
+            ownership,
+            migration_ready,
+        });
+        let files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(&data, lane)
+            .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
+        let blobs = mixdog_store::blobs::BlobStore::new(&data);
+        let mut keepers: Vec<Arc<dyn keepers::Keeper>> = vec![
+            Arc::new(crate::storage::conversations::ConversationKeeper { data: data.clone(), lane, sessions: conversations.clone() }),
+            Arc::new(keepers::Media(self.storage.media.clone())),
+            Arc::new(keepers::Attachments { blobs, lane, busy: conversations.clone() }),
+            Arc::new(keepers::AgentWork { files, busy: conversations.clone() }),
+            Arc::new(keepers::Temporary(temps)),
+            Arc::new(keepers::Worktrees(self.storage.projects.clone())),
+        ];
+        let others = keepers.iter().flat_map(|keeper| keeper.roots().iter().copied()).collect();
+        // Told early: it needs no more than the names of the folders and their sizes.
+        keepers.insert(0, Arc::new(keepers::Rest { data: data.clone(), lane, others }));
+        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce: self.storage.announce.clone(), stop };
+        let _ = self.storage.house.set(crate::storage::house::House::open(parts).await);
     }
 
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
@@ -5190,6 +5239,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.cancel.clone(),
     );
     // ---- 10b. the post-directory domain stage: the two seams that read the directory ----
+    let storage_media = pre.media_store.clone();
+    let storage_news: Arc<dyn Fn(crate::storage::house::News) + Send + Sync> = {
+        let feed = pre.state.app.clone();
+        Arc::new(move |news| match news {
+            crate::storage::house::News::Summary(summary) => feed.notify("storage/summary/updated", &serde_json::json!({ "summary": summary })),
+            crate::storage::house::News::Clean(run) => feed.notify("storage/clean/updated", &serde_json::json!({ "run": run })),
+        })
+    };
     let composed = compose_domains_post(
         &domain_inputs,
         PostSeams {
@@ -5908,7 +5965,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             Arc::new(home_delivery.clone()),
         ))
         .map_err(|_| ComposeError::AlreadyBound("routine sessions"))?;
-    builder.register(Arc::new(mixdog_core_session::project::service::ProjectService::new(
+    let projects = Arc::new(mixdog_core_session::project::service::ProjectService::new(
         project_registry.clone(),
         worktrees.clone(),
         workspaces.clone(),
@@ -5920,7 +5977,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         project_connectors,
         turn_review.clone(),
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
-    )))?;
+    ));
+    builder.register(projects.clone())?;
+    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news };
+    let storage_ops = domain_inputs.scopes.scopes("storage").map_err(ComposeError::ComposeDomains)?;
+    builder.register(Arc::new(crate::storage::service::StorageService::new(storage.house.clone(), storage_ops)))?;
     let thread_scm = Arc::new(
         mixdog_core_session::session::worktree::worktree_service::ThreadScmService::new(
             workspaces.clone(),
@@ -6726,6 +6787,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         handed_tools: kept_handed_tools,
         acp_agents,
         acp_storage,
+        storage,
         #[cfg(test)]
         agent_registry,
         #[cfg(test)]

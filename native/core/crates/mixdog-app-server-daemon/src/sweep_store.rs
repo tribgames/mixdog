@@ -259,7 +259,7 @@ impl ScratchReaper {
         Self { data_dir: data_dir.to_path_buf(), lane }
     }
 
-    fn is_session_folder(name: &str) -> bool {
+    pub(crate) fn is_session_folder(name: &str) -> bool {
         name.strip_prefix("s.").is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
     }
 

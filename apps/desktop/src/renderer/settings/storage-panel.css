@@ -1,0 +1,229 @@
+/* Settings → Storage. The cards and rows keep the shared settings look; the names, sizes and marks of both cards stand
+   in one grid, so each column lines up in every language. */
+.storage-page {
+  display: grid;
+  grid-template-columns: fit-content(45%) max-content minmax(0, 1fr) auto;
+  /* The settings content's own rhythm between groups. */
+  row-gap: 28px;
+}
+.storage-page > .settings-group,
+.storage-page .settings-group-body,
+.mixdog-settings-v2 .storage-page .storage-row {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  column-gap: 12px;
+}
+.storage-page > .settings-group > header {
+  grid-column: 1 / -1;
+}
+.storage-row > .mixdog-settings__row-title {
+  min-width: 108px;
+}
+/* A figure that grows while it is measured moves nothing: it ends where it ended. */
+.storage-size {
+  min-width: 60px;
+  margin-left: -8px;
+  color: var(--mx-text-muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.storage-working {
+  height: 14px;
+  color: var(--mx-text-muted);
+  line-height: 14px;
+}
+/* A long wording goes above its button before it pushes the names and sizes together. */
+.storage-row > .settings-row-control {
+  width: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 12px;
+}
+.storage-row .settings-action {
+  flex: none;
+  white-space: nowrap;
+}
+.storage-freed {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0 8px;
+  color: var(--mx-text);
+  font-variant-numeric: tabular-nums;
+}
+.storage-freed > svg {
+  flex: none;
+  color: var(--mx-success);
+}
+.storage-failures {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 8px;
+  font-size: var(--mx-font-meta);
+}
+.storage-failures > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.storage-failures strong {
+  color: var(--mx-warning);
+  font-weight: var(--mx-weight-semibold);
+}
+.storage-failures > ul {
+  max-height: 160px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.storage-failures li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  line-height: var(--mx-line-ui);
+}
+.storage-failures li > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.storage-failures li > small {
+  flex: none;
+  max-width: 60%;
+  color: var(--mx-text-muted);
+  font-size: inherit;
+}
+
+/* The popup: the import dialog's frame around the worktree list's rows. */
+.clean-dialog {
+  width: min(480px, 100%);
+  --mx-dialog-max-height: 640px;
+}
+.settings-confirm-dialog.clean-dialog > header h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.clean-list {
+  min-height: 0;
+  flex: 0 1 auto;
+  padding: 6px calc(var(--mx-dialog-inset) - var(--mx-scrollbar-gutter)) 6px var(--mx-dialog-inset);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border-block: 1px solid var(--mx-border-muted);
+}
+.clean-item {
+  position: relative;
+  z-index: 0;
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) fit-content(50%) 64px;
+  align-items: center;
+  column-gap: 12px;
+  min-height: 33px;
+  border-top: var(--mx-hairline) solid var(--mx-border-muted);
+  font-size: var(--mx-font-ui);
+  line-height: var(--mx-line-ui);
+  cursor: pointer;
+  user-select: none;
+}
+/* The whole row is the target: its wash reaches past it by the wash's own inset. */
+.clean-item:hover:not([data-locked])::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 -8px;
+  border-radius: var(--mx-radius-lg);
+  background: var(--mx-hover);
+}
+.clean-item > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clean-item > .clean-item-name {
+  color: var(--mx-text);
+}
+.clean-item > .clean-item-note {
+  min-width: 80px;
+}
+.clean-item > :is(.clean-item-note, .clean-item-size),
+.clean-group > .clean-item-name {
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-meta);
+}
+.clean-item > .clean-item-note[data-merged] {
+  color: var(--mx-success);
+}
+.clean-item > .clean-item-size {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.clean-group {
+  min-height: 40px;
+  padding-top: 8px;
+}
+.clean-group > .clean-item-name {
+  font-weight: 600;
+}
+.clean-item[data-index="-1"],
+.clean-item[data-index="0"] {
+  border-top: 0;
+}
+/* "Select all" stays in reach over a long list, above the list's own padding. */
+.clean-item[data-index="-1"] {
+  position: sticky;
+  z-index: 1;
+  top: -6px;
+  border-bottom: var(--mx-hairline) solid var(--mx-border-muted);
+  background: var(--mx-popup-bg);
+}
+/* What cannot go has no box to see; the keyboard and the screen reader still come by its name and its reason. */
+.clean-item[data-locked] {
+  cursor: default;
+}
+.clean-item[data-locked] > .clean-item-name {
+  color: var(--mx-text-muted);
+}
+.clean-item[data-locked] > .mx-checkbox {
+  background: none;
+  box-shadow: none;
+  cursor: default;
+}
+.settings-confirm-dialog.clean-dialog > footer {
+  padding-top: 16px;
+}
+.clean-dialog > .error-notice {
+  margin: 12px var(--mx-dialog-inset) 0;
+}
+
+html[data-mixdog-mobile-tabs] .clean-list {
+  flex: 1 1 auto;
+}
+html[data-mixdog-mobile-tabs] .clean-item {
+  min-height: var(--mx-touch);
+}
+@media (max-width: 480px) {
+  .storage-page > .settings-group,
+  .storage-page .settings-group-body,
+  .mixdog-settings-v2 .storage-page .storage-row {
+    column-gap: 8px;
+  }
+  .storage-row > .mixdog-settings__row-title {
+    min-width: 92px;
+  }
+  .storage-row > .settings-row-control {
+    column-gap: 8px;
+  }
+  .storage-freed {
+    column-gap: 4px;
+  }
+}

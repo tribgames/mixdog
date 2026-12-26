@@ -95,9 +95,13 @@ impl PurgeHooks {
     /// [`Self::run`] with `stored` given: a session of an earlier version that the migration removed without converting it
     /// (`false`) gets the same hooks in the same order, but for the two that remove the earlier version's own files of it
     /// ([`Self::before_review`]).
-    async fn run_as(&self, review: &dyn mixdog_core_api::turn_review::TurnReviewApi, id: &str, cwds: &[String], stored: bool) {
+    ///
+    /// `results`: no other session names a tool result of this one, so they all go; else theirs is left out.
+    async fn run_as(&self, review: &dyn mixdog_core_api::turn_review::TurnReviewApi, id: &str, cwds: &[String], stored: bool, results: bool) {
         for hook in self.before_review(stored) {
-            hook.purge(id, cwds).await;
+            if results || !Arc::ptr_eq(hook, &self.tool_result_offload) {
+                hook.purge(id, cwds).await;
+            }
         }
         review.forget_session(id);
         for hook in self.after_review(stored) {
@@ -108,7 +112,7 @@ impl PurgeHooks {
     /// `_runSessionPurgeHooks(id, { cwds })`, then the archive and scratch removal, one after
     /// another; it returns once every hook's effect has landed.
     pub async fn run(&self, review: &dyn mixdog_core_api::turn_review::TurnReviewApi, id: &str, cwds: &[String]) {
-        self.run_as(review, id, cwds, true).await;
+        self.run_as(review, id, cwds, true, true).await;
     }
 }
 
@@ -519,7 +523,7 @@ async fn remove(
 /// What a delete does once the session is no longer listed, whichever delete it is. `stored`: the session has a stored
 /// record, whose files the store purges; one never stored (a session of an earlier version the migration removed without
 /// converting it) has none, and the migration removes its sources ([`PurgeHooks::unconverted_hooks`]).
-async fn removed(deps: &super::SessionDeps, thread: &ThreadId, cwds: &[String], closed: Closed, stored: bool) {
+async fn removed(deps: &Arc<super::SessionDeps>, thread: &ThreadId, cwds: &[String], closed: Closed, stored: bool) {
     deps.deletion.tombstoned(thread);
     deps.side.forget(thread, super::turn_ops::SideEnd::Tombstone);
     deps.deletion.session_closed(thread.as_str(), closed.reason, &closed.header, closed.at_ms);
@@ -532,7 +536,20 @@ async fn removed(deps: &super::SessionDeps, thread: &ThreadId, cwds: &[String], 
         // boot purge; the session is deleted either way.
         drop(deps.store.purge_deleted().await);
     }
-    deps.purge.run_as(deps.turn_review.as_ref(), thread.as_str(), cwds, stored).await;
+    // Copies of the conversation go on naming its tool results.
+    let copies = deps.store.copies_of(thread).await;
+    let results = copies.is_ok_and(|found| found.copies.is_empty() && found.unknown.is_empty() && found.unreadable.is_none());
+    deps.purge.run_as(deps.turn_review.as_ref(), thread.as_str(), cwds, stored, results).await;
+    if !results {
+        let (deps, thread) = (deps.clone(), thread.clone());
+        drop(mixdog_rt::spawn("session-delete-results", mixdog_rt::TaskClass::Work, async move {
+            let candidates = deps.compaction.offload_candidates(&thread).await;
+            if !candidates.is_empty() {
+                let unguarded = mixdog_core_run::run_host::artifact::unguarded();
+                super::actor::prune_stored(&deps, &thread, false, candidates, unguarded, &mixdog_rt::CancellationToken::new()).await;
+            }
+        }));
+    }
     deps.deletion.purge_agent_session_storage(thread.as_str(), &closed.header).await;
     // The deleted session's transcript-cache book is no longer open; its waiters wake and find it gone.
     deps.cache_tail.release(thread.as_str());
@@ -657,6 +674,33 @@ async fn client_delete(directory: &super::directory::DirInner, id: &str) -> Resu
         Ok(_) | Err(_) => return Ok(false),
     }
     delete_session(directory, trimmed, None).await
+}
+
+/// [`super::SessionDirectory::delete_chosen`].
+pub(super) async fn delete_chosen(
+    directory: &super::SessionDirectory,
+    id: &str,
+    activity: f64,
+    cancel: &mixdog_rt::CancellationToken,
+) -> Result<bool, CoreError> {
+    let thread = ThreadId::from(id);
+    let Some(header) = directory.try_stored_header(&thread).await? else { return Ok(true) };
+    if super::undo::pending_undo_from_header(&header).is_some_and(|undo| super::undo::is_blocking(&undo.public)) {
+        return Err(undo_pending());
+    }
+    let retired = mixdog_core_base::rooms::ids::agent_id_of_home_session(id)
+        .filter(|_| header.get("retiredAt").and_then(serde_json::Value::as_f64).is_some_and(|at| at > 0.0));
+    // One nothing watches or runs is let go of: the admission refuses any that was ever watched while loaded.
+    directory.release(&thread).await;
+    if !directory.delete_stored(id, activity, &[], cancel).await? {
+        return Ok(false);
+    }
+    if let Some(agent) = retired
+        && let Err(message) = directory.deps().deletion.purge_retired_agent(&agent).await
+    {
+        tracing::warn!(agent, message, "a retired bot's definition stays: it could not be removed with its deleted chat");
+    }
+    Ok(true)
 }
 
 /// `deleteSession(id)`: false when nothing was deleted. A guarded (automatic) delete carries the archive entry it judged, and is

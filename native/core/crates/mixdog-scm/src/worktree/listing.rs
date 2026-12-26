@@ -81,8 +81,32 @@ impl Worktrees {
         size: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
+        self.rows_of(self.all_records(cancel).await?, live, retained, inspect, size, cancel).await
+    }
+
+    /// The row [`Self::list_managed`] gives entry `id`, inspected; `None` when it is gone.
+    pub async fn inspect_managed(
+        &self,
+        id: &str,
+        live: &HashSet<String>,
+        retained: &HashSet<String>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Value>, ScmFailure> {
+        let record = self.record(cancel, id).await?.into_iter().collect();
+        Ok(self.rows_of(record, live, retained, true, false, cancel).await?.pop())
+    }
+
+    async fn rows_of(
+        &self,
+        records: Vec<WorktreeRecord>,
+        live: &HashSet<String>,
+        retained: &HashSet<String>,
+        inspect: bool,
+        size: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Value>, ScmFailure> {
         let mut rows = Vec::new();
-        for stored in self.all_records(cancel).await? {
+        for stored in records {
             let mut record = stored;
             record.branch = self.checked_out_branch_of(&record, cancel).await?;
             let (owner_live, is_retained, removable) = self.retention_of(&record, live, retained, cancel).await?;

@@ -16,7 +16,8 @@ use std::time::SystemTime;
 use mixdog_fsio::ReadProof;
 use mixdog_fsio::WriteProof;
 
-const RECORD: &str = ".mixdog-temp.json";
+/// The name, and the start of the staged copy's, of the record in a scratch folder that says which folders are its TEMP.
+pub const TEMP_RECORD: &str = ".mixdog-temp.json";
 const VERSION: u32 = 1;
 /// Held while a record is read to be written.
 static RECORDS: Mutex<()> = Mutex::new(());
@@ -47,7 +48,7 @@ fn millis(at: SystemTime) -> u64 {
 impl CommandTemp {
     /// The TEMP this app made in the scratch folder `folder`; `None` when none is on record.
     pub fn of<P: ReadProof>(lane: &P, folder: &Path) -> Option<Self> {
-        let record: Record = serde_json::from_str(&mixdog_fsio::read_to_string(lane, folder.join(RECORD)).ok()?).ok()?;
+        let record: Record = serde_json::from_str(&mixdog_fsio::read_to_string(lane, folder.join(TEMP_RECORD)).ok()?).ok()?;
         (record.v == VERSION && is_name(&record.temp)).then(|| Self { folder: folder.to_path_buf(), record })
     }
 
@@ -105,8 +106,8 @@ impl CommandTemp {
     }
 
     fn write<P: WriteProof>(&self, lane: &P) -> io::Result<()> {
-        let staged = self.folder.join(format!("{RECORD}.new"));
+        let staged = self.folder.join(format!("{TEMP_RECORD}.new"));
         mixdog_fsio::write(lane, &staged, serde_json::to_vec(&self.record)?)?;
-        mixdog_fsio::rename(lane, &staged, self.folder.join(RECORD))
+        mixdog_fsio::rename(lane, &staged, self.folder.join(TEMP_RECORD))
     }
 }

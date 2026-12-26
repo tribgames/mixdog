@@ -277,12 +277,14 @@ export function ActionButton({
   danger,
   primary,
   disabled,
+  ariaLabel,
   onClick,
 }: {
   children: ReactNode;
   danger?: boolean;
   primary?: boolean;
   disabled?: boolean;
+  ariaLabel?: string;
   onClick(): void;
 }) {
   return (
@@ -290,6 +292,7 @@ export function ActionButton({
       type="button"
       className={`settings-action ${danger ? 'danger' : ''} ${primary ? 'primary' : ''}`}
       disabled={disabled}
+      aria-label={ariaLabel}
       onClick={onClick}
     >
       {children}

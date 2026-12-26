@@ -1343,6 +1343,26 @@ async fn a_snapshot_owned_by_another_session_is_refused_without_a_live_lease() {
     assert!(!path.exists());
 }
 
+/// A checkout someone linked shared folders into by hand goes once its links were found: they are taken off, and what they lead
+/// to keeps every file.
+#[tokio::test]
+async fn a_checkout_linked_by_hand_goes_without_what_its_links_lead_to() {
+    let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;
+    let (shared, checkout) = (data.path().join("main-node_modules"), std::path::PathBuf::from(&entry.path));
+    std::fs::create_dir_all(shared.join("pkg")).unwrap();
+    std::fs::write(shared.join("pkg/index.js"), "kept\n").unwrap();
+    let nested = checkout.join("apps").join("desktop");
+    std::fs::create_dir_all(&nested).unwrap();
+    for parent in [&checkout, &nested] {
+        link_dir(&shared, &parent.join("node_modules"));
+    }
+    worktrees.record_found_links(&entry.id, &cancel).await.unwrap();
+    let removed = worktrees.remove(&entry.id, true, Some("s1"), &cancel).await.unwrap();
+    assert_eq!(removed["removed"], true, "{removed}");
+    assert!(!checkout.exists());
+    assert_eq!(std::fs::read_to_string(shared.join("pkg/index.js")).unwrap(), "kept\n");
+}
+
 #[tokio::test]
 async fn an_unrecorded_link_still_refuses_the_removal_and_nothing_is_deleted() {
     let (_guard, data, _repo, worktrees, [entry], cancel) = managed_worktrees([FIRST]).await;

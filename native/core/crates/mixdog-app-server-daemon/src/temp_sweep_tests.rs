@@ -527,3 +527,82 @@ async fn a_turn_or_a_terminal_that_came_and_went_during_the_look_keeps_temp() {
     assert!(!unused(&without), "a terminal opened");
     terminal.tabs().dispose_all();
 }
+
+// ---- What is chosen by hand -----------------------------------------------------------------------------------------------
+
+impl Rig {
+    async fn part(&self, id: &str, part: ScratchPart) -> Scratch {
+        let folder = self.folder(id).file_name().unwrap().to_string_lossy().into_owned();
+        let parts = self.sweeper.scratch(&CancellationToken::new()).await.unwrap();
+        parts.into_iter().find(|found| found.folder == folder && found.part == part).unwrap_or_else(|| panic!("no {part:?} of {id}"))
+    }
+
+    async fn clear(&self, scratch: &Scratch) -> (Result<(), ClearRefusal>, u64) {
+        let freed = Arc::new(AtomicU64::new(0));
+        let same = |found: &Scratch| found == scratch;
+        let cleared = self.sweeper.clear(&scratch.folder, scratch.part, same, &CancellationToken::new(), &freed).await;
+        (cleared, freed.load(Ordering::Relaxed))
+    }
+}
+
+/// TEMP and what lies beside it are two parts: clearing one leaves the other, and a link in it goes without what it leads to.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_part_goes_alone_and_follows_no_link() {
+    let rig = Rig::new();
+    let (temp, kept) = (rig.temp_file("sess_a", "build", 10), write(&rig.folder("sess_a").join("report.pdf"), 7));
+    let outside = write(&rig.dir.path().join("outside").join("theirs.txt"), 5);
+    link_dir(outside.parent().unwrap(), &rig.folder("sess_a").join("linked"));
+    let part = rig.part("sess_a", ScratchPart::Temp).await;
+    assert_eq!(rig.sweeper.judge(&part).await, Ok(false), "changed moments ago: not for a sweep, yet a person may choose it");
+    assert_eq!(rig.clear(&part).await, (Ok(()), 10));
+    assert!(!temp.exists() && kept.exists());
+    assert_eq!(rig.clear(&part).await, (Ok(()), 0), "what is gone is cleared");
+    let aside = rig.part("sess_a", ScratchPart::SetAside).await;
+    assert_eq!(rig.clear(&aside).await, (Ok(()), 7));
+    assert!(!kept.exists() && outside.exists());
+}
+
+/// Nothing goes of a session at work, of an agent whose report is unread, or of a part that is not what was listed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_part_in_use_or_changed_stays() {
+    let rig = Rig::new();
+    let file = rig.temp_file("sess_a", "build", 10);
+    let part = rig.part("sess_a", ScratchPart::Temp).await;
+    rig.set_in_use("sess_a", true);
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Running), 0));
+    rig.set_in_use("sess_a", false);
+    rig.sessions.command_begins.store(true, Ordering::SeqCst);
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Running), 0), "a command began after the look");
+    rig.sessions.command_begins.store(false, Ordering::SeqCst);
+    let unread = Standing::Agent { ended: SystemTime::UNIX_EPOCH, heard: false };
+    lock(&rig.sessions.standing).insert("sess_a".into(), unread);
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Unread), 0));
+    lock(&rig.sessions.standing).clear();
+    rig.temp_file("sess_a", "second", 3);
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
+    assert!(file.exists());
+}
+
+/// The folder of a session that is gone is one part; one that a session took up again since it was listed stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chosen_orphan_goes_whole_unless_its_session_is_back() {
+    let rig = Rig::new();
+    write(&rig.folder("sess_gone").join("deep").join("note.txt"), 4);
+    let part = rig.part("sess_gone", ScratchPart::Orphan).await;
+    assert_eq!(rig.sweeper.judge(&part).await, Err(ClearRefusal::Recent), "its session may not be stored yet");
+    let old = Scratch { changed: SystemTime::UNIX_EPOCH, ..part.clone() };
+    assert_eq!(rig.sweeper.judge(&old).await, Ok(true));
+    lock(&rig.sessions.ids).push("sess_gone".into());
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
+    lock(&rig.sessions.ids).clear();
+    let modules = write(&rig.dir.path().join("node_modules").join("pkg").join("index.js"), 5);
+    link_dir(&rig.dir.path().join("node_modules"), &rig.folder("sess_gone").join("deep").join("node_modules"));
+    #[cfg(windows)]
+    {
+        age(&rig.folder("sess_gone"), 1);
+        let part = rig.part("sess_gone", ScratchPart::Orphan).await;
+        assert_eq!(rig.clear(&part).await, (Ok(()), 4));
+        assert!(!rig.folder("sess_gone").exists());
+    }
+    assert!(modules.exists(), "a linked folder is unlinked, never walked into");
+}

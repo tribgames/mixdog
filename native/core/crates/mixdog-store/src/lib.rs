@@ -19,6 +19,7 @@ pub mod fsio;
 pub mod header_patch;
 pub mod log;
 pub mod log_epoch;
+pub mod log_refs;
 pub mod log_rewrite;
 pub mod message_facets;
 pub mod message_index;

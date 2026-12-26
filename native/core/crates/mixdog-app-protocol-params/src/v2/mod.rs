@@ -7,4 +7,5 @@ pub mod import_progress;
 pub mod op;
 pub mod params;
 pub mod statusline;
+pub mod storage;
 pub mod thread;

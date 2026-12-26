@@ -2135,6 +2135,12 @@ impl SessionDirectory {
         super::delete::delete_session(&self.inner, id, Some((guard, judged))).await
     }
 
+    /// The user's delete of a session chosen from a list that told its `activity`, the list's own delete in all but this: it is
+    /// refused (`Ok(false)`) while the session works, is watched or was used since. A session that is gone is deleted.
+    pub async fn delete_chosen(&self, id: &str, activity: f64, cancel: &CancellationToken) -> Result<bool, CoreError> {
+        super::delete::delete_chosen(self, id, activity, cancel).await
+    }
+
     /// Private automatic-retention idle delete (`DirectoryAutoRetention` only): identical to
     /// `thread/delete` with `ifIdle`, except `authorize_checkpoints` may authorize durable
     /// checkpoint cleanup on the acknowledged delete mark when enabled at admission time.

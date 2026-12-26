@@ -94,6 +94,7 @@ pub(crate) use task::describe_type;
 pub(crate) use task::normalize_string_list_args;
 pub use task::task_call_mutates;
 pub use temp_folder::CommandTemp;
+pub use temp_folder::TEMP_RECORD;
 pub use temp_use::TempWatch;
 pub use text::escape_harness_tags;
 pub use wake::QueuedWake;

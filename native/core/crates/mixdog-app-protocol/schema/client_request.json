@@ -12243,6 +12243,231 @@
       ],
       "type": "object"
     },
+    "StorageCancelStorageCleanParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/cancelStorageClean`.",
+      "properties": {
+        "opId": {
+          "type": "string"
+        },
+        "runId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "opId",
+        "runId"
+      ],
+      "type": "object"
+    },
+    "StorageCleanInput": {
+      "additionalProperties": false,
+      "description": "What `storage/cleanStorage` deletes.",
+      "properties": {
+        "force": {
+          "description": "Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "ids": {
+          "description": "Ids `listStorageItems` gave, 1 to 5000.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the choice was made: the list of a kind, or without it the one of all that is safe. It is told on with the run and decides nothing."
+        }
+      },
+      "required": [
+        "ids"
+      ],
+      "type": "object"
+    },
+    "StorageCleanStorageParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/cleanStorage`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/StorageCleanInput"
+        },
+        "opId": {
+          "type": "string"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input",
+        "opId"
+      ],
+      "type": "object"
+    },
+    "StorageGetStorageSummaryParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/getStorageSummary`.",
+      "properties": {
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageItemsQuery": {
+      "additionalProperties": false,
+      "description": "Which items `storage/listStorageItems` lists: those of `kind`, or with `safe` those of every kind the app itself considers disposable. One of the two is given.",
+      "properties": {
+        "cursor": {
+          "description": "`nextCursor` of the page before.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/StorageKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "Default 100, at most 500.",
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "safe": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "StorageKind": {
+      "description": "What a part of the data folder is.",
+      "oneOf": [
+        {
+          "description": "Managed worktrees.",
+          "enum": [
+            "worktrees"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The scratch folders of conversations and agents.",
+          "enum": [
+            "temporary"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Session logs, the blobs they name and their tool results.",
+          "enum": [
+            "conversations"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "What connected agent programs keep for their sessions.",
+          "enum": [
+            "agentWork"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Pictures and videos the app made.",
+          "enum": [
+            "media"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Files attached to prompts.",
+          "enum": [
+            "attachments"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The rest: shown, never cleanable as a whole.",
+          "enum": [
+            "other"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "StorageListStorageItemsParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/listStorageItems`.",
+      "properties": {
+        "query": {
+          "$ref": "#/definitions/StorageItemsQuery"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "query"
+      ],
+      "type": "object"
+    },
+    "StoragePreviewStorageCleanParams": {
+      "additionalProperties": false,
+      "description": "Params of `storage/previewStorageClean`.",
+      "properties": {
+        "input": {
+          "$ref": "#/definitions/StorageCleanInput"
+        },
+        "threadId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "input"
+      ],
+      "type": "object"
+    },
     "SubmitOptions": {
       "additionalProperties": false,
       "description": "Caller options of `turn/start` (today's `DesktopSubmitOptions` without the host-only fields `device`, `hop`, `roomRow`, `origin`; a request carrying any of them is `invalidParams`, P §4.3).",
@@ -23663,6 +23888,121 @@
         },
         "params": {
           "$ref": "#/definitions/TidyGetTidyInstallStatusParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `getStorageSummary`: what the app's data takes on disk, by kind, from the last measurement.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "storage/getStorageSummary"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StorageGetStorageSummaryParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `listStorageItems`: what can be deleted, largest first.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "storage/listStorageItems"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StorageListStorageItemsParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session read action `previewStorageClean`: what the deletion of a choice would come to.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "storage/previewStorageClean"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StoragePreviewStorageCleanParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `cleanStorage`: deletes the chosen items; answers once the run is recorded, and the run is told by `storage/clean/updated`.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "storage/cleanStorage"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StorageCleanStorageParams"
+        }
+      },
+      "required": [
+        "id",
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Session configure action `cancelStorageClean`: the item at work is finished, the ones after it stay.",
+      "properties": {
+        "id": {
+          "$ref": "#/definitions/RequestId"
+        },
+        "method": {
+          "enum": [
+            "storage/cancelStorageClean"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/StorageCancelStorageCleanParams"
         }
       },
       "required": [

@@ -321,6 +321,14 @@ impl TempSweeper {
         Self { data_dir: data_dir.to_path_buf(), lane, ownership, migration_ready, sessions, owed: Mutex::default(), sweeping }
     }
 
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn sessions(&self) -> &Arc<dyn TempSessions> {
+        &self.sessions
+    }
+
     /// Sweeps until `stop`: every TEMP hourly, those that could not be judged then when they are due, and the tool results
     /// daily, all first once the start has settled.
     pub async fn run(self: Arc<Self>, _started: crate::startup::Started, stop: CancellationToken) {
@@ -493,7 +501,8 @@ impl TempSweeper {
             if ownership.revalidate().is_err() {
                 return false;
             }
-            if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &temp, &names)) {
+            let dir = temp.dir();
+            if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
                 return false;
             }
             remove_folder(lane, &data, &temp.taken_out(), &pass.cancel, &pass.freed);
@@ -665,14 +674,13 @@ fn measure(lane: &InLane<MaintenanceIo>, path: PathBuf) -> Option<(u64, SystemTi
     Some((bytes, touched))
 }
 
-/// Moves `names` out of `temp`. One that cannot move is in use or was mounted on: it stays.
-fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, temp: &CommandTemp, names: &[OsString]) {
-    let (dir, out) = (temp.dir(), temp.taken_out());
-    let _ = mixdog_fsio::create_dir(lane, &out);
-    if [&dir, &out].into_iter().any(|folder| mixdog_statefile::link_below(lane, data, folder).is_some()) {
+/// Moves `names` from `dir` to `out`. One that cannot move is in use or was mounted on: it stays.
+fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, names: &[OsString]) {
+    let _ = mixdog_fsio::create_dir(lane, out);
+    if [dir, out].into_iter().any(|folder| mixdog_statefile::link_below(lane, data, folder).is_some()) {
         return;
     }
-    let (Ok(dir), Ok(out)) = (mixdog_fsio::canonicalize(lane, &dir), mixdog_fsio::canonicalize(lane, &out)) else { return };
+    let (Ok(dir), Ok(out)) = (mixdog_fsio::canonicalize(lane, dir), mixdog_fsio::canonicalize(lane, out)) else { return };
     let mounts = mixdog_workspace::localfs::mount_points();
     for name in names.iter().filter(|name| !mounted(mounts.as_deref(), &dir.join(name))) {
         mixdog_rt::job_progress();
@@ -766,6 +774,12 @@ fn old_results(lane: &InLane<MaintenanceIo>, data: &Path, now: SystemTime, untou
     }
     found
 }
+
+#[path = "temp_sweep_chosen.rs"]
+mod chosen;
+pub use chosen::ClearRefusal;
+pub use chosen::Scratch;
+pub use chosen::ScratchPart;
 
 #[cfg(test)]
 #[path = "temp_sweep_tests.rs"]

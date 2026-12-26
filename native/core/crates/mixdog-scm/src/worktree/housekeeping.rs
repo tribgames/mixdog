@@ -478,6 +478,20 @@ impl Worktrees {
         }
     }
 
+    /// Puts the directory links the ledger of `entry_id` does not know on it, each with what it leads to
+    /// ([`Self::record_link`]): a deletion that was asked for takes them off then.
+    pub async fn record_found_links(&self, entry_id: &str, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let Some(record) = self.record(cancel, entry_id).await? else { return Ok(()) };
+        let probe = move || {
+            let found = unrecorded_links(&record).unwrap_or_default().into_iter();
+            found.filter_map(|rel| Some((std::fs::read_link(Path::new(&record.path).join(&rel)).ok()?, rel))).collect::<Vec<_>>()
+        };
+        for (target, rel) in on_lane(self.scm().lane, cancel, probe).await? {
+            self.record_link(entry_id, &rel, &target, "created", cancel).await?;
+        }
+        Ok(())
+    }
+
     /// Refuses a checkout holding a directory link the ledger did not make: `git worktree
     /// remove` can descend through one on Windows and delete its target's files.
     pub(crate) async fn assert_no_unrecorded_links(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(), ScmFailure> {

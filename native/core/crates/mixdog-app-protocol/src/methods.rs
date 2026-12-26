@@ -3025,6 +3025,52 @@ crate::client_request_definitions! {
         mutation: none,
         origins: [Local, Ssh, Relay],
     },
+    /// Session read action `getStorageSummary`: what the app's data takes on disk, by kind, from the last measurement.
+    StorageGetStorageSummary => "storage/getStorageSummary" {
+        params: v2::storage::StorageGetStorageSummaryParams,
+        result: v2::storage::StorageSummary,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `listStorageItems`: what can be deleted, largest first.
+    StorageListStorageItems => "storage/listStorageItems" {
+        params: v2::storage::StorageListStorageItemsParams,
+        result: v2::storage::StorageItems,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session read action `previewStorageClean`: what the deletion of a choice would come to.
+    StoragePreviewStorageClean => "storage/previewStorageClean" {
+        params: v2::storage::StoragePreviewStorageCleanParams,
+        result: v2::storage::StorageCleanPreview,
+        scope: none,
+        class: C1,
+        mutation: none,
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `cleanStorage`: deletes the chosen items; answers once the run is recorded, and the run is told by
+    /// `storage/clean/updated`.
+    StorageCleanStorage => "storage/cleanStorage" {
+        params: v2::storage::StorageCleanStorageParams,
+        result: v2::storage::StorageCleanStarted,
+        scope: none,
+        class: C2,
+        mutation: op(Storage),
+        origins: [Local, Ssh, Relay],
+    },
+    /// Session configure action `cancelStorageClean`: the item at work is finished, the ones after it stay.
+    StorageCancelStorageClean => "storage/cancelStorageClean" {
+        params: v2::storage::StorageCancelStorageCleanParams,
+        result: v2::storage::StorageCleanCancelled,
+        scope: none,
+        class: C2,
+        mutation: op(Storage),
+        origins: [Local, Ssh, Relay],
+    },
     /// Today's session read action `skillsStatus`.
     SkillsSkillsStatus => "skills/skillsStatus" {
         params: SkillsSkillsStatusParams,
