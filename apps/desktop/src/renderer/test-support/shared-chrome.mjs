@@ -3,6 +3,7 @@
 import { after } from 'node:test';
 import puppeteer from 'puppeteer-core';
 import { pageHearsReplyStyle } from './reply-style.mjs';
+import { openWarmPage } from './warm-pages.mjs';
 
 let shared = null;
 after(async () => {
@@ -47,5 +48,14 @@ export const launchWithWebgl = (options) => puppeteer.launch({ ...options, args:
 export async function freshPage(t, options) {
   const page = await (await freshContext(t, options)).newPage();
   await pageHearsReplyStyle(page, options?.replyStyle);
+  return page;
+}
+
+/** A page for a case whose app comes from `pageAssets`: a new document with emptied storage in the renderer process of the
+ *  file's page before it (openWarmPage), so only the first of an `origin` compiles the app. */
+export async function warmPage(t, { launch = (options) => puppeteer.launch(options), origin, replyStyle } = {}) {
+  const { page, close } = await openWarmPage(await sharedBrowser(launch), { origin });
+  t.after(() => page.browser().connected && close());
+  await pageHearsReplyStyle(page, replyStyle);
   return page;
 }

@@ -37,7 +37,9 @@ Each rule below was a slow or intermittent test in this repository. The general 
 - Dial the address the test server bound (`127.0.0.1` and the port it reported), never `localhost`:
   Windows tries `::1` first and spends the test's budget there.
 - Start a browser, server or process once per file. Give each test a fresh context, page or data
-  directory instead of a fresh launch.
+  directory instead of a fresh launch. A page that draws a bundled part of the app costs about two
+  seconds in a context of its own, and under a tenth of one from `warmPage`
+  (`test-support/shared-chrome.mjs`) with its script and styles through `pageAssets`.
 - A page a test opens loads only what the test reaches. The session-switch rig leaves out the editor,
   terminal, diagram, chart and PDF libraries, and a test that reaches one fails at once with its name.
 - In the Rust core, a test of public behaviour goes in the crate's replay `it` target
@@ -52,6 +54,9 @@ Each rule below was a slow or intermittent test in this repository. The general 
 
 ## Runner flags
 
+- One case instead of a whole file, while editing: name the file and part of the case's title (a regular expression):
+  `npm run test:slow --silent -- src/renderer/approval-prompt-layout.slow.test.mjs --test-name-pattern="narrow pane"`.
+  A pattern that matches no case fails the run. Run the file once at the end.
 - `npm test -- src/runtime/office` narrows to a path substring; `--test-*`
   flags forward to `node --test`. Every run ends with the slowest files.
 - `npm test -- --changed [filter...]` runs only discovered files whose relative

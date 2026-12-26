@@ -12,6 +12,12 @@ test('--expose-gc reaches the test processes, beside the other forwarded flags',
   assert.deepEqual(parseArgs([]).nodeArgs, []);
 });
 
+test('a test name after --test-name-pattern is its value, not a file filter', () => {
+  const { nodeArgs, filters } = parseArgs(['src/a.test.mjs', '--test-name-pattern', 'a case, by name']);
+  assert.deepEqual(nodeArgs, ['--test-name-pattern=a case, by name']);
+  assert.deepEqual(filters, ['src/a.test.mjs']);
+});
+
 test('delegating a test directory leaves the rest of the fast lane with its original owner', () => {
   const subtree = 'packages/protocol-client/test';
   const client = `${subtree}/rows/skill-mentions.test.mjs`;

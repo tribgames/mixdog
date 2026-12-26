@@ -6,8 +6,9 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { appStyles } from './app-styles.mjs';
 import { build } from './cached-build.mjs';
+import { leftOutLibraries } from './left-out-libraries.mjs';
 import { pageAssets } from './page-assets.mjs';
-import { freshPage } from './shared-chrome.mjs';
+import { warmPage } from './shared-chrome.mjs';
 
 const PAGE = `
 import React, { useLayoutEffect, useRef } from 'react';
@@ -279,6 +280,7 @@ publishInheritedOrchestrationMode('swarm');
 window.ready = Promise.all([preloadSessionGoalIsland(), preloadTurnReview()]);
 `;
 
+const PHONE_ORIGIN = 'http://mixdog.test';
 let assets;
 export async function dockPage(t, { phone } = {}) {
   assets ??= build({
@@ -294,6 +296,7 @@ export async function dockPage(t, { phone } = {}) {
           }));
         },
       },
+      leftOutLibraries,
     ],
     outfile: 'composer-zones-page.js',
     bundle: true,
@@ -319,7 +322,7 @@ export async function dockPage(t, { phone } = {}) {
     );
   });
   const load = await assets;
-  const page = await freshPage(t);
+  const page = await warmPage(t, { origin: phone ? PHONE_ORIGIN : '' });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error)));
   t.after(() => assert.deepEqual(errors, []));
@@ -336,7 +339,7 @@ export async function dockPage(t, { phone } = {}) {
     // From an address, so that it can store what a phone stores.
     await page.setRequestInterception(true);
     page.on('request', (request) => request.respond({ contentType: 'text/html', body: html }));
-    await page.goto('http://mixdog.test/');
+    await page.goto(PHONE_ORIGIN);
   } else await page.setContent(html);
   await load(page);
   await page.evaluate(() => window.ready);

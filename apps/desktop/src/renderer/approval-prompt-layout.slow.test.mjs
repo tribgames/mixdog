@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
-import puppeteer from 'puppeteer-core';
+import { leftOutLibraries } from './test-support/left-out-libraries.mjs';
+import { pageAssets } from './test-support/page-assets.mjs';
+import { warmPage } from './test-support/shared-chrome.mjs';
 
 const css = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const registered = (css('./font-faces.css').match(/@property[^}]*\}/g) ?? []).join('\n');
@@ -479,27 +481,9 @@ const PAGE = `
   };
 `;
 
-// One bundle build and one Chrome for the file; each test gets its own page.
-let shared = null;
-function sharedBrowser() {
-  shared ??= (async () => {
-    const [script, browser] = await Promise.all([
-      buildScript(),
-      puppeteer.launch({
-        ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-        headless: true,
-      }),
-    ]);
-    return { script, browser };
-  })();
-  return shared;
-}
+let assets = null;
 
-after(async () => {
-  if (shared) await (await shared).browser.close();
-});
-
-async function buildScript() {
+async function buildAssets() {
   const bundle = await build({
     plugins: [
       {
@@ -512,6 +496,7 @@ async function buildScript() {
           }));
         },
       },
+      leftOutLibraries,
     ],
     stdin: { contents: PAGE, resolveDir: fileURLToPath(new URL('.', import.meta.url)), loader: 'tsx' },
     outfile: 'approval-prompt-layout.js',
@@ -522,15 +507,21 @@ async function buildScript() {
     logLevel: 'silent',
     loader: { '.woff': 'dataurl', '.woff2': 'dataurl', '.ttf': 'dataurl', '.svg': 'dataurl' },
   });
-  return bundle.outputFiles.find((file) => file.path.endsWith('.js')).text;
+  return pageAssets(bundle.outputFiles.find((file) => file.path.endsWith('.js')).text, STYLES);
 }
 
-let sharedTab = null;
+let opened = null;
 
-async function page(_t, { phone = false, touch = false } = {}) {
-  const { script, browser } = await sharedBrowser();
-  sharedTab ??= await browser.newPage();
-  const tab = sharedTab;
+async function page(t, { phone = false, touch = false } = {}) {
+  assets ??= buildAssets();
+  const load = await assets;
+  // Closed first, so the next page takes over its renderer process.
+  if (opened && !opened.isClosed()) await opened.close();
+  const tab = await warmPage(t);
+  opened = tab;
+  const errors = [];
+  tab.on('pageerror', (error) => errors.push(String(error)));
+  t.after(() => assert.deepEqual(errors, []));
   await tab.bringToFront();
   // A later viewport of the same touch keeps the page; another one loads it again, empty.
   await tab.setViewport({ width: 800, height: 600, hasTouch: touch });
@@ -538,14 +529,15 @@ async function page(_t, { phone = false, touch = false } = {}) {
   const root = phone
     ? '<section class="conversation" id="root" style="display:flex;flex-direction:column;height:100vh"></section>'
     : '<div id="root"></div>';
-  await tab.setContent(`<!doctype html>${shell}
-    body { margin: 0; font-family: sans-serif; }
-    ${STYLES}
-    #root { position: fixed; right: 0; bottom: 0; left: 0; width: auto; height: 100vh; display: flex; flex-direction: column; justify-content: flex-end; }
+  await tab.setContent(
+    `<!doctype html>${shell}body { margin: 0; font-family: sans-serif; }</style></head><body>${root}</body></html>`
+  );
+  await load(
+    tab,
+    `#root { position: fixed; right: 0; bottom: 0; left: 0; width: auto; height: 100vh; display: flex; flex-direction: column; justify-content: flex-end; }
     .composer-region { --pane-column: 800px; --pane-inset: 16px; display: flex; flex-direction: column; max-height: 100%; }
-    ${phone ? '#root { position: static; justify-content: stretch; }' : ''}
-  </style></head><body>${root}</body></html>`);
-  await tab.addScriptTag({ content: script });
+    ${phone ? '#root { position: static; justify-content: stretch; }' : ''}`
+  );
   return tab;
 }
 

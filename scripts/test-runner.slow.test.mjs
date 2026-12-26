@@ -1169,6 +1169,20 @@ test('CLI executes selected tests with forwarded imports and name filters, repor
   );
 });
 
+test('CLI fails a name pattern that matches no test, and runs the file one of whose tests it matches', async (t) => {
+  const cwd = await fixture(t, {
+    'src/one.test.mjs': "import test from 'node:test';\ntest('one case', () => {});\n",
+    'src/two.test.mjs': "import test from 'node:test';\ntest('two case', () => {});\n",
+  });
+  const files = ['src/one.test.mjs', 'src/two.test.mjs'];
+  const none = runNode(cwd, [runnerPath, ...files, '--test-name-pattern', 'no such case']);
+  t.after(() => rm(dirname(/^Full test log: (.+)$/m.exec(none.stderr)[1]), { recursive: true, force: true }));
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /--test-name-pattern matches no test/);
+  const one = runNode(cwd, [runnerPath, ...files, '--test-name-pattern', 'one case']);
+  assert.equal(one.status, 0, one.stdout + one.stderr);
+});
+
 test('CLI executes a failing test, keeps its full log and names it last in the summary', async (t) => {
   const cwd = await fixture(t, {
     'src/fail.test.mjs': `
