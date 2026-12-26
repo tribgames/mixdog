@@ -268,7 +268,7 @@ impl super::turn_ops::ManualCompaction for TestCompaction {
         let offloads = lock(&self.offloads).clone();
         let listed: Vec<std::path::PathBuf> = candidates.iter().filter(|path| path.exists()).cloned().collect();
         if let Some((data, now)) = offloads {
-            offload_store(&data, thread).prune(candidates, transcripts.clone(), copies, now).await;
+            offload_store(&data, thread).prune_guarded(candidates, transcripts.clone(), copies.read, copies.delete, now).await;
         }
         lock(&self.pruned_deleted).push(listed.iter().filter(|path| !path.exists()).count());
         lock(&self.pruned).push((thread.as_str().to_owned(), transcripts));

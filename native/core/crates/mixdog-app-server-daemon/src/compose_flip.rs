@@ -1578,6 +1578,24 @@ impl Real {
         )
     }
 
+    /// The sweeps of what the sessions leave to be thrown away; `migration_ready` is off while an earlier version's sessions convert.
+    pub fn temp_sweeper(
+        &self,
+        data_dir: &std::path::Path,
+        ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
+        migration_ready: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<crate::temp_sweep::TempSweeper> {
+        let sessions = Arc::new(crate::temp_sweep::CoreTempSessions {
+            index: self.catalog_index.clone(),
+            directory: self.directory.clone(),
+            exec: self.exec.clone(),
+            terminal: self.terminal.clone(),
+            ownership: ownership.clone(),
+            earlier: std::sync::Mutex::new(None),
+        });
+        Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions))
+    }
+
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
     pub fn heartbeat_halt_step(&self) -> StopStep {
         let run = self.heartbeat_run.clone();

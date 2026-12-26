@@ -76,6 +76,19 @@ async fn a_job_another_runtime_left_running_can_be_neither_read_nor_controlled()
     );
 }
 
+/// What an earlier runtime may have left running keeps its session's TEMP: every record that does not say the tree is gone.
+#[tokio::test]
+async fn the_commands_an_earlier_runtime_may_have_left_are_told_with_their_owner() {
+    let rig = rig();
+    let record = |pid: u32, gone: serde_json::Value| serde_json::json!({"pid": pid, "ownerSessionId": "t", "state": "finished", "processTreeGone": gone});
+    kept_job(&rig, "task-gone", record(11, true.into()), "");
+    kept_job(&rig, "task-left", record(12, false.into()), "");
+    kept_job(&rig, "task-cut", serde_json::json!({"pid": 13, "ownerSessionId": "u"}), "");
+    let mut left = rig.runtime.earlier_commands(&CancellationToken::new()).await.expect("the records read");
+    left.sort_by_key(|(_, pid)| *pid);
+    assert_eq!(left, [(ThreadId::from("t"), 12), (ThreadId::from("u"), 13)]);
+}
+
 #[tokio::test]
 async fn a_foreground_record_and_another_threads_job_are_unknown() {
     let rig = rig_with_kept_jobs();

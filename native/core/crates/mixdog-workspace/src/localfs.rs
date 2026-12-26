@@ -900,6 +900,15 @@ fn volume_of(path: &Path) -> String {
     }
 }
 
+/// The mount points of this PC, `None` when they cannot be told. Windows has none to tell: a mounted folder there is a
+/// reparse point, which a walk that follows no link sees for itself.
+pub fn mount_points() -> Option<Vec<PathBuf>> {
+    #[cfg(unix)]
+    return unix_io::mount_table().map(|mounts| mounts.into_iter().map(|(point, _)| point).collect());
+    #[cfg(not(unix))]
+    Some(Vec::new())
+}
+
 static KNOWN: LazyLock<Mutex<std::collections::HashMap<PathBuf, Known>>> = LazyLock::new(Default::default);
 const KNOWN_ROOTS: usize = 4_096;
 const KNOWN_FRESH: Duration = Duration::from_secs(5);

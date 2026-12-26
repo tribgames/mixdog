@@ -1104,6 +1104,12 @@ fn tell_loop(handle: &SessionHandle, at: Option<i64>) {
 fn exists() -> CoreError {
     CoreError::PreconditionFailed { precondition: mixdog_core_api::error::Precondition::Revision { expected: "absent".into(), actual: "exists".into() } }
 }
+/// When the session's last turn ended (epoch ms), completed or not; 0 when none did.
+pub fn turn_ended_at(header: &mixdog_store::schema::record::Header) -> f64 {
+    let at = |key: &str| header.get(key).and_then(Value::as_f64).unwrap_or(0.0);
+    at("newsEndedAt").max(at("quietEndedAt"))
+}
+
 impl DirInner {
     fn shard_index(id: &ThreadId) -> usize {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -2251,6 +2257,78 @@ impl SessionDirectory {
             .iter()
             .flat_map(|shard| lock(shard).iter().filter(|(_, slot)| matches!(slot, Slot_::Loaded(_))).map(|(id, _)| id.clone()).collect::<Vec<_>>())
             .collect()
+    }
+
+    /// Whether thread `id` may use its files now: a turn runs, starts, settles or waits to run, a call went on past its turn, or
+    /// the thread is being opened or created.
+    pub fn thread_working(&self, id: &ThreadId) -> bool {
+        use std::sync::atomic::Ordering::SeqCst;
+        let Some(handle) = self.handle(id) else { return self.inner.lock_shard(id).contains_key(id) };
+        let cell = &handle.cell;
+        cell.run.load().is_some()
+            || [&cell.turn_held, &cell.turn_pending, &cell.queue_holds_work, &cell.ui_busy, &cell.compacting].into_iter().any(|flag| flag.load(SeqCst))
+            || [&cell.starting_turns, &cell.deferring].into_iter().any(|count| count.load(SeqCst) != 0)
+            || !cell.detached_tools_snapshot().is_empty()
+    }
+
+    /// [`Self::thread_working`], and the work the thread left in the background: an agent or a tool call it started, a shell
+    /// job, its external agent's process.
+    pub async fn thread_or_its_work_running(&self, id: &ThreadId) -> bool {
+        let (work, thread) = (&self.deps().work, id.as_str());
+        self.thread_working(id)
+            || self.deps().deletion.has_running_agent_process(thread)
+            || work.has_active(thread, "agent", false).await
+            || work.has_active(thread, "tool", false).await
+            || work.has_active(thread, "shell", false).await
+    }
+
+    /// Whether a turn of thread `id` runs or is still to come: [`Self::thread_working`], or input waits in its stored queue; `true`
+    /// when that cannot be read.
+    pub async fn turn_ahead(&self, id: &ThreadId) -> bool {
+        if self.thread_working(id) {
+            return true;
+        }
+        let (store, read) = (self.deps().store.clone(), id.clone());
+        let queued = mixdog_core_base::support::on_lane(self.deps().lanes.io, &CancellationToken::new(), move |lane| store.queued_ids(lane, &read)).await;
+        !matches!(queued, Ok(Ok(queued)) if queued.is_empty())
+    }
+
+    /// Whether session `parent` had its chance to read what was reported to it by `ended` (epoch ms): it ended a turn after that
+    /// and has none to come, or it is gone.
+    pub async fn heard_by(&self, parent: &ThreadId, ended: f64) -> bool {
+        match self.try_stored_header(parent).await {
+            Ok(Some(header)) => turn_ended_at(&header) > ended && !self.turn_ahead(parent).await,
+            _ => self.stored_presence(parent).await == Some(false),
+        }
+    }
+
+    /// Deletes of `candidates`, old tool results of session `own`, those no stored conversation references
+    /// ([`super::actor::prune_stored`]). An open session is left alone: its own prune judges by what it has not saved yet too.
+    /// Each delete runs only while the session is still closed, under the lock an open takes its slot by, nothing was written
+    /// to it since it was read, and `ours` holds. `listed`: the session is stored. `false` when no session's can be judged now.
+    pub async fn prune_stored_tool_results(
+        &self,
+        own: &ThreadId,
+        listed: bool,
+        candidates: Vec<std::path::PathBuf>,
+        ours: Arc<dyn Fn() -> bool + Send + Sync>,
+        cancel: &CancellationToken,
+    ) -> bool {
+        use mixdog_store::log_epoch::settled;
+        let Some(version) = settled(own.as_str()) else { return true };
+        if self.inner.lock_shard(own).contains_key(own) {
+            return true;
+        }
+        let (inner, id) = (self.inner.clone(), own.clone());
+        let delete = Arc::new(move |delete: &mut dyn FnMut()| {
+            let shard = inner.lock_shard(&id);
+            let unchanged = !shard.contains_key(&id) && settled(id.as_str()) == Some(version) && ours();
+            if unchanged {
+                delete();
+            }
+            unchanged
+        });
+        super::actor::prune_stored(self.deps(), own, listed, candidates, delete, cancel).await
     }
 
     /// Number of loaded threads without cloning thread identifiers.

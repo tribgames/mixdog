@@ -1343,12 +1343,19 @@ async fn prepare_shell_spawn(
     shell_program: String,
     cwd: &AbsPath,
     vars: &[(String, String)],
-    scratch: Option<&Path>,
+    temp: Option<&Path>,
     launcher_dir: Option<&Path>,
 ) -> SpawnPlan {
+    let scratch = runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, thread_id.as_str()));
     let mut env = shell_env(
         vars,
-        &ShellEnv { cwd: &cwd.as_path().to_string_lossy(), windows: runtime.config.windows, scratch_dir: scratch, skill_launcher_dir: launcher_dir },
+        &ShellEnv {
+            cwd: &cwd.as_path().to_string_lossy(),
+            windows: runtime.config.windows,
+            scratch_dir: scratch.as_deref(),
+            temp_dir: temp,
+            skill_launcher_dir: launcher_dir,
+        },
     );
     // A simple native `.exe` skips the PowerShell startup (Windows + PowerShell only).
     let path_value = env.set.iter().chain(vars.iter()).find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone()).unwrap_or_default();
@@ -1368,7 +1375,7 @@ struct RunPlan {
     shell_program: String,
     cwd: AbsPath,
     vars: Vec<(String, String)>,
-    scratch: Option<PathBuf>,
+    temp: Option<PathBuf>,
     launcher_dir: Option<PathBuf>,
     hoist_path: Option<PathBuf>,
     time_limit: u64,
@@ -1413,7 +1420,7 @@ async fn run_queued_shell(q: QueuedShell) {
         q.plan.shell_program,
         &q.plan.cwd,
         &q.plan.vars,
-        q.plan.scratch.as_deref(),
+        q.plan.temp.as_deref(),
         q.plan.launcher_dir.as_deref(),
     )
     .await;
@@ -1579,7 +1586,10 @@ async fn release_when_settled(runtime: &Arc<ExecRuntime>, job: &Arc<Job>) -> boo
     }
     runtime.hold_unconfirmed(job);
     let (runtime, job) = (runtime.clone(), job.clone());
+    let temp_use = runtime.temp_uses.enter(&job.owner).await;
     mixdog_rt::spawn("shell-unconfirmed-exit", mixdog_rt::TaskClass::Work, async move {
+        // Between the job's release and the tracking of what it left running, nothing else names those processes.
+        let _temp_use = temp_use;
         job.settled().await;
         runtime.release(&job);
         if job.survivor_successor().is_none() {
@@ -1816,10 +1826,19 @@ impl ShellTool {
         let slot_wait = if args.background == Some(true) && background_enabled && wait_ms > 0 { wait_ms.min(BACKGROUND_START_HOLD_MS) } else { wait_ms };
         let slot_answer_by = background_enabled.then_some(ctx.options.answer_by).flatten();
 
-        let scratch = runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, ctx.thread_id.as_str()));
-        if let Some(dir) = &scratch {
-            spill::create_dir(runtime.config.lanes.spawn, &ctx.cancel, dir).await;
-        }
+        // Held until the call ends: the job it leaves in the background is seen by itself (`ExecRuntime::may_use_temp`).
+        let _temp_use = tokio::select! {
+            biased;
+            held = runtime.temp_uses.enter(&ctx.thread_id) => held,
+            () = ctx.cancel.cancelled() => {
+                discard(runtime, hoist_path).await;
+                return Err(failed(ToolErrorCode::Cancelled, tool_failure("command cancelled")));
+            }
+        };
+        let temp = match runtime.config.data_dir.as_deref().and_then(|data| session_scratch_dir(data, ctx.thread_id.as_str())) {
+            Some(scratch) => spill::ensure_temp(runtime.config.lanes, &ctx.cancel, scratch).await,
+            None => None,
+        };
         let vars: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
         // The skill launchers: files written for this installation, their directory first on PATH.
         let launcher_dir: Option<PathBuf> = match (&runtime.config.skill_runtime, runtime.config.data_dir.as_deref()) {
@@ -1833,7 +1852,7 @@ impl ShellTool {
             discard(runtime, hoist_path).await;
             return Err(admit_error_outcome(error));
         }
-        let plan = RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end };
+        let plan = RunPlan { task_id, command, shell_program, cwd, vars, temp, launcher_dir, hoist_path, time_limit, background_limit, hold, at_hold_end };
 
         let (lease, plan) = match take_shell_slot(runtime, ctx, plan, slot_wait, slot_answer_by, background_enabled, &guard_note).await {
             Ok(held) => held,
@@ -1975,7 +1994,7 @@ struct Launched {
 /// discards the plan's files.
 #[allow(clippy::result_large_err, reason = "Preserve the canonical structured ToolError and ToolOutcome contract without per-error boxing.")]
 async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunPlan, background: bool) -> Result<Launched, ToolError> {
-    let RunPlan { task_id, command, shell_program, cwd, vars, scratch, launcher_dir, hoist_path, time_limit, background_limit, .. } = plan;
+    let RunPlan { task_id, command, shell_program, cwd, vars, temp, launcher_dir, hoist_path, time_limit, background_limit, .. } = plan;
     let fallback_shell = shell_program.clone();
     let SpawnPlan { spec, env: spawn_env, tee_path, fed_script } = prepare_shell_spawn(
         runtime,
@@ -1987,7 +2006,7 @@ async fn start_command(runtime: &Arc<ExecRuntime>, ctx: &ToolContext, plan: RunP
         shell_program,
         &cwd,
         &vars,
-        scratch.as_deref(),
+        temp.as_deref(),
         launcher_dir.as_deref(),
     )
     .await;

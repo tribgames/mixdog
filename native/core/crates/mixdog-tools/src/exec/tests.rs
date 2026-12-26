@@ -691,4 +691,5 @@ mod shell_control_output;
 mod spawn_failures;
 mod stops_and_reaps;
 mod task_tool;
+mod temp_folder;
 mod undo_provenance_tests;
