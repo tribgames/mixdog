@@ -97,8 +97,24 @@ export function itemNote({ kind, detail }: StorageItem): string {
   return detail.lastUsedAt ? relativeWhen(detail.lastUsedAt) : '';
 }
 
-export const itemName = (item: Pick<StorageItem, 'name' | 'kind'>): string =>
-  item.name || (item.kind === 'conversations' ? t('Untitled session') : storageKindLabel(item.kind));
+/** What stands for a conversation without a title, by whose it is. */
+function untitledConversation(owner: StorageItem['detail']['owner']): string {
+  switch (owner) {
+    case 'agent':
+      return t('Agent');
+    case 'bot':
+      return t('Bot');
+    case 'orphan':
+      return t('Deleted conversation');
+    case 'unwritten':
+      return t('Conversations without your messages');
+    default:
+      return t('Untitled session');
+  }
+}
+
+export const itemName = (item: Pick<StorageItem, 'name' | 'kind'> & Partial<Pick<StorageItem, 'detail'>>): string =>
+  item.name || (item.kind === 'conversations' ? untitledConversation(item.detail?.owner) : storageKindLabel(item.kind));
 
 /** The name in full, whose it is and where, for the pointer resting on a row. */
 export function itemTitle(item: StorageItem): string {

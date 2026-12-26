@@ -6,7 +6,9 @@
 //! copy when the first edit comes. What an earlier copy holds is kept: a new one takes the next free name
 //! (`<name>.mixdog-edit-2.<ext>`), and at a named `output` the earlier copy is set aside. Which files are copies, of which source and in
 //! which order they were edited is read from the records Mixdog keeps, never from a name or a file time: a file that does not hold what
-//! Mixdog last wrote there is the person's own.
+//! Mixdog last wrote there is the person's own. The copy a session made under a name nobody asked for goes once the same document stands
+//! at an output the caller named: at that save when both hold the same bytes and no application has the copy open, else when the session
+//! closes. An edit made since, another session on the copy, or a change by anyone else keeps it.
 //!
 //! `readComSavedCopy` (the live Office document saved to a copy and read as a package) lives in the snapshot module, where the
 //! snapshot of a protected sheet needs it; it is re-exported here so open, create and the snapshot use one.
@@ -24,8 +26,8 @@ use mixdog_office_design::library::Environment;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::SessionHandle;
 use super::registry::{Registry, document_session_key, lock};
+use super::{Delivered, SessionHandle};
 
 pub use crate::snapshot::read_com_saved_copy;
 
@@ -176,6 +178,23 @@ pub(crate) fn remember_edit<P: WriteProof>(proof: &P, env: &Environment, handle:
     });
 }
 
+/// Takes from the session the right to delete its working copy when the file no longer holds what Mixdog last wrote there. Called before
+/// a call writes: after that the change is part of what Mixdog wrote.
+pub(crate) fn notice_foreign_change<P: ReadProof>(proof: &P, env: &Environment, handle: &SessionHandle) {
+    let (source, target, data_dir) = {
+        let session = lock(handle);
+        if !session.working_copy_created {
+            return;
+        }
+        (session.source.clone(), session.target.clone(), session.data_dir.clone())
+    };
+    // A copy an application keeps from being read says nothing.
+    let Some(hash) = hash_of(proof, &target) else { return };
+    if !copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target) && copy.hash == hash) {
+        lock(handle).working_copy_created = false;
+    }
+}
+
 /// Deletes the copy a session that ended without an edit had made, while it still holds what Mixdog wrote there. Answers whether it did.
 pub(crate) fn remove_unedited_copy<P: WriteProof>(proof: &P, env: &Environment, handle: &SessionHandle) -> bool {
     let (source, target, data_dir) = {
@@ -187,6 +206,81 @@ pub(crate) fn remove_unedited_copy<P: WriteProof>(proof: &P, env: &Environment, 
     };
     let ours = copies_of(proof, env, &data_dir, &source).iter().any(|copy| copy.is_at(env, &target) && copy.is_held(proof));
     ours && mixdog_fsio::remove_file(proof, &target).is_ok()
+}
+
+/// Notes that the session's document as it is now was saved as `output`. Where that file holds what the working copy does, the copy
+/// goes and the session reads `output` from here on; a Microsoft Office document is open on its copy and keeps it until the close.
+pub(crate) fn settle_on_output<P: WriteProof>(
+    proof: &P,
+    note: &dyn WriteNote,
+    env: &Environment,
+    registry: &Registry,
+    handle: &SessionHandle,
+    output: &str,
+) -> bool {
+    notice_foreign_change(proof, env, handle);
+    let (target, microsoft_office) = {
+        let mut session = lock(handle);
+        session.delivered = None;
+        if !session.working_copy_created {
+            return false;
+        }
+        (session.target.clone(), session.is_microsoft_office())
+    };
+    let (Some(hash), Some(copy_hash)) = (hash_of(proof, output), hash_of(proof, &target)) else { return false };
+    let same_bytes = hash == copy_hash;
+    {
+        let mut session = lock(handle);
+        session.delivered = Some(Delivered { version: session.snapshot_version, output: output.to_owned(), hash, copy_hash });
+    }
+    if microsoft_office || !same_bytes || registry.in_use_elsewhere(env, handle, output) {
+        return false;
+    }
+    note.note_write(Path::new(&target));
+    if remove_delivered_copy(proof, env, registry, handle).is_none() {
+        return false;
+    }
+    registry.retarget(env, handle, output.to_owned());
+    let mut session = lock(handle);
+    session.reads_source = true;
+    session.working_copy_created = false;
+    session.caches.snapshot = None;
+    session.caches.preview_export_key = None;
+    // The pages drawn of the copy are the output's: a review of them stays good.
+    let caches = &mut session.caches;
+    for drawn in [&mut caches.render, &mut caches.page_render].into_iter().flatten() {
+        drawn["target"] = json!(output);
+    }
+    true
+}
+
+/// Deletes the working copy nobody asked for while it still holds what was saved at an output the caller named, and that output does
+/// too. Answers that output.
+pub(crate) fn remove_delivered_copy<P: WriteProof>(proof: &P, env: &Environment, registry: &Registry, handle: &SessionHandle) -> Option<String> {
+    let (source, target, data_dir, delivered) = {
+        let session = lock(handle);
+        let own = session.working_copy_created && session.working_copy_unasked && !session.reads_source && session.has_working_copy();
+        let delivered = session.delivered.clone().filter(|delivered| own && delivered.version == session.snapshot_version)?;
+        (session.source.clone(), session.target.clone(), session.data_dir.clone(), delivered)
+    };
+    let Delivered { output, hash, copy_hash, .. } = delivered;
+    let key = |path: &str| document_session_key(env, path);
+    let copy = copies_of(proof, env, &data_dir, &source).into_iter().find(|copy| copy.is_at(env, &target))?;
+    if key(&output) == key(&target)
+        || hash_of(proof, &target).as_ref() != Some(&copy_hash)
+        || hash_of(proof, &output).as_ref() != Some(&hash)
+        || registry.in_use_elsewhere(env, handle, &target)
+        || mixdog_fsio::remove_file(proof, &target).is_err()
+    {
+        return None;
+    }
+    change_copies(proof, env, &data_dir, &source, |copies| {
+        copies.retain(|other| !other.is_at(env, &target) && !other.is_at(env, &output));
+        if key(&output) != key(&source) {
+            copies.push(CopyRecord { path: output.clone(), from: copy.from, hash });
+        }
+    });
+    Some(output)
 }
 
 /// The file that holds the latest earlier edits of `source`: of its copies other than `target` the one edited last, or what was edited
@@ -285,9 +379,9 @@ pub fn assert_document_output<P: ReadProof>(proof: &P, output: String, source: &
     Err(format!("Office output is the file to write, not a folder: {output} is a directory. Pass a file path such as {suggestion}."))
 }
 
-/// `materializeWorkingCopy(session)`: a session opened for reading holds the user's own file. Before the first edit it takes the
-/// working copy it would have had, so the edit lands beside the document instead of inside it. Answers the file the edit
-/// writes.
+/// `materializeWorkingCopy(session)`: a session opened for reading holds the user's own file, and one saved as an output holds that
+/// output. Before the next edit it takes a working copy of it, so the edit lands beside the document instead of inside it. Answers
+/// the file the edit writes.
 pub fn materialize_working_copy<P: WriteProof>(
     proof: &P,
     note: &dyn WriteNote,
@@ -306,13 +400,15 @@ pub fn materialize_working_copy<P: WriteProof>(
     let existed = exists(proof, &target);
     mixdog_fsio::create_dir_all(proof, dirname(&target)).map_err(|error| error.to_string())?;
     note.note_write(Path::new(&target));
-    mixdog_fsio::copy(proof, &source, &target).map_err(|error| error.to_string())?;
+    mixdog_fsio::copy(proof, &current, &target).map_err(|error| error.to_string())?;
     remember_copy(proof, env, &data_dir, &source, &target);
     registry.retarget(env, handle, target.clone());
     let mut session = lock(handle);
     session.reads_source = false;
     session.working_copy_created = !existed;
-    session.known_files.copied(Path::new(&source), Path::new(&target));
+    session.working_copy_unasked = true;
+    session.delivered = None;
+    session.known_files.copied(Path::new(&current), Path::new(&target));
     Ok(target)
 }
 
@@ -348,7 +444,80 @@ pub fn editable_target<P: ReadProof>(
 
 #[cfg(test)]
 mod tests {
+    use mixdog_fsio::Unlaned;
+    use mixdog_office_base::write_note::NoWriteNote;
+
+    use super::super::registry::tests::{environment, session};
     use super::*;
+
+    fn put(path: &str, text: &str) {
+        mixdog_fsio::write(&Unlaned, path, text).expect("write");
+    }
+
+    /// What a call that writes the document leaves, whether or not it counts as an edit.
+    fn write(env: &Environment, handle: &SessionHandle, copy: &str, text: &str) {
+        put(copy, text);
+        lock(handle).wrote_document = true;
+        remember_edit(&Unlaned, env, handle);
+    }
+
+    /// A session on a working copy of its own that Mixdog wrote "edited" to, with the copy's path and one for an output.
+    fn edited_session(env: &Environment) -> (tempfile::TempDir, Registry, SessionHandle, String, String) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        let (source, copy, output) = (path("a.docx"), path("a.mixdog-edit.docx"), path("out.docx"));
+        put(&source, "source");
+        put(&copy, "source");
+        remember_copy(&Unlaned, env, dir.path(), &source, &copy);
+        let handle = session("office_1", &copy);
+        {
+            let mut session = lock(&handle);
+            session.source = source;
+            session.data_dir = dir.path().to_path_buf();
+            session.working_copy_created = true;
+            session.working_copy_unasked = true;
+            session.snapshot_version = 1;
+        }
+        let registry = Registry::new();
+        registry.index(env, &handle);
+        write(env, &handle, &copy, "edited");
+        (dir, registry, handle, copy, output)
+    }
+
+    #[test]
+    fn a_copy_changed_outside_before_the_save_is_never_deleted() {
+        let env = environment(cfg!(windows));
+        let (_dir, registry, handle, copy, output) = edited_session(&env);
+        put(&copy, "the person's");
+        put(&output, "the person's");
+        assert!(!settle_on_output(&Unlaned, &NoWriteNote, &env, &registry, &handle, &output));
+        // A finalize writes the copy, whose record calls it Mixdog's from then on.
+        write(&env, &handle, &copy, "the person's, numbered");
+        assert_eq!(remove_delivered_copy(&Unlaned, &env, &registry, &handle), None);
+        put(&output, "the person's, numbered");
+        assert!(!settle_on_output(&Unlaned, &NoWriteNote, &env, &registry, &handle, &output));
+        assert_eq!(remove_delivered_copy(&Unlaned, &env, &registry, &handle), None);
+        assert!(exists(&Unlaned, &copy));
+    }
+
+    #[test]
+    fn a_copy_written_after_the_save_is_kept_though_no_edit_was_counted() {
+        let env = environment(cfg!(windows));
+        let (_dir, registry, handle, copy, output) = edited_session(&env);
+        put(&output, "edited");
+        // Another session on the output keeps the copy at the save.
+        let other = session("office_2", &output);
+        registry.index(&env, &other);
+        assert!(!settle_on_output(&Unlaned, &NoWriteNote, &env, &registry, &handle, &output));
+        registry.release(&env, &other);
+        write(&env, &handle, &copy, "edited, numbered");
+        assert_eq!(remove_delivered_copy(&Unlaned, &env, &registry, &handle), None);
+        assert!(exists(&Unlaned, &copy));
+        // Once it holds what was saved again, it goes.
+        write(&env, &handle, &copy, "edited");
+        assert_eq!(remove_delivered_copy(&Unlaned, &env, &registry, &handle), Some(output));
+        assert!(!exists(&Unlaned, &copy));
+    }
 
     #[test]
     fn the_working_copy_sits_beside_the_source_and_keeps_its_extension() {

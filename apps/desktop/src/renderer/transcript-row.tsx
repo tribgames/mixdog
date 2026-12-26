@@ -339,7 +339,7 @@ export function TranscriptResponseFooter({
   showTime?: boolean;
   /** The turn did no tool work: its end reads no "Worked for". */
   toolless?: boolean;
-  /** What Copy response writes: the whole turn's replies (default: this item's text). */
+  /** What Copy response writes: the replies of the turn that stand with this one (default: this item's text). */
   copyText?: string;
   completionActivityKey?: string;
   /** Rendered after the turn's cards rather than inside the message. */

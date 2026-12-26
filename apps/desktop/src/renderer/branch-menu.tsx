@@ -21,9 +21,10 @@ import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
 import { IslandPanelFoot, IslandPanelHead, TidyButton } from './IslandPanelFoot';
 import { ProgressSpinner } from './ProgressSpinner';
 import { useSurfaceActive } from './surface-activity';
+import { isImeKey } from './question-card-keys';
 import { touchPrimaryPointer } from './surface-input-focus';
 import { clampOverlayIntoView } from './anchored-panel';
-import { closeOnUserScroll } from './menu-dismiss';
+import { closeOnFramePress, closeOnUserScroll } from './menu-dismiss';
 import { useAnchoredPlacement } from './use-anchored-placement';
 import { useSessionTitle } from './session-glance-store';
 import {
@@ -72,17 +73,37 @@ export type CarryChoice = 'leave' | 'carry';
  *  (`name`) or "New branch" (`name`, the created branch). */
 export type BranchMenuPending = { kind: 'worktree' | 'branch' | 'create'; name?: string; move: boolean };
 
+const MENU_DIALOG = '.mx-dialog-layer, .dock-scm-context-menu';
+
 /** A dialog the open menu put over itself (the uncommitted-files choice, a row
  *  action's confirmation, the row menu): a press there is not outside it. */
 function menuDialog(target: Node | null): boolean {
-  return (target as Element | null)?.closest?.('.mx-dialog-layer, .dock-scm-context-menu') != null;
+  return (target as Element | null)?.closest?.(MENU_DIALOG) != null;
+}
+
+/** Escape closes the menu wherever the focus is and returns it to `trigger`; the menu itself (moveMenuFocus) and a
+ *  dialog over it take their own. Returns the cleanup. */
+function closeOnEscape(
+  menu: RefObject<HTMLElement | null>,
+  trigger: RefObject<HTMLElement | null>,
+  close: () => void
+): () => void {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || isImeKey(event) || document.querySelector(MENU_DIALOG)) return;
+    if (menu.current?.contains(event.target as Node | null)) return;
+    event.preventDefault();
+    close();
+    trigger.current?.focus();
+  };
+  window.addEventListener('keydown', onKeyDown, true);
+  return () => window.removeEventListener('keydown', onKeyDown, true);
 }
 
 /** Open state and placement of the portal menu: it follows resize and
- *  scroll, and closes on an outside pointer, mobile back, a surface switch
- *  or when the host is disabled. While `modal` (a dialog over the menu) the
- *  dialog owns dismissal. */
-export function useBranchMenuOverlay(disabled: boolean, modal: boolean) {
+ *  scroll, and closes on an outside pointer, Escape wherever the focus is (which
+ *  returns to `trigger`), mobile back, a surface switch or when the host is
+ *  disabled. While `modal` (a dialog over the menu) the dialog owns dismissal. */
+export function useBranchMenuOverlay(disabled: boolean, modal: boolean, trigger: RefObject<HTMLElement | null>) {
   const [open, setOpen] = useState(false);
   const [placement, setPlacement] = useState<CSSProperties>({});
   const root = useRef<HTMLElement | null>(null);
@@ -112,12 +133,18 @@ export function useBranchMenuOverlay(disabled: boolean, modal: boolean) {
     window.addEventListener('resize', place);
     window.addEventListener('scroll', place, true);
     document.addEventListener('pointerdown', outside, true);
+    const stopEscape = modal ? undefined : closeOnEscape(panel, trigger, close);
+    const stopFrames = closeOnFramePress(() => {
+      if (!modal) setOpen(false);
+    });
     return () => {
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
       document.removeEventListener('pointerdown', outside, true);
+      stopEscape?.();
+      stopFrames();
     };
-  }, [modal, place, visible]);
+  }, [close, modal, place, trigger, visible]);
 
   /** Places the menu at the anchor's current spot (before it opens). */
   const measure = () => (root.current ? branchMenuPosition(root.current) : {});
@@ -1236,9 +1263,9 @@ const CHIP_TAB_WIDTH = 320;
 /** The branch tab hosted outside the island as a popup in a body portal: under
  *  the session panel's Branch row and as wide as it, or over a composer chip at
  *  its own width; placed again as the window or the anchor changes. A press or a
- *  user scroll outside it (its anchor aside) closes it. "Inside" is its React
- *  tree, body-portalled row menus included (they mark the press on its way
- *  through React), and the dialogs it opens over itself. */
+ *  user scroll outside it (its anchor aside), or Escape, closes it. "Inside" is
+ *  its React tree, body-portalled row menus included (they mark the press on its
+ *  way through React), and the dialogs it opens over itself. */
 export function BranchTabHost({
   anchor,
   chip = false,
@@ -1275,9 +1302,13 @@ export function BranchTabHost({
     };
     document.addEventListener('pointerdown', onPointerDown);
     const stopScroll = closeOnUserScroll(() => closeRef.current(), inside);
+    const stopEscape = closeOnEscape(host, anchor, () => closeRef.current());
+    const stopFrames = closeOnFramePress(() => closeRef.current());
     return () => {
       document.removeEventListener('pointerdown', onPointerDown);
       stopScroll();
+      stopEscape();
+      stopFrames();
     };
   }, [anchor]);
   return createPortal(

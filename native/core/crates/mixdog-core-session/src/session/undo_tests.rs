@@ -343,6 +343,10 @@ impl UndoTestEnv {
     }
 
     async fn run_turn(&self, handle: &SessionHandle, prompt: &str, submission_id: &str) -> String {
+        self.run_prompt(handle, json!(prompt), submission_id).await
+    }
+
+    async fn run_prompt(&self, handle: &SessionHandle, prompt: serde_json::Value, submission_id: &str) -> String {
         let req = request(
             "turn/start",
             json!({
@@ -533,6 +537,32 @@ async fn undo_conversation_only_happy_path_receipt_and_legacy_rewind() {
     assert_eq!(rewound["text"], "turn three");
     assert_eq!(rows(&handle), vec![("user", "turn one".into()), ("assistant", "re: turn one".into())]);
     let _ = sub1;
+}
+
+/// The prompt an undo hands back holds what the person wrote: the line sent ahead of an image for the model comes with the image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undone_image_prompt_goes_back_as_it_was_written() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    const CAPTION: &str = "[Image: source: 11-options.png, 984x797, displayed at 984x797]";
+    let mut env = UndoTestEnv::new();
+    let mut parts = env.rig.deps_parts(env.rig.store.clone());
+    parts.turn_review = Arc::new(test_review(&env.review_dir));
+    parts.transcript = Arc::new(super::transcript::RecordTranscript::new());
+    env.directory = Arc::new(SessionDirectory::new(Arc::new(parts)));
+    let handle = env.start_thread().await;
+    env.run_turn(&handle, "turn one", "sub-1").await;
+    let prompt = json!([
+        { "type": "text", "text": "what is this" },
+        { "type": "text", "text": CAPTION },
+        { "type": "image", "data": PNG, "mimeType": "image/png", "pasteId": 1 },
+    ]);
+    let submission = env.run_prompt(&handle, prompt, "sub-2").await;
+    let preview = env.preview(&handle, &submission).await;
+    let undone = env.execute(&handle, &preview.position, &preview.preview_token, UndoMode::ConversationOnly, "op-undo-image").await.expect("undo");
+    let offer = undone.restored_prompt.expect("restored prompt");
+    assert_eq!(offer.text, "what is this");
+    let captions: Vec<_> = offer.pasted_images.values().map(|image| image.metadata_text.as_deref()).collect();
+    assert_eq!(captions, [Some(CAPTION)]);
 }
 
 // ── 2. Happy path: ConversationAndFiles across multiple turns ────────────────

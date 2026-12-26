@@ -16,10 +16,18 @@ export function onActiveResizeEnd(listener: () => void): () => void {
   };
 }
 
+/** Chromium looks for what a drag takes where the press was, and once the pointer has moved: by then the handle may have
+ *  left that place to a draggable title, whose drag would end the resize. */
+function refuseDrag(event: DragEvent): void {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
 export function beginActiveResize(): void {
   activeResizeCount += 1;
   if (activeResizeCount === 1 && typeof document !== 'undefined') {
     document.documentElement.dataset.resizing = 'true';
+    window.addEventListener('dragstart', refuseDrag, true);
   }
 }
 
@@ -29,6 +37,7 @@ export function endActiveResize(): void {
   if (activeResizeCount > 0) return;
   if (typeof document !== 'undefined') {
     delete document.documentElement.dataset.resizing;
+    window.removeEventListener('dragstart', refuseDrag, true);
   }
   for (const listener of [...activeResizeEndListeners]) listener();
 }

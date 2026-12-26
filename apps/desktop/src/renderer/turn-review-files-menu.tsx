@@ -15,6 +15,7 @@ import { t } from './i18n';
 import { usePaneKey } from './pane-key-context';
 import { IslandPanelHead } from './IslandPanelFoot';
 import { MxIcon } from './MxIcon';
+import { closeOnFramePress } from './menu-dismiss';
 import { useMobileBack } from './mobile-back';
 import { RowOverflowMenu } from './RowOverflowMenu';
 import { useRowWindow, windowedRows } from './source-control-support';
@@ -284,9 +285,11 @@ export function TurnReviewFilesMenu({
     };
     document.addEventListener('pointerdown', dismiss, true);
     document.addEventListener('keydown', keydown, true);
+    const stopFrames = closeOnFramePress(() => setOpen(false));
     return () => {
       document.removeEventListener('pointerdown', dismiss, true);
       document.removeEventListener('keydown', keydown, true);
+      stopFrames();
     };
   }, [open, sessionId, paneKey, surfaceActive]);
 

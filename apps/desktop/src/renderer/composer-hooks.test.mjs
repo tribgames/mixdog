@@ -193,6 +193,7 @@ async function mountStopComposer() {
   let current;
   let answer;
   const notices = [];
+  const handedBack = [];
   function Harness() {
     const [draft, setDraft] = useState('');
     const draftRef = useRef(draft);
@@ -222,7 +223,10 @@ async function mountStopComposer() {
         setAttachmentError() {},
         removeAttachments() {},
         mergeRestoredAttachments: (_attachments, text) => text,
-        restoredAttachments: (_value, text) => ({ attachments: [], text }),
+        restoredAttachments: (value, text) => {
+          handedBack.push({ pastedImages: value.pastedImages, text });
+          return { attachments: [], text };
+        },
         executeSlash: async () => true,
         rememberPrompt() {},
         submit: async () => true,
@@ -235,6 +239,7 @@ async function mountStopComposer() {
   await mounted.render({});
   return {
     draft: () => current.draft,
+    handedBack: () => handedBack,
     stopWith: async (reply, ...args) => {
       answer = reply;
       await act(async () => {
@@ -308,6 +313,23 @@ test('a Stop that hands a queued prompt back restores the draft without a notice
     assert.equal(seen.record.targeted, true);
     assert.deepEqual(seen.notices, []);
     assert.equal(composer.draft(), 'queued text');
+  } finally {
+    await composer.cleanup();
+  }
+});
+
+test('a Stop that hands back a prompt of a picture alone restores the picture', async () => {
+  const composer = await mountStopComposer();
+  try {
+    const pastedImages = { 1: { id: 1, type: 'image', mediaType: 'image/png', filename: 'a.png', content: 'AAAA' } };
+    const seen = await composer.stopWith(
+      async () => ({ aborted: false, restoreText: '', pastedImages, restoredSubmissionIds: ['s1'] }),
+      false,
+      's1'
+    );
+    assert.equal(seen.record.stopOutcome, 'restored');
+    assert.deepEqual(composer.handedBack(), [{ pastedImages, text: '' }]);
+    assert.equal(composer.draft(), '');
   } finally {
     await composer.cleanup();
   }

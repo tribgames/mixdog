@@ -397,7 +397,9 @@ a store-exclusive JSON slot schema (`CheckpointState`, non-empty `Vec<Replacemen
 object bodies, `HeaderChange`, or `ModelSwitchEntry`) are reclaimed. Non-JSON blobs (images
 in `image-vault`, attachments, staged originals), untyped JSON blobs (user uploads and
 arbitrary `Value` slots whose namespace is shared with `blob/put` and attachments), and
-hard-linked legacy names (`nlink > 1`) are never deleted in Phase 1. A log rewrite deletes no
+hard-linked legacy names (`nlink > 1`) are never deleted in Phase 1. A pass over the blobs a
+deleted session's log named as its own slots (`blob_gc::collect_chosen_blobs`) also takes the
+session's header, whose schema is open: the log is what tells its kind. A log rewrite deletes no
 blob directly (§13); its unreferenced slot blobs become eligible for the collector once the
 rewrite folder is removed.
 

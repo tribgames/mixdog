@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { MIXY_AGENT_ID } from '../shared/agent-contacts';
 import { isStoredViewShown, REMOTE_CONNECTION_READY_EVENT } from './remote-connection-state';
+import { keepSidebarPart } from './stored-sidebar';
 import { useStoreWhile } from './use-store-while';
 
 /** The one bot order, stored on the HOST (getBotOrder / setBotOrder) so the
@@ -30,7 +31,7 @@ function publish(next: readonly string[]): void {
   for (const listener of listeners) listener();
 }
 
-/** Tests: back to no stored order, as a fresh window. */
+/** Back to no stored order, as a fresh window. */
 export function resetBotOrder(): void {
   generation += 1;
   loaded = false;
@@ -89,6 +90,14 @@ let loaded = false;
 type ReadEnd = 'read' | 'failed' | 'overtaken';
 /** The latest read in flight, shared by every hook that mounts meanwhile. */
 let loading: Promise<ReadEnd> | null = null;
+
+keepSidebarPart('botOrder', {
+  read: () => (loaded ? current : undefined),
+  show(value) {
+    if (!loaded) publish(parseBotOrder(value));
+  },
+  clear: resetBotOrder,
+});
 
 /** Read the host's order. An older host has none: keep what is shown. */
 function readBotOrder(api: OrderApi): Promise<ReadEnd> {

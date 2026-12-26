@@ -5,6 +5,7 @@
 //! (a busy file) fails the call, so nothing is rewritten around it.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use base64::Engine;
@@ -12,8 +13,11 @@ use base64::engine::general_purpose::STANDARD;
 use mixdog_core_api::CoreError;
 use mixdog_core_base::support::failed;
 use mixdog_js::JsRegex;
+use mixdog_protocol::message_class::user_text::Blobs;
+use mixdog_protocol::message_class::user_text::UserText;
 use mixdog_rt::InLane;
 use mixdog_rt::InteractiveIo;
+use mixdog_store::blobs::LaneBlobs;
 use serde_json::Map;
 use serde_json::Value;
 
@@ -22,6 +26,7 @@ use super::prompt_submission::pasted_text;
 use super::prompt_submission::reference_of;
 use super::user_facts::AttachmentStore;
 use super::user_facts::BlobError;
+use super::user_text::FEEDBACK_OPEN;
 
 /// Where a file was picked: a prompt handed back is sent again with it.
 const SOURCE_PATH: &str = "sourcePath";
@@ -141,31 +146,115 @@ pub(super) fn hydrate(store: &AttachmentStore, lane: &InLane<InteractiveIo>, mut
     Ok(Value::Object(out))
 }
 
-/// `restorableAttachmentsFromPrompt(content, rowText)` (`attachments/prompt-restore.mjs`): the composer's restore
-/// payload of a stored, materialized user prompt, as references. The n-th `textKind` reference part belongs to the
-/// n-th `[Pasted text #n …]` / `[File #n …]` token of the row's text (a `[File #n: name]` token of a binary file
-/// takes none); each image reference part is an entry under its `pasteId`, else the id of the image token at its
-/// position, else the next free id. Answers `(pastedTexts, pastedImages)`, each `None` when empty.
-pub(super) fn restorable_attachments(content: &[Value], row_text: &str) -> (Option<Value>, Option<Value>) {
-    let kind = |part: &Value| part.get("type").and_then(Value::as_str).map(str::to_owned);
-    let text_refs: Vec<&Value> = content
-        .iter()
-        .filter(|part| kind(part).as_deref() == Some("text") && reference_of(part).is_some() && matches!(text_kind(part).as_deref(), Some("paste" | "file")))
-        .collect();
-    let image_refs: Vec<&Value> = content.iter().filter(|part| kind(part).as_deref() == Some("image") && reference_of(part).is_some()).collect();
+/// The line the client sends ahead of an image for the model: its name and sizes (`image_metadata_text`), the place an upload was
+/// put at.
+static IMAGE_CAPTION: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"^\[(?:Image|Image source|Uploaded to the server): [^\r\n]+\]$", ""));
 
-    let texts = restorable_texts(&text_refs, row_text);
-    let images = restorable_images(&image_refs, row_text, &texts);
-    let object =
-        |entries: BTreeMap<u64, Value>| (!entries.is_empty()).then(|| Value::Object(entries.into_iter().map(|(id, entry)| (id.to_string(), entry)).collect()));
-    (object(texts), object(images))
+fn is_image(part: &Value) -> bool {
+    matches!(part.get("type").and_then(Value::as_str), Some("image" | "input_image"))
 }
 
-static TEXT_TOKEN: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[(Pasted text|File) #(\d+)(?:: ([^\]\r\n]+))?[^\]\r\n]*\]", "g"));
-static IMAGE_TOKEN: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[Image #(\d+)[^\]\r\n]*\]", "g"));
+/// The caption of the image at `at`: the text part ahead of it, when it reads as one and is not what the person `typed`.
+fn image_caption<'a>(content: &'a [Value], at: usize, typed: Option<&str>) -> Option<&'a str> {
+    let part = content.get(at.checked_sub(1)?)?;
+    let plain = part.get("type").and_then(Value::as_str) == Some("text") && reference_of(part).is_none();
+    let text = part.get("text").and_then(Value::as_str).filter(|_| plain)?;
+    let caption = text.split('\n').all(|line| IMAGE_CAPTION.is_match(line));
+    let own = typed.is_some_and(|typed| mixdog_js::js_trim(typed) == mixdog_js::js_trim(text));
+    (caption && !own).then_some(text)
+}
 
-fn text_kind(part: &Value) -> Option<String> {
-    part.get("textKind").and_then(Value::as_str).map(str::to_owned)
+/// The parts of a prompt without the captions of its images, which go back to a composer with the images themselves.
+pub(super) fn without_captions<'a>(content: &'a [Value], typed: Option<&str>) -> Vec<&'a Value> {
+    let captions = |at: usize| content.get(at + 1).is_some_and(is_image) && image_caption(content, at + 1, typed).is_some();
+    content.iter().enumerate().filter(|(at, _)| !captions(*at)).map(|(_, part)| part).collect()
+}
+
+static TEXT_TOKEN: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[(Pasted text|File) #(\d+)[^\]\r\n]*\]", "g"));
+static IMAGE_TOKEN: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[Image #(\d+)[^\]\r\n]*\]", "g"));
+/// Every token a composer writes for an attachment: one sequence numbers them all.
+static NUMBERED: LazyLock<JsRegex> = LazyLock::new(|| JsRegex::new_static(r"\[(?:Pasted text|File|PDF|Image) #(\d+)", "g"));
+
+fn numbers_in(text: &str) -> impl Iterator<Item = u64> + '_ {
+    NUMBERED.captures_iter(text).map(|token| token.get(1).map_or(0, token_number))
+}
+
+/// `textKind` of a part that names a stored pasted or attached text.
+fn stored_text_kind(part: &Value) -> Option<&str> {
+    let kind = part.get("textKind").and_then(Value::as_str).filter(|kind| matches!(*kind, "paste" | "file"))?;
+    (part.get("type").and_then(Value::as_str) == Some("text") && reference_of(part).is_some()).then_some(kind)
+}
+
+/// A stored prompt's text as it was written, and the stored texts in it by the number of their tokens.
+///
+/// The intake split the text at each token that names a stored text and put that text's part in its place
+/// (`expand_text_tokens`), so the parts one after another are the text again once the tokens are back. They read as in
+/// `typed`, the text the client said the person wrote: its tokens stand in the order of the parts, those the intake left in
+/// the text among them. Without one, a stored text takes a number nothing else in the prompt has.
+fn written<'a>(blobs: &dyn Blobs, content: &'a [Value], typed: Option<&str>) -> (String, BTreeMap<u64, &'a Value>) {
+    let parts: Vec<&Value> = without_captions(content, typed).into_iter().filter(|part| part.get("type").and_then(Value::as_str) == Some("text")).collect();
+    let inline = parts.iter().filter_map(|part| part.get("text").and_then(Value::as_str));
+    let mut used: BTreeSet<u64> = typed.into_iter().chain(inline).flat_map(numbers_in).chain(content.iter().map(paste_id)).collect();
+    let mut tokens = typed.into_iter().flat_map(|typed| TEXT_TOKEN.captures_iter(typed));
+    let mut shown = UserText::new(blobs);
+    let mut text = String::new();
+    let mut texts: BTreeMap<u64, &Value> = BTreeMap::new();
+    let mut after_text = false;
+    for part in parts {
+        let mut alone = || shown.text(Some(&Value::Array(vec![part.clone()])));
+        if let Some(kind) = stored_text_kind(part) {
+            let given = tokens.next().filter(|token| (token.get(1) == Some("File")) == (kind == "file"));
+            let given = given.and_then(|token| Some((token.get(0)?, token.get(2).map(token_number)?)));
+            // One text named twice stands in the text twice.
+            let free = |number: &u64| *number > 0 && texts.get(number).is_none_or(|held| reference_of(held) == reference_of(part));
+            let number = match given.filter(|(_, number)| free(number)) {
+                Some((token, number)) => {
+                    text.push_str(token);
+                    number
+                }
+                None => {
+                    let number = (1..).find(|number| !used.contains(number)).expect("a free number");
+                    text.push_str(&alone().replacen("#1", &format!("#{number}"), 1));
+                    number
+                }
+            };
+            used.insert(number);
+            texts.insert(number, part);
+            after_text = false;
+            continue;
+        }
+        let piece = alone();
+        for _ in TEXT_TOKEN.captures_iter(&piece) {
+            tokens.next();
+        }
+        // Two texts with nothing between them were sent apart, as feedback always is.
+        let apart = after_text || part.get("text").and_then(Value::as_str).is_some_and(|raw| raw.starts_with(FEEDBACK_OPEN));
+        if apart && !piece.is_empty() && !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&piece);
+        after_text |= !piece.is_empty();
+    }
+    (text, texts)
+}
+
+/// `restorableAttachmentsFromPrompt` (`attachments/prompt-restore.mjs`): the composer's restore payload of a stored,
+/// materialized user prompt, as references: its text ([`written`]), its pasted texts under the numbers they have there, and
+/// each image reference part under its `pasteId`, else the id of the image token at its position, else the next free id,
+/// with its [`image_caption`]. Answers `(text, pastedTexts, pastedImages)`, each map `None` when empty.
+fn restorable_attachments(blobs: &dyn Blobs, content: &[Value], typed: Option<&str>) -> (String, Option<Value>, Option<Value>) {
+    let image_refs: Vec<(&Value, Option<&str>)> = content
+        .iter()
+        .enumerate()
+        .filter(|(_, part)| part.get("type").and_then(Value::as_str) == Some("image") && reference_of(part).is_some())
+        .map(|(at, part)| (part, image_caption(content, at, typed)))
+        .collect();
+    let (text, texts) = written(blobs, content, typed);
+    let images = restorable_images(&image_refs, &text);
+    let object =
+        |entries: BTreeMap<u64, Value>| (!entries.is_empty()).then(|| Value::Object(entries.into_iter().map(|(id, entry)| (id.to_string(), entry)).collect()));
+    let texts = texts.into_iter().map(|(id, part)| (id, restorable_text(id, part))).collect();
+    (text, object(texts), object(images))
 }
 
 fn truthy_text(part: &Value, key: &str) -> Option<String> {
@@ -177,58 +266,41 @@ fn token_number(digits: &str) -> u64 {
     digits.parse::<u64>().unwrap_or(0)
 }
 
-/// The pasted-text entries by id (an object keyed by integer ids lists them in ascending order).
-fn restorable_texts(text_refs: &[&Value], row_text: &str) -> BTreeMap<u64, Value> {
-    let mut texts: BTreeMap<u64, Value> = BTreeMap::new();
-    let mut next = 0;
-    for token in TEXT_TOKEN.captures_iter(row_text) {
-        let Some(part) = text_refs.get(next) else { break };
-        let is_file = token.get(1) == Some("File");
-        let part_kind = text_kind(part);
-        let same = if is_file {
-            part_kind.as_deref() == Some("file") && token.get(3) == part.get("filename").and_then(Value::as_str)
-        } else {
-            part_kind.as_deref() == Some("paste")
-        };
-        if !same {
-            continue;
-        }
-        next += 1;
-        let id = token.get(2).map_or(0, token_number);
-        if id == 0 || texts.contains_key(&id) {
-            continue;
-        }
-        let mut entry = Map::new();
-        entry.insert("id".into(), Value::from(id));
-        entry.insert("source".into(), Value::from(if part_kind.as_deref() == Some("file") { "file" } else { "paste" }));
-        entry.insert("attachmentRef".into(), part["attachmentRef"].clone());
-        if let Some(size) = part.get("sizeBytes") {
-            entry.insert("sizeBytes".into(), size.clone());
-        }
-        for key in ["filename", "mimeType", SOURCE_PATH] {
-            if let Some(value) = truthy_text(part, key) {
-                entry.insert(key.into(), Value::from(value));
-            }
-        }
-        texts.insert(id, Value::Object(entry));
+/// The pasted-text entry of a stored text.
+fn restorable_text(id: u64, part: &Value) -> Value {
+    let mut entry = Map::new();
+    entry.insert("id".into(), Value::from(id));
+    entry.insert("source".into(), Value::from(stored_text_kind(part)));
+    entry.insert("attachmentRef".into(), part["attachmentRef"].clone());
+    if let Some(size) = part.get("sizeBytes") {
+        entry.insert("sizeBytes".into(), size.clone());
     }
-    texts
+    for key in ["filename", "mimeType", SOURCE_PATH] {
+        if let Some(value) = truthy_text(part, key) {
+            entry.insert(key.into(), Value::from(value));
+        }
+    }
+    Value::Object(entry)
+}
+
+/// `Number(part.pasteId)`, 0 for none.
+fn paste_id(part: &Value) -> u64 {
+    match part.get("pasteId") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
+        Some(Value::String(s)) => mixdog_js::js_trim(s).parse::<u64>().unwrap_or(0),
+        _ => 0,
+    }
 }
 
 /// The pasted-image entries by id: a part's `pasteId`, else the id of the image token at its position, else the next id no
-/// text or image token holds.
-fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64, Value>) -> BTreeMap<u64, Value> {
-    let image_ids: Vec<u64> = IMAGE_TOKEN.captures_iter(row_text).map(|token| token.get(1).map_or(0, token_number)).collect();
-    let mut used: std::collections::BTreeSet<u64> = texts.keys().copied().chain(image_ids.iter().copied()).collect();
+/// token of the prompt's text holds.
+fn restorable_images(image_refs: &[(&Value, Option<&str>)], text: &str) -> BTreeMap<u64, Value> {
+    let image_ids: Vec<u64> = IMAGE_TOKEN.captures_iter(text).map(|token| token.get(1).map_or(0, token_number)).collect();
+    let mut used: BTreeSet<u64> = numbers_in(text).collect();
     let mut next_id = 1;
     let mut images: BTreeMap<u64, Value> = BTreeMap::new();
-    for (index, part) in image_refs.iter().enumerate() {
-        // `Number(part.pasteId) || imageIds[index] || 0`.
-        let paste_id = match part.get("pasteId") {
-            Some(Value::Number(n)) => n.as_u64().unwrap_or(0),
-            Some(Value::String(s)) => mixdog_js::js_trim(s).parse::<u64>().unwrap_or(0),
-            _ => 0,
-        };
+    for (index, (part, caption)) in image_refs.iter().enumerate() {
+        let paste_id = paste_id(part);
         let mut id = if paste_id != 0 { paste_id } else { image_ids.get(index).copied().unwrap_or(0) };
         if id == 0 || images.contains_key(&id) {
             while used.contains(&next_id) {
@@ -253,6 +325,9 @@ fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64
                 entry.insert(key.into(), Value::from(value));
             }
         }
+        if let Some(caption) = caption {
+            entry.insert("metadataText".into(), Value::from(*caption));
+        }
         // The place the image was sent at: the entries are keyed by id, which lists them numerically.
         entry.insert("order".into(), Value::from(index));
         images.insert(id, Value::Object(entry));
@@ -263,22 +338,24 @@ fn restorable_images(image_refs: &[&Value], row_text: &str, texts: &BTreeMap<u64
 /// The sentence a rewind answers a composer that cannot hold file parts (`rewind.mjs`, `restoreFiles: false`).
 pub(super) const REWIND_FILES_REFUSAL: &str = "this message has PDF/Office attachments the terminal composer cannot restore; edit it in the desktop app";
 
-/// The restore payload of a rewind to the stored prompt `content` whose row shows `row_text` (`rewindToItem`,
-/// `rewind.mjs`): refused untouched when the composer cannot hold its file parts, else its pasted texts and images
-/// and its file parts with their bytes (`hydrateTolerantly`). `None` for a prompt that is plain text.
+/// The restore payload of a rewind to the stored prompt `content` (`rewindToItem`, `rewind.mjs`): refused untouched when
+/// the composer cannot hold its file parts, else its text as it was written, its pasted texts and images and its file parts
+/// with their bytes (`hydrateTolerantly`); `typed` is the text the client said the person wrote. `None` for a prompt that
+/// is plain text.
 pub(super) fn rewind_restore(
     store: &AttachmentStore,
     lane: &InLane<InteractiveIo>,
     content: &Value,
-    row_text: &str,
+    typed: Option<&str>,
     restore_files: bool,
 ) -> Result<Option<Value>, CoreError> {
     let Some(parts) = content.as_array() else { return Ok(None) };
     if !restore_files && parts.iter().any(|part| part.get("type").and_then(Value::as_str) == Some("file")) {
         return Err(failed("thread", REWIND_FILES_REFUSAL));
     }
-    let (texts, images) = restorable_attachments(parts, row_text);
+    let (text, texts, images) = restorable_attachments(&LaneBlobs { blobs: &store.0, lane }, parts, typed);
     let mut raw = Map::new();
+    raw.insert("text".into(), Value::String(text));
     if let Some(images) = images {
         raw.insert("pastedImages".into(), images);
     }
@@ -291,6 +368,7 @@ pub(super) fn rewind_restore(
 
 #[cfg(test)]
 mod rewind_tests {
+    use mixdog_protocol::message_class::user_text::ReadError;
     use serde_json::json;
 
     use super::*;
@@ -299,23 +377,33 @@ mod rewind_tests {
         fill.to_string().repeat(64)
     }
 
-    /// `restorableAttachmentsFromPrompt`: tokens take the text references in order and only of their own kind (a
-    /// binary `[File #n: name]` token takes none); an image is keyed by its `pasteId`, else its token, else the next
-    /// free id; the maps list their ids in ascending order.
+    struct Gone;
+
+    impl Blobs for Gone {
+        fn text_within(&self, _hex: &str, _max_bytes: u64) -> Result<Option<String>, ReadError> {
+            Err(ReadError::Missing)
+        }
+    }
+
+    /// The stored texts go back where the text the person wrote has their tokens, under the numbers they have there; a token
+    /// of a binary file, or a line of theirs that reads as one, takes none. An image is keyed by its `pasteId`, else its
+    /// token, else the next free id; the maps list their ids in ascending order.
     #[test]
-    fn a_stored_prompt_gives_back_its_references_as_node_builds_them() {
+    fn a_stored_prompt_gives_back_its_text_and_its_references() {
         let content = [
-            json!({ "type": "text", "text": "look " }),
+            json!({ "type": "text", "text": "look\nat " }),
             json!({ "type": "text", "textKind": "paste", "attachmentRef": reference('a'), "sizeBytes": 12 }),
-            json!({ "type": "file", "attachmentRef": reference('f'), "mimeType": "application/pdf", "filename": "r.pdf" }),
+            json!({ "type": "text", "text": "[File #1: r.docx]\n[Pasted text #5, mine] " }),
             json!({ "type": "text", "textKind": "file", "attachmentRef": reference('b'), "sizeBytes": 5, "filename": "n.md", "mimeType": "text/markdown", "sourcePath": "/p/n.md" }),
+            json!({ "type": "text", "text": " [Image #7] [Image #9]" }),
             json!({ "type": "image", "attachmentRef": reference('c'), "sizeBytes": 9, "mimeType": "image/jpeg", "pasteId": 7 }),
             json!({ "type": "image", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png" }),
             json!({ "type": "image", "attachmentRef": "short" }),
-            json!({ "type": "text", "textKind": "paste", "text": "inline, no reference" }),
+            json!({ "type": "file", "attachmentRef": reference('f'), "mimeType": "application/x", "filename": "r.docx" }),
         ];
-        let text = "look [Pasted text #3 +2 lines] [File #1: r.pdf] [File #2: n.md] [Image #7] [Image #9]";
-        let (texts, images) = restorable_attachments(&content, text);
+        let typed = "look\nat [Pasted text #3 +2 lines][File #1: r.docx]\n[Pasted text #5, mine] [File #2: n.md] [Image #7] [Image #9]";
+        let (text, texts, images) = restorable_attachments(&Gone, &content, Some(typed));
+        assert_eq!(text, typed);
         assert_eq!(
             texts,
             Some(json!({
@@ -331,13 +419,12 @@ mod rewind_tests {
                 "9": { "id": 9, "type": "image", "mediaType": "image/png", "attachmentRef": reference('d'), "sizeBytes": 3, "filename": "shot.png", "sourcePath": "/p/shot.png", "order": 1 },
             }))
         );
-        // No token, no entry; an image without an id takes the next id nothing uses.
-        let (texts, images) = restorable_attachments(&content[..5], "look [Image #1]");
-        assert_eq!(texts, None);
-        assert_eq!(images.unwrap()["7"]["attachmentRef"], json!(reference('c')));
-        let (_, images) = restorable_attachments(&content[3..6], "see [File #1: n.md]");
-        assert_eq!(images.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["2", "7"], "the file took 1, the pasteId 7");
-        assert_eq!(restorable_attachments(&[json!({ "type": "text", "text": "plain" })], "plain"), (None, None));
+        // Of a client that did not say what was written: each stored text, and an image without an id, take a number nothing has.
+        let (text, texts, images) = restorable_attachments(&Gone, &[&content[..4], &content[5..7]].concat(), None);
+        assert_eq!(text, "look\nat [Pasted text #2][File #1: r.docx]\n[Pasted text #5, mine] [File #3: n.md]");
+        assert_eq!(texts.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["2", "3"]);
+        assert_eq!(images.unwrap().as_object().unwrap().keys().collect::<Vec<_>>(), ["4", "7"]);
+        assert_eq!(restorable_attachments(&Gone, &[json!({ "type": "text", "text": "plain" })], None), ("plain".to_owned(), None, None));
     }
 
     /// A queued prompt taken back to the composer: its images were sent as [b (id 2), a (id 1)]; the reply's table, keyed by

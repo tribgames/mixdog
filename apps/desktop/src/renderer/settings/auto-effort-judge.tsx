@@ -41,7 +41,7 @@ function JudgeModel({
   // A route without an effort runs at Low.
   const value = { ...route, effectiveEffort: route.effort || 'low' } as unknown as DesktopModelSelection;
   return (
-    <span className="auto-effort-judge-route">
+    <span className="auto-effort-judge-field">
       <ModelRouteEditor
         dropdown
         ariaLabel={t('Model')}
@@ -207,7 +207,9 @@ export function AutoEffortJudgeRows({
         }
         fault={
           external && judge.failed === true
-            ? t('The last judgment failed, so the message was sent at the base effort.')
+            ? judge.failedCode === 'keyMissing'
+              ? t('The API key is missing, so messages are sent at the base effort.')
+              : t('The last judgment failed, so the message was sent at the base effort.')
             : undefined
         }
         control={

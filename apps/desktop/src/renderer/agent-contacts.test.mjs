@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import test, { after } from 'node:test';
 import React, { act } from 'react';
-import { installTestDom } from './test-support/test-dom.mjs';
+import { installTestDom, toolModulesSource } from './test-support/test-dom.mjs';
 
 const { restore: restoreBootstrapDom } = installTestDom(null);
 after(restoreBootstrapDom);
@@ -388,6 +388,42 @@ test("a home thread's tab is its agent's name, never a title from its first prom
   assert.equal(agentHomeTitle('sess_home_off', AGENTS), 'Off');
   assert.equal(agentHomeTitle('sess_home_github-watcher', []), 'github-watcher');
   assert.equal(agentHomeTitle('lead-a', AGENTS), null);
+});
+
+test('a bot switched off keeps its name and avatar in its open chat and on its routines, and is offered nowhere', async (t) => {
+  const { window, root } = installTestDom(t, { rootId: 'root' });
+  const source = toolModulesSource();
+  const avatar = { kind: 'mascot', variant: 'perky-calm-collar', color: '#5b9bff' };
+  const bot = { id: 'agent-8694994cd3', custom: true, kind: 'bot', label: 'Checker', avatar };
+  source.publishSection('agents', [bot]);
+  const { useRoomContacts } = await import('./agent-room-parts.tsx');
+  const { useAutomationAgents } = await import('./automation-agent-picker.tsx');
+  const api = { sections: source.sections, invokeCapability: async () => ({ value: {} }) };
+  window.mixdogDesktop = api;
+  let read;
+  const Probe = () => {
+    const chat = useRoomContacts(true);
+    const routines = useAutomationAgents(api, true);
+    read = {
+      labels: [chat.label(bot.id), routines.label(bot.id)],
+      offered: [...chat.contacts.map((contact) => contact.agentId), ...routines.members.map((member) => member.id)],
+      off: [...chat.disabled],
+    };
+    return null;
+  };
+  const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
+  await act(async () => root.render(React.createElement(Probe)));
+  await settle();
+  const { labels } = read;
+  assert.equal(labels[0].name, 'Checker');
+  assert.notDeepEqual(labels[0].avatar, defaultAgentAvatar(bot.id));
+  assert.ok(read.offered.includes(bot.id));
+
+  await act(async () => source.publishSection('agents', [{ ...bot, disabled: true }]));
+  await settle();
+  assert.deepEqual(read.off, [bot.id]);
+  assert.deepEqual(read.labels, labels);
+  assert.equal(read.offered.includes(bot.id), false);
 });
 
 test('the tab strip titles a home tab by its agent even when the tab kept a prompt title (reload)', async (t) => {

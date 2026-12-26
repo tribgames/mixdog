@@ -26,6 +26,10 @@ export interface TourStop {
    *  opens. Instead of ending, the tour steps aside while it is open and
    *  carries on at the next stop once it closes, however it was closed. */
   resume?: string;
+  /** The control stands outside the view the tour opens (in the composer or
+   *  the session panel), so its absence is known at once: the stop is then
+   *  left out of the tour and of its count. */
+  standing?: boolean;
 }
 
 type Side = 'right' | 'left' | 'below' | 'above' | 'center';
@@ -37,8 +41,8 @@ interface Box {
   height: number;
 }
 
-// Rail panels and settings mount lazily; a target that never shows up in
-// this window is skipped (a final stop gets a centred card instead).
+// Rail panels and settings mount lazily; a stop whose target never shows up in
+// this window is dropped from the tour and its count.
 const TARGET_WAIT_MS = 2500;
 const FALLBACK_AFTER_MS = 1200;
 const TARGET_SEPARATOR = '\n';
@@ -232,12 +236,37 @@ export function StarterTour({
   const titleId = useId();
   const bodyId = useId();
   const stop = stops[index];
-  const last = index === stops.length - 1;
-  const lastRef = useRef(last);
-  lastRef.current = last;
+  const [absent, setAbsent] = useState<readonly number[]>([]);
+  const shown = stops.map((_, at) => at).filter((at) => !absent.includes(at));
+  const turn = shown.indexOf(index);
+  const last = turn === shown.length - 1;
+  const goBy = (step: number) => setIndex(shown[turn + step]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the parent rebuilds the same stops on every render; the screen is read anew at each stop
+  useLayoutEffect(() => {
+    setAbsent((known) =>
+      stops.flatMap(({ standing, target: wanted }, at) => {
+        if (at === index) return [];
+        return (standing ? findTarget(wanted) === null : known.includes(at)) ? [at] : [];
+      })
+    );
+  }, [index]);
+  const onAbsent = useRef<() => void>(() => {});
+  onAbsent.current = () => {
+    if (last) {
+      onClose(turn > 0, false);
+      return;
+    }
+    setAbsent((known) => [...known, index]);
+    goBy(1);
+  };
   const asideRef = useRef(aside);
   asideRef.current = aside;
-  const advance = () => (last ? onClose(true, false) : setIndex((value) => value + 1));
+  const advance = () => (last ? onClose(true, false) : goBy(1));
+  const onResume = useRef<() => void>(() => {});
+  onResume.current = () => {
+    setAside(false);
+    goBy(1);
+  };
   // The form owns Escape and Tab while the tour stands aside.
   useModalKeys(cardRef, () => onClose(false, false), !aside);
 
@@ -273,8 +302,7 @@ export function StarterTour({
       const open = document.querySelector(resumeSelector) !== null;
       opened ||= open;
       if ((opened && !open) || (!opened && performance.now() - startedAt > TARGET_WAIT_MS)) {
-        setAside(false);
-        setIndex((value) => value + 1);
+        onResume.current();
         return;
       }
       frame = window.requestAnimationFrame(watch);
@@ -321,12 +349,8 @@ export function StarterTour({
           frame = window.requestAnimationFrame(track);
           return;
         }
-        if (!lastRef.current) {
-          setIndex((value) => value + 1);
-          return;
-        }
-        setTarget(null);
-        setReady(true);
+        onAbsent.current();
+        return;
       }
       frame = window.requestAnimationFrame(track);
     };
@@ -384,9 +408,9 @@ export function StarterTour({
           } as React.CSSProperties
         }
       >
-        {stops.length > 1 && (
+        {shown.length > 1 && (
           <span className="starter-tour-count">
-            {index + 1}/{stops.length}
+            {turn + 1}/{shown.length}
           </span>
         )}
         <h2 id={titleId}>{stop.title}</h2>
@@ -406,8 +430,8 @@ export function StarterTour({
             {t('Skip')}
           </button>
           <div>
-            {index > 0 && (
-              <button type="button" onClick={() => setIndex((value) => value - 1)}>
+            {turn > 0 && (
+              <button type="button" onClick={() => goBy(-1)}>
                 <ArrowLeft size={14} aria-hidden="true" /> {t('Back')}
               </button>
             )}

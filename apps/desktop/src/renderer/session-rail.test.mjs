@@ -6703,6 +6703,41 @@ test("the Branch row's tab is a popup in the body: its row and its own presses o
   assert.equal(host(), null, 'Escape');
 });
 
+test("Escape closes the Branch row's popup with the focus on the row or anywhere else, and leaves it on the row", async (t) => {
+  const { BranchIslandSegment, clearBranchSegmentCache } = await import('./WorktreeIslandSegment.tsx');
+  clearBranchSegmentCache();
+  const menu = {
+    workspace: worktreeWorkspace(),
+    branches: [{ name: 'main' }, { name: 'feature' }],
+    occupancy: [{ branch: 'main', kind: 'current' }],
+    retainedWorktree: null,
+  };
+  const segment = React.createElement(BranchIslandSegment, {
+    sessionId: LEAD,
+    workspace: worktreeWorkspace(),
+    projectPath: worktreeProject,
+    renderTrigger: (button) =>
+      React.createElement('button', { ...button, type: 'button', className: 'probe-branch-row' }, 'Branch'),
+  });
+  const { document } = await mount(t, React.createElement('div', null, segment, React.createElement('textarea')), {
+    invokeCapability: async ({ capability }) => ({ value: capability === 'getBranchMenu' ? menu : null }),
+  });
+  const row = document.querySelector('.probe-branch-row');
+  const press = async (target, init) => {
+    const event = new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true, ...init });
+    await act(async () => target.dispatchEvent(event));
+    return { open: document.querySelector('.branch-tab-host') !== null, taken: event.defaultPrevented };
+  };
+  for (const from of [row, document.querySelector('textarea')]) {
+    await act(async () => row.click());
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    from.focus();
+    assert.deepEqual(await press(from, { isComposing: true }), { open: true, taken: false }, 'a syllable’s own');
+    assert.deepEqual(await press(from), { open: false, taken: true }, from.tagName);
+    assert.equal(document.activeElement, row, from.tagName);
+  }
+});
+
 test('the Branch popup and the goal editor close with the panel’s surface, with no press (a dock covering the panel), and stay closed when it is shown again', async (t) => {
   const { BranchIslandSegment, clearBranchSegmentCache } = await import('./WorktreeIslandSegment.tsx');
   const { useSessionGoal } = await import('./SessionGoalIsland.tsx');
@@ -7149,7 +7184,9 @@ test("a New Task's panel holds its Info alone, each row the draft's own; its com
     ['info'],
     'Info alone: no Context, Goal, To-do, Agents, Shells, Changes or Git'
   );
-  assertUsageIconOnly(rail);
+  const usage = rail.querySelector('[data-category="info"] .session-rail-usage');
+  assert.equal(usage.tagName, 'DIV');
+  assert.equal(usage.querySelector('.session-rail-cut').textContent, 'Usage —', 'said beside the icon');
   const row = (title) => rail.querySelector(`button.session-rail-row.session-rail-pick[title="${title}"]`);
   for (const title of ['Branch and worktree', 'Workflow', 'Delegation mode']) {
     assert.ok(row(title), `the ${title} row`);
@@ -7521,7 +7558,11 @@ test('beside its panel a new task’s island still shows what the user put there
     assert.ok(composer().querySelector('.composer-island .model-trigger'), `panel ${rail}`);
   }
   assert.ok(view.body('island').querySelector('[data-category="info"]'), 'the panel is open');
-  assert.equal(composer().querySelector('.composer-model-line'), null, 'and has what the line would');
+  assert.deepEqual(
+    [...composer().querySelectorAll('.composer-model-line .composer-item')].map((item) => item.dataset.item),
+    ['context'],
+    'and has the rest of what the line would'
+  );
   await act(async () => view.root.render(null));
 });
 test('with every section hidden the panel stays open and empty, and a right-click there brings them back', async (t) => {

@@ -697,6 +697,14 @@ function ModelRuleFields({
   );
 }
 
+const SHIPPED_LANGUAGE_RULE = 'Claude Opus 5.5 response language';
+
+/** A shipped rule's label is English until the user renames it. */
+function modelRuleTitle(file: InstructionFile): string {
+  if (file.shipped && file.label === SHIPPED_LANGUAGE_RULE) return t('Claude Opus 5.5 response language');
+  return file.label || file.id;
+}
+
 interface ModelRuleRowProps {
   file: InstructionFile;
   disabled: boolean;
@@ -708,7 +716,7 @@ interface ModelRuleRowProps {
 }
 
 function ModelRuleRow({ file, disabled, busy, preview, names, onOpen, onToggle }: ModelRuleRowProps) {
-  const title = file.label || file.id;
+  const title = modelRuleTitle(file);
   const value = formValueFromFile(file);
   return (
     <article className={`harness-block harness-core-model-row${disabled ? ' is-disabled' : ''}`}>
@@ -894,7 +902,7 @@ export function HarnessModelPanel(context: PanelContext) {
   const editTitleMissing = editing ? !editing.draft.label.trim() : false;
   const editBodyMissing = editing ? !editing.draft.body.trim() : false;
   const editValid = Boolean(editing) && !editTitleMissing && !editBodyMissing && (editing?.draft.role.length ?? 0) > 0;
-  const editTitle = editingFile ? editingFile.label || editingFile.id : '';
+  const editTitle = editingFile ? modelRuleTitle(editingFile) : '';
 
   const renderRow = (file: InstructionFile) => (
     <ModelRuleRow

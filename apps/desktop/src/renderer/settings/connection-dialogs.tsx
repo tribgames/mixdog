@@ -157,10 +157,12 @@ export function ConnectDeviceDialog({
 }) {
   const [segment, setSegment] = useState<Segment>('phone');
   const [allowed, setAllowed] = useState<{ name: string; type: string } | null>(null);
-  const [answering, setAnswering] = useState(false);
+  const [answering, setAnswering] = useState<ReturnType<typeof useClaimQueue>[number] | null>(null);
   const [answerError, setAnswerError] = useState<{ claimId: string; reason: string } | null>(null);
   const answeringRef = useRef(false);
-  const claim = useClaimQueue()[0];
+  const waiting = useClaimQueue()[0];
+  // The core drops a request from its list before it says how the answer went.
+  const claim = answering ?? waiting;
 
   // While this dialog shows, requests are answered here, not by the notice.
   useEffect(() => {
@@ -173,7 +175,7 @@ export function ConnectDeviceDialog({
   const answer = async (approved: boolean): Promise<void> => {
     if (!claim || answeringRef.current) return;
     answeringRef.current = true;
-    setAnswering(true);
+    setAnswering(claim);
     setAnswerError(null);
     try {
       const handled = await resolveClaim(claim, approved);
@@ -183,7 +185,7 @@ export function ConnectDeviceDialog({
       setAnswerError({ claimId: claim.claimId, reason: errorMessage(reason) });
     } finally {
       answeringRef.current = false;
-      setAnswering(false);
+      setAnswering(null);
     }
   };
 
@@ -195,7 +197,7 @@ export function ConnectDeviceDialog({
         title={t('Connection request')}
         text={t('Allow only if you made the request.')}
         mustAnswer
-        locked={answering}
+        locked={answering !== null}
         onClose={() => void answer(false)}
         cancel={t('Deny')}
         main={{ label: t('Allow'), onClick: () => void answer(true) }}
@@ -236,6 +238,7 @@ export function ConnectDeviceDialog({
       onClose={onClose}
       left={segment === 'browser' && <span className="conn-footnote">{t('Notifications only work in the app.')}</span>}
       cancel={t('Close')}
+      error={answerError ? { error: answerError.reason } : ''}
     >
       <ConnectBody api={api} info={info} segment={segment} setSegment={setSegment} pair={pair} />
     </Dialog>

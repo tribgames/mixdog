@@ -34,7 +34,7 @@ export function useComposerLayout(scene: LayoutScene, phone = false): ComposerLa
 export function useComposerView(surface: ComposerSurface): ComposerView {
   const layout = useComposerLayout(surface.draft ? 'new-task' : 'conversation', surface.phone);
   const serverAccount = useConnectionLink()?.modelLogin === 'server';
-  const { phone, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume } = surface;
+  const { phone, draft, chat, room, hiddenInPanel, islandBesidePanel, quotaResume } = surface;
   return useMemo(
     () =>
       composerView(layout, {
@@ -42,13 +42,12 @@ export function useComposerView(surface: ComposerSurface): ComposerView {
         draft,
         chat,
         room,
-        lineBesidePanel,
+        hiddenInPanel,
         islandBesidePanel,
-        branchPicker,
         quotaResume,
         serverAccount,
       }),
-    [layout, phone, draft, chat, room, lineBesidePanel, islandBesidePanel, branchPicker, quotaResume, serverAccount]
+    [layout, phone, draft, chat, room, hiddenInPanel, islandBesidePanel, quotaResume, serverAccount]
   );
 }
 

@@ -21,7 +21,7 @@ use mixdog_js::utf16_len;
 use mixdog_js::value_to_string;
 use serde_json::Value;
 
-const FEEDBACK_OPEN: &str = "<visualize_feedback>";
+pub const FEEDBACK_OPEN: &str = "<visualize_feedback>";
 /// A larger referenced block is a long prompt or paste, never read as feedback.
 const FEEDBACK_MAX_BYTES: usize = 128 * 1024;
 const PASTED_TEXT_MAX_BYTES: usize = 1024 * 1024;

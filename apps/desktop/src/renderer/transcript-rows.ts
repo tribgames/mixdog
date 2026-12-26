@@ -46,7 +46,8 @@ export type TranscriptRowModel =
       turnKey: string;
       item: TranscriptItem;
       completion?: TranscriptItem;
-      /** With `completion`: the turn's visible replies in order, what its response footer copies. */
+      /** With `completion`: the turn's visible replies in order, what its response footer copies; folded, those that stand
+       *  under the line of its work. */
       copyText?: string;
       /** With `completion`: the turn did no tool work (its ends' `toolCount`), so its end reads no "Worked for". */
       toolless?: true;

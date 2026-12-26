@@ -104,7 +104,6 @@ export function useRouteLayout({
   trigger,
   rowButtons,
   labelWidth,
-  effortCount,
   sheetHeight,
   placement,
   align,
@@ -128,7 +127,6 @@ export function useRouteLayout({
   trigger: RefObject<HTMLButtonElement | null>;
   rowButtons: RefObject<Partial<Record<RouteSheetPane, HTMLButtonElement | null>>>;
   labelWidth: RefObject<number | null>;
-  effortCount: number;
   sheetHeight: number;
   /** `above` for the composer's pill at the bottom of the screen; `below`
    *  for a dialog or settings field. */
@@ -189,7 +187,7 @@ export function useRouteLayout({
       const row = rowButtons.current[next];
       const rowTop = row ? settledTop(row) : undefined;
       const size = {
-        maxHeight: preferredFlyoutHeight(next, effortCount),
+        maxHeight: preferredFlyoutHeight(next),
         width: preferredFlyoutWidth(next),
         catalog: next === 'model',
       };
@@ -204,7 +202,7 @@ export function useRouteLayout({
       }
       return routePaneLayout(nextSheet, viewport, size, rowTop);
     },
-    [bottomSheet, dropdown, dropdownBox, dropdownViewport, effortCount, rowButtons, trigger]
+    [bottomSheet, dropdown, dropdownBox, dropdownViewport, rowButtons, trigger]
   );
 
   const measureSheet = useCallback(

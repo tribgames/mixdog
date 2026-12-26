@@ -1233,7 +1233,6 @@ impl SessionHandle {
         let preview = RewindPreview {
             revision: HistoryRevision { log_id: actor.log_id.clone(), end: actor.acked_end, revision: scope.history_rev },
             item: scope.occurrence.iid.clone(),
-            text: scope.occurrence.text.clone(),
         };
         let restore =
             mixdog_rt::Scope::new().cancel(cancel).run(self.rewind_restore(&preview, true)).await.done().ok_or_else(super::seams::turn_read_cancelled)??;
@@ -1247,6 +1246,9 @@ impl SessionHandle {
             notice: None,
         };
         if let Some(restore) = restore {
+            if let Some(text) = restore.get("text").and_then(Value::as_str) {
+                offer.text = text.to_owned();
+            }
             if let Some(v) = restore.get("pastedTexts")
                 && let Ok(parsed) = serde_json::from_value(v.clone())
             {

@@ -613,7 +613,7 @@ html:not([data-mixdog-mobile-tabs])
     :is(.workbench-side-panel[data-side="left"], .side-panel-part)
     .sidebar.session-sidebar
     > .session-sidebar-panels {
-    min-width: calc(var(--session-sidebar-width, 260px) - 8px);
+    min-width: calc(var(--workbench-side-panel-width, var(--session-sidebar-width, 260px)) - 8px);
   }
 }
 /* Card rows (Projects, Workflow, Extensions): the hover fill reaches 8px past

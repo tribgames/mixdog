@@ -334,7 +334,8 @@ test.describe('context', () => {
     assert.equal(all('.composer-island-button').length, 2);
 
     const none = await open(t, 'context');
-    assert.equal(none.all('button').length, 1, 'with no reading the panel says nothing of one');
+    assert.equal(none.all('button').length, 1, 'a new task has nothing to compact or to tell in detail');
+    assert.equal(text(none.host.querySelector('.composer-island-pbody')), 'No usage recorded yet.');
   });
 });
 

@@ -1,6 +1,7 @@
 import { type MutableRefObject, type RefObject, useCallback, useLayoutEffect, useRef } from 'react';
 import type { FlowWindow, TranscriptFlowModel } from './transcript-flow-virtualizer';
 import { END_TOLERANCE_PX } from './transcript-follow-rules';
+import { heightMotionLeft } from './transcript-height-motion';
 import type { TranscriptRowModel } from './transcript-rows';
 
 /** Where the row `rows[at]` stood, once it is gone: right under the nearest row over it that is still there; -1 for none. */
@@ -50,6 +51,8 @@ export function useEndRoom({
   shown: boolean;
 }) {
   const roomRef = useRef(0);
+  // A line the reader pressed stands on some of the room.
+  const heldRef = useRef(false);
   // What folded since the last layout, not weighed yet against what grew under it.
   const foldedRef = useRef(0);
   // The rows as they were last laid out, the first of them in view (`at`) and the height from its top to their end: rows let
@@ -131,6 +134,7 @@ export function useEndRoom({
         giveEndRoom(Math.min(folded, most, mark.below - (total - model.rowStart(at))));
       }
     }
+    if (roomRef.current === 0) heldRef.current = false;
     reshownRef.current = false;
     aboveRef.current = followingRef.current ? -roomRef.current : Math.min(aboveRef.current, aboveEnd());
     // The window tells the rows in view as they were estimated, and of no room under them.
@@ -140,5 +144,52 @@ export function useEndRoom({
     markRef.current = rows[start] ? { rows, at: start, below: total - model.rowStart(start), width, height } : null;
   }, [aboveEnd, bottomInset, dropEndRoom, followingRef, giveEndRoom, heightRef, model, rowsRef, widthRef, windowRef]);
 
-  return { roomRef, giveEndRoom, foldEndRoom, dropEndRoom, scrollFromEnd, leaveEndRoom, fillEndRoom };
+  const easeFrameRef = useRef(0);
+  const stopEase = useCallback(() => {
+    cancelAnimationFrame(easeFrameRef.current);
+    easeFrameRef.current = 0;
+  }, []);
+  useLayoutEffect(() => stopEase, [stopEase]);
+
+  /** The room grows by `px` for a line that is to stay where the reader pressed it, following or not. */
+  const holdEndRoom = useCallback(
+    (px: number) => {
+      stopEase();
+      roomRef.current += px;
+      heldRef.current = true;
+    },
+    [stopEase]
+  );
+
+  /** That line is let go: the rows come down to the end, as they would have with the rows that eased shut. `layOut` puts the
+   *  room of each frame on the page. */
+  const easeHeldRoom = useCallback(
+    (layOut: () => void) => {
+      if (easeFrameRef.current) return;
+      const view = viewport.current?.ownerDocument.defaultView;
+      const from = heldRef.current ? roomRef.current : 0;
+      heldRef.current = false;
+      if (from === 0 || !view) return;
+      const start = view.performance.now();
+      const step = (now: number) => {
+        roomRef.current = Math.min(roomRef.current, from * heightMotionLeft(view, start, now));
+        easeFrameRef.current = roomRef.current > 0 ? requestAnimationFrame(step) : 0;
+        layOut();
+      };
+      easeFrameRef.current = requestAnimationFrame(step);
+    },
+    [viewport]
+  );
+
+  return {
+    roomRef,
+    giveEndRoom,
+    holdEndRoom,
+    easeHeldRoom,
+    foldEndRoom,
+    dropEndRoom,
+    scrollFromEnd,
+    leaveEndRoom,
+    fillEndRoom,
+  };
 }

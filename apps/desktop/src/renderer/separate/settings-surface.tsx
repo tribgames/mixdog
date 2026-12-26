@@ -1,6 +1,7 @@
 import { type ComponentType, lazy, Suspense, useCallback, useEffect, useState } from 'react';
 
 import type { SeparatePart } from '../../shared/separate-window';
+import { RemoteClaimPrompt } from '../RemoteClaimPrompt';
 import { SettingsView } from '../settings/SettingsView';
 import { requestConnectionDialog } from '../settings/connection-intent';
 import type { SettingsCategory } from '../settings/settings-items';
@@ -72,6 +73,7 @@ function Surface({ handover, onClose }: SeparateSurfaceProps<SettingsPart>) {
         onCompose={compose}
         onClose={onClose}
       />
+      <RemoteClaimPrompt />
       {tour && toured !== handover && (
         <Suspense fallback={null}>
           <Tour tour={tour} onClose={endTour} />

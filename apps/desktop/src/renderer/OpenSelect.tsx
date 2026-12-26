@@ -3,6 +3,7 @@ import React, { type CSSProperties, useCallback, useEffect, useId, useMemo, useR
 import { createPortal } from 'react-dom';
 import { t } from './i18n';
 import { commitImmediateOverlay, useImmediateOverlayClickGuard } from './immediate-overlay';
+import { closeOnFramePress } from './menu-dismiss';
 import { registerMobileBack } from './mobile-back';
 import { MxIcon } from './MxIcon';
 import { PhoneSheetHead, usePhoneSheet } from './phone-sheet';
@@ -264,6 +265,7 @@ export function OpenSelect({
       window.visualViewport?.removeEventListener('scroll', updatePosition);
     };
   }, [menuOpen, updatePosition]);
+  useEffect(() => (menuOpen ? closeOnFramePress(() => setOpen(false)) : undefined), [menuOpen]);
 
   useEffect(() => {
     if (disabled) {

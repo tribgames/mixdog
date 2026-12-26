@@ -81,6 +81,21 @@ test('the end of another pointer is not the end of the drag', async () => {
   assert.deepEqual(ended, ['commit']);
 });
 
+test('no element is dragged away while a handle is; after it one is again', async () => {
+  const heard = [];
+  await run((h, w) => {
+    const drag = () => {
+      const event = new w.Event('dragstart', { bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    document.addEventListener('dragstart', () => heard.push('drag'));
+    assert.deepEqual([drag(), heard.length], [true, 0]);
+    h.dispatchEvent(new w.Event('pointerup', { bubbles: true }));
+    assert.deepEqual([drag(), heard.length], [false, 1]);
+  });
+});
+
 test('a handle that leaves the page while it is dragged reverts, though what drew it stays', async () => {
   assert.deepEqual(await run((_h, _w, { render }) => render({ shown: false })), ['revert']);
   assert.equal(isActiveResize(), false);

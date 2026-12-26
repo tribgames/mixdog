@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { type InvalidEvent, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 import type { DesktopApi, DesktopProjectSummary } from '../shared/contract';
 import { SCHEDULE_CRON_INVALID, scheduleErrorCode } from '../shared/schedule-error-codes';
@@ -311,6 +311,19 @@ function ScheduleEditor({
     cronRefused && typeof error === 'object' && error !== answeredError && frequency === 'custom'
       ? error.summary || localizeCodedError(error.error)
       : '';
+  // An empty field is told at the field, in the place of the browser's own bubble.
+  const [missing, setMissing] = useState({ name: false, instructions: false });
+  const required = (field: keyof typeof missing) => ({
+    required: true,
+    onInvalid: (event: InvalidEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      event.preventDefault();
+      setMissing((current) => ({ ...current, [field]: true }));
+      const { currentTarget } = event;
+      const fields = Array.from(currentTarget.form?.elements ?? []) as HTMLInputElement[];
+      if (fields.find(({ validity }) => validity && !validity.valid) === currentTarget) currentTarget.focus();
+    },
+    onChange: () => setMissing((current) => ({ ...current, [field]: false })),
+  });
   return (
     <Dialog
       size="middle"
@@ -362,13 +375,13 @@ function ScheduleEditor({
       error={formError || (cronRefused ? '' : error)}
     >
       <Group>
-        <Row title={t('Name')}>
+        <Row title={t('Name')} error={missing.name ? t('Enter a name.') : ''}>
           <TextField
             ref={nameField}
             name="schedule-name"
             defaultValue={draft.name}
             placeholder="daily-briefing"
-            required
+            {...required('name')}
             disabled={busy}
             maxLength={64}
           />
@@ -500,12 +513,17 @@ function ScheduleEditor({
         )}
       </Group>
       <Group title={t('What to do')}>
-        <Row title={t('Schedule instructions')} titleHidden layout="wide">
+        <Row
+          title={t('Schedule instructions')}
+          titleHidden
+          layout="wide"
+          error={missing.instructions ? t('Enter instructions.') : ''}
+        >
           <TextArea
             name="schedule-instructions"
             defaultValue={draft.instructions}
             rows={7}
-            required
+            {...required('instructions')}
             disabled={busy}
             placeholder={t('What should happen when this schedule fires?')}
           />

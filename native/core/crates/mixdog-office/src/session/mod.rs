@@ -350,6 +350,18 @@ pub struct AuthoredFields {
     pub picture_dirs: Vec<PathBuf>,
 }
 
+/// A document saved under a name the caller gave.
+#[derive(Clone, Debug)]
+pub struct Delivered {
+    /// The `snapshot_version` that was saved.
+    pub version: u64,
+    pub output: String,
+    /// The hash of what was written there.
+    pub hash: String,
+    /// The hash the working copy had then.
+    pub copy_hash: String,
+}
+
 /// One open document.
 #[derive(Clone, Debug)]
 pub struct Session {
@@ -379,11 +391,16 @@ pub struct Session {
     pub com: ComFields,
     /// The thread whose call created the session (the worker's pin rule).
     pub owner_thread: Option<String>,
-    /// The session reads the source itself; the first edit makes the working copy.
+    /// The session reads a file that is no copy of its own (the source, or the output it was saved as); the next edit makes the
+    /// working copy.
     pub reads_source: bool,
-    /// This session created its working copy on disk (copied from `source`, where no file was), so an unmodified copy can be
-    /// removed on close.
+    /// This session created its working copy on disk (copied from `source`, where no file was) and never found it changed by anyone
+    /// else, so it may remove a copy that holds nothing of its own.
     pub working_copy_created: bool,
+    /// Mixdog chose the working copy's name: no caller named it as an output.
+    pub working_copy_unasked: bool,
+    /// The last save of the document under a name the caller gave, when that file can stand for the working copy.
+    pub delivered: Option<Delivered>,
     /// The session's document was written since its record was last brought up to date.
     pub wrote_document: bool,
     /// The legacy binary file this package was converted from.
@@ -437,6 +454,8 @@ impl Session {
             owner_thread: None,
             reads_source: false,
             working_copy_created: false,
+            working_copy_unasked: false,
+            delivered: None,
             wrote_document: false,
             converted_from: String::new(),
             known_files: KnownFiles::default(),
