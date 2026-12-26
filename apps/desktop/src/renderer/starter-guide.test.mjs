@@ -413,6 +413,13 @@ test('the last step fills the meter, and the pill stays until its notice ends, t
   const { render } = await mount(t, { connected: true, projects: [{ path: 'C:/work' }], clearStorage: false });
   assert.match(pill().textContent, /5\/6/);
   const advance = fakeWindowTimers(t);
+  const { subscribeStarterGuideGone } = await import('./starter-guide-gate.ts');
+  let gone = 0;
+  t.after(
+    subscribeStarterGuideGone(() => {
+      gone += 1;
+    })
+  );
   await act(async () => setCachedConnectionInfo(window.mixdogDesktop, { clients: [{ id: 'c1' }] }));
   await render();
   await settle();
@@ -430,9 +437,11 @@ test('the last step fills the meter, and the pill stays until its notice ends, t
   assert.equal(document.querySelector('.starter-guide')?.dataset.folding, 'true', 'folds as the notice fades');
   await advance(259);
   assert.ok(document.querySelector('.starter-guide'), 'still folding');
+  assert.equal(gone, 0);
   await advance(1);
   assert.equal(toast(), null);
   assert.equal(document.querySelector('.starter-guide'), null);
+  assert.equal(gone, 1);
 });
 
 test('the notice follows the pill’s live box while it shows', async (t) => {
@@ -651,6 +660,69 @@ test('the guide holds the What’s new gate while the welcome is open and releas
   assert.equal(blocked, true);
   await click(button('Maybe later'));
   assert.equal(blocked, false);
+});
+
+/** How often the guide told since the last look that it is gone. */
+async function guideGone(t) {
+  const { subscribeStarterGuideGone } = await import('./starter-guide-gate.ts');
+  let gone = 0;
+  t.after(
+    subscribeStarterGuideGone(() => {
+      gone += 1;
+    })
+  );
+  return () => {
+    const times = gone;
+    gone = 0;
+    return times;
+  };
+}
+
+test('the guide says once that it goes away: closed, or left, not postponed', async (t) => {
+  const told = await guideGone(t);
+  await mount(t);
+  await click(button('Maybe later'));
+  assert.equal(told(), 0, 'postponed');
+  await click(document.querySelector('.starter-guide-close'));
+  await click(button('Close'));
+  assert.equal(told(), 1, 'closed');
+
+  await mount(t, { connected: true });
+  await click(button('Start the tour'));
+  for (const next of ['Next', 'Next', 'Done']) await click(button(next));
+  assert.equal(tourCount(), '1/4');
+  assert.equal(told(), 0, 'the next step follows');
+  await click(button('Skip'));
+  assert.equal(told(), 1, 'left');
+});
+
+test('left for what a live control opened, the guide says so once the person is through with that', async (t) => {
+  const told = await guideGone(t);
+  await mount(t, { connected: true, mixy: false });
+  await click(button('Maybe later'));
+  const create = mixyCreateButton(t);
+  const dialog = document.body.appendChild(document.createElement('div'));
+  t.after(() => dialog.remove());
+  let close;
+  create.addEventListener('click', () => {
+    close = openModal(dialog);
+  });
+  await click(pill());
+  await click(steps()[5]);
+  await act(async () => new Promise((resolve) => setTimeout(resolve, 60)));
+  await click(create);
+  await settle();
+  assert.equal(document.querySelector('.starter-tour-card'), null);
+  await click(dialog);
+  await settle();
+  assert.equal(told(), 0, 'the dialog has him');
+  dialog.addEventListener('click', close);
+  await click(dialog);
+  await settle();
+  assert.equal(told(), 1);
+  await click(document.body);
+  await settle();
+  assert.equal(told(), 0, 'once');
 });
 
 test('the welcome card waits for onboarding, then starts the tour on the first open step', async (t) => {

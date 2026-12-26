@@ -1,8 +1,9 @@
 import { errorMessage } from '../shared/common';
 
-import { BrowserWindow, type Display, screen } from 'electron';
+import { type Display, screen } from 'electron';
 
 import { builtPreloadPath } from '../../browser/preload-path';
+import { BrowserWindow } from '../../browser-window';
 import { tagRendererSurface } from '../../process-memory-diagnostics';
 import { overlayHtml, overlayScript } from './content';
 import type { createComputerOverlayController, ComputerUseOverlayControls } from './controls';

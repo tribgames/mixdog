@@ -1,4 +1,5 @@
-import { app, BrowserWindow, ipcMain, session, shell } from 'electron';
+import { app, ipcMain, session, shell } from 'electron';
+import { BrowserWindow } from './browser-window';
 import { tagRendererSurface } from './process-memory-diagnostics';
 
 import type {

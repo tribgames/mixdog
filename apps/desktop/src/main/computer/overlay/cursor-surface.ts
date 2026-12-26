@@ -1,5 +1,6 @@
-import { BrowserWindow, screen } from 'electron';
+import { screen } from 'electron';
 
+import { BrowserWindow } from '../../browser-window';
 import { tagRendererSurface } from '../../process-memory-diagnostics';
 import { nativeToDip } from '../shared/native-coordinates';
 import { CURSOR_HOTSPOT, CURSOR_SIZE, cursorHtml, cursorScript } from './cursor-art';

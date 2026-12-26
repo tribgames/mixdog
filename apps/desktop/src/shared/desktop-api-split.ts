@@ -210,6 +210,7 @@ export const DIRECT_KEYS = {
     'readMarkdownDefaultView',
     'writeMarkdownDefaultView',
     'dismissDiskNotice',
+    'noteShownOnce',
     'getNotificationPreferences',
     'sendTestNotification',
     'listSystemFonts',

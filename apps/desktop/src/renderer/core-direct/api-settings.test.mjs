@@ -193,6 +193,16 @@ test('the_disk_notice_put_away_writes_when_it_was', async () => {
   assert.ok(sent[0].params.value >= before && sent[0].params.value <= Date.now());
 });
 
+test('what is shown once is noted in the config every client of the core reads', async () => {
+  const { api, sent } = world({ replies: { 'config/value/write': { values: ['1.5.10'] } } });
+  assert.equal(await api.noteShownOnce('releaseSeen', '1.5.10'), undefined);
+  await api.noteShownOnce('statsAsked', true);
+  assert.deepEqual(sent, [
+    { method: 'config/value/write', params: { path: 'desktop.releaseSeen', value: '1.5.10' } },
+    { method: 'config/value/write', params: { path: 'desktop.statsAsked', value: true } },
+  ]);
+});
+
 test('provider_models_announcement_is_fire_and_forget', async () => {
   const { api, sent } = world({ replies: { 'ui/providerModels/announce': () => Promise.reject(new Error('down')) } });
   assert.equal(api.notifyProviderModelsChanged('settings'), undefined);

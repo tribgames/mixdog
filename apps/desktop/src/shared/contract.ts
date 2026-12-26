@@ -3,6 +3,7 @@ import type { GithubRequest, GithubResult } from './core-src/runtime/github/cont
 import type { FileDownloadApi } from './file-downloads';
 import type { SeparateWindowsApi } from './separate-window';
 import type { DesktopNotice } from './desktop-notice';
+import type { ShownOnce } from './shown-once';
 import type { DesktopSectionsApi } from './contract-sections';
 import type { DesktopRendererProbeApi } from './renderer-probe';
 import type { RendererCacheName } from './renderer-cache';
@@ -300,6 +301,8 @@ export interface DesktopApi {
   writeMarkdownDefaultView?(
     view: DesktopEditorSettings['markdownDefaultView']
   ): Promise<DesktopEditorSettings['markdownDefaultView']>;
+  /** The news of a version were closed here, or a question asked once was answered: it leaves every client of this core. */
+  noteShownOnce?<What extends keyof ShownOnce>(what: What, value: ShownOnce[What]): Promise<void>;
   startProject(projectPath: string): Promise<SessionSnapshot>;
   startProjectTask(projectPath: string): Promise<SessionSnapshot>;
   startTask(): Promise<SessionSnapshot>;

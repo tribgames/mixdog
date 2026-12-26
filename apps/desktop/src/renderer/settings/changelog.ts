@@ -1,13 +1,13 @@
 // Also loaded by plain Node (scripts/check-changelog-locales.mjs, scripts/app-meta.mjs): erasable types only, no imports.
 
-/** One page of a release's banner (ReleaseBanner.tsx). */
+/** One page of an update's popup (ReleasePopup.tsx). */
 export interface ReleaseItem {
   title: string;
   text: string;
-  /** A file of changelog/pictures/. */
+  /** A file of changelog/pictures/, or `drawn:<name>` for one the app draws (release-scenes.tsx). */
   picture?: string;
   alt?: string;
-  /** The place its shortcut opens: `settings:<page>`. */
+  /** The place its shortcut opens: `settings:<page>`, or one of RELEASE_PLACES. */
   open?: string;
 }
 
@@ -18,8 +18,21 @@ export interface ChangelogRelease {
   items: ReleaseItem[];
 }
 
-/** What an item without a picture, and a release without items, shows. */
+/** What an item without a picture shows. */
 export const DEFAULT_PICTURE = 'release-default.png';
+
+/** The pictures the app draws itself, in the reader's language and theme. */
+export const DRAWN_PICTURES = ['composer', 'panels', 'windows'] as const;
+export type DrawnPicture = (typeof DRAWN_PICTURES)[number];
+const DRAWN = 'drawn:';
+
+/** The name in a `drawn:<name>` picture; null for a file. */
+export const drawnName = (picture = ''): string | null =>
+  picture.startsWith(DRAWN) ? picture.slice(DRAWN.length) : null;
+
+/** The places besides the settings pages an item's `open` can name (app-root/release-places.ts). */
+export const RELEASE_PLACES = ['panel:files', 'window:conversation'] as const;
+export type ReleasePlace = (typeof RELEASE_PLACES)[number];
 
 const BANNER = /^<!-- release banner[ \t]*\r?\n([\s\S]*?)^-->[ \t]*(?:\r?\n|$)/m;
 const FIELD = /^(title|text|picture|alt|open):[ \t]*(.*)$/;

@@ -1,5 +1,6 @@
-import { BaseWindow, BrowserWindow, WebContentsView, type WebContents } from 'electron';
+import { BaseWindow, WebContentsView, type WebContents } from 'electron';
 
+import { BrowserWindow } from '../browser-window';
 import { watchGuestTeardown } from './guest-teardown';
 
 interface PageHost {

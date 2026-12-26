@@ -96,6 +96,17 @@ test('the Markdown default view is read from this PC’s config and written ther
   assert.equal(await unset.call('readMarkdownDefaultView', []), 'preview');
 });
 
+test('what a phone has shown once it notes in this PC’s config; nothing else is written that way', async () => {
+  const { sent, call } = scripted({ replies: { 'config/value/write': { values: [true] } } });
+  assert.equal(await call('noteShownOnce', ['releaseSeen', '1.5.10']), null);
+  await call('noteShownOnce', ['statsAsked', true]);
+  await assert.rejects(call('noteShownOnce', ['keepAwake', true]), { name: 'TypeError' });
+  assert.deepEqual(sent, [
+    { method: 'config/value/write', params: { path: 'desktop.releaseSeen', value: '1.5.10' } },
+    { method: 'config/value/write', params: { path: 'desktop.statsAsked', value: true } },
+  ]);
+});
+
 test('a paired phone reads and saves notification preferences using the limited roster', async () => {
   const notifications = { migratedAt: 10, devices: {} };
   const { sent, call } = scripted({

@@ -213,6 +213,14 @@ test('Files moved out of a dock with the terminal under it is what shows', async
   assert.equal(dockOpen(), false);
 });
 
+test('a folder opens in the dock beside no conversation, also where Files stand in the panel of one', async (t) => {
+  const { app, run, dockOpen } = await launch(t, { session: '', view: { kind: 'file', path: 'CHANGELOG.md' } });
+  await run(({ moveTo }) => moveTo('files', 'panel'));
+  assert.equal(dockOpen(''), false);
+  await run(({ openFolder }) => openFolder('L1', 'C:/p', ''));
+  assert.deepEqual([dockOpen(''), app.docks.paneSideDocks.entryFor('L1').surface], [true, 'files']);
+});
+
 test('a left view moved right leaves the left on what stood with it, and is taken out to its own place', async (t) => {
   const { run, layout, left } = await launch(t);
   await run(({ moveTo }) => moveTo('usage', 'left'));

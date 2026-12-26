@@ -17,6 +17,7 @@ import { createPortal } from 'react-dom';
 import { coverConversation } from '../conversation-cover';
 import { ErrorNotice, type ScreenNotice, screenNoticeProps } from '../ErrorNotice';
 import { t } from '../i18n';
+import { reducedMotion } from '../markdown-stream-fade';
 import { useMobileBack } from '../mobile-back';
 import { isPhoneSurfaceMarked, usePhoneSurfaceMarked } from '../mobile-surface';
 import { centreOnPaneSurface } from '../pane-dialog-room';
@@ -34,11 +35,15 @@ import {
 import { acquireTitleBarDim } from '../titlebar-dim';
 import { classes } from './classes';
 import { Button } from './primitives';
+import { pullAway } from './pull-away';
 import './dialog.css';
 
 /** `large` 1040 x 760: usage, statistics. `middle` 800: context and the editors. `small` 520: a few fields. `question`
  *  400: yes or no. Settings has a window of its own. */
 export type DialogSize = 'large' | 'middle' | 'small' | 'question';
+
+/** As dialog.css has it. */
+const LEAVES_MS = 180;
 
 /** The button at the end. */
 interface MainButton {
@@ -95,6 +100,16 @@ interface DialogFrame {
   flush?: boolean;
   /** A `middle` one as high as a `large` one, whatever it holds. */
   tall?: boolean;
+  /** The children fill the card to its edges, under the badge and the close button, and the title is only read out (an
+   *  update's popup). On a phone it is a sheet at the foot of the screen, which a finger pulls away. */
+  poster?: boolean;
+  /** It takes the place of a popup or of the starter guide, in one frame: their dimmed ground stays, and whoever opened
+   *  the first of them hands the focus back. */
+  follows?: boolean;
+  /** It goes: it gives the page and the focus back at once and fades from over what stands there. */
+  leaving?: boolean;
+  /** `leaving` is over: its caller takes it out. */
+  onGone?(): void;
 
   /** Cancel stands before `main`. Another name for it ("Later"), which stands without a `main` too; false leaves it out
    *  (a notice with one button). */
@@ -199,6 +214,10 @@ export function Dialog({
   children,
   flush = false,
   tall = false,
+  poster = false,
+  follows = false,
+  leaving = false,
+  onGone,
   main,
   cancel,
   onSubmit,
@@ -221,12 +240,13 @@ export function Dialog({
     isPhoneSurfaceMarked() ? null : (anchor?.current?.closest<HTMLElement>('.pane-cell') ?? null)
   );
   const [asking, setAsking] = useState(del?.asking ?? false);
-  const fill = usePhoneSurfaceMarked() && size !== 'question';
+  const phone = usePhoneSurfaceMarked();
+  const fill = phone && size !== 'question' && !poster;
   const close = () => {
-    if (!locked) onClose();
+    if (!locked && !leaving) onClose();
   };
 
-  useMobileBack(true, () => {
+  useMobileBack(!leaving, () => {
     close();
     return !locked;
   });
@@ -234,10 +254,14 @@ export function Dialog({
   useLayoutEffect(() => {
     if (!pane && layer.current) standAbove(layer.current, [pressed, given]);
   }, []);
-  useEffect(() => (pane ? undefined : acquireTitleBarDim()), [pane]);
+  useEffect(() => (pane || leaving ? undefined : acquireTitleBarDim()), [pane, leaving]);
   useLayoutEffect(() => (pane && layer.current ? centreOnPaneSurface(pane, layer.current) : undefined), [pane]);
   useLayoutEffect(() => (fill ? coverConversation(layer.current) : undefined), [fill]);
   useMoreBelow(card, body, Boolean(onSubmit));
+  const sheet = phone && poster;
+  const closeNow = useRef(close);
+  closeNow.current = close;
+  useEffect(() => (sheet && card.current ? pullAway(card.current, () => closeNow.current()) : undefined), [sheet]);
   // Asked before any popover hears the key: one that closes on it first still had it.
   const popup = useRef(false);
   const answer = (event: globalThis.KeyboardEvent) => {
@@ -251,6 +275,7 @@ export function Dialog({
   };
   const answerNow = useRef(answer);
   answerNow.current = answer;
+  const letGo = useRef<(() => void) | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the page behind and the focus are taken once, as it opens
   useEffect(() => {
     const root = layer.current;
@@ -275,13 +300,23 @@ export function Dialog({
     };
     window.addEventListener('keydown', ask, true);
     document.addEventListener('keydown', onPageKey);
-    return () => {
+    letGo.current = () => {
+      letGo.current = null;
       window.removeEventListener('keydown', ask, true);
       document.removeEventListener('keydown', onPageKey);
       release();
-      refocusAfterModal(opener.current);
+      if (!follows) refocusAfterModal(opener.current);
     };
+    return () => letGo.current?.();
   }, []);
+  const goneNow = useRef(onGone);
+  goneNow.current = onGone;
+  useEffect(() => {
+    if (!leaving) return undefined;
+    letGo.current?.();
+    const gone = setTimeout(() => goneNow.current?.(), reducedMotion() ? 0 : LEAVES_MS);
+    return () => clearTimeout(gone);
+  }, [leaving]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     // React hands on the keys of a menu opened from the card, too: those are not its own.
@@ -309,12 +344,22 @@ export function Dialog({
       ref={layer}
       className={pane ? 'pane-dialog-layer mx-dialog-room' : 'mx-dialog-layer mx-dialog-room'}
       data-fill={fill ? '' : undefined}
+      data-poster={poster ? '' : undefined}
+      data-follows={follows ? '' : undefined}
+      data-leaving={leaving ? '' : undefined}
+      inert={leaving}
       {...sealed({ ...(mustAnswer ? {} : scrimDismiss(close)), onKeyDown })}
     >
       <Card
         {...marks}
         ref={card as RefObject<HTMLFormElement | null>}
-        className={classes('mx-dialog-card', `is-${size}`, tall && 'is-tall', Boolean(rail) && !fill && 'has-rail')}
+        className={classes(
+          'mx-dialog-card',
+          `is-${size}`,
+          tall && 'is-tall',
+          poster && 'is-poster',
+          Boolean(rail) && !fill && 'has-rail'
+        )}
         role={question || mustAnswer ? 'alertdialog' : 'dialog'}
         aria-modal={pane ? undefined : 'true'}
         aria-labelledby={`${id}-title`}
@@ -355,8 +400,8 @@ export function Dialog({
           {tools && <div className="mx-dialog-tools">{tools}</div>}
           {!fill && !mustAnswer && closeButton}
         </header>
-        <div ref={body} className={classes('mx-dialog-main', flush && 'is-flush')}>
-          {flush ? (
+        <div ref={body} className={classes('mx-dialog-main', (flush || poster) && 'is-flush')}>
+          {flush || poster ? (
             children
           ) : (
             <div className="mx-dialog-content">

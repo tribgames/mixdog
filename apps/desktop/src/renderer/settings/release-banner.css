@@ -1,262 +1,37 @@
-/* An update's banner at the foot of the left panel (ReleaseBanner.tsx), and its items in the notes dialog. One margin,
-   --gap, for everything in the banner: title, X, text, dots and shortcut. */
+/* The small card of a version that only mends, at the foot of the left panel (ReleaseBanner.tsx). */
 .release-banner {
-  --gap: var(--mx-space-3);
-  --mx-focus: var(--mx-accent);
-  position: relative;
+  --glass: rgb(255 255 255 / 8%);
+  --glass-hover: rgb(255 255 255 / 14%);
+  --glass-press: rgb(255 255 255 / 20%);
+  --glass-ink: var(--mx-text);
+  --glass-sign: var(--mx-text-muted);
+  --glass-key: var(--mx-accent);
+  --glass-edge: inset 0 0 0 1px rgb(255 255 255 / 8%);
   flex: none;
-  margin: 8px 10px 10px;
-  overflow: hidden;
-  border-radius: var(--mx-radius-xl);
-  color: var(--mx-text);
-  background: var(--mx-composer-surface);
-  box-shadow: var(--mx-composer-edge);
-  container-type: inline-size;
-  touch-action: pan-y;
-  user-select: none;
-}
-/* The items stand side by side, one in sight; the longest text gives all of them its height. */
-.release-pages {
-  overflow: hidden;
-}
-.release-strip {
-  display: flex;
-}
-/* The pages and their dots go to the right whichever way the text runs: the drag and the arrow keys count on it. */
-:is(.release-strip, .release-dots):dir(rtl) {
-  flex-direction: row-reverse;
-}
-.release-page {
-  flex: 0 0 100%;
-  min-width: 0;
-}
-.release-banner[data-carried] {
-  cursor: grabbing;
-}
-.release-banner[data-carried] * {
-  cursor: inherit;
-}
-.release-banner[data-carried] .release-strip {
-  will-change: transform;
-}
-.release-picture {
-  display: block;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  object-fit: cover;
-}
-/* 4:3 in whole points, so that nothing below it stands between two. */
-.release-page > .release-picture {
-  height: round(75cqi, 1px);
-  aspect-ratio: auto;
-  box-shadow: 0 var(--mx-hairline) 0 var(--mx-border-muted);
-}
-.release-copy {
-  display: grid;
-  gap: 4px;
-  overflow-wrap: anywhere;
-}
-.release-copy:lang(ko) {
-  word-break: keep-all;
-}
-.release-copy > b {
-  font-size: var(--mx-font-body);
-  font-weight: var(--mx-weight-semibold);
-  line-height: var(--mx-line-ui);
-  letter-spacing: var(--mx-tracking-tight);
-}
-.release-copy > p {
-  margin: 0;
-  color: var(--mx-text-muted);
-  font-size: var(--mx-font-ui);
-  line-height: var(--mx-line-ui);
-  text-wrap: pretty;
-}
-.release-page > .release-copy {
-  padding: var(--gap);
-}
-.release-banner-actions {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
-  min-height: var(--mx-control-md);
-  margin: 0 var(--gap) var(--gap);
-}
-.release-banner-actions > .is-primary {
-  grid-area: 1 / 3;
-  justify-self: end;
-  white-space: nowrap;
-}
-.release-banner-actions > .is-primary:only-child {
-  grid-column: 1 / -1;
-}
-/* Where the shortcut has too long a name for the room beside the middle, the dots stand at the left. */
-.release-banner-actions.is-aside {
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: 12px;
-}
-.release-banner-actions.is-aside > .release-dots {
-  grid-area: 1 / 1;
-}
-.release-banner-actions.is-aside > .is-primary {
-  grid-area: 1 / 2;
-}
-/* A dot is a button of --hit points; they overlap, and a press goes to the dot nearest to it. */
-.release-dots {
-  --hit: 24px;
-  --dot: 6px;
-  --pitch: 14px;
-  grid-area: 1 / 2;
-  display: flex;
-  margin: calc((var(--mx-control-md) - var(--hit)) / 2) calc((var(--dot) - var(--pitch)) / 2);
-}
-.release-dots > button {
-  width: var(--hit);
-  height: var(--hit);
-  display: grid;
-  place-items: center;
-  margin: 0 calc((var(--pitch) - var(--hit)) / 2);
-  padding: 0;
-  border: 0;
-  color: var(--mx-text);
-  background: none;
-  cursor: pointer;
-}
-.release-dots > button::before {
-  content: "";
-  width: var(--dot);
-  height: var(--dot);
-  border-radius: 50%;
-  background: currentColor;
-  opacity: 0.32;
-  transition:
-    opacity var(--mx-motion-ink),
-    scale var(--mx-motion-chrome);
-}
-.release-dots > button.is-near::before {
-  opacity: 0.7;
-}
-.release-dots > button:active::before {
-  opacity: 1;
-}
-.release-dots > button[aria-current]::before {
-  opacity: 1;
-  scale: 1.34;
-}
-.release-banner button:focus-visible {
-  outline: 2px solid var(--mx-focus);
-  outline-offset: 2px;
-  box-shadow: none;
-}
-.release-dots > button:focus-visible {
-  outline: 0;
-}
-.release-dots > button:focus-visible::before {
-  outline: 1.5px solid var(--mx-focus);
-  outline-offset: 2px;
-}
-/* The way to the notes and the X share the picture's top edge. Text and sign stand --gap from the frame; the buttons
-   around them reach further out. */
-.release-banner-top {
-  position: absolute;
-  inset: 0 0 auto;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 3px 3px 0 6px;
-  pointer-events: none;
+  margin: 8px 10px 10px;
+  padding: 8px;
+  border-radius: var(--mx-radius-xl);
+  color: var(--mx-text);
+  background: var(--mx-composer-surface);
+  box-shadow: var(--mx-composer-edge);
+  touch-action: pan-y;
+  user-select: none;
 }
-/* The shade keeps both readable on any picture: 4.5:1 on white as far down as they reach, and out, without an edge, by a
-   third of the picture. */
-.release-banner-top::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: round(25cqi, 1px);
-  background: linear-gradient(
-    rgb(0 0 0 / 74%),
-    rgb(0 0 0 / 68%) 30%,
-    rgb(0 0 0 / 58%) 48%,
-    rgb(0 0 0 / 40%) 62%,
-    rgb(0 0 0 / 20%) 76%,
-    rgb(0 0 0 / 7%) 89%,
-    transparent
-  );
+html[data-mixdog-theme="light"] .release-banner {
+  --glass: #fff;
+  --glass-hover: #fff;
+  --glass-press: #fff;
+  --glass-edge: inset 0 0 0 1px rgb(38 52 84 / 14%), 0 1px 2px rgb(38 52 84 / 6%);
 }
-.release-banner-top > button {
-  position: relative;
-  pointer-events: auto;
-  color: #fff;
-  text-shadow: 0 1px 2px rgb(0 0 0 / 50%);
+html[data-mixdog-theme="light"] .release-banner .release-glass:not(#_):hover {
+  box-shadow:
+    inset 0 0 0 1px rgb(38 52 84 / 22%),
+    0 2px 6px rgb(38 52 84 / 12%);
 }
-.release-banner-top > .release-banner-notes.is-quiet {
-  display: block;
-  flex: 0 1 auto;
-  min-width: 0;
-  height: var(--mx-control-sm);
-  min-height: 0;
-  padding: 0 6px;
-  border: 0;
-  background: none;
-  overflow: hidden;
-  font-weight: var(--mx-weight-medium);
-  line-height: var(--mx-control-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.release-banner-top > .release-banner-notes:hover:not(:disabled) {
-  color: #fff;
-  background: none;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-.release-banner-top > .release-banner-close:hover:not(:disabled) {
-  color: #fff;
-  background: rgb(255 255 255 / 20%);
-}
-.release-banner-top > button:focus-visible {
-  outline-color: #fff;
-  outline-offset: -2px;
-}
-/* In the notes the items stand under one another, each with its picture. */
-.release-item {
-  display: grid;
-  gap: 12px;
-  margin-bottom: 24px;
-}
-.release-item > .release-picture {
-  border-radius: var(--mx-radius-lg);
-  box-shadow: 0 0 0 var(--mx-hairline) var(--mx-border-muted);
-}
-html[data-mixdog-mobile-tabs] .release-banner .mx-button {
-  min-height: var(--mx-touch-min);
-}
-html[data-mixdog-mobile-tabs] .release-dots {
-  --hit: var(--mx-touch);
-  --dot: 7px;
-  --pitch: 18px;
-}
-/* The buttons are a finger's; text and sign stand where they do on the PC. */
-html[data-mixdog-mobile-tabs] .release-banner-top {
-  padding: 0 0 0 6px;
-}
-html[data-mixdog-mobile-tabs] .release-banner-top > .release-banner-notes {
-  height: var(--mx-touch-min);
-  line-height: var(--mx-touch-min);
-}
-html[data-mixdog-mobile-tabs] .release-banner-top > .release-banner-close {
-  width: var(--mx-touch-min);
-  height: var(--mx-touch-min);
-  flex-basis: var(--mx-touch-min);
-}
-/* Narrower than on the PC: the longest titles in whole. */
-@container (max-width: 250px) {
-  .release-banner-top {
-    gap: 0;
-  }
-  .release-banner-top > .release-banner-notes {
-    font-size: var(--mx-font-meta);
-    letter-spacing: var(--mx-tracking-tight);
-  }
+html[data-mixdog-theme="light"] .release-banner .release-glass:not(#_):active {
+  box-shadow: inset 0 0 0 1px rgb(38 52 84 / 30%);
 }

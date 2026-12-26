@@ -224,8 +224,9 @@ export function renderPaneSideDockView(
   const panelPart = (id: WorkbenchSideViewId): SidePanelPart | null => {
     if (!isConversationView(id))
       return focused ? { id, render: (shown) => <SidePanelViewPlace id={id} active={shown} /> } : null;
-    if (id === 'terminal' ? !terminalInPanel || !sessionId : !filesInPanel || !owner || !projectPath) return null;
+    if (id === 'terminal' ? !terminalInPanel || !sessionId : !filesInPanel || !owner) return null;
     const folder = context.sideViewPlaces.revealedFolder(leaf.id, owner) ?? { project: projectPath, rel: '', nonce: 0 };
+    if (id === 'files' && !folder.project) return null;
     return {
       id,
       render: (shown) => (

@@ -1,0 +1,219 @@
+/* The popup of an update (ReleasePopup.tsx): a light field for the picture, under it the words, the way there and the
+   dots. The field stands still; what is on it goes by with the pages. */
+.mx-dialog-card.is-poster {
+  --field: 240px;
+  --side: 40px;
+  --row: 28px;
+  --field-top: #e9edf3;
+  --field-foot: #c6cedb;
+  --field-glow: rgb(255 255 255 / 62%);
+  --cast: 28 36 54;
+  --glass: rgb(255 255 255 / 56%);
+  --glass-hover: rgb(255 255 255 / 84%);
+  --glass-press: #fff;
+  --glass-ink: #171d2a;
+  --glass-sign: #5a6375;
+  --glass-key: #1b62d6;
+  --glass-edge: inset 0 0 0 1px rgb(255 255 255 / 70%), 0 0 0 1px rgb(38 52 84 / 9%);
+  touch-action: pan-y;
+  user-select: none;
+}
+html[data-mixdog-theme="light"] .mx-dialog-card.is-poster {
+  --field-top: #eceff4;
+  --field-foot: #d6dde7;
+  --field-glow: rgb(255 255 255 / 66%);
+  --cast: 52 66 94;
+}
+.is-poster .release-glass:not(#_):active,
+.is-poster .mx-dialog-close:not(#_):active {
+  box-shadow:
+    inset 0 0 0 1px rgb(38 52 84 / 12%),
+    0 0 0 1px rgb(38 52 84 / 9%);
+}
+/* On a picture of any colour the glass is thicker. */
+.is-poster:has(img.release-picture) {
+  --glass: rgb(255 255 255 / 80%);
+  --glass-hover: rgb(255 255 255 / 92%);
+}
+.is-poster:has(img.release-picture) > .mx-dialog-head button:not(#_) {
+  backdrop-filter: blur(12px);
+}
+
+.release-news {
+  position: relative;
+  flex: none;
+}
+.release-news::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: var(--field);
+  background:
+    radial-gradient(56% 78% at 50% 54%, var(--field-glow), transparent),
+    linear-gradient(180deg, var(--field-top), var(--field-foot));
+}
+.release-pages {
+  position: relative;
+  overflow: hidden;
+}
+/* The longest text gives all pages its height. */
+.release-strip {
+  display: flex;
+}
+/* The pages and their dots go to the right whichever way the text runs: the drag and the arrow keys count on it. */
+:is(.release-strip, .release-dots):dir(rtl) {
+  flex-direction: row-reverse;
+}
+.release-page {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+.is-poster[data-carried],
+.is-poster[data-carried] *:not(#_) {
+  cursor: grabbing;
+}
+.is-poster[data-carried] .release-strip {
+  will-change: transform;
+}
+/* The object stands in the middle of what the row on top leaves; its shadow weighs below, so a little higher. */
+.release-picture {
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--field);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  padding: calc(var(--top) + var(--row)) 0 6px;
+  cursor: pointer;
+}
+img.release-picture {
+  display: block;
+  padding: 0;
+  object-fit: cover;
+  background: var(--mx-workspace-sheet);
+  -webkit-user-drag: none;
+}
+.release-copy {
+  display: grid;
+  align-content: start;
+  justify-items: center;
+  gap: 8px;
+  padding: 28px var(--side) 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.release-copy:lang(ko) {
+  word-break: keep-all;
+}
+.release-copy > h3 {
+  margin: 0;
+  color: var(--mx-text);
+  font-size: calc(var(--mx-font-page-title) * 1.1);
+  font-weight: var(--mx-weight-semibold);
+  line-height: calc(30px * var(--mx-content-scale, 1));
+  letter-spacing: var(--mx-tracking-tight);
+  text-wrap: balance;
+}
+.release-copy > p {
+  margin: 0;
+  color: var(--mx-text-muted);
+  font-size: var(--mx-font-body);
+  line-height: var(--mx-line-emphasis);
+  text-wrap: balance;
+}
+/* 22 to the button, 16 to the dots, 18 to the end: a dot's button reaches 9 past it. */
+.release-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 22px var(--side) 9px;
+}
+.release-foot:not(:has(.release-dots)) {
+  padding-bottom: 24px;
+}
+.release-foot > .mx-button:not(#_) {
+  min-width: 112px;
+  white-space: nowrap;
+}
+/* Each dot has its own room to be pressed: none reaches into the next one's. */
+.release-dots {
+  --hit: 24px;
+  --dot: 6px;
+  display: flex;
+}
+.release-dots > button {
+  width: var(--hit);
+  height: var(--hit);
+  display: grid;
+  place-items: center;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  color: var(--mx-text);
+  background: none;
+  cursor: pointer;
+}
+.release-dots > button::before {
+  content: "";
+  width: var(--dot);
+  height: var(--dot);
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.32;
+  transition:
+    opacity var(--mx-motion-ink),
+    scale var(--mx-motion-chrome);
+}
+.release-dots > button:hover::before {
+  opacity: 0.7;
+}
+.release-dots > button:active::before {
+  opacity: 1;
+}
+.release-dots > button[aria-current]::before {
+  opacity: 1;
+  scale: 1.34;
+}
+html[data-mx-input="keyboard"] .release-dots > button:focus-visible::before {
+  outline: 1.5px solid var(--mx-accent);
+  outline-offset: 2px;
+}
+
+/* On a phone it is a sheet, with a bar to pull it by. */
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster {
+  --field: 262px;
+  --side: 20px;
+  --row: 32px;
+}
+html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  top: 6px;
+  left: calc(50% - 18px);
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: rgb(23 29 42 / 30%);
+  pointer-events: none;
+}
+html[data-mixdog-mobile-tabs] .release-foot {
+  align-items: stretch;
+  gap: 0;
+  padding: 22px 16px 0;
+}
+html[data-mixdog-mobile-tabs] .release-foot:not(:has(.release-dots)) {
+  padding-bottom: 16px;
+}
+html[data-mixdog-mobile-tabs] .release-foot > .mx-button:not(#_) {
+  min-height: var(--mx-touch);
+  font-size: var(--mx-font-body);
+}
+html[data-mixdog-mobile-tabs] .release-dots {
+  --hit: var(--mx-touch);
+  --dot: 7px;
+  align-self: center;
+}
