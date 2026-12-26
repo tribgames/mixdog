@@ -2,7 +2,7 @@ import type { ReplyStyle } from '../shared/reply-style';
 import { type Handoff, handoffLinesAt, handoffPlaces, taskReportIsQuiet } from './agent-chat-place';
 import { holdsAskUser, toolCallsOf } from './ask-user-record';
 import type { TranscriptItem } from './desktop-types';
-import { carriedFirsts, keptFrom, noteCarried, sharedPrefix } from './list-carry';
+import { CarriedFacts, carriedFirsts, carriedState, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { completionTone, timeMs } from './transcript-primitives';
 import {
   groupSteps,
@@ -68,6 +68,7 @@ function cut(row: ToolActivityRow, apart: (step: TranscriptItem) => unknown): re
   }
   if (runs.length < 2) return [row];
   const { steps: _steps, open, line: _line, ...own } = row;
+  const source = madeOf.get(row);
   return runs.map((steps, at) => {
     const calls = steps.filter((step) => !isThought(step));
     const part: ToolActivityRow = {
@@ -77,7 +78,7 @@ function cut(row: ToolActivityRow, apart: (step: TranscriptItem) => unknown): re
       ...(calls.length === steps.length ? {} : { steps }),
       ...(open && at === runs.length - 1 ? { open } : {}),
     };
-    if (at > 0) madeOf.set(part, madeOf.get(row) ?? row.key);
+    if (at > 0 || source !== undefined) madeOf.set(part, source ?? row.key);
     return part;
   });
 }
@@ -101,7 +102,7 @@ function openedRows(row: Row, bare: boolean): Rows {
   if (row._tag === 'ToolActivity') {
     rows = cut(row, (step) => (isThought(step) ? undefined : 'calls')).map((part) => {
       const inside: ToolActivityRow = { ...part, inside: true, ...(bare ? { bare } : {}) };
-      if (part !== row && madeOf.has(part)) madeOf.set(inside, madeOf.get(part) as string);
+      if (madeOf.has(part)) madeOf.set(inside, madeOf.get(part) as string);
       return inside;
     });
   } else if (row._tag === 'AssistantPart') rows = [{ ...row, inside: true }];
@@ -114,7 +115,7 @@ export const isInside = (row: Row | undefined): boolean => row !== undefined && 
 
 /** A row of calls, which stand with the words, the thought or the report they came from. */
 const isCalls = (row: Row | undefined): boolean =>
-  row?._tag === 'ToolActivity' && !groupSteps(row).every((step) => isThought(step) || isReport(step));
+  row?._tag === 'ToolActivity' && !stepsOf(row).every((step) => isThought(step) || isReport(step));
 
 /** Whether an opened row stands right under what led to it. */
 export const followsWithin = (row: Row, before: Row | undefined): boolean =>
@@ -142,7 +143,7 @@ const SIGNS: Readonly<Record<string, WorkSign>> = {
 /** What an opened row that begins a stretch tells of, `next` being the row under it: words are known by the calls they
  *  led to. */
 export function workSign(row: Row, next: Row | undefined): WorkSign {
-  const steps = itemsOf(row);
+  const steps = stepsOf(row);
   if (steps.length > 0 && steps.every(isReport)) return 'reply';
   if (row._tag === 'ToolActivity' && steps.every(isThought)) return 'think';
   const calls = isCalls(row) ? row : next;
@@ -165,17 +166,29 @@ function madeRow(row: ToolActivityRow): ToolActivityRow {
 
 const endedAt = (item: TranscriptItem | undefined): number => timeMs(item?.completedAt ?? item?.at ?? item?.startedAt);
 // A report begins as it comes, whenever the work it tells of began.
-const beganAt = (item: TranscriptItem): number => (isReport(item) ? endedAt(item) : timeMs(item.startedAt ?? item.at));
+const beganAt = (item: TranscriptItem): number =>
+  toolCallsOf(item).every(isReport) ? endedAt(item) : timeMs(item.startedAt ?? item.at);
 const itemsOf = (row: Row): readonly TranscriptItem[] => {
   if (row._tag === 'ToolActivity') return groupSteps(row);
   return 'item' in row && row.item ? [row.item] : [];
 };
+/** The same, each call of a card that holds several by itself. */
+const stepsOf = (row: Row): readonly TranscriptItem[] => itemsOf(row).flatMap(toolCallsOf);
 const rowEnd = (row: Row): number => Math.max(0, ...flattenedToolActivityItems(itemsOf(row)).map(endedAt));
 /** When the first of `rows` that tells it began; 0 when none does. */
 const beginOf = (rows: Rows): number => {
   for (const row of rows) for (const item of itemsOf(row)) if (beganAt(item)) return beganAt(item);
   return 0;
 };
+/** When what comes after `parts[index]` began. */
+function beginAfter(parts: readonly Part[], index: number): number {
+  for (let at = index + 1; at < parts.length; at += 1) {
+    const { row, entries = [] } = parts[at] as Part;
+    const began = beginOf(row ? [row] : entries.map((entry) => entry.row));
+    if (began) return began;
+  }
+  return 0;
+}
 
 /** `kept`: a row that stands outside the line without ending its stretch. */
 type Entry = { row: Row; does: 'work' | 'text' | 'kept' | 'aside' };
@@ -191,8 +204,7 @@ export interface TurnFoldInput {
   rest?: boolean;
 }
 
-const isReportEntry = ({ row, does }: Entry): boolean =>
-  does === 'work' && itemsOf(row).flatMap(toolCallsOf).every(isReport);
+const isReportEntry = ({ row, does }: Entry): boolean => does === 'work' && stepsOf(row).every(isReport);
 
 /** What the rows of a run say of it. */
 function readRun(run: Rows) {
@@ -285,7 +297,7 @@ const keepsForPerson = (parts: readonly Part[]): boolean =>
 function wokenBy(first: readonly Entry[] | undefined): WokenBy | undefined {
   const woke: WokenBy = { agent: 0, shell: 0, other: 0 };
   for (const { row, does } of first ?? []) {
-    const items = does === 'work' ? itemsOf(row).flatMap(toolCallsOf) : [];
+    const items = does === 'work' ? stepsOf(row) : [];
     const calls = items.findIndex((item) => !isReport(item));
     countReports(calls < 0 ? items : items.slice(0, calls), woke);
     if (calls >= 0 || does !== 'work') break;
@@ -295,6 +307,9 @@ function wokenBy(first: readonly Entry[] | undefined): WokenBy | undefined {
 
 const sameWoke = (a: WokenBy | undefined, b: WokenBy | undefined): boolean =>
   a === b || (a !== undefined && b !== undefined && a.agent === b.agent && a.shell === b.shell && a.other === b.other);
+
+const sameKeys = (a: readonly string[] = [], b: readonly string[] = []): boolean =>
+  a.length === b.length && a.every((key, at) => key === b[at]);
 
 function sameWork(a: TurnWorkRow, b: TurnWorkRow): boolean {
   return (
@@ -308,6 +323,7 @@ function sameWork(a: TurnWorkRow, b: TurnWorkRow): boolean {
     a.ms === b.ms &&
     a.tools === b.tools &&
     a.thoughts === b.thoughts &&
+    sameKeys(a.shown, b.shown) &&
     sameWoke(a.woke, b.woke) &&
     a.rows.length === b.rows.length &&
     a.rows.every((row, at) => row === b.rows[at])
@@ -333,7 +349,10 @@ function foldRun(
   const live = !end && band?._tag === 'Thinking' && band.active;
   const stretches = parts.filter((part) => part.entries?.some(({ does }) => does === 'work'));
   const last = parts.findLastIndex((part) => part.entries);
-  const lastOpen = last >= 0 && !parts.slice(last + 1).some((part) => part.row && part.divides);
+  const after = parts.slice(last + 1).flatMap((part) => (part.row && part.divides ? [part.row] : []));
+  const lastOpen = last >= 0 && after.every((row) => row._tag === 'AssistantPart');
+  // The words that answer a message stand outside; the work before them goes on until other work comes after them.
+  const answer = lastOpen ? after.at(-1) : undefined;
   const woke = prompted ? undefined : wokenBy(parts.find((part) => part.entries)?.entries);
   const isWord = ({ row, does }: Entry) => does === 'text' && (prompted || !wordless(row));
   const lastWords = parts.flatMap((part) => part.entries ?? []).findLast(({ does }) => does === 'text');
@@ -351,7 +370,7 @@ function foldRun(
   let waited = 0;
   for (const [index, part] of parts.entries()) {
     if (part.row) {
-      out.push(stretches.length > 0 ? endRow(part.row) : part.row);
+      out.push(stretches.length > 0 && lastOpen ? endRow(part.row) : part.row);
       if (part.divides && part.row._tag === 'ToolActivity')
         waited += Math.max(0, rowEnd(part.row) - beginOf([part.row]));
       continue;
@@ -376,7 +395,10 @@ function foldRun(
     // With the answer alone chosen the words stand until the turn does work of its own.
     const shows =
       !live || style === 'concise' || entries.every((entry) => entry.does !== 'work' || isReportEntry(entry));
-    const newest = isLast && shows ? words.at(-1)?.row : undefined;
+    const newest = isLast && shows && !answer ? words.at(-1)?.row : undefined;
+    const stands = ({ row, does }: Entry) =>
+      does === 'kept' || (does === 'text' && (row === newest || stays.has(row.key)));
+    const shown = open ? [] : [...words, ...entries.filter(({ does }) => does === 'kept')].filter(stands);
     const tail = entries.findLast(({ does }) => does !== 'kept');
     const trailing = isLast && tail?.does === 'text' ? tail.row : undefined;
     const work = entries.findLast(({ row }) => row._tag === 'ToolActivity')?.row as ToolActivityRow | undefined;
@@ -386,14 +408,16 @@ function foldRun(
       turnKey: entries[0]?.row.turnKey ?? '',
       rows: entries.map(({ row }) => row),
       open,
+      ...(shown.length > 0 ? { shown: shown.map(({ row }) => row.key) } : {}),
       ...(thoughts ? { thoughts } : {}),
       ...(woke && part === stretches[0] ? { woke } : {}),
     };
     if (working) {
       own.line = true;
       if (work) own.work = work;
-      if (tail?.does === 'text') own.over = true;
-      if (tail?.row._tag === 'AssistantPart' && tail.row.live) own.writing = true;
+      const said = answer ?? (tail?.does === 'text' ? tail.row : undefined);
+      if (said) own.over = true;
+      if (said?._tag === 'AssistantPart' && said.live) own.writing = true;
     } else {
       own.tools = entries.reduce(
         (sum, { row }) => sum + (row._tag === 'ToolActivity' ? callsMade(row.items).length : 0),
@@ -401,11 +425,10 @@ function foldRun(
       );
       const alone = stretches.length === 1 && !parts.some((other) => other.row && other.divides);
       if (alone && end) own.tools = Math.max(own.tools, Number(end.toolCount) || 0);
-      if (isLast && end) own.end = end;
+      if (isLast && end?.kind === 'turndone') own.end = end;
       else {
         const from = beginOf(run);
-        const next = parts.slice(index + 1).flatMap((other) => other.row ?? other.entries.map(({ row }) => row));
-        const to = Math.max(beginOf(next), ...entries.map(({ row }) => rowEnd(row)));
+        const to = Math.max(beginAfter(parts, index), ...entries.map(({ row }) => rowEnd(row)));
         if (from && to - waited > from) own.ms = to - waited - from;
       }
     }
@@ -416,7 +439,7 @@ function foldRun(
       if (does === 'text' && !isWord(entry)) continue;
       if (open && row !== trailing) out.push(...openedRows(row, thoughts));
       else if (does === 'kept') out.push(row);
-      else if (does === 'text' && (open || row === newest || stays.has(row.key))) out.push(endRow(row));
+      else if (does === 'text' && (open || stands(entry))) out.push(endRow(row));
       else if (row._tag === 'ToolActivity' && leavesCards(row.items)) out.push(madeRow(row));
     }
   }
@@ -443,10 +466,11 @@ interface Folded {
   style: ReplyStyle;
   chosen: ReadonlyMap<string, boolean>;
   out: Rows;
-  /** Each run: where it begins among the rows and among those shown, its turn's end, and whether it left no row. */
-  runs: { from: number; at: number; end?: TranscriptItem; silent?: boolean }[];
-  /** The first run in which rows stay for a reader above the end; -1 for none. */
-  stayFrom: number;
+  /** Each run: the key it begins with, where that is among the rows and among those shown, its turn's end, and whether it
+   *  left no row. */
+  runs: { key: string; from: number; at: number; end?: TranscriptItem; silent?: boolean }[];
+  /** The key of the first run in which rows stay for a reader above the end. */
+  stayFrom?: string;
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set();
@@ -462,7 +486,7 @@ export function createTurnFolder() {
     const was = prior?.style === style && prior.chosen === chosen ? prior : null;
     const kept = was ? keptFrom(rows, was.rows) : 0;
     const runs = was ? [...was.runs] : [];
-    let stayFrom = was?.stayFrom ?? -1;
+    let stayFrom = was?.stayFrom === undefined ? -1 : runs.findLastIndex(({ key }) => key === was.stayFrom);
     // The last run is read again whatever changed, and a run's beginning is told by the two rows it begins with.
     let first = Math.max(
       0,
@@ -471,13 +495,14 @@ export function createTurnFolder() {
     if (runs.length > 0) first = Math.min(first, runs.length - 1, stayFrom >= 0 ? stayFrom : runs.length - 1);
     if (!waits) stayFrom = -1;
     else if (was && stayFrom < 0) stayFrom = runs.length - 1;
+    const stayKey = runs[stayFrom]?.key;
     const before = was && runs[first] ? was.out.slice(runs[first]?.at) : (prior?.out ?? []);
     const held = new Map(before.map((row) => [row.key, row]));
     const stays =
       waits && was
         ? new Set(
             was.out
-              .slice(runs[Math.max(0, stayFrom)]?.at ?? 0)
+              .slice(runs[stayFrom]?.at ?? 0)
               .flatMap((row) =>
                 row._tag === 'TurnWork' || (row._tag === 'AssistantPart' && !row.inside) ? [row.key] : []
               )
@@ -493,7 +518,7 @@ export function createTurnFolder() {
       const at = out.length;
       const { rows: shown, ...said } = foldRun(rows.slice(from, to), { style, chosen, stays, held });
       out.push(...shown);
-      runs.push({ from, at, ...said });
+      runs.push({ key: (rows[from] as Row).key, from, at, ...said });
       from = to;
     }
     // What the reply shown last leaves of the band's room stays under it, though rows that fold came after it.
@@ -506,7 +531,7 @@ export function createTurnFolder() {
     if (was) noteCarried(shown, was.out, same);
     wholes.set(shown, rows);
     silences.set(shown, silentEnds(runs, silences.get(was?.out ?? shown)));
-    prior = { rows, style, chosen, out: shown, runs, stayFrom };
+    prior = { rows, style, chosen, out: shown, runs, ...(stayKey === undefined ? {} : { stayFrom: stayKey }) };
     return shown;
   };
 }
@@ -544,6 +569,17 @@ export const silentEndsOf = (rows: Rows): ReadonlyMap<string, TranscriptItem> =>
 
 const wholePlaces = carriedFirsts((row: Row) => row.key);
 const shownPlaces = carriedFirsts((row: Row) => (row._tag === 'TurnWork' ? undefined : (madeOf.get(row) ?? row.key)));
+/** The line each folded row stands behind, by the key of the row. */
+const linePlaces = carriedState<Row, CarriedFacts<string, number>>({
+  make: () => new CarriedFacts(),
+  rewind: (state, from) => state.rewind(from),
+  read(state, rows, from) {
+    for (let at = from; at < rows.length; at += 1) {
+      const row = rows[at] as Row;
+      if (row._tag === 'TurnWork') for (const own of row.rows) state.set(at, sourceOf(own), at);
+    }
+  },
+});
 
 /** Where the row `rows[index]` was made of stands among `wholeRows(rows)`; -1 for the line of a stretch. */
 export function wholeIndex(rows: Rows, index: number): number {
@@ -565,7 +601,7 @@ export function shownIndex(rows: Rows, at: number): number {
     while (madeOf.get(rows[shown + 1] as Row) === key) shown += 1;
     return shown;
   }
-  const line = rows.findLastIndex((row) => row._tag === 'TurnWork' && row.rows.some((own) => sourceOf(own) === key));
+  const line = linePlaces(rows).get(key) ?? -1;
   for (let above = at - 1; line < 0 && above >= 0; above -= 1) {
     shown = places.get((whole[above] as Row).key);
     if (shown !== undefined) return shown;

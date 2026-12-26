@@ -1244,8 +1244,8 @@ export function LiveActivity({
   // The same effort the meta reads: Auto never resolves to Persistent, so a judged turn is not one.
   const persistentTurn = isPersistentEffort(String(snapshot.turnEffort || (autoShown ? '' : snapshot.effort) || ''));
   const words: LineWords | null = verb === null ? lineWords : { text: verb, tool: true };
-  // Under a text being written nothing stands, but the band keeps its room.
-  if (writing && !fold && verb === null) return <span className="sr-only">{t('Writing')}</span>;
+  // Where work folds, nothing stands under a text being written, but the band keeps its room.
+  if (writing && folds && !fold && verb === null) return <span className="sr-only">{t('Writing')}</span>;
   const persistent = persistentTurn ? '' : undefined;
   const parts = (
     <>

@@ -6,7 +6,11 @@ import { isVisibleTranscriptItem, showsResponseFooter } from './transcript-row';
 import { workerOpenOf } from './visualize-card-model';
 import { replyEndedAt, type TurnLoop, turnLoopEndOf } from './turn-loop';
 import { streamingTextPaints } from './use-transcript-text-reveal';
-import { isLiveOnlyTranscriptRow } from '../../../../packages/protocol-client/src/rows.ts';
+import {
+  historyPositionOf,
+  isLiveOnlyTranscriptRow,
+  setHistoryPositions,
+} from '../../../../packages/protocol-client/src/rows.ts';
 // biome-ignore format: @ts-expect-error must precede the specifier
 // @ts-expect-error The shared runtime module is plain ESM and has no declaration file.
 import { isProcessRestartStatusText, isTranscriptCancelledStatusText } from '../../../../packages/protocol-client/src/shared/tool-execution-contract.mjs';
@@ -59,6 +63,8 @@ export type TranscriptRowModel =
       turnKey: string;
       /** The rows of the stretch in order, whichever of them stand outside its line now. */
       rows: readonly TranscriptRowModel[];
+      /** The keys of those that show whole under the closed line. */
+      shown?: readonly string[];
       open: boolean;
       /** The turn is at work in it: its working line stands here. */
       line?: true;
@@ -373,9 +379,16 @@ function failuresApart(item: TranscriptItem): readonly TranscriptItem[] {
   const parts = runs.map((run, at): TranscriptItem => {
     const [first] = run as [TranscriptItem];
     const id = at === 0 ? item.id : String(first.rowId ?? first.id ?? `${String(item.id)}:${at}`);
-    if (run.length === 1) return { ...first, kind: 'tool', id };
     const completedCount = run.reduce((done, call) => done + Number(call.completedCount ?? 0), 0);
-    return { ...item, id, toolMembers: run, count: run.length, completedCount };
+    const part: TranscriptItem =
+      run.length === 1
+        ? { ...first, kind: 'tool', id }
+        : { ...item, id, toolMembers: run, count: run.length, completedCount };
+    return setHistoryPositions(
+      part,
+      historyPositionOf(first) ?? historyPositionOf(item),
+      historyPositionOf(run.at(-1), 'after') ?? historyPositionOf(item, 'after')
+    );
   });
   reportParts.set(item, parts);
   return parts;
@@ -1217,7 +1230,8 @@ export function appendLiveTranscriptRows({
   // Unread prompts are not output of the running turn.
   const opened = turnRunning && (!opening || thinks) ? openTailToolActivity(builder.rows) : -1;
   const work = builder.rows[opened] as ToolActivityRow | undefined;
-  const hosts = thinking && work !== undefined && hostsLine?.(work) === true;
+  // Under a group that began with the reports that woke the turn, the line stands in the room kept for it.
+  const hosts = thinking && work !== undefined && isTurnWork(groupSteps(work)[0]) && hostsLine?.(work) === true;
   // Messages that wait stand under the turn's work, and the line goes on under them.
   const hosted = hosts && steerItems.length === 0;
   if (hosts) builder.rows[opened] = lineRowOf(work, hosted);

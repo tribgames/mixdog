@@ -29,7 +29,7 @@ import { requestReaderReturn } from './transcript-jump';
 import { type ReaderPlace, readerPlaceNow } from './transcript-list-reader-place';
 import { TOOL_DISCLOSURES, toolDisclosuresOf } from './transcript-tool-ui';
 import { transcriptRowNamespace } from './transcript-virtual-cache';
-import { chosenWorkOf, chooseWork, forgetChosenWork, openedWorkOf, setOpenedWork } from './working-line';
+import { adoptLentWork, lentWork, openedWorkOf, setOpenedWork } from './working-line';
 import { arriveTakes, leaveTakes } from './use-composer-dictation';
 import { stoppedSubmission } from './use-composer-submission';
 import {
@@ -101,7 +101,7 @@ export async function collectConversation(sessionId: string): Promise<SeparateHa
       unknown,
     ][],
     openedWork: openedWorkOf(sessionId),
-    chosenWork: chosenWorkOf(sessionId),
+    chosenWork: lentWork(sessionId),
     submissionIds: ownSubmissionIdsNow(),
     promptRestores: appliedPromptRestores.get(sessionId) ?? null,
     undoOffer: sessionUndoState(sessionId).offer ?? null,
@@ -212,8 +212,7 @@ export function restoreConversation(sessionId: string, handover: SeparateHandove
   adoptVisualizeFeedback(sessionId, handover.feedback);
   adoptHandedOver(sessionId, handover.parts);
   setOpenedWork(sessionId, handover.openedWork);
-  forgetChosenWork(sessionId);
-  chooseWork(handover.chosenWork ?? []);
+  adoptLentWork(sessionId, handover.chosenWork ?? []);
   if (handover.undoOffer) updateSessionUndo(sessionId, { offer: handover.undoOffer });
   if (handover.undoFailure) updateSessionUndo(sessionId, { failure: handover.undoFailure });
   returnComposer(sessionId, handover.message);

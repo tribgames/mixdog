@@ -23,6 +23,7 @@ import { formatTurnDuration } from './text-format';
 import { thoughtReader, thoughtTitle } from './thought-text';
 import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
 import { transcriptArtifacts } from './transcript-artifacts';
+import { transcriptRowNamespace } from './transcript-virtual-cache';
 import {
   groupSteps,
   isTaskReportCard,
@@ -134,7 +135,7 @@ const readChosenWork = () => chosenWork;
 export const useChosenWork = (): ReadonlyMap<string, boolean> =>
   useSyncExternalStore(onOpenedWork, readChosenWork, readChosenWork);
 
-const ofSession = (key: string, sessionId: string): boolean => key.startsWith(`${sessionId}:`);
+const ofSession = (key: string, sessionId: string): boolean => key.startsWith(`${transcriptRowNamespace(sessionId)}:`);
 export const chosenWorkOf = (sessionId: string): [string, boolean][] =>
   [...chosenWork].filter(([key]) => ofSession(key, sessionId));
 
@@ -145,6 +146,13 @@ function writeChosenWork(next: ReadonlyMap<string, boolean>): void {
 export function chooseWork(chosen: Iterable<readonly [string, boolean]>): void {
   const entries = [...chosen];
   if (entries.length > 0) writeChosenWork(new Map([...chosenWork, ...entries]));
+}
+/** The same for another window, whose rows may be keyed otherwise (`transcriptRowNamespace`): what follows that part. */
+export const lentWork = (sessionId: string): [string, boolean][] =>
+  chosenWorkOf(sessionId).map(([key, open]) => [key.slice(transcriptRowNamespace(sessionId).length), open]);
+export function adoptLentWork(sessionId: string, lent: readonly (readonly [string, boolean])[]): void {
+  forgetChosenWork(sessionId);
+  chooseWork(lent.map(([key, open]) => [`${transcriptRowNamespace(sessionId)}${key}`, open]));
 }
 export function forgetChosenWork(sessionId: string): void {
   const kept = [...chosenWork].filter(([key]) => !ofSession(key, sessionId));

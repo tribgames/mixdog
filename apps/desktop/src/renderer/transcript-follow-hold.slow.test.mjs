@@ -620,7 +620,9 @@ test("a click on a reply's text keeps follow while the turn streams; a selection
   await page.mouse.up();
   const selectedAt = (await page.evaluate(() => window.fixture.sample())).selected;
   assert.notEqual(selectedAt, null, 'the drag selected text');
-  for (const state of states.slice(2, 7)) {
+  // The calls take the working line's place; the text after them grows the turn.
+  const goesOn = (count) => ({ ...states[6], liveItem: reply('r1', count, 2_100, true) });
+  for (const state of [...states.slice(2, 7), goesOn(40)]) {
     for (const [at, sample] of (await page.evaluate((s) => window.fixture.step(s), state)).entries()) {
       assert.deepEqual(sample.releases, [], `frame ${at}: a selection released follow`);
       assert.ok(sample.armed, `frame ${at}: follow was let go of`);
@@ -634,7 +636,7 @@ test("a click on a reply's text keeps follow while the turn streams; a selection
   assert.ok(held.gap > 1, 'the turn grew below the held view');
   await page.evaluate(() => document.getSelection().removeAllRanges());
   // The collapse moves nothing: the view stays above the end with follow off, and the jump control shows.
-  const after = await page.evaluate((s) => window.fixture.step(s), states[7]);
+  const after = await page.evaluate((s) => window.fixture.step(s), goesOn(90));
   for (const [at, sample] of after.entries()) {
     assert.equal(sample.scrollTop, held.scrollTop, `after the collapse, frame ${at}: the view moved`);
     assert.ok(!sample.armed && !sample.following, `after the collapse, frame ${at}: follow is on above the end`);

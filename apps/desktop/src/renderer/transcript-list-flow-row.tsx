@@ -80,16 +80,17 @@ export function rowSteps(
   const divides = row._tag === 'AssistantPart' && isThreadDivider(row.item);
   const dividedAbove = !blank && before?._tag === 'AssistantPart' && isThreadDivider(before.item);
   const seated = endsTurn || divides;
-  // The line of a turn's work stands where the band stood when that work began.
-  const works = row._tag === 'TurnWork';
+  // The line of a turn's work stands where the band stood when that work began, and a group under a divider where the
+  // band went into it.
+  const works = row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && dividedAbove);
   // A divider stands apart from the rows around it (12-transcript.css). Above, it stands as the band stood (its
   // lead, a prompt's own room or a turn gap), so the band's compacting state ending for it moves nothing. Below,
-  // the row carries a full step, or the turn gap grows to it; the band alone leads in under a divider as it does
-  // under any part.
+  // the row carries a full step, or the turn gap grows to it; the band alone, and what stands in its place, leads in
+  // under a divider as it does under any part.
   const dividerStep =
     !blank &&
     row._tag !== 'TurnGap' &&
-    ((dividedAbove && row._tag !== 'Thinking') ||
+    ((dividedAbove && row._tag !== 'Thinking' && !works) ||
       (divides &&
         before !== undefined &&
         before._tag !== 'UserMessage' &&

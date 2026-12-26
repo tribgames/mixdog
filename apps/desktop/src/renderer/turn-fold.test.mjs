@@ -178,6 +178,24 @@ test('a message sent meanwhile and the words that answer it stand outside, as do
   assert.deepEqual(shape(fold(queued)), ['u', 'at work', 'gap', 'later'], 'one not read yet ends no stretch');
 });
 
+test('the work a message is answered from goes on under one line until other work follows, and tells the turn’s end', () => {
+  const items = [user('u'), read('t1'), user('m', { steered: true }), read('t2')];
+  const live = { kind: 'assistant', id: 'a1', text: 'So', streaming: true, at: at() };
+  const writing = fold(rowsOf(items, { live }));
+  assert.deepEqual(shape(writing), ['u', 'line 1', 'gap', 'm', 'at work over', 'a1', 'room']);
+  assert.equal(writing.find((row) => row.line).writing, true);
+  items.push(said('a1'), done('d', { finalAssistantId: 'a1', toolCount: 2 }));
+  const ended = fold(rowsOf(items));
+  assert.deepEqual(shape(ended), ['u', 'line 1', 'gap', 'm', 'line 1', 'a1']);
+  assert.deepEqual(
+    ended.filter((row) => row._tag === 'TurnWork').map((row) => row.end?.id),
+    [undefined, 'd']
+  );
+  assert.equal(ended.at(-1).toolless ?? ended.at(-2).toolless, true, 'and the reply does not say it again');
+  const stopped = fold(rowsOf([...items.slice(0, -1), done('d', { status: 'cancelled' })]));
+  assert.equal(shape(stopped).includes('line 1 open'), true, 'stopped, what it did last stands open');
+});
+
 test('a stopped or failed turn stands open', () => {
   const stopped = [user('u'), read('t1'), said('a1'), done('d', { status: 'cancelled' })];
   assert.deepEqual(shape(fold(rowsOf(stopped))), ['u', 'line 1 open', '|t1', 'a1', 'd']);
@@ -266,6 +284,23 @@ test('words the reader has before him stay while he is above the end', () => {
   const over = rowsOf(items);
   assert.deepEqual(shape(folder(over, { style: 'concise', chosen: NONE, waits: true })), ['u', 'line 2', 'a1', 'a2']);
   assert.deepEqual(shape(folder(over, { style: 'concise', chosen: NONE, waits: false })), ['u', 'line 2', 'a2']);
+});
+
+test('what stays for a reader above the end is known again once older messages come over it, and forgotten with them', () => {
+  const folder = createTurnFolder();
+  const input = { style: 'concise', chosen: NONE };
+  const older = [user('u0'), read('t0'), said('a0'), done('d0', { finalAssistantId: 'a0', toolCount: 1 })];
+  const items = [user('u'), read('t1'), said('a1')];
+  folder(rowsOf(items, { live: true }), { ...input, waits: false });
+  items.push(read('t2'));
+  const reads = (rows) => shape(folder(rows, { ...input, waits: true }));
+  assert.deepEqual(reads(rowsOf(items, { live: true })), ['u', 'at work', 'a1', 'room']);
+  const all = ['u0', 'line 1', 'a0', 'gap', 'u', 'at work', 'a1', 'room'];
+  assert.deepEqual(reads(rowsOf([...older, ...items], { live: true })), all);
+  items.push(read('t3'));
+  assert.deepEqual(reads(rowsOf([...older, ...items], { live: true })), all);
+  const other = [user('v'), read('w1'), said('b1'), read('w2'), said('b2'), read('w3')];
+  assert.deepEqual(reads(rowsOf(other, { live: true })), ['v', 'at work', 'b2', 'room'], 'nothing of another one');
 });
 
 test('rows are carried on: a run that stands is not made again, and each is found among all the rows', () => {

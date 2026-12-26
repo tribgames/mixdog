@@ -242,6 +242,14 @@ const toolTitles = (p) =>
   p.run(() =>
     [...document.querySelectorAll('.transcript-virtual-row .tool-activity-title')].map((title) => title.textContent)
   );
+/** What the tool rows say once the turn is over: while it runs, the last one's header holds the working line. */
+const endedTitles = async (p) => {
+  await p.act(({ core } = window.rig) => {
+    core.reply('A');
+    core.end('A');
+  });
+  return toolTitles(p);
+};
 /** A response starts two calls, is cut in them and asked again. */
 const cutAfter = {
   18: ({ core }) => core.started('A', 'c1', { name: 'shell', input: { command: 'npm test' } }),
@@ -281,8 +289,8 @@ for (const said of [false, true])
     assert.ok(first > 0 && first < 24, `the calls are shown as they start (frame ${first + 1})`);
     for (const [at, view] of frames.entries())
       if (at >= first) assert.notEqual(callRow(view, 'c1'), undefined, `frame ${at + 1}: the calls are gone`);
-    assert.equal((await toolTitles(p)).at(-1), 'Run 1 command, Read file', 'one row, for the calls that ran');
     assertNeverDown(rest, frames, 'the retry');
+    assert.equal((await endedTitles(p)).at(-1), 'Run 1 command, Read file', 'one row, for the calls that ran');
   });
 
 test('a cut response that says something first when asked again: the row of its calls leaves once, and theirs comes below the text', async (t) => {
@@ -303,7 +311,7 @@ test('a cut response that says something first when asked again: the row of its 
   assert.deepEqual([came[0], went[0], more], [true, false, []], 'the first row comes once and leaves once');
   assert.ok(went[1] >= 60 && went[1] < 84, `it leaves with the text, before the calls are back (frame ${went[1]})`);
   assert.equal(steps('c3').length, 1, 'the row of the retry comes once');
-  assert.equal((await toolTitles(p)).at(-1), 'Run 1 command, Read file');
+  assert.equal((await endedTitles(p)).at(-1), 'Run 1 command, Read file');
 });
 
 /** `names`, each a text's row or a call's, as `view` places them. */

@@ -220,7 +220,7 @@ function liveRowHolds(row: TranscriptRowModel, needle: string, sources: FindSour
 }
 
 function rowPosition(row: TranscriptRowModel): string | undefined {
-  const items = row._tag === 'ToolActivity' ? row.items : 'item' in row && row.item ? [row.item] : [];
+  const items = row._tag === 'ToolActivity' ? groupSteps(row) : 'item' in row && row.item ? [row.item] : [];
   for (const item of items) {
     const position = historyPositionOf(item);
     if (position !== undefined) return position;

@@ -463,6 +463,35 @@ test('words behind the line of a turn’s work are found, each once, and the fin
   }
 });
 
+test('a thought folded behind a line is a stored place to open; the line hints at what it hides alone', async () => {
+  const { createTurnFolder } = await import('./turn-fold.ts');
+  const { adoptLentWork, chosenWorkOf, chooseWork, lentWork } = await import('./working-line.ts');
+  const { rememberTranscriptRowNamespace } = await import('./transcript-virtual-cache.ts');
+  const why = stored({ kind: 'thought', id: 'r', text: 'a hidden reason' }, 'p-r');
+  const rows = [
+    user('y:u', 'Do it'),
+    { _tag: 'ToolActivity', key: 'y:t', turnKey: 'y:u', items: [], steps: [why] },
+    {
+      _tag: 'ToolActivity',
+      key: 'y:c',
+      turnKey: 'y:u',
+      items: [stored({ kind: 'tool', id: 'c', name: 'shell' }, 'p-c')],
+    },
+    reply('y:a', 'the answer'),
+  ];
+  const [match] = findMatches(rows, 'hidden reason');
+  assert.equal(match.position, 'p-r');
+  const line = createTurnFolder()(rows, { style: 'concise', chosen: new Map(), waits: false })[1];
+  assert.deepEqual([line._tag, line.shown], ['TurnWork', ['y:a']]);
+
+  rememberTranscriptRowNamespace('sess_lent', 'draft-7');
+  chooseWork([['draft-7:t', true]]);
+  assert.deepEqual(chosenWorkOf('sess_lent'), [['draft-7:t', true]]);
+  const lent = lentWork('sess_lent');
+  adoptLentWork('sess_there', lent);
+  assert.deepEqual(chosenWorkOf('sess_there'), [['sess_there:t', true]], 'under the names its rows have there');
+});
+
 test('a word streamed into a live reply is counted as its row shows it', async () => {
   const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
   const session = 'find-stream';

@@ -116,11 +116,14 @@ async function working(
     waits
   );
   const rest = paneFrames(await p.frames(() => {}, { count: 60 })).at(-1);
-  const height = await p.run(() => {
+  const { height, hosted } = await p.run(() => {
     const band = [...document.querySelectorAll('.transcript-virtual-row')].at(-1);
-    return band.dataset.timelineKey.includes(':thinking:') ? band.getBoundingClientRect().height : 0;
+    return {
+      height: band.dataset.timelineKey.includes(':thinking:') ? band.getBoundingClientRect().height : 0,
+      hosted: document.querySelector('.tool-activity-header .live-activity') !== null,
+    };
   });
-  assert.ok(height > 20, `the band is shown (${height}px)`);
+  assert.ok(hosted ? height === 0 : height > 20, `the working line is shown (${height}px, hosted ${hosted})`);
   const key = Object.keys(rest.offsets).findLast((row) => !row.includes(':thinking:'));
   const down = async (act, at = {}) => {
     const frames = paneFrames(await p.frames(act, { count: 60, at }));

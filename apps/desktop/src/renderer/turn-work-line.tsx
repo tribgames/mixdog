@@ -29,9 +29,11 @@ export function turnWorkLabel(row: TurnWorkRow, style: ReplyStyle): string {
   return said.join(' · ') || used || t('Complete');
 }
 
+/** What stands behind the closed line alone. */
 function findText(row: TurnWorkRow): string {
   return row.rows
     .map((own) => {
+      if (row.shown?.includes(own.key)) return '';
       if (own._tag === 'ToolActivity') return toolItemsFindText(groupSteps(own));
       return own._tag === 'AssistantPart' ? String(own.item.text ?? '') : '';
     })
