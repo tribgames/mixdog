@@ -51,15 +51,16 @@ pub struct ShareTag {
     pub thread: String,
     /// The task the request belongs to.
     pub turn: String,
+    /// The change record of the task's turn is kept under it.
+    pub checkpoint: String,
     /// The row is the request's outcome, not an attempt it gave up or one the user cancelled.
     pub request: bool,
     /// How long the task has taken so far.
     pub task_ms: Option<f64>,
-    /// The task ended with this request, by itself.
-    pub ended: bool,
 }
 
-/// A request as it is counted; a figure that was not measured is absent.
+/// A request as it is counted; a figure that was not measured is absent. With `ended` it is none, but the end a task came to
+/// by itself, after `task_ms`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Counted {
@@ -70,8 +71,11 @@ pub struct Counted {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto: bool,
     /// Stays on this PC, as all but the figures and the names of the built-in catalogues does.
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub thread: String,
     pub turn: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub checkpoint: String,
     pub request: bool,
     pub failed: bool,
     /// Input the model had not read before, and output.
@@ -87,6 +91,7 @@ pub struct Counted {
     pub ttft_ms: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_ms: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
     /// The extensions and connectors used since the request counted before it.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -105,6 +110,7 @@ impl Counted {
             auto: tag.auto,
             thread: tag.thread.clone(),
             turn: tag.turn.clone(),
+            checkpoint: tag.checkpoint.clone(),
             request: tag.request,
             failed: row.status == "failed",
             tokens: (output_known && tokens > 0.0 && !is_unmeasuring_provider(&row.provider)).then_some(tokens),
@@ -112,7 +118,7 @@ impl Counted {
             speed: (output_known && row.output > 0.0 && row.duration_ms > 0.0).then_some((row.output, row.duration_ms)),
             ttft_ms: row.ttft_ms.filter(|ms| *ms > 0.0),
             task_ms: tag.task_ms,
-            ended: tag.ended,
+            ended: false,
             used: used.into_iter().map(str::to_owned).collect(),
         }
     }
@@ -128,11 +134,23 @@ pub(crate) fn count(tx: &Transaction, row: &UsageRecord) -> Result<()> {
     let joined = tx.prepare_cached("SELECT 1 FROM metadata WHERE key=?1")?.exists([STATE])?;
     mixdog_rt::uses::listen(joined);
     if joined {
-        let counted = Counted::of(row, tag, mixdog_rt::uses::take());
-        tx.prepare_cached("INSERT OR IGNORE INTO metadata VALUES (?1,?2)")?
-            .execute(params![format!("{}:{}", row_key(row.ts), row.id), serde_json::to_string(&counted)?])?;
+        insert(tx, row.ts, &row.id, &Counted::of(row, tag, mixdog_rt::uses::take()))?;
+        count_ends(tx)?;
     }
     Ok(())
+}
+
+fn insert(tx: &Transaction, ts: i64, id: &str, counted: &Counted) -> Result<()> {
+    tx.prepare_cached("INSERT OR IGNORE INTO metadata VALUES (?1,?2)")?.execute(params![format!("{}:{id}", row_key(ts)), serde_json::to_string(counted)?])?;
+    Ok(())
+}
+
+/// The tasks that ended since: their run ends after its last request is counted, so they ride on the next write.
+fn count_ends(tx: &Transaction) -> Result<()> {
+    mixdog_rt::uses::take_ended().into_iter().try_for_each(|end| {
+        let id = format!("end:{}", end.turn);
+        insert(tx, end.at, &id, &Counted { turn: end.turn, ended: true, task_ms: Some(end.ms as f64), ..Counted::default() })
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -288,33 +306,44 @@ pub fn control(conn: &Connection) -> Result<Control> {
     Ok(Control { state: get(conn, STATE)?, retry: get(conn, RETRY)?.unwrap_or_default(), drops, reports })
 }
 
-/// Hands `each` the requests of the open days up to `last`, with their day, the oldest first.
-pub fn counted(conn: &Connection, state: &State, last: i64, mut each: impl FnMut(i64, Counted)) -> Result<()> {
+/// Hands `each` what was counted from `from` up to `to`, with its time, the oldest first.
+fn counted_between(conn: &Connection, from: i64, to: i64, mut each: impl FnMut(i64, Counted)) -> Result<()> {
     let mut statement = conn.prepare_cached("SELECT key,value FROM metadata WHERE key>=?1 AND key<?2 ORDER BY key")?;
-    let mut rows = statement.query([row_key(state.end_of(state.sealed)), row_key(state.end_of(last))])?;
+    let mut rows = statement.query([row_key(from), row_key(to)])?;
     while let Some(row) = rows.next()? {
         let (key, value) = (row.get_ref(0)?, row.get_ref(1)?);
         let ts = key.as_str().ok().and_then(|key| key.get(ROW.len()..)?.split(':').next()?.parse().ok());
         let counted = value.as_str().ok().and_then(|value| serde_json::from_str(value).ok());
         if let (Some(ts), Some(counted)) = (ts, counted) {
-            each(state.day_of(ts), counted);
+            each(ts, counted);
         }
     }
     Ok(())
 }
 
-/// The requests from `from` up to `to` with a session of their own: when, session and turn, in their order.
-pub fn turns(conn: &Connection, from: i64, to: i64) -> Result<Vec<(i64, String, String)>> {
-    let mut statement = conn.prepare_cached("SELECT key,value FROM metadata WHERE key>=?1 AND key<?2 ORDER BY key")?;
-    let mut rows = statement.query([row_key(from), row_key(to)])?;
-    let mut turns = Vec::new();
-    while let Some(row) = rows.next()? {
-        let (key, value) = (row.get_ref(0)?, row.get_ref(1)?);
-        let ts = key.as_str().ok().and_then(|key| key.get(ROW.len()..)?.split(':').next()?.parse().ok());
-        let counted = value.as_str().ok().and_then(|value| serde_json::from_str::<Counted>(value).ok());
-        turns.extend(ts.zip(counted).filter(|(_, counted)| !counted.thread.is_empty()).map(|(ts, counted)| (ts, counted.thread, counted.turn)));
-    }
-    Ok(turns)
+/// Hands `each` the rows of the open days up to `last`, with their day.
+pub fn counted(conn: &Connection, state: &State, last: i64, mut each: impl FnMut(i64, Counted)) -> Result<()> {
+    counted_between(conn, state.end_of(state.sealed), state.end_of(last), |ts, row| each(state.day_of(ts), row))
+}
+
+/// A request of a turn whose changes are recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub at: i64,
+    pub session: String,
+    pub turn: String,
+    pub checkpoint: String,
+}
+
+/// Those counted from `from` up to `to`, in their order.
+pub fn sent(conn: &Connection, from: i64, to: i64) -> Result<Vec<Sent>> {
+    let mut sent = Vec::new();
+    counted_between(conn, from, to, |at, row| {
+        if !row.thread.is_empty() && !row.checkpoint.is_empty() {
+            sent.push(Sent { at, session: row.thread, turn: row.turn, checkpoint: row.checkpoint });
+        }
+    })?;
+    Ok(sent)
 }
 
 /// The code noted of `day`, or of every day.
@@ -329,9 +358,10 @@ pub fn spent(conn: &Connection, day: i64) -> Result<Tasks> {
     Ok(get(conn, &format!("{SPENT}{day:07}"))?.unwrap_or_default())
 }
 
-/// Notes the code written between `from` and `to`, unless another core has.
+/// Notes the code written between `from` and `to`, unless another core has, and the tasks of this one that ended.
 pub fn note_code(conn: &mut Connection, epoch: &str, from: i64, to: i64, files: &[(i64, Written)]) -> Result<()> {
     within(conn, epoch, |tx, state| {
+        count_ends(tx)?;
         if state.noted != from {
             return Ok(());
         }
@@ -425,7 +455,6 @@ pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     Ok(())
 }
 
-/// The server deleted the ticket.
 pub fn dropped(conn: &mut Connection, id: &str) -> Result<()> {
     delete(conn, &format!("{DROP}{id}"))
 }
@@ -460,8 +489,8 @@ pub fn settled(conn: &mut Connection, epoch: &str, day: i64) -> Result<()> {
     Ok(())
 }
 
-/// Follows the server's clock. While this PC's ran ahead, days were closed that the server had not reached, so it never took
-/// their reports: those go, and counting goes on with the server's next day. A day it has reached stays closed.
+/// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits
+/// for its end, without what is still to come of it: a closed day is not opened again. Those of days after it go.
 pub fn follow_clock(conn: &mut Connection, epoch: &str, server_now: i64, now: i64) -> Result<()> {
     within(conn, epoch, |tx, state| {
         // The server tells whole seconds, and its answer took its time.
@@ -472,7 +501,11 @@ pub fn follow_clock(conn: &mut Connection, epoch: &str, server_now: i64, now: i6
         let today = server_now.div_euclid(DAY_MS);
         if state.sealed >= today {
             state.sealed = today;
-            delete_range(tx, &format!("{REPORT}{today:07}"), &after(REPORT))?;
+            delete_range(tx, &format!("{REPORT}{:07}", today + 1), &after(REPORT))?;
+            let early = format!("{REPORT}{today:07}");
+            if let Some(report) = get::<Sealed>(tx, &early)? {
+                put(tx, &early, &Sealed { due: report.due.max(state.end_of(today)), ..report })?;
+            }
         }
         delete_range(tx, &row_key(state.end_of(today)), &after(ROW))
     })?;

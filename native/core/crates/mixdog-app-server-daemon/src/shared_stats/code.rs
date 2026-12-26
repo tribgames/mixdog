@@ -17,6 +17,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use mixdog_core_api::domain::process::ProcessManager;
 use mixdog_core_review::turn_review::LaneDisk;
 use mixdog_core_review::turn_review::Store;
+use mixdog_ledger::share::Sent;
 use mixdog_ledger::share::Written;
 use mixdog_rt::LaneTokens;
 use mixdog_rt::MaintenanceIo;
@@ -56,7 +57,7 @@ pub struct Standing {
 
 /// What a turn changed in a work tree.
 pub struct Change {
-    /// The turn had its first request of the open days, and its last one before this change was recorded.
+    /// The turn's first and last request of the open days.
     since: i64,
     last: i64,
     turn: String,
@@ -212,30 +213,28 @@ impl Code {
         let extra_env = vec![("GIT_NO_LAZY_FETCH".to_owned(), "1".to_owned())];
         let options = RunOptions { input, extra_env, max_output: Some(MAX_BLOBS), ..RunOptions::read() };
         let output = self.git.outcome(&CancellationToken::new(), folder, args, &options).await.ok()?;
-        // `check-ignore` and `merge-base --is-ancestor` say "none" and "no" with 1.
+        // `check-ignore` and `merge-base` say "none" with 1.
         matches!(output.code, Some(0 | 1))
             .then_some(output)
             .filter(|output| output.success() || output.stderr.is_empty())
             .map(|output| if output.success() { output.stdout } else { Vec::new() })
     }
 
-    /// What `turns` (when a request of it was counted, its session, the turn) changed in the time between `from` and `to`.
-    pub async fn changes(&self, turns: &[(i64, String, String)], (from, to): (i64, i64)) -> Vec<Change> {
-        let mut sessions: BTreeMap<&str, Vec<(i64, &str)>> = BTreeMap::new();
-        for (ts, session, turn) in turns {
-            sessions.entry(session).or_default().push((*ts, turn));
+    /// What the turns of `sent` changed in the time between `from` and `to`.
+    pub async fn changes(&self, sent: &[Sent], (from, to): (i64, i64)) -> Vec<Change> {
+        // Each turn's first and last request, by the checkpoint its record names.
+        let mut sessions: BTreeMap<&str, HashMap<&str, (&Sent, &Sent)>> = BTreeMap::new();
+        for one in sent {
+            sessions.entry(&one.session).or_default().entry(&one.checkpoint).or_insert((one, one)).1 = one;
         }
         let records = (self.records)();
         let mut changes = Vec::new();
         for (session, turns) in sessions {
             for record in records.load_turn_change_records_since(session, from as f64).await {
                 let at = record.get("createdAt").and_then(Value::as_f64).unwrap_or_default() as i64;
-                // A turn's record is made when the turn ends, after its last request.
-                if at < to
-                    && let Some((last, turn)) = turns.iter().rev().find(|(ts, _)| *ts <= at)
-                {
-                    let since = turns.iter().find(|(_, one)| one == turn).map_or(*last, |(ts, _)| *ts);
-                    changes.push((at, Change { since, last: *last, turn: (*turn).to_owned(), record }));
+                let turn = record.get("checkpointId").and_then(Value::as_str).and_then(|checkpoint| turns.get(checkpoint));
+                if let Some((first, last)) = turn.filter(|_| at < to) {
+                    changes.push((at, Change { since: first.at, last: last.at, turn: last.turn.clone(), record }));
                 }
             }
         }
@@ -337,36 +336,36 @@ impl Code {
         let tips = self
             .on_lane(move || repo::resolve_refs(&repo::RepoIdentity { work_tree: None, git_dir: folder.clone(), common_dir: folder }, &refs).ok())
             .await??;
-        let tips: HashMap<String, String> = names.into_iter().zip(tips).filter_map(|(name, oid)| Some((name, oid?.0))).collect();
-        let head = tips.get("HEAD").cloned();
-        // The branch it was written on, or what that was merged into.
-        let mut states: BTreeMap<String, Vec<Written>> = BTreeMap::new();
+        let mut tips: HashMap<String, String> = names.into_iter().zip(tips).filter_map(|(name, oid)| Some((name, oid?.0))).collect();
+        let head = tips.remove("HEAD");
+        // Where its branch is, or, without one, where the work tree stood when the file was noted.
+        let tip = |file: &Written| tips.get(&file.branch).unwrap_or(&file.base).clone();
+        let commits: HashSet<String> = files.iter().map(tip).filter(|tip| !tip.is_empty()).collect();
+        let asked = commits.iter().map(|commit| format!("{commit}\n")).collect::<String>().into_bytes();
+        let times = self.git(repo, &["log", "--no-walk", "--ignore-missing", "--format=%H %ct", "--stdin"], Some(asked)).await?;
+        let times = String::from_utf8_lossy(&times).into_owned();
+        let times: HashMap<&str, i64> = times.lines().filter_map(|line| line.split_once(' ')).filter_map(|(oid, at)| Some((oid, at.parse().ok()?))).collect();
         let mut merged: HashMap<String, bool> = HashMap::new();
-        let mut gone = Vec::new();
+        let mut states: BTreeMap<String, Vec<Written>> = BTreeMap::new();
         for file in files {
-            match (tips.get(&file.branch), &head) {
-                (Some(tip), Some(head)) if tip != head => {
-                    if !merged.contains_key(tip) {
-                        let options = RunOptions::read();
-                        let answer = self.git.outcome(&CancellationToken::new(), repo, &["merge-base", "--is-ancestor", tip, head], &options).await;
-                        merged.insert(tip.clone(), answer.is_ok_and(|answer| answer.success()));
-                    }
-                    let state = if merged[tip] { head } else { tip };
-                    states.entry(state.clone()).or_default().push(file);
-                }
-                (Some(tip), _) => states.entry(tip.clone()).or_default().push(file),
-                (None, Some(_)) => gone.push(file),
-                (None, None) => {}
+            let tip = tip(&file);
+            // With no commit on it since, nobody has said yet whether the lines stay.
+            if times.get(tip.as_str()).is_none_or(|committed| *committed < file.at / 1000) {
+                continue;
             }
-        }
-        // Without its branch, only the files HEAD has a commit of since can have been merged; the others went with it.
-        if let Some((since, head)) = gone.iter().map(|file| file.at).min().zip(head) {
-            let since = format!("--since=@{}", since / 1000);
-            let touched = self.git(repo, &["log", "-z", "--format=", "--name-only", &since, &head], None).await?;
-            let touched = String::from_utf8_lossy(&touched).into_owned();
-            let touched: HashSet<&str> = touched.split('\0').map(str::trim).collect();
-            gone.retain(|file| touched.contains(file.path.as_str()));
-            states.entry(head).or_default().extend(gone);
+            if let Some(head) = &head
+                && !merged.contains_key(&tip)
+            {
+                let common = if tip == *head { None } else { self.git(repo, &["merge-base", &tip, head], None).await };
+                merged.insert(tip.clone(), tip == *head || common.is_some_and(|common| String::from_utf8_lossy(&common).trim() == tip));
+            }
+            // What went into HEAD goes on there. A branch that is gone otherwise took its lines with it, whatever HEAD has.
+            let state = match &head {
+                Some(head) if merged[&tip] => head.clone(),
+                _ if tips.contains_key(&file.branch) => tip,
+                _ => continue,
+            };
+            states.entry(state).or_default().push(file);
         }
         let mut standing = Vec::new();
         for (state, files) in states {
@@ -375,31 +374,42 @@ impl Code {
         Some(standing)
     }
 
-    async fn standing_at(&self, repo: &Path, state: &str, mut files: Vec<Written>) -> Option<Vec<Standing>> {
-        let committed = self.git(repo, &["log", "-1", "--format=%ct", state], None).await?;
-        let committed: i64 = String::from_utf8_lossy(&committed).trim().parse().ok()?;
-        // With no commit since, nobody has said yet whether the lines stay.
-        files.retain(|file| committed >= file.at / 1000);
+    async fn standing_at(&self, repo: &Path, state: &str, files: Vec<Written>) -> Option<Vec<Standing>> {
         let mut blobs = self.blobs(repo, state, files.iter().map(|file| file.path.clone()).collect()).await?;
-        let missing: Vec<&Written> = files.iter().filter(|file| !blobs.contains_key(&file.path)).collect();
-        let mut renamed: HashMap<(String, String), String> = HashMap::new();
-        for base in missing.iter().map(|file| file.base.as_str()).filter(|base| !base.is_empty()).collect::<HashSet<_>>() {
-            let Some(names) = self.git(repo, &["diff", "-z", "-M", "--name-status", "--diff-filter=R", base, state], None).await else { continue };
-            let names = String::from_utf8_lossy(&names).into_owned();
-            let names: Vec<&str> = names.split('\0').collect();
-            renamed.extend(names.as_chunks::<3>().0.iter().map(|[_, old, new]| ((base.to_owned(), (*old).to_owned()), (*new).to_owned())));
+        let mut renames: HashMap<&str, Option<Vec<(String, String)>>> = HashMap::new();
+        let mut moved: HashMap<(&str, &str), Option<String>> = HashMap::new();
+        for file in files.iter().filter(|file| !blobs.contains_key(&file.path)) {
+            if !renames.contains_key(file.base.as_str()) {
+                renames.insert(&file.base, self.renames(repo, &file.base, state).await);
+            }
+            let follow = |path: String, (old, new): &(String, String)| if *old == path { new.clone() } else { path };
+            let now = renames[file.base.as_str()].as_ref().map(|renames| renames.iter().fold(file.path.clone(), follow));
+            moved.insert((&file.base, &file.path), now);
         }
-        if !renamed.is_empty() {
-            let new: HashSet<String> = missing.iter().filter_map(|file| renamed.get(&(file.base.clone(), file.path.clone())).cloned()).collect();
-            blobs.extend(self.blobs(repo, state, new).await?);
-        }
-        let lines_of = |file: &Written| blobs.get(&file.path).or_else(|| blobs.get(renamed.get(&(file.base.clone(), file.path.clone()))?));
-        let standing = files.iter().map(|file| {
+        blobs.extend(self.blobs(repo, state, moved.values().flatten().cloned().collect()).await?);
+        let standing = files.iter().filter_map(|file| {
+            let path = match moved.get(&(file.base.as_str(), file.path.as_str())) {
+                Some(moved) => moved.as_ref()?,
+                None => &file.path,
+            };
             let written = unpacked(&file.lines);
-            let kept = lines_of(file).map_or(0, |lines| written.iter().filter(|line| lines.contains(*line)).count());
-            Standing { turn: file.turn.clone(), path: file.path.clone(), written: written.len() as u32, kept: kept as u32 }
+            let kept = blobs.get(path).map_or(0, |lines| written.iter().filter(|line| lines.contains(*line)).count());
+            Some(Standing { turn: file.turn.clone(), path: file.path.clone(), written: written.len() as u32, kept: kept as u32 })
         });
         Some(standing.collect())
+    }
+
+    /// The renames from `base` to `state`, in their order; `None` when the way between them is not known any more.
+    async fn renames(&self, repo: &Path, base: &str, state: &str) -> Option<Vec<(String, String)>> {
+        let way = if base.is_empty() { state.to_owned() } else { format!("{base}..{state}") };
+        let names = self.git(repo, &["log", "-z", "--reverse", "-M", "--format=", "--name-status", "--diff-filter=R", &way], None).await?;
+        let names = String::from_utf8_lossy(&names).into_owned();
+        let mut names = names.split('\0').map(|name| name.trim_start_matches('\n')).filter(|name| !name.is_empty());
+        let mut renames = Vec::new();
+        while let (Some(_), Some(old), Some(new)) = (names.next(), names.next(), names.next()) {
+            renames.push((old.to_owned(), new.to_owned()));
+        }
+        Some(renames)
     }
 
     /// The lines of each of `paths` that `state` has.

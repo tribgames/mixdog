@@ -1,6 +1,6 @@
 //! What the shared statistics learn while the app works: whether they can be joined at all ([`offer`]), which built-in
 //! extensions and connectors were used, noted only while the person takes part ([`listen`]), and how long the running tasks
-//! have been at work ([`task_ms`]).
+//! have been at work ([`task`]).
 
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -11,14 +11,27 @@ static OFFERED: AtomicBool = AtomicBool::new(false);
 static LISTENING: AtomicBool = AtomicBool::new(false);
 static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
 static TASKS: Mutex<Vec<Task>> = Mutex::new(Vec::new());
+static ENDED: Mutex<Vec<Ended>> = Mutex::new(Vec::new());
 
 /// A task under way, in ms of [`awake_ms`].
 struct Task {
     turn: String,
+    /// The change record of the turn is kept under it.
+    checkpoint: String,
     started: u64,
     /// The waits on the person that are over, and when the open one began.
     waited: u64,
     waiting: Option<u64>,
+}
+
+/// A task that came to its end by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub turn: String,
+    /// Epoch ms.
+    pub at: i64,
+    /// As [`task`] counts it.
+    pub ms: u64,
 }
 
 /// The built-in tools that belong to an extension.
@@ -48,6 +61,7 @@ pub fn offered() -> bool {
 pub fn listen(on: bool) {
     if LISTENING.swap(on, Ordering::Relaxed) && !on {
         take();
+        take_ended();
     }
 }
 
@@ -76,6 +90,11 @@ pub fn take() -> Vec<&'static str> {
     std::mem::take(&mut SEEN.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// The tasks that ended since the last call.
+pub fn take_ended() -> Vec<Ended> {
+    std::mem::take(&mut ENDED.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// The time this PC was awake, from some start.
 fn awake_ms() -> u64 {
     #[cfg(windows)]
@@ -100,10 +119,10 @@ fn with_task<T>(turn: &str, change: impl FnOnce(&mut Task) -> T) -> Option<T> {
     TASKS.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().find(|task| task.turn == turn).map(change)
 }
 
-/// The task of `turn` begins.
-pub fn task_started(turn: &str) {
+pub fn task_started(turn: &str, checkpoint: &str) {
     if offered() {
-        TASKS.lock().unwrap_or_else(PoisonError::into_inner).push(Task { turn: turn.to_owned(), started: awake_ms(), waited: 0, waiting: None });
+        let task = Task { turn: turn.to_owned(), checkpoint: checkpoint.to_owned(), started: awake_ms(), waited: 0, waiting: None };
+        TASKS.lock().unwrap_or_else(PoisonError::into_inner).push(task);
     }
 }
 
@@ -119,17 +138,25 @@ pub fn task_waits(turn: &str, waits: bool) {
     });
 }
 
-pub fn task_ended(turn: &str) {
+/// The task of `turn` is over at `at` (epoch ms); `by_itself`, not stopped or failed.
+pub fn task_ended(turn: &str, at: i64, by_itself: bool) {
     if offered() {
+        if by_itself
+            && LISTENING.load(Ordering::Relaxed)
+            && let Some((_, ms)) = task(turn)
+        {
+            ENDED.lock().unwrap_or_else(PoisonError::into_inner).push(Ended { turn: turn.to_owned(), at, ms });
+        }
         TASKS.lock().unwrap_or_else(PoisonError::into_inner).retain(|task| task.turn != turn);
     }
 }
 
-/// How long the task of `turn` has been at work, without its waits on the person and without the time this PC slept.
-pub fn task_ms(turn: &str) -> Option<u64> {
+/// The checkpoint of the task of `turn`, and how long it has been at work, without its waits on the person and without the
+/// time this PC slept.
+pub fn task(turn: &str) -> Option<(String, u64)> {
     with_task(turn, |task| {
         let now = awake_ms();
-        now - task.started - task.waited - task.waiting.map_or(0, |since| now - since)
+        (task.checkpoint.clone(), now - task.started - task.waited - task.waiting.map_or(0, |since| now - since))
     })
 }
 
@@ -139,19 +166,29 @@ mod tests {
 
     #[test]
     fn a_task_is_timed_without_its_waits_on_the_person() {
+        let ms = |turn: &str| task(turn).map(|(_, ms)| ms);
         let sleep = || std::thread::sleep(std::time::Duration::from_millis(60));
-        task_started("before");
-        assert_eq!(task_ms("before"), None, "nothing is offered");
+        task_started("before", "");
+        assert_eq!(ms("before"), None, "nothing is offered");
         offer();
-        task_started("a");
+        task_started("a", "checkpoint");
         task_waits("a", true);
         sleep();
-        assert!(task_ms("a").unwrap() < 40);
+        assert!(ms("a").unwrap() < 40);
         task_waits("a", false);
-        assert!(task_ms("a").unwrap() < 40);
+        assert!(ms("a").unwrap() < 40);
         sleep();
-        assert!((40..5000).contains(&task_ms("a").unwrap()));
-        task_ended("a");
-        assert_eq!(task_ms("a"), None);
+        assert_eq!(task("a").unwrap().0, "checkpoint");
+        assert!((40..5000).contains(&ms("a").unwrap()));
+        task_ended("a", 1, true);
+        assert_eq!((task("a"), take_ended()), (None, Vec::new()), "nobody takes part");
+
+        listen(true);
+        for (turn, by_itself) in [("done", true), ("stopped", false)] {
+            task_started(turn, "");
+            task_ended(turn, 7, by_itself);
+        }
+        let ended = take_ended();
+        assert_eq!(ended.iter().map(|end| (end.turn.as_str(), end.at)).collect::<Vec<_>>(), [("done", 7)]);
     }
 }

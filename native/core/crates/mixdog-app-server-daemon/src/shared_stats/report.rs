@@ -13,6 +13,9 @@ use super::catalogue;
 use super::catalogue::Id;
 use super::code::Standing;
 
+/// The number of the way the figures are measured. It goes up with every change of what one of them means: the server can then
+/// leave out those that were measured wrongly.
+const MEASURE: u32 = 1;
 /// The server takes no larger report.
 const MAX_BYTES: usize = 32 * 1024;
 /// So many languages of a day go by their names, those with the most lines.
@@ -22,13 +25,17 @@ const MOST_LANGUAGES: usize = 8;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Report {
     pub v: u8,
+    pub measure: u32,
     pub models: Vec<ModelRow>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub code: Vec<CodeRow>,
     pub plans: Vec<PlanRow>,
     pub providers: Vec<Id>,
-    pub extensions: Vec<AddOn>,
-    pub connectors: Vec<AddOn>,
+    /// Absent on a day without use, which says nothing of them; empty where there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Vec<AddOn>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connectors: Option<Vec<AddOn>>,
 }
 
 /// What an agent ran on a model. A figure that was not measured is absent.
@@ -110,6 +117,8 @@ type Key = (Id, Id, Id, Id, bool);
 pub struct Tally {
     models: BTreeMap<Key, ModelTally>,
     tasks: HashMap<String, Task>,
+    /// How long the tasks took that came to their end by themselves.
+    ended: HashMap<String, f64>,
     providers: BTreeSet<Id>,
     extensions: BTreeSet<Id>,
     connectors: BTreeSet<Id>,
@@ -128,8 +137,6 @@ struct Task {
     /// None for a task that went on with another model: it is neither's.
     key: Option<Key>,
     spent: Spent,
-    /// It ended, and by itself.
-    ended: bool,
 }
 
 /// The middle one, or the mean of the two in the middle, of the values above 0, which is no measurement.
@@ -197,6 +204,10 @@ pub fn code_rows(standing: &[Standing], tasks: &Tasks) -> Vec<CodeRow> {
 
 impl Tally {
     pub fn add(&mut self, row: Counted) {
+        if row.ended {
+            self.ended.extend(row.task_ms.map(|ms| (row.turn, ms)));
+            return;
+        }
         for id in &row.used {
             self.extensions.extend(catalogue::extension(id));
             self.connectors.extend(catalogue::connector(id));
@@ -221,19 +232,12 @@ impl Tally {
         if !row.turn.is_empty() {
             let task = self.tasks.entry(row.turn).or_insert_with(|| {
                 let (role, provider, model, effort) = (row.role, row.provider, row.model, row.effort);
-                Task {
-                    key: Some(key),
-                    spent: Spent { role, provider, model, effort, auto: row.auto, usd: Some(0.0), ms: None, tokens: Some(0.0) },
-                    ended: false,
-                }
+                Task { key: Some(key), spent: Spent { role, provider, model, effort, auto: row.auto, usd: Some(0.0), ms: None, tokens: Some(0.0) } }
             });
             task.key.take_if(|first| *first != key);
             task.spent.tokens = sum(task.spent.tokens, tokens);
             task.spent.usd = sum(task.spent.usd, usd);
             task.spent.ms = row.task_ms.or(task.spent.ms);
-            if row.request {
-                task.ended = row.ended;
-            }
         }
     }
 
@@ -247,15 +251,19 @@ impl Tally {
 
     /// What the tasks among `turns` took.
     pub fn spent(&self, turns: &BTreeSet<String>) -> Tasks {
-        let task = |turn: &String| self.tasks.get(turn).filter(|task| task.key.is_some()).map(|task| (turn.clone(), task.spent.clone()));
+        let task = |turn: &String| {
+            let task = self.tasks.get(turn).filter(|task| task.key.is_some())?;
+            Some((turn.clone(), Spent { ms: self.ended.get(turn).copied().or(task.spent.ms), ..task.spent.clone() }))
+        };
         turns.iter().filter_map(task).collect()
     }
 
-    pub fn report(self, setup: &Setup, plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
-        let mut tasks: HashMap<Key, Vec<Task>> = HashMap::new();
-        for task in self.tasks.into_values() {
+    /// `setup` is none on a day without use.
+    pub fn report(self, setup: Option<&Setup>, plans: Vec<PlanRow>, code: Vec<CodeRow>) -> Report {
+        let mut tasks: HashMap<Key, Vec<(Spent, Option<f64>)>> = HashMap::new();
+        for (turn, task) in self.tasks {
             if let Some(key) = task.key {
-                tasks.entry(key).or_default().push(task);
+                tasks.entry(key).or_default().push((task.spent, self.ended.get(&turn).copied()));
             }
         }
         let mut models: Vec<ModelRow> = self
@@ -264,7 +272,7 @@ impl Tally {
             .filter(|(_, tally)| tally.requests > 0)
             .map(|(key, tally)| {
                 let tasks = tasks.remove(&key).unwrap_or_default();
-                let of_tasks = |figure: fn(&Task) -> Option<f64>| median(tasks.iter().filter_map(figure));
+                let of_tasks = |figure: fn(&(Spent, Option<f64>)) -> Option<f64>| median(tasks.iter().filter_map(figure));
                 let (role, provider, model, effort, auto) = key;
                 ModelRow {
                     role,
@@ -275,25 +283,26 @@ impl Tally {
                     requests: tally.requests,
                     tok_s: median(tally.tok_s).map(whole).filter(|speed| *speed > 0),
                     ttft_ms: median(tally.ttft_ms).map(whole).filter(|ms| *ms > 0),
-                    task_tokens: of_tasks(|task| task.spent.tokens).map(whole),
-                    task_usd: of_tasks(|task| task.spent.usd).map(dollars).filter(|usd| *usd > 0.0),
-                    task_ms: of_tasks(|task| task.spent.ms.filter(|_| task.ended)).map(whole),
+                    task_tokens: of_tasks(|(spent, _)| spent.tokens).map(whole),
+                    task_usd: of_tasks(|(spent, _)| spent.usd).map(dollars).filter(|usd| *usd > 0.0),
+                    task_ms: of_tasks(|(_, ms)| *ms).map(whole),
                 }
             })
             .collect();
         models.sort_by_key(|row| std::cmp::Reverse(row.requests));
-        let judged = catalogue::extension("autoEffort").filter(|_| !models.is_empty());
+        let judged = catalogue::extension("autoEffort").filter(|_| models.iter().any(|row| row.auto));
         let add_ons = |on: &BTreeSet<Id>, used: &BTreeSet<Id>| -> Vec<AddOn> {
             on.union(used).map(|id| AddOn { id: *id, used: used.contains(id) || Some(*id) == judged }).collect()
         };
         Report {
             v: 1,
+            measure: MEASURE,
             models,
             code,
             plans,
             providers: self.providers.into_iter().collect(),
-            extensions: add_ons(&setup.extensions, &self.extensions),
-            connectors: add_ons(&setup.connectors, &self.connectors),
+            extensions: setup.map(|setup| add_ons(&setup.extensions, &self.extensions)),
+            connectors: setup.map(|setup| add_ons(&setup.connectors, &self.connectors)),
         }
     }
 }

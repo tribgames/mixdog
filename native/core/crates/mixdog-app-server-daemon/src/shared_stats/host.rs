@@ -50,9 +50,20 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 
 /// The plan as a signed-in account or a reading of its limits names it.
 fn told_plan(value: &Value) -> Option<&str> {
-    let named = |value: &Value| value.as_str().map(str::to_owned).is_some();
-    let plan = ["plan", "planType", "tier"].into_iter().filter_map(|key| value.get(key)).find(|value| named(value) || value.get("name").is_some_and(named))?;
-    plan.as_str().or_else(|| plan.get("name")?.as_str())
+    let mut plans = ["plan", "planType", "tier"].into_iter().filter_map(|key| value.get(key));
+    plans.find_map(|plan| plan.as_str().or_else(|| plan.get("name")?.as_str()))
+}
+
+/// How far the weekly limit of `history` is used up, and what a percent of it is worth: both of a limit read lately alone, as
+/// the last window of a subscription may be months old.
+pub(super) fn week_of(history: &Value, now: f64) -> (Option<u32>, Option<f64>) {
+    let (focus, summary) = (&history["focus"], &history["summary"]);
+    if !focus["readAt"].as_f64().is_some_and(|at| now - at < READING_MS) {
+        return (None, None);
+    }
+    let week = focus["usedPct"].as_f64().filter(|used| (0.0..=100.0).contains(used)).map(|used| used.round() as u32);
+    let worth = summary["costPerPercent"].as_f64().filter(|_| summary["estimateSamples"].as_u64().is_some_and(|samples| samples >= MIN_SAMPLES));
+    (week, worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd)))
 }
 
 impl HostFacts {
@@ -93,7 +104,7 @@ impl HostFacts {
         None
     }
 
-    /// How far the weekly limit is used up, and what a percent of it is worth.
+    /// [`week_of`] the account.
     async fn week(&self, provider: &str, account: String) -> Option<(Option<u32>, Option<f64>)> {
         let options = QuotaHistoryOptions {
             provider: Some(provider.to_owned()),
@@ -108,11 +119,7 @@ impl HostFacts {
         if text(selection, "provider") != provider || text(selection, "account") != account || !matches!(text(selection, "label"), "7D" | "W") {
             return None;
         }
-        let (focus, summary) = (&history["focus"], &history["summary"]);
-        let read = focus["readAt"].as_f64().is_some_and(|at| now as f64 - at < READING_MS);
-        let week = focus["usedPct"].as_f64().filter(|used| read && (0.0..=100.0).contains(used)).map(|used| used.round() as u32);
-        let worth = summary["costPerPercent"].as_f64().filter(|_| summary["estimateSamples"].as_u64().is_some_and(|samples| samples >= MIN_SAMPLES));
-        Some((week, worth.map(|usd| (usd * 1000.0).round() / 1000.0).filter(|usd| (0.001..=1000.0).contains(usd))))
+        Some(week_of(&history, now as f64))
     }
 }
 

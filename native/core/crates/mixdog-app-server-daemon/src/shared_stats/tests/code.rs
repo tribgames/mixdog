@@ -5,6 +5,7 @@ use std::process::Command;
 
 use mixdog_core_review::turn_review::LaneDisk;
 use mixdog_core_review::turn_review::Store;
+use mixdog_ledger::share::Sent;
 use mixdog_ledger::share::Written;
 
 use super::*;
@@ -74,8 +75,14 @@ impl Work {
     /// What is noted of the turns `sessions` had since `from`.
     pub(super) async fn noted(&self, sessions: &[&str], known: &[(i64, Written)]) -> Vec<(i64, Written)> {
         let code = code(self.dir.path());
-        let turns: Vec<_> = sessions.iter().map(|session| (real_now() - HOUR, (*session).to_owned(), format!("turn of {session}"))).collect();
-        code.written(code.changes(&turns, (0, i64::MAX)).await, known.to_vec(), |_| 0).await
+        let mut sent = Vec::new();
+        for session in sessions {
+            for record in self.records.load_turn_change_records(session).await.iter() {
+                let checkpoint = record["checkpointId"].as_str().unwrap().to_owned();
+                sent.push(Sent { at: real_now() - HOUR, session: (*session).to_owned(), turn: format!("turn of {session}"), checkpoint });
+            }
+        }
+        code.written(code.changes(&sent, (0, i64::MAX)).await, known.to_vec(), |_| 0).await
     }
 
     /// Path, written and kept of each file that can be measured.
@@ -110,6 +117,7 @@ async fn lines_that_stand_a_week_later_are_kept_wherever_they_went() {
         work.write("a", &top, path, &lines("a", 0..4)).await;
     }
     work.write("a", &top, "old name.rs", &format!("{}{}", lines("before", 0..20), lines("a", 0..4))).await;
+    work.write("a", &top, "fresh.rs", &lines("fresh", 0..4)).await;
     let noted = work.noted(&["a"], &[]).await;
     work.commit();
     put(&top, "rewritten.rs", &format!("{}{}", lines("a", 0..1), lines("person", 0..9)));
@@ -119,13 +127,34 @@ async fn lines_that_stand_a_week_later_are_kept_wherever_they_went() {
     put(&top, "deleted.rs/a folder now", "text\n");
     std::fs::create_dir(top.join("moved")).unwrap();
     std::fs::rename(top.join("old name.rs"), top.join("moved/new name.rs")).unwrap();
+    std::fs::rename(top.join("fresh.rs"), top.join("moved/fresh.rs")).unwrap();
     work.commit();
     // What stands in the work tree alone is no committed state, and no file of it is read.
     put(&top, "kept.rs", "");
     assert_eq!(
-        work.standing(noted).await,
-        [row("deleted.rs", 4, 0), row("kept.rs", 5, 5), row("old name.rs", 4, 4), row("reformatted.rs", 4, 4), row("rewritten.rs", 4, 1)]
+        work.standing(noted.clone()).await,
+        [
+            row("deleted.rs", 4, 0),
+            row("fresh.rs", 4, 4),
+            row("kept.rs", 5, 5),
+            row("old name.rs", 4, 4),
+            row("reformatted.rs", 4, 4),
+            row("rewritten.rs", 4, 1)
+        ]
     );
+    // Without the commit they were written on, nobody knows whether a file that is not there was moved.
+    let lost = noted.into_iter().map(|(day, file)| (day, Written { base: "1".repeat(40), ..file })).collect();
+    assert_eq!(work.standing(lost).await, [row("kept.rs", 5, 5), row("reformatted.rs", 4, 4), row("rewritten.rs", 4, 1)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_is_the_turns_that_names_its_checkpoint() {
+    let work = Work::new(&[]);
+    work.write("a", &work.top.clone(), "a.rs", &lines("a", 0..4)).await;
+    let code = code(work.dir.path());
+    let sent = |checkpoint: &str| [Sent { at: real_now(), session: "a".to_owned(), turn: "turn".to_owned(), checkpoint: checkpoint.to_owned() }];
+    assert!(code.changes(&sent("another"), (0, i64::MAX)).await.is_empty());
+    assert_eq!(code.changes(&sent("a-a.rs"), (0, i64::MAX)).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -140,21 +169,40 @@ async fn what_was_never_committed_is_not_measured_until_something_is() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_branch_that_is_gone_counts_only_where_it_was_merged() {
-    let work = Work::new(&[]);
+async fn what_was_written_on_a_branch_that_is_gone_or_on_none_is_never_measured_against_another() {
+    // `main` has the same paths, with none of the lines.
+    let work = Work::new(&["open.rs", "squashed.rs", "dropped.rs", "detached.rs", "loose.rs"].map(|path| (path, "fn of_main() {}\n")));
     let top = work.top.clone();
     let mut noted = Vec::new();
     for branch in ["open", "squashed", "dropped"] {
         work.git(&["checkout", "-q", "-b", branch, "main"]);
         work.write(branch, &top, &format!("{branch}.rs"), &lines("a", 0..4)).await;
+        if branch == "dropped" {
+            work.commit();
+        }
         noted.extend(work.noted(&[branch], &[]).await);
-        work.commit();
+        if branch != "dropped" {
+            work.commit();
+        }
     }
+    // Noted before its commit, and after it.
+    for (name, commits) in [("detached", false), ("loose", true)] {
+        work.git(&["checkout", "-q", "--detach", "main"]);
+        work.write(name, &top, &format!("{name}.rs"), &lines("a", 0..4)).await;
+        if commits {
+            work.commit();
+        }
+        noted.extend(work.noted(&[name], &[]).await);
+        if !commits {
+            work.commit();
+        }
+    }
+    assert_eq!(noted.len(), 5);
     work.git(&["checkout", "-q", "main"]);
     work.git(&["merge", "-q", "--squash", "squashed"]);
     work.commit();
     work.git(&["branch", "-q", "-D", "squashed", "dropped"]);
-    assert_eq!(work.standing(noted.clone()).await, [row("open.rs", 4, 4), row("squashed.rs", 4, 4)]);
+    assert_eq!(work.standing(noted.clone()).await, [row("open.rs", 4, 4)]);
 
     std::fs::rename(&top, work.dir.path().join("elsewhere")).unwrap();
     assert_eq!(work.standing(noted).await, [], "the repository is gone");
@@ -169,6 +217,7 @@ async fn the_work_tree_of_an_agent_is_followed_into_main() {
     let noted = work.noted(&["worker"], &[]).await;
     git_at(&tree, real_now() + MINUTE, &["add", "-A"]);
     git_at(&tree, real_now() + MINUTE, &["commit", "-q", "-m", "c"]);
+    let committed = work.noted(&["worker"], &[]).await;
     assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 6, 6)], "on its own branch");
     work.git(&["merge", "-q", "--no-ff", "-m", "m", "worker"]);
     work.git(&["worktree", "remove", tree.to_str().unwrap()]);
@@ -176,7 +225,8 @@ async fn the_work_tree_of_an_agent_is_followed_into_main() {
     work.commit();
     assert_eq!(work.standing(noted.clone()).await, [row("a.rs", 6, 3)], "merged, and main went on");
     work.git(&["branch", "-q", "-D", "worker"]);
-    assert_eq!(work.standing(noted).await, [row("a.rs", 6, 3)]);
+    assert_eq!(work.standing(committed).await, [row("a.rs", 6, 3)], "its commit is known to be merged");
+    assert_eq!(work.standing(noted).await, [], "nobody knows what became of it");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -237,6 +287,6 @@ async fn the_code_of_a_day_is_in_the_report_of_a_week_later_and_goes() {
     let date = chrono::DateTime::from_timestamp_millis((day + 7) * DAY).unwrap().format("%Y-%m-%d").to_string();
     assert!(sent[1].url.ends_with(&date), "{}", sent[1].url);
     let code = json!([{ "role": "lead", "provider": "anthropic", "model": "claude-opus-4-5", "effort": "high", "lang": "rust", "written": 4, "kept": 4, "usd": 0.1, "ms": 9000, "tokens": 1000 }]);
-    assert_eq!(bodies[1], json!({ "v": 1, "models": [], "code": code, "plans": [], "providers": [], "extensions": [], "connectors": [] }));
+    assert_eq!(bodies[1], json!({ "v": 1, "measure": 1, "models": [], "code": code, "plans": [], "providers": [] }));
     assert!(rig.stored("share:code:").is_empty() && rig.stored("share:spent:").is_empty());
 }

@@ -1,9 +1,12 @@
 //! The words a report may hold: the names of the app's own agents, models, plans, extensions and connectors. An [`Id`] can only
 //! be one of them, so what the person or a provider named never gets into a report.
 
+use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::LazyLock;
+use std::sync::PoisonError;
+use std::sync::RwLock;
 
 use serde::Deserialize;
 use serde::Serialize;
@@ -13,6 +16,7 @@ use serde::Serialize;
 #[serde(transparent)]
 pub struct Id(&'static str);
 
+#[cfg(test)]
 impl Id {
     pub fn as_str(self) -> &'static str {
         self.0
@@ -23,10 +27,11 @@ const AGENTS: [&str; 11] =
     ["lead", "web-search", "explore", "maintainer", "worker", "heavy-worker", "reviewer", "advisor", "security", "front-worker", "writer"];
 const EXTENSIONS: [&str; 11] = ["git", "memory", "browser", "computer", "office", "media", "tidy", "localProvider", "autoEffort", "visualize", "voice"];
 /// The subscriptions, by the provider ids they are signed in under.
-const SUBSCRIPTIONS: [(&str, &str); 11] = [
+const SUBSCRIPTIONS: [(&str, &str); 12] = [
     ("anthropic-oauth", "anthropic"),
     ("openai-oauth", "openai"),
     ("acp-antigravity", "antigravity"),
+    ("acp-antigravity-cli", "antigravity"),
     ("antigravity-oauth", "antigravity"),
     ("grok-oauth", "xai"),
     ("opencode-go-oauth", "opencode"),
@@ -38,16 +43,28 @@ const SUBSCRIPTIONS: [(&str, &str); 11] = [
 ];
 pub const API: Id = Id("api");
 pub const LOCAL: Id = Id("local");
-/// The plans, in the words the providers use for them where the app reads them.
-const TIERS: [(&str, &[&str]); 4] = [
-    ("anthropic", &["pro", "max", "ultra"]),
-    ("openai", &["plus", "prolite", "pro", "promax"]),
-    ("antigravity", &["g1-pro-tier", "g1-ultra-tier"]),
-    ("meta", &["everyday", "high", "power", "maximum"]),
-];
+
+#[derive(Deserialize)]
+struct Plan {
+    provider: &'static str,
+    told: &'static str,
+    tier: Option<&'static str>,
+}
+
+/// The plans by the words the app reads for them (the server's `catalogue/tiers.json`).
+static TIERS: LazyLock<HashMap<(&'static str, String), &'static str>> = LazyLock::new(|| {
+    let plans: Vec<Plan> = serde_json::from_str(include_str!("tiers.json")).expect("the list of plans");
+    plans.into_iter().filter_map(|plan| Some(((plan.provider, word(plan.told)), plan.tier?))).collect()
+});
+
+fn word(told: &str) -> String {
+    told.trim().to_lowercase()
+}
 
 /// The public models the server knows (its `catalogue/models.json`, by `scripts/update-models.mjs` there).
 static MODELS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| serde_json::from_str(include_str!("models.json")).expect("the list of public models"));
+/// Those the server came to know since ([`learn`]).
+static NEW_MODELS: RwLock<BTreeSet<&'static str>> = RwLock::new(BTreeSet::new());
 
 #[derive(Deserialize)]
 struct Language {
@@ -99,8 +116,22 @@ pub fn signed_in_as(subscription: Id) -> impl Iterator<Item = &'static str> {
 
 /// The public model a served one is: by its own name, else without the route, window and date a provider adds to it.
 pub fn model(name: &str) -> Option<Id> {
-    let known = |name: &str| MODELS.get(name.to_lowercase().as_str()).map(|id| Id(id));
+    let new = NEW_MODELS.read().unwrap_or_else(PoisonError::into_inner);
+    let known = |name: &str| {
+        let name = name.to_lowercase();
+        MODELS.get(name.as_str()).or_else(|| new.get(name.as_str())).map(|id| Id(id))
+    };
     known(name).or_else(|| known(&mixdog_ai::registry::accounting::normalize_served_model_id(name)))
+}
+
+/// Takes the public models a published file names as new, and no others, from here on. The file's signature was checked.
+pub fn learn<'a>(models: impl Iterator<Item = &'a str>) {
+    let plain = |name: &&str| (1..=100).contains(&name.len()) && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte));
+    let mut new = NEW_MODELS.write().unwrap_or_else(PoisonError::into_inner);
+    // An `Id` is for good, so a name is kept for good, once; the list is that of 60 days.
+    let kept = |name: &str| new.get(name).copied().unwrap_or_else(|| Box::leak(name.to_owned().into_boxed_str()));
+    let learned = models.filter(plain).map(|name| kept(&name.to_lowercase())).collect();
+    *new = learned;
 }
 
 /// The language of the file at `path`, by its extension.
@@ -111,12 +142,5 @@ pub fn language(path: &str) -> Id {
 
 /// The plan a provider told in its own words.
 pub fn tier(subscription: Id, told: &str) -> Option<Id> {
-    let (_, tiers) = TIERS.iter().find(|(id, _)| *id == subscription.0)?;
-    let told = told.trim().to_lowercase();
-    let word = match told.as_str() {
-        "google ai pro" => "g1-pro-tier",
-        "google ai ultra" => "g1-ultra-tier",
-        told => told.strip_prefix("muse ").unwrap_or(told),
-    };
-    find(tiers, word)
+    TIERS.get(&(subscription.0, word(told))).map(|id| Id(id))
 }

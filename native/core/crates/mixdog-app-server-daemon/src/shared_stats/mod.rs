@@ -19,8 +19,9 @@ mod tests;
 /// is counted and nothing is asked of anybody.
 pub const SERVER: &str = "";
 
-/// The Ed25519 key the published files are signed with (base64url). This one signs the invented samples of the server's
-/// repository and nothing else; it is replaced together with [`SERVER`].
-pub const PUBLIC_KEY: &str = "3OomhpYo6kmOW9p0pxkHX-BYLlVK3IM6HdhtVsOmex0";
+/// The Ed25519 keys a published file may be signed with (base64url): the one in use and, once it is known, the next, so that a
+/// key can be exchanged without a gap. This one signs the invented samples of the server's repository and nothing else; it is
+/// replaced together with [`SERVER`].
+pub const PUBLIC_KEYS: &[&str] = &["b7Nol7wDqMVn4oAn6IChpe0FDpMXi4lQ4Um8g1AOyaE"];
 
 const DOMAIN: &str = "stats";

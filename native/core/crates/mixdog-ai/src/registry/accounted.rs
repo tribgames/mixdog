@@ -809,7 +809,6 @@ impl ModelStream for AccountedStream {
                     generation_ms: report.output_at.map(|at| (ended - at) as f64),
                     stream_ended_at: ended,
                     settled_wall,
-                    ends_turn: !matches!(stop, Some(StopReason::ToolUse | StopReason::ContinueTurn)),
                     ..Completed::default()
                 };
                 self.leave_wire();

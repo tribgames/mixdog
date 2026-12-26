@@ -129,13 +129,13 @@ pub struct ShareTag {
     pub thread: String,
     /// The task the send belongs to.
     pub turn: String,
+    /// The change record of the task's turn is kept under it.
+    pub checkpoint: String,
     /// The row is the request's outcome, not an attempt it gave up or one the user cancelled.
     pub request: bool,
     /// How long the task has taken so far.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_ms: Option<u64>,
-    /// The task ended with this request, by itself.
-    pub ended: bool,
 }
 
 /// What a usage object says (`usage.inputTokens` and friends); `input_tokens`
@@ -269,8 +269,6 @@ pub struct Completed {
     pub stream_ended_at: i64,
     /// Explicit wall-clock interval `(start_ms, end_ms)` of a multi-send upstream prompt settled on this send.
     pub settled_wall: Option<(i64, i64)>,
-    /// The model asked for nothing more: with this answer the turn is over.
-    pub ends_turn: bool,
 }
 
 /// How a send ended.
@@ -783,8 +781,11 @@ impl SendAccounting {
         let outcome = match make_usage_record_inner(&args, speed_tier, deferred, self.pricing.as_ref(), self.new_id.as_ref()) {
             Ok(mut built) => {
                 let request = matches!(row.outcome, Some(RowOutcome::Completed { .. } | RowOutcome::Failed { .. }));
-                let ended = request && completed.is_some_and(|completed| completed.ends_turn);
-                built.share = self.share.clone().map(|share| ShareTag { request, ended, task_ms: mixdog_rt::uses::task_ms(&share.turn), ..share });
+                // A deferred step used nothing yet: the request that settles its prompt has it all.
+                built.share = self.share.clone().filter(|_| !deferred).map(|share| {
+                    let (checkpoint, ms) = mixdog_rt::uses::task(&share.turn).unzip();
+                    ShareTag { request, checkpoint: checkpoint.unwrap_or_default(), task_ms: ms, ..share }
+                });
                 sink.record_queued(built).await
             }
             Err(error) => Err(error),

@@ -30,6 +30,7 @@ use mixdog_ledger::share::State;
 use mixdog_ledger::share::Ticket;
 use serde_json::Value;
 
+use super::catalogue;
 use super::catalogue::Id;
 use super::code::Code;
 use super::published;
@@ -76,8 +77,8 @@ pub trait AppFacts: Send + Sync {
 pub struct Parts {
     /// [`super::SERVER`]
     pub address: String,
-    /// [`super::PUBLIC_KEY`]
-    pub key: String,
+    /// [`super::PUBLIC_KEYS`]
+    pub keys: Vec<String>,
     pub http: Arc<dyn mixdog_ai::transport::HttpSend>,
     pub ledger: Arc<dyn LedgerAccess>,
     pub app: Arc<dyn AppFacts>,
@@ -87,7 +88,7 @@ pub struct Parts {
 
 pub struct House {
     server: Server,
-    key: String,
+    keys: Vec<String>,
     ledger: Arc<dyn LedgerAccess>,
     app: Arc<dyn AppFacts>,
     code: Code,
@@ -146,7 +147,6 @@ fn failed(error: impl std::fmt::Display) -> Failed {
     error.to_string()
 }
 
-/// A random part of `span`.
 fn some_of(span: i64) -> i64 {
     rand::random_range(0..=span)
 }
@@ -169,13 +169,13 @@ fn next_step(control: &Control, now: i64) -> Option<Step> {
 
 impl House {
     pub fn new(parts: Parts) -> Arc<Self> {
-        let Parts { address, key, http, ledger, app, code, now } = parts;
+        let Parts { address, keys, http, ledger, app, code, now } = parts;
         if !address.is_empty() {
             mixdog_rt::uses::offer();
         }
         Arc::new(Self {
             server: Server { address, http },
-            key,
+            keys,
             ledger,
             app,
             code,
@@ -233,8 +233,21 @@ impl House {
         self.standing().await
     }
 
+    /// Learns whether the person takes part before the first request is counted, so that what is used until then is noted.
+    pub(super) async fn resume(&self) -> Result<(), Failed> {
+        if self.control(false).await?.state.is_some() {
+            mixdog_rt::uses::listen(true);
+        }
+        Ok(())
+    }
+
     /// Looks for what is due at quiet moments, never while the app starts.
     pub fn register(self: Arc<Self>, schedule: &Arc<MaintenanceSchedule>) {
+        let house = self.clone();
+        drop(mixdog_rt::spawn("stats.resume", mixdog_rt::TaskClass::Work, async move {
+            // Without it the first counted request tells.
+            let _ = house.resume().await;
+        }));
         let options = TaskOptions {
             interval: Duration::from_secs(60),
             initial_delay: Duration::from_secs(300),
@@ -307,8 +320,8 @@ impl House {
             return Ok(());
         }
         let open = state.end_of(state.sealed);
-        let turns = self.read(move |conn| share::turns(conn, open, to)).await?;
-        let changes = self.code.changes(&turns, (from, to)).await;
+        let sent = self.read(move |conn| share::sent(conn, open, to)).await?;
+        let changes = self.code.changes(&sent, (from, to)).await;
         let known = if changes.is_empty() { Vec::new() } else { self.read(|conn| share::code(conn, None)).await? };
         let files = self.code.written(changes, known, |ts| state.day_of(ts)).await;
         let epoch = state.epoch.clone();
@@ -330,7 +343,7 @@ impl House {
         let mut closed = Vec::new();
         if !code.is_empty() && !days.contains_key(&last) {
             // A day without a request tells nothing but this.
-            let body = Tally::default().report(&Setup::default(), Vec::new(), std::mem::take(&mut code)).body();
+            let body = Tally::default().report(None, Vec::new(), std::mem::take(&mut code)).body();
             closed.push((last, Closed { report: Some(Sealed { body, due: now + some_of(SPREAD) }), ..Closed::default() }));
         }
         days.retain(|day, _| last - day < LATE_DAYS);
@@ -343,13 +356,15 @@ impl House {
                 let wrote: BTreeSet<String> = self.read(move |conn| share::code(conn, Some(day))).await?.into_iter().map(|(_, file)| file.turn).collect();
                 let tasks = tally.spent(&wrote);
                 let code = if day == last { std::mem::take(&mut code) } else { Vec::new() };
-                closed.push((day, Closed { report: Some(Sealed { body: tally.report(&setup, plans, code).body(), due: now + some_of(SPREAD) }), tasks }));
+                closed.push((day, Closed { report: Some(Sealed { body: tally.report(Some(&setup), plans, code).body(), due: now + some_of(SPREAD) }), tasks }));
             }
         }
         self.write(move |conn| share::seal(conn, &state.epoch, state.sealed, last, &closed)).await
     }
 
     async fn tallies(&self, state: &State, last: i64, waited_for: bool) -> Result<BTreeMap<i64, Tally>, Failed> {
+        let figures = self.kept(DAILY, waited_for).await?.0.and_then(|file| published::open(&file, &self.keys, DAILY));
+        catalogue::learn(figures.iter().flat_map(published::new_models));
         let state = state.clone();
         let read = move |conn: &Connection| {
             let mut days: BTreeMap<i64, Tally> = BTreeMap::new();
@@ -378,7 +393,7 @@ impl House {
         let (day, tally) = days.pop_first().unwrap_or((today, Tally::default()));
         let used: Vec<Id> = tally.providers().iter().copied().collect();
         let (setup, plans) = tokio::join!(self.app.setup(), self.app.plans(&used));
-        Ok(Some(Next { day: day_text(day), body: tally.report(&setup, plans, Vec::new()).body(), closed: false }))
+        Ok(Some(Next { day: day_text(day), body: tally.report(Some(&setup), plans, Vec::new()).body(), closed: false }))
     }
 
     /// Asks of the server what is due, one after the other, while the lease is this core's.
@@ -546,7 +561,7 @@ impl House {
         let asked = Asked { at: now, etag: answer.header("etag").map_or(known, str::to_owned) };
         let file = match answer.status {
             200 => {
-                let file = String::from_utf8(answer.body).ok().filter(|file| published::open(file, &self.key, period).is_some());
+                let file = String::from_utf8(answer.body).ok().filter(|file| published::open(file, &self.keys, period).is_some());
                 let Some(file) = file else { return Ok(false) };
                 Some(file)
             }
@@ -567,7 +582,7 @@ impl House {
         let fresh = if self.kept(period, true).await?.0.is_some() { FRESH } else { NONE_FRESH };
         let unreachable = !self.fetch(period, now, |asked| (0..fresh).contains(&(now - asked))).await?;
         let (kept, asked) = self.kept(period, true).await?;
-        let figures = kept.and_then(|file| published::open(&file, &self.key, period));
+        let figures = kept.and_then(|file| published::open(&file, &self.keys, period));
         Ok(Figures { checked_at: asked.filter(|_| figures.is_some()).map(|asked| asked.at), figures, unreachable })
     }
 }
