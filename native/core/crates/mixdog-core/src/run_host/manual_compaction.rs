@@ -20,12 +20,12 @@ use async_trait::async_trait;
 use mixdog_agent::cancel::Cancel;
 use mixdog_agent::compact::blob_reads::BlobReads;
 use mixdog_agent::compact::estimate::MessageMeter;
-use mixdog_agent::compact::execution_tail::verbatim_allowance;
 use mixdog_agent::compact::prep::{PrepLimits, SwapPoint};
 use mixdog_agent::compact::pressure::{
     Archived, CommitInput, CompactionPlan, Route, StatusInput, SummaryFacts, TRANSCRIPT_MOVED_ERROR, TranscriptSigner, UsageSnapshotArgs, commit_compaction,
     compaction_plan, failed_compaction, invalidate_provider_context_baseline, provider_token_ratio, record_context_usage_snapshot, usage_totals,
 };
+use mixdog_agent::compact::sizes::{CompactSizes, in_window};
 use mixdog_agent::compact::tool_schema::RequestTools;
 use mixdog_agent::env::{Clock, CompactError, CompactOutput, CompactRequest, CompactTrigger};
 use mixdog_agent::message::AgentMessage;
@@ -494,11 +494,12 @@ fn replacement_rows(context: &[(ItemId, Value)], output: &CompactOutput) -> (Vec
     (replacement, compacted_rows)
 }
 
-fn prep_limits(plan: &CompactionPlan) -> PrepLimits {
+fn prep_limits(plan: &CompactionPlan, header: &Header) -> PrepLimits {
+    let sizes = CompactSizes::of(super::compaction_world::is_agent_owner(header));
     PrepLimits {
         trigger_tokens: plan.trigger_tokens as u64,
         budget_tokens: plan.budget as u64,
-        verbatim_tokens: verbatim_allowance(plan.boundary as u64, plan.token_calibration),
+        verbatim_tokens: in_window(sizes.recent_work, plan.boundary as u64, plan.token_calibration),
         token_calibration: plan.token_calibration,
     }
 }
@@ -515,7 +516,8 @@ async fn take_prepared(
 ) -> Option<mixdog_agent::compact::prep::PreparedSummary> {
     let (provider, model) = route_of(header);
     let tail_tokens = |tail: &[AgentMessage]| compactor.held_tokens(tail);
-    let point = SwapPoint { session: thread.as_str(), messages, provider: &provider, model: &model, limits: prep_limits(plan), tail_tokens: &tail_tokens };
+    let point =
+        SwapPoint { session: thread.as_str(), messages, provider: &provider, model: &model, limits: prep_limits(plan, header), tail_tokens: &tail_tokens };
     tokio::select! {
         biased;
         () = cancel.cancelled() => None,
@@ -758,7 +760,7 @@ impl HostManualCompaction {
             messages: &messages,
             provider: &provider,
             model: &model,
-            limits: prep_limits(&plan),
+            limits: prep_limits(&plan, &snapshot.header),
             tail_tokens: &tail_tokens,
         };
         prep.idle(&point, can_prepare, &wanted, move |spent| {

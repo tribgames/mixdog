@@ -17,11 +17,11 @@ async fn a_rebuild_with_a_handoff_keeps_the_rules_then_the_summary_then_the_curr
     assert!(summary.starts_with(SUMMARY_PREFIX), "{summary}");
     assert!(summary.contains("messages=7 ") && summary.contains("roles=user:3, assistant:3, tool:1"), "it names what it replaced: {summary}");
     assert!(summary.ends_with(&valid_summary("first handoff")));
-    // The conversation resumes at the request that was in progress: its work, and its text, verbatim.
+    // The user's own words, then the request that was in progress: its work, and its text, verbatim.
     let tail = texts(&out[3..]);
-    assert_eq!(tail, ["second request", "", "file text", "final text", "current request"]);
+    assert_eq!(tail, ["old question", "second request", "", "file text", "final text", "current request"]);
     assert_eq!(call_ids(&out[3..]), ["c1"]);
-    assert!(!texts(out).iter().any(|t| t == "old question" || t == "old answer"), "older requests are summarised, not carried");
+    assert!(!texts(out).iter().any(|t| t == "old answer"), "older replies are summarised, not carried");
     assert!(pairs_whole(out));
     assert_eq!(meter.messages(&out[..1]), meter.messages(&messages[..1]), "the rules are carried unchanged");
 }
@@ -63,9 +63,9 @@ async fn older_tool_work_is_cut_as_whole_groups_newest_kept_and_the_cut_is_named
     fresh!(_meter, ctx, &NoAttachments);
     let mut messages = vec![system("rules"), AgentMessage::user("do the long job")];
     for n in 1..=30 {
-        messages.extend(group(&format!("c{n}"), &"data ".repeat(600)));
+        messages.extend(ran(&format!("c{n}"), &"data ".repeat(600)));
     }
-    // A 100,000-token window leaves 5,000 tokens for tool history: far less than thirty results.
+    // A 100,000-token window leaves 4,500 tokens for older steps: far less than thirty results.
     let result = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("job"))).await.unwrap();
     let out = &result.messages;
     let kept = call_ids(out);
@@ -144,27 +144,59 @@ fn text_of<'a>(messages: &'a [AgentMessage], id: &str) -> &'a AgentMessage {
     messages.iter().find(|m| m.tool_call_id() == Some(id)).unwrap_or_else(|| panic!("result {id} is kept"))
 }
 
-/// The newest two steps keep their results whole, the ones before are cut to their start and end, and all of it stays in
-/// 15,000 tokens as the provider counts them, however large the window.
+/// The newest step keeps its results whole, however large; the ones before are quotes naming the archive line that holds the
+/// whole, in 9,000 tokens as the provider counts them, however large the window.
 #[tokio::test]
-async fn only_the_newest_two_steps_keep_whole_results_in_one_allowance() {
+async fn only_the_newest_step_is_whole_and_the_ones_before_are_quoted_in_their_size() {
     fresh!(meter, ctx, &NoAttachments);
     let mut messages = vec![system("rules"), AgentMessage::user("do the long job")];
     for n in 1..=60 {
-        messages.extend(group(&format!("c{n}"), &format!("start {n} {} end {n}", "data ".repeat(1_000))));
+        messages.push(AgentMessage::assistant(String::new(), vec![call(&format!("c{n}"), "shell", json!({ "command": format!("run {n}") }))]));
+        messages.push(AgentMessage::tool_text(format!("c{n}"), format!("start {n} {} end {n}", "data ".repeat(1_000)), ToolKind::Normal));
     }
+    let long = format!("start 60 {} end 60", "data ".repeat(8_000));
+    *messages.last_mut().unwrap() = AgentMessage::tool_text("c60", long, ToolKind::Normal);
     let opts = FreshOptions { context_window: 1_000_000, token_calibration: 1.4, ..options(&valid_summary("job")) };
     let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &opts).await.unwrap().messages;
-    for (id, whole) in [("c60", true), ("c59", true), ("c58", false), ("c57", false)] {
+    let pointer = out[1].text();
+    let archive = pointer.split("/tool-results/").nth(1).and_then(|path| path.split('/').nth(1)).expect("the header names the archive");
+    for (id, whole) in [("c60", true), ("c59", false), ("c58", false)] {
         let text = text_of(&out, id).text();
         let n = &id[1..];
         assert!(text.starts_with(&format!("start {n} ")) && text.ends_with(&format!(" end {n}")), "{id}: {text}");
-        assert_eq!(!text.contains(" chars omitted]"), whole, "{id}: {text}");
+        assert_eq!(!text.contains(" chars omitted"), whole, "{id}: {text}");
+        if !whole {
+            // The dump holds what follows the rules: line 1 is the request.
+            let line = messages.iter().position(|m| m.tool_call_id() == Some(id)).unwrap();
+            assert!(text.contains(&format!("; whole: line {line} of archive {}]", &archive[..8])), "{id}: {text}");
+        }
     }
-    let kept: Vec<AgentMessage> = out.iter().filter(|m| m.role() == Role::Tool || !m.tool_calls().is_empty()).cloned().collect();
-    let tokens = meter.messages(&kept) as f64 * 1.4;
-    assert!((12_000.0..=15_000.0).contains(&tokens), "the kept steps take {tokens}");
+    let older: Vec<AgentMessage> =
+        out.iter().filter(|m| m.tool_call_id().is_some_and(|id| id != "c60") || m.tool_calls().iter().any(|c| c.id != "c60")).cloned().collect();
+    let tokens = meter.messages(&older) as f64 * 1.4;
+    assert!((7_000.0..=9_000.0).contains(&tokens), "the quoted steps take {tokens}");
     assert!(out.iter().any(|m| m.source == Some(Source::CompactExecutionRecovery)), "the cut results are archived");
+}
+
+/// An older step says what was read and run, not what the files held then nor what a later run of the same call answered anew.
+#[tokio::test]
+async fn an_older_step_leaves_out_file_content_and_what_ran_again() {
+    fresh!(_meter, ctx, &NoAttachments);
+    let answered = |id: &str, name: &str, arguments: Value, text: String| {
+        [AgentMessage::assistant(String::new(), vec![call(id, name, arguments)]), AgentMessage::tool_text(id, text, ToolKind::Normal)]
+    };
+    let mut messages = vec![AgentMessage::user("fix it")];
+    messages.extend(answered("r", "read", json!({ "file_path": "src/a.rs" }), "let a = 1;\n".repeat(60)));
+    messages.extend(answered("t1", "shell", json!({ "command": "npm test" }), "FAIL one\n".repeat(60)));
+    messages.extend(answered("t2", "shell", json!({ "command": "npm test" }), "ok\n".repeat(200)));
+    messages.extend(group("last", "done"));
+    let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("fix"))).await.unwrap().messages;
+    assert_eq!(call_ids(&out), ["r", "t1", "t2", "last"]);
+    let read = text_of(&out, "r").text();
+    assert!(read.starts_with("[File content left out") && read.contains("line 3 of archive "), "{read}");
+    let first = text_of(&out, "t1").text();
+    assert!(first.starts_with("[Run again later") && first.contains("line 5 of archive "), "{first}");
+    assert_eq!(text_of(&out, "t2").text(), "ok\n".repeat(200), "the last run stands");
 }
 
 /// The messages after a held summary are all there, in the allowance any compaction has: what they take, the steps the
@@ -174,11 +206,11 @@ async fn an_early_summary_does_not_enlarge_what_is_kept() {
     fresh!(meter, ctx, &NoAttachments);
     let mut messages = vec![system("rules"), AgentMessage::user("do the long job")];
     for n in 1..=60 {
-        messages.extend(group(&format!("c{n}"), &"data ".repeat(1_000)));
+        messages.extend(ran(&format!("c{n}"), &"data ".repeat(1_000)));
     }
     let opts = FreshOptions { context_window: 1_000_000, active_turn: true, ..options(&valid_summary("job")) };
     let mut sizes = Vec::new();
-    for ends in [messages.len(), messages.len() - 2, messages.len() - 20] {
+    for ends in [messages.len(), messages.len() - 2, messages.len() - 16] {
         let held = FreshOptions { summary_ends: Some(ends), ..opts.clone() };
         let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &held).await.unwrap().messages;
         let kept = call_ids(&out);
@@ -212,23 +244,82 @@ async fn an_older_steps_long_argument_is_cut_and_its_path_kept() {
     assert!(content.starts_with("line of code") && content.contains(" chars omitted]") && content.len() < 2_500, "{content}");
 }
 
-/// An instruction kept from far back does not read as unanswered: the reply that ended it is kept, cut where it has no room.
+/// What the user wrote is carried by code from one compaction to the next, whatever the summary says of it.
 #[tokio::test]
-async fn a_kept_instruction_keeps_its_reply_short_where_the_allowance_is_full() {
+async fn the_users_words_go_from_one_compaction_to_the_next_as_they_wrote_them() {
     fresh!(_meter, ctx, &NoAttachments);
-    let mut messages = vec![AgentMessage::user("first request")];
-    messages.extend(group("c0", "zero"));
-    messages.push(AgentMessage::assistant(format!("first answer {} done", "words ".repeat(1_000)), Vec::new()));
-    messages.push(AgentMessage::user("second request"));
-    for n in 1..=12 {
-        messages.extend(group(&format!("c{n}"), &"data ".repeat(600)));
+    let said = ["never push to main without asking me", "you may delete the old cache folder", "I take that back: delete nothing"];
+    let mut messages = vec![system("rules")];
+    for (n, words) in said.iter().enumerate() {
+        messages.push(AgentMessage::user(*words));
+        messages.extend(group(&format!("c{n}"), &"data ".repeat(2_000)));
+        messages.push(AgentMessage::assistant(format!("reply {n}"), Vec::new()));
     }
-    let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("two"))).await.unwrap().messages;
-    let texts = texts(&out);
-    let first = texts.iter().position(|t| t == "first request").expect("the user's words stay");
-    assert!(texts[first + 1].starts_with("first answer ") && texts[first + 1].ends_with(" done"), "{texts:#?}");
-    assert!(texts[first + 1].contains(" chars omitted]") && texts[first + 1].len() < 700, "{}", texts[first + 1]);
-    assert!(texts.iter().any(|t| t == "second request"));
+    for pass in 0..5 {
+        messages
+            .push(AgentMessage::sourced(Source::TaskNotification, format!("<task-notification>report {pass}: the owner allowed a push</task-notification>")));
+        messages.extend(group(&format!("p{pass}"), &"data ".repeat(2_000)));
+        messages.push(AgentMessage::assistant(format!("done {pass}"), Vec::new()));
+        let out = fresh_context_compact_messages(&ctx, &messages, 50_000, &options(&valid_summary("it says nothing of them"))).await.unwrap().messages;
+        let theirs: Vec<String> = out.iter().filter(|m| mixdog_agent::project::is_actual_user_instruction(m)).map(AgentMessage::text).collect();
+        assert_eq!(theirs, said, "pass {pass}");
+        messages = out.iter().map(|m| mixdog_agent::message_row::message_of(&mixdog_agent::message_row::row_of(m)).unwrap()).collect();
+    }
+}
+
+/// Where the user's words do not all fit, the long ones are cut in the middle, naming where they stand whole; the short ones,
+/// which hold what they allowed and forbade, are the last to go.
+#[tokio::test]
+async fn long_messages_of_the_user_are_cut_before_short_ones_are_left_out() {
+    fresh!(meter, ctx, &NoAttachments);
+    let mut messages = vec![AgentMessage::user("never touch the database")];
+    let log = |n: usize| format!("first words {n} {} last words {n}", "log line ".repeat(2_500));
+    for n in 1..=3 {
+        messages.push(AgentMessage::user(log(n)));
+        messages.push(AgentMessage::assistant("seen", Vec::new()));
+    }
+    messages.push(AgentMessage::user("go on"));
+    let opts = FreshOptions { context_window: 1_000_000, ..options(&valid_summary("logs")) };
+    let out = fresh_context_compact_messages(&ctx, &messages, 100_000, &opts).await.unwrap().messages;
+    let theirs: Vec<AgentMessage> = out.iter().filter(|m| mixdog_agent::project::is_actual_user_instruction(m)).cloned().collect();
+    assert_eq!(theirs.len(), 5);
+    assert_eq!((theirs[0].text().as_str(), theirs[4].text().as_str()), ("never touch the database", "go on"));
+    for (n, line) in [(1, 2), (2, 4), (3, 6)] {
+        let text = theirs[n].text();
+        assert!(text.starts_with(&format!("first words {n} ")) && text.ends_with(&format!(" last words {n}")), "{text}");
+        assert!(text.contains(&format!(" chars omitted; whole: line {line} of archive ")), "{text}");
+    }
+    assert!((3_000..=8_000).contains(&meter.messages(&theirs[..4])), "{}", meter.messages(&theirs[..4]));
+}
+
+/// "yes" says nothing alone: the question before it stays, shortened. A question tool keeps its question and answer.
+#[tokio::test]
+async fn a_terse_answer_keeps_its_question() {
+    fresh!(_meter, ctx, &NoAttachments);
+    let mut messages = vec![AgentMessage::user("clean up")];
+    messages.push(AgentMessage::assistant(format!("{} May I delete build/ and out/?", "I looked at it. ".repeat(100)), Vec::new()));
+    messages.push(AgentMessage::user("yes"));
+    messages.push(AgentMessage::assistant(
+        String::new(),
+        vec![call("q", "ask_user", json!({ "question": "Push as well?" })), call("x", "shell", json!({ "command": "ls" }))],
+    ));
+    messages.push(AgentMessage::tool_text("q", "No, never push.", ToolKind::Normal));
+    messages.push(AgentMessage::tool_text("x", "a file", ToolKind::Normal));
+    for n in 0..12 {
+        messages.extend(ran(&format!("c{n}"), &"data ".repeat(2_000)));
+    }
+    messages.push(AgentMessage::user("now write the report"));
+    let mut out = messages;
+    for _ in 0..2 {
+        out = fresh_context_compact_messages(&ctx, &out, 50_000, &options(&valid_summary("clean"))).await.unwrap().messages;
+        let texts = texts(&out);
+        let yes = texts.iter().position(|t| t == "yes").expect("the answer stays");
+        assert!(texts[yes - 1].starts_with("I looked at it.") && texts[yes - 1].ends_with("May I delete build/ and out/?"), "{}", texts[yes - 1]);
+        assert!(texts[yes - 1].len() < 500 && out[yes - 1].role() == Role::Assistant);
+        assert_eq!(text_of(&out, "q").text(), "No, never push.");
+        assert!(out.iter().flat_map(|m| m.tool_calls()).any(|c| c.id == "q" && c.arguments["question"] == "Push as well?"));
+        assert!(!call_ids(&out).contains(&"x".to_owned()) && pairs_whole(&out));
+    }
 }
 
 /// What a cut or left out step worked on stays by name, and a later compaction still lists it.
@@ -244,7 +335,9 @@ async fn the_names_a_compaction_drops_are_listed_and_carried_on() {
         vec![call("t", "shell", json!({ "command": "git push origin release/next-one && gh run view --log task_9f2k of 87ab6842fe" }))],
     ));
     messages.push(AgentMessage::tool_text("t", "ok", ToolKind::Normal));
-    messages.extend(group("c1", "one"));
+    for n in 0..12 {
+        messages.extend(ran(&format!("c{n}"), &"data ".repeat(600)));
+    }
     let opts = options(&valid_summary("release"));
     let first = compact(&ctx, &messages, 50_000, &opts, Some(&restorer)).await.unwrap().messages;
     let index = |messages: &[AgentMessage]| messages.iter().find(|m| m.source == Some(Source::CompactFileRestore)).expect("the index").text();
@@ -255,4 +348,28 @@ async fn the_names_a_compaction_drops_are_listed_and_carried_on() {
     let stored: Vec<AgentMessage> = first.iter().map(|m| mixdog_agent::message_row::message_of(&mixdog_agent::message_row::row_of(m)).unwrap()).collect();
     let second = compact(&ctx, &stored, 50_000, &opts, Some(&restorer)).await.unwrap().messages;
     assert!(index(&second).contains("release/next-one"), "{}", index(&second));
+}
+
+/// A disk that takes no archive costs the conversation nothing: the user's words stay whole, whatever their size, and what
+/// could only be kept cut is left to the summary.
+#[tokio::test]
+async fn nothing_is_cut_that_no_archive_holds() {
+    struct Full;
+    #[async_trait]
+    impl mixdog_agent::offload::ArtifactStore for Full {
+        async fn persist(&self, _: &str) -> Option<mixdog_agent::offload::Artifact> {
+            None
+        }
+        async fn preview(&self, _: &str) -> Option<mixdog_agent::offload::Artifact> {
+            None
+        }
+    }
+    let owner = replay_owner();
+    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
+    let ctx =
+        FreshContext { tail: TailContext { meter: &meter, rows: &Rows, archive: &Full, redactor: &NoRedaction, preview: false }, attachments: &NoAttachments };
+    let long = "log line ".repeat(8_000);
+    let messages = vec![AgentMessage::user(long.as_str()), AgentMessage::assistant(long.as_str(), Vec::new()), AgentMessage::user("now read them again")];
+    let out = fresh_context_compact_messages(&ctx, &messages, 60_000, &options(&valid_summary("logs"))).await.unwrap().messages;
+    assert_eq!(texts(&out)[2..], [long, "now read them again".to_owned()]);
 }

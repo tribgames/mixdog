@@ -276,7 +276,7 @@ mod tests {
     struct NoSend;
     #[async_trait]
     impl ForkSender for NoSend {
-        async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        async fn send(&self, _: &SummaryRoute, _: bool) -> Result<SummaryResponse, SummaryFailure> {
             unreachable!()
         }
     }

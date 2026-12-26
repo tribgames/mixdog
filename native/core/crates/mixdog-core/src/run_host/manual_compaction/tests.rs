@@ -450,7 +450,9 @@ async fn scheduled_pre_switch_pass_respects_acp_failed_room_guard_unlike_manual_
     // it in, with no summary request of its own, and its result says a held summary was used. Off by default: on here.
     let mut idle_header = make_header("anthropic", true);
     idle_header.insert("compaction".into(), json!({ "conversationThresholdTokens": 1, "idlePrecompute": true }));
-    let idle_rows = make_rows(&base_latest);
+    let mut idle_rows = make_rows(&base_latest);
+    // What the summary stands for: the user's own words stay.
+    idle_rows[1].1["content"] = json!("완료".repeat(6_000));
     let idle_tx = Transcript { header: idle_header.clone(), rows: Mutex::new(idle_rows.clone()), commits: AtomicUsize::new(0) };
     replies.lock().unwrap().push_back(CONCISE_SUMMARY.replace("OK599", "IDLE42"));
     host.prepare_idle_on(&thread, make_snapshot(idle_header.clone(), &idle_rows), &idle_tx, &|| false).await;

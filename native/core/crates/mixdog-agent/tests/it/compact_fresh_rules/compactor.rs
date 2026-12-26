@@ -2,8 +2,13 @@
 
 use super::*;
 
+fn reload_lines(messages: &[AgentMessage]) -> Vec<String> {
+    let rows = messages.iter().filter(|m| m.source == Some(Source::CompactSkillReload));
+    rows.map(|m| m.text().split('"').nth(1).expect("a name").to_owned()).collect()
+}
+
 #[tokio::test]
-async fn compaction_keeps_the_current_used_skill_and_retires_an_unavailable_load() {
+async fn an_older_skill_becomes_a_reload_line_and_an_unavailable_load_is_retired() {
     use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
 
     struct Skills;
@@ -12,7 +17,6 @@ async fn compaction_keeps_the_current_used_skill_and_retires_an_unavailable_load
         async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
             Ok((name == "active").then(|| CurrentSkill {
                 body: "<skill>\n<name>active</name>\ncurrent instructions\n</skill>".to_owned(),
-                tools: Vec::new(),
                 result: Some(CurrentSkillResult { summary: "Loaded skill: active".to_owned(), native: None }),
             }))
         }
@@ -31,22 +35,18 @@ async fn compaction_keeps_the_current_used_skill_and_retires_an_unavailable_load
         AgentMessage::sourced(Source::Skill, "<skill>\n<name>retired</name>\nunavailable instructions\n</skill>"),
     ];
     let first = compactor.compact(request(&messages, false)).await.unwrap();
-    let bodies = mixdog_agent::skill_update::latest_skill_bodies(&first.messages);
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(bodies[0].body, "<skill>\n<name>active</name>\ncurrent instructions\n</skill>");
+    assert!(mixdog_agent::skill_update::latest_skill_bodies(&first.messages).is_empty());
+    assert_eq!(reload_lines(&first.messages), ["active"], "the skill switched off is not asked for again");
     let result = first.messages.iter().find(|m| m.tool_call_id() == Some("retired")).unwrap();
     assert!(result.text().contains("no longer available"));
     assert!(result.message.native_tool_search.is_none());
 
     let second = compactor.compact(request(&first.messages, false)).await.unwrap();
-    let second_bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
-    assert_eq!(second_bodies.len(), 1);
-    assert_eq!(second_bodies[0].body, "<skill>\n<name>active</name>\ncurrent instructions\n</skill>");
-    assert!(second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)));
+    assert_eq!(reload_lines(&second.messages), ["active"]);
 }
 
 #[tokio::test]
-async fn an_instruction_only_skill_survives_two_compactions_within_budget_without_a_reload_line() {
+async fn a_skills_reload_line_stays_over_every_pass_and_goes_once_the_newest_step_loads_it_again() {
     use mixdog_agent::compact::skills::{CurrentSkill, CurrentSkillResult, CurrentSkills};
 
     struct InstructionOnlySkill;
@@ -55,7 +55,6 @@ async fn an_instruction_only_skill_survives_two_compactions_within_budget_withou
         async fn resolve(&self, name: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
             Ok((name == "mixdog-tests").then(|| CurrentSkill {
                 body: "<skill>\n<name>mixdog-tests</name>\nRun cargo only through cargo-gate.\n</skill>".to_owned(),
-                tools: Vec::new(),
                 result: Some(CurrentSkillResult { summary: "Loaded skill: mixdog-tests".to_owned(), native: None }),
             }))
         }
@@ -75,13 +74,19 @@ async fn an_instruction_only_skill_survives_two_compactions_within_budget_withou
     after_first.push(AgentMessage::assistant("More work.", Vec::new()));
     after_first.push(AgentMessage::user("Third request."));
     let second = compactor.compact(request(&after_first, false)).await.unwrap();
-    let bodies = mixdog_agent::skill_update::latest_skill_bodies(&second.messages);
-    assert_eq!(bodies.len(), 1, "instruction-only skill body must remain after two compactions within budget");
-    assert_eq!(bodies[0].name, "mixdog-tests");
-    assert!(
-        second.messages.iter().all(|m| m.source != Some(Source::CompactSkillReload)),
-        "no reload line should appear when the skill body fits the skill budget"
-    );
+    assert_eq!(reload_lines(&second.messages), ["mixdog-tests"]);
+    let line = second.messages.iter().find(|m| m.source == Some(Source::CompactSkillReload)).unwrap();
+    assert!(!mixdog_agent::project::is_actual_user_instruction(line));
+
+    let mut reloaded = second.messages;
+    reloaded.extend([
+        AgentMessage::assistant("", vec![call("again", "Skill", json!({"name": "mixdog-tests"}))]),
+        AgentMessage::tool_text("again", "Loaded skill: mixdog-tests", ToolKind::Normal),
+        messages[2].clone(),
+    ]);
+    let third = compactor.compact(request(&reloaded, false)).await.unwrap();
+    assert_eq!(mixdog_agent::skill_update::latest_skill_bodies(&third.messages).len(), 1, "a body stays with the load that is kept");
+    assert!(reload_lines(&third.messages).is_empty());
 }
 
 #[tokio::test]
@@ -131,7 +136,6 @@ async fn compaction_restores_missing_skill_schemas_once_across_retained_loads() 
         async fn resolve(&self, _: &str, _: bool) -> Result<Option<CurrentSkill>, String> {
             Ok(Some(CurrentSkill {
                 body: "<skill>\n<name>alpha</name>\nInstructions.\n</skill>".to_owned(),
-                tools: vec!["read".to_owned()],
                 result: Some(CurrentSkillResult {
                     summary: "Loaded skill: alpha\nRequired tools unavailable: search".to_owned(),
                     native: Some(self.0.clone()),
@@ -175,9 +179,9 @@ async fn a_compaction_reports_the_summarys_usage_and_the_ids_that_left_the_conte
     assert!(!output.skipped);
     assert_eq!(output.usage.map(|u| (u.input_tokens, u.output_tokens)), Some((10, 5)));
     assert_eq!(output.summary_ms, Some(33.0));
-    assert_eq!(output.dropped_count, 2);
+    assert_eq!(output.dropped_count, 1);
     let dropped = output.dropped.expect("the transcript showed those rows");
-    assert_eq!(dropped.message_ids, ["m1", "m2"], "the old question and its answer left; the rest stayed");
+    assert_eq!(dropped.message_ids, ["m2"], "the old answer left; the user's own words stayed");
     assert!(dropped.call_ids.is_empty());
 }
 

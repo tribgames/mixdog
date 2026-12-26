@@ -689,6 +689,7 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
             compact_budget_tokens: 100_000,
             hard_budget_tokens: 100_000,
             context_window: 200_000,
+            summary_tokens: 6_000,
             conversation_input: &messages,
             active_request: None,
             timeout_ms: None,
@@ -731,6 +732,7 @@ async fn usage_from_rejected_routes_and_fallen_back_forks_is_accumulated_into_ge
             compact_budget_tokens: 100_000,
             hard_budget_tokens: 100_000,
             context_window: 200_000,
+            summary_tokens: 6_000,
             conversation_input: &messages,
             active_request: None,
             timeout_ms: None,
@@ -1035,7 +1037,8 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
         AgentMessage::assistant(String::new(), vec![call("r1", "read", json!({ "file_path": "src/lib.rs" }))]),
         AgentMessage::tool_text("r1", "pub fn main_logic() {}", ToolKind::Normal),
     ];
-    let long_summary = format!("{}\n{}", valid_summary("long-anthropic"), "- fact alpha beta gamma delta\n".repeat(3_500));
+    let long_summary =
+        valid_summary("long-anthropic").replace("## Next Steps\n- (none)", &format!("## Next Steps\n{}", "- step alpha beta gamma delta\n".repeat(3_500)));
     let long_summary_tokens = meter.messages(&[AgentMessage::user(&long_summary)]);
     assert!(long_summary_tokens > ISOLATED_SUMMARY_MAX_OUTPUT_TOKENS, "summary must exceed 16,384 tokens (got {long_summary_tokens})");
     assert!(long_summary_tokens < 64_000, "summary must fit 64,000 model limit (got {long_summary_tokens})");
@@ -1059,7 +1062,7 @@ async fn isolated_summary_narrows_provider_limit_to_remaining_window_room() {
         .await
         .expect("large-window Anthropic summary >16,384 tokens must be accepted whole");
     assert_eq!(large_anthropic.calls.lock().unwrap()[0].2["max_tokens"], 64_000);
-    assert_eq!(generated.summary.trim(), long_summary.trim());
+    assert_eq!(generated.summary.matches("- step alpha").count(), 3_500);
 
     // 3. Low model limit is never raised, and a route that sent no limit at HEAD still sends none.
     let low_chat = Arc::new(WireCapture {

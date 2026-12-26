@@ -12,8 +12,6 @@ use super::redact::redact_raw_secret_string;
 use crate::message::AgentMessage;
 use crate::message::Source;
 
-/// What the list may take, in the provider's tokens.
-const NAMES_MAX_TOKENS: f64 = 1_500.0;
 /// Where a result or a notice says what it is of; what follows is content, whose names are not what was worked on.
 const RESULT_HEAD_CHARS: usize = 400;
 const RESULT_MAX_NAMES: usize = 6;
@@ -61,10 +59,8 @@ fn whole_text(m: &AgentMessage) -> String {
     text
 }
 
-/// The names in `live` that `kept` does not hold, newest first and then those of `earlier`, as many as the list may take.
-pub(super) fn dropped_names(live: &[AgentMessage], kept: &[AgentMessage], earlier: &[String], meter: &MessageMeter<'_>, token_calibration: f64) -> Vec<String> {
-    let calibration = if token_calibration > 0.0 { token_calibration } else { 1.0 };
-    let mut room = (NAMES_MAX_TOKENS / calibration) as u64;
+/// The names in `live` that `kept` does not hold, newest first and then those of `earlier`, in `room` estimated tokens.
+pub(super) fn dropped_names(live: &[AgentMessage], kept: &[AgentMessage], earlier: &[String], meter: &MessageMeter<'_>, mut room: u64) -> Vec<String> {
     let mut seen: HashSet<String> = kept.iter().flat_map(|m| names_in(&whole_text(m)).collect::<Vec<_>>()).map(|name| name.to_lowercase()).collect();
     let dropped = live.iter().rev().flat_map(|m| match m.role() {
         Role::Assistant => m.tool_calls().iter().flat_map(|call| names_in(&mixdog_js::json_stringify(&call.arguments)).collect::<Vec<_>>()).collect(),

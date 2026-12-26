@@ -14,9 +14,9 @@ use crate::env::{CompactError, SummaryRouteUsed, SummarySpend, SummarySpendLog};
 use crate::message::AgentMessage;
 
 /// The share of the verbatim messages' allowance a summary starts ahead of the trigger: the rest is for the step that
-/// passes it. At a 500,000 limit that is 11,250 tokens. Writing a summary took 42-129 s, 80 s at the median (82 live ones,
-/// 12-19 to 12-24), in which a session grew by 9,600 at the median: about half the compactions wait for the rest of it, and
-/// starting further ahead only gives the messages since to a second summary.
+/// passes it. At a 500,000 limit that is 6,750 tokens, and three requests' growth where that is more. Writing a summary took
+/// 42-129 s, 80 s at the median (82 live ones, 12-19 to 12-24), in which a session grew by 9,600 at the median: more than
+/// half the compactions wait for the rest of it, and starting further ahead only gives the messages since to a second summary.
 pub const PREP_LEAD_SHARE: f64 = 0.75;
 /// How many requests of the session's own growth ahead of the trigger a summary starts, where that is further.
 pub const PREP_LEAD_REQUESTS: u64 = 3;
@@ -975,12 +975,11 @@ mod tests {
         started
     }
 
-    /// The session grows by 1,000-3,000 a request: its summary starts where the messages after it still fit the allowance,
-    /// not three requests ahead.
+    /// The session grows by 1,000-3,000 a request: its summary starts where the messages after it still fit their room.
     #[tokio::test]
     async fn a_slowly_growing_session_starts_its_summary_well_before_the_trigger() {
         let prompts = [458_454, 458_754, 461_156, 467_304, 474_447, 477_824, 479_616, 481_310, 482_510, 484_169, 485_180, 486_623, 492_054, 496_712];
-        assert_eq!(starts(&prompts, limits(500_000, 1_000_000, None, 0, 1.4)).await, [492_054], "the first request within 11,250 of the trigger");
+        assert_eq!(starts(&prompts, limits(500_000, 1_000_000, None, 0, 1.4)).await, [496_712], "the first request within 6,750 of the trigger");
     }
 
     /// On a small limit the lead shrinks with it: a compacted session starts nothing until it nears the trigger again, and
@@ -990,7 +989,7 @@ mod tests {
         let small = limits(64_000, 64_000, None, 0, 1.4);
         assert_eq!(small.trigger_tokens, 34_000);
         let cycle: Vec<u64> = (12..34).map(|k| k * 1_000).collect();
-        assert_eq!(starts(&[&cycle[..], &cycle[..]].concat(), small).await, [31_000, 31_000]);
+        assert_eq!(starts(&[&cycle[..], &cycle[..]].concat(), small).await, [32_000, 32_000]);
         assert!(starts(&[10_000, 18_000, 26_000, 33_000], small).await.is_empty());
     }
 
@@ -999,10 +998,10 @@ mod tests {
     #[tokio::test]
     async fn the_messages_after_a_summary_get_the_allowance_of_any_compaction() {
         for (limits, most) in [
-            (limits(500_000, 1_000_000, None, 0, 1.4), 10_714),
-            (limits(200_000, 200_000, None, 0, 1.0), 10_000),
-            (limits(1_000_000, 1_000_000, Some(200_000), 0, 1.4), 10_714),
-            (limits(64_000, 64_000, None, 15_000, 1.4), 3_200),
+            (limits(500_000, 1_000_000, None, 0, 1.4), 6_428),
+            (limits(200_000, 200_000, None, 0, 1.0), 9_000),
+            (limits(1_000_000, 1_000_000, Some(200_000), 0, 1.4), 6_428),
+            (limits(64_000, 64_000, None, 15_000, 1.4), 2_057),
         ] {
             for (tail, fits) in [(most, true), (most + 2, false)] {
                 let messages = conversation(3);

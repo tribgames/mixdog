@@ -101,7 +101,6 @@ impl CurrentSkills for CompactionSkills {
         };
         let dependencies = &resource.skill.tool_dependencies;
         let body = result_envelope(name, &resource.body, Some(&resource.dir));
-        let tools = dependencies.manifest_names();
         let result = if preview {
             None
         } else {
@@ -118,7 +117,7 @@ impl CurrentSkills for CompactionSkills {
             let summary = native.as_ref().and_then(|value| value.get("summary")).and_then(Value::as_str).map_or(text, str::to_owned);
             Some(CurrentSkillResult { summary, native })
         };
-        Ok(Some(CurrentSkill { body, tools, result }))
+        Ok(Some(CurrentSkill { body, result }))
     }
 
     async fn activate(&self, name: &str, body: &str) -> Result<(), String> {

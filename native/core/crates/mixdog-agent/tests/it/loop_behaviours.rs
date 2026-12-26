@@ -1369,7 +1369,7 @@ impl mixdog_ai::providers::openai::config::WireContext for FixedWire {
 }
 
 /// The product's codec of each wire family, with the provider and the model a session of it runs under.
-fn wire_families() -> Vec<(&'static str, &'static str, Arc<dyn WireCodec>)> {
+pub(crate) fn wire_families() -> Vec<(&'static str, &'static str, Arc<dyn WireCodec>)> {
     use mixdog_ai::providers::anthropic::{AnthropicCodec, AnthropicConfig, Flavor};
     use mixdog_ai::providers::google::codec::GoogleCodec;
     use mixdog_ai::providers::google::traits::CatalogGoogleTraits;
@@ -1781,7 +1781,7 @@ async fn a_send_that_reads_far_less_of_the_cache_than_the_last_one_held_is_trace
 
 /// The provider's own record of a turn that made `ids`' calls, as each wire's decoder stores it (`providerReplay`), with a
 /// mark only that record carries; `None` for a wire that records none.
-fn recorded_turn(provider: &str, ids: &[&str]) -> Option<(JsonValue, &'static str)> {
+pub(crate) fn recorded_turn(provider: &str, ids: &[&str]) -> Option<(JsonValue, &'static str)> {
     let items = match provider {
         "anthropic" => {
             let mut blocks = vec![json!({ "type": "thinking", "thinking": "hm", "signature": "sig-1" })];

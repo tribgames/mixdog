@@ -28,7 +28,8 @@ use super::messages::is_protected_context_ack;
 use super::messages::latest_actual_user_instruction_index;
 use super::messages::pending_task_notification_indexes;
 use super::messages::split_protected_context_indexed;
-use super::skills::{CurrentSkills, SkillState, window_marker, window_start};
+use super::sizes::{CompactSizes, in_window};
+use super::skills::{CurrentSkills, SkillState};
 use crate::message::AgentMessage;
 use crate::message::CompactStub;
 use crate::message::Source;
@@ -41,7 +42,7 @@ use crate::project::stripped_content;
 use crate::recovery::RoundEnd;
 use crate::repair::sanitize_tool_pairs;
 
-pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on it without redoing finished work. Retained requests and execution records follow it; recorded tool outcomes outrank its plans and claims.";
+pub const SUMMARY_PREFIX: &str = "A previous model worked on this task and produced the compacted handoff summary below. Build on it without redoing finished work. Retained requests and execution records follow it; recorded tool outcomes outrank its plans and claims. Of the user's messages below only the last is the current request; the earlier ones are kept for what they decided, allowed, forbade or took back.";
 pub const LATEST_TURN_EXCEEDS_CONTEXT: &str = "LATEST_TURN_EXCEEDS_CONTEXT";
 /// Lead of the summary header line naming the dump of the transcript the summary replaced.
 pub const TRANSCRIPT_POINTER_LEAD: &str = "Full transcript before this compaction:";
@@ -351,6 +352,7 @@ pub struct FreshOptions {
     pub tail_reminder: Option<String>,
     /// The provider's tokens to one estimated token; 0 reads as 1.
     pub token_calibration: f64,
+    pub sizes: CompactSizes,
     /// A held summary stands for the messages before this one only: those from here on are kept, in the same allowance.
     pub summary_ends: Option<usize>,
 }
@@ -461,7 +463,6 @@ pub(super) struct Source_ {
     /// Original index in the `messages` slice for each entry of `live`, present when `sanitized`
     /// preserved 1:1 input indices (no tool messages or tool calls in `messages`).
     pub(super) live_input_indices: Option<Vec<usize>>,
-    skill_window_start: usize,
 }
 
 pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[AgentMessage]) -> Source_ {
@@ -487,7 +488,6 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
         conversation.push(m);
         conversation_indices.push(idx);
     }
-    let skill_window_start = window_start(&conversation);
     let mut previous_summary = None;
     let mut previous_ack = None;
     let mut previous_file_restore = None;
@@ -518,7 +518,7 @@ pub(super) async fn split_fresh_source(ctx: &FreshContext<'_>, messages: &[Agent
             }
         }
     }
-    Source_ { protected_prefix, previous_summary, previous_ack, previous_file_restore, live, live_input_indices, skill_window_start }
+    Source_ { protected_prefix, previous_summary, previous_ack, previous_file_restore, live, live_input_indices }
 }
 
 fn stays_live(m: &AgentMessage) -> bool {
@@ -653,6 +653,8 @@ struct Tail {
 }
 
 struct Layout {
+    /// The archive the summary's header names.
+    transcript: Option<Artifact>,
     summary: Option<AgentMessage>,
     summary_cost: u64,
     summary_body_bytes: usize,
@@ -666,7 +668,7 @@ struct Layout {
 
 fn post_process_tail(
     mut volatile: Vec<AgentMessage>,
-    skills: &SkillState<'_>,
+    skills: &SkillState,
     latest_user: &Option<AgentMessage>,
     continuation: &Option<AgentMessage>,
     opts: &FreshOptions,
@@ -692,6 +694,7 @@ fn make_stable_head(
     summary: &Option<AgentMessage>,
     turn_input: bool,
     previous_ack: &Option<AgentMessage>,
+    skills: &SkillState,
     volatile: &[AgentMessage],
 ) -> Vec<AgentMessage> {
     // Every pass rebuilds the ack; it keeps the previous ack's id so the
@@ -710,6 +713,7 @@ fn make_stable_head(
     let mut stable_head = protected_prefix.to_vec();
     stable_head.extend(summary.clone());
     stable_head.extend(stable_ack);
+    stable_head.extend(skills.reload_lines(volatile));
     stable_head
 }
 
@@ -720,19 +724,21 @@ fn build_layout(
     base: &[AgentMessage],
     source: &Source_,
     summary: Option<AgentMessage>,
+    transcript: Option<Artifact>,
     summary_body_bytes: usize,
     summary_body_tokens: u64,
     extra_room_bytes: usize,
+    skills: &SkillState,
     tail: Tail,
     end: RoundEnd,
 ) -> Layout {
-    let stable_head = make_stable_head(&source.protected_prefix, &summary, tail.turn_input, &source.previous_ack, &tail.volatile);
+    let stable_head = make_stable_head(&source.protected_prefix, &summary, tail.turn_input, &source.previous_ack, skills, &tail.volatile);
     let mut assembled = stable_head.clone();
     assembled.extend(tail.volatile.iter().cloned());
     let finalized = finalize_assembled(messages, base, &assembled, end);
     let summary_cost = summary.as_ref().map_or(0, |s| ctx.tail.meter.compact_message(s));
     let mandatory_cost = ctx.tail.meter.compact_messages(&finalized).saturating_sub(summary_cost);
-    Layout { summary, summary_cost, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, stable_head, finalized, mandatory_cost }
+    Layout { transcript, summary, summary_cost, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, stable_head, finalized, mandatory_cost }
 }
 
 static GOAL_STATE_REMINDER: LazyLock<JsRegex> =
@@ -854,9 +860,6 @@ fn prepend_latest_user_context(message: &AgentMessage, prefix: &str) -> AgentMes
 
 fn finalize_assembled(messages: &[AgentMessage], base: &[AgentMessage], assembled: &[AgentMessage], end: RoundEnd) -> Vec<AgentMessage> {
     let mut result = sanitized(assembled);
-    if let Some(at) = result.iter().rposition(|m| m.source == Some(Source::CompactSkillWindow)) {
-        result[at] = window_marker(result.len() - at - 1);
-    }
     // Signatures cover what the model saw before them: compared against the request this result
     // becomes, after every edit (a Goal prefix, a referenced attachment, a shortened result).
     crate::recovery::rebind_thinking(messages, &mut result, end);
@@ -869,7 +872,7 @@ async fn fresh_layout(
     messages: &[AgentMessage],
     base: &[AgentMessage],
     source: &Source_,
-    skills: &SkillState<'_>,
+    skills: &SkillState,
     budget_tokens: u64,
     opts: &FreshOptions,
     max_replay_bytes: Option<usize>,
@@ -879,13 +882,13 @@ async fn fresh_layout(
     let replace_conversation = replaces_conversation(opts);
     let uncovered = uncovered_from(source, messages, opts);
     let covered = &source.live[..uncovered.unwrap_or(source.live.len())];
-    let (summary, summary_body_bytes, summary_body_tokens) = if replace_conversation {
+    let (summary, transcript, summary_body_bytes, summary_body_tokens) = if replace_conversation {
         // A preview names the path the dump would take, so it measures the same header the real pass writes.
         let transcript = transcript_dump(&ctx.tail, &source.live).await;
         let (message, body_bytes, body_tokens) = fresh_context_summary_message_measured(ctx, covered, handoff, transcript.as_ref());
-        (Some(message), body_bytes, body_tokens)
+        (Some(message), transcript, body_bytes, body_tokens)
     } else {
-        (source.previous_summary.clone(), 0, 0)
+        (source.previous_summary.clone(), None, 0, 0)
     };
     let extra_room_bytes = if opts.preview && replace_conversation { min_handoff_room_bytes.unwrap_or(0).saturating_sub(summary_body_bytes) } else { 0 };
     let latest_user = latest_actual_user_instruction_index(&source.live).map(|i| source.live[i].clone());
@@ -897,6 +900,7 @@ async fn fresh_layout(
         preserve_conversation: !replace_conversation,
         token_calibration: opts.token_calibration,
         uncovered,
+        sizes: opts.sizes,
     };
     let tail_reminder = opts.tail_reminder.as_deref();
     let measure_closure = max_replay_bytes.map(|_| {
@@ -905,7 +909,7 @@ async fn fresh_layout(
         let continuation = &continuation;
         move |execution_messages: &[AgentMessage]| -> usize {
             let volatile = post_process_tail(execution_messages.to_vec(), skills, latest_user, continuation, opts);
-            let mut assembled = make_stable_head(&source.protected_prefix, summary, turn_input, &source.previous_ack, &volatile);
+            let mut assembled = make_stable_head(&source.protected_prefix, summary, turn_input, &source.previous_ack, skills, &volatile);
             assembled.extend(volatile);
             let finalized = finalize_assembled(messages, base, &assembled, round_end(opts));
             projected_fresh_replay_bytes(&finalized, tail_reminder).saturating_add(extra_room_bytes)
@@ -915,7 +919,7 @@ async fn fresh_layout(
     let execution = build_execution_tail_fitting(&ctx.tail, &source.live, &tail_options, replay_fit).await?;
     let volatile = post_process_tail(execution.messages, skills, &latest_user, &continuation, opts);
     let tail = Tail { latest_user, turn_input, volatile, omitted_groups: execution.omitted_groups, room_left: execution.room_left };
-    Ok(build_layout(ctx, messages, base, source, summary, summary_body_bytes, summary_body_tokens, extra_room_bytes, tail, round_end(opts)))
+    Ok(build_layout(ctx, messages, base, source, summary, transcript, summary_body_bytes, summary_body_tokens, extra_room_bytes, skills, tail, round_end(opts)))
 }
 
 /// The preview carries the real summary envelope but no invented AI text.
@@ -1067,7 +1071,7 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         return Ok(PlannedFresh { result: FreshResult { messages: base, fresh_context: false }, summary_body_tokens: 0 });
     }
     let mut source = split_fresh_source(ctx, &base).await;
-    let mut skills = SkillState::read(&source.live, resolver, source.skill_window_start, opts.preview).await.map_err(FreshError::Failed)?;
+    let mut skills = SkillState::read(&source.live, resolver, opts.preview).await.map_err(FreshError::Failed)?;
     let mut layout = fresh_layout(ctx, messages, &base, &source, &skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes).await?;
     let mut budget = fresh_budget(target, budget_tokens, &layout, opts)?;
     let replay_overflows = |finalized: &[AgentMessage]| max_replay_bytes.is_some_and(|limit| projected_fresh_replay_bytes(finalized, tail_reminder) > limit);
@@ -1081,9 +1085,8 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         && let Some(latest) = latest_actual_user_instruction_index(&source.live)
         && ctx.attachments.has_referencable_media(&source.live[latest])
     {
-        drop(skills);
         source.live[latest] = ctx.attachments.reference_media(&source.live[latest]).await;
-        skills = SkillState::read(&source.live, resolver, source.skill_window_start, opts.preview).await.map_err(FreshError::Failed)?;
+        skills = SkillState::read(&source.live, resolver, opts.preview).await.map_err(FreshError::Failed)?;
         layout = fresh_layout(ctx, messages, &base, &source, &skills, budget_tokens, opts, max_replay_bytes, min_handoff_room_bytes).await?;
         budget = fresh_budget(target, budget_tokens, &layout, opts)?;
     }
@@ -1102,79 +1105,36 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
         )));
     }
     let meter = ctx.tail.meter;
-    let marker = window_marker(0);
-    let marker_cost = meter.compact_message(&marker);
-    let committed = layout.mandatory_cost + layout.summary_cost;
-    let skill_budget = (target / 5).min(25_000).min(budget.saturating_sub(committed));
-    let (skill_available, mut restored) = if skill_budget > marker_cost {
-        let split = layout.stable_head.len();
-        let mut with_marker = layout.stable_head.clone();
-        with_marker.push(marker.clone());
-        with_marker.extend(layout.tail.volatile.iter().cloned());
-        let with_marker_cost = meter.compact_messages(&finalize_assembled(messages, &base, &with_marker, round_end(opts)));
-        // An existing skill window at `split` can let restored skills match `messages` verbatim,
-        // keeping signed thinking that `with_marker` stripped.
-        let base_with_window = if messages.get(split).is_some_and(|m| m.source == Some(Source::CompactSkillWindow) || m.text() == marker.text()) {
-            with_marker_cost.max(meter.compact_messages(&sanitized(&with_marker)))
-        } else {
-            with_marker_cost
-        };
-        let available = budget.saturating_sub(base_with_window).min(skill_budget - marker_cost);
-        (available, skills.restore(&source.live, &layout.tail.volatile, available, meter))
-    } else {
-        (0, Vec::new())
-    };
-    let assemble_skills = |items: &[AgentMessage]| -> Vec<AgentMessage> {
-        let mut stable = layout.stable_head.clone();
-        stable.push(marker.clone());
-        stable.extend(items.iter().cloned());
-        stable.extend(layout.tail.volatile.iter().cloned());
-        finalize_assembled(messages, &base, &stable, round_end(opts))
-    };
-    let after_skills = if restored.is_empty() {
-        layout.finalized
-    } else {
-        let candidate = assemble_skills(&restored);
-        if !replay_overflows(&candidate) {
-            candidate
-        } else {
-            let reload = skills.reload_only(&layout.tail.volatile, skill_available, meter);
-            if !reload.is_empty() {
-                let fallback = assemble_skills(&reload);
-                if !replay_overflows(&fallback) {
-                    restored = reload;
-                    fallback
-                } else {
-                    restored.clear();
-                    layout.finalized
-                }
-            } else {
-                restored.clear();
-                layout.finalized
-            }
-        }
-    };
+    let rebuilt = layout.finalized;
     let replace_conversation = replaces_conversation(opts);
     let cwd = file_restorer.and_then(FileRestorer::cwd);
     let disk_restorer = file_restorer.filter(|r| r.reads_disk());
-    let mut file_state = FileRestoreState::extract(&source.live, source.previous_file_restore.as_ref(), &layout.tail.volatile, cwd, disk_restorer).await;
+    let archive = layout.transcript.as_ref().map(|transcript| transcript.sha256.as_str());
+    let mut file_state = FileRestoreState::extract(
+        &source.live,
+        source.previous_file_restore.as_ref(),
+        &layout.tail.volatile,
+        cwd,
+        disk_restorer,
+        archive,
+        replace_conversation,
+    )
+    .await;
+    let window = if opts.context_window > 0 { opts.context_window } else { budget_tokens };
+    let index_tokens = in_window(opts.sizes.index, window, opts.token_calibration);
     if replace_conversation {
-        file_state.list_dropped(&source.live, &after_skills, meter, opts.token_calibration);
+        file_state.list_dropped(&source.live, &rebuilt, meter, index_tokens);
     }
     let result = if file_state.should_emit(replace_conversation, layout.tail.omitted_groups) {
-        let after_skills_tokens = meter.compact_messages(&after_skills);
-        let available_budget = budget.saturating_sub(after_skills_tokens);
+        let rebuilt_tokens = meter.compact_messages(&rebuilt);
+        let available_budget = budget.saturating_sub(rebuilt_tokens);
         // Cap disk excerpts to what the kept messages leave of the allowance and to half the tokens reclaimed by compaction (including forced ACP
         // rollovers where `require_reduction: false`) so short traces never inflate with excerpts,
         // while allowing the bounded exploration index itself to survive within `available_budget`.
-        let reclaimed_cap = (before_tokens.saturating_sub(after_skills_tokens) / 2).min(layout.tail.room_left);
-        let restore_opts = RestoreOptions { target_tokens: target, available_budget, reclaimed_cap, preview: opts.preview };
+        let reclaimed_cap = (before_tokens.saturating_sub(rebuilt_tokens) / 2).min(layout.tail.room_left);
+        let restore_opts = RestoreOptions { target_tokens: target, available_budget, reclaimed_cap, index_tokens, preview: opts.preview };
         let try_file_candidate = |file_msg: AgentMessage| -> Option<Vec<AgentMessage>> {
             let mut stable = layout.stable_head.clone();
-            if !restored.is_empty() {
-                stable.push(marker.clone());
-                stable.extend(restored.iter().cloned());
-            }
             stable.push(file_msg);
             stable.extend(layout.tail.volatile.iter().cloned());
             let candidate = finalize_assembled(messages, &base, &stable, round_end(opts));
@@ -1191,14 +1151,14 @@ pub(super) async fn fresh_context_compact_messages_with_skills_and_room(
             candidate
         } else if let Some(index_only) = index_only {
             match index_only.build(&layout.tail.volatile, None, ctx.tail.redactor, meter, restore_opts).await {
-                Some(index_msg) => try_file_candidate(index_msg).unwrap_or(after_skills),
-                None => after_skills,
+                Some(index_msg) => try_file_candidate(index_msg).unwrap_or(rebuilt),
+                None => rebuilt,
             }
         } else {
-            after_skills
+            rebuilt
         }
     } else {
-        after_skills
+        rebuilt
     };
     let final_tokens = meter.compact_messages(&result);
     if final_tokens > budget {

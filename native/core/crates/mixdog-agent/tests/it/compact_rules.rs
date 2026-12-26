@@ -152,16 +152,8 @@ fn a_message_without_a_stable_id_is_never_reported_dropped() {
 
 // ---- the summary's structure -------------------------------------------------------------------------------
 
-const SECTIONS: [&str; 8] = [
-    "## Goal",
-    "## Constraints & Preferences",
-    "## User Messages",
-    "## Progress",
-    "## Key Decisions",
-    "## Next Steps",
-    "## Critical Context",
-    "## Relevant Files",
-];
+const SECTIONS: [&str; 7] =
+    ["## Goal", "## Constraints & Preferences", "## Progress", "## Key Decisions", "## Next Steps", "## Critical Context", "## Relevant Files"];
 
 fn heading_positions(text: &str) -> Vec<usize> {
     SECTIONS.iter().map(|h| text.find(h).unwrap_or_else(|| panic!("{h} missing in:\n{text}"))).collect()
@@ -172,10 +164,12 @@ fn in_order(positions: &[usize]) -> bool {
 }
 
 #[test]
-fn compaction_prompts_and_schema_enforce_all_eight_sections_budget_and_runtime_separation() {
-    let forked = forked_compaction_prompt();
+fn compaction_prompts_and_schema_enforce_all_sections_budget_and_runtime_separation() {
+    let forked = forked_compaction_prompt(6_000);
     assert!(in_order(&heading_positions(&forked)));
     assert!(forked.starts_with("<compaction-request>") && forked.ends_with("</compaction-request>"));
+    assert!(forked.contains("Write at most about 6000 tokens."), "the fork states its size too");
+    assert!(!forked.contains("## User Messages"), "the user's words are carried beside the summary");
     for rule in [
         "write \"(none)\" in one only when the history shows nothing for it.",
         "quote the user's own words that grant, limit or withdraw permission for an action",
@@ -195,20 +189,10 @@ fn compaction_prompts_and_schema_enforce_all_eight_sections_budget_and_runtime_s
     assert!(in_order(&heading_positions(&update)));
     assert!(!create.contains("<previous-summary>"));
     assert!(update.contains("<previous-summary>\n## Goal\n- prior\n</previous-summary>"));
-    assert!(create.contains("16384-token"), "isolated create prompt states its token output budget");
-    assert!(update.contains("36384-token"), "isolated update prompt states its token output budget");
+    assert!(create.contains("at most about 16384 tokens"), "isolated create prompt states its token output budget");
+    assert!(update.contains("at most about 36384 tokens"), "isolated update prompt states its token output budget");
     assert!(create.contains("1. user:\nkeep the patch small"));
     assert!(create.contains("2. runtime:\nAsync shell task s1 finished: tests green"));
-
-    // Legacy 7-section summaries without ## User Messages are rejected and repaired from real user turns only.
-    let legacy_seven = valid_summary().replace("## User Messages\n- body of ## User Messages\n\n", "");
-    assert!(!summary_is_schema_valid(&legacy_seven));
-    let repaired = enforce_compact_summary_schema(&legacy_seven, &head, &[]);
-    assert!(repaired.repaired);
-    assert!(summary_is_schema_valid(&repaired.summary));
-    let user_section = &repaired.summary[repaired.summary.find("## User Messages").unwrap()..repaired.summary.find("## Progress").unwrap()];
-    assert!(user_section.contains("- keep the patch small"));
-    assert!(!user_section.contains("Async shell task s1 finished"));
 }
 
 #[test]
@@ -232,7 +216,7 @@ fn the_prompt_lists_the_history_in_order_and_carries_the_previous_summary_only_w
 #[test]
 fn the_summary_rules_ask_for_checks_run_changes_to_others_work_and_verbatim_quotes_of_the_latest_request_and_step() {
     let isolated = build_compaction_prompt(&[AgentMessage::user("fix the parser")], None);
-    let forked = mixdog_agent::compact::summary::forked_compaction_prompt();
+    let forked = mixdog_agent::compact::summary::forked_compaction_prompt(6_000);
     for prompt in [&isolated, &forked] {
         assert!(prompt.contains("record each check that ran") && prompt.contains("exact command and whether it passed or failed"), "{prompt}");
         assert!(prompt.contains("each change made to something the agent did not create itself"), "{prompt}");
@@ -304,111 +288,59 @@ fn a_broken_summary_is_repaired_by_keeping_what_the_model_wrote_and_scaffolding_
     assert!(text.contains("## Goal\n- ship it"));
     assert!(text.contains("### Done\n- parsed"));
     assert!(text.contains("## Next Steps\n- release"));
-    // Missing User Messages is filled from real user turns in head; other missing sections are scaffolded.
+    // Missing sections are scaffolded; the user's words are carried beside the summary, not in it.
     assert!(text.contains("## Constraints & Preferences\n- (none)"));
-    assert!(text.contains("## User Messages\n- Please fix src/lib.rs and then Cargo.toml"));
+    assert!(!text.contains("## User Messages"));
     assert!(text.contains("## Key Decisions\n- (none)"));
     let critical = &text[text.find("## Critical Context").unwrap()..text.find("## Relevant Files").unwrap()];
     assert!(critical.contains("- Stray preamble line"), "preamble not in {critical}");
     // Relevant files come from the history, each once, in order of appearance.
     assert!(text.ends_with("## Relevant Files\n- src/lib.rs\n- Cargo.toml"), "{text}");
-
-    // A malformed summary that includes User Messages preserves them during repair.
-    let with_user_msgs = "## Goal\n- ship it\n## User Messages\n- Fix it without retries, not like that";
-    let repaired_with_msgs = enforce_compact_summary_schema(with_user_msgs, &head, &tail);
-    assert!(repaired_with_msgs.repaired);
-    assert!(summary_is_schema_valid(&repaired_with_msgs.summary));
-    assert!(repaired_with_msgs.summary.contains("## User Messages\n- Fix it without retries, not like that"));
 }
 
 #[test]
-fn indented_and_unknown_headings_in_user_messages_stay_intact_across_validation_and_repair() {
+fn indented_and_unknown_headings_in_quotes_stay_intact_across_validation_and_repair() {
     let quoted_user_msg =
         "- User wrote:\n  ## Goal\n  - nested goal line\n  ## Random Notes\n  - keep indented\n## Custom Markdown Heading\n- still quoted text";
-    let complete = valid_summary().replace("- body of ## User Messages", quoted_user_msg);
+    let complete = valid_summary().replace("- body of ## Constraints & Preferences", quoted_user_msg);
     assert!(summary_is_schema_valid(&complete), "quoted indented and unknown headings must not invalidate summary");
 
-    // Missing ## Key Decisions forces repair; ## User Messages must stay intact and not scatter into ## Goal or ## Critical Context.
+    // Missing ## Key Decisions forces repair; the quote must stay intact and not scatter into ## Goal or ## Critical Context.
     let broken = complete.replace("## Key Decisions\n- body of ## Key Decisions\n\n", "");
     let fixed = enforce_compact_summary_schema(&broken, &[], &[]);
     assert!(fixed.repaired);
     assert!(summary_is_schema_valid(&fixed.summary), "{}", fixed.summary);
     let goal_section = &fixed.summary[fixed.summary.find("## Goal").unwrap()..fixed.summary.find("## Constraints & Preferences").unwrap()];
     assert!(!goal_section.contains("nested goal line"), "indented ## Goal must not merge into ## Goal:\n{goal_section}");
-    let user_section = &fixed.summary[fixed.summary.find("## User Messages").unwrap()..fixed.summary.find("## Progress").unwrap()];
-    assert!(user_section.contains("  ## Goal\n  - nested goal line"), "indented heading stayed inside User Messages:\n{user_section}");
-    assert!(user_section.contains("  ## Random Notes\n  - keep indented"), "indented unknown heading stayed inside User Messages:\n{user_section}");
-    assert!(
-        user_section.contains("## Custom Markdown Heading\n- still quoted text"),
-        "unindented unknown heading stayed inside User Messages:\n{user_section}"
-    );
+    let quoted = &fixed.summary[fixed.summary.find("## Constraints & Preferences").unwrap()..fixed.summary.find("## Progress").unwrap()];
+    assert!(quoted.contains("  ## Goal\n  - nested goal line"), "indented heading stayed inside its section:\n{quoted}");
+    assert!(quoted.contains("  ## Random Notes\n  - keep indented"), "indented unknown heading stayed inside its section:\n{quoted}");
+    assert!(quoted.contains("## Custom Markdown Heading\n- still quoted text"), "unindented unknown heading stayed inside its section:\n{quoted}");
 }
 
 #[test]
-fn repair_backfills_missing_user_messages_from_real_user_turns_and_uses_none_only_when_unavailable() {
-    let legacy_seven = valid_summary().replace("## User Messages\n- body of ## User Messages\n\n", "");
-    assert!(!summary_is_schema_valid(&legacy_seven));
+fn a_repaired_update_keeps_what_its_previous_summary_required_and_decided() {
+    let previous = valid_summary()
+        .replace("- body of ## Constraints & Preferences", "- user: \"never push without asking\"")
+        .replace("- body of ## Key Decisions", "- user: keep the routing as it is");
+    let cut_short = "## Goal\n- ship it\n\n## Progress\n### Done\n- parsed";
+    let updated = enforce_compact_summary_update(cut_short, Some(&previous), &[], &[]);
+    assert!(updated.repaired && summary_is_schema_valid(&updated.summary), "{}", updated.summary);
+    assert!(updated.summary.contains("## Constraints & Preferences\n- user: \"never push without asking\""), "{}", updated.summary);
+    assert!(updated.summary.contains("## Key Decisions\n- user: keep the routing as it is"), "{}", updated.summary);
 
-    // Legacy 7-section summary alone (no real user turns) -> - (none).
-    let alone = enforce_compact_summary_schema(&legacy_seven, &[], &[]);
-    assert!(alone.repaired);
-    assert!(summary_is_schema_valid(&alone.summary));
-    assert!(alone.summary.contains("## User Messages\n- (none)"));
-
-    // Only assistant + runtime rows -> still - (none).
-    let mut notif = AgentMessage::user("Shell task s1 completed");
-    notif.source = Some(Source::TaskNotification);
-    let mut sched = AgentMessage::user("Nightly schedule finished");
-    sched.source = Some(Source::ScheduleResult);
-    let runtime_only = vec![AgentMessage::assistant("done", Vec::new()), notif.clone(), sched.clone(), AgentMessage::user("[Request interrupted by user]")];
-    let no_real_user = enforce_compact_summary_schema(&legacy_seven, &runtime_only, &[AgentMessage::user("active tail")]);
-    assert!(no_real_user.repaired);
-    assert!(no_real_user.summary.contains("## User Messages\n- (none)"), "tail and runtime rows must not fill User Messages:\n{}", no_real_user.summary);
-
-    // Real user turns (including multi-line text with an unindented ## Goal) backfill in order; runtime rows excluded.
-    let head = vec![
-        AgentMessage::user("First: keep the diff minimal"),
-        notif,
-        AgentMessage::assistant("ok", Vec::new()),
-        sched,
-        AgentMessage::user("Not like that:\n## Goal\nDo not change routing"),
-    ];
-    let filled = enforce_compact_summary_schema(&legacy_seven, &head, &[]);
-    assert!(filled.repaired);
-    assert!(summary_is_schema_valid(&filled.summary), "{}", filled.summary);
-    let user_section = &filled.summary[filled.summary.find("## User Messages").unwrap()..filled.summary.find("## Progress").unwrap()];
-    let first_at = user_section.find("- First: keep the diff minimal").expect("first user msg");
-    let second_at = user_section.find("- Not like that: ## Goal Do not change routing").expect("second user msg on one line");
-    assert!(first_at < second_at);
-    assert!(!user_section.contains("Shell task s1"));
-    assert!(!user_section.contains("Nightly schedule"));
+    // The user messages an earlier summary listed exist nowhere else.
+    let listed = previous.replace("## Progress", "## User Messages\n- Not like that\n\n## Progress");
+    let updated = enforce_compact_summary_update(cut_short, Some(&listed), &[], &[]);
+    assert!(updated.summary.contains("## User Messages\n- Not like that\n"), "{}", updated.summary);
 }
 
 #[test]
-fn a_repaired_update_keeps_the_user_messages_its_previous_summary_carried() {
-    let previous = valid_summary().replace("- body of ## User Messages", "- Not like that: keep the routing as it is");
-    let legacy_seven = valid_summary().replace("## User Messages\n- body of ## User Messages\n\n", "");
-
-    // The slice this answer summarized holds no user turn, and the answer left the section out.
-    let slice = vec![AgentMessage::assistant("ran the tests", Vec::new())];
-    let updated = enforce_compact_summary_update(&legacy_seven, Some(&previous), &slice, &[]);
-    assert!(updated.repaired);
-    assert!(summary_is_schema_valid(&updated.summary), "{}", updated.summary);
-    assert_eq!(updated.summary.matches("- Not like that: keep the routing as it is").count(), 1, "{}", updated.summary);
-
-    // A user turn of the slice follows what was carried.
-    let slice = vec![AgentMessage::user("Also keep the log lines")];
-    let updated = enforce_compact_summary_update(&legacy_seven, Some(&previous), &slice, &[]);
-    let carried_at = updated.summary.find("- Not like that: keep the routing as it is").expect("carried message");
-    let new_at = updated.summary.find("- Also keep the log lines").expect("slice message");
-    assert!(carried_at < new_at);
-}
-
-#[test]
-fn a_user_message_ending_in_a_code_fence_leaves_the_repaired_sections_intact() {
-    let legacy_seven = valid_summary().replace("## User Messages\n- body of ## User Messages\n\n", "");
-    let head = vec![AgentMessage::user("Run this:\n```\ncargo check\n```")];
-    let repaired = enforce_compact_summary_schema(&legacy_seven, &head, &[]);
+fn a_quote_ending_in_a_code_fence_leaves_the_repaired_sections_intact() {
+    let broken = valid_summary()
+        .replace("- body of ## Constraints & Preferences", "- Run this:\n```\ncargo check\n```")
+        .replace("## Key Decisions\n- body of ## Key Decisions\n\n", "");
+    let repaired = enforce_compact_summary_schema(&broken, &[], &[]);
     assert!(summary_is_schema_valid(&repaired.summary), "{}", repaired.summary);
     let bounded = truncate_summary_by_sections(&repaired.summary, 10_000);
     assert!(bounded.contains("## Progress\n### Done"), "later sections must still parse as sections:\n{bounded}");
@@ -416,53 +348,22 @@ fn a_user_message_ending_in_a_code_fence_leaves_the_repaired_sections_intact() {
 }
 
 #[test]
-fn user_messages_that_do_not_fit_are_reported_as_condensed_never_as_none() {
-    let summary = valid_summary().replace("- body of ## User Messages", "- first request with a long body\n- second request with a long body");
-    let bounded = truncate_summary_by_sections(&summary, 4);
-    let user_section = &bounded[bounded.find("## User Messages").unwrap()..bounded.find("## Progress").unwrap()];
-    assert!(user_section.contains("- [2 earlier user messages condensed]"), "{user_section}");
-    assert!(!user_section.contains("- (none)"), "{user_section}");
-
-    let none = truncate_summary_by_sections(&valid_summary().replace("- body of ## User Messages", "- (none)"), 4);
-    assert!(none.contains("## User Messages\n- (none)"), "{none}");
-}
-
-#[test]
-fn user_messages_size_bound_drops_oldest_first_and_reports_condensed_count() {
+fn an_earlier_summarys_user_messages_are_bounded_oldest_first_and_counted() {
     let msgs: Vec<String> = (1..=8).map(|i| format!("- user request #{i}: detailed instruction payload number {i}")).collect();
-    let full_user_section = msgs.join("\n");
-    let summary = valid_summary().replace("- body of ## User Messages", &full_user_section);
-
-    // Bound large enough for the condensed notice + the 3 newest messages, not all 8.
+    let summary = valid_summary().replace("## Progress", &format!("## User Messages\n{}\n\n## Progress", msgs.join("\n")));
     let newest_three = msgs[5..].join("\n");
-    let budget_chars = "- [5 earlier user messages condensed]\n".len() + newest_three.len();
-    let bounded = truncate_summary_by_sections(&summary, budget_chars);
-    assert!(summary_is_schema_valid(&bounded), "{bounded}");
-    let user_section = &bounded[bounded.find("## User Messages").unwrap()..bounded.find("## Progress").unwrap()];
-    assert!(user_section.contains("- [5 earlier user messages condensed]"), "must state condensed count:\n{user_section}");
-    assert!(!user_section.contains("user request #1"), "oldest dropped:\n{user_section}");
-    assert!(!user_section.contains("user request #5"), "5th oldest dropped:\n{user_section}");
-    assert!(user_section.contains(&newest_three), "newest kept whole without middle cut:\n{user_section}");
-    assert!(!user_section.contains("chars omitted"), "must never middle-truncate User Messages:\n{user_section}");
+    let users = |bounded: &str| bounded[bounded.find("## User Messages").unwrap()..bounded.find("## Progress").unwrap()].to_owned();
 
-    // Also verify end-to-end through fit_generated_handoff_message.
-    let owner = replay_owner();
-    let meter = MessageMeter { media: &TextOnly, replay_owner: &owner };
-    let history = vec![AgentMessage::user("u1"), AgentMessage::assistant("a1", Vec::new())];
-    let meta = HandoffMeta { provider: Some("test"), model: "m" };
-    let whole = fit_generated_handoff_message(&meter, &Rows, &history, &summary, 1_000_000, &meta).unwrap();
-    let minimal = fit_generated_handoff_message(&meter, &Rows, &history, &minimal_schema_summary(), 1_000_000, &meta).unwrap();
-    let tight_budget = (meter.message(&minimal) + meter.message(&whole)) / 2;
-    let tight = fit_generated_handoff_message(&meter, &Rows, &history, &summary, tight_budget, &meta).unwrap();
-    let tight_text = tight.text();
-    let tight_users = &tight_text[tight_text.find("## User Messages").unwrap()..tight_text.find("## Progress").unwrap()];
-    assert!(!tight_users.contains("chars omitted"), "fit_generated_handoff_message must not middle-cut User Messages:\n{tight_users}");
-    assert!(tight_users.contains("earlier user message"), "must carry condensed notice:\n{tight_users}");
-    assert!(tight_users.contains("user request #8"), "newest message preserved:\n{tight_users}");
+    let bounded = truncate_summary_by_sections(&summary, "- [5 earlier entries left out]\n".len() + newest_three.len());
+    assert!(summary_is_schema_valid(&bounded), "{bounded}");
+    assert_eq!(users(&bounded).trim(), format!("## User Messages\n- [5 earlier entries left out]\n{newest_three}"));
+
+    let none = users(&truncate_summary_by_sections(&summary, 4));
+    assert!(none.contains("- [8 earlier entries left out]") && !none.contains("- (none)"), "{none}");
 }
 
 #[tokio::test]
-async fn runtime_notifications_and_schedule_results_are_labeled_runtime_in_summary_prompt_and_excluded_from_user_messages() {
+async fn runtime_notifications_and_schedule_results_are_labeled_runtime_in_summary_prompt() {
     use compact_support::NoAttachments;
     use mixdog_agent::offload::Artifact;
     use mixdog_agent::offload::ArtifactStore;
@@ -509,14 +410,6 @@ async fn runtime_notifications_and_schedule_results_are_labeled_runtime_in_summa
     assert!(prompt.contains("runtime:\n[Request interrupted by user]"), "control marker labeled runtime:\n{prompt}");
     assert!(!prompt.contains("user:\nBackground build task"), "task notification must not be labeled user");
     assert!(!prompt.contains("user:\nScheduled digest"), "schedule result must not be labeled user");
-
-    let legacy_seven = valid_summary().replace("## User Messages\n- body of ## User Messages\n\n", "");
-    let repaired = enforce_compact_summary_schema(&legacy_seven, &input.messages, &[]);
-    let user_section = &repaired.summary[repaired.summary.find("## User Messages").unwrap()..repaired.summary.find("## Progress").unwrap()];
-    assert!(user_section.contains("- Please refactor the retry loop without adding timers"));
-    assert!(!user_section.contains("Background build task"));
-    assert!(!user_section.contains("Scheduled digest"));
-    assert!(!user_section.contains("Request interrupted"));
 }
 
 #[test]

@@ -23,6 +23,7 @@ pub mod pressure;
 pub mod redact;
 pub mod settings;
 pub mod settings_service;
+pub mod sizes;
 pub mod skills;
 pub mod summary;
 pub mod summary_run;

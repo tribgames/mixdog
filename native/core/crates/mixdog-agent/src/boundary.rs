@@ -191,6 +191,7 @@ pub struct CompactPolicy {
     /// and each consumer falls back to the boundary itself).
     pub context_window: Option<u64>,
     pub token_calibration: f64,
+    pub sizes: crate::compact::sizes::CompactSizes,
 }
 
 fn positive(value: Option<u64>) -> Option<u64> {
@@ -250,6 +251,7 @@ impl CompactPolicy {
             single_shot,
             context_window: window,
             token_calibration: calibration,
+            sizes: crate::compact::sizes::CompactSizes::of(s.agent_owner),
         })
     }
 
@@ -275,7 +277,11 @@ impl CompactPolicy {
         crate::compact::prep::PrepLimits {
             trigger_tokens: self.trigger_tokens,
             budget_tokens: self.target_budget(),
-            verbatim_tokens: crate::compact::execution_tail::verbatim_allowance(self.context_window.unwrap_or(self.boundary_tokens), self.token_calibration),
+            verbatim_tokens: crate::compact::sizes::in_window(
+                self.sizes.recent_work,
+                self.context_window.unwrap_or(self.boundary_tokens),
+                self.token_calibration,
+            ),
             token_calibration: self.token_calibration,
         }
     }

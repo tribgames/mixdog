@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use async_trait::async_trait;
+use mixdog_agent::compact::sizes::CompactSizes;
 use mixdog_agent::compact::summary_run::{SummaryFailure, SummaryResponse, SummaryRoute};
 use mixdog_agent::env::Clock;
 use mixdog_agent::fork::{forked_request_stubbed, send_forked};
@@ -61,6 +62,7 @@ impl Entry {
                 identity: identity.as_ref().clone(),
                 store: store.clone(),
                 reply: self.reply.clone(),
+                summary_tokens: CompactSizes::of(!self.askable).summary,
             }),
         }
     }
@@ -74,11 +76,12 @@ struct StoredFork {
     identity: StoredIdentity,
     store: Arc<dyn WarmStore>,
     reply: Option<ModelResponse>,
+    summary_tokens: u64,
 }
 
 #[async_trait]
 impl ForkSender for StoredFork {
-    async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
         let request = stored_request(&self.thread, &self.identity, &self.store).await.ok_or(SummaryFailure::NotSent)?;
         let fork = RequestFork {
             thread: self.thread.clone(),
@@ -86,8 +89,9 @@ impl ForkSender for StoredFork {
             provider: self.provider.clone(),
             request: Arc::new(request),
             reply: Arc::new(Mutex::new(self.reply.clone())),
+            summary_tokens: self.summary_tokens,
         };
-        fork.send(route).await
+        fork.send(route, shorter).await
     }
 }
 
@@ -179,7 +183,7 @@ pub(crate) struct NoSavedRequest;
 
 #[async_trait]
 impl ForkSender for NoSavedRequest {
-    async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+    async fn send(&self, _: &SummaryRoute, _: bool) -> Result<SummaryResponse, SummaryFailure> {
         Err(SummaryFailure::Failed("no saved request to fork".to_owned()))
     }
 }
@@ -197,7 +201,7 @@ struct CompactionFork {
 
 #[async_trait]
 impl ForkSender for CompactionFork {
-    async fn send(&self, route: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+    async fn send(&self, route: &SummaryRoute, shorter: bool) -> Result<SummaryResponse, SummaryFailure> {
         let (sender, provider_name, model, account) = {
             let requests = self.store.requests();
             let entry = lock(&self.slot);
@@ -209,7 +213,7 @@ impl ForkSender for CompactionFork {
             (entry.sender(&self.thread), entry.request.provider_name.clone(), entry.request.model.clone(), account.unwrap_or_default())
         };
         let sent_at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
-        let response = sender.send(route).await?;
+        let response = sender.send(route, shorter).await?;
         // The fork read the session's cached prefix: the entry lives from this read, so the warm chain plans from it.
         if response.usage.as_ref().is_some_and(|usage| usage.cache_read_tokens > 0)
             && let Some(warm) = self.store.warm.get()
@@ -1375,7 +1379,7 @@ mod tests {
     struct Tagged(&'static str);
     #[async_trait]
     impl ForkSender for Tagged {
-        async fn send(&self, _: &SummaryRoute) -> Result<SummaryResponse, SummaryFailure> {
+        async fn send(&self, _: &SummaryRoute, _: bool) -> Result<SummaryResponse, SummaryFailure> {
             Err(SummaryFailure::Failed(self.0.to_owned()))
         }
     }
@@ -1421,7 +1425,7 @@ mod tests {
     }
 
     async fn tag(store: &SideQuestionStore) -> String {
-        match store.fork_sender(&thread()).send(&route()).await {
+        match store.fork_sender(&thread()).send(&route(), false).await {
             Err(SummaryFailure::Failed(tag)) => tag,
             _ => unreachable!(),
         }
@@ -1435,7 +1439,7 @@ mod tests {
         store.settle(&lead, Some(ModelResponse::default()));
         let (_, fork) = store.compaction_fork(&thread()).expect("the settled request is forkable");
         store.retire_compaction_fork(&thread());
-        assert!(matches!(fork.send(&route()).await, Err(SummaryFailure::NotSent)));
+        assert!(matches!(fork.send(&route(), false).await, Err(SummaryFailure::NotSent)));
     }
 
     /// `side-question-store.mjs` run in Node on these steps: a request is the session's once sent,
@@ -1487,7 +1491,7 @@ mod tests {
             effort: None,
             sender: Arc::new(Quiet),
         };
-        assert!(matches!(sender.send(&route).await, Err(SummaryFailure::Failed(tag)) if tag == "first"));
+        assert!(matches!(sender.send(&route, false).await, Err(SummaryFailure::Failed(tag)) if tag == "first"));
         assert!(store.compaction_fork(&thread()).is_none(), "the trigger's fork waits for the newer request to settle");
     }
 
