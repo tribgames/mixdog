@@ -31,7 +31,7 @@ const HARNESS = `
   import { TranscriptEnteringContext } from './use-transcript-text-reveal';
   import { defaultSessionLaneStore } from './session-lane-store';
   import { transcriptUnsettled } from './test-support/transcript-settle.mjs';
-  import { toggleToolActivityExpandAll } from './tool-activity-expansion';
+  import { setToolActivityExpansion, toggleToolActivityExpandAll } from './tool-activity-expansion';
   import { createFindPainter } from './conversation-find-highlight';
   import { ConversationFindQueryContext } from './conversation-find-hint';
 
@@ -364,18 +364,34 @@ const HARNESS = `
       toggleToolActivityExpandAll();
       return untilSettled(shownNow(), false);
     },
-    // The find bar looks for 'query': what it marks in the open thoughts, and what the folded and cut parts say.
+    // The setting that says which calls stand open: a page without an address stores nothing of its own.
+    expansion(mode) {
+      Object.defineProperty(window, 'localStorage', { configurable: true, value: { getItem: () => mode, setItem() {} } });
+      setToolActivityExpansion(mode);
+      return untilSettled(shownNow(), false);
+    },
+    // The find bar looks for 'query': what it marks in the open thoughts, what of that is in the lines they show, and
+    // the hints of folded parts.
     find(query) {
       finding = query;
       flushSync(() => listeners.forEach((listener) => listener()));
-      painter ??= createFindPainter(document.querySelector('.transcript'));
+      painter?.clear();
+      painter = createFindPainter(document.querySelector('.transcript'));
       painter.paint(query, '');
-      const inThoughts = (range) => range.startContainer.parentElement.closest('.thought-words');
+      return window.fixture.marks();
+    },
+    marks() {
+      const boxOf = (range) => range.startContainer.parentElement.closest('.thought-words');
+      const marked = [...CSS.highlights.get('conversation-find')].filter(boxOf);
+      const inLines = (range) => {
+        const hit = range.getBoundingClientRect();
+        const lines = boxOf(range).getBoundingClientRect();
+        return hit.top >= lines.top - 1 && hit.bottom <= lines.bottom + 1;
+      };
       return {
-        marked: [...CSS.highlights.get('conversation-find')].filter(inThoughts).map(String),
-        hints: [...document.querySelectorAll('.conversation-find-fold-hint')].map((hint) =>
-          hint.closest('.thought-item') ? 'cut' : 'folded'
-        ),
+        marked: marked.map(String),
+        shown: marked.filter(inLines).map(String),
+        hints: document.querySelectorAll('.conversation-find-fold-hint').length,
       };
     },
     // The reader left the end and the scroll that took them there is over, as the pane's follow state says.
@@ -1802,6 +1818,49 @@ test('an opened thought nothing came after stands open once its turn is over', a
   assert.equal(workOf(await step(page, WRITING)), 0);
 });
 
+test('an opened thought whose group gets a card or a call that stands open folds as the text begins', async (t) => {
+  const only = thought('r1', 'Reading the list');
+  const shell = (status) => ({ ...tool('c1', status), name: 'shell', args: { command: 'ls' } });
+  const browsed = { ...tool('b1'), name: 'browser', args: { action: 'navigate', url: 'https://mixdog.test/' } };
+  for (const [name, call, mode] of [
+    ['a card', browsed, 'collapsed'],
+    ['a call that stands open', shell('running'), 'commands'],
+  ]) {
+    const page = await openedThought(t);
+    await page.evaluate((what) => window.fixture.expansion(what), mode);
+    await page.evaluate((s) => window.fixture.step(s), longerThought(9));
+    assert.ok(workOf(await page.evaluate(() => window.fixture.sample())) > 60, `${name}: the thought stands open`);
+    const gained = await step(page, running([only, call]));
+    assert.equal(groupOf(gained).line, false, `${name}: the line stands under the group`);
+    assert.ok(workOf(gained) > 60, `${name}: the thought still stands open`);
+    const next = await step(
+      page,
+      running([only, { ...call, status: 'done' }], { liveThought: liveThought('r2', 'Next', 9) })
+    );
+    assert.ok(workOf(next) > 60, `${name}: and so does the next`);
+    const text = await step(
+      page,
+      running([only, { ...call, status: 'done' }, thought('r2', 'Next')], { liveItem: streaming(12) })
+    );
+    assert.equal(workOf(text), 0, `${name}: it folds as the text begins`);
+    const open = () => page.evaluate(() => document.querySelector('.tool-activity').dataset.open);
+    assert.equal(await open(), String(mode === 'commands'), `${name}: what the setting opens stands as it always does`);
+  }
+
+  const page = await openedThought(t);
+  await page.evaluate((what) => window.fixture.expansion(what), 'commands');
+  assert.ok(workOf(await step(page, running([only, shell('running')]))) > 60);
+  await page.evaluate(() => window.fixture.press('.tool-activity-header'));
+  assert.deepEqual(
+    await page.evaluate(() => [
+      document.querySelector('.tool-activity').dataset.open,
+      window.fixture.sample().rows.at(-1).work,
+    ]),
+    ['false', 0],
+    'one press folds a group its setting opens too'
+  );
+});
+
 test('the words of a thought past its eight lines are a scroll away while it streams, and their end is kept only for who stands at it', async (t) => {
   const page = await openedThought(t);
   const came = await wordsOf(page);
@@ -1823,18 +1882,34 @@ test('the words of a thought past its eight lines are a scroll away while it str
   assert.ok(followed.end - followed.top <= 2, 'back at the end, it is followed again');
 });
 
-test('the find marks an opened thought under way, and says where a match is folded or cut off', async (t) => {
+test('the find takes an opened thought to the match in its lines, and says where one is folded', async (t) => {
   const page = await openedThought(t);
   const find = (query) => page.evaluate((what) => window.fixture.find(what), query);
-  assert.deepEqual(await find('list 8:'), { marked: ['list 8:'], hints: [] }, 'in the lines shown');
-  assert.deepEqual(await find('list 0:'), { marked: ['list 0:'], hints: ['cut'] }, 'before them');
+  const marks = () => page.evaluate(() => window.fixture.marks());
+  const at = (query) => ({ marked: [query], shown: [query], hints: 0 });
+  assert.deepEqual(await find('list 8:'), at('list 8:'), 'in the lines shown');
+  assert.deepEqual(await find('list 0:'), at('list 0:'), 'before them');
+  await step(page, longerThought(12));
+  assert.deepEqual(await marks(), at('list 0:'), 'more words leave it there');
+  await page.mouse.move(...(await middleOf(page, '.tool-activity-work .thought-words')));
+  await wheelUnderVirtualClock(page, 2_000);
+  await step(page, longerThought(14));
+  const read = await wordsOf(page);
+  assert.ok(read.end - read.top <= 2, 'the reader leaves the match for the end, and that is followed again');
+  assert.deepEqual(await find('list 13:'), at('list 13:'), 'at the end of the words');
+  await step(page, longerThought(18));
+  assert.deepEqual(await marks(), at('list 13:'), 'more words leave a match at the end in view');
   await page.mouse.click(...(await middleOf(page, '.tool-activity-header')));
   await step(page, longerThought(9));
-  assert.deepEqual(await find('list 0:'), { marked: [], hints: ['folded'] });
-  assert.deepEqual(await find('list 12:'), { marked: [], hints: [] });
+  assert.deepEqual(await find('list 0:'), { marked: [], shown: [], hints: 1 });
+  assert.deepEqual(await find('list 12:'), { marked: [], shown: [], hints: 0 });
   // The rows hold the thought from its first words; the rest is the lane's.
   await page.evaluate((s) => window.fixture.think(s), liveThought('r1', 'Reading the list', 14));
-  assert.deepEqual(await find('list 12:'), { marked: [], hints: ['folded'] }, 'in words that came since');
+  assert.deepEqual(await find('list 12:'), { marked: [], shown: [], hints: 1 }, 'in words that came since');
+
+  await page.evaluate((s) => window.fixture.mount(s), THINKING_TURN.at(-1));
+  await page.evaluate(() => window.fixture.press('.tool-activity-header'));
+  assert.deepEqual(await find('list 8:'), at('list 8:'), 'in a thought of a turn that is over');
 });
 
 test('phone: a thought shows six lines at most wherever it stands open: in a card of its own, by the setting, as it comes', async (t) => {

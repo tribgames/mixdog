@@ -60,5 +60,10 @@ test('replies beyond the viewport are parsed ahead only after the restored conve
   assert.equal(readCachedStreamingMarkdownAst(text), null, 'nothing beyond the viewport parses before the handoff');
   await act(async () => releaseStartupReads());
   await waitFor(() => readCachedStreamingMarkdownAst(text) !== null);
+  const { runIdleReclaim } = await import('./idle-reclaim.ts');
+  runIdleReclaim();
+  assert.equal(readCachedStreamingMarkdownAst(text), null);
+  window.dispatchEvent(new window.Event('focus'));
+  await waitFor(() => readCachedStreamingMarkdownAst(text) !== null);
   await act(async () => prefetchRoot.unmount());
 });

@@ -118,14 +118,9 @@ function rowHits(row: Element, needle: string): Hit[] {
   return hits;
 }
 
-/** Whether a match of `query` in the text of `box` stands outside the part of it `box` shows. */
-export function cutsMatch(box: Element, query: string): boolean {
-  const needle = foldCase(query);
-  const shown = box.getBoundingClientRect();
-  return (needle ? hitsIn(box, needle).filter(inDom) : []).some((hit) => {
-    const { top, bottom } = hit.getBoundingClientRect();
-    return bottom <= shown.top || top >= shown.bottom;
-  });
+/** The first match of `query` in the text of `box`. */
+export function firstMatchIn(box: Element, query: string): Range | undefined {
+  return hitsIn(box, foldCase(query)).find(inDom);
 }
 
 /** Where on screen the match of `query` the find bar marks current in `row` (its first) stands, or null when the row

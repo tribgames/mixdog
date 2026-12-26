@@ -13,9 +13,17 @@ const OFF_SCREEN = '[data-retained], [data-conversation-parked="true"]';
  *  the reader changed its state. */
 const HELD_CONTENT = 'img, video, audio, iframe, canvas, object, embed, details, .markdown-local-image';
 
-/** How far past a view `height` px tall blocks stay mounted, either way: as far as the rows holding them do while the
- *  reader scrolls. A frame held on the main thread paints a step that long before the page hears of it. */
-const reachOf = (height: number) => transcriptReach(height, height).leastPx;
+/** How far past a view that rests its blocks stay mounted, either way, in views: as far as the rows holding them. */
+const REST_VIEWS = transcriptReach(1, 0).leastPx;
+
+/** How long the view rests before the blocks its scroll kept beyond that leave: Chromium paints what stands next to them
+ *  anew, and a reader who turns back sooner meets it undrawn. */
+const SCROLL_RESTS_MS = 2_000;
+
+/** By scroller whose reader scrolls on: how far past its view the blocks stay mounted meanwhile, in px, as the rows do. A
+ *  frame held on the main thread paints a step that long before the page hears of it. */
+const wideReaches = new WeakMap<HTMLElement, { px: number; over: ReturnType<typeof setTimeout> }>();
+const wideReachOf = (scroller: HTMLElement) => wideReaches.get(scroller)?.px ?? 0;
 
 export interface ParkedBlock {
   height: number;
@@ -108,13 +116,23 @@ function scrollerOf(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** By scroller: what brings back the parked blocks near its reader, per element holding some. */
+/** By scroller: what brings back the parked blocks near its reader, per element holding blocks. */
 const drawsIn = new WeakMap<HTMLElement, Set<() => void>>();
 
 /** The parked blocks near the reader of `scroller` return before the frame under way is painted: a scroll may have gone
  *  farther than the reach, and a conversation put up again with the rows it kept may stand elsewhere in them. The
- *  observer's report comes a frame later. */
-export function drawBlocksNearReader(scroller: HTMLElement): void {
+ *  observer's report comes a frame later. `scrolledPx`: how far the reader's scrolling under way has gone. */
+export function drawBlocksNearReader(scroller: HTMLElement, scrolledPx = 0): void {
+  const { clientHeight } = scroller;
+  const { leastPx } = transcriptReach(clientHeight, scrolledPx);
+  if (leastPx > clientHeight * REST_VIEWS) {
+    clearTimeout(wideReaches.get(scroller)?.over);
+    const over = setTimeout(() => {
+      wideReaches.delete(scroller);
+      drawBlocksNearReader(scroller);
+    }, SCROLL_RESTS_MS);
+    wideReaches.set(scroller, { px: leastPx, over });
+  }
   for (const draw of [...(drawsIn.get(scroller) ?? [])]) draw();
 }
 
@@ -180,25 +198,34 @@ function measureBlock(element: HTMLElement, rect: DOMRect, basis: string): Parke
 /** Whether the scroller's box tells distances (a hidden surface has none). */
 const measuredView = (view: DOMRect) => view.height > 0 && view.width > 0;
 
-/** Whether `rect` is within reach of the reader. */
-function nearView(rect: DOMRect, view: DOMRect): boolean {
-  const reach = reachOf(view.height);
+/** Whether `rect` is within reach of the reader: `wide` px past the view, or the reach at rest where that is more. */
+function nearView(rect: DOMRect, view: DOMRect, wide: number): boolean {
+  const reach = Math.max(view.height * REST_VIEWS, wide);
   return measuredView(view) && rect.bottom > view.top - reach && rect.top < view.bottom + reach;
 }
 
-/** Those of `boxes` (in the order they stand, top to bottom) within reach of the reader. */
-function boxesNear(boxes: readonly Element[], view: DOMRect): Element[] {
-  if (!measuredView(view)) return [];
-  const top = view.top - reachOf(view.height);
+/** Those of `boxes` (in the order they stand, top to bottom) within reach of the reader, and where each stands. */
+function boxesNear(boxes: readonly Element[], view: DOMRect, wide: number): Map<Element, DOMRect> {
+  const near = new Map<Element, DOMRect>();
+  if (!measuredView(view)) return near;
+  const measured = new Map<Element, DOMRect>();
+  const rectOf = (box: Element) => {
+    const rect = measured.get(box) ?? box.getBoundingClientRect();
+    measured.set(box, rect);
+    return rect;
+  };
   let from = 0;
   for (let to = boxes.length; from < to; ) {
     const middle = (from + to) >> 1;
-    if (boxes[middle].getBoundingClientRect().bottom > top) to = middle;
+    const rect = rectOf(boxes[middle]);
+    if (rect.bottom > view.top || nearView(rect, view, wide)) to = middle;
     else from = middle + 1;
   }
-  let end = from;
-  while (end < boxes.length && nearView(boxes[end].getBoundingClientRect(), view)) end += 1;
-  return boxes.slice(from, end);
+  for (const box of boxes.slice(from)) {
+    if (!nearView(rectOf(box), view, wide)) break;
+    near.set(box, rectOf(box));
+  }
+  return near;
 }
 
 /** The parking of the blocks one element holds, against a given scroller.
@@ -213,8 +240,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   let container: HTMLElement | null = null;
   let scroller: HTMLElement | null = null;
   let observer: IntersectionObserver | null = null;
-  /** The observer's reach, in px. */
-  let margin = reachOf(0);
+  /** The reach the observer was made for (wideReachOf). */
+  let watched = 0;
   /** The holder's own changes (its children, and their ids and visibility)
    *  since the last sync: a sync looks at those and their neighbours only. */
   let changes: MutationObserver | null = null;
@@ -285,13 +312,14 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     const parked = [...container.querySelectorAll(`:scope > [${PARKED_ATTRIBUTE}]`)];
     const view = scroller.getBoundingClientRect();
     const over = selection ? parked.filter((box) => selection.containsNode(box, true)) : [];
-    const returning = new Set([...over, ...(near ? boxesNear(parked, view) : [])]);
+    const returning = near ? boxesNear(parked, view, watched) : new Map<Element, DOMRect>();
+    for (const box of over) if (!returning.has(box)) returning.set(box, box.getBoundingClientRect());
     if (returning.size === 0) return;
     const idOf = (box: Element) => box.getAttribute(PARKED_ATTRIBUTE) as string;
     const basis = basisOf(container);
     for (const box of over) selectedIds.add(idOf(box));
-    for (const box of returning) noteAbove(idOf(box), box.getBoundingClientRect(), view, basis);
-    for (const id of [...returning].map(idOf)) set(id, null);
+    for (const [box, rect] of returning) noteAbove(idOf(box), rect, view, basis);
+    for (const id of [...returning.keys()].map(idOf)) set(id, null);
   };
 
   /** The observer reports a block only when it crosses the reach: a block
@@ -317,16 +345,10 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     // A surface kept off screen reports every block as out of view, and again as it returns; a box read there lays it out.
     if (!container || !scroller || !observer || scroller.closest(OFF_SCREEN)) return;
     const view = scroller.getBoundingClientRect();
-    if (reachOf(view.height) > margin) {
-      // A view too tall for this observer: another reports every block against its reach.
-      margin = reachOf(view.height);
-      watch();
-      return;
-    }
     // A scroller without a box (a hidden surface) says nothing about distance:
     // nothing parks, and only the observer's word can return a box.
     const measured = measuredView(view);
-    const near = (rect: DOMRect) => nearView(rect, view);
+    const near = (rect: DOMRect) => nearView(rect, view, watched);
     const selection = selectionOver();
     const basis = basisOf(container);
     const returning: string[] = [];
@@ -371,6 +393,8 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
   };
 
   const drawNear = () => {
+    // An observer reports what crosses the reach it was made for: another reports every block against the one now.
+    if (scroller && wideReachOf(scroller) !== watched) watch();
     if (boxes.size > 0) giveBack(selectionOver(), true);
   };
 
@@ -397,9 +421,10 @@ function createParking(beforePark?: (element: HTMLElement) => void, lastTwo = fa
     }
     const draws = drawsIn.get(scroller) ?? new Set();
     drawsIn.set(scroller, draws.add(drawNear));
+    watched = wideReachOf(scroller);
     observer = new IntersectionObserver(onEntries, {
       root: scroller,
-      rootMargin: `${margin}px 0px`,
+      rootMargin: watched > 0 ? `${watched}px 0px` : `${REST_VIEWS * 100}% 0px`,
     });
     document.addEventListener('selectionchange', onSelection);
     if (container) {

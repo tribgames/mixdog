@@ -14,8 +14,10 @@ const HARNESS = `
   import { setHistoryPositions } from '../../../../packages/protocol-client/src/rows.ts';
   import { PaneKeyContext } from './pane-key-context';
   import { SurfaceActiveContext } from './surface-activity';
+  import { wantsMarkdownParse } from './markdown-worker-client';
   import { SteerContext } from './steer-actions';
   import { TranscriptList } from './TranscriptList';
+  import { settledReplyText } from './transcript-list-markdown-prefetch';
   import { openReaderPlace } from './transcript-list-reader-place';
   import { TurnChangesContext } from './TurnChangesCard';
   import { useConversationLinkSurfaces } from './use-conversation-link-surfaces';
@@ -276,6 +278,24 @@ const HARNESS = `
       return steady;
     },
     unshown,
+    /** At least \`count\` of the replies too long to be parsed in a scroll have a parse. */
+    async parsedAhead(count) {
+      const long = pane.rows.map(settledReplyText).filter(text => text.length > 4096);
+      while (long.filter(text => !wantsMarkdownParse(text)).length < count) await frame();
+      await settle();
+    },
+    /** How far from the view, in px, the farthest block of a reply stands that could be out of the page, and the nearest
+     *  that is. */
+    blocks() {
+      const port = view().getBoundingClientRect();
+      const away = box => Math.max(0, port.top - box.bottom, box.top - port.bottom);
+      const inner = [...document.querySelectorAll('.markdown > [data-md-unit]')].filter(box => box.previousElementSibling && box.nextElementSibling);
+      const distances = boxes => boxes.map(box => Math.round(away(box.getBoundingClientRect())));
+      return {
+        mounted: Math.max(0, ...distances(inner)),
+        parked: Math.min(Infinity, ...distances([...document.querySelectorAll('.markdown > [data-md-parked]')])),
+      };
+    },
     /** The view is taken to the record \`id\`, as from the list of prompts or a find (\`place\`): what is unshown in each
      *  frame after, and what the rows in view say in the end. */
     async jumpTo(id, place) {

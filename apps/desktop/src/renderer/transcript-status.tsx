@@ -1125,7 +1125,7 @@ export function LiveActivity({
       snapshot.thinking ||
       startedAt
   );
-  const { words: lineWords, moved } = useLineWords(liveSessionId, { work, writing });
+  const { words: lineWords, moved } = useLineWords(liveSessionId, { work, writing, said });
   const statusRef = useRef<HTMLElement | null>(null);
   const label = useRef('');
   useLayoutEffect(() => {

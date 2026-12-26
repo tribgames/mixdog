@@ -67,8 +67,7 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
 }) {
   const slowAt = useRef(Number.POSITIVE_INFINITY);
   const lastSync = useRef<RenderedMarkdownAst | null>(null);
-  const mode = useContext(MarkdownParseOffscreenContext);
-  const whole = mode === 'entry' || mode === 'landing';
+  const entry = useContext(MarkdownParseOffscreenContext) === 'entry';
   const parser =
     sync &&
     parse &&
@@ -82,7 +81,7 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
     // structure in the render that mounts it whenever the parser is loaded.
     if (!sync) {
       if (!parse) return null;
-      return whole
+      return entry
         ? parseEntryMarkdownAstNow(parseText)
         : parseSettledMarkdownAstNow(parseText, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS);
     }
@@ -95,7 +94,7 @@ const ParsedMarkdownBody = memo(function ParsedMarkdownBody({
     noteStreamSyncParse(duration, parseText.length);
     if (duration > SYNC_MARKDOWN_PARSE_BUDGET_MS) slowAt.current = parseText.length;
     return root;
-  }, [parser, parseText, sync, parse, whole]);
+  }, [parser, parseText, sync, parse, entry]);
   if (syncRoot) lastSync.current = { text: parseText, source: text, root: syncRoot };
   const [rendered, setRendered] = useState<RenderedMarkdownAst | null>(() => {
     // A cache read is free, so even a tail past the parse cap opens styled

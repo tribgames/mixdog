@@ -1059,7 +1059,8 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
      proportional figures made the whole row twitch. */
   font-variant-numeric: tabular-nums;
 }
-.tool-header.tool-activity-item-header[data-disclosure="false"] {
+.tool-header.tool-activity-item-header[data-disclosure="false"],
+.tool-header.tool-activity-header[data-disclosure="false"] {
   cursor: default;
 }
 .tool-activity-item-header > :not(.tool-activity-item-toggle) {
@@ -1775,12 +1776,6 @@ html[data-mixdog-mobile-tabs] .thought-words[data-short] {
 .thought-words[data-cut] + .thought-more,
 .thought-more[data-rest] {
   display: block;
-}
-.thought-item .conversation-find-fold-hint {
-  margin: 0 0 8px 10px;
-}
-.tool-activity-work .thought-item .conversation-find-fold-hint {
-  margin-inline-start: 14px;
 }
 .thought-more:hover,
 .thought-more:focus-visible {

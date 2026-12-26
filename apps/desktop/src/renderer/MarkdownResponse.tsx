@@ -43,7 +43,6 @@ function wholeParse(text: string, ended: boolean, offscreen: MarkdownParseOffscr
     return entryParseLeavesPage(text) ? readCachedStreamingMarkdownAst(text) : parseEntryMarkdownAstNow(text);
   }
   if (!ended) {
-    if (offscreen === 'landing') return parseEntryMarkdownAstNow(text);
     if (offscreen) return readCachedStreamingMarkdownAst(text);
     return parseSettledMarkdownAstNow(text, SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS);
   }

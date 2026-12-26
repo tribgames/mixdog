@@ -27,9 +27,16 @@ const conversation = (turns, sections) =>
   ]).flat();
 
 const LONG = 8;
+/** Of replies that long, this many fit what is kept of parses. */
+const KEPT = 7;
 /** Headless Chrome hides scrollbars unless told otherwise, and one of them is dragged here. */
 const launch = (options) => puppeteer.launch({ ...options, ignoreDefaultArgs: ['--hide-scrollbars'] });
-const opened = (t, turns) => openedList(t, 12, { launch, items: conversation(turns, LONG) });
+/** A conversation at its end, as many of its replies parsed ahead as are kept. */
+async function opened(t, turns, { sections = LONG, parsed = KEPT } = {}) {
+  const page = await openedList(t, 12, { launch, items: conversation(turns, sections) });
+  await page.evaluate((count) => window.fixture.parsedAhead(count), parsed);
+  return page;
+}
 const there = (count, by) => Array.from({ length: count }, (_, at) => (at < count / 2 ? -by : by));
 
 /** Each scroll of `by` px in the page: all its frame shows is there and nothing under the eye moved; `ahead`: it is
@@ -56,25 +63,70 @@ test('long replies stand in every frame a scroll shows them', async (t) => {
   const page = await opened(t, 10);
   await shown(page, 'into the history', [-1500, -3000, -9000, -9000]);
   await shown(page, 'slow', there(20, 120), { ahead: true });
-  await shown(page, 'by wheel', there(12, 2000), { wheel: true, ahead: true });
+  // The wheel's first turn meets a view at rest.
+  await shown(page, 'by wheel', [-1000, ...there(12, 2000), 1000], { wheel: true, ahead: true });
   await shown(page, 'by pages', there(12, VIEW * 1.2), { ahead: true });
   await shown(page, 'dragged', [-6000, -6000, 6000, 6000, -12000, 12000, -20000, 20000, -40000, 40000]);
 });
 
+test('a scroll far away meets the long replies parsed ahead, and parses none itself', async (t) => {
+  const page = await opened(t, 14, { sections: 2, parsed: 14 });
+  await shown(page, 'far', [-20000, -30000, 40000, -30000, 45000, -60000]);
+
+  const unparsed = await opened(t, 40);
+  const { heard, after } = await unparsed.evaluate(async () => {
+    const { unshownAfter, settle, unshown } = window.fixture;
+    const got = await unshownAfter([-300000]);
+    await settle();
+    return { heard: got.heard, after: unshown() };
+  });
+  assert.ok(heard[0] > 0, 'a long reply the reader is taken to out of reach waits for the parser');
+  assert.equal(after, 0, 'which then shows it');
+});
+
 test('a jump onto a long reply not parsed yet shows it in its frame', async (t) => {
-  const page = await opened(t, 70);
-  await page.evaluate(() => window.fixture.settle());
-  await shown(page, 'far', [-200000, -300000, -300000, 400000, -300000, 600000, -600000]);
+  const page = await opened(t, 40);
   for (const [id, seen, place] of [
-    ['long-u30', 'Long prompt 30'],
-    ['long-u66', 'Long prompt 66'],
-    ['long-r50', 'part 50.3,', { top: 'center', find: 'part 50.3,' }],
+    ['long-u10', 'Long prompt 10'],
+    ['long-u26', 'Long prompt 26'],
+    ['long-r20', 'part 20.3,', { top: 'center', find: 'part 20.3,' }],
   ]) {
     const { frames, says } = await page.evaluate((...args) => window.fixture.jumpTo(...args), id, place ?? {});
     const none = frames.map(() => 0);
     assert.deepEqual(frames, none, `to ${id}: px of the view without its text, a frame`);
     assert.ok(says.includes(seen), `the view stands at ${id}`);
   }
+});
+
+test('blocks stay mounted by the height of the view, and farther only while the reader scrolls on', async (t) => {
+  const page = await opened(t, 10);
+  await page.setViewport({ width: 412, height: 640, deviceScaleFactor: 1 });
+  const { height, rest, scrolling, back } = await page.evaluate(async () => {
+    const { blocks, frame, leaveEnd, scroll, settle, view, wheel } = window.fixture;
+    const atRest = async () => {
+      const from = performance.now();
+      while (performance.now() - from < 2_100) await frame();
+      await settle();
+      return blocks();
+    };
+    await leaveEnd(12000);
+    const before = await atRest();
+    for (let turn = 0; turn < 6; turn += 1) {
+      wheel(-1);
+      scroll(-120);
+      await frame();
+    }
+    await frame();
+    return { height: view().clientHeight, rest: before, scrolling: blocks(), back: await atRest() };
+  });
+  for (const [name, { mounted, parked }] of Object.entries({ rest, back })) {
+    assert.ok(mounted <= height * 1.25, `${name}: ${mounted}px away at most, of a view of ${height}px`);
+    assert.ok(parked >= height * 1.25, `${name}: none missing within it: ${parked}px`);
+  }
+  assert.ok(
+    scrolling.parked >= 2000,
+    `while the wheel turns every block within 2000px is there: ${scrolling.parked}px`
+  );
 });
 
 test('long replies stand in every frame while the last one streams', async (t) => {
@@ -87,7 +139,8 @@ test('long replies stand in every frame while the last one streams', async (t) =
     },
     Array.from({ length: LONG }, (_, at) => section(`live.${at}`)).join('\n\n')
   );
-  await shown(page, 'through it', there(12, 2000), { wheel: true, ahead: true, piece: true });
+  const wheeled = [-1000, ...there(12, 2000), 1000];
+  await shown(page, 'through it', wheeled, { wheel: true, ahead: true, piece: true });
   for (const [name, by] of Object.entries({
     away: [-40000],
     back: [40000],

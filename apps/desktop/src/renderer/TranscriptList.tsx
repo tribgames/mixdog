@@ -42,13 +42,14 @@ import {
 } from './transcript-list-geometry';
 import { carriedLast } from './list-carry';
 import { drawBlocksNearReader, parkedGrowthAbove, takeParkedGrowthAbove } from './markdown-block-parking';
+import { wantsMarkdownParse } from './markdown-worker-client';
 import {
   type HeightMotionHost,
   HeightMotionHostContext,
   type HeightMotionStep,
   landHostMotions,
 } from './transcript-height-motion';
-import { useMarkdownPrefetch } from './transcript-list-markdown-prefetch';
+import { settledReplyText, useMarkdownPrefetch } from './transcript-list-markdown-prefetch';
 import {
   type FlowReaderHost,
   holdsReaderTop,
@@ -246,6 +247,7 @@ export function TranscriptList({
   markProgrammaticScrollRef.current = markProgrammaticScroll;
   const hasScrollGestureRef = useRef(hasScrollGesture);
   hasScrollGestureRef.current = hasScrollGesture;
+  const readerScrolledPx = useCallback(() => (hasScrollGestureRef.current() ? readerScrollRef.current.px : 0), []);
   const hasTouchScrollRef = useRef(hasTouchScroll);
   hasTouchScrollRef.current = hasTouchScroll;
   const touchHoldsRef = useRef(touchHoldsCorrections);
@@ -1266,6 +1268,21 @@ export function TranscriptList({
     deviation,
     syncDockInset,
     painted: paintedRef,
+    unparsedAt: (index, { top }) => {
+      const element = viewport.current;
+      if (!laidOutRef.current || !element || element.style.visibility === 'hidden') return [];
+      const texts: string[] = [];
+      const look = (from: number, step: 1 | -1, px: number) => {
+        for (let at = from, room = px; rows[at] && room > 0; at += step) {
+          const text = settledReplyText(rows[at]);
+          if (wantsMarkdownParse(text)) texts.push(text);
+          room -= model.sizeAt(at);
+        }
+      };
+      look(index, 1, element.clientHeight);
+      look(index - 1, -1, top === 'center' ? element.clientHeight : readScrollInset() + top);
+      return texts;
+    },
   });
   settleOwedPlaceRef.current = settleOwedPlace;
   pendingPlaceRef.current = Boolean(pendingPlace);
@@ -1376,7 +1393,7 @@ export function TranscriptList({
       const next = model.computeWindow({
         ...place,
         ...(held ? { previous: held, useHysteresis: true } : {}),
-        ...transcriptReach(vh, hasScrollGestureRef.current() ? readerScrollRef.current.px : 0),
+        ...transcriptReach(vh, readerScrolledPx()),
       });
       if (!unpaintedRef.current || !followingRef.current) return next;
       if (prevWin && prevWin.start >= 0 && prevWin.start <= next.start && prevWin.end >= next.end) return next;
@@ -1388,7 +1405,16 @@ export function TranscriptList({
       }
       return first;
     },
-    [activeIndexesRef, deviation, model, pendingPlace, readScrollInset, selectionPinnedIndexes, viewport]
+    [
+      activeIndexesRef,
+      deviation,
+      model,
+      pendingPlace,
+      readScrollInset,
+      readerScrolledPx,
+      selectionPinnedIndexes,
+      viewport,
+    ]
   );
 
   const [windowState, setWindowState] = useState<FlowWindow>(() => computeNextWindow(pendingIndex, false, null));
@@ -1413,14 +1439,6 @@ export function TranscriptList({
     }
   }, []);
 
-  /** The commit under way shows the rows a scroll has taken the view to. */
-  const scrolledToRef = useRef(false);
-  const showScrolledTo = useCallback((next: FlowWindow) => {
-    scrolledToRef.current = true;
-    flushSync(() => setWindowState(next));
-    scrolledToRef.current = false;
-  }, []);
-
   /** `fromScroll`: the view may stand on rows only asked for so far. */
   const commitWindowIfChanged = useCallback(
     (anchorIndex = -1, useHysteresis = false, fromScroll = false) => {
@@ -1435,7 +1453,7 @@ export function TranscriptList({
         requestedWindowRef.current = next;
         visibleRangeRef.current = { start: next.visibleStart, end: next.visibleEnd };
         if (fromScroll) {
-          showScrolledTo(next);
+          flushSync(() => setWindowState(next));
           return;
         }
         setWindowState(next);
@@ -1465,12 +1483,12 @@ export function TranscriptList({
         }
         if (hasPendingVisible) {
           requestedWindowRef.current = next;
-          if (fromScroll) showScrolledTo(next);
+          if (fromScroll) flushSync(() => setWindowState(next));
           else setWindowState(next);
         }
       }
     },
-    [computeNextWindow, markFlowLayoutPending, showScrolledTo, syncOffscreenAttributes]
+    [computeNextWindow, markFlowLayoutPending, syncOffscreenAttributes]
   );
   updateWindowRef.current = commitWindowIfChanged;
 
@@ -2271,7 +2289,7 @@ export function TranscriptList({
         }
         h.captureLiveAnchor();
       }
-      drawBlocksNearReader(root);
+      drawBlocksNearReader(root, readerScrolledPx());
       h.commitWindowIfChanged(-1, true, true);
     };
     root.addEventListener('scroll', onScroll, { passive: true });
@@ -2686,9 +2704,8 @@ export function TranscriptList({
   const topSpacerHeight = topRoom(renderWindow);
   const bottomSpacerHeight = bottomRoom(renderWindow);
 
-  const entering = !laidOutRef.current || viewport.current?.style.visibility === 'hidden';
-  const entryRows = entering ? entryRowsRef.current : null;
-  const landing = !entering && (scrolledToRef.current || pendingPlace !== null);
+  const entryRows =
+    !laidOutRef.current || viewport.current?.style.visibility === 'hidden' ? entryRowsRef.current : null;
   return (
     <div className="transcript-virtual-space" ref={bindSpacer}>
       <div
@@ -2706,9 +2723,7 @@ export function TranscriptList({
                 (index < renderWindow.visibleStart || index > renderWindow.visibleEnd));
             const key = rows[index]?.key;
             const parseMode: MarkdownParseOffscreenMode =
-              !pinnedOutside && key !== undefined && entryRows?.has(key)
-                ? 'entry'
-                : isOffscreen || (landing && 'landing');
+              !pinnedOutside && key !== undefined && entryRows?.has(key) ? 'entry' : isOffscreen;
             return renderFlowRow(
               index,
               rows,

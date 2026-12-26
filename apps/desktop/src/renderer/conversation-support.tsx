@@ -728,6 +728,7 @@ function toolActivityRowNode(
             turnKey={row.turnKey}
             liveOutput={row.open === true ? liveOutput : undefined}
             line={line}
+            running={row.open === true}
             goesOn={goesOn}
           />
         </HeightSeat>

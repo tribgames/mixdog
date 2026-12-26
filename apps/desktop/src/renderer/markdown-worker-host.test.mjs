@@ -249,7 +249,9 @@ test('client parses off-main-thread via lazy worker, deduplicates concurrent req
     assert.equal(workers[1].sent.at(-1).text, 'scroll-f');
     workers[1].reply(sentBefore + 2);
     await flushMicrotasks();
-    assert.equal(idleQueue.length, 0);
+    idleQueue.shift()({ didTimeout: false, timeRemaining: () => 5 });
+    assert.equal(workers[1].sent.length, sentBefore + 3);
+    assert.equal(idleQueue.length, 0, 'with every text parsed no further turn is asked for');
     assert.equal(readCachedStreamingMarkdownAst('scroll-c'), null, 'superseded queue item was never parsed');
     assert.ok(readCachedStreamingMarkdownAst('scroll-e'));
     assert.ok(readCachedStreamingMarkdownAst('scroll-f'));

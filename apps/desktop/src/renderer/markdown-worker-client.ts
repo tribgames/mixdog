@@ -59,7 +59,7 @@ syncWorkerIdlePolicy();
 // Parsed markdown is pure derived state: an explicit idle/memory-pressure
 // reclaim drops cached ASTs and terminates the idle worker.
 registerIdleReclaim(() => {
-  prefetchQueue = [];
+  prefetchTexts = null;
   for (const pending of inFlight.values()) pending.remember = false;
   astCache.clear();
   pageParseFailed.clear();
@@ -340,7 +340,9 @@ export function parseLiveMarkdownAst(text: string): Promise<MarkdownAstRoot> {
 }
 
 const PREFETCH_CONCURRENCY = 1;
-let prefetchQueue: string[] = [];
+/** What texts parsed ahead hold of the cache at most: with room left for one more, none nearer the reader goes for it. */
+const PREFETCH_MAX_CHARACTERS = AST_CACHE_TOTAL_CHARACTERS - AST_CACHE_MAX_CHARACTERS - AST_CACHE_MAX_ENTRY_CHARACTERS;
+let prefetchTexts: Iterable<string> | null = null;
 let prefetchScheduled = false;
 let prefetchRunning = 0;
 
@@ -352,8 +354,27 @@ function schedulePrefetchTurn(run: (deadline?: IdleDeadline) => void): void {
   }
 }
 
+/** The first text asked for that has no parse yet, while those before it leave the cache room for it. */
+function nextToPrefetch(): string | undefined {
+  const parsed: string[] = [];
+  let held = 0;
+  for (const text of prefetchTexts ?? []) {
+    if (!text || text.length > AST_CACHE_MAX_ENTRY_CHARACTERS) continue;
+    const root = astCache.peek(text);
+    if (root) {
+      held += markdownAstCacheChars(root, text);
+      if (held > PREFETCH_MAX_CHARACTERS || parsed.push(text) >= AST_CACHE_MAX_ENTRIES - 1) return undefined;
+    } else if (!inFlight.has(text)) {
+      // The cache lets go of what was read longest ago: the nearest are read last.
+      for (const near of parsed.reverse()) astCache.get(near);
+      return text;
+    }
+  }
+  return undefined;
+}
+
 function pumpMarkdownPrefetch(): void {
-  if (prefetchScheduled || prefetchRunning >= PREFETCH_CONCURRENCY || prefetchQueue.length === 0) return;
+  if (prefetchScheduled || prefetchRunning >= PREFETCH_CONCURRENCY || !prefetchTexts) return;
   if (!workerHost.available && typeof parserLoad === 'object') return;
   prefetchScheduled = true;
   schedulePrefetchTurn((deadline) => {
@@ -362,28 +383,37 @@ function pumpMarkdownPrefetch(): void {
       pumpMarkdownPrefetch();
       return;
     }
-    while (prefetchRunning < PREFETCH_CONCURRENCY && prefetchQueue.length > 0) {
-      const text = prefetchQueue.shift() as string;
-      if (astCache.peek(text) || inFlight.has(text)) continue;
-      prefetchRunning += 1;
-      void parseStreamingMarkdownAst(text, true, 'low')
-        .catch(() => undefined)
-        .finally(() => {
-          prefetchRunning = Math.max(0, prefetchRunning - 1);
-          pumpMarkdownPrefetch();
-        });
+    const text = nextToPrefetch();
+    if (text === undefined) {
+      prefetchTexts = null;
       return;
     }
+    prefetchRunning += 1;
+    void parseStreamingMarkdownAst(text, true, 'low')
+      .catch(() => undefined)
+      .finally(() => {
+        prefetchRunning = Math.max(0, prefetchRunning - 1);
+        pumpMarkdownPrefetch();
+      });
   });
 }
 
-/** Settled text about to scroll into view parses across idle turns so its row
- *  mounts from the cache instead of parsing in the commit that shows it. */
-export function prefetchMarkdownAsts(texts: readonly string[]): void {
-  prefetchQueue = texts.filter(
-    (text) => text.length > 0 && text.length <= AST_CACHE_MAX_ENTRY_CHARACTERS && !astCache.peek(text)
-  );
+/** Settled `texts` parse across idle turns, one a turn, so that a row mounts from the cache instead of parsing in the
+ *  commit that shows it. The nearest the reader come first: `texts` is read again from its start at each turn, as far as
+ *  the first without a parse, and stops at what the cache holds. The next call takes its place. */
+export function prefetchMarkdownAsts(texts: Iterable<string>): void {
+  prefetchTexts = texts;
   pumpMarkdownPrefetch();
+}
+
+/** Whether no commit parses `text` itself (SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS), and a parse of it made ahead would be
+ *  kept for it but is not there yet. */
+export function wantsMarkdownParse(text: string): boolean {
+  return (
+    text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS &&
+    text.length <= AST_CACHE_MAX_ENTRY_CHARACTERS &&
+    !astCache.peek(text)
+  );
 }
 
 interface QueuedMarkdownAstRequest {

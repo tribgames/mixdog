@@ -45,7 +45,7 @@ export interface LineWords {
 
 /** Draws the working line in the header of the group it stands in; `said` takes its words for the group's name and for a
  *  screen reader, which is not told the clock. */
-export type WorkingLine = (said: RefObject<HTMLElement | null>) => ReactNode;
+export type WorkingLine = (said: Said) => ReactNode;
 
 const hosting = new WeakMap<readonly TranscriptItem[], boolean>();
 
@@ -165,17 +165,20 @@ interface Pace {
 
 const newPace = (): Pace => ({ shown: undefined, since: 0, silentSince: 0 });
 
+/** Takes the words of the line that stands in a group's header, for the group. */
+type Said = RefObject<HTMLElement | null>;
+
 /** The lines on screen, by session: one that leaves a row for another in the same commit goes on with the words it had. */
-const lines = new Map<string, { pace: Pace; rows: number }>();
+const lines = new Map<string, { pace: Pace; rows: number; said?: Said }>();
 
 export const lineStands = (sessionId: string): boolean => lines.has(sessionId);
 
 /** `moved`: the line stood in another row until the commit that mounted this one. */
-function usePace(sessionId: string): { pace: Pace; moved: boolean } {
+function usePace(sessionId: string, said: Said | undefined): { pace: Pace; moved: boolean } {
   const own = useRef<{ pace: Pace; moved: boolean } | null>(null);
   if (!own.current) {
     const line = lines.get(sessionId);
-    own.current = { pace: line?.pace ?? newPace(), moved: line !== undefined };
+    own.current = { pace: line?.pace ?? newPace(), moved: line !== undefined && (!said || line.said !== said) };
   }
   const { pace } = own.current;
   useLayoutEffect(() => {
@@ -187,13 +190,14 @@ function usePace(sessionId: string): { pace: Pace; moved: boolean } {
     }
     const held = line;
     held.rows += 1;
+    held.said = said;
     return () => {
       held.rows -= 1;
       queueMicrotask(() => {
         if (held.rows === 0 && lines.get(sessionId) === held) lines.delete(sessionId);
       });
     };
-  }, [pace, sessionId]);
+  }, [pace, sessionId, said]);
   return own.current;
 }
 
@@ -222,10 +226,10 @@ export function paceWords(pace: Pace, told: LineWords | null, now: number): numb
 /** The words the session's working line shows now, and whether it came here from another row (`moved`). */
 export function useLineWords(
   sessionId: string,
-  { work, writing = false }: { work?: ToolActivityRow; writing?: boolean }
+  { work, writing = false, said }: { work?: ToolActivityRow; writing?: boolean; said?: Said }
 ): { words: LineWords; moved: boolean } {
   const told = useToldWords(sessionId, work, writing);
-  const { pace, moved } = usePace(sessionId);
+  const { pace, moved } = usePace(sessionId, said);
   const wait = paceWords(pace, told, Date.now());
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
