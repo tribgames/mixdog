@@ -3,7 +3,7 @@ import test from 'node:test';
 import { _runIdleReclaimForTest } from './idle-reclaim.ts';
 import {
   _failMarkdownParsersForTest,
-  prefetchMarkdownAsts,
+  openMarkdownPrefetch,
   parseLiveMarkdownAst,
   parseStreamingMarkdownAst,
   readCachedStreamingMarkdownAst,
@@ -26,9 +26,10 @@ test('prefetch warms the cache for upcoming rows, newest range first', async () 
   const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
   const stale = Array.from({ length: 6 }, (_, index) => `**stale ${index}**\n\n- a\n- b`);
   const next = Array.from({ length: 3 }, (_, index) => `**next ${index}**\n\n| a |\n|---|\n| ${index} |`);
-  prefetchMarkdownAsts(stale);
+  const { ask } = openMarkdownPrefetch();
+  ask(stale);
   // A newer range replaces whatever was not sent yet.
-  prefetchMarkdownAsts(next);
+  ask(next);
   for (let attempt = 0; attempt < 40 && !next.every((text) => readCachedStreamingMarkdownAst(text)); attempt += 1) {
     await settle();
   }

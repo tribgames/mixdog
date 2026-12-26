@@ -49,3 +49,9 @@ test('task notifications, schedule results and held requests keep their cards an
   assert.equal(notice?.kind, 'notice');
   assert.equal(isVisibleTranscriptItem(notice), true);
 });
+
+test('a thought whose words are kept from the reader has a row, one that says nothing has none', () => {
+  const thought = { kind: 'thought', id: 'r1', text: '', startedAt: 5_000, at: 11_000 };
+  assert.equal(isVisibleTranscriptItem({ ...thought, redacted: true }), true);
+  assert.equal(isVisibleTranscriptItem(thought), false);
+});

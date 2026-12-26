@@ -1495,14 +1495,17 @@ export function TranscriptList({
   // The rows past the view mount in a frame of their own once the view has painted: together they held the switch, and
   // every key pressed in it, for as long as both took.
   // A cover can stay for good (a stored preview no live read answers), so its end is heard and no frame looks for it.
+  const readAheadRef = useRef<() => () => void>(() => () => {});
   useEffect(() => {
     const element = viewport.current;
     if (!shown || !element) return undefined;
     let frame = 0;
+    let endReadAhead = () => {};
     const fill = () => {
       unpaintedRef.current = false;
       if (laidOutRef.current) updateWindowRef.current(-1, true);
       heldWindowRef.current = null;
+      endReadAhead = readAheadRef.current();
     };
     const afterPaint = () => {
       frame = window.requestAnimationFrame(() => {
@@ -1511,7 +1514,10 @@ export function TranscriptList({
     };
     if (element.style.visibility !== 'hidden') {
       afterPaint();
-      return () => window.cancelAnimationFrame(frame);
+      return () => {
+        window.cancelAnimationFrame(frame);
+        endReadAhead();
+      };
     }
     const uncovered = new MutationObserver(() => {
       if (element.style.visibility === 'hidden') return;
@@ -1522,6 +1528,7 @@ export function TranscriptList({
     return () => {
       uncovered.disconnect();
       window.cancelAnimationFrame(frame);
+      endReadAhead();
     };
   }, [shown, viewport]);
 
@@ -2691,7 +2698,7 @@ export function TranscriptList({
     [model, unwatchStreamingContent]
   );
 
-  useMarkdownPrefetch(
+  readAheadRef.current = useMarkdownPrefetch(
     rows,
     shown && renderWindow.visibleStart >= 0 ? renderWindow.visibleStart : -1,
     renderWindow.visibleEnd

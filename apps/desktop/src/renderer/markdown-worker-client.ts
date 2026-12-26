@@ -59,7 +59,8 @@ syncWorkerIdlePolicy();
 // Parsed markdown is pure derived state: an explicit idle/memory-pressure
 // reclaim drops cached ASTs and terminates the idle worker.
 registerIdleReclaim(() => {
-  prefetchTexts = null;
+  prefetching = null;
+  for (const { tried } of prefetches) tried.clear();
   for (const pending of inFlight.values()) pending.remember = false;
   astCache.clear();
   pageParseFailed.clear();
@@ -342,7 +343,15 @@ export function parseLiveMarkdownAst(text: string): Promise<MarkdownAstRoot> {
 const PREFETCH_CONCURRENCY = 1;
 /** What texts parsed ahead hold of the cache at most: with room left for one more, none nearer the reader goes for it. */
 const PREFETCH_MAX_CHARACTERS = AST_CACHE_TOTAL_CHARACTERS - AST_CACHE_MAX_CHARACTERS - AST_CACHE_MAX_ENTRY_CHARACTERS;
-let prefetchTexts: Iterable<string> | null = null;
+/** What one opening of a conversation has read ahead. */
+interface PrefetchOpening {
+  texts: Iterable<string>;
+  /** The texts given to a parser so far: one whose parse failed, or was not kept, is not tried again. */
+  readonly tried: Set<string>;
+}
+const prefetches = new Set<PrefetchOpening>();
+/** The one asked for last, while it has texts left. */
+let prefetching: PrefetchOpening | null = null;
 let prefetchScheduled = false;
 let prefetchRunning = 0;
 
@@ -354,17 +363,17 @@ function schedulePrefetchTurn(run: (deadline?: IdleDeadline) => void): void {
   }
 }
 
-/** The first text asked for that has no parse yet, while those before it leave the cache room for it. */
-function nextToPrefetch(): string | undefined {
+/** The first text asked for that has no parse and was not tried, while those before it leave the cache room for it. */
+function nextToPrefetch({ texts, tried }: PrefetchOpening): string | undefined {
   const parsed: string[] = [];
   let held = 0;
-  for (const text of prefetchTexts ?? []) {
+  for (const text of texts) {
     if (!text || text.length > AST_CACHE_MAX_ENTRY_CHARACTERS) continue;
     const root = astCache.peek(text);
     if (root) {
       held += markdownAstCacheChars(root, text);
       if (held > PREFETCH_MAX_CHARACTERS || parsed.push(text) >= AST_CACHE_MAX_ENTRIES - 1) return undefined;
-    } else if (!inFlight.has(text)) {
+    } else if (!tried.has(text) && !inFlight.has(text)) {
       // The cache lets go of what was read longest ago: the nearest are read last.
       for (const near of parsed.reverse()) astCache.get(near);
       return text;
@@ -374,7 +383,7 @@ function nextToPrefetch(): string | undefined {
 }
 
 function pumpMarkdownPrefetch(): void {
-  if (prefetchScheduled || prefetchRunning >= PREFETCH_CONCURRENCY || !prefetchTexts) return;
+  if (prefetchScheduled || prefetchRunning >= PREFETCH_CONCURRENCY || !prefetching) return;
   if (!workerHost.available && typeof parserLoad === 'object') return;
   prefetchScheduled = true;
   schedulePrefetchTurn((deadline) => {
@@ -383,11 +392,13 @@ function pumpMarkdownPrefetch(): void {
       pumpMarkdownPrefetch();
       return;
     }
-    const text = nextToPrefetch();
+    if (!prefetching) return;
+    const text = nextToPrefetch(prefetching);
     if (text === undefined) {
-      prefetchTexts = null;
+      prefetching = null;
       return;
     }
+    prefetching.tried.add(text);
     prefetchRunning += 1;
     void parseStreamingMarkdownAst(text, true, 'low')
       .catch(() => undefined)
@@ -398,12 +409,30 @@ function pumpMarkdownPrefetch(): void {
   });
 }
 
-/** Settled `texts` parse across idle turns, one a turn, so that a row mounts from the cache instead of parsing in the
- *  commit that shows it. The nearest the reader come first: `texts` is read again from its start at each turn, as far as
- *  the first without a parse, and stops at what the cache holds. The next call takes its place. */
-export function prefetchMarkdownAsts(texts: Iterable<string>): void {
-  prefetchTexts = texts;
-  pumpMarkdownPrefetch();
+export interface MarkdownPrefetch {
+  /** Settled `texts` parse across idle turns, one a turn, so that a row mounts from the cache instead of parsing in the
+   *  commit that shows it. The nearest the reader come first: `texts` is read again from its start at each turn, as far
+   *  as the first still to try, and stops at what the cache holds. The next call, of any opening, takes its place. */
+  ask(texts: Iterable<string>): void;
+  /** The conversation is left: nothing more of it is read ahead. */
+  close(): void;
+}
+
+/** A conversation opens: its replies are read ahead, each text once however its parse ends. */
+export function openMarkdownPrefetch(): MarkdownPrefetch {
+  const opening: PrefetchOpening = { texts: [], tried: new Set() };
+  prefetches.add(opening);
+  return {
+    ask(texts) {
+      opening.texts = texts;
+      prefetching = opening;
+      pumpMarkdownPrefetch();
+    },
+    close() {
+      prefetches.delete(opening);
+      if (prefetching === opening) prefetching = null;
+    },
+  };
 }
 
 /** Whether no commit parses `text` itself (SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS), and a parse of it made ahead would be
