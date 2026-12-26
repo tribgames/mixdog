@@ -13,6 +13,10 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mixdog_fsio::Unlaned;
+use mixdog_statefile::Last;
+use mixdog_statefile::last_check;
+use mixdog_statefile::link_below;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
@@ -22,6 +26,7 @@ use crate::worktree::now_ms;
 use crate::worktree::registry::STORE_DIR;
 
 pub(crate) const TRASH_DIR: &str = ".trash";
+const RECORD: &str = ".json";
 const RETRIES: u32 = 6;
 const RETRY_DELAY: Duration = Duration::from_millis(150);
 
@@ -38,43 +43,13 @@ impl Cleared {
     }
 }
 
-/// The mount points of this process, so a bind mount of the same volume is not entered either.
-#[cfg(target_os = "linux")]
-fn mount_points() -> HashSet<PathBuf> {
-    use std::os::unix::ffi::OsStringExt;
-    let text = std::fs::read("/proc/self/mountinfo").unwrap_or_default();
-    let unescape = |field: &[u8]| {
-        let (mut out, mut at) = (Vec::with_capacity(field.len()), 0);
-        while at < field.len() {
-            let code = field.get(at + 1..at + 4).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| u8::from_str_radix(digits, 8).ok());
-            match code {
-                Some(byte) if field[at] == b'\\' => {
-                    out.push(byte);
-                    at += 4;
-                }
-                _ => {
-                    out.push(field[at]);
-                    at += 1;
-                }
-            }
-        }
-        PathBuf::from(std::ffi::OsString::from_vec(out))
-    };
-    text.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).map(unescape).collect()
-}
-
-#[cfg(not(target_os = "linux"))]
-fn mount_points() -> HashSet<PathBuf> {
-    HashSet::new()
-}
-
 /// A directory whose contents are somewhere else: a mount point (unix), or a reparse point that
 /// names no other path (Windows; a link that does is a symlink to the standard library).
-fn holds_foreign_contents(path: &Path, meta: &std::fs::Metadata, volume: u64, mounts: &HashSet<PathBuf>) -> bool {
+fn holds_foreign_contents(path: &Path, meta: &std::fs::Metadata, volume: u64, mounts: Option<&HashSet<PathBuf>>) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        meta.dev() != volume || mounts.contains(path)
+        meta.dev() != volume || mounts.is_none_or(|mounts| mounts.contains(path))
     }
     #[cfg(not(unix))]
     {
@@ -125,7 +100,8 @@ fn make_writable(path: &Path, meta: &std::fs::Metadata) {
 struct Sweeper {
     root: PathBuf,
     volume: u64,
-    mounts: HashSet<PathBuf>,
+    /// None when they cannot be told.
+    mounts: Option<HashSet<PathBuf>>,
     cleared: Cleared,
 }
 
@@ -170,7 +146,8 @@ impl Sweeper {
                 Err(error) => self.block(path, error.to_string()),
             };
         }
-        if path != self.root && holds_foreign_contents(path, &meta, self.volume, &self.mounts) {
+        // Of the root the last check has asked it.
+        if path != self.root && holds_foreign_contents(path, &meta, self.volume, self.mounts.as_ref()) {
             return match std::fs::remove_dir(path) {
                 Ok(()) => true,
                 Err(error) => self.block(path, format!("a folder mounted from elsewhere ({error})")),
@@ -219,18 +196,23 @@ impl Sweeper {
     }
 }
 
-/// Deletes `root`: every link in it is unlinked itself and its target never entered, its `.git`
-/// goes last. Tried again for a moment, as a busy Windows folder needs.
-pub(crate) fn remove_tree(root: &Path) -> Cleared {
+/// Deletes `folder`, one below `root`, the root of the worktrees, where [`last_check`] lets it go: every link in it is unlinked
+/// itself and its target never entered, its `.git` goes last. Tried again for a moment, as a busy Windows folder needs, and asked
+/// again each time: whose the data folder is and what lies there may change in between.
+pub(crate) fn remove_tree(root: &Path, folder: &Path, last: Last) -> Cleared {
     let mut total = Cleared::default();
     for attempt in 0..=RETRIES {
-        let Ok(meta) = std::fs::symlink_metadata(root) else {
+        if let Err(why) = last_check(&Unlaned, root, folder, last) {
+            total.blocked = Some((String::new(), why.into()));
+            return total;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(folder) else {
             total.blocked = None;
             return total;
         };
         // The verbatim form reaches names the plain one cannot (`nul`, a trailing dot, long paths); a link is not resolved.
-        let real = if meta.is_dir() { std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()) } else { root.to_path_buf() };
-        let mut sweeper = Sweeper { root: real.clone(), volume: volume_of(&meta), mounts: mount_points(), cleared: Cleared::default() };
+        let real = if meta.is_dir() { std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf()) } else { folder.to_path_buf() };
+        let mut sweeper = Sweeper { root: real.clone(), volume: volume_of(&meta), mounts: mixdog_statefile::mount_points(), cleared: Cleared::default() };
         let gone = sweeper.remove(&real);
         total.bytes += sweeper.cleared.bytes;
         total.blocked = sweeper.cleared.blocked;
@@ -245,23 +227,42 @@ pub(crate) fn remove_tree(root: &Path) -> Cleared {
     total
 }
 
-/// Renames `folder` into the trash of `store_root`; the text of the refusal when it stays.
-pub(crate) fn into_trash(folder: &Path, store_root: &Path, label: &str) -> Result<PathBuf, String> {
+/// The record earlier versions wrote beside `folder` of the trash: which one it was.
+fn record_of(folder: &Path) -> PathBuf {
+    let mut name = folder.as_os_str().to_owned();
+    name.push(RECORD);
+    PathBuf::from(name)
+}
+
+/// The label in a name [`into_trash`] gives: after it come the process, the time in milliseconds and a number.
+fn label_of(name: &str) -> Option<&str> {
+    let mut parts = name.rsplitn(4, '-');
+    let [number, time, process] = [(); 3].map(|()| parts.next().filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())));
+    parts.next().filter(|label| !label.is_empty() && number.is_some() && process.is_some() && time.is_some_and(|time| time.len() == 13))
+}
+
+/// Renames `folder`, one below `root`, the root of the worktrees, into the trash of `store_root`; the text of the refusal when
+/// it stays. The name it gets is all the record of it there is: a full disk has no room for one of its own.
+pub(crate) fn into_trash(root: &Path, folder: &Path, store_root: &Path, label: &str, last: Last) -> Result<PathBuf, String> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let trash = store_root.join(TRASH_DIR);
     let target = trash.join(format!("{label}-{}-{}-{}", std::process::id(), now_ms(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut last = String::new();
+    let mut refused = String::new();
     for attempt in 0..=RETRIES {
+        for path in [folder, &target] {
+            last_check(&Unlaned, root, path, last)?;
+        }
         // Made again for every try: a deletion that ends removes the empty trash.
-        match std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target)) {
+        let moved = std::fs::create_dir_all(&trash).and_then(|()| std::fs::rename(folder, &target));
+        match moved {
             Ok(()) => return Ok(target),
-            Err(error) => last = error.to_string(),
+            Err(error) => refused = error.to_string(),
         }
         if attempt < RETRIES {
             std::thread::sleep(RETRY_DELAY);
         }
     }
-    Err(format!("something still has the folder open ({last})"))
+    Err(format!("something still has the folder open ({refused})"))
 }
 
 /// Renames `folder` to `target`, where nothing may be; tried again for a moment, as a busy Windows folder needs.
@@ -279,18 +280,48 @@ pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> 
     }
 }
 
-/// Every folder an earlier deletion left in the trash of any repository's store.
-fn leftovers(store: &Path) -> Vec<PathBuf> {
-    let list = |dir: &Path| -> Vec<PathBuf> { std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default() };
-    list(store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).collect()
+/// Whether [`into_trash`] moved `folder` into the trash: by the name it gives. One whose record tells of another folder is not
+/// ours, nor is one that cannot be looked at.
+fn moved_by_us(folder: &Path) -> bool {
+    let Some(label) = folder.file_name().and_then(|name| name.to_str()).and_then(label_of) else { return false };
+    let is_gone = |error: std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    if !std::fs::symlink_metadata(folder).map_or_else(is_gone, |meta| meta.is_dir()) {
+        return false;
+    }
+    let of_label = |record: Vec<u8>| {
+        // One a stop cut off tells nothing.
+        let told = serde_json::from_slice::<serde_json::Value>(&record).ok().and_then(|told| told["folder"].as_str().map(PathBuf::from));
+        told.is_none_or(|from| from.components().next().is_some_and(|first| first.as_os_str() == label))
+    };
+    std::fs::read(record_of(folder)).map_or_else(is_gone, of_label)
+}
+
+/// Every folder an earlier deletion moved into the trash of any repository's store in `data`: what else lies there is not ours to
+/// delete. Nothing is listed through a link.
+fn leftovers(data: &Path) -> std::collections::BTreeSet<PathBuf> {
+    let store = data.join(STORE_DIR);
+    let list = |dir: &Path| -> Vec<PathBuf> {
+        if link_below(&Unlaned, &store, dir).is_some() {
+            return Vec::new();
+        }
+        std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default()
+    };
+    // A record whose folder is gone goes, too.
+    let folder = |entry: PathBuf| entry.to_str().and_then(|name| name.strip_suffix(RECORD)).map_or(entry.clone(), PathBuf::from);
+    list(&store).iter().flat_map(|root| list(&root.join(TRASH_DIR))).map(folder).filter(|folder| moved_by_us(folder)).collect()
 }
 
 impl Worktrees {
     /// Deletes one folder of the trash; what it freed counts even when something stays.
     pub(crate) async fn empty_trash(&self, folder: PathBuf) -> Result<Cleared, ScmFailure> {
+        let store = self.data_dir().join(STORE_DIR);
         // Decided already: a cancelled pass still finishes the folder it began.
         let cleared = on_lane(self.scm().lane, &CancellationToken::new(), move || {
-            let cleared = remove_tree(&folder);
+            // It was judged before it was moved here, where nothing works.
+            let cleared = remove_tree(&store, &folder, Last { unused: true, unchanged: true, allowed: true });
+            if cleared.blocked.is_none() {
+                let _ = std::fs::remove_file(record_of(&folder));
+            }
             if let Some(trash) = folder.parent() {
                 // Only when empty: another deletion may still use it.
                 let _ = std::fs::remove_dir(trash);
@@ -307,9 +338,9 @@ impl Worktrees {
 
     /// Finishes what earlier deletions left in the trash: `(folder, what blocks it)` of each that stays.
     pub(crate) async fn sweep_trash(&self, cancel: &CancellationToken) -> Result<Vec<(PathBuf, String)>, ScmFailure> {
-        let store = self.data_dir().join(STORE_DIR);
+        let data = self.data_dir().to_path_buf();
         let mut stuck = Vec::new();
-        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&store)).await? {
+        for folder in on_lane(self.scm().lane, cancel, move || leftovers(&data)).await? {
             if cancel.is_cancelled() {
                 return Err(ScmFailure::Cancelled);
             }
@@ -327,6 +358,8 @@ mod tests {
     use crate::golden_tests::link_dir;
     use crate::golden_tests::real_tempdir;
 
+    const LAST: Last = Last { unused: true, unchanged: true, allowed: true };
+
     #[test]
     fn links_inside_a_deleted_folder_are_unlinked_and_their_targets_untouched() {
         let dir = real_tempdir();
@@ -337,7 +370,7 @@ mod tests {
         std::fs::write(doomed.join("a/b/file"), "12345").unwrap();
         link_dir(&outside, &doomed.join("a").join("link"));
         link_dir(&dir.path().join("a-target-long-gone"), &doomed.join("dangling"));
-        let cleared = remove_tree(&doomed);
+        let cleared = remove_tree(dir.path(), &doomed, LAST);
         assert_eq!(cleared, Cleared { bytes: 5, blocked: None });
         assert!(!doomed.exists());
         assert_eq!(std::fs::read_to_string(outside.join("kept.txt")).unwrap(), "kept");
@@ -350,7 +383,7 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("kept.txt"), "kept").unwrap();
         link_dir(&outside, &link);
-        assert_eq!(remove_tree(&link).blocked, None);
+        assert_eq!(remove_tree(dir.path(), &link, LAST).blocked, None);
         assert!(std::fs::symlink_metadata(&link).is_err());
         assert!(outside.join("kept.txt").exists());
     }
@@ -367,8 +400,54 @@ mod tests {
             permissions.set_readonly(true);
             std::fs::set_permissions(path, permissions).unwrap();
         }
-        assert_eq!(remove_tree(&doomed).blocked, None);
+        assert_eq!(remove_tree(dir.path(), &doomed, LAST).blocked, None);
         assert!(!doomed.exists());
+    }
+
+    /// Nothing is written for a folder moved away: the name of a record would not fit here.
+    #[test]
+    fn a_folder_moves_where_nothing_can_be_written() {
+        let dir = real_tempdir();
+        let doomed = dir.path().join("doomed");
+        std::fs::create_dir_all(&doomed).unwrap();
+        let label = "x".repeat(252 - format!("-{}-{}-0", std::process::id(), now_ms()).len());
+        into_trash(dir.path(), &doomed, dir.path(), &label, LAST).unwrap();
+        assert!(!doomed.exists());
+        assert_eq!(std::fs::read_dir(dir.path().join(TRASH_DIR)).unwrap().count(), 1);
+    }
+
+    /// Whose the data folder is may change while a busy folder is tried again: nothing goes once it is another core's.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_tried_again_is_asked_about_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for moves in [true, false] {
+            let dir = real_tempdir();
+            let doomed = dir.path().join("doomed");
+            std::fs::create_dir_all(&doomed).unwrap();
+            let file = doomed.join("open.txt");
+            std::fs::write(&file, "x").unwrap();
+            let held = std::sync::Mutex::new(Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(&file).unwrap()));
+            // Asked once for each path of the first try; then the program lets go of the file and another core comes.
+            let asked = std::sync::atomic::AtomicU32::new(0);
+            let first = if moves { 2 } else { 1 };
+            mixdog_statefile::own(
+                dir.path(),
+                std::sync::Arc::new(move || {
+                    let ours = asked.fetch_add(1, Ordering::SeqCst) < first;
+                    if !ours {
+                        held.lock().unwrap().take();
+                    }
+                    ours
+                }),
+            );
+            let why = if moves {
+                into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).unwrap_err()
+            } else {
+                remove_tree(dir.path(), &doomed, LAST).blocker().unwrap()
+            };
+            assert!(why.contains("another core") && file.exists(), "{why}");
+        }
     }
 
     /// A file a program holds open keeps its folder, is named as the blocker, and leaves `.git` in place.
@@ -382,13 +461,13 @@ mod tests {
         std::fs::write(doomed.join(".git"), "gitdir: elsewhere").unwrap();
         std::fs::write(doomed.join("sub/open.txt"), "x").unwrap();
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(doomed.join("sub/open.txt")).unwrap();
-        let cleared = remove_tree(&doomed);
+        let cleared = remove_tree(dir.path(), &doomed, LAST);
         assert_eq!(cleared.blocked.as_ref().map(|(path, _)| path.as_str()), Some("sub/open.txt"));
         assert!(doomed.join(".git").exists());
-        assert!(into_trash(&doomed, dir.path(), "doomed").is_err(), "an open file refuses the rename");
+        assert!(into_trash(dir.path(), &doomed, dir.path(), "doomed", LAST).is_err(), "an open file refuses the rename");
         assert!(doomed.join("sub/open.txt").exists());
         drop(held);
-        assert_eq!(remove_tree(&doomed).blocked, None);
+        assert_eq!(remove_tree(dir.path(), &doomed, LAST).blocked, None);
         assert!(!doomed.exists());
     }
 }

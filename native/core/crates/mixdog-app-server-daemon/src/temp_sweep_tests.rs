@@ -7,12 +7,15 @@ use mixdog_core_api::domain::ownership::FenceReason;
 
 use super::*;
 
+const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// `sess_*` are conversations, `agent_*` sub-agents, finished long ago and heard unless `standing` says otherwise.
 #[derive(Default)]
 struct Sessions {
     ids: Mutex<Vec<String>>,
+    /// Sessions there are from the next question on.
+    coming: Mutex<Vec<String>>,
     in_use: Mutex<HashSet<String>>,
     unreadable: Mutex<HashSet<String>>,
     standing: Mutex<HashMap<String, Standing>>,
@@ -40,7 +43,9 @@ impl UnusedTemp for Watch {
 #[async_trait]
 impl TempSessions for Sessions {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
-        Ok(lock(&self.ids).clone())
+        let known = lock(&self.ids).clone();
+        lock(&self.ids).append(&mut lock(&self.coming));
+        Ok(known)
     }
     async fn standing(&self, id: &str) -> Result<Standing, String> {
         lock(&self.asked).push("standing");
@@ -48,7 +53,7 @@ impl TempSessions for Sessions {
             return Err("unreadable".into());
         }
         let given = lock(&self.standing).get(id).copied();
-        let finished = Standing::Agent { ended: SystemTime::UNIX_EPOCH, heard: true };
+        let finished = Standing::Agent { heard: true };
         Ok(given.unwrap_or(if id.starts_with("agent_") { finished } else { Standing::Conversation }))
     }
     async fn in_use(&self, id: &str) -> bool {
@@ -86,7 +91,11 @@ impl Rig {
         let migrated = Arc::new(AtomicBool::new(true));
         let lane = mixdog_rt::testing::tokens().maintenance_io;
         let sweeper = TempSweeper::new(&dir.path().join("data"), lane, ownership.clone(), migrated.clone(), sessions.clone());
-        Self { dir, sessions, ownership, migrated, sweeper }
+        let owner = ownership.clone();
+        let rig = Self { dir, sessions, ownership, migrated, sweeper };
+        std::fs::create_dir_all(rig.data()).unwrap();
+        mixdog_statefile::own(&rig.data(), Arc::new(move || owner.revalidate().is_ok()));
+        rig
     }
 
     fn data(&self) -> PathBuf {
@@ -187,19 +196,16 @@ async fn a_finished_sub_agents_temp_goes_and_what_it_kept_stays() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_sub_agents_temp_waits_for_its_parent_and_an_hour() {
+async fn a_sub_agents_temp_waits_for_its_parent() {
     let rig = Rig::new();
     let file = rig.temp_file("agent_a", "result.txt", 10);
-    let stands = |heard: bool| lock(&rig.sessions.standing).insert("agent_a".into(), Standing::Agent { ended: SystemTime::now(), heard });
+    let stands = |heard: bool| lock(&rig.sessions.standing).insert("agent_a".into(), Standing::Agent { heard });
     stands(false);
     rig.sweep_after(STANDING, DAY).await;
-    assert_eq!(rig.sweep(FOR_SPACE).await, 0);
     assert!(file.exists(), "its parent has not ended a turn since the report");
     stands(true);
-    rig.sweep_owed_after(HOUR - Duration::from_secs(60)).await;
-    assert!(file.exists(), "within the hour");
-    rig.sweep_owed_after(HOUR + Duration::from_secs(60)).await;
-    assert!(!file.exists());
+    rig.sweep_owed_after(Duration::ZERO).await;
+    assert!(!file.exists(), "it was read: nothing waits for it");
 }
 
 /// What a command, a turn or a terminal does between an answer and the removal is only seen by a watch that began before it.
@@ -216,7 +222,7 @@ async fn a_command_that_begins_during_a_sweep_keeps_temp() {
     let rig = Rig::new();
     let file = rig.temp_file("agent_a", "a.txt", 10);
     rig.sessions.command_begins.store(true, Ordering::SeqCst);
-    assert_eq!(rig.sweep(FOR_SPACE).await, 0);
+    assert_eq!(rig.sweep(STANDING).await, 0);
     assert!(file.exists());
     rig.sessions.command_begins.store(false, Ordering::SeqCst);
     rig.sweep_owed_after(Duration::ZERO).await;
@@ -238,7 +244,7 @@ async fn a_link_in_temp_goes_and_its_target_is_not_touched() {
     std::fs::remove_dir(&foreign).unwrap();
     link_dir(&outside, &foreign);
     lock(&rig.sessions.ids).push("agent_b".into());
-    assert_eq!(rig.sweep(FOR_SPACE).await, 10);
+    assert_eq!(rig.sweep(STANDING).await, 10);
     assert!(!beside.exists());
     assert!([&direct, &deep].iter().all(|link| std::fs::symlink_metadata(link).is_err()), "the links are gone");
     assert_eq!(std::fs::read(&source).unwrap().len(), 7);
@@ -308,7 +314,7 @@ fn age(path: &Path, days: u64) {
     use std::os::windows::fs::FileTimesExt;
     use std::os::windows::fs::OpenOptionsExt;
     let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
-    let file = std::fs::OpenOptions::new().access_mode(0x0000_0100).custom_flags(0x0200_0000).open(path).unwrap();
+    let file = std::fs::OpenOptions::new().access_mode(0x0000_0100).custom_flags(0x0220_0000).open(path).unwrap();
     file.set_times(std::fs::FileTimes::new().set_created(then).set_modified(then)).unwrap();
 }
 
@@ -371,11 +377,11 @@ async fn an_entry_that_cannot_be_measured_stays() {
     let (data, folder) = (rig.data(), rig.folder("sess_a"));
     let looked = move |lane: &InLane<MaintenanceIo>| held(lane, &data, &folder, true, SystemTime::now());
     let looked = on_lane(mixdog_rt::testing::tokens().maintenance_io, &CancellationToken::new(), looked).await.unwrap();
-    let freed = rig.sweep(FOR_SPACE).await;
+    let freed = rig.sweep_after(STANDING, 2 * DAY).await;
     let there = closed.exists();
     icacls(&["/remove:d", "*S-1-1-0"]);
     assert_eq!((looked.unmeasured, looked.entries.len(), freed, there), (1, 0, 0, true));
-    assert_eq!(rig.sweep(FOR_SPACE).await, 10);
+    assert_eq!(rig.sweep_after(STANDING, 2 * DAY).await, 10);
 }
 
 #[cfg(windows)]
@@ -407,7 +413,7 @@ async fn a_core_that_lost_the_data_directory_and_an_unreadable_record_delete_not
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reclaim_for_space_frees_all_that_is_disposable_and_answers_the_bytes() {
+async fn reclaim_for_space_frees_what_the_sweeps_would_and_answers_the_bytes() {
     let rig = Rig::new();
     let (agent, own, busy) = (rig.temp_file("agent_a", "a", 100), rig.temp_file("sess_a", "a", 20), rig.temp_file("sess_busy", "a", 1000));
     rig.set_in_use("sess_busy", true);
@@ -422,11 +428,12 @@ async fn reclaim_for_space_frees_all_that_is_disposable_and_answers_the_bytes() 
         named,
         busy,
     ];
-    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 123);
-    assert!(!agent.exists() && !own.exists() && !stray.exists());
+    assert_eq!(rig.sweeper.reclaim_for_space(&CancellationToken::new()).await, 103);
+    assert!(own.exists(), "a conversation finds its files there for a day, however low the disk");
+    assert!(!agent.exists() && !stray.exists());
     assert!(kept.iter().all(|path| path.exists()));
 
-    let more = rig.temp_file("sess_a", "b", 10);
+    let more = rig.temp_file("agent_a", "b", 10);
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     assert_eq!(rig.sweeper.reclaim_for_space(&cancelled).await, 0);
@@ -437,9 +444,9 @@ async fn reclaim_for_space_frees_all_that_is_disposable_and_answers_the_bytes() 
 async fn a_low_disk_before_the_core_serves_waits_for_the_sweeper() {
     use mixdog_core_base::disk_watch::Reclaim;
     let rig = Rig::new();
-    let own = rig.temp_file("sess_a", "a", 20);
+    let own = rig.temp_file("agent_a", "a", 20);
     let bound = tokio::sync::watch::Sender::new(None);
-    let late = LateTemps(bound.subscribe());
+    let late = LateTemps(bound.subscribe(), crate::storage::Work::new(&CancellationToken::new()));
     let stopped = CancellationToken::new();
     stopped.cancel();
     assert_eq!(late.reclaim_for_space(&stopped).await, 0, "a stopping core is not kept waiting");
@@ -461,7 +468,7 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     link_dir(&outside, &results.join("sess_linked"));
 
     rig.migrated.store(false, Ordering::SeqCst);
-    let pass = after(FOR_SPACE, Duration::ZERO);
+    let pass = after(STANDING, Duration::ZERO);
     rig.sweeper.sweep_results(&pass).await;
     assert!(lock(&rig.sessions.pruned).is_empty());
 
@@ -478,18 +485,6 @@ async fn results_are_judged_by_folder_only_when_the_references_can_be_known() {
     assert_eq!(pruned, [("sess_a".to_owned(), true), ("sess_gone".to_owned(), false)]);
     assert_eq!(pass.freed(), 7);
     assert!(foreign.exists());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_a_week_old_goes_and_a_younger_one_stays() {
-    let rig = Rig::new();
-    let result = write(&rig.data().join("tool-results").join("sess_gone").join("1.txt"), 3);
-    rig.sweeper.sweep_results(&after(STANDING, 6 * DAY)).await;
-    assert!(result.exists());
-    let pass = after(STANDING, 8 * DAY);
-    rig.sweeper.sweep_results(&pass).await;
-    assert!(!result.exists());
-    assert_eq!(pass.freed(), 3);
 }
 
 /// The running core's watch: anything written to the session's log and anything its terminal printed since it began refuses the
@@ -591,7 +586,7 @@ async fn a_chosen_part_in_use_or_changed_stays() {
     rig.sessions.command_begins.store(true, Ordering::SeqCst);
     assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Running), 0), "a command began after the look");
     rig.sessions.command_begins.store(false, Ordering::SeqCst);
-    let unread = Standing::Agent { ended: SystemTime::UNIX_EPOCH, heard: false };
+    let unread = Standing::Agent { heard: false };
     lock(&rig.sessions.standing).insert("sess_a".into(), unread);
     assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Unread), 0));
     lock(&rig.sessions.standing).clear();
@@ -600,26 +595,43 @@ async fn a_chosen_part_in_use_or_changed_stays() {
     assert!(file.exists());
 }
 
+/// A file written to three folders down since the part was listed keeps the whole of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_deep_in_a_chosen_part_keeps_it() {
+    let rig = Rig::new();
+    rig.temp_file("sess_a", "build", 1);
+    let deep = rig.temp("sess_a").join("one").join("two").join("three").join("notes.txt");
+    let gone = rig.folder("sess_gone").join("one").join("two").join("notes.txt");
+    for file in [&deep, &gone] {
+        write(file, 10);
+    }
+    let (part, orphan) = (rig.part("sess_a", ScratchPart::Temp).await, rig.part("sess_gone", ScratchPart::Orphan).await);
+    assert_eq!(rig.part("sess_a", ScratchPart::Temp).await, part, "nothing changed yet");
+    for file in [&deep, &gone] {
+        write(file, 11);
+    }
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
+    assert_eq!(rig.clear(&orphan).await, (Err(ClearRefusal::Changed), 0));
+    assert!(deep.exists() && gone.exists());
+}
+
 /// The folder of a session that is gone is one part; one that a session took up again since it was listed stays.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_chosen_orphan_goes_whole_unless_its_session_is_back() {
     let rig = Rig::new();
     write(&rig.folder("sess_gone").join("deep").join("note.txt"), 4);
     let part = rig.part("sess_gone", ScratchPart::Orphan).await;
-    assert_eq!(rig.sweeper.judge(&part).await, Err(ClearRefusal::Recent), "its session may not be stored yet");
-    let old = Scratch { changed: SystemTime::UNIX_EPOCH, ..part.clone() };
-    assert_eq!(rig.sweeper.judge(&old).await, Ok(true));
+    assert_eq!(rig.sweeper.judge(&part).await, Ok(true), "no session there is has it, however fresh");
     lock(&rig.sessions.ids).push("sess_gone".into());
     assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0));
     lock(&rig.sessions.ids).clear();
     let modules = write(&rig.dir.path().join("node_modules").join("pkg").join("index.js"), 5);
     link_dir(&rig.dir.path().join("node_modules"), &rig.folder("sess_gone").join("deep").join("node_modules"));
-    #[cfg(windows)]
-    {
-        age(&rig.folder("sess_gone"), 1);
-        let part = rig.part("sess_gone", ScratchPart::Orphan).await;
-        assert_eq!(rig.clear(&part).await, (Ok(()), 4));
-        assert!(!rig.folder("sess_gone").exists());
-    }
+    let part = rig.part("sess_gone", ScratchPart::Orphan).await;
+    lock(&rig.sessions.coming).push("sess_gone".into());
+    assert_eq!(rig.clear(&part).await, (Err(ClearRefusal::Changed), 0), "it came back after the look");
+    lock(&rig.sessions.ids).clear();
+    assert_eq!(rig.clear(&part).await, (Ok(()), 4));
+    assert!(!rig.folder("sess_gone").exists());
     assert!(modules.exists(), "a linked folder is unlinked, never walked into");
 }

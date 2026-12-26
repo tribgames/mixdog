@@ -851,6 +851,13 @@ pub enum DomainErrorDetail {
         #[cfg_attr(feature = "codegen", ts(optional))]
         reason: Option<ScheduleCronInvalidReason>,
     },
+    /// `MEDIA_DISK_CRITICAL`, `LOCAL_PROVIDER_DISK_CRITICAL`: the disk has too little room to start; the byte count fills the
+    /// refusal text.
+    #[serde(rename_all = "camelCase")]
+    DiskCritical {
+        #[cfg_attr(feature = "codegen", ts(type = "number"))]
+        free_bytes: u64,
+    },
     /// `MERGE_CONFLICT`: the conflicted files, as git listed them.
     #[serde(rename_all = "camelCase")]
     MergeConflict { files: Vec<String> },

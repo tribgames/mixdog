@@ -265,7 +265,7 @@ test('server logins: closing with a login pending cancels it on the server', asy
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.match(document.querySelector('.ssh-login-codebox').textContent, /or the code it shows/);
   await click(buttonNamed(document, 'Close'));
@@ -290,7 +290,7 @@ test('server logins: a login whose start answers after the dialog closed is canc
   const { document } = dom;
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.equal(typeof answerBegin, 'function', 'the start is still on its way');
   // The whole dialog goes before the server answers.
   await act(async () => dom.root.unmount());
@@ -332,7 +332,7 @@ test('server logins: a status rejection before dispatch keeps the owning flow un
     },
   });
   await click(buttonNamed(document, 'Manage server logins'));
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.equal(reads, 1);
   assert.ok(document.querySelector('.ssh-login-codebox'));
   assert.deepEqual(cancelled, []);
@@ -368,7 +368,7 @@ test('server logins: a server that disconnects mid-login closes the steps and sh
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.ok(document.querySelector('.ssh-login-codebox'));
   // The initial read sees a pending flow; the next read sees the disconnect.
@@ -420,12 +420,12 @@ test('server logins: a late answer for an earlier login does not end the one sta
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[0].querySelector('button'));
+  await click(loginRow(document, 0).querySelector('button'));
   await settle();
   const address = document.querySelector('.ssh-login-codebox input');
   await typeInto(address, 'http://localhost:1455/cb?code=x');
   await submit(address.form);
-  await click(document.querySelectorAll('.mx-row')[1].querySelector('button'));
+  await click(loginRow(document, 1).querySelector('button'));
   await settle();
   assert.match(document.querySelector('.ssh-login-codebox li').textContent, /sign in to Beta/);
   await act(async () => release());
@@ -456,7 +456,7 @@ test('server logins: a device code is shown, and paste controls only where manua
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   const steps = [...document.querySelectorAll('.ssh-login-codebox li')].map((item) => item.textContent);
   assert.deepEqual(steps, [
@@ -480,7 +480,7 @@ test('server logins: the status read settles a flow even if a pending push arriv
     },
   });
   await click(buttonNamed(document, 'Manage server logins'));
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   assert.ok(document.querySelector('.ssh-login-codebox'));
   await act(async () => push({ id: 'h1', flow: { ...pending, forwarded: true } }));
   const reads = calls.filter(([name]) => name === 'logins').length;
@@ -502,7 +502,7 @@ test('server logins: a refusal shows without the IPC envelope', async (t) => {
   });
   await click(buttonNamed(document, 'Manage server logins'));
   await settle();
-  await click(document.querySelectorAll('.mx-row')[2].querySelector('button'));
+  await click(loginRow(document, 2).querySelector('button'));
   await settle();
   assert.equal(
     document.querySelector('[role="alert"]').textContent,

@@ -2,7 +2,6 @@ import { Calendar, ChevronDown, ChevronUp, Clock, Eye, EyeOff, File, Folder, Sea
 import {
   type ChangeEvent,
   type CSSProperties,
-  type DragEvent,
   type InputHTMLAttributes,
   type PointerEvent,
   type ReactNode,
@@ -80,20 +79,14 @@ function Plate({
   disabled,
   area,
   children,
-  ...drop
 }: Pick<FieldLook, 'size' | 'mono' | 'width'> & {
   invalid?: boolean;
   disabled?: boolean;
   area?: boolean;
   children: ReactNode;
-  'data-drop'?: string;
-  onDragOver?(event: DragEvent<HTMLElement>): void;
-  onDragLeave?(event: DragEvent<HTMLElement>): void;
-  onDrop?(event: DragEvent<HTMLElement>): void;
 }) {
   return (
     <span
-      {...drop}
       className={classes(
         'mx-field',
         size === 'sm' && 'is-sm',
@@ -122,18 +115,16 @@ function FieldInput({
   onChange,
   leading,
   trailing,
-  drop,
   ref,
   ...props
 }: TextFieldProps & {
   type: string;
   leading?: ReactNode;
   trailing?: ReactNode;
-  drop?: Partial<Pick<Parameters<typeof Plate>[0], 'data-drop' | 'onDragOver' | 'onDragLeave' | 'onDrop'>>;
 }) {
   const name = useControlName({ label, invalid, id });
   return (
-    <Plate {...drop} size={size} mono={mono} width={width} invalid={name['aria-invalid']} disabled={props.disabled}>
+    <Plate size={size} mono={mono} width={width} invalid={name['aria-invalid']} disabled={props.disabled}>
       {leading}
       <input
         {...props}
@@ -152,14 +143,11 @@ const PICKED_TYPES = { date: Calendar, 'datetime-local': Calendar, month: Calend
 /** One line of text. A date or a time carries the button that opens the system's picker. */
 export function TextField({
   type = 'text',
-  leading,
   unit,
   ref,
   ...props
 }: TextFieldProps & {
   type?: 'text' | 'email' | 'url' | 'tel' | keyof typeof PICKED_TYPES;
-  /** An icon before the text. */
-  leading?: ReactNode;
   /** What the value counts, after it. */
   unit?: ReactNode;
 }) {
@@ -171,7 +159,6 @@ export function TextField({
       {...props}
       ref={input}
       type={type}
-      leading={leading}
       trailing={
         <>
           {unit && <span className="mx-field-unit">{unit}</span>}
@@ -232,17 +219,15 @@ export function SearchField({ ref, placeholder, ...props }: Omit<TextFieldProps,
 /** A number with its steps. The value stays the text that was typed: an empty or half-typed number is the screen's to judge. */
 export function NumberField({
   unit,
-  ref,
   value,
   defaultValue,
   ...props
-}: Omit<TextFieldProps, 'value' | 'defaultValue'> & {
+}: Omit<TextFieldProps, 'value' | 'defaultValue' | 'ref'> & {
   value?: string | number;
   defaultValue?: string | number;
   unit?: ReactNode;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  useImperativeHandle(ref, () => input.current as HTMLInputElement, []);
   const off = props.disabled || props.readOnly;
   return (
     <FieldInput
@@ -328,27 +313,22 @@ export function TextArea({
   );
 }
 
-/** The path of a file or a folder: typed, picked with the button, or dropped on it. */
+/** The path of a file or a folder: typed, or picked with the button. */
 export function PathField({
   kind,
   picked = false,
   onBrowse,
   browseLabel,
-  onDropFiles,
-  ref,
   placeholder,
   ...props
-}: TextFieldProps & {
+}: Omit<TextFieldProps, 'ref'> & {
   kind: 'file' | 'folder';
   /** It cannot be typed: the field only shows what the button picked. */
   picked?: boolean;
   onBrowse(): void;
   browseLabel?: string;
-  onDropFiles?(files: File[]): void;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  useImperativeHandle(ref, () => input.current as HTMLInputElement, []);
-  const [over, setOver] = useState(false);
   const off = props.disabled || props.readOnly;
   const Glyph = kind === 'folder' ? Folder : File;
   return (
@@ -363,24 +343,6 @@ export function PathField({
         placeholder={placeholder || ' '}
         leading={<Glyph size={14} aria-hidden="true" />}
         trailing={<ClearButton input={input} disabled={off || picked} />}
-        drop={
-          onDropFiles && !off
-            ? {
-                'data-drop': over ? '' : undefined,
-                onDragOver: (event) => {
-                  if (!event.dataTransfer.types.includes('Files')) return;
-                  event.preventDefault();
-                  setOver(true);
-                },
-                onDragLeave: () => setOver(false),
-                onDrop: (event) => {
-                  event.preventDefault();
-                  setOver(false);
-                  onDropFiles(Array.from(event.dataTransfer.files));
-                },
-              }
-            : undefined
-        }
       />
       <Button size={props.size ?? 'md'} disabled={off} onClick={onBrowse}>
         {browseLabel ?? t('Browse')}

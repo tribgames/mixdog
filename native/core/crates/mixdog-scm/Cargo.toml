@@ -17,6 +17,7 @@ mixdog-app-protocol = { workspace = true }
 mixdog-core-api = { workspace = true }
 mixdog-rt = { workspace = true }
 mixdog-fsio = { workspace = true }
+mixdog-statefile = { workspace = true }
 mixdog-js = { workspace = true }
 mixdog-workspace = { workspace = true }
 async-trait = { workspace = true }

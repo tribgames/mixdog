@@ -576,25 +576,6 @@ pub fn transpose(matrix: &Value) -> Result<Value, Failure> {
     Ok(Value::Array((0..first.len()).map(|at| Value::Array(rows.iter().map(|row| cell(row, at)).collect())).collect()))
 }
 
-/// `initial(array, idx)`: the array without its last `idx` (one by default) elements; a value that is not an array is
-/// returned as it is.
-pub fn initial(array: &Value, idx: Option<usize>) -> Value {
-    let Value::Array(items) = array else {
-        return array.clone();
-    };
-    let idx = idx.filter(|idx| *idx != 0).unwrap_or(1);
-    Value::Array(items[..items.len().saturating_sub(idx)].to_vec())
-}
-
-/// `rest(array, idx)`: the array without its first `idx` (one by default) elements.
-pub fn rest(array: &Value, idx: Option<usize>) -> Value {
-    let Value::Array(items) = array else {
-        return array.clone();
-    };
-    let idx = idx.filter(|idx| *idx != 0).unwrap_or(1);
-    Value::Array(items.get(idx..).unwrap_or_default().to_vec())
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Criteria: `COUNTIF(range, ">5")` and its family
 

@@ -396,6 +396,196 @@ pub fn link_below<P: ReadProof>(lane: &P, base: &Path, path: &Path) -> Option<Pa
     None
 }
 
+/// What whoever deletes something stored knows of it as it goes. What is not known is `false`.
+#[derive(Clone, Copy, Debug)]
+pub struct Last {
+    /// Nothing works with it.
+    pub unused: bool,
+    /// It is still what was judged or chosen.
+    pub unchanged: bool,
+    /// Nothing needs it or it is made again, or the person agreed to lose this very item.
+    pub allowed: bool,
+}
+
+/// The lock a core holds on the data folder it owns, for its whole life.
+pub const OWNER_LOCK: &str = "daemon-owner.lock";
+
+type Holds = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// The data folders this process owns, as they are spelled and as they really are, with what tells whether it still does.
+static OWNED: std::sync::Mutex<Vec<(PathBuf, PathBuf, Holds)>> = std::sync::Mutex::new(Vec::new());
+
+/// This process owns the data folder `data` for as long as `holds` says so: [`last_check`] asks it.
+pub fn own(data: &Path, holds: Holds) {
+    let real = mixdog_fsio::canonicalize(&Unlaned, data).unwrap_or_else(|_| data.to_path_buf());
+    let mut owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    owned.retain(|(_, known, _)| *known != real);
+    owned.push((data.to_path_buf(), real, holds));
+}
+
+/// Whether nothing in `root`, a data folder or one right in it, is another core's. One a core has locked is only ours when
+/// [`own`] told so.
+fn is_ours<P: ReadProof>(lane: &P, root: &Path) -> bool {
+    let real = mixdog_fsio::canonicalize(lane, root).unwrap_or_else(|_| root.to_path_buf());
+    let told = {
+        let owned = OWNED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        owned.iter().find(|(data, known, _)| root.starts_with(data) || real.starts_with(known)).map(|(.., holds)| holds.clone())
+    };
+    match told {
+        Some(holds) => holds(),
+        None => root.ancestors().take(2).all(|dir| matches!(mixdog_fsio::exists(lane, dir.join(OWNER_LOCK)), Ok(false))),
+    }
+}
+
+/// The mount points of this process, a bind mount of the same volume among them; `None` when they cannot be told. Elsewhere
+/// than on Linux the device of a folder tells them all.
+#[cfg(target_os = "linux")]
+pub fn mount_points() -> Option<std::collections::HashSet<PathBuf>> {
+    use std::os::unix::ffi::OsStringExt;
+    let text = mixdog_fsio::read(&Unlaned, "/proc/self/mountinfo").ok()?;
+    let unescape = |field: &[u8]| {
+        let (mut out, mut at) = (Vec::with_capacity(field.len()), 0);
+        while at < field.len() {
+            let code = field.get(at + 1..at + 4).and_then(|digits| std::str::from_utf8(digits).ok()).and_then(|digits| u8::from_str_radix(digits, 8).ok());
+            match code {
+                Some(byte) if field[at] == b'\\' => {
+                    out.push(byte);
+                    at += 4;
+                }
+                _ => {
+                    out.push(field[at]);
+                    at += 1;
+                }
+            }
+        }
+        PathBuf::from(std::ffi::OsString::from_vec(out))
+    };
+    Some(text.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4)).map(unescape).collect())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn mount_points() -> Option<std::collections::HashSet<PathBuf>> {
+    Some(std::collections::HashSet::new())
+}
+
+/// Whether the target of a folder's reparse point is a volume mounted there, not a folder it leads to.
+#[cfg_attr(not(windows), allow(dead_code, reason = "a volume is mounted in a folder this way on Windows alone"))]
+pub(crate) fn names_a_volume(target: &Path) -> bool {
+    let target = target.to_string_lossy().to_ascii_lowercase();
+    [r"\\?\volume{", r"\??\volume{"].iter().any(|start| target.starts_with(start))
+}
+
+/// Whether something is mounted on the way from `root` down to `path`, `path` included; what cannot be told counts. `root` itself
+/// may be a mount.
+#[cfg(unix)]
+fn is_mounted<P: ReadProof>(lane: &P, root: &Path, path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (Ok(rel), Ok(mut real), Ok(volume)) = (path.strip_prefix(root), mixdog_fsio::canonicalize(lane, root), mixdog_fsio::metadata(lane, root)) else {
+        return true;
+    };
+    let (mut at, mut mounts) = (root.to_path_buf(), None);
+    for part in rel.components() {
+        at.push(part);
+        real.push(part);
+        let meta = match mixdog_fsio::symlink_metadata(lane, &at) {
+            Ok(meta) => meta,
+            Err(error) => return !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+        };
+        // A bind mount of the same volume has its device.
+        if meta.dev() != volume.dev() || (meta.is_dir() && mounts.get_or_insert_with(mount_points).as_ref().is_none_or(|mounts| mounts.contains(&real))) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a volume is mounted at `path`; what cannot be told counts. One further up is a link, which the caller has ruled out.
+#[cfg(not(unix))]
+fn is_mounted<P: ReadProof>(lane: &P, _: &Path, path: &Path) -> bool {
+    match mixdog_fsio::symlink_metadata(lane, path) {
+        Ok(meta) => meta.file_type().is_symlink() && mixdog_fsio::read_link(lane, path).map_or(true, |target| names_a_volume(&target)),
+        Err(error) => !matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    }
+}
+
+/// The folder right in the data folder `data` that `path` is below, the root of its kind (`worktrees-v1`, `scratch`, `media`);
+/// `data` where `path` is right in it.
+pub fn kind_root(data: &Path, path: &Path) -> PathBuf {
+    let mut parts = path.strip_prefix(data).unwrap_or(Path::new("")).components();
+    match (parts.next(), parts.next()) {
+        (Some(first), Some(_)) => data.join(first),
+        _ => data.to_path_buf(),
+    }
+}
+
+/// `path` as it is spelled from `root`, the data folder or one in it, whichever way it was: in another case, by short names, as
+/// `\\?\`, through a link. `None`: it lies elsewhere. An error where that cannot be told.
+pub fn place_in<P: ReadProof>(lane: &P, root: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    if path.starts_with(root) {
+        return Ok(Some(path.to_path_buf()));
+    }
+    let really = match mixdog_fsio::canonicalize(lane, root) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        really => really?,
+    };
+    let mut led = None;
+    for at in path.ancestors().skip(1) {
+        let real = match mixdog_fsio::canonicalize(lane, at) {
+            Ok(real) => real,
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => continue,
+            Err(error) => return Err(error),
+        };
+        let below = path.strip_prefix(at).unwrap_or(path);
+        if real == really {
+            return Ok(Some(root.join(below)));
+        }
+        if led.is_none()
+            && let Ok(rel) = real.strip_prefix(&really)
+        {
+            led = Some(root.join(rel).join(below));
+        }
+    }
+    Ok(led)
+}
+
+/// The one question before anything stored below `root`, the root of its kind ([`kind_root`]), is deleted or taken away, asked
+/// right before it goes: why `path` stays. Whose the data folder is, it finds out itself. The folder that holds `path` must really
+/// lie in `root`, with no link and nothing mounted on the way, at `path` neither. `root` itself may be a link or a mount: the
+/// person may keep all of a kind elsewhere. A link at `path` is the caller's to unlink, never to follow.
+pub fn last_check<P: ReadProof>(lane: &P, root: &Path, path: &Path, last: Last) -> Result<(), &'static str> {
+    if !is_ours(lane, root) {
+        return Err("another core owns the data folder");
+    }
+    if !last.unused {
+        return Err("something still works with it");
+    }
+    if !last.unchanged {
+        return Err("it changed since");
+    }
+    if !last.allowed {
+        return Err("nobody agreed to lose it");
+    }
+    let plain = |rel: &Path| rel.components().next().is_some() && rel.components().all(|part| matches!(part, std::path::Component::Normal(_)));
+    let Some(holder) = path.parent().filter(|_| path.strip_prefix(root).is_ok_and(plain)) else {
+        return Err("it is outside the data folder");
+    };
+    if link_below(lane, root, holder).is_some() {
+        return Err("a link is on the way to it");
+    }
+    let real = |path: &Path| mixdog_fsio::canonicalize(lane, path);
+    match (real(root), real(holder)) {
+        (Ok(really), Ok(holder)) if holder.starts_with(&really) => {
+            if is_mounted(lane, root, path) {
+                Err("something is mounted there")
+            } else {
+                Ok(())
+            }
+        }
+        (_, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        _ => Err("it is outside the data folder"),
+    }
+}
+
 /// `rmSync(path, { recursive: true })`: the directory and what it holds; a missing path is an
 /// error.
 pub fn remove_dir_all<P: WriteProof>(lane: &P, path: &Path) -> io::Result<()> {

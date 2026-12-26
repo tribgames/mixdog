@@ -5702,7 +5702,14 @@
     "method": "storage/previewStorageClean",
     "params": {
       "input": {
-        "force": true,
+        "confirmed": [
+          {
+            "id": "id-1",
+            "stamp": "stamp-1",
+            "uncommitted": 1,
+            "unmerged": 1
+          }
+        ],
         "ids": [
           "ids-1"
         ],
@@ -5783,7 +5790,14 @@
     "method": "storage/cleanStorage",
     "params": {
       "input": {
-        "force": true,
+        "confirmed": [
+          {
+            "id": "id-1",
+            "stamp": "stamp-1",
+            "uncommitted": 1,
+            "unmerged": 1
+          }
+        ],
         "ids": [
           "ids-1"
         ],
@@ -11231,7 +11245,14 @@
     "params": {
       "threadId": "thread-1",
       "input": {
-        "force": true,
+        "confirmed": [
+          {
+            "id": "id-1",
+            "stamp": "stamp-1",
+            "uncommitted": 1,
+            "unmerged": 1
+          }
+        ],
         "ids": [
           "ids-1"
         ],
@@ -11247,7 +11268,14 @@
     "params": {
       "threadId": "thread-1",
       "input": {
-        "force": true,
+        "confirmed": [
+          {
+            "id": "id-1",
+            "stamp": "stamp-1",
+            "uncommitted": 1,
+            "unmerged": 1
+          }
+        ],
         "ids": [
           "ids-1"
         ],

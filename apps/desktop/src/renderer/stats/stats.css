@@ -6,7 +6,7 @@
   color: var(--mx-text);
   font: var(--mx-weight-regular) var(--mx-font-ui) / var(--mx-line-ui) var(--mx-font-sans);
 }
-.pubstats-window :is(h3, p, ol, ul, dl, dd),
+.pubstats-window :is(h3, p, ol, ul),
 .pubstats-menu h3 {
   margin: 0;
   padding: 0;
@@ -637,7 +637,6 @@
 .pubstats-flow > div > svg {
   position: absolute;
   inset: 0;
-  fill: var(--ink);
 }
 .pubstats-flow g {
   fill: var(--ink);
@@ -682,13 +681,11 @@
   gap: 6px;
 }
 .pubstats-window .pubstats-flow strong {
+  /* Its unit stands lower: with this the two lines stand at the middle of their part. */
+  margin-bottom: 4px;
   margin-inline-start: -1px;
   font-size: calc(28px * var(--mx-content-scale, 1));
   line-height: calc(32px * var(--mx-content-scale, 1));
-}
-/* Its unit stands lower: with this the two lines stand at the middle of their part. */
-.pubstats-window .pubstats-flow strong {
-  margin-bottom: 4px;
 }
 .pubstats-window .pubstats-flow strong small {
   font-size: calc(16px * var(--mx-content-scale, 1));
@@ -769,9 +766,6 @@
 }
 .pubstats-sweet > * {
   column-gap: 8px;
-}
-.pubstats-sweet > .pubstats-list-head {
-  height: 40px;
 }
 .pubstats-sweet > section {
   display: grid;
@@ -1552,6 +1546,10 @@ html[data-mx-input="keyboard"] .pubstats-rungs > :focus-visible > i::after {
   font-size: var(--mx-font-micro);
   line-height: var(--mx-line-micro);
   text-align: center;
+}
+/* A plan without a brand has both lines for its name. */
+.is-value li > span:not(.sr-only) > span:only-child {
+  white-space: normal;
 }
 .pubstats-window .is-value > p:not(.pubstats-wait) {
   position: absolute;

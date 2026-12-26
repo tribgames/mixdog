@@ -30,7 +30,7 @@ fn owned_process_ids(state: &SessionState) -> Vec<i32> {
     }
     if state.format == "pptx" {
         for id in state.chart_excel.process_ids() {
-            if id > 0 && !ids.contains(&id) {
+            if !ids.contains(&id) {
                 ids.push(id);
             }
         }

@@ -213,6 +213,13 @@ pub(crate) struct WindowItem {
     pub messages: u32,
 }
 
+impl WindowItem {
+    /// The row of a record, or of one restored with it.
+    pub(crate) fn new(ordinal: Option<u64>, item: impl Into<Arc<ThreadItem>>, messages: u32) -> Self {
+        Self { ordinal, settled: false, place: 0, item: item.into(), messages }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LiveItem {
     pub turn: TurnId,
@@ -664,7 +671,7 @@ impl SessionState {
     /// A shown row of no record of its own (a restored compaction divider and its boundaries),
     /// at the end of the window; it lives and goes with `ordinal` (the `compacted` frame's).
     pub fn push_shown(&mut self, ordinal: u64, item: impl Into<Arc<ThreadItem>>) {
-        self.window.push_back(WindowItem { ordinal: Some(ordinal), settled: false, place: 0, item: item.into(), messages: 0 });
+        self.window.push_back(WindowItem::new(Some(ordinal), item, 0));
         self.trim_window();
     }
 
@@ -760,7 +767,7 @@ impl SessionState {
                         (self.window.len(), self.places)
                     }
                 };
-                self.window.insert(at, WindowItem { ordinal: None, settled: false, place, item: Arc::new(item.clone()), messages: 0 });
+                self.window.insert(at, WindowItem { place, ..WindowItem::new(None, item.clone(), 0) });
                 self.trim_window();
             }
             Change::Settled { item, .. } => {
@@ -1027,7 +1034,7 @@ impl SessionState {
                     if !item.visible {
                         continue;
                     }
-                    let row = WindowItem { ordinal, settled: false, place: 0, item: shown.to_arc(), messages: std::mem::take(&mut messages) };
+                    let row = WindowItem::new(ordinal, shown.to_arc(), std::mem::take(&mut messages));
                     if let Some(at) = at.as_mut() {
                         self.window.insert(*at, row);
                         *at += 1;
@@ -1130,7 +1137,7 @@ impl SessionState {
             if !matches!(shown, ShownRef::Item(..)) {
                 continue;
             }
-            self.window.insert(last + 1 + at, WindowItem { ordinal: anchor, settled: false, place: 0, item: shown.to_arc(), messages: 0 });
+            self.window.insert(last + 1 + at, WindowItem::new(anchor, shown.to_arc(), 0));
         }
         self.trim_window();
     }
@@ -1143,7 +1150,7 @@ impl SessionState {
         }
         for shown in display.iter_shown() {
             if matches!(shown, ShownRef::Item(..)) {
-                self.window.push_back(WindowItem { ordinal, settled: false, place: 0, item: shown.to_arc(), messages: 0 });
+                self.window.push_back(WindowItem::new(ordinal, shown.to_arc(), 0));
             }
         }
         self.trim_window();

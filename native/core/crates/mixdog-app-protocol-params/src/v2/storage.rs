@@ -43,9 +43,9 @@ pub enum StorageRefusal {
     Needed,
     /// An agent's report no parent has read yet.
     Unread,
-    /// The worktree holds uncommitted changes (`force` deletes it).
+    /// The worktree holds uncommitted changes nobody agreed to lose (`confirmed` deletes it).
     Uncommitted,
-    /// The worktree holds commits nothing else has (`force` deletes it).
+    /// The worktree holds commits nothing else has, and nobody agreed to it (`confirmed` deletes it).
     Unmerged,
     /// It is not what was listed any more.
     Changed,
@@ -170,7 +170,10 @@ pub struct StorageItemDetail {
     /// Worktree: its commits are all in the branch it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged: Option<bool>,
-    /// Worktree: how many files have uncommitted changes.
+    /// Worktree: how many of its commits that branch lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmerged: Option<u32>,
+    /// Worktree: how many files have uncommitted changes, or are ignored by git and made by no install.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uncommitted: Option<u32>,
     /// Picture, video, attachment: in how many conversations it is shown.
@@ -193,6 +196,8 @@ pub struct StorageItem {
     /// Opaque. It names the item as it was listed: once the item changed, the same thing is listed under another id and this
     /// one is refused as `changed`.
     pub id: String,
+    /// Opaque. It names the thing itself: the same for as long as it is there, whatever it is like. Nothing is chosen by it.
+    pub subject: String,
     pub kind: StorageKind,
     /// A title, branch or file name; empty when it has none.
     pub name: String,
@@ -225,6 +230,34 @@ pub struct StorageItems {
     pub measuring: bool,
 }
 
+/// A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it
+/// is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "codegen", ts(optional_fields))]
+pub struct StorageLoss {
+    pub id: String,
+    /// Files with uncommitted changes and those nothing else has; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncommitted: Option<u32>,
+    /// Commits the branch it came from lacks; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmerged: Option<u32>,
+    /// The first of those `uncommitted` counts that are no `copies`, by their paths below the worktree: at most five, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<String>>"))]
+    pub files: Vec<String>,
+    /// The first of those `uncommitted` counts that are included files (`.env` and the like) edited here, or the last of their
+    /// kind as the project changed or lost its own: at most five, sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<String>>"))]
+    pub copies: Vec<String>,
+    /// Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stamp: Option<String>,
+}
+
 /// What `storage/cleanStorage` deletes.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(schemars::JsonSchema, ts_rs::TS))]
@@ -237,9 +270,10 @@ pub struct StorageCleanInput {
     /// decides nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<StorageKind>,
-    /// Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.
+    /// Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work: of the preview's `losses`. Every
+    /// other one that does stays. The preview itself does not read it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub force: Option<bool>,
+    pub confirmed: Option<Vec<StorageLoss>>,
 }
 
 /// Params of `storage/cleanStorage`.
@@ -281,6 +315,11 @@ pub struct StorageCleanPreview {
     /// In how many different conversations any picture, video or attachment among them is shown; absent while that is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversations: Option<u32>,
+    /// The worktrees among the ids that hold work, with what of it is lost, looked at now: what the question names, and what
+    /// `confirmed` of `storage/cleanStorage` takes back. One that is not here any more changed since it was listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "codegen", ts(as = "Option<Vec<StorageLoss>>"))]
+    pub losses: Vec<StorageLoss>,
 }
 
 /// Params of `storage/cancelStorageClean`.

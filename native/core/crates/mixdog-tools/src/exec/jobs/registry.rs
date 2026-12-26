@@ -607,6 +607,13 @@ impl ExecRuntime {
         jobs.into_iter().any(|job| job.counts_as_active(awaited_only))
     }
 
+    /// The owners of the commands this runtime has, those that ended among them.
+    pub fn temp_owners(&self) -> Vec<ThreadId> {
+        let mut owners: Vec<ThreadId> = lock(&self.adopted).values().cloned().collect();
+        owners.extend(lock(&self.jobs).values().map(|job| job.owner.clone()));
+        owners
+    }
+
     /// Whether a process of `owner`'s commands may still run: a job not settled (one waiting for its slot, or a survivor not
     /// confirmed gone, included), a row whose end is not confirmed, or a job an earlier runtime left running.
     pub fn may_use_temp(&self, owner: &ThreadId) -> bool {

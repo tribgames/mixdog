@@ -113,9 +113,9 @@ pub(crate) fn describe(failure: &ScmFailure) -> String {
 /// archive and policy rules); the verification (dirty, unmerged, in use) still decides at
 /// removal time.
 pub fn cleanup_wants(record: &WorktreeRecord, is_retained: bool, rules: &CleanupRules) -> bool {
-    let allows = || {
+    let allows = |since: i64| {
         !record.owner_session_id.iter().chain(record.shared_session_ids.iter()).any(|id| rules.favorites.contains(id))
-            && rules.now - record.created_at.max(0) >= rules.min_age_ms
+            && rules.now - since.max(0) >= rules.min_age_ms
     };
     if !is_retained {
         return true;
@@ -124,11 +124,13 @@ pub fn cleanup_wants(record: &WorktreeRecord, is_retained: bool, rules: &Cleanup
         if record.extra.get("disposableReason").and_then(Value::as_str) != Some("archived") {
             return true;
         }
-        if rules.cleanup_archived && allows() {
+        // An earlier version did not write down when it was archived.
+        let archived = record.extra.get("archivedAt").and_then(Value::as_i64).unwrap_or(record.created_at);
+        if rules.cleanup_archived && allows(archived) {
             return true;
         }
     }
-    rules.selected.contains(&record.id) && allows()
+    rules.selected.contains(&record.id) && allows(record.created_at)
 }
 
 impl Worktrees {
@@ -327,7 +329,7 @@ impl Worktrees {
                 in_use: options.in_use.clone(),
                 preserve_branch: options.preserve_branch,
                 final_check_timeout: options.final_check_timeout,
-                idle: None,
+                ..AutoOptions::default()
             };
             let kept_start = report.kept.len();
             match self.remove_automatically(&mut record, &auto, cancel).await {

@@ -1,5 +1,5 @@
 import type { ProtocolClient, SessionFold } from '../../../../packages/protocol-client/src/index.ts';
-import { DISK_NOTICE_DISMISSED_PATH, isLastingNotice, readDesktopNotice } from '../shared/desktop-notice';
+import { diskNoticeDismissal, isLastingNotice, readDesktopNotice } from '../shared/desktop-notice';
 import { requiredString } from '../shared/remote-arguments';
 import { failure } from './remote-protocol-files';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
@@ -53,8 +53,8 @@ export const adapter: PhoneProtocolAdapter = {
       if (token !== undefined && typeof token !== 'string') throw new Error('token must be a string.');
       return rpc(host, 'remoteAccess/removeNativePush', token === undefined ? {} : { token });
     },
-    dismissDiskNotice: async (_params, host) => {
-      await rpc(host, 'config/value/write', { path: DISK_NOTICE_DISMISSED_PATH, value: Date.now() });
+    dismissDiskNotice: async ([volume], host) => {
+      await rpc(host, 'config/value/write', diskNoticeDismissal(requiredString(volume, 'volume')));
     },
   },
   install(host) {

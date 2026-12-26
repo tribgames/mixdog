@@ -498,6 +498,7 @@ function markEnded(sessionId: string, ids: ReadonlySet<string>): void {
       : state.activeId,
   });
 }
+
 export function selectSessionTerminalTab(sessionId: string, id: string): void {
   const state = getSessionTerminalTabs(sessionId);
   if (state.activeId === id || !state.tabs.some((tab) => tab.id === id)) return;

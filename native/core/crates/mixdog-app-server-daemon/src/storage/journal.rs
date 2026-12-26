@@ -14,6 +14,18 @@ use mixdog_rt::MaintenanceIo;
 use serde::Deserialize;
 use serde::Serialize;
 
+/// The work the person was told goes with a worktree, and agreed to lose.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loss {
+    /// Files with uncommitted changes, and the ignored ones nothing restores.
+    pub uncommitted: u64,
+    /// Commits the merge target lacks. Their branch, or a recovery ref, stays.
+    pub unmerged: u64,
+    /// Stands for the very work.
+    #[serde(default)]
+    pub stamp: Option<String>,
+}
+
 /// One chosen item.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chosen {
@@ -22,6 +34,9 @@ pub struct Chosen {
     pub subject: Option<String>,
     pub kind: Option<StorageKind>,
     pub name: String,
+    /// What the person agreed to lose with it.
+    #[serde(default)]
+    pub loss: Loss,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -31,8 +46,10 @@ pub enum Line {
         run: String,
         kind: Option<StorageKind>,
         at: i64,
-        force: bool,
         items: Vec<Chosen>,
+        /// What the choice left of its place.
+        #[serde(default)]
+        left: u32,
     },
     /// The blobs to take back once nothing names them: those of the conversations about to go.
     Blobs(Vec<String>),
@@ -54,7 +71,7 @@ pub enum Line {
 pub struct Told {
     pub run: StorageCleanRun,
     pub items: Vec<Chosen>,
-    pub force: bool,
+    pub left: u32,
     pub finished: bool,
     /// Items without an end, that were begun.
     pub begun: Option<usize>,
@@ -93,7 +110,7 @@ impl Journal {
         let text = mixdog_fsio::read(lane, &self.0).ok()?;
         // The last line may be cut off: what it was to tell of had not begun.
         let mut lines = text.split(|byte| *byte == b'\n').map_while(|line| serde_json::from_slice::<Line>(line).ok());
-        let Some(Line::Run { run, kind, at, force, items }) = lines.next() else { return None };
+        let Some(Line::Run { run, kind, at, items, left }) = lines.next() else { return None };
         let total = u32::try_from(items.len()).unwrap_or(u32::MAX);
         let run = StorageCleanRun {
             run_id: run,
@@ -109,7 +126,7 @@ impl Journal {
             started_at: at,
             finished_at: None,
         };
-        let mut told = Told { run, items, force, finished: false, begun: None, blobs: Vec::new() };
+        let mut told = Told { run, items, left, finished: false, begun: None, blobs: Vec::new() };
         for line in lines {
             told.run.seq += 1;
             match line {

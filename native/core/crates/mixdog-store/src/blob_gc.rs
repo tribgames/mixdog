@@ -806,6 +806,9 @@ fn sweep_blobs(
     report: &mut BlobReapReport,
 ) -> Result<(), IoError> {
     let blob_root = blob_root(data);
+    if mixdog_statefile::link_below(&mixdog_fsio::Unlaned, data, &blob_root).is_some() {
+        return Ok(());
+    }
     let shards = match std::fs::read_dir(&blob_root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),

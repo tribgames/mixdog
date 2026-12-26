@@ -147,6 +147,9 @@ pub struct Worktrees {
     sizes: Arc<crate::worktree::disk::SizeCache>,
     freed: Arc<std::sync::atomic::AtomicU64>,
     folder_users: std::sync::Mutex<Option<Arc<dyn crate::worktree::idle::FolderUsers>>>,
+    /// How many checkouts the idle limits had git and the files asked of.
+    #[cfg(test)]
+    pub(crate) looks: std::sync::atomic::AtomicUsize,
 }
 
 /// The public shape of a record.
@@ -336,6 +339,8 @@ impl Worktrees {
             sizes: Arc::default(),
             freed: Arc::default(),
             folder_users: std::sync::Mutex::new(None),
+            #[cfg(test)]
+            looks: Default::default(),
             scm,
             data_dir,
         }
@@ -973,7 +978,16 @@ impl Worktrees {
         if !dirty.is_empty() {
             return Err(errors::dirty_files(record.id.clone(), dirty));
         }
-        let unmerged = self.checkout_unmerged_count(record, cancel).await?;
+        // An include item this checkout has the last one of: replaced here, or changed or gone in the project.
+        let items = self.include_roots(record);
+        if !items.is_empty() {
+            let mut last = self.automatic_keep_paths(record, false, cancel).await?.work();
+            last.retain(|path| items.iter().any(|item| crate::worktree::measure::covered_by(item, path)));
+            if !last.is_empty() {
+                return Err(errors::dirty_files(record.id.clone(), last));
+            }
+        }
+        let unmerged = self.checkout_unmerged(record, cancel).await?.1.len() as u64;
         if unmerged > 0 {
             return Err(errors::unmerged_commits(record.id.clone(), record.branch.clone(), record.merge_target.clone(), unmerged));
         }

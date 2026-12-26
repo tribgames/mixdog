@@ -579,7 +579,7 @@ export const createRemoteApi = (ctx: RemoteShimContext): DesktopApi => {
     notifyProviderModelsChanged: (origin) => fire('notifyProviderModelsChanged', [origin]),
     subscribeProviderModelsChanged: (listener) => listenOn(ctx.providerModelsListeners, listener),
     subscribeDesktopNotices: (listener) => listenOn(ctx.desktopNoticeListeners, listener),
-    dismissDiskNotice: () => call('dismissDiskNotice'),
+    dismissDiskNotice: (volume) => call('dismissDiskNotice', [volume]),
     invokeCapability: <T = unknown>(request: DesktopCapabilityRequest, options?: { signal?: AbortSignal }) => {
       if (request.capability !== 'transcribeAudio') {
         return call<DesktopCapabilityResult<T>>('invokeCapability', [hostSelection(request)]);

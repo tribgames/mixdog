@@ -410,14 +410,12 @@ impl Restore {
         self.log.get(11, "FullName", s(&self.checkpoint));
         self.log.call(3, "LinkSources", vec![i4(1)], json!({"t": "array", "dims": [[1, 2]], "data": [s("C:\\other.xlsx"), s(&self.checkpoint)]}));
         self.log.get(3, "FullName", s(BOOK));
-        let change = json!({"obj": 3, "kind": "call", "member": "ChangeLink", "flags": 3, "args": [s(&self.checkpoint), s(BOOK), i4(1)]});
+        let change = vec![s(&self.checkpoint), s(BOOK), i4(1)];
         if let Some(message) = refusal {
-            let mut change = change;
-            change["error"] = failure(message);
-            self.log.push(change);
+            self.log.push(json!({"obj": 3, "kind": "call", "member": "ChangeLink", "flags": 3, "args": change, "error": failure(message)}));
             return;
         }
-        self.log.call(3, "ChangeLink", vec![s(&self.checkpoint), s(BOOK), i4(1)], empty());
+        self.log.call(3, "ChangeLink", change, empty());
         for (sheet, copy, position) in [(31, copies[0], before), (32, copies[1], before + 1)] {
             self.log.get_with(20, "Item", vec![i4(position)], obj(copy));
             self.log.call(sheet, "PivotTables", vec![], obj(sheet + 20));
@@ -668,6 +666,31 @@ fn a_session_save_rebuilds_the_tables_of_contents_saves_and_answers_with_the_pat
     let answer = world.act(&[], &mut state, json!({"action": "save", "session": "s1"})).expect("an answer");
     fake.finish();
     assert_eq!(line(&answer), format!("{},\"saved\":true,\"path\":{}}}", session_head(&state, 1), json!(path)));
+}
+
+#[test]
+fn a_session_render_tells_whether_it_saved_the_deck() {
+    let (mut world, path) = word_world("session-render");
+    let mut log = Log::default();
+    word_background_open(&mut log, &path);
+    let (mut state, _opened) = world.word_session(&log, &path);
+    state.format = "pptx".to_owned();
+    let output = world.dir.join("deck.pdf").to_string_lossy().into_owned();
+    mixdog_fsio::write(&Unlaned, &output, b"%PDF").expect("a file");
+    for (checks, saved) in [(1, true), (2, false)] {
+        let mut more = Log::default();
+        more.get(3, "Saved", b(saved));
+        if !saved {
+            more.call(3, "Save", vec![], empty());
+        }
+        more.call(3, "SaveCopyAs", vec![s(&output), i4(32)], empty());
+        let fake = more.fake();
+        state.document = Some(fake.object(3));
+        state.pptx_exports = 0;
+        let answer = world.act(&[], &mut state, json!({"action": "render", "session": "s1", "output": output})).expect("an answer");
+        fake.finish();
+        assert_eq!(line(&answer), format!("{},\"output\":{},\"wroteDocument\":{}}}", session_head(&state, checks), json!(output), !saved));
+    }
 }
 
 #[test]

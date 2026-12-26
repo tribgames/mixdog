@@ -1702,7 +1702,7 @@ export type DomainErrorDetail = { "type": "worktreeBusyJobs", reason: string, ou
 /**
  * `session` or `external` (today's `kind`).
  */
-kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "scheduleCronInvalid", expression: string, reason?: ScheduleCronInvalidReason, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
+kind?: string, sessionId?: string, } | { "type": "worktreeMissing", entryId?: string, worktreeId?: string, path?: string, } | { "type": "worktreeFileRecovery", entryId: string, path: string, recoveryRoot: string, } | { "type": "worktreeDefaultBranch", branch: string, } | { "type": "worktreeDiskInsufficient", requiredBytes: number, freeBytes?: number, path: string, reason?: string, } | { "type": "worktreeLargeRepoConfirm", estimateBytes: number, thresholdBytes: number, } | { "type": "worktreeProjectMismatch", projectPath: string, worktreeId?: string, worktreeProject?: string, repoCommonDir?: string, } | { "type": "worktreeRemovalIncomplete", entryId: string, path: string, retryable: boolean, remaining: Array<RemovalRemnant>, reason?: string, revision?: number, } | { "type": "mergeFailed", reason: string, source?: string, aborted?: boolean, } | { "type": "mergeTargetDirty", operation: string, files: Array<string>, count?: number, } | { "type": "roomMemberSwitchedOff", name: string, } | { "type": "scheduleNameTaken", name: string, } | { "type": "scheduleRenameRunning", name: string, } | { "type": "scheduleRenameReloadFailed", name: string, } | { "type": "scheduleCronInvalid", expression: string, reason?: ScheduleCronInvalidReason, } | { "type": "diskCritical", freeBytes: number, } | { "type": "mergeConflict", files: Array<string>, } | { "type": "turnReviewRefused", cause: TurnReviewErrorCode, path?: string, } | { "type": "undoIneligible", reason: UndoIneligibleCode, } | { "type": "undoError", reason: UndoErrorCode, };
 
 /**
  * One tracked download (`browser/downloads.ts` `TrackedBrowserDownload`).
@@ -3803,6 +3803,11 @@ export type LocalInferenceEnd = {
  */
 at: string, queueWaitMs: number, durationMs: number, firstResponseMs: number | null, outputTokens: number | null, inputTokens: number | null, tokensPerSecond: number | null, error: string | null, };
 
+/**
+ * Why an installation failed, where a surface words it itself.
+ */
+export type LocalInstallErrorCode = "LOCAL_PROVIDER_DISK_CRITICAL";
+
 export type LocalInstallKind = "pinned_install" | "pin_migration" | "user_update";
 
 export type LocalInstallPhase = "runtime" | "model";
@@ -3820,7 +3825,7 @@ stage: string,
 /**
  * `null` while unknown.
  */
-percent: number | null, updatedAt?: number, error?: string | null,
+percent: number | null, updatedAt?: number, error?: string | null, errorCode?: LocalInstallErrorCode, freeBytes?: number,
 /**
  * Paused partial downloads only.
  */
@@ -7071,9 +7076,10 @@ ids: Array<string>,
  */
 kind?: StorageKind,
 /**
- * Also deletes a worktree of `ids` that holds uncommitted or unmerged work, as `project/deleteWorktree` does.
+ * Those of `ids` the person agreed to lose although they hold uncommitted or unmerged work: of the preview's `losses`. Every
+ * other one that does stays. The preview itself does not read it.
  */
-force?: boolean, };
+confirmed?: Array<StorageLoss>, };
 
 /**
  * Result of `storage/previewStorageClean`: what a choice comes to, for the question before it is deleted.
@@ -7090,7 +7096,12 @@ bytes: number,
 /**
  * In how many different conversations any picture, video or attachment among them is shown; absent while that is not known.
  */
-conversations?: number, };
+conversations?: number,
+/**
+ * The worktrees among the ids that hold work, with what of it is lost, looked at now: what the question names, and what
+ * `confirmed` of `storage/cleanStorage` takes back. One that is not here any more changed since it was listed.
+ */
+losses?: Array<StorageLoss>, };
 
 /**
  * One deletion of chosen items, as far as it is.
@@ -7157,7 +7168,11 @@ export type StorageItem = {
  * Opaque. It names the item as it was listed: once the item changed, the same thing is listed under another id and this
  * one is refused as `changed`.
  */
-id: string, kind: StorageKind,
+id: string,
+/**
+ * Opaque. It names the thing itself: the same for as long as it is there, whatever it is like. Nothing is chosen by it.
+ */
+subject: string, kind: StorageKind,
 /**
  * A title, branch or file name; empty when it has none.
  */
@@ -7196,7 +7211,11 @@ projectPath?: string,
  */
 merged?: boolean,
 /**
- * Worktree: how many files have uncommitted changes.
+ * Worktree: how many of its commits that branch lacks.
+ */
+unmerged?: number,
+/**
+ * Worktree: how many files have uncommitted changes, or are ignored by git and made by no install.
  */
 uncommitted?: number,
 /**
@@ -7255,6 +7274,33 @@ cleanable: boolean, };
  * Params of `storage/listStorageItems`.
  */
 export type StorageListStorageItemsParams = { threadId?: ThreadId, query: StorageItemsQuery, };
+
+/**
+ * A worktree with work in it and what is lost with it, as `storage/previewStorageClean` tells it for the question; sent back as it
+ * is in `confirmed` once the person agreed. One that holds other work by the time it is its turn stays.
+ */
+export type StorageLoss = { id: string,
+/**
+ * Files with uncommitted changes and those nothing else has; absent: none.
+ */
+uncommitted?: number,
+/**
+ * Commits the branch it came from lacks; absent: none.
+ */
+unmerged?: number,
+/**
+ * The first of those `uncommitted` counts that are no `copies`, by their paths below the worktree: at most five, sorted.
+ */
+files?: Array<string>,
+/**
+ * The first of those `uncommitted` counts that are included files (`.env` and the like) edited here, or the last of their
+ * kind as the project changed or lost its own: at most five, sorted.
+ */
+copies?: Array<string>,
+/**
+ * Opaque: stands for this very work, by its content. Without it nothing with work in it is deleted.
+ */
+stamp?: string, };
 
 /**
  * Whose an item is.

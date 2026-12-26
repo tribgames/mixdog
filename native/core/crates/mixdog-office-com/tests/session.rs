@@ -668,21 +668,26 @@ impl World {
 // ---------------------------------------------------------------------------------------------------------------------
 // The application of the user.
 
+type Answers = fn(&mut Log);
+
+fn holding_a_document(log: &mut Log) {
+    log.get(1, "Documents", obj(2));
+    log.get(2, "Count", i4(1));
+}
+
+fn under_the_users_control(log: &mut Log) {
+    log.get(1, "Documents", obj(2));
+    log.get(2, "Count", i4(0));
+    log.get(1, "Visible", b(false));
+    log.get(1, "UserControl", b(true));
+}
+
 #[test]
 fn an_application_the_user_started_at_the_same_instant_is_refused_and_left_as_it_is() {
-    type Answers = fn(&mut Log);
     let cases: [(&str, &str, &str, Answers); 6] = [
-        ("docx", "Word.Application", "WINWORD", |log| {
-            log.get(1, "Documents", obj(2));
-            log.get(2, "Count", i4(1));
-        }),
+        ("docx", "Word.Application", "WINWORD", holding_a_document),
         ("docx", "Word.Application", "WINWORD", |log| log.asked(1, 2, "docx", b(true))),
-        ("docx", "Word.Application", "WINWORD", |log| {
-            log.get(1, "Documents", obj(2));
-            log.get(2, "Count", i4(0));
-            log.get(1, "Visible", b(false));
-            log.get(1, "UserControl", b(true));
-        }),
+        ("docx", "Word.Application", "WINWORD", under_the_users_control),
         ("docx", "Word.Application", "WINWORD", |log| {
             log.get(1, "Documents", obj(2));
             log.get(2, "Count", i4(0));
@@ -710,20 +715,7 @@ fn an_application_the_user_started_at_the_same_instant_is_refused_and_left_as_it
 
 #[test]
 fn a_hidden_word_the_user_took_over_is_left_to_him_at_the_close() {
-    type Answers = fn(&mut Log);
-    let taken: [Answers; 3] = [
-        |log| {
-            log.get(1, "Documents", obj(2));
-            log.get(2, "Count", i4(1));
-        },
-        |log| log.asked(1, 2, "docx", b(true)),
-        |log| {
-            log.get(1, "Documents", obj(2));
-            log.get(2, "Count", i4(0));
-            log.get(1, "Visible", b(false));
-            log.get(1, "UserControl", b(true));
-        },
-    ];
+    let taken: [Answers; 3] = [holding_a_document, |log| log.asked(1, 2, "docx", b(true)), under_the_users_control];
     for answers in taken {
         let (world, mut state, fake, _) = word_session("taken-over", |log| {
             log.call(3, "Close", vec![i4(0)], empty());

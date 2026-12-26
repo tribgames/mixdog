@@ -1,5 +1,6 @@
 //! The disk reserve: [`RESERVE_BYTES`] of the data directory's volume held by a file of their own, given up when the
-//! conversation log or its index meets a full disk, so what was said last has a chance to be saved. It is a help and no
+//! conversation log or its index meets a full disk, so what was said last has a chance to be saved, and to a clean-up, which
+//! frees more than it has to write but must write first. It is a help and no
 //! guarantee: any other program on the volume may take the room first, and what needs more than it still fails and is kept as
 //! any failed save is. The one file serves every core on the data directory: whichever meets the full disk first gives it up,
 //! and whichever finds ample room again makes it.
@@ -75,13 +76,21 @@ impl Reserve {
         mixdog_fsio::metadata(proof, &self.path).is_ok_and(|meta| meta.len() >= RESERVE_BYTES)
     }
 
+    /// Before work that frees room but writes first, in files whose owners do not repeat a write: gives the reserve up where its
+    /// volume has less left than it holds.
+    pub fn make_room<P: WriteProof>(&self, proof: &P) {
+        if volume_space(proof, &self.path).is_some_and(|space| space.free < RESERVE_BYTES) {
+            self.release();
+        }
+    }
+
     /// Gives the reserve up after a write met a full disk; true when that may have left room, by this process or by another
     /// core since this one last saw it.
     pub fn release(&self) -> bool {
         let seen = self.seen.swap(false, Ordering::SeqCst);
         match mixdog_fsio::remove_file(&Unlaned, &self.path) {
             Ok(()) => {
-                mixdog_rt::node_stderr!("[session-store] the disk is full: {} was given up for the conversation log", self.path.display());
+                mixdog_rt::node_stderr!("[session-store] the disk is full: {} was given up", self.path.display());
                 true
             }
             Err(error) => seen && error.kind() == io::ErrorKind::NotFound,
@@ -161,6 +170,32 @@ mod tests {
         assert_eq!(len(dir.path()), None);
     }
 
+    /// Not told by the test but read from the disk it runs on: the reserve, there or empty, is a file.
+    #[test]
+    fn the_room_is_read_with_the_reserve_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let reserve = Reserve::new(dir.path());
+        for bytes in [0, RESERVE_BYTES] {
+            std::fs::File::create(&reserve.path).unwrap().set_len(bytes).unwrap();
+            let total = |path: &Path| volume_space(&Unlaned, path).map(|space| space.total);
+            assert!(total(dir.path()).is_some());
+            assert_eq!(total(&reserve.path), total(dir.path()), "{bytes}");
+        }
+    }
+
+    /// An empty file, as a failed writing leaves it, is filled once there is ample room, and not before.
+    #[test]
+    fn an_empty_reserve_is_filled_with_ample_room_only() {
+        let dir = data(3 * GIB);
+        let reserve = Reserve::new(dir.path());
+        std::fs::write(&reserve.path, b"").unwrap();
+        reserve.keep(&Unlaned).unwrap();
+        assert_eq!(len(dir.path()), Some(0));
+        set_space(dir.path(), Some(Space { free: 4 * GIB, total: 1000 * GIB }));
+        reserve.keep(&Unlaned).unwrap();
+        assert_eq!(len(dir.path()), Some(RESERVE_BYTES));
+    }
+
     #[test]
     fn only_a_full_disk_gives_the_reserve_up() {
         let dir = data(100 * GIB);
@@ -169,6 +204,18 @@ mod tests {
         let io = ReservedIo::new(reserve);
         assert!(!io.make_room(&io::ErrorKind::PermissionDenied.into()));
         assert_eq!(len(dir.path()), Some(RESERVE_BYTES));
+    }
+
+    #[test]
+    fn a_clean_up_gets_the_reserve_only_where_less_than_it_is_left() {
+        let dir = data(100 * GIB);
+        let reserve = Reserve::new(dir.path());
+        reserve.keep(&Unlaned).unwrap();
+        for (free, left) in [(RESERVE_BYTES, Some(RESERVE_BYTES)), (RESERVE_BYTES - 1, None)] {
+            set_space(dir.path(), Some(Space { free, total: 1000 * GIB }));
+            reserve.make_room(&Unlaned);
+            assert_eq!(len(dir.path()), left, "{free} free");
+        }
     }
 
     /// Two cores hold one file: each repeats its write once for it, whoever gave it up, and neither again.

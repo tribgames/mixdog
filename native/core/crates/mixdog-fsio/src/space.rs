@@ -43,7 +43,7 @@ impl Space {
     }
 }
 
-/// The space of the volume that holds `path`, or its nearest existing parent; `None` when it cannot be read.
+/// The space of the volume that holds `path`, or the nearest folder there is on the way to it; `None` when it cannot be read.
 pub fn volume_space<P: ReadProof>(_proof: &P, path: &Path) -> Option<Space> {
     #[cfg(feature = "elide-syncs")]
     if let Some(told) = testing::told(path) {
@@ -57,7 +57,8 @@ pub fn critically_low<P: ReadProof>(proof: &P, path: &Path) -> Option<u64> {
     volume_space(proof, path).filter(Space::critical).map(|space| space.free)
 }
 
-/// What a refusal of heavy work on a critically low volume says, the same for each of them: the desktop translates this sentence.
+/// What a refusal of heavy work on a critically low volume says, the same for each of them. The free bytes go beside it under a
+/// code of the refusing part: a surface words the refusal from those.
 pub fn critical_text(free: u64) -> String {
     format!("The disk is almost full ({} free). Free up space, then try again.", if free == 0 { "0 B".to_owned() } else { format_byte_size(free) })
 }
@@ -83,7 +84,7 @@ pub struct Volume {
     pub root: PathBuf,
 }
 
-/// The volume of `path`, or of its nearest existing parent.
+/// The volume of `path`, or of the nearest folder there is on the way to it.
 pub fn volume_of<P: ReadProof>(_proof: &P, path: &Path) -> Option<Volume> {
     #[cfg(feature = "elide-syncs")]
     if let Some(told) = testing::told_volume(path) {
@@ -99,8 +100,9 @@ pub fn is_disk_full(error: &io::Error) -> bool {
         || (cfg!(windows) && error.raw_os_error() == Some(1295))
 }
 
+/// `path` or the nearest folder above it: Windows refuses to tell the room of a file.
 fn existing(path: &Path) -> Option<&Path> {
-    path.ancestors().find(|dir| dir.exists())
+    path.ancestors().find(|dir| dir.is_dir())
 }
 
 #[cfg(unix)]
@@ -263,6 +265,20 @@ mod tests {
         let volume = volume_of(&Unlaned, &missing).expect("a volume");
         assert_eq!(Some(&volume), volume_of(&Unlaned, &here).as_ref());
         assert_eq!(volume_of(&Unlaned, &volume.root).as_ref(), Some(&volume));
+    }
+
+    /// Windows tells the room of a folder alone.
+    #[test]
+    fn a_file_reads_the_volume_it_is_on() {
+        let file = std::env::temp_dir().join(format!("mixdog-space-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        let (space, volume, below) = (volume_space(&Unlaned, &file), volume_of(&Unlaned, &file), volume_space(&Unlaned, &file.join("below")));
+        std::fs::remove_file(&file).unwrap();
+        let here = std::env::temp_dir();
+        let total = volume_space(&Unlaned, &here).map(|space| space.total);
+        assert!(total.is_some());
+        assert_eq!([space, below].map(|space| space.map(|space| space.total)), [total; 2]);
+        assert_eq!(volume, volume_of(&Unlaned, &here));
     }
 
     #[cfg(windows)]

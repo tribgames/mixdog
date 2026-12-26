@@ -1,3 +1,5 @@
+import '../desktop/extension-dialog.css';
+
 // Progress stays in the control slot, where the installed toggle will appear.
 export function SlotProgress({ percent, label }: { percent: number | null; label: string }) {
   return (

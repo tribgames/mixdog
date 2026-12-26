@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use crate::error::ScmFailure;
 
-/// Repository size that asks for confirmation by default: 2 GiB (`settings.mjs:32`).
+/// Repository size that asks for confirmation by default: 2 GiB.
 pub const DEFAULT_SIZE_WARN_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

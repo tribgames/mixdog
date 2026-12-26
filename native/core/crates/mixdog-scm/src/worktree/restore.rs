@@ -17,6 +17,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use mixdog_protocol::DomainErrorDetail;
+use mixdog_statefile::Last;
 use mixdog_workspace::pathguard::canonical_path;
 use mixdog_workspace::pathguard::is_within;
 use serde::Deserialize;
@@ -35,6 +36,7 @@ use crate::worktree::include::IncludeItem;
 use crate::worktree::maintenance::CleanupOptions;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
+use crate::worktree::names;
 use crate::worktree::now_ms;
 use crate::worktree::ownership::Owner;
 use crate::worktree::ownership::pid_alive_or_unknown;
@@ -124,13 +126,18 @@ fn put_in_place(built: &Path, signature: &Signature) -> Result<(), ScmFailure> {
     Ok(trash::move_to_free(built, target)?)
 }
 
-/// Deletes what the unfinished `attempt` made and nothing else: its folder and git's registration of it. What still blocks it.
-fn discard(entry: &Retired, attempt: &str) -> Option<String> {
+/// Deletes what the unfinished `attempt` made in the data folder `data` and nothing else: its folder and git's registration of
+/// it. What still blocks it.
+fn discard(data: &Path, entry: &Retired, attempt: &str) -> Option<String> {
+    let common = Path::new(&entry.record.repo_common_dir);
     let folder = building(&entry.record, attempt);
-    if let Some(blocker) = trash::remove_tree(&folder).blocker() {
+    let stored = names::managed_root(data, common).join(folder.file_name().unwrap_or_default());
+    // Named by the attempt's own token and held by the caller's locks: nobody else was ever given it.
+    if let Some(blocker) =
+        trash::remove_tree(&data.join(crate::worktree::registry::STORE_DIR), &stored, Last { unused: true, unchanged: true, allowed: true }).blocker()
+    {
         return Some(blocker);
     }
-    let common = Path::new(&entry.record.repo_common_dir);
     housekeeping::prune_registration(common, &folder, true);
     for registration in housekeeping::admin_registrations(common) {
         if signature_in(&registration.admin, attempt).is_some() {
@@ -151,7 +158,8 @@ fn relink(base: &Path, home: &Path, links: &[RetiredLink]) -> Vec<String> {
         }
         let full = below(home, &link.rel).parent().unwrap_or(home).join(&link.target);
         let now = full.strip_prefix(home).map_or_else(|_| full.clone(), |rel| base.join(rel));
-        let kind = if now.is_file() { "file" } else { "directory" };
+        // An earlier version did not write down which kind it was.
+        let kind = link.kind.as_deref().unwrap_or(if now.is_file() { "file" } else { "directory" });
         // A junction names a full path only.
         let target = if cfg!(windows) { full } else { PathBuf::from(&link.target) };
         if let Err(error) = std::fs::create_dir_all(path.parent().unwrap_or(base)).and_then(|()| include::make_link(kind, &target, &path)) {
@@ -381,13 +389,14 @@ impl Worktrees {
     /// Deletes what the attempt that did not finish made; the checkout it had put in place first goes back to where it was built.
     async fn take_back(&self, entry: &Retired, attempt: &str) -> Result<(), ScmFailure> {
         let (doomed, token) = (entry.clone(), attempt.to_owned());
+        let data = self.data_dir().to_path_buf();
         let blocker = on_lane(self.scm().lane, &CancellationToken::new(), move || {
             if finished(&doomed, &token).is_some()
                 && let Err(error) = trash::move_to_free(Path::new(&doomed.record.path), &building(&doomed.record, &token))
             {
                 return Some(error.to_string());
             }
-            discard(&doomed, &token)
+            discard(&data, &doomed, &token)
         })
         .await?;
         if let Some(blocker) = blocker {
@@ -493,6 +502,7 @@ impl Worktrees {
         ask_reinstall(&mut record, &entry.installed);
         record.extra.insert("disposable".into(), json!(false));
         record.extra.shift_remove("disposableReason");
+        record.extra.shift_remove("archivedAt");
         record.extra.insert("restoredAt".into(), json!(now_ms()));
         // A file watcher git started there would hold the folder (Windows).
         self.stop_file_watcher(&built, cancel).await?;

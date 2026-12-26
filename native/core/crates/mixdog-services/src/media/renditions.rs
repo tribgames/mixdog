@@ -267,12 +267,15 @@ pub fn prune_cache(cache_dir: &Path, max_bytes: u64, protected: &Path) {
     }
 }
 
-/// `removeRenditions`: every cached rendition of one asset, in every variant and format.
+/// `removeRenditions`: every cached rendition of one asset, in every variant and format, that `may_go`.
 #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
-pub fn remove_renditions(cache_dir: &Path, id: &str) {
+pub fn remove_renditions(cache_dir: &Path, id: &str, may_go: impl Fn(&Path) -> bool) {
     for variant in VARIANTS {
         for (extension, _) in EXTENSION_MIME {
-            let _ = fs::remove_file(rendition_path(cache_dir, variant, id, extension));
+            let path = rendition_path(cache_dir, variant, id, extension);
+            if may_go(&path) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 }
@@ -504,10 +507,10 @@ pub(super) mod tests {
         for (variant, name) in mine.iter().chain(&others) {
             aged(&cache.join(variant).join(name), 1);
         }
-        remove_renditions(cache, "a");
+        remove_renditions(cache, "a", |_| true);
         assert!(mine.iter().all(|(variant, name)| !cache.join(variant).join(name).exists()));
         assert!(others.iter().all(|(variant, name)| cache.join(variant).join(name).exists()));
-        remove_renditions(cache, "never-existed");
+        remove_renditions(cache, "never-existed", |_| true);
     }
 
     #[tokio::test(start_paused = true)]

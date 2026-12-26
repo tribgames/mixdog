@@ -1336,6 +1336,9 @@ pub struct StoragePage {
     pub announce: Arc<dyn Fn(crate::storage::house::News) + Send + Sync>,
     /// The low-disk check was composed before the temporary-file sweeper there is once the core serves.
     pub temps: tokio::sync::watch::Sender<Option<Arc<crate::temp_sweep::TempSweeper>>>,
+    /// The page's work, the temporary-file sweeps and what the low-disk check asks of them.
+    pub work: Arc<crate::storage::Work>,
+    pub reserve: Arc<mixdog_store::reserve::Reserve>,
 }
 
 /// How long the code graph helper may take to drain before it is killed, when it retires idle and at the stop: the budget the
@@ -1578,7 +1581,7 @@ impl Real {
 
     /// The idle sweep's store (session/manager/idle-cleanup.mjs): rows from the session index, closes through the directory; `stop` is its shutdown.
     pub fn sweep_store(&self, data_dir: &std::path::Path, stop: tokio_util::sync::CancellationToken) -> Arc<crate::sweep_store::DirectorySweepStore> {
-        let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), data_dir.join("sessions")));
+        let rows = Arc::new(crate::sweep_store::CatalogSweepRows::new(self.catalog_index.clone(), self.held_sessions(), data_dir.join("sessions")));
         let scratch = crate::sweep_store::ScratchReaper::new(data_dir, self.maintenance_io);
         let session_files = mixdog_ai::providers::antigravity_cli::SessionFiles::new(data_dir, self.maintenance_io)
             .with_retired_server(self.acp_agents.preset_of_route("acp-antigravity").is_none());
@@ -1590,6 +1593,11 @@ impl Real {
         )
     }
 
+    fn held_sessions(&self) -> crate::temp_sweep::HeldSessions {
+        let (directory, exec) = (self.directory.clone(), self.exec.clone());
+        Arc::new(move || directory.held_ids().into_iter().chain(exec.temp_owners()).map(|id| id.as_str().to_owned()).collect())
+    }
+
     /// The sweeps of what the sessions leave to be thrown away; `migration_ready` is off while an earlier version's sessions convert.
     pub fn temp_sweeper(
         &self,
@@ -1599,13 +1607,16 @@ impl Real {
     ) -> Arc<crate::temp_sweep::TempSweeper> {
         let sessions = Arc::new(crate::temp_sweep::CoreTempSessions {
             index: self.catalog_index.clone(),
+            held: self.held_sessions(),
             directory: self.directory.clone(),
             exec: self.exec.clone(),
             terminal: self.terminal.clone(),
             ownership: ownership.clone(),
             earlier: std::sync::Mutex::new(None),
         });
-        Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions))
+        let temps = Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions));
+        self.storage.temps.send_replace(Some(temps.clone()));
+        temps
     }
 
     /// Opens the storage page: what an earlier core left of a deletion is ended first.
@@ -1614,18 +1625,20 @@ impl Real {
         temps: Arc<crate::temp_sweep::TempSweeper>,
         ownership: Arc<dyn mixdog_core_api::domain::ownership::Ownership>,
         migration_ready: Arc<std::sync::atomic::AtomicBool>,
-        stop: tokio_util::sync::CancellationToken,
     ) {
         use crate::storage::keepers;
-        if let Err(error) = self.storage.media.run(|store| store.finish_deletes()).await.and_then(|ended| ended) {
+        let owner = ownership.clone();
+        let ours = keepers::StillOurs(Arc::new(move || owner.revalidate().is_ok()));
+        let ended = self.storage.media.run(move |store| if ours.holds() { store.finish_deletes() } else { Ok(()) });
+        if let Err(error) = ended.await.and_then(|ended| ended) {
             tracing::warn!(%error, "a deletion of pictures an earlier core began was not ended");
         }
-        self.storage.temps.send_replace(Some(temps.clone()));
         let (data, lane) = (temps.data_dir().to_path_buf(), self.maintenance_io);
         let conversations: Arc<dyn crate::storage::conversations::Conversations> = Arc::new(crate::storage::conversations::CoreConversations {
             data: data.clone(),
             lane,
             index: self.catalog_index.clone(),
+            held: self.held_sessions(),
             directory: self.directory.clone(),
             temps: temps.sessions().clone(),
             ownership,
@@ -1638,15 +1651,23 @@ impl Real {
             Arc::new(crate::storage::conversations::ConversationKeeper { data: data.clone(), lane, sessions: conversations.clone() }),
             Arc::new(keepers::Media(self.storage.media.clone())),
             Arc::new(keepers::Attachments { blobs, lane, busy: conversations.clone() }),
-            Arc::new(keepers::AgentWork { files, busy: conversations.clone() }),
+            Arc::new(keepers::AgentWork { files }),
             Arc::new(keepers::Temporary(temps)),
             Arc::new(keepers::Worktrees(self.storage.projects.clone())),
         ];
         let others = keepers.iter().flat_map(|keeper| keeper.roots().iter().copied()).collect();
         // Told early: it needs no more than the names of the folders and their sizes.
         keepers.insert(0, Arc::new(keepers::Rest { data: data.clone(), lane, others }));
-        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce: self.storage.announce.clone(), stop };
+        let (announce, work, reserve) = (self.storage.announce.clone(), self.storage.work.clone(), self.storage.reserve.clone());
+        let parts = crate::storage::house::Parts { data, lane, keepers, conversations, announce, work, reserve };
         let _ = self.storage.house.set(crate::storage::house::House::open(parts).await);
+    }
+
+    /// The deletions of stored data ask the sessions, agents and terminals who is at work: they end before any of those is shut
+    /// down, or what is gone counts as at rest.
+    pub fn storage_end_step(&self) -> StopStep {
+        let (work, within) = (self.storage.work.clone(), crate::lifecycle::ReleaseBudgets::default().close_data_handles / 4);
+        ("stored-data deletions", Box::pin(async move { work.end(within).await }))
     }
 
     /// The very first stop step (daemon.mjs:285, `stopHeartbeat?.()`): the timers are cleared at once and no check begins after it.
@@ -2194,6 +2215,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         b.data_dir.join(crate::ownership::LOCK_FILE),
         b.log.line_log(),
     ));
+    let owner = ownership.clone();
+    mixdog_statefile::own(&b.data_dir, Arc::new(move || owner.revalidate().is_ok()));
     let late_setup_ui = Arc::new(crate::late_session::LateSetupUi::default());
     let live_route = Arc::new(crate::late_live_route::LateLiveRoute::default()); // flip-ce-2
     // The schedule table and the webhook endpoint table: rows are meta keys in the core state store; ONE instance each, shared by every consumer
@@ -3919,7 +3942,10 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         )
         .with_first_removal_notice({
             let notices = desktop_notices.clone();
-            Arc::new(move |count| notices.worktrees_first_cleanup(count))
+            Arc::new(move |first| match first {
+                mixdog_scm::worktree::maintenance::FirstRemoval::Coming(count) => notices.worktrees_first_cleanup(count),
+                mixdog_scm::worktree::maintenance::FirstRemoval::Done(count) => notices.worktrees_removed_for_space(count),
+            })
         }),
     );
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
@@ -4879,10 +4905,11 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     crate::op_retention::register(&maintenance_schedule, b.gates.clone(), &now_ms, b.log.line_log());
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
     let late_temps = tokio::sync::watch::Sender::new(None);
+    let storage_work = crate::storage::Work::new(&b.cancel);
     // Not in a run's core (`mixdog exec`): it lives for one turn, on a data folder of its own.
     if b.acp_data_dir.is_none() {
         let reclaimers: Vec<Arc<dyn mixdog_core_base::disk_watch::Reclaim>> =
-            vec![worktree_maintenance.clone(), Arc::new(crate::temp_sweep::LateTemps(late_temps.subscribe()))];
+            vec![worktree_maintenance.clone(), Arc::new(crate::temp_sweep::LateTemps(late_temps.subscribe(), storage_work.clone()))];
         let watch = mixdog_core_base::disk_watch::DiskWatch::new(mixdog_core_base::disk_watch::DiskWatchDeps {
             probe: Arc::new(mixdog_core_base::disk_watch::DrivesInUse {
                 data_dir: b.data_dir.clone(),
@@ -4897,12 +4924,17 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             }),
             reclaimers,
             notices: desktop_notices.clone(),
-            dismissed_at: {
+            dismissed: {
                 let config = config.clone();
-                Arc::new(move || config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?.as_i64())
+                Arc::new(move || {
+                    let away = config.get(mixdog_protocol::config::keys::DESKTOP_DISK_NOTICE_DISMISSED_AT)?;
+                    let at = away.as_i64().or_else(|| away["at"].as_i64())?;
+                    Some(mixdog_core_base::disk_watch::Dismissal { volume: away["volume"].as_str().map(str::to_owned), at })
+                })
             },
+            worked: Arc::new(mixdog_store::log_epoch::latest),
             now: now_ms.clone(),
-            reserve: Some((disk_reserve, b.tokens.maintenance_io)),
+            reserve: Some((disk_reserve.clone(), b.tokens.maintenance_io)),
         });
         drop(mixdog_rt::spawn("disk-watch", mixdog_rt::TaskClass::Work, watch.run(config.changes(), maintenance_stop.clone())));
     }
@@ -6051,7 +6083,15 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         domain_inputs.scopes.scopes("project").map_err(ComposeError::ComposeDomains)?,
     ));
     builder.register(projects.clone())?;
-    let storage = StoragePage { house: Arc::default(), projects, media: storage_media, announce: storage_news, temps: late_temps };
+    let storage = StoragePage {
+        house: Arc::default(),
+        projects,
+        media: storage_media,
+        announce: storage_news,
+        temps: late_temps,
+        work: storage_work,
+        reserve: disk_reserve,
+    };
     let storage_ops = domain_inputs.scopes.scopes("storage").map_err(ComposeError::ComposeDomains)?;
     builder.register(Arc::new(crate::storage::service::StorageService::new(storage.house.clone(), storage_ops)))?;
     let thread_scm = Arc::new(

@@ -2,8 +2,6 @@
 //! archived result (`readVanishedSessionTranscript` → `readArchivedAgentResult`): one assistant row headed
 //! "# Archived agent result" and the child's route, answered as a snapshot of no thread a client can resume.
 
-use std::sync::Arc;
-
 use mixdog_app_protocol::v2::thread::StorageState;
 use mixdog_app_protocol::v2::thread::ThreadRoute;
 use mixdog_core_api::CoreError;
@@ -49,7 +47,7 @@ impl DirInner {
         state.sections.route = Some(ThreadRoute { fast: view["fast"].as_bool(), ..Default::default() });
         let ctx = Ctx { turn: None, message: None, counts_prompt: false, source: None };
         for row in view["items"].as_array().into_iter().flatten().filter_map(Value::as_object) {
-            state.window.push_back(WindowItem { ordinal: None, settled: false, place: 0, item: Arc::new(item_of(row.clone(), &ctx)), messages: 0 });
+            state.window.push_back(WindowItem::new(None, item_of(row.clone(), &ctx), 0));
         }
         let summary = self.deps.transcript.summary(child, &state.header);
         let thread_state = state.thread_state(StorageState::Ok);

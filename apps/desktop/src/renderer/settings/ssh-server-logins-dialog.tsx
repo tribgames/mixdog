@@ -207,11 +207,7 @@ function KeyForm({
     >
       <Group>
         <Row title={t('{{provider}} API key', { provider: provider.name })} layout="wide">
-          <PasswordField
-            value={key}
-            autoFocus
-            onChange={setKey}
-          />
+          <PasswordField value={key} autoFocus onChange={setKey} />
         </Row>
       </Group>
       <div className="ssh-login-key-actions">

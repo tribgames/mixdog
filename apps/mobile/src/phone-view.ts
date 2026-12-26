@@ -64,8 +64,6 @@ function refusal(error: unknown): string | undefined {
   return detail?.kind === 'rpc' ? (detail.reason ?? detail.data?.reason ?? '') : undefined;
 }
 
-const threadGone = (error: unknown): boolean => refusal(error) === 'threadNotFound';
-
 export type ViewClient = Pick<
   ProtocolClient<SessionFold>,
   'resumeThread' | 'unsubscribeThread' | 'subscribeApp' | 'confirmFeeds' | 'feedPosition' | 'arrivals' | 'status' | 'on'
@@ -250,7 +248,7 @@ export function createViewManager(
         if (change.state === 'lost') {
           if (change.feedId === APP_FEED) appOpen = false;
           else open.delete(change.feedId);
-          if (change.feedId !== APP_FEED && threadGone(change.error)) noteGone(change.feedId);
+          if (change.feedId !== APP_FEED && refusal(change.error) === 'threadNotFound') noteGone(change.feedId);
           else refused ??= change.error;
         }
         if (pending.size === 0) finish();

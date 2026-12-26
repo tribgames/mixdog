@@ -69,19 +69,13 @@ test('a low disk stands until its room is back or the user puts it away, and onl
   });
   const timers = [];
   dom.window.setTimeout = (run, wait) => timers.push(wait);
-  let dismissed = 0;
-  dom.window.mixdogDesktop = {
-    dismissDiskNotice: async () => {
-      dismissed += 1;
-    },
+  const dismissed = [];
+  dom.window.mixdogDesktop = { dismissDiskNotice: async (volume) => void dismissed.push(volume) };
+  const low = (revision, volume = 'c') => {
+    const key = `disk-low:${volume}`;
+    const params = { drive: `${volume.toUpperCase()}:`, freeBytes: String(12 * 1024 ** 3) };
+    return { section: 'notice', key, revision, value: { key, code: 'disk-low', params } };
   };
-  const key = 'disk-low:C:';
-  const low = (revision, params) => ({
-    section: 'notice',
-    key,
-    revision,
-    value: { key, code: 'disk-low', params: { drive: 'C:', freeBytes: String(12 * 1024 ** 3), ...params } },
-  });
   let push = null;
   const store = installSectionStore({
     snapshot: async () => ({ status: 'ready', entries: [low(1)] }),
@@ -90,7 +84,8 @@ test('a low disk stands until its room is back or the user puts it away, and onl
       return () => {};
     },
   });
-  const change = (entry) => act(async () => push({ kind: 'sections', changes: [{ section: 'notice', key, entry }] }));
+  const change = (entry, key = entry.key) =>
+    act(async () => push({ kind: 'sections', changes: [{ section: 'notice', key, entry }] }));
   const shown = () => [...document.querySelectorAll('.mx-toast')].map((toast) => toast.textContent);
   const { DesktopToastRegion } = await import('./desktop-toasts.tsx');
   const root = createRoot(document.getElementById('root'));
@@ -106,11 +101,18 @@ test('a low disk stands until its room is back or the user puts it away, and onl
   assert.match(shown()[0], /Low disk space on C: \(12 GB free\)\.$/);
   assert.ok(!timers.includes(5000), 'it does not leave by itself');
 
-  await change(null);
-  assert.deepEqual([shown(), dismissed], [[], 0], 'its room is back');
+  await change(null, 'disk-low:c');
+  assert.deepEqual([shown(), dismissed], [[], []], 'its room is back');
 
-  await change(low(2, { reclaimableBytes: String(3 * 1024 ** 3) }));
-  assert.match(shown()[0], /Low disk space on C: \(12 GB free\)\. A cleanup would free 3\.0 GB\.$/);
-  await act(async () => document.querySelector('.mx-toast-close').click());
-  assert.deepEqual([shown(), dismissed], [[], 1], 'the user put it away');
+  await change(low(2));
+  await change(low(3, 'd'));
+  const of = (drive) => [...document.querySelectorAll('.mx-toast')].find((toast) => toast.textContent.includes(drive));
+  await act(async () => of('D:').querySelector('.mx-toast-close').click());
+  assert.deepEqual(dismissed, ['d'], 'the user put away the one of that drive');
+  assert.equal(shown().length, 1);
+  assert.match(shown()[0], /C:/);
+
+  const code = 'worktrees-removed-for-space';
+  await change({ section: 'notice', key: code, revision: 4, value: { key: code, code, params: { count: '3' } } });
+  assert.ok(shown().some((text) => text.endsWith('Removed 3 worktrees to free space')));
 });

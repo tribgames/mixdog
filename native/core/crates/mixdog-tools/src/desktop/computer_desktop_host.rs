@@ -50,6 +50,7 @@ use super::computer_backend::ObserveOnly;
 use super::computer_backend::REPORTED_CODE;
 use super::computer_backend::SecretsOf;
 use super::computer_backend::is_lifecycle;
+use super::computer_backend::name_secrets;
 use super::computer_command::host_command;
 use super::computer_command::text;
 use super::computer_command::validate;
@@ -2000,10 +2001,7 @@ impl DesktopHostBackend {
             return Err(bridge_unavailable());
         }
         let uncertain = may_have_executed(&command);
-        let secrets = (self.secrets)(&self.session_id);
-        if !secrets.is_empty() {
-            command.insert("secrets".into(), json!(secrets));
-        }
+        name_secrets(&mut command, &self.secrets, &self.session_id);
         let params = json!({ "sessionThreadId": self.session_id, "command": command });
         let timed_out = || if uncertain { uncertain_mutation() } else { reported("Error: computer bridge timed out") };
         let asked = mixdog_rt::time::timeout(timeout, self.desktop.request_scoped(HostCapability::Computer, Method(METHOD), params, cancel)).await;

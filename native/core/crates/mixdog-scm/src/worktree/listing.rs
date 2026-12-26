@@ -18,6 +18,7 @@ use crate::error::ScmFailure;
 use crate::repo::on_lane;
 use crate::worktree::errors;
 use crate::worktree::housekeeping::repo_cwd;
+use crate::worktree::include::covered_by_includes;
 use crate::worktree::maintenance::CleanupReason;
 use crate::worktree::maintenance::CleanupRow;
 use crate::worktree::maintenance::SelectOptions;
@@ -30,6 +31,7 @@ use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::entry_json;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::measure::stamp_of_work;
 use crate::worktree::registry::Retired;
 use crate::worktree::registry::WorktreeRecord;
 
@@ -92,6 +94,21 @@ fn cleanup_row(row: &Value) -> CleanupRow {
     }
 }
 
+/// How many files of a kind the question before a deletion names.
+const NAMED: usize = 5;
+
+/// What the rows of a list tell of the checkouts themselves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Inspect {
+    Nothing,
+    Counts,
+    /// The counts, and `stamp`: what the work counted is like, told without reading any of it.
+    Listed,
+    /// Also `work`, the stamp a loss is agreed to by ([`Worktrees::remove_chosen`]), `null` where part of it cannot be told, and the
+    /// first of what `dirty` counts by name: include items as `copies`, the rest as `files`.
+    Chosen,
+}
+
 /// What the count/age limits are chosen over: the listed rows, who is live and what runs.
 struct Listed<'a> {
     rows: &'a [Value],
@@ -113,19 +130,37 @@ impl Worktrees {
         size: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
+        let inspect = if inspect { Inspect::Counts } else { Inspect::Nothing };
         self.rows_of(self.all_records(cancel).await?, live, retained, inspect, size, cancel).await
     }
 
-    /// The row [`Self::list_managed`] gives entry `id`, inspected; `None` when it is gone.
-    pub async fn inspect_managed(
+    /// The inspected rows of [`Self::list_managed`], of entry `only` alone where one is named, with `stamp`, what its work is like
+    /// (and with `chosen` the stamp of the `work` itself, for the question before a deletion), and every reason to keep one:
+    /// `pinned`, `favorite` (a conversation that keeps it is one, or which are cannot be told), and `decided`: its deletion was
+    /// decided and nothing came into it since.
+    pub async fn inspected(
         &self,
-        id: &str,
+        only: Option<&str>,
+        chosen: bool,
+        sessions: &Arc<dyn SessionSource>,
         live: &HashSet<String>,
-        retained: &HashSet<String>,
         cancel: &CancellationToken,
-    ) -> Result<Option<Value>, ScmFailure> {
-        let record = self.record(cancel, id).await?.into_iter().collect();
-        Ok(self.rows_of(record, live, retained, true, false, cancel).await?.pop())
+    ) -> Result<Vec<Value>, ScmFailure> {
+        let retained = sessions.stored_session_ids().await?;
+        let favorites = sessions.favorites().await;
+        let records = match only {
+            Some(id) => self.record(cancel, id).await?.into_iter().collect(),
+            None => self.all_records(cancel).await?,
+        };
+        let mut rows = self.rows_of(records.clone(), live, &retained, if chosen { Inspect::Chosen } else { Inspect::Listed }, false, cancel).await?;
+        for (record, row) in records.iter().zip(&mut rows) {
+            let decided = record.state == "deleting" && !Self::is_automatic(record) && !self.worked_in_since(record, cancel).await.unwrap_or(true);
+            let mut sessions = record.owner_session_id.iter().chain(&record.shared_session_ids);
+            row["pinned"] = json!(is_pinned(record));
+            row["favorite"] = json!(favorites.as_ref().is_none_or(|favorites| sessions.any(|id| favorites.contains(id))));
+            row["decided"] = json!(decided);
+        }
+        Ok(rows)
     }
 
     async fn rows_of(
@@ -133,7 +168,7 @@ impl Worktrees {
         records: Vec<WorktreeRecord>,
         live: &HashSet<String>,
         retained: &HashSet<String>,
-        inspect: bool,
+        inspect: Inspect,
         size: bool,
         cancel: &CancellationToken,
     ) -> Result<Vec<Value>, ScmFailure> {
@@ -147,8 +182,8 @@ impl Worktrees {
             row["retained"] = json!(is_retained);
             row["ownerLive"] = json!(owner_live);
             row["removable"] = json!(removable);
-            if inspect && !is_snapshot(&record) && record.state == "ready" {
-                self.add_checkout_counts(&record, &mut row, cancel).await?;
+            if inspect != Inspect::Nothing && !is_snapshot(&record) && record.state == "ready" {
+                self.add_checkout_counts(&record, &mut row, inspect, cancel).await?;
             }
             if size {
                 self.add_folder_size(&record, &mut row, cancel).await?;
@@ -159,10 +194,25 @@ impl Worktrees {
     }
 
     /// `dirty`, `ignored` and `unmerged` of a ready checkout; `null` when git cannot read them.
-    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, cancel: &CancellationToken) -> Result<(), ScmFailure> {
-        let counts: Result<(usize, usize, u64), ScmFailure> = async {
-            let (changed, ignored, _) = self.automatic_keep_paths(record, cancel).await?;
-            Ok((changed.len() + ignored.len(), ignored.len(), self.checkout_unmerged_count(record, cancel).await?))
+    async fn add_checkout_counts(&self, record: &WorktreeRecord, row: &mut Value, inspect: Inspect, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let counts: Result<(usize, usize, usize), ScmFailure> = async {
+            let local = self.automatic_keep_paths(record, inspect != Inspect::Chosen, cancel).await?;
+            let (tip, unmerged) = self.checkout_unmerged(record, cancel).await?;
+            let (dirty, ignored) = (local.dirty.len() + local.ignored.len(), local.ignored.len());
+            if inspect != Inspect::Counts {
+                let files = self.files_now(record, local.work(), true, cancel).await?;
+                row["stamp"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
+            }
+            if inspect == Inspect::Chosen {
+                let files = self.files_now(record, local.work(), false, cancel).await?;
+                row["work"] = json!(stamp_of_work(tip.as_deref(), &unmerged, &files));
+                // `files` is sorted by path.
+                let items = self.include_roots(record);
+                let (copies, own): (Vec<&String>, Vec<&String>) = files.keys().partition(|path| covered_by_includes(&items, path));
+                row["files"] = json!(own.iter().take(NAMED).collect::<Vec<_>>());
+                row["copies"] = json!(copies.iter().take(NAMED).collect::<Vec<_>>());
+            }
+            Ok((dirty, ignored, unmerged.len()))
         }
         .await;
         match counts {

@@ -557,3 +557,93 @@ fn a_damaged_file_reports_where_it_was_kept() {
     assert_eq!(lines, [format!("[state] {} is damaged (Unexpected end of JSON input); kept as {kept}; starting empty", file.display())]);
     assert!(mixdog_testkit::exists(&kept));
 }
+
+const LAST: Last = Last { unused: true, unchanged: true, allowed: true };
+
+/// A directory link: a junction on Windows, which needs no privilege, a symlink elsewhere.
+fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+    #[cfg(windows)]
+    assert!(std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// Whose the data folder is, the last check asks itself: with a core's lock in it, it is ours only once and as long as we were told
+/// so, for a folder of it as well.
+#[test]
+fn whose_the_data_folder_is_is_not_the_callers_to_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    std::fs::create_dir_all(data.join("media")).unwrap();
+    let goes = || {
+        [
+            last_check(&mixdog_fsio::Unlaned, &data, &data.join("one"), LAST).is_ok(),
+            last_check(&mixdog_fsio::Unlaned, &data.join("media"), &data.join("media/one"), LAST).is_ok(),
+        ]
+    };
+    assert_eq!(goes(), [true, true], "no core ever had it");
+    std::fs::write(data.join(OWNER_LOCK), "").unwrap();
+    assert_eq!(goes(), [false, false], "some core has it");
+    let ours = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let told = ours.clone();
+    own(&data, std::sync::Arc::new(move || told.load(std::sync::atomic::Ordering::SeqCst)));
+    assert_eq!(goes(), [true, true]);
+    ours.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(goes(), [false, false], "another took it over");
+}
+
+/// A path is the same one of the data folder however it is spelled, and a link in it shows in each of them.
+#[test]
+fn a_path_of_the_data_folder_is_known_by_every_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, placed, outside) = (dir.path().join("data"), dir.path().join("placed"), dir.path().join("outside"));
+    for folder in [data.join("store/one"), outside.join("one")] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    link_dir(&data, &placed);
+    link_dir(&outside, &data.join("linked"));
+    let place = |data: &std::path::Path, path: std::path::PathBuf| place_in(&mixdog_fsio::Unlaned, data, &path).unwrap();
+    let real = std::fs::canonicalize(&data).unwrap();
+    let mut spelled = vec![placed.clone(), real.clone()];
+    if cfg!(windows) {
+        spelled.push(data.to_string_lossy().to_uppercase().into());
+    }
+    for base in spelled {
+        assert_eq!(place(&data, base.join("store").join("one")), Some(data.join("store").join("one")), "{}", base.display());
+        let linked = place(&data, base.join("linked").join("one")).unwrap();
+        assert!(last_check(&mixdog_fsio::Unlaned, &data, &linked, LAST).is_err(), "{}", linked.display());
+    }
+    assert_eq!(place(&placed, real.join("store").join("gone").join("too")), Some(placed.join("store").join("gone").join("too")));
+    assert_eq!(place(&data, outside.join("one")), None);
+}
+
+/// The root of a kind may be a link, as when the person keeps the pictures elsewhere; one further down leads to somebody's.
+#[test]
+fn only_the_root_of_a_kind_may_lie_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, away) = (dir.path().join("data"), dir.path().join("away"));
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(away.join("assets")).unwrap();
+    link_dir(&away, &data.join("media"));
+    let picture = data.join("media").join("assets").join("one.png");
+    let root = kind_root(&data, &picture);
+    assert_eq!((root.clone(), kind_root(&data, &data.join("one"))), (data.join("media"), data.clone()));
+    assert_eq!(last_check(&mixdog_fsio::Unlaned, &root, &picture, LAST), Ok(()));
+    assert!(last_check(&mixdog_fsio::Unlaned, &data, &picture, LAST).is_err());
+    link_dir(&away.join("assets"), &away.join("linked"));
+    assert!(last_check(&mixdog_fsio::Unlaned, &root, &data.join("media").join("linked").join("one.png"), LAST).is_err());
+}
+
+/// What is mounted is not taken for a folder of ours: on Windows a volume is told from a link by what it names.
+#[test]
+fn a_mounted_folder_is_told_from_a_link() {
+    use crate::publish::names_a_volume;
+    assert!(names_a_volume(r"\\?\Volume{3f8a0c1e-0000-0000-0000-100000000000}\".as_ref()));
+    assert!(!names_a_volume(r"D:\volume{pictures}".as_ref()) && !names_a_volume(r"\\?\D:\data".as_ref()));
+    #[cfg(target_os = "linux")]
+    {
+        let check = |root: &str, path: &str| last_check(&mixdog_fsio::Unlaned, root.as_ref(), path.as_ref(), LAST);
+        assert_eq!([check("/", "/proc"), check("/", "/proc/version")], [Err("something is mounted there"); 2], "at it and on the way to it");
+        assert_eq!(check("/proc", "/proc/version"), Ok(()), "the root of a kind may be a mount");
+    }
+}

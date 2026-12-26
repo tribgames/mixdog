@@ -4,22 +4,83 @@
 
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "every blocking std::fs call in this module is the body of a lane job")]
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::path::PathBuf;
 
+use serde_json::json;
+use sha2::Digest;
+use sha2::Sha256;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
 use crate::git::RunOptions;
+use crate::repo::hex;
 use crate::repo::on_lane;
+use crate::worktree::include;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::merge::parse_status_entries;
 use crate::worktree::no_index_refresh;
 use crate::worktree::registry::WorktreeRecord;
+use crate::worktree::removal::below;
 
 /// Paths a cleanup preview lists.
 pub const DIRTY_CHOICE_PREVIEW: usize = 50;
 const IDENTITY_FILE: &str = ".mixdog/project.id";
+
+/// The size up to which a file's stamp holds its contents: what people write is below it, and the question before a deletion waits
+/// for the reading.
+const READ_WHOLE: u64 = 1024 * 1024;
+
+/// What each file or folder is like, by its path in the checkout. `None`: that cannot be told, so it is never the same.
+pub(crate) type Files = BTreeMap<String, Option<String>>;
+
+/// The stamp of a file that is not there.
+pub(crate) const GONE: &str = "gone";
+
+/// Of a file its size, time and contents; of a folder the names, sizes and times of all below it. Links are not followed. For a
+/// list (`listed`) neither is a file read nor a folder walked.
+fn stamp_of(path: &Path, listed: bool) -> Option<String> {
+    let alone = match std::fs::symlink_metadata(path) {
+        Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Some(GONE.to_owned()),
+        found => found.ok()?.is_file() && !listed,
+    };
+    let (mut hash, mut due) = (Sha256::new(), vec![path.to_path_buf()]);
+    while let Some(at) = due.pop() {
+        mixdog_rt::job_progress();
+        let meta = std::fs::symlink_metadata(&at).ok()?;
+        let name = at.strip_prefix(path).ok()?.to_str()?;
+        if meta.file_type().is_symlink() {
+            hash.update(format!("l\0{name}\0{}\n", std::fs::read_link(&at).ok()?.to_str()?));
+        } else if meta.is_dir() {
+            if include::is_junction(&meta) {
+                return None;
+            }
+            if listed {
+                hash.update(format!("d\0{name}\0{:?}\n", meta.modified().ok()?));
+                break;
+            }
+            hash.update(format!("d\0{name}\n"));
+            let mut held = std::fs::read_dir(&at).ok()?.map(|entry| entry.map(|entry| entry.path())).collect::<std::io::Result<Vec<_>>>().ok()?;
+            held.sort();
+            due.append(&mut held);
+        } else {
+            let written = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).map_or(0, |at| at.as_nanos());
+            hash.update(format!("f\0{name}\0{}\0{written}\n", meta.len()));
+            if alone && meta.len() <= READ_WHOLE {
+                hash.update(std::fs::read(&at).ok()?);
+            }
+        }
+    }
+    Some(hex(&hash.finalize()))
+}
+
+/// Stands for the work a checkout holds: the commit it is at, its unmerged commits and its files. `None` where part of that
+/// cannot be told.
+pub(crate) fn stamp_of_work(tip: Option<&str>, unmerged: &[String], files: &Files) -> Option<String> {
+    let files = files.iter().map(|(path, now)| Some((path, now.as_deref()?))).collect::<Option<Vec<_>>>()?;
+    Some(hex(&Sha256::digest(json!([tip?, unmerged, files]).to_string())))
+}
 
 fn repo_cwd(record: &WorktreeRecord) -> PathBuf {
     PathBuf::from(&record.project_path)
@@ -42,11 +103,11 @@ impl Worktrees {
         Ok(record.base_commit.clone())
     }
 
-    /// Unmerged commits of what the checkout has: its HEAD commit, or the branch tip when the
-    /// folder is already gone. A snapshot has no branch, so nothing of it can be unmerged.
-    pub async fn checkout_unmerged_count(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
+    /// The commit the checkout is at, or the branch tip when the folder is already gone, and its unmerged commits. A snapshot has
+    /// no branch, so nothing of it can be unmerged.
+    pub(crate) async fn checkout_unmerged(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(Option<String>, Vec<String>), ScmFailure> {
         let Some(branch) = &record.branch else {
-            return Ok(0);
+            return Ok((None, Vec::new()));
         };
         let path = PathBuf::from(&record.path);
         let present = path.exists();
@@ -58,30 +119,43 @@ impl Worktrees {
         };
         if present && tip.is_none() {
             // A checkout git names no commit for: what it holds is unknown, so it counts as work.
-            return Ok(1);
+            return Ok((None, vec!["unknown".to_owned()]));
         }
-        self.unmerged_commit_count(record, tip.as_deref(), cancel).await
+        let commits = self.unmerged_commits(record, tip.as_deref(), cancel).await?;
+        Ok((tip, commits))
     }
 
-    /// Commits of `tip` the merge reference lacks; 0 when none, or when their changes are all in it.
-    pub async fn unmerged_commit_count(&self, record: &WorktreeRecord, tip: Option<&str>, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
+    /// Commits of `tip` the merge reference lacks; none when their changes are all in it.
+    pub(crate) async fn unmerged_commits(&self, record: &WorktreeRecord, tip: Option<&str>, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
         let Some(tip) = tip.filter(|tip| !tip.is_empty()) else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
         let Some(reference) = self.merge_reference(record, cancel).await? else {
-            return Ok(0);
+            return Ok(Vec::new());
         };
         self.commits_missing_from(&repo_cwd(record), tip, &reference, cancel).await
     }
 
-    /// Commits of `tip` that `reference` lacks; 0 when their changes are all in it.
-    async fn commits_missing_from(&self, cwd: &Path, tip: &str, reference: &str, cancel: &CancellationToken) -> Result<u64, ScmFailure> {
-        let counted = self.scm().git.run(cancel, cwd, &["rev-list", "--count", tip, "--not", reference]).await?;
-        let count: u64 = counted.trim().parse().unwrap_or(1);
-        if count == 0 || self.changes_contained_in(cwd, tip, reference, cancel).await? {
-            return Ok(0);
+    /// Commits of `tip` that `reference` lacks; none when their changes are all in it.
+    async fn commits_missing_from(&self, cwd: &Path, tip: &str, reference: &str, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
+        let listed = self.scm().git.run(cancel, cwd, &["rev-list", tip, "--not", reference]).await?;
+        let commits: Vec<String> = listed.lines().map(|line| line.trim().to_owned()).filter(|line| !line.is_empty()).collect();
+        if commits.is_empty() || self.changes_contained_in(cwd, tip, reference, cancel).await? {
+            return Ok(Vec::new());
         }
-        Ok(count)
+        Ok(commits)
+    }
+
+    /// What `paths` of the checkout are like now, `listed` as far as a list tells it.
+    pub(crate) async fn files_now(&self, record: &WorktreeRecord, paths: Vec<String>, listed: bool, cancel: &CancellationToken) -> Result<Files, ScmFailure> {
+        let base = PathBuf::from(&record.path);
+        on_lane(self.scm().lane, cancel, move || {
+            // The verbatim form reaches the names the plain one cannot.
+            let base = std::fs::canonicalize(&base).unwrap_or(base);
+            let now = |rel: &str| if rel.contains('\u{fffd}') { None } else { stamp_of(&below(&base, rel), listed) };
+            paths.into_iter().map(|rel| (now(&rel), rel)).map(|(now, rel)| (rel, now)).collect()
+        })
+        .await
     }
 
     /// The branch checked out in the worktree and its commit, when that commit is merged into the
@@ -97,7 +171,7 @@ impl Worktrees {
             return Ok(None);
         };
         let Some(head) = self.branch_commit(&path, branch, cancel).await? else { return Ok(None) };
-        let merged = self.commits_missing_from(&cwd, &head, &reference, cancel).await? == 0;
+        let merged = self.commits_missing_from(&cwd, &head, &reference, cancel).await?.is_empty();
         Ok(merged.then(|| (branch.to_owned(), head)))
     }
 

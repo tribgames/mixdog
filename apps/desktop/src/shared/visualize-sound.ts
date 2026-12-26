@@ -1,46 +1,11 @@
 import { withHeadScript } from './sandbox-storage-shim';
 import { VISUALIZE_FEEDBACK_TAG } from './visualize-feedback';
 
-// First in the head of every framed page the core's page server answers: the sound script below is run from outside, after a
-// short page has run, and could not find what that already plays with no element in its document. `early-sound.js` beside
-// the core's page server is byte-identical (page-policy-parity.test.mjs).
-const EARLY_SOUND_SOURCE = `(function () {
-  if (window.parent === window) return;
-  var contexts = [];
-  var players = [];
-  function alive() {
-    return players.map(function (one) { return one.deref(); }).filter(Boolean);
-  }
-  function note(owner, method, keep) {
-    var proto = window[owner] && window[owner].prototype;
-    var original = proto && proto[method];
-    if (typeof original !== 'function') return;
-    proto[method] = function () {
-      keep(this);
-      return original.apply(this, arguments);
-    };
-  }
-  function keepContext(node) {
-    if (contexts.indexOf(node.context) < 0) contexts.push(node.context);
-  }
-  note('AudioNode', 'connect', keepContext);
-  note('AudioScheduledSourceNode', 'start', keepContext);
-  note('AudioBufferSourceNode', 'start', keepContext);
-  note('HTMLMediaElement', 'play', function (player) {
-    var known = alive();
-    if (known.indexOf(player) >= 0) return;
-    players = known.concat(player).map(function (one) { return new WeakRef(one); });
-  });
-  Object.defineProperty(window, '__mixdogVisualizeEarlySound', {
-    value: function () { return { contexts: contexts.slice(), players: alive() }; }
-  });
-})();`;
-
-export const earlySoundScript = (): string => EARLY_SOUND_SOURCE;
-
 // Plain ES5, run in a page and, on the desktop, in every frame inside it: what cannot be seen makes no sound. `target` is
 // the window above, whose word (`seen`) it takes and hands on to the frames below. `alone`: nothing runs this in the
 // frames below, so one that may sound is emptied while unseen and loaded again when shown.
+// It is run from outside, after a short page has run, and could not find what that already plays with no element in its
+// document: the core's page server puts `early-sound.js` first in the head of every framed page, which notes it (`early`).
 const SOUND_SOURCE = String.raw`(function (target, alone) {
   if (!target || target === window) return false;
   var TAG = '${VISUALIZE_FEEDBACK_TAG}';
@@ -104,7 +69,7 @@ const SOUND_SOURCE = String.raw`(function (target, alone) {
     if (on) player.rested = false;
     if (pressedNow()) player.asked = player.started = true;
     if (player.place !== null) stand(player);
-    check({ type: 'play' });
+    check();
   }
   function check(event) {
     for (var i = 0; !on && i < players.length; i++) {

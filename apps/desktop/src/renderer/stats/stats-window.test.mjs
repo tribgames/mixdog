@@ -178,7 +178,7 @@ test('while it loads every page has its places, and no word or colour of the pla
   assert.equal(all('.pubstats-menu button').length, 12);
   for (const at of all('.pubstats-menu button').keys()) {
     await click(all('.pubstats-menu button')[at]);
-    const page = document.querySelector('.pubstats-page, .pubstats-dash');
+    const page = document.querySelector('.pubstats-page');
     assert.ok(page?.closest('[data-loading]'), `page ${at}`);
     assert.ok(page.querySelector('.pubstats-bone'), `page ${at}`);
     if ([2, 3, 7].includes(at)) assert.ok(page.querySelectorAll('.pubstats-row').length >= 10, `page ${at}`);

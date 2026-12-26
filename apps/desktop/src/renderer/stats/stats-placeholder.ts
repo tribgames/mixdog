@@ -34,17 +34,15 @@ function placeholder(): StatsFigures | null {
     return { maker, model, effort, share, rank: index + 1, move: 0, course: month(share) };
   });
   const speeds = rows.map(({ maker, model, effort }) => ({
-    ...{
-      maker,
-      model,
-      effort,
-      kept: 88.8,
-      taskTokens: 188_000,
-      taskLimit: 2.2,
-      taskMs: 380_000,
-      tokS: 88,
-      ttftMs: 2200,
-    },
+    maker,
+    model,
+    effort,
+    kept: 88.8,
+    taskTokens: 188_000,
+    taskLimit: 2.2,
+    taskMs: 380_000,
+    tokS: 88,
+    ttftMs: 2200,
   }));
   const addons = (ids: readonly string[]) =>
     ids.map((id, index) => ({ id, on: 88 - index * 8, used: 66 - index * 6, rank: index + 1, move: 0 }));
@@ -57,13 +55,16 @@ function placeholder(): StatsFigures | null {
     share: { all: rows, lead: rows.map((row) => ({ ...row, gain: 3.3 })) },
     speed: Object.fromEntries(['all', ...AGENTS].map((id) => [id, speeds])),
     trend: rows.slice(0, 6).map(({ maker, model }, index) => ({
-      ...{ maker, model },
+      maker,
+      model,
       kept: month(92 - index * 3),
       taskMs: month(380_000 - index * 40_000),
       tokS: month(88 - index * 8),
     })),
     sweet: rows.slice(0, 6).map(({ maker, model }) => ({
-      ...{ maker, model, sweet: 'high' },
+      maker,
+      model,
+      sweet: 'high',
       efforts: ['medium', 'high'].map((effort) => ({ effort, kept: 88.8, limit: 0.88, ms: 88_000, tokens: 88_000 })),
     })),
     plans: {
@@ -86,7 +87,6 @@ function placeholder(): StatsFigures | null {
         tier,
         usd: 20,
         factor: share + 10 - index * 4,
-        move: 0,
         course: month(share + 10 - index * 4),
       }))
     ),

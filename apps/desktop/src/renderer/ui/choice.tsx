@@ -1,5 +1,4 @@
 import { type InputHTMLAttributes, type ReactNode, useId } from 'react';
-import { classes } from './classes';
 import { type ControlNameProps, OwnLabel, useControlName } from './field';
 import './choice.css';
 
@@ -62,21 +61,16 @@ export function RadioGroup<T extends string>({
   value,
   options,
   onChange,
-  row = false,
-  disabled,
   ...named
 }: ControlNameProps & {
   value: T;
-  options: ReadonlyArray<{ value: T; label: string; description?: ReactNode; disabled?: boolean }>;
+  options: ReadonlyArray<{ value: T; label: string; description?: ReactNode }>;
   onChange(value: T): void;
-  /** Side by side instead of under one another. */
-  row?: boolean;
-  disabled?: boolean;
 }) {
   const group = useId();
   const name = useControlName(named);
   return (
-    <div {...name} className={classes('mx-choices', row && 'is-row')} role="radiogroup">
+    <div {...name} className="mx-choices" role="radiogroup">
       {options.map((option) => (
         <Choice
           key={option.value}
@@ -86,7 +80,6 @@ export function RadioGroup<T extends string>({
               name={group}
               value={option.value}
               checked={option.value === value}
-              disabled={disabled || option.disabled}
               invalid={name['aria-invalid']}
               onChange={() => onChange(option.value)}
             />

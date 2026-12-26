@@ -1,9 +1,11 @@
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "tests lay out and read their folders on the test thread")]
 
+use std::io::Write;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering::SeqCst;
 
 use async_trait::async_trait;
+use mixdog_ai::providers::antigravity_cli::SessionFiles;
 use mixdog_core_api::domain::mock::MockOwnership;
 use mixdog_rt::testing::tokens;
 use mixdog_scm::error::ScmFailure;
@@ -32,12 +34,41 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct World {
     data: PathBuf,
     sessions: Mutex<Vec<Session>>,
+    /// Sessions the process has that are not stored yet.
+    unsaved: Mutex<Vec<String>>,
     in_use: Mutex<HashSet<String>>,
     /// The next delete tells that it is there and waits.
     held: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     deleted: Mutex<Vec<String>>,
     worktrees: Mutex<Vec<Value>>,
+    /// Each worktree deleted, with the stamp of the work that was agreed to.
+    lost: Mutex<Vec<(String, Option<String>)>>,
     not_ready: AtomicBool,
+    /// Another core owns the data folder.
+    fenced: AtomicBool,
+}
+
+impl House {
+    fn choose(self: &Arc<Self>, ids: Vec<String>, kind: Option<StorageKind>, confirmed: Vec<StorageLoss>) -> Result<StorageCleanStarted, CoreError> {
+        self.clean(uuid::Uuid::new_v4().to_string(), ids, kind, confirmed)
+    }
+}
+
+/// The person agreed to lose `item` with what the question told him.
+fn agreed(item: &StorageItem) -> StorageLoss {
+    let some = |count: Option<u32>| count.filter(|count| *count > 0);
+    StorageLoss {
+        id: item.id.clone(),
+        uncommitted: some(item.detail.uncommitted),
+        unmerged: some(item.detail.unmerged),
+        stamp: Some(contents_of(&item.name)),
+        ..StorageLoss::default()
+    }
+}
+
+/// What stands for the work in worktree `id` once it is looked into.
+fn contents_of(id: &str) -> String {
+    format!("contents of {id}")
 }
 
 struct Watch;
@@ -52,7 +83,7 @@ impl UnusedTemp for Watch {
 #[async_trait]
 impl TempSessions for World {
     async fn known_ids(&self) -> Result<Vec<String>, String> {
-        Ok(lock(&self.sessions).iter().map(|session| session.id.clone()).collect())
+        Ok(lock(&self.sessions).iter().map(|session| session.id.clone()).chain(lock(&self.unsaved).clone()).collect())
     }
     async fn standing(&self, _: &str) -> Result<Standing, String> {
         Ok(Standing::Conversation)
@@ -74,8 +105,17 @@ impl Conversations for World {
     fn is_ready(&self) -> bool {
         !self.not_ready.load(SeqCst)
     }
+    fn owns(&self) -> bool {
+        !self.fenced.load(SeqCst)
+    }
+    async fn at_work(&self) -> Vec<String> {
+        lock(&self.in_use).iter().cloned().collect()
+    }
     async fn sessions(&self) -> Result<Vec<Session>, String> {
         Ok(lock(&self.sessions).clone())
+    }
+    fn held(&self) -> Vec<String> {
+        lock(&self.unsaved).clone()
     }
     async fn in_use(&self, id: &str) -> bool {
         lock(&self.in_use).contains(id)
@@ -114,13 +154,18 @@ impl keepers::Checkouts for World {
     async fn inspected(&self, _: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
         Ok(lock(&self.worktrees).clone())
     }
-    async fn inspected_one(&self, id: &str, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
-        Ok(lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned())
+    async fn inspected_one(&self, id: &str, chosen: bool, _: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+        let mut row = lock(&self.worktrees).iter().find(|row| row["id"] == id).cloned();
+        if let Some(row) = row.as_mut().filter(|_| chosen) {
+            row["work"] = json!(contents_of(id));
+        }
+        Ok(row)
     }
-    async fn delete(&self, id: &str, _: bool, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
+    async fn delete(&self, id: &str, agreed: Option<String>, _: &Ours, _: &CancellationToken) -> Result<Option<String>, ScmFailure> {
         let mut rows = lock(&self.worktrees);
         let at = rows.iter().position(|row| row["id"] == id).unwrap();
         std::fs::remove_dir_all(rows.remove(at)["path"].as_str().unwrap()).unwrap();
+        lock(&self.lost).push((id.to_owned(), agreed));
         Ok(None)
     }
 }
@@ -191,6 +236,46 @@ impl Rig {
         lock(&self.world.sessions).push(session);
     }
 
+    /// Stores conversation `id` with a log of `records`, each with its ordinal. It is listed when it has a title.
+    fn log(&self, id: &str, title: Option<&str>, records: &[(u64, String)]) -> PathBuf {
+        let text: String = records.iter().map(|(ordinal, record)| format!("{ordinal:016x} 00000000 00000000 00000000 {record}\n")).collect();
+        let log = self.data.join("sessions").join(id).join(mixdog_store::log::log_name(0));
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, text).unwrap();
+        if let Some(title) = title {
+            lock(&self.world.sessions).push(Session { id: id.into(), title: title.into(), activity: 1000, ..Session::default() });
+        }
+        log
+    }
+
+    /// Attaches a file `name` of `bytes`: its blob and the copy under its name, and what a message that has it says.
+    fn attachment(&self, name: &str, bytes: usize) -> (PathBuf, String) {
+        let (blobs, content) = (BlobStore::new(&self.data), format!("{name}{}", "x".repeat(bytes)));
+        let digest = digest_of(content.as_bytes());
+        let copy = blobs.copies_dir().join(hex(&digest)).join(name);
+        for path in [&blobs.path(&digest), &copy] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &content).unwrap();
+        }
+        (copy, format!(r#"{{"k":"item","body":{{"inline":{{"attachmentRef":"{}"}}}}}}"#, hex(&digest)))
+    }
+
+    /// The conversation `agy` keeps under `n`, unchanged for two hours, and the checkpoint of `session` that goes on with it.
+    fn agent_work(&self, n: usize, session: Option<&str>) -> [PathBuf; 2] {
+        let (account, id) = (self.data.join("acp-agents/runtime/acct"), format!("0a1b2c3d-0000-4000-8000-{n:012}"));
+        let database = write(&account.join("antigravity-cli/conversations").join(format!("{id}.db")), 5000);
+        let checkpoint = write(&account.join("mixdog-sessions").join(format!("{n}.json")), 0);
+        match session {
+            Some(session) => std::fs::write(&checkpoint, json!({ "conversation_id": id, "session": session }).to_string()).unwrap(),
+            None => std::fs::remove_file(&checkpoint).unwrap(),
+        }
+        let then = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+        for path in [&database, &checkpoint].into_iter().filter(|path| path.exists()) {
+            std::fs::File::options().write(true).open(path).unwrap().set_modified(then).unwrap();
+        }
+        [database, checkpoint]
+    }
+
     fn blobs(&self) -> usize {
         let folders = std::fs::read_dir(BlobStore::new(&self.data).root()).unwrap();
         folders.map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap().count()).sum()
@@ -210,6 +295,7 @@ impl Rig {
             Arc::new(ConversationKeeper { data: self.data.clone(), lane, sessions: world.clone() }),
             Arc::new(keepers::Media(self.media.clone())),
             Arc::new(keepers::Attachments { blobs: BlobStore::new(&self.data), lane, busy: world.clone() }),
+            Arc::new(keepers::AgentWork { files: SessionFiles::new(&self.data, lane) }),
             Arc::new(keepers::Temporary(temps)),
             Arc::new(keepers::Worktrees(world.clone())),
         ];
@@ -220,7 +306,16 @@ impl Rig {
                 lock(&news).push(run);
             }
         });
-        House::open(Parts { data: self.data.clone(), lane, keepers, conversations: world, announce, stop: CancellationToken::new() }).await
+        House::open(Parts {
+            data: self.data.clone(),
+            lane,
+            keepers,
+            conversations: world,
+            announce,
+            work: Work::new(&CancellationToken::new()),
+            reserve: Arc::new(Reserve::new(&self.data)),
+        })
+        .await
     }
 
     async fn measured(&self) -> Arc<House> {
@@ -235,6 +330,8 @@ fn big(tag: &str) -> String {
 }
 
 async fn measure(house: &Arc<House>) {
+    // One at work, begun as a run ended, may have looked before what the test did since.
+    until("the measurement before", || house.lock().survey.is_none()).await;
     house.lock().surveyed = None;
     house.refresh();
     until("measured", || house.lock().surveyed.is_some()).await;
@@ -253,7 +350,7 @@ async fn ended(house: &House) -> StorageCleanRun {
 }
 
 async fn cleaned(house: &Arc<House>, items: &[&StorageItem]) -> StorageCleanRun {
-    assert!(house.clean(items.iter().map(|item| item.id.clone()).collect(), None, false).unwrap().started);
+    assert!(house.choose(items.iter().map(|item| item.id.clone()).collect(), None, Vec::new()).unwrap().started);
     ended(house).await
 }
 
@@ -375,11 +472,11 @@ async fn a_run_is_cancelled_midway_and_never_doubled() {
     let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
     let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
     *lock(&rig.world.held) = Some((arrived, wait));
-    let first = house.clean(ids[..2].to_vec(), Some(StorageKind::Conversations), false).unwrap();
+    let first = house.choose(ids[..2].to_vec(), Some(StorageKind::Conversations), Vec::new()).unwrap();
     assert!(first.started && first.run.total == 2 && first.left == 1, "{first:?}");
     there.await.unwrap();
 
-    let second = house.clean(ids, None, false).unwrap();
+    let second = house.choose(ids, None, Vec::new()).unwrap();
     assert!(!second.started);
     assert_eq!(second.run.kind, Some(StorageKind::Conversations), "every device tells the row it runs in");
     assert_eq!(second.run.run_id, first.run.run_id);
@@ -422,6 +519,53 @@ async fn a_link_is_not_followed_and_a_changed_folder_stays() {
     assert_eq!(run.freed_bytes, named(&items, "About sess_links").bytes);
 }
 
+/// Pictures the person keeps elsewhere, behind a link in the data folder, and a data folder that is a link are ours all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_person_keeps_elsewhere_goes_like_the_rest() {
+    let rig = Rig::new();
+    let picture = rig.picture("a red fox", 10_000);
+    let (media, away) = (rig.data.join("media"), rig.data.parent().unwrap().join("away"));
+    let real = away.join(picture.strip_prefix(&media).unwrap());
+    std::fs::rename(&media, &away).unwrap();
+    link_dir(&away, &media);
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Media).await;
+    assert!(items.len() == 1 && real.exists());
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert!(reasons(&run).is_empty() && !real.exists(), "{run:?}");
+
+    let mut moved = Rig::new();
+    moved.conversation("sess_moved", &[]);
+    let whole = moved.data.parent().unwrap().join("whole");
+    std::fs::rename(&moved.data, &whole).unwrap();
+    link_dir(&whole, &moved.data);
+    moved.data = moved.world.data.clone();
+    let house = moved.measured().await;
+    let items = listed(&house, StorageKind::Conversations).await;
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert!(reasons(&run).is_empty() && !whole.join("sessions/sess_moved").exists(), "{run:?}");
+}
+
+/// A session the process has is not stored until something is said in it: what is there for it is nobody else's to choose.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_session_not_stored_yet_holds_is_no_orphans() {
+    let rig = Rig::new();
+    write(&rig.data.join("tool-results/sess_new/1.txt"), 100);
+    rig.agent_work(1, Some("sess_new"));
+    let shown = async |house: &House| {
+        let mut shown = Vec::new();
+        for kind in [StorageKind::Conversations, StorageKind::AgentWork] {
+            shown.extend(listed(house, kind).await.iter().map(|item| (kind, item.safe)));
+        }
+        shown
+    };
+    let house = rig.measured().await;
+    assert_eq!(shown(&house).await, [(StorageKind::Conversations, true), (StorageKind::AgentWork, true)]);
+    lock(&rig.world.unsaved).push("sess_new".into());
+    measure(&house).await;
+    assert_eq!(shown(&house).await, [(StorageKind::AgentWork, false)]);
+}
+
 /// The app ended in a run: the item that had begun goes at the next start, those after it stay, and the blobs a conversation
 /// left are taken back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -437,11 +581,11 @@ async fn a_run_the_app_ended_in_is_ended_by_the_next_start() {
     let left = blob.map(|file| file.unwrap().file_name().into_string().unwrap()).collect();
     let chosen = items.iter().map(|item| {
         let subject = house.view().items.iter().find(|(found, _)| found.id == item.id).map(|(_, subject)| subject.clone());
-        Chosen { id: item.id.clone(), subject, kind: Some(item.kind), name: item.name.clone() }
+        Chosen { id: item.id.clone(), subject, kind: Some(item.kind), name: item.name.clone(), loss: Loss::default() }
     });
     let chosen = chosen.collect();
     let mut record = Vec::new();
-    for line in [Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, force: false, items: chosen }, Line::Blobs(left), Line::Begin(0)] {
+    for line in [Line::Run { run: "r1".into(), kind: Some(StorageKind::Media), at: 1, items: chosen, left: 0 }, Line::Blobs(left), Line::Begin(0)] {
         record.extend(serde_json::to_vec(&line).unwrap());
         record.push(b'\n');
     }
@@ -459,6 +603,30 @@ async fn a_run_the_app_ended_in_is_ended_by_the_next_start() {
     assert!(!again.lock().working && after.exists(), "ended once");
 }
 
+/// On a full disk the reserve gives a deletion the room for what it writes first, whether its record finds none or there is less
+/// than the reserve left; with room it stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_disk_gives_the_reserve_up_and_the_deletion_goes_on() {
+    use mixdog_fsio::space::GIB;
+    use mixdog_fsio::space::Space;
+    use mixdog_fsio::space::testing::set_space;
+    for (free, is_full, gives) in [(None, true, true), (Some(1024), false, true), (Some(GIB), false, false)] {
+        let rig = Rig::new();
+        set_space(&rig.data, None);
+        Reserve::new(&rig.data).keep(&mixdog_fsio::Unlaned).unwrap();
+        let picture = rig.picture("a red fox", 10_000);
+        let house = rig.measured().await;
+        let items = listed(&house, StorageKind::Media).await;
+        set_space(&rig.data, free.map(|free| Space { free, total: 1000 * GIB }));
+        if is_full {
+            lock(&crate::storage::FULL).push(rig.data.clone());
+        }
+        let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+        assert_eq!((run.state, reasons(&run).len()), (StorageCleanState::Completed, 0), "{free:?}");
+        assert!(!picture.exists() && rig.data.join(mixdog_store::reserve::RESERVE_FILE).exists() != gives, "{free:?}");
+    }
+}
+
 /// Without its record nothing is deleted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nothing_goes_when_the_record_cannot_be_written() {
@@ -471,8 +639,8 @@ async fn nothing_goes_when_the_record_cannot_be_written() {
     assert!(picture.exists());
 }
 
-/// Only a merged, clean worktree nobody uses is safe; one that is not is refused by name until it is forced, and one in use
-/// stays whatever is asked.
+/// Only a merged, clean worktree nobody uses is safe; one that is not is refused by name until its loss is agreed to, and one in
+/// use stays whatever is asked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     let rig = Rig::new();
@@ -481,7 +649,10 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
         json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "projectPath": "/p", "state": "ready", "createdAt": 5,
             "removable": !live && dirty == 0 && unmerged == 0, "ownerLive": live, "dirty": dirty, "unmerged": unmerged, "ignored": 0 })
     };
-    *lock(&rig.world.worktrees) = vec![row("done", 0, 0, false), row("dirty", 2, 0, false), row("live", 0, 0, true)];
+    let mut dirty = row("dirty", 2, 0, false);
+    dirty["files"] = json!(["a.txt"]);
+    dirty["copies"] = json!([".env"]);
+    *lock(&rig.world.worktrees) = vec![row("done", 0, 0, false), dirty, row("live", 0, 0, true)];
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Worktrees).await;
     assert_eq!(items.iter().filter(|item| item.safe).map(|item| item.name.as_str()).collect::<Vec<_>>(), ["done"]);
@@ -489,11 +660,106 @@ async fn a_worktree_is_safe_only_merged_clean_and_unused() {
     let safe = house.items(&StorageItemsQuery { safe: Some(true), ..StorageItemsQuery::default() }).await.unwrap();
     assert_eq!((safe.total, safe.items[0].name.as_str(), safe.total_bytes), (1, "done", house.summary().safe_bytes));
 
+    let all: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    let dirty = StorageLoss { files: vec!["a.txt".into()], copies: vec![".env".into()], ..agreed(named(&items, "dirty")) };
+    assert_eq!(house.preview(&all).await.unwrap().losses, [dirty], "of what can go, what is lost with it");
     let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
     assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from([("dirty", StorageRefusal::Uncommitted), ("live", StorageRefusal::Running)]));
-    assert!(house.clean(["dirty", "live"].map(|name| named(&items, name).id.clone()).to_vec(), None, true).unwrap().started);
+    assert!(
+        house
+            .choose(
+                ["dirty", "live"].map(|name| named(&items, name).id.clone()).to_vec(),
+                None,
+                ["dirty", "live"].map(|name| agreed(named(&items, name))).to_vec()
+            )
+            .unwrap()
+            .started
+    );
     assert_eq!(reasons(&ended(&house).await), [("live", StorageRefusal::Running)]);
     assert_eq!(lock(&rig.world.worktrees).len(), 1);
+}
+
+/// Only the worktree whose loss was agreed to goes with work in it, and only with what was told: the others of the run stay, one that
+/// holds more than was told or as much of other work stays, as does one whose work was not looked
+/// into for the question, and so it is for the run the next start ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loss_agreed_to_is_that_worktrees_alone_and_no_more_than_was_told() {
+    let rig = Rig::new();
+    let row = |id: &str, dirty: u32, unmerged: u32| {
+        let path = write(&rig.data.join("worktrees-v1/repo").join(id).join("file"), 20_000);
+        json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "state": "ready", "removable": true, "ownerLive": false,
+            "dirty": dirty, "unmerged": unmerged, "ignored": 0, "stamp": format!("work of {id}") })
+    };
+    *lock(&rig.world.worktrees) = vec![row("edited", 2, 1), row("agreed", 2, 1), row("dirty", 1, 0), row("ahead", 0, 1), row("more", 3, 2), row("clean", 0, 0)];
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Worktrees).await;
+    let own = &named(&items, "more").detail;
+    assert_eq!((own.uncommitted, own.unmerged, own.merged), (Some(3), Some(2), Some(false)));
+    let ids: Vec<String> = items.iter().map(|item| item.id.clone()).collect();
+    let less = |uncommitted: u32, unmerged: u32| StorageLoss {
+        id: named(&items, "more").id.clone(),
+        uncommitted: Some(uncommitted),
+        unmerged: Some(unmerged),
+        stamp: Some(contents_of("more")),
+        ..StorageLoss::default()
+    };
+    lock(&rig.world.worktrees)[0]["stamp"] = json!("other work");
+    let told = house.preview(&ids).await.unwrap().losses;
+    assert_eq!(
+        told.iter().map(|loss| loss.id.as_str()).collect::<HashSet<_>>(),
+        HashSet::from(["agreed", "dirty", "ahead", "more"].map(|name| named(&items, name).id.as_str()))
+    );
+    let unread = StorageLoss { stamp: None, ..agreed(named(&items, "dirty")) };
+    house.choose(ids, None, vec![agreed(named(&items, "edited")), agreed(named(&items, "agreed")), unread, less(2, 2)]).unwrap();
+    let run = ended(&house).await;
+    let stayed = [
+        ("edited", StorageRefusal::Changed),
+        ("dirty", StorageRefusal::Uncommitted),
+        ("ahead", StorageRefusal::Unmerged),
+        ("more", StorageRefusal::Uncommitted),
+    ];
+    assert_eq!(reasons(&run).into_iter().collect::<HashSet<_>>(), HashSet::from(stayed));
+    let lost: HashMap<String, Option<String>> = lock(&rig.world.lost).drain(..).collect();
+    assert_eq!(lost, HashMap::from([("agreed".to_owned(), Some(contents_of("agreed"))), ("clean".to_owned(), None)]));
+    house.choose(vec![named(&items, "more").id.clone()], None, vec![less(3, 1)]).unwrap();
+    assert_eq!(reasons(&ended(&house).await), [("more", StorageRefusal::Unmerged)]);
+
+    // Begun as the app ended, with the loss agreed to or without.
+    for (loss, gone) in [(Loss::default(), false), (Loss { uncommitted: 3, unmerged: 2, stamp: Some(contents_of("more")) }, true)] {
+        let item = Chosen { id: named(&items, "more").id.clone(), subject: Some("more".into()), kind: Some(StorageKind::Worktrees), name: "more".into(), loss };
+        let mut record = Vec::new();
+        for line in [Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)] {
+            record.extend(serde_json::to_vec(&line).unwrap());
+            record.push(b'\n');
+        }
+        std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+        let next = rig.open().await;
+        ended(&next).await;
+        assert_eq!(lock(&rig.world.worktrees).iter().all(|row| row["id"] != "more"), gone);
+    }
+}
+
+/// Where an item lies is asked by every spelling of its path: one git tells in another way than the data folder is told leads
+/// through no link either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_item_spelled_another_way_goes_through_no_link() {
+    let rig = Rig::new();
+    let theirs = write(&rig.data.parent().unwrap().join("outside").join("one").join("theirs.txt"), 10);
+    write(&rig.data.join("worktrees-v1/repo/two/file"), 10);
+    link_dir(theirs.parent().unwrap().parent().unwrap(), &rig.data.join("worktrees-v1").join("linked"));
+    // The verbatim form on Windows, through a link elsewhere.
+    link_dir(&rig.data, &rig.data.parent().unwrap().join("placed"));
+    let spelled = if cfg!(windows) { std::fs::canonicalize(&rig.data).unwrap() } else { rig.data.parent().unwrap().join("placed") };
+    let row = |id: &str, folder: &str| {
+        json!({ "id": id, "branch": id, "path": spelled.join("worktrees-v1").join(folder).join(id), "state": "ready", "removable": true,
+            "ownerLive": false, "dirty": 0, "unmerged": 0, "ignored": 0 })
+    };
+    *lock(&rig.world.worktrees) = vec![row("one", "linked"), row("two", "repo")];
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Worktrees).await;
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert_eq!(reasons(&run), [("one", StorageRefusal::Unknown)]);
+    assert!(theirs.exists() && !rig.data.join("worktrees-v1/repo/two").exists());
 }
 
 /// A choice is told by the different conversations that show any of it, however many of its items each shows.
@@ -518,11 +784,11 @@ async fn a_choice_counts_each_conversation_it_is_shown_in_once() {
     }
     let house = rig.measured().await;
     let items = listed(&house, StorageKind::Media).await;
-    let of = |names: &[&str]| house.preview(&names.iter().map(|name| named(&items, name).id.clone()).collect::<Vec<_>>()).unwrap();
+    let of = async |names: &[&str]| house.preview(&names.iter().map(|name| named(&items, name).id.clone()).collect::<Vec<_>>()).await.unwrap();
     assert_eq!(named(&items, "two").detail.conversations, Some(2));
-    assert_eq!(of(&["one", "two", "three"]).conversations, Some(2), "not the three the items add up to");
-    assert_eq!((of(&["one"]).conversations, of(&["three"]).conversations), (Some(1), Some(0)));
-    let both = of(&["one", "three"]);
+    assert_eq!(of(&["one", "two", "three"]).await.conversations, Some(2), "not the three the items add up to");
+    assert_eq!((of(&["one"]).await.conversations, of(&["three"]).await.conversations), (Some(1), Some(0)));
+    let both = of(&["one", "three"]).await;
     assert_eq!((both.count, both.bytes), (2, named(&items, "one").bytes + named(&items, "three").bytes));
 }
 
@@ -530,13 +796,7 @@ async fn a_choice_counts_each_conversation_it_is_shown_in_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attachments_copies_go_and_the_file_itself_stays() {
     let rig = Rig::new();
-    let (blobs, mut kept) = (BlobStore::new(&rig.data), Vec::new());
-    for name in ["one.pdf", "two.pdf", "three.pdf"] {
-        let digest = digest_of(name.as_bytes());
-        write(&blobs.path(&digest), 9);
-        kept.push(blobs.path(&digest));
-        write(&blobs.copies_dir().join(hex(&digest)).join(name), 9_000);
-    }
+    let copies = ["one.pdf", "two.pdf", "three.pdf"].map(|name| rig.attachment(name, 9_000).0);
     let house = rig.measured().await;
     let (mut seen, mut cursor) = (Vec::new(), None);
     loop {
@@ -553,8 +813,186 @@ async fn an_attachments_copies_go_and_the_file_itself_stays() {
     assert!(seen.len() == 3 && seen.iter().all(|item| !item.safe && item.detail.conversations == Some(0)));
     let run = cleaned(&house, &[named(&seen, "one.pdf")]).await;
     assert!(run.failures.is_empty() && run.freed_bytes >= 9_000);
-    assert_eq!(std::fs::read_dir(blobs.copies_dir()).unwrap().count(), 2);
-    assert!(kept.iter().all(|path| path.exists()));
+    assert_eq!(copies.each_ref().map(|copy| copy.exists()), [false, true, true]);
+    assert_eq!(rig.blobs(), 3);
+
+    // One somebody worked in is nowhere else, whether it shows by its size or only by what it says.
+    std::fs::write(&copies[1], "edited").unwrap();
+    let content = std::fs::read(&copies[2]).unwrap();
+    std::fs::write(&copies[2], vec![b'y'; content.len()]).unwrap();
+    measure(&house).await;
+    let items = listed(&house, StorageKind::Attachments).await;
+    assert_eq!((named(&items, "two.pdf").in_use, named(&items, "three.pdf").in_use), (Some(StorageRefusal::Kept), None));
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert!(run.failures.len() == 2 && run.failures.iter().all(|failure| failure.reason == StorageRefusal::Kept), "{run:?}");
+    assert!(copies[1].exists() && copies[2].exists());
+}
+
+/// A fork goes on with what its base had attached up to where it began, a deleted base's too: while the fork is at work the copies
+/// stay, at the next start as well, and where a log cannot be read. A deleted conversation shows nothing itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_attachment_a_fork_at_work_goes_on_with_stays() {
+    let rig = Rig::new();
+    let session = |id: &str, base: &str| format!(r#"{{"k":"session","v":2,"id":"{id}","log_id":"L"{base},"header":{{"inline":{{}}}}}}"#);
+    let (handed, said) = rig.attachment("handed.pdf", 9_000);
+    let (later, said_later) = rig.attachment("later.pdf", 9_000);
+    let deleted = r#"{"k":"meta","change":{"inline":{"set":{"deleted":true},"unset":[]}}}"#.to_owned();
+    rig.log("sess_base", None, &[(0, session("sess_base", "")), (1, said), (2, said_later), (3, deleted)]);
+    let base = r#","base":{"session":"sess_base","log_id":"L","end_ordinal_exclusive":2}"#;
+    let log = rig.log("sess_fork", Some("About sess_fork"), &[(2, session("sess_fork", base))]);
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Attachments).await;
+    let shown = |name: &str| named(&items, name).detail.conversations;
+    assert_eq!((shown("handed.pdf"), shown("later.pdf")), (Some(1), Some(0)));
+    let handed_item = named(&items, "handed.pdf");
+    assert_eq!(house.preview(&items.iter().map(|item| item.id.clone()).collect::<Vec<_>>()).await.unwrap().conversations, Some(1));
+
+    lock(&rig.world.in_use).insert("sess_fork".into());
+    assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Running)]);
+
+    // The app ended as the item had begun, and the turn goes on: nothing of the logs was read yet at this start.
+    let item = Chosen {
+        id: handed_item.id.clone(),
+        subject: Some(handed.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned()),
+        kind: Some(StorageKind::Attachments),
+        name: "handed.pdf".into(),
+        loss: Loss::default(),
+    };
+    let mut record = Vec::new();
+    for line in [Line::Run { run: "r1".into(), kind: None, at: 1, items: vec![item], left: 0 }, Line::Begin(0)] {
+        record.extend(serde_json::to_vec(&line).unwrap());
+        record.push(b'\n');
+    }
+    std::fs::write(rig.data.join("storage").join("clean.journal"), &record).unwrap();
+    std::fs::remove_file(rig.data.join("storage").join("refs.json")).unwrap();
+    let next = rig.open().await;
+    assert_eq!(reasons(&ended(&next).await), [("handed.pdf", StorageRefusal::Running)]);
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        lock(&rig.world.in_use).clear();
+        until("nobody reads it", || [&house, &next].iter().all(|house| house.lock().surveyed.is_some())).await;
+        std::fs::OpenOptions::new().append(true).open(&log).unwrap().write_all(b"\n").unwrap();
+        let _held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&log).unwrap();
+        assert_eq!(reasons(&cleaned(&house, &[handed_item]).await), [("handed.pdf", StorageRefusal::Unknown)]);
+    }
+    assert!(log.exists() && handed.exists() && later.exists());
+}
+
+/// Another core took the data folder over in the middle of a run: the item at work ends, and nothing after it goes or is written.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_goes_once_another_core_owns_the_data_folder() {
+    let rig = Rig::new();
+    rig.conversation("sess_a", &[]);
+    let (picture, copy) = (rig.picture("a red fox", 10_000), rig.attachment("one.pdf", 9_000).0);
+    let [work, _] = rig.agent_work(1, None);
+    let house = rig.measured().await;
+    let mut ids = Vec::new();
+    for kind in [StorageKind::Conversations, StorageKind::Media, StorageKind::Attachments, StorageKind::AgentWork] {
+        ids.extend(listed(&house, kind).await.into_iter().map(|item| item.id));
+    }
+    assert_eq!(ids.len(), 4);
+    let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
+    *lock(&rig.world.held) = Some((arrived, wait));
+    house.choose(ids, None, Vec::new()).unwrap();
+    there.await.unwrap();
+    rig.world.fenced.store(true, SeqCst);
+    let kept = || ["clean.journal", "measured.json", "refs.json"].map(|name| std::fs::read(rig.data.join("storage").join(name)).unwrap());
+    let before = kept();
+    go.send(()).unwrap();
+    let run = ended(&house).await;
+    assert_eq!(run.state, StorageCleanState::Failed);
+    assert!(picture.exists() && copy.exists() && work.exists());
+    until("a new measurement ended", || house.lock().surveyed.is_some()).await;
+    assert!(kept() == before, "the files are the other core's");
+}
+
+/// What a conversation goes on with is no more to choose, however long it rests; what nothing goes on with goes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_agent_work_a_conversation_goes_on_with_stays() {
+    let rig = Rig::new();
+    rig.conversation("sess_idle", &[]);
+    let (needed, orphan) = (rig.agent_work(1, Some("sess_idle")), rig.agent_work(2, None));
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::AgentWork).await;
+    assert_eq!(items.len(), 2);
+    let own = named(&items, "About sess_idle");
+    assert_eq!((own.in_use, own.safe), (Some(StorageRefusal::Needed), false));
+    let run = cleaned(&house, &items.iter().collect::<Vec<_>>()).await;
+    assert_eq!(reasons(&run), [("About sess_idle", StorageRefusal::Needed)]);
+    assert!(needed.iter().all(|path| path.exists()) && !orphan[0].exists());
+}
+
+/// A worktree the user keeps is not offered, and one kept after it was listed stays, its loss agreed to or not; a favorite's is only ever
+/// chosen by hand, and a deletion that was decided is safe to go on with only while nothing came in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worktree_the_user_keeps_is_neither_safe_nor_deleted() {
+    let rig = Rig::new();
+    let row = |id: &str, marks: Value| {
+        let path = write(&rig.data.join("worktrees-v1/repo").join(id).join("file"), 20_000);
+        let mut row = json!({ "id": id, "branch": id, "path": path.parent().unwrap(), "state": "ready", "removable": true, "ownerLive": false,
+            "dirty": 0, "unmerged": 0, "ignored": 0, "pinned": false, "favorite": false, "decided": false });
+        row.as_object_mut().unwrap().extend(marks.as_object().unwrap().clone());
+        row
+    };
+    let half = |decided: bool| json!({ "state": "deleting", "dirty": null, "unmerged": null, "decided": decided });
+    *lock(&rig.world.worktrees) = vec![
+        row("free", json!({})),
+        row("pinned", json!({ "pinned": true })),
+        row("favorite", json!({ "favorite": true })),
+        row("half", half(true)),
+        row("worked", half(false)),
+    ];
+    let house = rig.measured().await;
+    let items = listed(&house, StorageKind::Worktrees).await;
+    assert_eq!(items.iter().filter(|item| item.safe).map(|item| item.name.as_str()).collect::<HashSet<_>>(), HashSet::from(["free", "half"]));
+    let stays = |name: &str| named(&items, name).in_use;
+    assert_eq!([stays("pinned"), stays("favorite"), stays("worked")], [Some(StorageRefusal::Kept), None, Some(StorageRefusal::Unknown)]);
+
+    lock(&rig.world.worktrees)[0]["pinned"] = json!(true);
+    let ids: Vec<String> = ["free", "pinned"].map(|name| named(&items, name).id.clone()).into();
+    let both = ["free", "pinned"].map(|name| agreed(named(&items, name)));
+    for confirmed in [Vec::new(), both.to_vec()] {
+        house.choose(ids.clone(), None, confirmed).unwrap();
+        assert_eq!(reasons(&ended(&house).await), [("free", StorageRefusal::Kept), ("pinned", StorageRefusal::Kept)]);
+    }
+    assert_eq!(lock(&rig.world.worktrees).len(), 5);
+}
+
+/// The answer of an operation that is asked for again has the one shape, one too long to keep too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_operation_answers_as_the_first_did() {
+    use mixdog_core_base::support::testing;
+    let rig = Rig::new();
+    let names: Vec<String> = (0..100).map(|n| format!("sess_{n:03}{}", "x".repeat(100))).collect();
+    names.iter().for_each(|id| rig.conversation(id, &[]));
+    let house = rig.measured().await;
+    let ids: Vec<String> =
+        names.iter().map(|id| named(&house.view().items.iter().map(|(item, _)| item.clone()).collect::<Vec<_>>(), &format!("About {id}")).id.clone()).collect();
+    lock(&rig.world.in_use).extend(names[..99].iter().cloned());
+    let ops = tempfile::tempdir().unwrap();
+    let state = testing::op_state(ops.path());
+    let service = super::super::service::StorageService::new(Arc::new(std::sync::OnceLock::from(house.clone())), testing::scopes_over(state, "storage").await);
+    let ask = async |method: &'static str, params: Value, n: u64| {
+        testing::value(&service, testing::request(method, testing::with_op(params, n), Some(n))).await.unwrap()
+    };
+
+    let ((arrived, there), (go, wait)) = (oneshot::channel(), oneshot::channel());
+    *lock(&rig.world.held) = Some((arrived, wait));
+    let first = ask("storage/cleanStorage", json!({ "input": { "ids": ids } }), 1).await;
+    assert_eq!((&first["started"], &first["run"]["runId"]), (&json!(true), &json!(testing::op(1).as_str())));
+    there.await.unwrap();
+    until("the others were refused", || house.summary().clean.is_some_and(|run| run.failed == 99)).await;
+
+    let clean = json!({ "input": { "ids": [ids[0]] } });
+    let told = ask("storage/cleanStorage", clean.clone(), 2).await;
+    assert!(told.to_string().len() > 16 * 1024 && told["started"] == false);
+    assert_eq!(ask("storage/cleanStorage", clean, 2).await["run"], told["run"]);
+    let again: StorageCleanStarted = serde_json::from_value(ask("storage/cleanStorage", json!({ "input": { "ids": [ids[0]] } }), 2).await).unwrap();
+    assert!(!again.started && again.run.run_id == testing::op(1).as_str());
+    go.send(()).unwrap();
+    ended(&house).await;
 }
 
 /// An id nothing was listed under, or whose item is gone, deletes nothing else; none is asked for while an update converts.
@@ -567,14 +1005,21 @@ async fn an_id_that_names_nothing_listed_deletes_nothing() {
     let id = listed(&house, StorageKind::Media).await[0].id.clone();
     let (_, _, which) = parsed(&id).unwrap();
     assert!(id.len() + 3 <= 200 * 1024 / IDS_MAX, "a whole choice is one frame of the page: {id}");
+    let changed = write(&rig.data.join("scratch/tool/note.txt"), 10);
+    measure(&house).await;
+    let note = listed(&house, StorageKind::Temporary).await.remove(0);
+    write(&changed, 20);
+    measure(&house).await;
+    let again = listed(&house, StorageKind::Temporary).await.remove(0);
+    assert!(again.id != note.id && again.subject == note.subject, "the same folder, however it changed: {note:?} {again:?}");
     let ids = vec![format!("m{}{which}", "0".repeat(STAMP_DIGITS)), "nonsense".to_owned(), listed(&house, StorageKind::Other).await[0].id.clone()];
-    assert!(house.clean(ids, None, true).unwrap().started);
+    assert!(house.choose(ids, None, Vec::new()).unwrap().started);
     let run = ended(&house).await;
     assert_eq!(run.failures.iter().map(|failure| failure.reason).collect::<Vec<_>>(), [StorageRefusal::Changed, StorageRefusal::Changed, StorageRefusal::Kept]);
     assert_eq!((run.failed, run.failures[0].name.as_str()), (3, "a red fox"), "one that changed is still named");
     assert!(picture.exists() && database.exists());
-    assert!(house.clean(Vec::new(), None, false).is_err());
+    assert!(house.choose(Vec::new(), None, Vec::new()).is_err());
     rig.world.not_ready.store(true, SeqCst);
-    assert!(house.clean(vec![id], None, false).is_err());
+    assert!(house.choose(vec![id], None, Vec::new()).is_err());
     assert!(picture.exists());
 }

@@ -29,9 +29,23 @@ struct Pruning {
     listings: tokio::sync::watch::Sender<usize>,
     /// How many prunes of listed sidecars have ended.
     prunes: tokio::sync::watch::Sender<usize>,
-    /// What happens to the session once the next prune has read it, before it deletes; an open then prunes nothing itself.
+    /// What happens to the session once the next prune has read it, before it deletes.
     meanwhile: std::sync::Mutex<Option<futures::future::BoxFuture<'static, ()>>>,
+    /// An open prunes nothing itself.
     closed_only: bool,
+}
+
+impl Pruning {
+    fn new(rig: &Rig, data: &Path) -> Self {
+        Self {
+            rig: rig.compaction.clone(),
+            data: data.to_path_buf(),
+            listings: Default::default(),
+            prunes: Default::default(),
+            meanwhile: Default::default(),
+            closed_only: false,
+        }
+    }
 }
 
 /// An hour old: past the ten minutes a sidecar is kept whatever names it.
@@ -59,10 +73,9 @@ async fn a_committed_compaction_prunes_the_sidecars_nothing_the_session_holds_re
 
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
-    let (listings, mut listed) = tokio::sync::watch::channel(0);
-    let prunes = tokio::sync::watch::channel(0).0;
-    deps.compaction =
-        Arc::new(Pruning { rig: rig.compaction.clone(), data: data.path().to_path_buf(), listings, prunes, meanwhile: Default::default(), closed_only: false });
+    let pruning = Arc::new(Pruning::new(&rig, data.path()));
+    let mut listed = pruning.listings.subscribe();
+    deps.compaction = pruning;
     let creator = SessionDirectory::new(rig.deps());
     creator.create_with_id(id.clone(), json!({ "cwd": "/ws" }).as_object().cloned().expect("object"), json!({})).await.expect("create");
     // The queued message names its sidecar by file name (the content's SHA-256), before the sidecar is written.
@@ -120,10 +133,9 @@ async fn a_github_raw_output_the_stored_transcript_no_longer_names_goes_at_the_o
 
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
-    let listings = tokio::sync::watch::channel(0).0;
-    let (prunes, mut pruned) = tokio::sync::watch::channel(0);
-    deps.compaction =
-        Arc::new(Pruning { rig: rig.compaction.clone(), data: data.path().to_path_buf(), listings, prunes, meanwhile: Default::default(), closed_only: false });
+    let pruning = Arc::new(Pruning::new(&rig, data.path()));
+    let mut pruned = pruning.prunes.subscribe();
+    deps.compaction = pruning;
     let creator = SessionDirectory::new(rig.deps());
     creator.create_with_id(id.clone(), json!({ "cwd": "/ws" }).as_object().cloned().expect("object"), json!({})).await.expect("create");
     // What a compaction's save stored before the process stopped: the transcript names one raw output, not the other.
@@ -166,9 +178,7 @@ async fn stored_tool_results_no_conversation_references_go() {
     }
     let rig = Rig::new();
     let mut deps = rig.deps_parts(rig.store.clone());
-    let (listings, prunes) = (tokio::sync::watch::channel(0).0, tokio::sync::watch::channel(0).0);
-    deps.compaction =
-        Arc::new(Pruning { rig: rig.compaction.clone(), data: data.path().to_path_buf(), listings, prunes, meanwhile: Default::default(), closed_only: false });
+    deps.compaction = Arc::new(Pruning::new(&rig, data.path()));
     let creator = SessionDirectory::new(rig.deps());
     for (session, fields, named) in
         [(&id, json!({ "cwd": "/ws" }), &kept), (&ThreadId::from("sess_copy"), json!({ "cwd": "/ws", "offloadSources": ["sess_gone"] }), &copied)]
@@ -212,15 +222,7 @@ async fn a_session_opened_or_written_while_its_stored_results_are_judged_keeps_t
         age(&stray);
         let rig = Rig::new();
         let mut deps = rig.deps_parts(rig.store.clone());
-        let (listings, prunes) = (tokio::sync::watch::channel(0).0, tokio::sync::watch::channel(0).0);
-        let pruning = Arc::new(Pruning {
-            rig: rig.compaction.clone(),
-            data: data.path().to_path_buf(),
-            listings,
-            prunes,
-            meanwhile: Default::default(),
-            closed_only: true,
-        });
+        let pruning = Arc::new(Pruning { closed_only: true, ..Pruning::new(&rig, data.path()) });
         deps.compaction = pruning.clone();
         let creator = SessionDirectory::new(rig.deps());
         creator.create_with_id(id.clone(), json!({ "cwd": "/ws" }).as_object().cloned().expect("object"), json!({})).await.expect("create");

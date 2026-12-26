@@ -7,7 +7,6 @@ import { cut } from './stats-charts';
 import { CurveChart, dated, PointCard, type PointedRow, spanOf, stepOf } from './stats-curves';
 import {
   levelOn,
-  planFullName,
   planName,
   type PlanValue,
   type StatsFigures,
@@ -16,7 +15,8 @@ import {
   valuesOf,
 } from './stats-figures';
 import { dollars, times } from './stats-format';
-import { Big, Empty, inked, ScrollerContext, useStatsLayout, Word } from './stats-parts';
+import { collecting } from './stats-pages';
+import { Big, inked, ScrollerContext, useStatsLayout, Word } from './stats-parts';
 
 const WEEKS_A_MONTH = 4.35;
 /** An amount with the words its language puts before or after it. */
@@ -56,7 +56,7 @@ export function ValuePage({ figures, onOpen }: { figures: StatsFigures; onOpen(o
   const page = useRef<HTMLDivElement>(null);
   const [door, setDoor] = useState<HTMLElement | null>(null);
   const all = valuesOf(figures);
-  if (!all.length) return <Empty text={t('Collecting data')} />;
+  if (!all.length) return collecting();
   const across = tight ? 3 : 6;
   const stacked = tight || all.length > across;
   const most = all[0]?.plans[0]?.factor || 1;
@@ -221,7 +221,7 @@ export function ValueTrendPage({
     field.querySelector<HTMLElement>('[data-front] button')?.focus({ preventScroll: true });
   }, []);
   const all = valuesOf(figures);
-  if (!all.length) return <Empty text={t('Collecting data')} />;
+  if (!all.length) return collecting();
   const span = spanOf(all.flatMap(({ plans }) => plans.map(({ days }) => days)));
   return (
     <div ref={page} className="pubstats-page pubstats-trend">
@@ -276,11 +276,4 @@ export function ValueTrendPage({
       })}
     </div>
   );
-}
-
-/** A plan's full name on two lines: "Claude / Pro", "ChatGPT / Pro 200", "AI Ultra / 20x". */
-export function planLines(provider: string, tier: string): string[] {
-  const full = planFullName(provider, tier);
-  const [, brand = full, plan = ''] = /^(.*?) ((?:Pro )?\S+)$/.exec(full) ?? [];
-  return plan ? [brand, plan] : [brand];
 }

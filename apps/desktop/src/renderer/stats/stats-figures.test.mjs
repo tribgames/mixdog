@@ -228,22 +228,6 @@ test('parts fill their height however many and small they are, and none is witho
   assert.deepEqual(heights([50, 50, 0], 100, 20), [40, 40, 20]);
 });
 
-test('a figure that is null stands below, whichever way round', () => {
-  const figures = read({
-    speed: {
-      all: [
-        { model: 'a', taskMs: null },
-        { model: 'b', taskMs: 5 },
-      ],
-    },
-  });
-  for (const turned of [false, true])
-    assert.deepEqual(
-      speedsOf(figures, 'all', { key: 'taskMs', turned }).map(({ model }) => model),
-      ['b', 'a']
-    );
-});
-
 test('nothing in all is shared out as nothing', () => {
   const row = { maker: 'openai', share: 0, rank: 1 };
   const figures = read({

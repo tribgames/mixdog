@@ -124,15 +124,25 @@ pub fn project_slug(cwd: &str) -> String {
     resolved.replace('/', "-")
 }
 
+/// What a session leaves once it is deleted: nothing uses it, and that it goes was decided with it.
+const DELETED: mixdog_statefile::Last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+
+/// Whether the last check lets `path` of the data folder `data` go.
+fn may_go(lane: &InLane<MaintenanceIo>, data: &Path, path: &Path) -> bool {
+    mixdog_statefile::last_check(lane, &mixdog_statefile::kind_root(data, path), path, DELETED).is_ok()
+}
+
 /// `clearOffloadSessionSync`: the session's offloaded tool results (`*.txt`), then its folder.
-fn clear_offloaded(lane: &InLane<MaintenanceIo>, dir: &Path) {
+fn clear_offloaded(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path) {
     let Ok(names) = mixdog_statefile::list_dir(lane, dir) else { return };
-    for name in names.iter().filter(|name| name.ends_with(".txt")) {
+    for path in names.iter().filter(|name| name.ends_with(".txt")).map(|name| dir.join(name)) {
         mixdog_rt::job_progress();
-        let _ = mixdog_statefile::remove_file(lane, &dir.join(name));
+        if may_go(lane, data, &path) {
+            let _ = mixdog_statefile::remove_file(lane, &path);
+        }
     }
     // `rmdirSync`: only an empty folder goes.
-    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) {
+    if mixdog_statefile::list_dir(lane, dir).is_ok_and(|left| left.is_empty()) && may_go(lane, data, dir) {
         let _ = mixdog_statefile::remove_dir_all(lane, dir);
     }
 }
@@ -150,10 +160,14 @@ fn remove_transcripts(paths: &[PathBuf]) {
     }
 }
 
-/// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone.
-fn remove_all(lane: &InLane<MaintenanceIo>, targets: &[PathBuf]) {
+/// `rmSync(dir, { recursive: true, force: true })` / `unlinkSync` that ignores what is gone: what a session that is deleted
+/// leaves in `data`.
+fn remove_all(lane: &InLane<MaintenanceIo>, data: &Path, targets: &[PathBuf]) {
     for target in targets {
         mixdog_rt::job_progress();
+        if !may_go(lane, data, target) {
+            continue;
+        }
         let _ = match mixdog_statefile::metadata(lane, target) {
             Ok(meta) if meta.is_dir() => mixdog_statefile::remove_dir_all(lane, target),
             Ok(_) => mixdog_statefile::remove_file(lane, target),
@@ -208,7 +222,8 @@ impl FileHooks {
                 return done();
             }
             let dir = data.join("tool-results").join(mixdog_core_run::run_host::artifact::safe_segment(id));
-            on_lane(lane, move |lane| clear_offloaded(lane, &dir))
+            let data = data.clone();
+            on_lane(lane, move |lane| clear_offloaded(lane, &data, &dir))
         });
         let data = data_dir.clone();
         let transcripts = hook(move |id, cwds| {
@@ -270,13 +285,15 @@ impl FileHooks {
             // for jobs it never published (`removePendingSidecar`, `compaction-archive-capture.mjs:738`).
             let sessions = data.join("sessions");
             let paths = [format!("{id}.compaction-archive.jsonl"), format!("{id}.compaction-archive.pending")].map(|name| sessions.join(name));
-            on_lane(lane, move |lane| remove_all(lane, &paths))
+            let data = data.clone();
+            on_lane(lane, move |lane| remove_all(lane, &data, &paths))
         });
         let scratch_dir = hook(move |id, _| {
             let Some(dir) = mixdog_tools::exec::session_scratch_dir(&data_dir, id) else { return done() };
             // Earlier versions named the folder after the full id.
             let legacy = data_dir.join("scratch").join(id);
-            on_lane(lane, move |lane| remove_all(lane, &[dir, legacy]))
+            let data = data_dir.clone();
+            on_lane(lane, move |lane| remove_all(lane, &data, &[dir, legacy]))
         });
         Self { transcript_export, tool_result_offload, transcripts, read_cache, connector_accounts, compaction_archive, scratch_dir }
     }

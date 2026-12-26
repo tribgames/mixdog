@@ -405,9 +405,7 @@ export const SettingsView = memo(function SettingsView({
         event.preventDefault();
         event.stopPropagation();
         if (nestedDialog) {
-          // Close buttons carry data-settings-nested-close because their
-          // aria-labels are localized ("Close…" only holds in English).
-          nestedDialog.querySelector<HTMLButtonElement>('[data-settings-nested-close], [aria-label^="Close"]')?.click();
+          nestedDialog.querySelector<HTMLButtonElement>('[data-settings-nested-close]')?.click();
           return;
         }
         if (backToList) {

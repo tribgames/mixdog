@@ -53,12 +53,12 @@ const probe = (token, selectedCache = cacheRoot) => `
       cached = entries().some((path) => !before.has(path) && readFileSync(path, 'utf8').includes(${JSON.stringify(token)}));
     } catch {}
     console.log(JSON.stringify({
-    whileTsxLoads: globalThis.whileTsxLoads,
-    folderWhileTsxLoads: globalThis.folderWhileTsxLoads,
-    after: { TEMP: process.env.TEMP, TMP: process.env.TMP, hasTMPDIR: 'TMPDIR' in process.env, TMPDIR: process.env.TMPDIR },
-    tmpdir: tmpdir(),
-    value,
-    cached,
+      whileTsxLoads: globalThis.whileTsxLoads,
+      folderWhileTsxLoads: globalThis.folderWhileTsxLoads,
+      after: { TEMP: process.env.TEMP, TMP: process.env.TMP, hasTMPDIR: 'TMPDIR' in process.env, TMPDIR: process.env.TMPDIR },
+      tmpdir: tmpdir(),
+      value,
+      cached,
     }));
   });
 `;

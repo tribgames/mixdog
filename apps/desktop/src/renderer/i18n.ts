@@ -145,6 +145,7 @@ i18next.addResourceBundle('en', 'translation', {
   'Settings: Credits': 'Credits',
   'Settings: Storage': 'Storage',
   'Storage: Total': 'Total',
+  'Storage: and {{n}} more': 'and {{n}} more',
   'Always allowed: Ask again': 'Ask again',
   'Approval: Deny': 'Deny',
   'Imported: Starred': 'Starred',

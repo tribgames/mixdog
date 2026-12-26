@@ -7,6 +7,7 @@
 
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::append::UsageRecord;
 use crate::db::Connection;
@@ -100,7 +101,8 @@ pub struct Counted {
 
 impl Counted {
     fn of(row: &UsageRecord, tag: &ShareTag, used: Vec<&'static str>) -> Self {
-        let output_known = !row.rates.as_deref().is_some_and(|rates| rates.contains("\"outputTokensKnown\":false"));
+        let rates = row.rates.as_deref().and_then(|rates| serde_json::from_str::<Value>(rates).ok());
+        let output_known = rates.as_ref().and_then(|rates| rates.get("outputTokensKnown")) != Some(&Value::Bool(false));
         let tokens = row.input + row.cache_write + row.output;
         Self {
             role: tag.role.clone(),
@@ -387,8 +389,7 @@ pub fn note_code(conn: &mut Connection, epoch: &str, from: i64, to: i64, files: 
             put(tx, &format!("{CODE}{day:07}:{to:015}:{n:05}"), file)?;
         }
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 
 /// The published file of `period` as it was received, and the last answer for it.
@@ -406,17 +407,16 @@ pub fn keep(conn: &mut Connection, period: u32, file: Option<&str>, asked: &Aske
     Ok(tx.commit()?)
 }
 
-/// Runs `change` on the stored consent of `epoch` in one transaction; `None` when it was withdrawn.
-fn within<T>(conn: &mut Connection, epoch: &str, change: impl FnOnce(&Transaction, &mut State) -> Result<T>) -> Result<Option<T>> {
+/// Runs `change` on the stored consent of `epoch` in one transaction; does nothing when it was withdrawn.
+fn within(conn: &mut Connection, epoch: &str, change: impl FnOnce(&Transaction, &mut State) -> Result<()>) -> Result<()> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let Some(mut state) = get::<State>(&tx, STATE)?.filter(|state| state.epoch == epoch) else { return Ok(None) };
+    let Some(mut state) = get::<State>(&tx, STATE)?.filter(|state| state.epoch == epoch) else { return Ok(()) };
     let before = state.clone();
-    let out = change(&tx, &mut state)?;
+    change(&tx, &mut state)?;
     if state != before {
         put(&tx, STATE, &state)?;
     }
-    tx.commit()?;
-    Ok(Some(out))
+    Ok(tx.commit()?)
 }
 
 /// Records the consent; one that stands is left as it is. Yesterday stays open too, for a server whose day is behind this
@@ -468,8 +468,7 @@ pub fn forgotten(conn: &mut Connection, epoch: &str, id: &str) -> Result<()> {
     within(conn, epoch, |_, state| {
         state.ticket.take_if(|ticket| ticket.id == id);
         Ok(())
-    })?;
-    Ok(())
+    })
 }
 
 pub fn dropped(conn: &mut Connection, id: &str) -> Result<()> {
@@ -496,14 +495,12 @@ pub fn seal(conn: &mut Connection, epoch: &str, from: i64, last: i64, days: &[(i
             delete_range(tx, prefix, &format!("{prefix}{:07}", last - KEPT_DAYS + 1))?;
         }
         delete_range(tx, ROW, &row_key(state.end_of(last)))
-    })?;
-    Ok(())
+    })
 }
 
 /// The report of `day` is done with.
 pub fn settled(conn: &mut Connection, epoch: &str, day: i64) -> Result<()> {
-    within(conn, epoch, |tx, _| delete(tx, &format!("{REPORT}{day:07}")))?;
-    Ok(())
+    within(conn, epoch, |tx, _| delete(tx, &format!("{REPORT}{day:07}")))
 }
 
 /// Follows the server's clock. While this PC's ran ahead, days were closed too early. The report of the server's own day waits
@@ -525,8 +522,7 @@ pub fn follow_clock(conn: &mut Connection, epoch: &str, server_now: i64, now: i6
             }
         }
         delete_range(tx, &row_key(state.end_of(today)), &after(ROW))
-    })?;
-    Ok(())
+    })
 }
 
 pub fn retry(conn: &mut Connection, retry: Retry) -> Result<()> {
@@ -557,4 +553,32 @@ pub fn release(conn: &mut Connection, by: &str) -> Result<()> {
         delete(&tx, LEASE)?;
     }
     Ok(tx.commit()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn output_is_unmeasured_only_by_the_flag_of_the_rates_however_they_are_written() {
+        let counted = |rates: serde_json::Value| {
+            let row: UsageRecord = serde_json::from_value(json!({
+                "id": "a", "ts": 1, "day": "2026-01-01", "provider": "openai", "model": "m", "kind": "api", "sessionId": "s", "sourceType": "lead",
+                "input": 10.0, "output": 5.0, "cacheRead": 0.0, "cacheWrite": 0.0, "costUsd": null, "costSource": "catalog", "rates": rates,
+                "origin": "live", "durationMs": 100.0,
+            }))
+            .unwrap();
+            let counted = Counted::of(&row, &ShareTag::default(), Vec::new());
+            (counted.tokens, counted.speed)
+        };
+        let measured = (Some(15.0), Some((5.0, 100.0)));
+        for unmeasured in [r#"{"outputTokensKnown":false}"#, r#"{ "input": 1, "outputTokensKnown" : false }"#] {
+            assert_eq!(counted(json!(unmeasured)), (None, None), "{unmeasured}");
+        }
+        for rates in [json!(null), json!(r#"{"outputTokensKnown":true}"#), json!(r#"{"asked":{"outputTokensKnown":false}}"#), json!("not JSON")] {
+            assert_eq!(counted(rates.clone()), measured, "{rates}");
+        }
+    }
 }

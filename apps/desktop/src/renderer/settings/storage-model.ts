@@ -1,10 +1,18 @@
-import type { StorageItem, StorageKind, StorageRefusal } from '../../../../../packages/protocol/src/index.ts';
+import type {
+  StorageCleanPreview,
+  StorageItem,
+  StorageKind,
+  StorageLoss,
+  StorageRefusal,
+} from '../../../../../packages/protocol/src/index.ts';
 import { t } from '../i18n';
 import { formatByteSize } from '../worktree-branch-model';
 import { relativeWhen } from './relative-when';
 
 /** `storage/cleanStorage` takes no more ids in one run. */
 export const MAX_CLEANED = 5000;
+/** `storage/listStorageItems` gives no more rows at a time. */
+export const MAX_PAGE = 500;
 
 export function storageKindLabel(kind: StorageKind): string {
   switch (kind) {
@@ -25,7 +33,7 @@ export function storageKindLabel(kind: StorageKind): string {
   }
 }
 
-/** Kinds of which nothing comes back once deleted. The app never picks one by itself. */
+/** Kinds only the person picks, and is asked about once more. */
 const LOST_KINDS: ReadonlySet<StorageKind> = new Set(['conversations', 'media', 'attachments']);
 export const isLostKind = (kind: StorageKind): boolean => LOST_KINDS.has(kind);
 
@@ -61,13 +69,17 @@ export function refusalText(reason: StorageRefusal): string {
     case 'refused':
       return t('Refused');
     case 'kept':
-      return t('Required');
+      return t('Kept by the app');
   }
 }
 
 /** The quiet fact beside an item's name. */
 export function itemNote({ kind, detail }: StorageItem): string {
-  if (kind === 'worktrees' && detail.merged) return t('Merged');
+  if (kind === 'worktrees') {
+    if (detail.uncommitted) return t('Uncommitted');
+    if (detail.merged !== undefined) return detail.merged ? t('Merged') : t('Not merged');
+  }
+  if (detail.setAside) return t('Set-aside files');
   if (kind === 'temporary' && detail.owner) {
     switch (detail.owner) {
       case 'conversation':
@@ -93,41 +105,66 @@ export function itemTitle(item: StorageItem): string {
   return [itemName(item), item.detail.ownerTitle, item.detail.projectPath].filter(Boolean).join('\n');
 }
 
-/** What goes before the person says otherwise: the disposable items, all that can go, or nothing. */
-export type PickBase = 'safe' | 'all' | 'none';
-
-/** The checked items: `base`, with the ones the person set by hand. */
+/** The checked items that can go. `beyond`: those one run does not take. */
 export function pickedItems(
   items: Iterable<StorageItem>,
-  base: PickBase,
-  chosen: ReadonlyMap<string, boolean>
-): Map<string, StorageItem> {
+  isChecked: (item: StorageItem) => boolean
+): { picked: Map<string, StorageItem>; beyond: number } {
   const picked = new Map<string, StorageItem>();
+  let beyond = 0;
   for (const item of items) {
-    if (picked.size === MAX_CLEANED) break;
-    if (item.inUse) continue;
-    if (chosen.get(item.id) ?? (base === 'safe' ? item.safe : base === 'all')) picked.set(item.id, item);
+    if (item.inUse || !isChecked(item)) continue;
+    if (picked.size < MAX_CLEANED) picked.set(item.id, item);
+    else beyond += 1;
   }
-  return picked;
+  return { picked, beyond };
 }
 
-/** The second question over checked items that do not come back; null when all of them can go at once. */
-export function lossQuestion(picked: ReadonlyMap<string, StorageItem>): string | null {
-  const counts = new Map<StorageKind, number>();
-  const shown: number[] = [];
-  for (const { kind, detail } of picked.values()) {
-    if (!isLostKind(kind)) continue;
-    counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    if (detail.conversations) shown.push(detail.conversations);
+/** Something in a worktree is nowhere else: only the core, looking now, tells what goes with it. */
+export const holdsWork = ({ detail: { uncommitted, unmerged } }: StorageItem): boolean =>
+  Boolean(uncommitted || unmerged);
+
+/** Worktrees the question names; the rest it only counts. */
+const NAMED = 5;
+
+/** The second question, before `items` go; empty when nothing of them is missed. `shown`: what the core tells of them. */
+export function lossQuestion(items: readonly StorageItem[], shown?: StorageCleanPreview): string {
+  const kinds = new Map<StorageKind, number>();
+  for (const { kind } of items) if (isLostKind(kind)) kinds.set(kind, (kinds.get(kind) ?? 0) + 1);
+  const conversations = kinds.has('media') ? (shown?.conversations ?? 0) : 0;
+  const attached = kinds.get('attachments') ?? 0;
+  kinds.delete('attachments');
+  const total = (kind: string, count: number) => t('{{kind}}: {{total}}', { kind, total: count });
+  const andMore = (n: number) => t('Storage: and {{n}} more', { n });
+  const lostFiles = ({ uncommitted = 0, copies = [], files = [] }: StorageLoss) => {
+    const names = [...copies, ...files];
+    // A core that names none tells their number alone.
+    if (!names.length) return total(t('Uncommitted files'), uncommitted);
+    return names.join(', ') + (uncommitted > names.length ? ` ${andMore(uncommitted - names.length)}` : '');
+  };
+  const losses = new Map(shown?.losses?.map((loss) => [loss.id, loss]));
+  let unmerged = 0;
+  const trees: string[] = [];
+  for (const item of items) {
+    const loss = losses.get(item.id);
+    unmerged += loss?.unmerged ?? 0;
+    if (loss?.uncommitted) trees.push(`${itemName(item)} · ${lostFiles(loss)}`);
   }
-  if (!counts.size) return null;
-  const lines = [
-    t('Delete {{count}} items · {{size}}', { count: picked.size, size: storageSize(bytesOf(picked.values())) }),
-    t("Items that can't be restored"),
-    ...[...counts].map(([kind, total]) => t('{{kind}}: {{total}}', { kind: storageKindLabel(kind), total })),
+  // The commits of a deleted worktree stay in git, an attached file in its conversations.
+  const back = [
+    ...(attached ? [total(storageKindLabel('attachments'), attached)] : []),
+    ...(unmerged ? [t('{{count}} unmerged commits', { count: unmerged })] : []),
   ];
-  // Several items may be shown in the same conversation: only a single one's number is the number of conversations.
-  if (shown.length === 1) lines.push(t('No longer shown in {{count}} conversations', { count: shown[0] }));
-  else if (shown.length > 1) lines.push(t('{{count}} items shown in conversations', { count: shown.length }));
-  return lines.join('\n');
+  const gone = [
+    ...[...kinds].map(([kind, count]) => total(storageKindLabel(kind), count)),
+    ...trees.slice(0, NAMED),
+    ...(trees.length > NAMED ? [andMore(trees.length - NAMED)] : []),
+  ];
+  if (!back.length && !gone.length) return '';
+  return [
+    t('Delete {{count}} items · {{size}}', { count: items.length, size: storageSize(bytesOf(items)) }),
+    ...back,
+    ...(gone.length ? [t("Items that can't be restored"), ...gone] : []),
+    ...(conversations ? [t('No longer shown in {{count}} conversations', { count: conversations })] : []),
+  ].join('\n');
 }

@@ -20,7 +20,7 @@ const ENTRY = `
   import { SessionSearchHost } from './SessionSearchDialog.tsx';
   import { SettingsView } from './settings/SettingsView.tsx';
   import { SidebarLoadingDialog } from './sidebar-dialog.tsx';
-import { Dialog } from './ui/dialog.tsx';
+  import { Dialog } from './ui/dialog.tsx';
   import { TextShimmer } from './transcript-primitives.tsx';
   import { useEdgeSwipeDrawers } from './use-edge-swipe-drawers.ts';
   import { UnsavedChangesDialog } from './WorkbenchOverlays.tsx';
@@ -36,7 +36,8 @@ import { Dialog } from './ui/dialog.tsx';
       finally: (handler) => answer.finally(handler),
     });
   };
-  const api = new Proxy({}, { get: (_, name) => (name === 'sections' ? undefined : reply) });
+  const readCapabilities = async (requests) => requests.map(() => ({ ok: true, value: {} }));
+  const api = new Proxy({ readCapabilities }, { get: (own, name) => (name === 'sections' ? undefined : own[name] ?? reply) });
   window.mixdogDesktop = api;
   installDecorativeMotionSync();
 
@@ -62,7 +63,7 @@ import { Dialog } from './ui/dialog.tsx';
     doctor: () => h(CommandSurface, { api, surface: 'doctor', onClose: noop }),
     usage: () => h(CommandSurface, { api, surface: 'stats', onClose: noop }),
     editor: () => h(SidebarLoadingDialog, { title: 'Agent', onClose: noop }),
-  dialog: () => h(Dialog, { size: 'middle', title: 'Agent', onClose: noop }),
+    dialog: () => h(Dialog, { size: 'middle', title: 'Agent', onClose: noop }),
     confirm: () => h(UnsavedChangesDialog, { title: 'a.ts', busy: false, error: '', onSave: noop, onDiscard: noop, onCancel: noop }),
   };
   const root = createRoot(document.getElementById('root'));

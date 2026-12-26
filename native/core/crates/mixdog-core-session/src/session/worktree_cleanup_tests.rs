@@ -44,7 +44,7 @@ impl SessionSource for Stored {
 /// The hourly cleanup as it finds the worktrees after a day, the Lead's conversation still open: the ids it removed.
 async fn a_day_later(rig: &Rig) -> JsonValue {
     // The notice before the first removal was given long ago.
-    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), "{}").unwrap();
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), r#"{"noticedAt":0}"#).unwrap();
     let sessions: Arc<dyn SessionSource> = Arc::new(Stored);
     let options = CleanupOptions {
         live: ["lead".to_owned()].into(),

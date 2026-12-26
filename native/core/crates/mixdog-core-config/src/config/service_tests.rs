@@ -123,6 +123,7 @@ async fn a_relay_write_outside_nodes_relay_methods_changes_nothing() {
         json!({ "path": "agent.autoClear.enabled", "value": false }),
         json!({ "path": "desktop.activityRailPins", "value": ["sessions", "agents"] }),
         json!({ "path": "desktop.diskNoticeDismissedAt", "value": 1_800_000_000_000_i64 }),
+        json!({ "path": "desktop.diskNoticeDismissedAt", "value": { "volume": "C:", "at": 1_800_000_000_000_i64 } }),
         json!({ "path": "desktop.statsAsked", "value": true }),
         json!({ "path": "desktop.releaseSeen", "value": "1.5.0" }),
         json!({ "path": "quotaAutoResume", "value": false }),

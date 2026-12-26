@@ -1,4 +1,5 @@
 import { codedErrorCode, displayErrorMessage, errorParams } from '../shared/coded-error';
+import { LOCAL_PROVIDER_DISK_CRITICAL, MEDIA_DISK_CRITICAL } from '../shared/disk-error-codes';
 import { PROJECT_UNAVAILABLE, SELECTED_FILE_GRANT_UNAVAILABLE } from '../shared/file-error-codes';
 import {
   MCP_API_KEY_REQUIRED,
@@ -74,6 +75,7 @@ import {
   VOICE_TRANSCRIPTION_TIMED_OUT,
 } from '../shared/voice-error-codes';
 import { t } from './i18n';
+import { formatByteSize } from './text-format';
 
 /** Localized sentence for a structured MCP/connector error code, or '' when unrecognized. */
 function localizeMcpErrorCode(code: string | undefined): string {
@@ -313,6 +315,13 @@ export function localizeCodedError(error: unknown): string {
       return t('The address must start with http:// or https:// and have no user name, query or fragment.');
     case JUDGE_ADDRESS_INSECURE:
       return t('The address must use https unless it is that of the computer Mixdog runs on.');
+    case MEDIA_DISK_CRITICAL:
+    case LOCAL_PROVIDER_DISK_CRITICAL:
+      return params?.freeBytes === undefined
+        ? ''
+        : t('The disk is almost full ({{free}} free). Free up space, then try again.', {
+            free: formatByteSize(params.freeBytes) || '0 B',
+          });
     default:
       return '';
   }

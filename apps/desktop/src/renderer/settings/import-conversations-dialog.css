@@ -33,31 +33,6 @@
 }
 /* One height for the loading line, the first page and a filtered list: the dialog keeps its size as a scan ends. */
 .settings-import-list {
-  height: 330px;
-  overflow-y: auto;
-  scrollbar-gutter: stable;
-  padding-top: 6px;
-  border-top: 1px solid var(--mx-border-muted);
-}
-.settings-import-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  cursor: pointer;
-}
-.settings-import-select-all input,
-.settings-import-item > input {
-  flex: none;
-  margin: 0;
-  accent-color: var(--mx-accent-bg);
-}
-.settings-import-count {
-  margin-left: auto;
-}
-/* Reserved list height (the mockup's 330px): the loading line, the first page
-   and a filtered-down list all fill the same box, so the dialog never resizes
-   when the scan result arrives. A short window still shrinks it. */
-.settings-import-list {
   flex: 0 1 330px;
   min-height: 120px;
   overflow-y: auto;
@@ -68,6 +43,7 @@
 .settings-import-item {
   display: grid;
   grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: center;
   gap: 2px 12px;
   padding: 10px 12px;
   border-radius: var(--mx-radius-lg);

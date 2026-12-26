@@ -11,6 +11,7 @@ use mixdog_agent::offload::Artifact;
 use mixdog_agent::offload::ArtifactStore;
 use mixdog_core_api::domain::tool::ToolIo;
 use mixdog_rt::{CancellationToken, DurabilityIo, InLane, LaneToken};
+use mixdog_statefile::Last;
 use mixdog_store::fsio::Access;
 use mixdog_store::fsio::publish_file_with;
 use sha2::Digest;
@@ -451,9 +452,13 @@ fn prune_dir(lane: &InLane<DurabilityIo>, dir: &Path, candidates: Vec<PathBuf>, 
     for (_, path) in unreferenced {
         // Reused since it was listed: a turn holds it now.
         let still_old = old(&path, now_ms);
+        // `<data>/tool-results/<session>`. The guard answers for who uses the session.
+        let (root, last) = (dir.parent().unwrap_or(dir), Last { unused: true, unchanged: still_old, allowed: true });
         // Best-effort, as Node's `unlink(...).catch(() => {})`: a sidecar that cannot be deleted stays.
         let mut delete = || {
-            let _ = std::fs::remove_file(&path);
+            if mixdog_statefile::last_check(lane, root, &path, last).is_ok() {
+                let _ = std::fs::remove_file(&path);
+            }
         };
         if still_old && !guard(&mut delete) {
             return;

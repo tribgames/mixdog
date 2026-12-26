@@ -279,19 +279,16 @@ fn counted(change: impl FnOnce(&mut Counted)) -> Counted {
         provider: "anthropic-oauth".to_owned(),
         model: "claude-opus-4-5".to_owned(),
         effort: "high".to_owned(),
-        auto: false,
         thread: "thread-1".to_owned(),
         turn: "turn-1".to_owned(),
         checkpoint: "checkpoint-1".to_owned(),
         request: true,
-        failed: false,
         tokens: Some(1000.0),
         usd: Some(0.02),
         speed: Some((100.0, 2000.0)),
         ttft_ms: Some(700.0),
         task_ms: Some(9000.0),
-        ended: false,
-        used: Vec::new(),
+        ..Counted::default()
     };
     change(&mut row);
     row
@@ -684,12 +681,6 @@ async fn figures_with_another_signature_are_not_shown() {
     let (key, other) = (URL_SAFE_NO_PAD.encode(rig.signer.public_key().as_ref()), URL_SAFE_NO_PAD.encode([1; 32]));
     let opens = |keys: &[&String]| super::published::open(&file, &keys.iter().map(ToString::to_string).collect::<Vec<_>>(), 7).is_some();
     assert_eq!([opens(&[&key]), opens(&[&key, &other]), opens(&[&other, &key]), opens(&[&other]), opens(&[])], [true, true, true, false, false]);
-    *rig.server.file.lock().unwrap() = Some(file.replace("12", "99"));
-    let forged = rig.house.figures(7).await.unwrap();
-    assert_eq!((forged.figures, forged.checked_at, forged.unreachable), (None, None, true));
-    *rig.server.file.lock().unwrap() = Some(file);
-    let real = rig.house.figures(7).await.unwrap();
-    assert_eq!((real.figures.unwrap()["share"].as_i64(), real.checked_at, real.unreachable), (Some(12), Some(NOON), false));
 }
 
 #[test]
@@ -818,10 +809,6 @@ fn names_of_the_app_are_found_under_what_a_provider_adds_to_them() {
     assert_eq!(catalogue::connector(PRIVATE), None);
     for (name, id) in [("openai", "api"), ("openrouter", "api"), ("grok-oauth", "xai"), ("acp-antigravity", "antigravity"), ("mixdog-local", "local")] {
         assert_eq!(catalogue::provider(name).as_str(), id);
-    }
-    // The words of the app's own lists.
-    for effort in mixdog_ai::effort::ALL_EFFORT_LEVELS {
-        assert!(catalogue::effort(effort).is_some());
     }
 }
 

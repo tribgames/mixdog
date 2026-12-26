@@ -225,16 +225,12 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
 :is(.is-large, .is-middle) > .mx-dialog-foot {
   padding-block: 14px;
 }
-.is-middle > .mx-dialog-foot,
-.mx-dialog-card[data-more] > .mx-dialog-foot {
+.is-middle > :is(.mx-dialog-notes, .mx-dialog-foot),
+.mx-dialog-card[data-more] > :is(.mx-dialog-notes, .mx-dialog-foot) {
   border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
 .mx-dialog-notes + .mx-dialog-foot.mx-dialog-foot {
   border-top: 0;
-}
-.is-middle > .mx-dialog-notes,
-.mx-dialog-card[data-more] > .mx-dialog-notes {
-  border-top: var(--mx-hairline) solid var(--mx-border-muted);
 }
 
 /* The list beside a large one's page, as the settings' own. */
@@ -285,7 +281,10 @@ html[data-mx-input="keyboard"] .mx-dialog-close:not(#_):focus-visible {
 }
 .is-poster > .mx-dialog-main {
   overflow: hidden auto;
+  overscroll-behavior: contain;
   scrollbar-width: none;
+  /* What scrolls gives the finger to the browser every way again, whatever the card around it says. */
+  touch-action: inherit;
 }
 
 /* The ground stands already, and so does the plate: only what lies on it comes. */
@@ -346,14 +345,6 @@ html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"] .mx-dialog-room[data-
 [data-fill] > .mx-dialog-card .mx-dialog-close:not(#_):dir(rtl) > svg {
   transform: scaleX(-1);
 }
-/* The pages of a large one say where one is: its title is only read out. */
-[data-fill] > .mx-dialog-card > .mx-dialog-head > .mx-dialog-name.has-tabs > h2 {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
 [data-fill] > .mx-dialog-card.mx-dialog-card > .mx-dialog-main:not(.is-flush) {
   padding-block: 20px 32px;
 }
@@ -407,11 +398,6 @@ html[data-mixdog-mobile-tabs] .mx-dialog-card.is-poster[data-pulled] {
 }
 html[data-mixdog-mobile-tabs] .mx-dialog-room[data-leaving] > .mx-dialog-card.is-poster {
   animation: mx-dialog-sink 180ms var(--mx-ease-exit) both;
-}
-/* What scrolls gives the finger to the browser every way again, whatever the card around it says. */
-.is-poster > .mx-dialog-main {
-  touch-action: inherit;
-  overscroll-behavior: contain;
 }
 @keyframes mx-dialog-sink {
   to {

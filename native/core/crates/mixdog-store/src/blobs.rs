@@ -82,6 +82,18 @@ pub struct Copies {
     /// Name, size and last change of each.
     pub files: Vec<(String, u64, std::time::SystemTime)>,
     pub folder: PathBuf,
+    /// The attachment itself is gone, or one of them is not of its size: something here is nowhere else.
+    pub only: bool,
+}
+
+/// What came of [`BlobStore::remove_copies`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopiesRemoved {
+    Gone,
+    /// Something else is there now.
+    Changed,
+    /// One of them is not what was attached, or that is gone: they stay.
+    Only,
 }
 
 /// Handle to the blob store; cheap to clone.
@@ -122,7 +134,7 @@ impl BlobStore {
 
     /// The copies of attachment `reference`; `None` where there are none, or its folder is reached through a link.
     pub fn copies_of(&self, proof: &impl mixdog_fsio::ReadProof, reference: &str) -> Option<Copies> {
-        digest_of_reference(reference)?;
+        let digest = digest_of_reference(reference)?;
         let (all, folder) = (self.copies_dir(), self.copies_dir().join(reference));
         if mixdog_statefile::link_below(proof, all.parent()?.parent()?, &folder).is_some() {
             return None;
@@ -134,22 +146,34 @@ impl BlobStore {
             let changed = meta.as_ref().and_then(|meta| meta.modified().ok()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
             (name, meta.map_or(0, |meta| meta.len()), changed)
         });
-        Some(Copies { reference: reference.to_owned(), files: files.collect(), folder })
+        let files: Vec<_> = files.collect();
+        let attached = mixdog_fsio::symlink_metadata(proof, self.path(&digest)).ok().map(|meta| meta.len());
+        let only = attached.is_none_or(|attached| files.iter().any(|(_, bytes, _)| *bytes != attached));
+        Some(Copies { reference: reference.to_owned(), files, folder, only })
     }
 
     /// Removes `copies` as long as they are what was found: the attachment itself stays, and a copy is made again when its
-    /// path is read ([`Self::kept_copy`]). `false` when something else is there now.
-    pub fn remove_copies(&self, proof: &impl mixdog_fsio::WriteProof, copies: &Copies) -> std::io::Result<bool> {
+    /// path is read ([`Self::kept_copy`]). One somebody worked in stays, and one whose attachment is not there whole.
+    pub fn remove_copies(&self, proof: &impl mixdog_fsio::WriteProof, copies: &Copies) -> std::io::Result<CopiesRemoved> {
         match self.copies_of(proof, &copies.reference) {
             Some(found) if found == *copies => {}
-            Some(_) => return Ok(false),
-            None => return Ok(true),
+            Some(_) => return Ok(CopiesRemoved::Changed),
+            None => return Ok(CopiesRemoved::Gone),
         }
+        let Some(digest) = digest_of_reference(&copies.reference) else { return Ok(CopiesRemoved::Only) };
+        let attached = |path: PathBuf| mixdog_fsio::read(proof, path).is_ok_and(|bytes| digest_of(&bytes) == digest);
+        if copies.only || !attached(self.path(&digest)) || !copies.files.iter().all(|(name, ..)| attached(copies.folder.join(name))) {
+            return Ok(CopiesRemoved::Only);
+        }
+        let data = self.root.ancestors().nth(BLOB_DIR.split('/').count()).unwrap_or(&self.root);
+        let last = mixdog_statefile::Last { unused: true, unchanged: true, allowed: true };
+        let copy = copies.folder.join("copy");
+        mixdog_statefile::last_check(proof, &mixdog_statefile::kind_root(data, &copy), &copy, last).map_err(std::io::Error::other)?;
         for (name, ..) in &copies.files {
             mixdog_fsio::remove_file(proof, copies.folder.join(name))?;
         }
         mixdog_fsio::remove_dir(proof, &copies.folder)?;
-        Ok(true)
+        Ok(CopiesRemoved::Gone)
     }
 
     /// The file `path` names when it is a copy under [`Self::copies_dir`], made again from its blob when it is gone; `None`

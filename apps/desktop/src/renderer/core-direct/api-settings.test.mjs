@@ -184,13 +184,15 @@ test('rail_pins_markdown_view_and_conversation_overrides_write_one_config_key', 
   });
 });
 
-test('the_disk_notice_put_away_writes_when_it_was', async () => {
+test('the_disk_notice_put_away_writes_its_drive_and_when_it_was', async () => {
   const { api, sent } = world({ replies: { 'config/value/write': { values: [1] } } });
   const before = Date.now();
-  assert.equal(await api.dismissDiskNotice(), undefined);
+  assert.equal(await api.dismissDiskNotice('d'), undefined);
   assert.equal(sent.length, 1);
   assert.deepEqual([sent[0].method, sent[0].params.path], ['config/value/write', 'desktop.diskNoticeDismissedAt']);
-  assert.ok(sent[0].params.value >= before && sent[0].params.value <= Date.now());
+  const { at, ...rest } = sent[0].params.value;
+  assert.deepEqual(rest, { volume: 'd' });
+  assert.ok(at >= before && at <= Date.now());
 });
 
 test('what is shown once is noted in the config every client of the core reads', async () => {

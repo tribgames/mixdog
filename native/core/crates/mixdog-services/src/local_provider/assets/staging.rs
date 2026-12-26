@@ -246,6 +246,7 @@ fn extract_error(error: AssetError) -> RuntimeUpdateError {
 fn map_download_error(error: AssetError) -> RuntimeUpdateError {
     match error {
         AssetError::DigestMismatch(name) => RuntimeUpdateError::hash_mismatch(format!("SHA-256 mismatch for {name}")),
+        AssetError::DiskCritical(free) => RuntimeUpdateError { free_bytes: Some(free), ..RuntimeUpdateError::download_failed(error.to_string()) },
         other => RuntimeUpdateError::download_failed(other.to_string()),
     }
 }
@@ -277,7 +278,7 @@ pub async fn stage_and_verify_runtime(
     }
     let total_bytes = candidate.total_bytes.max(1);
     let required_bytes = candidate.download_bytes.max(0);
-    check_disk(durability, check_disk_space, &catalog.runtime_root(), required_bytes).await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))?;
+    check_disk(durability, check_disk_space, &catalog.runtime_root(), required_bytes).await.map_err(map_download_error)?;
     let staging = catalog.runtime_root().join(format!(".staging-{}-{}", std::process::id(), NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed)));
     let downloads = catalog.runtime_root().join(".downloads");
     remove_dir_all(durability, &staging).await.map_err(|e| RuntimeUpdateError::download_failed(e.to_string()))?;
