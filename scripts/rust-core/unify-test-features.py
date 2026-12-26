@@ -45,7 +45,8 @@ meta = json.loads(subprocess.run(['cargo.exe' if os.name == 'nt' else 'cargo', '
 # (build-share: crates/mixdog-{spawn,patch,graph,secure-desktop}), the crates beside it that they name
 # (`native/mixdog-spawn`).
 packages = {p['name']: p for p in meta['packages'] if p['source'] is None and p['name'] != 'mixdog-workspace-hack'}
-members = {p['name'] for p in meta['packages'] if p['id'] in set(meta['workspace_members'])} & set(packages)
+workspace_members = set(meta['workspace_members'])
+members = {p['name'] for p in meta['packages'] if p['id'] in workspace_members} & set(packages)
 # The crates the root's [workspace.dependencies] declares (members, and the tools' packages inside the root since
 # build-share): a manifest names them with `workspace = true`, never with a path of its own.
 with open(core / 'Cargo.toml', 'rb') as root_manifest:
@@ -101,6 +102,9 @@ for name in sorted(patched & set(packages)):
             if d['name'] != name:
                 continue
             if d['kind'] == 'dev':
+                # Cargo builds the dev-dependencies of members alone, not a registry crate's own (tokio-util's `tokio/full`).
+                if other['id'] not in workspace_members:
+                    continue
                 dev |= set(d['features'])
                 dev_default |= d['uses_default_features']
             else:
