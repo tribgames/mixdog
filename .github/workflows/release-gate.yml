@@ -4431,7 +4431,7 @@ jobs:
           restore-keys: |
             core-clippy-${{ matrix.os }}-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
       # A crate cargo finds fresh is not handed to the wrapper again, so a warning it had would not be reported. Fresh workspace
-      # crates are kept (the project's own machine's build folder, a hosted runner's entry below) only from a run that passed with
+      # crates are kept (the project's own machine's build folder, a hosted runner's entry below) only when they passed with
       # zero warnings under the exact same compiler, clippy, dispatch script, lint config and daemon graph: this stamp.
       - name: Resolve the lint stamp
         id: lint-stamp
@@ -4500,9 +4500,9 @@ jobs:
           )
           printf 'MIXDOG_LINT_STAMP=%s\n' "$lint_stamp" >> "$GITHUB_ENV"
           printf 'stamp=%s\n' "$lint_stamp" >> "$GITHUB_OUTPUT"
-      # Keep fresh workspace crates only when the previous run passed under this stamp (`.lint-passed` is removed before
-      # `cargo check` and restored only on a clean zero-warning exit); otherwise clean workspace crates while keeping third-party
-      # dependencies.
+      # Keep fresh workspace crates only when the previous run's check ended under this stamp (`.lint-passed` is removed before
+      # `cargo check` and written once the crates with a warning are cleaned); otherwise clean workspace crates while keeping
+      # third-party dependencies.
       - name: Keep only the third-party dependencies in the kept build folder (the project's own machine)
         if: runner.environment == 'self-hosted'
         run: |
@@ -4510,16 +4510,16 @@ jobs:
           prev_stamp="$(cat "$CARGO_TARGET_DIR/.lint-passed" 2>/dev/null || true)"
           rm -f "$CARGO_TARGET_DIR/.lint-passed"
           if [[ "$prev_stamp" == "$MIXDOG_LINT_STAMP" ]]; then
-            echo "Lint stamp matches last clean pass ($MIXDOG_LINT_STAMP); keeping fresh workspace crates for incremental check."
+            echo "Lint stamp matches the last check ($MIXDOG_LINT_STAMP); keeping the workspace crates that passed it."
             exit 0
           fi
-          echo "Lint stamp changed or previous run did not pass cleanly; cleaning workspace crates."
+          echo "Lint stamp changed or the previous check did not end; cleaning workspace crates."
           cd native/core
           packages=$(cargo metadata --locked --no-deps --format-version 1 \
             | node -e 'let text = ""; process.stdin.on("data", (part) => (text += part)).on("end", () => console.log(JSON.parse(text).packages.map((pkg) => `-p ${pkg.name}`).join(" ")))')
           # shellcheck disable=SC2086
           cargo clean --locked $packages
-      # A hosted runner's counterpart of `.lint-passed`: the workspace crates the last passing main run checked under this stamp,
+      # A hosted runner's counterpart of `.lint-passed`: the workspace crates that passed the last main run's check under this stamp,
       # with the times their sources had (scripts/ci/lint-check-cache.mjs). Every tracked file whose blob differs gets a later
       # time, so cargo checks every crate a change reaches; the restore also runs without an entry, to give the files whole-second
       # times the next record can put back exactly.
@@ -4603,35 +4603,48 @@ jobs:
           fi
           cd native/core
           # The JSON messages name every unit of the check's graph, fresh or rebuilt (lint-check-cache.mjs stash); the
-          # diagnostics are still rendered to the log.
+          # diagnostics are still rendered to the log. `--keep-going`: after an error every crate that does not depend on the
+          # failed one is still checked, so what is kept below misses nothing the next run could have taken from this one.
+          status=0
           # shellcheck disable=SC2086
-          cargo check --color never --manifest-path Cargo.toml --locked --all-targets $ARCHIVE_ARGS "${features[@]}" \
-            --message-format json-render-diagnostics > "$RUNNER_TEMP/core-lint-messages.jsonl"
-          echo "checked=true" >> "$GITHUB_OUTPUT"
+          cargo check --color never --manifest-path Cargo.toml --locked --keep-going --all-targets $ARCHIVE_ARGS "${features[@]}" \
+            --message-format json-render-diagnostics > "$RUNNER_TEMP/core-lint-messages.jsonl" || status=$?
+          # 101: cargo's own end after an error in a crate. Any other failure (a signal) leaves nothing for a later run.
+          if [[ "$status" != 0 && "$status" != 101 ]]; then exit "$status"; fi
+          if [[ "$status" == 0 ]]; then echo "checked=true" >> "$GITHUB_OUTPUT"; fi
+          echo "ended=true" >> "$GITHUB_OUTPUT"
+          # A crate with an error has no result cargo would find fresh; one with a warning has, and it goes.
+          if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
+            if [[ "$CORE_DAEMON" == true && -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
+              warned=$(sed 's/ (.*//; s/^/-p /' "$MIXDOG_CLIPPY_WARNINGS_FILE" | sort -u | tr '\n' ' ')
+              # shellcheck disable=SC2086
+              cargo clean --locked $warned
+            fi
+            printf '%s' "$MIXDOG_LINT_STAMP" > "$CARGO_TARGET_DIR/.lint-passed"
+          fi
+          if [[ "$status" != 0 ]]; then exit "$status"; fi
           if [[ "$CORE_DAEMON" == true && -s "$MIXDOG_CLIPPY_WARNINGS_FILE" ]]; then
             echo "::error::clippy reported warnings in:"
             sort -u "$MIXDOG_CLIPPY_WARNINGS_FILE" >&2
             exit 1
           fi
-          if [[ -n "${CARGO_TARGET_DIR:-}" && -n "${MIXDOG_LINT_STAMP:-}" ]]; then
-            printf '%s' "$MIXDOG_LINT_STAMP" > "$CARGO_TARGET_DIR/.lint-passed"
-          fi
-      # After a pass with no clippy warning only (see "Resolve the lint stamp"), and before the dependencies' pruning below.
+      # Also after a finding, without the crates that had one (see "Resolve the lint stamp"): the run after 52004242861, whose lint
+      # failed in one crate, checked 339 of 391 units again. Before the dependencies' pruning below.
       - name: Keep the checked workspace crates for the next run
         id: units-stash
-        if: success() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && needs.changes.outputs.core_scope == 'all'
+        if: always() && !cancelled() && steps.compile.outputs.ended == 'true' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && needs.changes.outputs.core_scope == 'all'
         env:
           # The check's own features (the step above passes no --target: it compiles for the host).
           FEATURES: ${{ needs.changes.outputs.core_build_features }}
-        run: node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units" --messages "$RUNNER_TEMP/core-lint-messages.jsonl" --manifest-path native/core/Cargo.toml --features "$FEATURES"
+        run: node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash "$RUNNER_TEMP/core-lint-units" --messages "$RUNNER_TEMP/core-lint-messages.jsonl" --warnings "$RUNNER_TEMP/clippy-warnings.log" --manifest-path native/core/Cargo.toml --features "$FEATURES"
       - name: Save the checked workspace crates
-        if: success() && steps.units-stash.outputs.save == 'true' && steps.units.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release'
+        if: always() && !cancelled() && steps.units-stash.outputs.save == 'true' && steps.units.outputs.cache-hit != 'true' && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/core-lint-units
           key: ${{ steps.units.outputs.cache-primary-key }}
-      # Also after a finding: the compile that found it is what the entry saves, so a failing clippy does not leave every
-      # later run to compile the dependencies again. Only a check that ended: an entry of its key is never written twice, and
+      # Also after a warning: the compile that found it is what the entry saves, so a failing clippy does not leave every
+      # later run to compile the dependencies again. Only a check without an error: an entry of its key is never written twice, and
       # one saved by a job that failed before the check (run 52004242861) left 222 packages for every later run to check.
       - name: Keep only the third-party dependencies in the cache
         if: always() && !cancelled() && runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && inputs.gate != 'release' && steps.deps.outputs.cache-hit != 'true' && needs.changes.outputs.core_scope == 'all' && steps.compile.outputs.checked == 'true'

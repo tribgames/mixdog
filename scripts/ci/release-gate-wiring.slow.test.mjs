@@ -2815,7 +2815,7 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   const plain = stepsOf(lint).find((step) => step.name === "Compile the archive's crates on plain stable");
   assert.match(
     plain.run,
-    /cargo check --color never --manifest-path Cargo\.toml --locked --all-targets \$ARCHIVE_ARGS "\$\{features\[@\]\}"/
+    /cargo check --color never --manifest-path Cargo\.toml --locked --keep-going --all-targets \$ARCHIVE_ARGS "\$\{features\[@\]\}"/
   );
   // no separate cargo clippy pass that compiles the daemon graph a second time
   assert.doesNotMatch(runOf(lint), /\bcargo clippy\b/);
@@ -2831,7 +2831,7 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
     CORE_DAEMON: '${{ needs.changes.outputs.core_daemon }}',
   });
   assert.equal(plain.if, undefined);
-  // A hosted runner keeps the workspace crates of a passing main run, keyed by the lint stamp, and puts them back with
+  // A hosted runner keeps the workspace crates that passed a main run's check, keyed by the lint stamp, and puts them back with
   // their sources' checked times before the compile (scripts/ci/lint-check-cache.mjs; behaviour in its own test).
   const lintSteps = stepsOf(lint);
   const at = (predicate) => lintSteps.findIndex(predicate);
@@ -2859,14 +2859,14 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   const stashAt = at((step) => step.id === 'units-stash');
   assert.match(
     lintSteps[stashAt].run,
-    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl" --manifest-path native\/core\/Cargo\.toml --features "\$FEATURES"$/
+    /lint-check-cache\.mjs stash --target native\/core\/target --profile debug --stash "\$RUNNER_TEMP\/core-lint-units" --messages "\$RUNNER_TEMP\/core-lint-messages\.jsonl" --warnings "\$RUNNER_TEMP\/clippy-warnings\.log" --manifest-path native\/core\/Cargo\.toml --features "\$FEATURES"$/
   );
   // the kept set is the graph of the check's own features, on the platform the check compiles for (no --target: the host)
   assert.equal(lintSteps[stashAt].env.FEATURES, plain.env.FEATURES);
   assert.doesNotMatch(plain.run, /--target\b/);
   assert.match(
     lintSteps[stashAt].if,
-    /^success\(\) && runner\.environment == 'github-hosted' && github\.ref == 'refs\/heads\/main' && inputs\.gate != 'release' && needs\.changes\.outputs\.core_scope == 'all'$/
+    /^always\(\) && !cancelled\(\) && steps\.compile\.outputs\.ended == 'true' && runner\.environment == 'github-hosted' && github\.ref == 'refs\/heads\/main' && inputs\.gate != 'release' && needs\.changes\.outputs\.core_scope == 'all'$/
   );
   const unitsSave = lintSteps[stashAt + 1];
   assert.ok(unitsSave.uses.startsWith('actions/cache/save@'));
@@ -2874,7 +2874,7 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
   assert.equal(unitsSave.with.path, unitsRestore.with.path);
   assert.match(
     unitsSave.if,
-    /^success\(\) && steps\.units-stash\.outputs\.save == 'true' && steps\.units\.outputs\.cache-hit != 'true' /
+    /^always\(\) && !cancelled\(\) && steps\.units-stash\.outputs\.save == 'true' && steps\.units\.outputs\.cache-hit != 'true' /
   );
   assert.ok(lintSteps.indexOf(plain) < stashAt);
   assert.ok(
@@ -2938,8 +2938,8 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
     assert.equal(ok.status, 0, 'valid clippy-driver and graph proceed to cargo check');
     assert.equal(ok.cargoCalled, true);
 
-    // Incremental lint stamp: clean runs when .lint-passed is absent or mismatched, skips clean when stamp matches,
-    // and never writes .lint-passed when warnings are present or cargo fails.
+    // Incremental lint stamp: clean runs when .lint-passed is absent or mismatched, skips clean when stamp matches. A check
+    // that ended writes .lint-passed, after a warning only once the crate that had it is cleaned; one that was cut off never.
     const cleanStep = stepsOf(lint).find(
       (step) =>
         step.name === "Keep only the third-party dependencies in the kept build folder (the project's own machine)"
@@ -2963,8 +2963,8 @@ test('release-gate.yml: the core builds compile the workspace crates with the pa
     stub(
       'cargo',
       `if [ "$1" = metadata ]; then echo '{"packages":[{"name":"crate-a"}]}'; exit 0; fi
-if [ "$1" = clean ]; then echo clean >> "${slash(cleanLog)}"; exit 0; fi
-if [ "$FAKE_CARGO_FAIL" = 1 ]; then exit 1; fi
+if [ "$1" = clean ]; then echo "$*" >> "${slash(cleanLog)}"; exit \${FAKE_CLEAN_EXIT:-0}; fi
+if [ -n "$FAKE_CARGO_EXIT" ]; then exit "$FAKE_CARGO_EXIT"; fi
 if [ "$FAKE_CLIPPY_WARN" = 1 ]; then echo "crate-a (crate_a)" >> "$MIXDOG_CLIPPY_WARNINGS_FILE"; fi
 echo called >> "${slash(cargoLog)}"
 exit 0`
@@ -3032,14 +3032,15 @@ exit 0`
     // 1. Cold target (no .lint-passed): must clean.
     const first = runCleanStep();
     assert.equal(first.cleaned, true, 'missing .lint-passed must trigger cargo clean');
-    // 2. Warning failure and cargo failure both fail and leave no .lint-passed.
-    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1' }).status, 0);
-    assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'warning must not write .lint-passed');
-    assert.equal(readFileSync(compileOutput, 'utf8'), 'checked=true\n', 'a finding leaves every dependency checked');
-    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CARGO_FAIL: '1' }).status, 0);
-    assert.equal(existsSync(join(targetDir, '.lint-passed')), false, 'cargo failure must not write .lint-passed');
+    const passed = join(targetDir, '.lint-passed');
+    // 2. A check cut off by a signal, and a clean that failed, fail and leave no .lint-passed: the next run cleans all.
+    assert.equal(runPlainWithStamp(first.stamp, { FAKE_CARGO_EXIT: '143' }).status, 143);
     assert.equal(readFileSync(compileOutput, 'utf8'), '', 'a check that did not end reports nothing');
-    // The entry of a key is never written again: only a check that ended may write it, whatever ends the job.
+    assert.equal(existsSync(passed), false, 'a check that did not end must not write .lint-passed');
+    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1', FAKE_CLEAN_EXIT: '1' }).status, 0);
+    assert.equal(existsSync(passed), false, 'a warned crate left in the folder must not be vouched for');
+    assert.equal(runCleanStep().cleaned, true, 'the next run cleans every workspace crate');
+    // The entry of a key is never written again: only a check without an error may write it, whatever ends the job.
     assert.equal(plain.id, 'compile');
     for (const name of [
       'Keep only the third-party dependencies in the cache',
@@ -3050,9 +3051,18 @@ exit 0`
         /^always\(\) && !cancelled\(\) && .* && steps\.compile\.outputs\.checked == 'true'$/,
         name
       );
-    // 3. After a warning failure, next run must clean again.
+    // 3. A finding fails the step and keeps the crates without one: after a warning its crate alone is cleaned.
+    rmSync(cleanLog, { force: true });
+    assert.notEqual(runPlainWithStamp(first.stamp, { FAKE_CLIPPY_WARN: '1' }).status, 0);
+    assert.equal(readFileSync(cleanLog, 'utf8').trim(), 'clean --locked -p crate-a');
+    assert.equal(readFileSync(compileOutput, 'utf8'), 'checked=true\nended=true\n');
+    assert.equal(readFileSync(passed, 'utf8'), first.stamp);
+    rmSync(cleanLog, { force: true });
+    assert.equal(runPlainWithStamp(first.stamp, { FAKE_CARGO_EXIT: '101' }).status, 101);
+    assert.equal(existsSync(cleanLog), false, 'cargo finds no result of a crate with an error fresh');
+    assert.equal(readFileSync(compileOutput, 'utf8'), 'ended=true\n', 'an error may leave a dependency unchecked');
     const afterWarn = runCleanStep();
-    assert.equal(afterWarn.cleaned, true, 'after warning failure, next run must clean');
+    assert.equal(afterWarn.cleaned, false, 'the next run keeps the crates that passed');
     // 4. Clean zero-warning pass writes .lint-passed.
     assert.equal(runPlainWithStamp(afterWarn.stamp).status, 0);
     assert.equal(readFileSync(join(targetDir, '.lint-passed'), 'utf8'), afterWarn.stamp);

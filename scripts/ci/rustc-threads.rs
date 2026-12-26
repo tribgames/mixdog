@@ -9,7 +9,25 @@
 //!   MIXDOG_RUSTC_THREADS: threads per compiler (default 4; 0 or 1: the plain compiler)
 use std::env;
 use std::ffi::OsString;
-use std::process::{exit, Command};
+use std::path::Path;
+use std::process::{exit, Command, Stdio};
+
+/// macOS checks the whole of a program when it is first started, one program at a time (1 s for 200 MB): the listing after the
+/// build waited 50 s for that (run 52013643351). A test program started here, as it is built, is checked beside the rest of
+/// the build. Nothing reads what it answers, and it ends by itself.
+fn start_first(rest: &[OsString]) {
+    let after = |flag: &str| rest.iter().position(|a| a == flag).and_then(|i| rest.get(i + 1));
+    let suffix = rest.iter().find_map(|a| a.to_str()?.strip_prefix("extra-filename="));
+    let (Some(dir), Some(name), Some(suffix)) = (after("--out-dir"), after("--crate-name").and_then(|n| n.to_str()), suffix) else { return };
+    // Without the nano zone, as the gate starts every test program (release-gate.yml).
+    let _ = Command::new(Path::new(dir).join(format!("{name}{suffix}")))
+        .arg("--list")
+        .env("MallocNanoZone", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+}
 
 fn main() {
     let mut args = env::args_os().skip(1);
@@ -44,8 +62,15 @@ fn main() {
             }
         }
     };
+    let starts = cfg!(target_os = "macos") && rest.iter().any(|a| a == "--test");
+    let end = |code: i32| -> ! {
+        if starts && code == 0 {
+            start_first(&rest);
+        }
+        exit(code)
+    };
     if probe || threads == "0" || threads == "1" {
-        exit(run(false));
+        end(run(false));
     }
     let code = run(true);
     if code == 101 {
@@ -59,7 +84,7 @@ fn main() {
                 let _ = std::io::Write::write_all(&mut file, format!("- rustc-threads: `{name}` crashed with `-Zthreads` (exit 101) and was compiled again without it\n").as_bytes());
             }
         }
-        exit(run(false));
+        end(run(false));
     }
-    exit(code);
+    end(code);
 }

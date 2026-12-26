@@ -5,9 +5,10 @@
 // crates again on each run (Windows: 382-479 s), though their dependencies came from the cache. The dependency cache cannot
 // hold them (prune-core-target.mjs). This entry holds them with the file times their sources had when they were checked:
 //
-//   stash    after a check that passed with no clippy warning: moves out of the build folder the units of the path packages
-//            and of every package that depends on one (keptPackages) that this check's graph holds (cargo's JSON
-//            messages name each one, fresh or rebuilt), with a record of each
+//   stash    after a check that ended: moves out of the build folder the units of the path packages and of every package that
+//            depends on one (keptPackages) that this check compiled or found fresh (cargo's JSON messages name each one; a crate
+//            with an error has none), without the packages clippy-dispatch.rs recorded a warning for (cargo would find them fresh
+//            and the warning would not come again), with a record of each
 //            tracked file's blob and time (a file the run modified after the restore is left out) and of each tracked
 //            directory's time. A unit outside the graph (another feature set, a crate's earlier manifest) stays behind: its
 //            sources were not checked at this commit.
@@ -19,7 +20,7 @@
 //
 // Usage: node scripts/ci/lint-check-cache.mjs restore --target native/core/target --profile debug --stash <dir>
 //        node scripts/ci/lint-check-cache.mjs stash --target native/core/target --profile debug --stash <dir> --messages <file>
-//          --manifest-path native/core/Cargo.toml
+//          --manifest-path native/core/Cargo.toml [--warnings <file>]
 //          (writes save=true to GITHUB_OUTPUT when the check rebuilt a unit: an all-fresh check leaves the restored entry valid)
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -131,7 +132,7 @@ export function planTimes(current, record) {
  * run 50713810678 that re-checked 7 such crates and the 48 workspace crates above them, every run. `metadata` is what
  * checkMetadata returns: the graph of the check's own features on the platform it compiles for.
  */
-export function keptPackages(metadata) {
+export function keptPackages(metadata, warned = new Set()) {
   const dependents = new Map();
   for (const node of metadata.resolve.nodes)
     for (const dep of node.deps) {
@@ -147,7 +148,19 @@ export function keptPackages(metadata) {
       queue.push(dependent);
     }
   }
+  for (const pkg of metadata.packages) if (warned.has(pkg.name)) kept.delete(pkg.id);
   return kept;
+}
+
+/** The packages of clippy-dispatch.rs's warnings file, one `<package> (<crate>)` a line; it exists only once a crate warned. */
+export function warnedPackages(path) {
+  if (!path || !existsSync(path)) return new Set();
+  return new Set(
+    readFileSync(path, 'utf8')
+      .split(/\r?\n/)
+      .map((line) => line.replace(/ \(.*$/, '').trim())
+      .filter(Boolean)
+  );
 }
 
 /** The unit hashes of the `kept` packages a check's JSON messages name (fresh or rebuilt), and how many were rebuilt. */
@@ -323,7 +336,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     (command === 'stash' && (!args.messages || !args['manifest-path']))
   )
     throw new Error(
-      'usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file> --manifest-path <Cargo.toml> [--features <list>] [--platform <triple>]]'
+      'usage: restore|stash --target <dir> --profile <debug|release> --stash <dir> [--messages <file> --manifest-path <Cargo.toml> [--features <list>] [--platform <triple>] [--warnings <file>]]'
     );
   if (process.env.GITHUB_ACTIONS !== 'true' || !process.env.GITHUB_WORKSPACE || !process.env.RUNNER_TEMP)
     throw new Error('the lint check cache is restricted to GitHub Actions workspaces');
@@ -347,7 +360,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       run: (program, programArgs, options) =>
         execFileSync(program, programArgs, { ...options, encoding: 'utf8', maxBuffer: 1 << 28 }),
     });
-    const { hashes, rebuilt } = keptUnits(readFileSync(args.messages, 'utf8'), keptPackages(metadata));
+    const kept = keptPackages(metadata, warnedPackages(args.warnings));
+    const { hashes, rebuilt } = keptUnits(readFileSync(args.messages, 'utf8'), kept);
     const timed = existsSync(timedPath(stashDir)) ? JSON.parse(readFileSync(timedPath(stashDir), 'utf8')) : null;
     const save = rebuilt > 0 && timed !== null;
     if (save) {
