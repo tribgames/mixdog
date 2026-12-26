@@ -3,8 +3,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { after } from 'node:test';
-import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import React, { act } from 'react';
 import { installTestDom } from './test-support/test-dom.mjs';
 
 const { restore } = installTestDom(null, {
@@ -15,6 +14,7 @@ const { restore } = installTestDom(null, {
 window.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
 after(restore);
 
+const { createRoot } = await import('react-dom/client');
 const { default: i18n } = await import('./i18n');
 const { ModelManagementCard, modelManagementProviders } = await import('./settings/model-management-panel.tsx');
 i18n.addResourceBundle(
@@ -54,21 +54,31 @@ function state(complete, failed) {
   return { complete: new Set(complete), failed: new Map(Object.entries(failed)) };
 }
 
+/** The dialog as the page has it, taken down again. */
 function card(providerId, catalogState, props = {}) {
   const provider = modelManagementProviders({ providerSetup: setup, models: [], catalogState }).find(
     (row) => row.id === providerId
   );
-  return renderToStaticMarkup(
-    React.createElement(ModelManagementCard, {
-      provider,
-      inUse: '',
-      refreshing: false,
-      onRefresh() {},
-      async onSave() {},
-      onClose() {},
-      ...props,
-    })
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  act(() =>
+    root.render(
+      React.createElement(ModelManagementCard, {
+        provider,
+        inUse: '',
+        refreshing: false,
+        onRefresh() {},
+        async onSave() {},
+        onClose() {},
+        ...props,
+      })
+    )
   );
+  const markup = document.body.innerHTML;
+  act(() => root.unmount());
+  host.remove();
+  return markup;
 }
 
 test('Model management explains an empty list in Korean instead of "No matching models"', async () => {
@@ -110,7 +120,7 @@ test('Model management shows an empty list as loading only until its listing ans
   assert.ok(pending.includes('Loading models…'), pending);
   assert.equal(pending.includes('No matching models.'), false);
   const passing = card('openai', state([], { openai: null }));
-  assert.ok(passing.includes('Couldn&#x27;t load models'), passing);
+  assert.ok(passing.includes("Couldn't load models"), passing);
   assert.equal(passing.includes('Loading models…') || passing.includes('No matching models.'), false);
   // Once the provider answered with nothing, the ordinary empty state; a told failure keeps its notice.
   assert.ok(card('openai', state(['openai'], {})).includes('No matching models.'));
@@ -173,7 +183,7 @@ test('Model management heads an unworded reason with what failed and offers the 
     },
   };
   const told = card('opencode-go', state([], config));
-  assert.ok(told.includes('Couldn&#x27;t load models'), told);
+  assert.ok(told.includes("Couldn't load models"), told);
   assert.ok(told.includes('Show details'), told);
   assert.equal(told.includes('model listing is not JSON'), false, told);
   assert.equal(told.includes('Something went wrong.'), false);
