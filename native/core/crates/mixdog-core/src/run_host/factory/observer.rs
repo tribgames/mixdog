@@ -902,7 +902,8 @@ fn record_observed_call(calls: &mut Vec<Value>, call: &mixdog_core_api::domain::
 }
 
 // The probe of that feature brings an allocator of its own.
-#[cfg(all(test, not(feature = "live-bytes-probe")))]
+#[cfg(test)]
+#[cfg(not(feature = "live-bytes-probe"))]
 mod thought_tests {
     #![allow(unsafe_code, reason = "the counting allocator wraps the system allocator")]
 
