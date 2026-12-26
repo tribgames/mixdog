@@ -736,6 +736,25 @@ test('Value over time, some missing: a line begins with its first day and no mis
   assert.ok(starts[1] > 200);
 });
 
+test('Value over time: the changes of a day are told in one label, equal ones once', async (t) => {
+  const levels = { plus: [26, 31, 40], pro: [26, 31, 31], max: [25, 30, 30] };
+  const value = Object.entries(levels).map(([tier, [was, then, now]]) => ({
+    ...{ provider: 'openai', tier, usd: 20, factor: then, move: 0 },
+    course: Array.from({ length: 30 }, (_, day) => (day < 10 ? was : day < 20 ? then : now)),
+  }));
+  const { all } = await open(t, { page: 'Value over time', ...week({ value }) });
+  const told = all('.pubstats-chart > p').map((label) => ({
+    dates: wordsOf(label, 'span').length,
+    lines: wordsOf(label, 'b'),
+    front: wordsOf(label, 'b[data-front]'),
+  }));
+  assert.deepEqual(told, [
+    { dates: 1, lines: ['26× → 31×', '25× → 30×'], front: ['26× → 31×'] },
+    { dates: 1, lines: ['31× → 40×'], front: ['31× → 40×'] },
+  ]);
+  assert.equal(all('.pubstats-chart circle[r="3.5"]').length, 4);
+});
+
 for (const [page, kind, name] of [
   ['Extensions', 'extensions', 'Git & GitHub'],
   ['Connectors', 'connectors', 'Gmail'],
