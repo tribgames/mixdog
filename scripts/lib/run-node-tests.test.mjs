@@ -214,7 +214,10 @@ test('always fails', () => {
 test('on a shared PC every heavy file is a batch of its own and fast files go in small groups, one file at a time', () => {
   const fast = Array.from({ length: 200 }, (_, index) => `src/${index}.test.mjs`);
   const heavy = ['src/a.slow.test.mjs', 'src/b.slow.test.mjs', 'src/c.slow.test.mjs'];
-  const options = { limits: { heavy: 2, fast: 8 }, durations: { [heavy[0]]: 5, [heavy[1]]: 10, [heavy[2]]: 900 } };
+  const options = {
+    limits: { heavy: { least: 1, most: 2 }, fast: { least: 8, most: 8 } },
+    durations: { [heavy[0]]: 5, [heavy[1]]: 10, [heavy[2]]: 900 },
+  };
   const [groups, single] = planPlaces(['--test'], [...heavy, ...fast], options, 'full.log');
   assert.deepEqual(groups.batches.flat(), fast);
   assert.ok(groups.batches.every((batch) => batch.length <= 16));
