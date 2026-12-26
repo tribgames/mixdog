@@ -9,7 +9,7 @@ const linkListeners = new Set<() => void>();
 let stopLink: (() => void) | undefined;
 
 /** `listener` is told each time the window's core connection is back. One subscription serves all listeners. */
-function onCoreLinkReturn(listener: () => void): () => void {
+export function onCoreLinkReturn(listener: () => void): () => void {
   linkListeners.add(listener);
   if (!stopLink) {
     // Unknown at first, taken as down: a read the lost connection failed is heard of after the connection's own push.

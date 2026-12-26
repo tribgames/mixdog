@@ -22,32 +22,27 @@ export function Switch({
   optimistic?: boolean;
   /** Where it stands in its row; its look is its own. */
   className?: string;
-  /** Give back the promise of the save: the press shows until it ends. One that ends on `true` (stored) before the value
-   *  has come back shows it until `checked` is that value. */
+  /** Give back the promise of the save, ending once `checked` holds what was stored: the press shows until then. */
   onChange(value: boolean): unknown;
 }) {
-  const [ahead, setAhead] = useState<{ value: boolean; stored?: boolean } | null>(null);
+  const [ahead, setAhead] = useState<boolean | null>(null);
   const latest = useRef(0);
-  if (ahead?.stored && ahead.value === checked) setAhead(null);
-  const value = ahead ? ahead.value : checked;
+  const value = ahead ?? checked;
   const saving = ahead !== null;
   const press = (next: boolean) => {
     if (disabled) return;
     const answer = onChange(next);
     const mine = ++latest.current;
     const shows = optimistic && isPromise(answer);
-    setAhead(shows ? { value: next } : null);
+    setAhead(shows ? next : null);
     if (!shows) return;
-    const ended = (stored: boolean) => {
-      if (mine === latest.current) setAhead(stored ? { value: next, stored } : null);
+    const ended = () => {
+      if (mine === latest.current) setAhead(null);
     };
-    void answer.then(
-      (result) => ended(result === true),
-      (reason) => {
-        ended(false);
-        throw reason;
-      }
-    );
+    void answer.then(ended, (reason) => {
+      ended();
+      throw reason;
+    });
   };
   return (
     <label className={classes('mixdog-settings__switch compact-switch', className)}>

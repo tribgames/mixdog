@@ -293,7 +293,7 @@ test('a switch given the save shows the press while it runs, takes no other, and
   assert.deepEqual(reported, ['refused']);
 });
 
-test('a switch whose save ends before its value comes back keeps the press until it does, or is refused', async (t) => {
+test('a switch whose save has ended shows what is stored, whatever the save answered', async (t) => {
   let save;
   const { box, press, render } = await switched(t, () => ({
     checked: false,
@@ -304,16 +304,9 @@ test('a switch whose save ends before its value comes back keeps the press until
   }));
   await press();
   await act(async () => save.resolve(true));
-  assert.equal(box.checked, true, 'stored, and not read back yet');
-  await render({ label: 'Sound' });
-  assert.equal(box.checked, true);
-  await render({ checked: true });
-  assert.equal(box.checked, true);
-  await render({ checked: false });
-  assert.equal(box.checked, false, 'what is read later shows as it is');
-  await press();
-  await act(async () => save.resolve(false));
-  assert.equal(box.checked, false, 'refused');
+  assert.equal(box.checked, false, 'another device has set it back meanwhile');
+  await render({ disabled: true });
+  assert.equal(box.disabled, true, 'and nothing is saved any more');
 });
 
 test('Tab finds a stop where the chosen one is off or unknown', async (t) => {

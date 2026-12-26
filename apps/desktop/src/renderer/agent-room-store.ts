@@ -12,6 +12,15 @@ const listeners = new Set<() => void>();
 export function publishAgentRooms(sessions: readonly Pick<DesktopSessionSummary, 'id' | 'agentRoom'>[]): void {
   const next = new Map<string, DesktopAgentRoomSummary>();
   for (const session of sessions) if (session.agentRoom) next.set(session.id, session.agentRoom);
+  hold(next);
+}
+
+/** Take the room as the core answered a change of it, which the catalog tells only later. */
+export function takeAgentRoom(sessionId: string, room: DesktopAgentRoomSummary): void {
+  if (rooms.has(sessionId)) hold(new Map(rooms).set(sessionId, room));
+}
+
+function hold(next: ReadonlyMap<string, DesktopAgentRoomSummary>): void {
   const nextSignature = JSON.stringify([...next]);
   if (nextSignature === signature) return;
   signature = nextSignature;

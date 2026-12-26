@@ -58,11 +58,16 @@ export function useUnsavedQuestion({
     }
     setUnsavedCloseBusy(true);
     setUnsavedCloseError('');
-    let saved = true;
-    for (const handle of handles) saved = (await handle.save()) && saved;
-    setUnsavedCloseBusy(false);
+    let saved = false;
+    try {
+      const answers: boolean[] = [];
+      for (const handle of handles) answers.push(await handle.save());
+      saved = answers.every(Boolean);
+    } finally {
+      setUnsavedCloseBusy(false);
+      if (!saved) setUnsavedCloseError(t('The file could not be saved. Resolve the editor error and try again.'));
+    }
     if (saved) settlePending(pending);
-    else setUnsavedCloseError(t('The file could not be saved. Resolve the editor error and try again.'));
   };
 
   /** The same question for a side-dock file; `proceed` runs once its edits are saved or discarded. */

@@ -606,3 +606,60 @@ test('progress view shows the job current title', async (t) => {
   assert.match(document.body.textContent, /1 \/ 2/);
   assert.match(document.body.textContent, /Working on this/);
 });
+
+for (const picked of ['one', 'several']) {
+  test(`dialog: an import of ${picked} that a restarted core no longer knows is over, and is told as interrupted`, async (t) => {
+    const { importJobStore } = await import('../import-job-store.ts');
+    t.after(() => importJobStore.dispose());
+    await mount(t, { rows: [row('a'), row('b')], calls: [] });
+    const boxes = [...document.querySelectorAll('.settings-import-item > input')];
+    await click(boxes[0]);
+    if (picked === 'several') await click(boxes[1]);
+    await click(primary());
+    const read = () => act(async () => window.dispatchEvent(new window.Event('focus')));
+    await read();
+    assert.match(document.body.textContent, /Interrupted by app restart/);
+    assert.equal(document.querySelector('.mx-dialog-close').disabled, false);
+    assert.equal(document.querySelector('.settings-import-progress'), null);
+  });
+}
+
+test('dialog: a read that fails or gives no list leaves a running import running', async (t) => {
+  let answer = { jobs: null };
+  await mount(t, {
+    rows: [row('a'), row('b')],
+    calls: [],
+    invoke: (capability) => {
+      if (capability !== 'getConversationImportJobs') return undefined;
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  for (const box of [...document.querySelectorAll('.settings-import-item > input')]) await click(box);
+  await click(primary());
+  const read = () => act(async () => window.dispatchEvent(new window.Event('focus')));
+  await read();
+  answer = new Error('unreachable');
+  await read();
+  assert.match(document.body.textContent, /Importing conversations/);
+});
+
+test('dialog: the core connection coming back asks after a running import, with nothing pressed', async (t) => {
+  const { importJobStore } = await import('../import-job-store.ts');
+  t.after(() => importJobStore.dispose());
+  let tell;
+  const sections = {
+    subscribe(listener) {
+      tell = listener;
+      return () => {};
+    },
+  };
+  await mount(t, { rows: [row('a'), row('b')], calls: [], api: { sections } });
+  for (const box of [...document.querySelectorAll('.settings-import-item > input')]) await click(box);
+  await click(primary());
+  assert.match(document.body.textContent, /Importing conversations/);
+  await act(async () => tell?.({ kind: 'status', status: 'connecting' }));
+  assert.match(document.body.textContent, /Importing conversations/);
+  await act(async () => tell?.({ kind: 'status', status: 'ready' }));
+  assert.match(document.body.textContent, /Interrupted by app restart/);
+});

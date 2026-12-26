@@ -111,7 +111,6 @@ export function OpenPcDialog({
       title={t('Open another PC')}
       text={t('On that PC, open Connect a device → Other PC and enter the code shown there.')}
       onClose={onClose}
-      locked={false}
       onSubmit={() => (phase === 'error' ? retry() : start(digits))}
       main={main}
     >
