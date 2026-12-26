@@ -26,6 +26,7 @@ import { HarnessDelegationPanel, HarnessOutputStylePanel } from './harness-style
 import { HarnessSystemPanel } from './harness-system-panel';
 import { HarnessToolsPanel } from './harness-tools-panel';
 import { SkinPanel } from './skin-panel';
+import { StoragePanel } from './storage-panel';
 import { BotsPanel } from './desktop-pet-toggle';
 import { NotificationsPanel } from './notification-panel';
 import { NetworkProxyGroup } from './network-proxy-settings';
@@ -69,6 +70,7 @@ export function CategoryPanel({ category, context }: { category: CapabilityCateg
   if (category === 'user-skills') return <SkillsPanel {...context} />;
   if (category === 'context') return <ContextPanel {...context} />;
   if (category === 'system') return <SystemPanel {...context} />;
+  if (category === 'storage') return <StoragePanel active={context.active} />;
   if (category === 'shortcuts') return <ShortcutsPanel />;
   if (category === 'connection') return <ConnectionPanel api={context.api} active={context.active} />;
   if (category === 'auth') return <AuthPanel api={context.api} active={context.active} />;

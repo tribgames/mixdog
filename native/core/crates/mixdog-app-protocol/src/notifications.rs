@@ -261,6 +261,10 @@ crate::notification_definitions! {
     UiRelayPayloadRefused => "ui/relayPayloadRefused" (UiRelayPayloadRefusedParams) @app,
     /// The desktop's `conversation-import-progress` event: one changed snapshot of a conversation-import job (every client, as the app feed).
     ImportProgressUpdated => "import/progress/updated" (crate::v2::import_progress::ImportProgressUpdatedParams) @app,
+    /// How far a deletion of chosen stored items is, and its end.
+    StorageCleanUpdated => "storage/clean/updated" (crate::v2::storage::StorageCleanUpdatedParams) @app,
+    /// What the app's data takes on disk, measured further or anew.
+    StorageSummaryUpdated => "storage/summary/updated" (crate::v2::storage::StorageSummaryUpdatedParams) @app,
     /// The pet's stored settings after a `desktopPet/state/write`.
     DesktopPetStateChanged => "desktopPet/state/changed" (crate::v2::desktop_pet::DesktopPetStateChangedParams) @app,
     RemotePointer => "remote/pointer" (RemotePointerParams) @app,

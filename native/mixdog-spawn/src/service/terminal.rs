@@ -226,7 +226,8 @@ async fn publish_sections(mut changes: mpsc::UnboundedReceiver<Change>, tabs: Ar
             let object: serde_json::Map<String, Value> = activity.iter().map(|(_, id, state)| (id.clone(), json!(state))).collect();
             publisher.publish(SectionName::TerminalActivity, None, section_bytes(&Value::Object(object)));
         }
-        if tabs_changed {
+        // A stopping core ends its terminals; no device closed them.
+        if tabs_changed && !tabs.is_disposed() {
             publisher.publish(SectionName::TerminalTabs, None, section_bytes(&tab_rows(&tabs, &owners)));
             owners.retain(|_, owner| owner.is_some());
         }

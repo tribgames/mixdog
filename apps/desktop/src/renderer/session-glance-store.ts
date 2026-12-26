@@ -181,5 +181,9 @@ export function useSessionGlance(sessionId: string): SessionGlance | null {
 
 /** The title to show for `sessionId` (its current one, else `fallback`). */
 export function useSessionTitle(sessionId: string, fallback: string): string {
-  return sessionDisplayTitle(useSessionGlance(sessionId), fallback);
+  const read = () => {
+    const glance = glances.get(sessionId);
+    return glance ? sessionDisplayTitle(glance, fallback) : null;
+  };
+  return useSyncExternalStore(subscribe, read, read) ?? sessionDisplayTitle(null, fallback);
 }

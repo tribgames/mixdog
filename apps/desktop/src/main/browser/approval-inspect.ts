@@ -6,6 +6,7 @@ import { loadBrowserPageAsset } from './page-asset-loader';
 
 interface ApprovalRulesAsset {
   postControlName: string;
+  sendControlName: string;
   commitControlLabel: string;
   cardPagePayLabel: string;
   checkoutEntryLabel: string;

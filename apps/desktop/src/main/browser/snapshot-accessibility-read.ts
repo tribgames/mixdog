@@ -4,6 +4,7 @@ import type { AccessibilityNode, AccessibilityTargetSnapshot, FileInputFacts } f
 import type { BrowserCdpPort } from './cdp';
 import { createBrowserReadPool, settleBrowserReads } from './parallel-read';
 import { redactBrowserText } from './redaction';
+import { protectedSecretNodes } from './visual-privacy';
 
 const MAX_ACCESSIBILITY_TARGETS = 32;
 const MAX_FRAME_DOCUMENTS = 64;
@@ -167,10 +168,13 @@ async function readTargetTrees(
       }),
   ]);
   const documents = domSnapshot.documents || [];
+  const passwordInputs = passwordInputsFromDomSnapshot(domSnapshot.strings || [], documents);
+  // A code or key can be filled into a plain field: its value is withheld here, before a snapshot cuts it.
+  if (sessionId === undefined) for (const node of protectedSecretNodes(guest)) passwordInputs.add(node);
   const shared = {
     bounds: layoutBoundsFromDomSnapshot(documents),
     fileInputs: fileInputsFromDomSnapshot(domSnapshot.strings || [], documents),
-    passwordInputs: passwordInputsFromDomSnapshot(domSnapshot.strings || [], documents),
+    passwordInputs,
   };
   const mainSnapshot: AccessibilityTargetSnapshot = {
     sessionId,

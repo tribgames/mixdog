@@ -19,6 +19,7 @@ use std::path::Path;
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::{js_to_lowercase, js_trim, json_number, string_to_number, to_number_of, value_to_string};
 use mixdog_office_base::a1::{XLSX_MAX_COLUMNS, XLSX_MAX_RANGE_CELLS, XlsxCell, XlsxRange, column_label, parse_xlsx_cell, parse_xlsx_range};
+use mixdog_office_base::formats::without_edit_suffix;
 use mixdog_office_base::values::truthy;
 use mixdog_office_base::write_note::WriteNote;
 use serde_json::{Value, json};
@@ -72,8 +73,8 @@ impl Format {
 
 type Rows = Vec<Vec<String>>;
 
-/// `sheetName`: the file's name without its extension and without the `.mixdog-edit` an edit's working copy carries
-/// (the caller is answered with the file they handed over, not the copy); the format's name when nothing is left.
+/// `sheetName`: the file's name without its extension and without the `.mixdog-edit` or `.mixdog-edit-2` an edit's working copy
+/// carries (the caller is answered with the file they handed over, not the copy); the format's name when nothing is left.
 fn sheet_name(path: &Path, format: Format) -> String {
     let full = path.to_string_lossy();
     let separator = |c: char| c == '/' || (cfg!(windows) && c == '\\');
@@ -90,11 +91,7 @@ fn sheet_name(path: &Path, format: Format) -> String {
         Some(dot) => &base[dot..],
     };
     let stem = if !extension.is_empty() && base != extension { &base[..base.len() - extension.len()] } else { base };
-    const EDIT: &str = ".mixdog-edit";
-    let stem = match stem.len().checked_sub(EDIT.len()) {
-        Some(at) if stem.is_char_boundary(at) && stem[at..].eq_ignore_ascii_case(EDIT) => &stem[..at],
-        _ => stem,
-    };
+    let stem = without_edit_suffix(stem).unwrap_or(stem);
     if stem.is_empty() { format.upper().to_owned() } else { stem.to_owned() }
 }
 
@@ -728,6 +725,8 @@ mod tests {
         let name = |path: &str, format| sheet_name(Path::new(path), format);
         assert_eq!(name("dir/sales.csv", Format::Csv), "sales");
         assert_eq!(name("dir/sales.mixdog-edit.csv", Format::Csv), "sales");
+        assert_eq!(name("dir/sales.mixdog-edit-12.csv", Format::Csv), "sales");
+        assert_eq!(name("dir/sales-12.csv", Format::Csv), "sales-12");
         assert_eq!(name("dir/Sales.MIXDOG-EDIT.tsv", Format::Tsv), "Sales");
         assert_eq!(name("dir/.csv", Format::Csv), ".csv");
         assert_eq!(name("dir/.mixdog-edit.csv", Format::Csv), "CSV");

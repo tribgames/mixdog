@@ -15,6 +15,7 @@ import {
 } from './foreground-lock-host.ts';
 import { RESPONSE_MARKER } from './program.ts';
 import { WINDOW_ARRIVALS_SESSION_ID } from '../shared/common.ts';
+import { dispatchBridgeCommand } from '../host/bridge-command-dispatch.ts';
 import { underEndpoint } from '../host/command-fence.ts';
 
 // macOS and Linux spawn the native backend: the pool names its binary before
@@ -97,6 +98,29 @@ test('a request over the dispatch budget is refused before it reaches a worker',
   assert.equal(workers.length, 1);
   pool.retirePowerShell(workers[0], new Error('fixture cleanup'));
   for (const error of await Promise.all(inFlight)) assert.equal(error.message, 'fixture cleanup');
+});
+
+test('a worker request carries the secrets of the command it is made for, and no other request does', async (t) => {
+  const { pool, workers } = await fakePool(t);
+  const secrets = [['Tr0ub4dor&3', '[redacted]']];
+  const host = {
+    executeSerialized: async (command) => {
+      assert.equal('secrets' in command, false);
+      return (await pool.callPowerShell({ action: 'snapshot', session_id: 'a' })).result;
+    },
+  };
+  const endpoint = { signal: new AbortController().signal, commit() {}, track() {} };
+  const answered = dispatchBridgeCommand(host, { action: 'capture', session_id: 'a', secrets }, endpoint);
+  const sent = sentRequest(workers[0]);
+  assert.deepEqual(sent.secrets, secrets);
+  reply(workers[0], { id: sent.id, ok: true, result: { text: 'done' } });
+  assert.deepEqual(await answered, { text: 'done' });
+
+  const plain = pool.callPowerShell({ action: 'snapshot', session_id: 'a' });
+  const next = sentRequest(workers[0]);
+  assert.equal('secrets' in next, false);
+  reply(workers[0], { id: next.id, ok: true, result: { text: 'done' } });
+  await plain;
 });
 
 const lockLine = (child, body) =>

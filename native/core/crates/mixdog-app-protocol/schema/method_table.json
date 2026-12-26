@@ -7639,6 +7639,110 @@
     },
     {
       "class": "C1",
+      "method": "storage/getStorageSummary",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::storage::StorageGetStorageSummaryParams",
+      "result": "v2::storage::StorageSummary",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "storage/listStorageItems",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::storage::StorageListStorageItemsParams",
+      "result": "v2::storage::StorageItems",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
+      "method": "storage/previewStorageClean",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::storage::StoragePreviewStorageCleanParams",
+      "result": "v2::storage::StorageCleanPreview",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "storage/cleanStorage",
+      "mutation": {
+        "domain": "storage",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "storage",
+        "kind": "domain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::storage::StorageCleanStorageParams",
+      "result": "v2::storage::StorageCleanStarted",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "storage/cancelStorageClean",
+      "mutation": {
+        "domain": "storage",
+        "kind": "op"
+      },
+      "opScope": {
+        "domain": "storage",
+        "kind": "domain"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::storage::StorageCancelStorageCleanParams",
+      "result": "v2::storage::StorageCleanCancelled",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C1",
       "method": "skills/skillsStatus",
       "mutation": {
         "kind": "none"
@@ -13732,6 +13836,16 @@
       "delivery": "app",
       "method": "import/progress/updated",
       "params": "crate::v2::import_progress::ImportProgressUpdatedParams"
+    },
+    {
+      "delivery": "app",
+      "method": "storage/clean/updated",
+      "params": "crate::v2::storage::StorageCleanUpdatedParams"
+    },
+    {
+      "delivery": "app",
+      "method": "storage/summary/updated",
+      "params": "crate::v2::storage::StorageSummaryUpdatedParams"
     },
     {
       "delivery": "app",

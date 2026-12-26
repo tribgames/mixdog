@@ -3168,12 +3168,13 @@
         "optional": [
           "page",
           "pages",
-          "output"
+          "output",
+          "overwrite"
         ],
         "oneOf": [],
         "propertySets": [],
         "propertyBackends": {},
-        "notes": "With output the selected pages are written to that file and the session document is unchanged; without it the document becomes that subset."
+        "notes": "With output the selected pages are written to that file and the session document is unchanged; without it the document becomes that subset. An existing output is replaced only with overwrite:true."
       },
       "split_pages": {
         "required": [],
@@ -3181,12 +3182,13 @@
           "page",
           "pages",
           "every",
-          "output"
+          "output",
+          "overwrite"
         ],
         "oneOf": [],
         "propertySets": [],
         "propertyBackends": {},
-        "notes": "Writes <name>-001.pdf, -002.pdf … beside the document (or into output), one file per page or per `every` pages; the session document is unchanged."
+        "notes": "Writes <name>-001.pdf, -002.pdf … beside the document (or into output), one file per page or per `every` pages; the session document is unchanged. Existing files are replaced only with overwrite:true."
       },
       "fill_form": {
         "required": [
@@ -3245,12 +3247,13 @@
           "output"
         ],
         "optional": [
-          "boxes"
+          "boxes",
+          "overwrite"
         ],
         "oneOf": [],
         "propertySets": [],
         "propertyBackends": {},
-        "notes": "Writes a copy beside the document with every form field outlined and named, plus any boxes:[{ page, x, y, width, height, label }] you propose, for a render to check placement; the document is unchanged."
+        "notes": "Writes a copy beside the document with every form field outlined and named, plus any boxes:[{ page, x, y, width, height, label }] you propose, for a render to check placement; the document is unchanged. An existing output is replaced only with overwrite:true."
       },
       "merge_pdf": {
         "required": [],
@@ -3304,7 +3307,8 @@
         "optional": [
           "name",
           "index",
-          "output"
+          "output",
+          "overwrite"
         ],
         "oneOf": [
           [
@@ -3316,7 +3320,7 @@
         ],
         "propertySets": [],
         "propertyBackends": {},
-        "notes": "Writes an embedded file beside the document (or to output); the document is unchanged."
+        "notes": "Writes an embedded file beside the document (or to output); the document is unchanged. A name that leads outside the document's folder needs output; an existing file is replaced only with overwrite:true."
       },
       "compress": {
         "required": [],

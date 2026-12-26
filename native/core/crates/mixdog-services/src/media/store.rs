@@ -78,6 +78,34 @@ pub enum Located {
     Special(Value),
 }
 
+/// What [`MediaStore::delete_where`] did.
+#[derive(Default)]
+pub struct Deleted {
+    pub gone: Vec<String>,
+    /// Assets left whole, as the system did not let go of their file.
+    pub kept: Vec<(String, std::io::Error)>,
+}
+
+/// One asset of `deleting.json`.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Deleting {
+    id: String,
+    file: String,
+}
+
+impl Deleting {
+    fn of(entry: &Value) -> Self {
+        Self { id: str_field(entry, "id").to_owned(), file: str_field(entry, "file").to_owned() }
+    }
+}
+
+/// Where the file of an asset under deletion waits until the catalog is stored without it.
+fn aside(path: &Path) -> PathBuf {
+    let mut name = path.file_name().map(std::ffi::OsStr::to_os_string).unwrap_or_default();
+    name.push(".mixdog-deleting");
+    path.with_file_name(name)
+}
+
 /// The clock and the id source of the media domain: the stamps of a job and the ids of its jobs and
 /// assets. Production draws the system's; a test supplies its own, as the Node recording does.
 #[derive(Clone)]
@@ -721,24 +749,114 @@ impl MediaStore {
 
     pub fn delete_asset(&self, id: &str) -> Result<Value, MediaError> {
         self.ensure_dirs()?;
-        let removed = self.mutate_assets(|assets| match assets.iter().find(|e| str_field(e, "id") == id) {
-            None => (None, false),
-            Some(entry) => {
-                self.discard(entry);
-                (Some(assets.iter().filter(|e| str_field(e, "id") != id).cloned().collect()), true)
-            }
-        })?;
-        Ok(json!({"id": id, "removed": removed}))
-    }
-
-    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
-    fn discard(&self, entry: &Value) {
-        if let Some(path) = self.stored_asset_path(str_field(entry, "file")) {
-            let _ = fs::remove_file(path);
+        let Deleted { gone, kept } = self.delete_where(|e| str_field(e, "id") == id)?;
+        match kept.into_iter().next() {
+            Some((_, error)) => Err(error.into()),
+            None => Ok(json!({"id": id, "removed": !gone.is_empty()})),
         }
-        super::renditions::remove_renditions(&self.renditions_dir(), str_field(entry, "id"));
     }
 
+    /// Deletes the assets `doomed` names, each with its file and renditions. What goes is on record (`deleting.json`) before
+    /// anything of it moves, and its file is only set aside until the catalog without it is stored: a stop at any point is
+    /// finished or taken back by [`Self::finish_deletes`]. An asset whose file the system does not let go of stays whole.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    pub fn delete_where(&self, doomed: impl Fn(&Value) -> bool) -> Result<Deleted, MediaError> {
+        self.read_index()?;
+        let _held = file_lock(&self.index_path())?;
+        let current = self.read_assets()?;
+        #[cfg(test)]
+        {
+            let hook = self.holding_index.lock().unwrap().clone();
+            if let Some(hook) = hook {
+                hook();
+            }
+        }
+        let mut record = self.settle_deletes(&current)?;
+        let doomed: Vec<Deleting> = current.iter().filter(|e| doomed(e)).map(Deleting::of).collect();
+        if doomed.is_empty() {
+            return Ok(Deleted::default());
+        }
+        record.extend(doomed.iter().cloned());
+        write_atomic(&self.deleting_path(), &serde_json::to_vec(&record)?, false)?;
+        mixdog_workspace::killpoint::hit("media-delete:recorded");
+        let mut out = Deleted::default();
+        for one in &doomed {
+            let moved = self.deletable_file(&one.file).map_or(Ok(()), |path| match fs::rename(&path, aside(&path)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                moved => moved,
+            });
+            match moved {
+                Ok(()) => out.gone.push(one.id.clone()),
+                Err(error) => out.kept.push((one.id.clone(), error)),
+            }
+        }
+        mixdog_workspace::killpoint::hit("media-delete:set-aside");
+        let next: Vec<Value> = current.iter().filter(|e| !out.gone.iter().any(|id| id == str_field(e, "id"))).cloned().collect();
+        if let Err(error) = self.write_assets(&next) {
+            // An error here leaves the record, and the files set aside with it, to the next settling.
+            let _ = self.settle_deletes(&current);
+            return Err(error);
+        }
+        mixdog_workspace::killpoint::hit("media-delete:cataloged");
+        // What is not finished stays on record.
+        let _ = self.settle_deletes(&next);
+        let mut cache = self.index.lock().unwrap();
+        cache.signature = Some(self.index_signature()?);
+        cache.assets = Arc::new(next);
+        Ok(out)
+    }
+
+    /// Finishes the delete a stop cut short, or takes it back where the catalog still lists the asset.
+    pub fn finish_deletes(&self) -> Result<(), MediaError> {
+        if !self.deleting_path().exists() {
+            return Ok(());
+        }
+        let _held = file_lock(&self.index_path())?;
+        self.settle_deletes(&self.read_assets()?).map(drop)
+    }
+
+    /// Brings the files of the recorded deletes in line with the catalog `stored`, whose lock is held, and answers those that
+    /// are not yet; the record goes once there are none.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    fn settle_deletes(&self, stored: &[Value]) -> Result<Vec<Deleting>, MediaError> {
+        let record = self.deleting_path();
+        let doomed: Vec<Deleting> = match fs::read(&record) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(error.into()),
+        };
+        let listed: std::collections::HashSet<&str> = stored.iter().map(|e| str_field(e, "id")).collect();
+        let mut left = Vec::new();
+        for one in doomed {
+            let kept = listed.contains(one.id.as_str());
+            if !kept {
+                super::renditions::remove_renditions(&self.renditions_dir(), &one.id);
+            }
+            let done = self.deletable_file(&one.file).map_or(Ok(()), |path| if kept { fs::rename(aside(&path), &path) } else { fs::remove_file(aside(&path)) });
+            if done.is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound) {
+                left.push(one);
+            }
+        }
+        if left.is_empty() {
+            fs::remove_file(&record)?;
+        }
+        Ok(left)
+    }
+
+    /// The file an entry's delete takes; none for a name that is a folder's, the assets root's among them.
+    #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
+    fn deletable_file(&self, file: &str) -> Option<PathBuf> {
+        self.stored_asset_path(file).filter(|path| !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir()))
+    }
+
+    fn deleting_path(&self) -> PathBuf {
+        self.dir.join("deleting.json")
+    }
+
+    /// Every entry of the catalog with the path of its file, and whether the catalog could name one.
+    pub fn assets_with_paths(&self) -> Result<Vec<(Value, Option<PathBuf>)>, MediaError> {
+        Ok(self.read_index()?.iter().map(|e| (e.clone(), self.stored_asset_path(str_field(e, "file")))).collect())
+    }
     /// Bulk cleanup. Filters AND together; one selector (ids, before, missing, all) is required
     /// so an empty request can never wipe the gallery. `dry_run` answers the matching ids.
     #[allow(clippy::disallowed_methods, reason = "runs as a durability-lane job")]
@@ -771,17 +889,7 @@ impl MediaStore {
             let ids: Vec<String> = self.read_index()?.iter().filter(|e| matches(e)).map(|e| str_field(e, "id").to_owned()).collect();
             return Ok(json!({"ids": ids}));
         }
-        let removed = self.mutate_assets(|assets| {
-            let doomed: Vec<&Value> = assets.iter().filter(|e| matches(e)).collect();
-            if doomed.is_empty() {
-                return (None, Vec::new());
-            }
-            doomed.iter().for_each(|e| self.discard(e));
-            let gone: Vec<String> = doomed.iter().map(|e| str_field(e, "id").to_owned()).collect();
-            let keep = assets.iter().filter(|e| !gone.iter().any(|g| g == str_field(e, "id"))).cloned().collect();
-            (Some(keep), gone)
-        })?;
-        Ok(json!({"ids": removed}))
+        Ok(json!({"ids": self.delete_where(matches)?.gone}))
     }
 
     // ---- Boards: membership is the asset entry's `boardId`.
@@ -1265,6 +1373,68 @@ mod tests {
         let s = MediaStore::new(Path::new(&dir), mixdog_rt::testing::tokens().durability_io);
         save(&s, "video");
         unreachable!("the save is killed before its index");
+    }
+
+    /// The child of the delete's kill test: a delete of the parent's asset, killed where the parent says.
+    #[test]
+    fn delete_child() {
+        let (Ok(dir), Ok(id)) = (std::env::var("MIXDOG_MEDIA_DELETE_DIR"), std::env::var("MIXDOG_MEDIA_DELETE_ID")) else { return };
+        let _ = MediaStore::new(Path::new(&dir), mixdog_rt::testing::tokens().durability_io).delete_asset(&id);
+        unreachable!("the delete is killed");
+    }
+
+    /// A process killed anywhere in a delete leaves, once settled, the asset whole or gone whole, whichever the catalog says,
+    /// and settling twice changes nothing.
+    #[test]
+    fn a_delete_killed_anywhere_leaves_no_entry_without_its_file_and_no_file_without_its_entry() {
+        for (at, gone) in [("media-delete:recorded", false), ("media-delete:set-aside", false), ("media-delete:cataloged", true)] {
+            let (dir, s) = store();
+            let (asset, other) = (save(&s, "image"), save(&s, "video"));
+            let id = str_field(&asset, "id");
+            let env = [("MIXDOG_MEDIA_DELETE_DIR", dir.path().as_os_str()), ("MIXDOG_MEDIA_DELETE_ID", id.as_ref()), ("MIXDOG_KILL_AT", at.as_ref())];
+            assert!(!child("media::store::tests::delete_child", &env).status.success(), "{at}");
+            let next = MediaStore::new(dir.path(), mixdog_rt::testing::tokens().durability_io);
+            for _ in 0..2 {
+                next.finish_deletes().unwrap();
+                assert_eq!(next.get_asset(id).unwrap().is_none(), gone, "{at}");
+                assert_eq!(files_under(&s.assets_dir()).len(), if gone { 1 } else { 2 }, "{at}");
+                assert_eq!(next.asset_path(id).unwrap().is_some(), !gone, "{at}");
+            }
+            assert!(!s.deleting_path().exists(), "{at}: nothing is left to do");
+            assert!(next.asset_path(str_field(&other, "id")).unwrap().is_some());
+            assert_eq!(next.delete_asset(id).unwrap()["removed"], !gone, "{at}: it can be deleted again");
+        }
+    }
+
+    /// The system keeps the file: the asset stays whole and the delete says so, and the others go.
+    #[cfg(windows)]
+    #[test]
+    fn an_asset_whose_file_is_held_stays_whole() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_d, s) = store();
+        let (held, free) = (save(&s, "image"), save(&s, "image"));
+        let path = s.asset_path(str_field(&held, "id")).unwrap().unwrap();
+        let open = fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        assert!(s.delete_asset(str_field(&held, "id")).is_err());
+        assert_eq!(s.delete_assets(&json!({"all": true})).unwrap()["ids"], json!([free["id"]]));
+        assert!(path.exists() && s.get_asset(str_field(&held, "id")).unwrap().is_some());
+        drop(open);
+        assert_eq!(s.delete_asset(str_field(&held, "id")).unwrap()["removed"], true);
+        assert!(files_under(&s.assets_dir()).is_empty() && !s.deleting_path().exists());
+    }
+
+    #[test]
+    fn deleting_an_entry_that_names_a_folder_leaves_the_folder() {
+        let (_d, s) = store();
+        let asset = save(&s, "image");
+        s.mutate_assets(|mut assets| {
+            assets.insert(0, json!({"id": "root", "kind": "image", "file": ""}));
+            assets.insert(0, json!({"id": "folder", "kind": "image", "file": "images"}));
+            (Some(assets), ())
+        })
+        .unwrap();
+        assert_eq!(s.delete_assets(&json!({"ids": ["root", "folder"]})).unwrap()["ids"], json!(["folder", "root"]));
+        assert!(s.asset_path(str_field(&asset, "id")).unwrap().is_some());
     }
 
     /// The child of the two-process test: one save over the parent's folder, its outcome printed

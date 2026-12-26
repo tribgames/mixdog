@@ -503,23 +503,6 @@ async fn a_gateway_video_request_that_gets_no_answer_keeps_the_kind_of_failure()
     .await
     .unwrap_err();
     assert_eq!(failure_of(&error), ("request timed out", Some("MEDIA_TIMEOUT"), None));
-    let or_poll = Http::with(vec![answer(200, json!({"id": "j1"})), goaway()]);
-    let error = gateway_video::generate_video(
-        &or_poll,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "openrouter",
-        ("m", &controls),
-        "a wave",
-        &json!({}),
-        &none(),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
     let ng_start = Http::with(vec![goaway()]);
     let error = gateway_video::generate_video(
         &ng_start,
@@ -537,23 +520,130 @@ async fn a_gateway_video_request_that_gets_no_answer_keeps_the_kind_of_failure()
     .await
     .unwrap_err();
     assert_eq!(failure_of(&error), ("HTTP/2 connection closed locally (GOAWAY)", Some("MEDIA_H2_GOAWAY"), None));
-    let ng_poll = Http::with(vec![answer(200, json!({"runId": "r1"})), no_answer("poll timed out", true)]);
-    let error = gateway_video::generate_video(
-        &ng_poll,
-        &Public::default(),
-        &Wait::new(1),
-        &gateway(),
-        "nano-gpt",
-        ("m", &controls),
-        "a wave",
-        &json!({}),
-        &none(),
-        &cancel(),
-        NOP,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(failure_of(&error), ("poll timed out", Some("MEDIA_TIMEOUT"), None));
+}
+
+/// A read that fails in passing says nothing of the paid job: it is read again, the submission is sent once.
+fn unread() -> Vec<Result<PostReply, HttpFailure>> {
+    vec![
+        Err(HttpFailure::with_code("HTTP/2 connection closed locally (GOAWAY)", "MEDIA_H2_GOAWAY", false)),
+        no_answer("poll timed out", true),
+        answer(503, "busy"),
+        answer_with(429, &[("Retry-After", "7")], "slow down"),
+    ]
+}
+
+/// The waits before those reads and the one that answers: twice the last after each failure, and what the last one asked for.
+const WAITS_AFTER_UNREAD: [u64; 5] = [4_000, 8_000, 16_000, 32_000, 7_000];
+
+fn after_unread(start: Value, done: Value) -> Http {
+    let mut replies = vec![answer(200, start)];
+    replies.extend(unread());
+    replies.push(answer(200, done));
+    Http::with(replies)
+}
+
+fn methods(http: &Http) -> Vec<&'static str> {
+    http.sent().iter().map(|sent| sent.method).collect()
+}
+
+const ONE_START_FIVE_READS: [&str; 6] = ["POST", "GET", "GET", "GET", "GET", "GET"];
+
+#[tokio::test]
+async fn a_gateway_video_survives_status_reads_that_fail_in_passing() {
+    let public = Public::default();
+    public.serve("https://gw.example/v1/videos/j1/content?index=0", 200, &[], vec![b"v".to_vec()]);
+    public.serve("https://cdn.example/n.mp4", 200, &[], vec![b"v".to_vec()]);
+    for (lane, start, done) in [
+        ("openrouter", json!({"id": "j1"}), json!({"status": "completed"})),
+        ("nano-gpt", json!({"runId": "r1"}), json!({"data": {"status": "COMPLETED", "output": {"video": {"url": "https://cdn.example/n.mp4"}}}})),
+    ] {
+        let (http, pacer) = (after_unread(start, done), Wait::new(1));
+        let made = gateway_video::generate_video(&http, &public, &pacer, &gateway(), lane, ("m", &json!({})), "a wave", &json!({}), &none(), &cancel(), NOP)
+            .await
+            .unwrap();
+        assert_eq!((made.bytes.as_slice(), methods(&http).as_slice()), (&b"v"[..], &ONE_START_FIVE_READS[..]), "{lane}");
+        assert_eq!(pacer.waits(), WAITS_AFTER_UNREAD, "{lane}");
+    }
+}
+
+/// A person's cancel ends the wait itself, not only the read after it.
+#[tokio::test]
+async fn a_cancelled_video_wait_ends_without_the_rest_of_the_interval() {
+    /// Its first wait is cancelled as it begins, and none ever ends.
+    struct Cancelled(CancellationToken);
+    #[async_trait]
+    impl Pacer for Cancelled {
+        fn now(&self) -> i64 {
+            0
+        }
+        async fn sleep(&self, _: u64) {
+            self.0.cancel();
+            std::future::pending::<()>().await;
+        }
+    }
+    let http = Http::with(vec![answer(200, json!({"id": "j1"}))]);
+    let (public, token, controls) = (Public::default(), cancel(), json!({}));
+    let (pacer, lane, reference, none) = (Cancelled(token.clone()), gateway(), json!({}), none());
+    let made = gateway_video::generate_video(&http, &public, &pacer, &lane, "openrouter", ("m", &controls), "p", &reference, &none, &token, NOP);
+    let error = mixdog_rt::time::timeout(Duration::from_secs(10), made).await.expect("the cancel ends the wait").unwrap_err();
+    assert_eq!((failure_of(&error), http.sent().len()), (("canceled", Some("MEDIA_CANCELED"), Some(499)), 1));
+}
+
+/// Only a failure that may pass is read again; any other ends the wait at once and names the paid job.
+#[tokio::test]
+async fn a_video_wait_ended_by_a_failed_read_keeps_the_jobs_id() {
+    let tls = || Err(HttpFailure::with_code("TLS certificate error (expired)", "MEDIA_TLS_ERROR", false));
+    let missing = upstream_error("OpenRouter video poll", 501, "no").message;
+    for (reply, expected) in [(answer(501, "no"), format!("{missing} (job j1)")), (tls(), "TLS certificate error (expired) (job j1)".to_owned())] {
+        let http = Http::with(vec![answer(200, json!({"id": "j1"})), reply]);
+        let (public, pacer, controls) = (Public::default(), Wait::new(1), json!({}));
+        let error = gateway_video::generate_video(&http, &public, &pacer, &gateway(), "openrouter", ("m", &controls), "p", &json!({}), &none(), &cancel(), NOP)
+            .await
+            .unwrap_err();
+        assert_eq!((error.message, http.sent().len()), (expected, 2));
+    }
+}
+
+#[tokio::test]
+async fn an_xai_video_survives_status_reads_that_fail_in_passing() {
+    let public = Public::default();
+    public.serve("https://cdn.example/v.mp4", 200, &[], vec![b"v".to_vec()]);
+    let http = after_unread(json!({"request_id": "r"}), json!({"status": "done", "video": {"url": "https://cdn.example/v.mp4"}}));
+    let pacer = Wait::new(1);
+    let made = video(&http, &public, &pacer, json!({}), &none(), &cancel(), NOP).await.unwrap();
+    assert_eq!((made.bytes.as_slice(), methods(&http).as_slice()), (&b"v"[..], &ONE_START_FIVE_READS[..]));
+    assert_eq!(pacer.waits(), WAITS_AFTER_UNREAD);
+
+    // A wait nobody asked for grows to a minute.
+    let mut replies = vec![answer(200, json!({"request_id": "r"}))];
+    replies.extend((0..5).map(|_| answer(502, "boom")));
+    replies.push(answer(200, json!({"status": "failed"})));
+    let (http, pacer) = (Http::with(replies), Wait::new(1));
+    video(&http, &public, &pacer, json!({}), &none(), &cancel(), NOP).await.unwrap_err();
+    assert_eq!(pacer.waits(), [4_000, 8_000, 16_000, 32_000, 60_000, 60_000]);
+
+    // The deadline stands: reads that never succeed end with it, and a wait that would pass it is not begun.
+    let mut replies = vec![answer(200, json!({"request_id": "r"}))];
+    replies.extend((0..3).map(|_| answer(500, "boom")));
+    let http = Http::with(replies);
+    let error = video(&http, &public, &Wait::new(400_000), json!({}), &none(), &cancel(), NOP).await.unwrap_err();
+    assert_eq!(failure_of(&error), ("xAI video poll budget exceeded (job r)", Some("MEDIA_TIMEOUT"), Some(504)));
+    let http = Http::with(vec![answer(200, json!({"request_id": "r"})), answer_with(503, &[("Retry-After", "3600")], "later")]);
+    let pacer = Wait::new(1);
+    let error = video(&http, &public, &pacer, json!({}), &none(), &cancel(), NOP).await.unwrap_err();
+    assert_eq!((error.message.as_str(), pacer.waits()), ("xAI video poll budget exceeded (job r)", vec![4_000]));
+}
+
+#[tokio::test]
+async fn a_veo_video_survives_status_reads_that_fail_in_passing() {
+    let public = Public::default();
+    public.serve(&gemini_media_download_url(&json!(VEO_URI)).unwrap(), 200, &[], vec![b"v".to_vec()]);
+    let mut replies = vec![answer(200, json!({"name": "op"}))];
+    replies.extend(unread());
+    replies.push(veo_done(VEO_URI));
+    let http = Http::with(replies);
+    let made = gemini_video::generate_video(&http, &public, &Wait::new(1), "gk", "veo-3", "p", &json!({}), &none(), &[], &cancel(), NOP).await.unwrap();
+    assert_eq!((made.bytes.as_slice(), methods(&http).as_slice()), (&b"v"[..], &ONE_START_FIVE_READS[..]));
 }
 
 // ---- xAI Imagine ----
@@ -935,9 +1025,9 @@ async fn an_xai_video_that_cannot_start_or_finish_fails_with_the_reason() {
     let error = video(&no_url, &public, &Wait::new(1), json!({}), &none(), &cancel(), NOP).await.unwrap_err();
     assert_eq!(failure_of(&error), ("xAI video finished without a URL", Some("MEDIA_EMPTY_RESULT"), Some(502)));
     assert_eq!(error.usage, Some(Box::new(json!({"seconds": 5, "resolution": "480p"}))), "the seconds are billed even without a file");
-    let poll_failed = Http::with(vec![answer(200, json!({"request_id": "r"})), answer(500, "boom")]);
+    let poll_failed = Http::with(vec![answer(200, json!({"request_id": "r"})), answer(404, "gone")]);
     let error = video(&poll_failed, &public, &Wait::new(1), json!({}), &none(), &cancel(), NOP).await.unwrap_err();
-    assert_eq!(error.message, upstream_error("xAI video poll", 500, "boom").message);
+    assert_eq!(error.message, format!("{} (job r)", upstream_error("xAI video poll", 404, "gone").message));
 }
 
 #[tokio::test]
@@ -947,7 +1037,7 @@ async fn an_xai_video_that_never_finishes_stops_at_fifteen_minutes_and_a_cancel_
     let http = Http::with(replies);
     let pacer = Wait::new(400_000);
     let error = video(&http, &Public::default(), &pacer, json!({}), &none(), &cancel(), NOP).await.unwrap_err();
-    assert_eq!(failure_of(&error), ("xAI video poll budget exceeded", Some("MEDIA_TIMEOUT"), Some(504)));
+    assert_eq!(failure_of(&error), ("xAI video poll budget exceeded (job r)", Some("MEDIA_TIMEOUT"), Some(504)));
     assert_eq!(http.sent().len(), 4, "the submit and three polls");
     let stopped = cancel();
     stopped.cancel();
@@ -1472,7 +1562,7 @@ async fn veo_failures_name_the_step_that_failed() {
     let error = run(vec![answer(429, "quota")]).await;
     assert_eq!(error.message, upstream_error("Veo video", 429, "quota").message);
     let error = run(vec![answer(200, json!({"name": "op"})), answer(404, "gone")]).await;
-    assert_eq!(error.message, upstream_error("Veo poll", 404, "gone").message);
+    assert_eq!(error.message, format!("{} (job op)", upstream_error("Veo poll", 404, "gone").message));
     let error = run(vec![answer(200, json!({"name": "op"})), answer(200, json!({"done": true, "error": {"message": "unsafe"}}))]).await;
     assert_eq!(failure_of(&error), ("Veo generation failed: unsafe", Some("MEDIA_UPSTREAM_FAILED"), Some(502)));
     let error = run(vec![answer(200, json!({"name": "op"})), answer(200, json!({"done": true, "error": {}}))]).await;
@@ -1501,7 +1591,7 @@ async fn a_veo_operation_that_never_completes_runs_out_of_budget() {
     let error = gemini_video::generate_video(&http, &Public::default(), &Wait::new(400_000), "gk", "veo-3", "p", &json!({}), &none(), &[], &cancel(), NOP)
         .await
         .unwrap_err();
-    assert_eq!(failure_of(&error), ("Veo poll budget exceeded", Some("MEDIA_TIMEOUT"), Some(504)));
+    assert_eq!(failure_of(&error), ("Veo poll budget exceeded (job op)", Some("MEDIA_TIMEOUT"), Some(504)));
 }
 
 /// A public fetch that never answers.

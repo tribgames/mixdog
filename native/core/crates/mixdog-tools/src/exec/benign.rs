@@ -271,12 +271,55 @@ fn normalize_head(token: &str) -> String {
     no_ext.rsplit(['\\', '/']).next().unwrap_or("").to_owned()
 }
 
+/// Programs that say on stderr why they failed.
+const TELLING_HEADS: &str = "cat type echo printf ls dir head tail sort uniq tr cut wc nl tac rev du df ps tasklist netstat gci gc \
+    write-output where-object where select-object select sort-object out-string";
+const TELLING_GIT: [&str; 11] = ["log", "show", "status", "diff", "ls-files", "ls-tree", "branch", "tag", "remote", "blame", "grep"];
+
+/// The place of git's subcommand in `tokens`, whose first is git.
+fn git_subcommand(tokens: &[String]) -> usize {
+    let mut i = 1;
+    while i < tokens.len() && tokens[i].starts_with('-') {
+        i += if GIT_GLOBAL_VALUE_OPTS.contains(&tokens[i].as_str()) && !tokens[i].contains('=') { 2 } else { 1 };
+    }
+    i
+}
+
+/// Whether `stage`, whose exit status a later stage of its pipe hides, would have shown its failure on the command's stderr.
+fn fails_in_sight(stage: &str) -> bool {
+    let Some(tokens) = tokenize(stage) else { return false };
+    let tokens = strip_probe_wrappers(tokens.into_iter().skip_while(|token| token == "&").collect());
+    let Some(head) = tokens.first().map(|token| normalize_head(token)) else { return false };
+    let count = |ch: char| stage.matches(ch).count();
+    // Another command stands beside it or in its group, or its stderr goes elsewhere.
+    if tokens.iter().any(|token| token.contains('&') || token == ">" || token == ">>") || count(')') > count('(') || count('}') > count('{') {
+        return false;
+    }
+    let flag = |lowered: &[&str]| tokens.iter().any(|token| lowered.iter().any(|flag| token.to_lowercase().starts_with(flag)));
+    match head.as_str() {
+        "git" => {
+            let at = git_subcommand(&tokens);
+            tokens.get(at).is_some_and(|sub| TELLING_GIT.contains(&sub.as_str()))
+                && !tokens.iter().any(|token| GIT_DIFF_EXIT_SIGNAL_FLAGS.contains(&token.as_str()))
+        }
+        "find" => !flag(&["-exec", "-ok"]),
+        "grep" | "egrep" | "fgrep" | "rg" => {
+            !flag(&["--no-messages"]) && !tokens.iter().any(|token| token.starts_with('-') && !token.starts_with("--") && token.contains('s'))
+        }
+        head => {
+            let tells = SEARCH_HEADS.contains(&head) || head.starts_with("get-") || TELLING_HEADS.split(' ').any(|telling| telling == head);
+            tells && !flag(&["-ea", "-erroraction"])
+        }
+    }
+}
+
 /// `_isBenignSearchExitOne`, and the git tool's outcomes: what an exit 1 stands for when the
 /// command's last stage is a search that found nothing (`no-match`, also `git diff
 /// --exit-code/--quiet/--check` reporting a difference), or when the whole command is one `git diff
 /// --no-index` whose patch is the answer (`differs`) or one conflicted `git merge-tree` reporting
 /// them (`conflicts`): behind a chain or a pipe the exit 1 may be another program's. A search needs
-/// an empty stderr; git's outcomes stand beside its line-ending warnings. `None` when the exit is
+/// an empty stderr; git's outcomes stand beside its line-ending warnings. A stage before the last that can fail with nothing
+/// said ([`fails_in_sight`]) leaves the exit plain. `None` when the exit is
 /// a failure; `has_stdout`: the command printed something.
 pub fn benign_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str, has_stdout: bool) -> Option<&'static str> {
     if signal || exit_code != 1 {
@@ -295,6 +338,9 @@ pub fn benign_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str
     }
     let stages = split_pipeline_segments(last_segment);
     let last = stages.last().unwrap_or(last_segment);
+    if stages.len() > 1 && (last_segment.contains("|&") || !stages[..stages.len() - 1].iter().all(|stage| fails_in_sight(stage))) {
+        return None;
+    }
     // PowerShell's call operator runs the program after it.
     let words: Vec<String> = tokenize(last)?.into_iter().skip_while(|token| token == "&").collect();
     // A later `&` starts another command beside this one; `2>&1` is a redirection.
@@ -311,10 +357,7 @@ pub fn benign_exit_one(command: &str, exit_code: i32, signal: bool, stderr: &str
     if head != "git" || !only_warnings {
         return None;
     }
-    let mut i = 1;
-    while i < tokens.len() && tokens[i].starts_with('-') {
-        i += if GIT_GLOBAL_VALUE_OPTS.contains(&tokens[i].as_str()) && !tokens[i].contains('=') { 2 } else { 1 };
-    }
+    let i = git_subcommand(&tokens);
     let args = tokens.get(i + 1..).unwrap_or_default();
     match tokens.get(i).map(String::as_str) {
         Some("grep") => Some("no-match"),
@@ -364,6 +407,37 @@ mod tests {
         assert!(!benign("grep 'x f", 1, false, ""));
     }
 
+    /// The exit is the search's own; a stage before it that failed counts as unseen unless its program says so on stderr and
+    /// that stderr is the command's.
+    #[test]
+    fn a_search_behind_a_stage_that_can_fail_unseen_is_not_a_no_match() {
+        for command in [
+            "cat f | grep x",
+            "ls -la | sort | grep x",
+            "git -C d log --oneline | grep x",
+            "Get-ChildItem -Recurse | Select-String x",
+            "false; grep a f | grep b",
+            "echo 'a>b' | grep x",
+        ] {
+            assert!(benign(command, 1, false, ""), "{command}");
+        }
+        for command in [
+            "cargo test | grep x",
+            "cargo test 2>&1 | sort | findstr x",
+            "npm test | git grep x",
+            "cat f 2>/dev/null | grep x",
+            "cat f |& grep x",
+            "git diff --exit-code | grep x",
+            "(false; echo done) | grep x",
+            "false & cat f | grep x",
+            "find . -exec false {} + | grep x",
+            "grep -rs a d | grep b",
+            "Get-Content f -ErrorAction SilentlyContinue | Select-String x",
+            "curl -s https://example.com | grep x",
+        ] {
+            assert!(!benign(command, 1, false, ""), "{command}");
+        }
+    }
     /// The two outcomes the git tool had: a `--no-index` diff's patch and a conflicted merge-tree's report are results.
     #[test]
     fn a_no_index_patch_and_merge_tree_conflicts_are_results_not_failures() {

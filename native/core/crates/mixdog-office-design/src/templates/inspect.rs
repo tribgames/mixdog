@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use mixdog_fsio::{ReadProof, WriteProof};
 use mixdog_js::nodepath::normalize_host;
 use mixdog_js::{js_to_lowercase, js_trim, json_number, locale_compare, number_to_string, string_to_number, to_number, to_number_of};
+use mixdog_office_base::formats::without_edit_suffix;
 use mixdog_office_base::values::truthy;
 use mixdog_ooxml::xml::{compiled, xml_attribute as raw_attribute, xml_decode};
 use serde_json::{Map, Value, json};
@@ -59,9 +60,13 @@ pub fn walk_template_directory<P: ReadProof>(proof: &P, root: &Path, output: &mu
         }
         let Ok(kind) = entry.file_type(proof) else { continue };
         let path = PathBuf::from(normalize_host(&root.join(&name).to_string_lossy()));
+        let extension = extname(&name);
         if kind.is_dir() {
             walk_template_directory(proof, &path, output, depth + 1);
-        } else if kind.is_file() && !compiled(r"\.mixdog-edit\.[^.]+$", "i").is_match(&name) && template_format(&js_to_lowercase(&extname(&name))).is_some() {
+        } else if kind.is_file()
+            && without_edit_suffix(&name[..name.len() - extension.len()]).is_none()
+            && template_format(&js_to_lowercase(&extension)).is_some()
+        {
             output.push(path);
         }
     }

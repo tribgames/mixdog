@@ -143,6 +143,8 @@ i18next.addResourceBundle('en', 'translation', {
   'Git remote: Fetch {{name}}': 'Fetch {{name}}',
   'Profile: Title': 'Title',
   'Settings: Credits': 'Credits',
+  'Settings: Storage': 'Storage',
+  'Storage: Total': 'Total',
   'Always allowed: Ask again': 'Ask again',
   'Approval: Deny': 'Deny',
   'Imported: Starred': 'Starred',

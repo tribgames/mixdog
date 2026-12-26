@@ -612,6 +612,13 @@ impl LogWriter {
         if lock(&self.shared.state).gaps.iter().any(Option::is_some) { LogsClosed::Incomplete } else { LogsClosed::Complete }
     }
 
+    /// Names the job's owner and process in its ownership record, before the first drain writes it.
+    pub fn name_process(&self, owner: &str, pid: u32) {
+        let mut fields = lock(&self.shared.fields);
+        fields.insert("ownerSessionId".into(), owner.into());
+        fields.insert("pid".into(), pid.into());
+    }
+
     /// Adds `fields` to the job's ownership record (`publishShellJobRecord` of a promoted job): the record is written again
     /// with them on the logs' lane, not waited for; one the logs' creation has not written yet is written with them.
     pub fn describe(&self, fields: serde_json::Map<String, serde_json::Value>) {
@@ -943,10 +950,14 @@ pub async fn remove_file(lane: impl LaneToken, path: &Path) -> bool {
     }
 }
 
-/// Creates a directory (and parents) for a session scratch folder. Best effort.
-pub async fn create_dir(lane: SpawnIo, cancel: &CancellationToken, dir: &Path) {
-    let dir = dir.to_owned();
-    if let Ok(handle) = lane.submit(cancel, move |_| std::fs::create_dir_all(&dir)) {
-        let _ = handle.await;
+/// The TEMP of the session scratch folder `scratch`, both made when missing; `None` when it cannot be made.
+pub async fn ensure_temp(lanes: super::IoLanes, cancel: &CancellationToken, scratch: PathBuf) -> Option<PathBuf> {
+    use super::temp_folder::CommandTemp;
+    let folder = scratch.clone();
+    let there = lanes.spawn.submit(cancel, move |lane| CommandTemp::of(lane, &folder).map(|temp| temp.dir()).filter(|dir| dir.is_dir())).ok()?;
+    if let Some(dir) = there.await.ok().flatten() {
+        return Some(dir);
     }
+    let made = lanes.durability.submit(cancel, move |lane| CommandTemp::ensure(lane, &scratch).map(|temp| temp.dir())).ok()?;
+    made.await.ok().flatten()
 }

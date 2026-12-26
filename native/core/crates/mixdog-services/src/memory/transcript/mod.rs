@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 
 use crate::memory::error::Result;
-use crate::memory::ingest::NowMs;
+use crate::memory::ingest::{NowMs, SessionIngest};
 use crate::memory::pg::db::Db;
 use crate::memory::schema::{get_meta, set_meta};
 
@@ -158,11 +158,23 @@ pub struct TranscriptIngest {
     pub(crate) offsets: Offsets,
     /// Per-file serialization: two ingests of one transcript never overlap.
     gates: Mutex<HashMap<String, Arc<Semaphore>>>,
+    /// Knows the deleted sessions, whose transcripts are read no more.
+    sessions: std::sync::OnceLock<SessionIngest>,
 }
 
 impl TranscriptIngest {
     pub fn new(db: Db, io: TranscriptIo, now: NowMs) -> Arc<Self> {
-        Arc::new(Self { db, io, now, offsets: Offsets::new(), gates: Mutex::default() })
+        Arc::new(Self { db, io, now, offsets: Offsets::new(), gates: Mutex::default(), sessions: std::sync::OnceLock::new() })
+    }
+
+    pub fn attach_sessions(&self, sessions: SessionIngest) {
+        let _ = self.sessions.set(sessions);
+    }
+
+    /// Whether `path` is a deleted session's transcript, one its delete could not remove.
+    fn is_deleted(&self, path: &Path) -> bool {
+        let session = path.file_stem().map(|stem| stem.to_string_lossy());
+        self.sessions.get().zip(session).is_some_and(|(sessions, session)| sessions.is_deleted(&session))
     }
 
     pub async fn load_transcript_offsets(&self) {
@@ -206,7 +218,7 @@ impl TranscriptIngest {
         let gate = self.gate(&key);
         let outcome = {
             let _turn = gate.acquire().await;
-            tail::ingest_transcript_tail(self, path, cwd).await
+            if self.is_deleted(path) { Ok(0) } else { tail::ingest_transcript_tail(self, path, cwd).await }
         };
         self.release(&key, gate);
         outcome

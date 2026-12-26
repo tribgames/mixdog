@@ -231,6 +231,35 @@ fn names(proof: &impl ReadProof, dir: &Path) -> io::Result<Vec<String>> {
     }
 }
 
+/// A conversation `agy` keeps for a Mixdog session, or for none any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptConversation {
+    /// The folder of the account it is in.
+    pub account: String,
+    pub id: String,
+    /// The stored session whose checkpoint names it.
+    pub session: Option<String>,
+    /// Whether nothing resumes it: no stored session does, and none that is not stored yet may.
+    pub unowned: bool,
+    /// Its files and folders, those that are there or not.
+    pub paths: Vec<PathBuf>,
+    /// The latest change of anything of it.
+    pub changed: Option<SystemTime>,
+}
+
+/// What came of [`SessionFiles::remove_kept`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeptRemoval {
+    Gone,
+    /// An `agy` process has it open.
+    Open,
+    Changed,
+    /// The system did not let go of some of its files.
+    Held,
+    /// What names it cannot be told now.
+    Unknown,
+}
+
 /// What a removal freed, and how many conversations it had to leave.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Freed {
@@ -382,6 +411,45 @@ fn unowned(proof: &impl WriteProof, base: &Path, folder: &'static str, owners: &
     Ok(found.into_iter().map(|(id, records)| Unowned { base: base.to_path_buf(), folder, id, records }).collect())
 }
 
+/// The conversations in the account's folder `base`, with the session of `sessions` each belongs to.
+fn kept_in(proof: &impl ReadProof, base: &Path, sessions: &[StoredSession], now: SystemTime) -> io::Result<Vec<KeptConversation>> {
+    if is_elsewhere(proof, base, APP_DATA_DIR) {
+        return Ok(Vec::new());
+    }
+    let app = base.join(APP_DATA_DIR);
+    let mut ids = std::collections::BTreeSet::new();
+    for kind in ["conversations", "brain", "annotations"] {
+        let named = names(proof, &app.join(kind))?.into_iter().map(|name| name.split('.').next().unwrap_or_default().to_owned());
+        ids.extend(named.filter(|id| is_conversation_id(id)));
+    }
+    let known: HashSet<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+    let by_key: BTreeMap<String, &str> =
+        sessions.iter().flat_map(|session| checkpoint_keys(&session.id, &session.cwds).into_iter().map(|key| (key, session.id.as_str()))).collect();
+    let mut named = BTreeMap::<String, (Option<String>, bool)>::new();
+    for record in records(proof, base, |_| true)? {
+        let record = record?;
+        let owner = match &record.session {
+            Some(id) => known.get(id.as_str()).copied(),
+            None => by_key.get(&record.key).copied(),
+        };
+        let settled = if record.session.is_some() { MIN_AGE } else { UNSTATED_AGE };
+        let young = now.duration_since(record.modified).unwrap_or_default() < settled;
+        let held = named.entry(record.conversation).or_default();
+        held.0 = held.0.take().or_else(|| owner.map(str::to_owned));
+        held.1 |= young || owner.is_some();
+    }
+    let kept = ids.into_iter().map(|id| {
+        mixdog_rt::job_progress();
+        let paths = session_paths(&app, &id).to_vec();
+        let changed = Measured::of(proof, &paths)?.newest;
+        let (session, held) = named.remove(&id).unwrap_or_default();
+        let young = changed.is_some_and(|at| now.duration_since(at).unwrap_or_default() < MIN_AGE);
+        let account = base.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        Ok(KeptConversation { account, id, session, unowned: !held && !young, paths, changed })
+    });
+    kept.collect()
+}
+
 /// Removes the claims of processes that ended a while ago.
 fn drop_ended_claims(proof: &impl WriteProof, base: &Path, now: SystemTime) {
     if is_elsewhere(proof, base, APP_DATA_DIR) {
@@ -505,6 +573,44 @@ impl SessionFiles {
         if let Some(freed) = removed.await {
             freed.log("deleted session");
         }
+    }
+
+    /// The conversations in the accounts' folders, `sessions` being every session the catalog lists; `None` where they cannot be
+    /// told now.
+    pub async fn kept(&self, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> Option<Vec<KeptConversation>> {
+        let (data_dir, now) = (self.data_dir.clone(), mixdog_rt::wall_clock!());
+        let listed = self.on_lane(cancel, move |lane| {
+            let mut found = Vec::new();
+            for account in accounts(lane, &data_dir)? {
+                found.extend(kept_in(lane, &account, &sessions, now)?);
+            }
+            Ok(Some(found))
+        });
+        listed.await.flatten()
+    }
+
+    /// Removes the conversation `chosen` names, if it still is what was listed and no process has it open: its files, and the
+    /// checkpoints a session would resume it by.
+    pub async fn remove_kept(&self, chosen: KeptConversation, sessions: Vec<StoredSession>, cancel: &CancellationToken) -> KeptRemoval {
+        let (data_dir, now) = (self.data_dir.clone(), mixdog_rt::wall_clock!());
+        let removed = self.on_lane(cancel, move |lane| {
+            let base = data_dir.join("acp-agents").join("runtime").join(&chosen.account);
+            let Some(found) = kept_in(lane, &base, &sessions, now)?.into_iter().find(|kept| kept.id == chosen.id) else {
+                return Ok(Some(KeptRemoval::Gone));
+            };
+            if (found.changed, &found.session) != (chosen.changed, &chosen.session) || (chosen.unowned && !found.unowned) {
+                return Ok(Some(KeptRemoval::Changed));
+            }
+            let records = records(lane, &base, |_| true)?.into_iter().collect::<io::Result<Vec<_>>>()?;
+            let records = records.into_iter().filter(|record| record.conversation == chosen.id).collect();
+            let one = Unowned { base, folder: APP_DATA_DIR, id: chosen.id, records };
+            Ok(Some(match one.remove(lane, now, Duration::ZERO) {
+                Freed { refused: 1.., .. } => KeptRemoval::Held,
+                Freed { conversations: 1.., .. } => KeptRemoval::Gone,
+                _ => KeptRemoval::Open,
+            }))
+        });
+        removed.await.flatten().unwrap_or(KeptRemoval::Unknown)
     }
 
     async fn on_lane<R: Send + 'static>(

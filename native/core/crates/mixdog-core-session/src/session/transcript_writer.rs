@@ -66,7 +66,7 @@ struct Shared {
     sensitive: Arc<SensitiveStore>,
     /// The memory watcher's ingest, when memory runs: a rewrite goes through it so the watcher's
     /// read position stays on the same line.
-    ingest: std::sync::OnceLock<Arc<dyn super::purge::IngestOffsets>>,
+    ingest: std::sync::OnceLock<Arc<dyn super::purge::ConversationMemory>>,
     /// Deleted sessions (`purgedSessions`): their writers write nothing more, ids are never reused.
     purged: Mutex<Vec<String>>,
 }
@@ -547,7 +547,7 @@ impl TranscriptFiles {
     }
 
     /// The memory watcher's ingest, through which a redaction rewrites a transcript.
-    pub fn attach_ingest(&self, ingest: Arc<dyn super::purge::IngestOffsets>) {
+    pub fn attach_ingest(&self, ingest: Arc<dyn super::purge::ConversationMemory>) {
         let _ = self.shared.ingest.set(ingest);
     }
 
@@ -818,10 +818,8 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl super::super::purge::IngestOffsets for HeldIngest {
-        async fn forget_transcripts(&self, _: &[PathBuf]) -> usize {
-            0
-        }
+    impl super::super::purge::ConversationMemory for HeldIngest {
+        async fn forget_deleted_conversations(&self) {}
 
         async fn rewrite_transcript(&self, path: &Path, rewrite: mixdog_services::memory::transcript::LineRewrite) -> std::io::Result<bool> {
             drop(self.0.acquire().await);

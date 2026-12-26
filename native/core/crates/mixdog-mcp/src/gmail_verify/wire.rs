@@ -12,7 +12,7 @@ use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress};
 use mixdog_rt::time::{Instant, timeout, timeout_at};
 use rustls::ClientConfig;
 use rustls::pki_types::ServerName;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -174,8 +174,8 @@ fn inflate(decompress: &mut Decompress, mut input: &[u8], out: &mut Vec<u8>) -> 
     }
 }
 
-pub struct Wire {
-    io: TlsStream<TcpStream>,
+pub struct Wire<S = TlsStream<TcpStream>> {
+    io: S,
     idle: Duration,
     idle_failure: (&'static str, &'static str),
     /// The code every socket error is reported under, where the library names them all alike
@@ -187,16 +187,10 @@ pub struct Wire {
     deflate: Option<Compress>,
 }
 
-impl Wire {
+impl<S: AsyncRead + AsyncWrite + Unpin> Wire<S> {
     /// `idle` is the socket timeout: how long a read may wait for the server before it fails
     /// as `idle_failure` (code, message).
-    pub fn new(
-        io: TlsStream<TcpStream>,
-        idle: Duration,
-        idle_failure: (&'static str, &'static str),
-        socket_code: Option<&'static str>,
-        max_pending: usize,
-    ) -> Self {
+    pub fn new(io: S, idle: Duration, idle_failure: (&'static str, &'static str), socket_code: Option<&'static str>, max_pending: usize) -> Self {
         Self { io, idle, idle_failure, socket_code, max_pending, plain: Vec::new(), inflate: None, deflate: None }
     }
 

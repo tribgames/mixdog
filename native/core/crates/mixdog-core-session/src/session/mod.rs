@@ -284,6 +284,7 @@ pub use self::directory::DurabilitySettling;
 pub use self::directory::RowWrites;
 pub use self::directory::SessionDirectory;
 pub use self::directory::is_process_exit_reason;
+pub use self::directory::turn_ended_at;
 pub use self::handle::SessionHandle;
 pub use self::model_switch::record_model_switch;
 pub use self::prompt_history::Appended;

@@ -61,8 +61,8 @@ pub trait RenderEngine {
     fn page_signatures(&self, target: &Path) -> impl Future<Output = Result<Vec<PageSignature>, String>>;
     /// `exportDocument(session, output)`: the whole document as a PDF at `output` (a PDF is copied, Microsoft Office renders its
     /// own documents, LibreOffice the portable ones; a portable Word document is drawn twice so its contents field learns its
-    /// page numbers from the PDF layout).
-    fn export_document(&self, session: &View, output: &Path) -> impl Future<Output = Result<(), String>>;
+    /// page numbers from the PDF layout). Answers whether the document itself was written for that.
+    fn export_document(&self, session: &View, output: &Path) -> impl Future<Output = Result<bool, String>>;
     /// `renderPdfPages(output, { pages, maxWidth, signal })`: `{ pageCount, images, visualCoverage }` as Node returns it.
     fn rasterize(&self, output: &Path, pages: Option<&[f64]>, max_width: f64, cancel: Option<CancellationToken>)
     -> impl Future<Output = Result<Value, String>>;
@@ -92,6 +92,7 @@ pub async fn recalculate_for_review<E: RenderEngine>(engine: &E, handle: &Sessio
     if flag("recalculated") {
         repeat_column_fit(engine, handle, &target, &mut result).await;
         let mut session = lock(handle);
+        session.wrote_document = true;
         session.caches.render = None;
         session.design_state.rendered_version = Value::Null;
         session.design_state.review_token = Some(Value::String(String::new()));
@@ -211,12 +212,12 @@ impl SystemRender {
         Self { lanes, office, soffice: Soffice::process(), fonts, note }
     }
 
-    async fn draw_portable(&self, target: &Path, output: &Path, docx: bool) -> Result<(), String> {
+    async fn draw_portable(&self, target: &Path, output: &Path, docx: bool) -> Result<bool, String> {
         let soffice = self.soffice;
         let (source, destination) = (target.to_path_buf(), output.to_path_buf());
         lane_job(self.lanes.maintenance_io, move |lane| soffice.render(lane, &source, &destination, RenderFormat::Pdf, None).map(|_| ())).await??;
         if !docx {
-            return Ok(());
+            return Ok(false);
         }
         // The contents field learns its page numbers from this layout; a changed cache is drawn once more.
         let note = Arc::clone(&self.note);
@@ -226,7 +227,7 @@ impl SystemRender {
             let (source, destination) = (target.to_path_buf(), output.to_path_buf());
             lane_job(self.lanes.maintenance_io, move |lane| soffice.render(lane, &source, &destination, RenderFormat::Pdf, None).map(|_| ())).await??;
         }
-        Ok(())
+        Ok(numbered)
     }
 }
 
@@ -254,14 +255,14 @@ impl RenderEngine for SystemRender {
         lane_job(self.lanes.maintenance_io, move |lane| pptx_page_signatures(lane, &target)).await?
     }
 
-    async fn export_document(&self, session: &View, output: &Path) -> Result<(), String> {
+    async fn export_document(&self, session: &View, output: &Path) -> Result<bool, String> {
         let target = PathBuf::from(&session.target);
         if session.format == "pdf" {
             if output != target {
                 let (from, to) = (target.clone(), output.to_path_buf());
                 lane_job(self.lanes.durability_io, move |lane| mixdog_fsio::copy(lane, &from, &to).map(|_| ()).map_err(|error| error.to_string())).await??;
             }
-            return Ok(());
+            return Ok(false);
         }
         if session.backend == Backend::MicrosoftOfficeCom {
             let request = json!({
@@ -277,7 +278,8 @@ impl RenderEngine for SystemRender {
             if !answer.get("ok").is_some_and(truthy) {
                 return Err(answer.get("error").filter(|error| truthy(error)).map_or_else(|| "Microsoft Office render failed".to_owned(), value_to_string));
             }
-            return Ok(());
+            // PowerPoint saves the deck before a repeat export.
+            return Ok(session.format == "pptx");
         }
         self.draw_portable(&target, output, session.format == "docx").await
     }

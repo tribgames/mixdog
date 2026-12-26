@@ -158,6 +158,11 @@ impl SecretFill {
         self.sessions.redact(thread.as_str(), text)
     }
 
+    /// The values [`Self::redact`] searches a reply of the session for, longest first.
+    pub(super) fn searched(&self, thread: &ThreadId) -> Vec<String> {
+        self.sessions.searched(thread.as_str())
+    }
+
     /// `remember` of the same registry: `value` is hidden from every later reply of the session (the browser engine registers a
     /// value before a page sees it).
     pub fn remember(&self, thread: &ThreadId, value: &str) {

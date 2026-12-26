@@ -5,6 +5,7 @@
 use crate::platform::{Integrity, Wid, WindowInfo};
 use crate::protocol::Obj;
 use crate::session::RefRecord;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The most elements one accessibility read may return; a tree past it is cut
@@ -330,15 +331,65 @@ pub fn is_interactive(role: &str) -> bool {
     INTERACTIVE_ROLES.contains(&role)
 }
 
+thread_local! {
+    /// The secrets of the session whose request this thread serves, the longest first, each with the marker shown for it.
+    static SECRETS: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The request about to be served hides `secrets`, and no longer those of the request before it.
+pub fn hold_secrets(secrets: Vec<(String, String)>) {
+    SECRETS.set(secrets);
+}
+
+/// The secrets held, for a read that runs on another thread.
+#[cfg(windows)]
+pub fn held_secrets() -> Vec<(String, String)> {
+    SECRETS.with_borrow(Clone::clone)
+}
+
+/// The first `shown` bytes of `text` with each of `secrets` replaced by its marker: every place one stands is found in the whole
+/// text, places that overlap become one marker, and one that begins before `shown` is hidden whole.
+pub fn hide_each(text: &str, shown: usize, secrets: &[(String, String)]) -> String {
+    let mut places = Vec::new();
+    for (secret, marker) in secrets {
+        let Some(first) = secret.chars().next() else { continue };
+        let mut from = 0;
+        while let Some(at) = text[from..].find(secret.as_str()).map(|at| from + at).filter(|at| *at < shown) {
+            places.push((at, at + secret.len(), marker));
+            from = at + first.len_utf8();
+        }
+    }
+    places.sort_by_key(|&(start, end, _)| (start, std::cmp::Reverse(end)));
+    let mut hidden = String::new();
+    let mut read = 0;
+    for (start, end, marker) in places {
+        if start >= read {
+            hidden.push_str(&text[read..start]);
+            hidden.push_str(marker);
+        }
+        read = read.max(end);
+    }
+    if read < shown {
+        hidden.push_str(&text[read..shown]);
+    }
+    hidden
+}
+
+/// `text` with the held secrets hidden. It runs before a text is cut or reworded: a part of a secret is no longer known as one.
+pub fn hide(text: &str) -> String {
+    SECRETS.with_borrow(|secrets| hide_each(text, text.len(), secrets))
+}
+
 /// One-line, quote-free, bounded text for observation output.
 pub fn format_value(value: &str, maximum: usize) -> String {
     observation_text(value, maximum).replace('"', "'")
 }
 
 /// Format-ObservationValue (observation.ps1:90-95): breaks collapsed to one
-/// space, trimmed, cut at `maximum` UTF-16 units. Quotes stay, so a predicate
-/// matches the text as the window shows it.
+/// space, trimmed, cut at `maximum` UTF-16 units, the held secrets hidden.
+/// Quotes stay, so a predicate matches the text as the window shows it.
 fn observation_text(value: &str, maximum: usize) -> String {
+    let value = hide(value);
     let mut text = String::with_capacity(value.len());
     let mut in_break = false;
     for c in value.chars() {
@@ -595,6 +646,24 @@ mod tests {
     fn values_are_single_line_and_bounded() {
         assert_eq!(format_value(" a\r\n\"b\"\tc ", 120), "a 'b' c");
         assert_eq!(format_value("abcdef", 3), "abc");
+    }
+
+    #[test]
+    fn a_held_secret_is_hidden_before_a_text_is_cut_or_reworded() {
+        let key: String = (0..100).map(|n| format!("k{n:03}")).collect();
+        let quoted = "pass  \"phrase\" ";
+        hold_secrets(vec![(key.clone(), "[redacted]".into()), (quoted.into(), "[saved login]".into())]);
+        assert_eq!(format_value(&key, 120), "[redacted]");
+        assert_eq!(format_value(&format!("{}{key}", "a".repeat(100)), 120), format!("{}[redacted]", "a".repeat(100)));
+        assert_eq!(format_value(&format!("is {quoted}."), 120), "is [saved login].");
+        let mut read = PredicateRead::new(5);
+        read.add("Edit", "Key", &key, true);
+        assert_eq!(read.observations[0].value, "[redacted]");
+        // Another text with the same beginning is no secret.
+        let alike = format!("{}-other", &key[..80]);
+        assert_eq!(format_value(&alike, 120), alike);
+        hold_secrets(Vec::new());
+        assert_eq!(format_value(&key, 8), "k000k001");
     }
 
     #[test]

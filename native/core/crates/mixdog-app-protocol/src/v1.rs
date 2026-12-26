@@ -201,6 +201,10 @@ pub struct RemoteCapabilities {
     /// sends it without waiting for each answer.
     #[serde(default)]
     pub browser_input_order: bool,
+    /// A session terminal's tab may have any 32-bit number (`session-terminal:<id>:<n>`). A core
+    /// without it takes one of three digits and gives a terminal asked for under another id one of its own.
+    #[serde(default)]
+    pub terminal_numbers: bool,
     /// The encrypted HTTP media lane.
     pub media_e2ee: bool,
 }

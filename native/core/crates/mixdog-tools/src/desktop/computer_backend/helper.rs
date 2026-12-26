@@ -476,6 +476,10 @@ impl ProcessComputerBackend {
             computer_feedback::mark(&mut command, self.desktop.as_ref());
         }
         let lifecycle = is_lifecycle(text(&command, "action"));
+        let secrets = (self.shared.secrets)(&self.config.session_id);
+        if !secrets.is_empty() {
+            command.insert("secrets".into(), json!(secrets));
+        }
         let line = Value::Object(command).to_string();
         if line.len() > MAX_REQUEST_BYTES {
             return Err(ComputerError::InvalidInput { reason: "computer request exceeds byte limit; no input was dispatched".into() });

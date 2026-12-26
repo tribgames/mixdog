@@ -25,6 +25,7 @@ import {
 } from '../shared/terminal-protocol';
 import type { TerminalSizeOwner } from '../shared/terminal-size-owner';
 import type { PhoneProtocolAdapter, PhoneProtocolHost } from './remote-shim-protocol';
+import { endingTerminal, followCoreTerminals } from './session-terminal-tabs';
 
 type Client = ProtocolClient<SessionFold>;
 /** A domain error says its text in `data.message` (the workspace's `ENOENT: ...`): that text is what Node's call threw. */
@@ -324,6 +325,7 @@ function wire(host: PhoneProtocolHost, client: Client): () => void {
   host.declareLane(TERMINAL_LANE, [LANE_FEED]);
   const readTabs = (): void => {
     const listed = sectionValue(client, 'terminalTabs');
+    followCoreTerminals(listed, client.store.appFeed()?.epoch, client.server?.capabilities?.remote?.terminalNumbers);
     output.listed(listed);
     const events = terminalSizeOwnerChanges(owners, listed, connection);
     if (!laneInUse()) return;
@@ -437,6 +439,7 @@ export const adapter: PhoneProtocolAdapter = {
     termDispose: async ([id], host) => {
       const tabId = requiredString(id, 'terminal id', 128);
       const held = remembered.get(host.ctx);
+      endingTerminal(tabId);
       await rpc(host.client(), 'terminal/dispose', { tabId });
       held?.forget(tabId);
       return null;

@@ -5,7 +5,9 @@ import test from 'node:test';
 
 const SID = 's';
 const MAIN_KEY = 'mixdog.desktop-terminal-tabs.v1';
-const id = (n) => (n === 1 ? `session-terminal:${SID}` : `session-terminal:${SID}:${n}`);
+/** The ids of the test's tabs in the order they were opened. */
+let ids = [];
+const id = (n) => ids[n - 1];
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
 function sharedLocks() {
@@ -33,6 +35,7 @@ function sharedLocks() {
 
 let loads = 0;
 async function desktop(t) {
+  ids = [`session-terminal:${SID}`];
   const stored = new Map();
   const windows = [];
   const locks = sharedLocks();
@@ -86,7 +89,15 @@ async function desktop(t) {
       windows.push(host);
       loads += 1;
       globalThis.window = host;
-      const tabs = await import(`./session-terminal-tabs.ts?window=${loads}`);
+      const module = await import(`./session-terminal-tabs.ts?window=${loads}`);
+      const tabs = {
+        ...module,
+        openSessionTerminalTab(...args) {
+          const made = module.openSessionTerminalTab(...args);
+          ids.push(made.id);
+          return made;
+        },
+      };
       return {
         async run(act) {
           globalThis.window = host;
@@ -97,7 +108,7 @@ async function desktop(t) {
         shown: () => {
           globalThis.window = host;
           const { tabs: list, activeId } = tabs.getSessionTerminalTabs(SID);
-          return [list.map((tab) => tab.name ?? tab.n), activeId];
+          return [list.map((tab) => tab.name ?? ids.indexOf(tab.id) + 1), activeId];
         },
         close: () => windows.splice(windows.indexOf(host), 1),
         /** The page starts over in the same window: its lock is free until the new one asks for it. */
@@ -131,7 +142,7 @@ test('a tab taken out leaves the strip, and comes back to its place with what wa
   assert.deepEqual(separate.shown(), [[2], id(2)]);
   assert.deepEqual(main.shown(), [[1, 3], id(3)], 'the tab after it is shown in its place');
 
-  // Both windows change the list, neither over the other; no two tabs share a number.
+  // Both windows change the list, neither over the other; no two tabs share an id.
   await separate.run((tabs) => tabs.openSessionTerminalTab(SID));
   await main.run((tabs) => tabs.openSessionTerminalTab(SID));
   await separate.run((tabs) => tabs.renameSessionTerminalTab(SID, id(2), 'build'));
@@ -204,6 +215,66 @@ test('a separate window loaded again keeps its tabs, and gives them back once it
   assert.deepEqual([...pc.stored.keys()], [MAIN_KEY]);
 });
 
+test('a tab restarted from another device stays in every window, the only one shown in it and beside a new one', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const separate = await pc.open('separate', 'terminal:s:2');
+  await separate.run((tabs) => tabs.takeTerminalTabs('terminal:s:2', SID, { ids: [id(2)] }));
+  await main.run((tabs) => tabs.closeSessionTerminalTab(SID, id(3)));
+  const lists = async (...numbers) => {
+    const rows = numbers.map((n) => ({ id: id(n), terminal: { core: 'run-1', incarnation: n } }));
+    for (const window of [main, separate]) await window.run((tabs) => tabs.followCoreTerminals(rows, 'run-1'));
+  };
+  await lists(1, 2);
+  for (const left of [1, 2]) {
+    await lists(left);
+    assert.deepEqual(
+      [main.shown(), separate.shown()],
+      [
+        [[1], id(1)],
+        [[2], id(2)],
+      ]
+    );
+    await lists(1, 2);
+  }
+  await main.run((tabs) => tabs.openSessionTerminalTab(SID));
+  await separate.run((tabs) => tabs.openSessionTerminalTab(SID));
+  assert.deepEqual(
+    [main.shown()[0], separate.shown()[0]],
+    [
+      [1, 4],
+      [2, 5],
+    ]
+  );
+  await lists(1, 2, 4, 5);
+  await lists(1, 2);
+  assert.deepEqual([main.shown()[0], separate.shown()[0]], [[1], [2]], 'one ended for good goes');
+  const held = await separate.run((tabs) => tabs.giveTerminalTabs());
+  await main.run((tabs) => tabs.returnTerminalTabs('terminal:s:2', held));
+  assert.deepEqual(main.shown()[0], [1, 2]);
+});
+
+test('the active tab ended from another device leaves its neighbour active, at once and after each load', async (t) => {
+  const pc = await desktop(t);
+  const main = await threeTabs(pc);
+  const rows = (...numbers) => numbers.map((n) => ({ id: id(n) }));
+  await main.run((tabs) => tabs.followCoreTerminals(rows(1, 2, 3), 'run-1'));
+  await main.run((tabs) => tabs.followCoreTerminals(rows(1, 3), 'run-1'));
+  assert.deepEqual(main.shown(), [[1, 3], id(3)]);
+  const stored = JSON.parse(pc.stored.get(MAIN_KEY));
+  const storedActive = stored[SID].activeId;
+  main.close();
+  // Data already stored names the ended tab as the active one.
+  stored[SID].activeId = id(2);
+  pc.stored.set(MAIN_KEY, JSON.stringify(stored));
+  for (let load = 0; load < 2; load += 1) {
+    const again = await pc.open('main');
+    assert.deepEqual(again.shown(), [[1, 3], id(3)]);
+    again.close();
+  }
+  assert.equal(storedActive, id(3));
+});
+
 test("a session's end takes the tabs of its separate window with it", async (t) => {
   const pc = await desktop(t);
   const main = await threeTabs(pc);
@@ -254,15 +325,15 @@ test('a window that goes on with another conversation leaves its terminals to th
   const main = await threeTabs(pc);
   const conversation = await pc.open('separate', 'conversation:s');
   await conversation.run((tabs) => tabs.takeTerminalTabs('terminal:s', SID, {}));
-  const made = await conversation.run((tabs) => tabs.openSessionTerminalTab(SID));
+  await conversation.run((tabs) => tabs.openSessionTerminalTab(SID));
   assert.deepEqual(main.shown()[0], []);
   await conversation.run((tabs) => {
     tabs.giveTerminalTabs();
     tabs.leaveTerminalTabs();
   });
   await tick();
-  assert.deepEqual(main.shown()[0], [1, 2, 3, made.n]);
+  assert.deepEqual(main.shown()[0], [1, 2, 3, 4]);
   await conversation.run((tabs) => tabs.takeTerminalTabs('terminal:s', SID, {}));
-  assert.deepEqual(conversation.shown()[0], [1, 2, 3, made.n]);
+  assert.deepEqual(conversation.shown()[0], [1, 2, 3, 4]);
   assert.deepEqual(main.shown()[0], []);
 });

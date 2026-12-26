@@ -107,7 +107,10 @@ async fn prune(
     };
     let Ok(rows) = rows else { return };
     let (unknown_tx, unknown) = oneshot::channel();
-    let copies = Box::pin(judged(deps.clone(), thread.clone(), jobs.clone(), cancel.clone(), unknown_tx));
+    let copies = super::super::turn_ops::OffloadCopies {
+        read: Box::pin(judged(deps.clone(), thread.clone(), jobs.clone(), cancel.clone(), unknown_tx)),
+        delete: mixdog_core_run::run_host::artifact::unguarded(),
+    };
     deps.compaction.prune_offloads(&thread, candidates, held.lists(rows), copies).await;
     if let Ok(unknown) = unknown.await {
         scan_unknown(&deps, &thread, unknown, &jobs, &cancel).await;
@@ -173,12 +176,20 @@ async fn copy_transcripts(deps: &SessionDeps, own: &ThreadId, unknown: oneshot::
     Some(mixdog_js::json_stringify(&Value::Array(out)))
 }
 
-/// A cancelled prune stops at the next session: the next prune reads the rest.
 async fn scan_unknown(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, i64)>, jobs: &mpsc::UnboundedSender<JobDone>, cancel: &CancellationToken) {
+    if scanned(deps, own, unknown, cancel).await {
+        let (told, _) = oneshot::channel();
+        let _ = jobs.send(JobDone::PruneOffloads(told));
+    }
+}
+
+/// Reads the sets of `unknown`, a batch of them; whether fewer are unknown now. A cancelled scan stops at the next session: the
+/// next one reads the rest.
+async fn scanned(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, i64)>, cancel: &CancellationToken) -> bool {
     let before = unknown.len();
     for (session, ordinal) in unknown.into_iter().take(OFFLOAD_SCAN_BATCH) {
         if cancel.is_cancelled() {
-            return;
+            return false;
         }
         match stored_messages(deps, &ThreadId::from(session.clone())).await {
             Ok(Some(messages)) => {
@@ -195,10 +206,55 @@ async fn scan_unknown(deps: &SessionDeps, own: &ThreadId, unknown: Vec<(String, 
             }
         }
     }
-    if deps.store.copies_of(own).await.is_ok_and(|after| after.unknown.len() < before) {
-        let (told, _) = oneshot::channel();
-        let _ = jobs.send(JobDone::PruneOffloads(told));
+    deps.store.copies_of(own).await.is_ok_and(|after| after.unknown.len() < before)
+}
+
+/// [`copy_transcripts`] with the sets not known yet read first; `None` when they cannot all be known.
+async fn known_copy_transcripts(deps: &SessionDeps, own: &ThreadId, cancel: &CancellationToken) -> Option<String> {
+    loop {
+        let (unknown_tx, unknown) = oneshot::channel();
+        if let Some(copies) = copy_transcripts(deps, own, unknown_tx).await {
+            return Some(copies);
+        }
+        if !scanned(deps, own, unknown.await.ok()?, cancel).await {
+            return None;
+        }
     }
+}
+
+/// A prune of `candidates`, the tool results of session `own`, by what is stored alone, each delete run by `delete`. `listed`:
+/// the session is stored; one with input still queued, or that cannot be read, keeps them. `false` when no session's can be
+/// judged now: whom the results are referenced by is not known.
+pub(in crate::session) async fn prune_stored(
+    deps: &Arc<SessionDeps>,
+    own: &ThreadId,
+    listed: bool,
+    candidates: Vec<std::path::PathBuf>,
+    delete: mixdog_core_run::run_host::artifact::DeleteGuard,
+    cancel: &CancellationToken,
+) -> bool {
+    let mut lists = Vec::new();
+    if listed {
+        let (store, read) = (deps.store.clone(), own.clone());
+        let queued = mixdog_core_base::support::on_lane(deps.lanes.io, cancel, move |lane| store.queued_ids(lane, &read)).await;
+        if !matches!(queued, Ok(Ok(queued)) if queued.is_empty()) {
+            return true;
+        }
+        let Ok(Some(messages)) = stored_messages(deps, own).await else { return true };
+        lists.push(Value::Array(messages));
+    }
+    let known = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let copies = {
+        let (deps, own, cancel, known) = (deps.clone(), own.clone(), cancel.clone(), known.clone());
+        let read = Box::pin(async move {
+            let copies = known_copy_transcripts(&deps, &own, &cancel).await;
+            known.store(copies.is_some(), SeqCst);
+            copies
+        });
+        super::super::turn_ops::OffloadCopies { read, delete }
+    };
+    deps.compaction.prune_offloads(own, candidates, mixdog_js::json_stringify(&Value::Array(lists)), copies).await;
+    known.load(SeqCst)
 }
 
 impl SessionActor {

@@ -1156,6 +1156,8 @@ impl SqliteStore {
                         crate::checkpoint_purges::record(lane, &marker_data, &marker_session)
                             .map_err(|e| PurgeIoError::Marker(DbError::Write(e.to_string())))?;
                     }
+                    crate::deleted_conversations::hand_off(lane, &marker_data, &marker_session)
+                        .map_err(|e| PurgeIoError::Marker(DbError::Write(e.to_string())))?;
                     remove_session_dir(lane, &dir).map_err(PurgeIoError::Remove)
                 })
                 .await

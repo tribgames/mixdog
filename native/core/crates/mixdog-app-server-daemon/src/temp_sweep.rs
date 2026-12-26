@@ -1,0 +1,806 @@
+//! What Mixdog's own sessions leave to be thrown away, and when it goes.
+//!
+//! - The TEMP of a session's commands ([`CommandTemp`]). A finished sub-agent's goes whole an hour after its last turn, once its
+//!   parent ended a turn that could read the report. A conversation's entries go when nothing in them changed for a day,
+//!   then the oldest while the session holds more than 2 GB or all sessions at rest more than 10 GB, but for these two limits
+//!   none that changed in the last two hours.
+//! - The tool results (`<data>/tool-results`) no stored conversation references, a week old.
+//!
+//! Each session is judged by itself, whatever the others do: one that runs a turn, a command or a job, or left a process, is
+//! skipped, counts towards no limit, and is looked at again every minute until it is free. What lies beside TEMP in a
+//! session's folder is kept for as long as the session's record is, as is the whole folder of a session from before the two
+//! were told apart.
+//!
+//! What a session's TEMP holds is judged and taken out as one step: nothing goes when a command, a turn or a terminal of the
+//! session ran at any moment between the two. Entries leave TEMP by a rename while no command of the session can begin, and
+//! are deleted after it. An entry the system does not let go of (an open file) stays for the next pass.
+
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use mixdog_core_api::domain::ownership::Ownership;
+use mixdog_core_base::support::on_lane;
+use mixdog_core_session::session::SessionDirectory;
+use mixdog_protocol::ThreadId;
+use mixdog_rt::InLane;
+use mixdog_rt::MaintenanceIo;
+use mixdog_store::offload_sources::safe_segment;
+use mixdog_store::offload_sources::segment_key;
+use mixdog_store::sqlite::SqliteStore;
+use mixdog_tools::exec::CommandTemp;
+use mixdog_tools::exec::ExecRuntime;
+use mixdog_tools::exec::TempWatch;
+use mixdog_tools::exec::session_scratch_dir;
+use tokio_util::sync::CancellationToken;
+
+/// How often a session found in use is looked at again.
+const RETRY_EVERY: Duration = Duration::from_secs(60);
+/// How often a sub-agent whose parent has not read its report yet is.
+const PARENT_EVERY: Duration = Duration::from_secs(5 * 60);
+const TEMPS_EVERY: Duration = Duration::from_secs(60 * 60);
+/// A pass reads the transcript of every session that has old results.
+const RESULTS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const HOUR: Duration = Duration::from_secs(60 * 60);
+const GB: u64 = 1024 * 1024 * 1024;
+
+#[derive(Clone, Copy)]
+struct Limits {
+    untouched: Duration,
+    session_bytes: u64,
+    total_bytes: u64,
+    /// What changed within this is not taken for the two limits above.
+    quota_rest: Duration,
+    /// How long after its last turn a sub-agent's TEMP goes.
+    agent_rest: Duration,
+    results_untouched: Duration,
+}
+
+const STANDING: Limits = Limits {
+    untouched: Duration::from_secs(24 * 60 * 60),
+    session_bytes: 2 * GB,
+    total_bytes: 10 * GB,
+    quota_rest: Duration::from_secs(2 * 60 * 60),
+    agent_rest: HOUR,
+    results_untouched: Duration::from_secs(7 * 24 * 60 * 60),
+};
+/// Everything not in use.
+const FOR_SPACE: Limits = Limits {
+    untouched: Duration::ZERO,
+    session_bytes: 0,
+    total_bytes: 0,
+    quota_rest: Duration::ZERO,
+    agent_rest: Duration::ZERO,
+    results_untouched: Duration::ZERO,
+};
+
+/// One pass: its limits, the time it judges ages at, and the bytes it freed.
+#[derive(Clone)]
+struct Pass {
+    limits: Limits,
+    now: SystemTime,
+    cancel: CancellationToken,
+    freed: Arc<AtomicU64>,
+}
+
+impl Pass {
+    fn new(limits: Limits, cancel: &CancellationToken) -> Self {
+        Self { limits, now: mixdog_rt::wall_clock!(), cancel: cancel.clone(), freed: Arc::default() }
+    }
+
+    fn freed(&self) -> u64 {
+        self.freed.load(Ordering::Relaxed)
+    }
+}
+
+/// Whose TEMP it is.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Standing {
+    Conversation,
+    /// A sub-agent (`sub_agent_retention::member`): when its last turn ended, and whether every parent it has ended a turn
+    /// after that and has none to come.
+    Agent {
+        ended: SystemTime,
+        heard: bool,
+    },
+}
+
+/// What the sweeps ask of the sessions.
+#[async_trait]
+pub trait TempSessions: Send + Sync {
+    /// The id of every session listed. `Err` when they cannot be read: nothing is swept then.
+    async fn known_ids(&self) -> Result<Vec<String>, String>;
+    /// `Err` when the session's record cannot be read.
+    async fn standing(&self, id: &str) -> Result<Standing, String>;
+    /// Whether anything of the session may use its files now; `true` when that is not known.
+    async fn in_use(&self, id: &str) -> bool;
+    /// Looks at the session's TEMP from here on.
+    fn watch(&self, id: &str) -> Arc<dyn UnusedTemp>;
+    /// Deletes those of `candidates`, results of session `own`, that no stored conversation references; `listed`: the session is
+    /// stored. `false` when the references cannot be known now, of any session.
+    async fn prune_results(&self, own: &str, listed: bool, candidates: Vec<PathBuf>, cancel: &CancellationToken) -> bool;
+}
+
+/// One session's TEMP, watched.
+pub trait UnusedTemp: Send + Sync {
+    /// Runs `work` while no command of the session can begin; `false`, without running it, when the session is in use or a
+    /// command, a turn or a terminal of it ran since the watch began.
+    fn while_unused(&self, work: &mut dyn FnMut()) -> bool;
+}
+
+/// [`TempSessions`] of the running core.
+pub struct CoreTempSessions {
+    pub index: Arc<SqliteStore>,
+    pub directory: Arc<SessionDirectory>,
+    pub exec: Arc<ExecRuntime>,
+    pub terminal: Arc<mixdog_spawn::service::TerminalService>,
+    pub ownership: Arc<dyn Ownership>,
+    /// The commands an earlier core may have left running, read once; `None` until they were read whole.
+    pub earlier: Mutex<Option<Vec<(ThreadId, u32)>>>,
+}
+
+/// Whether the command of root process `pid` may still run: the process, or on Unix a member of the group it led.
+fn command_alive(pid: u32) -> bool {
+    use mixdog_core_session::session::agent_registry::restart::ProcessProbe;
+    if crate::os_probe::OsProbe.alive(u64::from(pid)) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: plain FFI call; signal 0 only checks that a member of the group exists.
+        let answered = i32::try_from(pid).is_ok_and(|pid| pid > 1 && unsafe { libc::kill(-pid, 0) } == 0);
+        // A group of another user's processes may not be signalled: it is there.
+        answered || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(not(unix))]
+    false
+}
+
+impl CoreTempSessions {
+    async fn earlier_command_runs(&self, id: &ThreadId) -> bool {
+        if lock(&self.earlier).is_none() {
+            let Some(commands) = self.exec.earlier_commands(&CancellationToken::new()).await else { return true };
+            *lock(&self.earlier) = Some(commands);
+        }
+        lock(&self.earlier).as_mut().is_none_or(|commands| {
+            commands.retain(|(_, pid)| command_alive(*pid));
+            commands.iter().any(|(owner, _)| owner == id)
+        })
+    }
+}
+
+struct CoreTemp {
+    directory: Arc<SessionDirectory>,
+    terminal: Arc<mixdog_spawn::service::TerminalService>,
+    id: ThreadId,
+    commands: TempWatch,
+    /// The version of the session's log as the watch began, which any turn since moves; `None` while it was written.
+    log: Option<u64>,
+    tabs: Vec<Tab>,
+}
+
+/// A terminal tab of the session, how much it had printed and whether its shell ended.
+type Tab = (mixdog_spawn::terminal::SessionTab, Option<(u64, bool)>);
+
+fn tabs_of(terminal: &mixdog_spawn::service::TerminalService, id: &ThreadId) -> Vec<Tab> {
+    let tabs = terminal.tabs();
+    let printed = |id: &str| tabs.subscribe_output(id).map(|output| *output.borrow());
+    tabs.session_tabs(id.as_str()).into_iter().map(|tab| (tab.clone(), printed(&tab.id))).collect()
+}
+
+impl CoreTemp {
+    fn watch(exec: &Arc<ExecRuntime>, terminal: &Arc<mixdog_spawn::service::TerminalService>, directory: &Arc<SessionDirectory>, id: ThreadId) -> Self {
+        Self {
+            commands: exec.watch_temp(&id),
+            log: mixdog_store::log_epoch::settled(id.as_str()),
+            tabs: tabs_of(terminal, &id),
+            directory: directory.clone(),
+            terminal: terminal.clone(),
+            id,
+        }
+    }
+}
+
+impl UnusedTemp for CoreTemp {
+    fn while_unused(&self, work: &mut dyn FnMut()) -> bool {
+        let ran = self.commands.while_unused(|| {
+            let tabs = tabs_of(&self.terminal, &self.id);
+            let still = self.log.is_some()
+                && mixdog_store::log_epoch::settled(self.id.as_str()) == self.log
+                && !self.directory.thread_working(&self.id)
+                && tabs == self.tabs
+                && !tabs.iter().any(|(tab, _)| tab.running);
+            if still {
+                work();
+            }
+            still
+        });
+        ran.unwrap_or(false)
+    }
+}
+
+#[async_trait]
+impl TempSessions for CoreTempSessions {
+    async fn known_ids(&self) -> Result<Vec<String>, String> {
+        self.index.sweep_session_ids().await.map_err(|error| error.to_string())
+    }
+
+    async fn standing(&self, id: &str) -> Result<Standing, String> {
+        use mixdog_core_session::session::sub_agent_retention::member;
+        use mixdog_core_session::session::turn_ended_at;
+        let header = self.directory.try_stored_header(&ThreadId::from(id)).await.map_err(|error| format!("{error:?}"))?;
+        let header = header.ok_or_else(|| "its record was not read".to_owned())?;
+        let Some(agent) = member(id, &header) else { return Ok(Standing::Conversation) };
+        let ended = agent.last_active.max(turn_ended_at(&header));
+        let mut heard = true;
+        for parent in &agent.parent_ids {
+            heard = heard && self.directory.heard_by(&ThreadId::from(parent.as_str()), ended).await;
+        }
+        Ok(Standing::Agent { ended: SystemTime::UNIX_EPOCH + Duration::from_millis(ended as u64), heard })
+    }
+
+    async fn in_use(&self, id: &str) -> bool {
+        let thread = ThreadId::from(id);
+        self.directory.thread_or_its_work_running(&thread).await
+            || self.exec.may_use_temp(&thread)
+            || self.terminal.tabs().session_tabs(id).iter().any(|tab| tab.running)
+            || self.earlier_command_runs(&thread).await
+    }
+
+    fn watch(&self, id: &str) -> Arc<dyn UnusedTemp> {
+        Arc::new(CoreTemp::watch(&self.exec, &self.terminal, &self.directory, ThreadId::from(id)))
+    }
+
+    async fn prune_results(&self, own: &str, listed: bool, candidates: Vec<PathBuf>, cancel: &CancellationToken) -> bool {
+        let ownership = self.ownership.clone();
+        let ours = Arc::new(move || ownership.revalidate().is_ok());
+        self.directory.prune_stored_tool_results(&ThreadId::from(own), listed, candidates, ours, cancel).await
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One entry directly in a session's TEMP.
+struct Entry {
+    name: OsString,
+    bytes: u64,
+    /// The latest of any change in it and of its arrival in TEMP, as the file system tells: the order entries go in.
+    changed: SystemTime,
+    /// That, or the first sweep that saw it when later: what its age counts from.
+    touched: SystemTime,
+}
+
+/// What a session's TEMP holds.
+#[derive(Default)]
+struct Held {
+    entries: Vec<Entry>,
+    /// Entries part of which cannot be read: they stay.
+    unmeasured: usize,
+}
+
+/// A conversation's TEMP after its own rules: what stays in it.
+struct Left {
+    id: String,
+    folder: PathBuf,
+    watch: Arc<dyn UnusedTemp>,
+    entries: Vec<Entry>,
+}
+
+pub struct TempSweeper {
+    data_dir: PathBuf,
+    lane: MaintenanceIo,
+    ownership: Arc<dyn Ownership>,
+    /// Off while an earlier version's sessions convert: what their transcripts reference is not known until then.
+    migration_ready: Arc<AtomicBool>,
+    sessions: Arc<dyn TempSessions>,
+    /// Sessions whose TEMP could not be judged yet, and when each is looked at again.
+    owed: Mutex<HashMap<String, tokio::time::Instant>>,
+    /// One sweep at a time.
+    #[allow(clippy::disallowed_types, reason = "held across a whole sweep, which awaits lane jobs")]
+    sweeping: tokio::sync::Mutex<()>,
+}
+
+/// The sweeper as the low-disk check calls it: waited for until the core serves, since an answer of nothing freed would keep
+/// the check from asking again for a day.
+pub struct LateTemps(pub tokio::sync::watch::Receiver<Option<Arc<TempSweeper>>>);
+
+#[async_trait]
+impl mixdog_core_base::disk_watch::Reclaim for LateTemps {
+    async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+        let mut bound = self.0.clone();
+        let sweeper = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return 0,
+            bound = bound.wait_for(Option::is_some) => bound.ok().and_then(|sweeper| sweeper.clone()),
+        };
+        match sweeper {
+            Some(sweeper) => sweeper.reclaim_for_space(cancel).await,
+            None => 0,
+        }
+    }
+}
+
+impl TempSweeper {
+    #[allow(clippy::disallowed_types, reason = "see TempSweeper::sweeping")]
+    pub fn new(data_dir: &Path, lane: MaintenanceIo, ownership: Arc<dyn Ownership>, migration_ready: Arc<AtomicBool>, sessions: Arc<dyn TempSessions>) -> Self {
+        let sweeping = tokio::sync::Mutex::new(());
+        Self { data_dir: data_dir.to_path_buf(), lane, ownership, migration_ready, sessions, owed: Mutex::default(), sweeping }
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn sessions(&self) -> &Arc<dyn TempSessions> {
+        &self.sessions
+    }
+
+    /// Sweeps until `stop`: every TEMP hourly, those that could not be judged then when they are due, and the tool results
+    /// daily, all first once the start has settled.
+    pub async fn run(self: Arc<Self>, _started: crate::startup::Started, stop: CancellationToken) {
+        let mut temps_due = tokio::time::Instant::now() + crate::session_sweep::CLEANUP_INTERVAL;
+        let mut results_due = temps_due;
+        let mut tick = mixdog_rt::time::interval_at(tokio::time::Instant::now() + RETRY_EVERY, RETRY_EVERY);
+        tick.set_missed_tick_behavior(mixdog_rt::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => return,
+                _ = tick.tick() => {}
+            }
+            let pass = Pass::new(STANDING, &stop);
+            let now = tokio::time::Instant::now();
+            {
+                let _one = self.sweeping.lock().await;
+                if now >= temps_due {
+                    self.sweep_temps(&pass).await;
+                    temps_due = now + TEMPS_EVERY;
+                } else {
+                    self.sweep_owed(&pass).await;
+                }
+                if now >= results_due && self.migration_ready.load(Ordering::Acquire) {
+                    self.sweep_results(&pass).await;
+                    results_due = now + RESULTS_EVERY;
+                }
+            }
+            let bytes = pass.freed();
+            if bytes > 0 {
+                tracing::info!(bytes, "temporary files of sessions were removed");
+            }
+        }
+    }
+
+    /// Frees what the sweeps would, without their age and size limits: everything disposable that is not in use. A tool result
+    /// written or used again in the last ten minutes counts as in use (`PRUNE_MIN_AGE_MS`), as does the TEMP of a sub-agent
+    /// whose parent has not ended a turn since its report. The bytes freed, what was freed before `cancel` fired included.
+    pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
+        let _one = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return 0,
+            one = self.sweeping.lock() => one,
+        };
+        let pass = Pass::new(FOR_SPACE, cancel);
+        self.sweep_temps(&pass).await;
+        self.sweep_results(&pass).await;
+        pass.freed()
+    }
+
+    fn owe(&self, id: &str, wait: Duration) {
+        lock(&self.owed).insert(id.to_owned(), tokio::time::Instant::now() + wait);
+    }
+
+    async fn sweep_owed(&self, pass: &Pass) {
+        let now = tokio::time::Instant::now();
+        let due: Vec<String> = lock(&self.owed).extract_if(|_, at| *at <= now).map(|(id, _)| id).collect();
+        for id in due {
+            if let Some(folder) = session_scratch_dir(&self.data_dir, &id) {
+                self.sweep_session(id, folder, pass).await;
+            }
+        }
+    }
+
+    async fn sweep_temps(&self, pass: &Pass) {
+        let Ok(ids) = self.sessions.known_ids().await else { return };
+        lock(&self.owed).clear();
+        let mut sessions = Vec::new();
+        for (id, folder) in self.with_temp(ids, pass).await {
+            if pass.cancel.is_cancelled() {
+                return;
+            }
+            sessions.extend(self.sweep_session(id, folder, pass).await);
+        }
+        let total: u64 = sessions.iter().flat_map(|left| &left.entries).map(|entry| entry.bytes).sum();
+        let mut over = total.saturating_sub(pass.limits.total_bytes);
+        let mut oldest: Vec<(usize, &Entry)> = sessions
+            .iter()
+            .enumerate()
+            .flat_map(|(at, left)| left.entries.iter().map(move |entry| (at, entry)))
+            .filter(|(_, entry)| rested(entry, pass))
+            .collect();
+        oldest.sort_by_key(|(_, entry)| entry.changed);
+        let mut going: BTreeMap<usize, Vec<OsString>> = BTreeMap::new();
+        for (at, entry) in oldest {
+            if over == 0 {
+                break;
+            }
+            over = over.saturating_sub(entry.bytes);
+            going.entry(at).or_default().push(entry.name.clone());
+        }
+        for (at, names) in going {
+            let left = &sessions[at];
+            self.free(&left.id, &left.folder, left.watch.clone(), names, pass).await;
+        }
+    }
+
+    /// The sessions of `ids` whose TEMP holds anything, or whose entries taken out are not all deleted.
+    async fn with_temp(&self, ids: Vec<String>, pass: &Pass) -> Vec<(String, PathBuf)> {
+        let data = self.data_dir.clone();
+        let job = move |lane: &InLane<MaintenanceIo>| {
+            let holds = |folder: &Path| {
+                let Some(temp) = CommandTemp::of(lane, folder) else { return false };
+                let filled = |dir: PathBuf| {
+                    mixdog_statefile::link_below(lane, &data, &dir).is_none()
+                        && mixdog_fsio::read_dir(lane, &dir).is_ok_and(|mut entries| entries.next().is_some())
+                };
+                filled(temp.dir()) || filled(temp.taken_out())
+            };
+            let folders = ids.into_iter().filter_map(|id| session_scratch_dir(&data, &id).map(|folder| (id, folder)));
+            folders.inspect(|_| mixdog_rt::job_progress()).filter(|(_, folder)| holds(folder)).collect()
+        };
+        on_lane(self.lane, &pass.cancel, job).await.unwrap_or_default()
+    }
+
+    /// A finished sub-agent's TEMP goes whole; of a conversation's go the entries `pass`'s limits for one session name
+    /// ([`due`]). What stays of a conversation's; `None` when nothing goes now or stays, or the session is owed.
+    async fn sweep_session(&self, id: String, folder: PathBuf, pass: &Pass) -> Option<Left> {
+        // The watch comes before every question: what runs or ends after an answer is seen by it.
+        let watch = self.sessions.watch(&id);
+        if self.sessions.in_use(&id).await {
+            self.owe(&id, RETRY_EVERY);
+            return None;
+        }
+        let whole = match self.sessions.standing(&id).await {
+            Ok(Standing::Conversation) => false,
+            Ok(Standing::Agent { heard: false, .. }) => {
+                self.owe(&id, PARENT_EVERY);
+                return None;
+            }
+            Ok(Standing::Agent { ended, heard: true }) => {
+                let left = pass.limits.agent_rest.saturating_sub(pass.now.duration_since(ended).unwrap_or_default());
+                if !left.is_zero() {
+                    self.owe(&id, left);
+                    return None;
+                }
+                true
+            }
+            Err(error) => {
+                tracing::debug!(id, error, "a session's TEMP is left: what the session is could not be read");
+                return None;
+            }
+        };
+        let (data, scratch, ownership, now) = (self.data_dir.clone(), folder.clone(), self.ownership.clone(), pass.now);
+        let looked =
+            move |lane: &InLane<MaintenanceIo>| if ownership.revalidate().is_ok() { held(lane, &data, &scratch, !whole, now) } else { Held::default() };
+        let Held { entries, unmeasured } = on_lane(self.lane, &pass.cancel, looked).await.ok()?;
+        if unmeasured > 0 {
+            tracing::warn!(id, unmeasured, "entries of a session's TEMP are left: part of them cannot be read");
+        }
+        let (going, staying) = if whole { (entries, Vec::new()) } else { due(entries, pass) };
+        let going = going.into_iter().map(|entry| entry.name).collect();
+        if !self.free(&id, &folder, watch.clone(), going, pass).await {
+            self.owe(&id, RETRY_EVERY);
+            return None;
+        }
+        Some(Left { id, folder, watch, entries: staying })
+    }
+
+    /// Takes `names` out of the session's TEMP and deletes them, with what an earlier sweep took out and could not delete.
+    /// `false` when the session came into use, or this core no longer owns the data directory: nothing was taken out.
+    async fn free(&self, id: &str, folder: &Path, watch: Arc<dyn UnusedTemp>, names: Vec<OsString>, pass: &Pass) -> bool {
+        if !names.is_empty() && self.sessions.in_use(id).await {
+            return false;
+        }
+        let (data, folder, ownership, pass) = (self.data_dir.clone(), folder.to_path_buf(), self.ownership.clone(), pass.clone());
+        let cancel = pass.cancel.clone();
+        let job = move |lane: &InLane<MaintenanceIo>| {
+            let Some(temp) = CommandTemp::of(lane, &folder) else { return true };
+            if ownership.revalidate().is_err() {
+                return false;
+            }
+            let dir = temp.dir();
+            if !names.is_empty() && !watch.while_unused(&mut || take_out(lane, &data, &dir, &temp.taken_out(), &names)) {
+                return false;
+            }
+            remove_folder(lane, &data, &temp.taken_out(), &pass.cancel, &pass.freed);
+            true
+        };
+        on_lane(self.lane, &cancel, job).await.unwrap_or(false)
+    }
+
+    async fn sweep_results(&self, pass: &Pass) {
+        if !self.migration_ready.load(Ordering::Acquire) {
+            return;
+        }
+        let Ok(ids) = self.sessions.known_ids().await else { return };
+        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        for id in ids {
+            owners.entry(segment_key(&safe_segment(&id))).or_default().push(id);
+        }
+        let (data, now, untouched) = (self.data_dir.clone(), pass.now, pass.limits.results_untouched);
+        let Ok(folders) = on_lane(self.lane, &pass.cancel, move |lane| old_results(lane, &data, now, untouched)).await else { return };
+        for (segment, files) in folders {
+            if pass.cancel.is_cancelled() || self.ownership.revalidate().is_err() {
+                return;
+            }
+            let (own, listed) = match owners.get(&segment_key(&segment)).map(Vec::as_slice) {
+                None => (segment.as_str(), false),
+                Some([own]) => (own.as_str(), true),
+                // Whose they are is not certain.
+                Some(_) => continue,
+            };
+            let candidates = files.iter().map(|(path, _)| path.clone()).collect();
+            let known = self.sessions.prune_results(own, listed, candidates, &pass.cancel).await;
+            let gone = move |lane: &InLane<MaintenanceIo>| -> u64 {
+                files.iter().filter(|(path, _)| matches!(mixdog_fsio::exists(lane, path), Ok(false))).map(|(_, bytes)| *bytes).sum()
+            };
+            pass.freed.fetch_add(on_lane(self.lane, &CancellationToken::new(), gone).await.unwrap_or(0), Ordering::Relaxed);
+            if !known {
+                return;
+            }
+        }
+    }
+}
+
+/// Whether nothing in `entry` changed so lately that a limit of size leaves it.
+fn rested(entry: &Entry, pass: &Pass) -> bool {
+    pass.now.duration_since(entry.touched).unwrap_or_default() >= pass.limits.quota_rest
+}
+
+/// The entries of a conversation's TEMP that go, and those that stay.
+fn due(mut entries: Vec<Entry>, pass: &Pass) -> (Vec<Entry>, Vec<Entry>) {
+    entries.sort_by_key(|entry| entry.changed);
+    let mut held: u64 = entries.iter().map(|entry| entry.bytes).sum();
+    entries.into_iter().partition(|entry| {
+        let old = pass.now.duration_since(entry.touched).unwrap_or_default() >= pass.limits.untouched;
+        let goes = old || (held > pass.limits.session_bytes && rested(entry, pass));
+        if goes {
+            held -= entry.bytes;
+        }
+        goes
+    })
+}
+
+/// When `path` last changed or came to its name: a file unpacked, moved or linked in keeps older times, but not the time the
+/// file system noted the change itself. `None` when it cannot be read.
+fn arrived_at(lane: &InLane<MaintenanceIo>, path: &Path, meta: &std::fs::Metadata) -> Option<SystemTime> {
+    #[cfg(unix)]
+    let noted = {
+        let _ = (lane, path);
+        Some(SystemTime::UNIX_EPOCH + Duration::from_secs(u64::try_from(std::os::unix::fs::MetadataExt::ctime(meta)).unwrap_or(0)))
+    };
+    #[cfg(windows)]
+    let noted = change_time(lane, path);
+    noted.map(|noted| noted.max(changed_at(meta)))
+}
+
+#[cfg(windows)]
+fn change_time(lane: &InLane<MaintenanceIo>, path: &Path) -> Option<SystemTime> {
+    use std::os::windows::io::AsRawHandle;
+
+    use windows_sys::Win32::Storage::FileSystem as fs;
+    /// 1970 in the file system's 100 ns ticks since 1601.
+    const UNIX_TICKS: u64 = 116_444_736_000_000_000;
+    let file = mixdog_fsio::OpenOptions::new()
+        .access_mode(fs::FILE_READ_ATTRIBUTES)
+        .share_mode(fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE)
+        .custom_flags(fs::FILE_FLAG_BACKUP_SEMANTICS | fs::FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(lane, path)
+        .ok()?;
+    let mut info = fs::FILE_BASIC_INFO::default();
+    let size = u32::try_from(std::mem::size_of::<fs::FILE_BASIC_INFO>()).ok()?;
+    // SAFETY: the handle is open for the call, and `info` is a plain out struct of the size told.
+    let read = unsafe { fs::GetFileInformationByHandleEx(file.as_raw_handle(), fs::FileBasicInfo, std::ptr::from_mut(&mut info).cast(), size) };
+    let ticks = u64::try_from(info.ChangeTime).unwrap_or(0).saturating_sub(UNIX_TICKS);
+    (read != 0).then(|| SystemTime::UNIX_EPOCH + Duration::from_nanos(ticks.saturating_mul(100)))
+}
+
+fn changed_at(meta: &std::fs::Metadata) -> SystemTime {
+    let time = |at: std::io::Result<SystemTime>| at.unwrap_or(SystemTime::UNIX_EPOCH);
+    time(meta.modified()).max(time(meta.created()))
+}
+
+/// The bytes the removal of this name frees: none of a link, or while the file has another name.
+fn freed_by(meta: &std::fs::Metadata) -> u64 {
+    if !meta.is_file() {
+        return 0;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(meta) > 1 {
+        return 0;
+    }
+    meta.len()
+}
+
+/// Whether something is mounted at or below `path` (real path); `true` when the mounts cannot be told.
+fn mounted(mounts: Option<&[PathBuf]>, path: &Path) -> bool {
+    mounts.is_none_or(|mounts| mounts.iter().any(|point| point.starts_with(path)))
+}
+
+/// What the TEMP of the scratch folder `scratch` holds, with sizes and latest changes where `measured`. Nothing through a link,
+/// and no entry something is mounted in.
+fn held(lane: &InLane<MaintenanceIo>, data: &Path, scratch: &Path, measured: bool, now: SystemTime) -> Held {
+    let mut found = Held::default();
+    let Some(mut temp) = CommandTemp::of(lane, scratch) else { return found };
+    let dir = temp.dir();
+    if mixdog_statefile::link_below(lane, data, &dir).is_some() {
+        return found;
+    }
+    // The real path, which on Windows reaches below the path limit.
+    let (Ok(real), Ok(listed)) = (mixdog_fsio::canonicalize(lane, &dir), mixdog_fsio::read_dir(lane, &dir)) else { return found };
+    let mounts = mixdog_workspace::localfs::mount_points();
+    let names: Vec<OsString> = listed.flatten().map(|entry| entry.file_name()).filter(|name| !mounted(mounts.as_deref(), &real.join(name))).collect();
+    if !measured {
+        found.entries = names.into_iter().map(|name| Entry { name, bytes: 0, changed: SystemTime::UNIX_EPOCH, touched: SystemTime::UNIX_EPOCH }).collect();
+        return found;
+    }
+    let keys: Vec<String> = names.iter().map(|name| name.to_string_lossy().into_owned()).collect();
+    let seen = temp.seen(lane, &keys, now);
+    for (name, key) in names.into_iter().zip(keys) {
+        match measure(lane, real.join(&name)) {
+            Some((bytes, changed)) => {
+                let touched = seen.get(&key).map_or(changed, |seen| changed.max(*seen));
+                found.entries.push(Entry { name, bytes, changed, touched });
+            }
+            None => found.unmeasured += 1,
+        }
+    }
+    found
+}
+
+/// The size of `path` and all below it, links not followed, and when anything of it last changed or came in; `None` when part
+/// of it cannot be read. A name that comes into a folder is a change of the folder, so only folders and `path` are asked when.
+fn measure(lane: &InLane<MaintenanceIo>, path: PathBuf) -> Option<(u64, SystemTime)> {
+    let meta = mixdog_fsio::symlink_metadata(lane, &path).ok()?;
+    let (mut bytes, mut touched) = (0u64, arrived_at(lane, &path, &meta)?);
+    let mut unread = vec![(path, meta)];
+    while let Some((path, meta)) = unread.pop() {
+        mixdog_rt::job_progress();
+        if !meta.is_dir() {
+            bytes = bytes.saturating_add(meta.len());
+            touched = touched.max(changed_at(&meta));
+            continue;
+        }
+        touched = touched.max(arrived_at(lane, &path, &meta)?);
+        for entry in mixdog_fsio::read_dir(lane, &path).ok()? {
+            let path = entry.ok()?.path();
+            let meta = mixdog_fsio::symlink_metadata(lane, &path).ok()?;
+            unread.push((path, meta));
+        }
+    }
+    Some((bytes, touched))
+}
+
+/// Moves `names` from `dir` to `out`. One that cannot move is in use or was mounted on: it stays.
+fn take_out(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, out: &Path, names: &[OsString]) {
+    let _ = mixdog_fsio::create_dir(lane, out);
+    if [dir, out].into_iter().any(|folder| mixdog_statefile::link_below(lane, data, folder).is_some()) {
+        return;
+    }
+    let (Ok(dir), Ok(out)) = (mixdog_fsio::canonicalize(lane, dir), mixdog_fsio::canonicalize(lane, out)) else { return };
+    let mounts = mixdog_workspace::localfs::mount_points();
+    for name in names.iter().filter(|name| !mounted(mounts.as_deref(), &dir.join(name))) {
+        mixdog_rt::job_progress();
+        let id = uuid::Uuid::now_v7().simple().to_string();
+        let _ = mixdog_fsio::rename(lane, dir.join(name), out.join(&id[id.len() - 12..]));
+    }
+}
+
+/// Removes `dir`, a folder under `data`, and all it holds; whether it is gone. A link, `dir` itself included, is removed and what
+/// it leads to left alone; nothing is removed through a link on the way to `dir`, or where something is mounted below it. What
+/// cannot be removed is passed over and the rest goes.
+pub(crate) fn remove_folder(lane: &InLane<MaintenanceIo>, data: &Path, dir: &Path, stop: &CancellationToken, freed: &AtomicU64) -> bool {
+    let unlink = |path: &Path| mixdog_fsio::remove_file(lane, path).or_else(|_| mixdog_fsio::remove_dir(lane, path)).is_ok();
+    match mixdog_statefile::link_below(lane, data, dir) {
+        Some(link) if link == dir && mixdog_fsio::is_symlink(lane, dir) => return unlink(dir),
+        Some(_) => return false,
+        None => {}
+    }
+    let Ok(real) = mixdog_fsio::canonicalize(lane, dir) else { return false };
+    if mounted(mixdog_workspace::localfs::mount_points().as_deref(), &real) {
+        return false;
+    }
+    // Each folder comes up twice: to remove what it holds, then, everything pushed after it done, to be removed itself, with
+    // the bytes of its files that would not go one by one.
+    let mut folders: Vec<(PathBuf, Option<u64>)> = vec![(real, None)];
+    while let Some((path, visited)) = folders.pop() {
+        mixdog_rt::job_progress();
+        if stop.is_cancelled() {
+            return false;
+        }
+        if let Some(refused) = visited {
+            // Windows refuses a read-only file by itself, not as part of its folder; clearing the attribute would clear it on
+            // the file's other hard links too.
+            let removed = if cfg!(windows) { mixdog_fsio::remove_dir_all(lane, &path) } else { mixdog_fsio::remove_dir(lane, &path) };
+            if removed.is_ok() {
+                freed.fetch_add(refused, Ordering::Relaxed);
+            }
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            // A read-only folder (a Go module cache) lets nothing in it go.
+            use std::os::unix::fs::PermissionsExt;
+            let _ = mixdog_fsio::set_permissions(lane, &path, std::fs::Permissions::from_mode(0o700));
+        }
+        let Ok(listed) = mixdog_fsio::read_dir(lane, &path) else { continue };
+        let (mut below, mut refused) = (Vec::new(), 0u64);
+        for entry in listed.flatten() {
+            mixdog_rt::job_progress();
+            if stop.is_cancelled() {
+                return false;
+            }
+            let path = entry.path();
+            let Ok(meta) = mixdog_fsio::symlink_metadata(lane, &path) else { continue };
+            if meta.is_dir() {
+                below.push((path, None));
+            } else if unlink(&path) {
+                freed.fetch_add(freed_by(&meta), Ordering::Relaxed);
+            } else {
+                refused = refused.saturating_add(freed_by(&meta));
+            }
+        }
+        folders.push((path, Some(refused)));
+        folders.append(&mut below);
+    }
+    matches!(mixdog_fsio::exists(lane, dir), Ok(false))
+}
+
+/// The results of each folder of `<data>/tool-results` unchanged for `untouched`, with their size. Only the files a session's
+/// results are, in folders named as sessions' are.
+fn old_results(lane: &InLane<MaintenanceIo>, data: &Path, now: SystemTime, untouched: Duration) -> Vec<(String, Vec<(PathBuf, u64)>)> {
+    let root = data.join("tool-results");
+    let mut found = Vec::new();
+    for segment in mixdog_statefile::list_dir(lane, &root).unwrap_or_default() {
+        let folder = root.join(&segment);
+        if safe_segment(&segment) != segment || mixdog_statefile::link_below(lane, data, &folder).is_some() {
+            continue;
+        }
+        let Ok(listed) = mixdog_fsio::read_dir(lane, &folder) else { continue };
+        let old = |path: &Path| {
+            mixdog_rt::job_progress();
+            let meta = mixdog_fsio::symlink_metadata(lane, path).ok().filter(std::fs::Metadata::is_file)?;
+            let old = |at: SystemTime| now.duration_since(at).unwrap_or_default() >= untouched;
+            (old(changed_at(&meta)) && old(arrived_at(lane, path, &meta)?)).then_some(meta.len())
+        };
+        let results = listed.flatten().map(|entry| entry.path()).filter(|path| path.extension().is_some_and(|extension| extension == "txt"));
+        let files: Vec<(PathBuf, u64)> = results.filter_map(|path| old(&path).map(|bytes| (path, bytes))).collect();
+        if !files.is_empty() {
+            found.push((segment, files));
+        }
+    }
+    found
+}
+
+#[path = "temp_sweep_chosen.rs"]
+mod chosen;
+pub use chosen::ClearRefusal;
+pub use chosen::Scratch;
+pub use chosen::ScratchPart;
+
+#[cfg(test)]
+#[path = "temp_sweep_tests.rs"]
+mod tests;

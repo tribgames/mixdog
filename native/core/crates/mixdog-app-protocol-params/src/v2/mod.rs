@@ -8,4 +8,5 @@ pub mod op;
 pub mod params;
 pub mod shell_prompt;
 pub mod statusline;
+pub mod storage;
 pub mod thread;

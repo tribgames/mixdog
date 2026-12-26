@@ -111,6 +111,7 @@ export type SettingsCategory =
   | 'plugins'
   | 'skills'
   | 'system'
+  | 'storage'
   | 'developer'
   | 'shortcuts'
   | 'credits'
@@ -265,6 +266,13 @@ export const SETTINGS_CATEGORIES = [
     label: 'System',
     group: 'Support',
     items: ['update'],
+  },
+  // What the app's data takes on disk, and deleting it; plain "Storage" is a browser page's in the catalogs.
+  {
+    value: 'storage',
+    label: 'Settings: Storage',
+    group: 'Support',
+    items: [],
   },
   // Runtime-driven developer toggles, grouped into headed sub-categories.
   {

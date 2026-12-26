@@ -105,9 +105,13 @@ struct Server {
 }
 
 async fn server(store: Arc<dyn SecretStore>) -> Server {
+    server_with(store, Smtp::gmail()).await
+}
+
+async fn server_with(store: Arc<dyn SecretStore>, smtp: Smtp) -> Server {
     let mut imap = Imap::gmail();
     imap.extra = Some(Arc::new(gmail) as Extra);
-    let rig = rig(imap, Smtp::gmail(), quick()).await;
+    let rig = rig(imap, smtp, quick()).await;
     Server {
         mcp: GmailMcp::new(Arc::new(rig.verifier), store),
         imap_log: rig.imap_log,
@@ -350,6 +354,19 @@ async fn send_email_talks_smtp_stuffs_dots_and_reports_the_message_id() {
     assert_eq!(server.error("send_email", json!({ "subject": "x", "body": "y" })).await, "to is required");
     assert_eq!(server.error("send_email", json!({ "to": "a@x.org\nb@x.org", "subject": "x", "body": "y" })).await, "to must be one line");
     assert_eq!(server.error("send_email", json!({ "to": "a@x.org", "subject": "x\ny", "body": "y" })).await, "subject must be one line");
+}
+
+#[tokio::test]
+async fn send_email_names_the_recipients_the_server_refused() {
+    let mut smtp = Smtp::gmail();
+    smtp.unknown = vec!["b@y.org".into(), "gone@x.org".into()];
+    let server = server_with(stored().await, smtp).await;
+    let text = server.text("send_email", json!({ "to": "a@x.org, b@y.org", "subject": "Hi", "body": "one" })).await;
+    assert!(text.starts_with("Sent (message <"), "{text}");
+    assert!(text.ends_with(" Not delivered to: b@y.org (550 5.1.1 No such user)."), "{text}");
+
+    let none = server.error("send_email", json!({ "to": "b@y.org, gone@x.org", "subject": "Hi", "body": "one" })).await;
+    assert!(none.contains("b@y.org (550 5.1.1 No such user), gone@x.org (550 5.1.1 No such user)"), "{none}");
 }
 
 #[tokio::test]

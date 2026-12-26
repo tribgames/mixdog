@@ -344,10 +344,20 @@ impl ProjectService {
         self.worktrees.run_worktree_cleanup(&self.sessions, &self.cleanup_options(input, true), cancel).await
     }
 
+    /// Every managed worktree with who keeps it and what git says of it (`list_managed`), snapshots included.
+    pub async fn inspected_worktrees(&self, cancel: &CancellationToken) -> Result<Vec<Value>, ScmFailure> {
+        self.worktrees.list_managed(&(self.live)(), &self.sessions.stored_session_ids().await?, true, false, cancel).await
+    }
+
+    /// [`Self::inspected_worktrees`] of one entry; `None` when it is gone.
+    pub async fn inspected_worktree(&self, id: &str, cancel: &CancellationToken) -> Result<Option<Value>, ScmFailure> {
+        self.worktrees.inspect_managed(id, &(self.live)(), &self.sessions.stored_session_ids().await?, cancel).await
+    }
+
     /// Delete managed worktree `entryId` from the worktree list, whoever owns it: a live owner or a
     /// session or background command working in the folder refuses; dirty or unmerged work needs
     /// `force`.
-    async fn delete_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
+    pub async fn delete_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
         let input = fields(input, "entryId")?;
         let entry_id = text_of(&input, "entryId");
         let live = (self.live)();
@@ -372,6 +382,11 @@ impl ProjectService {
         let retained = self.sessions.stored_session_ids().await?;
         let removed = self.worktrees.remove_orphaned(entry_id.as_deref().unwrap_or_default(), flag(&input, "force"), &live, &retained, true, cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": folder }))
+    }
+
+    /// [`Self::delete_worktree`] for the storage page.
+    pub async fn delete_worktree_entry(&self, id: &str, force: bool, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
+        self.delete_worktree(&json!({ "entryId": id, "force": force }), cancel).await
     }
 
     /// Make the retired worktree `entryId` again now.

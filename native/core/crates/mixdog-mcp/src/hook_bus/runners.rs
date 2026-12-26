@@ -32,6 +32,7 @@ use mixdog_js::json_stringify;
 use mixdog_js::value_to_string;
 use mixdog_protocol::ProcessHandle;
 use mixdog_tools::exec::codepage::decode_shell_bytes;
+use mixdog_tools::exec::codepage::host_ansi;
 use mixdog_tools::exec::codepage::host_oem;
 use mixdog_tools::exec::signal_name;
 use serde_json::Value;
@@ -88,6 +89,19 @@ fn spawn_spec(handler: &HookHandler, project: &str, plugin_data: &str, plugin_ro
     } else {
         (if cfg!(windows) { "bash.exe" } else { "bash" }.to_owned(), vec!["-lc".into(), command])
     })
+}
+
+/// The payload as JSON in ASCII, which a hook reads alike in every code page.
+fn hook_input(payload: &Value) -> Vec<u8> {
+    let json = json_stringify(payload);
+    let mut out = String::with_capacity(json.len());
+    for unit in json.encode_utf16() {
+        match u8::try_from(unit) {
+            Ok(byte) if byte.is_ascii() => out.push(char::from(byte)),
+            _ => out.push_str(&format!("\\u{unit:04x}")),
+        }
+    }
+    out.into_bytes()
 }
 
 /// Tree-kills the child when dropped before it exited.
@@ -413,6 +427,57 @@ mod tests {
         assert!(run.stderr.contains("keep going"), "{}", run.stderr);
     }
 
+    /// A legacy program writes in the system's OEM code page ("한글" in CP949 on a Korean Windows): its output reads as its
+    /// errors do.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_hook_writing_in_the_oem_code_page_is_decoded_on_both_streams() {
+        let write = |stream: &str| format!("$s = [Console]::OpenStandard{stream}(); $s.Write([byte[]](0xC7,0xD1,0xB1,0xDB), 0, 4); $s.Flush(); ");
+        let script = write("Output") + &write("Error");
+        let run = run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &Value::Null).await;
+        assert_eq!(run.exit_code, 0, "{}", run.stderr);
+        assert_eq!(run.stdout, run.stderr);
+        if host_oem() == Some("euc-kr") {
+            assert_eq!(run.stdout, "한글");
+        }
+    }
+
+    /// What the hook reads is the payload whatever code page its shell reads in, and what it writes in UTF-8 comes back as it is.
+    #[cfg(windows)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_powershell_hook_reads_its_payload_in_any_code_page() {
+        let text = "é 한글 日本 😀";
+        let script = "$t = ([Console]::In.ReadToEnd() | ConvertFrom-Json).text; $b = [Text.Encoding]::UTF8.GetBytes($t); \
+                      $s = [Console]::OpenStandardOutput(); $s.Write($b, 0, $b.Length); $s.Flush()";
+        let run =
+            run_hook(&local_runner(), serde_json::json!({"command": script, "shell": "powershell", "timeout": 60}), &serde_json::json!({"text": text})).await;
+        assert_eq!((run.exit_code, run.stdout.as_str()), (0, text), "{}", run.stderr);
+    }
+
+    /// Nothing stands before a hook's command: PowerShell takes some statements only as the first.
+    #[test]
+    fn a_shell_hook_starts_with_its_own_command() {
+        for command in ["# why\nparam($a) 'ok'", "[CmdletBinding()] param() 'ok'", "param($a) 'ok'", "using namespace System.Text\n'ok'", "chcp"] {
+            let handler = HookHandler {
+                raw: serde_json::json!({"command": command, "shell": "powershell"}),
+                source: std::path::PathBuf::new(),
+                plugin_root: None,
+                plugin_data: None,
+                untrusted: false,
+            };
+            let (_, args) = spawn_spec(&handler, "", "", "").unwrap();
+            assert_eq!(args, ["-NoProfile", "-NonInteractive", "-Command", command]);
+        }
+    }
+
+    #[test]
+    fn the_payload_is_ascii_and_the_same_json() {
+        let payload = serde_json::json!({"text": "a\\ \"é\" 한글 😀\n", "ключ": 1});
+        let input = hook_input(&payload);
+        assert!(input.is_ascii());
+        assert_eq!(serde_json::from_slice::<Value>(&input).unwrap(), payload);
+    }
+
     /// An async hook that never reads a payload larger than its pipe does not hold the caller: the write is started and the
     /// run returns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -466,7 +531,7 @@ impl CommandRunner {
         let timeout = handler_timeout(&handler.raw, ctx.event);
         let detached = handler.raw.get("async") == Some(&Value::Bool(true));
         // Serialized before the spawn: nothing stands between the start and the subscription to the output.
-        let input = json_stringify(ctx.payload).into_bytes();
+        let input = hook_input(ctx.payload);
         let handle = self.handle();
         let request = SpawnRequest {
             handle: handle.clone(),
@@ -532,8 +597,9 @@ impl CommandRunner {
             return HandlerRun::failed(format!("could not write the hook input: {error:?}"), false);
         }
         guard.armed = false;
-        let stdout = String::from_utf8_lossy(&stdout).into_owned();
-        let stderr_text = decode_shell_bytes(&stderr, host_oem());
+        let page = host_oem().or_else(host_ansi);
+        let stdout = decode_shell_bytes(&stdout, page);
+        let stderr_text = decode_shell_bytes(&stderr, page);
         let Some(exit) = exit else { return HandlerRun::failed("hook process events ended without an exit", false) };
         if exit.killed == Some(KillReason::TimeLimit) {
             return HandlerRun {

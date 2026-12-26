@@ -20,7 +20,7 @@ function client() {
       heard();
       return () => listeners.delete(listener);
     },
-    store: { section: () => null, subscribe: () => () => undefined },
+    store: { section: () => null, appFeed: () => undefined, subscribe: () => () => undefined },
     server: { platformOs: 'windows' },
     output: (id, text) => {
       const notification = {

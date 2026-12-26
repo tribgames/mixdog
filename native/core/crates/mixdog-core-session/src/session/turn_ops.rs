@@ -252,10 +252,14 @@ pub trait SideQuestions: Send + Sync {
     }
 }
 
-/// The stored transcripts of the copies of a session's conversation in other sessions (`offloadCopies`), serialized
-/// as `JSON.stringify` writes them: awaited by a prune only once an old sidecar the session itself does not keep
-/// remains. `None` (one cannot be read) deletes nothing.
-pub type OffloadCopies = futures::future::BoxFuture<'static, Option<String>>;
+pub struct OffloadCopies {
+    /// The stored transcripts of the copies of a session's conversation in other sessions (`offloadCopies`), serialized
+    /// as `JSON.stringify` writes them: awaited by a prune only once an old sidecar the session itself does not keep
+    /// remains. `None` (one cannot be read) deletes nothing.
+    pub read: futures::future::BoxFuture<'static, Option<String>>,
+    /// Runs each delete.
+    pub delete: mixdog_core_run::run_host::artifact::DeleteGuard,
+}
 
 /// The manual compaction of a session, as `session-ops.mjs` `compact` drives it: the host owns
 /// the compaction engine (`compactSessionMessages`) and the session's hooks, the session's actor

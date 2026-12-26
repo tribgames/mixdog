@@ -68,7 +68,31 @@ fn todo_start(header: &Header, hidden_agent: bool) -> Option<String> {
     mixdog_core_run::run_host::guards::todo_start_reminder(delegated, hidden_agent, has_todo_tool, open)
 }
 
+/// What a conversation whose prompt was built before the Scratch line named the kept folder's variable is told once: the prompt
+/// itself stays as it is, so nothing of its cached prefix moves. A compaction that drops the message builds the prompt anew.
+pub(crate) fn scratch_notice(header: &Header, prior: &[Value]) -> Option<String> {
+    use mixdog_tools::exec::SCRATCH_VAR;
+    let blocks = mixdog_core_prompt::prompt::blocks::SystemBlocks::from_header(header);
+    let texts = [blocks.env.as_deref(), blocks.core.as_deref()];
+    let presents = |needle: &str| texts.iter().flatten().any(|text| text.contains(needle));
+    if !presents("- Scratch: ") || presents(SCRATCH_VAR) {
+        return None;
+    }
+    let told = |row: &Value| row.pointer("/meta/runtimeUserContext/suffix").and_then(Value::as_str).is_some_and(|suffix| suffix.contains(SCRATCH_VAR));
+    (!prior.iter().any(told)).then(|| {
+        format!("<system-reminder>\nShell commands have the Scratch folder as {SCRATCH_VAR}: put what is to be kept or reported there, as their TEMP, TMP and TMPDIR are thrown away.\n</system-reminder>")
+    })
+}
+
 impl Reminders {
+    /// Adds `content` after the reminders there are.
+    pub(crate) fn push(&mut self, content: &str) {
+        if !self.block.is_empty() {
+            self.block.push_str("\n\n");
+        }
+        self.block.push_str(content);
+    }
+
     /// `withRuntimeUserContext(message, { suffix: suffixUserTurnReminders('', block) })` over the reminders' meta;
     /// `None` for content that is neither text nor blocks.
     pub fn carry(&self, message: &Value) -> Option<Value> {
@@ -135,4 +159,27 @@ pub fn build(facts: &Facts<'_>) -> Result<Reminders, String> {
         push(start);
     }
     Ok(Reminders { block: parts.join("\n\n"), agent_listing: listed.map(|listed| listed.meta), revisions })
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// A conversation whose prompt says TEMP is its scratch folder is told of the kept one by a message, once; its prompt stays.
+    #[test]
+    fn a_resumed_conversation_is_told_of_its_kept_folder_once() {
+        let of = |env: &str| json!({ "bp3EnvSplit": true, "promptEnv": env }).as_object().cloned().expect("object");
+        let old = of("- Shell: Bash\n- Scratch: /d/s.1 — this session's scratch directory; TEMP, TMP and TMPDIR in shell commands point here.");
+        let notice = scratch_notice(&old, &[json!({ "role": "user", "content": "hi" })]).expect("a notice");
+        assert!(notice.contains("MIXDOG_SCRATCH"), "{notice}");
+        let mut reminders = Reminders { block: "time".into(), agent_listing: None, revisions: Revisions::default() };
+        reminders.push(&notice);
+        let carried = reminders.carry(&json!({ "role": "user", "content": "go on" })).expect("carried");
+        assert_eq!(carried["content"], format!("go on\n\ntime\n\n{notice}"));
+        assert_eq!(scratch_notice(&old, &[carried]), None, "told already");
+        assert_eq!(scratch_notice(&of("- Scratch: /d/s.1 — kept with this session, MIXDOG_SCRATCH in shell commands"), &[]), None);
+        assert_eq!(scratch_notice(&of("- Shell: Bash"), &[]), None, "a session without the folder");
+    }
 }

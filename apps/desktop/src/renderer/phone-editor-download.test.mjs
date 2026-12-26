@@ -23,11 +23,13 @@ const { window, document, root, restore } = installTestDom(null, {
 });
 test.after(() => restore());
 
-const { _noteBootWarmupInputForTest, _resetBootWarmupForTest, armBootWarmup } = await import('./boot-warmup.ts');
+const { _bootWarmupPendingForTest, _noteBootWarmupInputForTest, _resetBootWarmupForTest, armBootWarmup } = await import(
+  './boot-warmup.ts'
+);
 const { _setChunkFilesForTest } = await import('./chunk-prefetch.ts');
 const { isMobileDeviceSurface } = await import('./mobile-surface.ts');
 const { navigationKey } = await import('./text-format.ts');
-const { phoneSheetPaneWarmups, useAppWorkspaceWarmup } = await import('./use-app-boot.ts');
+const { phoneSheetPaneWarmups, useAppModuleWarmup, useAppWorkspaceWarmup } = await import('./use-app-boot.ts');
 
 async function drain(idle) {
   await act(async () => {
@@ -140,4 +142,23 @@ test('the other panes keep their early download', async () => {
   const { compiled } = await warm({ type: 'cellular', effectiveType: '4g' }, sheetPanes);
   assert.ok(compiled.includes('./assets/diff.js'));
   assert.ok(compiled.includes('./assets/terminal.js'));
+});
+
+test('a phone’s start queues no panel it does not show; the first touch does', async (t) => {
+  _resetBootWarmupForTest({ setTimeout: () => 0, clearTimeout: () => {} });
+  const workspace = { focusedLeafId: 'L1', leaves: [{ type: 'leaf', id: 'L1', tabs: [], activeKey: '' }] };
+  function Boot() {
+    useAppModuleWarmup(true);
+    useAppWorkspaceWarmup({ ready: true, workspace });
+    return null;
+  }
+  await act(async () => root.render(React.createElement(Boot)));
+  t.after(() => act(async () => root.render(null)));
+  const panels = () =>
+    _bootWarmupPendingForTest().filter((id) => /^module:(session-goal|utility-dock|usage-flyout|sidebar:.*)$/.test(id));
+  assert.deepEqual(panels(), []);
+  window.dispatchEvent(new window.Event('pointerdown'));
+  for (const id of ['module:session-goal', 'module:utility-dock', 'module:usage-flyout'])
+    assert.ok(panels().includes(id));
+  assert.ok(panels().some((id) => id.startsWith('module:sidebar:')));
 });

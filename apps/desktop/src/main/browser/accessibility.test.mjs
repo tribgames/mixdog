@@ -3,7 +3,8 @@ import test from 'node:test';
 
 import { buildAccessibilitySnapshot } from './accessibility.ts';
 import { fileInputsFromDomSnapshot } from './snapshot-capture.ts';
-import { passwordInputsFromDomSnapshot } from './snapshot-accessibility-read.ts';
+import { passwordInputsFromDomSnapshot, readAccessibilityTargets } from './snapshot-accessibility-read.ts';
+import { protectSecretNodes } from './visual-privacy.ts';
 
 const property = (name, value) => ({ name, value: { value } });
 
@@ -141,6 +142,45 @@ test('a password input is a sensitive element: its value is withheld even though
   assert.equal(pass.sensitive, true);
   assert.ok(!pass.value);
   assert.equal(pass.filled, true, 'a secret that holds a value is marked filled, the value itself is not kept');
+});
+
+test('a plain field the host filled a secret into withholds its whole value; a field with a like text keeps its own', async () => {
+  const guest = {};
+  const key = 'k0123456'.repeat(100);
+  protectSecretNodes(guest, [20]);
+  const field = (id, value) => ({
+    nodeId: `n${id}`,
+    role: { value: 'textbox' },
+    name: { value: `Field ${id}` },
+    value: { value },
+    backendDOMNodeId: id,
+  });
+  const cdp = {
+    call: async (_guest, method) =>
+      method === 'Accessibility.getFullAXTree'
+        ? { nodes: [field(20, key), field(21, key.slice(0, 80))] }
+        : { documents: [], strings: [] },
+  };
+  const { snapshots } = await readAccessibilityTargets(cdp, guest, new Map());
+  const { payload } = buildAccessibilitySnapshot({
+    snapshotId: 'p4-s3',
+    pageInfo: {
+      url: 'https://example.test/keys',
+      title: 'Keys',
+      scrollY: 0,
+      scrollHeight: 600,
+      viewportHeight: 600,
+      viewportWidth: 800,
+      text: '',
+    },
+    targets: snapshots,
+    maxElements: 10,
+    textChars: 100,
+  });
+  const [filled, other] = payload.elements;
+  assert.ok(!filled.value);
+  assert.deepEqual([filled.sensitive, filled.filled], [true, true]);
+  assert.equal(other.value, key.slice(0, 80));
 });
 
 test('an empty password input is sensitive but not filled', () => {

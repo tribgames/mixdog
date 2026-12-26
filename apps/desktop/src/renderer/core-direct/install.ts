@@ -19,6 +19,7 @@ import { withApiFileGrantRefresh } from '../remote-file-grant-refresh.ts';
 import type { CorePortBridge } from './port-connector.ts';
 import { createRendererConnection, type RendererConnection } from './renderer-connection.ts';
 import { watchLocalCoreLink } from '../local-core-link.ts';
+import { installStorageLink, isStorageAnnouncement, type StorageLink } from '../storage-link.ts';
 import { createSectionsApi } from './sections.ts';
 import { withServerGates } from './server-gates.ts';
 import { sizedCall } from './sized-call.ts';
@@ -69,6 +70,23 @@ export async function installDirectDesktopApi(options: InstallOptions = {}): Pro
     events,
   });
   ctx.setSender((client, method, params) => sizedCall(client as never, method, params));
+  installStorageLink({
+    call: ctx.call as StorageLink['call'],
+    onAnnounced: (listener) =>
+      live.onEvent((event) => {
+        if (event.type !== 'notification') return;
+        const { notification } = event as { notification: { method: string } };
+        if (isStorageAnnouncement(notification)) listener(notification);
+      }),
+    onReconnected: (listener) => {
+      let up = live.status === 'ready';
+      return live.onState(() => {
+        const was = up;
+        up = live.status === 'ready';
+        if (up && !was) listener();
+      });
+    },
+  });
   // The management client carries only PC requests and scoped feeds. It cannot wait for the server it may need to reconnect.
   if (server && bridge) {
     noteFirstPcCoreOpen(

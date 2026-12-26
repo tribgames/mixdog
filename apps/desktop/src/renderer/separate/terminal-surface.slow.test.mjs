@@ -160,6 +160,8 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   for (let index = 0; index < 300; index += 1) print();
   await until(main.page, () => window.rows().includes('line 300;'));
 
+  const [, second] = await main.page.evaluate(() => window.tabs());
+
   // The user reads further up, and has a word selected there.
   const box = await (await main.page.$('.xterm-screen')).boundingBox();
   await main.page.mouse.move(box.x + 20, box.y + 60);
@@ -180,7 +182,7 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   await until(separate.page, () => document.querySelector('.xterm-selection > div'));
   assert.deepEqual(await separate.page.evaluate(() => window.strip()), [FIRST]);
   await until(main.page, () => window.strip().length === 1);
-  assert.deepEqual(await main.page.evaluate(() => window.strip()), [`${FIRST}:2`]);
+  assert.deepEqual(await main.page.evaluate(() => window.strip()), [second]);
 
   // Typing goes to the shell at once, and brings the view to its end.
   await separate.page.keyboard.type('x');
@@ -211,8 +213,8 @@ test('a printing terminal moves out and back with its scrollback, place, selecti
   await separate.page.close();
   await until(
     main.page,
-    (id) => window.strip().join() === `${id},${id}:2` && document.querySelector('.xterm-rows'),
-    FIRST
+    (ids) => window.strip().join() === ids && document.querySelector('.xterm-rows'),
+    `${FIRST},${second}`
   );
   clearInterval(program);
   print();
@@ -253,7 +255,8 @@ test('a full-screen program is drawn as it stands, and the last tab closed ends 
 
   await separate.page.click('.browser-tab-new');
   await until(separate.page, () => window.strip().length === 2);
-  assert.deepEqual(await separate.page.evaluate(() => window.strip()), [FIRST, `${FIRST}:2`]);
+  const [kept, added] = await separate.page.evaluate(() => window.strip());
+  assert.equal(kept, FIRST);
   await separate.page.click('.browser-tab:nth-child(2) .browser-tab-close');
   await until(separate.page, () => window.strip().length === 1);
   assert.equal(await separate.page.evaluate(() => Boolean(window.ended)), false);
@@ -263,7 +266,7 @@ test('a full-screen program is drawn as it stands, and the last tab closed ends 
   await separate.page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
   assert.deepEqual(await separate.page.evaluate(() => window.strip()), []);
   assert.deepEqual([...separate.disposed].sort(), [...separate.started].sort(), 'every shell of the window is ended');
-  assert.deepEqual([...separate.disposed], [`${FIRST}:2`, FIRST]);
+  assert.deepEqual([...separate.disposed], [added, FIRST]);
   await separate.page.close();
   await until(main.page, () => window.tabs().length === 0);
   assert.deepEqual(pc.errors, []);
@@ -277,6 +280,7 @@ test('the tabs closed with their window end as by their own X, those opened ther
     window.showPanel();
   });
   await until(main.page, () => window.strip().length === 2 && document.querySelector('.xterm-rows'));
+  const [, second] = await main.page.evaluate(() => window.tabs());
   const separate = await pc.open('separate', { width: 700, height: 400 });
   const handover = await main.page.evaluate((part) => window.collect(part), PART);
   await separate.page.bringToFront();
@@ -291,6 +295,6 @@ test('the tabs closed with their window end as by their own X, those opened ther
   await main.page.evaluate((part, given) => window.end(part, given), PART, left);
   await waitFor(() => main.disposed.size === 2);
   assert.deepEqual([...main.disposed].sort(), [FIRST, made]);
-  assert.deepEqual(await main.page.evaluate(() => [window.tabs(), window.strip()]), [[`${FIRST}:2`], [`${FIRST}:2`]]);
+  assert.deepEqual(await main.page.evaluate(() => [window.tabs(), window.strip()]), [[second], [second]]);
   assert.deepEqual(pc.errors, []);
 });
