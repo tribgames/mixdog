@@ -223,7 +223,7 @@ fn request(method: &'static str, params: Value, op: &str) -> CoreRequest {
 
 /// The scripted provider, arming `arm` as its first request goes out (the turn's start is on disk by then).
 struct ArmedOnSend {
-    inner: Arc<Scripted>,
+    inner: Arc<dyn ProviderAdapter>,
     arm: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 

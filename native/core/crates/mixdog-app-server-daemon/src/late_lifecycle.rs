@@ -12,7 +12,6 @@ use mixdog_core_session::session::CoreWork;
 use mixdog_core_session::session::NoCoreWork;
 use mixdog_protocol::ConnectionKind;
 use mixdog_protocol::Origin;
-use mixdog_rt::CancellationToken;
 use tokio::sync::watch;
 
 use mixdog_core::run_host::late::Bound;
@@ -94,15 +93,15 @@ impl CoreWork for LateLifecycle {
     }
 }
 
-/// A busy session's activity, and the tokens its runs are cancelled by.
+/// A busy session's activity, and the registry its runs are aborted through.
 struct BusySession {
     activity: ActivityGuard,
     cancels: Arc<CancelRegistry>,
 }
 
 impl BusyHold for BusySession {
-    fn run(&self, cancel: &CancellationToken) -> Box<dyn Send + Sync> {
-        Box::new(self.cancels.track(self.activity.id(), cancel.clone()))
+    fn run(&self, abort: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
+        Box::new(self.cancels.track(self.activity.id(), abort))
     }
 }
 
@@ -112,8 +111,8 @@ impl LateLifecycle {
         Self(Default::default(), Default::default(), Default::default(), Default::default(), Some(log))
     }
 
-    /// The cancellation tokens of the running work registered here, by activity: the core port's `cancel_running` (a confirmed stop's
-    /// abort) cancels them.
+    /// The aborts of the running work registered here, by activity: the core port's `cancel_running` (a confirmed stop's
+    /// abort) runs them.
     pub fn cancels(&self) -> &Arc<CancelRegistry> {
         &self.3
     }
@@ -277,7 +276,7 @@ mod tests {
         late.bind(fx.lifecycle.clone()).unwrap();
         let client = fx.lifecycle.connection(ClientKind::Session);
         let busy = late.busy(&ThreadId::from("thread-1"), "a turn");
-        let run = busy.run(&CancellationToken::new());
+        let run = busy.run(Box::new(|| {}));
         drop(client);
         assert!(!fx.recorder.has_exited(), "the busy session keeps the core alive");
         let running = fx.lifecycle.status().running.clone();

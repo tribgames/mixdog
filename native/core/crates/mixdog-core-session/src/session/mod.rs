@@ -42,6 +42,8 @@ mod completion_card_tests;
 pub mod completion_holders;
 mod completions;
 mod control;
+#[cfg(test)]
+mod core_stop_tests;
 pub mod delegation;
 pub mod delete;
 pub mod delivered;
@@ -382,8 +384,8 @@ pub trait CoreWork: Send + Sync {
 
 /// A busy session's hold on the core ([`CoreWork::busy`]).
 pub trait BusyHold: Send + Sync {
-    /// The run under way: a confirmed stop's abort cancels it through `cancel`, until the returned registration drops.
-    fn run(&self, cancel: &mixdog_rt::CancellationToken) -> Box<dyn Send + Sync>;
+    /// Work under way: a confirmed stop runs `abort`, which carries the reason the work ends by, until the returned registration drops.
+    fn run(&self, abort: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync>;
 }
 
 /// [`CoreWork`] of a core with no lifecycle: nothing is counted.
@@ -396,7 +398,7 @@ impl CoreWork for NoCoreWork {
 }
 
 impl BusyHold for NoCoreWork {
-    fn run(&self, _: &mixdog_rt::CancellationToken) -> Box<dyn Send + Sync> {
+    fn run(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
         Box::new(())
     }
 }

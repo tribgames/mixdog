@@ -680,6 +680,30 @@ async fn a_queued_closeout_runs_only_while_its_goal_is_at_its_duration() {
         assert_eq!(sources(&seen), expected, "still due: {still_due}");
     }
 }
+/// A closeout whose check is out when the core stops does not run, and waits for the next start: nothing decides it again.
+#[tokio::test(start_paused = true)]
+async fn a_closeout_being_checked_as_the_core_stops_stays_queued() {
+    let rig = Rig::new();
+    let (gate, seen) = recording(&rig);
+    let spy = Spy::new(&rig);
+    let directory = directory(&rig, &spy);
+    let handle = start_thread(&directory).await;
+    changed(&spy, &handle, goal("g1", "active", 0, 60_000)).await;
+    turn(&handle, "work", "op-1").await;
+    eventually_on!(&[&handle.cell.stepped], || (!idle(&handle)).then_some(())).await;
+    changed(&spy, &handle, goal("g1", "duration_reached", 0, 0)).await;
+    eventually_on!(&[&handle.cell.stepped], || (!handle.cell.queue.load().is_empty()).then_some(())).await;
+    let (reached, go) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    *lock(&spy.status_hold) = Some((reached.clone(), go.clone()));
+    gate.notify_one();
+    super::testing::awaiting(|| "the closeout's check".to_owned(), reached.notified()).await;
+    handle.cell.stop_latches.stop_core();
+    go.notify_one();
+    let queued = eventually_on!(&[&handle.cell.stepped], || handle.cell.queue.load().first().map(|queued| queued.entry.clone())).await;
+    assert_eq!(queued["mode"], "goal-closeout");
+    directory.shutdown().await;
+    assert_eq!(sources(&seen), ["user"]);
+}
 /// `shouldRunGoalContinuation` for a queued continuation: the runtime decides again when the
 /// entry comes up, and a `run: false` drops it without rescheduling.
 #[tokio::test(start_paused = true)]

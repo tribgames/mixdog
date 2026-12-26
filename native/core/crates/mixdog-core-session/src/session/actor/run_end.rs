@@ -242,8 +242,11 @@ impl SessionActor {
             RunOutcome::Interrupted => ("cancelled", None),
             RunOutcome::Failed(error) => ("failed", Some(error)),
         };
-        let taken_over = matches!(outcome, RunOutcome::Interrupted) && slot.interrupt_end == Some(InterruptEnd::Message);
-        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls, taken_over);
+        let taken_over = slot.interrupt_end == Some(InterruptEnd::Message);
+        // The user's stop of a turn the core's stop was already ending is still the user's.
+        let core_stopped = slot.cancel.close_reason() == mixdog_agent::interrupt::AbortReason::CoreStop;
+        let goes_on = matches!(outcome, RunOutcome::Interrupted) && (taken_over || (core_stopped && slot.stop.is_none()));
+        let settle = super::super::goal_lane::settle_detail(status, error, slot.automatic, slot.tool_calls, goes_on);
         // The next turn waits for the settlement, as Node's queue drains after `runTurn` returns.
         self.settling = true;
         self.settling_turn = Some(turn.clone());

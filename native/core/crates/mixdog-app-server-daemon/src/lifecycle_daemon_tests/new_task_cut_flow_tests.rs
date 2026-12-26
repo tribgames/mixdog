@@ -91,7 +91,7 @@ fn bounded(test: &str, body: fn(&Step)) {
     body.join().expect("the body");
 }
 
-fn runtime() -> tokio::runtime::Runtime {
+pub(super) fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("runtime")
 }
 
@@ -138,9 +138,8 @@ impl StatePublisher for Quiet {
     fn publish(&self, _: SectionName, _: Option<String>, _: SectionChange) {}
 }
 
-/// The production core port: its new-task hooks call the directory, as `serving.rs` wires them through the composed core; the other
-/// steps have nothing to act on.
-fn runtime_core(runtime: &tokio::runtime::Runtime, directory: &Arc<SessionDirectory>, install: &Path) -> RuntimeCore {
+/// The production core port's wiring with nothing to act on.
+pub(super) fn idle_wiring(runtime: &tokio::runtime::Runtime, install: &Path) -> CoreWiring {
     let js = crate::js_runtime::fixture(install);
     let ext_host = {
         let _enter = runtime.enter();
@@ -152,26 +151,32 @@ fn runtime_core(runtime: &tokio::runtime::Runtime, directory: &Arc<SessionDirect
             .expect("an extension host"),
         )
     };
-    RuntimeCore::new(CoreWiring {
+    CoreWiring {
         state: Arc::new(Quiet),
         connections: Arc::new(ConnectionHub::new(Limits::default()).expect("a connection hub")),
         ext_host,
         runtime: runtime.handle().clone(),
         cancel: Arc::default(),
-        cut_new_tasks: {
-            let directory = directory.clone();
-            Arc::new(move || directory.cut_new_tasks())
-        },
-        reopen_new_tasks: {
-            let directory = directory.clone();
-            Arc::new(move || directory.reopen_new_tasks())
-        },
+        stop_starts: Arc::new(|| {}),
+        cut_new_tasks: Arc::new(|| {}),
+        reopen_new_tasks: Arc::new(|| {}),
         final_barriers: Arc::new(|| {}),
         release_decision: Arc::new(|_| {}),
         close_data_handles: Arc::new(|_| {}),
         release_started: Arc::new(|_| {}),
         flush_log: Arc::new(|| {}),
         drain_feed: Arc::new(|_| {}),
+    }
+}
+
+/// The production core port: its new-task hooks call the directory, as `serving.rs` wires them through the composed core; the other
+/// steps have nothing to act on.
+fn runtime_core(runtime: &tokio::runtime::Runtime, directory: &Arc<SessionDirectory>, install: &Path) -> RuntimeCore {
+    let (cut, reopened) = (directory.clone(), directory.clone());
+    RuntimeCore::new(CoreWiring {
+        cut_new_tasks: Arc::new(move || cut.cut_new_tasks()),
+        reopen_new_tasks: Arc::new(move || reopened.reopen_new_tasks()),
+        ..idle_wiring(runtime, install)
     })
 }
 

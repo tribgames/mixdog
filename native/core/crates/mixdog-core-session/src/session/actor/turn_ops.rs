@@ -297,6 +297,10 @@ impl SessionActor {
             self.replied(op, tx, Err(undo_pending()));
             return None;
         }
+        if self.compaction_refused() {
+            self.replied(op, tx, Err(CoreError::ThreadClosing { thread_id: self.id.clone() }));
+            return None;
+        }
         if self.ui_busy() {
             self.replied(op, tx, Ok(super::super::turn_ops::compact_in_turn()));
             return None;
@@ -331,9 +335,8 @@ impl SessionActor {
         let (compaction, thread, jobs) = (self.deps.compaction.clone(), self.id.clone(), self.jobs_tx.clone());
         // The compaction is the busy session's running work, which a confirmed stop's abort cancels (Node's forced `shutdown` aborts every
         // busy session, not only its turn): its cancel is the token the core's lifecycle holds.
-        let token = mixdog_rt::CancellationToken::new();
-        let core_abort = self.hold_core().run(&token);
-        let cancel = mixdog_agent::cancel::Cancel::from_token(&token);
+        let cancel = mixdog_agent::cancel::Cancel::new();
+        let core_abort = self.abort_with_core(&cancel);
         *self.cell.compaction_cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cancel.clone());
         tokio::spawn(async move {
             let _core_abort = core_abort;
@@ -639,6 +642,11 @@ impl SessionActor {
         self.scheduled_compaction_ended();
     }
 
+    /// No compaction starts any more: the session is closed, or the core stops.
+    pub(super) fn compaction_refused(&self) -> bool {
+        self.core_stops() || self.cell.closed.load(SeqCst)
+    }
+
     pub(super) fn run_scheduled_compaction(&mut self, goal_active: bool) {
         let (tx, rx) = oneshot::channel();
         self.after_compaction = Some(AfterCompaction { waiting: Vec::new(), goal_active });
@@ -693,6 +701,7 @@ impl SessionActor {
         self.deleting
             || self.tombstoned
             || self.cell.closed.load(SeqCst)
+            || self.core_stops()
             || self.run.is_some()
             || self.starting
             || self.deferred_start.is_some()

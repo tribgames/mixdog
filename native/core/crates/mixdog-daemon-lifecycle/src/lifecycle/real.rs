@@ -14,7 +14,6 @@ use mixdog_core_api::StatePublisher;
 use mixdog_core_api::state::SectionChange;
 use mixdog_exthost::ExtHostPool;
 use mixdog_protocol::SectionName;
-use tokio_util::sync::CancellationToken;
 
 use super::DiscoveryPhase;
 use super::DiscoveryState;
@@ -36,35 +35,38 @@ fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Cancellation tokens of registered work, by activity id. A registrant calls
-/// [`CancelRegistry::track`] with its guard's id and the token its work observes; the entry goes
+/// Aborts one unit of registered work, for the reason its registrant gives a stop of the core.
+type AbortWork = Box<dyn Fn() + Send + Sync>;
+
+/// The aborts of registered work, by activity id. A registrant calls
+/// [`CancelRegistry::track`] with its guard's id and what aborts its work; the entry goes
 /// when the returned [`Tracked`] drops. One activity can hold several (a busy session's turn and
 /// the manual compaction that runs beside it): each leaves on its own.
 ///
 /// An abort can run between `begin_activity` and `track`: it lists the activity but finds no
-/// token, and a second abort is refused once the first one started. So the first abort marks the
-/// registry, and a `track` that comes after the mark cancels its token at once.
+/// work, and a second abort is refused once the first one started. So the first abort marks the
+/// registry, and a `track` that comes after the mark aborts its work at once.
 #[derive(Default)]
 pub struct CancelRegistry {
-    state: Mutex<Tokens>,
+    state: Mutex<Works>,
 }
 
 #[derive(Default)]
-struct Tokens {
-    by_activity: HashMap<u64, Vec<(u64, CancellationToken)>>,
+struct Works {
+    by_activity: HashMap<u64, Vec<(u64, AbortWork)>>,
     next_key: u64,
     aborting: bool,
 }
 
 impl CancelRegistry {
-    pub fn track(self: &Arc<Self>, activity_id: u64, token: CancellationToken) -> Tracked {
+    pub fn track(self: &Arc<Self>, activity_id: u64, abort: AbortWork) -> Tracked {
         let mut state = locked(&self.state);
         if state.aborting {
-            token.cancel();
+            abort();
         }
         state.next_key += 1;
         let key = state.next_key;
-        state.by_activity.entry(activity_id).or_default().push((key, token));
+        state.by_activity.entry(activity_id).or_default().push((key, abort));
         drop(state);
         Tracked { registry: Arc::clone(self), activity_id, key }
     }
@@ -78,8 +80,8 @@ impl CancelRegistry {
         let mut state = locked(&self.state);
         state.aborting = true;
         for work in running {
-            for (_, token) in state.by_activity.get(&work.id).into_iter().flatten() {
-                token.cancel();
+            for (_, abort) in state.by_activity.get(&work.id).into_iter().flatten() {
+                abort();
             }
         }
     }
@@ -94,9 +96,9 @@ pub struct Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         let mut state = locked(&self.registry.state);
-        if let Some(tokens) = state.by_activity.get_mut(&self.activity_id) {
-            tokens.retain(|(key, _)| *key != self.key);
-            if tokens.is_empty() {
+        if let Some(works) = state.by_activity.get_mut(&self.activity_id) {
+            works.retain(|(key, _)| *key != self.key);
+            if works.is_empty() {
                 state.by_activity.remove(&self.activity_id);
             }
         }
@@ -112,6 +114,8 @@ pub struct CoreWiring {
     /// The core's runtime, to await the extension host's close from the release thread.
     pub runtime: tokio::runtime::Handle,
     pub cancel: Arc<CancelRegistry>,
+    /// A confirmed stop: no session starts work from here on (`SessionDirectory::stop_starts`).
+    pub stop_starts: Hook,
     /// Ends the new-task attempts in flight at a stop request (`SessionDirectory::cut_new_tasks`).
     pub cut_new_tasks: Hook,
     /// Starts them again once the drain of the stop request that cut them is cancelled (`SessionDirectory::reopen_new_tasks`).
@@ -178,6 +182,8 @@ impl CorePort for RuntimeCore {
     }
 
     fn cancel_running(&self, running: &[Running]) {
+        // First, and for every session: one between two pieces of work has nothing registered to cancel.
+        (self.wiring.stop_starts)();
         self.wiring.cancel.cancel(running);
     }
 

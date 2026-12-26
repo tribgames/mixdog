@@ -48,9 +48,9 @@ fn held_counting(rig: &Rig, work: Arc<dyn CoreWork>) -> (watch::Sender<StartHold
 
 /// The busy periods a session began, those still held, and the runs registered in them.
 #[derive(Default)]
-struct Counted {
+pub(super) struct Counted {
     began: AtomicUsize,
-    held: Arc<AtomicUsize>,
+    pub(super) held: Arc<AtomicUsize>,
     runs: Arc<AtomicUsize>,
 }
 
@@ -68,7 +68,7 @@ impl CoreWork for Counted {
 }
 
 impl BusyHold for Period {
-    fn run(&self, _: &mixdog_rt::CancellationToken) -> Box<dyn Send + Sync> {
+    fn run(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
         self.runs.fetch_add(1, SeqCst);
         Box::new(())
     }

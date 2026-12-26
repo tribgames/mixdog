@@ -200,9 +200,15 @@ impl SessionActor {
     }
 
     /// Idle with nothing queued: queued user work runs first, and a queued Goal entry already
-    /// carries the next continuation.
+    /// carries the next continuation. A core that stops leaves the next one to the start after it.
     fn goal_idle(&self) -> bool {
-        !self.turn_busy() && !self.queue_holds_work() && !self.pending_undo_blocking() && !self.deleting && !self.tombstoned && !self.cell.closed.load(SeqCst)
+        !self.turn_busy()
+            && !self.queue_holds_work()
+            && !self.pending_undo_blocking()
+            && !self.deleting
+            && !self.tombstoned
+            && !self.core_stops()
+            && !self.cell.closed.load(SeqCst)
     }
 
     /// The continuation decision: an active Goal's prompt is queued as the next turn. A decision that queues none is no busy
@@ -262,7 +268,7 @@ impl SessionActor {
         // The check is the busy session's running work, which a confirmed stop's abort cancels (Node's forced `shutdown` aborts every
         // busy session): an aborted check reads as none, and its entry is dropped.
         let token = mixdog_rt::CancellationToken::new();
-        let core_abort = self.hold_core().run(&token);
+        let core_abort = self.abort_with_core(&mixdog_agent::cancel::Cancel::from_token(&token));
         self.goal_call(Box::pin(async move {
             let _core_abort = core_abort;
             let seen = tokio::select! {
@@ -279,6 +285,14 @@ impl SessionActor {
         self.goal_checking = false;
         let deferred = std::mem::take(&mut self.goal_deferred);
         if self.deleting || self.cell.closed.load(SeqCst) {
+            return;
+        }
+        if self.core_stops() {
+            // The next start decides an active Goal's continuation by itself; nothing decides a closeout again.
+            if super::super::goal_lane::is_closeout(&entry) {
+                self.enqueue_goal_entry(entry);
+            }
+            self.try_unload();
             return;
         }
         if self.goal_due(&entry, seen) {

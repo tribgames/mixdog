@@ -14,6 +14,7 @@ use crate::lifecycle::testing;
 use crate::lifecycle::testing::{ManualTimer, Recorder, fixture};
 use crate::lifecycle::*;
 
+mod cut_turn_tests;
 mod new_task_cut_flow_tests;
 mod real_tests;
 

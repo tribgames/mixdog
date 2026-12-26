@@ -606,6 +606,9 @@ impl SessionActor {
             }
             StartHold::Held | StartHold::Open => {}
         }
+        if self.core_stops() {
+            return Err(CoreError::ThreadClosing { thread_id: self.id.clone() });
+        }
         self.clear_settled_pending_undo(&req.ctx.caller);
         // The device that sent a user prompt rides it (`transcriptMeta.device`, stamped by the host in Node).
         let submitter = match req.ctx.caller {

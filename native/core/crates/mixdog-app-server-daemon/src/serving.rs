@@ -134,6 +134,10 @@ fn core_wiring(core: &Arc<ComposedCore>, running: &Running, sections: &Arc<Secti
         runtime: runtime.clone(),
         // The tokens of the running work the sessions and the shells registered through the late cell.
         cancel: core.late_lifecycle().cancels().clone(),
+        stop_starts: {
+            let core = core.clone();
+            Arc::new(move || core.stop_starts())
+        },
         cut_new_tasks: {
             let core = core.clone();
             Arc::new(move || core.cut_new_tasks())

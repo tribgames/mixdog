@@ -172,13 +172,14 @@ impl SessionActor {
     /// checked, a compaction runs, or any input is queued (`queued.length > 0`: one waiting for the previous turn to land, for the
     /// scheduled compaction to end or for a quota resume, which keeps Node's daemon up until the resume). The one input not counted
     /// is what the core's own hold keeps queued once nothing but the hold keeps it from starting: under Node's hold a client's submit
-    /// is refused and nothing queues, and counting it would hold the core the drain waits to see idle.
+    /// is refused and nothing queues, and counting it would hold the core the drain waits to see idle. Nor is any once the core
+    /// stops: it waits for the next start.
     pub(super) fn core_busy(&self) -> bool {
         self.turn_held()
             || self.goal_checking
             || self.goal_scheduled
             || self.compactions > 0
-            || (!self.restored_queue && (self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
+            || (!self.restored_queue && !self.core_stops() && (self.starts_gated() || self.core_hold() == StartHold::Open) && self.queue_holds_work())
     }
 
     /// The session's hold on the core follows [`Self::core_busy`], after every step.
@@ -194,6 +195,15 @@ impl SessionActor {
     pub(super) fn hold_core(&mut self) -> &dyn super::super::BusyHold {
         let title = self.acked.header.get("title").and_then(Value::as_str).unwrap_or_default();
         &**self.core_busy_hold.get_or_insert_with(|| self.deps.core_work.busy(&self.id, title))
+    }
+
+    /// Registers the running work `cancel` ends with the core's lifecycle: a confirmed stop aborts it with the reason the shutdown
+    /// that follows gives, so it reads the same whichever of the two comes first.
+    pub(super) fn abort_with_core(&mut self, cancel: &mixdog_agent::cancel::Cancel) -> Box<dyn Send + Sync> {
+        let (cancel, abort) = (cancel.clone(), mixdog_agent::cancel::Abort::core_stop(self.id.as_str()));
+        self.hold_core().run(Box::new(move || {
+            cancel.abort_with(&abort);
+        }))
     }
 
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no

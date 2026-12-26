@@ -621,10 +621,36 @@ impl Gate {
 /// A latched identity is released ([`Self::release`]) only once the thread's durable `work_stop` for it is acknowledged and
 /// folded into the session's `stoppedWork` (which the actor and every later load read), or the thread is deleted
 /// ([`Self::forget`]): it is never unprotected in between, and no timer or cap removes it.
+///
+/// The core's own stop ([`Self::stop_core`]) latches every thread under the same lock, for good: no run begins behind it, and
+/// each one running saw it.
 #[derive(Default)]
-pub(crate) struct StopLatches(Mutex<std::collections::HashMap<String, Gate>>);
+pub(crate) struct StopLatches(Mutex<std::collections::HashMap<String, Gate>>, tokio::sync::watch::Sender<bool>);
 
 impl StopLatches {
+    /// The core stops: every run is ended as the core's stop ends it, and none begins from here on.
+    pub fn stop_core(&self) {
+        let gates = lock(&self.0);
+        if self.1.send_replace(true) {
+            return;
+        }
+        for (thread, gate) in gates.iter() {
+            for (_, _, cancel) in &gate.running {
+                cancel.abort_with(&mixdog_agent::cancel::Abort::core_stop(thread));
+            }
+        }
+    }
+
+    /// Whether the core stops ([`Self::stop_core`]).
+    pub fn core_stops(&self) -> bool {
+        *self.1.borrow()
+    }
+
+    /// Moves once the core stops.
+    pub fn core_stop(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.1.subscribe()
+    }
+
     /// Latches `identities` in `thread` (a Stop's linearization point). A run already running any of them is aborted now with the
     /// user's cancel; true when one was.
     pub fn latch(&self, thread: &ThreadId, identities: impl IntoIterator<Item = String>, abort: &mixdog_agent::cancel::Abort) -> bool {
@@ -647,9 +673,12 @@ impl StopLatches {
     }
 
     /// Run `turn` is about to start the work `identities` under `cancel`: registered as running, or refused (false) when any of
-    /// them is latched, in which case it never runs.
+    /// them is latched or the core stops, in which case it never runs.
     pub fn begin(&self, thread: &ThreadId, turn: &TurnId, identities: &[String], cancel: &Cancel) -> bool {
         let mut gates = lock(&self.0);
+        if self.core_stops() {
+            return false;
+        }
         let gate = gates.entry(thread.as_str().to_owned()).or_default();
         if gate.latches_any(identities) {
             return false;

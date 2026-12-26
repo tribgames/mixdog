@@ -31,6 +31,11 @@ fn work(id: u64) -> Running {
     Running { id, kind: ActivityKind::Turn, thread_id: Some("t1".into()), turn_id: Some("u1".into()), title: "a turn".into() }
 }
 
+fn cancelling(token: &CancellationToken) -> Box<dyn Fn() + Send + Sync> {
+    let token = token.clone();
+    Box::new(move || token.cancel())
+}
+
 struct Fixture {
     runtime: tokio::runtime::Runtime,
     sections: Arc<Sections>,
@@ -81,6 +86,7 @@ fn fixture() -> Fixture {
         ext_host: ext_host.clone(),
         runtime: runtime.handle().clone(),
         cancel: cancel.clone(),
+        stop_starts: Arc::new(|| {}),
         cut_new_tasks: Arc::new(|| {}),
         reopen_new_tasks: Arc::new(|| {}),
         final_barriers: counter(&barriers),
@@ -168,9 +174,9 @@ fn work_without_a_thread_is_listed_with_null_ids() {
 fn cancel_running_cancels_only_the_named_work_and_a_finished_one_is_forgotten() {
     let f = fixture();
     let (a, b, c) = (CancellationToken::new(), CancellationToken::new(), CancellationToken::new());
-    let _ta = f.cancel.track(1, a.clone());
-    let _tb = f.cancel.track(2, b.clone());
-    let tc = f.cancel.track(3, c.clone());
+    let _ta = f.cancel.track(1, cancelling(&a));
+    let _tb = f.cancel.track(2, cancelling(&b));
+    let tc = f.cancel.track(3, cancelling(&c));
     drop(tc);
     assert!(!f.cancel.is_aborting());
     f.core.cancel_running(&[work(1), work(3)]);
@@ -184,8 +190,8 @@ fn cancel_running_cancels_only_the_named_work_and_a_finished_one_is_forgotten() 
 fn work_tracked_under_one_activity_leaves_on_its_own() {
     let f = fixture();
     let (turn, compaction) = (CancellationToken::new(), CancellationToken::new());
-    let _turn = f.cancel.track(1, turn.clone());
-    drop(f.cancel.track(1, compaction.clone()));
+    let _turn = f.cancel.track(1, cancelling(&turn));
+    drop(f.cancel.track(1, cancelling(&compaction)));
     f.core.cancel_running(&[work(1)]);
     assert!(turn.is_cancelled(), "the turn is still tracked after the compaction ended");
     assert!(!compaction.is_cancelled());
@@ -220,6 +226,6 @@ fn work_that_registers_after_an_abort_began_is_cancelled_at_once() {
     // The abort listed activity 5 before its owner got to `track`.
     f.core.cancel_running(&[work(5)]);
     let late = CancellationToken::new();
-    let _tracked = f.cancel.track(5, late.clone());
+    let _tracked = f.cancel.track(5, cancelling(&late));
     assert!(late.is_cancelled());
 }
