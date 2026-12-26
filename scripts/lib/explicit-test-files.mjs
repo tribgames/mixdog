@@ -1,6 +1,6 @@
 // `node --test <glob>` exits 0 when the glob matches no file.
 import { existsSync, globSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
 
 // Node options whose value is the next argument, not a test file.
 const VALUE_FLAGS = new Set([
@@ -52,6 +52,18 @@ export function filePatterns(argv) {
     if (GLOB_CHARS.test(arg) || TEST_FILE.test(arg)) patterns.push(arg);
   }
   return patterns;
+}
+
+/** An argv as its options and the files it names, globs expanded as Node's runner does; null when an argument is neither
+ *  an option nor recognizably a test file, or no file is named. */
+export function namedFiles(argv) {
+  const { optionArgs, positional } = splitOptionArgs(argv);
+  const patterns = filePatterns(argv);
+  if (patterns.length === 0 || patterns.length !== positional.length || optionArgs.includes('--')) return null;
+  const files = patterns.flatMap((pattern) =>
+    GLOB_CHARS.test(pattern) ? globSync(pattern, { exclude: (path) => basename(path) === 'node_modules' }) : [pattern]
+  );
+  return { optionArgs, files: [...new Set(files)] };
 }
 
 export function unmatchedPatterns(argv, { cwd = process.cwd(), exists = existsSync, expand = globSync } = {}) {

@@ -36,9 +36,10 @@ import {
   runPool,
   saveTimingHistory,
 } from './lib/gate-scheduler.mjs';
-import { exclusiveTestFiles, FULL_LOG_LABEL } from './lib/run-node-tests.mjs';
+import { exclusiveTestFiles, FULL_LOG_LABEL, processSnapshot } from './lib/run-node-tests.mjs';
 import { pruneStaleTempDirs, removeTempDirSync } from './lib/stale-temp.mjs';
 import { SUMMARY_TAG } from './lib/test-failure-summary.mjs';
+import { OWNED_ENV, watchOwner } from './lib/test-run-owner.mjs';
 import { loadShardWeights, weightForFile } from './lib/weighted-shard.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -89,6 +90,7 @@ if (runPassFile) {
 }
 // Inherited by every process the gate starts (Windows and POSIX alike).
 os.setPriority(os.constants.priority.PRIORITY_BELOW_NORMAL);
+if (!process.env.CI) watchOwner(() => process.exit(1), { snapshot: processSnapshot });
 
 for (const check of ['node scripts/check-changelog-locales.mjs', 'node scripts/check-machine-paths.mjs']) {
   if (spawnSync(check, { cwd: root, stdio: 'inherit', shell: true }).status !== 0) {
@@ -198,6 +200,7 @@ const historyRun = `gate-${started}-${process.pid}`;
 const env = {
   ...process.env,
   MIXDOG_TEST_CONCURRENCY: '1',
+  [OWNED_ENV]: '1',
   MIXDOG_TEST_OOXML_CACHE_DIR: resourceDir,
   [RUN_ENV]: historyRun,
 };

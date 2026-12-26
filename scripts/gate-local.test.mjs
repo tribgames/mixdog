@@ -37,6 +37,8 @@ async function stubbedCheckout(t, { desktopScripts = {} } = {}) {
     'test-browser-pool.mjs',
     'test-failure-records.mjs',
     'test-failure-summary.mjs',
+    'test-places.mjs',
+    'test-run-owner.mjs',
     'test-timing-reporter.mjs',
     'weighted-shard.mjs',
   ])
