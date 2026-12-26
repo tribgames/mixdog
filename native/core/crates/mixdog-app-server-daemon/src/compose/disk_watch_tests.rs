@@ -35,6 +35,8 @@ fn a_composed_core_tells_a_low_disk_and_takes_its_dismissal() {
         let log = crate::daemon_log::DaemonLog::new(data.join("daemon.log"), tokens.maintenance_io, stop.clone());
         let config = tests::config_without_postgres(&data, dir.path(), log, stop, "the disk watch test must not install PostgreSQL");
         let core = mixdog_rt::time::timeout(Duration::from_secs(60), compose(&tokens, config)).await.expect("composed in time").unwrap();
+        // The check asks the sweeper the serving core makes before it tells.
+        core.temp_sweeper(&data, std::sync::Arc::new(mixdog_core_api::domain::mock::MockOwnership::default()), std::sync::Arc::default());
 
         let volume = mixdog_fsio::space::volume_of(&mixdog_fsio::Unlaned, &data).expect("the tempdir has a volume");
         let key = format!("disk-low:{}", volume.id);

@@ -1604,7 +1604,9 @@ impl Real {
             ownership: ownership.clone(),
             earlier: std::sync::Mutex::new(None),
         });
-        Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions))
+        let temps = Arc::new(crate::temp_sweep::TempSweeper::new(data_dir, self.maintenance_io, ownership, migration_ready, sessions));
+        self.storage.temps.send_replace(Some(temps.clone()));
+        temps
     }
 
     /// Opens the storage page: what an earlier core left of a deletion is ended first.
@@ -1619,7 +1621,6 @@ impl Real {
         if let Err(error) = self.storage.media.run(|store| store.finish_deletes()).await.and_then(|ended| ended) {
             tracing::warn!(%error, "a deletion of pictures an earlier core began was not ended");
         }
-        self.storage.temps.send_replace(Some(temps.clone()));
         let (data, lane) = (temps.data_dir().to_path_buf(), self.maintenance_io);
         let conversations: Arc<dyn crate::storage::conversations::Conversations> = Arc::new(crate::storage::conversations::CoreConversations {
             data: data.clone(),
