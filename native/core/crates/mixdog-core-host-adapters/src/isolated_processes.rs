@@ -27,6 +27,7 @@ use mixdog_core_api::domain::fs::SearchMatch;
 use mixdog_core_api::domain::fs::SearchRequest;
 use mixdog_core_api::domain::fs::WalkRequest;
 use mixdog_core_api::domain::fs::WriteRequest;
+use mixdog_core_api::domain::process::OutputFilter;
 use mixdog_core_api::domain::process::ProcessError;
 use mixdog_core_api::domain::process::ProcessEvent;
 use mixdog_core_api::domain::process::ProcessInfo;
@@ -113,6 +114,15 @@ impl ProcessManager for IsolatedProcessManager {
     async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
         let request = self.prepare_request(request)?;
         self.inner.spawn_subscribed(request).await
+    }
+
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        filter: Box<dyn OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let request = self.prepare_request(request)?;
+        self.inner.spawn_subscribed_filtered(request, filter).await
     }
 
     async fn spawn_subscribed_cancellable(

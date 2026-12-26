@@ -140,6 +140,10 @@ pub(super) struct JobState {
     /// The last reading of what the processes use that a check-in was judged by, and when it was taken ([`super::activity`]).
     pub(super) looked: Option<(u64, TreeUse)>,
     pub(super) prompt: prompt::PromptLook,
+    /// A person's part in the command, as the model reads it ([`super::ask`]).
+    pub(super) input: Option<InputNote>,
+    /// A person closed its prompt: it shows none any more.
+    pub(super) closed_to_prompts: bool,
 }
 
 impl JobState {
@@ -178,6 +182,8 @@ impl JobState {
             last_stream: 0,
             looked: None,
             prompt: prompt::PromptLook::default(),
+            input: None,
+            closed_to_prompts: false,
         }
     }
 
@@ -238,13 +244,16 @@ pub struct Job {
     pub(super) output_changed: watch::Sender<u64>,
     pub(super) delivered_changed: Option<watch::Sender<u64>>,
     pub(super) mask: Arc<std::sync::OnceLock<CommandMask>>,
+    /// Set for a command that runs interactively.
+    pub(super) pty: ask::PtySlot,
+    pub(super) rerun: ask::RerunSlot,
 }
 
 fn iso(ms: u64) -> String {
     chrono::DateTime::from_timestamp_millis(i64::try_from(ms).unwrap_or(i64::MAX)).map(|t| t.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
 }
 
-fn escape_field(value: &str) -> String {
+pub(super) fn escape_field(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
@@ -510,6 +519,8 @@ impl Job {
             output_changed: watch::channel(0).0,
             delivered_changed: None,
             mask: Arc::default(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         }
     }
 
@@ -771,7 +782,11 @@ impl Job {
     }
 
     /// Milliseconds since the task last wrote output, floored at when it became a task and when its process started.
+    /// None while it waits for a person, who is asked on a card.
     pub(super) fn silent_ms(&self, state: &JobState, now_ms: u64) -> u64 {
+        if state.input == Some(InputNote::Waiting) {
+            return 0;
+        }
         let since = state.last_output_ms.unwrap_or(0).max(self.shown_started(state)).max(state.spawned_ms.unwrap_or(0));
         now_ms.saturating_sub(since)
     }
@@ -818,6 +833,9 @@ impl Job {
         } else if self.survivors && self.state().cancelled {
             // A survivors task has no exit of its own; Node's `cancelBackgroundTask(taskId, 'cancelled by task control')` is its error.
             lines.push("error: cancelled by task control".into());
+        }
+        if let Some(input) = self.input_note() {
+            lines.push(format!("input: {}", input.text()));
         }
         if let Some(silence) = silence {
             lines.push(format!("output_silence: {silence}"));
@@ -903,7 +921,7 @@ impl Job {
 
     /// The command as any text or label names it, before it is cut: a cut through a remembered secret would leave a part that no
     /// later masking finds.
-    fn shown_command(&self) -> String {
+    pub(super) fn shown_command(&self) -> String {
         self.mask.get().map_or_else(|| self.command.clone(), |mask| mask(&self.owner, &self.command))
     }
 
@@ -1015,6 +1033,9 @@ impl Job {
             Some(code) => out.push(format!("<exit-code>{code}</exit-code>")),
             None if facts.status == JobStatus::Completed => out.push("<exit-code>n/a</exit-code>".to_owned()),
             None => {}
+        }
+        if let Some(input) = &state.input {
+            out.push(format!("<input>{}</input>", input.text()));
         }
         out.push(format!("<summary>{}</summary>", escape_field(&shell_task_name(&self.shown_command()))));
         if state.has_logs {

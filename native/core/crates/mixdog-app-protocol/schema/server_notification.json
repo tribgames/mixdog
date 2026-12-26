@@ -3976,6 +3976,13 @@
           "type": "string"
         },
         {
+          "description": "The questions running commands ask the user: a `ShellPrompts`.",
+          "enum": [
+            "shellPrompts"
+          ],
+          "type": "string"
+        },
+        {
           "description": "Terminal activity per tab.",
           "enum": [
             "terminalActivity"
@@ -10215,6 +10222,25 @@
         "method": {
           "enum": [
             "shellJobs/host/updated"
+          ],
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/definitions/SectionUpdate"
+        }
+      },
+      "required": [
+        "method",
+        "params"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Section `shellPrompts`: a command began or ceased to wait for the user.",
+      "properties": {
+        "method": {
+          "enum": [
+            "shell/prompts/updated"
           ],
           "type": "string"
         },

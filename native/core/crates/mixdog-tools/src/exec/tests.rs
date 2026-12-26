@@ -678,6 +678,8 @@ impl crate::exec::AgentTasks for FakeAgentTasks {
 mod admission;
 mod check_ins;
 mod holds_and_notifications;
+#[cfg(windows)]
+mod interactive;
 mod job_lifecycle;
 mod job_logs;
 mod output_and_policy;

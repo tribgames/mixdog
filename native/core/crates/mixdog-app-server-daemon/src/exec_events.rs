@@ -43,7 +43,12 @@ pub struct Targets {
     /// What counts the running background shells, and what stops one a confirmed stop's abort names.
     pub lifecycle: Arc<LateLifecycle>,
     pub shells: Arc<ShellControl>,
+    /// Told the questions running commands ask, for the phones and this PC's toasts.
+    pub notifier: NotifierInputCell,
 }
+
+/// The notifier's input, set once it is built.
+pub type NotifierInputCell = Arc<std::sync::OnceLock<crate::domain_seams::notify_producer::NotifierInput>>;
 
 /// Node rechecks a self-shutdown that busy work put off one second later (`daemon.mjs:556-561`): by then a finished background
 /// task's completion (`notifySessionCompletion`) has made its owner busy, and the owner's turn holds the core.
@@ -201,7 +206,32 @@ async fn host_section(mut strip: watch::Receiver<HostStrip>, publisher: Arc<dyn 
     }
 }
 
-/// Starts the four consumers of `events`.
+/// The questions running commands ask, published to every client and told to the phones as approvals are.
+async fn prompt_section(
+    shells: Arc<ShellControl>,
+    directory: Arc<SessionDirectory>,
+    publisher: Arc<dyn StatePublisher>,
+    notifier: NotifierInputCell,
+    stop: CancellationToken,
+) {
+    use crate::domain_seams::notify_producer::CommandPrompt;
+    let mut updates = shells.runtime().prompt_updates();
+    loop {
+        updates.borrow_and_update();
+        let value = mixdog_core_session::session::shell_prompts::section(&shells, &directory).await;
+        publisher.publish(SectionName::ShellPrompts, None, SectionChange::Set(Bytes::from(serde_json::to_vec(&value).expect("protocol types serialize"))));
+        if let Some(notifier) = notifier.get() {
+            let prompts = value.prompts.iter().map(|prompt| CommandPrompt { id: prompt.prompt_id.clone(), thread: prompt.thread_id.as_str().to_owned() });
+            notifier.command_prompts(prompts.collect());
+        }
+        tokio::select! {
+            () = stop.cancelled() => return,
+            changed = updates.changed() => if changed.is_err() { return },
+        }
+    }
+}
+
+/// Starts the five consumers of `events`.
 pub fn consume(events: ExecEvents, targets: Targets, stop: CancellationToken) {
     let ExecEvents { finished, thread_strips, host_strip, forget_thread, prune_empty_thread } = events;
     let (delivered_tx, delivered) = mpsc::unbounded_channel();
@@ -214,6 +244,11 @@ pub fn consume(events: ExecEvents, targets: Targets, stop: CancellationToken) {
         let shells = targets.shells.clone();
         Arc::new(move |task_id| shells.is_undeliverable(task_id))
     };
+    mixdog_rt::spawn(
+        "exec.prompts",
+        TaskClass::Work,
+        prompt_section(targets.shells.clone(), targets.directory.clone(), targets.publisher.clone(), targets.notifier, stop.clone()),
+    );
     mixdog_rt::spawn("exec.finished", TaskClass::Work, completions(finished, targets.directory, targets.shells.clone(), delivered_tx, stop.clone()));
     mixdog_rt::spawn(
         "exec.thread-strips",

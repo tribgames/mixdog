@@ -77,6 +77,7 @@ use super::wake::WakeHub;
 use crate::policy::CommandPolicy;
 
 mod activity;
+mod ask;
 mod checkin;
 mod prompt;
 mod registry;
@@ -85,6 +86,16 @@ mod stream;
 mod viewer;
 
 pub use activity::TreeUse;
+pub use ask::EndedPrompt;
+pub(super) use ask::InputNote;
+pub use ask::PromptEnd;
+pub use ask::PromptKind;
+pub use ask::PromptOutcome;
+pub use ask::PromptRefusal;
+pub use ask::PromptReply;
+pub(super) use ask::Rerun;
+pub use ask::ShellPrompt;
+pub use ask::TypedSecret;
 pub use checkin::CHECK_IN_FIRST_MS;
 pub use checkin::CHECK_IN_LONGEST_MS;
 pub use checkin::CHECK_IN_STATUS;
@@ -830,6 +841,8 @@ mod tests {
             output_changed: watch::channel(0).0,
             delivered_changed: Some(runtime.delivered_changed.clone()),
             mask: runtime.mask.clone(),
+            pty: ask::PtySlot::new(),
+            rerun: ask::RerunSlot::new(),
         }
     }
 

@@ -33,6 +33,18 @@ macro_rules! lazy_re {
 /// of a part of the script is never taken for the end of all of it.
 pub const POWERSHELL_BOOTSTRAP: &str = r#"$null = . ([scriptblock]::Create('$null')); [Console]::InputEncoding=[System.Text.UTF8Encoding]::new($false); [Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); $OutputEncoding=[System.Text.UTF8Encoding]::new($false); $__mixdogIn = [Console]::In.ReadToEnd(); $__mixdogAt = $__mixdogIn.IndexOf("`n"); if ($__mixdogAt -lt 1) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogHdr = $__mixdogIn.Substring(0, $__mixdogAt).Split(' '); $__mixdogLen = 0; $__mixdogSetupLen = 0; if ($__mixdogHdr.Length -gt 2 -or -not [int]::TryParse($__mixdogHdr[0], [ref]$__mixdogLen) -or ($__mixdogIn.Length - $__mixdogAt - 1) -ne $__mixdogLen -or ($__mixdogHdr.Length -gt 1 -and (-not [int]::TryParse($__mixdogHdr[1], [ref]$__mixdogSetupLen) -or $__mixdogSetupLen -lt 0 -or $__mixdogSetupLen -gt $__mixdogLen))) { [Console]::Error.WriteLine('the command arrived incomplete and was not run'); exit 1 }; $__mixdogRest = $__mixdogIn.Substring($__mixdogAt + 1); $__mixdogIn = $null; if ($__mixdogSetupLen -gt 0) { . ([scriptblock]::Create($__mixdogRest.Substring(0, $__mixdogSetupLen))) }; $__mixdogBody = $__mixdogRest.Substring($__mixdogSetupLen); $__mixdogRest = $null; try { $__mixdogScript = [scriptblock]::Create($__mixdogBody + "`n`$__mixdogOk = `$?") } catch { [Console]::Error.WriteLine('ParserError: ' + $_.Exception.GetBaseException().Message); exit 1 }; $__mixdogBody = $null; $__mixdogOk = $null; $global:LASTEXITCODE = $null; . $__mixdogScript | Out-Default; $__mixdogEc = $global:LASTEXITCODE; if ($__mixdogOk -eq $false) { if ($null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } else { exit 1 } } elseif ($null -eq $__mixdogOk -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { exit $__mixdogEc } elseif ($__mixdogOk -eq $true -and $null -ne $__mixdogEc -and $__mixdogEc -ne 0) { [Console]::Error.WriteLine("[note: final `$LASTEXITCODE=$__mixdogEc]") }"#;
 
+/// Where [`POWERSHELL_INTERACTIVE_BOOTSTRAP`] finds the framed script: its standard input is the terminal's.
+pub const INTERACTIVE_SCRIPT_ENV: &str = "MIXDOG_SHELL_SCRIPT_FILE";
+
+/// [`POWERSHELL_BOOTSTRAP`] for a run in a pseudo-terminal: the framed script comes from a file, and progress bars, which redraw
+/// the top of the screen, are off.
+pub static POWERSHELL_INTERACTIVE_BOOTSTRAP: LazyLock<String> = LazyLock::new(|| {
+    let read = format!(
+        "[System.IO.File]::ReadAllText($env:{INTERACTIVE_SCRIPT_ENV}); $env:{INTERACTIVE_SCRIPT_ENV} = $null; $ProgressPreference = 'SilentlyContinue'"
+    );
+    POWERSHELL_BOOTSTRAP.replacen("[Console]::In.ReadToEnd()", &read, 1)
+});
+
 pub const POWERSHELL_LAST_EXIT_MARKER_PREFIX: &str = "[note: final $LASTEXITCODE=";
 
 /// Extracts and strips the trailing `[note: final $LASTEXITCODE=<N>]` marker line emitted by

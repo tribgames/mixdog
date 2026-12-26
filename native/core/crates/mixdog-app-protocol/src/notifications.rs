@@ -280,6 +280,8 @@ crate::notification_definitions! {
     AccountUpdated => "account/updated" (SectionUpdate) @app,
     UsageUpdated => "usage/updated" (SectionUpdate) @app,
     HostShellJobsUpdated => "shellJobs/host/updated" (SectionUpdate) @app,
+    /// Section `shellPrompts`: a command began or ceased to wait for the user.
+    ShellPromptsUpdated => "shell/prompts/updated" (SectionUpdate) @app,
     TerminalActivityUpdated => "terminal/activity/updated" (SectionUpdate) @app,
     TerminalTabsUpdated => "terminal/tabs/updated" (SectionUpdate) @app,
     RemoteStateUpdated => "remote/state/updated" (SectionUpdate) @app,

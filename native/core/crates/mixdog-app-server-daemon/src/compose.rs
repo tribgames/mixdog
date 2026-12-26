@@ -1241,6 +1241,7 @@ async fn compose_inner(
             publisher: real.publisher.clone(),
             lifecycle: real.late_lifecycle.clone(),
             shells: shell_control.clone(),
+            notifier: real.notifier_input.clone(),
         },
         stop.clone(),
     );

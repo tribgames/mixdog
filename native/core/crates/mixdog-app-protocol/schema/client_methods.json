@@ -17369,6 +17369,174 @@
       ],
       "type": "object"
     },
+    "ShellPromptActParams": {
+      "properties": {
+        "action": {
+          "$ref": "#/definitions/ShellPromptAction"
+        },
+        "promptId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "action",
+        "promptId"
+      ],
+      "type": "object"
+    },
+    "ShellPromptAction": {
+      "oneOf": [
+        {
+          "description": "Close the card; the command goes on waiting and shows none again.",
+          "enum": [
+            "dismiss"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End the command.",
+          "enum": [
+            "stop"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "End an ordinary command and run it again where it can ask.",
+          "enum": [
+            "runInteractively"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptAnswerParams": {
+      "description": "`shell/prompt/answer`: one line for a prompt that is no secret.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "text"
+      ],
+      "type": "object"
+    },
+    "ShellPromptEndReason": {
+      "oneOf": [
+        {
+          "enum": [
+            "answered",
+            "stopped",
+            "runInteractively",
+            "expired"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Closed by a person: this command shows no further card.",
+          "enum": [
+            "dismissed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "The command went on or ended by itself.",
+          "enum": [
+            "withdrawn"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptEnded": {
+      "properties": {
+        "device": {
+          "description": "The device whose reply ended it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "promptId": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/definitions/ShellPromptEndReason"
+        }
+      },
+      "required": [
+        "promptId",
+        "reason"
+      ],
+      "type": "object"
+    },
+    "ShellPromptOutcome": {
+      "oneOf": [
+        {
+          "description": "This reply took the prompt.",
+          "enum": [
+            "accepted"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "It had ended (`ended` says how, and on which device).",
+          "enum": [
+            "ended"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "No such prompt any more.",
+          "enum": [
+            "gone"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "ShellPromptProvideSecretParams": {
+      "description": "`shell/prompt/provideSecret`: the answer to a `password` or `code` prompt. It goes to the command alone.",
+      "properties": {
+        "promptId": {
+          "type": "string"
+        },
+        "secret": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "promptId",
+        "secret"
+      ],
+      "type": "object"
+    },
+    "ShellPromptReplyResponse": {
+      "description": "What became of a reply to a prompt.",
+      "properties": {
+        "ended": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/ShellPromptEnded"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "$ref": "#/definitions/ShellPromptOutcome"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
     "SkillsAddSkillParams": {
       "description": "Params of `skills/addSkill`.",
       "properties": {
@@ -29910,6 +30078,30 @@
       },
       "result": {
         "$ref": "#/definitions/EmptyResult"
+      }
+    },
+    "shell/prompt/act": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptActParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
+      }
+    },
+    "shell/prompt/answer": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptAnswerParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
+      }
+    },
+    "shell/prompt/provideSecret": {
+      "params": {
+        "$ref": "#/definitions/ShellPromptProvideSecretParams"
+      },
+      "result": {
+        "$ref": "#/definitions/ShellPromptReplyResponse"
       }
     },
     "skills/addSkill": {

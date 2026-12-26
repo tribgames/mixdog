@@ -114,6 +114,7 @@ pub mod secret_input;
 pub mod setup_facts;
 pub mod setup_ui;
 pub mod shell_jobs;
+pub mod shell_prompts;
 pub mod skill_grants;
 mod spinner;
 #[cfg(test)]

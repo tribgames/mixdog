@@ -208,7 +208,7 @@ pub struct CoreRequest {
 }
 
 /// Methods whose params carry a secret value: a {:?} of the request hides them.
-const SECRET_PARAMS: [&str; 1] = ["approval/provideSecret"];
+const SECRET_PARAMS: [&str; 3] = ["approval/provideSecret", "shell/prompt/answer", "shell/prompt/provideSecret"];
 
 impl std::fmt::Debug for CoreRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

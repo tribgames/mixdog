@@ -8,12 +8,12 @@
 use super::*;
 
 /// How long nothing was written after a prompt before it counts as waiting.
-const PROMPT_QUIET_MS: u64 = 30_000;
+pub(super) const PROMPT_QUIET_MS: u64 = 30_000;
 /// How often the last lines are looked at, and the time over which the processes must have been idle.
 pub(super) const PROMPT_LOOK_MS: u64 = 15_000;
 /// The end of a stream its last line is taken from, and the longest line taken for a prompt.
 const TAIL_BYTES: usize = 2 * 1024;
-const LONGEST_PROMPT: usize = 300;
+pub(super) const LONGEST_PROMPT: usize = 300;
 
 /// A line that ends with `(y/n)`, `[Y/n]`, `(yes/no/all)` or `[Y,N]`; one that asks for a key.
 static CHOICE: LazyLock<Regex> = LazyLock::new(|| {
@@ -36,20 +36,25 @@ pub(super) struct PromptLook {
     seen: Option<(u64, u64, TreeUse)>,
 }
 
+/// Whether `line` reads as a prompt.
+pub(super) fn asks(line: &str) -> bool {
+    line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line))
+}
+
 /// The prompt `text` ends with: a last line without an end, behind which the cursor stands. A finished line is a log's, whatever
 /// it says: a program that waits for an answer reads it behind its question.
 fn prompt_line(text: &str) -> Option<String> {
     let line = mixdog_js::js_trim(text.rsplit(['\n', '\r']).next()?);
-    (line.chars().count() <= LONGEST_PROMPT && (CHOICE.is_match(line) || ASKED.is_match(line))).then(|| line.to_owned())
+    asks(line).then(|| line.to_owned())
 }
 
 impl JobState {
-    fn written(&self) -> u64 {
+    pub(super) fn written(&self) -> u64 {
         self.stdout.end() + self.stderr.end()
     }
 
     /// The prompt the output ends with, once nothing followed it for a while.
-    fn waiting_prompt(&mut self, now: u64) -> Option<String> {
+    pub(super) fn waiting_prompt(&mut self, now: u64) -> Option<String> {
         let written = self.written();
         if self.finished || self.prompt.settled == Some(written) || self.last_output_ms.is_none_or(|at| now.saturating_sub(at) < PROMPT_QUIET_MS) {
             return None;
@@ -86,6 +91,7 @@ impl ExecRuntime {
             if !used.is_some_and(|used| job.state().idle_at_prompt(now, used)) {
                 continue;
             }
+            self.ask_of_ordinary(job, now);
             let _gate = self.check_in_gate.lock().await;
             if let Some((task_id, notification)) = self.prompt_pass(job) {
                 self.deliver_check_in(job, &task_id, notification).await;

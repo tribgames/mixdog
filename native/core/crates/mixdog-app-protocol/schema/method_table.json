@@ -227,6 +227,65 @@
     },
     {
       "class": "C2",
+      "method": "shell/prompt/answer",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::shell_prompt::ShellPromptAnswerParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "shell/prompt/provideSecret",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh"
+      ],
+      "params": "v2::shell_prompt::ShellPromptProvideSecretParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
+      "method": "shell/prompt/act",
+      "mutation": {
+        "kind": "none"
+      },
+      "opScope": {
+        "kind": "none"
+      },
+      "origins": [
+        "local",
+        "ssh",
+        "relay"
+      ],
+      "params": "v2::shell_prompt::ShellPromptActParams",
+      "result": "v2::shell_prompt::ShellPromptReplyResponse",
+      "scope": {
+        "kind": "none"
+      }
+    },
+    {
+      "class": "C2",
       "method": "channel/call",
       "mutation": {
         "domain": "channel",
@@ -13704,6 +13763,11 @@
     {
       "delivery": "app",
       "method": "shellJobs/host/updated",
+      "params": "SectionUpdate"
+    },
+    {
+      "delivery": "app",
+      "method": "shell/prompts/updated",
       "params": "SectionUpdate"
     },
     {

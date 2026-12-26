@@ -1269,6 +1269,7 @@ pub struct Real {
     pub log: crate::daemon_log::DaemonLog,
     /// What the exec event consumers publish into (`exec_events::consume`).
     pub publisher: Arc<dyn mixdog_core_api::state::StatePublisher>,
+    pub notifier_input: crate::exec_events::NotifierInputCell,
     /// `gatewaySessionRoutesSettled`'s store, drained by `runtime_stop_steps`.
     pub gateway_routes: mixdog_core_session::session::gateway_routes::GatewaySessionRoutes,
     /// The model proxy's PC end: `close_step` aborts its relayed calls first of all.
@@ -6184,6 +6185,8 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         Arc::new(mixdog_core_session::session::workspace_sight::GitSight::new(b.tokens.maintenance_io)),
         domain_inputs.scopes.scopes("thread").map_err(ComposeError::ComposeDomains)?,
     )))?;
+    // `shell/prompt/*`: the user's replies to what running commands ask.
+    builder.register(Arc::new(mixdog_core_session::session::shell_prompts::ShellPromptService::new(b.shell_control.clone(), directory.clone())))?;
     // `thread/turnActions/*` and `thread/resizeImage`: the directory, the agent runtime of `assemble(AgentParts{..})` (wp-agent), the ext-host image codec, the `thread` scope.
     builder.register(Arc::new(mixdog_core_session::session::turn_actions::TurnActionsService::new(
         directory.clone(),
@@ -6684,6 +6687,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         memory,
         log: b.log.clone(),
         publisher: state.publisher.clone(),
+        notifier_input,
         gateway_routes: gateway_settle,
         model_proxy,
         connections,

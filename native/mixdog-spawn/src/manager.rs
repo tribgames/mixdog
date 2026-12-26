@@ -87,19 +87,7 @@ impl Default for ProcessConfig {
     }
 }
 
-/// Rewrites a PTY's output on its reader thread before it reaches the feed (the terminal tab
-/// layer strips shell-integration markers and decodes text here).
-pub trait OutputFilter: Send {
-    fn filter(&mut self, bytes: &[u8]) -> Vec<u8>;
-    /// Output still held back when the stream ends.
-    fn finish(&mut self) -> Vec<u8>;
-    /// The chunk the last `filter` or `finish` returned is entering the feed (its flow gate let it in): called under the feed's lock,
-    /// never for a chunk the feed drops. True when something now waits for the pump to take exactly this chunk (a terminal tab's
-    /// activity change): the feed keeps the chunk an event of its own (see [`crate::feed::Feed::admit`]).
-    fn admitted(&mut self) -> bool {
-        false
-    }
-}
+pub use mixdog_core_api::domain::process::OutputFilter;
 
 /// Runs on the process's waiter thread once the root has ended and its output pipes are finished
 /// or [`ProcessConfig::output_drain`] has passed (a [`NodePtyExit`] process: when node-pty raised its exit), before the exit event is
@@ -1878,6 +1866,14 @@ impl ProcessManager for LocalProcessManager {
 
     async fn spawn_subscribed(&self, request: SpawnRequest) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
         self.spawn_subscribed_with(request, SpawnOptions::default()).await
+    }
+
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        filter: Box<dyn OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        self.spawn_subscribed_with(request, SpawnOptions { filter: Some(filter), ..SpawnOptions::default() }).await
     }
 
     async fn spawn_subscribed_cancellable(

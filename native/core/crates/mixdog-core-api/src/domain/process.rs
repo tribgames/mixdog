@@ -128,6 +128,20 @@ pub struct SpawnRequest {
     pub no_child_processes: bool,
 }
 
+/// Rewrites a PTY's output on its reader thread before it reaches the feed (the terminal tab
+/// layer strips shell-integration markers and decodes text here).
+pub trait OutputFilter: Send {
+    fn filter(&mut self, bytes: &[u8]) -> Vec<u8>;
+    /// Output still held back when the stream ends.
+    fn finish(&mut self) -> Vec<u8>;
+    /// The chunk the last `filter` or `finish` returned is entering the feed (its flow gate let it in): called under the feed's lock,
+    /// never for a chunk the feed drops. True when something now waits for the pump to take exactly this chunk (a terminal tab's
+    /// activity change): the feed keeps the chunk an event of its own.
+    fn admitted(&mut self) -> bool {
+        false
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SpawnedProcess {
     pub handle: ProcessHandle,
@@ -302,6 +316,15 @@ pub trait ProcessManager: Send + Sync {
         let handle = request.handle.clone();
         let spawned = self.spawn(request).await?;
         Ok((spawned, self.subscribe_holding(&handle, Some(0))?))
+    }
+    /// [`spawn_subscribed`](Self::spawn_subscribed) of a PTY process whose output `filter` takes before anything keeps or replays it.
+    async fn spawn_subscribed_filtered(
+        &self,
+        request: SpawnRequest,
+        filter: Box<dyn OutputFilter>,
+    ) -> Result<(SpawnedProcess, Box<dyn EventSource<ProcessEvent>>), ProcessError> {
+        let _ = (request, filter);
+        Err(ProcessError::NotPty)
     }
     /// [`spawn_subscribed`](Self::spawn_subscribed) that respects `cancel`: a queued spawn is
     /// abandoned promptly with [`ProcessError::Revoked`], and a launch already in progress is
