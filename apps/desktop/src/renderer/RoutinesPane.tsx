@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useId, useState } from 'react';
+import { useId, useState } from 'react';
 
 import { agentIdOfHomeSession } from '../shared/core-src/runtime/agent/orchestrator/session/agent-home.mjs';
 import type { DesktopApi } from '../shared/contract';
@@ -8,7 +8,6 @@ import { type AgentProfileApi, AgentProfilePane } from './AgentProfilePane';
 // The panel's chunk warms the profile when a bot tab turns active (use-app-workbench-views).
 export { prefetchAgentProfile } from './AgentProfilePane';
 import { setAgentPanelTab, useAgentPanelTab } from './agent-panel-tab';
-import { wrappedNavigationIndex } from './list-navigation';
 import { showDesktopToast, showLocalizedErrorToast } from './notifications';
 import { record, rows } from './record-utils';
 import { type RoutineRow, routineRows, type WebhookRoutineRow, webhookRoutineRows } from './routines-model';
@@ -19,12 +18,12 @@ import { useSidebarReferences } from './sidebar-reference-cache';
 import { useSidebarCapabilityRunner } from './use-sidebar-capability-runner';
 import { emptyStateHost } from './empty-state-host';
 import { Group } from './ui/group';
+import { tabPanel, Tabs } from './ui/segments';
 import './routines.css';
 
 type RoutinesApi = Partial<Pick<DesktopApi, 'invokeCapability'>>;
 
 const ROUTINES_REFERENCE_KEYS = ['channelSetup'] as const;
-const AGENT_PANEL_TABS = ['profile', 'routines'] as const;
 
 function scheduleDetail(row: RoutineRow): string {
   const cadence = describeSchedule(row.source);
@@ -80,52 +79,24 @@ export function AgentPanel({
 }) {
   const tab = useAgentPanelTab();
   const ids = useId();
-  // One Tab stop on the selected tab; the arrows, Home and End switch tabs and carry focus along.
-  const switchByKey = (event: KeyboardEvent<HTMLButtonElement>) => {
-    const delta = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
-    if (!delta && event.key !== 'Home' && event.key !== 'End') return;
-    event.preventDefault();
-    const index = wrappedNavigationIndex(event.key, AGENT_PANEL_TABS.indexOf(tab), AGENT_PANEL_TABS.length, delta);
-    const next = AGENT_PANEL_TABS[index];
-    setAgentPanelTab(next);
-    document.getElementById(`${ids}-${next}-tab`)?.focus();
-  };
   return (
     <div className="agent-panel" hidden={!active || undefined}>
-      <div className="agent-panel-tabs" role="tablist" aria-label={t('Bot')}>
-        {AGENT_PANEL_TABS.map((id) => (
-          <button
-            key={id}
-            id={`${ids}-${id}-tab`}
-            type="button"
-            role="tab"
-            aria-selected={tab === id}
-            aria-controls={`${ids}-${id}`}
-            tabIndex={tab === id ? 0 : -1}
-            onClick={() => setAgentPanelTab(id)}
-            onKeyDown={switchByKey}
-          >
-            {id === 'profile' ? t('Profile') : t('Routines')}
-          </button>
-        ))}
-      </div>
+      <Tabs
+        className="agent-panel-tabs"
+        label={t('Bot')}
+        panels={ids}
+        items={[
+          { id: 'profile', label: t('Profile') },
+          { id: 'routines', label: t('Routines') },
+        ]}
+        value={tab}
+        onChange={setAgentPanelTab}
+      />
       {/* Both tabs stay mounted (and loaded): switching only flips `hidden`. */}
-      <div
-        id={`${ids}-profile`}
-        role="tabpanel"
-        aria-labelledby={`${ids}-profile-tab`}
-        className="agent-panel-view"
-        hidden={tab !== 'profile' || undefined}
-      >
+      <div {...tabPanel(ids, 'profile')} className="agent-panel-view" hidden={tab !== 'profile' || undefined}>
         <AgentProfilePane sessionId={sessionId} active={active} shown={tab === 'profile'} api={api} leafId={leafId} />
       </div>
-      <div
-        id={`${ids}-routines`}
-        role="tabpanel"
-        aria-labelledby={`${ids}-routines-tab`}
-        className="agent-panel-view"
-        hidden={tab !== 'routines' || undefined}
-      >
+      <div {...tabPanel(ids, 'routines')} className="agent-panel-view" hidden={tab !== 'routines' || undefined}>
         <RoutinesPane sessionId={sessionId} active={active} api={api} />
       </div>
     </div>

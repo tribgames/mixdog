@@ -531,7 +531,6 @@ export function UnsavedChangesDialog({
       title={t('Save changes to {{title}}?', { title })}
       text={t('Your changes will be lost if you don’t save them.')}
       error={error}
-      locked={busy}
       onClose={onCancel}
       left={
         <Button variant="quiet" disabled={busy} onClick={onDiscard}>

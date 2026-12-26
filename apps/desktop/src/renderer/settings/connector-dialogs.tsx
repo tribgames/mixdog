@@ -107,7 +107,7 @@ export function GoogleOwnKeyDialog({
           </Button>
         )
       }
-      main={{ label: t('Apply'), disabled: busy || !pasted.trim() }}
+      main={{ label: t('Apply'), busy, disabled: !pasted.trim() }}
     >
       <ol className="connectors-can-do">
         <li>{t('Create a Google Cloud project and enable the Calendar and Drive APIs.')}</li>
@@ -216,7 +216,7 @@ export function ConnectorKeySheet({
         </>
       }
       error={error}
-      main={{ label: t('Connect'), disabled: busy }}
+      main={{ label: t('Connect'), busy }}
     >
       <Group>
         <FieldRow title={connectionString ? t('Connection string') : t('API key')} layout="wide">
@@ -276,7 +276,7 @@ export function GmailAppPasswordDialog({
       }}
       text={t('The Google app password page was opened in your browser.')}
       error={error}
-      main={{ label: t('Connect'), disabled: busy }}
+      main={{ label: t('Connect'), busy }}
     >
       <ol className="connectors-steps">
         <li>
@@ -420,7 +420,7 @@ export function CustomConnectorDialog({
           </Button>
         </>
       }
-      main={{ label: t('Connect'), disabled: busy || !kind }}
+      main={{ label: t('Connect'), busy, disabled: !kind }}
     >
       <Group>
         <FieldRow title={t('Address or command')} layout="wide">
@@ -478,7 +478,7 @@ export function PluginRemovalDialog({
       size="small"
       title={t('Remove {{name}}?', { name: label(plugin) })}
       onClose={onClose}
-      main={{ label: t('Remove plugin'), danger: true, disabled: busy, onClick: onConfirm }}
+      main={{ label: t('Remove plugin'), danger: true, busy, onClick: onConfirm }}
     >
       <ExtensionBody>
         <ExtensionSection title={t('What is removed')}>

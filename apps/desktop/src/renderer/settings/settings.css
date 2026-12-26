@@ -620,26 +620,6 @@
     white-space: normal;
     text-align: right;
   }
-  /* A narrow phone gives a picker row and the proxy rows their own lines: the
-     label and its description over the full width, the control under them. */
-  html[data-mixdog-mobile-tabs]
-    .mixdog-settings-v2
-    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select))) {
-    grid-template-columns: minmax(0, 1fr);
-    row-gap: 8px;
-  }
-  html[data-mixdog-mobile-tabs]
-    .mixdog-settings-v2
-    .mixdog-settings__row:is(:has(> .settings-row-control :is(.mx-select-root, select)))
-    > .settings-row-control {
-    justify-content: flex-start;
-  }
-  html[data-mixdog-mobile-tabs]
-    .mixdog-settings-v2
-    .mixdog-settings__row:has(> .settings-row-control :is(.mx-select-root, select))
-    :is(.mx-select-root) {
-    width: 100%;
-  }
 }
 /* Phone Settings sheet: the page clears the notch on both sides in landscape.
    One screen at a time (SettingsView: data-settings-view): the header over the
@@ -1324,13 +1304,16 @@ html[data-mixdog-mobile-tabs] .mixdog-settings-v2 .settings-resource-meta {
 }
 
 /* Phone: touch-size connection controls, stacked QR. */
-html[data-mixdog-mobile-tabs] :is(.conn-code-meta, .conn-address, .conn-row-actions) > .mx-icon-button {
-  width: var(--mx-touch);
-  min-width: var(--mx-touch);
-  height: var(--mx-touch);
-}
 html[data-mixdog-mobile-tabs] .conn-body {
   height: auto;
+}
+/* Beside one button the words keep their room; more go under them. */
+html[data-mixdog-mobile-tabs] .conn-row:has(> .conn-row-actions > :nth-child(2)) {
+  padding-block: 12px;
+}
+html[data-mixdog-mobile-tabs] .conn-row-actions:has(> :nth-child(2)) {
+  grid-column: 1 / -1;
+  flex-wrap: wrap;
 }
 html[data-mixdog-mobile-tabs] .conn-qr-row {
   grid-template-columns: minmax(0, 1fr);
@@ -1429,6 +1412,13 @@ html[data-mixdog-mobile-tabs] .settings-resource-actions > .settings-provider-se
   padding: 12px 0;
 }
 .auth-filter > .mx-field {
+  flex: 1 1 200px;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-auto:not(#_):has(> .mx-row-control > .notification-volume) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs] .mx-row-control > .notification-volume {
   flex: 1 1 200px;
 }
 .notification-volume {

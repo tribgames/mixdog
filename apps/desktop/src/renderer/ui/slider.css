@@ -68,7 +68,7 @@
   border-radius: 50%;
   background: var(--mx-grey-50);
 }
-.mx-slider:not(#_) > input:hover:not(:disabled) {
+.mx-slider:not(#_) > input:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --ink: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
 }
 .mx-slider:not(#_) > input:focus-visible::-webkit-slider-thumb {

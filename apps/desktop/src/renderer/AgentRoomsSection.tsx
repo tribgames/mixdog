@@ -199,7 +199,7 @@ function NewRoomDialog({ onClose, onCreated }: { onClose(): void; onCreated?: Op
       title={t('New group room')}
       onClose={onClose}
       onSubmit={() => void submit()}
-      main={{ label: t('Create'), disabled: busy || !ready }}
+      main={{ label: t('Create'), busy, disabled: !ready }}
       error={error ? { error } : ''}
     >
       <Group>

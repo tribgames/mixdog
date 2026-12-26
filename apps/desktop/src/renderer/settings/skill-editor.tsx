@@ -207,7 +207,7 @@ export function SkillEditorDialog({
       notice={notice}
       error={formError}
       cancel={t(readOnly ? 'Close' : 'Cancel')}
-      main={{ label: t('Save'), disabled: busy || (readOnly && dependencyChange === 'none') }}
+      main={{ label: t('Save'), busy, disabled: readOnly && dependencyChange === 'none' }}
     >
       {editing && (scopeField || onUserOnly) && (
         <Group>

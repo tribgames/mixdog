@@ -121,8 +121,10 @@ function LoginList({
   const preferred: AuthFilter = filter ?? (counts.password === 0 && counts.cookies > 0 ? 'cookies' : 'password');
   const activeFilter: AuthFilter = preferred === 'cookies' && counts.cookies === 0 ? 'password' : preferred;
   const shown = filterAuthRows(rows, activeFilter, query);
-  const filters: Array<[AuthFilter, string, number]> = [['password', t('Saved password'), counts.password]];
-  if (counts.cookies > 0) filters.push(['cookies', t('Stay signed in only'), counts.cookies]);
+  const filters: Array<{ value: AuthFilter; label: string; count: number }> = [
+    { value: 'password', label: t('Saved password'), count: counts.password },
+  ];
+  if (counts.cookies > 0) filters.push({ value: 'cookies', label: t('Stay signed in only'), count: counts.cookies });
   let emptyMessage: string | null = null;
   if (!loaded) emptyMessage = t('Loading…');
   else if (noLogins) emptyMessage = t('No logins yet. Import from Chrome for agent sign-in (1 approval).');
@@ -134,7 +136,7 @@ function LoginList({
           <Segmented
             label={t('Logins')}
             value={activeFilter}
-            options={filters.map(([value, label, count]) => ({ value, label: `${label} ${count}` }))}
+            options={filters}
             onChange={(value) => {
               setFilter(value);
               setVisible(INITIAL_ROWS);
@@ -354,7 +356,7 @@ export function AuthPanel({ api = window.mixdogDesktop, active = true }: { api?:
       <BrowserPermissionsGroup api={api} active={active} />
 
       {!noLogins && logins !== null && (
-        <div className="auth-clear-all">
+        <div>
           <Button
             variant="quiet-danger"
             disabled={busy || !api.browserClearSignIns}

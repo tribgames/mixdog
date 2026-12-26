@@ -115,16 +115,21 @@
   --b-ring: none;
   background: var(--b-fill);
 }
-.mx-button:hover:not(:disabled) {
+/* On a phone the hover a tap leaves behind shows nothing: there it counts while the finger is down. */
+.mx-button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-btn-bg-hover);
 }
 .mx-button:active:not(:disabled) {
   --b-fill: var(--mx-btn-bg-press);
 }
-.mx-button:is(.is-quiet, .is-quiet-danger):hover:not(:disabled) {
+.mx-button:is(.is-quiet, .is-quiet-danger):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-pressed);
 }
-.mx-button.is-quiet-danger:is(:hover, :active, :focus-visible):not(:disabled) {
+.mx-button.is-quiet-danger:is(
+  :hover:where(:active, html:not([data-mixdog-mobile-tabs]) *),
+  :active,
+  :focus-visible
+):not(:disabled) {
   --b-ink: var(--mx-btn-danger-fg);
 }
 .mx-button.is-primary {
@@ -133,7 +138,7 @@
   --b-ring: none;
   --b-weight: var(--mx-btn-primary-weight);
 }
-.mx-button.is-primary:hover:not(:disabled) {
+.mx-button.is-primary:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-btn-primary-bg-hover);
 }
 .mx-button.is-primary:active:not(:disabled) {
@@ -144,7 +149,7 @@
   --b-fill: var(--mx-btn-danger-bg);
   --b-ring: none;
 }
-.mx-button.is-danger:hover:not(:disabled) {
+.mx-button.is-danger:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --b-fill: var(--mx-btn-danger-bg-hover);
 }
 .mx-button.is-danger:active:not(:disabled) {
@@ -214,7 +219,7 @@ html[data-mixdog-mobile-tabs] .mx-button.is-set.is-sm {
 .mx-icon-button.is-xs {
   --b-box: var(--mx-control-xs);
 }
-.mx-icon-button:hover:not(:disabled),
+.mx-icon-button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled),
 .mx-icon-button:focus-visible {
   color: var(--mx-text);
   background: var(--mx-hover);
@@ -247,7 +252,7 @@ html[data-mixdog-mobile-tabs] .mx-button.is-set.is-sm {
   background: none;
   box-shadow: none;
 }
-.mx-icon-button.is-set:not(#_):hover:not(:disabled) {
+.mx-icon-button.is-set:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }
@@ -260,6 +265,15 @@ html[data-mixdog-mobile-tabs] .mx-icon-button.is-set {
 }
 html[data-mixdog-mobile-tabs] .mx-icon-button.is-set.is-md {
   --b-box: var(--mx-touch);
+}
+/* A finger gets its whole size, past the face of a small one. */
+:where(html[data-mixdog-mobile-tabs] .mx-icon-button.is-set) {
+  position: relative;
+}
+html[data-mixdog-mobile-tabs] .mx-icon-button.is-set::after {
+  content: "";
+  position: absolute;
+  inset: min(0px, calc((100% - var(--mx-touch-min)) / 2));
 }
 html[data-mx-input="keyboard"] :is(.mx-button, .mx-icon-button).is-set:not(#_):focus-visible {
   outline: var(--mx-key-ring);

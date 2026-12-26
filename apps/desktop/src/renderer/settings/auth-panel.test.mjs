@@ -54,6 +54,9 @@ function makeApi() {
   };
 }
 
+const clearAll = (doc) =>
+  [...doc.querySelectorAll('button')].find((button) => button.textContent === 'Clear all saved logins');
+
 test('the page renders one row per site from the vault and cookies, with no secret values', async (t) => {
   const dom = installTestDom(t, DOM);
   await act(async () => dom.root.render(React.createElement(AuthPanel, { api: makeApi() })));
@@ -175,7 +178,7 @@ test('with no logins: primary Import, an import hint, no switch or search, setti
   assert.ok(buttons[0].classList.contains('is-primary'), 'Import is the primary button');
   assert.ok(!buttons[1].classList.contains('is-primary'));
   assert.equal(doc.querySelector('.auth-filter'), null);
-  assert.equal(doc.querySelector('.auth-clear-all'), null);
+  assert.equal(clearAll(doc), undefined);
   assert.match(doc.querySelector('.settings-empty').textContent, /Chrome/);
   assert.equal(doc.querySelectorAll('.mixdog-settings__row').length, 3, 'the toggles remain');
 });
@@ -316,7 +319,7 @@ test('with logins Import is not primary, and the text button opens the clear-all
   const doc = dom.window.document;
   assert.ok(!doc.querySelector('.auth-tools button').classList.contains('is-primary'));
   assert.equal(doc.querySelectorAll('.mixdog-settings__row').length, 3);
-  await act(async () => doc.querySelector('.auth-clear-all button').click());
+  await act(async () => clearAll(doc).click());
   await settle();
   assert.ok(doc.body.textContent.includes('Clear all saved logins?'), 'the existing confirm opens');
 });
@@ -414,7 +417,7 @@ test('the row menu of a linked sign-in deletes that one link', async (t) => {
 test('clear all saved logins also clears linked sign-ins (the host forgets every link)', async (t) => {
   const { state, doc, filterOptions } = await mountLinked(t);
   await act(async () => filterOptions()[1].click());
-  await act(async () => doc.querySelector('.auth-clear-all button').click());
+  await act(async () => clearAll(doc).click());
   await settle();
   const confirm = [...doc.querySelectorAll('footer button')].find((button) => button.textContent === 'Clear all');
   await act(async () => confirm.click());

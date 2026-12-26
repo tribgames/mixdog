@@ -108,6 +108,7 @@ test('model login: switching to server accounts asks once, naming the running se
     false,
     'nothing is saved before the answer'
   );
+  assert.equal(document.activeElement, buttonNamed(document, 'Cancel'), 'a stray Enter stops no running work');
   // Cancel goes back to the settings with the choice kept.
   await click(buttonNamed(document, 'Cancel'));
   assert.equal(radio(document, 'server').checked, true);

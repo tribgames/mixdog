@@ -922,10 +922,7 @@ function ProfileStep({
   return (
     <div className="onboarding-card onboarding-profile-card">
       <div className="onboarding-card-head">
-        <span
-          className={`onboarding-card-icon round onboarding-profile-avatar${initial ? ' has-initial' : ''}`}
-          aria-hidden="true"
-        >
+        <span className={`onboarding-card-icon round${initial ? ' has-initial' : ''}`} aria-hidden="true">
           {initial ? <b>{initial}</b> : <UserRound size={20} />}
         </span>
         <p className="onboarding-card-title" aria-live="polite">

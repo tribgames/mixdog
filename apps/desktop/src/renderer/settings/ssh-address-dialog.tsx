@@ -100,10 +100,10 @@ function AdvancedOptions({
 }) {
   const keyError = keyFileError(field.identityFile);
   const folderMsg = folderError(field.remoteCwd);
-  // While a field here is invalid (Connect is disabled) the section stays
-  // open, so the reason stays in view; otherwise the user opens and closes it.
+  // An invalid field here (Connect is disabled) holds the section open, so the reason stays in view, and leaves it
+  // open once it is right: the user still types in it.
   const [expanded, setExpanded] = useState(false);
-  const hasError = Boolean(keyError || folderMsg);
+  if (!expanded && (keyError || folderMsg)) setExpanded(true);
   const keyFile = {
     placeholder: KEY_FILE_EXAMPLE,
     autoComplete: 'off',
@@ -112,7 +112,7 @@ function AdvancedOptions({
     onChange: field.setIdentityFile,
   };
   return (
-    <Fold title={t('Advanced options')} open={expanded || hasError} onToggle={setExpanded}>
+    <Fold title={t('Advanced options')} open={expanded} onToggle={setExpanded}>
       <Row title={t('Login key file')} layout="wide" error={keyError}>
         {chooseKeyFile ? (
           <PathField

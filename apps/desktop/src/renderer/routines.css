@@ -199,31 +199,8 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
 }
 .agent-panel-tabs {
   flex: none;
-  display: flex;
-  gap: 2px;
   /* On the row-fill edges (8 / 14) like every boxed side-panel control. */
   margin: 6px 14px 0 8px;
-  padding: 3px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-bg-base);
-}
-.agent-panel-tabs > button {
-  flex: 1 1 0;
-  height: 26px;
-  border: 0;
-  border-radius: calc(var(--mx-radius-md) - 1px);
-  color: var(--mx-text-muted);
-  background: transparent;
-  font-size: var(--mx-font-ui);
-  cursor: pointer;
-}
-.agent-panel-tabs > button[aria-selected="true"] {
-  color: var(--mx-text);
-  background: var(--mx-pressed);
-}
-.agent-panel-tabs > button:focus-visible {
-  outline: 1px solid var(--mx-focus);
-  outline-offset: 1px;
 }
 .agent-profile {
   min-height: 0;
@@ -305,12 +282,6 @@ html[data-mixdog-mobile-tabs] .routines-row .row-overflow-trigger {
 .agent-profile {
   overflow-x: hidden;
 }
-.agent-panel-tabs > button {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 .agent-profile .agent-avatar-colors {
   gap: 8px;
 }
@@ -358,10 +329,6 @@ html[data-mixdog-mobile-tabs] .changed-elsewhere.changed-elsewhere > button {
   margin-right: auto;
   color: var(--mx-text-muted);
   font-size: var(--mx-font-ui);
-}
-/* Phone: the panel is the dock's bottom sheet; every target is 44dp. */
-html[data-mixdog-mobile-tabs] .agent-panel-tabs > button {
-  min-height: var(--mx-touch);
 }
 html[data-mixdog-mobile-tabs] .agent-profile-footer-note {
   flex-basis: 100%;

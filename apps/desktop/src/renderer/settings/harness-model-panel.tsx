@@ -938,7 +938,6 @@ export function HarnessModelPanel(context: PanelContext) {
         <Dialog
           size="middle"
           title={t('Add model instruction')}
-          locked={creating}
           onClose={closeAddModal}
           onSubmit={() => void handleCreate()}
           main={{ label: t('Add'), disabled: rolesMissing, busy: creating }}
@@ -962,7 +961,6 @@ export function HarnessModelPanel(context: PanelContext) {
         <Dialog
           size="middle"
           title={t('Edit model instruction')}
-          locked={saving}
           onClose={closeEdit}
           onSubmit={() =>
             void settleEdit(() =>

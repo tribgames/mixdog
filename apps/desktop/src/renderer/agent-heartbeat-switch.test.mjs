@@ -27,8 +27,7 @@ function createHelpers(dom, root, api, defaultAgentId) {
     act(async () => root.render(React.createElement(HeartbeatSwitch, { api, agentId, active })));
   const toggle = () => dom.window.document.querySelector(`input[aria-label="${translate('Regular check-ins')}"]`);
   const picker = () => dom.window.document.querySelector(`[aria-label="${translate('Check-in interval')}"]`);
-  const description = () =>
-    dom.window.document.querySelector('.agent-profile-heartbeat .mixdog-settings__row-desc')?.textContent;
+  const description = () => dom.window.document.querySelector('.mixdog-settings__row-desc')?.textContent;
   const options = () => [...dom.window.document.querySelectorAll('[role="option"]')].map((o) => o.textContent.trim());
   const pick = async (label) => {
     await act(async () => picker().click());

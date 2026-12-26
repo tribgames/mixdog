@@ -195,7 +195,6 @@ html[data-mixdog-mobile-tabs] .mx-fold > summary {
   flex-basis: 200px;
 }
 
-/* A phone: a picker takes the line under its title, as a page of settings lays it; a name beside its field keeps it. */
 html[data-mixdog-mobile-tabs]
   .mx-group:not(#_):not(:is(.mixdog-settings-v2, .extensions-pane) *)
   > .settings-group-body {
@@ -209,40 +208,62 @@ html[data-mixdog-mobile-tabs] .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settin
 }
 /* Fields go under one another before they break the title's words. */
 html[data-mixdog-mobile-tabs]
-  .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(
-    > .mx-row-control > :is(.mx-field, .mx-pick-room, .mx-segments)
-  ) {
+  .mx-row.is-auto:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(> .mx-row-control > :is(.mx-field, .mx-segments)) {
   grid-template-columns: minmax(min-content, 1fr) fit-content(83%);
 }
 html[data-mixdog-mobile-tabs]
-  .mx-row.is-auto:not(#_):has(> .mx-row-control > :is(.mx-field, .mx-pick-room, .mx-segments))
+  .mx-row.is-auto:not(#_):has(> .mx-row-control > :is(.mx-field, .mx-segments))
   .mixdog-settings__row-title {
   overflow-wrap: break-word;
   word-break: keep-all;
 }
-html[data-mixdog-mobile-tabs]
-  .mx-row.is-value:not(#_):not(.is-sm, .mixdog-settings-v2 *):has(> .mx-row-control > .mx-pick-room),
 html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):not(.is-sm, .mixdog-settings-v2 *) {
   grid-template-columns: minmax(0, 1fr);
 }
-html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):not(.mixdog-settings-v2 *):has(> .mx-row-side) {
-  grid-template-columns: minmax(0, 1fr) auto;
+/* What stands at the end of the title's line goes under it before it squeezes the words. */
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:not(#_):has(> .mx-row-side) {
+  display: flex;
+  flex-wrap: wrap;
 }
-/* On a page of settings too, a row's own pickers and text fields share the line under its title. */
-html[data-mixdog-mobile-tabs]
-  .mixdog-settings-v2
-  .mx-row.is-auto:not(#_):has(
-    > .mx-row-control > .mx-pick-room.is-own,
-    > .mx-row-control > .mx-field.is-own > input:only-child
-  ) {
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:has(> .mx-row-side) > :is(.mx-row-led, .mixdog-settings__copy) {
+  flex: 1 1 60%;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide:has(> .mx-row-side) > .mx-row-control {
+  flex: none;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-wide > .mx-row-side {
+  margin-inline-start: auto;
+}
+/* A picker takes the line under its title, wherever the row stands, and shares it with what stands beside it. */
+html[data-mixdog-mobile-tabs] .mx-row:is(.is-value, .is-auto):not(#_):not(.is-sm):has(> .mx-row-control .mx-pick-room) {
   grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
 }
 html[data-mixdog-mobile-tabs]
+  .mx-row:is(.is-value, .is-auto):not(#_):has(> .mx-row-control .mx-pick-room)
+  > .mx-row-control {
+  flex: 1 1 100%;
+  width: 100%;
+  max-width: none;
+  justify-content: flex-start;
+}
+html[data-mixdog-mobile-tabs] .mx-row.is-sm:has(> .mx-row-control .mx-pick-room) {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-block: 6px;
+}
+/* On a page of settings a text field of its own width does, too. */
+html[data-mixdog-mobile-tabs]
   .mixdog-settings-v2
+  .mx-row.is-auto:not(#_):has(> .mx-row-control > .mx-field.is-own > input:only-child) {
+  grid-template-columns: minmax(0, 1fr);
+  row-gap: 8px;
+}
+html[data-mixdog-mobile-tabs]
   .mx-row.is-auto:not(#_)
   > .mx-row-control
   > :is(.mx-pick-room.is-own, .mx-field.is-own:not(:has(> .mx-field-steps))) {
-  flex: 1 1 0;
+  flex: 1 1 calc(var(--own) * var(--mx-content-scale, 1));
   min-width: 0;
 }
 html[data-mixdog-mobile-tabs] .mx-row.is-sm {

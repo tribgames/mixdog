@@ -6,7 +6,6 @@ import { HarnessAccordionRow, HarnessMarkdownEditor, HarnessPageShell } from './
 import { type HarnessController, useHarnessController } from './harness-state';
 import type { InstructionFile } from './harness-types';
 import { InstructionBadges } from './instruction-editor';
-import './harness-panels-flow-roles.css';
 import { Group } from '../ui/group';
 
 const ROLE_GROUPS = [

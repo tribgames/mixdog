@@ -95,7 +95,7 @@ html[data-mixdog-mobile-tabs] {
   flex: none;
   color: var(--mx-icon-muted);
 }
-.mx-field:not(#_):hover {
+.mx-field:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) {
   background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
 }
 .mx-field:not(#_):focus-within {
@@ -178,8 +178,8 @@ html[data-mixdog-mobile-tabs] .mx-field.is-area:not(#_) > textarea {
 .mx-field.is-sm > .mx-field-button::after {
   inset: min(0px, calc((20px - var(--mx-field-height-sm)) / 2));
 }
-.mx-field-button:not(#_):hover:not(:disabled),
-.mx-field-steps:not(#_) > button:hover:not(:disabled) {
+.mx-field-button:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled),
+.mx-field-steps:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

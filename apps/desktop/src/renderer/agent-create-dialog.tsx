@@ -166,7 +166,7 @@ export function AgentCreateForm({
       title={representative ? t('Create representative bot') : t('New bot')}
       onClose={onCancel}
       onSubmit={submit}
-      main={{ label: t('Create'), disabled: busy || !ready }}
+      main={{ label: t('Create'), busy, disabled: !ready }}
       notice={createdElsewhere && <ChangedElsewhere />}
       error={error}
     >

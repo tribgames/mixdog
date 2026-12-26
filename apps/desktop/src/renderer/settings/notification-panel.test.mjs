@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import React, { act } from 'react';
 
+import { drawnMenuRow } from '../test-support/menu-rows.mjs';
 import { installTestDom } from '../test-support/test-dom.mjs';
 import { setCachedConnectionInfo } from './connection-info.ts';
 import { ConnectionPanel } from './connection-panel.tsx';
@@ -127,6 +128,14 @@ test('the panel starts on this PC with every group, and the device picker lists 
   assert.equal(chosenDevice(document), 'Galaxy S24');
   assert.deepEqual(groupTitles(document).slice(-1), ['On this device']);
   assert.equal(combo(document, 'Notification scope').textContent, 'Bot chats only');
+});
+
+test('the device picker marks the chosen device at the row’s end', async (t) => {
+  const { document } = await mountPanel(t, makeApi());
+  await clickEl(combo(document, 'Device to set up'));
+  const rows = [...document.querySelectorAll('[role="listbox"] [role="option"]')].map(drawnMenuRow);
+  assert.deepEqual(flat(rows[0].join('|')), 'icon|This PC · This computer|check');
+  assert.equal(rows.flat().filter((part) => part === 'check').length, 1);
 });
 
 test('the picker’s line links to Settings › Connection', async (t) => {

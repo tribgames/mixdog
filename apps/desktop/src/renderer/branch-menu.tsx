@@ -75,9 +75,7 @@ export type BranchMenuPending = { kind: 'worktree' | 'branch' | 'create'; name?:
 /** A dialog the open menu put over itself (the uncommitted-files choice, a row
  *  action's confirmation, the row menu): a press there is not outside it. */
 function menuDialog(target: Node | null): boolean {
-  return (
-    (target as Element | null)?.closest?.('.mx-dialog-layer, .settings-confirm-layer, .dock-scm-context-menu') != null
-  );
+  return (target as Element | null)?.closest?.('.mx-dialog-layer, .dock-scm-context-menu') != null;
 }
 
 /** Open state and placement of the portal menu: it follows resize and
@@ -426,7 +424,6 @@ export function BranchNameDialog({
       pane={anchor}
       opener={anchor.current}
       onClose={onClose}
-      locked={busy}
       onSubmit={onCreate}
       main={{ label: t('New branch'), busy, disabled: !name.trim() }}
       error={notice}

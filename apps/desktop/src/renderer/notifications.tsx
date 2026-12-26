@@ -29,7 +29,11 @@ export function DesktopUpdateDialog({
       }
       closeLabel={t('Close update confirmation')}
       onClose={onCancel}
-      main={{ label: held ? t('Install anyway') : t('Install and restart'), onClick: () => onConfirm(held) }}
+      main={{
+        label: held ? t('Install anyway') : t('Install and restart'),
+        interrupts: true,
+        onClick: () => onConfirm(held),
+      }}
       data-desktop-update-dialog=""
     />
   );

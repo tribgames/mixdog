@@ -86,38 +86,10 @@
   background: var(--mx-hover);
   outline: 0;
 }
-/* Preview | Rich | Source: one compact segmented control in the file header
-   (main-tab breadcrumb row and side-dock file header alike). */
+/* Preview | Rich | Source in the file header (main-tab breadcrumb row and side-dock file header alike). */
 .editor-view-switch {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 1px;
-  gap: 1px;
-  border-radius: var(--mx-radius-md);
-  background: var(--mx-hover);
-}
-.editor-view-switch button {
-  height: 20px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--mx-radius-sm);
-  background: transparent;
-  color: var(--mx-text-muted);
-  font: inherit;
-  font-size: var(--mx-font-minor);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.editor-view-switch button:hover,
-.editor-view-switch button:focus-visible {
-  color: var(--mx-text);
-  outline: 0;
-}
-.editor-view-switch button[aria-checked="true"] {
-  color: var(--mx-text);
-  background: var(--mx-sheet-ink, var(--mx-workspace-sheet));
+  display: flex;
 }
 .editor-view-switch + .editor-breadcrumb-actions {
   margin-left: 4px;

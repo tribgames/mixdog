@@ -2,6 +2,10 @@
 .mx-dialog-room {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
+/* Over an open popover (standAbove): what the dialog itself opens comes after it, and over it. */
+.mx-dialog-layer[data-raised] ~ * {
+  --mx-menu-z-index: 10030;
+}
 .mx-dialog-card {
   --edge: 40px;
   --head: 64px;
@@ -79,6 +83,23 @@
 .is-large > .mx-dialog-head > .mx-dialog-name > h2 {
   flex: none;
 }
+.mx-dialog-name > h2 > button:not(#_) {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  letter-spacing: inherit;
+  text-align: start;
+  text-decoration: underline dotted 1.5px color-mix(in srgb, currentColor 45%, transparent);
+  text-underline-offset: 6px;
+}
+.mx-dialog-name > h2 > button:not(#_):focus-visible {
+  outline: var(--mx-key-ring);
+  outline-offset: 2px;
+}
 :is(.is-small, .is-question) > .mx-dialog-head {
   align-items: flex-start;
   padding-block: 16px 9px;
@@ -121,7 +142,7 @@
   background: none;
   cursor: pointer;
 }
-.mx-dialog-close:not(#_):hover:not(:disabled) {
+.mx-dialog-close:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

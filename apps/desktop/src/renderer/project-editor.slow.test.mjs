@@ -204,7 +204,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
     await page.click('.mx-dialog-foot .is-quiet');
     await page.waitForSelector('.mx-dialog-card', { hidden: true });
   };
-  const TEXT = '.projects-memory-editor textarea';
+  const TEXT = '.mx-dialog-card div[aria-busy] textarea';
   const SAVE = '.projects-memory-actions button:not(.is-quiet-danger)';
   const DELETE = '.projects-memory-actions .is-quiet-danger';
   /** The first row's scope. */
@@ -260,7 +260,7 @@ test('project memory opens from one catalog, survives tabs and refreshes all sco
   assert.equal(await page.$eval(TEXT, (el) => el.value), 'Beta memory');
   await close();
   await open('Empty');
-  assert.equal(await page.$eval('.projects-memory-editor', (el) => el.getAttribute('aria-busy')), 'false');
+  assert.equal(await page.$eval('.mx-dialog-card div[aria-busy]', (el) => el.getAttribute('aria-busy')), 'false');
   assert.equal(await page.$(TEXT), null);
   await close();
   await open('Alpha');

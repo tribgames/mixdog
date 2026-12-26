@@ -63,7 +63,7 @@
   margin-inline-end: -4px;
   color: var(--mx-icon-muted);
 }
-.mx-chip-button:not(#_):hover:not(:disabled) {
+.mx-chip-button:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

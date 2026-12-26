@@ -39,7 +39,7 @@
 .mx-radio:checked::before {
   transform: none;
 }
-.mx-radio:not(#_):hover:not(:disabled) {
+.mx-radio:not(#_):hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   --radio-edge: color-mix(in srgb, var(--mx-text) 65%, transparent);
   background: linear-gradient(var(--mx-hover), var(--mx-hover)), var(--mx-bg-base);
 }
@@ -47,7 +47,7 @@
   background: var(--mx-accent-bg);
   box-shadow: none;
 }
-.mx-radio:not(#_):checked:hover:not(:disabled) {
+.mx-radio:not(#_):checked:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   background: color-mix(in srgb, var(--mx-accent-bg) 86%, white);
 }
 .mx-radio[aria-invalid="true"]:not(#_):not(:checked) {

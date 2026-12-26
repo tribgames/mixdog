@@ -571,7 +571,7 @@ export const ProjectEditorDialog = forwardRef<ProjectEditorDialogHandle, Project
                 </div>
               }
             >
-              <div className="projects-memory-editor" aria-busy={memoriesLoading}>
+              <div aria-busy={memoriesLoading}>
                 {addingMemory &&
                   !memoriesLoading &&
                   memoryCatalog &&

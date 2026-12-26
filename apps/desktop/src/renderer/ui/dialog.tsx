@@ -44,8 +44,11 @@ export type DialogSize = 'large' | 'middle' | 'small' | 'question';
 interface MainButton {
   label: string;
   disabled?: boolean;
+  /** Its work runs. The dialog is `locked` until it ends, so a refusal is seen. */
   busy?: boolean;
   danger?: boolean;
+  /** It ends what is running, though it deletes nothing: like `danger`, never the first to have the focus. */
+  interrupts?: boolean;
 }
 
 export type DialogProps = DialogFrame &
@@ -62,6 +65,8 @@ export type DialogProps = DialogFrame &
 interface DialogFrame {
   size: DialogSize;
   title: string;
+  /** What the title means, as its tooltip. */
+  hint?: string;
   /** Before the title: the sign of what is opened, 18 px. */
   icon?: ReactNode;
   /** Beside the title: a face, a `Chip`. */
@@ -76,7 +81,8 @@ interface DialogFrame {
   onClose(): void;
   /** The close button's name where "Close" says too little. */
   closeLabel?: string;
-  /** Nothing closes it, and neither `main` nor Delete takes a press, while its work runs. */
+  /** Nothing closes it, and neither `main` nor Delete takes a press. While `main` is busy it is; false where closing is
+   *  what ends that work. */
   locked?: boolean;
   /** Closing it is an answer (a request is declined, a run is stopped): a press beside the card does nothing, and Cancel
    *  stands for the close button and has the focus first. */
@@ -132,6 +138,18 @@ const HANDED_ON = (
   .split(' ')
   .map((name) => `on${name}`);
 
+/** Lifts a dialog's layer over what opened it and over every list and sheet still open, whatever level those have. */
+function standAbove(layer: HTMLElement, openers: ReadonlyArray<Element | null | undefined>): void {
+  const levelOf = (node: Element) => Number.parseInt(window.getComputedStyle(node).zIndex, 10) || 0;
+  const under = [...openers, ...document.querySelectorAll('.mx-menu, [data-phone-sheet]')];
+  let level = 0;
+  for (const from of under)
+    for (let node = from; node; node = node.parentElement) level = Math.max(level, levelOf(node));
+  if (level <= levelOf(layer)) return;
+  layer.style.zIndex = String(level + 1);
+  layer.dataset.raised = '';
+}
+
 /** The layer's own handlers, and the end of every event at it. React hands an event in a portal on to what opened it in the
  *  code (a row that opens, a form that saves), though that is nowhere around it on the page. */
 function sealed(own: DOMAttributes<HTMLElement>): DOMAttributes<HTMLElement> {
@@ -167,6 +185,7 @@ function useMoreBelow(card: RefObject<HTMLElement | null>, body: RefObject<HTMLE
 export function Dialog({
   size,
   title,
+  hint,
   icon,
   badge,
   tabs,
@@ -174,7 +193,7 @@ export function Dialog({
   rail,
   onClose,
   closeLabel,
-  locked = false,
+  locked: held,
   mustAnswer = false,
   text,
   children,
@@ -191,12 +210,13 @@ export function Dialog({
   opener: given,
   ...marks
 }: DialogProps) {
+  const locked = held ?? Boolean(main?.busy);
   const id = useId();
   const layer = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const [asked] = useState(() => given ?? (typeof document === 'undefined' ? null : document.activeElement));
-  const opener = useRef(asked);
+  const [pressed] = useState(() => (typeof document === 'undefined' ? null : document.activeElement));
+  const opener = useRef(given ?? pressed);
   const [pane] = useState(() =>
     isPhoneSurfaceMarked() ? null : (anchor?.current?.closest<HTMLElement>('.pane-cell') ?? null)
   );
@@ -210,6 +230,10 @@ export function Dialog({
     close();
     return !locked;
   });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: what opened it is asked once, as it opens
+  useLayoutEffect(() => {
+    if (!pane && layer.current) standAbove(layer.current, [pressed, given]);
+  }, []);
   useEffect(() => (pane ? undefined : acquireTitleBarDim()), [pane]);
   useLayoutEffect(() => (pane && layer.current ? centreOnPaneSurface(pane, layer.current) : undefined), [pane]);
   useLayoutEffect(() => (fill ? coverConversation(layer.current) : undefined), [fill]);
@@ -266,7 +290,7 @@ export function Dialog({
 
   const question = size === 'question';
   const cancelLabel = cancel ?? (main && t('Cancel'));
-  const cancelFirst = Boolean(cancelLabel) && (main?.danger || mustAnswer);
+  const cancelFirst = Boolean(cancelLabel) && (main?.danger || main?.interrupts || mustAnswer);
   const closeButton = (
     <button
       type="button"
@@ -316,7 +340,15 @@ export function Dialog({
                 {icon}
               </span>
             )}
-            <h2 id={`${id}-title`}>{title}</h2>
+            <h2 id={`${id}-title`}>
+              {hint ? (
+                <button type="button" aria-description={hint} data-tooltip={hint} data-tooltip-press="">
+                  {title}
+                </button>
+              ) : (
+                title
+              )}
+            </h2>
             {badge}
             {tabs}
           </div>

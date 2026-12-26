@@ -194,6 +194,28 @@ test('the phone agent editor: one footer ladder at one height, and chain control
     assert.ok(remove.right < cancel.left && cancel.right < save.left, `${tag}: Delete, Cancel, Save in order`);
     assert.notEqual(cancel.background, save.background, `${tag}: Cancel is not dressed as the primary`);
 
+    // A press shows, and the hover a tap leaves behind does not.
+    for (const [name, control] of [
+      ['Cancel', '.mx-dialog-foot .is-quiet'],
+      ['×', '.route-chain-row [aria-label^="Remove model"]'],
+    ]) {
+      const fill = () =>
+        page.$eval(control, async (button) => {
+          await Promise.allSettled(button.getAnimations().map((animation) => animation.finished));
+          return getComputedStyle(button).backgroundColor;
+        });
+      const rest = await fill();
+      await (await page.$(control)).hover();
+      await page.mouse.down();
+      assert.notEqual(await fill(), rest, `${tag}: a pressed ${name} washes`);
+      await page.evaluate(() =>
+        addEventListener('click', (event) => event.stopPropagation(), { capture: true, once: true })
+      );
+      await page.mouse.up();
+      assert.equal(await page.$eval(control, (button) => button.matches(':hover')), true);
+      assert.equal(await fill(), rest, `${tag}: a released ${name} rests under the stuck hover`);
+    }
+
     // Model chain: each row's grip and × beside its field, the button that adds a model over them.
     for (const [name, control] of [
       ['+', m.add],

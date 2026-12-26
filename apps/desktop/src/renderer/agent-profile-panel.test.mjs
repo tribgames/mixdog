@@ -250,7 +250,7 @@ test('switching to a bot not read yet holds the previous bot in every part: prof
     },
   };
   const pane = (sessionId) => React.createElement(AgentProfilePane, { sessionId, active: true, api, models });
-  const heartbeat = () => document.querySelector('.agent-profile-heartbeat input').checked;
+  const heartbeat = () => document.querySelector('input[aria-label="Regular check-ins"]').checked;
   const switches = () => document.querySelectorAll('[data-connector-switches="agent"] input[type="checkbox"]').length;
   await render(pane('sess_home_held-first'));
   await settle();

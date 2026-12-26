@@ -111,6 +111,7 @@ export function SshStepsDialog({
       text={shown.target}
       mustAnswer
       onClose={onCancel}
+      locked={false}
       left={<EditAddressButton onEdit={onEdit} />}
       main={{ label: t('Connecting…'), busy: true, onClick() {} }}
     >

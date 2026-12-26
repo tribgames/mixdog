@@ -178,7 +178,7 @@ async function memoryEditor(t) {
     await act(async () => outcome(reads.at(-1)));
     await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
   };
-  return { reads, settle, pane: () => document.querySelector('.projects-memory-editor') };
+  return { reads, settle, pane: () => document.querySelector('.mx-dialog-card div[aria-busy]') };
 }
 
 const EMPTY_CATALOG = JSON.stringify({ entries: [], projectScopes: [], nextOffset: null });

@@ -589,6 +589,10 @@ html[data-mixdog-mobile-tabs] .desktop-loading-cancel {
   color: var(--mx-text-muted);
   font: 12px / 16px var(--mx-font-mono);
 }
+[aria-pressed="true"] > .model-mgmt-star {
+  color: var(--mx-yellow-500);
+  fill: currentColor;
+}
 .model-mgmt-badges {
   display: flex;
   flex-wrap: wrap;

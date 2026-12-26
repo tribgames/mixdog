@@ -364,7 +364,7 @@ function WebhookEditor({
           ...(editing ? { overwrite: true } : {}),
         });
       }}
-      main={{ label: t('Save'), disabled: busy }}
+      main={{ label: t('Save'), busy }}
       del={
         editing && onDelete
           ? {

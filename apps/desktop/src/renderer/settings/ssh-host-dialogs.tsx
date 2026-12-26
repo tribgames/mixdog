@@ -231,7 +231,7 @@ function ModelLoginSwitchDialog({
           : t('Sessions on {{name}} use this PC’s accounts for models.', { name: host.name })
       }
       onClose={onClose}
-      main={{ label: t('Change'), onClick: onConfirm }}
+      main={{ label: t('Change'), interrupts: true, onClick: onConfirm }}
     >
       <p className="ssh-warn">
         <b>{t('Running work stops.')}</b> {consequence}
@@ -389,7 +389,6 @@ function CleanupRunningDialog({ host, step }: { host: DesktopSshHost; step: Desk
       size="small"
       title={t('Cleaning up {{name}}', { name: host.name })}
       text={host.target}
-      locked
       onClose={() => undefined}
       cancel={false}
       main={{ label: t('Cleaning up…'), busy: true, onClick() {} }}

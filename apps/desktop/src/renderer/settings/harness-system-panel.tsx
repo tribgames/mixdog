@@ -622,7 +622,6 @@ export function HarnessSystemPanel(context: PanelContext) {
         <Dialog
           size="small"
           title={t('Add system rule')}
-          locked={creating}
           onClose={closeAddModal}
           onSubmit={() => void handleCreate()}
           main={{ label: t('Add'), busy: creating }}

@@ -84,7 +84,7 @@ function PluginInstallDialog({
         onSubmit(source);
         onClose();
       }}
-      main={{ label: t('Install'), disabled: busy }}
+      main={{ label: t('Install'), busy }}
     >
       <Group>
         <Row title={t('Source')} layout="wide">

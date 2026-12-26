@@ -166,7 +166,7 @@ export function WorkflowEditorDialog({
           body,
         });
       }}
-      main={{ label: t('Save'), disabled: busy }}
+      main={{ label: t('Save'), busy }}
       del={
         deletable
           ? {
@@ -280,7 +280,7 @@ export function AgentEditorDialog({
           body: body.trim() || agentBodyFromBrief(text('agent-name'), text('agent-description')),
         });
       }}
-      main={{ label: t('Save'), disabled: busy || needsModel }}
+      main={{ label: t('Save'), busy, disabled: needsModel }}
       del={
         deletable
           ? {
@@ -388,7 +388,7 @@ export function RouteEditorDialog({
       closeLabel={t('Close route editor')}
       onClose={onCancel}
       onSubmit={() => onSave(usageEditable && !enabled ? { disabled: true } : route, instructions.edits())}
-      main={{ label: t('Save'), disabled: busy || needsModel || instructionsPending }}
+      main={{ label: t('Save'), busy, disabled: needsModel || instructionsPending }}
       left={
         instructions.files && (
           <Button variant="quiet" disabled={busy} onClick={instructions.restoreDefaults}>

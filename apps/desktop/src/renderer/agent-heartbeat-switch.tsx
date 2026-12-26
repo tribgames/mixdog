@@ -124,7 +124,7 @@ export function HeartbeatSwitch({
         "Regularly checks this bot's sessions and routines and lets you know in this bot's chat only when something needs attention."
       );
   return (
-    <section className="agent-create-section agent-profile-heartbeat">
+    <section className="agent-create-section">
       <Row size="sm" title={t('Regular check-ins')} description={description} layout="auto">
         <Switch
           key={agentId}

@@ -207,6 +207,7 @@ test('Advanced options: an invalid key file shows inline, disables Connect and k
   await click(details.querySelector('summary'));
   assert.equal(details.open, true, 'the summary does not collapse it while a field is invalid');
   await typeInto(keyInput, '~/.ssh/id_ed25519');
+  assert.equal(details.open, true, 'nor does it shut on the one still typing in it');
   assert.equal(buttonNamed(document, 'Connect').disabled, false);
   assert.deepEqual(calls, []);
 });

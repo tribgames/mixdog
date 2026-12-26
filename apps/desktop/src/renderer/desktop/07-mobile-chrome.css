@@ -1543,7 +1543,8 @@ html[data-mixdog-mobile-tabs] :is(.mx-dialog > footer) {
    Settings: the back arrow leads the header, the body scrolls and the footer
    keeps the bottom edge. A yes/no confirmation keeps its card. The layer wears
    the card's plate, so the system-bar bands read as part of the screen. */
-html[data-mixdog-mobile-tabs] :is(.schedules-dialog-layer):has(> [role="dialog"] > header .dialog-close-back) {
+html[data-mixdog-mobile-tabs]
+  :is(.schedules-dialog-layer, .mx-dialog-layer):has(> [role="dialog"] > header .dialog-close-back) {
   bottom: auto;
   height: var(--mx-visible-height);
   padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px)
@@ -1552,7 +1553,7 @@ html[data-mixdog-mobile-tabs] :is(.schedules-dialog-layer):has(> [role="dialog"]
   background: var(--mx-popup-bg);
 }
 html[data-mixdog-mobile-tabs][data-mixdog-keyboard="open"]
-  :is(.schedules-dialog-layer):has(> [role="dialog"] > header .dialog-close-back) {
+  :is(.schedules-dialog-layer, .mx-dialog-layer):has(> [role="dialog"] > header .dialog-close-back) {
   padding-bottom: 0;
 }
 html[data-mixdog-mobile-tabs] [role="dialog"]:has(> header .dialog-close-back) {
@@ -1699,6 +1700,11 @@ html[data-mixdog-mobile-tabs] .dock-scm-branch-actions {
    destructive control on every row at once, which is also how the mass-archive incident noted in
    10-rail-pages.css happened. A phone needs a deliberate affordance for it
    (swipe / long-press / overflow), not a permanently live button. */
+/* The rows are 31px everywhere (they are windowed): a touch in one ends at its edges. */
+html[data-mixdog-mobile-tabs] .dock-scm-file {
+  --mx-touch-row: var(--mx-touch-fixed);
+  --mx-touch-min: var(--dock-scm-file-row);
+}
 /* This one also collapses to zero WIDTH at rest, so opacity alone would leave
    it unclickable. */
 html[data-mixdog-mobile-tabs] .dock-scm-file .dock-scm-file-actions {

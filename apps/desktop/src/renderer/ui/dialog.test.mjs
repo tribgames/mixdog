@@ -65,6 +65,14 @@ test('it is named by its title, starts in its first field, holds the page back a
   assert.equal(document.activeElement, opener);
 });
 
+test('a hint on the title is told by it, and the dialog keeps the plain name', async (t) => {
+  await open(t, { hint: 'Of all in use', children: field });
+  const title = document.getElementById(card().getAttribute('aria-labelledby'));
+  assert.equal(title.textContent, 'Name it');
+  assert.equal(title.firstElementChild.dataset.tooltip, 'Of all in use');
+  assert.equal(document.activeElement.name, 'name');
+});
+
 test('Escape, a press beside the card and Cancel close it, unless it is locked', async (t) => {
   const main = { label: 'Save' };
   const { calls, render } = await open(t, { children: field, main });
@@ -102,6 +110,18 @@ test('one that closing answers starts on Cancel and takes no stray press', async
   assert.deepEqual(calls, []);
   await press('Escape');
   assert.deepEqual(calls, ['close']);
+});
+
+test('a question whose answer deletes or interrupts starts on Cancel, any other on its answer', async (t) => {
+  const asked = async (main) => {
+    const { close } = await open(t, { size: 'question', main: { label: 'Go on', onClick() {}, ...main } });
+    const first = document.activeElement.textContent;
+    await close();
+    return first;
+  };
+  assert.equal(await asked({}), 'Go on');
+  assert.equal(await asked({ danger: true }), 'Cancel');
+  assert.equal(await asked({ interrupts: true }), 'Cancel');
 });
 
 test('one that takes the place of another gives the focus back to what opened the first', async (t) => {
@@ -297,4 +317,13 @@ test('while its work runs neither the main button nor Enter does anything', asyn
   await open(t, { children: field, locked: true, main: { label: 'Save', onClick: () => done.push('saved') } });
   await act(async () => button('Save').click());
   assert.deepEqual([done, button('Save').disabled], [[], true]);
+});
+
+test('a busy main button locks the dialog by itself, except where closing ends that work', async (t) => {
+  const { calls, render } = await open(t, { children: field, main: { label: 'Save', busy: true } });
+  await press('Escape');
+  assert.deepEqual([calls, button('Close').disabled, button('Cancel').disabled], [[], true, true]);
+  await render({ locked: false });
+  await act(async () => button('Cancel').click());
+  assert.deepEqual(calls, ['close']);
 });

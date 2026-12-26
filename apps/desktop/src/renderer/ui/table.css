@@ -126,7 +126,7 @@ button.mx-table-sort:not(#_) {
 [data-kind="figure"] > .mx-table-sort > svg {
   inset-inline: auto calc(100% + 2px);
 }
-button.mx-table-sort:hover > svg {
+button.mx-table-sort:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) > svg {
   opacity: var(--mx-op-ghost);
 }
 .mx-table th[aria-sort] > .mx-table-sort:not(#_) {
@@ -159,7 +159,7 @@ button.mx-table-sort:hover > svg {
 button.mx-table-name:not(#_) {
   cursor: pointer;
 }
-button.mx-table-name.is-link:hover > .mx-table-word {
+button.mx-table-name.is-link:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *) > .mx-table-word {
   text-decoration: underline;
 }
 html[data-mx-input="keyboard"] :is(.mx-table-name, .mx-table-sort):not(#_):focus-visible {

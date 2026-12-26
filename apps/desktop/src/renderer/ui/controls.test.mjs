@@ -14,7 +14,7 @@ const { NumberField, PasswordField, SearchField, TextArea, TextField } = await i
 const { Field } = await import('./field.tsx');
 const { Row } = await import('./group.tsx');
 const { RadioGroup } = await import('./choice.tsx');
-const { Segmented, Tabs } = await import('./segments.tsx');
+const { Segmented, tabPanel, Tabs } = await import('./segments.tsx');
 const { Switch } = await import('./switch.tsx');
 
 const h = React.createElement;
@@ -144,6 +144,56 @@ test('segments and tabs are one stop of the Tab key, and the arrows choose along
   }
 });
 
+test('Home and End go to the ends of a row, a count belongs to its name, and a tab points at its page', async (t) => {
+  const picked = [];
+  const host = await show(
+    t,
+    h('div', null, [
+      h(Segmented, {
+        key: 's',
+        label: 'View',
+        value: 'b',
+        options: [
+          { value: 'a', label: 'Changes', count: 2 },
+          { value: 'b', label: 'Stashes', count: 0 },
+          { value: 'c', label: 'History' },
+        ],
+        onChange: (next) => picked.push(next),
+      }),
+      h(Tabs, {
+        key: 't',
+        panels: 'bot',
+        value: 'one',
+        items: [
+          { id: 'one', label: 'One' },
+          { id: 'two', label: 'Two' },
+        ],
+        onChange: (next) => picked.push(next),
+      }),
+      h('div', { key: 'p', ...tabPanel('bot', 'one') }),
+    ])
+  );
+  const key = (from, name) =>
+    act(async () =>
+      from.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }))
+    );
+  const segments = [...host.querySelectorAll('[role="radio"]')];
+  assert.deepEqual(
+    segments.map((segment) => segment.textContent),
+    ['Changes 2', 'Stashes 0', 'History']
+  );
+  await key(segments[1], 'End');
+  assert.equal(document.activeElement, segments[2]);
+  await key(segments[1], 'Home');
+  const [one, two] = host.querySelectorAll('[role="tab"]');
+  await key(one, 'End');
+  assert.equal(document.activeElement, two);
+  assert.deepEqual(picked, ['c', 'a', 'two']);
+  const page = host.querySelector('[role="tabpanel"]');
+  assert.equal(one.getAttribute('aria-controls'), page.id);
+  assert.equal(page.getAttribute('aria-labelledby'), one.id);
+});
+
 test('a list of choices is one group of radios', async (t) => {
   const picked = [];
   const host = await show(
@@ -241,6 +291,29 @@ test('a switch given the save shows the press while it runs, takes no other, and
   assert.equal(box.checked, false);
   await new Promise(setImmediate);
   assert.deepEqual(reported, ['refused']);
+});
+
+test('a switch whose save ends before its value comes back keeps the press until it does, or is refused', async (t) => {
+  let save;
+  const { box, press, render } = await switched(t, () => ({
+    checked: false,
+    onChange: () => {
+      save = Promise.withResolvers();
+      return save.promise;
+    },
+  }));
+  await press();
+  await act(async () => save.resolve(true));
+  assert.equal(box.checked, true, 'stored, and not read back yet');
+  await render({ label: 'Sound' });
+  assert.equal(box.checked, true);
+  await render({ checked: true });
+  assert.equal(box.checked, true);
+  await render({ checked: false });
+  assert.equal(box.checked, false, 'what is read later shows as it is');
+  await press();
+  await act(async () => save.resolve(false));
+  assert.equal(box.checked, false, 'refused');
 });
 
 test('Tab finds a stop where the chosen one is off or unknown', async (t) => {

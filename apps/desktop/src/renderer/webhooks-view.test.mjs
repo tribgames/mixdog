@@ -378,8 +378,9 @@ async function mountForTest(t, reply, answer = () => ({ value: undefined })) {
     host.remove();
     resetSidebarReferenceCache();
   });
-  await act(async () => root.render(React.createElement(WebhooksPane, { api, active: true })));
-  return { host, calls };
+  const show = (active) => act(async () => root.render(React.createElement(WebhooksPane, { api, active })));
+  await show(true);
+  return { host, calls, show };
 }
 const buttonByText = (text) => [...document.querySelectorAll('button')].find((b) => b.textContent === text);
 const testResult = () =>
@@ -491,9 +492,22 @@ test('a refused Enabled switch in the editor flips back, so Save keeps the store
   assert.equal(calls.findLast((call) => call.capability === 'saveWebhook').args[0].enabled, true);
 });
 
-test('a save that fails after its editor closed is reported as a toast', async (t) => {
+test('the editor stays open while it saves, and a save that fails is told in it', async (t) => {
   const write = Promise.withResolvers();
   const { host } = await mountForTest(t, null, (request) =>
+    request.capability === 'saveWebhook' ? write.promise : { value: undefined }
+  );
+  await act(async () => host.querySelector('.routines-open').click());
+  document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
+  await act(async () => dialogTitled('Edit webhook').requestSubmit());
+  await act(async () => document.querySelector('[aria-label="Close webhook editor"]').click());
+  await act(async () => write.reject(new Error('save refused')));
+  assert.match(dialogTitled('Edit webhook').textContent, /Couldn't save the webhook\./);
+});
+
+test('a save that fails after its panel was left is reported as a toast', async (t) => {
+  const write = Promise.withResolvers();
+  const { host, show } = await mountForTest(t, null, (request) =>
     request.capability === 'saveWebhook' ? write.promise : { value: undefined }
   );
   const { DESKTOP_TOAST_EVENT } = await import('./desktop-toasts.tsx');
@@ -504,7 +518,7 @@ test('a save that fails after its editor closed is reported as a toast', async (
   await act(async () => host.querySelector('.routines-open').click());
   document.querySelector('textarea[name="webhook-instructions"]').value = 'Triage';
   await act(async () => dialogTitled('Edit webhook').requestSubmit());
-  await act(async () => document.querySelector('[aria-label="Close webhook editor"]').click());
+  await show(false);
   assert.equal(dialogTitled('Edit webhook'), null);
   await act(async () => write.reject(new Error('save refused')));
   // The save that failed heads the toast; the host's own error is its details.

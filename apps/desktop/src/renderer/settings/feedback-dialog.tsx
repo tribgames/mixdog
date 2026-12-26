@@ -255,7 +255,6 @@ export function FeedbackDialog({
       title={t('Feedback')}
       closeLabel={t('Close feedback')}
       onClose={onClose}
-      locked={pending}
       onSubmit={send}
       main={{ label: pending ? t('Sending…') : t('Send feedback'), busy: pending, disabled: reading || !submit }}
       error={failure}

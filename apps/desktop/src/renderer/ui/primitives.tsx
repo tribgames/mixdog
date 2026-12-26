@@ -103,7 +103,7 @@ export function MenuList({ label, children, className }: { label: string; childr
 function filledLayer(arrow: Element | null): HTMLElement | null {
   const dialog = arrow?.closest('header')?.parentElement;
   const layer = dialog?.getAttribute('role') === 'dialog' ? dialog.parentElement : null;
-  return layer?.matches('.schedules-dialog-layer, .settings-confirm-layer') ? layer : null;
+  return layer?.matches('.schedules-dialog-layer, .mx-dialog-layer') ? layer : null;
 }
 
 function DialogBackArrow() {

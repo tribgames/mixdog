@@ -458,6 +458,19 @@ test('creating from the dialog greets once and opens the home thread', async (t)
   assert.deepEqual(opened, [['sess_home_github-watcher', 'GitHub Watcher']]);
 });
 
+test('the form stays open while the bot is made, so a refusal is seen', async (t) => {
+  const render = harness(t);
+  let closed = 0;
+  const props = { models, onCancel: () => (closed += 1), onSave() {} };
+  await render(React.createElement(AgentCreateForm, { ...props, busy: true }));
+  const close = () => act(async () => dom.window.document.querySelector('.mx-dialog-close').click());
+  await close();
+  assert.equal(closed, 0);
+  await render(React.createElement(AgentCreateForm, { ...props, busy: false, error: { error: 'refused' } }));
+  await close();
+  assert.equal(closed, 1);
+});
+
 test('with models to choose from, Create waits for a model too; without any it saves model-less', async (t) => {
   const render = harness(t);
   const saved = [];

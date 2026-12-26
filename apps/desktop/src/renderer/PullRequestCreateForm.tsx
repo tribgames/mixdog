@@ -102,7 +102,6 @@ export function PullRequestCreateForm({
       {error && (
         <SourceControlErrorNotice
           error={error}
-          className="dock-pr-create-error"
           onAuthenticationHelp={onAuthenticationHelp}
           authenticationHelpLabel={t('GitHub CLI help')}
         />

@@ -645,6 +645,13 @@ html[data-mixdog-mobile-tabs] .onboarding-progress-bar::before {
     margin-top: 0;
     justify-content: space-between;
   }
+  .onboarding-top-actions > nav {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .onboarding-progress-count {
+    flex: none;
+  }
   .onboarding-card:not(.onboarding-profile-card),
   .onboarding-provider-list {
     grid-template-columns: minmax(0, 1fr);

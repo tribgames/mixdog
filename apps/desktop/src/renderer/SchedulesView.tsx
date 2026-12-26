@@ -337,8 +337,8 @@ function ScheduleEditor({
       }}
       main={{
         label: t('Save'),
-        disabled:
-          busy || (frequency === 'custom' && !cron.trim()) || (frequency === 'interval' && intervalMinutes(every) < 1),
+        busy,
+        disabled: (frequency === 'custom' && !cron.trim()) || (frequency === 'interval' && intervalMinutes(every) < 1),
       }}
       del={
         editing && onDelete

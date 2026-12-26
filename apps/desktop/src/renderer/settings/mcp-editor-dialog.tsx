@@ -408,7 +408,7 @@ export function McpEditorDialog({
         )
       }
       cancel={t(fixed ? 'Close' : 'Cancel')}
-      main={fixed ? undefined : { label: t('Save'), disabled: busy }}
+      main={fixed ? undefined : { label: t('Save'), busy }}
     >
       <ExtensionBody>
         {connection && server && (

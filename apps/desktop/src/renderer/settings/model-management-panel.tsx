@@ -656,7 +656,7 @@ function ModelRow({
         {!state.shown && !row.autoHidden && <Chip>{t('Hidden')}</Chip>}
       </span>
       <IconButton
-        icon={<Star size={16} fill={state.favorite ? 'currentColor' : 'none'} aria-hidden="true" />}
+        icon={<Star className="model-mgmt-star" size={16} aria-hidden="true" />}
         label={t('{{name}} favorite', { name: row.name })}
         pressed={state.favorite}
         disabled={saving}

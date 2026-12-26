@@ -79,13 +79,13 @@ html[data-mixdog-mobile-tabs] .mx-segments > button::after {
   height: var(--mx-field-height-sm);
   padding: 0 var(--mx-space-2);
 }
-.mx-tabs.is-set small {
+:is(.mx-segments, .mx-tabs.is-set) small {
   color: var(--mx-text-muted);
   font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
 }
-.mx-segments:not(#_) > button:hover:not(:disabled),
-.mx-tabs.is-set:not(#_) > button:hover:not(:disabled) {
+.mx-segments:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled),
+.mx-tabs.is-set:not(#_) > button:hover:where(:active, html:not([data-mixdog-mobile-tabs]) *):not(:disabled) {
   color: var(--mx-text);
   background: var(--mx-hover);
 }

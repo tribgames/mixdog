@@ -37,7 +37,7 @@ export function SourceControlViewControls({
         label={t('Changes or history')}
         value={view}
         options={[
-          { value: 'changes', label: fileCount > 0 ? `${t('Changes')} ${fileCount}` : t('Changes') },
+          { value: 'changes', label: t('Changes'), count: fileCount || undefined },
           { value: 'history', label: t('History') },
         ]}
         onChange={onViewChange}

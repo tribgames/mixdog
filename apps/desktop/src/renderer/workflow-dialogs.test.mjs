@@ -555,6 +555,33 @@ for (const editor of editors) {
   }
 }
 
+for (const [name, component, target] of [
+  ['the workflow editor', WorkflowEditorDialog, { pack: { id: 'solo', name: 'Solo' } }],
+  ['the agent editor', AgentEditorDialog, { agent: { id: 'mine', name: 'Mine', route } }],
+  ['the route editor', RouteEditorDialog, { target: { id: 'worker', label: 'Worker', modelKind: 'agent', route } }],
+]) {
+  test(`${name} stays open while it saves, so a refusal is seen`, async (t) => {
+    const render = harness(t);
+    let closed = 0;
+    const props = { ...target, models, onCancel: () => (closed += 1), onSave() {}, onDelete() {} };
+    const dialog = () => document.querySelector('[role="dialog"]');
+    const pressEscape = () =>
+      act(async () =>
+        dialog().dispatchEvent(
+          new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+        )
+      );
+    await render(React.createElement(component, { ...props, busy: true }));
+    await pressEscape();
+    await act(async () => dialog().querySelector('.mx-dialog-close').click());
+    assert.equal(closed, 0);
+    await render(React.createElement(component, { ...props, busy: false, error: { error: 'save refused' } }));
+    assert.match(dialog().textContent, /Something went wrong/);
+    await pressEscape();
+    assert.equal(closed, 1);
+  });
+}
+
 test('an off Explore with no model is switched on by picking one, and Save stores that route', async (t) => {
   const render = harness(t);
   dom.window.HTMLElement.prototype.scrollIntoView = () => {};
