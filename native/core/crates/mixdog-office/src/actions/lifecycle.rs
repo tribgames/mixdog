@@ -22,7 +22,7 @@ use crate::render::{RenderEngine, recalculate_for_review};
 use crate::session::SessionHandle;
 use crate::session::open::SessionCloser;
 use crate::session::registry::{document_session_key, lock};
-use crate::session::working_copy::{assert_document_output, full_path, settle_on_output};
+use crate::session::working_copy::{assert_document_output, full_path, remember_edit, settle_on_output};
 use crate::transactions::TransactionError;
 
 fn js_extension(extension: &std::ffi::OsStr) -> String {
@@ -34,6 +34,7 @@ impl<P: WriteProof, H: Host, C: SessionCloser, R: RenderEngine, B: BatchHost> Ma
     /// `output` ([`settle_on_output`]); else it stays on its own file.
     pub async fn save(&self, handle: &SessionHandle, args: &Value, signal: Option<&CancellationToken>) -> Result<Value, TransactionError> {
         let mut saved = save_session(self.host(), handle).await?;
+        remember_edit(self.design().lane, self.environment(), handle);
         let output = args.get("output").and_then(Value::as_str).map(mixdog_js::js_trim).filter(|output| !output.is_empty());
         let Some(output) = output else { return Ok(saved) };
         let (id, format, mode, target, microsoft_office) = {
