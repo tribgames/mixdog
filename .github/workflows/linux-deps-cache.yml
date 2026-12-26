@@ -1,0 +1,89 @@
+# Renews the compiled third-party packages of the whole core on Linux, the entry a hosted `core-build (linux)` and `core-doctests`
+# restore (release-gate.yml). Only a hosted build of every crate on main saves that entry, and main builds on the project's own
+# machine: the entry of 2026-12-07 was still the newest on 12-24, and a pull request compiled the packages changed since (run
+# 51515045534). After a new toolchain it would fit none and all of them would compile.
+# The key, the paths and the packages are the gate's (scripts/ci/release-gate-wiring.slow.test.mjs compares them).
+name: Linux dependency cache
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - native/core/Cargo.toml
+      - native/core/Cargo.lock
+      - native/core/.cargo/config.toml
+      - native/core/crates/**/Cargo.toml
+      - rust-toolchain.toml
+      - .github/workflows/linux-deps-cache.yml
+  # Twice a week too: an entry nobody read for seven days is gone.
+  schedule:
+    - cron: "11 4 * * 1,4"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# An older run's entry still serves a newer key by prefix: it is left to end.
+concurrency:
+  group: linux-deps-cache
+  cancel-in-progress: false
+
+jobs:
+  dependencies:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Read the repository Rust toolchain
+        id: rust-pin
+        run: echo "version=$(sed -n 's/^channel = "\([^" ]*\)"/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+      - name: Resolve the version-neutral Cargo cache key
+        id: cargo-key
+        run: |
+          key=$(node scripts/cargo-cache-key.mjs native/core/Cargo.toml native/core/Cargo.lock native/core/.cargo/config.toml native/core/crates)
+          test -n "$key"
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - name: Restore the compiled dependencies
+        id: deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/core/target
+          key: core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-${{ steps.cargo-key.outputs.key }}
+          restore-keys: |
+            core-deps-linux-${{ runner.arch }}-${{ steps.rust-pin.outputs.version }}-
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          toolchain: ${{ steps.rust-pin.outputs.version }}
+      # The packages and features of the full gate's archive (core-select.mjs --all), which decide what each package is built with.
+      - name: Build the test binaries' dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          node scripts/ci/core-select.mjs --all > "$RUNNER_TEMP/selection"
+          packages=$(sed -n 's/^core_archive_args=//p' "$RUNNER_TEMP/selection")
+          features=$(sed -n 's/^core_features=//p' "$RUNNER_TEMP/selection")
+          test -n "$packages" && test -n "$features"
+          cd native/core
+          # shellcheck disable=SC2086
+          cargo test --no-run --manifest-path Cargo.toml --locked --tests $packages --features "$features"
+      - name: Keep only the third-party dependencies in the cache
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: node scripts/ci/prune-core-target.mjs --target native/core/target --profile debug --manifest-path native/core/Cargo.toml
+      - name: Save the compiled dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/core/target
+          key: ${{ steps.deps.outputs.cache-primary-key }}

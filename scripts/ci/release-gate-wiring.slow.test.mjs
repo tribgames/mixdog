@@ -677,6 +677,40 @@ test('a pull request finds the Windows dev mixdogd and its dependencies in entri
   assert.match(compile, /--features dev-controls$/);
 });
 
+test("a hosted core-build finds its Linux dependencies in an entry a run of main renews, built with the archive's packages and features", () => {
+  const cache = parse(read('.github/workflows/linux-deps-cache.yml'));
+  const job = cache.jobs.dependencies;
+  const gateBuild = stepsOf(gate.jobs['core-build-linux']);
+  const named = (steps, name) => steps.find((step) => step.name === name);
+  assert.equal(job.if, "github.ref == 'refs/heads/main'");
+  assert.equal(job['runs-on'], 'ubuntu-22.04');
+  const deps = gateBuild.find((step) => step.id === 'deps');
+  const own = job.steps.find((step) => step.id === 'deps');
+  assert.equal(own.with.key, deps.with.key.replace('${{ matrix.os }}', 'linux'));
+  assert.equal(own.with.path, deps.with.path);
+  const save = named(job.steps, 'Save the compiled dependencies');
+  assert.equal(save.with.path, deps.with.path);
+  assert.equal(save.with.key, '${{ steps.deps.outputs.cache-primary-key }}');
+  for (const name of [
+    'Resolve the version-neutral Cargo cache key',
+    'Keep only the third-party dependencies in the cache',
+  ])
+    assert.equal(named(job.steps, name).run, named(gateBuild, name).run, name);
+  const compile = named(job.steps, "Build the test binaries' dependencies").run;
+  assert.match(compile, /core-select\.mjs --all /);
+  assert.match(compile, /cargo test --no-run .*--locked --tests \$packages --features "\$features"/);
+  assert.match(
+    named(gateBuild, 'Build the test binaries once (nextest archive)').run,
+    /cargo nextest archive .*--locked .*--tests \$ARCHIVE_ARGS "\$\{features\[@\]\}"/
+  );
+  const { workflows } = parse(read('.github/workflows/cache-prune.yml')).on.workflow_run;
+  for (const file of ['linux-deps-cache.yml', 'windows-deps-cache.yml'])
+    assert.ok(
+      workflows.includes(parse(read(`.github/workflows/${file}`)).name),
+      `${file}: its older entries are pruned`
+    );
+});
+
 test('the Windows entries fit the 10 GB of caches: no entry is kept that another holds or that saves a job off the critical path a minute or two', () => {
   const caches = (name) => stepsOf(gate.jobs[name]).filter((step) => step.uses?.startsWith('actions/cache'));
   assert.deepEqual([caches('spawn'), caches('graph')], [[], []]);

@@ -2548,7 +2548,7 @@ jobs:
     name: core-build (linux)
     needs: changes
     if: needs.changes.outputs.core_build == 'true'
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.runner == 'mixdog-pc-linux' && 60 || 90 }}
     runs-on: ${{ matrix.runner }}
     outputs:
       archive_id: ${{ steps.archive.outputs.artifact-id }}

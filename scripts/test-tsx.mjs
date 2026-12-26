@@ -5,6 +5,7 @@
 // tsx fixes its transpile-cache directory (os.tmpdir()/tsx-<uid>) when it loads, so TEMP/TMP/TMPDIR point under
 // this package's node_modules only while tsx loads. tsx keys cache entries without its own package version, so
 // the directory is per tsx version.
+import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,8 @@ const { version: tsxVersion } = createRequire(import.meta.url)('tsx/package.json
 const cacheRoot = process.env.MIXDOG_TEST_TSX_CACHE_DIR
   ? join(resolve(process.env.MIXDOG_TEST_TSX_CACHE_DIR), `tsx-${tsxVersion}`)
   : fileURLToPath(new URL(`../node_modules/.cache/mixdog-tests/tsx-${tsxVersion}`, import.meta.url));
+// On Linux and macOS tsx 4.23.16 keeps no cache at all when this folder is missing or others may write to it.
+mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
 const saved = TEMP_VARIABLES.map((name) => [name, process.env[name]]);
 for (const name of TEMP_VARIABLES) process.env[name] = cacheRoot;
 try {

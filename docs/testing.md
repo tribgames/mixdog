@@ -727,6 +727,7 @@ third only points.
   is slower for a good reason, or faster for good, change its budget with it.
 - `windows-deps-cache.yml` keeps the compiled packages of the Windows dev
   `mixdogd` in the cache pull requests restore; no gate waits for it.
+  `linux-deps-cache.yml` does the same for the whole core on Linux.
 
 ## Deliberate exceptions
 
