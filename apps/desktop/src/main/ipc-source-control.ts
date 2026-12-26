@@ -5,9 +5,16 @@ import type { App, Shell } from 'electron';
 import { createHash } from 'node:crypto';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { attachmentFileExtension } from '../shared/attachment-file-type';
 import { DESKTOP_IPC, type DesktopLocalPathEntry } from '../shared/contract';
+import { documentPreviewFormatForPath } from '../shared/file-preview';
 import { requiredRepositoryCwd } from './git-contract.mjs';
-import { attachmentImageBaseName, requiredAttachmentImage, requiredString } from './ipc-validation';
+import {
+  attachmentImageBaseName,
+  requiredAttachmentFile,
+  requiredAttachmentImage,
+  requiredString,
+} from './ipc-validation';
 import type { IpcHandle as Handle } from './ipc';
 import { launchFile } from './file-launch';
 import { projectEntryPathIn } from './project-entry-path';
@@ -79,9 +86,24 @@ export function registerSourceControlIpc({
   handle(DESKTOP_IPC.openAttachmentFile, async (_event, dataUrl, name, confirmedPath, alwaysConfirm) =>
     launchFile(await writeAttachmentFile(dataUrl, name), (file) => shell.openPath(file), confirmedPath, alwaysConfirm)
   );
+  // A document with macros: Mixdog shows it, and the core writes none, since what it writes another app may be handed. One private
+  // folder for the window, so that the same document is the same tab.
+  let viewedFolder: Promise<string> | undefined;
+  const writeViewedDocument = async (dataUrl: unknown, name: unknown): Promise<string> => {
+    const { bytes, baseName, extension } = requiredAttachmentFile(dataUrl, name);
+    const temp = typeof app.getPath === 'function' ? app.getPath('temp') : '';
+    if (!temp) throw new Error('Unable to stage file: no temporary directory.');
+    viewedFolder ??= mkdtemp(join(temp, 'mixdog-attachments-'));
+    const digest = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    const file = join(await viewedFolder, `${baseName}-${digest}.${extension}`);
+    await writeFile(file, bytes, { mode: 0o600 });
+    return file;
+  };
   handle(DESKTOP_IPC.stageAttachmentFile, async (_event, dataUrl, name) => {
     if (stageAttachment) return stageAttachment(dataUrl, name);
-    const file = await writeAttachmentFile(dataUrl, name);
+    const onlyViewed =
+      typeof name === 'string' && documentPreviewFormatForPath(name) && !attachmentFileExtension(name, '');
+    const file = await (onlyViewed ? writeViewedDocument : writeAttachmentFile)(dataUrl, name);
     const [row] = await describeLocalPaths([file]);
     if (!row) throw new Error('Unable to stage file.');
     return row;

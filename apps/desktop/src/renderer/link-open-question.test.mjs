@@ -267,6 +267,25 @@ test('a link to a server opens in Mixdog as before, whatever the choice', async 
   }
 });
 
+test('the menu of a folder on a server opens it in the file manager; a press never does', async (t) => {
+  for (const href of ['file://host/share/docs/', '%5C%5Chost%5Cshare%5Cdocs']) {
+    await t.test(href, async (sub) => {
+      const f = await mount(sub, React.createElement(LocalPathMention, { path: href }, 'docs'), {
+        api: { resolveLocalPaths: async () => [{ absolutePath: '//host/share/docs', dir: true }] },
+      });
+      setLinkOpenPlace('default-app');
+      await f.press();
+      await f.press({ ctrlKey: true });
+      assert.deepEqual(f.calls, Array(2).fill(['dock', '//host/share/docs', '']));
+      f.calls.length = 0;
+      await f.rightClick();
+      assert.deepEqual(f.marked(), ['open-inside']);
+      await f.choose('open-default');
+      assert.deepEqual(f.calls, [['os', '//host/share/docs', '.']]);
+    });
+  }
+});
+
 test('a web page file asks before it leaves for the system browser', async (t) => {
   t.after(onBrowserPageRevealRequested(() => {}));
   const page = 'http://127.0.0.1:9/token/site/index.html';

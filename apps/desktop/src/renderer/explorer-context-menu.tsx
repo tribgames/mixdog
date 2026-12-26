@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { editorFileOpener } from '../shared/file-preview';
 import { wrappedNavigationIndex } from './list-navigation';
 import { t } from './i18n';
+import { MenuCheck } from './menu-check';
 import { openEditorFileExternally } from './editor-external-file';
 import { startFolderDownload, startProjectFileDownload } from './project-file-download';
 import { isSshConnectionWindow } from './desktop-connection';
@@ -80,16 +81,26 @@ export function explorerContextMenu({
   // same keys the confirm dialog above uses.
   const deleteLabel = multi ? 'Delete {{name}}' : 'Delete';
   const deleteValues = multi ? { name: t('{{count}} items', { count: selected.size }) } : undefined;
+  const showsHere = remote || editorFileOpener(menu.rel) === 'editor';
   // Keyboard hints mean nothing on a touch-only phone surface.
   const phoneSurface = isPhoneSurfaceMarked();
   const item = (
     label: string,
     onClick: () => void,
-    options?: { hint?: string; danger?: boolean; disabled?: boolean; values?: Record<string, unknown> }
+    options?: {
+      hint?: string;
+      danger?: boolean;
+      disabled?: boolean;
+      values?: Record<string, unknown>;
+      /** An opening of the row: whether a press uses it. */
+      checked?: boolean;
+    }
   ) => (
+    // biome-ignore lint/a11y/useAriaPropsSupportedByRole: role is menuitemradio whenever checked is defined
     <button
       type="button"
-      role="menuitem"
+      role={options?.checked === undefined ? 'menuitem' : 'menuitemradio'}
+      aria-checked={options?.checked}
       key={label}
       className={options?.danger ? 'danger' : undefined}
       disabled={options?.disabled}
@@ -97,6 +108,7 @@ export function explorerContextMenu({
     >
       <span>{t(label, options?.values)}</span>
       {options?.hint && !phoneSurface && <span className="dock-file-menu-key">{options.hint}</span>}
+      {options?.checked !== undefined && <MenuCheck checked={options.checked} size={12} />}
     </button>
   );
   // biome-ignore lint/a11y/noAriaHiddenOnFocusable: a decorative <hr> inside the menu is not focusable; hiding it leaves the menu items as the only announced content.
@@ -120,7 +132,7 @@ export function explorerContextMenu({
       onContextMenu={(event) => event.preventDefault()}
       onKeyDown={(event) => {
         const entries = [
-          ...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role='menuitem']:not(:disabled)"),
+          ...event.currentTarget.querySelectorAll<HTMLButtonElement>("[role^='menuitem']:not(:disabled)"),
         ];
         if (!entries.length) return;
         if (event.key === 'Tab') {
@@ -149,16 +161,14 @@ export function explorerContextMenu({
       ) : (
         <>
           {/* What only another program opens has that entry alone. */}
-          {!multi &&
-            !menu.isDir &&
-            (remote || editorFileOpener(menu.rel) === 'editor') &&
-            item('Open in Mixdog', () => openFile(menu.rel))}
+          {!multi && !menu.isDir && showsHere && item('Open in Mixdog', () => openFile(menu.rel), { checked: true })}
           {!remote &&
             !multi &&
             !menu.isDir &&
             item(
               serverWindow ? 'Download to this PC and open' : 'Open in default app',
-              () => void openEditorFileExternally(projectPath, menu.rel)
+              () => void openEditorFileExternally(projectPath, menu.rel),
+              { checked: !showsHere }
             )}
           {remote &&
             !multi &&
@@ -222,7 +232,7 @@ export function useExplorerMenu() {
     // (same grammar as ScmContextMenu).
     const previous = document.activeElement as HTMLElement | null;
     queueMicrotask(() =>
-      menuRef.current?.querySelector<HTMLButtonElement>("[role='menuitem']:not(:disabled)")?.focus()
+      menuRef.current?.querySelector<HTMLButtonElement>("[role^='menuitem']:not(:disabled)")?.focus()
     );
     const close = () => setMenu(null);
     const keydown = (event: KeyboardEvent) => {

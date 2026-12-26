@@ -55,7 +55,7 @@ import {
   type DesktopWorkspaceTextWrite,
   type ToolApprovalDecision,
 } from '../shared/contract';
-import { MEDIA_FORMATS } from '../shared/media-formats';
+import { viewedAttachmentExtension } from '../shared/attachment-file-type';
 import {
   canonicalPromptFileMimeType,
   MAX_PROMPT_FILE_BASE64_LENGTH,
@@ -1957,31 +1957,6 @@ export function attachmentImageBaseName(value: unknown): string {
 }
 
 const MAX_DATA_URL_BYTES = 256 * 1024 * 1024;
-const MIME_EXTENSIONS = new Map<string, string>([
-  ['application/pdf', 'pdf'],
-  ['application/json', 'json'],
-  ['text/plain', 'txt'],
-  ['text/markdown', 'md'],
-  ['text/csv', 'csv'],
-  // The raster types a provider takes and BMP, each by its written extension.
-  ...IMAGE_TYPES.filter((type) => (type.providerTakes || type.extension === 'bmp') && type.primary).map(
-    (type): [string, string] => [type.mime, type.extension]
-  ),
-  ...MEDIA_FORMATS.filter((format) => format.extensions.length).map((format): [string, string] => [
-    format.mime,
-    format.extensions[0],
-  ]),
-]);
-// Allowlist of inert document, media and plain-text types. Anything else
-// (scripts, installers, control-panel items, markup a browser would run) is
-// never handed to the OS from a file this process just wrote.
-const OPENABLE_ATTACHMENT_EXTENSIONS = new Set([
-  // Every image the table knows but markup (SVG), which an OS handler could run.
-  ...IMAGE_TYPES.filter((type) => !type.markup).map((type) => type.extension),
-  ...['pdf', 'doc', 'docx', 'dot', 'dotx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf', 'hwp', 'hwpx'],
-  ...['txt', 'md', 'csv', 'tsv', 'json', 'log', 'yaml', 'yml', 'toml', 'ini'],
-  ...MEDIA_FORMATS.flatMap((format) => format.extensions),
-]);
 
 /** Decodes a base64 or percent-encoded `data:` URL. */
 function decodeDataUrl(value: unknown): { mime: string; bytes: Buffer } {
@@ -2035,19 +2010,14 @@ export function sanitizedFileName(value: unknown, fallback = 'download'): string
   return name || fallback;
 }
 
-/** Any attachment → OS app: bytes plus a stem and an extension that cannot launch code. */
+/** An attachment for Mixdog's own view: bytes plus a stem and an extension that cannot launch code. */
 export function requiredAttachmentFile(
   dataUrl: unknown,
   name: unknown
 ): { bytes: Buffer; baseName: string; extension: string } {
   const { mime, bytes } = decodeDataUrl(dataUrl);
   if (bytes.length === 0) throw new TypeError('attachment data URL is empty.');
-  const named = typeof name === 'string' ? /\.([A-Za-z0-9]{1,10})$/.exec(name.trim())?.[1].toLowerCase() : undefined;
-  const textKind = mime.startsWith('text/') || /^application\/(?:json|xml|x-yaml)$|\+(?:json|xml)$/.test(mime);
-  const derived = MIME_EXTENSIONS.get(mime);
-  const extension =
-    [named, derived].find((candidate) => candidate && OPENABLE_ATTACHMENT_EXTENSIONS.has(candidate)) ||
-    (textKind ? 'txt' : undefined);
+  const extension = viewedAttachmentExtension(typeof name === 'string' ? name : '', mime);
   if (!extension) throw new TypeError('attachment type cannot be opened.');
   return { bytes, baseName: attachmentImageBaseName(name), extension };
 }

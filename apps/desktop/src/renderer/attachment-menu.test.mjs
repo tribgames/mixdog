@@ -102,14 +102,21 @@ test('the mark stands on the opening a press uses: the choice, or the only place
   setLinkOpenPlace('inside');
   assert.deepEqual(marked(pdf), ['open-inside']);
   assert.deepEqual(marked({ kind: 'office', name: 'a.hwp', dataUrl: 'data:x;base64,AA' }), ['open-default']);
+  setLinkOpenPlace('default-app');
+  for (const name of ['a.xlsm', 'a.docm', 'a.pptm']) {
+    const source = { kind: 'office', name, dataUrl: 'data:x;base64,AA' };
+    assert.deepEqual(ids(source), ['open-inside', 'save'], name);
+    assert.deepEqual(marked(source), ['open-inside'], name);
+    assert.equal(attachmentOpenings(source, all).either, false, name);
+  }
   assert.ok(
     attachmentMenuItems(pdf, all, false).every((item) => item.checked === undefined),
     'a surface with a press of its own marks nothing'
   );
 });
 
-test('a type the app cannot preview opens in the default app alone', () => {
-  assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }), ['open-default', 'save']);
+test('a type the app cannot preview opens in the default app alone, and one that app is not handed is only saved', () => {
+  assert.deepEqual(ids({ kind: 'office', name: 'a.zip', dataUrl: 'data:x;base64,AA' }), ['save']);
   for (const name of ['a.hwp', 'a.hwpx']) {
     assert.deepEqual(ids({ kind: 'office', name, dataUrl: 'data:x;base64,AA' }), ['open-default', 'save'], name);
   }
@@ -174,14 +181,14 @@ test('an attachment stored on the PC opens and saves from that file, ahead of an
   select({ kind: 'pdf', name: 'spec.pdf', stored }, 'open-inside');
   select({ kind: 'image-marker', name: 'old.png', stored }, 'open-inside');
   // Not previewable: the OS app (desktop only).
-  select({ kind: 'office', name: 'bundle.zip', stored }, 'open-default');
+  select({ kind: 'office', name: 'plan.hwp', stored }, 'open-default');
   await Promise.resolve();
   assert.deepEqual(calls, [
     ['open', stored.id, 'spec.pdf'],
     ['save', stored.id, 'spec.pdf'],
     ['open', stored.id, 'spec.pdf'],
     ['open', stored.id, 'old.png'],
-    ['open-default', stored.id, 'bundle.zip'],
+    ['open-default', stored.id, 'plan.hwp'],
   ]);
   assert.deepEqual(ids({ kind: 'image-marker', name: 'old.png', stored }, actions), [
     'open-inside',
@@ -191,7 +198,7 @@ test('an attachment stored on the PC opens and saves from that file, ahead of an
   ]);
   // On a paired device the unpreviewable type is only Download / Share.
   const remote = { ...actions, deviceSave: true, openStoredDefault: undefined };
-  const items = attachmentMenuItems({ kind: 'office', name: 'bundle.zip', stored }, remote);
+  const items = attachmentMenuItems({ kind: 'office', name: 'plan.hwp', stored }, remote);
   assert.deepEqual(
     items.map((item) => [item.id, item.label]),
     [['save', 'Download / Share']]

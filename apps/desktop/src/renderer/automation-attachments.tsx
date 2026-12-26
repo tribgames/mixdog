@@ -313,8 +313,8 @@ export function AutomationAttachmentChips({
             imageUrl={image && held !== undefined ? `data:${mimeType};base64,${held}` : undefined}
             content={image ? undefined : held}
             meta={held === undefined ? byteSize(attachment.size ?? 0) : composerCardMeta({ kind, data: held })}
-            menu={held === undefined ? menuProps(sourceOf(' '), load) : menuProps(sourceOf(held))}
-            onOpen={image ? open : undefined}
+            menu={held === undefined ? menuProps(sourceOf(' '), { load }) : menuProps(sourceOf(held))}
+            onOpen={open}
             removeDisabled={disabled}
             onRemove={() => onChange(attachments.filter((_, itemIndex) => itemIndex !== index))}
           />

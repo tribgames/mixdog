@@ -5,6 +5,7 @@ import {
   attachmentOpenings,
   type AttachmentMenuActions,
   type AttachmentMenuSource,
+  type StoredAttachment,
 } from './attachment-menu';
 import { showErrorToast } from './desktop-toasts';
 import { startFileDownload } from './file-download-panel';
@@ -90,6 +91,14 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
     if (!row?.projectPath || !row.relPath || !onOpenFile) throw new Error(t('Action failed'));
     onOpenFile(row.projectPath, row.relPath, undefined, row.accessToken);
   };
+  const readStored = async (stored: StoredAttachment, text: boolean) => {
+    const attachment = await api?.readSessionAttachment?.(stored.sessionId, stored.id);
+    if (!attachment) throw new Error(t('Action failed'));
+    // The store keeps the type the file had (`application/x-sh`), under which the core writes no text.
+    return text
+      ? { ...attachment, dataUrl: attachment.dataUrl.replace(/^data:[^;,]*/, 'data:text/plain') }
+      : attachment;
+  };
   const launch = async (url: string, name: string, pressed?: boolean) => {
     await openConfirmedFile((confirmedPath) =>
       api!.openAttachmentFile!(url, name, confirmedPath, pressed ? 'link' : undefined)
@@ -103,13 +112,12 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
       !remote && api?.stageAttachmentFile && onOpenFile
         ? async (url, name) => openRow(await api.stageAttachmentFile!(url, name))
         : undefined,
-    openStored: async (stored, name) => {
+    openStored: async (stored, name, text) => {
       if (remote) {
         openRow(await api?.openSessionAttachment?.(stored.sessionId, stored.id));
         return;
       }
-      const attachment = await api?.readSessionAttachment?.(stored.sessionId, stored.id);
-      if (!attachment) throw new Error(t('Action failed'));
+      const attachment = await readStored(stored, text);
       if (api?.stageAttachmentFile && onOpenFile) {
         openRow(await api.stageAttachmentFile(attachment.dataUrl, attachment.name || name));
         return;
@@ -118,8 +126,8 @@ export function desktopAttachmentActions(opener?: AttachmentOpener): AttachmentM
     },
     openStoredDefault:
       !remote && api?.readSessionAttachment && api.openAttachmentFile
-        ? async (stored, name, pressed) => {
-            const attachment = await api.readSessionAttachment!(stored.sessionId, stored.id);
+        ? async (stored, name, text, pressed) => {
+            const attachment = await readStored(stored, text);
             await launch(attachment.dataUrl, attachment.name || name, pressed);
           }
         : undefined,
@@ -162,29 +170,29 @@ export function useAttachmentContextMenu(
   const close = useCallback(() => setMenu(null), []);
   const { question, press } = useLinkOpenPress();
   /** `load`: the source holds stand-in bytes, and the bytes are read when an item is picked (the item then acts on what
-   *  `load` returns). */
+   *  `load` returns). `opens`: `pressOpens` of this chip. */
   const menuProps = (
     sourceOf: AttachmentMenuSource | (() => AttachmentMenuSource),
-    load?: () => Promise<AttachmentMenuSource>
+    { load, opens = pressOpens }: { load?: () => Promise<AttachmentMenuSource>; opens?: boolean } = {}
   ) => {
     const resolve = () => {
       const source = typeof sourceOf === 'function' ? sourceOf() : sourceOf;
       const actions = desktopAttachmentActions(onOpenFile);
-      let items = menuItemsOf(source, actions, pressOpens);
+      let items = menuItemsOf(source, actions, opens);
       if (load) {
         items = items.map((item) => ({
           ...item,
           onSelect: () =>
             void load().then(
               (loaded) =>
-                menuItemsOf(loaded, actions, pressOpens)
+                menuItemsOf(loaded, actions, opens)
                   .find((entry) => entry.id === item.id)
                   ?.onSelect?.(),
               (error) => actions.reportError?.(error)
             ),
         }));
       }
-      if (pressOpens && attachmentOpenings(source, actions).either) items = [...items, openAppItem()];
+      if (opens && attachmentOpenings(source, actions).either) items = [...items, openAppItem()];
       return items.length ? { label: source.name, items } : null;
     };
     const open = (point: { x: number; y: number }) => {
@@ -210,22 +218,25 @@ export function useAttachmentContextMenu(
     const other = event.ctrlKey || event.metaKey;
     return (source: AttachmentMenuSource): void => {
       const actions = desktopAttachmentActions(onOpenFile);
-      const { inside, defaultApp, either } = attachmentOpenings(source, actions);
+      const { inside, defaultApp, save, either } = attachmentOpenings(source, actions);
       const run = (action: Promise<unknown>) => void action.catch((error) => actions.reportError?.(error));
       // Over a stored view it only says why it cannot open.
       if (either && inside && defaultApp && !isStoredViewShown()) {
         press({ inside: () => run(inside()), defaultApp: () => run(defaultApp(true)) }, anchor, other);
       } else if (inside) run(inside());
       else if (defaultApp) run(defaultApp());
-      else
-        attachmentMenuItems(source, actions)
-          .find((item) => item.id === 'save')
-          ?.onSelect?.();
+      else if (save) run(save());
     };
+  };
+  /** `pressed` for a chip whose source is at hand; undefined where neither this window nor the store has the file. */
+  const pressOf = (sourceOf: () => AttachmentMenuSource) => {
+    const { inside, defaultApp, save } = attachmentOpenings(sourceOf(), desktopAttachmentActions(onOpenFile));
+    return inside || defaultApp || save ? (event: MouseEvent<HTMLElement>) => pressed(event)(sourceOf()) : undefined;
   };
   return {
     menuProps,
     pressed,
+    pressOf,
     menuElement: (
       <>
         {menu && <ScmContextMenu state={menu} onClose={close} />}

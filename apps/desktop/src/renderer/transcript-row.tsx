@@ -663,7 +663,7 @@ export const TranscriptRow = memo(
       followed,
       rowRef
     );
-    const { menuProps, menuElement, pressed } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
+    const { menuProps, menuElement, pressOf } = useAttachmentContextMenu(useContext(MarkdownOpenFileContext));
     if (item.kind === 'tool') return <ToolCard item={item} disclosureScope={disclosureScope} />;
     if (item.kind === 'statusdone' || item.kind === 'turndone') {
       return <CompletionStatus item={item} />;
@@ -739,7 +739,7 @@ export const TranscriptRow = memo(
                 pastedRecords={pastedTokenRecords.filter((_, index) => pastedTexts[index] === undefined)}
                 fileChips={fileFold.chips}
                 menuProps={menuProps}
-                pressed={pressed}
+                pressOf={pressOf}
               />
             )}
           {menuElement}

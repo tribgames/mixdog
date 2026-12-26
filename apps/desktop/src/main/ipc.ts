@@ -1,12 +1,4 @@
-import type {
-  App,
-  BrowserWindow,
-  Dialog,
-  IpcMain,
-  IpcMainEvent,
-  IpcMainInvokeEvent,
-  Shell,
-} from 'electron';
+import type { App, BrowserWindow, Dialog, IpcMain, IpcMainEvent, IpcMainInvokeEvent, Shell } from 'electron';
 
 import { DESKTOP_IPC } from '../shared/contract';
 import { ipcErrorEnvelope } from '../shared/coded-error';

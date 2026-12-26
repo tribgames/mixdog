@@ -1,9 +1,11 @@
 // Right-click menu model shared by the sent-message chips and the composer's
 // pending chips. An item is present only when the chip's data and the matching
 // action both exist.
+import { attachmentFileExtension, viewedAttachmentExtension } from '../shared/attachment-file-type';
 import { editorFileOpener, filePreviewTypeForPath, offersDefaultApp } from '../shared/file-preview';
 import { isLocalWebPage } from '../shared/local-files';
 import { mediaFormat, mediaFormatOfName } from '../shared/media-formats';
+import { PDF_MIME_TYPE } from '../shared/prompt-limits';
 import type { ScmContextMenuItem } from './ScmContextMenu';
 import type { ComposerAttachment } from './composer-support';
 import { t } from './i18n';
@@ -26,14 +28,16 @@ type AttachmentMenuBase =
   | { kind: 'image-marker'; name: string }
   | { kind: 'pasted-text'; name: string; text?: string }
   | { kind: 'text-file'; name: string; text?: string }
-  | { kind: 'pdf' | 'office' | 'media'; name: string; dataUrl?: string };
+  /** `mimeType`: the type it was stored under, for one without `dataUrl`. */
+  | { kind: 'pdf' | 'office' | 'media'; name: string; dataUrl?: string; mimeType?: string };
 
 /** The side effects a menu item can trigger; a missing one omits its item. */
 export interface AttachmentMenuActions {
-  /** A stored attachment, previewable: opens the host's file in the side panel. */
-  openStored?(stored: StoredAttachment, name: string): Promise<void>;
+  /** A stored attachment, previewable: opens the host's file in the side panel. `text`: it is a text, whatever type its
+   *  file had. */
+  openStored?(stored: StoredAttachment, name: string, text: boolean): Promise<void>;
   /** A stored attachment in the OS app (desktop only). `pressed`: see `openFile`. */
-  openStoredDefault?(stored: StoredAttachment, name: string, pressed?: boolean): Promise<void>;
+  openStoredDefault?(stored: StoredAttachment, name: string, text: boolean, pressed?: boolean): Promise<void>;
   /** A stored attachment saved from the host's file (save dialog / device save). */
   saveStored?(stored: StoredAttachment, name: string): Promise<unknown>;
   /** In-app: stage the bytes and open them in Mixdog's editor pane. */
@@ -68,11 +72,24 @@ export function composerAttachmentSource(
   return { kind, name, dataUrl: `data:${mimeType};base64,${data}` };
 }
 
+const isText = ({ kind }: AttachmentMenuSource) => kind === 'pasted-text' || kind === 'text-file';
+
+/** The MIME type an attachment's bytes are opened under. A text is plain text, whatever type its file had. */
+function attachmentType(source: AttachmentMenuSource): string {
+  if (source.kind === 'pasted-text' || source.kind === 'text-file') return 'text/plain';
+  const held = source.kind === 'image-marker' ? undefined : /^data:([^;,]+)/i.exec(source.dataUrl ?? '')?.[1];
+  if (held) return held;
+  if (source.kind === 'pdf') return PDF_MIME_TYPE;
+  return source.kind === 'office' || source.kind === 'media' ? (source.mimeType ?? '') : 'image/png';
+}
+
 /** Whether the app itself shows the attachment. A sound or video it cannot play is nothing its text editor opens
- *  either. */
-function opensInApp({ kind, name }: AttachmentMenuSource): boolean {
+ *  either, and neither is a file it only knows as bytes. */
+function opensInApp(source: AttachmentMenuSource): boolean {
+  const { kind, name } = source;
   if (kind === 'media') return filePreviewTypeForPath(name) !== null;
-  return (kind !== 'pdf' && kind !== 'office') || editorFileOpener(name) === 'editor';
+  if (kind !== 'pdf' && kind !== 'office') return true;
+  return editorFileOpener(name) === 'editor' && viewedAttachmentExtension(name, attachmentType(source)) !== '';
 }
 
 function textDataUrl(text: string, mimeType = 'text/plain'): string {
@@ -84,10 +101,11 @@ function textDataUrl(text: string, mimeType = 'text/plain'): string {
   return `data:${mimeType};charset=utf-8;base64,${btoa(binary)}`;
 }
 
-/** What opens an attachment: Mixdog, the default app, or either. */
+/** What opens an attachment: Mixdog, the default app, or either; what neither opens is saved. */
 export interface AttachmentOpenings {
   inside?(): Promise<void>;
   defaultApp?(pressed?: boolean): Promise<unknown>;
+  save?(): Promise<unknown>;
   /** A press goes where the user chose for every link and file. */
   either: boolean;
 }
@@ -106,15 +124,18 @@ function heldFile(source: AttachmentMenuSource): { url(): string; name: string }
 
 export function attachmentOpenings(source: AttachmentMenuSource, actions: AttachmentMenuActions): AttachmentOpenings {
   const { name, stored } = source;
+  const text = isText(source);
+  const handedOver = attachmentFileExtension(name, attachmentType(source)) !== '';
   let inside: AttachmentOpenings['inside'];
   let defaultApp: AttachmentOpenings['defaultApp'];
-  let save: (() => Promise<unknown>) | undefined;
+  let save: AttachmentOpenings['save'];
   // The attachment lives on the PC by id: every device opens and saves that
   // same file, ahead of any bytes this window happens to hold.
   const held = stored ? null : heldFile(source);
   if (stored) {
-    if (opensInApp(source)) inside = actions.openStored && (() => actions.openStored!(stored, name));
-    defaultApp = actions.openStoredDefault && ((pressed) => actions.openStoredDefault!(stored, name, pressed));
+    if (opensInApp(source)) inside = actions.openStored && (() => actions.openStored!(stored, name, text));
+    if (handedOver)
+      defaultApp = actions.openStoredDefault && ((pressed) => actions.openStoredDefault!(stored, name, text, pressed));
     save = actions.saveStored && (() => actions.saveStored!(stored, name));
   } else if (held) {
     const show =
@@ -126,15 +147,17 @@ export function attachmentOpenings(source: AttachmentMenuSource, actions: Attach
     inside = show && (() => show(held.url(), held.name));
     // A picture that is only a reduced stand-in for the original is for viewing here.
     if (source.kind !== 'image' || !source.viewOnly) {
-      defaultApp = actions.openFile && ((pressed) => actions.openFile!(held.url(), held.name, pressed));
+      if (handedOver) defaultApp = actions.openFile && ((pressed) => actions.openFile!(held.url(), held.name, pressed));
       save = actions.saveAs && (() => actions.saveAs!(held.url(), held.name));
     }
   }
-  // Code and scripts always open in Mixdog, and so does a web page: another app gets its source as plain text.
-  const follows = source.kind !== 'text-file' || (offersDefaultApp(name) && !isLocalWebPage(name));
+  // Code, scripts and documents with macros always open in Mixdog, and so does a web page: another app gets its source as
+  // plain text.
+  const follows =
+    (source.kind !== 'text-file' && source.kind !== 'office') || (offersDefaultApp(name) && !isLocalWebPage(name));
   // A paired device's default app gets the file by download; what only it could open has the save item alone.
   if (actions.deviceSave) defaultApp = inside && follows ? save : undefined;
-  return { inside, defaultApp, either: Boolean(inside && defaultApp && follows) };
+  return { inside, defaultApp, save, either: Boolean(inside && defaultApp && follows) };
 }
 
 export function attachmentMenuItems(
@@ -250,10 +273,19 @@ type FileChipKind = 'text-file' | 'pdf' | 'office' | 'media';
 type StoredFileRecord = { kind: string; mimeType: string };
 
 /** Kind of a file by the type it was stored under. */
-export function storedFileKind({ kind, mimeType }: StoredFileRecord): FileChipKind {
+function storedFileKind({ kind, mimeType }: StoredFileRecord): FileChipKind {
   if (kind === 'text') return 'text-file';
   if (mimeType === 'application/pdf') return 'pdf';
   return mediaFormat(mimeType) ? 'media' : 'office';
+}
+
+/** Menu source of a stored file that this window holds no bytes of. */
+export function storedFileSource(
+  name: string,
+  record: StoredFileRecord
+): Extract<AttachmentMenuBase, { kind: FileChipKind }> {
+  const kind = storedFileKind(record);
+  return kind === 'text-file' ? { kind, name } : { kind, name, mimeType: record.mimeType };
 }
 
 /** Kind of a file chip by its name: the sent message kept neither data nor a record for it. */
@@ -347,7 +379,8 @@ export function sentFileSource(
   const stored = sentAttachmentFor(submissionId, chip.token);
   if (stored?.kind === 'text') return { kind: 'text-file', name: chip.name, text: stored.data };
   if (stored) return { kind: stored.kind, name: chip.name, dataUrl: `data:${stored.mimeType};base64,${stored.data}` };
-  return { kind: record ? storedFileKind(record) : fileChipKind(chip), name: chip.name };
+  if (!record) return { kind: fileChipKind(chip), name: chip.name };
+  return storedFileSource(chip.name, record);
 }
 
 /** Menu source of a sent folded-paste chip. */

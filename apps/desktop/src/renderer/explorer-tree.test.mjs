@@ -719,7 +719,7 @@ test('a nested new name creates the entry, expands each folder it introduced and
   assert.equal(document.querySelector('.explorer-edit-row'), null);
 });
 
-test('a file’s menu names its openings; what only another program opens has that one alone', async (t) => {
+test('a file’s menu names its openings and marks the one a press uses; what only another program opens has that one alone', async (t) => {
   const listings = { '': ['a.txt', 'b.zip'].map((name) => ({ name, dir: false })) };
   const view = fixture(t, { listings });
   await view.render();
@@ -732,6 +732,18 @@ test('a file’s menu names its openings; what only another program opens has th
     );
     const labels = [...document.querySelectorAll('.dock-file-menu button')].map((node) => node.textContent);
     assert.deepEqual(labels.slice(0, labels.indexOf('CutCtrl+X')), openings, name);
+    const marks = [...document.querySelectorAll('.dock-file-menu [role="menuitemradio"]')];
+    assert.deepEqual(
+      marks.map((node) => [node.textContent, node.getAttribute('aria-checked'), Boolean(node.querySelector('svg'))]),
+      openings.map((label, at) => [label, String(at === 0), at === 0]),
+      name
+    );
+    assert.equal(document.activeElement, marks[0], 'the keyboard starts on the first entry');
+    await act(async () =>
+      marks[0].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }))
+    );
+    assert.notEqual(document.activeElement, marks[0]);
+    if (marks[1]) assert.equal(document.activeElement, marks[1]);
     await act(async () =>
       document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     );

@@ -346,6 +346,8 @@ export function AttachmentChips({
       {attachments.map((attachment) => {
         const editable = attachment.kind === 'text' && attachment.source === 'paste';
         const image = attachment.kind === 'image';
+        // A paste is edited by a press, and one that is lost has nothing to open.
+        const opens = !editable && !attachment.parked?.lost;
         // A chip whose payload is still being read back draws the card it drew before; what needs its bytes reads them.
         const preview = attachment.parked?.preview;
         const unread = attachmentUnread(attachment);
@@ -382,12 +384,13 @@ export function AttachmentChips({
             problem={attachment.parked?.lost ? t('Could not be read') : undefined}
             menu={
               unread
-                ? menuProps(composerAttachmentSource({ ...attachment, data: ' ' }), () =>
-                    readBack().then(composerAttachmentSource)
-                  )
-                : menuProps(composerAttachmentSource(attachment))
+                ? menuProps(composerAttachmentSource({ ...attachment, data: ' ' }), {
+                    load: () => readBack().then(composerAttachmentSource),
+                    opens,
+                  })
+                : menuProps(composerAttachmentSource(attachment), { opens })
             }
-            onOpen={image ? open : undefined}
+            onOpen={opens ? open : undefined}
             onEdit={editable ? () => onEdit(attachment) : undefined}
             onRemove={() => onRemove(attachment)}
           />

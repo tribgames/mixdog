@@ -193,8 +193,9 @@ interface LocalLinkTarget {
   /** Mouse hover / keyboard focus on a convertible document link. */
   prefetchDocument?: () => void;
   /** `external` opens it outside: a local web page in the system browser, a folder in the file manager, a file in its
-   *  default app (a paired device downloads it). `ask`: a web page asks first, as main does for a file. */
-  open: (external?: boolean, ask?: boolean) => Promise<void>;
+   *  default app (a paired device downloads it). `by`: a press asks before a web page leaves, as main does for a file, and
+   *  takes no path on a server to another app; the menu's entry does. */
+  open: (external?: boolean, by?: 'press' | 'menu') => Promise<void>;
   /** Whether Mixdog shows it itself. `folder`: what an extension-less name turned out to be (`isFolder`). */
   opensInside: (folder?: boolean) => boolean;
   /** Both Mixdog and an outside program can open it. False for what the OS might run, a path on a server and a name
@@ -459,9 +460,8 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     typeof window !== 'undefined' &&
     !remoteSurface &&
     Boolean(window.mixdogDesktop?.localPageUrl);
-  const open = async (external?: boolean, ask = false) => {
-    // A path on a server never goes to another app from a press.
-    const leaves = Boolean(external) && !network;
+  const open: LocalLinkTarget['open'] = async (external, by) => {
+    const leaves = Boolean(external) && (!network || by === 'menu');
     if (!leaves) warmEditor();
     const remote = isRemoteHostRenderer();
     try {
@@ -502,7 +502,7 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
       if (!directory && pageLink && pageUrl && pane) {
         try {
           await openConfirmedFile(async (confirmed) => {
-            if (ask && !confirmed) return { confirmationPath: displayPath(project, file, '') };
+            if (by === 'press' && !confirmed) return { confirmationPath: displayPath(project, file, '') };
             await openWebLink(sessionId, await pageUrl(project, file, accessToken), remote ? false : external);
           });
           return;
@@ -618,8 +618,10 @@ function useLocalLinkTarget(target: string, verify = false): LocalLinkTarget {
     : undefined;
   const openDefault = async () => {
     try {
-      const { project, path: file, accessToken } = await resolveTarget();
-      await openEditorFileExternally(project, file, accessToken, sessionId);
+      const { project, path: file, accessToken, directory } = await resolveTarget();
+      // A server is not asked what a name without an ending is before this.
+      if (directory) await open(true, 'menu');
+      else await openEditorFileExternally(project, file, accessToken, sessionId);
     } catch (error) {
       showErrorToast(t('Unable to open file'), error);
     }
@@ -697,7 +699,7 @@ function pressLocalLink(
   other: boolean
 ): void {
   const either = () =>
-    press({ inside: () => void link.open(), defaultApp: () => void link.open(true, true) }, anchor, other);
+    press({ inside: () => void link.open(), defaultApp: () => void link.open(true, 'press') }, anchor, other);
   // Over a stored view it only says why it cannot open.
   if (isStoredViewShown()) void link.open();
   else if (link.opensEitherWay()) either();
@@ -718,7 +720,7 @@ function localLinkMenuItems(link: LocalLinkTarget, folder: boolean): ScmContextM
   const either = link.opensEitherWay(folder);
   // A paired device's default app gets the file by download; a server's folder shows only in Mixdog.
   const leaves = remote ? either : !(folder && isSshConnectionWindow());
-  const outside = remote || folder || link.webPage ? () => link.open(true) : link.openDefault;
+  const outside = remote || folder || link.webPage ? () => link.open(true, 'menu') : link.openDefault;
   return [
     ...openingItems({
       inside: link.opensInside(folder) ? () => void link.open() : undefined,
