@@ -341,6 +341,41 @@ test('a press on the name of a view takes no focus; the Tab key reaches it', asy
   assert.equal(await focused(), 'projects');
 });
 
+test('a fast drag of a panel’s edge beside a title changes its width; the title itself still takes the view', async (t) => {
+  const page = await open(t, 'panel', '[data-side-view-title="sessions"]');
+  await page.setViewport({ width: 900, height: 900 });
+  const middle = (selector) =>
+    page.$eval(selector, (node) => {
+      const [left, top, width, height] = window.rect(node);
+      return [left + width / 2, top + height / 2];
+    });
+  await page.evaluate(() => {
+    window.taken = [];
+    document.addEventListener('dragstart', (event) => window.taken.push(event.target.dataset?.sideViewTitle));
+  });
+  const width = () => page.$eval('.workbench-side-panel', (panel) => panel.getBoundingClientRect().width);
+  const title = '[data-side-view-title="projects"]';
+  const [x] = await middle('.workbench-side-panel-resize');
+  const [titleX, y] = await middle(title);
+  const before = await width();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const by of [20, 40, 60]) {
+    await page.mouse.move(x + by, y);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  }
+  await page.mouse.up();
+  assert.deepEqual(await page.evaluate(() => window.taken), []);
+  assert.equal(await width(), before + 60);
+
+  await page.mouse.move(titleX, y);
+  await page.mouse.down();
+  await page.mouse.move(titleX + 20, y, { steps: 4 });
+  await page.waitForFunction(() => window.taken.length > 0);
+  assert.deepEqual(await page.evaluate(() => window.taken), ['projects']);
+  await page.mouse.up();
+});
+
 test('the line over the card rests where a side view cuts the part it goes to in two', async (t) => {
   const page = await open(t, 'panel', '[data-side-view-title="sessions"]');
   await page.evaluate(() =>
