@@ -258,6 +258,11 @@ pub(crate) fn is_snapshot(record: &WorktreeRecord) -> bool {
     record.extra.get("kind").and_then(Value::as_str) == Some("snapshot")
 }
 
+/// The user asked to keep it: no automatic removal takes it.
+pub(crate) fn is_pinned(record: &WorktreeRecord) -> bool {
+    record.extra.get("pinned") == Some(&Value::Bool(true))
+}
+
 /// The snapshot `holder` made in transaction `tx`.
 fn is_snapshot_of(record: &WorktreeRecord, holder: &str, tx: &str) -> bool {
     is_snapshot(record)

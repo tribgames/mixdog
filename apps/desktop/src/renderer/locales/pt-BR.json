@@ -7631,6 +7631,7 @@
   "Until tomorrow morning": "Até amanhã de manhã",
   "Untitled session": "Sessão sem título",
   "Untracked nested repositories can't be brought along. Leave the changes in the project folder instead.": "Repositórios aninhados não rastreados não podem ser levados. Deixe as alterações na pasta do projeto.",
+  "Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.": "Worktrees sem uso agora são removidos sozinhos, os primeiros {{count}} dentro de uma hora. Os branches ficam, e um worktree volta quando a conversa dele continua. Altere em Configurações > Worktrees.",
   "Up": "Acima",
   "Up to {{cost}} credits (limit {{limit}}). Nothing spent.": "Até {{cost}} créditos (limite {{limit}}). Nada gasto.",
   "Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.": "Até {{cost}} créditos + recorte (limite {{limit}}). Nada gasto.",

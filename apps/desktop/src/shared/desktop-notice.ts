@@ -8,6 +8,7 @@ export const DESKTOP_NOTICE_CODES = [
   'secret-storage-failed',
   'conversation-save-failed',
   'offload-prune-blocked',
+  'worktrees-first-cleanup',
   'memory-runtime-preparing',
   'remote-restore-declined',
 ] as const;

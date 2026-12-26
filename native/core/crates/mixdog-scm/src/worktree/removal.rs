@@ -229,6 +229,23 @@ impl Worktrees {
         Ok((out.success(), out.stdout_text(), out.stderr_text()))
     }
 
+    /// Stops git's built-in file watcher of a checkout, which holds the folder open (Windows).
+    pub(crate) async fn stop_file_watcher(&self, checkout: &Path, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        self.git_try(cancel, checkout, &["fsmonitor--daemon", "stop"]).await.map(|_| ())
+    }
+
+    /// Writes down that `record` is being deleted, so an interruption is finished later. On a full volume the deletion itself
+    /// makes the room for that write, and what it needs to end is written then.
+    async fn put_decision(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        match self.put_record(cancel, record.clone()).await {
+            Err(error) if error.out_of_space() => {
+                tracing::warn!(id = %record.id, "worktree removal: no room to write it down first: {error}");
+                Ok(())
+            }
+            written => written,
+        }
+    }
+
     pub(crate) async fn lease_alive(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<bool, ScmFailure> {
         Ok(self.read_owner_lease(record, cancel).await?.and_then(|lease| lease.owner.pid).is_some_and(|pid| pid_alive_or_unknown(Some(pid))))
     }
@@ -276,7 +293,7 @@ impl Worktrees {
             retired_at: now_ms(),
             installed: kept.get("installed").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
             links: kept.get("links").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default(),
-            restoring: false,
+            attempt: None,
         })
     }
 
@@ -327,8 +344,7 @@ impl Worktrees {
         self.assert_managed_path(record, cancel).await?;
         let path = PathBuf::from(&record.path);
         if path.exists() {
-            // A built-in fsmonitor daemon holds the folder open (Windows) until stopped.
-            self.git_try(cancel, &path, &["fsmonitor--daemon", "stop"]).await?;
+            self.stop_file_watcher(&path, cancel).await?;
         }
         let folder = path.clone();
         let cleared = on_lane(self.scm().lane, cancel, move || crate::worktree::trash::remove_tree(&folder)).await?;
@@ -344,15 +360,20 @@ impl Worktrees {
     /// it, with the folder as it was, or where the folder is now.
     async fn move_checkout_away(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(Vec<RemovalRemnant>, Option<PathBuf>), ScmFailure> {
         let path = PathBuf::from(&record.path);
-        self.git_try(cancel, &path, &["fsmonitor--daemon", "stop"]).await?;
+        self.stop_file_watcher(&path, cancel).await?;
         let (folder, id) = (path.clone(), record.id.clone());
         let root = crate::worktree::names::managed_root(self.data_dir(), Path::new(&record.repo_common_dir));
         let moved = on_lane(self.scm().lane, cancel, move || crate::worktree::trash::into_trash(&folder, &root, &id)).await?;
         match moved {
             Err(blocker) => Ok((vec![remnant("directory", Some(&record.path), Some(&blocker))], None)),
             Ok(trash) => {
-                self.prune_registration(record, true, cancel).await?;
-                Ok((Vec::new(), Some(trash)))
+                // The folder is gone for good: what fails now is left over, and the trash is still the caller's to delete.
+                let left = self
+                    .prune_registration(record, true, cancel)
+                    .await
+                    .err()
+                    .map(|error| remnant("registration", Some(&record.path), Some(&error.to_string())));
+                Ok((left.into_iter().collect(), Some(trash)))
             }
         }
     }
@@ -428,8 +449,8 @@ impl Worktrees {
         }
         let (left, trash) = self.move_checkout_away(record, cancel).await?;
         match left.first() {
-            Some(kept) => Err(errors::busy_text(format!("The worktree folder was kept: {}.", kept.error.as_deref().unwrap_or("busy")))),
-            None => Ok(trash),
+            Some(kept) if trash.is_none() => Err(errors::busy_text(format!("The worktree folder was kept: {}.", kept.error.as_deref().unwrap_or("busy")))),
+            _ => Ok(trash),
         }
     }
 
@@ -457,8 +478,10 @@ impl Worktrees {
         }
         if automatic {
             let (left, trash) = self.remove_checkout_verified(record, cancel).await?;
-            if left.is_empty() {
-                self.remove_owner_lease(record, cancel).await?;
+            if left.is_empty()
+                && let Err(error) = self.remove_owner_lease(record, cancel).await
+            {
+                remaining.push(remnant("error", None, Some(&crate::worktree::reconcile::describe(&error))));
             }
             remaining.extend(left);
             return Ok(trash);
@@ -548,6 +571,19 @@ impl Worktrees {
             }
             Ok(trash) => trash,
         };
+        let moved = Deletion { trash, ..Deletion::default() };
+        match self.end_deletion(record, remaining.clone(), cancel).await {
+            Err(error) if moved.trash.is_some() => {
+                // Nothing may be left holding the room a full volume needs for these very writes.
+                self.discard(&moved).await;
+                if matches!(error, ScmFailure::Cancelled) { Err(error) } else { self.end_deletion(record, remaining, cancel).await }
+            }
+            ended => Ok(Deletion { trash: moved.trash, ..ended? }),
+        }
+    }
+
+    /// What follows the folder: the branch, the commits only it held, and the record, or what is left over on it.
+    async fn end_deletion(&self, record: &mut WorktreeRecord, remaining: Vec<RemovalRemnant>, cancel: &CancellationToken) -> Result<Deletion, ScmFailure> {
         if !remaining.is_empty() && deleting_flag(record, "automatic") && Path::new(&record.path).exists() {
             return self.keep_incomplete_removal(record, remaining, "git-remove-failed", cancel).await;
         }
@@ -555,13 +591,13 @@ impl Worktrees {
             set_deleting(record, "remaining", json!(remaining));
             set_deleting(record, "lastAttemptAt", json!(now_ms()));
             self.put_record(cancel, record.clone()).await?;
-            return Ok(Deletion { trash, ..Deletion::pending(remaining, false) });
+            return Ok(Deletion::pending(remaining, false));
         }
         let branch = self.settle_branch(record, cancel).await?;
         let recovery_refs = self.keep_unreachable_commits(record, branch.head.clone(), cancel).await?;
         self.delete_record(record, cancel).await?;
         self.prune_empty_repo_root(&record.repo_common_dir, cancel).await?;
-        Ok(Deletion { removed: true, branch_deleted: branch.deleted, preserved_branch: branch.preserved, recovery_refs, trash, ..Deletion::default() })
+        Ok(Deletion { removed: true, branch_deleted: branch.deleted, preserved_branch: branch.preserved, recovery_refs, ..Deletion::default() })
     }
 
     /// The folder-only removal promises the branch stays, as does an automatic cleanup with
@@ -577,7 +613,7 @@ impl Worktrees {
     }
 
     /// A recovery ref for each of the deletion's head commit and the deleted branch's tip that no ref reaches.
-    async fn keep_unreachable_commits(
+    pub(crate) async fn keep_unreachable_commits(
         &self,
         record: &WorktreeRecord,
         branch_head: Option<String>,
@@ -942,7 +978,7 @@ impl Worktrees {
         }
     }
 
-    async fn checkout_keep(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(Option<Value>, Vec<String>), ScmFailure> {
+    pub(crate) async fn checkout_keep(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<(Option<Value>, Vec<String>), ScmFailure> {
         let (dirty, ignored, artefacts) = self.automatic_keep_paths(record, cancel).await?;
         let unmerged = self.checkout_unmerged_count(record, cancel).await?;
         if !dirty.is_empty() || unmerged > 0 {
@@ -985,6 +1021,10 @@ impl Worktrees {
         }
         if self.merged_checkout(record, cancel).await?.is_none() {
             return Ok(Some(kept("unmerged")));
+        }
+        let lost = self.copies_the_project_lost(record, cancel).await?;
+        if !lost.is_empty() {
+            return Ok(Some(ignored_keep(&lost)));
         }
         let settings = self.scm().open(&path, cancel).await?.identity.git_dir.join("config.worktree");
         let own = on_lane(self.scm().lane, cancel, move || std::fs::metadata(settings).is_ok_and(|meta| meta.len() > 0)).await?;
@@ -1168,7 +1208,7 @@ impl Worktrees {
         record.state = "deleting".into();
         record.extra.shift_remove("removalIncomplete");
         record.extra.insert("deleting".into(), deleting);
-        self.put_record(cancel, record.clone()).await?;
+        self.put_decision(record, cancel).await?;
         // Decided: a stop of the pass no longer leaves it half done.
         Ok(Auto::Removed(self.finish_deletion_held(record, &CancellationToken::new()).await?))
     }
@@ -1287,7 +1327,7 @@ impl Worktrees {
                 "deleting".into(),
                 json!({ "force": request.force, "safeOnly": request.safe_only, "headCommit": head, "startedAt": now_ms(), "remaining": [] }),
             );
-            self.put_record(cancel, current.clone()).await?;
+            self.put_decision(current, cancel).await?;
         }
         Ok(self.finish_deletion(current, cancel).await?.to_json())
     }
@@ -1423,7 +1463,7 @@ impl Worktrees {
 #[derive(Default)]
 pub(crate) struct BranchFate {
     pub(crate) deleted: bool,
-    head: Option<String>,
+    pub(crate) head: Option<String>,
     preserved: Option<Value>,
 }
 

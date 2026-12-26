@@ -58,13 +58,15 @@ const READS: [&str; 6] = [
     "project/previewWorktreeCleanup",
 ];
 
-const MUTATIONS: [&str; 9] = [
+const MUTATIONS: [&str; 11] = [
     "project/selectProjectBranch",
     "project/mergeProjectBranch",
     "project/manageProjectBranch",
     "project/removeWorktree",
     "project/pruneWorktrees",
     "project/deleteWorktree",
+    "project/restoreWorktree",
+    "project/keepWorktree",
     "project/setArchivedSessionWorktrees",
     "project/setProjectConnectorEnabled",
     "project/clearProjectUndoSnapshots",
@@ -351,6 +353,14 @@ impl ProjectService {
         let live = (self.live)();
         let retained = self.sessions.stored_session_ids().await?;
         let rows = without_snapshots(self.worktrees.list_managed(&live, &retained, false, false, cancel).await?);
+        if let Some(id) = entry_id.as_deref()
+            && rows.iter().all(|row| row["id"].as_str() != Some(id))
+            && let Some(retired) = self.worktrees.retired_entry_of(id, cancel).await?
+        {
+            // Its folder went already: it is only no longer made again, and its branch stays.
+            self.worktrees.forget_retired(&retired, false, cancel).await?;
+            return Ok(json!({ "removed": { "removed": true }, "entryId": entry_id, "path": retired.record.path }));
+        }
         let row = rows
             .iter()
             .find(|row| entry_id.is_some() && row["id"].as_str() == entry_id.as_deref())
@@ -362,6 +372,22 @@ impl ProjectService {
         let retained = self.sessions.stored_session_ids().await?;
         let removed = self.worktrees.remove_orphaned(entry_id.as_deref().unwrap_or_default(), flag(&input, "force"), &live, &retained, true, cancel).await?;
         Ok(json!({ "removed": removed, "entryId": entry_id, "path": folder }))
+    }
+
+    /// Make the retired worktree `entryId` again now.
+    async fn restore_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
+        let input = fields(input, "entryId")?;
+        let made = self.workspaces.restore_worktree(&require_text(input.get("entryId"), "entryId")?, cancel).await?;
+        Ok(json!({ "restored": true, "entryId": made.id, "path": made.path }))
+    }
+
+    /// Keep managed worktree `entryId` from every automatic removal (`kept`), or give it back to them.
+    async fn keep_worktree(&self, input: &Value, cancel: &CancellationToken) -> Result<Value, ScmFailure> {
+        let input = fields(input, "entryId")?;
+        let entry_id = require_text(input.get("entryId"), "entryId")?;
+        let kept = flag(&input, "kept");
+        self.worktrees.set_pinned(&entry_id, kept, cancel).await?;
+        Ok(json!({ "entryId": entry_id, "kept": kept }))
     }
 
     /// Archived (or restored) sessions: autoCleanup and cleanupArchived decide whether their
@@ -482,6 +508,14 @@ impl ProjectService {
                 let params: p::ProjectDeleteWorktreeParams = decode(req)?;
                 self.delete_worktree(&params.input, cancel).await.map_err(wire)
             }
+            "project/restoreWorktree" => {
+                let params: p::ProjectRestoreWorktreeParams = decode(req)?;
+                self.restore_worktree(&params.input, cancel).await.map_err(wire)
+            }
+            "project/keepWorktree" => {
+                let params: p::ProjectKeepWorktreeParams = decode(req)?;
+                self.keep_worktree(&params.input, cancel).await.map_err(wire)
+            }
             "project/setArchivedSessionWorktrees" => {
                 let params: p::ProjectSetArchivedSessionWorktreesParams = decode(req)?;
                 self.set_archived(&params.input, cancel).await.map_err(wire)
@@ -519,6 +553,8 @@ impl DomainService for ProjectService {
             "project/removeWorktree",
             "project/pruneWorktrees",
             "project/deleteWorktree",
+            "project/restoreWorktree",
+            "project/keepWorktree",
             "project/setArchivedSessionWorktrees",
             "project/setProjectConnectorEnabled",
             "project/clearProjectUndoSnapshots",

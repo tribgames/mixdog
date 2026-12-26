@@ -264,6 +264,21 @@ pub(crate) fn into_trash(folder: &Path, store_root: &Path, label: &str) -> Resul
     Err(format!("something still has the folder open ({last})"))
 }
 
+/// Renames `folder` to `target`, where nothing may be; tried again for a moment, as a busy Windows folder needs.
+pub(crate) fn move_to_free(folder: &Path, target: &Path) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        if std::fs::symlink_metadata(target).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        match std::fs::rename(folder, target) {
+            Err(_) if attempt < RETRIES => std::thread::sleep(RETRY_DELAY),
+            done => return done,
+        }
+        attempt += 1;
+    }
+}
+
 /// Every folder an earlier deletion left in the trash of any repository's store.
 fn leftovers(store: &Path) -> Vec<PathBuf> {
     let list = |dir: &Path| -> Vec<PathBuf> { std::fs::read_dir(dir).map(|rows| rows.flatten().map(|row| row.path()).collect()).unwrap_or_default() };

@@ -7471,6 +7471,7 @@
   "Until tomorrow morning": "明日の朝まで",
   "Untitled session": "無題のセッション",
   "Untracked nested repositories can't be brought along. Leave the changes in the project folder instead.": "未追跡のネストされたリポジトリは引き継げません。変更をプロジェクトフォルダーに残してください。",
+  "Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.": "使われていないワークツリーは自動で削除されるようになりました。最初の {{count}} 件は 1 時間以内に削除されます。ブランチは残り、会話を続けるとワークツリーは元に戻ります。設定 > ワークツリーで変更できます。",
   "Up": "上",
   "Up to {{cost}} credits (limit {{limit}}). Nothing spent.": "最大{{cost}}クレジット(上限{{limit}})。消費なし。",
   "Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.": "最大{{cost}}クレジット+背景削除(上限{{limit}})。消費なし。",

@@ -7471,6 +7471,7 @@
   "Until tomorrow morning": "直到明天早上",
   "Untitled session": "无标题会话",
   "Untracked nested repositories can't be brought along. Leave the changes in the project folder instead.": "未跟踪的嵌套仓库无法带走。请将更改留在项目文件夹中。",
+  "Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.": "未使用的工作树现在会自动删除，最初的 {{count}} 个将在一小时内删除。分支会保留，对话继续时工作树会恢复。可在 设置 > 工作树 中更改。",
   "Up": "向上",
   "Up to {{cost}} credits (limit {{limit}}). Nothing spent.": "最多 {{cost}} 积分（上限 {{limit}}），未扣费。",
   "Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.": "最多 {{cost}} 积分 + 抠图（上限 {{limit}}），未扣费。",

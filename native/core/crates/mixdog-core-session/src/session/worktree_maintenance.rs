@@ -35,12 +35,16 @@ pub type LiveSessions = Arc<dyn Fn() -> HashSet<String> + Send + Sync>;
 /// Stops the snapshot cleanups still retrying for a session (every session's with `None`).
 pub type CancelSnapshotCleanups = Arc<dyn Fn(Option<&str>) + Send + Sync>;
 
+/// Tells the user, once per data directory, that so many worktrees are about to be removed for the first time.
+pub type FirstRemovalNotice = Arc<dyn Fn(usize) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct WorktreeMaintenance {
     worktrees: Arc<Worktrees>,
     sessions: Arc<dyn SessionSource>,
     live: LiveSessions,
     cancel_snapshot_cleanups: CancelSnapshotCleanups,
+    first_removal: FirstRemovalNotice,
     /// Held by the pass that runs: one at a time in this process.
     pass: Arc<tokio::sync::Mutex<()>>,
 }
@@ -104,13 +108,21 @@ pub fn cleanup_summary(report: &Value) -> Option<String> {
 
 impl WorktreeMaintenance {
     pub fn new(worktrees: Arc<Worktrees>, sessions: Arc<dyn SessionSource>, live: LiveSessions, cancel_snapshot_cleanups: CancelSnapshotCleanups) -> Self {
-        Self { worktrees, sessions, live, cancel_snapshot_cleanups, pass: Arc::default() }
+        let first_removal: FirstRemovalNotice =
+            Arc::new(|count| tracing::info!("worktree cleanup: {count} unused worktrees are removed at the next hourly pass (Settings, Worktrees)"));
+        Self { worktrees, sessions, live, cancel_snapshot_cleanups, first_removal, pass: Arc::default() }
+    }
+
+    /// Where the notice before the very first automatic removal goes; the log without one.
+    pub fn with_first_removal_notice(mut self, notice: FirstRemovalNotice) -> Self {
+        self.first_removal = notice;
+        self
     }
 
     /// Every session open here counts as live, read again right before each removal (one that
     /// opened meanwhile keeps its folder).
     fn options(&self) -> CleanupOptions {
-        CleanupOptions { live: (self.live)(), current_live: self.live.clone(), ..CleanupOptions::default() }
+        CleanupOptions { live: (self.live)(), current_live: self.live.clone(), notice: self.first_removal.clone(), ..CleanupOptions::default() }
     }
 
     /// One pass at a time, on a task of its own: a caller that stops waiting leaves no folder held by
@@ -145,7 +157,8 @@ impl WorktreeMaintenance {
     }
 
     /// Makes room on a volume that runs out of it: merged, clean worktrees, and the reproducible
-    /// folders of the others, after one hour without a use. Answers the bytes freed.
+    /// folders of the others, after one hour without a use. A first removal is told, not kept
+    /// waiting. Answers the bytes freed.
     pub async fn reclaim_for_space(&self, cancel: &CancellationToken) -> u64 {
         let freed =
             self.one_pass(cancel, |this, cancel| async move { this.worktrees.reclaim_idle_worktrees(&this.sessions, &this.options(), &cancel).await }).await;

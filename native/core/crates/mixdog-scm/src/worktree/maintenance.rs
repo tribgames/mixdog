@@ -1,9 +1,9 @@
 //! The cleanup policy: which managed worktrees an automatic pass removes, longest idle first
 //! ([`select_worktree_cleanup`], pure), and the pass itself. A clean worktree whose branch is
-//! merged goes once nothing used it for `unused_days`, or after an hour while there are more of
-//! them than the limits allow; its conversation keeps the branch and makes the checkout again when
+//! merged goes once nothing used it for `unused_days`, or after a day while there are more of
+//! them than the limit allows; its conversation keeps the branch and makes the checkout again when
 //! it goes on. A worktree with work in it only loses its reproducible folders. The session layer
-//! supplies activity and favorites.
+//! supplies activity and favorites. The first removal on a data directory is announced and waits.
 
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -15,13 +15,17 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 use crate::error::ScmFailure;
+use crate::repo::on_lane;
 use crate::worktree::housekeeping::remnant;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
 use crate::worktree::reconcile::CleanupRules;
 use crate::worktree::reconcile::ReconcileOptions;
 use crate::worktree::reconcile::ReconcileReport;
+use crate::worktree::reconcile::cleanup_wants;
 use crate::worktree::reconcile::describe;
+use crate::worktree::registry::STORE_DIR;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::Auto;
 use crate::worktree::removal::AutoOptions;
@@ -31,15 +35,18 @@ use crate::worktree::removal::InUse;
 use crate::worktree::removal::RemoveRequest;
 use crate::worktree::settings::WorktreeSettings;
 
-/// A worktree used within this time is never cleaned up automatically, whatever the limits say.
+/// A worktree used within this time is never cleaned up automatically: the archive rules ask for no more, and a volume that
+/// runs out of space for no more than this.
 pub const CLEANUP_MIN_AGE_MS: i64 = 60 * 60_000;
 /// At most this many count/age removals per pass.
 pub const CLEANUP_MAX_REMOVALS: usize = 20;
-/// Clean, merged worktrees of one repository beyond this many go after an hour already.
-const MAX_PER_REPOSITORY: usize = 3;
 /// A worktree with work in it loses its reproducible folders after this long.
 const PRUNE_IDLE_MS: i64 = 7 * DAY_MS;
 const DAY_MS: i64 = 24 * 60 * 60_000;
+/// The first removal waits this long after its notice: longer than the two passes of a start are apart, short of the hour to the
+/// next one.
+const NOTICE_WAIT_MS: i64 = 50 * 60_000;
+const NOTICE_FILE: &str = "first-cleanup.json";
 
 /// One managed worktree as the policy sees it (an inspected list row, `in_use` added).
 #[derive(Clone, Debug, Default)]
@@ -58,6 +65,8 @@ pub struct CleanupRow {
     pub used_at: i64,
     /// No stored conversation keeps it: the reconcile's to judge, not the limits'.
     pub orphaned: bool,
+    /// The user keeps it.
+    pub pinned: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,8 +94,15 @@ pub struct SelectOptions<'a> {
     pub potential: bool,
     pub repo_common_dir: Option<&'a str>,
     pub max_removals: usize,
-    /// The idle time the age limit asks for instead of `unused_days` (the volume runs out of space).
+    /// The idle time that is enough instead of the limits' own (the volume runs out of space).
     pub idle_ms: Option<i64>,
+}
+
+impl SelectOptions<'_> {
+    /// The shortest idle time any limit takes.
+    fn floor(&self) -> i64 {
+        self.idle_ms.unwrap_or(DAY_MS)
+    }
 }
 
 /// A row's last activity: its newest session's last turn or a use of the checkout, else its creation.
@@ -107,44 +123,40 @@ fn pickable_when_clean(row: &CleanupRow, options: &SelectOptions<'_>) -> bool {
     row.state == "ready"
         && !row.is_snapshot
         && !row.in_use
+        && !row.pinned
         && row.shared_session_ids.is_empty()
         && !row.owner_session_id.as_ref().is_some_and(|id| options.favorite_session_ids.contains(id))
-        && options.now - row_activity(row, options.activity) >= CLEANUP_MIN_AGE_MS
+        && options.now - row_activity(row, options.activity) >= options.floor()
 }
 
-/// Ready branch worktrees that are clean, merged, not in use, not shared, not a favorite
-/// session's and idle, chosen by the unused-days then the count limits, longest idle first.
+/// Ready branch worktrees that are clean, merged, not in use, not kept by the user, not shared, not a favorite
+/// session's and idle, chosen by the unused-days then the count limit, longest idle first. One that holds work
+/// does not count towards the limit: it would make others go and stay itself.
 pub fn select_worktree_cleanup(rows: &[CleanupRow], settings: &WorktreeSettings, options: &SelectOptions<'_>) -> Vec<Selected> {
     if !settings.auto_cleanup {
         return Vec::new();
     }
-    let managed: Vec<&CleanupRow> = rows.iter().filter(|row| !row.is_snapshot).collect();
-    let mut candidates: Vec<(&CleanupRow, i64)> = managed
+    let without_work = |row: &&CleanupRow| row.dirty == 0 && row.unmerged == 0;
+    let mut candidates: Vec<(&CleanupRow, i64)> = rows
         .iter()
-        .copied()
-        .filter(|row| !row.orphaned && row.dirty == 0 && row.unmerged == 0 && pickable_when_clean(row, options))
+        .filter(without_work)
+        .filter(|row| !row.orphaned && pickable_when_clean(row, options))
         .map(|row| (row, row_activity(row, options.activity)))
         .collect();
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| locale_compare(&a.0.id, &b.0.id)));
     let aged_before = (settings.unused_days > 0).then(|| options.now - options.idle_ms.unwrap_or(settings.unused_days as i64 * DAY_MS));
-    let counted = settings.max_worktrees > 0;
-    let mut excess = managed.len() as i64 - settings.max_worktrees as i64;
-    let mut repo_excess: HashMap<String, i64> = HashMap::new();
-    for row in &managed {
-        *repo_excess.entry(path_key(&row.repo_common_dir)).or_insert(-(MAX_PER_REPOSITORY as i64)) += 1;
-    }
+    let counted = rows.iter().filter(without_work).filter(|row| !row.is_snapshot && row.state == "ready").count();
+    let mut excess = if settings.max_worktrees > 0 { counted as i64 - settings.max_worktrees as i64 } else { 0 };
     let scope = options.repo_common_dir.map(path_key);
     let mut picked = Vec::new();
     for (row, active) in candidates {
-        let of_repo = repo_excess.entry(path_key(&row.repo_common_dir)).or_default();
-        let over = counted && (excess > 0 || *of_repo > 0);
+        let over = excess > 0;
         let aged = aged_before.is_some_and(|before| active <= before);
         if !over && !aged {
             continue;
         }
         if !options.potential {
             excess -= 1;
-            *of_repo -= 1;
         }
         // The limits count every repository; a scoped cleanup drops the others' picks before the cap.
         if scope.as_ref().is_some_and(|scope| path_key(&row.repo_common_dir) != *scope) {
@@ -154,7 +166,7 @@ pub fn select_worktree_cleanup(rows: &[CleanupRow], settings: &WorktreeSettings,
             id: row.id.clone(),
             reason: if aged { CleanupReason::Age } else { CleanupReason::Count },
             last_active_at: active,
-            before: aged_before.filter(|_| !over).unwrap_or(options.now - CLEANUP_MIN_AGE_MS),
+            before: aged_before.filter(|_| !over).unwrap_or(options.now - options.floor()),
         });
     }
     if !options.potential {
@@ -365,24 +377,23 @@ mod tests {
         assert_eq!(picked.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["ok"]);
     }
 
-    /// 24 hours without a use; an hour is enough only beyond 3 of the repository or the limit in all, longest idle first.
+    /// The limit in all: a day without a use, longest idle first, whatever repository; what holds work neither goes nor counts.
     #[test]
-    fn an_hour_is_enough_only_beyond_three_of_a_repository_or_the_limit_in_all() {
+    fn above_the_limit_in_all_a_day_of_idleness_is_what_it_takes() {
         let hours = |id: &str, repo: &str, hours: i64| CleanupRow { repo_common_dir: repo.into(), created_at: NOW - hours * 60 * 60_000, ..row(id, 0) };
-        let day = settings(15, 1);
-        let three = [hours("a", "/r", 5), hours("b", "/r", 4), hours("c", "/r", 23)];
-        assert!(pick(&three, &day, false, None).is_empty());
-        let aged = [hours("a", "/r", 5), hours("b", "/r", 25)];
-        assert_eq!(pick(&aged, &day, false, None), [("b".to_owned(), CleanupReason::Age)]);
-        let mut four = three.to_vec();
-        four.push(hours("d", "/r", 2));
-        assert_eq!(pick(&four, &day, false, None), [("c".to_owned(), CleanupReason::Count)]);
-        // Sixteen in as many repositories: one is over.
-        let many: Vec<CleanupRow> = (0..16).map(|n| hours(&format!("w{n:02}"), &format!("/r{n}"), 2 + n)).collect();
-        assert_eq!(pick(&many, &day, false, None), [("w15".to_owned(), CleanupReason::Count)]);
-        assert!(pick(&many[..15], &day, false, None).is_empty());
+        let usual = WorktreeSettings::default();
+        assert_eq!((usual.max_worktrees, usual.unused_days), (15, 30));
+        let many = |count: i64, idle: i64| (0..count).map(|n| hours(&format!("w{n:02}"), "/r", idle + n)).collect::<Vec<_>>();
+        assert!(pick(&many(15, 25), &usual, false, None).is_empty(), "no limit for one repository");
+        assert!(pick(&many(20, 2), &usual, false, None).is_empty(), "none has been idle for a day");
+        let over = many(17, 25);
+        assert_eq!(pick(&over, &usual, false, None), [("w16".to_owned(), CleanupReason::Count), ("w15".to_owned(), CleanupReason::Count)]);
+        let mut working = over.clone();
+        working[0].dirty = 1;
+        working[1].unmerged = u64::MAX;
+        assert!(pick(&working, &usual, false, None).is_empty());
         // Turned off by a limit of 0.
-        assert!(pick(&four, &settings(0, 0), false, None).is_empty());
+        assert!(pick(&over, &settings(0, 0), false, None).is_empty());
     }
 
     #[test]
@@ -415,6 +426,8 @@ pub struct CleanupOptions {
     pub settings: Option<WorktreeSettings>,
     pub current_live: Arc<dyn Fn() -> HashSet<String> + Send + Sync>,
     pub final_check_timeout: Option<std::time::Duration>,
+    /// Told once per data directory, before its very first automatic removal: how many worktrees go.
+    pub notice: Arc<dyn Fn(usize) + Send + Sync>,
 }
 impl Default for CleanupOptions {
     fn default() -> Self {
@@ -426,14 +439,16 @@ impl Default for CleanupOptions {
             settings: None,
             current_live: Arc::new(HashSet::new),
             final_check_timeout: None,
+            notice: Arc::new(|_| {}),
         }
     }
 }
 use mixdog_rt::time::now_ms;
 impl Worktrees {
     /// The managed worktrees as the policy sees them, with their records. `inspect` runs the
-    /// per-worktree checks the removal needs, on the rows every other rule lets the limits pick;
-    /// off, every ready worktree counts as clean and merged (the preview's optimistic, git-free
+    /// per-worktree checks the removal needs, on the rows every other rule lets the limits pick
+    /// (and, beyond the limit in all, whether any other holds work, which does not count); off,
+    /// every ready worktree counts as clean and merged (the preview's optimistic, git-free
     /// reading). Unreadable state counts as work to keep.
     async fn cleanup_rows(
         &self,
@@ -445,6 +460,8 @@ impl Worktrees {
         let records = self.all_records(cancel).await?;
         let activity = activity_of(pass.sessions, &records).await;
         let select = pass.select(&activity, usize::MAX);
+        let ready = records.iter().filter(|record| record.state == "ready" && !is_snapshot(record)).count() as u64;
+        let crowded = pass.settings.max_worktrees > 0 && ready > pass.settings.max_worktrees;
         let mut rows = Vec::new();
         for record in &records {
             let lease = self.read_owner_lease(record, cancel).await?;
@@ -460,10 +477,13 @@ impl Worktrees {
                 shared_session_ids: record.shared_session_ids.clone(),
                 created_at: record.created_at,
                 used_at: lease.and_then(|lease| lease.claimed_at).unwrap_or(0).max(stamp("restoredAt")),
+                pinned: is_pinned(record),
                 ..CleanupRow::default()
             };
             if inspect && !row.orphaned && pickable_when_clean(&row, &select) {
-                self.inspect_row(&mut row, record, pass.options.now - CLEANUP_MIN_AGE_MS, cancel).await?;
+                self.inspect_row(&mut row, record, Some(pass.options.now - select.floor()), cancel).await?;
+            } else if inspect && crowded && row.state == "ready" && !row.is_snapshot {
+                self.inspect_row(&mut row, record, None, cancel).await?;
             }
             rows.push(row);
         }
@@ -471,15 +491,13 @@ impl Worktrees {
     }
 
     /// A ready worktree's dirty and unmerged counts (`u64::MAX` both when they cannot be read: work
-    /// to keep) and, when it has neither, the last use its files show.
-    async fn inspect_row(&self, row: &mut CleanupRow, record: &WorktreeRecord, before: i64, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+    /// to keep) and, when it has neither and `before` asks for it, the last use its files show.
+    async fn inspect_row(&self, row: &mut CleanupRow, record: &WorktreeRecord, before: Option<i64>, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
             let (changed, ignored, _) = self.automatic_keep_paths(record, cancel).await?;
             let dirty = (changed.len() + ignored.len()) as u64;
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
-            if dirty > 0 || unmerged > 0 {
-                return Ok((dirty, unmerged, 0));
-            }
+            let Some(before) = before.filter(|_| dirty == 0 && unmerged == 0) else { return Ok((dirty, unmerged, 0)) };
             let found = self.survey_checkout(record, before, cancel).await?;
             Ok((u64::from(found.nested.is_some() || found.unreadable.is_some()), 0, found.newest))
         }
@@ -515,6 +533,9 @@ impl Worktrees {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
                 Ok(Auto::Kept(mut verdict)) => {
+                    if matches!(verdict["reason"].as_str(), Some("dirty" | "ignored" | "unmerged")) {
+                        rows[at].dirty = u64::MAX;
+                    }
                     verdict["id"] = json!(record.id);
                     report.kept.push(verdict);
                 }
@@ -557,14 +578,67 @@ impl Worktrees {
         Ok(pruned)
     }
 
-    /// Deletes what earlier removals moved away and could not delete yet; what stays is named with what blocks it.
+    /// Deletes what earlier removals moved away and could not delete yet, naming what stays with what blocks it, and ends the
+    /// restores that were interrupted.
     async fn finish_moved_away(&self, report: &mut ReconcileReport, cancel: &CancellationToken) -> Result<(), ScmFailure> {
         for (folder, blocker) in self.sweep_trash(cancel).await? {
             let left = remnant("directory", Some(&folder.to_string_lossy()), Some(&blocker));
             let id = folder.file_name().unwrap_or_default().to_string_lossy();
             report.kept.push(json!({ "id": id, "reason": "deleting", "remaining": [left] }));
         }
-        Ok(())
+        self.settle_attempts(cancel).await
+    }
+
+    /// When the notice before the first automatic removal on this data directory was given.
+    async fn first_notice(&self, cancel: &CancellationToken) -> Result<Option<i64>, ScmFailure> {
+        let file = self.data_dir().join(STORE_DIR).join(NOTICE_FILE);
+        let text = on_lane(self.scm().lane, cancel, move || match std::fs::read_to_string(file) {
+            Ok(text) => Ok(Some(text)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(ScmFailure::from(error)),
+        })
+        .await??;
+        Ok(text.map(|text| serde_json::from_str::<Value>(&text).ok().and_then(|value| value["noticedAt"].as_i64()).unwrap_or(0)))
+    }
+
+    /// Tells once that `going` worktrees go, and writes down when.
+    async fn give_notice(&self, options: &CleanupOptions, going: usize, cancel: &CancellationToken) -> Result<(), ScmFailure> {
+        let store = self.data_dir().join(STORE_DIR);
+        let text = json!({ "noticedAt": options.now, "worktrees": going }).to_string();
+        let written =
+            on_lane(self.scm().lane, cancel, move || std::fs::create_dir_all(&store).and_then(|()| std::fs::write(store.join(NOTICE_FILE), text))).await?;
+        (options.notice)(going);
+        Ok(written?)
+    }
+
+    /// How many worktrees a pass removes: what the limits choose (`pass`, when they apply) and what `reconcile` gives up.
+    async fn going(&self, pass: Option<&IdlePass<'_>>, reconcile: Option<&ReconcileOptions>, cancel: &CancellationToken) -> Result<usize, ScmFailure> {
+        let mut ids = HashSet::new();
+        if let Some(pass) = pass {
+            let (rows, _, activity) = self.cleanup_rows(pass, true, cancel).await?;
+            ids.extend(select_worktree_cleanup(&rows, pass.settings, &pass.select(&activity, usize::MAX)).into_iter().map(|picked| picked.id));
+        }
+        for record in self.all_records(cancel).await? {
+            if self.assert_recovery_stores_clear(&record, cancel).await.is_err() {
+                ids.remove(&record.id);
+                continue;
+            }
+            let Some(options) = reconcile else { continue };
+            let retained = record.owner_session_id.as_ref().is_some_and(|id| options.retained.contains(id));
+            let open = record.owner_session_id.as_ref().is_some_and(|id| options.live.contains(id)) || self.lease_alive(&record, cancel).await?;
+            let given_up = record.state == "ready" && !is_snapshot(&record) && !is_pinned(&record) && record.shared_session_ids.is_empty() && !open;
+            if !given_up || ids.contains(&record.id) || !cleanup_wants(&record, retained, &options.rules) {
+                continue;
+            }
+            match self.checkout_keep(&record, cancel).await {
+                Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+                Ok((None, _)) => {
+                    ids.insert(record.id);
+                }
+                _ => {}
+            }
+        }
+        Ok(ids.len())
     }
 
     /// The limits as the preview reads them: which worktrees they could choose, nothing verified.
@@ -666,8 +740,10 @@ impl Worktrees {
     /// and the retired worktrees of deleted conversations. With autoCleanup on (or `explicit`) the
     /// removal of clean, merged worktrees no stored session retains, and with autoCleanup on the
     /// archive rules, what the idle limits choose and the reproducible folders of what stays.
-    /// Never removed: dirty or unmerged work, a folder something works in, a favorite's, one used
-    /// within the hour, a shared one. Unknown favorites skip the limits (`limits: favorites-unknown`).
+    /// Never removed: dirty or unmerged work, a folder something works in, a favorite's, one the
+    /// user keeps, one used within the day, a shared one. Unknown favorites skip the limits
+    /// (`limits: favorites-unknown`). The first automatic pass on a data directory that would
+    /// remove any only says so; the removal waits for the next hourly one.
     pub async fn run_worktree_cleanup(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -696,28 +772,39 @@ impl Worktrees {
         live.extend(self.sessions_at_work(&jobs, cancel).await?);
         let limits = Self::limits(sessions, &settings).await;
         let mut reconcile = self.reconcile_options(&live, &retained, &settings, &limits, options);
-        reconcile.remove_orphans = true;
         reconcile.preserve_branch = !settings.delete_branch;
         reconcile.max_removals = CLEANUP_MAX_REMOVALS;
         reconcile.in_use = Arc::new(JobsInUse { sessions: sessions.clone(), live: live.clone(), current_live: options.current_live.clone() });
         if let Some(timeout) = options.final_check_timeout {
             reconcile.final_check_timeout = timeout;
         }
+        let pass = (limits.state == "applied").then(|| IdlePass {
+            sessions,
+            settings: &settings,
+            options,
+            favorites: &limits.favorites,
+            retained: &retained,
+            idle_ms: None,
+            max_removals: CLEANUP_MAX_REMOVALS,
+        });
+        let waits = !options.explicit
+            && match self.first_notice(cancel).await? {
+                Some(at) => (at..at.saturating_add(NOTICE_WAIT_MS)).contains(&options.now),
+                None => {
+                    let going = self.going(pass.as_ref(), Some(&reconcile), cancel).await?;
+                    if going > 0 {
+                        self.give_notice(options, going, cancel).await?;
+                    }
+                    going > 0
+                }
+            };
+        reconcile.remove_orphans = !waits;
         let mut report = self.reconcile(&reconcile, cancel).await?;
         report.kept.append(&mut left_behind.kept);
         let (mut selected, mut pruned) = (Vec::new(), Vec::new());
-        if limits.state == "applied" {
-            let pass = IdlePass {
-                sessions,
-                settings: &settings,
-                options,
-                favorites: &limits.favorites,
-                retained: &retained,
-                idle_ms: None,
-                max_removals: CLEANUP_MAX_REMOVALS,
-            };
-            selected = self.reap_idle(&pass, &mut report, cancel).await?;
-            pruned = self.prune_idle(&pass, &mut report, cancel).await?;
+        if let Some(pass) = pass.as_ref().filter(|_| !waits) {
+            selected = self.reap_idle(pass, &mut report, cancel).await?;
+            pruned = self.prune_idle(pass, &mut report, cancel).await?;
         }
         let mut report = report.to_json();
         report["selected"] = json!(
@@ -737,7 +824,8 @@ impl Worktrees {
 
     /// Makes room on a volume that runs out of it: what the idle limits and the week of an
     /// unmerged worktree would free, after one hour without a use. The bytes freed. Off with
-    /// autoCleanup, and like every pass nothing without the favorites.
+    /// autoCleanup, and like every pass nothing without the favorites. A volume about to be full
+    /// cannot wait an hour: a first removal is told, and done.
     pub async fn reclaim_idle_worktrees(
         &self,
         sessions: &Arc<dyn SessionSource>,
@@ -765,6 +853,14 @@ impl Worktrees {
             };
             // A pass stopped half way has freed what it freed.
             let done = async {
+                if self.first_notice(cancel).await?.is_none() {
+                    let going = self.going(Some(&pass), None, cancel).await?;
+                    if going > 0
+                        && let Err(error) = self.give_notice(options, going, cancel).await
+                    {
+                        tracing::warn!("worktree space: the first notice was not written down: {error}");
+                    }
+                }
                 self.reap_idle(&pass, &mut report, cancel).await?;
                 self.prune_idle(&pass, &mut report, cancel).await
             }
@@ -829,6 +925,9 @@ impl Worktrees {
         };
         if !settings.auto_cleanup {
             return Ok(Some(json!({ "entryId": entry.id, "removed": false, "reason": "auto-cleanup-off" })));
+        }
+        if is_pinned(&entry) {
+            return Ok(Some(json!({ "entryId": entry.id, "removed": false, "reason": "pinned" })));
         }
         if entry.state == "ready" {
             self.mark_disposable(&entry.id, true, cancel).await?;

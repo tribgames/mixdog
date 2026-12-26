@@ -7471,6 +7471,7 @@
   "Until tomorrow morning": "Cho đến sáng mai",
   "Untitled session": "Phiên không có tiêu đề",
   "Untracked nested repositories can't be brought along. Leave the changes in the project folder instead.": "Không thể mang theo các kho lưu trữ lồng nhau chưa theo dõi. Giữ lại thay đổi trong thư mục dự án.",
+  "Unused worktrees are now removed on their own, the first {{count}} within the hour. Their branches stay, and a worktree comes back when its conversation goes on. Change this in Settings > Worktrees.": "Các worktree không dùng giờ được tự động xóa, {{count}} cái đầu tiên trong vòng một giờ. Nhánh của chúng vẫn còn, và worktree sẽ trở lại khi cuộc trò chuyện của nó tiếp tục. Thay đổi trong Cài đặt > Worktree.",
   "Up": "Lên",
   "Up to {{cost}} credits (limit {{limit}}). Nothing spent.": "Tối đa {{cost}} tín dụng (giới hạn {{limit}}). Chưa trừ phí.",
   "Up to {{cost}} credits + cutout (limit {{limit}}). Nothing spent.": "Tối đa {{cost}} tín dụng + tách nền (giới hạn {{limit}}). Chưa trừ phí.",

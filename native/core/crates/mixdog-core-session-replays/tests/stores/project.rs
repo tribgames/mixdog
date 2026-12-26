@@ -204,6 +204,51 @@ async fn a_window_widens_a_project_connector_as_main_does() {
     assert!(relayed.get("error").is_some(), "a relay origin cannot widen: {relayed}");
 }
 
+/// Settings → Worktrees over a worktree the cleanup took: listed as `retired`, kept, made again at once, and given up with its branch
+/// left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retired_worktree_is_listed_kept_made_again_and_given_up() {
+    use mixdog_core_session::session::worktree::worktree_tests::enter;
+    use mixdog_core_session::session::worktree::worktree_tests::git;
+    use mixdog_core_session::session::worktree::worktree_tests::run;
+    use mixdog_scm::worktree::registry::Retired;
+    let rig = rig();
+    let repo = rig.repo.to_string_lossy().into_owned();
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_over(&rig, &repo, dir.path()).await;
+    let entered = run(&rig, enter("feat", "c1")).await.unwrap();
+    let id = entered["workspace"]["worktreeId"].as_str().unwrap().to_owned();
+    let cancel = CancellationToken::new();
+    let take = async || {
+        let record = rig.worktrees.record(&cancel, &id).await.unwrap().unwrap();
+        git(&rig.repo, &["worktree", "remove", "--force", "--force", &record.path]);
+        let head = git(&rig.repo, &["rev-parse", "feat"]);
+        let entry = Retired { record, branch: "feat".into(), head, retired_at: 1, installed: Vec::new(), links: Vec::new(), attempt: None };
+        rig.worktrees.registry().retire(entry).unwrap();
+    };
+    take().await;
+    let mut op = 0;
+    let mut call = async |method: &'static str, input: Value| {
+        op += 1;
+        let request = testing::request(method, testing::with_op(json!({ "input": input }), op), Some(op));
+        call_project(&service, request).await
+    };
+    let kept = call("project/keepWorktree", json!({ "entryId": id, "kept": true })).await.unwrap();
+    assert_eq!(kept, json!({ "entryId": id, "kept": true }));
+    let rows = call_project(&service, testing::request("project/listWorktrees", json!({}), None)).await.unwrap();
+    assert_eq!((&rows[0]["id"], &rows[0]["state"], &rows[0]["pinned"], &rows[0]["retiredAt"]), (&json!(id), &json!("retired"), &json!(true), &json!(1)));
+    let made = call("project/restoreWorktree", json!({ "entryId": id })).await.unwrap();
+    assert_eq!((&made["restored"], &made["entryId"]), (&json!(true), &json!(id)));
+    assert!(std::path::Path::new(made["path"].as_str().unwrap()).join("f.txt").exists());
+    assert!(call("project/restoreWorktree", json!({ "entryId": id })).await.is_err(), "it stands");
+
+    take().await;
+    let gone = call("project/deleteWorktree", json!({ "entryId": id })).await.unwrap();
+    assert_eq!(gone["removed"]["removed"], true);
+    assert!(rig.worktrees.retired_entry_of(&id, &cancel).await.unwrap().is_none());
+    git(&rig.repo, &["rev-parse", "--verify", "refs/heads/feat"]);
+}
+
 struct Registered(Vec<String>);
 
 #[async_trait]

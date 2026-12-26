@@ -707,6 +707,38 @@ pub fn modified_include_copies(items: &[IncludeItem]) -> Vec<String> {
         .map(|item| item.rel.clone())
         .collect()
 }
+fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut left, mut right) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+    loop {
+        mixdog_rt::job_progress();
+        let read = a.read(&mut left)?;
+        if read == 0 {
+            return Ok(b.read(&mut right)? == 0);
+        }
+        if b.read_exact(&mut right[..read]).is_err() || left[..read] != right[..read] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Whether `source` holds everything `copy` does, as it is there.
+fn holds_the_same(source: &Path, copy: &Path) -> bool {
+    let (Ok(there), Ok(here)) = (std::fs::symlink_metadata(source), std::fs::symlink_metadata(copy)) else { return false };
+    if digest_type(&there) != digest_type(&here) {
+        return false;
+    }
+    if here.is_dir() {
+        let Ok(rows) = std::fs::read_dir(copy) else { return false };
+        return rows.into_iter().all(|row| row.is_ok_and(|row| holds_the_same(&source.join(row.file_name()), &row.path())));
+    }
+    if here.is_file() {
+        return there.len() == here.len() && same_bytes(source, copy).unwrap_or(false);
+    }
+    std::fs::read_link(source).is_ok_and(|target| std::fs::read_link(copy).is_ok_and(|same| same == target))
+}
+
 impl Worktrees {
     /// Applies the plan into `worktree`, persisting the record's ledger before and after every
     /// resource. Returns the apply warnings; the record carries the final ledger.
@@ -789,6 +821,29 @@ impl Worktrees {
             return Ok(Vec::new());
         }
         on_lane(self.scm().lane, cancel, move || modified_include_copies(&items)).await
+    }
+
+    /// The copies of the main checkout's local files it no longer holds as they are here: this checkout has the only one, and
+    /// making it again would bring back something else or nothing.
+    pub(crate) async fn copies_the_project_lost(&self, record: &WorktreeRecord, cancel: &CancellationToken) -> Result<Vec<String>, ScmFailure> {
+        let copies: Vec<IncludeItem> = ledger_of(record).into_iter().filter(|item| item.mode == "copy" && item.status == "created").collect();
+        if copies.is_empty() {
+            return Ok(Vec::new());
+        }
+        let top_level = match self.open_checkout_repo(Path::new(&record.project_path), cancel).await {
+            Ok((_, top_level, ..)) => top_level,
+            Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
+            Err(_) => return Ok(copies.into_iter().map(|item| item.rel).collect()),
+        };
+        on_lane(self.scm().lane, cancel, move || {
+            let lost = |item: &IncludeItem| {
+                let copy = Path::new(&item.path);
+                let source = item.rel.split('/').fold(top_level.clone(), |path, part| path.join(part));
+                std::fs::symlink_metadata(copy).is_ok() && !holds_the_same(&source, copy)
+            };
+            copies.into_iter().filter(lost).map(|item| item.rel).collect()
+        })
+        .await
     }
 
     /// The local env files of the main checkout a new worktree starts with, with nothing to

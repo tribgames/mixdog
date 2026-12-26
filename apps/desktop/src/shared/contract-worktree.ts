@@ -300,6 +300,22 @@ export interface DesktopManagedWorktreeRow extends DesktopRetainedWorktree {
   cleanupReason?: 'count' | 'age' | null;
   /** Last activity (owner session or creation), epoch ms. */
   lastActiveAt?: number | null;
+  /** The user keeps it: no automatic cleanup removes it (keepWorktree). */
+  pinned?: boolean;
+  /** With `state: 'retired'`: when the cleanup took the checkout (epoch ms). Its branch stays, and it is made
+   *  again at the same path when its conversation goes on or by restoreWorktree. */
+  retiredAt?: number;
+}
+
+/** restoreWorktree's input: a `retired` row's id. */
+export interface DesktopRestoreWorktreeInput {
+  entryId: string;
+}
+
+/** keepWorktree's input: the row's id, and whether the automatic cleanup must leave it alone. */
+export interface DesktopKeepWorktreeInput {
+  entryId: string;
+  kept?: boolean;
 }
 
 /** deleteWorktree's input: the row's id; `force` deletes despite uncommitted
@@ -329,6 +345,9 @@ export interface DesktopDeleteWorktreeInput {
  *    on anything; read-only, no git verification — a candidate may still be kept when pruned)
  *  deleteWorktree(DesktopDeleteWorktreeInput) → { removed, entryId, path } (refuses one in use;
  *    WORKTREE_DIRTY / WORKTREE_UNMERGED unless `force`)
+ *  restoreWorktree(DesktopRestoreWorktreeInput) → { restored, entryId, path } (WORKTREE_MISSING when it
+ *    cannot come back as it was)
+ *  keepWorktree(DesktopKeepWorktreeInput) → { entryId, kept }
  *  getWorktreeSettings() → DesktopWorktreeSettings
  *  setWorktreeSettings(Partial<DesktopWorktreeSettings>) → DesktopWorktreeSettings */
 export const DESKTOP_WORKTREE_CAPABILITIES = [
@@ -346,6 +365,8 @@ export const DESKTOP_WORKTREE_CAPABILITIES = [
   'pruneWorktrees',
   'previewWorktreeCleanup',
   'deleteWorktree',
+  'restoreWorktree',
+  'keepWorktree',
   'getWorktreeSettings',
   'setWorktreeSettings',
 ] as const;

@@ -310,6 +310,37 @@ async fn the_first_turn_in_a_new_worktree_is_prepared_once_and_noted() {
     assert!(setup.run_pending("lead", Some(&project), &cancel).await.unwrap().notice.is_none());
     assert!(seen.lock().unwrap().is_empty(), "no command was planned, so no progress");
 }
+/// The agent learns once that its checkout was made again and starts without local state, whatever else there is to prepare.
+#[tokio::test]
+async fn the_next_turn_after_a_restore_says_once_that_the_checkout_is_new() {
+    let rig = rig();
+    let entered = run(&rig, enter("feat", "c1")).await.unwrap();
+    let setup = WorktreeSetup::new(rig.worktrees.clone(), Arc::new(LocalProcessManager::new(mixdog_rt::testing::tokens().spawn_io, ProcessConfig::default())));
+    let cancel = CancellationToken::new();
+    let note = async || setup.run_pending("lead", Some(&entered["workspace"]), &cancel).await.unwrap().notice.map(|notice| notice.content);
+    let again = "checkout was made again from its branch; its local state";
+    assert!(!note().await.unwrap().contains(again));
+
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), "{}").unwrap();
+    let sessions = Arc::new(Sessions::default());
+    sessions.stored.lock().unwrap().insert("lead".into());
+    let options = mixdog_scm::worktree::maintenance::CleanupOptions {
+        live: ["lead".to_owned()].into(),
+        now: mixdog_rt::time::now_ms() + 31 * 24 * 60 * 60_000,
+        settings: Some(mixdog_scm::worktree::settings::WorktreeSettings::default()),
+        ..Default::default()
+    };
+    let sessions: Arc<dyn mixdog_scm::worktree::maintenance::SessionSource> = sessions;
+    let report = rig.worktrees.run_worktree_cleanup(&sessions, &options, &cancel).await.unwrap();
+    assert_eq!(report["removed"], json!([entered["workspace"]["worktreeId"]]), "{report}");
+    let owner = mixdog_scm::worktree::ownership::Owner { session_id: "lead".into(), runtime_token: "rt".into(), pid: Some(std::process::id()) };
+    let cwd = PathBuf::from(entered["workspace"]["cwd"].as_str().unwrap());
+    rig.worktrees.checkout_for_turn(&cwd, &owner, &cancel).await.unwrap();
+
+    let told = note().await.expect("the next turn is told");
+    assert_eq!(told.lines().filter(|line| line.contains(again)).count(), 1, "{told}");
+    assert!(note().await.is_none(), "once");
+}
 #[tokio::test]
 async fn a_link_an_install_could_reach_through_blocks_the_installs_until_it_is_recorded_as_asked_for() {
     let rig = rig();
@@ -547,7 +578,7 @@ fn aged(rig: &mixdog_core_session::session::worktree::worktree_tests::Rig, hours
     }
 }
 
-/// The entry for a full volume: an hour without a use is enough, although the hourly cleanup still waits for the day.
+/// The entry for a full volume: an hour without a use is enough, although the hourly cleanup still waits for its days.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_full_volume_gets_an_open_conversations_idle_worktree() {
     let rig = rig();
@@ -575,7 +606,8 @@ async fn the_daemon_jobs_reconcile_at_start_and_clean_up_on_the_hour() {
     let rig = rig();
     run(&rig, enter("feat", "c1")).await.unwrap();
     run(&rig, SessionOp::Return { session_id: None, tx_id: "c2:return".into() }).await.unwrap();
-    // No stored session keeps the returned, merged worktree: the reconcile removes it.
+    // No stored session keeps the returned, merged worktree: the reconcile removes it, its notice given long ago.
+    std::fs::write(rig.data.join("worktrees-v1/first-cleanup.json"), "{}").unwrap();
     let maintenance = Arc::new(open_maintenance(&rig, Arc::default()));
     let lines: Arc<Mutex<Vec<String>>> = Arc::default();
     let sink = lines.clone();

@@ -26,6 +26,7 @@ use crate::worktree::errors;
 use crate::worktree::housekeeping::admin_registrations;
 use crate::worktree::housekeeping::is_gone;
 use crate::worktree::manager::Worktrees;
+use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
 use crate::worktree::registry::WorktreeRecord;
 use crate::worktree::removal::Auto;
@@ -214,6 +215,7 @@ impl Worktrees {
                 // An open owner does not keep what the idle limits chose; every other rule waits for it.
                 options.rules.selected.contains(&record.id)
                     || !owner_live
+                        && !is_pinned(&record)
                         && (record.extra.contains_key("removalIncomplete") && !record.extra["removalIncomplete"].is_null()
                             || cleanup_wants(&record, is_retained, &options.rules))
             };
@@ -411,7 +413,7 @@ impl Worktrees {
         if !Path::new(&record.path).exists() {
             report.missing.push(record.id.clone());
         }
-        if options.remove_orphans && !owner_live && cleanup_wants(record, is_retained, &options.rules) {
+        if options.remove_orphans && !owner_live && !is_pinned(record) && cleanup_wants(record, is_retained, &options.rules) {
             let archived = record.extra.get("disposableReason").and_then(Value::as_str) == Some("archived");
             let budgeted = is_retained && (options.rules.selected.contains(&record.id) || archived);
             return Ok(Some(budgeted));

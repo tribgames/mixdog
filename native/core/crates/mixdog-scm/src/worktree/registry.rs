@@ -75,9 +75,16 @@ pub struct Retired {
     /// Ignored links the checkout held besides the recorded ones.
     #[serde(default)]
     pub links: Vec<RetiredLink>,
-    /// The checkout is being made again: what an interrupted attempt left is discarded.
-    #[serde(default)]
-    pub restoring: bool,
+    /// The attempt to make the checkout again that has not ended: it names the folder the attempt builds in and signs the
+    /// checkout it puts in place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<String>,
+}
+
+impl Retired {
+    fn is(&self, id: &str, owner: Option<&str>) -> bool {
+        self.record.id == id && self.record.owner_session_id.as_deref() == owner
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -94,6 +101,8 @@ struct RetiredDocument {
 
 pub struct Registry {
     path: PathBuf,
+    #[cfg(test)]
+    full: std::sync::Mutex<Option<Box<dyn Fn() -> bool + Send>>>,
 }
 
 #[cfg(test)]
@@ -163,14 +172,43 @@ mod tests {
             retired_at: 1,
             installed: vec!["node_modules".into()],
             links: Vec::new(),
-            restoring: false,
+            attempt: None,
         };
         registry.retire(entry.clone()).unwrap();
         assert_eq!(registry.read().unwrap().keys().collect::<Vec<_>>(), ["two"]);
         assert_eq!(registry.retired().unwrap(), [entry]);
-        registry.unretire(record("one")).unwrap();
+        assert!(!registry.unretire(WorktreeRecord { state: "creating".into(), ..record("two") }).unwrap(), "another's record is never written over");
+        assert_eq!(registry.get("two").unwrap(), Some(record("two")));
+        assert!(registry.unretire(record("one")).unwrap());
         assert_eq!(registry.get("one").unwrap(), Some(record("one")));
         assert!(registry.retired().unwrap().is_empty());
+    }
+
+    /// One worktree in both files, or a damaged file: settled as it is read, and what the registry holds counts.
+    #[test]
+    fn retired_worktrees_are_settled_against_the_registry_as_they_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = Registry::new(dir.path());
+        let entry = |id: &str, owner: &str| Retired {
+            record: WorktreeRecord { owner_session_id: Some(owner.into()), ..record(id) },
+            branch: id.into(),
+            head: "c".into(),
+            retired_at: 1,
+            installed: Vec::new(),
+            links: Vec::new(),
+            attempt: None,
+        };
+        for id in ["one", "two"] {
+            registry.retire(entry(id, "mine")).unwrap();
+        }
+        registry.put(entry("one", "mine").record).unwrap();
+        registry.put(entry("two", "another").record).unwrap();
+        assert_eq!(registry.retired().unwrap(), [entry("two", "mine")], "the path another conversation got does not end this one's");
+        assert!(!std::fs::read_to_string(registry.retired_path()).unwrap().contains("\"one\""), "settled for every later reader");
+
+        std::fs::write(registry.retired_path(), b"{ cut").unwrap();
+        assert_eq!(registry.retired().unwrap(), [entry("two", "mine")], "the last good copy, without what the registry holds");
+        std::fs::remove_file(registry.retired_path().with_extension("json.bak")).unwrap();
         std::fs::write(registry.retired_path(), b"{ cut").unwrap();
         assert!(registry.retired().unwrap().is_empty(), "damage is set aside, never an error every turn meets");
         assert_eq!(registry.read().unwrap().len(), 2);
@@ -197,7 +235,17 @@ mod tests {
 
 impl Registry {
     pub fn new(data_dir: &Path) -> Self {
-        Self { path: data_dir.join(STORE_DIR).join("registry.json") }
+        Self {
+            path: data_dir.join(STORE_DIR).join("registry.json"),
+            #[cfg(test)]
+            full: std::sync::Mutex::default(),
+        }
+    }
+
+    /// Every write fails as on a full volume while `full` says so.
+    #[cfg(test)]
+    pub(crate) fn full_while(&self, full: impl Fn() -> bool + Send + 'static) {
+        *self.full.lock().unwrap() = Some(Box::new(full));
     }
 
     fn parse(bytes: &[u8]) -> Option<Document> {
@@ -244,13 +292,21 @@ impl Registry {
     fn write_document(&self, path: &Path, doc: &impl Serialize, before_replace: impl FnOnce()) -> Result<(), ScmFailure> {
         let dir = path.parent().ok_or_else(|| ScmFailure::invalid("dataDir", "a directory"))?;
         std::fs::create_dir_all(dir)?;
+        #[cfg(test)]
+        if self.full.lock().unwrap().as_ref().is_some_and(|full| full()) {
+            return Err(std::io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }).into());
+        }
         let bytes = serde_json::to_vec_pretty(doc).map_err(|error| ScmFailure::git(error.to_string()))?;
         let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
-        {
+        let written = std::fs::File::create(&temp).and_then(|mut file| {
             use std::io::Write;
-            let mut file = std::fs::File::create(&temp)?;
             file.write_all(&bytes)?;
-            file.sync_all()?;
+            file.sync_all()
+        });
+        if let Err(error) = written {
+            // On a full volume the half of it would keep the room the next write needs.
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.into());
         }
         before_replace();
         std::fs::rename(&temp, path)?;
@@ -273,60 +329,97 @@ impl Registry {
         self.path.with_file_name("retired.json")
     }
 
-    /// The retired worktrees; a damaged file is set aside (their branches stay, only the folders cannot be made again).
+    /// The retired worktrees, settled against the registry: one its own conversation has there again, or a removal still being
+    /// ended there, is no longer retired. A damaged file is set aside and the last good copy taken.
     pub fn retired(&self) -> Result<Vec<Retired>, ScmFailure> {
+        if !self.retired_path().exists() {
+            return Ok(Vec::new());
+        }
+        let _lock = self.lock()?;
+        self.settled_retired()
+    }
+
+    /// [`Self::retired`] for a caller that holds the lock.
+    fn settled_retired(&self) -> Result<Vec<Retired>, ScmFailure> {
+        let (stored, damaged) = self.read_retired()?;
+        let records = self.read()?;
+        let mut entries = stored.clone();
+        entries.retain(|entry| records.get(&entry.record.id).is_none_or(|now| now.owner_session_id != entry.record.owner_session_id));
+        if (damaged || entries.len() != stored.len())
+            && let Err(error) = self.write_retired(&entries)
+        {
+            tracing::warn!("the retired worktrees were not written back: {error}");
+        }
+        Ok(entries)
+    }
+
+    /// The stored entries, and whether the file was damaged.
+    fn read_retired(&self) -> Result<(Vec<Retired>, bool), ScmFailure> {
+        let parse = |bytes: Vec<u8>| serde_json::from_slice::<RetiredDocument>(&mixdog_js::json_well_formed(&bytes)).ok().map(|doc| doc.entries);
         let path = self.retired_path();
         let bytes = match std::fs::read(&path) {
             Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), false)),
             Err(error) => return Err(error.into()),
         };
-        if let Ok(doc) = serde_json::from_slice::<RetiredDocument>(&mixdog_js::json_well_formed(&bytes)) {
-            return Ok(doc.entries);
+        if let Some(entries) = parse(bytes) {
+            return Ok((entries, false));
         }
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         std::fs::rename(&path, path.with_extension(format!("json.corrupt-{stamp}")))?;
-        Ok(Vec::new())
+        Ok((std::fs::read(path.with_extension("json.bak")).ok().and_then(parse).unwrap_or_default(), true))
     }
 
-    fn write_retired(&self, entries: Vec<Retired>) -> Result<(), ScmFailure> {
-        self.write_document(&self.retired_path(), &RetiredDocument { version: VERSION, entries }, || {})
-    }
-
-    fn drop_retired(&self, id: &str, owner: Option<&str>) -> Result<(), ScmFailure> {
-        let mut entries = self.retired()?;
-        let before = entries.len();
-        entries.retain(|entry| !(entry.record.id == id && entry.record.owner_session_id.as_deref() == owner));
-        if entries.len() != before { self.write_retired(entries) } else { Ok(()) }
-    }
-
-    /// Writes `entry` over the one of the same worktree and owner.
-    pub fn put_retired(&self, entry: Retired) -> Result<(), ScmFailure> {
-        let _lock = self.lock()?;
-        let mut entries = self.retired()?;
-        entries.retain(|known| !(known.record.id == entry.record.id && known.record.owner_session_id == entry.record.owner_session_id));
-        entries.push(entry);
-        self.write_retired(entries)
+    fn write_retired(&self, entries: &[Retired]) -> Result<(), ScmFailure> {
+        let path = self.retired_path();
+        self.write_document(&path, &RetiredDocument { version: VERSION, entries: entries.to_vec() }, || {
+            if path.exists() {
+                let _ = std::fs::copy(&path, path.with_extension("json.bak"));
+            }
+        })
     }
 
     /// Takes the worktree out of the registry and keeps `entry` to make it again, in one change.
     pub fn retire(&self, entry: Retired) -> Result<(), ScmFailure> {
-        let id = entry.record.id.clone();
+        let _lock = self.lock()?;
+        let (id, owner) = (entry.record.id.clone(), entry.record.owner_session_id.clone());
+        let mut entries = self.settled_retired()?;
+        entries.retain(|known| !known.is(&id, owner.as_deref()));
+        entries.push(entry);
         // Written first: a stop in between leaves both, and the next pass ends the deletion the record still names.
-        self.put_retired(entry)?;
-        self.delete(&id)
+        self.write_retired(&entries)?;
+        self.drop_record(&id)
     }
 
-    /// Puts the checkout made again back into the registry and forgets that it was retired.
-    pub fn unretire(&self, record: WorktreeRecord) -> Result<(), ScmFailure> {
-        let (id, owner) = (record.id.clone(), record.owner_session_id.clone());
-        self.put(record)?;
-        self.forget_retired(&id, owner.as_deref())
+    /// Puts the checkout made again back into the registry, and with that it is retired no more. `false`: the id is another's.
+    pub fn unretire(&self, record: WorktreeRecord) -> Result<bool, ScmFailure> {
+        let _lock = self.lock()?;
+        if !self.add_record(record)? {
+            return Ok(false);
+        }
+        if let Err(error) = self.settled_retired() {
+            tracing::warn!("the restored worktree is still listed as retired: {error}");
+        }
+        Ok(true)
+    }
+
+    /// Changes the retired worktree `id` of `owner`; as it is then, `None` when there is none.
+    pub fn change_retired(&self, id: &str, owner: Option<&str>, change: impl FnOnce(&mut Retired)) -> Result<Option<Retired>, ScmFailure> {
+        let _lock = self.lock()?;
+        let mut entries = self.settled_retired()?;
+        let Some(entry) = entries.iter_mut().find(|entry| entry.is(id, owner)) else { return Ok(None) };
+        change(entry);
+        let changed = entry.clone();
+        self.write_retired(&entries)?;
+        Ok(Some(changed))
     }
 
     pub fn forget_retired(&self, id: &str, owner: Option<&str>) -> Result<(), ScmFailure> {
         let _lock = self.lock()?;
-        self.drop_retired(id, owner)
+        let mut entries = self.settled_retired()?;
+        let before = entries.len();
+        entries.retain(|entry| !entry.is(id, owner));
+        if entries.len() != before { self.write_retired(&entries) } else { Ok(()) }
     }
 
     pub fn get(&self, id: &str) -> Result<Option<WorktreeRecord>, ScmFailure> {
@@ -343,6 +436,10 @@ impl Registry {
     /// Inserts a new record; `false` when the id is already taken.
     pub fn insert(&self, record: WorktreeRecord) -> Result<bool, ScmFailure> {
         let _lock = self.lock()?;
+        self.add_record(record)
+    }
+
+    fn add_record(&self, record: WorktreeRecord) -> Result<bool, ScmFailure> {
         let mut entries = self.read()?;
         if entries.contains_key(&record.id) {
             return Ok(false);
@@ -354,6 +451,10 @@ impl Registry {
 
     pub fn delete(&self, id: &str) -> Result<(), ScmFailure> {
         let _lock = self.lock()?;
+        self.drop_record(id)
+    }
+
+    fn drop_record(&self, id: &str) -> Result<(), ScmFailure> {
         let mut entries = self.read()?;
         if entries.shift_remove(id).is_some() {
             self.write(&entries)?;

@@ -626,6 +626,17 @@ impl SessionWorkspaces {
     ) -> Result<JsonValue, ScmFailure> {
         self.inner.remove_worktree(session, force, expected_revision, own_turn, cancel).await
     }
+
+    /// Makes the worktree the cleanup took again now, as the next turn of its conversation would.
+    pub async fn restore_worktree(&self, entry_id: &str, cancel: &CancellationToken) -> Result<WorktreeRecord, ScmFailure> {
+        let record = self.inner.ops.wt.restore_worktree(entry_id, cancel).await?;
+        let subdir = record.extra.get("projectSubdir").and_then(JsonValue::as_str).unwrap_or_default();
+        let folder = subdir.split('/').filter(|part| !part.is_empty()).fold(PathBuf::from(&record.path), |path, part| path.join(part));
+        if let Err(error) = self.inner.host.copy_project_identity(&record.project_path, &folder.to_string_lossy()).await {
+            tracing::warn!(id = %record.id, "the restored worktree has no project identity: {error}");
+        }
+        Ok(record)
+    }
 }
 
 #[async_trait]

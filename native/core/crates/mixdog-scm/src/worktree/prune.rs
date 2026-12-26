@@ -152,7 +152,7 @@ impl Worktrees {
     }
 
     /// Asks for the install first, then moves the folders away, so a stop in between never leaves a checkout without its
-    /// packages and without the setup that brings them back.
+    /// packages and without the setup that brings them back. On a full volume the folders make the room to ask.
     async fn take_reproducible(&self, checked: &WorktreeRecord, folders: Vec<Reproducible>) -> Result<Vec<(Reproducible, PathBuf)>, ScmFailure> {
         let decided = CancellationToken::new();
         let asked = |folders: &[Reproducible]| {
@@ -166,7 +166,10 @@ impl Worktrees {
         if folders.is_empty() {
             return Ok(Vec::new());
         }
-        self.put_record(&decided, asked(&folders)).await?;
+        let told = match self.put_record(&decided, asked(&folders)).await {
+            Err(error) if error.out_of_space() => false,
+            written => written.map(|()| true)?,
+        };
         let count = folders.len();
         let (base, id) = (PathBuf::from(&checked.path), checked.id.clone());
         let store = names::managed_root(self.data_dir(), Path::new(&checked.repo_common_dir));
@@ -183,9 +186,21 @@ impl Worktrees {
                 .collect()
         })
         .await?;
-        if moved.len() < count {
-            let gone: Vec<Reproducible> = moved.iter().map(|(folder, _)| folder.clone()).collect();
-            self.put_record(&decided, asked(&gone)).await?;
+        if told && moved.len() == count {
+            return Ok(moved);
+        }
+        if !told {
+            for (_, trash) in &moved {
+                self.empty_trash(trash.clone()).await?;
+            }
+        }
+        let gone: Vec<Reproducible> = moved.iter().map(|(folder, _)| folder.clone()).collect();
+        if let Err(error) = self.put_record(&decided, asked(&gone)).await {
+            if !told {
+                return Err(error);
+            }
+            // Asked for one folder too many: its install finds it complete.
+            tracing::warn!(id = %checked.id, "worktree cleanup: the packages to install again were not corrected: {error}");
         }
         Ok(moved)
     }

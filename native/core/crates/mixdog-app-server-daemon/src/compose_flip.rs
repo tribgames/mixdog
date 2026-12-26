@@ -3808,15 +3808,21 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
             late.directory().expect("session directory bound (compose::verify_bound)").loaded_ids().into_iter().map(|id| id.as_str().to_owned()).collect()
         })
     };
-    let worktree_maintenance = Arc::new(mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
-        worktrees.clone(),
-        worktree_sessions.clone(),
-        {
-            let ids = live_ids.clone();
-            Arc::new(move || ids().into_iter().collect())
-        },
-        snapshot_cleanups.cancel_hook(),
-    ));
+    let worktree_maintenance = Arc::new(
+        mixdog_core_session::session::worktree::worktree_maintenance::WorktreeMaintenance::new(
+            worktrees.clone(),
+            worktree_sessions.clone(),
+            {
+                let ids = live_ids.clone();
+                Arc::new(move || ids().into_iter().collect())
+            },
+            snapshot_cleanups.cancel_hook(),
+        )
+        .with_first_removal_notice({
+            let notices = desktop_notices.clone();
+            Arc::new(move |count| notices.worktrees_first_cleanup(count))
+        }),
+    );
     // ---- the built-in file, process, git and web tools (prompt-seed-1 §2) ------------------------------------------------------------------------------
     let search_usage = builtin_tools::push_builtin_tools(
         &b,
