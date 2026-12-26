@@ -13,9 +13,10 @@ export default async function* summaryReporter(source) {
     for await (const event of source) {
       recordFailure(event);
       if ((event.type === 'test:pass' || event.type === 'test:fail') && event.data.nesting === 0) {
+        const { name, file, details } = event.data;
         timings.push({
           type: event.type,
-          data: { nesting: 0, file: event.data.file, details: { duration_ms: event.data.details?.duration_ms } },
+          data: { nesting: 0, name, file, details: { duration_ms: details?.duration_ms } },
         });
       }
       const total = totalsPath && event.type === 'test:diagnostic' && !event.data.file && event.data.nesting === 0;

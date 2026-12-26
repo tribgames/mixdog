@@ -2,11 +2,13 @@
 // the bar or in an open panel moves nothing in the frame it lands, and what it
 // displaces is eased to its new place.
 import assert from 'node:assert/strict';
-import test, { after } from 'node:test';
+import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { leftOutLibraries } from './test-support/left-out-libraries.mjs';
+import { pageAssets } from './test-support/page-assets.mjs';
+import { warmPage } from './test-support/shared-chrome.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 
 const resolveDir = fileURLToPath(new URL('.', import.meta.url));
@@ -368,9 +370,9 @@ function widthRuns(frames) {
     .filter((width, index, all) => index === 0 || width !== all[index - 1]);
 }
 
-let shared = null;
-function sharedBrowser() {
-  shared ??= (async () => {
+let built = null;
+function bundles() {
+  built ??= (async () => {
     const plugins = [
       {
         name: 'worker-stub',
@@ -399,23 +401,14 @@ function sharedBrowser() {
       bundle(PANELS_PAGE, 'tsx'),
       bundle('@import "./ui/tokens.css"; @import "./styles.css"; @import "./desktop.css";', 'css'),
     ]);
-    const browser = await puppeteer.launch({
-      ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' }),
-      headless: true,
-      args: VIRTUAL_CLOCK_ARGS,
-    });
-    return {
-      browser,
-      js: script.outputFiles.find((file) => file.path.endsWith('.out')).text,
-      panelsJs: panels.outputFiles.find((file) => file.path.endsWith('.out')).text,
-      css: styles.outputFiles.find((file) => file.path.endsWith('.out')).text,
-    };
+    const [js, panelsJs, css] = [script, panels, styles].map(
+      ({ outputFiles }) => outputFiles.find((file) => file.path.endsWith('.out')).text
+    );
+    return { js: pageAssets(js, css), panelsJs: pageAssets(panelsJs, css) };
   })();
-  return shared;
+  return built;
 }
-after(async () => {
-  if (shared) await (await shared).browser.close();
-});
+const launch = (options) => puppeteer.launch({ ...options, args: VIRTUAL_CLOCK_ARGS });
 
 const SURFACES = [
   { name: 'desktop', viewport: { width: 1280, height: 800 }, phone: false },
@@ -423,23 +416,22 @@ const SURFACES = [
 ];
 
 async function islandPage(t, surface, script = 'js') {
-  const { browser, css, ...scripts } = await sharedBrowser();
-  const js = scripts[script];
-  const page = await browser.newPage();
-  t.after(() => page.close());
+  const { [script]: load } = await bundles();
+  const page = await warmPage(t, { launch });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
   await page.setViewport(surface.viewport);
   await page.setContent(
-    `<!doctype html><html${surface.phone ? ' data-mixdog-mobile-tabs' : ''}><head><style>${css}
-      #pane { position: fixed; inset: 0; display: flex; flex-direction: column; }
-      #pane > .fill { flex: 1 1 0; min-height: 0; }
-      #dock { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 12px 12px; }
-    </style></head><body><section class="conversation" id="pane"><div class="fill"></div><div class="composer-region" id="dock"></div></section></body></html>`
+    `<!doctype html><html${surface.phone ? ' data-mixdog-mobile-tabs' : ''}><head></head><body><section class="conversation" id="pane"><div class="fill"></div><div class="composer-region" id="dock"></div></section></body></html>`
   );
   await installVirtualClock(page);
-  await page.addScriptTag({ content: js });
+  await load(
+    page,
+    `#pane { position: fixed; inset: 0; display: flex; flex-direction: column; }
+    #pane > .fill { flex: 1 1 0; min-height: 0; }
+    #dock { flex: none; width: 100%; max-width: 760px; margin: 0 auto; padding: 0 12px 12px; }`
+  );
   return page;
 }
 

@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { appStyles } from './app-styles.mjs';
 import { build } from './cached-build.mjs';
 import { pageAssets } from './page-assets.mjs';
-import { freshPage } from './shared-chrome.mjs';
+import { warmPage } from './shared-chrome.mjs';
 
 const HARNESS = `
   import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
@@ -439,9 +439,9 @@ const bundle = () =>
   ));
 
 /** A conversation of `rows` rows at its followed end, its last reply streaming. `launch` starts the file's Chrome
- *  (freshPage); at a `ratio` of 0 the page has that Chrome's own. */
+ *  (warmPage); at a `ratio` of 0 the page has that Chrome's own. */
 export async function openedList(t, rows, { launch, ratio = 1, items = [], style = 'full' } = {}) {
-  const page = await freshPage(t, { launch, replyStyle: style });
+  const page = await warmPage(t, { launch, replyStyle: style });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
   t.after(() => assert.deepEqual(errors, []));
