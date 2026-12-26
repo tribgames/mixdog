@@ -331,9 +331,8 @@ impl SessionActor {
         let (compaction, thread, jobs) = (self.deps.compaction.clone(), self.id.clone(), self.jobs_tx.clone());
         // The compaction is the busy session's running work, which a confirmed stop's abort cancels (Node's forced `shutdown` aborts every
         // busy session, not only its turn): its cancel is the token the core's lifecycle holds.
-        let token = mixdog_rt::CancellationToken::new();
-        let core_abort = self.hold_core().run(&token);
-        let cancel = mixdog_agent::cancel::Cancel::from_token(&token);
+        let cancel = mixdog_agent::cancel::Cancel::new();
+        let core_abort = self.abort_with_core(&cancel);
         *self.cell.compaction_cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cancel.clone());
         tokio::spawn(async move {
             let _core_abort = core_abort;

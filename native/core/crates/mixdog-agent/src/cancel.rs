@@ -77,9 +77,9 @@ impl Abort {
         Self { message: runtime_abort_reason(session_id, reason), reason: AbortReason::from_name(reason) }
     }
 
-    /// Teardown's `quiesce(reason)`: the runtime closes with `reason`.
-    pub fn runtime_close(session_id: &str, reason: &str) -> Self {
-        Self { message: session_closed(session_id, &format!("runtime close (reason={reason})")), reason: AbortReason::from_name(reason) }
+    /// Teardown's `quiesce('cli-exit')`: the core stops, and the runtime closes with it.
+    pub fn core_stop(session_id: &str) -> Self {
+        Self { message: session_closed(session_id, "runtime close (reason=cli-exit)"), reason: AbortReason::CoreStop }
     }
 
     /// A signal's own abort, text and close reason as it carries them.

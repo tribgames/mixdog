@@ -2348,6 +2348,9 @@ pub(crate) struct SessionActor {
     unload_owed: bool,
     /// Core shutdown stops the thread (`Ctl::Shutdown`).
     shutting_down: bool,
+    /// The core's stop reached a turn of the session: nothing more of it starts in this process. The core's own hold on
+    /// starts ([`Self::core_hold`]) says so only a moment later, and a fence sets none.
+    core_stopping: bool,
     /// Shutdown's write failed: nothing more is written ([`Self::exit_unwritten`]).
     exit_failed: Option<CoreError>,
     /// Callers released by this pump's entries ([`Effect::AfterPublish`]), told once its frames are published.
@@ -2738,6 +2741,7 @@ impl SessionActor {
             unload_due: false,
             unload_owed: false,
             shutting_down: false,
+            core_stopping: false,
             exit_failed: None,
             after_publish: Vec::new(),
             reconciles: Vec::new(),
@@ -4204,13 +4208,13 @@ impl SessionActor {
                 self.cell.close();
                 self.resumed_tools = None;
                 self.drain_held = false;
-                self.cell.abort_compaction(&mixdog_agent::cancel::Abort::runtime_close(self.id.as_str(), "cli-exit"));
+                let abort = mixdog_agent::cancel::Abort::core_stop(self.id.as_str());
+                self.cell.abort_compaction(&abort);
                 // Node's exit drain: what a failed write left is written once more, in accept order.
                 self.shutting_down = true;
                 self.retry_due |= self.outbox.awaits_retry();
                 if let Some(run) = &self.run {
-                    // Teardown's `quiesce('cli-exit')`.
-                    run.cancel.abort_with(&mixdog_agent::cancel::Abort::runtime_close(self.id.as_str(), "cli-exit"));
+                    run.cancel.abort_with(&abort);
                 }
                 self.signal_all_attempts_stop_or_end();
                 let _ = done.send(self.close_work("exit"));
@@ -4492,7 +4496,7 @@ impl SessionActor {
     fn drain_gated(&self) -> bool {
         // A manual compaction holds the queue too (`commandBusy`, `drain.mjs` `mayStartDrain`); a turn already admitted goes on.
         // So does a Project move, recorded or under way: what queued behind it runs where the session is wanted.
-        self.starts_gated() || self.move_held() || self.compacting() || self.core_hold() != StartHold::Open
+        self.starts_gated() || self.move_held() || self.compacting() || self.core_stopping || self.core_hold() != StartHold::Open
     }
 
     /// The core's hold on new turn starts as it reads now.

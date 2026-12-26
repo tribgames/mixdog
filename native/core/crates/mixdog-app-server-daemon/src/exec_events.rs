@@ -281,7 +281,10 @@ async fn background_work(
             let info = ActivityInfo { kind: ActivityKind::BackgroundShell, thread_id: Some(owner.clone()), turn_id: None, title: row.command };
             let Some(activity) = lifecycle.begin_work(info, BUSY_WORK_SETTLED) else { continue };
             let abort = CancellationToken::new();
-            let tracked = lifecycle.cancels().track(activity.id(), abort.clone());
+            let tracked = lifecycle.cancels().track(activity.id(), {
+                let abort = abort.clone();
+                Box::new(move || abort.cancel())
+            });
             let waiting = CancellationToken::new();
             let aborted = abort.clone();
             let (shells, owner, task_id, ended) = (shells.clone(), ThreadId::from(owner), row.task_id.clone(), waiting.clone());

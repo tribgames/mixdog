@@ -226,6 +226,166 @@ async fn a_crash_inside_a_tool_run_leaves_the_prompt_and_no_end_and_the_next_pro
     release.notify_one();
 }
 
+/// The core's lifecycle as the sessions see it: each run leaves it what aborts the run.
+#[derive(Default, Clone)]
+struct CoreStop(Arc<Mutex<Vec<Box<dyn Fn() + Send + Sync>>>>);
+
+impl mixdog_core_session::session::CoreWork for CoreStop {
+    fn busy(&self, _: &ThreadId, _: &str) -> Box<dyn mixdog_core_session::session::BusyHold> {
+        Box::new(self.clone())
+    }
+}
+
+impl mixdog_core_session::session::BusyHold for CoreStop {
+    fn run(&self, abort: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
+        lock(&self.0).push(abort);
+        Box::new(())
+    }
+}
+
+/// What a person sees of the thread, in order.
+fn shown(handle: &mixdog_core_session::session::SessionHandle) -> Vec<String> {
+    let row = |item: &Arc<ThreadItem>| match item.as_ref() {
+        ThreadItem::UserMessage { content, .. } => format!("prompt {}", serde_json::to_value(content).unwrap()[0]["text"].as_str().unwrap()),
+        ThreadItem::AgentMessage { text: MaybeBlob::Inline(text), .. } => format!("reply {text}"),
+        ThreadItem::ToolCall { run, .. } => format!("card {}", serde_json::to_value(run).unwrap()),
+        ThreadItem::TurnEnd { status, meta, .. } => format!("end {status:?} {:?}", meta.ext.get("cause")),
+        other => format!("{other:?}"),
+    };
+    handle.view_items().iter().map(row).collect()
+}
+
+/// Who ends the turn.
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Core,
+    User,
+}
+
+/// The turn of "go" runs `script` and is ended `by` once `reached` is told, then the process ends: the rows the next process shows, and
+/// what its next prompt ("again") sends.
+async fn cut_then_restarted(
+    script: Vec<StreamEvent>,
+    by: By,
+    reached: impl AsyncFnOnce(&mixdog_core_session::session::SessionHandle, &tokio::sync::Notify),
+) -> (Vec<String>, String) {
+    let (sent, blocked) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let spec = ToolSpec {
+        name: "blocker".into(),
+        title: None,
+        trigger: None,
+        public: true,
+        aliases: Vec::new(),
+        description: "blocker".into(),
+        input_schema: json!({ "type": "object" }),
+        annotations: ToolAnnotations { read_only_hint: Some(true), idempotent_hint: Some(true), ..ToolAnnotations::default() },
+        parallel_safe: true,
+        exclusive_with: Vec::new(),
+    };
+    let in_tool = matches!(script.last(), Some(StreamEvent::Completed { stop: Some(StopReason::ToolUse), .. }));
+    let scripted = Arc::into_inner(scripted_rounds(vec![script])).expect("one owner");
+    let first: Arc<dyn ProviderAdapter> = Arc::new(ArmedOnSend {
+        inner: Arc::new(HeldScripted(scripted, Arc::default(), if in_tool { usize::MAX } else { 0 })),
+        arm: Mutex::new(Some(Box::new({
+            let sent = sent.clone();
+            move || sent.notify_one()
+        }))),
+    });
+    let (rig, workspace, stop) = (Rig::new(), tempfile::tempdir().unwrap(), CoreStop::default());
+    let mut deps = rig.deps_parts(rig.store.clone());
+    deps.core_work = Arc::new(stop.clone());
+    deps.runs = Arc::new(RunHostFactory::new(
+        mixdog_services::task_reports::runtime_state::RuntimeLiveness::new(),
+        mixdog_tools::web::NativeSearchUsageSinks::new(),
+        Arc::new(Parts {
+            provider: first,
+            workspace: workspace.path().to_path_buf(),
+            more: vec![Arc::new(Blocker(spec, blocked.clone(), Arc::default()))],
+            settle: None,
+            effort: None,
+        }),
+    ));
+    let directory = SessionDirectory::new(Arc::new(deps));
+    let reply = directory
+        .request(request("thread/start", json!({ "opId": "op-start", "kind": "task", "projectPath": "/ws" }), "op-start"))
+        .await
+        .expect("thread/start");
+    let Reply::Subscribe(subscribe) = reply else { panic!("thread/start subscribes") };
+    let id = ThreadId::from(subscribe.result["thread"]["id"].as_str().expect("thread id"));
+    let handle = directory.handle(&id).expect("loaded");
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-1", "input": { "prompt": "go" } }), "op-1")).await.expect("turn/start");
+    reached(&handle, if in_tool { &blocked } else { &sent }).await;
+    match by {
+        By::Core => lock(&stop.0).iter().for_each(|abort| abort()),
+        By::User => {
+            let ctx = CallContext::connection(ConnectionId(1), mixdog_protocol::Origin::Local, mixdog_rt::CancellationToken::new());
+            handle.stop(mixdog_core_api::thread::Stop { turn: None, restore_prompt: None, submission_id: None, ctx }).await.expect("stop");
+        }
+    }
+    eventually_on_awaiting(|| "the cut turn's end".to_owned(), &[handle.stepped()], || (!handle.turn_busy()).then_some(())).await;
+    directory.shutdown().await;
+
+    let second = scripted_rounds(vec![answer_events("later")]);
+    let next: Arc<dyn ProviderAdapter> = second.clone();
+    let resumed = restartable(&rig, &next, workspace.path());
+    let handle = resumed.open_handle(&id, &CallContext::internal("test")).await.expect("the thread reopens");
+    eventually_on_awaiting(|| "the reopen".to_owned(), &[handle.stepped()], || handle.recovered().then_some(())).await;
+    let rows = shown(&handle);
+    handle.request(request("turn/start", json!({ "threadId": id, "opId": "op-2", "input": { "prompt": "again" } }), "op-2")).await.expect("turn/start");
+    eventually_on_awaiting(
+        || "the next turn's end".to_owned(),
+        &[handle.stepped()],
+        || (!lock(&second.requests).is_empty() && !handle.turn_busy()).then_some(()),
+    )
+    .await;
+    let sent = format!("{:?}", lock(&second.requests)[0].messages);
+    resumed.shutdown().await;
+    (rows, sent)
+}
+
+const CUT_BY_RESTART: &str = "The app restarted mid-turn.";
+const CUT_BY_USER: &str = "interrupted by user";
+
+/// A prompt cut before any output stays in the conversation when the core stopped, and goes back to the composer when the user did.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_prompt_the_stopping_core_cut_before_any_output_stays_in_the_conversation() {
+    let silent = || vec![answer_events("").remove(1)];
+    let (rows, sent) = cut_then_restarted(silent(), By::Core, async |_, sent| sent.notified().await).await;
+    assert_eq!(rows, ["prompt go", "end Cancelled None"]);
+    let (go, again) = (sent.find("\"go\"").expect("the cut prompt is sent"), sent.find("again").expect("the next prompt"));
+    assert!(go < again && !sent.contains(CUT_BY_USER), "{sent}");
+
+    let (rows, sent) = cut_then_restarted(silent(), By::User, async |_, sent| sent.notified().await).await;
+    assert!(rows.is_empty() && !sent.contains("\"go\""), "{rows:?}: {sent}");
+}
+
+/// The model reads who cut its reply; the person sees the rows a stopped turn always left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reply_the_stopping_core_cut_is_followed_by_the_restart_line() {
+    let reached = async |handle: &mixdog_core_session::session::SessionHandle, _: &tokio::sync::Notify| {
+        let streaming = || shown(handle).iter().any(|row| row == "reply half an ans").then_some(());
+        eventually_on_awaiting(|| "the reply streaming".to_owned(), &[handle.stepped()], streaming).await;
+    };
+    for (by, line, other) in [(By::Core, CUT_BY_RESTART, CUT_BY_USER), (By::User, CUT_BY_USER, CUT_BY_RESTART)] {
+        let (rows, sent) = cut_then_restarted(answer_events("half an ans"), by, reached).await;
+        assert_eq!(rows, ["prompt go", "reply half an ans", "end Cancelled None"]);
+        let (reply, line) = (sent.find("half an ans").expect("the partial reply"), sent.find(line).unwrap_or_else(|| panic!("not {line:?}: {sent}")));
+        assert!(reply < line && !sent.contains(other), "{sent}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tool_call_the_stopping_core_cut_is_closed_and_followed_by_the_restart_line() {
+    let mut shown = Vec::new();
+    for (by, line, other) in [(By::Core, CUT_BY_RESTART, CUT_BY_USER), (By::User, CUT_BY_USER, CUT_BY_RESTART)] {
+        let (rows, sent) = cut_then_restarted(vec![tool_call("c1", "blocker"), tool_use()], by, async |_, blocked| blocked.notified().await).await;
+        let (result, line) = (sent.find("Cancelled").expect("the call's result"), sent.find(line).unwrap_or_else(|| panic!("not {line:?}: {sent}")));
+        assert!(result < line && !sent.contains(other), "{sent}");
+        shown.push(rows);
+    }
+    assert_eq!(shown[0], shown[1], "the card and the end look alike");
+    assert_eq!((shown[0].len(), shown[0][2].as_str()), (3, "end Cancelled None"), "{shown:?}");
+}
 /// Takes the conversation down to a summary once a tool result is in it: the call that result answered leaves the model context.
 #[derive(Default)]
 struct CompactsAfterAResult {

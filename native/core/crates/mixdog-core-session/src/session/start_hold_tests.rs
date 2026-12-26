@@ -68,7 +68,7 @@ impl CoreWork for Counted {
 }
 
 impl BusyHold for Period {
-    fn run(&self, _: &mixdog_rt::CancellationToken) -> Box<dyn Send + Sync> {
+    fn run(&self, _: Box<dyn Fn() + Send + Sync>) -> Box<dyn Send + Sync> {
         self.runs.fetch_add(1, SeqCst);
         Box::new(())
     }

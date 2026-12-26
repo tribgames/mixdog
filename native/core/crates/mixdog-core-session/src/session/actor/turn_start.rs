@@ -715,7 +715,7 @@ impl SessionActor {
         let unattended = (agent.is_some() && !caller_watchdog) || super::super::goal_lane::automatic(&input_body);
         let prompt_state = prompt_state(&input, submitter.as_ref(), wake);
         // The run is the busy session's running work, which a confirmed stop's abort cancels.
-        let core_abort = self.hold_core().run(&token);
+        let core_abort = self.abort_with_core(&cancel);
         let shown = Arc::new(watch::channel(false).0);
         #[cfg(any(test, feature = "test-support"))]
         self.ledger(format!("run:admitted:{}", work.id));

@@ -196,6 +196,13 @@ impl SessionActor {
         &**self.core_busy_hold.get_or_insert_with(|| self.deps.core_work.busy(&self.id, title))
     }
 
+    /// Registers the running work `cancel` ends with the core's lifecycle: a confirmed stop aborts it with the reason the shutdown
+    /// that follows gives, so it reads the same whichever of the two comes first.
+    pub(super) fn abort_with_core(&mut self, cancel: &mixdog_agent::cancel::Cancel) -> Box<dyn Send + Sync> {
+        let (cancel, abort) = (cancel.clone(), mixdog_agent::cancel::Abort::core_stop(self.id.as_str()));
+        self.hold_core().run(Box::new(move || cancel.abort_with(&abort)))
+    }
+
     /// `evictable` (`retention.mjs`): unwatched with nothing live ([`Self::quiet`]) and not busy ([`Self::session_busy`]), with no
     /// in-core start waiting out the core's hold on it (`ControlCell::deferring`) or `turn_start` waiting on pre-admission gates,
     /// and no side question waiting for its answer (an unload cancels it). The background work `sessionBusy` also counts is read

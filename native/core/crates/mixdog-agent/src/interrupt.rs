@@ -34,7 +34,9 @@ pub enum AbortReason {
     TakenOver,
     ProviderError,
     ProcessCrash,
-    /// Engine shutdown, idle sweep, runner crash: not a user cancel.
+    /// The core itself stops (a quit, an update, its owner gone): the session goes on in the next process.
+    CoreStop,
+    /// Session close, idle sweep, runner crash: not a user cancel.
     Other,
     /// Node's null `closeReason` (a wrapped abort that names none): the legacy user-cancel treatment.
     Unnamed,
@@ -101,7 +103,7 @@ fn provisional_user_turn(messages: &[AgentMessage], current_text: &str) -> Optio
 fn interruption_marker(reason: AbortReason, phase: Phase) -> Option<&'static str> {
     match reason {
         AbortReason::Interrupt | AbortReason::TakenOver | AbortReason::ProviderError => None,
-        AbortReason::ProcessCrash => Some(PROCESS_RESTART_INTERRUPT_MESSAGE),
+        AbortReason::ProcessCrash | AbortReason::CoreStop => Some(PROCESS_RESTART_INTERRUPT_MESSAGE),
         _ if reason.user_cancel() => Some(if phase == Phase::Tools { INTERRUPT_MESSAGE_FOR_TOOL_USE } else { INTERRUPT_MESSAGE }),
         _ => Some(SESSION_INTERRUPT_MESSAGE),
     }
@@ -398,6 +400,7 @@ mod tests {
         assert_eq!(marker(AbortReason::Interrupt, Phase::Streaming), None);
         assert_eq!(marker(AbortReason::ProviderError, Phase::Tools), None);
         assert_eq!(marker(AbortReason::ProcessCrash, Phase::Tools), Some(PROCESS_RESTART_INTERRUPT_MESSAGE));
+        assert_eq!(marker(AbortReason::CoreStop, Phase::Streaming), Some(PROCESS_RESTART_INTERRUPT_MESSAGE));
         assert_eq!(marker(AbortReason::UserCancel, Phase::Streaming), Some(INTERRUPT_MESSAGE));
         assert_eq!(marker(AbortReason::TurnAbort, Phase::Tools), Some(INTERRUPT_MESSAGE_FOR_TOOL_USE));
         assert_eq!(marker(AbortReason::Other, Phase::Tools), Some(SESSION_INTERRUPT_MESSAGE));
@@ -410,7 +413,7 @@ mod tests {
         assert_eq!(Abort::close_session("s", "cli-agent-close").reason, AbortReason::Other);
         assert_eq!(Abort::runtime_abort("s", "user-cancel-keep-prompt").reason, AbortReason::UserCancelKeepPrompt);
         assert_eq!(Abort::runtime_abort("s", "interrupt").reason, AbortReason::Interrupt);
-        assert_eq!(Abort::runtime_close("s", "cli-exit").reason, AbortReason::Other);
+        assert_eq!(Abort::core_stop("s").reason, AbortReason::CoreStop);
         let signal = Cancel::new();
         signal.abort_with(&Abort::abort_session_turn("s", "user-cancel"));
         signal.abort_with(&Abort::close_session("s", "cli-agent-close"));
