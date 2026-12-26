@@ -390,7 +390,7 @@ impl MediaService {
             domain: "media".into(),
             code: Some(f.code.as_deref().unwrap_or("MEDIA_FAILED").into()),
             message: Some(f.message.into()),
-            detail: f.free_bytes.map(|free_bytes| Box::new(DomainErrorDetail::DiskCritical { free_bytes })),
+            detail: f.free_bytes.map(|free_bytes| Box::new(DomainErrorDetail::DiskCritical { free_bytes: *free_bytes })),
         };
         match method {
             "media/getMediaDefault" => Ok(store.run(move |s| s.get_default(owned.get("kind"))).await?),

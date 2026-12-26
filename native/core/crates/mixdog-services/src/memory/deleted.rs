@@ -39,7 +39,7 @@ pub(crate) fn outstanding<P: ReadProof>(lane: &P, data_dir: &Path) -> io::Result
         .iter()
         .filter_map(|name| name.strip_suffix(".json"))
         .map(|id| {
-            let body = mixdog_fsio::read(lane, &dir.join(format!("{id}.json"))).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            let body = mixdog_fsio::read(lane, dir.join(format!("{id}.json"))).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
             let paths = body.as_ref().and_then(|body| body["transcripts"].as_array());
             let transcripts = paths.map(|paths| paths.iter().filter_map(Value::as_str).map(PathBuf::from).collect());
             Deleted { id: id.to_owned(), transcripts }

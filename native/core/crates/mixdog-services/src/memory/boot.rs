@@ -390,7 +390,7 @@ pub struct MemoryStack {
     sessions: SessionIngest,
     maintenance: MaintenanceIo,
     /// One pass over the deleted conversations at a time.
-    forgetting: tokio::sync::Mutex<()>,
+    forgetting: tokio::sync::Semaphore,
     /// The transcripts' project folders; `None` without a watcher.
     projects_root: Option<PathBuf>,
     watch: std::sync::Mutex<Option<TranscriptWatch>>,
@@ -628,7 +628,7 @@ impl MemoryStack {
                 transcripts,
                 sessions: ingest,
                 maintenance,
-                forgetting: tokio::sync::Mutex::default(),
+                forgetting: tokio::sync::Semaphore::new(1),
                 projects_root,
                 watch: std::sync::Mutex::new(watch),
                 watcher: std::sync::Mutex::new(None),
@@ -1119,7 +1119,7 @@ impl MemoryStack {
     /// positions and its recall entries go, then the record. One that fails keeps its record for the next call. A confirmed
     /// absent cluster holds no entries, and nothing is opened or installed for it.
     pub async fn forget_deleted_conversations(&self) {
-        let _turn = self.forgetting.lock().await;
+        let _turn = self.forgetting.acquire().await.expect("semaphore is never closed");
         let data_dir = self.data_dir.clone();
         let records = match crate::lane::io_in_lane(self.maintenance, move |lane| deleted::outstanding(lane, &data_dir)).await {
             Ok(records) => records,

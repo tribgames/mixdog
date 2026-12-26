@@ -101,7 +101,7 @@ pub struct RunConfig {
     /// provider the attempt goes to (a route hop included) is covered, because the loop calls it.
     pub request_begin: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     /// Told each tool the run drops, for the session's later turns.
-    pub tool_dropped: Option<std::sync::Arc<dyn Fn(&DroppedTool) + Send + Sync>>,
+    pub tool_dropped: Option<ToolDropped>,
     /// `opts.cacheBreakIntent` at the turn's start: the session's one-shot `pendingCacheBreakIntent` (a compaction that ran
     /// between turns), which tags the first send's expected cache break.
     pub cache_break_intent: Option<String>,
@@ -126,6 +126,9 @@ pub struct DroppedTool {
     pub name: String,
     pub reason: String,
 }
+
+/// Told of a tool the run dropped.
+pub type ToolDropped = std::sync::Arc<dyn Fn(&DroppedTool) + Send + Sync>;
 
 /// Reads the session's image overlay; the text is why it could not be read.
 pub type ImageOverlayLoad = std::sync::Arc<dyn Fn() -> Result<mixdog_core_api::domain::image_overlay::ImageOverlay, String> + Send + Sync>;
