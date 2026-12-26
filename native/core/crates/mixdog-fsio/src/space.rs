@@ -159,19 +159,19 @@ fn read_volume(dir: &Path) -> Option<Volume> {
     Some(Volume { id, root: PathBuf::from(shown) })
 }
 
-/// The volume by its device, which every bind mount and firmlink of it shares.
+/// The volume by its device, which every bind mount of it shares.
 #[cfg(unix)]
 fn read_volume(dir: &Path) -> Option<Volume> {
     use std::os::unix::fs::MetadataExt;
-    let dir = dir.canonicalize().ok()?;
-    let device = dir.metadata().ok()?.dev();
-    let on_device = |dir: &Path| dir.metadata().is_ok_and(|meta| meta.dev() == device);
-    // The volume macOS keeps everything of the user's on: it shows as folders of `/`, each a firmlink.
-    let root = if cfg!(target_os = "macos") && on_device(Path::new("/System/Volumes/Data")) {
-        PathBuf::from("/")
-    } else {
-        dir.ancestors().take_while(|dir| on_device(dir)).last()?.to_path_buf()
-    };
+    let device_of = |dir: &Path| dir.metadata().ok().map(|meta| meta.dev());
+    let mut dir = dir.canonicalize().ok()?;
+    let mut device = device_of(&dir)?;
+    // The user's folders on macOS are firmlinks of `/` into a volume of its own, which shares the room of the system's.
+    if cfg!(target_os = "macos") && device_of(Path::new("/System/Volumes/Data")) == Some(device) {
+        dir = PathBuf::from("/");
+        device = device_of(&dir)?;
+    }
+    let root = dir.ancestors().take_while(|dir| device_of(dir) == Some(device)).last()?.to_path_buf();
     Some(Volume { id: device.to_string(), root })
 }
 
@@ -282,6 +282,17 @@ mod tests {
         let linked = volume_of(&Unlaned, &dir);
         std::fs::remove_file(&dir).unwrap();
         assert_eq!(linked, volume_of(&Unlaned, Path::new("/")));
+    }
+
+    /// The sealed system volume and the one the user's folders are on have a device each, and share their room.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_system_volume_and_the_users_folders_are_one_volume() {
+        let root = volume_of(&Unlaned, Path::new("/")).expect("a volume");
+        assert_eq!(root.root, Path::new("/"));
+        for path in ["/Users", "/private/var/folders", "/System/Volumes/Data"] {
+            assert_eq!(volume_of(&Unlaned, Path::new(path)).as_ref(), Some(&root), "{path}");
+        }
     }
 
     #[test]

@@ -1407,11 +1407,13 @@ impl LogWriter {
             revalidate(&deps)?;
             let path = self.path(file_no);
             // A failed publish leaves the writer Clean on the old file (SM §8 rule 4).
-            if let Err(failed) = deps.io.publish(&path, buf) {
+            if let Err(mut failed) = deps.io.publish(&path, buf) {
                 // One that failed after its rename left this batch in place: refused, it goes as a rollback cuts a frame, or a
                 // later batch that still fits the old file would be read before it.
-                if std::fs::read(&path).is_ok_and(|held| held == buf) {
-                    let _ = std::fs::remove_file(&path);
+                if std::fs::read(&path).is_ok_and(|held| held == buf)
+                    && let Err(left) = std::fs::remove_file(&path)
+                {
+                    failed.source = io::Error::new(failed.source.kind(), format!("{}; its file could not be removed: {left}", failed.source));
                 }
                 return Err(AppendError::BarrierFailed(failed));
             }
