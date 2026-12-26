@@ -147,9 +147,13 @@ pub struct Worktrees {
     sizes: Arc<crate::worktree::disk::SizeCache>,
     freed: Arc<std::sync::atomic::AtomicU64>,
     folder_users: std::sync::Mutex<Option<Arc<dyn crate::worktree::idle::FolderUsers>>>,
+    looked: crate::worktree::looked::Looked,
     /// How many checkouts the idle limits had git and the files asked of.
     #[cfg(test)]
     pub(crate) looks: std::sync::atomic::AtomicUsize,
+    /// How many were searched for reproducible folders.
+    #[cfg(test)]
+    pub(crate) searches: std::sync::atomic::AtomicUsize,
 }
 
 /// The public shape of a record.
@@ -339,11 +343,18 @@ impl Worktrees {
             sizes: Arc::default(),
             freed: Arc::default(),
             folder_users: std::sync::Mutex::new(None),
+            looked: Default::default(),
             #[cfg(test)]
             looks: Default::default(),
+            #[cfg(test)]
+            searches: Default::default(),
             scm,
             data_dir,
         }
+    }
+
+    pub(crate) fn looked(&self) -> &crate::worktree::looked::Looked {
+        &self.looked
     }
 
     pub(crate) fn sizes(&self) -> &Arc<crate::worktree::disk::SizeCache> {

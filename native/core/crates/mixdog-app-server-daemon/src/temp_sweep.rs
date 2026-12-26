@@ -356,8 +356,8 @@ impl TempSweeper {
         &self.sessions
     }
 
-    /// Sweeps until `stop`: every TEMP hourly, those that could not be judged then when they are due, and the tool results
-    /// daily, all first once the start has settled.
+    /// Sweeps until `stop`: every TEMP hourly, those that could not be judged then when they are due, and daily the tool results
+    /// along with them, all first once the start has settled.
     pub async fn run(self: Arc<Self>, _started: crate::startup::Started, stop: CancellationToken) {
         let mut temps_due = tokio::time::Instant::now() + crate::session_sweep::CLEANUP_INTERVAL;
         let mut results_due = temps_due;
@@ -374,14 +374,14 @@ impl TempSweeper {
             {
                 let _one = self.sweeping.lock().await;
                 if now >= temps_due {
-                    self.sweep_temps(&pass).await;
+                    let results = now >= results_due && self.migration_ready.load(Ordering::Acquire);
+                    self.sweep(results, &pass).await;
                     temps_due = now + TEMPS_EVERY;
+                    if results {
+                        results_due = now + RESULTS_EVERY;
+                    }
                 } else {
                     self.sweep_owed(&pass).await;
-                }
-                if now >= results_due && self.migration_ready.load(Ordering::Acquire) {
-                    self.sweep_results(&pass).await;
-                    results_due = now + RESULTS_EVERY;
                 }
             }
             let bytes = pass.freed();
@@ -399,8 +399,7 @@ impl TempSweeper {
             one = self.sweeping.lock() => one,
         };
         let pass = Pass::new(STANDING, cancel);
-        self.sweep_temps(&pass).await;
-        self.sweep_results(&pass).await;
+        self.sweep(true, &pass).await;
         pass.freed()
     }
 
@@ -418,8 +417,18 @@ impl TempSweeper {
         }
     }
 
-    async fn sweep_temps(&self, pass: &Pass) {
+    /// Sweeps every TEMP, and the results first when `results`, by one reading of the sessions.
+    async fn sweep(&self, results: bool, pass: &Pass) {
+        let folders = if results { self.result_folders(pass).await } else { None };
         let Ok(ids) = self.sessions.known_ids().await else { return };
+        // What no session has a name for goes by this reading, so it is the results that are judged right after it.
+        if let Some(folders) = folders {
+            self.sweep_results(folders, &ids, pass).await;
+        }
+        self.sweep_temps(ids, pass).await;
+    }
+
+    async fn sweep_temps(&self, ids: Vec<String>, pass: &Pass) {
         lock(&self.owed).clear();
         let mut sessions = Vec::new();
         for (id, folder) in self.with_temp(ids, pass).await {
@@ -527,16 +536,20 @@ impl TempSweeper {
         on_lane(self.lane, &cancel, job).await.unwrap_or(false)
     }
 
-    async fn sweep_results(&self, pass: &Pass) {
+    /// The results in each session's folder; `None` when they cannot be judged now.
+    async fn result_folders(&self, pass: &Pass) -> Option<Vec<(String, Vec<(PathBuf, u64)>)>> {
         if !self.migration_ready.load(Ordering::Acquire) {
-            return;
+            return None;
         }
         let data = self.data_dir.clone();
-        let Ok(folders) = on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await else { return };
-        let Ok(ids) = self.sessions.known_ids().await else { return };
-        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        on_lane(self.lane, &pass.cancel, move |lane| results(lane, &data)).await.ok()
+    }
+
+    /// `ids` were asked for after `folders` were listed.
+    async fn sweep_results(&self, folders: Vec<(String, Vec<(PathBuf, u64)>)>, ids: &[String], pass: &Pass) {
+        let mut owners: HashMap<String, Vec<&str>> = HashMap::new();
         for id in ids {
-            owners.entry(segment_key(&safe_segment(&id))).or_default().push(id);
+            owners.entry(segment_key(&safe_segment(id))).or_default().push(id);
         }
         for (segment, files) in folders {
             if pass.cancel.is_cancelled() || self.ownership.revalidate().is_err() {
@@ -544,7 +557,7 @@ impl TempSweeper {
             }
             let (own, listed) = match owners.get(&segment_key(&segment)).map(Vec::as_slice) {
                 None => (segment.as_str(), false),
-                Some([own]) => (own.as_str(), true),
+                Some([own]) => (*own, true),
                 // Whose they are is not certain.
                 Some(_) => continue,
             };

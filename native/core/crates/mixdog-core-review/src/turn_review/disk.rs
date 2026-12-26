@@ -1,5 +1,5 @@
-//! The review store's files on the I/O lanes ([`ReviewDisk`]): reads on the interactive lane,
-//! writes and removals on the durability lane, as every other store of the core.
+//! The review store's files on the I/O lanes ([`ReviewDisk`]): reads on the interactive lane (those of background work on the
+//! maintenance lane), writes and removals on the durability lane, as every other store of the core.
 // Every std::fs call here is the body of a lane job.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types, reason = "blocking file I/O inside lane jobs")]
 
@@ -56,6 +56,8 @@ impl Faults {
 
 pub struct LaneDisk {
     tokens: LaneTokens,
+    /// The records are read on the maintenance lane.
+    background: bool,
     #[cfg(test)]
     pub(crate) faults: std::sync::Arc<Faults>,
 }
@@ -64,14 +66,29 @@ impl LaneDisk {
     pub fn new(tokens: LaneTokens) -> Self {
         Self {
             tokens,
+            background: false,
             #[cfg(test)]
             faults: Default::default(),
         }
     }
 
+    /// The disk of work nobody waits for: its reads of the records stand behind no request.
+    pub fn in_background(tokens: LaneTokens) -> Self {
+        Self { background: true, ..Self::new(tokens) }
+    }
+
     async fn interactive<R: Send + 'static>(&self, job: impl FnOnce(&InLane<InteractiveIo>) -> R + Send + 'static) -> std::io::Result<R> {
         let cancel = CancellationToken::new();
         let handle = self.tokens.interactive_io.submit_wait(&cancel, job).await.map_err(std::io::Error::other)?;
+        handle.await.map_err(std::io::Error::other)
+    }
+
+    async fn records<R: Send + 'static>(&self, job: impl FnOnce() -> R + Send + 'static) -> std::io::Result<R> {
+        if !self.background {
+            return self.interactive(move |_| job()).await;
+        }
+        let cancel = CancellationToken::new();
+        let handle = self.tokens.maintenance_io.submit_wait(&cancel, move |_| job()).await.map_err(std::io::Error::other)?;
         handle.await.map_err(std::io::Error::other)
     }
 
@@ -416,12 +433,12 @@ fn fs_current_symlink(root: &str, path: &str) -> CurrentSymlink {
 impl ReviewDisk for LaneDisk {
     async fn read(&self, path: &Path) -> std::io::Result<Option<Vec<u8>>> {
         let path = path.to_owned();
-        self.interactive(move |_| fs_read(&path)).await?
+        self.records(move || fs_read(&path)).await?
     }
 
     async fn stat(&self, path: &Path) -> std::io::Result<Option<FileStamp>> {
         let path = path.to_owned();
-        self.interactive(move |_| fs_stat(&path)).await?
+        self.records(move || fs_stat(&path)).await?
     }
 
     async fn write_atomic(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
@@ -442,7 +459,7 @@ impl ReviewDisk for LaneDisk {
 
     async fn list(&self, dir: &Path) -> std::io::Result<Vec<(String, FileStamp)>> {
         let dir = dir.to_owned();
-        self.interactive(move |_| {
+        self.records(move || {
             let mut out = Vec::new();
             for entry in std::fs::read_dir(&dir)? {
                 let entry = entry?;
@@ -477,7 +494,7 @@ impl ReviewDisk for LaneDisk {
     }
 
     async fn blocking_read(&self, job: ReadJob) -> std::io::Result<()> {
-        self.interactive(move |_| job(&ReadOnlyFs)).await
+        self.records(move || job(&ReadOnlyFs)).await
     }
 
     async fn blocking(&self, lock: Option<(&Path, std::time::Duration)>, job: BlockingJob) -> std::io::Result<()> {

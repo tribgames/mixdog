@@ -24,6 +24,7 @@ use crate::worktree::housekeeping::remnant;
 use crate::worktree::manager::Worktrees;
 use crate::worktree::manager::is_pinned;
 use crate::worktree::manager::is_snapshot;
+use crate::worktree::prune::Pruned;
 use crate::worktree::reconcile::CleanupRules;
 use crate::worktree::reconcile::ReconcileOptions;
 use crate::worktree::reconcile::ReconcileReport;
@@ -263,6 +264,8 @@ struct Choice {
     activity: HashMap<String, i64>,
     /// Those git was asked of, and whether the files were too. Every other row counts as clean and merged.
     looked: HashMap<String, bool>,
+    /// The work earlier passes found was taken over where it still stands.
+    recalled: bool,
 }
 
 /// What the user is told once per data directory of the removals nobody asked for, with how many worktrees it is about.
@@ -297,6 +300,12 @@ impl IdlePass<'_> {
             max_removals,
             idle_ms: self.idle_ms,
         }
+    }
+
+    /// Whether what earlier passes found is enough where nothing changed since: a person who asks, and a volume that runs out of
+    /// space, get a look of their own.
+    fn recalls(&self) -> bool {
+        !self.options.explicit && self.idle_ms.is_none()
     }
 
     fn removal(&self, before: i64) -> AutoOptions {
@@ -470,6 +479,7 @@ impl Worktrees {
     async fn choice(&self, pass: &IdlePass<'_>, cancel: &CancellationToken) -> Result<Choice, ScmFailure> {
         let jobs = pass.sessions.running_jobs().await?;
         let records = self.all_records(cancel).await?;
+        self.looked().keep_only(&records);
         let activity = activity_of(pass.sessions, &records).await;
         let mut rows = Vec::new();
         for record in &records {
@@ -485,20 +495,27 @@ impl Worktrees {
                 owner_session_id: record.owner_session_id.clone(),
                 shared_session_ids: record.shared_session_ids.clone(),
                 created_at: record.created_at,
-                used_at: lease.and_then(|lease| lease.claimed_at).unwrap_or(0).max(stamp("restoredAt")),
+                used_at: lease.and_then(|lease| lease.claimed_at).unwrap_or(0).max(stamp("restoredAt")).max(self.looked().used_at(record)),
                 pinned: is_pinned(record),
                 ..CleanupRow::default()
             });
         }
-        Ok(Choice { rows, records, activity, looked: HashMap::new() })
+        Ok(Choice { rows, records, activity, looked: HashMap::new(), recalled: !pass.recalls() })
     }
 
     /// The next worktree the idle limits take, with its place among the rows. Its age or the count chooses it, and only then git
-    /// and its files are asked about it; of the others git is asked for no more than it takes to know that too many hold no work.
+    /// and its files are asked about it, unless work found by an earlier pass still stands; of the others git is asked for no more
+    /// than it takes to know that too many hold no work.
     async fn next_idle(&self, pass: &IdlePass<'_>, choice: &mut Choice, cancel: &CancellationToken) -> Result<Option<(usize, Selected)>, ScmFailure> {
         loop {
             let select = pass.select(&choice.activity, 1);
             let Some(pick) = select_worktree_cleanup(&choice.rows, pass.settings, &select).pop() else { return Ok(None) };
+            if !std::mem::replace(&mut choice.recalled, true) {
+                for (at, dirty, unmerged) in self.work_that_stands(&choice.records, cancel).await? {
+                    (choice.rows[at].dirty, choice.rows[at].unmerged) = (dirty, unmerged);
+                }
+                continue;
+            }
             let before = pass.options.now - select.floor();
             let Some(at) = choice.rows.iter().position(|row| row.id == pick.id) else { return Ok(None) };
             let known = |row: &&CleanupRow| counts(row) && choice.looked.contains_key(&row.id);
@@ -523,12 +540,23 @@ impl Worktrees {
         #[cfg(test)]
         self.looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let checked: Result<(u64, u64, i64), ScmFailure> = async {
+            let mark = self.mark(record, cancel).await?;
             let local = self.automatic_keep_paths(record, false, cancel).await?;
-            let dirty = (local.dirty.len() + local.ignored.len()) as u64;
+            let mut dirty = (local.dirty.len() + local.ignored.len()) as u64;
             let unmerged = u64::from(self.merged_checkout(record, cancel).await?.is_none());
-            let Some(before) = before.filter(|_| dirty == 0 && unmerged == 0) else { return Ok((dirty, unmerged, 0)) };
-            let found = self.survey_checkout(record, before, cancel).await?;
-            Ok((u64::from(found.nested.is_some() || found.unreadable.is_some()), 0, found.newest))
+            let (mut nested, mut used) = (None, 0);
+            if dirty == 0 && unmerged == 0 {
+                if let Some(before) = before {
+                    let found = self.survey_checkout(record, before, cancel).await?;
+                    dirty = u64::from(found.nested.is_some() || found.unreadable.is_some());
+                    (nested, used) = (found.nested, found.newest);
+                }
+                self.looked().found_no_work(record, used);
+            }
+            if let Some(mark) = mark.filter(|_| dirty > 0 || unmerged > 0) {
+                self.remember_work(mark, (dirty, unmerged), local, nested, cancel).await?;
+            }
+            Ok((dirty, unmerged, used))
         }
         .await;
         match checked {
@@ -590,14 +618,23 @@ impl Worktrees {
                 return Err(ScmFailure::Cancelled);
             }
             let elsewhere = scope.as_ref().is_some_and(|scope| path_key(Path::new(&row.repo_common_dir)) != *scope);
-            if elsewhere || !pickable_when_clean(row, &pass.select(&activity, usize::MAX)) || row_activity(row, &activity) > before {
+            let used_at = row_activity(row, &activity);
+            if elsewhere || !pickable_when_clean(row, &pass.select(&activity, usize::MAX)) || used_at > before {
+                continue;
+            }
+            let mark = self.mark(record, cancel).await?;
+            if pass.recalls() && self.looked().rests(record, mark.as_ref(), used_at, before, pass.options.now) {
                 continue;
             }
             match self.prune_reproducible(record, &pass.removal(before), cancel).await {
                 Err(ScmFailure::Cancelled) => return Err(ScmFailure::Cancelled),
                 Err(error) => report.errors.push(json!({ "id": record.id, "error": describe(&error) })),
-                Ok(folders) if folders.is_empty() => {}
-                Ok(folders) => pruned.push(json!({ "id": record.id, "folders": folders })),
+                Ok(Pruned { folders, until }) => {
+                    self.looked().found_rest(record, mark, used_at, until, pass.options.now);
+                    if !folders.is_empty() {
+                        pruned.push(json!({ "id": record.id, "folders": folders }));
+                    }
+                }
             }
         }
         Ok(pruned)

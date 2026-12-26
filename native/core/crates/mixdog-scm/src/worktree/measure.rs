@@ -40,7 +40,7 @@ pub(crate) const GONE: &str = "gone";
 
 /// Of a file its size, time and contents; of a folder the names, sizes and times of all below it. Links are not followed. For a
 /// list (`listed`) neither is a file read nor a folder walked.
-fn stamp_of(path: &Path, listed: bool) -> Option<String> {
+pub(crate) fn stamp_of(path: &Path, listed: bool) -> Option<String> {
     let alone = match std::fs::symlink_metadata(path) {
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => return Some(GONE.to_owned()),
         found => found.ok()?.is_file() && !listed,

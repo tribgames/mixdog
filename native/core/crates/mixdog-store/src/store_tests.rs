@@ -4947,27 +4947,27 @@ async fn sweep_session_ids_matches_sweep_sessions_and_fails_closed() {
     assert_eq!(expected, ["l1", "l2", "l_withheld", "l3"]);
     assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
 
+    // The ids are read alone: whatever else of a row is damaged, its session stays on the list.
     let conn = rusqlite::Connection::open(env.data.join(INDEX_FILE)).unwrap();
     conn.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
     let original_l2: String = conn.query_row("SELECT summary FROM sessions WHERE id = 'l2'", [], |r| r.get(0)).unwrap();
-    for (raw, want_l2) in [(r#"{"id":"summary_override","updatedAt":150}"#, "summary_override"), (r#"{"updatedAt":150}"#, "")] {
+    for raw in [r#"{"id":"summary_override","updatedAt":150}"#, r#"{"updatedAt":150}"#] {
         conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 'l2'", [raw]).unwrap();
-        let old: Vec<String> = env.store.sweep_sessions(sessions_dir.clone()).await.unwrap().into_iter().map(|s| s.id).collect();
-        let new = env.store.sweep_session_ids().await.unwrap();
-        assert_eq!(new, old);
-        assert_eq!(new[1], want_l2);
+        assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
     }
-
     for bad in ["{broken", "[]", r#"{"id":"l2","n":1e999}"#] {
         conn.execute("UPDATE sessions SET summary = ?1 WHERE id = 'l2'", [bad]).unwrap();
         assert!(matches!(env.store.sweep_sessions(sessions_dir.clone()).await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
-        assert!(matches!(env.store.sweep_session_ids().await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
+        assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
     }
     conn.execute("UPDATE sessions SET summary = ?1, newest_file_no = 'bad' WHERE id = 'l2'", [&original_l2]).unwrap();
     assert!(matches!(env.store.sweep_sessions(sessions_dir.clone()).await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
-    assert!(matches!(env.store.sweep_session_ids().await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
-    conn.execute("UPDATE sessions SET newest_file_no = 0 WHERE id = 'l2'", []).unwrap();
     assert_eq!(env.store.sweep_session_ids().await.unwrap(), expected);
+    conn.execute("UPDATE sessions SET newest_file_no = 0 WHERE id = 'l2'", []).unwrap();
+
+    // An id that cannot be read fails the whole list.
+    conn.execute("UPDATE sessions SET id = CAST('l2' AS BLOB) WHERE id = 'l2'", []).unwrap();
+    assert!(matches!(env.store.sweep_session_ids().await, Err(DbError::Sqlite(rusqlite::Error::InvalidColumnType(..)))));
 
     // Completeness gate (`Need::All`): waits while held, fails on recovery failure and closed store.
     let gated = Env::new();
