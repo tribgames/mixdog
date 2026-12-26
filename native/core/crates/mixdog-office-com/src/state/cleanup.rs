@@ -11,6 +11,7 @@ use super::ownership_text;
 use crate::host::Closed;
 use crate::identity::Ownership;
 use crate::office::Env;
+use crate::office::application_unused;
 use crate::office::close_office_document;
 use crate::office::office_document_count;
 use crate::office::save_document;
@@ -71,7 +72,7 @@ pub fn close_session_state(state: &mut SessionState, save: bool, env: &Env<'_>) 
     Ok(close_state(state, env))
 }
 
-/// The cleanup itself: close only an owned document, quit only an owned application whose collection is empty, release,
+/// The cleanup itself: close only an owned document, quit only an owned application that nobody uses, release,
 /// chart Excel cleanup for a deck, then confirm (and for a background application enforce) that the process is gone.
 pub(crate) fn close_state(state: &mut SessionState, env: &Env<'_>) -> Cleanup {
     let mut errors: Vec<String> = Vec::new();
@@ -97,28 +98,34 @@ pub(crate) fn close_state(state: &mut SessionState, env: &Env<'_>) -> Cleanup {
         state.document = None;
     }
     let owns_application = state.ownership == Ownership::Owned && state.owns_application;
-    let mut empty = false;
+    let mut unused = false;
     if owns_application && let Some(app) = &state.app {
-        match office_document_count(app, &state.format) {
-            Ok(count) => empty = count == 0,
+        // A visible session shows its application itself: only its documents tell whether it is still used.
+        let asked = if state.mode == super::Mode::Background {
+            application_unused(env, app, &state.format, state.chart_excel.own_window())
+        } else {
+            office_document_count(app, &state.format).map(|count| count == 0)
+        };
+        match asked {
+            Ok(answer) => unused = answer,
             Err(error) => errors.push(format!("Application document count unavailable: {}", error.message())),
         }
     }
     match &state.app {
-        Some(app) if owns_application && empty => match app.call("Quit", &[]) {
+        Some(app) if owns_application && unused => match app.call("Quit", &[]) {
             Ok(_) => result.application_quit = true,
             Err(error) => errors.push(format!("Application quit failed: {}", error.message())),
         },
         Some(_) => result.application_retained = true,
         None => {}
     }
-    if (result.document_closed || result.detached) && (!owns_application || !empty || result.application_quit) {
+    if (result.document_closed || result.detached) && (!owns_application || !unused || result.application_quit) {
         state.app = None;
     }
     if state.format == "pptx" {
-        state.chart_excel.close(owns_application && empty, env);
+        state.chart_excel.close(owns_application && unused, env);
     }
-    if owns_application && empty && state.app_pid > 0 {
+    if owns_application && unused && state.app_pid > 0 {
         confirm_process_exit(state, env, &mut result, &mut errors);
     }
     result.errors = errors;
@@ -126,25 +133,28 @@ pub(crate) fn close_state(state: &mut SessionState, env: &Env<'_>) -> Cleanup {
 }
 
 /// The part of the cleanup that looks at the application's process: gone, or the same process (never another one that
-/// reused the id), waited for, and killed only when it is an isolated background application that accepted `Quit`.
+/// reused the id), waited for, and killed only when it is an isolated background application that accepted `Quit` and shows no
+/// window: a file the user opened in it since then has one. A process that was not identified is only waited for.
 fn confirm_process_exit(state: &mut SessionState, env: &Env<'_>, result: &mut Cleanup, errors: &mut Vec<String>) {
     let platform = env.platform;
     let pid = state.app_pid;
     if !platform.process_exists(pid) {
         result.process_exited = Some(true);
+    } else if !state.app_identified {
+        result.process_exited = platform.wait_for_exit(pid, EXIT_WAIT_MS).then_some(true);
     } else if state.app_start_ticks <= 0 || platform.process_start_ticks(pid) != state.app_start_ticks {
         errors.push("Application process identity changed; forced cleanup refused.".to_owned());
     } else {
         let mut exited = platform.wait_for_exit(pid, EXIT_WAIT_MS);
         result.process_exited = Some(exited);
         let mut confirmed = true;
-        if !exited && result.application_quit && state.mode == super::Mode::Background {
-            if platform.kill_process(pid) {
+        if !exited && result.application_quit && state.mode == super::Mode::Background && platform.visible_window_count_for_process(pid) == 0 {
+            if platform.kill_process(pid, state.app_start_ticks) {
                 result.forced_process_cleanup = true;
                 exited = platform.wait_for_exit(pid, KILL_WAIT_MS);
                 result.process_exited = Some(exited);
             } else {
-                errors.push("Application exit confirmation failed: Access is denied".to_owned());
+                errors.push("Application exit confirmation failed: the process could not be ended".to_owned());
                 confirmed = false;
             }
         }

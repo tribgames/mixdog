@@ -242,9 +242,9 @@ impl HostPacer {
                 let result = operation.await;
                 let mut next = Instant::now() + HOST_INTERVAL;
                 if let Err(error) = &result
-                    && !error.retry_after.is_zero()
+                    && let Some(asked) = Instant::now().checked_add(error.retry_after)
                 {
-                    next = next.max(Instant::now() + error.retry_after);
+                    next = next.max(asked);
                 }
                 *gate.ready_at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
                 result
@@ -347,7 +347,7 @@ impl Pipeline {
                         last = Some(error);
                         break;
                     }
-                    if Instant::now() + delay >= deadline {
+                    if Instant::now().checked_add(delay).is_none_or(|at| at >= deadline) {
                         return Err(error);
                     }
                     last = Some(error);

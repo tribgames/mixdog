@@ -6,6 +6,7 @@ use mixdog_office_com::office::Env;
 use mixdog_office_com::office::ScriptedApplications;
 use mixdog_office_com::platform::FakePlatform;
 use mixdog_office_com::platform::FakeWindow;
+use mixdog_office_com::platform::Platform;
 use mixdog_office_com::ppt::edit::Editor;
 use mixdog_office_com::ps::Value;
 use mixdog_office_com::ps::json::to_json;
@@ -128,8 +129,11 @@ impl World {
 
 /// One operation through the editor over the fake: the record it answers as text, or the refusal's message.
 fn apply_in(world: &World, document: &Obj, op: &Json, allow_ui_activation: bool) -> Result<String, String> {
-    let mut chart_excel = ChartExcel::default();
-    let mut context = EditContext { env: world.env(), chart_excel: &mut chart_excel };
+    apply_tracking(world, &mut ChartExcel::default(), document, op, allow_ui_activation)
+}
+
+fn apply_tracking(world: &World, chart_excel: &mut ChartExcel, document: &Obj, op: &Json, allow_ui_activation: bool) -> Result<String, String> {
+    let mut context = EditContext { env: world.env(), chart_excel };
     Editor
         .apply_operation(&mut context, document, &request(op), false, allow_ui_activation)
         .map(|record| record.map_or_else(String::new, |record| text_of(&record)))
@@ -550,6 +554,11 @@ fn add_table_sizes_the_grid_fills_the_cells_and_rules_the_edges_in_a_second_pass
 /// The calls of `set_chart_data` up to the chart type: the shape, the accents read before the refresh (none: no series), the
 /// one point written to the embedded workbook and bound, the series, and the chart's type.
 fn chart_data_written(log: &mut Log, chart_type: i32) {
+    chart_data_written_in(log, chart_type, 0);
+}
+
+/// The same, in the Excel whose window is `hwnd`.
+fn chart_data_written_in(log: &mut Log, chart_type: i32, hwnd: i32) {
     log.slide(1, 3);
     log.shape(3, 1, 4, 5);
     log.get(5, "HasChart", b(true));
@@ -569,7 +578,7 @@ fn chart_data_written(log: &mut Log, chart_type: i32) {
     log.get(11, "Name", s("Sheet1"));
     log.call(6, "SetSourceData", vec![s("='Sheet1'!$A$1:$B$2"), i4(2)], empty());
     log.get(9, "Application", obj(14));
-    log.get(14, "Hwnd", i4(0));
+    log.get(14, "Hwnd", i4(hwnd));
     log.call(6, "Refresh", vec![], empty());
     log.call(6, "Axes", vec![i4(1), i4(1)], obj(15));
     log.put(15, "CategoryType", i4(2));
@@ -586,6 +595,11 @@ fn chart_data_written(log: &mut Log, chart_type: i32) {
 
 /// The calls after the chart's own fields: the data sheet closed and the points' colours (none given).
 fn chart_data_closed(log: &mut Log) {
+    chart_data_closed_in(log, 1);
+}
+
+/// The same, with `workbooks` left in the Excel; an empty one is told to quit.
+fn chart_data_closed_in(log: &mut Log, workbooks: i32) {
     log.get(6, "ChartData", obj(8));
     log.get(8, "Workbook", obj(9));
     log.get(9, "Application", obj(14));
@@ -593,7 +607,12 @@ fn chart_data_closed(log: &mut Log) {
     log.get(7, "Count", i4(1));
     log.call(9, "Close", vec![b(true)], empty());
     log.get(14, "Workbooks", obj(19));
-    log.get(19, "Count", i4(1));
+    log.get(19, "Count", i4(workbooks));
+    if workbooks == 0 {
+        log.get(14, "Hwnd", i4(CHART_WINDOW));
+        log.put(14, "DisplayAlerts", b(false));
+        log.call(14, "Quit", vec![], empty());
+    }
     log.call(6, "SeriesCollection", vec![], obj(7));
     log.get(7, "Count", i4(1));
 }
@@ -664,4 +683,80 @@ fn set_chart_data_refuses_a_category_order_on_a_chart_that_is_not_horizontal_bar
         Err("set_chart_data categoryOrder orders a horizontal bar chart's categories; this chart is not one".to_owned())
     );
     fake.finish();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The Excel of a chart and the Excel of the user.
+
+const CHART_WINDOW: i32 = 77;
+const CHART_EXCEL: i32 = 700;
+const USERS_EXCEL: i32 = 800;
+
+/// A world where the chart's Excel and the user's both start after the edit has begun.
+fn two_excels() -> World {
+    let world = World::new();
+    let mut window = FakeWindow::new(i64::from(CHART_WINDOW), CHART_EXCEL, "XLMAIN", "Chart in Microsoft PowerPoint");
+    window.visible = false;
+    world.platform.add_window(window);
+    world.platform.add_process_after_listings(2, CHART_EXCEL, "EXCEL", 1_000);
+    world.platform.add_process_after_listings(2, USERS_EXCEL, "EXCEL", 1_001);
+    world
+}
+
+/// The question of the session's cleanup: how many workbooks the chart's Excel holds.
+fn workbooks_counted(log: &mut Log, workbooks: i32) {
+    log.get(14, "Workbooks", obj(19));
+    log.get(19, "Count", i4(workbooks));
+}
+
+#[test]
+fn an_excel_the_user_starts_during_a_chart_edit_is_not_the_edits_to_end() {
+    let world = two_excels();
+    let mut log = Log::default();
+    chart_data_written_in(&mut log, 51, CHART_WINDOW);
+    chart_data_closed_in(&mut log, 0);
+    log.get_fails(14, "Workbooks", "The object invoked has disconnected from its clients.");
+    let fake = log.fake();
+    let mut chart_excel = ChartExcel::default();
+    apply_tracking(&world, &mut chart_excel, &fake.object(1), &chart_data_op(json!({})), true).expect("edited");
+    assert_eq!(chart_excel.process_ids(), [CHART_EXCEL], "only the process of the chart workbook's own application");
+    chart_excel.close(true, &world.env());
+    assert!(world.platform.process_exists(USERS_EXCEL), "the user's Excel is still running");
+    fake.finish();
+}
+
+#[test]
+fn a_chart_edit_that_fails_half_way_ends_only_its_own_empty_excel() {
+    let world = two_excels();
+    let mut log = Log::default();
+    chart_data_written_in(&mut log, 57, CHART_WINDOW);
+    workbooks_counted(&mut log, 0);
+    log.put(14, "DisplayAlerts", b(false));
+    log.call(14, "Quit", vec![], empty());
+    let fake = log.fake();
+    let mut chart_excel = ChartExcel::default();
+    apply_tracking(&world, &mut chart_excel, &fake.object(1), &chart_data_op(json!({"categoryOrder": "sideways"})), true).expect_err("refused");
+    chart_excel.close(true, &world.env());
+    assert!(world.platform.process_exists(USERS_EXCEL), "the user's Excel is still running");
+    fake.finish();
+}
+
+#[test]
+fn a_file_the_user_opened_in_the_charts_excel_keeps_that_excel_running() {
+    for fails in [false, true] {
+        let world = two_excels();
+        let mut log = Log::default();
+        chart_data_written_in(&mut log, if fails { 57 } else { 51 }, CHART_WINDOW);
+        if !fails {
+            chart_data_closed(&mut log);
+        }
+        workbooks_counted(&mut log, 1);
+        let fake = log.fake();
+        let mut chart_excel = ChartExcel::default();
+        let op = chart_data_op(if fails { json!({"categoryOrder": "sideways"}) } else { json!({}) });
+        assert_eq!(apply_tracking(&world, &mut chart_excel, &fake.object(1), &op, true).is_err(), fails);
+        chart_excel.close(true, &world.env());
+        assert!(world.platform.process_exists(CHART_EXCEL), "neither quit nor killed with the user's file in it");
+        fake.finish();
+    }
 }

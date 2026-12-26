@@ -558,12 +558,22 @@ export function createCapabilityLane({ protocol }: { protocol: CapabilityProtoco
             approvalSurface(candidate as Parameters<typeof approvalSurface>[0]) === sessionId)
         );
       }) as { id: string | number; params: { threadId: string } } | undefined;
-      if (!asked) return false;
+      // A question of a session this chat handed work to is shown here as a copy under its card id: the core answers it by the chat.
+      const copied = asked
+        ? undefined
+        : (pendingApprovals().find((candidate) => {
+            const { id: requestId, params } = candidate as {
+              id: string | number;
+              params?: { card?: { id?: unknown; kind?: unknown } };
+            };
+            return params?.card?.kind === 'question' && (String(requestId) === id || params.card.id === id);
+          }) as { params: { card: { id: string } } } | undefined);
+      if (!asked && !copied) return false;
       const { device: _device, ...answer } = decision;
       // Answered once the core's thread took the decision or another one had: `accepted` is false for the card that lost.
       const answered = await request('thread/approval/answer', {
-        threadId: asked.params.threadId,
-        approvalId: String(asked.id),
+        threadId: asked ? asked.params.threadId : sessionId,
+        approvalId: asked ? String(asked.id) : copied?.params.card.id,
         result: answer,
       });
       return (answered as { accepted?: unknown } | null)?.accepted === true;

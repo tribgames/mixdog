@@ -2,7 +2,7 @@
 //! - **A member's approval** is answered through the session's one decision path
 //!   (`SessionDirectory::answer_member_approval`).
 //! - **A handed-off question** is answered through the member's own copy
-//!   (`HandoffQuestionsHub::finish_question`, Node's `finishToolApproval` of that runtime).
+//!   (`HandoffQuestionsHub::handed_question`, Node's `finishToolApproval` of that runtime).
 //! - **The members' questions** are read from their threads' approvals sections
 //!   (`handoffQuestions`).
 //! - **A room's view** goes out as its log thread's `roomView` section
@@ -19,6 +19,7 @@ use std::sync::Weak;
 use async_trait::async_trait;
 use mixdog_app_protocol::v2::thread::ThreadRoomView;
 use mixdog_core_api::ids::ThreadId;
+use mixdog_core_api::thread::Decision;
 use mixdog_core_base::rooms::ids::room_member_session_id;
 use mixdog_core_rooms::rooms::live::ApprovalAnswer;
 use mixdog_core_rooms::rooms::live::ExchangeView;
@@ -26,12 +27,11 @@ use mixdog_core_rooms::rooms::live::LiveRooms;
 use mixdog_core_rooms::rooms::live::RoomApprovals;
 use mixdog_core_session::session::RoomMemberEvents;
 use mixdog_core_session::session::SessionDirectory;
-use mixdog_core_session::session::delegated_host::Answered;
 use mixdog_core_session::session::room_approval::RoomViewState;
 use mixdog_core_session::session::room_approval::room_view;
 use mixdog_core_session::session::runtime_hooks::HandoffQuestionsHub;
+use mixdog_core_session::session::runtime_hooks::RuntimeHooks;
 use mixdog_core_session::session::thread_list::RoomSummaries;
-use serde_json::Map;
 use serde_json::Value;
 use serde_json::json;
 
@@ -75,26 +75,6 @@ impl crate::run_host::late::Bound for SessionRoomApprovals {
     }
 }
 
-/// `resolveToolApproval(id, decision)` (`tui/session/session-api/lifecycle.mjs:64-79`): the
-/// arguments `finishToolApproval` is called with. `extra` is `humanDecisionFields` (`:15-22`).
-fn answered_of(device: String, decision: &Value) -> Answered {
-    let approved = decision == &Value::Bool(true) || decision.get("approved") == Some(&Value::Bool(true));
-    let reason = match decision.get("reason").and_then(Value::as_str).filter(|reason| !reason.is_empty()) {
-        Some(reason) => reason.to_owned(),
-        None => (if approved { "approved by user" } else { "denied by user" }).to_owned(),
-    };
-    let extra: Map<String, Value> =
-        ["response", "editedArgs", "remember", "scope"].iter().filter_map(|key| decision.get(*key).map(|value| ((*key).to_owned(), value.clone()))).collect();
-    Answered {
-        approved,
-        reason,
-        device,
-        answers: decision.get("answers").cloned(),
-        reply: decision.get("reply").filter(|reply| reply.is_string()).cloned(),
-        extra: (!extra.is_empty()).then_some(Value::Object(extra)),
-    }
-}
-
 #[async_trait]
 impl RoomApprovals for SessionRoomApprovals {
     async fn approve(&self, session_id: &str, answer: ApprovalAnswer) -> Result<bool, String> {
@@ -106,8 +86,10 @@ impl RoomApprovals for SessionRoomApprovals {
     }
 
     async fn answer_question(&self, member_session: &str, answer: ApprovalAnswer) -> Result<bool, String> {
-        let answered = answered_of(answer.device.clone(), &answer.result);
-        Ok(self.questions.finish_question(&ThreadId::from(member_session.to_owned()), answer.request.as_str(), &answered).unwrap_or(false))
+        let member = ThreadId::from(member_session.to_owned());
+        let Some(owner) = self.questions.handed_question(&member, answer.request.as_str()) else { return Ok(false) };
+        let ApprovalAnswer { request, connection, device, connection_kind, origin, result } = answer;
+        owner(Decision { request, connection, device, connection_kind, origin, result }).await.map_err(|error| error.to_string())
     }
 
     /// A member thread that is not loaded runs no session and holds no copies (Node's rows of it

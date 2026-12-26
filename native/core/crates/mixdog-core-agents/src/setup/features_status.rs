@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_config::config::Settings;
 use mixdog_tools::orch::util::PortError;
@@ -14,6 +13,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::domain_settings::DomainCalls;
+use super::domain_settings::refused;
 use super::status::StatusReader;
 
 /// `FEATURE_STATUS_KEYS` and `FEATURE_EXTRA_STATUS_KEYS`.
@@ -33,10 +33,6 @@ pub struct FeatureStatus {
     domains: Arc<dyn DomainCalls>,
     settings: Settings,
     activity: Arc<dyn FeatureActivity>,
-}
-
-fn refused(error: CoreError) -> PortError {
-    PortError::Failed { capability: "setup".into(), message: format!("{error:?}") }
 }
 
 impl FeatureStatus {

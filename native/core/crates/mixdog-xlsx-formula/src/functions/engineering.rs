@@ -241,19 +241,19 @@ fn bit_operation(name: &str, x: &V, y: &V) -> Result<V, Failure> {
     if x < 0.0 || m::floor(x) != x || x > 281474976710655.0 || if shift { m::abs(y) > 53.0 } else { y < 0.0 || m::floor(y) != y || y > 281474976710655.0 } {
         return Ok(V::Error(E::Num));
     }
-    let a = int32(x);
-    let b = int32(y);
+    if shift {
+        let left = (name == "BITLSHIFT") == (y >= 0.0);
+        let factor = m::pow(2.0, m::abs(y).trunc());
+        let out = if left { x * factor } else { m::floor(x / factor) };
+        return Ok(if out > 281474976710655.0 { V::Error(E::Num) } else { V::Number(out) });
+    }
+    let (a, b) = (x as u64, y as u64);
     let out = match name {
         "BITAND" => a & b,
         "BITOR" => a | b,
-        "BITXOR" => a ^ b,
-        _ => {
-            let left = (name == "BITLSHIFT") == (y >= 0.0);
-            let count = (int32(if y >= 0.0 { y } else { -y }) as u32) & 31;
-            if left { a.wrapping_shl(count) } else { a >> count }
-        }
+        _ => a ^ b,
     };
-    Ok(V::Number(f64::from(out)))
+    Ok(V::Number(out as f64))
 }
 fn run(name: &str, a: &[V]) -> Result<V, Failure> {
     let (x, y, z) = (arg(a, 0), arg(a, 1), arg(a, 2));
@@ -295,10 +295,11 @@ fn run(name: &str, a: &[V]) -> Result<V, Failure> {
             Ok(V::Number(if to_js_number(&n) >= to_js_number(&step) { 1.0 } else { 0.0 }))
         }
         "ERF" => {
-            let (Ok(x), Ok(_)) = (num(&x), num(&y)) else {
+            let (Ok(lower), Ok(upper)) = (num(&x), num(&y)) else {
                 return Ok(V::Error(E::Value));
             };
-            Ok(V::Number(erf(&V::Number(x))))
+            let lower = erf(&V::Number(lower));
+            Ok(V::Number(if matches!(y, V::Undefined) { lower } else { erf(&V::Number(upper)) - lower }))
         }
         "ERFC" => {
             if is_nan_of(&x) {

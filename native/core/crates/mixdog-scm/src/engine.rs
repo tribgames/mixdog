@@ -81,7 +81,7 @@ impl Scm {
         Arc::new(Self {
             inspector: Arc::new(GitInspector::new(git.clone(), scratch_dir.join("review"))),
             git,
-            github: Arc::new(GhClient::new(runner, locks.clone())),
+            github: Arc::new(GhClient::new(runner, locks.clone(), lane)),
             scratch_dir,
             commit_root: std::env::temp_dir(),
             locks,

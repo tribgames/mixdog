@@ -601,7 +601,13 @@ pub fn set_slide_notes(zip: &mut Package, slides: &[SlideRef], number: &Value, t
         .filter(|value| *value != 0.0 && !value.is_nan());
     let ordinal = from_name.unwrap_or_else(|| to_number(number));
     let part = if linked.is_empty() {
-        format!("ppt/notesSlides/notesSlide{}.xml", crate::slide_shapes::num(ordinal))
+        let numbered = format!("ppt/notesSlides/notesSlide{}.xml", crate::slide_shapes::num(ordinal));
+        // A slide that was moved keeps its notes part, so the slide's own number can be taken.
+        if zip.file(&numbered).is_none() {
+            numbered
+        } else {
+            format!("ppt/notesSlides/notesSlide{}.xml", next_ordinal(zip, "ppt/notesSlides/notesSlide", ".xml"))
+        }
     } else {
         posix::normalize(&posix::join(&[&posix::dirname(&slide.path), &linked]))
     };

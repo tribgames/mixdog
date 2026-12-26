@@ -194,14 +194,27 @@ impl SessionDirectory {
     }
 
     /// `thread/approval/answer` (Node's `resolveToolApprovalForSession`, session-host-lifecycle.ts:1086): a card's decision, answered
-    /// once the thread took it. `accepted` false for a thread that is not loaded, an approval it does not wait on, or one another
-    /// decision resolved first.
+    /// once the thread took it, or the answer to a question copied to the thread, taken to the session that asked. `accepted` false
+    /// for a thread that is not loaded, an approval it does not wait on, or one another decision resolved first.
     pub(super) async fn answer_approval(&self, req: &CoreRequest) -> Result<Reply, CoreError> {
         let (params, id, connection) = answer_request(req, |params: &ThreadApprovalAnswerParams| params.approval_id.as_str())?;
         // An answer that stored a standing grant (`remember` agent/always) tells every client its permissions changed
         // (approval-grant-change.ts): `notifySettingsChanged('permissions')`, issued once the host accepted it and reaching clients
         // after the answer (the reply is queued first, as Node's later-turn operation).
         let remembered = matches!(params.result.get("remember").and_then(Value::as_str), Some("agent" | "always"));
+        if let Some(answer) = self.deps().runtime_hooks.handed_question(&params.thread_id, &id) {
+            let device = self.deps().devices.describe(connection);
+            let decision = Decision {
+                request: ServerRequestId(id),
+                connection,
+                device: device.device,
+                connection_kind: device.kind,
+                origin: req.ctx.origin,
+                result: params.result,
+            };
+            let accepted = answer(decision).await?;
+            return Ok(Reply::Value(serde_json::to_value(ThreadApprovalAnswerResponse { accepted }).expect("protocol types serialize")));
+        }
         let accepted = match self.handle(&params.thread_id) {
             None => false,
             Some(handle) => {

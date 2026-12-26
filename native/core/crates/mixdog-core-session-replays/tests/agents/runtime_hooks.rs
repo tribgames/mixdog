@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use mixdog_app_protocol::v2::thread::ThreadApprovals;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_core_ports::ports::threads::{FencedPatch, HeaderStored, HeaderWrite, RunFence, Section, ThreadState, held_of, patch_at_rest};
-use mixdog_core_session::session::delegated_host::{Answered, Delegated, DelegatedApprovalHost};
+use mixdog_core_session::session::delegated_host::{Delegated, DelegatedApprovalHost};
 use mixdog_core_session::session::runtime_hooks::{HandoffQuestionsHub, RuntimeHooks};
 use mixdog_store::schema::record::Header;
 use mixdog_tools::orch::util::PortError;
@@ -64,7 +64,7 @@ fn question(id: &str, to: &str) -> Delegated {
         id: id.into(),
         session_id: to.into(),
         request: json!({ "id": id, "kind": "question", "sessionId": "task" }),
-        answer: Arc::new(|answered: &Answered| answered.approved),
+        answer: Arc::new(|_| Box::pin(async { Ok(true) })),
     }
 }
 
@@ -75,7 +75,7 @@ async fn a_runtime_that_starts_before_the_feed_is_bound_holds_nothing() {
     hub.started(&ThreadId::from("home".to_owned()), 1);
     host.delegate_approval(question("q1", "home"));
     assert!(host.delegated_approvals_for("home").len() == 1);
-    assert_eq!(hub.finish_question(&ThreadId::from("home".to_owned()), "q1", &Answered::default()), None);
+    assert!(hub.handed_question(&ThreadId::from("home".to_owned()), "q1").is_none());
 }
 
 /// A thread closed and reopened at once: the new runtime starts before the old one's stop lands. That stop names the old runtime
@@ -90,9 +90,8 @@ async fn a_late_stop_of_the_previous_runtime_keeps_the_reopened_runtimes_questio
     hub.started(&thread, 2);
     hub.stopped(&thread, 1);
     host.delegate_approval(question("q1", "home"));
-    let answered = Answered { approved: true, ..Answered::default() };
-    assert_eq!(hub.finish_question(&thread, "q1", &answered), Some(true), "the reopened runtime still shows its questions");
+    assert!(hub.handed_question(&thread, "q1").is_some(), "the reopened runtime still shows its questions");
     hub.stopped(&thread, 2);
     host.delegate_approval(question("q2", "home"));
-    assert_eq!(hub.finish_question(&thread, "q2", &answered), None, "its own stop drops them");
+    assert!(hub.handed_question(&thread, "q2").is_none(), "its own stop drops them");
 }

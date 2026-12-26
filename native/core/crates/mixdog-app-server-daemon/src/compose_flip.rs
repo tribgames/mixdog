@@ -1765,6 +1765,18 @@ impl mixdog_core_session::session::runtime_hooks::RuntimeHooks for SavedLoginRun
         self.inner.stopped(thread, runtime);
         self.clock.runtime_stopped(thread, runtime);
     }
+
+    fn question_asked(&self, asked: mixdog_core_session::session::delegated_host::Delegated, copy_for: mixdog_core_session::session::delegated_host::CopyFor) {
+        self.inner.question_asked(asked, copy_for);
+    }
+
+    fn question_settled(&self, id: &str, result: &serde_json::Value) {
+        self.inner.question_settled(id, result);
+    }
+
+    fn handed_question(&self, chat: &mixdog_core_api::ids::ThreadId, id: &str) -> Option<mixdog_core_session::session::delegated_host::Answer> {
+        self.inner.handed_question(chat, id)
+    }
 }
 
 /// Section 1 of `real_core`: the one section state, the first-start retirement of shipped copies, the config and its separations.
@@ -3003,7 +3015,14 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         ))),
         visualize_panes: visualize_panes.clone(),
         browser_input: browser_input.clone(),
-        instructions_changed: crate::domain_seams::profile_changes::InstructionsAnnounce::new(gauge.clone(), Arc::default()),
+        instructions_changed: crate::domain_seams::profile_changes::InstructionsAnnounce::new(
+            gauge.clone(),
+            agent_profile.clone(),
+            Arc::new({
+                let config = config.clone();
+                move || config.announce_kept_elsewhere()
+            }),
+        ),
         plugins: PluginSeams {
             host: extension_host.clone(),
             git: crate::domain_seams::git::ProcessGit::new(b.tidy_processes.clone(), tokio::runtime::Handle::current(), b.data_dir.clone()),
@@ -4210,6 +4229,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
     let route_facts: Arc<dyn mixdog_core::run_host::route_change::RouteFacts> = route_facts_ai.clone();
     let delegated = mixdog_core_session::session::delegated_host::DelegatedApprovalHost::new(); // also the hub below and `HostHandoffs`
     let handoff_hub = mixdog_core_session::session::runtime_hooks::HandoffQuestionsHub::new(delegated.clone()); // `SessionDeps.runtime_hooks`; the room approvals ask the same hub
+    handoff_hub.bind(Arc::new(LateThreads(late.clone()))).map_err(|_| ComposeError::AlreadyBound("handoff questions feed"))?;
     let late_agent_status = Arc::new(crate::late_session::LateAgentStatus::default()); // `SessionDeps.agent_status`, bound once the agent registry and the shell jobs exist
     let late_turn_admission = Arc::new(crate::late_session::LateTurnAdmission::default()); // `SessionDeps.turn_admission`, bound with the session workspaces
     let late_live_workspace = Arc::new(crate::late_session::LateLiveWorkspace::default()); // `SessionDeps.live_workspace`, bound with the session workspaces
@@ -4780,6 +4800,7 @@ pub async fn real_core(b: Built) -> Result<Real, ComposeError> {
         }));
     }
     let worktree_task = worktree_maintenance.start(&maintenance_schedule, &now_ms, b.log.line_log(), worktree_stop.clone());
+    crate::op_retention::register(&maintenance_schedule, b.gates.clone(), &now_ms, b.log.line_log());
     let maintenance_loop = maintenance_schedule.start(mixdog_core_base::maintenance::DEFAULT_TICK, now_ms.clone(), maintenance_stop.clone());
     // Not in a run's core (`mixdog exec`): it lives for one turn, on a data folder of its own.
     if b.acp_data_dir.is_none() {

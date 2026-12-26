@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mixdog_core_api::CoreError;
 use mixdog_core_api::ids::ThreadId;
 use mixdog_tools::orch::util::PortError;
 use serde_json::Map;
@@ -13,6 +12,7 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::domain_settings::DomainCalls;
+use super::domain_settings::refused;
 use super::settings::truthy;
 use super::status::StatusReader;
 
@@ -21,13 +21,6 @@ const DOMAINS: &[&str] =
 
 pub struct ConfigStatus {
     domains: Arc<dyn DomainCalls>,
-}
-
-fn refused(error: CoreError) -> PortError {
-    match error {
-        CoreError::DomainError { message: Some(message), .. } => PortError::Failed { capability: "setup".into(), message: message.to_string() },
-        other => PortError::Failed { capability: "setup".into(), message: format!("{other:?}") },
-    }
 }
 
 /// `{ ...value }` of a getter's answer; a missing or non-object answer spreads nothing.

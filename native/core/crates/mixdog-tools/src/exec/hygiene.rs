@@ -60,7 +60,10 @@ fn rewrite_msys_drive_paths(src: &str) -> (String, bool) {
         let (start, end) = (mask[..whole.start].chars().count(), mask[..whole.end].chars().count());
         out.extend(&src_chars[last..start]);
         let (pre, drive, rest) = (m.get(1).unwrap_or(""), m.get(2).unwrap_or(""), m.get(3).unwrap_or(""));
-        out.push_str(&format!("{pre}{}:\\{}", drive.to_uppercase(), rest.replace('/', "\\")));
+        // The mask tells the path's own separators; its text is the command's.
+        let from = end - rest.chars().count();
+        let rest: String = rest.chars().zip(&src_chars[from..end]).map(|(shown, own)| if shown == '/' { '\\' } else { *own }).collect();
+        out.push_str(&format!("{pre}{}:\\{rest}", drive.to_uppercase()));
         last = end;
         changed = true;
     }
@@ -123,6 +126,15 @@ mod tests {
             ] {
                 assert_eq!(preflight(command, name), (want.to_owned(), None), "{command:?} {name}");
             }
+        }
+    }
+
+    #[test]
+    fn a_rewritten_path_keeps_its_escaped_and_quoted_characters() {
+        for (command, want) in
+            [("ls /c/my` dir/a.txt", "ls C:\\my` dir\\a.txt"), ("ls /c/it`'s/a", "ls C:\\it`'s\\a"), ("ls /c/a\"b c\"/d", "ls C:\\a\"b c\"\\d")]
+        {
+            assert_eq!(preflight(command, "pwsh.exe"), (want.to_owned(), None), "{command:?}");
         }
     }
 

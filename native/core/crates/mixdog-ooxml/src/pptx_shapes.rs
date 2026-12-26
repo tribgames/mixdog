@@ -666,12 +666,16 @@ pub fn set_table_cell_style(zip: &mut Package, slides: &[SlideRef], op: &Value) 
     if !shape.xml.contains("<a:tbl>") {
         return Err(format!("{} is not a table", describe()));
     }
-    let rows: Vec<String> = compiled(r"<a:tr\b[^>]*>[\s\S]*?</a:tr>", "g").find_iter(&shape.xml).map(|found| shape.xml[found].to_owned()).collect();
+    let rows: Vec<_> = compiled(r"<a:tr\b[^>]*>[\s\S]*?</a:tr>", "g").find_iter(&shape.xml).collect();
     let cell_pattern = compiled(r"<a:tc\b[^>]*?(?:/>|>[\s\S]*?</a:tc>)", "g");
-    let row = position(op.get("row")).and_then(|index| rows.get(index));
-    let cells: Vec<String> = row.map(|row| cell_pattern.find_iter(row).map(|found| row[found].to_owned()).collect()).unwrap_or_default();
-    let (Some(row), Some(cell)) = (row, position(op.get("col")).and_then(|index| cells.get(index))) else {
-        let columns = rows.first().map_or(0, |first| compiled(r"<a:tc\b", "g").find_iter(first).count());
+    let row = position(op.get("row")).and_then(|index| rows.get(index).cloned());
+    // Where the cell stands in the shape: rows and cells can read the same.
+    let cell = row.and_then(|row| {
+        let found = cell_pattern.find_iter(&shape.xml[row.clone()]).nth(position(op.get("col"))?)?;
+        Some(row.start + found.start..row.start + found.end)
+    });
+    let Some(cell) = cell else {
+        let columns = rows.first().map_or(0, |first| compiled(r"<a:tc\b", "g").find_iter(&shape.xml[first.clone()]).count());
         return Err(format!(
             "PPTX table shape {} is {}x{columns}; row {}, col {} is outside it",
             text_of(op.get("shape")),
@@ -686,7 +690,7 @@ pub fn set_table_cell_style(zip: &mut Package, slides: &[SlideRef], op: &Value) 
         restyle.insert("alignment".to_owned(), alignment);
     }
     let restyle = Value::Object(restyle);
-    let mut styled = replace_first_with(&compiled(r"<a:txBody>([\s\S]*?)</a:txBody>", ""), cell, |body| {
+    let mut styled = replace_first_with(&compiled(r"<a:txBody>([\s\S]*?)</a:txBody>", ""), &shape.xml[cell.clone()], |body| {
         format!("<a:txBody>{}</a:txBody>", restyled_paragraphs(body.get(1).unwrap_or(""), &restyle))
     });
     // `fillColor: null` leaves the cell unfilled, as the Office backend's `Fill.Visible = 0` does.
@@ -709,8 +713,7 @@ pub fn set_table_cell_style(zip: &mut Package, slides: &[SlideRef], op: &Value) 
             filled_cell_properties(found.get(0).unwrap_or(""), &fill, anchor)
         });
     }
-    let next_row = replace_first_text(row, cell, &styled);
-    let updated = replace_first_text(&shape.xml, row, &next_row);
+    let updated = format!("{}{styled}{}", &shape.xml[..cell.start], &shape.xml[cell.end..]);
     write_shape(zip, &slide, &shape, &updated);
     Ok(reply(
         op,

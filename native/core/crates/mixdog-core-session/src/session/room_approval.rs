@@ -574,6 +574,11 @@ pub fn is_delegated(ask: &ApprovalAsk) -> bool {
     DELEGATED_KINDS.contains(&Hook::of(ask).kind())
 }
 
+/// Whether `ask` is a question (`ask_user`), which the chats that handed the session work show a copy of.
+pub(super) fn is_question(ask: &ApprovalAsk) -> bool {
+    matches!(Hook::of(ask), Hook::Question)
+}
+
 /// `requestToolApproval`'s delegation step (`tool-approval.mjs:225-230`, `delegationSurface`): the card of a sub-agent's
 /// request of a delegated kind names who asks, from the top-level chat down (`chain`), and that chat (`surfaceSessionId`).
 pub fn delegate_card(card: &mut Value, surface: &ApprovalSurface) {

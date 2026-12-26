@@ -155,9 +155,9 @@ binary!(
     if d == 0.0 {
         err(E::Div0)
     } else {
-        let m = j::abs(x % d);
-        let m = if x < 0.0 { d - m } else { m };
-        num(if d > 0.0 { m } else { -m })
+        // The remainder takes the divisor's sign; adding 0 turns a negative zero into 0.
+        let m = x % d;
+        num(if m != 0.0 && (m < 0.0) != (d < 0.0) { m + d } else { m + 0.0 })
     }
 );
 binary!(

@@ -21,7 +21,7 @@ use mixdog_core_ports::ports::threads::{Section, ThreadState};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use super::delegated_host::{Answered, ApprovalQueue, Delegated};
+use super::delegated_host::{Answer, ApprovalQueue, Delegated};
 
 /// Where the questions go: the approvals section of the holding thread.
 pub trait QuestionPublisher: Send + Sync {
@@ -113,23 +113,11 @@ impl HandoffQuestions {
         }
     }
 
-    /// The question branch of `finishToolApproval`: the user answered copy `id` here. The answer is
-    /// forwarded to the owner (false when it had already settled), and the copy leaves; the owner's
-    /// settle then withdraws it, which is what keeps it as the answered record. `None`: no such
-    /// copy is held (a record is never answered here).
-    pub fn finish_question(&self, id: &str, answered: &Answered) -> Option<bool> {
-        let mirror = {
-            let lists = self.lists();
-            lists.questions.iter().find(|held| held.id == id)?.mirror.clone()
-        };
-        // Outside the lock: the owner's settle calls `withdraw` on this queue before it returns.
-        let accepted = mirror.is_some_and(|mirror| (mirror.answer)(answered));
-        let mut lists = self.lists();
-        if let Some(at) = lists.questions.iter().position(|held| held.id == id) {
-            lists.questions.remove(at);
-            self.publish(&lists);
-        }
-        Some(accepted)
+    /// The question branch of `finishToolApproval`: the user answers copy `id` here through what this returns. The copy stays until
+    /// the owner settles the question and withdraws it, which is what keeps it as the answered record. `None`: no such copy is held
+    /// (a record is never answered here).
+    pub fn answer_of(&self, id: &str) -> Option<Answer> {
+        self.lists().questions.iter().find(|held| held.id == id)?.mirror.as_ref().map(|mirror| mirror.answer.clone())
     }
 
     /// The closing branch of `denyAllToolApprovals`: the copies and records are dropped unanswered

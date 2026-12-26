@@ -140,6 +140,35 @@ fn notes_visibility_background_and_transition_are_written_to_their_elements() {
 }
 
 #[test]
+fn notes_of_a_moved_slide_are_not_overwritten_by_the_slide_that_took_its_number() {
+    let doc = deck();
+    doc.apply(json!([{ "op": "set_notes", "slide": 1, "text": "First notes" }]));
+    doc.apply(json!([{ "op": "move_slide", "slide": 1, "index": 2 }]));
+    doc.apply(json!([{ "op": "set_notes", "slide": 1, "text": "Second notes" }]));
+    let snapshot = doc.snapshot();
+    assert_eq!((snapshot["slides"][0]["notes"].clone(), snapshot["slides"][1]["notes"].clone()), (json!("Second notes"), json!("First notes")));
+    doc.apply(json!([{ "op": "set_notes", "slide": 2, "text": "First again" }]));
+    let notes = doc.package().names().into_iter().filter(|name| name.starts_with("ppt/notesSlides/notesSlide")).count();
+    assert_eq!(notes, 2, "notes a slide already has are rewritten in place");
+    doc.assert_valid();
+}
+
+#[test]
+fn the_style_of_one_blank_cell_among_identical_ones_lands_in_the_cell_it_names() {
+    let doc = deck();
+    doc.apply(json!([{ "op": "add_table", "slide": 1, "values": [["", "", ""], ["", "", ""], ["", "", ""], ["", "", ""]] }]));
+    doc.apply(json!([{ "op": "set_table_cell_style", "slide": 1, "shape": 1, "row": 4, "col": 2, "properties": { "fillColor": "FFEE01" } }]));
+    let xml = doc.part("ppt/slides/slide1.xml");
+    let marked: Vec<(usize, usize)> = xml
+        .split("</a:tr>")
+        .enumerate()
+        .flat_map(|(row, xml)| xml.split("</a:tc>").enumerate().filter(|(_, cell)| cell.contains("FFEE01")).map(move |(col, _)| (row + 1, col + 1)))
+        .collect();
+    assert_eq!(marked, [(4, 2)], "{xml}");
+    doc.assert_valid();
+}
+
+#[test]
 fn a_table_is_a_graphic_frame_whose_cells_can_be_replaced() {
     let doc = deck();
     doc.apply(json!([{ "op": "add_table", "slide": 1, "values": [["Region", "Sales"], ["North", "1,500"]] }]));

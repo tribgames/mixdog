@@ -1,4 +1,4 @@
-//! The production `EventSink`: a webhook event is delivered as Node's daemon delivers it.
+//! The production `EventSink`: a webhook event is delivered to the conversation set for it.
 //!
 //! Node: `injectAndRecord` (`channels/lib/worker-main.mjs:153-175`, the event queue's inject handler
 //! `:198-201`) strips soft-warn markers from the content and sends the channel notification
@@ -8,8 +8,8 @@
 //! options: { source: 'channel', mode: 'task-notification', origin: 'channel' } })`. Here the submit is the
 //! session directory's one task-notification queue path (`queue_channel_notification`).
 //!
-//! Like Node's fire-and-forget handler the sink never fails the pipeline: a delivery that cannot happen is
-//! logged (`channel-session-router.mjs:18,31`) and the event counts as injected.
+//! A delivery that cannot happen fails the event, never counts as injected: the pipeline tries it again and then files it as
+//! failed, or files it at once when no conversation is set, since nothing changes by waiting.
 
 use std::sync::Arc;
 use std::sync::LazyLock;
@@ -20,6 +20,7 @@ use mixdog_js::JsRegex;
 use mixdog_protocol::ThreadId;
 
 use crate::event_pipeline::EventSink;
+use crate::event_pipeline::InjectFailure;
 
 /// `SOFT_WARN_RE` (`runtime/agent/orchestrator/tool-loop-guard.mjs:14-15`), evaluated as the same ES pattern.
 static SOFT_WARN: LazyLock<JsRegex> = LazyLock::new(|| {
@@ -72,12 +73,12 @@ pub fn model_content(notification: &ChannelNotification) -> String {
 pub type SessionIdFn = Arc<dyn Fn() -> Option<ThreadId> + Send + Sync>;
 
 /// The daemon's `getSessionId: () => null` (`standalone/daemon.mjs:924-929`, "channel-remote session
-/// pinning is retired"): no session, so every notification is logged unavailable and dropped.
+/// pinning is retired"): no conversation is set, so text from outside starts no turn anywhere.
 pub fn daemon_session_id() -> Option<ThreadId> {
     None
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SubmitError {
     /// `typeof service?.submitSession !== 'function'`.
     #[error("no session service")]
@@ -107,19 +108,25 @@ impl ChannelSessions for DirectorySessions {
     }
 }
 
-/// Why a notification was not delivered; the `Display` is Node's log line.
+/// Why a notification was not delivered.
 #[derive(Debug, PartialEq, Eq)]
 pub enum RouteError {
-    Unavailable { session: Option<ThreadId> },
-    Failed { session: ThreadId, source: SubmitError },
+    /// No conversation takes it, now or later.
+    NoSession,
+    Unavailable {
+        session: ThreadId,
+    },
+    Failed {
+        session: ThreadId,
+        source: SubmitError,
+    },
 }
 
 impl std::fmt::Display for RouteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Unavailable { session } => {
-                write!(f, "channel session delivery unavailable session={}", session.as_ref().map_or("none", ThreadId::as_str))
-            }
+            Self::NoSession => f.write_str("No conversation is set for this event."),
+            Self::Unavailable { session } => write!(f, "channel session delivery unavailable session={}", session.as_str()),
             Self::Failed { session, source } => write!(f, "channel session delivery failed session={}: {source}", session.as_str()),
         }
     }
@@ -150,11 +157,11 @@ impl ChannelSessionRouter {
             return Ok(Delivery::Empty);
         }
         let session = (self.session_id)().filter(|id| !mixdog_js::js_trim(id.as_str()).is_empty());
-        let Some(session) = session else { return Err(RouteError::Unavailable { session: None }) };
+        let Some(session) = session else { return Err(RouteError::NoSession) };
         let session = ThreadId::from(mixdog_js::js_trim(session.as_str()));
         match self.sessions.submit(&session, &prompt).await {
             Ok(()) => Ok(Delivery::Submitted(session)),
-            Err(SubmitError::NoService) => Err(RouteError::Unavailable { session: Some(session) }),
+            Err(SubmitError::NoService) => Err(RouteError::Unavailable { session }),
             Err(source) => Err(RouteError::Failed { session, source }),
         }
     }
@@ -171,7 +178,7 @@ impl ChannelEventSink {
         Arc::new(Self { router })
     }
 
-    /// The production wiring: Node daemon's session function, the submit into the (late-bound) session directory.
+    /// The production wiring: the daemon's session function, the submit into the (late-bound) session directory.
     pub fn over_directory(directory: Arc<LateDirectory>) -> Arc<Self> {
         Self::new(ChannelSessionRouter::new(Arc::new(daemon_session_id), Arc::new(DirectorySessions(directory))))
     }
@@ -179,14 +186,14 @@ impl ChannelEventSink {
 
 #[async_trait]
 impl EventSink for ChannelEventSink {
-    async fn inject(&self, _event: &str, prompt: &str) -> Result<(), String> {
+    async fn inject(&self, _event: &str, prompt: &str) -> Result<(), InjectFailure> {
         let options = InjectOptions { instruction: Some(prompt.to_owned()), silent_to_agent: false };
-        if let Some(notification) = inject_and_record(" ", &options)
-            && let Err(error) = self.router.route(&notification).await
-        {
-            tracing::warn!("{error}");
+        let Some(notification) = inject_and_record(" ", &options) else { return Ok(()) };
+        match self.router.route(&notification).await {
+            Ok(_) => Ok(()),
+            Err(error @ RouteError::NoSession) => Err(InjectFailure::Never(error.to_string())),
+            Err(error) => Err(InjectFailure::Later(error.to_string())),
         }
-        Ok(())
     }
 }
 
@@ -198,35 +205,40 @@ mod tests {
 
     use super::*;
 
-    fn lead(id: Option<&str>) -> SessionIdFn {
-        let id = id.map(str::to_owned);
-        Arc::new(move || id.clone().map(ThreadId::from))
-    }
-
     struct Sessions {
-        kind: String,
+        refusal: Option<SubmitError>,
         submits: Mutex<Vec<(String, String)>>,
     }
 
     #[async_trait]
     impl ChannelSessions for Sessions {
         async fn submit(&self, thread: &ThreadId, prompt: &str) -> Result<(), SubmitError> {
-            if self.kind == "none" {
-                return Err(SubmitError::NoService);
-            }
             self.submits.lock().unwrap().push((thread.as_str().to_owned(), prompt.to_owned()));
-            if self.kind == "throws" { Err(SubmitError::Refused("boom".into())) } else { Ok(()) }
+            self.refusal.clone().map_or(Ok(()), Err)
         }
     }
 
+    async fn injected(session: SessionIdFn, refusal: Option<SubmitError>) -> (Result<(), InjectFailure>, Vec<(String, String)>) {
+        let sessions = Arc::new(Sessions { refusal, submits: Mutex::default() });
+        let sink = ChannelEventSink::new(ChannelSessionRouter::new(session, sessions.clone()));
+        let answer = sink.inject("event:ci", "red").await;
+        let submits = sessions.submits.lock().unwrap().clone();
+        (answer, submits)
+    }
+
     #[tokio::test]
-    async fn the_sink_never_fails_the_pipeline() {
-        let sessions = Arc::new(Sessions { kind: "throws".into(), submits: Mutex::default() });
-        let sink = ChannelEventSink::new(ChannelSessionRouter::new(lead(Some("sess_lead")), sessions.clone()));
-        assert_eq!(sink.inject("event:ci", "red").await, Ok(()));
-        assert_eq!(*sessions.submits.lock().unwrap(), vec![("sess_lead".to_owned(), "red".to_owned())]);
-        let unpinned = ChannelEventSink::new(ChannelSessionRouter::new(Arc::new(daemon_session_id), sessions.clone()));
-        assert_eq!(unpinned.inject("event:ci", "red").await, Ok(()));
-        assert_eq!(sessions.submits.lock().unwrap().len(), 1, "Node daemon parity: no session, dropped");
+    async fn an_event_without_a_conversation_starts_no_turn_and_is_not_tried_again() {
+        let (answer, submits) = injected(Arc::new(daemon_session_id), None).await;
+        assert_eq!(answer, Err(InjectFailure::Never("No conversation is set for this event.".into())));
+        assert!(submits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_event_no_chat_took_is_not_told_as_injected() {
+        let chat: SessionIdFn = Arc::new(|| Some(ThreadId::from("sess_chat")));
+        assert_eq!(injected(chat.clone(), None).await, (Ok(()), vec![("sess_chat".to_owned(), "red".to_owned())]));
+        for refusal in [SubmitError::NoService, SubmitError::Refused("boom".into())] {
+            assert!(matches!(injected(chat.clone(), Some(refusal.clone())).await.0, Err(InjectFailure::Later(_))), "{refusal}");
+        }
     }
 }

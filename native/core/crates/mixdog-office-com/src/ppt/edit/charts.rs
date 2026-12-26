@@ -128,7 +128,7 @@ fn label_ink_wanted(op: &Value) -> bool {
 /// `add_chart`: the chart in its own (hidden) window, its data, no automatic title, the 55% doughnut hole, legends and axes.
 pub(crate) fn add_chart(context: &mut EditContext<'_>, presentation: &Com, op: &Value, allow_ui: bool) -> Result<Value> {
     let slide = slide_of(presentation, op)?;
-    ensure_chart_window(&context.env, presentation, allow_ui)?;
+    ensure_chart_window(context, presentation, allow_ui)?;
     let chart_type = chart_type_code(&prop(op, "chartType"))?;
     let left = if present(&prop(op, "left")) { single(&prop(op, "left"))? } else { 72.0 };
     let top = if present(&prop(op, "top")) { single(&prop(op, "top"))? } else { 72.0 };

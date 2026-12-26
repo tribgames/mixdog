@@ -11,6 +11,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use mixdog_rt::MaintenanceIo;
 use serde_json::Value;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -26,6 +27,7 @@ use crate::gh::contract;
 use crate::gh::contract::GithubRequest;
 use crate::locks::RepoLocks;
 use crate::locks::path_key;
+use crate::repo::on_lane;
 
 /// A `gh` run limit, as before: a request that has not answered by then is killed.
 const RUN_LIMIT: Duration = Duration::from_secs(120);
@@ -231,6 +233,8 @@ impl GhRunner for ProcessGh {
 pub struct GhClient {
     pub(crate) runner: Arc<dyn GhRunner>,
     locks: Arc<RepoLocks>,
+    /// Where the disk work of a clone or checkout runs.
+    lane: MaintenanceIo,
     /// One FIFO queue per remote repository, nothing shared between keys.
     writes: mixdog_rt::KeyedGate,
     /// Told the key of a write the moment it starts waiting behind another write of its repository.
@@ -415,7 +419,20 @@ mod tests {
     }
 
     fn stub_client(handler: impl Fn(&GhCommand) -> Result<GhOutput, ScmFailure> + Send + Sync + 'static) -> GhClient {
-        GhClient::new(Arc::new(StubRunner { handler: Box::new(handler) }), RepoLocks::new())
+        GhClient::new(Arc::new(StubRunner { handler: Box::new(handler) }), RepoLocks::new(), mixdog_rt::testing::tokens().maintenance_io)
+    }
+
+    /// The disk work of a clone is a lane job: with the lane full the request is refused before it touches the disk or runs `gh`.
+    #[tokio::test]
+    async fn a_clone_reserves_its_folder_on_the_blocking_lane() {
+        let client = stub_client(|command| panic!("gh ran: {command:?}"));
+        let temp = tempfile::tempdir().unwrap();
+        let place = mixdog_workspace::pathguard::canonical(temp.path()).unwrap().join("clone");
+        let _full = mixdog_rt::testing::hold_full(mixdog_rt::LaneKind::MaintenanceIo);
+        let input = json!({"action": "repo.clone", "repo": "o/n", "destination": place.to_string_lossy()});
+        let refused = client.execute(&input, temp.path(), &CancellationToken::new()).await.unwrap_err();
+        assert!(matches!(refused, ScmFailure::QueueFull { .. }), "{refused:?}");
+        assert!(!place.exists());
     }
 
     #[tokio::test]
@@ -552,8 +569,9 @@ mod tests {
 }
 
 impl GhClient {
-    pub fn new(runner: Arc<dyn GhRunner>, locks: Arc<RepoLocks>) -> Self {
+    pub fn new(runner: Arc<dyn GhRunner>, locks: Arc<RepoLocks>, lane: MaintenanceIo) -> Self {
         Self {
+            lane,
             runner,
             locks,
             writes: mixdog_rt::KeyedGate::new(),
@@ -628,7 +646,8 @@ impl GhClient {
         }
         let mut destination: Option<PathBuf> = None;
         if action == "repo.clone" {
-            let chosen = clone_destination(request.text("destination").unwrap_or(""))?;
+            let asked = request.text("destination").unwrap_or("").to_owned();
+            let chosen = on_lane(self.lane, cancel, move || clone_destination(&asked)).await??;
             request.fields.insert("destination".into(), Value::String(chosen.to_string_lossy().into_owned()));
             destination = Some(chosen);
         }
@@ -641,7 +660,10 @@ impl GhClient {
             // The key is the repository's common dir when `cwd` is in one, else the path itself.
             let key_dir = match &destination {
                 Some(dest) => dest.clone(),
-                None => crate::repo::discover(cwd).map(|id| id.common_dir).unwrap_or_else(|_| cwd.to_path_buf()),
+                None => {
+                    let cwd = cwd.to_path_buf();
+                    on_lane(self.lane, cancel, move || crate::repo::discover(&cwd).map(|id| id.common_dir).unwrap_or(cwd)).await?
+                }
             };
             Some(self.locks.acquire(&key_dir, None, cancel).await?)
         } else {
@@ -650,7 +672,8 @@ impl GhClient {
         if let Some(dest) = &destination {
             // Reserve the new directory atomically; an intervening creator wins. A failed
             // clone is left in place for recovery, never removed.
-            std::fs::create_dir(dest)?;
+            let dest = dest.clone();
+            on_lane(self.lane, cancel, move || std::fs::create_dir(dest)).await??;
         }
         dispatchable(cancel)?;
         if action == "pr.checks" {

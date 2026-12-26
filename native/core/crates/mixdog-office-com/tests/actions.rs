@@ -121,6 +121,23 @@ impl Log {
         Fake::from_lines(&self.lines.iter().map(Json::to_string).collect::<Vec<_>>().join("\n"))
     }
 
+    /// What an application is asked before it is taken for the host's own, and again before it is told to quit.
+    fn asked(&mut self, app: u64, collection: u64, visible: bool) {
+        self.get(app, "Documents", obj(collection));
+        self.get(collection, "Count", i4(0));
+        self.get(app, "Visible", b(visible));
+        if !visible {
+            self.get(app, "UserControl", b(false));
+        }
+    }
+
+    /// `Initialize-OwnedOfficeApplication` of a hidden Word.
+    fn initialize(&mut self, app: u64) {
+        self.put(app, "DisplayAlerts", i4(0));
+        self.put(app, "AutomationSecurity", i4(3));
+        self.put(app, "Visible", b(false));
+    }
+
     /// `Find-OpenDocument` of Word: the application's documents, listed first, then each one's full name.
     fn find_word_document(&mut self, path: &str) {
         self.get(1, "Documents", obj(2));
@@ -333,9 +350,8 @@ impl Drop for World {
 fn word_background_open(log: &mut Log, path: &str) {
     log.get(1, "Hwnd", null());
     log.get(1, "HWND", null());
-    log.put(1, "DisplayAlerts", i4(0));
-    log.put(1, "AutomationSecurity", i4(3));
-    log.put(1, "Visible", b(false));
+    log.asked(1, 2, false);
+    log.initialize(1);
     log.get(1, "Documents", obj(2));
     log.call(2, "Open", vec![s(path)], obj(3));
     log.get(3, "ActiveWindow", obj(4));
@@ -761,4 +777,93 @@ fn a_workbook_someone_else_holds_is_refused_instead_of_changed() {
     let refused = repair_excel_page_setup_dpi(&actions, &path).unwrap_err();
     assert!(refused.starts_with("Exception calling \"Open\" with \"4\" argument(s): "), "{refused}");
     let _ = mixdog_fsio::remove_dir_all(&Unlaned, &dir);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The one-shot host's hidden Word and the Word of the user.
+
+/// A one-shot handler whose Words are `words` in turn, each a process that appears with its creation.
+fn hidden_words<'a>(readers: &'a [(&'a str, &'a dyn FormatReader)], words: Vec<Obj>) -> OneShotEntry<'a, Unlaned> {
+    let platform = FakePlatform::new();
+    platform.install("Word.Application");
+    let apps = ScriptedApplications::new();
+    for (index, word) in (0..).zip(words) {
+        platform.add_process_after_listings(2 * index + 1, 500 + index as i32, "WINWORD", START_TICKS);
+        apps.queue_create("Word.Application", Ok(word));
+    }
+    OneShotEntry::new(&Unlaned, Box::new(platform), Box::new(apps), word_drivers(readers, &[]))
+}
+
+#[test]
+fn a_one_shot_request_refuses_the_word_the_user_started_at_the_same_instant() {
+    let path = full_path_in_temp("mine.docx");
+    let mut log = Log::default();
+    log.asked(1, 2, true);
+    let fake = log.fake();
+    let mut handler = hidden_words(&[], vec![fake.object(1)]);
+    let (mut out, _, stderr) = emitter();
+    let refused = handler.handle(&mut out, &request(json!({"action": "snapshot", "format": "docx", "path": path}))).unwrap_err();
+    handler.finish(&mut out);
+    fake.finish();
+    assert_eq!(refused, "Background Office refused a shared or unidentified application before opening the document.");
+    assert_eq!(stderr.text(), "");
+}
+
+#[test]
+fn a_one_shot_request_quits_its_hidden_word_unless_the_user_took_it_over() {
+    let path = full_path_in_temp("mine.docx");
+    for taken in [false, true] {
+        let mut log = Log::default();
+        log.asked(1, 2, false);
+        log.initialize(1);
+        log.get(1, "Documents", obj(2));
+        log.call(2, "Open", vec![s(&path)], obj(3));
+        log.call(3, "Close", vec![i4(0)], empty());
+        log.asked(1, 2, taken);
+        if !taken {
+            log.call(1, "Quit", vec![], empty());
+        }
+        let fake = log.fake();
+        let readers: [(&str, &dyn FormatReader); 1] = [("docx", &Reader)];
+        let mut handler = hidden_words(&readers, vec![fake.object(1)]);
+        let (mut out, _, stderr) = emitter();
+        handler.handle(&mut out, &request(json!({"action": "snapshot", "format": "docx", "path": path}))).expect("an answer");
+        handler.finish(&mut out);
+        fake.finish();
+        assert_eq!(stderr.text(), "");
+    }
+}
+
+#[test]
+fn a_validation_quits_its_second_word_unless_the_user_took_it_over() {
+    let path = full_path_in_temp("mine.docx");
+    for taken in [false, true] {
+        let mut log = Log::default();
+        log.asked(1, 2, false);
+        log.initialize(1);
+        log.get(1, "Documents", obj(2));
+        log.call(2, "Open", vec![s(&path)], obj(3));
+        log.asked(11, 12, false);
+        log.initialize(11);
+        log.get(11, "Documents", obj(12));
+        log.call(12, "Open", vec![s(&path), b(false), b(true), b(false)], obj(13));
+        log.call(13, "Close", vec![i4(0)], empty());
+        log.asked(11, 12, taken);
+        if !taken {
+            log.call(11, "Quit", vec![], empty());
+        }
+        log.get(3, "Saved", b(true));
+        log.call(3, "Close", vec![i4(0)], empty());
+        log.asked(1, 2, false);
+        log.call(1, "Quit", vec![], empty());
+        let fake = log.fake();
+        let readers: [(&str, &dyn FormatReader); 1] = [("docx", &Reader)];
+        let mut handler = hidden_words(&readers, vec![fake.object(1), fake.object(11)]);
+        let (mut out, _, stderr) = emitter();
+        let answer = handler.handle(&mut out, &request(json!({"action": "validate", "format": "docx", "path": path}))).expect("an answer");
+        assert!(line(&answer).contains("\"opened\":true"), "{}", line(&answer));
+        handler.finish(&mut out);
+        fake.finish();
+        assert_eq!(stderr.text(), "");
+    }
 }

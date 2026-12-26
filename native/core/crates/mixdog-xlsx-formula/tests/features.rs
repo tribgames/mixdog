@@ -1426,6 +1426,203 @@ impl Context for GivenCells {
     }
 }
 
+/// A sheet laid out as rows from A1; a `Null` is a blank cell, as the workbook reader hands it over.
+struct Grid(Vec<Vec<Value>>);
+
+impl Context for Grid {
+    fn sheet(&self) -> &str {
+        "Sheet1"
+    }
+
+    fn value(&mut self, _sheet: &str, reference: &str) -> Result<Value, Failure> {
+        let column = usize::from(reference.as_bytes()[0] - b'A');
+        let row: usize = reference[1..].parse().expect("a row");
+        Ok(self.0.get(row - 1).and_then(|cells| cells.get(column)).cloned().unwrap_or(Value::Null))
+    }
+}
+
+fn in_grid(rows: &[Vec<Value>], formula: &str) -> Result<Value, Failure> {
+    with_local_zone(Tz::UTC, || evaluate_formula(formula, &mut Grid(rows.to_vec())))
+}
+
+fn t(text: &str) -> Value {
+    Value::text(text)
+}
+
+fn n(number: f64) -> Value {
+    Value::Number(number)
+}
+
+#[test]
+fn averageif_skips_blank_and_text_cells_without_moving_the_others() {
+    let rows = [vec![t("x"), Value::Null], vec![t("y"), n(10.0)], vec![t("x"), n(20.0)], vec![t("x"), t("none")], vec![t("z"), Value::Null]];
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(A1:A5,\"x\",B1:B5)"), Ok(n(20.0)));
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(A1:A5,\"y\",B1:B5)"), Ok(n(10.0)));
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(A1:A5,\"z\",B1:B5)"), Ok(Value::Error(ErrorValue::Div0)));
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(A1:A5,\"q\",B1:B5)"), Ok(Value::Error(ErrorValue::Div0)));
+}
+
+#[test]
+fn averageif_takes_the_size_of_its_average_range_from_the_range() {
+    // The AVERAGEIF page: from the top left cell of average_range, the cells that correspond in size and shape to range.
+    let rows = [vec![t("x"), Value::Null, n(100.0)], vec![t("y"), n(10.0), n(200.0)], vec![t("x"), n(20.0), n(300.0)], vec![t("x"), n(40.0), n(400.0)]];
+    for average in ["B1:B4", "B1", "B1:B2", "$B$1:$B$2", "Sheet1!B1:B2", "B1:C4", "B1:C1"] {
+        let formula = format!("=AVERAGEIF(A1:A4,\"x\",{average})");
+        assert_eq!(in_grid(&rows, &formula), Ok(n(30.0)), "{formula}");
+    }
+    assert_eq!(in_grid(&rows, "=AVERAGEIF(B2:B4,\">15\")"), Ok(n(30.0)));
+}
+
+#[test]
+fn a_database_criterion_of_spaces_is_text_and_finds_no_zero_or_false() {
+    let cases = [(" ", 1.0), ("= ", 1.0), ("<> ", 3.0), ("<= ", 1.0)];
+    for (criterion, expected) in cases {
+        let rows = [
+            vec![t("Id"), t("Score"), Value::Null, t("Score")],
+            vec![t("a"), n(0.0), Value::Null, t(criterion)],
+            vec![t("b"), Value::Bool(false)],
+            vec![t("c"), t(" ")],
+            vec![t("d"), Value::Null],
+        ];
+        assert_eq!(in_grid(&rows, "=DCOUNTA(A1:B5,\"Id\",D1:D2)"), Ok(n(expected)), "{criterion:?}");
+    }
+}
+
+#[test]
+fn mod_takes_the_sign_of_the_divisor() {
+    // The MOD page: MOD(n, d) = n - d*INT(n/d).
+    for (formula, expected) in
+        [("=MOD(3,2)", 1.0), ("=MOD(-3,2)", 1.0), ("=MOD(3,-2)", -1.0), ("=MOD(-3,-2)", -1.0), ("=MOD(-4,2)", 0.0), ("=MOD(4,-2)", 0.0), ("=MOD(-4,-2)", 0.0)]
+    {
+        assert_eq!(num(formula), expected, "{formula}");
+    }
+}
+
+/// The orchard of the database function pages: criteria in A1:F3, the list in A5:E11.
+fn orchard() -> Vec<Vec<Value>> {
+    let row = |tree: &str, height: f64, age: f64, yielded: f64, profit: f64| vec![t(tree), n(height), n(age), n(yielded), n(profit)];
+    vec![
+        vec![t("Tree"), t("Height"), t("Age"), t("Yield"), t("Profit"), t("Height")],
+        vec![t("=Apple"), t(">10"), Value::Null, Value::Null, Value::Null, t("<16")],
+        vec![t("=Pear")],
+        vec![],
+        vec![t("Tree"), t("Height"), t("Age"), t("Yield"), t("Profit")],
+        row("Apple", 18.0, 20.0, 14.0, 105.0),
+        row("Pear", 12.0, 12.0, 10.0, 96.0),
+        row("Cherry", 13.0, 14.0, 9.0, 105.0),
+        row("Apple", 14.0, 15.0, 10.0, 75.0),
+        row("Pear", 9.0, 8.0, 8.0, 77.0),
+        row("Apple", 8.0, 9.0, 6.0, 45.0),
+    ]
+}
+
+#[test]
+fn database_functions_read_a_worksheet_table_by_rows() {
+    let rows = orchard();
+    for (formula, expected) in [
+        // The DSUM page's two results.
+        ("=DSUM(A5:E11,\"Profit\",A1:A2)", 225.0),
+        ("=DSUM(A5:E11,\"Profit\",A1:F3)", 248.0),
+        // A field is its label in any case, or its position from 1.
+        ("=DSUM(A5:E11,\"profit\",A1:A2)", 225.0),
+        ("=DSUM(A5:E11,5,A1:A2)", 225.0),
+        ("=DCOUNT(A5:E11,\"Age\",A1:F2)", 1.0),
+        ("=DCOUNTA(A5:E11,\"Tree\",A1:A2)", 3.0),
+        ("=DMAX(A5:E11,\"Profit\",A1:A3)", 105.0),
+        ("=DMIN(A5:E11,\"Profit\",A1:B2)", 75.0),
+        ("=DAVERAGE(A5:E11,\"Yield\",A1:B2)", 12.0),
+        ("=DPRODUCT(A5:E11,\"Yield\",A1:B2)", 140.0),
+        ("=DVAR(A5:E11,\"Yield\",A1:B2)", 8.0),
+        ("=DVARP(A5:E11,\"Yield\",A1:B2)", 4.0),
+        ("=DSTDEVP(A5:E11,\"Yield\",A1:B2)", 2.0),
+        ("=DGET(A5:E11,\"Yield\",A1:F2)", 10.0),
+        // A blank line below the labels takes every record.
+        ("=DSUM(A5:E11,\"Profit\",B3:B4)", 503.0),
+    ] {
+        let got = in_grid(&rows, formula);
+        assert_eq!(got, Ok(n(expected)), "{formula}");
+    }
+    assert_eq!(in_grid(&rows, "=DGET(A5:E11,\"Yield\",A1:A3)"), Ok(Value::Error(ErrorValue::Num)));
+    assert_eq!(in_grid(&rows, "=DSUM(A5:E11,\"Weight\",A1:A2)"), Ok(Value::Error(ErrorValue::Value)));
+}
+
+#[test]
+fn database_criteria_keep_text_prefixes_and_leave_blank_cells_out() {
+    let rows = [
+        vec![t("Name"), t("Score"), Value::Null, t("Name"), t("Score")],
+        vec![t("Davis"), n(0.0), Value::Null, t("dav"), t("<5")],
+        vec![t("David"), Value::Null],
+        vec![t("Mada"), n(3.0)],
+    ];
+    assert_eq!(in_grid(&rows, "=DCOUNTA(A1:B4,\"Name\",D1:D2)"), Ok(n(2.0)));
+    assert_eq!(in_grid(&rows, "=DCOUNTA(A1:B4,\"Name\",E1:E2)"), Ok(n(2.0)));
+    assert_eq!(in_grid(&rows, "=DAVERAGE(A1:B4,\"Score\",D1:D2)"), Ok(n(0.0)));
+    assert_eq!(in_grid(&rows, "=DPRODUCT(A1:B4,\"Score\",E1:E2)"), Ok(n(0.0)));
+}
+
+#[test]
+fn erf_with_an_upper_limit_integrates_between_the_two() {
+    rel("=ERF(0,1)", 0.84270079294971487);
+    // mpmath: erf(1) - erf(0.5)
+    rel("=ERF(0.5,1)", 0.32220091513693813);
+    rel("=ERF(1,0)", -0.84270079294971487);
+}
+
+#[test]
+fn bit_functions_work_on_forty_eight_bits() {
+    assert_eq!(num("=BITLSHIFT(4,2)"), 16.0);
+    assert_eq!(num("=BITRSHIFT(13,2)"), 3.0);
+    assert_eq!(num("=BITLSHIFT(1,40)"), 1_099_511_627_776.0);
+    assert_eq!(num("=BITLSHIFT(1,47)"), 140_737_488_355_328.0);
+    assert_eq!(num("=BITRSHIFT(1099511627776,40)"), 1.0);
+    assert_eq!(num("=BITLSHIFT(1099511627776,-40)"), 1.0);
+    assert_eq!(num("=BITRSHIFT(1,-40)"), 1_099_511_627_776.0);
+    assert_eq!(num("=BITRSHIFT(5,53)"), 0.0);
+    assert_eq!(num("=BITAND(281474976710655,1099511627776)"), 1_099_511_627_776.0);
+    assert_eq!(num("=BITOR(1099511627776,1)"), 1_099_511_627_777.0);
+    assert_eq!(num("=BITXOR(1099511627777,1)"), 1_099_511_627_776.0);
+    assert_eq!(num("=BITAND(4294967295,4294967295)"), 4_294_967_295.0);
+    assert_eq!(error("=BITLSHIFT(1,48)"), ErrorValue::Num);
+    assert_eq!(error("=BITLSHIFT(1,54)"), ErrorValue::Num);
+}
+
+#[test]
+fn trimmean_that_rounds_to_no_point_trims_none() {
+    // The TRIMMEAN page: 10 percent of 30 points is 3, rounded down to 2; 10 percent of 5 is rounded down to 0.
+    assert_eq!(num("=TRIMMEAN(A1:A5,0.1)"), 3.0);
+    let rows = [vec![n(1.0)], vec![n(2.0)], vec![n(9.0)]];
+    assert_eq!(in_grid(&rows, "=TRIMMEAN(A1:A3,0.1)"), Ok(n(4.0)));
+    assert_eq!(in_grid(&rows, "=TRIMMEAN(A1:A3,0.7)"), Ok(n(2.0)));
+    // The page's example data and result, 3.778.
+    let sample: Vec<Vec<Value>> = [4.0, 5.0, 6.0, 7.0, 2.0, 3.0, 4.0, 5.0, 1.0, 2.0, 3.0].iter().map(|x| vec![n(*x)]).collect();
+    assert_eq!(in_grid(&sample, "=ROUND(TRIMMEAN(A1:A11,0.2),3)"), Ok(n(3.778)));
+    assert_eq!(error("=TRIMMEAN(A1:A5,1.5)"), ErrorValue::Num);
+}
+
+#[test]
+fn substitute_counts_the_instance_from_the_start_of_the_text() {
+    assert_eq!(text("=SUBSTITUTE(\"aXa\",\"a\",\"b\",1)"), "bXa");
+    assert_eq!(text("=SUBSTITUTE(\"aXa\",\"a\",\"b\",2)"), "aXb");
+    // The SUBSTITUTE page's examples.
+    assert_eq!(text("=SUBSTITUTE(\"Quarter 1, 2008\",\"1\",\"2\",1)"), "Quarter 2, 2008");
+    assert_eq!(text("=SUBSTITUTE(\"Quarter 1, 2011\",\"1\",\"2\",3)"), "Quarter 1, 2012");
+    assert_eq!(text("=SUBSTITUTE(\"aaa\",\"aa\",\"b\",2)"), "aaa");
+}
+
+#[test]
+fn the_argument_of_a_complex_number_left_of_the_axis_keeps_its_quadrant() {
+    use std::f64::consts::PI;
+    assert_eq!(num("=IMARGUMENT(\"-1\")"), PI);
+    close("=IMAGINARY(IMLN(\"-1+i\"))", 0.75 * PI, 1e-12);
+    close("=IMAGINARY(IMLN(\"-1-i\"))", -0.75 * PI, 1e-12);
+    // Without a real part IMAGINARY answers the number as text.
+    close("=0+IMAGINARY(IMLN(\"-1\"))", PI, 1e-12);
+    close("=IMAGINARY(IMLOG10(\"-1+i\"))", 0.75 * PI / 10.0_f64.ln(), 1e-12);
+    close("=IMAGINARY(IMLOG2(\"-1+i\"))", 0.75 * PI / 2.0_f64.ln(), 1e-12);
+    // The IMLN page: IMLN("3+4i") = 1.6094379124341+0.927295218001612i.
+    close("=IMAGINARY(IMLN(\"3+4i\"))", 0.927295218001612, 1e-12);
+}
+
 /// The accuracy sweep's engine (`sweep.py`): with `MIXDOG_SWEEP_SERVE` set, reads `formula|cells` lines from stdin
 /// and answers each with `@@<number> <bits hex>` or `@@ERR:<code>`, a tab and the evaluation time in microseconds
 /// (the line `__HANG__` never answers: the harness's own timeout check).

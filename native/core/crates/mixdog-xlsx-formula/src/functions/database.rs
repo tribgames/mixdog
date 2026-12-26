@@ -1,6 +1,8 @@
-//! Formulajs databases are arrays of field columns, not row-oriented Excel tables.
+//! Database functions over a worksheet table: a row of column labels, then one record a row. The criteria range has labels
+//! of its own: the conditions of one row all hold for a record, and any row of them is enough.
 use super::text::arg;
 use crate::coerce::*;
+use crate::eval::has_wildcard_units;
 use crate::registry::Table;
 use crate::value::{ErrorValue as E, Failure, Value as V};
 
@@ -10,158 +12,113 @@ mod exports {
     functions!(DAVERAGE, DCOUNT, DCOUNTA, DGET, DMAX, DMIN, DPRODUCT, DSTDEV, DSTDEVP, DSUM, DVAR, DVARP);
 }
 pub use exports::FUNCTIONS;
-fn column(v: &V) -> &[V] {
-    if let V::Array(v) = v { v } else { &[] }
+
+fn cells(value: &V) -> &[V] {
+    if let V::Array(items) = value { items } else { &[] }
 }
-fn primitive(value: &V) -> V {
-    match value {
-        // JavaScript addition uses the default hint: arrays/errors stringify,
-        // and Date's default primitive is also a string (not its milliseconds).
-        V::Array(_) | V::Date(_) | V::Error(_) => V::from_utf16(to_js_utf16(value)),
-        other => other.clone(),
-    }
+fn upper(value: &V) -> V {
+    value.text_units().map_or_else(|| value.clone(), |units| V::from_utf16(case_utf16(&units, true)))
 }
-fn add(a: V, b: &V) -> V {
-    let a = primitive(&a);
-    let b = primitive(b);
-    if a.is_text() || b.is_text() { V::from_utf16([to_js_utf16(&a), to_js_utf16(&b)].concat()) } else { V::Number(to_js_number(&a) + to_js_number(&b)) }
+/// The column a label names, whatever its case.
+fn labelled(labels: &[V], label: &V) -> Option<usize> {
+    let wanted = case_utf16(&to_js_utf16(label), true);
+    labels.iter().position(|known| !known.is_blank() && case_utf16(&to_js_utf16(known), true) == wanted)
 }
-fn less(a: &V, b: &V) -> bool {
-    let number_hint = |v: &V| match v {
-        V::Date(ms) => V::Number(*ms),
-        other => primitive(other),
+fn meets(value: &V, criterion: &V) -> Result<bool, Failure> {
+    let Some(condition) = criterion.text_units() else {
+        return Ok(js_strict_equals(value, criterion));
     };
-    match (number_hint(a), number_hint(b)) {
-        (x, y) if x.is_text() && y.is_text() => x.text_units().unwrap() < y.text_units().unwrap(),
-        (a, b) => to_js_number(&a) < to_js_number(&b),
+    if has_wildcard_units(&condition) {
+        return Err(Failure::unsupported("a database function with a wildcard criterion, which this engine does not match"));
     }
+    let condition = case_utf16(&condition, true);
+    let starts = |text: &str| condition.starts_with(&text.encode_utf16().collect::<Vec<_>>());
+    let compares = starts(">") || (starts("<") && !starts("<>"));
+    // `Number` reads spaces as 0; here they are text.
+    let spaces = |units: &[u16]| !units.is_empty() && units.iter().all(|unit| char::from_u32(u32::from(*unit)).is_some_and(mixdog_js::is_js_space));
+    if !compares && !starts("=") && !starts("<>") && (spaces(&condition) || utf16_number(&condition).is_nan()) {
+        // Text without an operator finds what begins with it.
+        return Ok(value.text_units().is_some_and(|text| case_utf16(&text, true).starts_with(&condition)));
+    }
+    if value.is_blank() {
+        return Ok(!compares && meets_criteria(&V::Null, &V::from_utf16(condition)));
+    }
+    let operand = condition.iter().take_while(|unit| matches!(**unit, 60..=62)).count();
+    if !value.is_text() && spaces(&condition[operand..]) {
+        return Ok(starts("<>"));
+    }
+    Ok(meets_criteria(&upper(value), &V::from_utf16(condition)))
 }
-fn sum(a: &[V]) -> V {
-    // SUM recursively totals each nested array before adding that subtotal to
-    // its parent. Flattening changes IEEE-754 rounding and error traversal.
-    let mut stack = vec![(a.iter(), 0.0)];
-    loop {
-        let (items, subtotal) = stack.last_mut().expect("SUM frame");
-        match items.next() {
-            Some(V::Error(e)) => return V::Error(*e),
-            Some(V::Number(n)) => *subtotal += n,
-            Some(V::Utf16(units)) => {
-                let n = parse_float_utf16(units);
-                if !n.is_nan() {
-                    *subtotal += n;
-                }
+fn matching<'a>(database: &'a [V], criteria: &[V]) -> Result<Vec<&'a [V]>, Failure> {
+    let columns: Vec<_> = cells(&criteria[0]).iter().map(|label| labelled(cells(&database[0]), label)).collect();
+    let mut found = Vec::new();
+    for record in database[1..].iter().map(cells) {
+        let mut any = false;
+        for conditions in criteria[1..].iter().map(cells) {
+            let mut all = true;
+            for (column, criterion) in columns.iter().zip(conditions).filter(|(_, criterion)| !criterion.is_blank()) {
+                let Some(column) = column else {
+                    return Err(Failure::unsupported("a database criterion under a label the table does not have"));
+                };
+                all = all && meets(&record[*column], criterion)?;
             }
-            Some(V::Text(s)) => {
-                let n = parse_float(s);
-                if !n.is_nan() {
-                    *subtotal += n;
-                }
-            }
-            Some(V::Array(items)) => stack.push((items.iter(), 0.0)),
-            Some(_) => {}
-            None => {
-                let (_, subtotal) = stack.pop().expect("SUM frame");
-                if let Some((_, parent)) = stack.last_mut() {
-                    *parent += subtotal;
-                } else {
-                    return V::Number(subtotal);
-                }
-            }
+            any = any || all;
+        }
+        if any {
+            found.push(record);
         }
     }
+    Ok(found)
 }
 fn run(name: &str, a: &[V]) -> Result<V, Failure> {
     let (database, field, criteria) = (arg(a, 0), arg(a, 1), arg(a, 2));
-    if is_nan_of(&field) && !field.is_text() {
+    let (database, criteria) = (cells(&database), cells(&criteria));
+    if database.is_empty() || criteria.is_empty() {
         return Ok(V::Error(E::Value));
     }
-    let db = column(&database);
-    let cs = column(&criteria);
-    if db.is_empty() {
-        return Err(Failure::thrown("Cannot read properties of undefined (reading 'length')"));
-    }
-    if cs.is_empty() {
-        return Err(Failure::thrown("Cannot read properties of undefined (reading 'length')"));
-    }
-    let len = column(&db[0]).len();
-    let mut matched = vec![true; len];
-    if !matched.is_empty() {
-        matched[0] = false
-    }
-    let longest = cs.iter().map(|v| column(v).len()).max().unwrap_or(0);
-    // Deliberately starts at field 1: the source's first column is excluded from criteria evaluation.
-    for col in db.iter().skip(1) {
-        let col = column(col);
-        for (i, value) in col.iter().enumerate().skip(1) {
-            let mut has = false;
-            let mut passes = false;
-            for criterion in cs.iter().map(column).filter(|c| c.len() >= longest) {
-                if !js_strict_equals(col.first().unwrap_or(&V::Undefined), criterion.first().unwrap_or(&V::Undefined)) {
-                    continue;
-                }
-                has = true;
-                for c in criterion.iter().skip(1) {
-                    if !passes {
-                        passes = matches!(c, V::Undefined) || matches!(c,V::Text(s) if s=="*") || meets_criteria(value, &V::from_utf16(to_js_utf16(c)));
-                    }
-                }
-            }
-            if has && i < matched.len() {
-                matched[i] &= passes
-            }
-        }
-    }
-    let index = if field.is_text() { find_field(db, &field) } else { field };
-    let ix = to_js_number(&index);
-    let target = if ix.is_finite() && ix >= 0.0 && ix.fract() == 0.0 { db.get(ix as usize) } else { None };
-    // utils.rest(undefined) returns undefined, then a selected record's property access throws.
-    let selected: Vec<_> = (1..len).filter(|i| matched[*i]).collect();
-    if target.is_none() && !selected.is_empty() {
-        return Err(Failure::thrown(format!("Cannot read properties of undefined (reading '{}')", selected[0] - 1)));
-    }
-    let values: Vec<_> = selected.iter().map(|i| target.and_then(|v| column(v).get(*i)).cloned().unwrap_or(V::Undefined)).collect();
-    let result = match name {
-        "DGET" => match values.len() {
-            0 => V::Error(E::Value),
-            1 => values[0].clone(),
-            _ => V::Error(E::Num),
-        },
-        "DAVERAGE" => {
-            if values.is_empty() {
-                V::Error(E::Div0)
-            } else {
-                let total = values.iter().fold(V::Number(0.0), add);
-                V::Number(to_js_number(&total) / values.len() as f64)
-            }
-        }
-        "DCOUNT" => V::Number(numbers(&values).len() as f64),
-        "DCOUNTA" => {
-            V::Number(flatten(&values).iter().filter(|v| !matches!(v, V::Null | V::Undefined) && !matches!(v,V::Text(s)if s.is_empty())).count() as f64)
-        }
-        "DMAX" | "DMIN" => {
-            let mut best = values.first().cloned().unwrap_or(V::Undefined);
-            for v in &values {
-                if if name == "DMAX" { less(&best, v) } else { less(v, &best) } {
-                    best = v.clone()
-                }
-            }
-            best
-        }
-        "DPRODUCT" => V::Number(values.iter().filter(|v| is_truthy(v)).fold(1.0, |p, v| p * to_js_number(v))),
-        "DSUM" => sum(&values),
-        _ => {
-            let values: Vec<_> = values.into_iter().filter(|v| !name.starts_with("DSTDEV") || is_truthy(v)).collect();
-            let ns = numbers(&values);
-            let n = ns.len() as f64;
-            let avg = ns.iter().fold(0.0, |total, x| total + x) / n;
-            let variance = ns.iter().map(|x| mixdog_js::math::pow(x - avg, 2.0)).fold(0.0, |total, x| total + x)
-                / (n - if matches!(name, "DVAR" | "DSTDEV") { 1.0 } else { 0.0 });
-            if matches!(name, "DVARP" | "DSTDEVP") && variance.is_nan() {
-                V::Error(E::Num)
-            } else {
-                V::Number(if name.starts_with("DSTDEV") { variance.sqrt() } else { variance })
-            }
-        }
+    let labels = cells(&database[0]);
+    let column = if field.is_text() {
+        labelled(labels, &field)
+    } else {
+        // The position of the column, from 1.
+        let position = to_js_number(&field).trunc();
+        (position >= 1.0 && position <= labels.len() as f64).then(|| position as usize - 1)
     };
-    Ok(result)
+    let Some(column) = column else {
+        return Ok(V::Error(E::Value));
+    };
+    let values: Vec<V> = matching(database, criteria)?.into_iter().map(|record| record[column].clone()).collect();
+    match name {
+        "DGET" => {
+            return Ok(match values.as_slice() {
+                [] => V::Error(E::Value),
+                [only] => only.clone(),
+                _ => V::Error(E::Num),
+            });
+        }
+        "DCOUNT" => return Ok(V::Number(numbers(&values).len() as f64)),
+        "DCOUNTA" => return Ok(V::Number(values.iter().filter(|value| !value.is_blank()).count() as f64)),
+        _ => {}
+    }
+    if let Some(error) = any_error(&values) {
+        return Ok(V::Error(error));
+    }
+    let values = numbers(&values);
+    let count = values.len() as f64;
+    let sum: f64 = values.iter().fold(0.0, |total, value| total + value);
+    let divided = |total: f64, by: f64| if by > 0.0 { V::Number(total / by) } else { V::Error(E::Div0) };
+    Ok(match name {
+        "DSUM" => V::Number(sum),
+        "DAVERAGE" => divided(sum, count),
+        "DMAX" => V::Number(values.into_iter().reduce(mixdog_js::math::max).unwrap_or(0.0)),
+        "DMIN" => V::Number(values.into_iter().reduce(mixdog_js::math::min).unwrap_or(0.0)),
+        "DPRODUCT" => V::Number(values.into_iter().reduce(|product, value| product * value).unwrap_or(0.0)),
+        _ => {
+            let squares = values.iter().fold(0.0, |total, value| total + mixdog_js::math::pow(value - sum / count, 2.0));
+            match divided(squares, if matches!(name, "DVARP" | "DSTDEVP") { count } else { count - 1.0 }) {
+                V::Number(variance) if name.starts_with("DSTDEV") => V::Number(variance.sqrt()),
+                variance => variance,
+            }
+        }
+    })
 }

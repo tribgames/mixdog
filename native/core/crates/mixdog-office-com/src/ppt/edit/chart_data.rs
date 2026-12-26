@@ -1,7 +1,8 @@
 //! The data of a slide chart: the embedded workbook, the Excel it starts, and everything the chart operations do around it.
 //!
 //! The Excel a chart starts for its data is tracked in the session's [`ChartExcel`](crate::state::ChartExcel) so the session's
-//! cleanup quits it, and the process ids that were not there before the operation began are its own.
+//! cleanup quits it: only the process of the chart workbook's own application, and only one that was not there before the
+//! operation began.
 
 use crate::com::Decimal;
 use crate::com::Error;
@@ -75,15 +76,11 @@ pub(crate) fn register_chart_excel_application(
         }
         return Ok(());
     }
+    // An Excel whose process cannot be told is not tracked: it is left to PowerPoint.
     if process_id > 0 {
-        context.chart_excel.add_process(process_id);
+        let start_ticks = context.env.platform.process_start_ticks(process_id);
+        context.chart_excel.insert_application(&key, object, process_id, start_ticks);
     }
-    for running in excel_process_ids(&context.env) {
-        if !process_ids_before.contains(&running) {
-            context.chart_excel.add_process(running);
-        }
-    }
-    context.chart_excel.insert_application(&key, object);
     Ok(())
 }
 
@@ -506,7 +503,7 @@ pub(crate) fn close_chart_data(env: &Env<'_>, chart: &Com, sample_data: bool, ex
         if count(&application.member("Workbooks")?)? == 0 {
             let handle = window_handle(&application);
             let process_id = if handle != 0 { env.platform.process_id_for_window(handle) } else { 0 };
-            if process_id > 0 && !excel_before.contains(&process_id) {
+            if process_id > 0 && !excel_before.contains(&process_id) && env.platform.process_start_ticks(process_id) > 0 {
                 application.set_member("DisplayAlerts", boolean(false))?;
                 application.call_member("Quit", &[])?;
             }

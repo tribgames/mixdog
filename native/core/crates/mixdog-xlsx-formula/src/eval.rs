@@ -348,7 +348,7 @@ fn has_date_format_units(units: &[u16]) -> bool {
     false
 }
 
-fn has_wildcard_units(units: &[u16]) -> bool {
+pub(crate) fn has_wildcard_units(units: &[u16]) -> bool {
     units.iter().enumerate().any(|(i, u)| (*u == u16::from(b'*') || *u == u16::from(b'?')) && (i == 0 || units[i - 1] != u16::from(b'~')))
 }
 
@@ -414,8 +414,15 @@ impl Evaluator<'_> {
                         work.push(Work::Chain(rest.into_iter()));
                         work.push(Work::Evaluate(first));
                     }
-                    Node::Call { name, args } => {
+                    Node::Call { name, mut args } => {
                         self.call_implementation(&name)?;
+                        if name == "AVERAGEIF"
+                            && let [range, _, average] = args[..]
+                            && let (Some(range), Some(average)) = (self.reference_of(&mut tree, range), self.reference_of(&mut tree, average))
+                        {
+                            args[2] = tree.nodes.len();
+                            tree.nodes.push(Node::Reference(self.shaped_like(&range, &average)?));
+                        }
                         work.push(Work::Call(name, args.into_iter(), Vec::new()));
                     }
                 },
@@ -477,6 +484,32 @@ impl Evaluator<'_> {
             }
         }
         Ok(value)
+    }
+
+    /// The reference an argument is, as written or through a workbook name.
+    fn reference_of(&mut self, tree: &mut Tree, id: usize) -> Option<String> {
+        let id = match &tree.nodes[id] {
+            Node::Name(name) => {
+                let target = self.context.defined_name(name)?;
+                tree.append(target.strip_prefix('=').unwrap_or(&target)).ok()?
+            }
+            _ => id,
+        };
+        if let Node::Reference(text) = &tree.nodes[id] { Some(text.clone()) } else { None }
+    }
+
+    /// The cells Excel averages: from the top left cell of `average`, as many rows and columns as `range` has.
+    fn shaped_like(&mut self, range: &str, average: &str) -> Result<String, Failure> {
+        let mut corners = |text: &str| {
+            let SplitReference { sheet, from, to } = split_reference(text);
+            let sheet = if sheet.is_empty() { self.context.sheet().to_owned() } else { sheet };
+            range_corners(&sheet, &from, if to.is_empty() { &from } else { &to }, self.context)
+        };
+        let (shape, start) = (corners(range)?, corners(average)?);
+        let sheet = average.rfind('!').map_or("", |bang| &average[..=bang]);
+        let last_column = start.first_column + shape.last_column - shape.first_column;
+        let last_row = start.first_row + (shape.last_row - shape.first_row);
+        Ok(format!("{sheet}{}{}:{}{last_row}", column_label(start.first_column), start.first_row, column_label(last_column)))
     }
 
     fn call_implementation(&self, name: &str) -> Result<crate::registry::Function, Failure> {
