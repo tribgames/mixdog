@@ -26,10 +26,11 @@ import { ZONES } from './composer-layout';
 import { ComposerPanelFrame } from './composer-panels/host';
 import { panelOf } from './composer-panels/registry';
 import { useClosePanelOfHidden } from './composer-panels/trigger';
-import { type ComposerSurface, type ComposerView, QUOTA_RESUME } from './composer-surface-layout';
+import { type ComposerSurface, type ComposerView, inLine, QUOTA_RESUME } from './composer-surface-layout';
 import { leaveZone, useZoneFit } from './composer-zone-fit';
 import { ItemElsewhere, useComposerView, ZonePlaces } from './composer-zones';
 import { t } from './i18n';
+import { closeOnFramePress } from './menu-dismiss';
 import { usePhoneSurfaceMarked } from './mobile-surface';
 import { MxIcon } from './MxIcon';
 import { isImeKey } from './question-card-keys';
@@ -101,9 +102,11 @@ function useIslandTabDismiss(
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown);
+    const stopFrames = closeOnFramePress(() => setExpanded(''));
     return () => {
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown);
+      stopFrames();
     };
   }, [expanded, surfaceActive, setExpanded, islandRef]);
 }
@@ -226,7 +229,7 @@ interface ComposerIslandProps {
   /** The pane's session ('' while hidden): background jobs read its lane. */
   sessionId: string;
   /** Beside the session panel with its Shell section hidden: of the background work only the shells show, while one
-   *  runs, for its Stop. */
+   *  runs, for its Stop. What stands in the field or under it shows as ever. */
   runningShellsOnly?: boolean;
   /** The route address the island is mounted (keyed) for; its resting slot
    *  height is remembered per address. Defaults to `sessionId`. */
@@ -283,12 +286,14 @@ export const ComposerIsland = memo(function ComposerIsland({
   closeSnapKey,
   onCloseSnap,
 }: ComposerIslandProps) {
+  const phone = usePhoneSurfaceMarked();
+  const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
   const [expanded, setExpanded] = useIslandTabs();
   const { snapshot, jobRows, agentRows, poolRows, shellKeys, finishedShellCount, shellCount, listedShellCount } =
     useSessionJobs(sessionId, expanded === 'agents');
-  const agentsShown = !runningShellsOnly && agentRows.length > 0;
+  const agentsShown = (!runningShellsOnly || inLine(view, 'agents')) && agentRows.length > 0;
   // Finished shells keep the shells panel open-able until dismissed.
-  const finishedShells = runningShellsOnly ? 0 : finishedShellCount;
+  const finishedShells = runningShellsOnly && !inLine(view, 'shells') ? 0 : finishedShellCount;
   const shellTotal = listedShellCount + finishedShells;
   // No branch or worktree switch while anything of the session still works.
   const locked = workBusy || shellCount > 0 || agentRows.some((row) => !row.finished);
@@ -309,8 +314,6 @@ export const ComposerIsland = memo(function ComposerIsland({
   const islandRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLDivElement | null>(null);
   const slotRef = useRef<HTMLDivElement | null>(null);
-  const phone = usePhoneSurfaceMarked();
-  const view = useComposerView({ ...surface, phone, quotaResume: Boolean(quotaResume) });
   const fixed = view.look !== null;
   useIslandFit(islandRef, pillRef, fixed);
   useZoneFit(pillRef, 'island', view, !fixed, useClosePanelOfHidden());

@@ -105,7 +105,7 @@ import { useKeptRoom } from './composer-kept-room';
 import { placeOf, type Zone } from './composer-layout';
 import { useCloseComposerPanel } from './composer-island-state';
 import { ComposerPanelContent } from './composer-panels/host';
-import { type ComposerSurface, zoneDraws, zoneHolds } from './composer-surface-layout';
+import { type ComposerSurface, panelPicks, zoneDraws, zoneHolds } from './composer-surface-layout';
 import { useComposerLayout, useComposerView } from './composer-zones';
 import { useMobileRemoteSurface } from './mobile-surface';
 import { ComposerTray, EASED_BOX_STYLE, useEasedHeight } from './ComposerTray';
@@ -245,9 +245,6 @@ export type ComposerProps = {
   paneActive?: boolean;
   /** Replaces the rotating placeholder (a pending question: sending answers it). */
   placeholderOverride?: string;
-  /** The session panel is a column beside the pane and carries the model,
-   *  route, usage and context: the composer is input, attachments and send. */
-  bare?: boolean;
   /** Agent mode: a one-line messenger bar with the agent's route shown
    *  read-only under it; `/` and `$` are plain text, and `@` tags the room
    *  member who answers. */
@@ -325,7 +322,6 @@ export const Composer = memo(function Composer(props: ComposerProps) {
     paneActive = true,
     placeholderOverride,
     agentMode = false,
-    bare = false,
   } = props;
   // A page reloaded or relaunched while a prompt was half-typed opens with it.
   const [draft, setDraft] = useState(() => stashedComposerDraft(identityScope));
@@ -1117,14 +1113,15 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   const view = useComposerView({ ...surface, phone, chat: agentMode || room, room });
   const { look } = view;
   // Two rows: the phone's own look, or a field that holds something of the user's layout.
-  const ownCard = look ? !roomMembers : !bare && zoneHolds(view, 'composer');
+  const ownCard = look ? !roomMembers : zoneHolds(view, 'composer');
+  const picksInPanel = panelPicks(surface ?? {});
   // The first message moves the field neither way. What its conversation will have more a new task has the room of; what
-  // the new task had more its conversation keeps. Bare, neither has a row the other lacks.
+  // the new task had more its conversation keeps.
   const fresh = Boolean(surface?.draft);
   const talkLayout = useComposerLayout('conversation', phone);
   const talk = useComposerView({ ...surface, draft: false, phone });
-  const keepsRow = (zone: Zone) => fresh && !bare && zoneDraws(talk, zone);
-  const roomAhead = fresh && !bare && !ownCard && (talk.look !== null || zoneHolds(talk, 'composer'));
+  const keepsRow = (zone: Zone) => fresh && zoneDraws(talk, zone);
+  const roomAhead = fresh && !ownCard && (talk.look !== null || zoneHolds(talk, 'composer'));
   const keeps = useKeptRoom(textarea, { scope: identityScope, draft: fresh, card: ownCard }, talkLayout, surfaceActive);
   const card = ownCard || keeps.card;
   const inputTraySnap = attachmentTraySnap + storeTraySnapRef.current;
@@ -1199,7 +1196,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       </ComposerTray>
       {/* The phone's pickers line keeps its height after the first message,
           so the card below it never moves when the chat starts. */}
-      {phone && !agentMode && (zoneDraws(view, 'island') || keepsRow('island')) && (
+      {phone && !agentMode && (zoneDraws(view, 'island') || (!picksInPanel && keepsRow('island'))) && (
         <div className="composer-context-line">
           {look && pickers && (
             <div className="composer-model-line-context">
@@ -1400,14 +1397,14 @@ export const Composer = memo(function Composer(props: ComposerProps) {
           onOpenSettings={onOpenSettings}
           modelControls={rowControls}
         />
-        {!look && !bare && !roomMembers && !placeOf(view.layout, 'model') && (
+        {!look && !picksInPanel && !roomMembers && !placeOf(view.layout, 'model') && (
           <ComposerUnseenModel {...modelControlProps} />
         )}
       </form>
       {look && !surface?.draft && (
         <ComposerModelLine style={look} usageReadout={usageReadout} sessionChoices={sessionChoices} room={room} />
       )}
-      {!look && !bare && zoneDraws(view, 'below') && <ComposerZone zone="below" view={view} {...zoneSource} />}
+      {!look && zoneDraws(view, 'below') && <ComposerZone zone="below" view={view} {...zoneSource} />}
       {!zoneDraws(view, 'below') && keepsRow('below') && <div className="composer-model-line" />}
       {roomAhead && <div className="composer-room-ahead" data-line={zoneDraws(talk, 'below') ? '' : undefined} />}
       {keeps.kept && <div ref={keeps.room} />}

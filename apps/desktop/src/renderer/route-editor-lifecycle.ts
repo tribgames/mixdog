@@ -21,7 +21,6 @@ export function useRouteSheet({
   placement,
   align,
   sheetHeight,
-  effortCount,
   surfaceActive,
   onOpenSheet,
 }: {
@@ -31,7 +30,6 @@ export function useRouteSheet({
   placement: 'above' | 'below';
   align: 'start' | 'end';
   sheetHeight: number;
-  effortCount: number;
   surfaceActive: boolean;
   onOpenSheet?: () => void;
 }) {
@@ -103,7 +101,6 @@ export function useRouteSheet({
     trigger,
     rowButtons,
     labelWidth,
-    effortCount,
     sheetHeight,
     placement,
     align,

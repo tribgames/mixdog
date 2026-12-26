@@ -238,6 +238,53 @@ test('with "Hide the island while the side panel is open" off, the island beside
   assert.deepEqual([view.inPanel(), view.outside(), view.line()], [SECTIONS, [], []], 'on again');
 });
 
+test('what the user put under the composer stays beside the panel, but for what the panel shows itself', async (t) => {
+  const view = await mountPane(t);
+  await view.publish({
+    items: [
+      { kind: 'user', id: 'u1', text: 'question', at: STARTED },
+      { kind: 'turndone', id: 'd1', elapsedMs: 4_000, status: 'completed', at: STARTED + 4_000 },
+    ],
+    shellJobs: {
+      count: 0,
+      jobs: [],
+      finished: [{ ...SHELL, status: 'failed', exitCode: 1, finishedAt: STARTED + 6_000 }],
+    },
+    goal: { id: 'g', objective: 'Ship it', title: 'Ship', status: 'complete' },
+  });
+  const { getComposerLayout, setComposerLayout } = await import('./composer-layout.ts');
+  const layout = getComposerLayout();
+  const line = ['goal', 'files', 'time', 'agents', 'tokens', 'git', 'shells', 'context', 'model'];
+  const places = { ...layout.places, 'island-mid': [], 'below-left': [line], 'below-right': [] };
+  await act(async () => setComposerLayout({ ...layout, places }));
+  const shown = () =>
+    [...view.document.querySelectorAll('.composer-model-line .composer-item')]
+      .filter((item) => item.querySelector('button'))
+      .map((item) => item.dataset.item);
+  await view.panel(true);
+  assert.deepEqual([shown(), view.outside()], [['time'], []]);
+  const own = {
+    info: ['branch', 'tokens', 'model'],
+    context: ['context'],
+    goal: ['goal'],
+    todo: ['goal'],
+    agents: ['agents'],
+    shells: ['shells'],
+    changes: ['files'],
+    git: ['git'],
+  };
+  for (const [id, back] of Object.entries(own)) {
+    await view.toggle(id);
+    const wanted = ['branch', ...line].filter((item) => item === 'time' || back.includes(item));
+    assert.deepEqual(shown(), wanted, `${id} hidden`);
+    assert.equal(view.document.querySelector('.composer-island .composer-island-seg'), null, `${id}: no island`);
+    await view.toggle(id);
+  }
+  await view.panel(false);
+  assert.deepEqual(shown(), line);
+  await act(async () => setComposerLayout(layout));
+});
+
 test('with Info hidden, the model and the route of a hidden island are picked under the composer', async (t) => {
   const view = await mountPane(t);
   await view.publish({ workflow: { id: 'default', name: 'Default' }, orchestrationMode: 'swarm' });

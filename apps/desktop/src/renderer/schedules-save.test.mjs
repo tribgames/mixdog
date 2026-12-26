@@ -89,6 +89,31 @@ test('a first schedule save is usable before refresh settles, without discarding
   assert.equal(saves.length, 1, 'neither double submit nor a failed refresh causes a duplicate write');
 });
 
+test('a save without a name or instructions tells each at its field, in place of the browser’s own bubble', async (t) => {
+  const saves = [];
+  const { document, window, name, instructions } = await mountSchedules(t, ({ capability, args }) => {
+    if (capability === 'getChannelSetup') return { value: { schedules: [] } };
+    if (capability === 'saveSchedule') saves.push(args[0].name);
+    return { value: null };
+  });
+  const bubbles = [];
+  document.addEventListener('invalid', (event) => queueMicrotask(() => bubbles.push(!event.defaultPrevented)), true);
+  const save = () => act(async () => document.querySelector('.mx-dialog-card').requestSubmit());
+  const told = () => [...document.querySelectorAll('.mx-row [role="alert"]')].map((alert) => alert.textContent);
+  const { type } = frequencyControls(document, window);
+  await act(async () => document.querySelector('.schedules-add').click());
+  instructions().focus();
+  await save();
+  assert.deepEqual(told(), ['Enter a name.', 'Enter instructions.']);
+  assert.equal(document.activeElement, name());
+  assert.equal(name().getAttribute('aria-invalid'), 'true');
+  await type(name(), 'daily-report');
+  assert.deepEqual(told(), ['Enter instructions.'], 'what is typed takes its own away');
+  await save();
+  assert.equal(document.activeElement, instructions());
+  assert.deepEqual([bubbles, saves], [[false, false, false], []]);
+});
+
 test('late save outcomes preserve a newer same-name row and report rejection outside a replacement draft', async (t) => {
   const original = { name: 'daily-report', whenCron: '0 9 * * *', instructions: 'Original', owner: 'lead' };
   const newer = { ...original, instructions: 'Newer catalog instructions' };

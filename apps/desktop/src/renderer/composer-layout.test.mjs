@@ -102,6 +102,17 @@ test('the middle dot travels along within the zone and is dropped beyond it', ()
   assert.deepEqual(at(island, 'island-mid'), ['goal agents shells line:1 branch files git cache']);
 });
 
+test('an element put anywhere in the readouts and taken out again leaves them as they were', () => {
+  const start = detail();
+  const [readouts] = start.places['below-left'];
+  for (let index = 0; index <= readouts.length; index += 1) {
+    const inside = moveItem(start, 'time', { place: 'below-left', capsule: 0, index });
+    assert.equal(at(inside, 'below-left')[0], readouts.toSpliced(index, 0, 'time').join(' '));
+    assert.deepEqual(capsulesWithout(inside, 'below-left', 'time'), [readouts], `held at ${index}`);
+    assert.deepEqual(moveItem(inside, 'time', null).places, start.places, `out of ${index}`);
+  }
+});
+
 test('what parted an element from those it left goes with it, and a capsule of separators only does not exist', () => {
   const start = layoutOf({ 'island-mid': ['goal line:1 git', 'dot:3 agents line:2'] });
   assert.deepEqual(at(moveItem(start, 'git', null), 'island-mid'), ['goal', 'dot:3 agents line:2']);

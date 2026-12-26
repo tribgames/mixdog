@@ -98,6 +98,19 @@ export function closeOnUserScroll(close: () => void, insideMenu: (target: Node |
   };
 }
 
+/** A press in a page's frame reaches this window as no event but the loss of its focus to that frame, so it closes what
+ *  is open here on that; another app coming to the front closes nothing. While a frame has the focus already such a press
+ *  would tell nothing, so it gives it up first. Returns the cleanup. */
+export function closeOnFramePress(close: () => void): () => void {
+  const frame = () => (document.activeElement?.tagName === 'IFRAME' ? (document.activeElement as HTMLElement) : null);
+  frame()?.blur();
+  const onBlur = () => {
+    if (frame()) close();
+  };
+  window.addEventListener('blur', onBlur);
+  return () => window.removeEventListener('blur', onBlur);
+}
+
 /** ONE dismiss/focus contract for trigger-anchored popups that portal their
  *  panel to document.body (⋯ menus, the usage menu, the model picker sheet):
  *
@@ -105,7 +118,7 @@ export function closeOnUserScroll(close: () => void, insideMenu: (target: Node |
  *  - Tab closes (the menus are not roving-through lists) and the browser's
  *    default Tab then continues from the trigger, so focus never strands in a
  *    portal or skips into whatever follows the portal at the end of <body>;
- *  - a pointer landing outside the panel and trigger closes.
+ *  - a pointer landing outside the panel and trigger closes, in a page's frame too.
  *
  *  Listening on the window (capture) instead of the panel's onKeyDown
  *  matters: a pointer open leaves focus on the TRIGGER, outside the panel, so
@@ -177,9 +190,11 @@ export function useMenuDismiss({
     };
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('keydown', onKeyDown, true);
+    const stopFrames = closeOnFramePress(() => latest.current.close());
     return () => {
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('keydown', onKeyDown, true);
+      stopFrames();
     };
   }, [listening, trigger]);
 }
