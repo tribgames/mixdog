@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { act } from 'react';
 import { pageParseBudget } from '../live-parse-budget';
+import { REPLY_STYLE_KEY } from './reply-style.mjs';
 
 // react-dom decides at load time whether a DOM exists, and jsdom is expensive to parse when a file only
 // imports non-DOM helpers or skips DOM tests, so both load lazily on first use.
@@ -110,6 +111,7 @@ function withSectionsForLegacyPool(host) {
  * @param {object} [options.jsdom]           extra JSDOM options (url defaults to https://mixdog.test/)
  * @param {string[]} [options.expose]        window properties also installed as globals (HTMLElement, Node, ...)
  * @param {Record<string, unknown>} [options.globals]  arbitrary extra globals (e.g. navigator override)
+ * @param {string} [options.replyStyle]      how much of a turn's work the conversation shows (default all of it)
  * @param {boolean} [options.actEnvironment] set IS_REACT_ACT_ENVIRONMENT (default true)
  * @param {string|false} [options.rootId]    when set, createRoot on that element and unmount on restore ('root' default with default html)
  */
@@ -119,12 +121,14 @@ export function installTestDom(t, options = {}) {
     jsdom = {},
     expose = [],
     globals = {},
+    replyStyle = 'full',
     actEnvironment = true,
     rootId = false,
   } = options;
   const JSDOM = getJsdom();
   const dom = new JSDOM(html, { url: 'https://mixdog.test/', ...jsdom });
   const { window } = dom;
+  if (replyStyle && window.origin !== 'null') window.localStorage.setItem(REPLY_STYLE_KEY, replyStyle);
   // Frames still pending at restore are cancelled: one firing after it would
   // find requestAnimationFrame gone.
   const frames = new Set();

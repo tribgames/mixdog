@@ -17,8 +17,10 @@ const HARNESS = `
   import { wantsMarkdownParse } from './markdown-worker-client';
   import { SteerContext } from './steer-actions';
   import { TranscriptList } from './TranscriptList';
+  import { getReplyStyle, saveReplyStyle } from './reply-style-store';
   import { settledReplyText } from './transcript-list-markdown-prefetch';
   import { openReaderPlace } from './transcript-list-reader-place';
+  import { wholeRows } from './turn-fold';
   import { TurnChangesContext } from './TurnChangesCard';
   import { useConversationLinkSurfaces } from './use-conversation-link-surfaces';
   import { useConversationRowRenderer } from './use-conversation-row-renderer';
@@ -26,12 +28,19 @@ const HARNESS = `
   import { useTranscriptFollow } from './use-transcript-follow';
   import { useTranscriptReveal } from './use-transcript-reveal';
 
-  window.mixdogDesktop = { invokeCapability: async () => ({ value: null }), perfLog() {} };
+  window.mixdogDesktop = {
+    invokeCapability: async () => ({ value: null }), perfLog() {},
+    readReplyStyle: async () => getReplyStyle(), writeReplyStyle: async style => style,
+  };
   const steer = { actions: { sendNow() {}, cancel() {}, retry() {} }, draft: { current: null }, canSendNow: true };
   const noop = () => {};
   const session = 'work';
   // nudges: by row key, a box put at the end of what the row draws. provisional: the rows are a stored preview.
-  let state = { items: [], busy: true, liveItem: null, nudges: {}, active: true, visit: 0, dock: 0, provisional: false };
+  // bandRest: the rows reach the conversation's live end. spinner: what the core says of the running turn.
+  let state = {
+    items: [], busy: true, liveItem: null, liveThought: null, nudges: {}, active: true, visit: 0, dock: 0,
+    provisional: false, bandRest: false, spinner: null,
+  };
   const listeners = new Set();
   const store = {
     subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
@@ -40,7 +49,8 @@ const HARNESS = `
   const pane = {};
 
   function Shell() {
-    const { items, busy, liveItem, nudges, active, visit, dock, provisional } = useSyncExternalStore(store.subscribe, store.get);
+    const { items, busy, liveItem, liveThought, nudges, active, visit, dock, provisional, bandRest, spinner } =
+      useSyncExternalStore(store.subscribe, store.get);
     const viewport = useRef(null);
     const content = useRef(null);
     const scrollToEndRef = useRef(noop);
@@ -49,15 +59,16 @@ const HARNESS = `
     pane.follow = follow;
     const { transcriptRows, settledTurnKeys } = useTranscriptRows({
       identity: session, sessionKey: session, settledItems: items, settledRowItems: items, failedTurnKeys: [],
-      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem, busy, commandBusy: false,
+      precomputedTurnKeys: null, pendingItems: [], steerItems: [], liveItem, liveThought, busy, commandBusy: false,
       commandActivityVisible: false, commandActivityStartedAt: 0, optimisticActivityStartedAt: 0,
+      following: follow.following, bandRest,
     });
     pane.rows = transcriptRows;
     const links = useConversationLinkSurfaces({}, {
       turnChangesSessionId: session, turnChangesBusy: busy, turnChangesRunning: false, runningTurnKey: '',
     });
     const { renderTranscriptRow } = useConversationRowRenderer({
-      snapshot: { sessionId: session, busy }, disclosureScope: session, readOnly: false, transitioning: false,
+      snapshot: { sessionId: session, busy, spinner: busy ? spinner : null }, disclosureScope: session, readOnly: false, transitioning: false,
       onOpenSettings: noop, settledItems: items, settledTurnKeys, optimisticActivityStartedAt: 0,
       submit: async () => true, questionCard: null, agentMode: false,
     });
@@ -89,7 +100,8 @@ const HARNESS = `
                   hasScrollGesture={follow.hasScrollGesture} hasTouchScroll={follow.holdsScrollCorrections}
                   touchHoldsCorrections={follow.touchHoldsCorrections}
                   onSelectionAutoScroll={follow.handleSelectionAutoScroll}
-                  onSelectionHold={follow.handleSelectionHold} renderRow={renderRow} />
+                  onSelectionHold={follow.handleSelectionHold} onFollowYield={follow.pause}
+                  onFollowReturn={follow.resume} renderRow={renderRow} />
               </div>
             </div>
           </div>
@@ -190,7 +202,7 @@ const HARNESS = `
       );
       await document.fonts.ready;
       await settle();
-      return pane.rows.length;
+      return wholeRows(pane.rows).length;
     },
     /** What \`act\` costs until the page stands again; \`mounted\` is the most rows standing at one time. */
     async cost(act, ...args) {
@@ -258,6 +270,7 @@ const HARNESS = `
       await settle();
     },
     follow() { flushSync(() => pane.follow.resume()); },
+    style(next) { flushSync(() => void saveReplyStyle(next)); },
     /** Each scroll of \`by\` px, one a frame: what is unshown as it is painted unheard, and once it was heard; and how far,
      *  in px, the line under the eye moved but for the scroll: in the scroll's frame and in the frames after it. */
     async unshownAfter(steps, { wheel = false, each = () => {} } = {}) {
@@ -427,8 +440,8 @@ const bundle = () =>
 
 /** A conversation of `rows` rows at its followed end, its last reply streaming. `launch` starts the file's Chrome
  *  (freshPage); at a `ratio` of 0 the page has that Chrome's own. */
-export async function openedList(t, rows, { launch, ratio = 1, items = [] } = {}) {
-  const page = await freshPage(t, { launch });
+export async function openedList(t, rows, { launch, ratio = 1, items = [], style = 'full' } = {}) {
+  const page = await freshPage(t, { launch, replyStyle: style });
   const errors = [];
   page.on('pageerror', (error) => errors.push(String(error.stack ?? error)));
   t.after(() => assert.deepEqual(errors, []));

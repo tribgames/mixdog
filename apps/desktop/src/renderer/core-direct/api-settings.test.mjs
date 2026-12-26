@@ -85,8 +85,18 @@ test('section_reads_send_nothing', async () => {
   assert.equal(settings.sessionAutoDeleteCheckpoints, true);
   assert.deepEqual(await api.readActivityRailPins(), { pins: ['sessions'], revision: 3 });
   assert.equal(typeof (await api.readMarkdownDefaultView()), 'string');
+  assert.equal(await api.readReplyStyle(), 'concise');
   assert.deepEqual(await api.listConversationNotifications(), []);
   assert.deepEqual(sent, []);
+});
+
+test('a reply style this app does not know reads as the default, stored or answered', async () => {
+  const { api } = world({
+    entries: [entry('config', 'desktop', { replyStyle: 'brief' })],
+    replies: { 'config/value/write': { values: ['brief'] } },
+  });
+  assert.equal(await api.readReplyStyle(), 'concise');
+  assert.equal(await api.writeReplyStyle('full'), 'concise');
 });
 
 test('readSettings_fails_closed_for_malformed_desktop_or_checkpoint_flag_and_defaults_true_when_absent', async () => {

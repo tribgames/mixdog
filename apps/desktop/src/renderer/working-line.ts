@@ -14,17 +14,27 @@ import { thinkingLabel } from './activity-verbs';
 import { holdsAskUser } from './ask-user-record';
 import { browserOpenedPage, savedSignInSites } from './browser-peek-line';
 import { useToolOutcomeUnknown } from './connection-link-store';
+import { reducedMotion } from './markdown-stream-fade';
 import { connectorCardIds } from './connectors-model';
 import type { Snapshot, TranscriptItem } from './desktop-types';
 import { t } from './i18n';
 import { defaultSessionLaneStore } from './session-lane-store';
+import { formatTurnDuration } from './text-format';
 import { thoughtReader, thoughtTitle } from './thought-text';
 import { type ToolActivityExpansion, toolActivityCallExpands } from './tool-activity-expansion';
 import { transcriptArtifacts } from './transcript-artifacts';
-import { groupSteps, isThought, type ToolActivityRow } from './transcript-rows';
+import {
+  groupSteps,
+  isTaskReportCard,
+  isThought,
+  type ToolActivityRow,
+  type TurnWorkRow,
+  type WokenBy,
+} from './transcript-rows';
 import {
   desktopToolActivityBrowserPage,
   desktopToolComputerReadinessNotice,
+  runningCallWords,
   toolActivitySummaryParts,
 } from './transcript-tool-core';
 import {
@@ -39,15 +49,57 @@ import {
 export interface LineWords {
   text: string;
   detail?: string;
+  /** The words after `detail`, in a language that says what is done after what it is done to. */
+  after?: string;
   tool?: true;
   unseen?: true;
+  /** A sentence with a number in it, whatever the number: that changes in place. */
+  kind?: string;
+  /** Nothing of it goes on now. */
+  still?: true;
 }
 
 /** Draws the working line in the header of the group it stands in; `said` takes its words for the group's name and for a
  *  screen reader, which is not told the clock. */
 export type WorkingLine = (said: Said) => ReactNode;
 
-const hosting = new WeakMap<readonly TranscriptItem[], boolean>();
+const reportless = new WeakMap<readonly TranscriptItem[], readonly TranscriptItem[]>();
+
+/** The calls the turn itself made among `items`, each of a card its own: what the runtime reported meanwhile is none. */
+export function callsMade(items: readonly TranscriptItem[]): readonly TranscriptItem[] {
+  let calls = reportless.get(items);
+  if (!calls) {
+    calls = flattenedToolActivityItems(items).filter((item) => !isTaskReportCard(item));
+    reportless.set(items, calls);
+  }
+  return calls;
+}
+
+/** How long thoughts took, where each states when it began and ended. */
+export function thoughtSummary(thoughts: readonly TranscriptItem[]): string {
+  if (thoughts.some((thought) => thought.streaming === true)) return thinkingLabel();
+  const ms = thoughts.reduce((total, { startedAt, at }) => total + (Number(at) - Number(startedAt)), 0);
+  if (!(ms >= 0)) return t('Thought (group)', { defaultValue: 'Thought' });
+  return t('Thought for {{elapsed}}', { elapsed: formatTurnDuration(Math.max(1, Math.round(ms / 1_000)) * 1_000) });
+}
+
+const carded = new WeakMap<readonly TranscriptItem[], boolean>();
+
+/** Whether the calls leave a card under their round: what they made for the person to see. */
+export function leavesCards(items: readonly TranscriptItem[]): boolean {
+  let leaves = carded.get(items);
+  if (leaves === undefined) {
+    leaves =
+      browserOpenedPage(items) !== null ||
+      desktopToolActivityBrowserPage(items) !== null ||
+      savedSignInSites(items).length > 0 ||
+      desktopToolComputerReadinessNotice(items) !== null ||
+      transcriptArtifacts(items).length > 0 ||
+      connectorCardIds(items).length > 0;
+    carded.set(items, leaves);
+  }
+  return leaves;
+}
 
 /** Whether the working line can stand in the header of `group`, with nothing of the group under it: calls that leave a card
  *  under their round, or wait for an answer, or stand open by the reader's setting, have the line stand under them. */
@@ -55,19 +107,7 @@ export function hostsWorkingLine({ items }: ToolActivityRow, mode: ToolActivityE
   if (mode === 'all') return false;
   if (mode !== 'collapsed' && flattenedToolActivityItems(items).some((item) => toolActivityCallExpands(item, mode)))
     return false;
-  let hosts = hosting.get(items);
-  if (hosts === undefined) {
-    hosts =
-      !items.some(holdsAskUser) &&
-      !browserOpenedPage(items) &&
-      !desktopToolActivityBrowserPage(items) &&
-      savedSignInSites(items).length === 0 &&
-      !desktopToolComputerReadinessNotice(items) &&
-      transcriptArtifacts(items).length === 0 &&
-      connectorCardIds(items).length === 0;
-    hosting.set(items, hosts);
-  }
-  return hosts;
+  return !items.some(holdsAskUser) && !leavesCards(items);
 }
 
 /** The turn whose work the reader has open over its line, by session: what comes next in that turn stands open too, until
@@ -86,6 +126,29 @@ export function setOpenedWork(sessionId: string, turn: string): void {
   if (turn) openedWork.set(sessionId, turn);
   else openedWork.delete(sessionId);
   for (const listener of openedWorkListeners) listener();
+}
+
+/** The stretches of turns' work the reader opened or shut over their line, by the keys of their rows (turn-fold.ts). */
+let chosenWork: ReadonlyMap<string, boolean> = new Map();
+const readChosenWork = () => chosenWork;
+export const useChosenWork = (): ReadonlyMap<string, boolean> =>
+  useSyncExternalStore(onOpenedWork, readChosenWork, readChosenWork);
+
+const ofSession = (key: string, sessionId: string): boolean => key.startsWith(`${sessionId}:`);
+export const chosenWorkOf = (sessionId: string): [string, boolean][] =>
+  [...chosenWork].filter(([key]) => ofSession(key, sessionId));
+
+function writeChosenWork(next: ReadonlyMap<string, boolean>): void {
+  chosenWork = next;
+  for (const listener of openedWorkListeners) listener();
+}
+export function chooseWork(chosen: Iterable<readonly [string, boolean]>): void {
+  const entries = [...chosen];
+  if (entries.length > 0) writeChosenWork(new Map([...chosenWork, ...entries]));
+}
+export function forgetChosenWork(sessionId: string): void {
+  const kept = [...chosenWork].filter(([key]) => !ofSession(key, sessionId));
+  if (kept.length < chosenWork.size) writeChosenWork(new Map(kept));
 }
 
 /** `turnKey`: the turn, where the session's lane names none. */
@@ -132,27 +195,46 @@ export function useLiveThought<T>(
   });
 }
 
+/** What the runtime woke the turn with, while it reads that. */
+function wokenWords({ agent, shell, other }: WokenBy): LineWords {
+  const count = agent + shell + other;
+  const words = (one: string, many: string): LineWords => ({
+    text: count === 1 ? one : many,
+    kind: `woken ${count > 1}`,
+  });
+  if (agent === count) return words(t('Checking the agent reply'), t('Checking {{count}} agent replies', { count }));
+  if (shell === count)
+    return words(t('Checking the command result'), t('Checking {{count}} command results', { count }));
+  return words(t('Checking the result'), t('Checking {{count}} results', { count }));
+}
+
 /** The words of what goes on now; null while nothing says any: a call has just ended, a thought has no title yet. */
-function useToldWords(sessionId: string, work: ToolActivityRow | undefined, writing: boolean): LineWords | null {
+function useToldWords(
+  sessionId: string,
+  work: ToolActivityRow | undefined,
+  writing: boolean,
+  folds: boolean
+): LineWords | null {
   const outcomeUnknown = useToolOutcomeUnknown();
-  const calls = useMemo(() => (work ? flattenedToolActivityItems(work.items) : []), [work]);
+  const calls = useMemo(() => (work ? callsMade(work.items) : []), [work]);
   const last = work && groupSteps(work).at(-1);
   const [titleOf] = useState(titleReader);
-  const title = useLiveThought(sessionId, isThought(last) ? last : undefined, titleOf);
-  if (writing) return { text: t('Writing'), unseen: true };
+  const title = useLiveThought(sessionId, !folds && isThought(last) ? last : undefined, titleOf);
+  if (writing && !folds) return { text: t('Writing'), unseen: true };
   const running = calls.filter((item) => !toolItemDone(item) && !outcomeUnknown(item.id));
-  if (running.length > 1) return { text: toolActivitySummaryParts(running).label, tool: true };
-  const [call] = running;
-  if (call) {
-    const shown = desktopToolActivityItemPresentation(call, undefined, { startedTask: startedTask(sessionId, call) });
-    return { text: shown.verb, ...(shown.headerSubject ? { detail: shown.headerSubject } : {}), tool: true };
+  if (running.length > 0) {
+    const present = (call: TranscriptItem) =>
+      desktopToolActivityItemPresentation(call, undefined, { startedTask: startedTask(sessionId, call) });
+    return { ...runningCallWords(running, present), tool: true };
   }
   return title ? { text: title } : null;
 }
 
 /** How long the line's words stand before others take their place, and how long nothing is told before it says that the
- *  model thinks. */
-const WORDS_STAND_MS = 1_000;
+ *  model thinks: over a turn's folded work (`TurnWorkRow`), once a thought has gone on for a while. */
+const WORDS_STAND_MS = 650;
+const SILENCE_MS = 1_000;
+export const THOUGHT_MS = 5_000;
 
 /** `null`: the model thinks. */
 type Shown = LineWords | null;
@@ -202,13 +284,20 @@ function usePace(sessionId: string, said: Said | undefined): { pace: Pace; moved
 }
 
 const sameWords = (a: Shown, b: Shown): boolean =>
-  a === b || (a !== null && b !== null && a.text === b.text && a.detail === b.detail && a.unseen === b.unseen);
+  a === b ||
+  (a !== null &&
+    b !== null &&
+    (a.kind ? a.kind === b.kind : a.text === b.text) &&
+    a.detail === b.detail &&
+    a.after === b.after &&
+    a.unseen === b.unseen &&
+    a.still === b.still);
 
 /** Has `pace` say what is told, once the words before have stood; gives the wait left until then (0: none). */
 export function paceWords(pace: Pace, told: LineWords | null, now: number): number {
   if (told) pace.silentSince = 0;
   else if (!pace.silentSince) pace.silentSince = now;
-  const silent = told || pace.shown === undefined ? 0 : WORDS_STAND_MS - (now - pace.silentSince);
+  const silent = told || pace.shown === undefined ? 0 : SILENCE_MS - (now - pace.silentSince);
   if (pace.shown !== undefined) {
     if (sameWords(pace.shown, told)) {
       pace.shown = told;
@@ -223,19 +312,82 @@ export function paceWords(pace: Pace, told: LineWords | null, now: number): numb
   return 0;
 }
 
-/** The words the session's working line shows now, and whether it came here from another row (`moved`). */
+/** The same over a turn's folded work. `rest`: what the line says of a stretch that is over. With nothing told the words
+ *  before stand, none at the start, until a thought has gone on for `THOUGHT_MS`: from `thoughtAt`, or since nothing else
+ *  went on. While a text is written they stand still. */
+export function paceFoldedWords(
+  pace: Pace,
+  { told, rest, writing, thoughtAt }: { told: LineWords | null; rest?: LineWords; writing: boolean; thoughtAt: number },
+  now: number
+): number {
+  if (told || writing) pace.silentSince = 0;
+  else pace.silentSince = thoughtAt || pace.silentSince || now;
+  const thinks = pace.silentSince ? pace.silentSince + THOUGHT_MS - now : 0;
+  const next = told ?? (pace.silentSince && thinks <= 0 ? null : rest);
+  if (next !== undefined) {
+    if (pace.shown === undefined || !sameWords(pace.shown, next)) {
+      const wait = pace.shown === undefined ? 0 : WORDS_STAND_MS - (now - pace.since);
+      if (wait > 0) return wait;
+      pace.since = now;
+    }
+    pace.shown = next;
+  }
+  return Math.max(0, thinks);
+}
+
+/** Where what stands after the words of a line stood when it was last drawn. */
+const stood = new WeakMap<Element, number>();
+
+/** What stands after the words goes along with them as they change their width, in one short move. */
+export function slideAfterWords(line: Element | null | undefined): void {
+  for (const part of line?.querySelectorAll<HTMLElement>('.live-activity-meta, .tool-chevron') ?? []) {
+    const left = part.offsetLeft;
+    const before = stood.get(part);
+    stood.set(part, left);
+    if (before === undefined || Math.abs(before - left) < 1 || reducedMotion()) continue;
+    part.animate?.([{ transform: `translateX(${before - left}px)` }, { transform: 'none' }], {
+      duration: 200,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+    });
+  }
+}
+
+/** The words the session's working line shows now (none: the mark alone), and whether it came here from another row
+ *  (`moved`). `fold`: the folded work the line stands over; `folds`: work folds. */
 export function useLineWords(
   sessionId: string,
-  { work, writing = false, said }: { work?: ToolActivityRow; writing?: boolean; said?: Said }
-): { words: LineWords; moved: boolean } {
-  const told = useToldWords(sessionId, work, writing);
+  {
+    work,
+    writing = false,
+    said,
+    fold,
+    folds = false,
+  }: { work?: ToolActivityRow; writing?: boolean; said?: Said; fold?: TurnWorkRow; folds?: boolean }
+): { words: LineWords | null; moved: boolean } {
+  const told = useToldWords(sessionId, work, writing, folds);
   const { pace, moved } = usePace(sessionId, said);
-  const wait = paceWords(pace, told, Date.now());
+  const rest = useMemo((): LineWords | undefined => {
+    const calls = work ? callsMade(work.items) : [];
+    if (fold?.woke && calls.length === 0) return { ...wokenWords(fold.woke), tool: true };
+    if (!fold?.over || !work) return undefined;
+    // How long a thought took is told once the turn is over: beside the turn's own time it would be a second one.
+    const text =
+      work.items.length > 0
+        ? toolActivitySummaryParts(work.items).label
+        : t('Thought (group)', { defaultValue: 'Thought' });
+    return { text, tool: true, still: true };
+  }, [work, fold?.over, fold?.woke]);
+  const last = work && !fold?.over ? groupSteps(work).at(-1) : undefined;
+  const thoughtAt = isThought(last) && last?.streaming === true ? Number(last.startedAt) || 0 : 0;
+  const wait = folds
+    ? paceFoldedWords(pace, { told, rest, writing, thoughtAt }, Date.now())
+    : paceWords(pace, told, Date.now());
   const [, wake] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
     if (wait <= 0) return;
     const timer = setTimeout(wake, wait);
     return () => clearTimeout(timer);
   });
-  return { words: pace.shown ?? { text: thinkingLabel(), tool: true }, moved };
+  const thinks = pace.shown === null;
+  return { words: pace.shown ?? (thinks || !folds ? { text: thinkingLabel(), tool: true } : null), moved };
 }

@@ -380,6 +380,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-tag="UserMessage"],
 .transcript-virtual-row-content[data-tag="AssistantPart"],
 .transcript-virtual-row-content[data-tag="ToolActivity"],
+.transcript-virtual-row-content[data-tag="TurnWork"],
 .transcript-virtual-row-content[data-tag="Thinking"],
 .transcript-virtual-row-content[data-tag="Error"] {
   width: 100%;
@@ -407,6 +408,7 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
    rows above it the size they were measured at. */
 .transcript-virtual-row-content[data-tag="AssistantPart"],
 .transcript-virtual-row-content[data-tag="ToolActivity"],
+.transcript-virtual-row-content[data-tag="TurnWork"],
 .transcript-virtual-row-content[data-tag="Error"],
 .transcript-virtual-row-content[data-turn-end="true"]:not([data-tag="UserMessage"]) {
   padding-bottom: 0;
@@ -414,10 +416,28 @@ html:is([data-window-material="mica"], [data-mixdog-skin]) :is(.transcript-shell
 .transcript-virtual-row-content[data-step-before="true"] {
   padding-top: 8px;
 }
-/* After a turn's changed-files card (the last of its turn-end stack), the
-   next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
+/* After a turn's changed-files card (the last of its turn-end stack), and around and within the work opened over a turn's
+   line, the next row keeps the turn gap (.transcript-turn-gap) even within one turn. */
 .transcript-virtual-row-content[data-after-changes="true"] {
   padding-top: 20px;
+}
+/* The work opened over a turn's line stands along one thin rule at its left. */
+.transcript-virtual-row-content[data-inside] {
+  position: relative;
+  padding-left: calc(var(--pane-inset) + var(--transcript-text-inset) + 16px);
+}
+.transcript-virtual-row-content[data-inside]::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(var(--pane-inset) + var(--transcript-text-inset));
+  width: 1px;
+  background: var(--mx-border);
+  pointer-events: none;
+}
+.transcript-virtual-row-content[data-inside="first"]::before {
+  top: 20px;
 }
 /* The live band under a reply part or tool card is a 40px slot: the row above
    it takes no step, the band leads in 16px over its 24px row. Under a prompt it keeps the prompt's

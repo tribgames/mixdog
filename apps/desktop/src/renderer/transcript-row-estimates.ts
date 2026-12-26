@@ -75,6 +75,7 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
   switch (row._tag) {
     case 'TurnGap':
     case 'BandRest':
+    case 'TurnWork':
       return row._tag;
     case 'Thinking':
       return row.hosted ? 'Thinking:hosted' : row._tag;
@@ -89,13 +90,14 @@ export function transcriptRowShape(row: TranscriptRowModel): string {
       const text = textOf(row.item);
       // A room's typing bubble, quiet pass and speech are all empty-or-short
       // notices of very different heights: one shape would blend them.
-      return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${itemMarkdownFeatures(row.item)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}`;
+      return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(text)}:${itemMarkdownFeatures(row.item)}:${row.completion ? 1 : 0}:${row.turnChanges ? 1 : 0}${row.inside ? ':inside' : ''}`;
     }
     case 'ToolActivity': {
       if (row.line) return 'tool:line';
+      if (row.made) return 'tool:made';
       const steps = groupSteps(row);
       const kinds = [...new Set(steps.map((item) => item?.kind ?? ''))].sort().join('+');
-      return `tool:${kinds}:${steps.length > 8 ? 9 : steps.length}`;
+      return `tool:${kinds}:${steps.length > 8 ? 9 : steps.length}${row.bare || row.apart ? ':bare' : ''}`;
     }
     case 'Error':
       return `error:${row.failures.length > 1 ? 2 : 1}:${row.turnChanges ? 1 : 0}`;
@@ -112,7 +114,8 @@ export function transcriptRowKind(row: TranscriptRowModel): string {
     case 'AssistantPart':
       return `reply:${row.item?.kind ?? ''}${row.item?.room?.kind ? `/${row.item.room.kind}` : ''}:${lengthBucket(textOf(row.item))}`;
     case 'ToolActivity':
-      return row.line ? 'tool:line' : `tool:${Math.min(9, groupSteps(row).length)}`;
+      if (row.line || row.made) return row.line ? 'tool:line' : 'tool:made';
+      return `tool:${Math.min(9, groupSteps(row).length)}${row.bare || row.apart ? ':bare' : ''}`;
     case 'Error':
       return 'error';
     case 'Thinking':
@@ -129,11 +132,19 @@ export function deterministicRowBasePrior(
 ): number | null {
   if (!row || surface !== 'coding') return null;
   if (row._tag === 'Thinking') return row.hosted ? 0 : TRANSCRIPT_THINKING_ROW_PX;
-  if (row._tag === 'ToolActivity' && row.line) return TRANSCRIPT_THINKING_ROW_PX;
+  if (row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && row.line)) return TRANSCRIPT_THINKING_ROW_PX;
   if (row._tag === 'BandRest') return TRANSCRIPT_BAND_LEAD_PX;
   if (row._tag === 'AssistantPart' && row.live === true) return TRANSCRIPT_LIVE_ASSISTANT_ROW_PX;
   if (row._tag === 'ToolActivity') return TRANSCRIPT_COLLAPSED_TOOL_ROW_PX;
   return null;
+}
+
+/** Whether `row` takes a turn's gap under `before` for its step: under the card of changed files that closes a turn, and
+ *  around and within the work opened over a turn's line. */
+export function stepsWide(before: TranscriptRowModel | undefined, row: TranscriptRowModel): boolean {
+  if (before?._tag === 'TurnWork' || ('inside' in row && row.inside) || (before && 'inside' in before && before.inside))
+    return true;
+  return (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
 }
 
 /** Deterministic initial height prior including neighbour band/step padding (coding surface). */
@@ -148,16 +159,15 @@ export function transcriptRowInitialPrior(
   const before = index > 0 ? rows[index - 1] : undefined;
   if (row._tag === 'BandRest') return base + (before?.key === row.under ? 0 : TRANSCRIPT_THINKING_ROW_PX);
   const previous = before?._tag;
-  const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity';
-  const partAbove = previous === 'AssistantPart' || previous === 'ToolActivity' || previous === 'Error';
+  const leadsBand = previous === 'AssistantPart' || previous === 'ToolActivity' || previous === 'TurnWork';
+  const partAbove = leadsBand || previous === 'Error';
   const dividedAbove = before?._tag === 'AssistantPart' && isThreadDivider(before.item);
   if (row._tag === 'Thinking' && row.hosted) return 0;
-  if (row._tag === 'Thinking' || (row._tag === 'ToolActivity' && row.line)) {
+  if (row._tag === 'Thinking' || row._tag === 'TurnWork' || (row._tag === 'ToolActivity' && row.line)) {
     return base + (leadsBand ? TRANSCRIPT_BAND_LEAD_PX : 0);
   }
   const stepBefore = !dividedAbove && partAbove;
-  const afterChanges =
-    stepBefore && (before?._tag === 'AssistantPart' || before?._tag === 'Error') && Boolean(before.turnChanges);
+  const afterChanges = stepBefore && stepsWide(before, row);
   let topPadding = 0;
   if (dividedAbove) topPadding = TRANSCRIPT_DIVIDER_STEP_PX;
   else if (afterChanges) topPadding = TRANSCRIPT_AFTER_CHANGES_STEP_PX;

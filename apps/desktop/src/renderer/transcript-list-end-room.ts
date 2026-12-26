@@ -8,7 +8,7 @@ import type { TranscriptRowModel } from './transcript-rows';
  *  the end taken back to the composer at once, the rows would drop by what they had just risen. They stay instead, and
  *  what comes next under them, rows or a taller dock, takes the room before it moves anything. The room the working line's
  *  row kept for a next turn that has not come goes the same way (use-conversation-rows.ts `useNextTurnRoom`), and so does what
- *  the turn's work, open over its line, gives up as it folds with the text that follows (`foldEndRoom`). A layout that is no such
+ *  the turn's work gives up as it folds, open over its line or in the rows that go behind it (`foldEndRoom`). A layout that is no such
  *  growth (the list shown again, a view of another size, a smaller dock, the rows it stood under gone) ends it. Once the
  *  reader has left the end no layout touches it: rows, a dock or a view that change and change back would leave them at
  *  the end without it. It ends as they scroll above it, or come back to the end from above it. */

@@ -9,6 +9,7 @@ import { build } from './test-support/cached-build.mjs';
 import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const CAPTURES = process.env.MIXDOG_TABLE_CAPTURES ?? '';
 
@@ -326,6 +327,7 @@ async function buildAssets() {
  *  far blocks parked. */
 async function openReply(t, browser, assets, { session, prompt = 'Compare the runs.', width = 900, holdFrom }) {
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.bringToFront();

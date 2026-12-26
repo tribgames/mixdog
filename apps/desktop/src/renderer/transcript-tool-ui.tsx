@@ -29,7 +29,6 @@ import React, {
   useSyncExternalStore,
   type ReactNode,
 } from 'react';
-import { thinkingLabel } from './activity-verbs';
 import { callShellOutputs, type LiveShellOutput } from './desktop-snapshot-store';
 import type { TranscriptItem } from './desktop-types';
 import { firstMatchIn } from './conversation-find-highlight';
@@ -72,7 +71,7 @@ import { usePersistedThumbnail } from './persisted-thumbnail';
 import { rememberVisualizeTabTitles, visualizeCallTabTitle } from './visualize-card-model';
 import { useToolOutcomeUnknown } from './connection-link-store';
 import { MxIcon } from './MxIcon';
-import { formatElapsed, formatTurnDuration } from './text-format';
+import { formatElapsed } from './text-format';
 import { useClock } from './use-clock';
 import { CodeDiff } from './transcript-diff';
 import { TurnChangesContext, useToolTurn } from './TurnChangesCard';
@@ -94,7 +93,15 @@ import { announceDisclosureToggle } from './transcript-disclosure-toggle';
 import { END_TOLERANCE_PX, scrollMetrics, standsAtEnd } from './transcript-follow-rules';
 import { isThought } from './transcript-rows';
 import { thoughtReader, type ThoughtPart } from './thought-text';
-import { lineStands, setOpenedWork, useLiveThought, useOpenedWork, type WorkingLine } from './working-line';
+import {
+  forgetChosenWork,
+  lineStands,
+  setOpenedWork,
+  thoughtSummary,
+  useLiveThought,
+  useOpenedWork,
+  type WorkingLine,
+} from './working-line';
 import { HeightSeat, type HeightSeatProps } from './transcript-height-motion';
 import { browserPageRequestsAvailable, requestBrowserPage } from './browser-page-request';
 import { useBrowserPageIdentity } from './browser-page-identity';
@@ -213,6 +220,7 @@ registerIdleReclaim(() => {
   for (const scope of leftDisclosureScopes) {
     resetToolDisclosureScope(scope);
     setOpenedWork(scope, '');
+    forgetChosenWork(scope);
   }
   leftDisclosureScopes.clear();
 });
@@ -327,6 +335,10 @@ interface ToolActivityGroupProps {
   running?: boolean;
   /** Something came after the group: the turn is not at work, stopped or ended in it. */
   goesOn?: boolean;
+  /** Its turn's work is folded: only what its calls made for the person shows. */
+  made?: boolean;
+  /** Its thoughts stand open with no header, right under the line that says how long they took. */
+  bare?: boolean;
 }
 
 const NO_OUTPUT: LiveShellOutput = { get: () => '', subscribe: () => () => undefined };
@@ -360,6 +372,7 @@ function sameToolActivityGroupProps(previous: ToolActivityGroupProps, next: Tool
   if (previous.groupKey !== next.groupKey) return false;
   if (previous.liveOutput !== next.liveOutput || previous.line !== next.line) return false;
   if (previous.running !== next.running || previous.goesOn !== next.goesOn) return false;
+  if (previous.made !== next.made || previous.bare !== next.bare) return false;
   if (previous.items === next.items) return true;
   return (
     previous.items.length === next.items.length && previous.items.every((item, index) => item === next.items[index])
@@ -501,15 +514,6 @@ function groupLineCounts(calls: readonly TranscriptItem[]): LineCounts {
   return total;
 }
 
-/** What the header of a group of thoughts alone says: how long they took, where each states when it began and ended. */
-function thoughtSummary(thoughts: readonly TranscriptItem[]): ReturnType<typeof toolActivitySummaryParts> {
-  if (thoughts.some((thought) => thought.streaming === true)) return { label: thinkingLabel(), phrases: [] };
-  const ms = thoughts.reduce((total, { startedAt, at }) => total + (Number(at) - Number(startedAt)), 0);
-  if (!(ms >= 0)) return { label: t('Thought (group)', { defaultValue: 'Thought' }), phrases: [] };
-  const elapsed = formatTurnDuration(Math.max(1, Math.round(ms / 1_000)) * 1_000);
-  return { label: t('Thought for {{elapsed}}', { elapsed }), phrases: [] };
-}
-
 /** Memoized: every TranscriptList render re-invokes renderRow for each row. */
 export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   items: steps,
@@ -520,6 +524,8 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
   line,
   running = false,
   goesOn = false,
+  made = false,
+  bare = false,
 }: ToolActivityGroupProps) {
   const { mode, key: viewKey } = useToolActivityView();
   void warmToolMarkdownBody();
@@ -550,7 +556,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     stays: () => !goesOn || inUse(workRef.current),
   });
   const atWork = line !== undefined || workOpen;
-  const open = chosenOpen && !atWork && !plain;
+  const open = (chosenOpen || bare) && !atWork && !plain;
   // What the line opens stands over it: the line, not the group's top, is what stays in view.
   const lineRef = useRef<HTMLButtonElement | null>(null);
   const work = useToolActivityDisclosure(workOpen, lineRef);
@@ -583,7 +589,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     () =>
       items.length > 0
         ? toolActivitySummaryParts(items, (item) => startedTask(disclosureScope, item)?.kind)
-        : thoughtSummary(steps),
+        : { label: thoughtSummary(steps), phrases: [] },
     [items, steps, disclosureScope, startedKinds]
   );
   const lineSaid = useRef<HTMLSpanElement | null>(null);
@@ -622,6 +628,30 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
     </React.Fragment>
   );
 
+  // What the round's calls leave under it (a page, a sign-in, a readiness card, artifacts) eases the row as its calls
+  // change it.
+  const leaves = (
+    <HeightSeat motionKey={items}>
+      {/* A page the agent opened shows its own tab; only a navigation left
+          without one gets the address card. */}
+      {openedPage ? (
+        <BrowserPeekLine sessionId={disclosureScope} page={openedPage} />
+      ) : (
+        browserPage && <ToolBrowserPageCard page={browserPage} sessionId={disclosureScope} />
+      )}
+      <SavedSignInLines items={items} />
+      <ToolComputerReadinessCard items={items} taskKey={`${disclosureScope}|${turnKey}`} />
+      <TranscriptArtifacts items={items} />
+    </HeightSeat>
+  );
+  if (made) {
+    return (
+      <article ref={groupRef} className="tool-activity" data-surface="desktop" data-made="true">
+        {leaves}
+      </article>
+    );
+  }
+
   return (
     <article
       ref={groupRef}
@@ -648,7 +678,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           </div>
         </HeightSeat>
       )}
-      {plain ? (
+      {bare ? null : plain ? (
         // The line's words are read out where they are said, without its clock.
         <div className="tool-header tool-activity-header" data-disclosure="false" aria-hidden={line ? true : undefined}>
           {title}
@@ -687,20 +717,7 @@ export const ToolActivityGroup = React.memo(function ToolActivityGroup({
           </div>
         </HeightSeat>
       )}
-      {/* What the round's calls leave under it (a page, a sign-in, a readiness card, artifacts) eases the row as its
-          calls change it. */}
-      <HeightSeat motionKey={items}>
-        {/* A page the agent opened shows its own tab; only a navigation left
-            without one gets the address card. */}
-        {openedPage ? (
-          <BrowserPeekLine sessionId={disclosureScope} page={openedPage} />
-        ) : (
-          browserPage && <ToolBrowserPageCard page={browserPage} sessionId={disclosureScope} />
-        )}
-        <SavedSignInLines items={items} />
-        <ToolComputerReadinessCard items={items} taskKey={`${disclosureScope}|${turnKey}`} />
-        <TranscriptArtifacts items={items} />
-      </HeightSeat>
+      {leaves}
     </article>
   );
 }, sameToolActivityGroupProps);

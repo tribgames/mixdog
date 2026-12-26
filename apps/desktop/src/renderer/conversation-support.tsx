@@ -32,6 +32,7 @@ import {
   groupSteps,
   submissionIdentity,
   type ToolActivityRow,
+  type TurnWorkRow,
   transcriptRowArchived,
   turnPromptText,
   type TranscriptRowModel,
@@ -40,6 +41,7 @@ import { showsResponseFooter, TranscriptResponseFooter, TranscriptRow } from './
 import { completionActivityKey, LiveActivity } from './transcript-status';
 import { dropTranscriptScrollDeviation } from './transcript-follow-rules';
 import { ToolActivityGroup } from './transcript-tool-ui';
+import { TurnWorkLine } from './turn-work-line';
 import type { WorkingLine } from './working-line';
 import { HeightSeat } from './transcript-height-motion';
 import { BAND_REST, fitBandRest } from './transcript-list-geometry';
@@ -730,6 +732,8 @@ function toolActivityRowNode(
             line={line}
             running={row.open === true}
             goesOn={goesOn}
+            made={row.made}
+            bare={row.bare || row.apart}
           />
         </HeightSeat>
       </ToolTurnProvider>
@@ -849,9 +853,9 @@ function assistantRowNode(
   );
 }
 
-/** The working line in the header of the group it stands in (transcript-rows.ts `line`). */
+/** The working line in the header of the group it stands in, or over its turn's folded work (transcript-rows.ts `line`). */
 export function hostedLineNode(
-  row: ToolActivityRow,
+  row: ToolActivityRow | TurnWorkRow,
   { snapshot, optimisticActivityStartedAt }: { snapshot: ConversationView; optimisticActivityStartedAt: number },
   said: Parameters<WorkingLine>[0]
 ): ReactNode {
@@ -860,7 +864,7 @@ export function hostedLineNode(
       snapshot={snapshot}
       optimisticStartedAt={optimisticActivityStartedAt}
       turnKey={submissionIdentity(row.turnKey)}
-      work={row}
+      {...(row._tag === 'TurnWork' ? { fold: row, work: row.work, writing: row.writing } : { work: row })}
       said={said}
     />
   );
@@ -950,8 +954,10 @@ export function transcriptRowNode(
       sessionId: String(snapshot.sessionId || ''),
     });
   }
+  if (row._tag === 'TurnWork') return <TurnWorkLine row={row} line={line ?? undefined} />;
   if (row._tag === 'Thinking') {
     if (row.hosted) return null;
+    if (row.above) return <div className="live-activity-slot" data-busy="true" />;
     return (
       <div className="live-activity-slot" data-busy="true">
         <LiveActivity

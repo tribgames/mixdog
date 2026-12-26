@@ -9,6 +9,8 @@ export const DESKTOP_IPC = {
   readEditorSettings: 'mixdog:read-editor-settings',
   readMarkdownDefaultView: 'mixdog:read-markdown-default-view',
   writeMarkdownDefaultView: 'mixdog:write-markdown-default-view',
+  readReplyStyle: 'mixdog:read-reply-style',
+  writeReplyStyle: 'mixdog:write-reply-style',
   startProject: 'mixdog:start-project',
   startProjectTask: 'mixdog:start-project-task',
   startTask: 'mixdog:start-task',

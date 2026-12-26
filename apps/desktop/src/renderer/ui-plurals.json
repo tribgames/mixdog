@@ -68,5 +68,9 @@
   "{{count}} reverted": "{{count}} reverted",
   "{{count}} kept": "{{count}} kept",
   "Applies to {{count}} routes": "Applies to {{count}} route",
-  "{{count}} routes": "{{count}} route"
+  "{{count}} routes": "{{count}} route",
+  "{{count}} tools used": "{{count}} tool used",
+  "{{count}} commands finished": "{{count}} command finished",
+  "{{count}} background tasks": "{{count}} background task",
+  "{{count}} agent replies": "{{count}} agent reply"
 }

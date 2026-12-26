@@ -1,6 +1,5 @@
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
-  handoffLinesAt,
   handoffPlaces,
   handoffsMovedSince,
   roomPassIsQuiet,
@@ -20,13 +19,14 @@ import {
 } from './transcript-row-estimates';
 import { useSessionsNeedingUser } from './session-attention-index';
 import type { TranscriptRowModel } from './transcript-rows';
+import { handoffsShown, handoffsShownAt, shownIndex, wholeIndex, wholeRows } from './turn-fold';
 import { TRANSCRIPT_RELEARN_ATTRIBUTE, TRANSCRIPT_ROW_ESTIMATE } from './transcript-virtual-cache';
 
 /** Whether a row's painting depends on other rows: the rows that carry a
  *  turn's hand-off lines (its live band, its last reply, a round of a turn
  *  with no reply), and a task report a hand-off line makes quiet. */
 const variesWithContext = (row: TranscriptRowModel | undefined) =>
-  row?._tag === 'ToolActivity' || row?._tag === 'Thinking' || row?._tag === 'AssistantPart';
+  row?._tag === 'ToolActivity' || row?._tag === 'Thinking' || row?._tag === 'AssistantPart' || row?._tag === 'TurnWork';
 
 /** `lines:N` for the N hand-off lines a row carries, `hidden` for a task report that paints nothing, '' otherwise. The
  *  height store learns each apart; the list marks each painted row with it (TranscriptList.tsx data-variant). */
@@ -37,8 +37,8 @@ export function transcriptRowVariant(
   waiting: ReadonlySet<string>
 ): string {
   if (!variesWithContext(rows[index])) return '';
-  if (taskReportHidden(rows, index, waiting)) return 'hidden';
-  const lines = handoffLinesAt(rows, index).length;
+  if (taskReportHidden(wholeRows(rows), wholeIndex(rows, index), waiting)) return 'hidden';
+  const lines = handoffsShownAt(rows, index).length;
   return lines ? `lines:${lines}` : '';
 }
 
@@ -50,9 +50,22 @@ export function transcriptVariantsChangedBefore(
   prior: readonly TranscriptRowModel[],
   kept: number
 ): number {
-  const before = handoffPlaces(prior);
-  const after = handoffPlaces(rows);
-  if (before === after) return kept;
+  const before = handoffPlaces(wholeRows(prior));
+  const after = handoffPlaces(wholeRows(rows));
+  const folds = wholeRows(rows) !== rows || wholeRows(prior) !== prior;
+  if (before === after && (!folds || after.lines.size + after.supersededWaits.size === 0)) return kept;
+  if (folds) {
+    const from = handoffsShown(prior);
+    const to = handoffsShown(rows);
+    const waits = (list: readonly TranscriptRowModel[], places: typeof after) =>
+      new Set([...places.supersededWaits.keys()].map((at) => shownIndex(list, at)));
+    const waited = waits(prior, before);
+    const waiting = waits(rows, after);
+    const differ = [...new Set([...from.keys(), ...to.keys(), ...waited, ...waiting])].filter(
+      (at) => (from.get(at)?.length ?? 0) !== (to.get(at)?.length ?? 0) || waited.has(at) !== waiting.has(at)
+    );
+    return Math.min(kept, ...differ.filter((at) => at >= 0));
+  }
   const moved = handoffsMovedSince(after, before) ?? [
     ...after.lines.keys(),
     ...before.lines.keys(),

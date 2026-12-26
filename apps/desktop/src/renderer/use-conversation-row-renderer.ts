@@ -24,7 +24,6 @@ import {
   agentTypingLead,
   chatRoutineOf,
   chatRoutineTriggerOf,
-  handoffLinesAt,
   isLegacyRoutineResult,
   isRoomTypingItem,
   roomPassIsQuiet,
@@ -72,7 +71,14 @@ import type { DesktopPromptContent, DesktopSubmitOptions } from '../shared/contr
 import type { ConversationProps } from './conversation-pane-props';
 import { hostedLineNode, type TurnCardsSeat, transcriptRowNode } from './conversation-support';
 import type { Snapshot, TranscriptItem } from './desktop-types';
-import { goesOnAfter, type ToolActivityRow, type TranscriptRowModel, transcriptDayDividerAt } from './transcript-rows';
+import {
+  goesOnAfter,
+  type ToolActivityRow,
+  type TranscriptRowModel,
+  transcriptDayDividerAt,
+  type TurnWorkRow,
+} from './transcript-rows';
+import { handoffsShownAt, silentEndsOf, wholeIndex, wholeRows } from './turn-fold';
 import type { WorkingLine } from './working-line';
 import { showsResponseFooter } from './transcript-row';
 import type { SessionWork } from './session-work';
@@ -87,6 +93,7 @@ import {
   sameTurnLoop,
   type TurnLoop,
   turnLoopOf,
+  waitingAtShownEnds,
 } from './turn-loop';
 import { ToolVisualizeCards, type TurnPreviewContext } from './transcript-visualize-card';
 import { turnCardsRevealed, turnOf, turnRowsRevealOf } from './conversation-turn-index';
@@ -96,6 +103,7 @@ import { visualizeCardCalls, visualizedTargets, withWorkerOpens } from './visual
 import { useConversationRetry } from './use-conversation-retry';
 
 const NO_TOOL_ITEMS: readonly TranscriptItem[] = [];
+const NO_ROWS: readonly TranscriptRowModel[] = [];
 /** Where a transcript's last turn's end is, carried on from the list a frame made it from. */
 const lastTurnEnd = carriedLast<TranscriptItem>((item) => item?.kind === 'turndone');
 const NO_MEMBERS: string[] = [];
@@ -138,14 +146,14 @@ function LiveThinkingRow({
   row: TranscriptRowModel;
   options: TranscriptRowNodeOptions;
   feed: SnapshotFeed<Snapshot['spinner']>;
-  /** The band stands in the header of `row`, the group its turn ends in. */
+  /** The band stands in the header of `row`, the group its turn ends in or the line of its folded work. */
   said?: Parameters<WorkingLine>[0];
 }): ReactNode {
   const shellSpinner = useSyncExternalStore(feed.subscribe, feed.get, feed.get);
   const spinner = usePaneSpinner(String(options.snapshot.sessionId || '').trim(), shellSpinner);
   const snapshot = spinner === options.snapshot.spinner ? options.snapshot : { ...options.snapshot, spinner };
   return said
-    ? hostedLineNode(row as ToolActivityRow, { ...options, snapshot }, said)
+    ? hostedLineNode(row as ToolActivityRow | TurnWorkRow, { ...options, snapshot }, said)
     : transcriptRowNode(row, { ...options, snapshot });
 }
 
@@ -254,10 +262,9 @@ function turnCards(
   return { cards, visualized, revealed, carries, previewContext };
 }
 
-/** The hand-off lines `rows[index]` paints (agent-chat-place.ts
- *  handoffLinesAt), as one block; null when it paints none. */
+/** The hand-off lines `rows[index]` paints (turn-fold.ts handoffsShown), as one block; null when it paints none. */
 function handoffBlock(rows: readonly TranscriptRowModel[], index: number): ReactNode {
-  const handoffs = handoffLinesAt(rows, index);
+  const handoffs = handoffsShownAt(rows, index);
   return handoffs.length ? createElement(AgentHandoffBlock, { handoffs }) : null;
 }
 
@@ -442,6 +449,7 @@ export function useConversationRowRenderer({
   settledTurnKeys,
   liveItems = settledItems,
   turnSettled = false,
+  rows: shownRows = NO_ROWS,
   optimisticActivityStartedAt,
   submit,
   resumeTurn,
@@ -471,6 +479,8 @@ export function useConversationRowRenderer({
   liveItems?: TranscriptItem[];
   /** The last turn's end is shown and no other turn has begun: the core tells the session idle after it. */
   turnSettled?: boolean;
+  /** The rows shown: a turn that left none among them has what still runs behind it named at the end before. */
+  rows?: readonly TranscriptRowModel[];
   optimisticActivityStartedAt: number;
   submit: (content: DesktopPromptContent, options?: DesktopSubmitOptions) => Promise<unknown>;
   resumeTurn: (turnKey: string) => Promise<boolean | undefined>;
@@ -545,15 +555,17 @@ export function useConversationRowRenderer({
   const liveLoop = liveLoopRef.current;
   // `read`: the loops as read last, compared first by the list they were read from; `shown`: the value that says the same.
   const turnLoopRef = useRef<{ shown: TurnLoop; read: TurnLoop } | null>(null);
+  const silentEnds = silentEndsOf(shownRows);
   const turnLoop = useMemo(() => {
     const live = turnLoopOf(liveItems, liveLoop);
-    const read = settledItems === liveItems ? live : joinedTurnLoop(turnLoopOf(settledItems, liveLoop), live);
+    const loops = settledItems === liveItems ? live : joinedTurnLoop(turnLoopOf(settledItems, liveLoop), live);
+    const read = waitingAtShownEnds(loops, silentEnds);
     const held = turnLoopRef.current;
     const shown = held && sameTurnLoop(held.read, read) ? held.shown : read;
     turnLoopRef.current = { shown, read };
     return shown;
-  }, [settledItems, liveItems, liveLoop]);
-  const latestEnd = turnRuns ? undefined : latestCompletion;
+  }, [settledItems, liveItems, liveLoop, silentEnds]);
+  const latestEnd = turnRuns ? undefined : (silentEnds.get(String(latestCompletion?.id)) ?? latestCompletion);
   const turnEndWork = useMemo<TurnEndWork | null>(
     () => (sessionWork ? { ...sessionWork, latest: latestEnd } : null),
     [sessionWork, latestEnd]
@@ -611,6 +623,9 @@ export function useConversationRowRenderer({
         roomTyping: currentRoomTyping,
         asking: currentAsking,
       } = latestRef.current;
+      // What a row shows of its turn is read from all the turn's rows, folded or not.
+      const whole = wholeRows(rows);
+      const placeOf = (at: number): number => wholeIndex(rows, at);
       // Only the last row that paints reveals its text paced (conversation-support.tsx); worked out below, once per list.
       let tailKey: string | undefined;
       const rowNode = (targetRow: TranscriptRowModel, seat?: TurnCardsSeat, dayDividerAt?: number): ReactNode => {
@@ -633,12 +648,12 @@ export function useConversationRowRenderer({
           onOpenSettings: stableOnOpenSettings,
           questionCard,
         };
-        if (targetRow._tag === 'ToolActivity' && targetRow.line !== undefined) {
+        if ((targetRow._tag === 'ToolActivity' || targetRow._tag === 'TurnWork') && targetRow.line !== undefined) {
           options.line = targetRow.line
             ? (said) => createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed, said })
             : null;
         } else if (targetRow._tag === 'ToolActivity' && targetRow === row) {
-          options.goesOn = goesOnAfter(rows, index);
+          options.goesOn = goesOnAfter(whole, placeOf(index));
         }
         return targetRow._tag === 'Thinking' && !targetRow.hosted
           ? createElement(LiveThinkingRow, { row: targetRow, options, feed: spinnerFeed })
@@ -660,12 +675,12 @@ export function useConversationRowRenderer({
           // A task report a hand-off line already shows paints nothing; the
           // turn's hand-off lines sit under its reply (or its working row while
           // it runs), as in a chat.
-          if (taskReportHidden(targetRows, targetIndex, waiting)) return null;
+          if (taskReportHidden(whole, placeOf(targetIndex), waiting)) return null;
           // A chat dates its own bubbles (agentChatPlace); the coding transcript marks where the date changes, decided
           // again on every draw so a message stamped after its row appeared is filed under its settled time.
           const dayDivider = transcriptDayDividerAt(targetRows, targetIndex, {
             historyStart,
-            hidden: (back) => taskReportHidden(targetRows, back, waiting),
+            hidden: (back) => taskReportHidden(whole, placeOf(back), waiting),
             loop: latestRef.current.turnLoop,
           });
           const node = rowNode(targetRow, seat, dayDivider);
@@ -703,7 +718,8 @@ export function useConversationRowRenderer({
         tails.set(rows, tailKey);
       }
       if (row._tag === 'BandRest') return rowNode(row);
-      const { cards, visualized, revealed, carries, previewContext } = turnCards(rows, index, row, {
+      const own = placeOf(index);
+      const { cards, visualized, revealed, carries, previewContext } = turnCards(whole, own, row, {
         settledItems: currentSettledItems,
         settledTurnKeys: currentSettledTurnKeys,
         disclosureScope,
@@ -711,8 +727,8 @@ export function useConversationRowRenderer({
         cardProps: agentMode ? { compact: true, frame: asideRow } : null,
       });
       const seat: TurnCardsSeat = { cards, placed: false, visualized, revealed, carries, previewContext };
-      const waitEnded = taskWaitEndedAt(rows, index);
-      const waitPrompt = taskWaitPromptAt(rows, index);
+      const waitEnded = taskWaitEndedAt(whole, own);
+      const waitPrompt = taskWaitPromptAt(whole, own);
       const renderedNode = renderRow(row, index, rows, seat);
       const isTaskWaitRow =
         row._tag === 'AssistantPart' &&

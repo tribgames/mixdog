@@ -1668,7 +1668,7 @@ test('a restored turn that took three queued completions summarizes three of the
   const shell = envelope('t2', 'completed', 'Shell task completed (exit 0): npm test');
   assert.equal(
     desktopToolActivitySummary(mergeToolRows(rowsOf(item([ok, bad, shell])))),
-    '2 agent replies, Run 1 command'
+    '2 agent replies, 1 command finished'
   );
   // Two responses of one kind are counted as two, as the live card's aggregate counts them.
   const second = envelope('t1', 'completed', 'Agent "doc" completed', 'also done');
@@ -1716,7 +1716,7 @@ test("a restored turn whose core row carries its completions is cut by them even
   });
   const rows = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'], completions }));
   assert.equal(rows.length, 3, 'one card per completion');
-  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), '2 agent replies, Run 1 command');
+  assert.equal(desktopToolActivitySummary(mergeToolRows(rows)), '2 agent replies, 1 command finished');
   // The same row without the data is cut at the quoted envelope: the first card ends early and the quoted one stands as t1's.
   const old = rowsOf(item({ consumedExecutionIds: ['t0', 't1', 't2'] }));
   assert.notDeepEqual(old, rows);

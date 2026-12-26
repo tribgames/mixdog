@@ -8,6 +8,7 @@ import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-l
 import { preloadSyncMarkdownParser } from './markdown-worker-client.ts';
 import { appStyles } from './test-support/app-styles.mjs';
 import { installTestDom } from './test-support/test-dom.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const { restore } = installTestDom(null, {
   html: '<!doctype html><body><main></main></body>',
@@ -162,6 +163,7 @@ test('a bot chat’s reply actions: 28px resting shown on a phone, 24px on hover
   });
   t.after(() => browser.close());
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   await page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
   const expected = (size, shown) => {
     const each = {

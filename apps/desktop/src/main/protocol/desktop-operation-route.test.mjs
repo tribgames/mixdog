@@ -200,6 +200,12 @@ const CASES = [
     { path: 'desktop.editor.markdownDefaultView', value: 'preview', announce: 'desktop' },
   ],
   [
+    'writeReplyStyle',
+    ['full'],
+    'config/value/write',
+    { path: 'desktop.replyStyle', value: 'full', announce: 'desktop' },
+  ],
+  [
     'updateActivityRailPins',
     [['a'], true],
     'config/value/write',
@@ -556,7 +562,7 @@ test('the routed operations are the spec map targets with params the Rust schema
       row.target.kind === 'method' ? [row.target.target] : row.target.kind === 'methods' ? row.target.target : null,
     ])
   );
-  assert.equal(operations.length, 174);
+  assert.equal(operations.length, 176);
   assert.deepEqual(
     [...wantedMethods]
       .filter(([, methods]) => methods)
@@ -612,7 +618,8 @@ test('an operation with no Rust op is unknownMethod and one the schema cannot ca
   // 37: 38 since the two announcements became the core methods `ui/settings/announce` and `ui/providerModels/announce`, and the
   // notification `browserRemoteOpen` is gone (the browser host's surface changes reach the core as `host/browser/surface` by themselves).
   // 38 with relayPayloadRefused: a notification of the app feed, like terminalRemoteOpen.
-  assert.equal(unknown.length, 38);
+  // 39 with readReplyStyle: read from the config section, like readMarkdownDefaultView.
+  assert.equal(unknown.length, 39);
   for (const name of unknown) {
     assert.throws(() => routeDesktopOperation(name, []), { code: 'unknownMethod' }, name);
   }

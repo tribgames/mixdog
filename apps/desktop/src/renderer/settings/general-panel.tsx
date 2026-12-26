@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { type ReactNode, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   getUiLanguagePreference,
   resolveUiLanguage,
@@ -16,6 +16,7 @@ import {
   TERMINAL_SCROLLBACK_CHOICES,
 } from '../terminal-scrollback-preference';
 import type { DesktopApi, DesktopEditorSettings } from '../../shared/contract';
+import type { ReplyStyle } from '../../shared/reply-style';
 import { DEFAULT_DESKTOP_EDITOR_SETTINGS } from '../../shared/editor-settings';
 import {
   getLinkOpenPlace,
@@ -32,6 +33,7 @@ import {
 } from '../next-message-suggestion-preference';
 import { getPromptRail, setPromptRail, subscribePromptRail } from '../prompt-rail-preference';
 import { record } from '../record-utils';
+import { replyStyleWritable, saveReplyStyle, useReplyStyle } from '../reply-style-store';
 import { getStartupView, setStartupView, subscribeStartupView, type StartupView } from '../startup-view-preference';
 import { getTimeFormat, setTimeFormat, subscribeTimeFormat, type TimeFormat } from '../time-format-preference';
 import {
@@ -351,6 +353,30 @@ function toolActivityExpansionOptions(): ReadonlyArray<{ value: ToolActivityExpa
   ];
 }
 
+function ReplyStyleChoice({ pending }: Pick<PanelContext, 'pending'>) {
+  const value = useReplyStyle();
+  const [error, setError] = useState('');
+  return (
+    <>
+      <SelectRow
+        title={t('Reply style')}
+        value={value}
+        disabled={Boolean(pending) || !replyStyleWritable()}
+        options={[
+          { value: 'concise', label: t('Concise') },
+          { value: 'full', label: t('Full') },
+          { value: 'answer', label: t('Answer only') },
+        ]}
+        onChange={(next) => {
+          setError('');
+          void saveReplyStyle(next as ReplyStyle).catch(() => setError(t('The setting could not be saved.')));
+        }}
+      />
+      {error && <p role="alert">{error}</p>}
+    </>
+  );
+}
+
 function ToolActivityExpansionGroup({ pending }: Pick<PanelContext, 'pending'>) {
   const value = useStoredToolActivityExpansion();
   return (
@@ -366,9 +392,10 @@ function ToolActivityExpansionGroup({ pending }: Pick<PanelContext, 'pending'>) 
   );
 }
 
-function ConversationGroup({ pending }: Pick<PanelContext, 'pending'>) {
+function ConversationGroup({ pending, children }: Pick<PanelContext, 'pending'> & { children?: ReactNode }) {
   return (
     <Group title={t('Conversation')}>
+      {children}
       <QuestionConfirmToggle pending={pending} />
       <NextMessageSuggestionToggle pending={pending} />
       <MessageListToggle pending={pending} />
@@ -491,7 +518,15 @@ export function GeneralPanel({ data, pending, run }: PanelContext) {
           onChange={(experienceLevel) => void run('setProfile', [{ experienceLevel }])}
         />
       </Group>
-      {!remoteSurface && <ConversationGroup pending={pending} />}
+      {remoteSurface ? (
+        <Group title={t('Conversation')}>
+          <ReplyStyleChoice pending={pending} />
+        </Group>
+      ) : (
+        <ConversationGroup pending={pending}>
+          <ReplyStyleChoice pending={pending} />
+        </ConversationGroup>
+      )}
       {!remoteSurface && (
         <Group>
           <ImportConversationsRow pending={pending} />

@@ -79,9 +79,9 @@ test('latest completion waits on background work, then returns to completed in p
     assert.ok(waiting.classList.contains('waiting'));
     assert.equal(waiting.querySelectorAll('.turn-status-dots > span').length, 3);
     assert.ok(!waiting.querySelector('svg'));
-    assert.equal(waiting.textContent, 'Waiting on 2 shell jobs · 1 agents');
-    assert.equal(render({ shell: 1 }).textContent, 'Waiting on 1 shell jobs');
-    assert.equal(render({ agent: 1 }).textContent, 'Waiting on 1 agents');
+    assert.equal(waiting.textContent, '2 commands · 1 agent running');
+    assert.equal(render({ shell: 1 }).textContent, '1 command running');
+    assert.equal(render({ agent: 1 }).textContent, '1 agent running');
 
     const done = render({});
     assert.ok(!done.classList.contains('waiting'));

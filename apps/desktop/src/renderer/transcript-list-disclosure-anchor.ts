@@ -13,6 +13,8 @@ export interface OpenedHeader {
   yielded: boolean;
   /** Its change has landed: the next pin takes it in and lets the header go. */
   landed: boolean;
+  /** For a change no reader made: whether it has landed. */
+  until?: () => boolean;
 }
 
 /** Keeps the row of a disclosure the reader toggles in `root` where it stands; returns the unbinding. */

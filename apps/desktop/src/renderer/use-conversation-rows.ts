@@ -40,7 +40,9 @@ import type { TurnChangesRef } from './turn-changes-model';
 import { streamingTextPaints } from './use-transcript-text-reveal';
 import { useSessionLaneSelector } from './session-lane-store';
 import { useToolActivityView } from './tool-activity-expansion';
-import { hostsWorkingLine } from './working-line';
+import { createTurnFolder } from './turn-fold';
+import { useReplyStyle } from './reply-style-store';
+import { hostsWorkingLine, useChosenWork } from './working-line';
 import { visualizeCardCalls, withWorkerOpens } from './visualize-card-model';
 import { callRowsOf, mergeToolRows } from '../../../../packages/protocol-client/src/rows.ts';
 
@@ -241,7 +243,10 @@ export function useTranscriptRows({
   room = false,
   footerFollowsCards = false,
   bandRest = false,
+  following = true,
 }: {
+  /** The view is kept at the end, and nothing of it is selected: a turn's work folds as it goes on (turn-fold.ts). */
+  following?: boolean;
   /** The rows shown reach the live end of a coding transcript (transcript-rows.ts `BandRest`). */
   bandRest?: boolean;
   /** The pane draws a reply's footer after its turn's cards and with them (the coding transcript). */
@@ -270,6 +275,9 @@ export function useTranscriptRows({
 }) {
   const chat = useAgentChatSession(sessionKey);
   const { mode } = useToolActivityView();
+  const style = useReplyStyle();
+  const chosen = useChosenWork();
+  const folds = !chat && !room && style !== 'full';
   const compacting = useSessionLaneSelector(sessionKey, laneCompacts);
   const failedTurns = useMemo(() => new Set(failedTurnKeys || []), [failedTurnKeys]);
   const turnKeys = Array.isArray(precomputedTurnKeys) ? (precomputedTurnKeys as string[]) : null;
@@ -528,7 +536,7 @@ export function useTranscriptRows({
   const opening = turnPastEnd ? thinking : bandRoom && endAwaited && end !== null;
   // Once the room is given back, no end is awaited: a band shown later is not that turn's.
   const nextRanPast = thinking || bandRoom || !sessionIdle ? ranPast : undefined;
-  const transcriptRows = useMemo(() => {
+  const allRows = useMemo(() => {
     const rows = appendLiveTranscriptRows({
       sessionKey: identity,
       settled: settledProjection,
@@ -544,8 +552,9 @@ export function useTranscriptRows({
       restUnderReports,
       opening,
       closing: closingRowStreaming,
+      written: closingRowStreaming || endFooterHeld,
       turnRunning: Boolean(busy),
-      hostsLine: chat || compacting ? undefined : (group) => hostsWorkingLine(group, mode),
+      hostsLine: chat || compacting || folds ? undefined : (group) => hostsWorkingLine(group, mode),
       bandTaken: chat ? agentReplyStands : undefined,
       prior: shownRows.current,
     });
@@ -564,6 +573,8 @@ export function useTranscriptRows({
     restUnderReports,
     opening,
     closingRowStreaming,
+    endFooterHeld,
+    folds,
     liveRowItem,
     thoughtRow,
     callsAfterLive,
@@ -574,6 +585,14 @@ export function useTranscriptRows({
     trailingTurnRunning,
     trailingCheckpointShown,
   ]);
+  const folder = useRef<ReturnType<typeof createTurnFolder> | null>(null);
+  folder.current ??= createTurnFolder();
+  const fold = folder.current;
+  const transcriptRows = useMemo(() => {
+    const rows = fold(allRows, { style: folds ? style : 'full', chosen, waits: !following, rest: bandRest });
+    if (rows !== allRows) noteTurnRowsReveal(rows, { trailingTurnRunning, trailingCheckpointShown });
+    return rows;
+  }, [allRows, bandRest, chosen, fold, folds, following, style, trailingTurnRunning, trailingCheckpointShown]);
   const nextLifecycle: SessionTranscriptLifecycle =
     preLifecycle.idleEnd === nextIdleEnd &&
     preLifecycle.ranPast === nextRanPast &&

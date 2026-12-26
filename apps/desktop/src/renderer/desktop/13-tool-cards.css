@@ -1386,12 +1386,11 @@ html[data-mixdog-mobile-tabs] .transcript-virtual-row-content[data-tag="ToolActi
   min-width: 0;
   display: flow-root;
 }
-/* The row's label answers the pointer: the verb comes up to full ink. The
-   hit target is the text, so the text is what responds. */
+/* Under the keyboard's focus the verb comes up to full ink; under the pointer the words keep theirs, or a sweep over them
+   reads as blinking. */
 .tool-title.tool-activity-item-title b {
   transition: color var(--mx-motion-ink);
 }
-.tool-activity-item-header:hover:not(:disabled) .tool-activity-item-title b,
 .tool-activity-item-header:focus-visible .tool-activity-item-title b {
   color: var(--mx-text);
 }

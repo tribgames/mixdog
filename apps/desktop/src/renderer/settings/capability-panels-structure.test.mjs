@@ -238,7 +238,7 @@ test('output style: group is titled and renders each style row with a radio choi
   };
   const cleanup = await render('output-style', {}, data);
   try {
-    assert.equal(groupTitles()[0], 'Response style');
+    assert.equal(groupTitles()[0], 'Output style');
     assert.ok(document.body.textContent.includes('Simple'));
     assert.equal(document.querySelector('input[type="radio"]')?.checked, true);
     assert.equal(document.querySelector('.settings-resource-meta'), null);

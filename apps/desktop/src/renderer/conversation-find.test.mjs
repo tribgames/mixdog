@@ -429,6 +429,40 @@ test('the current match rewound away while another survives: the survivor is cur
   }
 });
 
+test('words behind the line of a turn’s work are found, each once, and the find opens the line over them', async () => {
+  const { createTurnFolder } = await import('./turn-fold.ts');
+  const { chosenWorkOf } = await import('./working-line.ts');
+  const call = stored({ kind: 'tool', id: 'c', name: 'shell', args: { command: 'ls' }, result: 'a needle' }, 'p-c');
+  const all = [
+    user('w:u', 'Do it'),
+    reply('w:a1', 'a needle in the words before'),
+    { _tag: 'ToolActivity', key: 'w:t', turnKey: 'w:u', items: [call] },
+    reply('w:a2', 'the needle of the answer'),
+  ];
+  const rows = createTurnFolder()(all, { style: 'concise', chosen: new Map(), waits: false });
+  assert.deepEqual(
+    rows.map(({ _tag }) => _tag),
+    ['UserMessage', 'TurnWork', 'AssistantPart']
+  );
+  const view = await mountFindHook(rows);
+  try {
+    await view.type('of the answer');
+    assert.equal(view.count(), '1/1 messages');
+    assert.deepEqual(chosenWorkOf('w'), [], 'a match that shows opens nothing');
+    await view.type('before');
+    assert.equal(view.count(), '1/1 messages');
+    assert.deepEqual(chosenWorkOf('w'), [
+      ['w:a1', true],
+      ['w:t', true],
+      ['w:a2', true],
+    ]);
+    await view.type('needle');
+    assert.match(view.count(), /\/3 messages$/);
+  } finally {
+    await view.dispose();
+  }
+});
+
 test('a word streamed into a live reply is counted as its row shows it', async () => {
   const { defaultSessionLaneStore } = await import('./session-lane-store.ts');
   const session = 'find-stream';

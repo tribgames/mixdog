@@ -2,6 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useReducer, useRef } from 'react
 import { CarriedFacts, carriedFirsts, carriedState, keptFrom, noteCarried, sharedPrefix } from './list-carry';
 import { groupSteps, type TranscriptRowModel } from './transcript-rows';
 import { flattenedToolActivityItems } from './transcript-tool-core';
+import { keysBehind, noteFoldedAs } from './turn-fold';
 
 const NONE: ReadonlySet<unknown> = new Set();
 
@@ -42,17 +43,29 @@ function withdrawn(row: TranscriptRowModel, shown: CarriedFacts<string, true>): 
   return !callIds(row).some((id) => shown.has(id));
 }
 
-/** A queued or steering prompt the turn takes away, the gap it stood under, a withdrawn tool row, or the working band's
- *  room or the rest of it with no row come for it (`followed`): it eases shut where it stood instead of leaving in one
- *  step. */
+/** What stands behind the lines among the rows from `from` on that are shut. */
+function shutBehind(rows: readonly TranscriptRowModel[], from: number): ReadonlySet<Key> {
+  const keys = new Set<Key>();
+  for (let at = from; at < rows.length; at += 1) {
+    const row = rows[at] as TranscriptRowModel;
+    if (row._tag === 'TurnWork' && !row.open) for (const key of keysBehind(row)) keys.add(key);
+  }
+  return keys;
+}
+
+/** What the reader shut a turn's line over (`shut`), a queued or steering prompt the turn takes away, the gap it stood
+ *  under, a withdrawn tool row, or the working band's room or the rest of it with no row come for it (`followed`): it
+ *  eases shut where it stood instead of leaving in one step. */
 function leavesEased(
   previous: readonly TranscriptRowModel[],
   at: number,
   shown: CarriedFacts<string, true>,
   gone: (key: Key) => boolean,
-  followed: boolean
+  followed: boolean,
+  shut: ReadonlySet<Key>
 ): boolean {
   const row = previous[at];
+  if (row && 'inside' in row && row.inside) return shut.has(row.key);
   if (row?._tag === 'UserMessage') return Boolean(row.item.steer);
   if (row?._tag === 'BandRest' || row?._tag === 'Thinking') return !followed;
   if (row && withdrawn(row, shown)) return true;
@@ -77,9 +90,10 @@ function nextLeaving(previous: readonly TranscriptRowModel[], rows: readonly Tra
         !keys.has(key as Key) && !(followed && (row._tag === 'BandRest' || row._tag === 'Thinking'))
     )
   );
+  const shut = shutBehind(rows, kept);
   for (let at = kept; at < previous.length; at += 1) {
     const row = previous[at] as TranscriptRowModel;
-    if (keys.has(row.key) || !leavesEased(previous, at, calls, goneKey, followed)) continue;
+    if (keys.has(row.key) || !leavesEased(previous, at, calls, goneKey, followed, shut)) continue;
     const under: Key[] = [];
     for (let above = at - 1; above >= 0; above -= 1) {
       const key = previous[above]?.key as Key;
@@ -123,6 +137,7 @@ function withLeaving(rows: readonly TranscriptRowModel[], leaving: Leaving): Dra
       break;
     }
   }
+  noteFoldedAs(out, rows);
   return { drawn: out, leavingFrom: Math.min(out.length, ...put.map(({ at }) => at)) };
 }
 

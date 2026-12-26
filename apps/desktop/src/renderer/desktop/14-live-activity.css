@@ -191,7 +191,8 @@
   color: var(--mx-text-faint);
 }
 /* Under a text being written the mark stands with its time alone. */
-.live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before {
+.live-activity-icon + .sr-only + :is(.live-activity-meta, .live-activity-quiet)::before,
+.live-activity-meta[data-alone]::before {
   content: none;
 }
 /* In the header of the group the turn is at work in, the line gives the chevron its room. */
@@ -221,8 +222,60 @@
   white-space: nowrap;
 }
 /* Only the words change on a line that stays, in one short fade. */
-.live-activity-words[data-changed] {
+.live-activity-words[data-changed],
+.turn-work-words[data-changed] {
   animation: transcript-milestone-enter 200ms ease-out;
+}
+/* The one line of a turn's work: the mark while it goes on, the words at the size of the answer under it, how long, the
+   arrow. */
+.live-activity-slot > .turn-work[data-surface="desktop"] {
+  --tool-line-over: 0px;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0;
+}
+.turn-work[data-surface="desktop"] > .tool-activity-header,
+.turn-work .live-activity-status {
+  gap: 8px;
+}
+html[data-mixdog-mobile-tabs] .live-activity-slot[data-busy="true"] .turn-work .live-activity-status {
+  margin-top: 0;
+}
+.turn-work :is(.live-activity-words, .live-activity-words > small, .live-activity-meta),
+.turn-work .live-activity [data-component="text-shimmer"],
+.turn-work[data-surface="desktop"] .tool-activity-title b {
+  color: inherit;
+  font-size: var(--mx-font-body);
+  font-weight: var(--mx-weight-regular);
+  line-height: var(--mx-line-body);
+}
+.turn-work .live-activity-meta,
+.turn-work .tool-chevron {
+  color: var(--mx-text-faint);
+}
+.turn-work-mark {
+  flex: none;
+  width: 0;
+  margin-right: -8px;
+  display: flex;
+  overflow: hidden;
+  opacity: 0;
+}
+.turn-work-mark * {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .turn-work-mark {
+    animation: turn-work-mark-leave 400ms cubic-bezier(0.22, 1, 0.36, 1) 60ms backwards;
+  }
+}
+@keyframes turn-work-mark-leave {
+  from {
+    width: 16px;
+    margin-right: 0;
+    opacity: 1;
+  }
 }
 /* On the one-row band the words and the quiet cue give way first, ending in
    an ellipsis; the clock (the meta's first part) is the last thing to go: the
@@ -283,7 +336,6 @@ html[data-pet-over-transcript] .live-activity-tokens,
   cursor: pointer;
   line-height: var(--mx-line-ui);
 }
-.thinking-disclosure summary:hover,
 .thinking-disclosure summary:focus-visible {
   color: var(--mx-text);
   background: var(--mx-hover);

@@ -16,6 +16,7 @@ import {
 import { PromptNav } from './prompt-nav';
 import { ReplySelectionMenu } from './ReplySelectionMenu';
 import { groupSteps, type TranscriptRowModel } from './transcript-rows';
+import { shownIndex, wholeRows } from './turn-fold';
 import { useScrollProgress } from './scroll-progress';
 import { TranscriptList } from './TranscriptList';
 import { createDrawnTurnChanges } from './turn-changes-model';
@@ -154,11 +155,13 @@ function useUndoCutRows(
 ): { renderRow: RenderRow; atEnd: boolean } {
   const cut = undoCutOf(useMessageUndo()?.pending);
   const itemId = cut?.afterItemId;
-  const held = itemId ? rows.some((row) => rowHoldsItem(row, itemId)) : false;
+  const at = itemId ? wholeRows(rows).findIndex((row) => rowHoldsItem(row, itemId)) : -1;
+  const held = at >= 0;
+  const cutKey = held ? rows[shownIndex(rows, at)]?.key : undefined;
   const cutRow = useMemo<RenderRow>(() => {
-    if (!itemId || !held) return renderRow;
+    if (cutKey === undefined) return renderRow;
     return (row, index, all) =>
-      rowHoldsItem(row, itemId) ? (
+      row.key === cutKey ? (
         <>
           {renderRow(row, index, all)}
           <MessageUndoMarker />
@@ -166,7 +169,7 @@ function useUndoCutRows(
       ) : (
         renderRow(row, index, all)
       );
-  }, [renderRow, itemId, held]);
+  }, [renderRow, cutKey]);
   return { renderRow: cutRow, atEnd: Boolean(cut) && !held && !historyActive };
 }
 
@@ -322,7 +325,7 @@ export function ConversationTranscript({
             openFile={links.openFile}
             openFolder={links.openFolder}
             turnChangesSurface={links.turnChangesSurface}
-            rows={timeline.transcriptRows}
+            rows={wholeRows(timeline.transcriptRows)}
           >
             {timeline.transcriptListShown && (
               <TranscriptList

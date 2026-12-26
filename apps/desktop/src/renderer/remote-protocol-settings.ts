@@ -3,6 +3,7 @@ import { normalizeActivityRailPins, storedPinsState, type ActivityRailPinsState 
 import { normalizeDesktopFeedback } from '../shared/contract-feedback';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../shared/desktop-settings';
 import { markdownDefaultViewSetting } from '../shared/editor-settings';
+import { replyStyleSetting } from '../shared/reply-style';
 import { readHostDisplayPreferences } from '../shared/host-display-preferences';
 import {
   activeOverrides,
@@ -198,6 +199,14 @@ const calls: Record<string, NodeCall> = {
     const path = 'desktop.editor.markdownDefaultView';
     const saved = record(await request(host, 'config/value/write', { path, value: view, announce: 'desktop' }));
     return markdownDefaultViewSetting(Array.isArray(saved.values) ? saved.values[0] : view);
+  }),
+  readReplyStyle: call(async (_args, host) =>
+    replyStyleSetting(record(await answeredConfigTree(host, 'desktop')).replyStyle)
+  ),
+  writeReplyStyle: call(async ([style], host) => {
+    const params = { path: 'desktop.replyStyle', value: style, announce: 'desktop' };
+    const saved = record(await request(host, 'config/value/write', params));
+    return replyStyleSetting(Array.isArray(saved.values) ? saved.values[0] : style);
   }),
 
   // ── this PC's window (hostWindowRemoteMethods, :1053-1084) ──

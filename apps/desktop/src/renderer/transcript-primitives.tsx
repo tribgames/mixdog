@@ -44,16 +44,19 @@ function shimmerCells(text: string): number {
   return cells || 1;
 }
 
-export function TextShimmer({ text, active = true }: { text: string; active?: boolean }) {
+/** `kind`: words that hold a number, whatever it is: the sweep goes on over them, at its pace, as that changes. */
+export function TextShimmer({ text, active = true, kind = text }: { text: string; active?: boolean; kind?: string }) {
+  const swept = useRef({ kind: '', cells: 0 });
+  if (swept.current.kind !== kind) swept.current = { kind, cells: shimmerCells(text) };
   return (
     // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-label carries the full text while the inner copy is aria-hidden; adding a role would change semantics
     <span
       data-component="text-shimmer"
       data-active={active ? 'true' : 'false'}
       aria-label={text}
-      style={{ '--text-shimmer-cells': shimmerCells(text) } as CSSProperties}
+      style={{ '--text-shimmer-cells': swept.current.cells } as CSSProperties}
     >
-      <span key={text} data-slot="text-shimmer-char" data-run={active ? 'true' : 'false'} aria-hidden="true">
+      <span key={kind} data-slot="text-shimmer-char" data-run={active ? 'true' : 'false'} aria-hidden="true">
         {text}
         {/* The glint's lit copy is CSS content, so the label's text is never doubled. */}
         {active && <span data-slot="text-shimmer-glint" data-text={text} ref={stepShimmerMask} />}

@@ -73,6 +73,7 @@ import type {
 } from './contract-notifications';
 import type { ActivityRailPinsState } from './activity-rail-pins';
 import type { ProviderModelsChange } from './provider-models';
+import type { ReplyStyle } from './reply-style';
 import type { SettingsChange } from './settings-changed';
 import type { OrchestrationModeChange } from './orchestration-mode';
 import type { HostDisplayPreferences } from './host-display-preferences';
@@ -300,6 +301,8 @@ export interface DesktopApi {
   writeMarkdownDefaultView?(
     view: DesktopEditorSettings['markdownDefaultView']
   ): Promise<DesktopEditorSettings['markdownDefaultView']>;
+  readReplyStyle?(): Promise<ReplyStyle>;
+  writeReplyStyle?(style: ReplyStyle): Promise<ReplyStyle>;
   startProject(projectPath: string): Promise<SessionSnapshot>;
   startProjectTask(projectPath: string): Promise<SessionSnapshot>;
   startTask(): Promise<SessionSnapshot>;

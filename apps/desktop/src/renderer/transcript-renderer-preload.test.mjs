@@ -43,8 +43,10 @@ test('replies beyond the viewport are parsed ahead only after the restored conve
   holdStartupReads();
   t.after(() => _resetStartupReadsForTest());
   const text = 'An *older* reply beyond the viewport.';
+  const behind = 'Words behind the *line* of a turn’s work.';
   const rows = [
     { _tag: 'AssistantPart', item: { kind: 'assistant', text: 'shown' } },
+    { _tag: 'TurnWork', rows: [{ _tag: 'AssistantPart', item: { kind: 'assistant', text: behind } }] },
     { _tag: 'AssistantPart', item: { kind: 'assistant', text } },
   ];
   let painted;
@@ -63,6 +65,7 @@ test('replies beyond the viewport are parsed ahead only after the restored conve
   assert.equal(readCachedStreamingMarkdownAst(text), null, 'nothing beyond the viewport parses before the handoff');
   await act(async () => releaseStartupReads());
   await waitFor(() => readCachedStreamingMarkdownAst(text) !== null);
+  await waitFor(() => readCachedStreamingMarkdownAst(behind) !== null);
   const { runIdleReclaim } = await import('./idle-reclaim.ts');
   runIdleReclaim();
   assert.equal(readCachedStreamingMarkdownAst(text), null);

@@ -276,6 +276,18 @@ const TOOL_NAMED_UNITS: Record<string, () => string> = {
 
 const AGENT_CALL_UNIT = 'Agent|call';
 const AGENT_REPLY_UNIT = 'Agent|reply';
+const COMMAND_REPORT_UNIT = 'Shell|Finished|command';
+
+/** What a call counts as in its group: the report that a command ended in the background is no command run. */
+function summaryUnit(
+  item: TranscriptItem,
+  kind: StartedTaskKind | undefined
+): ReturnType<typeof desktopToolActivityUnit> {
+  const unit = desktopToolActivityUnit(item.name, item.args, kind, item.result);
+  const { type, status } = asRecord(item.args) ?? {};
+  const ended = unit.category === 'Shell' && type === 'result' && status !== 'check-in';
+  return ended ? { ...unit, unitKey: COMMAND_REPORT_UNIT } : unit;
+}
 
 /** What a call of the agent tool did, whoever the agent was: its details name it. */
 function agentActivityUnit(args: Record<string, unknown>, result: unknown): { unitKey: string; label: string } {
@@ -747,6 +759,8 @@ function toolActivitySummaryPhrase(unit: SummaryUnit, count: number): string {
       return count === 1 ? unit.label : t('{{count}} agent calls', { count });
     case AGENT_REPLY_UNIT:
       return count === 1 ? unit.label : t('{{count}} agent replies', { count });
+    case COMMAND_REPORT_UNIT:
+      return t('{{count}} commands finished', { count });
     default:
       return countedUnitLabel(unit.label, count);
   }
@@ -849,7 +863,7 @@ export function toolActivitySummaryParts(
     const item = reportedGeneration(row);
     const task = desktopToolActivityCategory(item.name, item.args) === 'Task';
     const kind = task ? namedTask({ kind: startedKindOf?.(item) }, item.result).kind : undefined;
-    const unit = desktopToolActivityUnit(item.name, item.args, kind, item.result);
+    const unit = summaryUnit(item, kind);
     const unitKey = summaryUnitKey(unit.unitKey);
     let entry = groups.get(unitKey);
     if (!entry) {
@@ -871,6 +885,58 @@ export function toolActivitySummaryParts(
     if (text) phrases.push({ key: entry.unit.unitKey, text: phrases.length ? separator + text : text });
   }
   return { phrases, label: phrases.map((phrase) => phrase.text).join('') };
+}
+
+/** What runs of each unit, for one call and for several at the same time. */
+const RUNNING_UNITS: Readonly<Record<string, 'read' | 'edit' | 'command' | 'search' | 'fetch'>> = {
+  'Read|Read|file': 'read',
+  'Patch|Edited|file': 'edit',
+  'Shell|Ran|command': 'command',
+  'Git|Ran|Git command': 'command',
+  'Search|Searched|pattern': 'search',
+  'Search|Found|glob': 'search',
+  'Search|Found|query': 'search',
+  'Search|Listed|directory': 'search',
+  'Explore|Explored|query': 'search',
+  'Web Research|Researched|query': 'search',
+  'Web Research|Fetched|URL': 'fetch',
+};
+const TARGET = '\u0000';
+
+function runningOne(kind: string): string {
+  const options = { target: TARGET };
+  if (kind === 'read') return t('Reading {{target}}', options);
+  if (kind === 'edit') return t('Editing {{target}}', options);
+  if (kind === 'command') return t('Running {{target}}', options);
+  if (kind === 'search') return t('Searching for {{target}}', options);
+  return t('Fetching {{target}}', options);
+}
+
+function runningMany(kind: string | undefined, count: number): string {
+  if (kind === 'read') return t('Reading {{count}} files', { count });
+  if (kind === 'edit') return t('Editing {{count}} files', { count });
+  if (kind === 'command') return t('Running {{count}} commands', { count });
+  if (kind === 'search') return t('Running {{count}} searches', { count });
+  if (kind === 'fetch') return t('Fetching {{count}} pages', { count });
+  return t('Running {{count}} tools', { count });
+}
+
+/** What the calls at work at the same time say on one line: one by its name and what it works on (`detail`, between the
+ *  words around it), several of a kind by their number, several kinds by theirs. `kind`: the sentence, whatever its number. */
+export function runningCallWords(
+  calls: readonly TranscriptItem[],
+  present: (call: TranscriptItem) => { verb: string; headerSubject: string }
+): { text: string; detail?: string; after?: string; kind?: string } {
+  const kinds = new Set(
+    calls.map((call) => RUNNING_UNITS[summaryUnitKey(desktopToolActivityUnit(call.name, call.args).unitKey)])
+  );
+  const kind = kinds.size === 1 ? [...kinds][0] : undefined;
+  if (calls.length > 1) return { text: runningMany(kind, calls.length), kind: `many ${kind ?? ''}` };
+  const { verb, headerSubject } = present(calls[0] as TranscriptItem);
+  if (!headerSubject) return { text: verb };
+  if (!kind) return { text: verb, detail: headerSubject };
+  const [text = '', after = ''] = runningOne(kind).split(TARGET);
+  return { text: text.trim(), detail: headerSubject, after: after.trim() };
 }
 
 export function desktopToolActivitySummary(items: readonly TranscriptItem[]): string {

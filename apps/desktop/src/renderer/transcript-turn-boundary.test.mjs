@@ -546,7 +546,7 @@ test('turndone diff and visualize cards render immediately even while background
     view.document.querySelector('[data-row-key="s1:a-bg"] .transcript-visualize-turn'),
     'visualize card pinned to a-bg'
   );
-  assert.ok(view.text().includes('Waiting on 1 agents'), 'completion status still reports active background agent');
+  assert.ok(view.text().includes('1 agent running'), 'completion status still reports active background agent');
 
   // Background shell job active (shell > 0)
   await view.render({
@@ -556,7 +556,7 @@ test('turndone diff and visualize cards render immediately even while background
   });
   assert.equal(view.cards(), 1, 'diff card stays pinned with active background shell jobs');
   assert.equal(view.visualizeCards(), 1, 'visualize card stays pinned with active background shell jobs');
-  assert.ok(view.text().includes('Waiting on 2 shell jobs'), 'completion status still reports active shell jobs');
+  assert.ok(view.text().includes('2 commands running'), 'completion status still reports active shell jobs');
 });
 
 test('two consecutive turndones with distinct checkpointIds keep separate fixed cards while a subsequent wake streams and completes', async (t) => {

@@ -6,6 +6,7 @@ import puppeteer from 'puppeteer-core';
 import { launchPuppeteerBrowser } from '../../../../src/runtime/shared/browser-launch.mjs';
 import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-clock.mjs';
 import { BURSTY_MARKDOWN, createBurstyStream } from './test-support/bursty-stream.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const STREAM_SEED = 7;
 const VIEWPORT = { width: 900, height: 560 };
@@ -251,6 +252,7 @@ async function buildAssets() {
 async function streamOnce(browser, assets, { shrinkAtMs, seed = STREAM_SEED } = {}) {
   const stream = createBurstyStream({ seed });
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   try {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));

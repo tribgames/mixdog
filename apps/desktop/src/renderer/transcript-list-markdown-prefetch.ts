@@ -20,14 +20,18 @@ export function settledReplyText(row: TranscriptRowModel | undefined): string {
   return String(item.text || '');
 }
 
+/** What a row shows of settled replies, those behind the closed line of a turn's work too: it may be opened any time. */
+const textsOf = (row: TranscriptRowModel | undefined): string[] =>
+  row?._tag === 'TurnWork' && !row.open ? row.rows.map(settledReplyText) : [settledReplyText(row)];
+
 /** The settled replies in view, then those on either side, the nearest first: past PREFETCH_ROWS only the ones too long
  *  for the commit of a scroll that takes the reader straight to them. */
 function* repliesOutward(rows: readonly TranscriptRowModel[], start: number, end: number): Generator<string> {
-  for (let index = start; index <= end; index += 1) yield settledReplyText(rows[index]);
+  for (let index = start; index <= end; index += 1) yield* textsOf(rows[index]);
   for (let step = 1; start - step >= 0 || end + step < rows.length; step += 1) {
     for (const index of [end + step, start - step]) {
-      const text = settledReplyText(rows[index]);
-      if (step <= PREFETCH_ROWS || text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS) yield text;
+      for (const text of textsOf(rows[index]))
+        if (step <= PREFETCH_ROWS || text.length > SYNC_MARKDOWN_PARSE_MAX_UTF16_UNITS) yield text;
     }
   }
 }

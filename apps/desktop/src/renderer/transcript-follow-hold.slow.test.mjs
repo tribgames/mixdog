@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from './test-support/cached-build.mjs';
 import { pageAssets } from './test-support/page-assets.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 import {
   installVirtualClock,
   VIRTUAL_CLOCK_ARGS,
@@ -340,6 +341,7 @@ async function openPage(t, { scale = 1 } = {}) {
   });
   const [installAssets, browser] = await Promise.all([assets, launched]);
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   t.after(() => page.close());
   // A page behind another is hidden, and a hidden document holds the paced reveal of a streaming reply at its first step.
   await page.bringToFront();

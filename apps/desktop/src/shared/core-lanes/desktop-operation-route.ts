@@ -3,6 +3,7 @@ import { isSessionRetentionSettingKey } from '../contract-settings';
 import { announcedEvent } from '../core-announcements';
 import type { DesktopSettingKey } from '../contract';
 import { desktopSettingPath, desktopSettingsFromConfig } from '../desktop-settings';
+import { replyStyleSetting } from '../reply-style';
 import { readSettingsChange } from '../settings-changed';
 import { notificationWriteMode } from '../notification-state';
 import { storedPinsState } from '../activity-rail-pins';
@@ -27,6 +28,7 @@ import {
   type OperationHost,
   readActivityRailPins,
   readMarkdownDefaultView,
+  readReplyStyle,
   readSettings,
   readZoom,
   record,
@@ -140,6 +142,7 @@ const OPERATION_ROUTES: Readonly<Record<string, Mapper>> = {
 
   // desktop settings are keys of the Config actor (desktop-services.md §3)
   writeMarkdownDefaultView: ([, view]) => desktopWrite('desktop.editor.markdownDefaultView', view),
+  writeReplyStyle: ([style]) => desktopWrite('desktop.replyStyle', style),
   updateActivityRailPins: ([pins, initializeIfMissing]) => {
     // A flag that is not a boolean is refused before anything is written.
     if (initializeIfMissing !== undefined && typeof initializeIfMissing !== 'boolean') {
@@ -451,6 +454,7 @@ const CUSTOM_REPLY: Readonly<Record<string, Reply>> = {
   updateSessionRetention: savedSettings,
   updateZoom: (reply) => Number(written(reply)),
   writeMarkdownDefaultView: (reply) => written(reply),
+  writeReplyStyle: (reply) => replyStyleSetting(written(reply)),
   updateActivityRailPins: (reply) => {
     const state = storedPinsState(written(reply));
     if (!state) throw new TypeError('The config write did not return valid activity rail pins.');
@@ -481,6 +485,7 @@ const SECTION_READS: Readonly<Record<string, SectionRead>> = {
   readActivityRailPins: (snapshot) => readActivityRailPins(snapshot),
   readZoom: () => readZoom(),
   readMarkdownDefaultView: (snapshot) => readMarkdownDefaultView(snapshot),
+  readReplyStyle: (snapshot) => readReplyStyle(snapshot),
   listConversationNotifications: (snapshot) => listConversationNotifications(snapshot, Date.now()),
   notificationPreferencesState: (snapshot, args, host) => notificationPreferencesState(snapshot, args, host),
   visualizeRemoteViewing: (snapshot, args) => visualizeRemoteViewing(snapshot, args),

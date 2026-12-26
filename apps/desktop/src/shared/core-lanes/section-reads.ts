@@ -9,6 +9,7 @@ import { activeOverrides, migratedAtOf, notificationPreferencesStateOf, storedOv
 import { desktopSettingsFromConfig } from '../desktop-settings';
 import { storedPinsState } from '../activity-rail-pins';
 import { markdownDefaultViewSetting } from '../editor-settings';
+import { type ReplyStyle, replyStyleSetting } from '../reply-style';
 import { terminalActivityRows } from '../terminal-protocol';
 
 /** What only this process knows. */
@@ -71,6 +72,7 @@ export const SECTION_READ_CONFIG: Readonly<Record<string, readonly string[]>> = 
   readSettings: ['agent', 'desktop'],
   readActivityRailPins: ['desktop'],
   readMarkdownDefaultView: ['desktop'],
+  readReplyStyle: ['desktop'],
   listConversationNotifications: ['notifications'],
   notificationPreferencesState: ['notifications'],
 };
@@ -97,6 +99,10 @@ export function readMarkdownDefaultView(
   snapshot: DesktopSectionsSnapshot
 ): DesktopEditorSettings['markdownDefaultView'] {
   return markdownDefaultViewSetting(record(configTree(snapshot, 'desktop').editor).markdownDefaultView);
+}
+
+export function readReplyStyle(snapshot: DesktopSectionsSnapshot): ReplyStyle {
+  return replyStyleSetting(configTree(snapshot, 'desktop').replyStyle);
 }
 
 /** `listConversationNotifications`: the overrides in force now (an expired mute is not listed). */

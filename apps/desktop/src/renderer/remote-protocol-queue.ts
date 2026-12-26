@@ -47,6 +47,7 @@ const PARALLEL_READS = new Set([
   'getNotificationPreferences',
   'readActivityRailPins',
   'readMarkdownDefaultView',
+  'readReplyStyle',
   'readHostDisplayPreferences',
   'getUpdaterState',
   'viewerDevice',

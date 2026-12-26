@@ -80,6 +80,7 @@ const WAITS_FOR_PC = new Set([
   'readLocalFile',
   'readMarkdownDefaultView',
   'readProjectFile',
+  'readReplyStyle',
   'readSettings',
   'readShellJobOutput',
   'readStoredFile',

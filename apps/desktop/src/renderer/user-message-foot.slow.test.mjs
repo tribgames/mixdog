@@ -1040,7 +1040,7 @@ test('the reply’s end time takes the sent message’s time style, its complete
   for (const row of ['replyRow', 'waitingRow']) {
     assert.deepEqual(seen[row], { height: 24, inside: true, whole: true, centred: true }, row);
   }
-  assert.equal(seen.waitingText, 'Waiting on 2 agents', 'the wait names its work, with no loop clock');
+  assert.equal(seen.waitingText, '2 agents running', 'the wait names its work, with no loop clock');
   assert.equal(
     seen.duration,
     null,

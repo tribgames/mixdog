@@ -310,7 +310,7 @@ for (const { name, options, agents, shells } of SURFACES) {
       assert.deepEqual(drawn(names, CONVERSATION), [], label);
       assert.deepEqual(drawn(names, READOUTS), [...readouts].sort(), label);
     };
-    assert.equal(view.turnEnd(), 'Waiting on 100 agents');
+    assert.equal(view.turnEnd(), '100 agents running');
     assert.match(view.text(agents), /100/);
 
     const working = { 3: { progressAt: NOW, toolCalls: 9 } };
@@ -329,7 +329,7 @@ for (const { name, options, agents, shells } of SURFACES) {
       { lane: { agentWorkers: rowsWith(worker, ended), turnLoop: loopOf(99, 0) }, pool: rowsWith(poolRow, ended) },
       [...FOOTER, ...agentsShown]
     );
-    assert.equal(view.turnEnd(), 'Waiting on 99 agents');
+    assert.equal(view.turnEnd(), '99 agents running');
     assert.match(view.text(agents), /99/);
 
     const failed = { ...ended, 4: { status: 'failed', stage: 'error' } };
@@ -338,7 +338,7 @@ for (const { name, options, agents, shells } of SURFACES) {
       { lane: { agentWorkers: rowsWith(worker, failed), turnLoop: loopOf(98, 0) }, pool: rowsWith(poolRow, failed) },
       [...FOOTER, ...agentsShown]
     );
-    assert.equal(view.turnEnd(), 'Waiting on 98 agents');
+    assert.equal(view.turnEnd(), '98 agents running');
 
     const shellsShown = rail ? ['SessionRailCategories', 'ShellsSection'] : ['ComposerIsland', 'ShellsSegment'];
     await step(
@@ -346,7 +346,7 @@ for (const { name, options, agents, shells } of SURFACES) {
       { lane: { shellJobs: { count: 1, jobs: [shell('j1')] }, turnLoop: loopOf(98, 1) } },
       [...FOOTER, ...shellsShown]
     );
-    assert.equal(view.turnEnd(), 'Waiting on 1 shell jobs · 98 agents');
+    assert.equal(view.turnEnd(), '1 command · 98 agents running');
     assert.match(view.text(shells), /1/);
 
     await step(
@@ -401,7 +401,7 @@ for (const { name, options, agents, shells } of SURFACES) {
 
 test('an end stored before loops were recorded: its footer alone follows the session’s work, and keeps its end time', async (t) => {
   const view = await mountLong(t, { legacy: true });
-  assert.equal(view.turnEnd(), 'Waiting on 100 agents');
+  assert.equal(view.turnEnd(), '100 agents running');
   const times = view.endTimes();
   const ended = { 3: { status: 'completed', stage: 'done' } };
   const names = await view.event({
@@ -410,7 +410,7 @@ test('an end stored before loops were recorded: its footer alone follows the ses
   });
   assert.deepEqual(drawn(names, CONVERSATION), []);
   assert.equal(names.TranscriptResponseFooter, 1);
-  assert.equal(view.turnEnd(), 'Waiting on 2 shell jobs · 99 agents');
+  assert.equal(view.turnEnd(), '2 commands · 99 agents running');
   assert.equal(view.endTimes(), times);
   await view.event({ agentWorkers: [], shellJobs: { count: 0, jobs: [] } });
   assert.equal(view.turnEnd(), 'Worked for 30s');
@@ -420,7 +420,7 @@ for (const mobile of [false, true]) {
   for (const legacy of [false, true]) {
     const surface = `${mobile ? 'phone' : 'desktop'}${legacy ? ', an end stored before loops were recorded' : ''}`;
     const finish = async (view) => {
-      assert.equal(view.turnEnd(), 'Waiting on 100 agents');
+      assert.equal(view.turnEnd(), '100 agents running');
       const idle = Object.fromEntries(range(AGENTS, (index) => [index, { status: 'completed', stage: 'done' }]));
       const names = await view.event({
         agentWorkers: rowsWith(worker, idle),
@@ -437,7 +437,7 @@ for (const mobile of [false, true]) {
     };
     const nothingOlder = (seen, label) =>
       assert.deepEqual(
-        seen.filter((text) => /Waiting on|entering/.test(text)),
+        seen.filter((text) => / running|entering/.test(text)),
         [],
         label
       );
@@ -456,7 +456,7 @@ for (const mobile of [false, true]) {
         turnLoop: view.lane().turnLoop && loopOf(AGENTS, 0),
       });
       assert.deepEqual(drawn(names, CONVERSATION), [], 'work after the return');
-      assert.equal(view.turnEnd(), 'Waiting on 100 agents', 'work after the return');
+      assert.equal(view.turnEnd(), '100 agents running', 'work after the return');
     });
 
     test(`${surface}: with its work done, a cleared lane and the one after it show the end as it was drawn`, async (t) => {
@@ -530,10 +530,10 @@ test('a loop’s work is drawn by the footer of its last end, not by the turns b
   const { publish, render, statuses } = await mountEnds(t);
   await publish(2);
   await render();
-  assert.deepEqual(statuses(), ['Worked for 30s', 'Worked for 30s', 'Waiting on 2 agents']);
+  assert.deepEqual(statuses(), ['Worked for 30s', 'Worked for 30s', '2 agents running']);
   resetRenderCount();
   await publish(1);
-  assert.deepEqual(statuses(), ['Worked for 30s', 'Worked for 30s', 'Waiting on 1 agents']);
+  assert.deepEqual(statuses(), ['Worked for 30s', 'Worked for 30s', '1 agent running']);
   assert.equal(renderCount().names.CompletionStatus, 1);
 });
 
@@ -541,7 +541,7 @@ test('a footer that comes into view with its lane gone, or its rows held, shows 
   const { publish, clear, render, statuses } = await mountEnds(t);
   await publish(2);
   await render();
-  assert.equal(statuses().at(-1), 'Waiting on 2 agents');
+  assert.equal(statuses().at(-1), '2 agents running');
   await render({ shown: false });
   await publish(0);
   await clear();
@@ -549,16 +549,16 @@ test('a footer that comes into view with its lane gone, or its rows held, shows 
   assert.equal(statuses().at(-1), 'Worked for 30s', 'the work ended while the footer was out of view');
 
   await publish(3);
-  assert.equal(statuses().at(-1), 'Waiting on 3 agents');
+  assert.equal(statuses().at(-1), '3 agents running');
   await render({ held: true });
   await publish(1);
-  assert.equal(statuses().at(-1), 'Waiting on 3 agents', 'held');
+  assert.equal(statuses().at(-1), '3 agents running', 'held');
   await render({ held: true, shown: false });
   await render({ held: true });
-  assert.equal(statuses().at(-1), 'Waiting on 3 agents', 'held, and into view again');
+  assert.equal(statuses().at(-1), '3 agents running', 'held, and into view again');
   await render();
-  assert.equal(statuses().at(-1), 'Waiting on 1 agents', 'released');
+  assert.equal(statuses().at(-1), '1 agent running', 'released');
 
   await render({ own: { turnLoop: loopOf(4, 0) } });
-  assert.equal(statuses().at(-1), 'Waiting on 4 agents', 'the snapshot the rows are drawn from in place of a lane');
+  assert.equal(statuses().at(-1), '4 agents running', 'the snapshot the rows are drawn from in place of a lane');
 });

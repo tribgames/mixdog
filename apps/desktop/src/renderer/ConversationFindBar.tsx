@@ -39,7 +39,8 @@ import { isTerminalFindChord } from './TerminalFindBar';
 import { openReaderPlace, readerRows, releaseReaderScope, useReaderPane } from './transcript-list-reader-place';
 import { defaultSessionLaneStore } from './session-lane-store';
 import type { TranscriptRowModel } from './transcript-rows';
-import { liveThoughtOf } from './working-line';
+import { lineOver, searchedRows } from './turn-fold';
+import { chooseWork, liveThoughtOf } from './working-line';
 
 const IS_MAC = typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform);
 /** Surfaces a conversation may hold that keep a find of their own. */
@@ -71,7 +72,7 @@ const noVersion = (): number => 0;
  *  Follow: a move lets go of the end as a reader scrolling away does. Closing the bar leaves the view at the current
  *  match and holds nothing: the transcript takes follow back as for any reader, once the view stands at the end again. */
 export function useConversationFind({
-  rows,
+  rows: shownRows,
   sessionKey,
   sessionId,
   viewport,
@@ -108,6 +109,7 @@ export function useConversationFind({
     setCurrentKey(null);
   }
   const searching = open && shown;
+  const rows = useMemo(() => (searching ? searchedRows(shownRows).rows : shownRows), [searching, shownRows]);
   // Replies are read as they render: the bar waits for the resident markdown parser, and reads again once it is in.
   const parser = useSyncExternalStore(subscribeSyncMarkdownParser, syncMarkdownParserLoad, syncMarkdownParserLoad);
   // A live reply is read as its row rendered it (publishedPages): the live rows are read again when a row renders anew.
@@ -148,6 +150,8 @@ export function useConversationFind({
   const barRef = useRef<HTMLDivElement | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
   const composing = useRef(false);
+  const shownRowsRef = useRef(shownRows);
+  shownRowsRef.current = shownRows;
   const rowsRef = useRef(rows);
   rowsRef.current = rows;
   const currentRef = useRef(currentKey);
@@ -193,10 +197,17 @@ export function useConversationFind({
   }, [active, reading]);
   const currentIndex = currentKey === null ? -1 : matches.findIndex((match) => match.key === currentKey);
 
-  const view = useCallback(() => (viewport.current ? readerRows(viewport.current) : null), [viewport]);
+  const view = useCallback(() => {
+    const seen = viewport.current ? readerRows(viewport.current) : null;
+    if (!seen) return null;
+    const { rows: searched, first } = searchedRows(shownRowsRef.current);
+    return { from: first[seen.from] ?? searched.length, to: (first[seen.to + 1] ?? searched.length) - 1 };
+  }, [viewport]);
   const jump = useCallback(
     (match: FindMatch, text: string) => {
       setCurrentKey(match.key);
+      const line = lineOver(shownRowsRef.current, match.key);
+      if (line) chooseWork(line.rows.map(({ key }) => [key, true]));
       if (match.position === undefined) {
         toEnd();
         return;

@@ -9,6 +9,7 @@ import { installVirtualClock, VIRTUAL_CLOCK_ARGS } from './test-support/virtual-
 import { createBurstyStream } from './test-support/bursty-stream.mjs';
 import { REVEAL_END_MS } from './use-transcript-text-reveal.ts';
 import { completionFlashes, revealSteps, STREAM_FRAME_PROBE } from './test-support/stream-frames.mjs';
+import { pageHearsReplyStyle } from './test-support/reply-style.mjs';
 
 const STREAM_SEED = 7;
 const FADE_MS = 150;
@@ -185,6 +186,7 @@ async function buildAssets() {
  *  after the last chunk, and returns every frame sampled. */
 async function streamOnce(browser, assets, stream, completeAfter) {
   const page = await browser.newPage();
+  await pageHearsReplyStyle(page);
   try {
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));

@@ -120,7 +120,7 @@ export function HarnessOutputStylePanel(context: PanelContext) {
     >
       {styles.error && <ErrorNotice failed={t("Couldn't load output styles.")} error={styles.error} role="status" />}
       {(!styles.error || styles.stale) && (
-        <Group title={t('Response style')}>
+        <Group title={t('Output style')}>
           {visibleStyles.length === 0 ? (
             <ListEmpty
               loading={!styles.loaded}

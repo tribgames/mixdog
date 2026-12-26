@@ -18,6 +18,9 @@ const { createRoot } = await import('react-dom/client');
 const { RouteEditor } = await import('./RouteEditor.tsx');
 const { createSlashExecutor } = await import('./composer-slash-executor.ts');
 const { LiveActivity } = await import('./transcript-status.tsx');
+const { getReplyStyle } = await import('./reply-style-store.ts');
+// Heard before a case empties the storage.
+getReplyStyle();
 
 const noop = () => {};
 const LEVELS = [

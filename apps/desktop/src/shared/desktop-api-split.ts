@@ -209,6 +209,8 @@ export const DIRECT_KEYS = {
     'subscribeOrchestrationModeChanged',
     'readMarkdownDefaultView',
     'writeMarkdownDefaultView',
+    'readReplyStyle',
+    'writeReplyStyle',
     'dismissDiskNotice',
     'getNotificationPreferences',
     'sendTestNotification',

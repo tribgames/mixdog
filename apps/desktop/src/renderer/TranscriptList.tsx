@@ -74,6 +74,7 @@ import { ROW_STEP_ATTRIBUTES, renderFlowRow } from './transcript-list-flow-row';
 import { bindDisclosureToggleAnchor, type OpenedHeader } from './transcript-list-disclosure-anchor';
 import { BODY_PENDING, mountedRowsReadiness } from './transcript-list-layout-readiness';
 import { useLeavingRows } from './transcript-list-leaving-rows';
+import { wholeRows } from './turn-fold';
 import { createTranscriptRowNodes } from './transcript-list-row-nodes';
 import { useSelectionDrag, useSelectionPin } from './transcript-list-selection-pin';
 import { useStreamingFloors } from './transcript-list-streaming-floors';
@@ -158,6 +159,41 @@ function landingHeight(group: { el: HTMLElement; steps: readonly HeightMotionSte
 
 /** The place of the live band a transcript's rows end in. */
 const lastBand = carriedLast<TranscriptRowModel>((row) => row._tag === 'Thinking');
+
+/** The place of the line of the turn at work over its folded work. */
+const lastLine = carriedLast<TranscriptRowModel>((row) => row._tag === 'TurnWork' && row.line === true);
+
+/** What the rows of the last turn among `before` that folded away gave up: its words and its line, and the working band
+ *  where the line stands in its place and nothing else does. */
+function foldedAway(
+  before: readonly TranscriptRowModel[],
+  rows: readonly TranscriptRowModel[],
+  given: (key: unknown) => number
+): number {
+  const bandFolds = lastBand(rows) < 0 && rows.at(-1)?._tag !== 'BandRest';
+  let folded = 0;
+  for (let at = before.length - 1; at >= 0; at -= 1) {
+    const row = before[at] as TranscriptRowModel;
+    if (row._tag === 'UserMessage' && !row.item.steer) break;
+    if (row._tag === 'Thinking' ? bandFolds : row._tag === 'AssistantPart' || row._tag === 'TurnWork')
+      folded += given(row.key);
+  }
+  return folded;
+}
+
+/** The line over whose work the turn ended with an answer that comes whole under it. */
+function lineAnswered(
+  before: readonly TranscriptRowModel[],
+  rows: readonly TranscriptRowModel[],
+  indexOfKey: (key: unknown) => number
+): unknown {
+  const line = before[lastLine(before)];
+  const at = line ? indexOfKey(line.key) : -1;
+  const now = rows[at];
+  const answer = rows[at + 1];
+  if (now?._tag !== 'TurnWork' || now.line || answer?._tag !== 'AssistantPart' || answer.inside) return undefined;
+  return before.some((row) => row.key === answer.key) ? undefined : now.key;
+}
 
 /** What the rows of `before` under its last one that `stays` gave up (`given`), the working band aside. */
 function endLeft(
@@ -362,19 +398,30 @@ export function TranscriptList({
       : 0;
   model.setRows(rows, estimateRow);
 
+  /** What a row these ones let go of was last painted at. */
+  const givenUp = (key: unknown): number =>
+    model.indexOfKey(key) >= 0 ? 0 : (easingPaintedRef.current.get(key) ?? exactRowHeightsRef.current.get(key) ?? 0);
   /** What the rows these ones let go of at the end took there, the working band aside (read as `bandLeftHeight` is). */
   const endLeftRef = useRef(0);
   endLeftRef.current =
     bandRowsRef.current === rows
       ? 0
-      : endLeft(
-          bandRowsRef.current,
-          (key) => model.indexOfKey(key) >= 0 && !leaving.has(key),
-          (key) =>
-            model.indexOfKey(key) >= 0
-              ? 0
-              : (easingPaintedRef.current.get(key) ?? exactRowHeightsRef.current.get(key) ?? 0)
-        );
+      : endLeft(bandRowsRef.current, (key) => model.indexOfKey(key) >= 0 && !leaving.has(key), givenUp);
+
+  const folds = bandRowsRef.current !== rows && wholeRows(rows) !== rows;
+  // As a turn's work folds while it goes on, what its rows give up stays the end's room. Not for a reader who comes back to
+  // the end: what he then reads stands there, and what folds is above it.
+  const foldedAwayRef = useRef(0);
+  foldedAwayRef.current =
+    folds &&
+    following &&
+    prevFollowingRef.current &&
+    wholeRows(bandRowsRef.current) !== bandRowsRef.current &&
+    Math.max(lastBand(bandRowsRef.current), lastLine(bandRowsRef.current)) >= 0
+      ? foldedAway(bandRowsRef.current, rows, givenUp)
+      : 0;
+  const answeredRef = useRef<unknown>(undefined);
+  answeredRef.current = folds ? lineAnswered(bandRowsRef.current, rows, (key) => model.indexOfKey(key)) : undefined;
 
   const { arrivalsRef, bandTaker } = useLiveArrivals(model, rows, sessionKey, history);
   const bandHeight =
@@ -831,11 +878,11 @@ export function TranscriptList({
       }
       if (yields && opened) {
         opened.yielded = true;
-        yieldedKeyRef.current = opened.key;
+        if (!opened.until) yieldedKeyRef.current = opened.key;
         onFollowYieldRef.current?.();
       }
       // A change that has landed is kept by the pin that takes it in, and by none after.
-      if (opened?.landed && openedHeaderRef.current === opened) openedHeaderRef.current = null;
+      if ((opened?.landed || opened?.until?.()) && openedHeaderRef.current === opened) openedHeaderRef.current = null;
       if (settle) syncLayoutReadiness();
     },
     [deviation, model, readerHolds, syncLayoutReadiness, viewport]
@@ -1640,6 +1687,30 @@ export function TranscriptList({
   // Register synchronous width sync for pane-side-dock / composer flips.
   useLayoutEffect(() => registerTranscriptWidthSync(syncWidth), [syncWidth]);
 
+  /** An answer that comes whole at the followed end is read from its beginning: the end is not kept past its line. */
+  const holdAnswerStart = () => {
+    const key = answeredRef.current;
+    answeredRef.current = undefined;
+    if (key === undefined || !followingRef.current) return;
+    const header = rowElementsRef.current.get(key);
+    const top = viewport.current?.getBoundingClientRect().top;
+    const answer = rows[model.indexOfKey(key) + 1];
+    if (!header?.isConnected || top === undefined || !answer) return;
+    openedHeaderRef.current = {
+      header,
+      key,
+      floor: Math.min(0, header.getBoundingClientRect().top - top),
+      yielded: false,
+      landed: false,
+      until: () => {
+        const row = rowElementsRef.current.get(answer.key);
+        return !row?.matches(
+          '[data-disclosure-animating], :has([data-disclosure-animating], [data-transcript-pending])'
+        );
+      },
+    };
+  };
+
   // Pre-paint commit layout effect: measures mounted rows, writes spacers, and
   // executes ONE scroll settle (pinEnd, reader-place landing, or reading-anchor compensation).
   useLayoutEffect(() => {
@@ -1767,6 +1838,9 @@ export function TranscriptList({
       }
       const told = viewportBindingRef.current?.takeChanges() !== undefined;
       const measuredChanged = measureMountedRows(!told || !wasLaidOut || widthChanged);
+      if (foldedAwayRef.current > 0) foldEndRoom(foldedAwayRef.current);
+      foldedAwayRef.current = 0;
+      holdAnswerStart();
       applySpacers(renderWindow);
       // Rows at the pane's foot begin wherever their height leaves them.
       if (spacer.current?.parentElement?.dataset.rowsAtFoot === 'true') readScrollInset(true);
@@ -1899,12 +1973,12 @@ export function TranscriptList({
     for (const [key, group] of groups) {
       const boxes = easingRowsRef.current.get(key) ?? new Set<HTMLElement>();
       const row = currentRows[group.index];
-      // The band's room, kept for a turn that has not come, stays under a coding transcript's rows as the end's: they do
-      // not come down for it.
+      // The band's room, kept for a turn that has not come or under words that folded away, stays under a coding
+      // transcript's rows as the end's: they do not come down for it.
       const roomLeaves =
         surfaceRef.current === 'coding' &&
         leaving.has(key) &&
-        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && !row.active));
+        (row?._tag === 'BandRest' || (row?._tag === 'Thinking' && (!row.active || row.above)));
       for (const step of group.steps) {
         if (roomLeaves) giveEndRoom(Math.max(0, step.before - step.height));
         else if (step.box.matches('[data-line="over"] > .tool-activity-work')) foldEndRoom(step.before - step.height);

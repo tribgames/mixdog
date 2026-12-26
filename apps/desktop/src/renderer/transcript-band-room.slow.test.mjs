@@ -226,7 +226,7 @@ for (const [name, options] of [
     });
     assert.ok(shown.length > 20, `the line is shown (${shown.length} frames)`);
     const ended = { phrase: options.tools ? 'Worked for 4s' : null, time: true, under: options.tools ? 16 : 0 };
-    const waits = { phrase: 'Waiting on 1 shell jobs', time: false, under: 16 };
+    const waits = { phrase: '1 command running', time: false, under: 16 };
     for (const line of shown) assert.deepEqual(line, options.waits ? waits : ended);
     await p.act(() => window.rig.core.prompt('sess_coding_1', { id: 'sent-14', text: 'Thanks', at: Date.now() }));
     assert.deepEqual(await p.run(() => window.endLine()), { ...ended, next: 20, sent: 0 });
@@ -315,10 +315,10 @@ test('a turn ends with agents at work: the line says so from its first frame, un
         window.goes.ends();
         window.goes.idle();
       }),
-      ['Waiting on 2 agents'],
+      ['2 agents running'],
       label
     );
-    assert.deepEqual(await said(() => window.goes.waits({ running: 1, reports: 1 })), ['Waiting on 1 agents'], label);
+    assert.deepEqual(await said(() => window.goes.waits({ running: 1, reports: 1 })), ['1 agent running'], label);
     assert.deepEqual(await said(() => window.goes.waits(null)), [label === 'tools' ? 'Worked for 4s' : 'time'], label);
   }
 });
@@ -336,7 +336,7 @@ test('a turn ends on its call with an agent at work: the line says so before the
     }
     return seen;
   });
-  assert.deepEqual(said, [{ frame: 0, line: 'Waiting on 1 agents' }]);
+  assert.deepEqual(said, [{ frame: 0, line: '1 agent running' }]);
 });
 
 test('an end told again with the work its turn did: no row moves', async (t) => {
