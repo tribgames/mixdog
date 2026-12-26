@@ -26,7 +26,8 @@ import { canonicalJson } from '../shared/remote-view-resume';
 import { record, rows } from './record-utils';
 import { errorMessage } from './editor-pane-session-errors';
 import { awaitEntry, readHeldCapability, sectionSourceOf } from './section-capabilities';
-import { sectionStoreFor, subscribeSectionChanges } from './section-store';
+import { sectionStoreFor, subscribeSectionChanges, windowSectionStore } from './section-store';
+import { keepSidebarPart } from './stored-sidebar';
 import type { RecordValue } from './desktop-types';
 
 type SidebarReferenceApi = Partial<
@@ -389,6 +390,15 @@ function storeSidebarReference(key: SidebarReferenceKey, value: unknown): void {
   (timer as unknown as { unref?: () => void }).unref?.();
   expiryTimers.set(key, timer);
 }
+
+keepSidebarPart('agents', {
+  read: () => windowSectionStore()?.get('agents')?.value,
+  show(value) {
+    if (entries.has('agents') || !Array.isArray(value)) return;
+    entries.set('agents', { value: rows(value), updatedAt: clock(), invalid: true });
+    notify('agents');
+  },
+});
 
 export function readSidebarReference<K extends SidebarReferenceKey>(key: K): SidebarReferenceValues[K] {
   const entry = entries.get(key);

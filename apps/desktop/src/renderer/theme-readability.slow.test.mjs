@@ -810,3 +810,38 @@ test('on the phone the terminal keys read on the dark terminal in every theme, a
   const chosen = await read('dracula', { '--mx-bg-base': '#301050', '--mx-bg-layer-1': '#401860' });
   assert.equal(chosen.composer, chosen.surface, "the card follows the theme's surface");
 });
+
+test('every terminal key stands clear of the others on a phone 360, 390 or 412 px wide', async (t) => {
+  const page = await freshPage(t);
+  const labels = ['Esc', 'Tab', 'Ctrl', 'Alt', '←', '↓', '↑', '→', '^C'];
+  const keys = labels.map((label) => `<button class="terminal-key-bar-key">${label}</button>`).join('');
+  await page.setContent(`<body style="margin:0"><div class="terminal-key-bar">${keys}</div></body>`);
+  for (const file of [
+    './ui/tokens.css',
+    './desktop/01-tokens.css',
+    './desktop/07-mobile-chrome.css',
+    './desktop/26-editor.css',
+  ])
+    await page.addStyleTag({ content: await readFile(new URL(file, import.meta.url), 'utf8') });
+  for (const width of [360, 390, 412]) {
+    await page.setViewport({ width, height: 800 });
+    const boxes = await page.evaluate(() => {
+      document.documentElement.dataset.mixdogMobileTabs = '';
+      return [...document.querySelectorAll('.terminal-key-bar-key')].map((key) => {
+        const box = key.getBoundingClientRect();
+        const label = document.createRange();
+        label.selectNodeContents(key);
+        const text = label.getBoundingClientRect();
+        return { name: key.textContent, left: box.left, right: box.right, height: box.height, text: [text.left, text.right] };
+      });
+    });
+    assert.equal(boxes.length, labels.length);
+    boxes.forEach((key, index) => {
+      const at = `${key.name} at ${width} px`;
+      assert.ok(key.left >= (boxes[index - 1]?.right ?? 0), `${at} starts after the key before it`);
+      assert.ok(key.right <= width, `${at} ends on the screen`);
+      assert.ok(key.text[0] >= key.left && key.text[1] <= key.right, `${at} holds its label`);
+      assert.equal(key.height, 44);
+    });
+  }
+});

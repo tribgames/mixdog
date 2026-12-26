@@ -6,6 +6,7 @@ import React, { act } from 'react';
 import { createVisualizeHost } from '../main/host/visualize.ts';
 import { installTestDom } from './test-support/test-dom.mjs';
 import { remoteVisualizeEvent } from './remote-protocol-visualize.ts';
+import { useSessionCatalog } from './app-session-catalog.ts';
 import { TurnChangesContext } from './TurnChangesCard.tsx';
 import { ToolVisualizeCards } from './transcript-visualize-card.tsx';
 import { resetVisualizeCardMemory } from './visualize-card-model.ts';
@@ -37,7 +38,8 @@ const pcTab = (extra) => ({
   ...extra,
 });
 
-async function phone(t, sessionId) {
+/** `heldBy`: the conversation whose panel holds the tab, for a card shown in a fork of it. */
+async function phone(t, sessionId, { heldBy = sessionId, sessions = [] } = {}) {
   const reset = () => {
     resetVisualizeCardMemory();
     resyncVisualizeStates([]);
@@ -68,9 +70,18 @@ async function phone(t, sessionId) {
 
   const pictures = new Map();
   const asked = [];
+  let listSessions;
+  const Catalog = () => {
+    useSessionCatalog(() => {});
+    return null;
+  };
   dom.window.mixdogDesktop = {
-    visualizeCommand: async ({ action, tabId, version }) => {
-      assert.deepEqual([action, tabId], ['thumbnail', 'v1']);
+    subscribeSessions: (listener) => {
+      listSessions = listener;
+      return () => {};
+    },
+    visualizeCommand: async ({ action, sessionId: asks, tabId, version }) => {
+      assert.deepEqual([action, asks, tabId], ['thumbnail', heldBy, 'v1']);
       asked.push(version);
       return pictures.get(version) ?? null;
     },
@@ -97,7 +108,7 @@ async function phone(t, sessionId) {
     async publish(tab, change = (value) => value) {
       const { thumbnail, thumbnailVersion, thumbnailOffline } = tab;
       if (thumbnail) pictures.set(thumbnailVersion, { thumbnail, ...(thumbnailOffline ? { thumbnailOffline } : {}) });
-      await host.publish({ sessionId, state: { sessionId, active: 'v1', tabs: [tab] } });
+      await host.publish({ sessionId: heldBy, state: { sessionId: heldBy, active: 'v1', tabs: [tab] } });
       const event = remoteVisualizeEvent(change(JSON.parse(JSON.stringify(sent.at(-1)))));
       await act(async () => applyVisualizeEvent(event));
       await settle();
@@ -107,17 +118,21 @@ async function phone(t, sessionId) {
       await act(async () => [...watching].forEach(tell));
       await settle();
     },
-    async mount() {
+    async mount(shownIn = sessionId) {
       await act(async () =>
         root.render(
           h(
             TurnChangesContext.Provider,
-            { value: { sessionId, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} } },
-            h(ToolVisualizeCards, { items: [openItem], sessionId })
+            {
+              value: { sessionId: shownIn, busy: false, turnRunning: false, onOpenSessionDiff() {}, onOpenFile() {} },
+            },
+            h(Catalog),
+            h(ToolVisualizeCards, { items: [openItem], sessionId: shownIn })
           )
         )
       );
       await settle();
+      await act(async () => listSessions?.(sessions));
     },
     unmount: () => act(async () => root.render(null)),
     shown: () => [tile()?.dataset.version, tile()?.querySelector('img')?.getAttribute('src')],
@@ -214,4 +229,23 @@ test('beside an older PC, which tells of neither version nor picture, the card k
   });
   assert.deepEqual(page.shown(), [undefined, undefined]);
   assert.deepEqual(page.asked, []);
+});
+
+test('a fork’s card has the picture its conversation had when it forked, and never one of what it opened itself', async (t) => {
+  const original = { id: 'phone-original', createdAt: 50 };
+  const fork = { id: 'phone-fork', createdAt: 1_000, inheritedFromSessionId: original.id };
+  const earlier = { id: 'phone-earlier-fork', createdAt: 60, inheritedFromSessionId: original.id };
+  const sessions = [original, fork, earlier];
+  const page = await phone(t, fork.id, { heldBy: original.id, sessions });
+  await page.mount();
+  await page.scroll(true);
+  const kept = versions(2).map((version, n) => ({ ...version, turns: [{ since: 90 + n * 200, end: 200 + n * 200 }] }));
+  await page.publish(pcTab({ version: null, versions: kept.slice(0, 1), thumbnail: image('one'), thumbnailVersion: 1 }));
+  assert.deepEqual(page.shown(), ['1', image('one')]);
+  await page.publish(pcTab({ version: null, versions: kept, thumbnail: image('two'), thumbnailVersion: 2 }));
+  assert.deepEqual(page.shown(), ['1', image('one')], 'as it was when that turn ended');
+  assert.deepEqual(page.asked, [1]);
+
+  await page.mount(earlier.id);
+  assert.deepEqual([page.shown(), page.asked], [[undefined, undefined], [1]]);
 });

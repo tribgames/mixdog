@@ -242,14 +242,94 @@ test('a conversation archived, deleted or left for another does not come back', 
   const stored = async () => {
     const next = await restorePage(t, device);
     await idle();
-    return { ids: next.lists.at(-1)?.map(({ id }) => id), sessions: next.states.map(({ sessionId }) => sessionId) };
+    const ids = (archived) => next.lists.at(-1)?.filter((one) => Boolean(one.archived) === archived).map(({ id }) => id);
+    return { ids: ids(false), archived: ids(true), sessions: next.states.map(({ sessionId }) => sessionId) };
   };
-  assert.deepEqual(await stored(), { ids: ['s1', 's2'], sessions: ['s1'] });
+  assert.deepEqual(await stored(), { ids: ['s1', 's2'], archived: [], sessions: ['s1'] });
 
   const before = device.record().iv;
   page.ctx.sessionsCatalog.publish([row('s1', { archived: true }), row('s2')]);
   await until(() => device.record().iv.join() !== before.join());
-  assert.deepEqual(await stored(), { ids: ['s2'], sessions: [] }, 'at once, not at the next leaving');
+  assert.deepEqual(
+    await stored(),
+    { ids: ['s2'], archived: ['s1'], sessions: [] },
+    'at once, not at the next leaving, and listed among the archived ones alone'
+  );
+});
+
+test('the stored list has the bots, in their order, and the archived conversations of the live one', async (t) => {
+  const [{ default: React, act }, { createRoot }, { useSidebarAgents }, { resetMixyStatus }, { resetBotOrder }, cache, store] =
+    await Promise.all([
+      import('react'),
+      import('react-dom/client'),
+      import('./session-sidebar-agents.ts'),
+      import('./mixy-identity.ts'),
+      import('./bot-order-store.ts'),
+      import('./sidebar-reference-cache.ts'),
+      import('./section-store.ts'),
+    ]);
+  globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+  t.after(() => delete globalThis.IS_REACT_ACT_ENVIRONMENT);
+  const bot = (id) => ({ id, name: id, custom: true, kind: 'bot' });
+  const pc = {
+    getLeadStatus: { created: true, name: 'PcBot' },
+    getBotOrder: { order: ['beta', 'alpha'] },
+    agents: { section: 'agents', key: null, revision: 1, value: [bot('alpha'), bot('beta')] },
+  };
+  const never = new Promise(() => {});
+  const asked = new Set();
+  const rows = [row('s1'), row('s2', { archived: true })];
+  /** A start of the app: what its sidebar draws, with the PC there or not. */
+  const open = async (page, answers) => {
+    resetMixyStatus();
+    resetBotOrder();
+    cache.resetSidebarReferenceCache();
+    store.installSectionStore({
+      snapshot: () => (answers ? Promise.resolve({ status: 'ready', entries: [pc.agents] }) : never),
+      subscribe: () => () => {},
+    });
+    window.mixdogDesktop = {
+      invokeCapability: ({ capability }) => {
+        asked.add(capability);
+        return answers ? Promise.resolve({ value: pc[capability] }) : never;
+      },
+    };
+    if (!answers) await page.ctx.storedView.restore();
+    const drawn = {};
+    const Sidebar = () => {
+      const { contacts, contactHomeIds } = useSidebarAgents(rows, undefined, true, undefined);
+      Object.assign(drawn, { bots: contacts.map(({ name }) => name), homes: contactHomeIds?.size });
+      return null;
+    };
+    const root = createRoot(document.body.appendChild(document.createElement('div')));
+    await act(async () => root.render(React.createElement(Sidebar)));
+    await act(idle);
+    return { drawn, close: () => act(async () => root.unmount()) };
+  };
+
+  const device = phone();
+  const page = startPage(t, device);
+  const live = await open(page, true);
+  assert.deepEqual(live.drawn, { bots: ['PcBot', 'beta', 'alpha'], homes: 3 });
+  page.connect();
+  page.ctx.sessionsCatalog.publish(rows);
+  page.leave();
+  await until(() => device.records().size > 0);
+  await live.close();
+
+  asked.clear();
+  const next = startPage(t, device);
+  const stored = await open(next, false);
+  assert.deepEqual(stored.drawn, live.drawn, 'before the PC answered anything');
+  assert.deepEqual([...asked].sort(), ['getBotOrder', 'getLeadStatus'], 'and is asked all the same');
+  assert.deepEqual(
+    next.lists.at(-1).map(({ id, archived }) => [id, Boolean(archived)]),
+    [
+      ['s1', false],
+      ['s2', true],
+    ]
+  );
+  await stored.close();
 });
 
 test('a conversation the PC’s first list lacks is not told deleted: its draft stays until the PC says so', async (t) => {
@@ -378,8 +458,8 @@ test('only settled state is stored: no running turn, approval, question or queue
     assert.ok(!listed[field], field);
   }
   assert.deepEqual(
-    storedRows([row('gone', { archived: true }), row('worker', { agentSession: true }), row('s1')]).map(({ id }) => id),
-    ['s1']
+    storedRows([row('put-away', { archived: true }), row('worker', { agentSession: true }), row('s1')]).map(({ id }) => id),
+    ['s1', 'put-away']
   );
 });
 
@@ -417,6 +497,7 @@ test('what is read back is checked again', () => {
   assert.equal(readStoredView(null), null);
   assert.equal(readStoredView({ rows: 'x' }), null);
   assert.equal(readStoredView({ rows: [] }), null);
+  assert.deepEqual(readStoredView({ rows: [row('s1')], sidebar: 'x' }).sidebar, {}, 'also one of before the sidebar was kept');
   const held = { rows: [row('s1')], sessionId: 's1', snapshot: { sessionId: 's1', items: [question] } };
   assert.equal(readStoredView(held).sessionId, 's1');
   assert.equal(readStoredView({ ...held, sessionId: 's9' }).snapshot, null);

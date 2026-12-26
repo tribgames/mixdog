@@ -175,4 +175,27 @@ test('parked text reaches only its own conversation, and is stored nowhere once 
   assert.deepEqual(stored(), stale, 'nothing stays parked under a draft that became a session');
   await hide();
   assert.deepEqual(stored(), [...stale, ['sess_from_draft', '000']], 'the text typed in flight went with the session');
+
+  await t.test('a draft stored after this page read the drafts reaches its own, untouched composer alone', async () => {
+    const storeLate = (...drafts) =>
+      act(async () => {
+        window.localStorage.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+        window.dispatchEvent(new window.StorageEvent('storage', { key: DRAFTS_KEY }));
+      });
+    await show({ sessionId: 'sess_reopened' });
+    await storeLate(['sess_reopened', 'the draft'], ['sess_other', 'of another']);
+    assert.equal(input().value, 'the draft', 'the page that went stored it after this one had opened');
+    await show({ sessionId: 'sess_other' });
+    assert.equal(input().value, 'of another', 'and each conversation has its own');
+
+    await show({ sessionId: 'sess_typed' });
+    await storeLate(['sess_elsewhere', 'not here']);
+    assert.equal(input().value, '', 'never the text of another conversation');
+    await type('typed meanwhile');
+    await storeLate(['sess_typed', 'older']);
+    assert.equal(input().value, 'typed meanwhile');
+    await type('');
+    await storeLate(['sess_typed', 'older']);
+    assert.equal(input().value, '', 'nor over what was cleared since');
+  });
 });
