@@ -5,18 +5,24 @@ import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { setImmediate as turn } from 'node:timers/promises';
-import { IN_PLACE_ENV, openPlaces, placeKind, placeLimits, sharesMachine } from './test-places.mjs';
+import { setImmediate as turn, setTimeout as delay } from 'node:timers/promises';
+import { hasRoom, IN_PLACE_ENV, openPlaces, placeKind, placeLimits, sharesMachine } from './test-places.mjs';
 
 const PLACES_URL = new URL('./test-places.mjs', import.meta.url).href;
+
+const GiB = 2 ** 30;
+const fixed = (count) => ({ heavy: { least: count, most: count } });
 
 async function sharedFolder(t) {
   const dir = await mkdtemp(join(tmpdir(), 'mixdog-places-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
-  return async (limits, say = () => {}) => {
-    const places = await openPlaces({ dir, limits, say });
+  return async (limits, say = () => {}, sample) => {
+    const places = await openPlaces({ dir, limits, say, sample });
     t.after(() => places.close());
-    return Object.assign(places, { dir, tickets: () => readdir(join(dir, 'heavy')) });
+    return Object.assign(places, {
+      dir,
+      tickets: async () => (await readdir(join(dir, 'heavy'))).filter((name) => !name.includes('.')),
+    });
   };
 }
 
@@ -28,14 +34,36 @@ test('CI and a runner inside a test file do not share; a developer run does', ()
 });
 
 test('the places follow the threads and memory of the PC, and the environment overrides them', () => {
-  const GiB = 2 ** 30;
-  assert.deepEqual(placeLimits({}, { threads: 20, memory: 64 * GiB }), { heavy: 4, fast: 8 });
-  assert.deepEqual(placeLimits({}, { threads: 20, memory: 8 * GiB }), { heavy: 2, fast: 8 });
-  assert.deepEqual(placeLimits({}, { threads: 2, memory: 2 * GiB }), { heavy: 1, fast: 1 });
+  const all = (least, most = least) => ({ least, most });
+  assert.deepEqual(placeLimits({}, { threads: 20, memory: 64 * GiB }), { heavy: all(4, 12), fast: all(8, 19) });
+  assert.deepEqual(placeLimits({}, { threads: 20, memory: 8 * GiB }), { heavy: all(2), fast: all(8) });
+  assert.deepEqual(placeLimits({}, { threads: 2, memory: 2 * GiB }), { heavy: all(1), fast: all(1) });
   assert.deepEqual(
     placeLimits({ MIXDOG_TEST_HEAVY_PLACES: '7', MIXDOG_TEST_FAST_PLACES: 'x' }, { threads: 20, memory: 64 * GiB }),
-    { heavy: 7, fast: 8 }
+    { heavy: all(7), fast: all(8, 19) }
   );
+});
+
+test('there is room for one more when the idle threads and free memory cover it and the files that just started', () => {
+  // A second in which `idle` of 20 threads did nothing.
+  const room = (idle, starts = [], { kind = 'heavy', free = 20 * GiB } = {}) =>
+    hasRoom(
+      kind,
+      { at: 100_000, threads: 20, idle: 0, total: 0, free },
+      { at: 101_000, threads: 20, idle: idle * 1000, total: 20_000, free },
+      starts.map(([startKind, at]) => ({ kind: startKind, at }))
+    );
+  assert.equal(room(1.4), false);
+  assert.equal(room(1.5), true);
+  assert.equal(room(1, [], { kind: 'fast' }), true);
+  assert.equal(room(20, [], { free: 0.9 * GiB }), false);
+  const justNow = (count) => Array.from({ length: count }, () => ['heavy', 100_500]);
+  assert.equal(room(20, justNow(12)), true);
+  assert.equal(room(20, justNow(13)), false, 'a burst fills the PC before it shows');
+  assert.equal(room(20, justNow(4), { free: 4.9 * GiB }), false);
+  assert.equal(room(3, [['heavy', 97_000]]), true, 'its use is in the samples by now');
+  assert.equal(room(2.9, [['heavy', 100_500]]), false);
+  assert.equal(room(2.4, [['fast', 100_500]]), false, 'the fast lane uses the same room');
 });
 
 test('slow, electron and live files are heavy', () => {
@@ -48,8 +76,8 @@ test('two runs keep to one number of places, served in the order they asked, and
   const open = await sharedFolder(t);
   const said = [];
   const waiting = Promise.withResolvers();
-  const first = await open({ heavy: 1 });
-  const second = await open({ heavy: 1 }, (text) => {
+  const first = await open(fixed(1));
+  const second = await open(fixed(1), (text) => {
     said.push(text);
     waiting.resolve();
   });
@@ -78,7 +106,7 @@ test('two runs keep to one number of places, served in the order they asked, and
 
 test('many runs asking at the same moment never hold more places than there are', async (t) => {
   const open = await sharedFolder(t);
-  const runs = await Promise.all(Array.from({ length: 5 }, () => open({ heavy: 2 })));
+  const runs = await Promise.all(Array.from({ length: 5 }, () => open(fixed(2))));
   let held = 0;
   let most = 0;
   let served = 0;
@@ -99,14 +127,14 @@ test('many runs asking at the same moment never hold more places than there are'
 test('a run killed while it holds the only place frees it for the one that waits', async (t) => {
   const open = await sharedFolder(t);
   const waiting = Promise.withResolvers();
-  const places = await open({ heavy: 1 }, waiting.resolve);
+  const places = await open(fixed(1), waiting.resolve);
   const holder = spawn(
     process.execPath,
     [
       '--input-type=module',
       '-e',
       `import { openPlaces } from ${JSON.stringify(PLACES_URL)};
-       const places = await openPlaces({ dir: ${JSON.stringify(places.dir)}, limits: { heavy: 1 } });
+       const places = await openPlaces({ dir: ${JSON.stringify(places.dir)}, limits: { heavy: { least: 1, most: 1 } } });
        await places.take('heavy');
        console.log('held');`,
     ],
@@ -125,8 +153,8 @@ test('a run killed while it holds the only place frees it for the one that waits
 test('a run that is stopped while it waits gets no place and leaves the line', async (t) => {
   const open = await sharedFolder(t);
   const waiting = Promise.withResolvers();
-  const first = await open({ heavy: 1 });
-  const second = await open({ heavy: 1 }, waiting.resolve);
+  const first = await open(fixed(1));
+  const second = await open(fixed(1), waiting.resolve);
   await first.take('heavy');
   const asked = second.take('heavy');
   await waiting.promise;
@@ -134,4 +162,49 @@ test('a run that is stopped while it waits gets no place and leaves the line', a
   assert.equal(await asked, null);
   assert.equal(await second.take('heavy'), null);
   assert.equal((await first.tickets()).length, 1);
+});
+
+test('further files start one a look while the PC has room, and none once it is gone', async (t) => {
+  const open = await sharedFolder(t);
+  // A PC of 20 threads whose load the test sets.
+  let busy = 0;
+  let looks = 0;
+  const last = { at: Date.now(), idle: 0, total: 0 };
+  const sample = () => {
+    const at = Date.now();
+    last.idle += (at - last.at) * (20 - busy);
+    last.total += (at - last.at) * 20;
+    last.at = at;
+    looks += 1;
+    return { ...last, threads: 20, free: 32 * GiB };
+  };
+  const limits = { heavy: { least: 1, most: 3 } };
+  const runs = [await open(limits, undefined, sample), await open(limits, undefined, sample)];
+  const starts = [];
+  const giveBacks = [];
+  let changed = Promise.withResolvers();
+  const until = async (done) => {
+    while (!done()) await changed.promise;
+  };
+  for (const places of [...runs, ...runs, ...runs]) {
+    void places.take('heavy').then((giveBack) => {
+      if (!giveBack) return;
+      starts.push(Date.now());
+      giveBacks.push(giveBack);
+      changed.resolve();
+      changed = Promise.withResolvers();
+    });
+  }
+  await until(() => starts.length === 3);
+  assert.ok(starts[1] - starts[0] >= 900 && starts[2] - starts[1] >= 900, `started at ${starts}`);
+
+  busy = 20;
+  await giveBacks.shift()();
+  const seen = looks;
+  while (looks < seen + 3) await delay(50);
+  assert.equal(starts.length, 3, 'two still run, and nothing joins them');
+  await giveBacks.shift()();
+  await giveBacks.shift()();
+  await until(() => starts.length === 4);
+  assert.equal(giveBacks.length, 1, 'the least goes on however busy the PC is');
 });
