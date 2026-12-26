@@ -285,5 +285,6 @@ impl<P: WriteProof> OneShotHandler for OneShotEntry<'_, P> {
         if held.format == "pptx" {
             held.chart_excel.close(held.created_app, &env);
         }
+        env.applications.cleaned_up(!out.cleanup_failed());
     }
 }

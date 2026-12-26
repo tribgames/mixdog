@@ -122,6 +122,7 @@ pub(crate) fn close_state(state: &mut SessionState, env: &Env<'_>) -> Cleanup {
         confirm_process_exit(state, env, &mut result, &mut errors);
     }
     result.errors = errors;
+    env.applications.cleaned_up(result.ok());
     result
 }
 

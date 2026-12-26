@@ -42,6 +42,8 @@ use crate::host::Emitter;
 use crate::host::HostEnv;
 use crate::host::OneShotHandler;
 use crate::host::SessionHandler;
+use crate::host::ledger::Ledger;
+use crate::host::ledger::Recorded;
 use crate::office::Applications;
 use crate::office::Env;
 use crate::platform::Platform;
@@ -232,9 +234,17 @@ fn world() -> std::result::Result<World, String> {
     }
 }
 
+/// The world of a host, which keeps its record under the data directory it was given.
+fn recorded_world(host: HostEnv<'_>) -> std::result::Result<(Box<dyn Platform>, Box<dyn Applications + '_>), String> {
+    let (platform, applications) = world()?;
+    let Some(data_dir) = host.data_dir() else { return Ok((platform, applications)) };
+    let ledger = Ledger::for_this_process(data_dir, &*platform);
+    Ok((platform, Box::new(Recorded::new(host.lane(), ledger, applications))))
+}
+
 /// The one-shot host's handler, on the real world.
 pub fn one_shot_handler(host: HostEnv<'_>) -> Box<dyn OneShotHandler + '_> {
-    match world() {
+    match recorded_world(host) {
         Ok((platform, applications)) => Box::new(OneShotEntry::new(host.lane(), platform, applications, Drivers::registered())),
         Err(reason) => Box::new(Unavailable(reason)),
     }
@@ -242,7 +252,7 @@ pub fn one_shot_handler(host: HostEnv<'_>) -> Box<dyn OneShotHandler + '_> {
 
 /// The session host's handler, on the real world.
 pub fn session_handler(host: HostEnv<'_>) -> Box<dyn SessionHandler + '_> {
-    match world() {
+    match recorded_world(host) {
         Ok((platform, applications)) => Box::new(SessionActions::new(host.lane(), platform, applications, Drivers::registered())),
         Err(reason) => Box::new(Unavailable(reason)),
     }

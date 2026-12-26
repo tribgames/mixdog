@@ -576,9 +576,8 @@ pub fn set_docx_table_cell(zip: &mut Package, op: &Value, context: &DocxContext<
     } else {
         replace_text(&cell.xml, "</w:tc>", &format!("<w:p><w:r>{}</w:r></w:p></w:tc>", word_text_content(&text, false)))
     };
-    let next_row = replace_text(&row.xml, &cell.xml, &next_cell);
-    let next_table = replace_text(&table.xml, &row.xml, &next_row);
-    zip.set(DOCUMENT_PART, format!("{}{next_table}{}", &current[..table.index], &current[table.index + table.xml.len()..]));
+    let next_table = row.replaced_in(&table.xml, &cell.replaced_in(&row.xml, &next_cell));
+    zip.set(DOCUMENT_PART, table.replaced_in(&current, &next_table));
     let mut result = result_of(op);
     result.insert("changed".to_owned(), json!(true));
     if context.tracking {

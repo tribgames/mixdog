@@ -18,11 +18,12 @@ pub const CLEANUP_PREFIX: &str = "MIXDOG_OFFICE_CLEANUP ";
 pub struct Emitter {
     out: Box<dyn Write>,
     err: Box<dyn Write>,
+    cleanup_failed: bool,
 }
 
 impl Emitter {
     pub fn new(out: Box<dyn Write>, err: Box<dyn Write>) -> Self {
-        Self { out, err }
+        Self { out, err, cleanup_failed: false }
     }
 
     /// The process's stdout and stderr.
@@ -47,8 +48,14 @@ impl Emitter {
 
     /// `[Console]::Error.WriteLine("MIXDOG_OFFICE_CLEANUP <text>")`: a cleanup that threw, with the exception's text.
     pub fn cleanup_text(&mut self, text: &str) {
+        self.cleanup_failed = true;
         let _ = self.err.write_all(format!("{CLEANUP_PREFIX}{text}\r\n").as_bytes());
         let _ = self.err.flush();
+    }
+
+    /// Whether a cleanup of this host was reported failed.
+    pub fn cleanup_failed(&self) -> bool {
+        self.cleanup_failed
     }
 }
 

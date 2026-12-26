@@ -325,16 +325,16 @@ fn substitute(a: &[V], x: V, y: V, z: V) -> Result<V, Failure> {
     if instance.is_nan() || instance <= 0.0 {
         return err(E::Value);
     }
-    let mut at = 0;
+    if old.is_empty() {
+        return text(s);
+    }
+    let mut start = 0;
     let mut count = 0.0;
-    while index_of(&s, &old, at as f64).is_some() {
-        let Some(next) = index_of(&s, &old, (at + 1) as f64) else {
-            break;
-        };
-        at = next;
+    while let Some(at) = index_of(&s, &old, start as f64) {
+        start = at + old.len();
         count += 1.0;
         if count == instance {
-            return text([substring(&s, 0.0, at as f64), new, substring(&s, (at + old.len()) as f64, f64::INFINITY)].concat());
+            return text([&s[..at], &new, &s[start..]].concat());
         }
     }
     text(s)

@@ -30,6 +30,16 @@ pub trait Applications {
 
     /// The object the running object table answered, as a handle; `None` when it is not a dispatch object.
     fn running(&self, object: RunningObject) -> Option<Obj>;
+
+    /// The host started this hidden application of its own (`format` is its document kind): told before a document is
+    /// opened in it.
+    fn started(&self, _format: &str, _process_id: i32, _start_ticks: i64) {}
+
+    /// An Excel that the hidden application's chart data started.
+    fn chart_excel_started(&self, _process_id: i32, _start_ticks: i64) {}
+
+    /// The cleanup of what was started has run; `clean` when it left nothing to end.
+    fn cleaned_up(&self, _clean: bool) {}
 }
 
 /// What the session code runs against: the Win32 layer and the way to get applications.
@@ -326,11 +336,12 @@ pub fn initialize_owned_application(app: &Obj, format: &str, visible: bool) {
 pub fn new_hidden_application(env: &Env<'_>, format: &str, prog_id: &str) -> Result<Obj> {
     let baseline = env.platform.office_process_ids(format);
     let app = env.applications.create(prog_id)?;
-    let new_processes = env.platform.office_process_ids(format).into_iter().filter(|id| !baseline.contains(id)).count();
-    if new_processes != 1 {
+    let new_processes: Vec<i32> = env.platform.office_process_ids(format).into_iter().filter(|id| !baseline.contains(id)).collect();
+    let [process_id] = new_processes[..] else {
         drop(app);
         return Err(Error::host("Background Office refused a shared or unidentified application before opening the document."));
-    }
+    };
+    env.applications.started(format, process_id, env.platform.process_start_ticks(process_id));
     initialize_owned_application(&app, format, false);
     Ok(app)
 }

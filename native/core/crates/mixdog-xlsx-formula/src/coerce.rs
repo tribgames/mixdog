@@ -576,15 +576,6 @@ pub fn transpose(matrix: &Value) -> Result<Value, Failure> {
     Ok(Value::Array((0..first.len()).map(|at| Value::Array(rows.iter().map(|row| cell(row, at)).collect())).collect()))
 }
 
-/// `findField(database, title)`: the index of the column whose first row is `title`, else `#VALUE!`.
-pub fn find_field(database: &[Value], title: &Value) -> Value {
-    let head = |row: &Value| match row {
-        Value::Array(items) => items.first().cloned().unwrap_or(Value::Undefined),
-        _ => Value::Undefined,
-    };
-    database.iter().position(|row| js_strict_equals(&head(row), title)).map_or(Value::Error(ErrorValue::Value), |at| Value::Number(at as f64))
-}
-
 /// `initial(array, idx)`: the array without its last `idx` (one by default) elements; a value that is not an array is
 /// returned as it is.
 pub fn initial(array: &Value, idx: Option<usize>) -> Value {
@@ -931,9 +922,6 @@ mod tests {
         assert_eq!(get_matrix_size(&[Value::Array(vec![n(1.0), n(2.0)]), Value::Array(vec![n(3.0)])]), (2, 2));
         assert!(matches!(create_matrix(&n(0.0), &n(2.0)), Ok(Value::Error(ErrorValue::Value))));
         assert!(matches!(create_matrix(&Value::Undefined, &n(2.0)), Ok(Value::Error(ErrorValue::Na))));
-        assert!(
-            matches!(find_field(&[Value::Array(vec![Value::text("a")]), Value::Array(vec![Value::text("b")])], &Value::text("b")), Value::Number(at) if at == 1.0)
-        );
     }
 
     #[test]

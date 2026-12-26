@@ -101,6 +101,40 @@ fn table_styling_writes_the_elements_word_reads() {
     doc.assert_valid();
 }
 
+/// The rows of the only table that hold `mark`, and in each the cells that do, counted from 1.
+fn marked_cells(xml: &str, mark: &str) -> Vec<(usize, usize)> {
+    let rows = xml.split("</w:tr>").enumerate();
+    rows.flat_map(|(row, xml)| xml.split("</w:tc>").enumerate().filter(|(_, cell)| cell.contains(mark)).map(move |(col, _)| (row + 1, col + 1))).collect()
+}
+
+#[test]
+fn an_edit_of_one_blank_cell_among_identical_ones_lands_in_the_cell_it_names() {
+    let blank = || {
+        let doc = Doc::new("docx");
+        doc.apply(json!([{ "op": "add_table", "values": [["", "", ""], ["", "", ""], ["", "", ""], ["", "", ""]] }]));
+        doc
+    };
+    let doc = blank();
+    doc.apply(json!([{ "op": "set_table_cell", "table": 1, "row": 3, "col": 2, "text": "here" }]));
+    assert_eq!(marked_cells(&doc.part("word/document.xml"), "here"), [(3, 2)]);
+    doc.assert_valid();
+
+    let doc = blank();
+    doc.apply(json!([{ "op": "track_changes" }, { "op": "set_table_cell", "table": 1, "row": 3, "col": 2, "text": "here", "author": "Eve" }]));
+    assert_eq!(marked_cells(&doc.part("word/document.xml"), "here"), [(3, 2)]);
+
+    let doc = blank();
+    doc.apply(json!([{ "op": "set_table_cell_style", "table": 1, "row": 3, "col": 2, "properties": { "fillColor": "FFEE01" } }]));
+    assert_eq!(marked_cells(&doc.part("word/document.xml"), "FFEE01"), [(3, 2)]);
+
+    let doc = blank();
+    doc.apply(json!([{ "op": "merge_table_cells", "table": 1, "row": 3, "col": 2, "colSpan": 2, "rowSpan": 2 }]));
+    let xml = doc.part("word/document.xml");
+    assert_eq!(marked_cells(&xml, "<w:vMerge w:val=\"restart\"/>"), [(3, 2)]);
+    assert_eq!(marked_cells(&xml, "<w:vMerge/>"), [(4, 2)]);
+    doc.assert_valid();
+}
+
 #[test]
 fn a_tracked_replacement_is_a_deletion_and_an_insertion_by_the_author_and_accepting_settles_it() {
     let doc = memo();

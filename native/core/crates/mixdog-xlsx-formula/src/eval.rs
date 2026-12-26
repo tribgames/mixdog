@@ -348,7 +348,7 @@ fn has_date_format_units(units: &[u16]) -> bool {
     false
 }
 
-fn has_wildcard_units(units: &[u16]) -> bool {
+pub(crate) fn has_wildcard_units(units: &[u16]) -> bool {
     units.iter().enumerate().any(|(i, u)| (*u == u16::from(b'*') || *u == u16::from(b'?')) && (i == 0 || units[i - 1] != u16::from(b'~')))
 }
 

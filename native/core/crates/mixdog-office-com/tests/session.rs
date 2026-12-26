@@ -7,8 +7,15 @@ use std::sync::Mutex;
 use mixdog_fsio::Unlaned;
 use mixdog_office_com::com::fake::Fake;
 use mixdog_office_com::host::Emitter;
+use mixdog_office_com::host::ledger;
+use mixdog_office_com::host::ledger::Entry;
+use mixdog_office_com::host::ledger::Ledger;
+use mixdog_office_com::host::ledger::Recorded;
+use mixdog_office_com::host::ledger::Tracked;
+use mixdog_office_com::office::Applications;
 use mixdog_office_com::office::Env;
 use mixdog_office_com::office::ScriptedApplications;
+use mixdog_office_com::office::new_hidden_application;
 use mixdog_office_com::platform::FakePlatform;
 use mixdog_office_com::platform::FakeWindow;
 use mixdog_office_com::platform::Platform;
@@ -19,6 +26,7 @@ use mixdog_office_com::state::SessionState;
 use mixdog_office_com::state::close_session;
 use mixdog_office_com::state::open_session_response;
 use mixdog_office_com::state::open_session_state;
+use mixdog_office_com::sweep::sweep;
 use serde_json::Value as Json;
 use serde_json::json;
 
@@ -600,6 +608,83 @@ fn an_application_killed_before_close_leaves_the_state_for_a_retry_and_says_why(
         "{text}"
     );
     assert!(state.document.is_some() && state.app.is_some(), "kept for a retry");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// What a killed host leaves.
+
+const HOST: (u32, i64) = (4000, 9_000);
+
+/// The record of the host's application, as the sweep would read it.
+fn record(data: &std::path::Path) -> Option<Entry> {
+    let path = ledger::directory(data).join(ledger::file_name(HOST.0, HOST.1));
+    mixdog_fsio::read(&Unlaned, path).ok().and_then(|bytes| Entry::parse(&bytes))
+}
+
+fn recorded(data: &std::path::Path, applications: ScriptedApplications) -> Recorded<'static, Unlaned> {
+    Recorded::new(&Unlaned, Ledger::new(data, HOST.0, HOST.1), Box::new(applications))
+}
+
+#[test]
+fn the_word_of_a_killed_session_host_is_ended_by_the_sweep_and_a_closed_session_leaves_no_record() {
+    let (mut world, path) = word_world("killed-host", "k.docx");
+    let data = world.dir.join("data");
+    let open = json!({"session": "s1", "format": "docx", "path": path, "mode": "background"});
+    let open = payload::parse_payload(&open.to_string()).expect("a request");
+
+    let mut log = Log::default();
+    word_background_open(&mut log, &path);
+    close_log(&mut log, false);
+    let closed = log.fake();
+    let mut log = Log::default();
+    word_background_open(&mut log, &path);
+    let killed = log.fake();
+    let scripted = ScriptedApplications::new();
+    scripted.queue_create_then("Word.Application", Ok(closed.object(1)), world.new_process(500, "WINWORD", 9001, "OpusApp", false));
+    scripted.queue_create_then("Word.Application", Ok(killed.object(1)), world.new_process(501, "WINWORD", 9001, "OpusApp", false));
+    let applications = recorded(&data, scripted);
+    let env = Env { platform: &*world.platform, applications: &applications };
+
+    let mut state = open_session_state(&Unlaned, &env, &mut world.out, &open).expect("opened");
+    assert_eq!(record(&data).map(|entry| (entry.app_pid, entry.app_start_ticks)), Some((500, START_TICKS)));
+    let close = payload::parse_payload("{\"action\":\"close_session\",\"session\":\"s1\"}").expect("a request");
+    assert!(close_session(&mut state, &env, &close).expect("an answer").closed);
+    closed.finish();
+    assert_eq!(record(&data), None);
+
+    let state = open_session_state(&Unlaned, &env, &mut world.out, &open).expect("opened again");
+    // `TerminateProcess`: nothing of the host's cleanup runs.
+    drop(state);
+    assert!(world.platform.process_exists(501));
+    assert_eq!(sweep(&Unlaned, &*world.platform, &data).ended, [501]);
+    assert!(!world.platform.process_exists(501));
+    assert_eq!(record(&data), None);
+}
+
+#[test]
+fn the_hidden_application_of_a_one_shot_host_and_what_it_starts_besides_are_recorded() {
+    let world = World::new("one-shot-record");
+    let data = world.dir.join("data");
+    let mut log = Log::default();
+    log.initialize(1, "pptx", false);
+    let fake = log.fake();
+    let scripted = ScriptedApplications::new();
+    scripted.queue_create_then("PowerPoint.Application", Ok(fake.object(1)), world.new_process(600, "POWERPNT", 9002, "PPTFrameClass", false));
+    let applications = recorded(&data, scripted);
+    let env = Env { platform: &*world.platform, applications: &applications };
+    applications.chart_excel_started(90, 5);
+    assert_eq!(record(&data), None, "an Excel of the user's PowerPoint is not the host's to end");
+    let app = new_hidden_application(&env, "pptx", "PowerPoint.Application").expect("started");
+    applications.chart_excel_started(90, 5);
+    applications.chart_excel_started(90, 5);
+    let kept = record(&data).expect("a record");
+    assert_eq!((kept.app_pid, kept.app_start_ticks), (600, START_TICKS));
+    assert_eq!(kept.chart_excel, [Tracked { pid: 90, start_ticks: 5 }]);
+    applications.cleaned_up(false);
+    assert!(record(&data).is_some(), "a cleanup that failed leaves the record for the sweep");
+    applications.cleaned_up(true);
+    assert_eq!(record(&data), None);
+    drop(app);
 }
 
 impl World {

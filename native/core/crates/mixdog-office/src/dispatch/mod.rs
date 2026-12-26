@@ -37,7 +37,8 @@ const READ_ONLY_ACTIONS: [&str; 8] = ["snapshot", "get", "query", "issues", "val
 const CANCELLED: &str = "Office Use operation was cancelled";
 
 pub(crate) fn failure(message: String, signal: Option<&CancellationToken>, on_cancel: impl FnOnce()) -> Value {
-    if signal.is_some_and(CancellationToken::is_cancelled) || js_to_lowercase(&message).contains("cancelled") {
+    // Every cancellation comes from the call's signal; the message may only name a file called "cancelled".
+    if signal.is_some_and(CancellationToken::is_cancelled) {
         on_cancel();
         return tool_result(&json!({ "ok": false, "code": "cancelled", "message": CANCELLED, "detail": message }), true, &[]);
     }

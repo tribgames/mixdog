@@ -83,6 +83,9 @@ pub(crate) fn register_chart_excel_application(
             context.chart_excel.add_process(running);
         }
     }
+    for &tracked in context.chart_excel.process_ids() {
+        context.env.applications.chart_excel_started(tracked, context.env.platform.process_start_ticks(tracked));
+    }
     context.chart_excel.insert_application(&key, object);
     Ok(())
 }

@@ -133,7 +133,7 @@ fn argument(value: &V) -> V {
         return numeric(0.0);
     }
     if zero(&y) && xn < 0.0 {
-        return numeric(-std::f64::consts::PI);
+        return numeric(std::f64::consts::PI);
     }
     numeric(if xn > 0.0 {
         m::atan(yn / xn)
@@ -273,10 +273,17 @@ fn run(name: &str, a: &[V]) -> Result<V, Failure> {
             let e = m::exp(x);
             result(e * m::cos(y), e * m::sin(y), unit)
         }
-        "IMLN" => result(m::ln(m::sqrt(x * x + y * y)), m::atan(y / x), unit),
-        "IMLOG10" | "IMLOG2" => {
-            let denominator = m::ln(if name == "IMLOG10" { 10.0 } else { 2.0 });
-            result(m::ln(m::sqrt(x * x + y * y)) / denominator, m::atan(y / x) / denominator, unit)
+        "IMLN" | "IMLOG10" | "IMLOG2" => {
+            let V::Number(angle) = argument(&value) else {
+                return Ok(V::Error(E::Num));
+            };
+            let modulus = m::ln(m::sqrt(x * x + y * y));
+            if name == "IMLN" {
+                result(modulus, angle, unit)
+            } else {
+                let denominator = m::ln(if name == "IMLOG10" { 10.0 } else { 2.0 });
+                result(modulus / denominator, angle / denominator, unit)
+            }
         }
         "IMPOWER" => {
             let number = to_js_number(&power);
