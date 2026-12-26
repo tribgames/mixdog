@@ -209,6 +209,7 @@ test('a page without any figure is not in the menu until it has one', async (t) 
   const { texts } = await open(t, week(nothing));
   assert.deepEqual(texts('.pubstats-menu button'), ['Dashboard']);
   assert.deepEqual(texts('.pubstats-menu h3'), []);
+  assert.deepEqual(texts('.pubstats-room'), ['Collecting data']);
 });
 
 test('before the first figures there is the dashboard alone', async (t) => {

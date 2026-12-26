@@ -21,7 +21,7 @@ import {
   type TrendFact,
   trendFacts,
 } from './stats-figures';
-import { type Choice, type MenuPage, type PageId, PAGES } from './stats-menu';
+import { type Choice, hasAny, type MenuPage, type PageId, PAGES } from './stats-menu';
 import {
   collecting,
   ConnectorsPage,
@@ -130,6 +130,9 @@ function StatsRoom({
   );
 }
 
+/** The period all others are a part of. */
+const LONGEST: StatsPeriod = 30;
+
 /** The row the choices stand in. */
 export function StatsTools({
   line = false,
@@ -184,10 +187,20 @@ export function useStatsContent({
   const [model, setModel] = useState<string | null>(null);
   const routes = person?.routes ?? NOBODY;
 
-  const { title, hint, choices: offered, curves, noDay = curves } = PAGES[page];
-  const days = curves ? (spans[page] ?? 30) : noDay && period === 1 ? 7 : period;
-  const figures = useFigures(person?.api, page === 'dashboard' && days === 1 ? [1, 7] : [days]);
-  const answer = figures.of(days);
+  const { title, hint, choices: offered, curves, noDay = curves, has } = PAGES[page];
+  const days = curves ? (spans[page] ?? LONGEST) : noDay && period === 1 ? 7 : period;
+  // With nothing for the page in this period, the longest one tells whether there is any at all.
+  const [isBare, setBare] = useState(false);
+  const wanted: StatsPeriod[] = page === 'dashboard' && days === 1 ? [1, 7] : [days];
+  if (isBare && days !== LONGEST) wanted.push(LONGEST);
+  const figures = useFigures(person?.api, wanted);
+  const found = figures.of(days);
+  const bare = typeof found === 'object' && !has(found);
+  if (bare !== isBare) setBare(bare);
+  const longest = figures.of(LONGEST);
+  const answer = bare && longest === undefined ? undefined : found;
+  const isCollecting = bare && typeof longest === 'object' && !hasAny(longest);
+  const isElsewhere = bare && (typeof longest === 'object' ? has(longest) : !hasAny(found));
   // Another period takes the place of the one in sight once it is there.
   const held = useRef<{ figures: StatsFigures; days: StatsPeriod } | null>(null);
   if (typeof answer === 'object') held.current = { figures: answer, days };
@@ -208,7 +221,10 @@ export function useStatsContent({
   ];
 
   // A page is there once any period that was read has something for it; until one was, all of them are.
-  const answers = STATS_PERIODS.map((one) => figures.of(one)).filter((one) => one !== undefined && one !== 'offline');
+  const answers = STATS_PERIODS.map((one) => figures.of(one))
+    .filter((one) => one !== undefined && one !== 'offline')
+    // A period with nothing tells nothing of the pages before the longest one has.
+    .filter((one) => longest !== undefined || one === 'few' || hasAny(one));
   const isOffered = ({ id, has }: MenuPage) =>
     id === 'dashboard' || id === page || !answers.length || answers.some((one) => typeof one === 'object' && has(one));
 
@@ -234,6 +250,8 @@ export function useStatsContent({
     if (answer === 'offline') {
       return <Empty text={t('Not connected')} action={t('Try again')} onAction={figures.again} />;
     }
+    if (answer && isCollecting) return collecting();
+    if (answer && isElsewhere) return <Empty text={t('No data in this period')} />;
     const known = answer === 'few' ? null : shown?.figures;
     if (!known && page !== 'dashboard') return collecting();
     if (choices.includes('models') && models === 'ready' && ready && !routes.connected) {
@@ -411,5 +429,5 @@ export function useStatsContent({
       </LoadingContext.Provider>
     </StatsRoom>
   );
-  return { page, goTo, title, hint, isOffered, choices, choose, size, room };
+  return { page, goTo, title, hint, isOffered, isCollecting, choices, choose, size, room };
 }

@@ -36,7 +36,10 @@ function Statistics({ page, tools, onPage, onOffered }: Around & { page: PageId 
   useLayoutEffect(() => {
     if (page !== stats.page) stats.goTo(page);
   }, [page]);
-  const offered = MENU.flatMap(({ pages }) => pages.filter(stats.isOffered).map(({ id }) => id));
+  // Before the first report all of them stay in the menu, and each says so.
+  const offered = MENU.flatMap(({ pages }) =>
+    pages.filter((one) => stats.isCollecting || stats.isOffered(one)).map(({ id }) => id)
+  );
   // biome-ignore lint/correctness/useExhaustiveDependencies: the same pages are no news
   useLayoutEffect(() => onOffered(offered), [offered.join()]);
 

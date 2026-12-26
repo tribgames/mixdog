@@ -52,6 +52,10 @@ export interface MenuPage {
 const some = (lists: ReadonlyMap<string, readonly unknown[]>) => [...lists.values()].some(({ length }) => length > 0);
 const VALUE = t('Full limit at API prices, against the plan price');
 
+/** Whether any page has something: before the first report there is nothing on all of them. */
+export const hasAny = (figures: StatsFigures): boolean =>
+  MENU.some(({ pages }) => pages.some(({ has }) => has !== hasAny && has(figures)));
+
 export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> = [
   {
     label: '',
@@ -62,7 +66,7 @@ export const MENU: ReadonlyArray<{ label: string; pages: readonly MenuPage[] }> 
         title: t('Dashboard'),
         icon: LayoutDashboard,
         choices: ['period'],
-        has: () => true,
+        has: hasAny,
       },
       {
         id: 'picks',

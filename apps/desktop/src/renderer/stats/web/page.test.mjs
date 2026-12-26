@@ -121,6 +121,33 @@ test('nothing is published yet: the dashboard alone, as in the app', async (t) =
   assert.deepEqual(seen.offered, ['dashboard', 'plans']);
 });
 
+test('before the first report every page says so and stays in the menu; one period with nothing speaks of itself alone', async (t) => {
+  const empty = (period) => {
+    const lists = { picks: {}, share: {}, speed: {}, languages: [], plans: { rows: [] }, mix: { rows: [] } };
+    const rest = { extensions: [], connectors: [], trend: [], sweet: [], value: [], newModels: [] };
+    return { v: 1, kind: 'mixdog-stats', period, from: '2026-12-20', to: '2026-12-26', ...lists, ...rest };
+  };
+  const { files, seen, show, ask, click, all, texts } = await open(t, 'dashboard', {
+    1: empty(1),
+    7: empty(7),
+    30: empty(30),
+  });
+  assert.equal(seen.offered.length, 12);
+  for (const page of ['dashboard', 'speed', 'plans', 'valueTrend']) {
+    await show(page);
+    assert.deepEqual(texts('.pubstats-empty'), ['데이터 모으는 중'], page);
+    assert.equal(all('.pubstats-page').length, 0, page);
+  }
+  assert.equal(seen.offered.length, 12);
+
+  await show('dashboard');
+  files[30] = sharedFigures(30);
+  await ask();
+  assert.deepEqual(texts('.pubstats-empty'), ['이 기간 데이터 없음']);
+  await click(all('#tools .mx-segments [data-value="30"]')[0]);
+  assert.equal(all('.pubstats-tilefield').length, 10);
+});
+
 test('a tile that opens another page tells the page around', async (t) => {
   const { seen, click, all, texts } = await open(t, 'dashboard');
   await click(all('.pubstats-tilefield.is-value .pubstats-to')[0]);
