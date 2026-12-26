@@ -767,12 +767,15 @@ fn export_coverage(state: &State) -> Value {
 
 /// A spend as a table row shows it: a route's figures, without the sessions it does not count.
 fn export_spend(tally: Tally, total_tokens: f64) -> Map<String, Value> {
-    let (tokens, unmeasured) = (tally.tokens(), num(tally.unmeasured_turns));
+    let (tokens, unmeasured, unused) = (tally.tokens(), num(tally.unmeasured_turns), tally.turns <= 0.0);
     let mut out = export_route(&Route { tally, ..Route::new() }, total_tokens);
     out.retain(|key, _| !key.starts_with("sessions"));
     // One unmeasured request among a conversation's thousands leaves its share known as well as its tokens.
     let unknown = if tokens > 0.0 { 0.0 } else { unmeasured };
     out.insert("share".into(), measured_ratio(unknown, tokens, total_tokens, 6));
+    if unused {
+        out.insert("cacheHitRate".into(), Value::Null);
+    }
     out
 }
 

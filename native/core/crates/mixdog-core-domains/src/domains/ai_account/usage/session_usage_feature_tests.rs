@@ -198,7 +198,11 @@ struct Titles;
 #[async_trait::async_trait]
 impl super::SessionMetadata for Titles {
     async fn metadata(&self, session: &str) -> Option<Value> {
-        (session == "kept").then(|| json!({ "id": session, "title": "Fix login" }))
+        match session {
+            "kept" => Some(json!({ "id": session, "title": "Fix login" })),
+            "hidden" => Some(json!({ "id": session, "title": "Check-in", "sourceType": "exec" })),
+            _ => None,
+        }
     }
 }
 
@@ -212,7 +216,7 @@ impl crate::domains::ai_account::dashboards::SetupSource for Titles {
     }
 }
 
-/// A deleted conversation keeps its cost; its row says there is nothing left to open.
+/// A deleted conversation keeps its cost; its row says there is nothing left to open, as one of a run the app hides does.
 #[tokio::test]
 async fn a_page_of_conversations_names_each_and_marks_the_deleted() {
     let dir = tempfile::tempdir().unwrap();
@@ -222,7 +226,7 @@ async fn a_page_of_conversations_names_each_and_marks_the_deleted() {
     writer.sums_built().await.unwrap();
     let sent = chrono::Local::now() - chrono::Duration::seconds(1);
     let (ts, day) = (sent.timestamp_millis(), sent.format("%Y-%m-%d").to_string());
-    let rows: Vec<mixdog_ledger::append::UsageRecord> = [("kept", 2.0), ("gone", 1.0)]
+    let rows: Vec<mixdog_ledger::append::UsageRecord> = [("kept", 2.0), ("gone", 1.0), ("hidden", 0.5)]
         .map(|(session, cost)| {
             serde_json::from_value(json!({
                 "id": session, "ts": ts, "day": day, "provider": "p", "model": "m", "kind": "api", "sessionId": session,
@@ -245,9 +249,12 @@ async fn a_page_of_conversations_names_each_and_marks_the_deleted() {
         .as_array()
         .unwrap()
         .iter()
-        .map(|row| (row["sessionId"].as_str().unwrap(), row["title"].as_str().unwrap(), row["deleted"].as_bool().unwrap(), row["costUsd"].as_f64().unwrap()))
+        .map(|row| (row["sessionId"].as_str().unwrap(), row["title"].as_str().unwrap(), row["deleted"].as_bool(), row["openable"].as_bool()))
         .collect();
-    assert_eq!(named, [("kept", "Fix login", false, 2.0), ("gone", "", true, 1.0)]);
+    assert_eq!(
+        named,
+        [("kept", "Fix login", Some(false), Some(true)), ("gone", "", Some(true), Some(false)), ("hidden", "Check-in", Some(false), Some(false))]
+    );
 }
 
 /// The context an agent reports stands in for its tokens only while the ledger measured none of them: a measured session

@@ -150,6 +150,54 @@ async fn a_conversations_share_is_told_while_any_of_its_tokens_are_known() {
     assert_eq!(shares, [Some(1.0), None]);
 }
 
+/// An errand or an agent of a run no conversation asked for makes that run no conversation. A session that also talked is
+/// one, and so is an old one whose own requests name no source.
+#[tokio::test]
+async fn a_background_run_is_no_conversation_whatever_it_called() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut conn, reader) = ledger(dir.path());
+    let runs = ["schedule", "webhook", "memory-cycle", "exec", "heartbeat"];
+    let mut sent: Vec<(String, &str, &str, f64)> = Vec::new();
+    for run in runs {
+        sent.push((run.into(), "", run, 0.01));
+        sent.push((run.into(), "", "compaction", 0.01));
+        sent.push((run.into(), "", "cache-warm", 0.01));
+        sent.push((format!("{run}:native-web-search:f00"), run, "native-web-search", 0.01));
+        sent.push((format!("{run}-agent"), run, "cli", 0.1));
+    }
+    sent.extend([
+        ("bot".into(), "", "lead", 0.5),
+        ("bot".into(), "", "schedule", 0.02),
+        ("bot-agent".into(), "bot", "cli", 0.1),
+        ("old".into(), "", "", 0.03),
+        ("old-agent".into(), "old", "cli", 0.2),
+    ]);
+    let records: Vec<_> = sent.iter().enumerate().map(|(n, (session, owner, source, cost))| record(n, session, owner, source, *cost)).collect();
+    append_batch(&mut conn, &records).unwrap();
+    let now = NOON_JAN_1 + 1_000;
+    for view in ["7d", "hour"] {
+        let stats = reader.usage_stats(options(json!({ "view": view })), now).await.unwrap();
+        assert_eq!(parts(&stats), [("conversation", 0.5), ("agent", 0.8), ("other", 0.25)], "{view}");
+        assert_adds_up(&stats);
+        let page = reader.usage_stats(options(json!({ "view": view, "page": 0 })), now).await.unwrap();
+        assert_eq!(rows(&page), [("bot", 0.6), ("old", 0.2)], "{view}");
+    }
+    // A window is told while the day sums are being built, too.
+    conn.execute_batch("DELETE FROM usage_session_days; UPDATE usage_session_days_state SET complete=0,next=0").unwrap();
+    let page = reader.usage_stats(options(json!({ "view": "hour", "page": 0 })), now).await.unwrap();
+    assert_eq!(rows(&page), [("bot", 0.6), ("old", 0.2)]);
+}
+
+#[tokio::test]
+async fn a_part_nothing_was_used_for_has_no_cache_hit_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut conn, reader) = ledger(dir.path());
+    append_batch(&mut conn, &[record(1, "talk", "", "lead", 0.5)]).unwrap();
+    let stats = reader.usage_stats(options(json!({ "view": "7d" })), NOON_JAN_1 + 1_000).await.unwrap();
+    let rates: Vec<_> = stats["uses"].as_array().unwrap().iter().map(|part| part["cacheHitRate"].as_f64()).collect();
+    assert_eq!(rates, [Some(0.8), None, None]);
+}
+
 /// Whole days are split by the day sums; while those are being built no part is told, and a window needs none.
 #[tokio::test]
 async fn a_period_is_not_split_while_its_day_sums_are_being_built() {

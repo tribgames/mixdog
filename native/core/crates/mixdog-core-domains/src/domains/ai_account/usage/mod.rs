@@ -136,6 +136,7 @@ impl UsageService {
             let own = self.sessions.metadata(&id).await;
             row["title"] = json!(title_of(own.as_ref(), &id));
             row["deleted"] = json!(own.is_none());
+            row["openable"] = json!(own.is_some_and(|own| is_openable(&own, "")));
         }
         Ok(stats)
     }

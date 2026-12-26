@@ -482,10 +482,12 @@ function useUsageConversations(request: StatsRequest, question: Row, stats: Row)
   }, [request, told, subject, page, asOf]);
   // Another period's rows never stand in while this one's are read.
   const shown = told && answer?.subject === subject ? answer : null;
+  const turning = shown !== null && shown.page !== page;
   return {
     conversations: shown?.conversations ?? null,
-    page,
-    turning: shown !== null && shown.page !== page,
+    // A list grown shorter answers a page past its end with its last one.
+    page: shown && !turning ? statsNumber(shown.conversations.page) : page,
+    turning,
     error: told ? error : '',
     turn: (next: number) => setPaging({ subject, page: next }),
   };
@@ -651,14 +653,14 @@ function UsageConversations({
             return (
               <tr key={id}>
                 <td title={name}>
-                  {deleted ? (
-                    <span className="stats-conversation-name" data-deleted="true">
-                      {name}
-                    </span>
-                  ) : (
+                  {row.openable === true ? (
                     <button type="button" className="quota-history-open" onClick={() => onOpen(id)}>
                       <span className="stats-conversation-name">{name}</span>
                     </button>
+                  ) : (
+                    <span className="stats-conversation-name" data-deleted={deleted ? 'true' : undefined}>
+                      {name}
+                    </span>
                   )}
                 </td>
                 <td className="stats-share-cell" aria-label={figureName(figures, t('Share'), shareText)}>

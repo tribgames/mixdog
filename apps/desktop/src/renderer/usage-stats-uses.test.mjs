@@ -50,7 +50,8 @@ function host(list, asked, stats = (question) => told(question.view)) {
 
 const table = () => document.querySelector('.stats-conversations');
 const names = () => [...table().querySelectorAll('tbody tr')].map((row) => row.cells[0].textContent);
-const conversation = (n, more) => figures(10 - n, { sessionId: `s${n}`, title: `Talk ${n}`, deleted: false, ...more });
+const conversation = (n, more) =>
+  figures(10 - n, { sessionId: `s${n}`, title: `Talk ${n}`, deleted: false, openable: true, ...more });
 
 test('a host that does not say what its cost was for is not asked, and neither part shows', async (context) => {
   const render = harness(context);
@@ -106,6 +107,30 @@ test('the conversations of the period on show are read a page at a time by its o
   assert.equal(names().length, 5, 'another period starts at its first page');
 });
 
+test('the pager names the page the host answered when the list has grown shorter', async (context) => {
+  const render = harness(context);
+  const stats = told();
+  const list = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => conversation(n));
+  const ask = host(list, []);
+  const request = (capability, [question]) => {
+    const pages = Math.ceil(list.length / 5);
+    return ask(capability, [{ ...question, page: Math.min(question.page, pages - 1) }]);
+  };
+  await render({ data: { getUsageStats: stats }, request });
+  const step = (label) => document.querySelector(`.quota-history-pager [aria-label="${t(label)}"]`);
+  const at = () => document.querySelector('.quota-history-pager span').textContent;
+  await act(async () => step('Next').click());
+  await act(async () => step('Next').click());
+  assert.equal(at(), '3 / 3');
+  list.length = 7;
+  await render({ data: { getUsageStats: { ...stats, generatedAt: stats.generatedAt + 1 } }, request });
+  assert.equal(at(), '2 / 2');
+  assert.equal(step('Next').disabled, true);
+  assert.equal(document.querySelector('.quota-history').getAttribute('aria-busy'), null);
+  await act(async () => step('Previous').click());
+  assert.equal(at(), '1 / 2');
+});
+
 test('a press opens a conversation behind the closed dialog; a deleted one keeps its cost under a neutral name', async (context) => {
   const render = harness(context);
   const steps = [];
@@ -117,11 +142,17 @@ test('a press opens a conversation behind the closed dialog; a deleted one keeps
     globalThis.CustomEvent = CustomEvent;
     window.removeEventListener(OPEN_TASK_SESSION_EVENT, opened);
   });
-  const list = [conversation(1), conversation(2, { title: '', deleted: true }), conversation(3, { title: '' })];
+  const list = [
+    conversation(1),
+    conversation(2, { title: '', deleted: true, openable: false }),
+    conversation(3, { title: '' }),
+    conversation(4, { openable: false }),
+  ];
   await render({ data: { getUsageStats: told() }, request: host(list, []), onClose: () => steps.push('closed') });
-  assert.deepEqual(names(), ['Talk 1', t('Deleted conversation'), t('Untitled session')]);
+  assert.deepEqual(names(), ['Talk 1', t('Deleted conversation'), t('Untitled session'), 'Talk 4']);
   const rows = table().tBodies[0].rows;
   assert.equal(rows[1].querySelector('button'), null);
+  assert.equal(rows[3].querySelector('button'), null, 'only what the user can open is a press');
   assert.equal(rows[1].cells[9].textContent, '$8.00');
   await act(async () => rows[0].querySelector('button').click());
   assert.deepEqual(steps, ['closed', 's1']);

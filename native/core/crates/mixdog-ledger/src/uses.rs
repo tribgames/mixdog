@@ -42,15 +42,25 @@ enum Purpose {
     Agent,
     /// Work done for the session it names, or for that session's owner.
     Errand,
-    /// Work no conversation asked for, and requests of a release that recorded no source.
+    /// Work no conversation asked for.
     Background,
+    /// Requests of a release that recorded no source: a conversation can have sent them.
+    Unnamed,
+}
+
+impl Purpose {
+    /// Whether the requests can be a conversation's or an agent's.
+    fn is_attributed(self) -> bool {
+        !matches!(self, Purpose::Background | Purpose::Unnamed)
+    }
 }
 
 fn purpose_of(source: &str) -> Purpose {
     match mixdog_js::js_trim(source).to_lowercase().as_str() {
         "cli" | "agent" | "explore" => Purpose::Agent,
         "native-web-search" | "cache-warm" | "compaction" => Purpose::Errand,
-        "" | "memory-cycle" | "schedule" | "webhook" | "session-title" | "effort-judge" | "exec" | "heartbeat" => Purpose::Background,
+        "" => Purpose::Unnamed,
+        "memory-cycle" | "schedule" | "webhook" | "session-title" | "effort-judge" | "exec" | "heartbeat" => Purpose::Background,
         _ => Purpose::Conversation,
     }
 }
@@ -114,7 +124,7 @@ impl Uses {
     }
 
     fn of(conn: &Connection, routes: &HashMap<i64, Route>, sums: &[SessionSums]) -> Result<Self> {
-        let used = || sums.iter().filter_map(|row| routes.get(&row.route).filter(|route| route.purpose != Purpose::Background).map(|route| (row, route)));
+        let used = || sums.iter().filter_map(|row| routes.get(&row.route).filter(|route| route.purpose.is_attributed()).map(|route| (row, route)));
         let sessions: HashSet<i64> = used().map(|(row, _)| row.session).collect();
         let errands: HashSet<i64> = used().filter(|(_, route)| route.purpose == Purpose::Errand).map(|(row, _)| row.session).collect();
         let callers = Callers::read(conn, sessions, &errands)?;
@@ -125,7 +135,7 @@ impl Uses {
             let agent = match route.purpose {
                 Purpose::Agent => true,
                 Purpose::Conversation => called,
-                Purpose::Errand | Purpose::Background => false,
+                Purpose::Errand | Purpose::Background | Purpose::Unnamed => false,
             };
             if agent {
                 out.agent.add(row, route);
@@ -215,7 +225,8 @@ impl Callers {
     }
 }
 
-/// The roots by session id, the largest cost first. An agent whose caller was never recorded is no conversation.
+/// The roots by session id, the largest cost first. A session that never talked but ran as an agent
+/// (its caller was not recorded) or as background work is no conversation.
 fn named(conn: &Connection, routes: &HashMap<i64, Route>, by_root: HashMap<Root, Spent>) -> Result<Vec<(String, Spent)>> {
     let known: Vec<i64> = by_root
         .keys()
@@ -224,18 +235,21 @@ fn named(conn: &Connection, routes: &HashMap<i64, Route>, by_root: HashMap<Root,
             Root::Named(_) => None,
         })
         .collect();
-    let of = |purpose: Purpose| {
-        let ids: Vec<i64> = routes.iter().filter(|(_, route)| route.purpose == purpose).map(|(id, _)| *id).collect();
+    let of = |purposes: &[Purpose]| {
+        let ids: Vec<i64> = routes.iter().filter(|(_, route)| purposes.contains(&route.purpose)).map(|(id, _)| *id).collect();
         serde_json::to_string(&ids)
     };
-    let sent = |list: &str| format!("EXISTS (SELECT 1 FROM usage_session_days d WHERE d.session=s.id AND d.route IN (SELECT value FROM json_each({list})))");
+    let requests = if sums_complete(conn)? { "usage_session_days" } else { "usage_events" };
+    let sent = |list: &str| format!("EXISTS (SELECT 1 FROM {requests} d WHERE d.session=s.id AND d.route IN (SELECT value FROM json_each({list})))");
     let names: HashMap<i64, String> = conn
         .prepare(&format!(
             "SELECT s.id,s.value FROM json_each(?1) asked CROSS JOIN usage_sessions s ON s.id=asked.value WHERE {} OR NOT {}",
             sent("?2"),
             sent("?3"),
         ))?
-        .query_map(params![serde_json::to_string(&known)?, of(Purpose::Conversation)?, of(Purpose::Agent)?], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .query_map(params![serde_json::to_string(&known)?, of(&[Purpose::Conversation])?, of(&[Purpose::Agent, Purpose::Background])?], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
         .collect::<std::result::Result<_, _>>()?;
     let mut rows: Vec<(String, Spent)> = by_root
         .into_iter()
@@ -272,7 +286,7 @@ fn read_routes(conn: &Connection) -> Result<HashMap<i64, Route>> {
 /// The sums of whole days, of the routes a rollup counts on each ([`BEST_SQL`]); a background route's are left out.
 fn read_day_sums(conn: &Connection, query: &RollupQuery, routes: &HashMap<i64, Route>) -> Result<Vec<SessionSums>> {
     let mut by_model: HashMap<(&str, &str, i64), Vec<i64>> = HashMap::new();
-    for (id, route) in routes.iter().filter(|(_, route)| route.purpose != Purpose::Background) {
+    for (id, route) in routes.iter().filter(|(_, route)| route.purpose.is_attributed()) {
         by_model.entry((&route.provider, &route.model, route.rank)).or_default().push(*id);
     }
     let mut counted: HashSet<(i64, i64)> = HashSet::new();
