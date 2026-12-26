@@ -13,7 +13,7 @@ use serde_json::json;
 use super::super::models::CompatModelInfo;
 use super::super::pairing::{ensure_chat_tool_pairs, wire_tool_call_ids};
 use super::super::profile::{ChatDialect, CompatProfile, ReasoningShape};
-use super::{options, reasoning};
+use super::{options, reasoning, signatures};
 
 /// A request this endpoint cannot carry; nothing was sent.
 fn unsendable(message: String) -> ProviderError {
@@ -488,6 +488,9 @@ pub(super) fn build_body(
     let model = if request.model.is_empty() { profile.default_model } else { request.model.as_str() };
     body.insert("model".into(), model.into());
     let (mut messages, meta) = lower_messages_with_meta(&profile.chat, owner, &request.messages, cache_control.forward, media)?;
+    if profile.chat.thought_signatures {
+        signatures::sign(owner, request, model, &mut messages);
+    }
     if cache_control.auto {
         apply_auto_cache_control(&profile.chat, owner, request, model, &mut messages, &meta, media)?;
     }

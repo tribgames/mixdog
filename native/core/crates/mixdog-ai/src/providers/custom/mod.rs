@@ -381,10 +381,16 @@ fn config(profile: &CompatProfile, base_url: &str) -> CompatConfig {
     CompatConfig { base_url: Some(base_url.trim_end_matches('/').to_owned()), ..CompatConfig::for_profile(profile) }
 }
 
+/// Google's OpenAI-compatible endpoint of the Gemini API.
+fn is_gemini_api(base_url: &str) -> bool {
+    url::Url::parse(base_url).is_ok_and(|url| url.host_str() == Some("generativelanguage.googleapis.com"))
+}
+
 /// The `openai-chat` protocol's codec for the endpoint at `base_url`. `replay` decides per request whether the
 /// model's reasoning is captured and sent back (`resolveCustomReasoning(...).replay`).
 pub fn chat_codec(id: &str, base_url: &str, replay: crate::providers::compat::chat::CustomReplay) -> Arc<dyn WireCodec> {
-    let profile = profile(id, Wire::Chat);
+    let mut profile = profile(id, Wire::Chat);
+    profile.chat.thought_signatures = is_gemini_api(base_url);
     let config = CompatConfig { custom_replay: Some(replay), ..config(&profile, base_url) };
     Arc::new(CompatChatCodec::new(profile, config))
 }
