@@ -89,7 +89,7 @@ test('the program that started npm is found behind the processes npm adds, and n
 
 test('a run waits for the place another run holds before its file starts', async (t) => {
   const { dir, env, started, go, args } = await fixture(t);
-  const places = await openPlaces({ dir: env[PLACES_DIR_ENV], limits: { heavy: 1 } });
+  const places = await openPlaces({ dir: env[PLACES_DIR_ENV], limits: { heavy: { least: 1, most: 1 } } });
   t.after(() => places.close());
   const giveBack = await places.take('heavy');
   const run = spawn(process.execPath, args, { cwd: dir, env, stdio: ['ignore', 'pipe', 'pipe'] });
