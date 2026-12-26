@@ -13,6 +13,7 @@ import {
 } from './quota-usage-model';
 import { record, rows } from './record-utils';
 import { timeFormatOptions } from './time-format-preference';
+import { useAxisLabels } from './trend-axis';
 import { TrendDetailCard, useTrendDetail } from './trend-detail';
 import { statsNumber, statsTokens, trendPeriodLabel, type Row } from './usage-stats-model';
 
@@ -428,6 +429,7 @@ export function QuotaTrend({
     slotOutside,
     slotUnattributed,
   } = quotaTrendModel(data, provider, windowView, seriesInk, detail.activeKey);
+  const axis = useAxisLabels<HTMLDivElement>(`${loading} ${ticks.map((time) => time + left(time)).join()} ${nowX}`);
   // Chart space with no slot to read ends a hover card; a pinned one stays.
   const idle = {
     onMouseEnter: () => {
@@ -531,15 +533,15 @@ export function QuotaTrend({
               </span>
             ))}
             {marker && (
-              // The label grows toward the chart's middle from its dot, so a
-              // run-out near either edge never spills past the plot.
-              <span
-                className="quota-chart-marker"
-                data-side={x(marker.time) > WIDTH / 2 ? 'end' : 'start'}
+              <button
+                type="button"
+                className="quota-chart-dot-target"
+                aria-label={marker.label}
+                data-tooltip-press=""
                 style={{ left: left(marker.time), top: `${y(100)}%` }}
-              >
-                {marker.label}
-              </span>
+                onClick={detail.popover.close}
+                {...idle}
+              />
             )}
             {peaks.length <= PEAK_LABEL_LIMIT &&
               peaks.map((row) => (
@@ -655,7 +657,7 @@ export function QuotaTrend({
         </div>
       )}
       {!loading && (
-        <div className="quota-chart-axis" aria-hidden="true">
+        <div className="quota-chart-axis" aria-hidden="true" ref={axis}>
           {ticks.map((time) => (
             <span key={time} style={{ left: left(time) }}>
               {axisFormat.format(new Date(time))}

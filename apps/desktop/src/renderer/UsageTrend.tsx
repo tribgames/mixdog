@@ -1,8 +1,9 @@
 // Usage trend chart: grouped bars over the selected period.
-import { useState, type ButtonHTMLAttributes } from 'react';
+import { useState, type ButtonHTMLAttributes, type CSSProperties } from 'react';
 import { t, uiFormatLocale } from './i18n';
 import { resolveProviderDisplayName } from './model-catalog';
 import { usageProviderLabel } from './usage-format';
+import { useAxisLabels } from './trend-axis';
 import { TrendDetailCard, useTrendDetail } from './trend-detail';
 import {
   StatsValue,
@@ -20,6 +21,17 @@ import {
 } from './usage-stats-model';
 import type { Grain, Metric, Row, StatsView, TrendBucket, TrendGrouping } from './usage-stats-model';
 import { emptyStateHost } from './empty-state-host';
+
+/** Labels under the bars, at most. */
+const AXIS_LABELS = 7;
+
+function axisLabel({ label, startDay }: TrendBucket, grain: Grain): string {
+  if (grain === 'hour' || grain === 'year') return label;
+  return new Intl.DateTimeFormat(uiFormatLocale(), {
+    month: 'short',
+    ...(grain === 'month' ? {} : { day: 'numeric' }),
+  }).format(new Date(`${startDay}T00:00:00`));
+}
 
 /** Provider identity, not rank or metric, owns the colour of every band. */
 function TrendBar({
@@ -121,10 +133,17 @@ export function UsageTrend({
     const plan = statsPlan(id, String(providers.find((row) => row.provider === id)?.providerKind || ''));
     return plan ? ` · ${statsPlanLabel(plan)}` : '';
   };
-  // Partial weeks/months must not label the axis outside the queried dates.
-  const axisStart = view === 'hour' ? series[0]?.label : startDay;
-  const axisEnd = view === 'hour' ? series.at(-1)?.label : endDay;
   const peak = series.reduce((max, entry) => Math.max(max, metricValue(entry, metric)), 0);
+  const axisStep = Math.ceil(series.length / AXIS_LABELS);
+  const ticks =
+    peak > 0
+      ? series.flatMap((entry, index) =>
+          (series.length - 1 - index) % axisStep
+            ? []
+            : [{ key: entry.key, label: axisLabel(entry, grain), at: `${((index + 0.5) / series.length) * 100}%` }]
+        )
+      : [];
+  const axis = useAxisLabels<HTMLElement>(ticks.map((tick) => tick.at + tick.label).join());
   const peakLabel = t('Peak per {{interval}}', {
     interval: new Intl.NumberFormat(uiFormatLocale(), { style: 'unit', unit: grain, unitDisplay: 'long' }).format(
       grouping.step
@@ -224,9 +243,12 @@ export function UsageTrend({
           {trendEmptyText(metric, series)}
         </p>
       )}
-      <footer data-single={axisStart === axisEnd ? 'true' : undefined}>
-        <span>{axisStart}</span>
-        {axisStart !== axisEnd && <span>{axisEnd}</span>}
+      <footer ref={axis}>
+        {ticks.map((tick) => (
+          <span key={tick.key} style={{ '--axis-at': tick.at } as CSSProperties}>
+            {tick.label}
+          </span>
+        ))}
       </footer>
       <ul className="stats-trend-legend">
         {providerOrder.map((id) => (

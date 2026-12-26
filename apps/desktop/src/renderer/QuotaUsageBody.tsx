@@ -650,72 +650,87 @@ function useQuotaHistoryAnswer(api: QuotaApi, historyQuestion: ReturnType<typeof
   return { historyAnswer, historyError, reloadHistory: () => setAttempt((count) => count + 1) };
 }
 
-/** The four summary cards, with the usage and run-out time the rest of the body reads. */
-function quotaCards(loaded: Row, windowView: boolean, now: number, summary: Row) {
+/** The four summary cards, the sentence under their row and the run-out time the rest of the body reads. */
+function quotaCards(loaded: Row, windowView: boolean, current: boolean, now: number, summary: Row) {
   const focus = record(loaded.focus);
   const forecast = record(loaded.forecast);
   const used = statsNumber(focus.usedPct);
   const resetAt = statsNumber(focus.resetAt);
-  const current = windowView && focus.current === true;
-  const pace =
-    current && focus.paced === true ? quotaPace(statsNumber(focus.startMs), statsNumber(focus.endMs), now) : null;
-  const paceDelta = pace === null ? null : used - pace;
   const runsOutAt = statsNumber(forecast.exhaustAt);
-  const tone = current ? quotaTone(used, paceDelta, runsOutAt > 0) : '';
   // A limit window: the whole limit at Mixdog's own rate, outside use excluded.
   const perPercent = summary.costPerPercent == null ? null : statsNumber(summary.costPerPercent);
+  const unmeasured = perPercent === null ? t('Not enough measured usage to estimate.') : '';
   const valueCard: CardSpec = {
     label: t('Est. value'),
     value: quotaValue(summary, windowView),
-    // A window is valued over its whole limit, which needs Mixdog's rate.
-    note: windowView && perPercent === null ? t('Not enough measured usage to estimate.') : '',
     detail: `${quotaValueBreakdown(summary)}\n${quotaValueCaution()}\n${t('OAuth values use list prices. API costs may be estimates; neither is an invoice.')}`,
   };
   const perPercentCard: CardSpec = {
     label: t('Per 1%'),
     value: perPercent === null ? '—' : usageMoney(perPercent),
-    note: perPercent === null ? t('Not enough measured usage to estimate.') : '',
+    // A window is valued over its whole limit, which needs Mixdog's rate: there the row says it for both figures.
+    note: windowView ? '' : unmeasured,
     detail: quotaValueCaution(),
   };
-  let paceNote = '';
-  if (paceDelta !== null && Math.round(paceDelta) > 0) {
-    paceNote = t('{{points}} pts over pace', { points: Math.round(paceDelta) });
-  } else if (paceDelta !== null && Math.round(paceDelta) < 0) {
-    paceNote = t('{{points}} pts under pace', { points: Math.round(-paceDelta) });
-  }
-  const spanMs = statsNumber(focus.endMs) - statsNumber(focus.startMs);
+  const rowNote = windowView ? unmeasured : '';
   const unitFor = (ms: number) => (ms > DAY_MS ? DAY_MS : HOUR_MS);
   const perUnit = (percent: number, unitMs: number) =>
     unitMs === DAY_MS
       ? t('{{percent}} a day', { percent: quotaPercent(percent) })
       : t('{{percent}} an hour', { percent: quotaPercent(percent) });
-  const leftMs = resetAt - now;
-  let allowanceCard: CardSpec;
-  if (!current) {
-    const unitMs = unitFor(spanMs);
-    allowanceCard = {
-      label: t('Average pace'),
-      value: spanMs > 0 ? perUnit((statsNumber(focus.peak) * unitMs) / spanMs, unitMs) : '—',
-    };
-  } else if (used >= 100) {
-    allowanceCard = { label: t('Allowance to reset'), value: '—', note: t('Maxed out'), tone: 'danger' };
-  } else {
-    const unitMs = unitFor(leftMs);
-    allowanceCard = {
-      label: t('Allowance to reset'),
-      value: leftMs > 0 ? perUnit(Math.min(100 - used, ((100 - used) * unitMs) / leftMs), unitMs) : '—',
-      note: leftMs > 0 ? t('{{time}} left', { time: formatUsageResetRemaining(leftMs) }) : '',
-    };
+  if (!windowView) {
+    const cards: CardSpec[] = [
+      { label: t('Times maxed out'), value: statsCount(summary.maxedOut) },
+      { label: t('Period usage'), value: quotaPercent(summary.consumed) },
+      valueCard,
+      perPercentCard,
+    ];
+    return { cards, rowNote, used, runsOutAt };
   }
-  const cards: CardSpec[] = windowView
-    ? [{ label: t('Used'), value: quotaPercent(used), note: paceNote, tone }, allowanceCard, valueCard, perPercentCard]
-    : [
-        { label: t('Times maxed out'), value: statsCount(summary.maxedOut) },
-        { label: t('Period usage'), value: quotaPercent(summary.consumed) },
-        valueCard,
-        perPercentCard,
-      ];
-  return { cards, used, runsOutAt };
+  if (!current) {
+    const spanMs = statsNumber(focus.endMs) - statsNumber(focus.startMs);
+    const unitMs = unitFor(spanMs);
+    const cards: CardSpec[] = [
+      { label: t('Used'), value: quotaPercent(used) },
+      {
+        label: t('Average pace'),
+        value: spanMs > 0 ? perUnit((statsNumber(focus.peak) * unitMs) / spanMs, unitMs) : '—',
+      },
+      valueCard,
+      perPercentCard,
+    ];
+    return { cards, rowNote, used, runsOutAt };
+  }
+  const pace = focus.paced === true ? quotaPace(statsNumber(focus.startMs), statsNumber(focus.endMs), now) : null;
+  const paceDelta = pace === null ? null : used - pace;
+  const points = paceDelta === null ? 0 : Math.round(paceDelta);
+  const maxedOut = used >= 100;
+  let leftNote = '';
+  if (maxedOut) leftNote = t('Maxed out');
+  else if (points > 0) leftNote = t('{{points}} pts over pace', { points });
+  else if (points < 0) leftNote = t('{{points}} pts under pace', { points: -points });
+  const left = Math.max(0, 100 - used);
+  const leftMs = resetAt - now;
+  const unitMs = unitFor(leftMs);
+  const cards: CardSpec[] = [
+    {
+      label: t('Remaining'),
+      value: quotaPercent(left),
+      note: leftNote,
+      tone: quotaTone(used, paceDelta, runsOutAt > 0),
+    },
+    {
+      label: t('Until reset'),
+      value: leftMs > 0 ? formatUsageResetRemaining(leftMs) : '—',
+      note: leftMs > 0 ? quotaClock(resetAt, now) : '',
+    },
+    {
+      label: t('Allowance to reset'),
+      value: !maxedOut && leftMs > 0 ? perUnit(Math.min(left, (left * unitMs) / leftMs), unitMs) : '—',
+    },
+    { ...valueCard, note: perPercent === null ? '' : `${t('Per 1%')} ${usageMoney(perPercent)}` },
+  ];
+  return { cards, rowNote, used, runsOutAt };
 }
 const QUOTA_REFERENCE_KEYS = ['providerSetup'] as const satisfies readonly SidebarReferenceKey[];
 
@@ -804,10 +819,9 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
     .filter((row) => row.provider === provider && row.account === account)
     .flatMap((row) => (Array.isArray(row.windows) ? row.windows.map(String) : []));
 
-  const { cards, used, runsOutAt } = quotaCards(loaded, windowView, now, summary);
-  // A note two figures share (not enough measured usage) reads once, under the row.
-  const notes = cards.flatMap((card) => (card.note ? [card.note] : []));
-  const sharedNote = notes.find((note, index) => notes.indexOf(note) !== index) ?? '';
+  // The first opening asks for the running window: its cards keep their names from the first frame.
+  const currentWindow = windowView && (loading ? !query.anchor : record(loaded.focus).current === true);
+  const { cards, rowNote, used, runsOutAt } = quotaCards(loaded, windowView, currentWindow, now, summary);
   const selectors = (
     <div className="quota-selectors">
       {subscriptionOptions.length > 0 && (
@@ -907,15 +921,10 @@ export function QuotaUsageBody({ api }: { api: QuotaApi }) {
           />
           <div className="stats-cards">
             {cards.map((card) => (
-              <StatCard
-                key={card.label}
-                {...card}
-                note={card.note === sharedNote ? undefined : card.note}
-                loading={loading}
-              />
+              <StatCard key={card.label} {...card} loading={loading} />
             ))}
           </div>
-          {sharedNote && !loading && <p className="stats-note">{sharedNote}</p>}
+          {rowNote && !loading && <p className="stats-note">{rowNote}</p>}
           <QuotaMix
             models={models}
             outside={outside}

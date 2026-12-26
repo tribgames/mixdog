@@ -535,13 +535,6 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   border-radius: var(--mx-radius-pill);
   background: var(--stats-provider-color);
 }
-.stats-provider-share small {
-  flex: none;
-  color: var(--mx-text-faint);
-  font-size: var(--mx-font-meta);
-  font-variant-numeric: tabular-nums;
-  line-height: var(--mx-line-meta);
-}
 .stats-provider[data-open="true"] .stats-provider-toggle b {
   color: var(--mx-text);
 }
@@ -581,15 +574,15 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 .stats-mix header,
 .stats-trend header {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
 }
 .stats-mix header {
   min-height: 1lh;
 }
-.stats-mix h4,
-.stats-trend h4 {
+.stats-mix h4 {
   margin: 0;
   color: var(--mx-text);
   font-size: var(--mx-font-ui);
@@ -606,7 +599,6 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
 /* The period controls own grouping; the chart only switches its metric. Its
    peak and metric switch close the row at its end. */
 .stats-trend header {
-  flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   column-gap: 10px;
@@ -667,12 +659,15 @@ html[data-mixdog-mobile-tabs] .stats-custom-range > button {
   font-weight: var(--mx-weight-medium, 500);
   font-variant-numeric: tabular-nums;
 }
+.stats-trend {
+  --stats-bars-height: calc(72px + var(--mx-line-meta) + 4px);
+}
 .stats-trend-bars {
   position: relative;
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  height: 72px;
+  height: var(--stats-bars-height);
 }
 .stats-trend-bar {
   display: flex;
@@ -796,7 +791,7 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 /* Same footprint as the bars, so switching between an empty and a busy
    period does not move the table below. */
 .stats-trend-empty {
-  height: 72px;
+  height: var(--stats-bars-height);
   border: var(--mx-hairline) dashed var(--mx-border);
   border-radius: var(--mx-radius-md);
   color: var(--mx-text-faint);
@@ -808,9 +803,6 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 }
 .stats-trend-bars[data-single="true"] > .stats-trend-bar {
   flex: 0 1 24px;
-}
-.stats-trend footer[data-single="true"] {
-  justify-content: center;
 }
 /* An idle day keeps its slot in the calendar as a hairline rather than
    disappearing and pulling the surrounding days together. */
@@ -864,12 +856,12 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   margin: 0;
   padding: 0;
   list-style: none;
-  /* The provider list arrives asynchronously. Reserve two lines instead of
-     moving the table when the list first appears or wraps on a narrow shell. */
   font-size: var(--mx-font-meta);
   line-height: var(--mx-line-meta);
-  height: calc(2lh + 4px);
-  overflow-y: auto;
+}
+/* The provider list arrives with the figures: its first line is held for it. */
+.stats-surface[data-loading="true"] .stats-trend-legend {
+  min-height: 1lh;
 }
 .stats-trend-legend li {
   display: flex;
@@ -888,12 +880,31 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   background: var(--stats-provider-color);
 }
 .stats-trend footer {
-  display: flex;
+  position: relative;
   min-height: 1lh;
-  justify-content: space-between;
   color: var(--mx-text-faint);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
+}
+.stats-trend footer > span,
+.quota-chart-axis > span {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+/* A label without room beside its neighbours (useAxisLabels). */
+:is(.stats-trend footer, .quota-chart-axis) > [data-crowded] {
+  visibility: hidden;
+}
+/* A label stands centred under its bar; the last one ends on the chart's edge. */
+.stats-trend footer > span {
+  left: var(--axis-at);
+}
+.stats-trend footer > span:last-child:not(:only-child) {
+  right: 0;
+  left: auto;
+  transform: none;
 }
 .stats-error {
   margin: 0;
@@ -906,11 +917,9 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 }
 .stats-surface > .usage-table-shell {
   flex: 0 0 auto;
-  min-height: 140px;
 }
-/* In the usage dialog the surface and its table claim the full body height
-   from the first frame: rows arriving (or none at all) never resize the table
-   and shift the layout; more rows than fit scroll the body. */
+/* The usage dialog's surface claims the full body height. A table card holds
+   its own rows; while it waits for them, or has none, it takes what is left. */
 .command-surface[data-surface="stats"] .mixdog-settings__body > .pane-surface-gate > .pane-surface-gate-content,
 .command-surface[data-surface="stats"] .command-surface-content {
   display: flex;
@@ -918,14 +927,14 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   flex: 1 0 auto;
   min-height: 0;
 }
-.command-surface[data-surface="stats"] .stats-surface,
-.command-surface[data-surface="stats"] .stats-surface > .usage-table-shell:not(.quota-history) {
+.command-surface[data-surface="stats"] .stats-surface {
   flex: 1 0 auto;
 }
-/* The history card holds only its own rows; the loading floor above left a
-   blank band under a single in-progress window. */
-.stats-surface > .usage-table-shell.quota-history {
-  min-height: 0;
+.stats-surface[data-loading="true"] > .usage-table-shell,
+.request-log[aria-busy="true"] > .usage-table-shell,
+.stats-surface > .usage-table-shell:has(.usage-empty) {
+  flex: 1 0 auto;
+  min-height: 140px;
 }
 /* Request log: the status and model filters close the chip row. */
 .request-log-filters {
@@ -1251,7 +1260,11 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   height: 172px;
 }
 .quota-chart {
-  padding: 18px 4px 0 40px;
+  padding: 0 4px 0 40px;
+}
+/* Room for the peak labels over the limit line. */
+.quota-chart:has(.quota-chart-peak) {
+  padding-top: 18px;
 }
 .quota-chart-skeleton {
   display: block;
@@ -1352,8 +1365,19 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
   stroke-width: 7;
   stroke-linecap: round;
 }
+/* The dot's own target, over the slots: its moment is the tooltip. */
+.quota-chart-dot-target {
+  position: absolute;
+  z-index: 1;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  transform: translate(-50%, -50%);
+}
 .quota-chart-y,
-.quota-chart-marker,
 .quota-chart-peak {
   position: absolute;
   color: var(--mx-text-faint);
@@ -1365,15 +1389,8 @@ html[data-mixdog-mobile-tabs] .stats-trend-detail-heading button {
 }
 .quota-chart-y {
   left: -6px;
+  font-size: var(--mx-font-meta);
   transform: translate(-100%, -50%);
-}
-.quota-chart-marker {
-  color: var(--quota-line);
-  font-weight: var(--mx-weight-semibold);
-  transform: translate(0, calc(-100% - 6px));
-}
-.quota-chart-marker[data-side="end"] {
-  transform: translate(-100%, calc(-100% - 6px));
 }
 .quota-chart-peak {
   color: var(--mx-text-muted);
@@ -1416,15 +1433,9 @@ button.quota-chart-slot[aria-expanded="true"] {
   height: 1lh;
   margin-inline: 40px 4px;
   color: var(--mx-text-faint);
-  font-size: var(--mx-font-micro);
+  font-size: var(--mx-font-meta);
   font-variant-numeric: tabular-nums;
   line-height: var(--mx-line-meta);
-}
-.quota-chart-axis span {
-  position: absolute;
-  top: 0;
-  transform: translateX(-50%);
-  white-space: nowrap;
 }
 .quota-chart-axis .quota-chart-axis-now {
   color: var(--mx-text-muted);
@@ -1581,6 +1592,13 @@ button.quota-chart-slot[aria-expanded="true"] {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
+  }
+  .stats-trend {
+    --stats-bars-height: 72px;
+  }
+  .quota-chart-dot-target {
+    width: var(--mx-touch, 44px);
+    height: var(--mx-touch, 44px);
   }
   /* TOK/S (the fourth column in the token and subscription tables) stays;
      the other optional columns fold away. */

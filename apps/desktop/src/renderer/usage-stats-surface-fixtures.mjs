@@ -46,6 +46,8 @@ const periodOptions = () => [
   ...(document.getElementById(periodTrigger().getAttribute('aria-controls'))?.querySelectorAll('[role="option"]') ||
     []),
 ];
+/** The names under the trend's bars. */
+const axisLabels = () => [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent);
 /** Opens the period dropdown and picks `label` from its menu. */
 async function pickPeriod(label) {
   await act(async () => periodTrigger().click());
@@ -65,6 +67,7 @@ export {
   HOVER_POPOVER_CLOSE_DELAY_MS,
   adoptSidebarReferenceHost,
   assertLoadFailure,
+  axisLabels,
   button,
   harness,
   holdStatsDataCache,

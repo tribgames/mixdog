@@ -5,6 +5,7 @@ import { act } from 'react';
 import {
   CommandSurface,
   HOVER_POPOVER_CLOSE_DELAY_MS,
+  axisLabels,
   button,
   harness,
   i18next,
@@ -81,7 +82,7 @@ test('returning to the last 24 hours follows the live figures again', async (con
   assert.equal(tokensCard(), '500');
 });
 
-test('all-history chart groups by year and labels the actual retained date range', async (context) => {
+test('all-history chart groups by year and names each one', async (context) => {
   const render = harness(context);
   const stats = snapshot('year');
   stats.range.firstDay = '2025-12-31';
@@ -97,10 +98,7 @@ test('all-history chart groups by year and labels the actual retained date range
   assert.match(bars[0].getAttribute('aria-label'), /2025.*100/);
   assert.match(bars[1].getAttribute('aria-label'), /2026.*500/);
   assert.equal(periodShown(), t('All'));
-  assert.deepEqual(
-    [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent),
-    ['2025-12-31', '2026-09-13']
-  );
+  assert.deepEqual(axisLabels(), ['2025', '2026']);
 });
 
 test('weekly partial buckets never label a date before the last 90 days or after today', async (context) => {
@@ -115,10 +113,7 @@ test('weekly partial buckets never label a date before the last 90 days or after
   await pickPeriod('Last 90 days');
   const bars = [...document.querySelectorAll('.stats-trend-bar')];
   assert.match(bars[0].getAttribute('aria-label'), /^2026-06-16.*30/);
-  assert.deepEqual(
-    [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent),
-    ['2026-06-16', '2026-09-13']
-  );
+  assert.deepEqual(axisLabels(), ['Jun 16', 'Sep 13']);
 });
 
 test('seven-day and custom controls submit explicit date bounds without pagination on a custom range', async (context) => {
@@ -154,10 +149,7 @@ test('seven-day and custom controls submit explicit date bounds without paginati
   await act(async () => button('Apply').click());
   assert.deepEqual(calls.at(-1), { view: 'custom', startDay: '2026-09-07', endDay: '2026-09-13' });
   assert.equal(periodShown(), t('Custom'));
-  assert.deepEqual(
-    [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent),
-    ['2026-09-07', '2026-09-13']
-  );
+  assert.deepEqual(axisLabels(), ['Sep 7']);
   // A custom range pages by its own length instead of losing the arrows.
   const arrows = [...document.querySelectorAll('.stats-period-arrow')];
   assert.equal(arrows.length, 2);
@@ -240,10 +232,7 @@ test('custom ranges pick the finest calendar unit that keeps the chart within th
   assert.match(bars[0].getAttribute('aria-label'), /^2024-11.*100/);
   assert.match(bars[1].getAttribute('aria-label'), /^2025-02.*200/);
   assert.match(document.querySelector('.stats-trend header span').textContent, /month/);
-  assert.deepEqual(
-    [...document.querySelectorAll('.stats-trend footer span')].map((node) => node.textContent),
-    ['2024-11-06', endDay]
-  );
+  assert.deepEqual(axisLabels(), ['Nov', 'Feb', 'Sep']);
 });
 
 test('chart hover and click expose compact token totals and provider splits, with outside dismissal', async (context) => {

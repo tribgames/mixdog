@@ -35,7 +35,7 @@ test('subscription usage opens at once from its last answer, on the subscription
     [...document.querySelectorAll('.mx-menu [role="option"]')].find((node) => node.textContent === 'Codex').click()
   );
   assert.deepEqual(calls.at(-1), { provider: 'openai-oauth', account: '', window: '7D', view: 'window' });
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '4%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '96%');
 
   await render({ ...props, open: false });
   gate.hold = true;
@@ -44,7 +44,7 @@ test('subscription usage opens at once from its last answer, on the subscription
   // asked for again, on the account in use.
   assert.deepEqual(calls.at(-1), { provider: 'openai-oauth', account: '', window: '5H', view: 'window' });
   assert.equal(document.querySelector('.quota-surface').dataset.loading, undefined, 'the last answer paints at once');
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '4%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '96%');
   await act(async () => gate.release());
 
   await act(async () => tab('Token usage').click());
@@ -68,7 +68,7 @@ test('subscription usage read ahead is read once and paints the dialog at once',
   gate.hold = true;
   await render({ surface: 'stats', open: true, onClose() {}, api });
   assert.equal(document.querySelector('.quota-surface').dataset.loading, undefined);
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '88%');
   assert.deepEqual(
     pages,
     [{ provider: 'anthropic-oauth', account: 'default', window: '7D', page: 0 }],
@@ -135,7 +135,7 @@ test('a provider meter opens its own subscription window', async (context) => {
   assert.equal(tab('OAuth usage').getAttribute('aria-selected'), 'true');
   assert.deepEqual(calls[0], { provider: 'anthropic-oauth', account: '', window: '7D', view: 'window' });
   assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D');
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '88%');
 });
 
 test('the allowance to reset never spreads the rest past what is left', async (context) => {
@@ -157,7 +157,7 @@ test('the allowance to reset never spreads the rest past what is left', async (c
   assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D');
   // Under a day left: 60 % over 12 h reads per hour, not 120 % a day.
   assert.equal(
-    document.querySelectorAll('.stats-card > b')[1].textContent,
+    document.querySelectorAll('.stats-card > b')[2].textContent,
     t('{{percent}} an hour', { percent: '5%' })
   );
   await act(async () =>
@@ -165,7 +165,7 @@ test('the allowance to reset never spreads the rest past what is left', async (c
   );
   // Under an hour left: the rest itself, not 120 % an hour.
   assert.equal(
-    document.querySelectorAll('.stats-card > b')[1].textContent,
+    document.querySelectorAll('.stats-card > b')[2].textContent,
     t('{{percent}} an hour', { percent: '60%' })
   );
 });
@@ -220,7 +220,7 @@ test('a subscription is listed once and its accounts are picked beside it', asyn
 
   await choose('account', 'Account 1');
   assert.deepEqual(calls.at(-1), { provider: 'anthropic-oauth', account: 'default', window: '7D', view: 'window' });
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '30%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '70%');
 
   await choose('subscription', 'Codex');
   assert.deepEqual(
@@ -256,7 +256,7 @@ test('subscription usage follows the account in use when it switches', async (co
   await render(props);
   const shownAccount = () => document.querySelector('.quota-account .mx-select-value').textContent;
   assert.equal(shownAccount(), 'Account 2', 'the account in use opens, not the one that moved last');
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '100%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '0%');
 
   // The exhausted account is swapped out while the dialog is open.
   pool.selectedId = 'default';
@@ -265,7 +265,7 @@ test('subscription usage follows the account in use when it switches', async (co
   await act(async () => applyAccountUsageWindows('anthropic-oauth', undefined));
   assert.deepEqual(calls.at(-1), { provider: 'anthropic-oauth', account: '', window: '7D', view: 'window' });
   assert.equal(shownAccount(), 'Account 1');
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '30%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '70%');
 
   // A reopening starts on the account in use again, whatever was picked before.
   await act(async () => document.querySelector('.quota-account [role="combobox"]').click());
@@ -336,8 +336,8 @@ test('subscription usage opens on the weekly window beside its selectors, every 
   await act(async () => document.querySelector('.quota-subscription [role="combobox"]').click());
   assert.deepEqual(texts('.quota-windows button'), ['5H', '7D']);
   assert.equal(document.querySelector('.quota-windows [aria-pressed="true"]').textContent, '7D', 'weekly opens first');
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
-  assert.equal(document.querySelectorAll('.stats-card > b')[1].textContent, t('{{percent}} a day', { percent: '17%' }));
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '88%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[2].textContent, t('{{percent}} a day', { percent: '17%' }));
 });
 
 /** `api`, whose reads that `fails` names are refused. */
@@ -368,7 +368,7 @@ test('a first read that fails ends the loading state with the error, and Retry r
   down = false;
   await act(async () => retry().click());
   assert.equal(document.querySelector('.stats-error'), null);
-  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '12%');
+  assert.equal(document.querySelectorAll('.stats-card > b')[0].textContent, '88%');
 });
 
 test('a kept answer stays on screen while a newer one loads and when that read fails', async (context) => {
@@ -379,23 +379,23 @@ test('a kept answer stays on screen while a newer one loads and when that read f
   window.localStorage.setItem('mixdog.desktop.usage-surface-mode.v1', 'quota');
   const props = { surface: 'stats', open: true, onClose() {}, api };
   await render(props);
-  const used = () => document.querySelectorAll('.stats-card > b')[0].textContent;
+  const left = () => document.querySelectorAll('.stats-card > b')[0].textContent;
 
   await render({ ...props, open: false });
   gate.hold = true;
   await render(props);
-  assert.deepEqual([used(), document.querySelector('.quota-surface').dataset.loading], ['12%', undefined]);
+  assert.deepEqual([left(), document.querySelector('.quota-surface').dataset.loading], ['88%', undefined]);
   gate.hold = false;
   await act(async () => gate.release());
 
   await render({ ...props, open: false });
   down = true;
   await render(props);
-  assert.equal(used(), '12%');
+  assert.equal(left(), '88%');
   assert.ok(retry(), 'the failed refresh says so beside the kept answer');
   down = false;
   await act(async () => retry().click());
-  assert.deepEqual([used(), document.querySelector('.stats-error')], ['12%', null]);
+  assert.deepEqual([left(), document.querySelector('.stats-error')], ['88%', null]);
 });
 
 test('a failed window history is read again by Retry', async (context) => {

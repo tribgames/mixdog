@@ -56,7 +56,10 @@ export function hitRateNote(): string {
 
 export function statsCount(value: unknown): string {
   const count = usageNumber(value);
-  return count === null ? '—' : count.toLocaleString(uiFormatLocale());
+  if (count === null) return '—';
+  // A request a window's edge cuts counts by its part there: whole ones are shown, and a part alone as one.
+  const whole = count > 0 ? Math.max(1, Math.round(count)) : count;
+  return whole.toLocaleString(uiFormatLocale());
 }
 
 /** Output tokens per second of request wall time, the bare figure (the unit

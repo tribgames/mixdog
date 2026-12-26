@@ -43,6 +43,8 @@ const ICON_CONTROLS = ['button[aria-label]', 'a[href][aria-label]', '[role="butt
    it is a deliberate landing. */
 const HOVER_DELAY_MS = 600;
 const FOCUS_DELAY_MS = 150;
+/** On a control that only tells something: a press shows its tooltip, as touch has no hover. */
+const PRESS_ATTRIBUTE = 'data-tooltip-press';
 /* Keys that MOVE focus: sequential Tab navigation and the arrow/Home/End
    roving inside toolbars and lists. */
 const NAVIGATION_KEYS = new Set(['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End']);
@@ -150,7 +152,8 @@ export function TooltipLayer() {
     const checkAnchor = () => {
       const anchor = active.current;
       if (!anchor) return;
-      if (!anchor.isConnected || !(anchor.matches(':hover') || anchor.matches(':focus-visible'))) {
+      const held = anchor.hasAttribute(PRESS_ATTRIBUTE) ? ':hover, :focus' : ':hover, :focus-visible';
+      if (!anchor.isConnected || !anchor.matches(held)) {
         cancel();
       }
     };
@@ -205,6 +208,12 @@ export function TooltipLayer() {
     const onFocusOut = (event: FocusEvent) => {
       if (tooltipTarget(event.target)) cancel();
     };
+    // Activation dismisses outright, except where the tooltip is all a press gives.
+    const onClick = (event: MouseEvent) => {
+      cancel();
+      const target = tooltipTarget(event.target);
+      if (target?.hasAttribute(PRESS_ATTRIBUTE)) reveal(target, 0);
+    };
     const onKeyUp = () => {
       navigating = false;
     };
@@ -231,9 +240,9 @@ export function TooltipLayer() {
     document.addEventListener('focusin', onFocusIn);
     document.addEventListener('focusout', onFocusOut);
     document.addEventListener('pointerdown', cancel, true);
-    // Activation dismisses outright, and a hovered target that re-renders or
-    // unmounts (busy-state swaps) never fires pointerout — reap it.
-    document.addEventListener('click', cancel, true);
+    // A hovered target that re-renders or unmounts (busy-state swaps) never
+    // fires pointerout: the click and the watchdog reap it.
+    document.addEventListener('click', onClick, true);
     document.addEventListener('keydown', onKeyDown, true);
     document.addEventListener('keyup', onKeyUp, true);
     window.addEventListener('scroll', cancel, true);
@@ -247,7 +256,7 @@ export function TooltipLayer() {
       document.removeEventListener('focusin', onFocusIn);
       document.removeEventListener('focusout', onFocusOut);
       document.removeEventListener('pointerdown', cancel, true);
-      document.removeEventListener('click', cancel, true);
+      document.removeEventListener('click', onClick, true);
       document.removeEventListener('keydown', onKeyDown, true);
       document.removeEventListener('keyup', onKeyUp, true);
       window.removeEventListener('scroll', cancel, true);

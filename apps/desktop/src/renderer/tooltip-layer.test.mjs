@@ -149,6 +149,24 @@ test('keyboard focus shows help and Escape or activation dismisses it', async (t
   assert.equal(document.querySelector('[role="tooltip"]'), null);
 });
 
+test('a control that only tells keeps its tooltip through a press, until another place is pressed', async (t) => {
+  const host = await mount('<button aria-label="Runs out 03:27" data-tooltip-press=""></button><p>elsewhere</p>', t);
+  const [dot, elsewhere] = host.children;
+  const shown = () => document.querySelector('[role="tooltip"]')?.textContent ?? null;
+  // A tap: the browser focuses the button and never hovers it.
+  await act(async () => {
+    dot.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true }));
+    dot.focus();
+    dot.click();
+    wait(0);
+  });
+  assert.equal(shown(), 'Runs out 03:27');
+  await act(async () => wait(1000));
+  assert.equal(shown(), 'Runs out 03:27');
+  await act(async () => elsewhere.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true })));
+  assert.equal(shown(), null);
+});
+
 test('a control that slides under a resting pointer stays silent until the pointer moves', async (t) => {
   // Streaming rows, scrolls and click re-renders move content under a still
   // pointer: the browser fires pointerover, but no pointermove.
